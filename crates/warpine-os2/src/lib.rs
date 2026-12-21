@@ -187,28 +187,24 @@ pub mod file {
 // ── Memory ───────────────────────────────────────────────────────────────────
 
 pub mod memory {
+    use core::ops::Range;
+
     use super::sys;
 
-    // PAG_READ | PAG_WRITE | PAG_COMMIT
-    const PAG_RWC: sys::ULONG = 0x13;
+    const PAG_RW: sys::ULONG = sys::PAG_READ | sys::PAG_WRITE;
+    const PAG_RWC: sys::ULONG = PAG_RW | sys::PAG_COMMIT;
 
     /// Allocate `size` bytes of committed, read-write memory.
     ///
-    /// Returns `Ok(ptr)` or `Err(rc)` on failure.
+    /// Returns `Ok(ptr)` or `Err(rc)` on failure. `DosAllocMem`'s size is a
+    /// `ULONG`: 4 GB and more is `ERROR_NOT_ENOUGH_MEMORY` (a [`Region`]
+    /// takes such a size).
     pub fn alloc(size: usize) -> Result<*mut u8, u32> {
+        let size = sys::ULONG::try_from(size).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
         let mut ptr: *mut u8 = core::ptr::null_mut();
-        let rc = unsafe {
-            sys::DosAllocMem(
-                (&raw mut ptr).cast(),
-                size as sys::ULONG,
-                PAG_RWC,
-            )
-        };
-        if rc == 0 {
-            Ok(ptr)
-        } else {
-            Err(rc)
-        }
+        // SAFETY: `ptr` is a place for the block's address.
+        let rc = unsafe { sys::DosAllocMem((&raw mut ptr).cast(), size, PAG_RWC) };
+        if rc == 0 { Ok(ptr) } else { Err(rc) }
     }
 
     /// Free a block previously returned by [`alloc`].
@@ -223,10 +219,134 @@ pub mod memory {
     ///
     /// `flag` bit mask (`bsememf.h`): `0x01` PAG_READ, `0x02` PAG_WRITE,
     /// `0x04` PAG_EXECUTE, `0x08` PAG_GUARD, `0x10` PAG_COMMIT,
-    /// `0x20` PAG_DECOMMIT, `0x400` PAG_DEFAULT.
+    /// `0x20` PAG_DECOMMIT, `0x400` PAG_DEFAULT. No block of [`alloc`]'s is
+    /// 4 GB long, so a longer `size` is `ERROR_INVALID_ADDRESS`.
     pub fn set_mem(ptr: *mut u8, size: usize, flag: u32) -> Result<(), u32> {
-        let rc = unsafe { sys::DosSetMem(ptr.cast(), size as sys::ULONG, flag) };
+        let size = sys::ULONG::try_from(size).map_err(|_| sys::ERROR_INVALID_ADDRESS)?;
+        let rc = unsafe { sys::DosSetMem(ptr.cast(), size, flag) };
         if rc == 0 { Ok(()) } else { Err(rc) }
+    }
+
+    /// Address space reserved for the program, its pages committed as they
+    /// are needed: `WrpAllocMem`, `WrpSetMem` and `WrpQueryMem`, whose
+    /// sizes are 64-bit. In a WE program it lies in the reservation area
+    /// and may be 4 GB and more; in a 32-bit program, in ordinary memory.
+    /// It is freed when dropped.
+    ///
+    /// Its bytes are reached only through [`Region::bytes`] and
+    /// [`Region::bytes_mut`], which give committed ones alone, and pages
+    /// change only through `&mut self`: no slice outlives its pages.
+    #[derive(Debug)]
+    pub struct Region {
+        base: *mut u8,
+        len: usize,
+    }
+
+    impl Region {
+        /// Where a region is asked for: the reservation area is a WE
+        /// program's.
+        #[cfg(target_pointer_width = "64")]
+        const PLACE: sys::ULONG = sys::WRP_OBJ_AREA;
+        #[cfg(not(target_pointer_width = "64"))]
+        const PLACE: sys::ULONG = 0;
+
+        /// Reserve `size` bytes, rounded up to whole pages, none committed.
+        pub fn reserve(size: usize) -> Result<Region, u32> {
+            let mut base: *mut u8 = core::ptr::null_mut();
+            let mut given = size as sys::ULONGLONG;
+            // SAFETY: `base` and `given` are places for the address and
+            // the size the call writes.
+            let rc = unsafe { sys::WrpAllocMem((&raw mut base).cast(), &mut given, PAG_RW | Self::PLACE) };
+            if rc != 0 { return Err(rc); }
+            // What was given fits the address width it was given in.
+            Ok(Region { base, len: given as usize })
+        }
+
+        /// The bytes reserved.
+        #[allow(clippy::len_without_is_empty)] // never empty
+        pub fn len(&self) -> usize { self.len }
+
+        /// The address the region starts at.
+        pub fn as_ptr(&self) -> *const u8 { self.base }
+
+        /// The address of `range`'s first byte, when the range lies in the
+        /// region.
+        fn at(&self, range: &Range<usize>) -> Result<*mut u8, u32> {
+            if range.start > range.end || range.end > self.len { return Err(sys::ERROR_INVALID_ADDRESS); }
+            Ok(self.base.wrapping_add(range.start))
+        }
+
+        fn set(&mut self, range: Range<usize>, flag: sys::ULONG) -> Result<(), u32> {
+            let at = self.at(&range)?;
+            let mut size = range.len() as sys::ULONGLONG;
+            // SAFETY: the range lies in this region, and `&mut self` says
+            // no slice of it is held.
+            let rc = unsafe { sys::WrpSetMem(at.cast(), &mut size, flag) };
+            if rc == 0 { Ok(()) } else { Err(rc) }
+        }
+
+        /// Commit the pages `range` touches, readable, writable and zeroed.
+        /// `ERROR_ACCESS_DENIED` when one is committed already;
+        /// `ERROR_NOT_ENOUGH_MEMORY` when there is no memory for them.
+        pub fn commit(&mut self, range: Range<usize>) -> Result<(), u32> { self.set(range, PAG_RWC) }
+
+        /// Give the memory of the pages `range` touches back, whole pages
+        /// with what they hold; the addresses stay reserved.
+        /// `ERROR_ACCESS_DENIED` when one is not committed.
+        pub fn decommit(&mut self, range: Range<usize>) -> Result<(), u32> { self.set(range, sys::PAG_DECOMMIT) }
+
+        /// The run of pages in one state from the page holding `offset`:
+        /// its bytes, and whether it is committed.
+        pub fn query(&self, offset: usize) -> Result<(usize, bool), u32> {
+            if offset >= self.len { return Err(sys::ERROR_INVALID_ADDRESS); }
+            let mut size = (self.len - offset) as sys::ULONGLONG;
+            let mut flags: sys::ULONG = 0;
+            // SAFETY: the address lies in the region; `size` and `flags`
+            // are places the call reads and writes.
+            let rc = unsafe { sys::WrpQueryMem(self.base.wrapping_add(offset).cast(), &mut size, &mut flags) };
+            if rc == 0 { Ok((size as usize, flags & sys::PAG_COMMIT != 0)) } else { Err(rc) }
+        }
+
+        /// `range`'s address, when each of its pages is committed.
+        fn committed(&self, range: &Range<usize>) -> Result<*mut u8, u32> {
+            const PAGE: usize = 4096;
+            let at = self.at(range)?;
+            let mut offset = range.start / PAGE * PAGE;
+            while offset < range.end {
+                match self.query(offset)? {
+                    (run, true) if run > 0 => offset = offset.saturating_add(run),
+                    _ => return Err(sys::ERROR_ACCESS_DENIED),
+                }
+            }
+            Ok(at)
+        }
+
+        /// The bytes of `range`, committed whole (`ERROR_ACCESS_DENIED`
+        /// when a page of it is not).
+        pub fn bytes(&self, range: Range<usize>) -> Result<&[u8], u32> {
+            let at = self.committed(&range)?;
+            // SAFETY: the pages are committed, so readable and set (zeroed
+            // when committed); they change only through `&mut self`, which
+            // the slice's borrow keeps out.
+            Ok(unsafe { core::slice::from_raw_parts(at, range.len()) })
+        }
+
+        /// The bytes of `range` to write, as [`Region::bytes`].
+        pub fn bytes_mut(&mut self, range: Range<usize>) -> Result<&mut [u8], u32> {
+            let at = self.committed(&range)?;
+            // SAFETY: as in `bytes`; `&mut self` makes the slice the only
+            // one, and `commit` is the only way a page gets its access:
+            // writable.
+            Ok(unsafe { core::slice::from_raw_parts_mut(at, range.len()) })
+        }
+    }
+
+    impl Drop for Region {
+        fn drop(&mut self) {
+            // SAFETY: the region is this value's own, and no slice of it
+            // outlives the value.
+            let _ = unsafe { sys::DosFreeMem(self.base.cast()) };
+        }
     }
 }
 

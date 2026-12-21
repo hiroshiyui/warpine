@@ -3631,7 +3631,7 @@ fn test_rust_we_hello() {
     let Some(exe) = build_rust_we_sample("rust_we_hello") else { return };
     let (out, code) = run_sample(&exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(out.matches("ok   ").count(), 8, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 16, "{out}");
     assert!(out.contains("VIO from Rust on WE"), "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");

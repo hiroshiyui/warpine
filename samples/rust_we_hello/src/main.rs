@@ -65,6 +65,43 @@ fn thread_takes_a_pointer() -> bool {
     ran && doubled
 }
 
+/// `memory::Region` over 5 GB (`WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`):
+/// its size, its committed runs and its bytes past the first 4 GB.
+fn region_checks() {
+    use os2::memory::Region;
+    use os2::sys::{ERROR_ACCESS_DENIED, ERROR_INVALID_ADDRESS, ERROR_NOT_ENOUGH_MEMORY};
+    const GB: usize = 1 << 30;
+    const PAGE: usize = 4096;
+    const FAR: usize = 4 * GB + 3 * PAGE;
+    check(b"memory::alloc refuses 5 GB, not cut to 1 GB", os2::memory::alloc(5 * GB) == Err(ERROR_NOT_ENOUGH_MEMORY));
+    let Ok(mut region) = Region::reserve(5 * GB - 1) else {
+        check(b"memory::Region reserves 5 GB", false);
+        return;
+    };
+    check(b"memory::Region reserves 5 GB", region.len() == 5 * GB && region.query(0) == Ok((5 * GB, false)));
+    check(b"no bytes before they are committed", region.bytes(FAR..FAR + 1) == Err(ERROR_ACCESS_DENIED));
+    let committed = region.commit(FAR..FAR + 2 * PAGE);
+    check(b"pages past 4 GB committed, the runs around them told whole",
+        committed == Ok(()) && region.query(0) == Ok((FAR, false)) && region.query(FAR) == Ok((2 * PAGE, true)));
+    let across = FAR + PAGE - 2..FAR + PAGE + 2;
+    let wrote = region.bytes_mut(across.clone()).map(|b| {
+        let zeroed = b.iter().all(|&x| x == 0);
+        b.copy_from_slice(b"WE64");
+        zeroed
+    });
+    check(b"their bytes, zeroed, then written across two pages",
+        wrote == Ok(true) && region.bytes(across) == Ok(&b"WE64"[..]));
+    check(b"no bytes past the committed pages, nor past the region",
+        region.bytes(FAR..FAR + 2 * PAGE + 1) == Err(ERROR_ACCESS_DENIED)
+            && region.bytes_mut(5 * GB - 1..5 * GB + 1).is_err_and(|e| e == ERROR_INVALID_ADDRESS)
+            && region.commit(5 * GB..5 * GB + 1) == Err(ERROR_INVALID_ADDRESS));
+    check(b"decommitted, one run again",
+        region.decommit(FAR..FAR + 2 * PAGE) == Ok(()) && region.query(0) == Ok((5 * GB, false)));
+    // Freed when dropped: more than the area holds, one after another.
+    drop(region);
+    check(b"a dropped region's addresses are free again", (0..40).all(|_| Region::reserve(5 * GB).is_ok()));
+}
+
 /// Guest entry point, called by `warpine-os2-rt::_start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn os2_main() -> u32 {
@@ -84,6 +121,7 @@ pub extern "C" fn os2_main() -> u32 {
     check(b"VioWrtTTY", os2::vio::write_tty(b"VIO from Rust on WE\r\n") == 0);
     check(b"KbdGetStatus", os2::kbd::status().is_ok_and(|i| i.fsMask != 0));
     check(b"thread::create hands a thread a pointer, whole", thread_takes_a_pointer());
+    region_checks();
     let _ = os2::file::write_stdout(b"rust_we_hello: done\r\n");
     7
 }
