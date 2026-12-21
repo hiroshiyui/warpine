@@ -1210,6 +1210,11 @@ impl Loader {
             let tid = interrupt::current_vcpu().unwrap_or(0);
             if let Some(r) = self.accepted_files_message(tid, hwnd, msg, mp1) { return r; }
         }
+        // A drag's message a container's or value set's subclass hands on.
+        if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DRAGLEAVE | pm_drag::DM_DROP) {
+            let tid = interrupt::current_vcpu().unwrap_or(0);
+            if let Some(r) = self.forwarded_drag_message(tid, hwnd, msg, mp1, mp2) { return r; }
+        }
         // Collect window metadata (geometry, class, text, id, parent).
         let info = {
             let wm = self.shared.window_mgr.lock_or_recover();

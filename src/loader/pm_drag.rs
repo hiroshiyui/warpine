@@ -424,6 +424,10 @@ pub struct DragTable {
     /// The container the last `CN_DRAGOVER` / `CN_DRAGAFTER` went to and
     /// the target emphasis it draws if its owner answers `DOR_DROP`.
     pub cnr_pending: Option<(u32, super::pm_container::TargetEmph)>,
+    /// Whether the drag's message last sent to a window's own procedure
+    /// was a lazy drag's: what its built-in procedure, handed the message
+    /// by a subclass, tells the owner of a drop.
+    forwarded_lazy: bool,
     run: DragRun,
     /// Host files dropped on a window, waiting for its thread
     /// ([`Loader::host_drop_draginfo`]): OS/2 paths, whether each is a
@@ -1776,12 +1780,7 @@ impl Loader {
     /// `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO` in place of `CN_DROP`.
     pub(super) fn drag_step(&self, target: u32, msg: u32, pdinfo: u32, pos: (i32, i32), local: (i32, i32),
                             lazy: bool) -> Option<CallStep> {
-        let (pfn, class, owner_proc, owner, id) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            let w = wm.get_window(target)?;
-            let owner = wm.notify_target(target);
-            (w.pfn_wp, w.class_name.clone(), wm.get_window(owner).map_or(0, |o| o.pfn_wp), owner, w.id)
-        };
+        let pfn = self.shared.window_mgr.lock_or_recover().get_window(target)?.pfn_wp;
         let mp2 = if msg == DM_DRAGOVER { (pos.0 as u16 as u32) | ((pos.1 as u16 as u32) << 16) } else { 0 };
         // A palette's colour or wallpaper (ADR-0208), and a window of
         // DrgAcceptDroppedFiles: Warpine answers for them.
@@ -1793,8 +1792,24 @@ impl Loader {
             return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });
         }
         if pfn != 0 {
+            // A subclassed container's procedure that hands the message on
+            // asks the owner then (`forwarded_drag_message`).
+            self.shared.window_mgr.lock_or_recover().drag.forwarded_lazy = lazy;
             return Some(CallStep::send(pfn, target, msg, pdinfo, mp2));
         }
+        self.drag_owner_step(target, msg, pdinfo, local, lazy)
+    }
+
+    /// The call that asks the owner of container or value set `target`
+    /// about a drag's message `msg` at its own point `local`; `None` for
+    /// any other window, or one whose owner has no procedure.
+    fn drag_owner_step(&self, target: u32, msg: u32, pdinfo: u32, local: (i32, i32), lazy: bool) -> Option<CallStep> {
+        let (class, owner_proc, owner, id) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(target)?;
+            let owner = wm.notify_target(target);
+            (w.class_name.clone(), wm.get_window(owner).map_or(0, |o| o.pfn_wp), owner, w.id)
+        };
         if owner_proc == 0 || owner == target { return None; }
         if class == super::pm_valueset::CLASS_VALUESET {
             // A value set asks its owner (VN_*) with a VSDRAGINFO.
@@ -1834,6 +1849,30 @@ impl Loader {
             proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
             block, block_arg: 3, stop_on_true: false, window: owner, wide: None, raised: 0, qmsg: None, whole: None,
         })
+    }
+
+    /// `DM_DRAGOVER` (`mp2` the pointer's desktop point), `DM_DRAGLEAVE`
+    /// or `DM_DROP` (the point in the `DRAGINFO`) that reached the built-in
+    /// procedure of container or value set `hwnd`: a subclass handed it on,
+    /// or a program sent it. Its owner is asked, as for one that is not
+    /// subclassed, and the owner's answer is the message's (round
+    /// thirty-seven: a subclassed container took no drop). `None` for
+    /// another window or message.
+    pub(crate) fn forwarded_drag_message(&self, tid: u32, hwnd: u32, msg: u32, pdinfo: u32, mp2: u32) -> Option<ApiResult> {
+        let point = |x: u16, y: u16| (i32::from(x as i16), i32::from(y as i16));
+        let pos = match msg {
+            DM_DRAGOVER => point(mp2 as u16, (mp2 >> 16) as u16),
+            DM_DROP => point(self.guest_read::<u16>(pdinfo.wrapping_add(DI_X_DROP))?,
+                             self.guest_read::<u16>(pdinfo.wrapping_add(DI_Y_DROP))?),
+            DM_DRAGLEAVE => (0, 0),
+            _ => return None,
+        };
+        let (origin, lazy) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.window_origin(hwnd)?, wm.drag.forwarded_lazy)
+        };
+        let step = self.drag_owner_step(hwnd, msg, pdinfo, (pos.0 - origin.0, pos.1 - origin.1), lazy)?;
+        Some(ApiResult::CallChain(Box::new(CallChain::new(tid, vec![step], false, ChainThen::ReturnLast))))
     }
 
     /// The owner of container `hwnd` answered its last `CN_DRAGOVER` /
@@ -2638,6 +2677,37 @@ mod tests {
         let codes: Vec<(u32, u32, u32)> = calls.iter().map(|c| (c[0], c[1], c[2] >> 16)).collect();
         assert_eq!(codes, vec![(client, WM_CONTROL, CN_DRAGOVER), (client, WM_CONTROL, CN_DROP)]);
         assert_eq!((calls[0][4], calls[0][5]), (pd, 0), "CNRDRAGINFO: no record under the pointer");
+    }
+
+    /// A subclassed container is asked by the message, and the built-in
+    /// procedure the subclass hands it on to asks the owner, whose answer
+    /// is the message's.
+    #[test]
+    fn a_subclassed_container_asks_its_owner_when_handed_the_message() {
+        use super::super::pm_container::{CN_DRAGOVER, CN_DROP, CN_DROPNOTIFY};
+        const PROC: u32 = 0x0040_0000;
+        let l = Loader::new_mock();
+        let (_frame, client, cnr) = desk(&l);
+        l.shared.window_mgr.lock_or_recover().get_window_mut(cnr).unwrap().pfn_wp = PROC;
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(cnr).unwrap();
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        let pos = (ox + 20, oy + 20);
+        let at = (pos.0 as u16 as u32) | (pos.1 as u16 as u32) << 16;
+        for (msg, lazy, code) in [(DM_DRAGOVER, false, CN_DRAGOVER), (DM_DROP, false, CN_DROP), (DM_DROP, true, CN_DROPNOTIFY)] {
+            match l.drag_step(cnr, msg, pd, pos, (20, 20), lazy) {
+                Some(CallStep::Guest { proc_addr, args, .. }) => assert_eq!((proc_addr, args[0], args[1]), (PROC, cnr, msg)),
+                other => panic!("{other:?}"),
+            }
+            match l.dispatch_builtin_control(cnr, msg, pd, if msg == DM_DRAGOVER { at } else { 0 }) {
+                ApiResult::CallChain(c) => match &c.steps[0] {
+                    CallStep::Guest { args, .. } => assert_eq!((args[0], args[1], args[2] >> 16), (client, WM_CONTROL, code)),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(l.forwarded_drag_message(0, client, DM_DRAGOVER, pd, at).is_none(), "no container");
+        assert!(l.forwarded_drag_message(0, cnr, DM_DROP, 0xFFFF_FFF0, 0).is_none(), "no DRAGINFO to read a point from");
     }
 
     #[test]
