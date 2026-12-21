@@ -50,13 +50,16 @@ static void out(const char *s)
     DosWrite(1, (PVOID)s, strlen(s), &n);
 }
 
+/* One line in one write: the child writes to the same output, and a line
+ * written in pieces lets the other's text in between. */
 static void check(const char *what, int ok)
 {
+    char line[200] = "we_xproc_test: ";
     checks++;
     if (ok) passed++;
-    out("we_xproc_test: ");
-    out(what);
-    out(ok ? ": ok\r\n" : ": FAIL\r\n");
+    strncat(line, what, sizeof(line) - strlen(line) - sizeof(": FAIL\r\n"));
+    strcat(line, ok ? ": ok\r\n" : ": FAIL\r\n");
+    out(line);
 }
 
 static const char *arguments(void)
