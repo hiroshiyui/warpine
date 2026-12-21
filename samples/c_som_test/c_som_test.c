@@ -23,6 +23,11 @@
  * Last, TypeCodes (ADR-0128): sizes and alignments against this
  * compiler's own, parameters as an any, the Bounds exception, copies,
  * constants and TypeCode_print's text.
+ * The routines a program replaces (round thirty-seven, both widths):
+ * SOMOutCharRoutine, SOMError, SOMMalloc / SOMFree, SOMClassInitFuncName,
+ * SOMLoadModule / SOMDeleteModule with a module handle of the token's
+ * whole width, and a class that overrides somDumpSelfInt or, of the class
+ * manager, somLocateClassFile; what they give back lies in OBJ_ANY memory.
  * Each check is written as "c_som_test: <name>: ok" or "... FAIL", then
  * "c_som_test: done <passed>/<total>".
  */
@@ -227,6 +232,140 @@ static void kernel_checks( void )
     check( "somConstructClass: a built class is left alone", init_calls == 1 );
 }
 
+/* ---- The routines a program replaces -------------------------------- */
+#define MODULE_TOKEN ( sizeof( somToken ) > 4 ? (somToken)(size_t)0x1234567890ULL : (somToken)0x123456 )
+#define LOAD_MAJOR 2
+#define LOAD_MINOR 3
+
+static char *given;             /* memory anywhere, for what they give back */
+static int dump_calls, dump_ok;
+static SOMObject *dump_object;
+static int error_calls, error_ok, error_line;
+static size_t malloc_size;
+static void *freed;
+static int load_calls, load_ok, delete_calls, locate_calls, locate_ok;
+static somToken deleted;
+static SOMClassMgr *own_mgr;
+
+static void SOMLINK dump_int( SOMObject *somSelf, long level )
+{
+    dump_calls++;
+    dump_ok = somSelf == dump_object && level == 3;
+}
+
+static void SOMLINK catch_error( int code, zString file, int line )
+{
+    error_calls++;
+    error_ok = code > 20000 && code % 10 == 9 && file != 0 && strcmp( file, __FILE__ ) == 0 && line == error_line;
+}
+
+static void * SOMLINK own_malloc( size_t size ) { malloc_size = size; return( given + 0x100 ); }
+static void   SOMLINK own_free( void *p )       { freed = p; }
+
+static zString SOMLINK own_init_name( void )
+{
+    strcpy( given, "OwnInit" );
+    return( given );
+}
+
+/* Makes the class asked for, as its module's initialization would; the
+ * strings are read after the handle is written, which lies beside them. */
+static int SOMLINK own_load( zString className, zString fileName, zString functionName,
+                             long majorVersion, long minorVersion, somToken *modHandle )
+{
+    SOMClass *parent = SOMObjectClassData.classObject, *cls;
+    load_calls++;
+    *modHandle = MODULE_TOKEN;
+    load_ok = strcmp( className, "Located" ) == 0 && strcmp( fileName, "LOCATED.DLL" ) == 0
+              && strcmp( functionName, "OwnInit" ) == 0 && majorVersion == LOAD_MAJOR && minorVersion == LOAD_MINOR;
+    cls = _somNew( SOMClassClassData.classObject );
+    _somInitClass( cls, "Located", parent, 0, 0, LOAD_MAJOR, LOAD_MINOR );
+    _somClassReady( cls );
+    return( 0 );
+}
+
+static int SOMLINK own_delete( somToken modHandle ) { delete_calls++; deleted = modHandle; return( 0 ); }
+
+static zString SOMLINK own_locate( SOMClassMgr *somSelf, somId classId, long majorVersion, long minorVersion )
+{
+    locate_calls++;
+    locate_ok = somSelf == own_mgr && strcmp( *classId, "Located" ) == 0
+                && majorVersion == LOAD_MAJOR && minorVersion == LOAD_MINOR;
+    strcpy( given + 0x40, "LOCATED.DLL" );
+    return( given + 0x40 );
+}
+
+static void replaced_checks( void )
+{
+    somTD_SOMMalloc            *old_malloc = SOMMalloc;
+    somTD_SOMFree              *old_free = SOMFree;
+    somTD_SOMError             *old_error = SOMError;
+    somTD_SOMOutCharRoutine    *old_out = SOMOutCharRoutine;
+    somTD_SOMClassInitFuncName *old_name = SOMClassInitFuncName;
+    somTD_SOMLoadModule        *old_load = SOMLoadModule;
+    somTD_SOMDeleteModule      *old_delete = SOMDeleteModule;
+    SOMClass *object = SOMObjectClassData.classObject, *manager = SOMClassMgrClassData.classObject, *cls;
+    void     *p = 0;
+
+    if( DosAllocMem( &p, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY ) != 0 ) {
+        check( "DosAllocMem for the replaced routines", 0 );
+        return;
+    }
+    given = p;
+
+    cls = _somNew( SOMClassClassData.classObject );
+    _somInitClass( cls, "Dumper", object, 0, 0, 1, 0 );
+    _somOverrideSMethod( cls, somIdFromString( "somDumpSelfInt" ), (somMethodProc *)dump_int );
+    _somClassReady( cls );
+    dump_object = _somNew( cls );
+    printed[0] = '\0';
+    SOMOutCharRoutine = catch_char;
+    _somDumpSelf( dump_object, 3 );
+    SOMOutCharRoutine = old_out;
+    check( "SOMOutCharRoutine: the program's gets somDumpSelf's text",
+           strstr( printed, "An instance of class Dumper" ) != 0 );
+    check( "somDumpSelfInt: a class's own, with the object and the level", dump_calls == 1 && dump_ok );
+    printed[0] = '\0';
+    _somFree( dump_object );
+
+    SOMError = catch_error;
+    error_line = __LINE__ + 1;
+    SOM_Test( total < 0 );
+    SOMError = old_error;
+    check( "SOMError: the program's, with the code, the file and the line", error_calls == 1 && error_ok );
+
+    SOMMalloc = own_malloc;
+    SOMFree = own_free;
+    p = SOM_Resolve( cls, SOMClass, somAllocate )( cls, 48 );
+    SOM_Resolve( cls, SOMClass, somDeallocate )( cls, p );
+    SOMMalloc = old_malloc;
+    SOMFree = old_free;
+    check( "SOMMalloc: the program's, its block whole from somAllocate", p == given + 0x100 && malloc_size >= 48 );
+    check( "SOMFree: the program's, with that block", freed == p );
+
+    /* A class manager that finds the file itself, and the program's own
+     * way of loading and unloading it. */
+    cls = _somNew( SOMClassClassData.classObject );
+    _somInitClass( cls, "OwnMgr", manager, 0, 0, 1, 0 );
+    _somOverrideSMethod( cls, somIdFromString( "somLocateClassFile" ), (somMethodProc *)own_locate );
+    _somClassReady( cls );
+    own_mgr = (SOMClassMgr *)_somNew( cls );
+    SOMClassInitFuncName = own_init_name;
+    SOMLoadModule = own_load;
+    SOMDeleteModule = own_delete;
+    check( "SOMClassInitFuncName: the program's name", strcmp( _somGetInitFunction( SOMClassMgrObject ), "OwnInit" ) == 0 );
+    cls = _somFindClass( own_mgr, somIdFromString( "Located" ), LOAD_MAJOR, LOAD_MINOR );
+    check( "somLocateClassFile: a class manager's own is asked for the file", locate_calls == 1 && locate_ok );
+    check( "SOMLoadModule: the program's, with the names and versions beside its handle",
+           load_calls == 1 && load_ok && cls != 0 && strcmp( _somGetName( cls ), "Located" ) == 0 );
+    if( cls ) _somUnloadClassFile( SOMClassMgrObject, cls );
+    check( "SOMDeleteModule: the program's, with the module's handle whole", delete_calls == 1 && deleted == MODULE_TOKEN );
+    SOMClassInitFuncName = old_name;
+    SOMLoadModule = old_load;
+    SOMDeleteModule = old_delete;
+    DosFreeMem( given );
+}
+
 #define ONE( p ) ( one[0] = (p), one )
 #define TWO( p, q ) ( two[0] = (p), two[1] = (q), two )
 
@@ -241,6 +380,8 @@ int main( void )
     check( "SOMClassClassData", strcmp( _somGetClassName( SOMClassClassData.classObject ), "SOMClass" ) == 0 );
     check( "SOM_TraceLevel", SOM_TraceLevel == 0 );
     kernel_checks();
+    /* Before any somSetOutChar, which gives this thread its own routine. */
+    replaced_checks();
 
     Base   = make( "Base", ONE( object ), 1, (somMethodProc *)baseInit, (somMethodProc *)baseDestruct );
     Left   = make( "Left", ONE( Base ), 1, (somMethodProc *)leftInit, (somMethodProc *)leftDestruct );

@@ -284,15 +284,24 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          "som_idl_test/main.c", "somApply: its result's place, method data and arguments anywhere"),
     made("a class library's SOMInitModule", ("som.rs", "fn som_module_steps"), "the versions and the class's name",
          DLL, "its SOMInitModule got the version and the class name"),
-    shared("SOM's output routine, a replaced SOMError and somDumpSelfInt", ("som.rs", "fn som_raise"),
-           "a character; an error's code, file name and line; an object and a level",
-           "values, and the program's own pointers raised by each call's mask; no WE sample replaces them"),
-    shared("replaced memory routines and a class's init-function name", ("som.rs", "fn som_text_steps"),
-           "a size or a block; the result a pointer",
-           "the result comes back whole through ChainThen::ReturnLast, as a SOM method's does; no WE sample replaces them"),
-    shared("a replaced SOMLoadModule and SOMDeleteModule, and the class manager's methods a program overrides",
-           ("som.rs", "fn som_module_steps"), "class and file names, versions, a module handle",
-           "the program's own strings raised by each call's mask, as SOMInitModule's; no WE sample overrides them"),
+    made("SOM's output routine", ("som.rs", "fn som_output"), "a character",
+         "c_som_test/c_som_test.c", "SOMOutCharRoutine: the program's gets somDumpSelf's text"),
+    made("somDumpSelfInt", ("som.rs", "TOKEN_SOM_DUMP_SELF_INT"), "the object whole, a level",
+         "c_som_test/c_som_test.c", "somDumpSelfInt: a class's own, with the object and the level"),
+    made("a replaced SOMError", ("som.rs", "fn som_raise"), "the error's code, the file name whole, the line",
+         "c_som_test/c_som_test.c", "SOMError: the program's, with the code, the file and the line"),
+    made("replaced memory routines", ("som.rs", "SOM_VAR_MALLOC"), "a size, the block whole back; a block whole",
+         "c_som_test/c_som_test.c", "SOMMalloc: the program's, its block whole from somAllocate"),
+    made("a class's init-function name", ("som.rs", "SOM_VAR_CLASS_INIT_FUNC_NAME"), "nothing; the result a string",
+         "c_som_test/c_som_test.c", "SOMClassInitFuncName: the program's name"),
+    made("a replaced SOMLoadModule", ("som.rs", "fn som_load_class"),
+         "three strings, the versions, the place of a somToken (8 bytes)",
+         "c_som_test/c_som_test.c", "SOMLoadModule: the program's, with the names and versions beside its handle"),
+    made("a replaced SOMDeleteModule", ("som.rs", "SOM_VAR_DELETE_MODULE"), "the module's token whole",
+         "c_som_test/c_som_test.c", "SOMDeleteModule: the program's, with the module's handle whole"),
+    made("the class manager's methods a program overrides", ("som.rs", "fn som_find_via_methods"),
+         "the manager and the id whole, the versions; the result a string",
+         "c_som_test/c_som_test.c", "somLocateClassFile: a class manager's own is asked for the file"),
     shared("the Interface Repository's classes", ("som.rs", "lookup_modifier"), "the repository, an environment, an id and a modifier, whole",
            "guest classes built by somidl, called as any SOM method; som_ir_test's WE build runs them"),
 ];
@@ -542,8 +551,8 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 67);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 12);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 75);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 10);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 4);
     }
