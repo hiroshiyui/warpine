@@ -326,7 +326,7 @@ Kept in their languages:
 
 ## Blockers
 
-Each waits on a permissive public source; where none turns up and the original cannot be rebuilt, a design of Warpine's own may close it, agreed first and recorded in an ADR naming the compatibility given up. Most valuable: the SOM ordinals, then the DIVE / PGL export lists (the IPF format has a route now, ADR-0132).
+Each waits on a permissive public source; where none turns up and the original cannot be rebuilt, a design of Warpine's own may close it, agreed first and recorded in an ADR naming the compatibility given up. ADR-0218 (proposed) sorts every 🚧 item into given up, Warpine's own design, or still waiting; once it is accepted, only the waiting ones stay here. Most valuable of those: the DIVE / PGL export lists (the IPF format has a route now, ADR-0132).
 
 - **Unpublished formats**: binary OS/2 INI, `ERRINFO`, TCP/IP's `socks.env` / `socks.cfg`.
 - **Missing export lists**: Open32 (PMWINX), dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
