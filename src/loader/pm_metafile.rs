@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::metafile_codec::Picture;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{DeviceContext, WindowManager};
@@ -362,8 +363,9 @@ impl super::Loader {
     }
 
     /// GpiQueryMetaFileBits: `length` bytes of the stored form from
-    /// `offset` into `buffer`; both must lie within it.
-    pub(super) fn gpi_query_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
+    /// `offset` into `buffer`; both must lie within it. The buffer is
+    /// written where the program has it, however long (round thirty-six).
+    pub(super) fn gpi_query_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: GuestPtr) -> u32 {
         let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
         let bytes = match self.stored_metafile(hmf, false) {
             Ok(bytes) => bytes,
@@ -371,7 +373,7 @@ impl super::Loader {
         };
         let Some(rest) = bytes.get(offset as usize..) else { return fail(PMERR_INV_METAFILE_OFFSET) };
         let Some(part) = rest.get(..length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
-        if self.guest_write_bytes(buffer, part).is_none() { return fail(PMERR_INV_METAFILE_LENGTH); }
+        if self.write_bytes_at(buffer, part).is_none() { return fail(PMERR_INV_METAFILE_LENGTH); }
         GPI_OK
     }
 
@@ -380,8 +382,9 @@ impl super::Loader {
     /// kept as written from the first call on (a transfer in parts),
     /// bounded per metafile and per process; whenever they are a whole
     /// metafile from their start, they become the picture and the
-    /// description, and until then the picture stays.
-    pub(super) fn gpi_set_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: u32) -> u32 {
+    /// description, and until then the picture stays. The buffer is read
+    /// where the program has it (round thirty-six).
+    pub(super) fn gpi_set_metafile_bits(&self, tid: u32, hmf: u32, offset: u32, length: u32, buffer: GuestPtr) -> u32 {
         use super::metafile_codec::{decode, stored_len, MAX_STORED_LEN};
         let fail = |error: u32| { self.pm_error(tid, error); GPI_ERROR };
         if offset as usize > MAX_STORED_LEN { return fail(PMERR_INV_METAFILE_OFFSET); }
@@ -392,7 +395,7 @@ impl super::Loader {
             Ok(bits) => bits,
             Err(error) => return fail(error),
         };
-        let Some(given) = self.guest_read_bytes(buffer, length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
+        let Some(given) = self.read_bytes_at(buffer, length as usize) else { return fail(PMERR_INV_METAFILE_LENGTH) };
         if bits.len() < end { bits.resize(end, 0); }
         bits[offset as usize..end].copy_from_slice(&given);
         // Decoded after the lock: a picture's inflate takes its time. What
@@ -656,6 +659,34 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round thirty-six: a WE program's metafile bits go where it has
+    /// them, past the 1 MB a copy below 4 GB may take: set and read back
+    /// in 1.5 MB, both buffers in the reservation area.
+    #[test]
+    fn metafile_bits_longer_than_a_copy_lie_in_the_area() {
+        use crate::loader::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        const LEN: usize = 0x18_0000;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(2 * LEN as u64, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let bits: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
+        l.write_bytes_at(GuestPtr::wide(at), &bits).unwrap();
+        let hmf = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let page = new_page(&mut wm).expect("a page");
+            wm.metafiles.add(Metafile::new(page, String::new()))
+        };
+        assert!(LEN > super::super::guest_ptr::THROUGH_LOW_MAX as usize);
+        assert_eq!(l.gpi_set_metafile_bits(1, hmf, 0, LEN as u32, GuestPtr::wide(at)), GPI_OK);
+        let back = GuestPtr::wide(at + LEN as u64);
+        assert_eq!(l.gpi_query_metafile_bits(1, hmf, 0, LEN as u32, back), GPI_OK);
+        assert_eq!(l.read_bytes_at(back, LEN).unwrap(), bits);
+        // Past the memory: the call fails, as for a buffer that is none.
+        assert_eq!(l.gpi_query_metafile_bits(1, hmf, 0, LEN as u32, GuestPtr::wide(at + LEN as u64 + 0x1000)), GPI_ERROR);
+    }
 
     /// Code review 2026-12-19: a description is cut between characters.
     #[test]

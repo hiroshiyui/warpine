@@ -1100,7 +1100,7 @@ impl super::Loader {
             }
             465 => {
                 // GpiQueryMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbData) → BOOL
-                ApiResult::Normal(self.gpi_query_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16)))
+                ApiResult::Normal(self.gpi_query_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16))))
             }
             466 => {
                 // GpiQueryMetaFileLength(HMF hmf) → LONG
@@ -1112,7 +1112,7 @@ impl super::Loader {
             }
             536 => {
                 // GpiSetMetaFileBits(HMF hmf, LONG lOffset, LONG lLength, PBYTE pbBuffer) → BOOL
-                ApiResult::Normal(self.gpi_set_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), read_stack(16)))
+                ApiResult::Normal(self.gpi_set_metafile_bits(vcpu_id, read_stack(4), read_stack(8), read_stack(12), super::we_exec::pointer(3, read_stack(16))))
             }
             604 => {
                 // DevCloseDC(HDC hdc) → HMF

@@ -213,7 +213,6 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiQueryDeviceBitmapFormats", &[w(2, Count { arg: 1, unit: LONG })]),
     ("PMGPI", "GpiQueryFontMetrics", &[w(2, CountMax { arg: 1, unit: 1, max: FONTMETRICS })]),
     ("PMGPI", "GpiQueryGraphicsField", &[w(1, Bytes(RECTL))]),
-    ("PMGPI", "GpiQueryMetaFileBits", &[w(3, Count { arg: 2, unit: 1 })]),
     ("PMGPI", "GpiQueryModelTransformMatrix", &[w(2, CountMax { arg: 1, unit: LONG, max: MATRIXLF })]),
     ("PMGPI", "GpiQueryPS", &[w(1, Bytes(SIZEL))]),
     ("PMGPI", "GpiQueryPageViewport", &[w(1, Bytes(RECTL))]),
@@ -234,7 +233,6 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiSetClipRegion", &[w(2, Bytes(LONG))]),
     ("PMGPI", "GpiSetDefaultViewMatrix", &[r(2, CountMax { arg: 1, unit: LONG, max: MATRIXLF })]),
     ("PMGPI", "GpiSetGraphicsField", &[r(1, Bytes(RECTL))]),
-    ("PMGPI", "GpiSetMetaFileBits", &[r(3, Count { arg: 2, unit: 1 })]),
     ("PMGPI", "GpiSetModelTransformMatrix", &[r(2, CountMax { arg: 1, unit: LONG, max: MATRIXLF })]),
     ("PMGPI", "GpiSetPS", &[r(1, Bytes(SIZEL))]),
     ("PMGPI", "GpiSetPageViewport", &[r(1, Bytes(RECTL))]),
@@ -437,10 +435,12 @@ pub(crate) fn registry_whole(module: &str, name: &str) -> u16 {
 }
 
 /// PMGPI's pointers its handlers take where they are, as PMWIN's of
-/// `we_pm.rs`'s `PM_WHOLE` (`we_exec::pointer`): a bitmap's bits, which
-/// may be longer than a copy may be.
+/// `we_pm.rs`'s `PM_WHOLE` (`we_exec::pointer`): a bitmap's bits and a
+/// metafile's (round thirty-six), which may be longer than a copy may be.
 pub(crate) const WHOLE: &[(&str, u16)] = &[
     ("GpiCreateBitmap", 0b01000),
+    ("GpiQueryMetaFileBits", 0b01000),
+    ("GpiSetMetaFileBits", 0b01000),
     ("GpiQueryBitmapBits", 0b01000),
     ("GpiSetBitmapBits", 0b01000),
     ("GpiDrawBits", 0b00010),
