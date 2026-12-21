@@ -387,6 +387,25 @@ pub(crate) fn pointer_mask(module: &str, name: &str) -> u8 {
     WE_CALLS.iter().find(|c| c.module == module && c.name == name).map_or(0, |c| (c.pointers & 0xFF) as u8)
 }
 
+/// What keeps the stand-ins a registry call makes (round thirty-six).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallKeeper {
+    /// The window that is this argument.
+    Arg(usize),
+    /// The window the call returns, which it created.
+    Created,
+}
+
+/// The registry calls whose stand-ins have a keeper: a help table is
+/// the help instance's, a help instance's `HELPINIT` the instance's.
+/// The built-in classes' window procedure ([`LOWERED_MPARAM_CALLS`])
+/// keeps them in its window, its first argument. Every other call's are
+/// kept until their memory is freed (`we_alias::Keeper::Memory`).
+pub(crate) const CALL_KEEPERS: &[(&str, &str, CallKeeper)] = &[
+    ("HELPMGR", "WinCreateHelpTable", CallKeeper::Arg(0)),
+    ("HELPMGR", "WinCreateHelpInstance", CallKeeper::Created),
+];
+
 /// Registry calls whose MPARAMs are lowered as a built-in window's
 /// handling lowers them (`Loader::builtin_mparam`), not refused past 32
 /// bits: the built-in classes' window procedure, which a WE subclass
@@ -960,9 +979,12 @@ impl super::Loader {
     /// a parameter the window keeps as a value for the program
     /// ([`Self::value_mparams`], ADR-0214) is not lowered, not followed
     /// and never refused; the handler gets its low half and takes it
-    /// whole with [`message_value`].
+    /// whole with [`message_value`]. A stand-in the handling makes or
+    /// finds again is kept by `hwnd`, released when it is destroyed
+    /// (`we_alias::Keeper`, round thirty-six).
     pub(crate) fn with_builtin_message<R>(&self, hwnd: u32, msg: u32, mp1: u64, mp2: u64, f: impl FnOnce(u32, u32) -> R) -> Option<R> {
-        self.with_builtin_values(mp1, mp2, self.value_mparams(hwnd, msg, mp1, mp2), f)
+        let kept = |a, b| super::we_alias::with_keeper(super::we_alias::Keeper::Window(hwnd), || f(a, b));
+        self.with_builtin_values(mp1, mp2, self.value_mparams(hwnd, msg, mp1, mp2), kept)
     }
 
     /// Which of a message's parameters (bit 0: `mp1`, bit 1: `mp2`) the
@@ -1425,10 +1447,28 @@ impl super::Loader {
         }
     }
 
+    /// A registry call that is no native one, with these arguments
+    /// ([`Self::we_registry_args`]), the stand-ins it makes kept by what
+    /// [`CALL_KEEPERS`] says (round thirty-six).
+    fn we_registry_from(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry, call: &'static WeCall,
+                        registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>) -> ApiResult {
+        use super::we_alias::{with_keeper, Keeper};
+        let builtin_proc = LOWERED_MPARAM_CALLS.contains(&(entry.module, entry.name));
+        let keeper = CALL_KEEPERS.iter().find(|c| (c.0, c.1) == (entry.module, entry.name)).map(|c| c.2)
+            .or(builtin_proc.then_some(CallKeeper::Arg(0)));
+        match keeper {
+            Some(CallKeeper::Arg(k)) => with_keeper(Keeper::Window(registers[k] as u32),
+                                                    || self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack)),
+            Some(CallKeeper::Created) => self.with_created_keeper(|| self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
+                                                                  |r| match r { ApiResult::Normal(h) => Keeper::Window(*h), _ => Keeper::Memory }),
+            None => self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
+        }
+    }
+
     /// A registry call that is no native one, with these arguments:
     /// its pointers below 4 GB or in the pool's window, lowered; its
     /// converted structures narrowed; its pointers' places raised.
-    fn we_registry_from(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry, call: &'static WeCall,
+    fn we_registry_args(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, entry: &api_registry::ApiEntry, call: &'static WeCall,
                         mut registers: [u64; REGISTER_ARGS], stack: &dyn Fn(usize) -> Option<u64>) -> ApiResult {
         // The built-in classes' window procedure takes its MPARAMs
         // as a built-in window's handling does: a pointer into the

@@ -329,6 +329,8 @@ impl super::Loader {
         }
         wm.destroy_window(hwnd_help);
         wm.help.forget_windows(&[hwnd_help]);
+        drop(wm);
+        self.release_kept_by_destroyed();
         1
     }
 
@@ -771,7 +773,12 @@ impl super::Loader {
 
     /// The entries of instance `help`'s tables, in their order, each with
     /// the module its resource subtables are in.
+    /// Stand-ins made for their pointers are kept by the instance.
     fn help_items(&self, help: u32) -> Vec<(HelpItem, u32)> {
+        super::we_alias::with_keeper(super::we_alias::Keeper::Window(help), || self.help_items_of(help))
+    }
+
+    fn help_items_of(&self, help: u32) -> Vec<(HelpItem, u32)> {
         let tables = self.shared.window_mgr.lock_or_recover().help.instance(help).map(|i| i.tables.clone()).unwrap_or_default();
         let mut out = Vec::new();
         for t in tables {

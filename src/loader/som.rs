@@ -3446,8 +3446,13 @@ impl Loader {
     }
 
     /// `somFree`'s chain called `somUninit`: the object's memory goes.
+    /// The stand-ins of an object in the reservation area go with it
+    /// (round thirty-six).
     pub(crate) fn som_free_done(&self, obj: u32) -> u32 {
-        if self.som_forget_object(obj) { self.som_free_mem(obj); }
+        if self.som_forget_object(obj) {
+            self.som_free_mem(obj);
+            self.release_object_stand_ins(obj);
+        }
         0
     }
 

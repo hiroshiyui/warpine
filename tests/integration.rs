@@ -4444,10 +4444,12 @@ fn we_cnr_test_from_gcc_and_clang() {
             for line in ["CM_SETCNRINFO and CM_INSERTRECORD with their structures past 4 GB",
                          "CM_SEARCHSTRING with its SEARCHSTRING past 4 GB",
                          "CM_QUERYRECORDRECT and CM_QUERYRECORDFROMRECT with their structures past 4 GB",
-                         "CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB"] {
+                         "CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB",
+                         // Stand-ins released with their containers (round thirty-six).
+                         "70000 titles past 4 GB on containers made and destroyed: none refused"] {
                 assert!(out.contains(&format!("we_cnr_test: {line}: ok")), "{compiler}: {line}\n{out}");
             }
-            "we_cnr_test: done 27/27"
+            "we_cnr_test: done 28/28"
         };
         assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");

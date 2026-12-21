@@ -265,6 +265,52 @@ static void area_checks(HWND client)
     WinDestroyWindow(c2);
 }
 
+/* Round thirty-six: a title a container keeps is a stand-in, kept by
+ * the container and released when it is destroyed. More titles than the
+ * table of stand-ins has (65536), all in one object of the area that
+ * lives on, set on containers made and destroyed one after another:
+ * none is refused. */
+#define KEEPER_CONTAINERS 70
+#define TITLES_EACH 1000
+
+static void keeper_checks(HWND client)
+{
+    char *f = NULL;
+    PCNRINFO ci;
+    CNRINFO back;
+    HWND c = NULLHANDLE;
+    int i, j, ok = 1;
+
+    if (DosAllocMem((PPVOID)&f, 0x100000, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR
+        || (ULONG_PTR)f < 0x8000000000UL) {
+        say("we_cnr_test: skipped: no reservation area\n");
+        return;
+    }
+    ci = (PCNRINFO)f;
+    for (i = 0; i < KEEPER_CONTAINERS && ok; i++) {
+        c = WinCreateWindow(client, WC_CONTAINER, "", 0, 0, 0, 100, 100,
+                            NULLHANDLE, HWND_TOP, CNR_ID + 2, NULL, NULL);
+        if (!c) { ok = 0; break; }
+        for (j = 0; j < TITLES_EACH && ok; j++) {
+            char *title = f + 0x1000 + ((ULONG)i * TITLES_EACH + j) * 8;
+            title[0] = 'T';
+            title[1] = 0;
+            memset(ci, 0, sizeof *ci);
+            ci->cb = sizeof *ci;
+            ci->pszCnrTitle = (PSZ)title;
+            ok = WinSendMsg(c, CM_SETCNRINFO, MPFROMP(ci), MPFROMLONG(CMA_CNRTITLE)) != 0;
+        }
+        if (ok && i == KEEPER_CONTAINERS - 1) {
+            memset(&back, 0, sizeof back);
+            ok = LONGFROMMR(WinSendMsg(c, CM_QUERYCNRINFO, MPFROMP(&back), MPFROMSHORT(sizeof back))) != 0
+                 && back.pszCnrTitle == (PSZ)(f + 0x1000 + ((ULONG)i * TITLES_EACH + TITLES_EACH - 1) * 8);
+        }
+        WinDestroyWindow(c);
+    }
+    check("70000 titles past 4 GB on containers made and destroyed: none refused", ok);
+    DosFreeMem(f);
+}
+
 int main(void)
 {
     HAB hab = WinInitialize(0);
@@ -363,6 +409,7 @@ int main(void)
           && (PFIELDINFO)WinSendMsg(cnr, CM_QUERYDETAILFIELDINFO, 0, MPFROMSHORT(CMA_FIRST)) == fi);
 
     area_checks(client);
+    keeper_checks(client);
     WinPostMsg(client, WM_STEP2, 0, 0);
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
     WinDestroyWindow(frame);

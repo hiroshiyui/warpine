@@ -1617,6 +1617,12 @@ impl Loader {
         self.ptr_word_at(self.alias_ptr(at), 0)
     }
 
+    /// [`Self::read_gptr`] for a pointer followed now and not kept: where
+    /// the program has it, no stand-in made (round thirty-six).
+    fn read_gptr_now(&self, at: u32) -> Option<super::guest_ptr::GuestPtr> {
+        self.ptr_at(self.alias_ptr(at), 0)
+    }
+
     /// Write pointer `v` at `at` of the container's own memory, at the
     /// program's width (raised for a WE program).
     fn write_gptr(&self, at: u32, v: u32) {
@@ -1718,8 +1724,8 @@ impl Loader {
             rows.iter().zip(&tree).map(|(&(r, _), &(_, kids))| {
                 if !kids { return None; }
                 let open = self.rec_attr(r) & CRA_EXPANDED != 0;
-                let desc = if mini { 0 } else { self.read_gptr(r.wrapping_add(self.rc(RC_PTREEITEMDESC))).unwrap_or(0) };
-                let rd = |o: u32| if desc == 0 { 0 } else { self.u32_at(self.alias_ptr(desc), u64::from(o)).unwrap_or(0) };
+                let desc = if mini { None } else { self.read_gptr_now(r.wrapping_add(self.rc(RC_PTREEITEMDESC))).filter(|p| !p.is_null()) };
+                let rd = |o: u32| desc.and_then(|d| self.u32_at(d, u64::from(o))).unwrap_or(0);
                 // TREEITEMDESC: hbmExpanded, hbmCollapsed, hptrExpanded, hptrCollapsed.
                 let (bm, ptr) = if open { (rd(0), rd(8)) } else { (rd(4), rd(12)) };
                 let (cbm, cptr) = if open { (info.tree_bitmaps.0, info.tree_icons.0) } else { (info.tree_bitmaps.1, info.tree_icons.1) };
@@ -1746,10 +1752,18 @@ impl Loader {
         self.string_cp_at(self.alias_ptr(ptr), self.window_codepage(hwnd))
     }
 
+    /// The text the pointer kept at `at` names, read now: no stand-in is
+    /// made for a pointer only followed (round thirty-six).
+    fn cnr_text_in(&self, hwnd: u32, at: u32) -> String {
+        match self.read_gptr_now(at) {
+            Some(p) if !p.is_null() => self.string_cp_at(p, self.window_codepage(hwnd)),
+            _ => String::new(),
+        }
+    }
+
     /// The text record `rec` shows in `view`.
     fn record_text(&self, hwnd: u32, rec: u32, view: View, mini: bool) -> String {
-        let p = self.read_gptr(rec.wrapping_add(self.rc(text_offset(view, mini)))).unwrap_or(0);
-        self.cnr_text(hwnd, p)
+        self.cnr_text_in(hwnd, rec.wrapping_add(self.rc(text_offset(view, mini))))
     }
 
     /// The text of field info `fi` (with flags `fl_data`) for record `rec`
@@ -1764,7 +1778,7 @@ impl Loader {
         let at = rec.wrapping_add(off);
         let loc = &self.shared.locale();
         if fl_data & CFA_STRING != 0 {
-            self.cnr_text(hwnd, self.read_gptr(at).unwrap_or(0))
+            self.cnr_text_in(hwnd, at)
         } else if fl_data & CFA_ULONG != 0 {
             self.guest_read::<u32>(at).map_or(String::new(), |v| v.to_string())
         } else if fl_data & CFA_DATE != 0 {
@@ -1792,7 +1806,7 @@ impl Loader {
             // cxWidth is the guest's ULONG: bounded before it is signed.
             let w = if width != 0 { width.min(super::constants::MAX_WINDOW_COORD as u32) as i32 } else {
                 let title = if fl_title & CFA_BITMAPORICON == 0 {
-                    self.cnr_text(hwnd, self.read_gptr(fi.wrapping_add(self.fio(FI_TITLE))).unwrap_or(0))
+                    self.cnr_text_in(hwnd, fi.wrapping_add(self.fio(FI_TITLE)))
                 } else { String::new() };
                 let mut w = crate::gui::font::text_width(&title, font);
                 for &(r, size) in &snap.rows {
@@ -1991,7 +2005,10 @@ impl Loader {
     }
 
     /// Give the arenas of destroyed containers back to the memory manager.
+    /// The stand-ins only destroyed windows kept go too (round
+    /// thirty-six).
     pub(crate) fn free_pending_guest_blocks(&self) {
+        self.release_kept_by_destroyed();
         let blocks = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().pending_guest_frees);
         if blocks.is_empty() { return; }
         let mut mm = self.shared.mem_mgr.lock_or_recover();
@@ -2631,8 +2648,7 @@ impl Loader {
     fn cnr_open_edit(&self, hwnd: u32, style: u32, rec: u32, fi: u32, want_id: u32) -> bool {
         self.cnr_close_edit(hwnd, true);
         let Some((ppsz, id, (x, y, w, h))) = self.edit_target(hwnd, style, rec, fi, want_id) else { return false };
-        let ptr = self.read_gptr(ppsz).unwrap_or(0);
-        let text = self.cnr_text(hwnd, ptr);
+        let text = self.cnr_text_in(hwnd, ppsz);
         let mle = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some((cnr_w, hmq)) = wm.get_window(hwnd).map(|c| (c.cx, c.hmq)) else { return false };
@@ -3667,7 +3683,7 @@ impl Loader {
                 let (cl, cr) = (x + c.x, x + c.x + c.w - 1);
                 let Some((vl, vr)) = in_pane(c, cl, cr + 1) else { continue };
                 let title = if c.fl_title & CFA_BITMAPORICON == 0 {
-                    self.cnr_text(hwnd, self.read_gptr(c.fi.wrapping_add(self.fio(FI_TITLE))).unwrap_or(0))
+                    self.cnr_text_in(hwnd, c.fi.wrapping_add(self.fio(FI_TITLE)))
                 } else { String::new() };
                 let cp = p.clone_clipped((vl, b, (vr.min(cr) - vl + 1).max(0), hd.3));
                 cp.text(aligned(cl, cr, crate::gui::font::text_width(&title, font), c.fl_title), b + 1 + ROW_PAD, &title, fg);
@@ -4507,6 +4523,54 @@ mod tests {
                 OwnerCallKind::ContainerEdit { code, block } => Some((u32::from(code), block)),
                 _ => None,
             }).collect()
+        }
+    }
+
+    /// Round thirty-six: a record's text is read where the program has
+    /// it, with no stand-in; a title the container keeps is its stand-in,
+    /// kept by the container and released when it is destroyed, the
+    /// memory staying the program's. Container after container: none is
+    /// left behind.
+    #[test]
+    fn a_containers_stand_ins_go_with_it() {
+        use crate::loader::guest_ptr::GuestPtr;
+        let f = fixture(0);
+        let l = &f.loader;
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let put = |at: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(at), bytes).unwrap();
+        let made = || l.shared.we_aliases.lock_or_recover().made();
+        // A record's text in the area: drawn, no stand-in made.
+        let rec = f.send(CM_ALLOCRECORD, 8, 1);
+        put(far + 0x8000, b"alpha\0");
+        l.guest_write::<u64>(rec + 56, far + 0x8000).unwrap();
+        assert_eq!(l.record_text(f.cnr, rec, View::Text, false), "alpha");
+        assert_eq!(made(), 0, "followed, not kept");
+        let client = l.shared.window_mgr.lock_or_recover().get_window(f.cnr).unwrap().parent;
+        for i in 0..4u64 {
+            let cnr = {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                let h = wm.create_window(CLASS_CONTAINER.into(), client, f.hmq);
+                wm.build_container(h);
+                h
+            };
+            // A CNRINFO with its title, both in the area (pszCnrTitle at 28).
+            let (info, title) = (far + 0x100 * i, far + 0x4000 + 0x100 * i);
+            put(title, format!("title {i}\0").as_bytes());
+            put(info, &[0; 108]);
+            put(info + 28, &title.to_le_bytes());
+            let set = l.with_builtin_message(cnr, CM_SETCNRINFO, info, u64::from(CMA_CNRTITLE),
+                                             |a, b| l.dispatch_builtin_control(cnr, CM_SETCNRINFO, a, b));
+            assert!(matches!(set, Some(ApiResult::Normal(1))));
+            let kept = l.with_cnr(cnr, |c, _| c.info.title).unwrap();
+            assert_eq!(l.alias_address(kept), Some(title), "kept as its stand-in");
+            assert!(made() >= 1);
+            l.shared.window_mgr.lock_or_recover().destroy_window(cnr);
+            l.free_pending_guest_blocks();
+            assert_eq!((made(), l.alias_address(kept)), (0, None), "container {i}: released with it");
+            assert_eq!(l.string_at(GuestPtr::wide(title)), format!("title {i}"), "the memory is the program's still");
         }
     }
 

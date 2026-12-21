@@ -18,7 +18,20 @@
 //! twenty-nine), and a word still holding one names no memory, as a
 //! pointer into freed memory does. Their steps are given out again only
 //! once the table has no step left that was never used.
+//!
+//! A stand-in also lives no longer than what keeps it (round
+//! thirty-six): each run notes its keepers ([`Keeper`]), the one current
+//! on its thread when it was made or found again. A message to a
+//! built-in window makes that window the keeper (`with_builtin_message`),
+//! a call that creates its keeper (`WinCreateHelpInstance`) makes the
+//! window it returns one, and a run whose last keeper goes is released
+//! as freed memory's are: a window destroyed (`release_kept_by`), a SOM
+//! object freed (`release_object`). A stand-in made with no keeper known
+//! ([`Keeper::Memory`]: SOM's and the bus's arguments, a standard
+//! dialog's structure) stays until its memory is freed, as before.
+//! Unverified, Warpine's own design.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use super::guest_ptr::{GuestPtr, NO_MEMORY};
@@ -36,6 +49,40 @@ pub(crate) const ALIAS_MAX: usize = 0x1_0000;
 const ALIAS_END: u32 = ALIAS_BASE + ALIAS_STEP * ALIAS_MAX as u32;
 const _: () = assert!(ALIAS_BASE > NO_MEMORY && ALIAS_END <= 0xFFFF_0000);
 
+/// What keeps a stand-in: as long as one of a run's keepers is there,
+/// the run stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Keeper {
+    /// No keeper known: the run stays until its memory is freed.
+    Memory,
+    /// A window (a built-in control, a help instance): released when it
+    /// is destroyed.
+    Window(u32),
+    /// A call that creates its keeper, while it runs: handed to what it
+    /// created when it returns (`Aliases::hand_over`).
+    Call(u64),
+}
+
+thread_local! {
+    /// The keeper of the stand-ins this thread makes now.
+    static KEEPER: Cell<Keeper> = const { Cell::new(Keeper::Memory) };
+}
+
+/// Run `f` with `k` as the keeper of the stand-ins it makes or finds
+/// again; the keeper before comes back after, also when `f` unwinds.
+pub(crate) fn with_keeper<R>(k: Keeper, f: impl FnOnce() -> R) -> R {
+    struct Restore(Keeper);
+    impl Drop for Restore {
+        fn drop(&mut self) { KEEPER.with(|c| c.set(self.0)); }
+    }
+    let _restore = Restore(KEEPER.with(|c| c.replace(k)));
+    f()
+}
+
+fn current_keeper() -> Keeper {
+    KEEPER.with(Cell::get)
+}
+
 /// A process's aliases: each address once, kept until the memory it
 /// names is freed (a word holding one may be read back at any time
 /// before).
@@ -52,13 +99,31 @@ pub struct Aliases {
     lowest_released: usize,
     /// The table filled, and that was logged, once.
     full_logged: bool,
+    /// Each run, by its first step: how many steps it has, and its
+    /// keepers (round thirty-six).
+    runs: HashMap<usize, (usize, Vec<Keeper>)>,
 }
 
 impl Aliases {
     /// The alias of `va`, made at its first use; None once the table is full.
     fn of(&mut self, va: u64) -> Option<u32> {
-        if let Some(&(a, _)) = self.by_address.get(&va) { return Some(a); }
-        self.run(va, 1)
+        self.of_kept(va, current_keeper())
+    }
+
+    /// [`Self::of`], kept by `k`.
+    fn of_kept(&mut self, va: u64, k: Keeper) -> Option<u32> {
+        if let Some(&(a, _)) = self.by_address.get(&va) {
+            self.keep(a, k);
+            return Some(a);
+        }
+        self.run(va, 1, k)
+    }
+
+    /// `k` keeps the run alias `a` begins, too.
+    fn keep(&mut self, a: u32, k: Keeper) {
+        let first = ((a - ALIAS_BASE) / ALIAS_STEP) as usize;
+        if let Some((_, keepers)) = self.runs.get_mut(&first)
+            && !keepers.contains(&k) { keepers.push(k); }
     }
 
     /// An alias of `va` that stands for `len` bytes there: a run of the
@@ -67,16 +132,20 @@ impl Aliases {
     /// one still resolves.
     fn spanning(&mut self, va: u64, len: u32) -> Option<u32> {
         let steps = len.div_ceil(ALIAS_STEP).max(1) as usize;
+        let k = current_keeper();
         match self.by_address.get(&va) {
-            Some(&(a, has)) if has >= steps => Some(a),
-            _ => self.run(va, steps),
+            Some(&(a, has)) if has >= steps => {
+                self.keep(a, k);
+                Some(a)
+            }
+            _ => self.run(va, steps, k),
         }
     }
 
     /// `steps` entries for `va` and the addresses after it: steps never
     /// used while there are enough, then released ones (a stale word
     /// names no memory for as long as the table allows).
-    fn run(&mut self, va: u64, steps: usize) -> Option<u32> {
+    fn run(&mut self, va: u64, steps: usize, k: Keeper) -> Option<u32> {
         va.checked_add(steps as u64 * u64::from(ALIAS_STEP))?;
         let first = if self.addresses.len() + steps <= ALIAS_MAX {
             self.addresses.resize(self.addresses.len() + steps, None);
@@ -99,7 +168,61 @@ impl Aliases {
         }
         let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
         self.by_address.insert(va, (alias, steps));
+        self.runs.insert(first, (steps, vec![k]));
         Some(alias)
+    }
+
+    /// The `steps` steps from `first` are free for others.
+    fn free_steps(&mut self, first: usize, steps: usize) {
+        for slot in &mut self.addresses[first..first + steps] {
+            if slot.take().is_some() { self.released += 1; }
+        }
+        self.lowest_released = if self.released == steps { first } else { self.lowest_released.min(first) };
+    }
+
+    /// Every run's keepers that `gone` names are no longer there: a run
+    /// left with none is released, its steps free for others and a word
+    /// still holding it no memory.
+    pub(crate) fn release_kept(&mut self, gone: impl Fn(Keeper) -> bool) {
+        self.replace_keeper(|k| if gone(k) { None } else { Some(k) });
+    }
+
+    /// Each keeper `k` of every run becomes `to(k)`, None for one that
+    /// is gone; a run left with none is released.
+    fn replace_keeper(&mut self, to: impl Fn(Keeper) -> Option<Keeper>) {
+        let mut done = Vec::new();
+        for (&first, (steps, keepers)) in &mut self.runs {
+            let mut kept: Vec<Keeper> = Vec::with_capacity(keepers.len());
+            for k in keepers.iter().filter_map(|&k| to(k)) {
+                if !kept.contains(&k) { kept.push(k); }
+            }
+            *keepers = kept;
+            if keepers.is_empty() { done.push((first, *steps)); }
+        }
+        for (first, steps) in done {
+            self.runs.remove(&first);
+            let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
+            if let Some((va, _)) = self.addresses[first]
+                && self.by_address.get(&va).is_some_and(|&(a, _)| a == alias) { self.by_address.remove(&va); }
+            self.free_steps(first, steps);
+        }
+    }
+
+    /// The call `call` returned: what it kept is kept by `to` from now
+    /// on (the window it created), or by nothing (it created none).
+    pub(crate) fn hand_over(&mut self, call: u64, to: Option<Keeper>) {
+        self.replace_keeper(|k| if k == Keeper::Call(call) { to } else { Some(k) });
+    }
+
+    /// The object whose stand-in is `word` is freed (`somFree`): the
+    /// runs for its address go, whoever keeps them, as freed memory's do.
+    /// Stand-ins of addresses further into it stay: its memory may be the
+    /// program's still. Nothing for a word that is no stand-in, or one
+    /// into a run's later step (it names a part).
+    pub(crate) fn release_object(&mut self, word: u32) {
+        if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return; }
+        let Some(va) = self.resolve(word) else { return };
+        self.release(va, va.saturating_add(1));
     }
 
     /// How many steps hold an address (tests).
@@ -129,6 +252,8 @@ impl Aliases {
         if self.addresses.len() == self.released { return; }
         let freed = |va: &u64| (start..end).contains(va);
         self.by_address.retain(|va, _| !freed(va));
+        let addresses = &self.addresses;
+        self.runs.retain(|&first, _| !addresses[first].as_ref().is_some_and(|(_, began)| freed(began)));
         for (i, slot) in self.addresses.iter_mut().enumerate() {
             if slot.as_ref().is_some_and(|(_, began)| freed(began)) {
                 *slot = None;
@@ -183,6 +308,40 @@ impl super::Loader {
     /// an alias, the word itself for any other.
     pub(crate) fn alias_ptr(&self, word: u32) -> GuestPtr {
         self.alias_address(word).map_or(GuestPtr::narrow(word), GuestPtr::wide)
+    }
+
+    /// The windows destroyed since the last look
+    /// (`WindowManager::destroyed`) keep no stand-in any more: the runs
+    /// only they kept are released (round thirty-six). Called with no
+    /// lock held, after a window's destruction ends.
+    pub(crate) fn release_kept_by_destroyed(&self) {
+        let gone = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().destroyed);
+        if gone.is_empty() { return; }
+        let gone: std::collections::HashSet<u32> = gone.into_iter().collect();
+        self.shared.we_aliases.lock_or_recover().release_kept(|k| matches!(k, Keeper::Window(h) if gone.contains(&h)));
+    }
+
+    /// Run `f`, a call that creates the keeper of what it keeps, with a
+    /// keeper of its own; when it returns, what it kept is kept by what
+    /// `created` names from its result: a window (nothing, when it is no
+    /// window: the call created none), or [`Keeper::Memory`] for a result
+    /// that does not tell.
+    pub(crate) fn with_created_keeper<R>(&self, f: impl FnOnce() -> R, created: impl FnOnce(&R) -> Keeper) -> R {
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let r = with_keeper(Keeper::Call(call), f);
+        let to = match created(&r) {
+            Keeper::Window(h) => (h != 0 && self.shared.window_mgr.lock_or_recover().get_window(h).is_some()).then_some(Keeper::Window(h)),
+            k => Some(k),
+        };
+        self.shared.we_aliases.lock_or_recover().hand_over(call, to);
+        r
+    }
+
+    /// The SOM object whose stand-in is `obj` is freed: the stand-ins of
+    /// its memory go (`Aliases::release_object`).
+    pub(crate) fn release_object_stand_ins(&self, obj: u32) {
+        self.shared.we_aliases.lock_or_recover().release_object(obj);
     }
 
     /// Message parameter `k` (1 or 2) of the message being handled, whose
@@ -278,6 +437,127 @@ mod tests {
             assert_eq!(a.released, half as usize);
             for i in 0..half { assert!(a.of(other + i * 8).is_some()); }
         }
+    }
+
+    /// Round thirty-six: a run stays while one of its keepers is there;
+    /// one kept by nothing known stays until its memory is freed.
+    #[test]
+    fn a_run_goes_with_its_last_keeper() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_1000u64;
+        let both = a.of_kept(va, Keeper::Window(1)).unwrap();
+        assert_eq!(a.of_kept(va, Keeper::Window(2)), Some(both), "found again: kept by both");
+        let alone = a.of_kept(va + 0x40, Keeper::Window(1)).unwrap();
+        let pinned = a.of_kept(va + 0x80, Keeper::Memory).unwrap();
+        a.release_kept(|k| k == Keeper::Window(1));
+        assert_eq!((a.resolve(both), a.resolve(alone), a.resolve(pinned)), (Some(va), None, Some(va + 0x80)));
+        assert_eq!(a.of_kept(va + 0x40, Keeper::Window(3)).map(|w| a.resolve(w)), Some(Some(va + 0x40)), "made again");
+        a.release_kept(|k| matches!(k, Keeper::Window(_)));
+        assert_eq!((a.resolve(both), a.made()), (None, 1), "only the pinned one is left");
+        a.release(va, va + 0x1000);
+        assert_eq!(a.made(), 0);
+        assert!(a.runs.is_empty() && a.by_address.is_empty());
+    }
+
+    /// More stand-ins than the table has, inside one long-lived object,
+    /// made by keepers that come and go; a table filled with kept ones
+    /// refuses the next (None: the call fails as for no memory), and
+    /// gives one again once a keeper goes.
+    #[test]
+    fn keepers_that_go_leave_room_for_more_than_the_table() {
+        let mut a = Aliases::default();
+        let object = 0x80_0000_0000u64;
+        let mut made = 0usize;
+        for window in 0..5u32 {
+            for i in 0..ALIAS_MAX as u64 / 4 {
+                let va = object + (u64::from(window) * ALIAS_MAX as u64 / 4 + i) * 8;
+                assert!(a.of_kept(va, Keeper::Window(window)).is_some(), "window {window}, {i}");
+                made += 1;
+            }
+            a.release_kept(|k| k == Keeper::Window(window));
+            assert_eq!(a.made(), 0);
+        }
+        assert!(made > ALIAS_MAX);
+        // Kept ones fill it: the next is refused.
+        for i in 0..ALIAS_MAX as u64 { assert!(a.of_kept(object + i * 8, Keeper::Window(9)).is_some()); }
+        assert_eq!(a.of_kept(object + 0x100_0000, Keeper::Window(9)), None, "full: refused");
+        a.release_kept(|k| k == Keeper::Window(9));
+        assert!(a.of_kept(object + 0x100_0000, Keeper::Window(10)).is_some(), "room again");
+    }
+
+    /// A call's own keeper is handed to the window it created, or to
+    /// nothing; a run also kept by another stays.
+    #[test]
+    fn a_calls_stand_ins_are_handed_to_what_it_created() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_2000u64;
+        let given = a.of_kept(va, Keeper::Call(7)).unwrap();
+        let shared = a.of_kept(va + 0x40, Keeper::Call(7)).unwrap();
+        a.of_kept(va + 0x40, Keeper::Window(5));
+        let other = a.of_kept(va + 0x80, Keeper::Call(8)).unwrap();
+        a.hand_over(7, Some(Keeper::Window(4)));
+        assert_eq!(a.runs[&0].1, vec![Keeper::Window(4)]);
+        a.hand_over(8, None);
+        assert_eq!((a.resolve(given), a.resolve(shared), a.resolve(other)), (Some(va), Some(va + 0x40), None));
+        a.release_kept(|k| k == Keeper::Window(4));
+        assert_eq!((a.resolve(given), a.resolve(shared)), (None, Some(va + 0x40)));
+    }
+
+    /// A freed object's runs for its address go, whoever keeps them;
+    /// stand-ins further into it, and a word into a run's later step,
+    /// release nothing.
+    #[test]
+    fn a_freed_objects_runs_go() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_3000u64;
+        let short = a.of_kept(va, Keeper::Window(1)).unwrap();
+        let long = with_keeper(Keeper::Memory, || a.spanning(va, 3 * ALIAS_STEP)).unwrap();
+        let inside = a.of_kept(va + 0x10, Keeper::Memory).unwrap();
+        a.release_object(long + ALIAS_STEP);
+        a.release_object(NO_MEMORY);
+        assert_eq!(a.made(), 1 + 3 + 1);
+        a.release_object(long);
+        assert_eq!((a.resolve(short), a.resolve(long), a.resolve(inside)), (None, None, Some(va + 0x10)));
+        assert_eq!(a.made(), 1);
+    }
+
+    /// A call that creates a window (`WinCreateHelpInstance`): its
+    /// stand-ins are the window's, released when it is destroyed; one that
+    /// created none keeps none.
+    #[test]
+    fn a_created_windows_stand_ins_go_when_it_is_destroyed() {
+        use crate::loader::constants::{HWND_OBJECT, NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut far = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { far = v; true }), NO_ERROR);
+        let made = || l.shared.we_aliases.lock_or_recover().made();
+        let (h, word) = l.with_created_keeper(|| {
+            let word = l.alias_lower(far).unwrap();
+            (l.shared.window_mgr.lock_or_recover().create_window("Help".into(), HWND_OBJECT, 0), word)
+        }, |&(h, _)| Keeper::Window(h));
+        assert_eq!((made(), l.alias_address(word)), (1, Some(far)));
+        l.shared.window_mgr.lock_or_recover().destroy_window(h);
+        l.release_kept_by_destroyed();
+        assert_eq!((made(), l.alias_address(word)), (0, None));
+        let none = l.with_created_keeper(|| l.alias_lower(far + 8).unwrap(), |_| Keeper::Window(0));
+        assert_eq!((made(), l.alias_address(none)), (0, None), "it created none");
+        let unknown = l.with_created_keeper(|| l.alias_lower(far + 16).unwrap(), |_| Keeper::Memory);
+        assert_eq!(l.alias_address(unknown), Some(far + 16), "a result that does not tell: kept");
+    }
+
+    /// The thread's keeper comes back after `with_keeper`, also when its
+    /// work unwinds.
+    #[test]
+    fn the_keeper_before_comes_back() {
+        assert_eq!(current_keeper(), Keeper::Memory);
+        with_keeper(Keeper::Window(1), || {
+            assert_eq!(current_keeper(), Keeper::Window(1));
+            let _ = std::panic::catch_unwind(|| with_keeper(Keeper::Window(2), || panic!("unwinds")));
+            assert_eq!(current_keeper(), Keeper::Window(1));
+        });
+        assert_eq!(current_keeper(), Keeper::Memory);
     }
 
     /// `DosFreeMem` of an object in the area releases its stand-ins: a

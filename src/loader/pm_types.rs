@@ -1080,6 +1080,10 @@ pub struct WindowManager {
     /// loader to give back to the memory manager, whose lock is never
     /// taken under this one (ADR-0043).
     pub pending_guest_frees: Vec<u32>,
+    /// The windows destroyed since the loader last looked, whose
+    /// stand-ins it releases (`Loader::release_kept_by_destroyed`, round
+    /// thirty-six).
+    pub destroyed: Vec<u32>,
     /// Message queues whose thread is running owner-draw calls now.
     pub owner_drawing: HashSet<u32>,
     /// Hooks (`WinSetHook`) and the per-thread state of hook and send
@@ -1274,6 +1278,7 @@ impl WindowManager {
             pending_popups: HashMap::new(),
             drag: Default::default(),
             pending_guest_frees: Vec::new(),
+            destroyed: Vec::new(),
             owner_drawing: HashSet::new(),
             hooks: Default::default(),
             update_locked: 0,
@@ -2806,6 +2811,7 @@ impl WindowManager {
                 if *slot == h { *slot = 0; }
             }
         }
+        self.destroyed.extend_from_slice(&doomed);
         self.forget_doomed(&doomed);
         self.lazy_drag_windows_gone(&doomed);
         self.help.forget_windows(&doomed);
@@ -3300,7 +3306,7 @@ mod tests {
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
-            session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
+            session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, start_given: _, playback: _,
         } = &wm;
     }
