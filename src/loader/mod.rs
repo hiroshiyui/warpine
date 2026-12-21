@@ -1053,6 +1053,9 @@ impl Loader {
     pub fn new_mock() -> Self {
         /// Drive C: of mock loaders, relative to the crate root (git-ignored).
         const MOCK_DRIVE_C: &str = "target/test-drive-c";
+        // The standard text mode's screen (rows, columns).
+        const MOCK_CONSOLE_ROWS: u16 = 25;
+        const MOCK_CONSOLE_COLS: u16 = 80;
         use vm_backend::mock::MockVmBackend;
         let vm: Arc<dyn VmBackend> = Arc::new(MockVmBackend);
         let guest_mem_size = GUEST_MEM_SIZE as usize; // all of it: the PDPT area lies near the top
@@ -1083,7 +1086,8 @@ impl Loader {
             // a test drive under the build directory, shared by the tests.
             drive_mgr:    mutex_ext::Ordered::new(DriveManager::with_drive_c(
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MOCK_DRIVE_C)), LOCK_LEVEL_DRIVE_MGR, "drive_mgr"),
-            console_mgr:  Mutex::new(console::VioManager::new()),
+            // 25 × 80, not the host terminal's size: tests answer alike in any terminal.
+            console_mgr:  Mutex::new(console::VioManager::with_size(MOCK_CONSOLE_ROWS, MOCK_CONSOLE_COLS)),
             avio: Mutex::default(),
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),

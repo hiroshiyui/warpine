@@ -151,6 +151,13 @@ impl Default for VioManager {
 impl VioManager {
     pub fn new() -> Self {
         let (rows, cols) = Self::detect_terminal_size();
+        Self::with_size(rows, cols)
+    }
+
+    /// A screen of `rows` × `cols` cells, whatever the host terminal's
+    /// size: the tests' mock loader uses 25 × 80, so they answer the
+    /// same in any terminal.
+    pub fn with_size(rows: u16, cols: u16) -> Self {
         let size = rows as usize * cols as usize;
         VioManager {
             buffer: vec![(' ', 0x07); size], // space with light gray on black
