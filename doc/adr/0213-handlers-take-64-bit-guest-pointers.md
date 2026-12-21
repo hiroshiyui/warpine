@@ -720,3 +720,25 @@ Round thirty-four left a message parameter that is a value by the API at 32 bits
 - `FILEDLG.ulUser`, `FONTDLG.ulUser` and `WrpNotify`'s `ulUser` stay 32 bits (`doc/TODOs.md`).
 - An owner-drawn menu item's `OWNERITEM` in a WE program, a posted handle message and a combination box passing a handle on to its list are checked by unit tests or not at all, by no sample (round thirty-seven's scripted sample).
 
+## Addendum 2026-12-22: stand-ins released by their keeper, metafile bits where they lie (round thirty-six)
+
+Round twenty-nine released a stand-in only when the area memory it names was freed. A program that keeps one long-lived object and names ever new addresses in it (a heap's pieces as titles of containers that come and go) used up the table's 65536 steps, and further ones were refused.
+
+**Decision (Warpine's own, unverified).** Each run of the table notes its keepers (`we_alias::Keeper`), the one current on its thread when the run is made or found again (`with_keeper`), and a run whose last keeper goes is released as freed memory's are:
+
+- **A window.** A message to a built-in window (`with_builtin_message`) makes the window the keeper of what its handling keeps: a container's title and structures, a notebook page's pointers, the MLE's transfer buffer, a spin button's array. A help instance keeps its help tables (`WinCreateHelpTable`'s, and the entries read when help is asked for); the built-in classes' window procedure (`WrpBuiltinWindowProc`, the standard dialogs' default procedures) keeps in its window, its first argument (`we_exec::CALL_KEEPERS`). A destroyed window (`WindowManager::destroyed`, drained by `free_pending_guest_blocks` and `WinDestroyHelpInstance`) releases the runs only it and its children kept.
+- **A call that creates its keeper.** `WinCreateHelpInstance` runs with a keeper of its own (`Keeper::Call`), handed to the instance it returns (`with_created_keeper`); a call that created none keeps none, a result that does not tell (a call chain) keeps them until their memory is freed.
+- **A SOM object.** `somFree` releases the runs for the object's address (`release_object`): its stand-in, the run `somRenew` made for its size. Stand-ins of addresses further into it stay, as its memory may be the program's still.
+- **No keeper known** (`Keeper::Memory`): SOM's and the bus calls' arguments, the standard dialogs' structures (`WinFileDlg`, `WinFontDlg`, whose dialog may outlive the call's handler as a call chain), `HELPINIT`'s other pointers. These stay until their memory is freed, as before.
+- **Not kept at all.** A container's record and field texts, a record's `TREEITEMDESC` and the edited text's place are followed where they are when read (`read_gptr_now`, `cnr_text_in`): no stand-in is made for a pointer only followed. A list box keeps no pointer (its items' texts are copies; its handles are values, round thirty-five), so a list item has no stand-in to release.
+
+**The copy's 1 MB.** The calls that took a large buffer through a copy were surveyed: a bitmap's bits already go whole (stage 5c); profile data is bounded at 64 KB by the profile itself (`MAX_PROFILE_VALUE`); the clipboard passes handles, not buffers; `SplQmWrite` is a stub. What was left are a metafile's bits: `GpiQueryMetaFileBits` and `GpiSetMetaFileBits` take their buffer where the program has it (`we_sized::WHOLE`), up to a metafile's stored length. The 1 MB bound stays for the copies of small structures and strings (`THROUGH_LOW_MAX`), and for `send` / `recv` / `DosRead` / `DosWrite`'s chunks, which move a short count (ADR-0210 addendum).
+
+**Measures.** `REACH_COUNTS` is unchanged (the two metafile calls were whole through copies and are whole now): `Values` 327, `Whole` 674. `tests/we_area_gaps.txt` stays empty.
+
+**Tests.** `we_alias.rs`'s unit tests: a run goes with its last keeper; more stand-ins than the table has inside one object, made by keepers that come and go; a table full of kept ones refuses the next and gives one again when a keeper goes; a call's keeper handed to what it created; a freed object's runs; the thread's keeper restored when its work unwinds; a created window's stand-ins released when it is destroyed. `pm_container`'s `a_containers_stand_ins_go_with_it` (a record's text drawn with no stand-in; a title released with its container, four containers in a row), `pm_metafile`'s `metafile_bits_longer_than_a_copy_lie_in_the_area` (1.5 MB set and read back in the area). `samples/we_cnr_test` (28 checks) sets 70000 titles in one area object on 70 containers made and destroyed in turn: without the release the 65537th is refused.
+
+**Left open.**
+- Stand-ins with no keeper known (above) still live until their memory is freed: a program that passes SOM or the bus ever new addresses inside one object it keeps can use up the table. Each SOM table that keeps a word would need its keeper surveyed.
+- A word a window keeps for another window (an owner, a drag's target) is released with the window the message went to; none such was found, but no test would see one.
+- A freed SOM object's release and a help instance's are checked by unit tests only, by no sample.
