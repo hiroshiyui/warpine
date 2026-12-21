@@ -1,0 +1,91 @@
+# ADR-0216: Window effects
+
+- **Status:** Proposed
+- **Date:** 2026-12-21
+- **Deciders:** the maintainer, with Claude.
+- **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
+- **Extends:** ADR-0195 (shadows drawn alike by every compositor path), ADR-0052 / ADR-0161 (the desktop server's protocol and its texture path), ADR-0171 (the host's session bus)
+- **Sources:** own design (unverified): no public OS/2 source describes such effects, and the look follows today's desktops. The maintainer's choices of 2026-12-19 (`doc/TODOs.md`, *Window effects*).
+
+## Context
+
+On 2026-12-19 the maintainer asked for windows that open, close, minimize and maximize with motion, and chose:
+
+- **Opening and closing:** frames, dialogs and message boxes zoom and fade in, in about 180 ms, eased out. They zoom and fade out in about 150 ms.
+- **Minimizing:** the window shrinks and fades into its Task Bar button (its minimized icon without a Task Bar), and grows back out from there.
+- **Maximizing and restoring:** the window's rectangle morphs between the two sizes.
+- **Menus:** pull-down and pop-up menus only fade in, quickly. The desktop and the Task Bar never animate.
+- **Off:** through the host settings and `WARPINE_ANIMATIONS=off`, and by itself under a host reduced-motion preference. Tests and golden pictures run with effects off, and a few tests drive them step by step.
+
+As with the shadows, four compositor paths must agree: the in-process software and layered compositors, and the desktop server's CPU and GPU paths. Two things are new:
+- A closing window has to be drawn after the program has destroyed it.
+- The server has to know which operation an item is in.
+
+## Decision
+
+1. **One module decides every effect** (`src/gui/effects.rs`, under `#![forbid(unsafe_code)]` as all of `src/gui`). An effect is a kind (open, close, minimize, restore, maximize, unmaximize, menu fade), a start time and a duration. At a time *t* it gives:
+   - the rectangle the picture is drawn into;
+   - its opacity, 0 to 255.
+
+   - **Easing:** ease-out cubic. Open and close scale from 90 % about the window's centre while fading.
+   - **Durations:** open 180 ms, close 150 ms, minimize and restore 200 ms, the maximize morph 180 ms, a menu's fade 90 ms.
+
+   It is a pure function of the clock it is given, so tests step it.
+
+2. **Only the compositor moves.** The program sees nothing:
+   - `WinQueryWindowPos`, hit tests and messages give the final state at once;
+   - an opening window takes input at its final rectangle from the start;
+   - a closing one takes none.
+
+   No OS/2 call changes. The shadow (ADR-0195) follows the drawn rectangle and opacity.
+
+3. **A closing window's last picture is kept.**
+   - **In process:** the compositor keeps the destroyed frame's surface until its effect ends.
+   - **In the desktop server:** a "fade out" message keeps the item, which no longer routes input, until the effect ends.
+
+   Destroying a window never waits for its effect.
+
+4. **Every path draws the same frame of an effect.**
+   - **The CPU paths** scale the picture with one filter (bilinear, at each host pixel's centre) and blend its opacity, so the two agree pel for pel.
+   - **The texture paths** use the GPU's linear filter. GPUs do not promise identical results, so a test checks them against a CPU frame of the same effect, within one level per channel.
+
+   The first and the last frame of every effect are exact on all paths (the last is the window as drawn without effects).
+
+5. **Where a minimized window goes.** The Task Bar is a guest program (the Shell's), so Warpine cannot know its buttons:
+   - a new call, `WrpSetTaskbarButtonRect(hwndFrame, PRECTL)` (Warpine's own, in `WARPINE.DLL`), lets the program set with `WrpSetTaskbarWindow` say where each frame's button is;
+   - without one, the effect goes to the middle of the Task Bar's window;
+   - without a Task Bar, to the frame's minimized icon.
+
+6. **The desktop protocol** gains a version:
+   - an item's effect: its kind, start, and the rectangle it comes from or goes to;
+   - the fade-out message of 3.
+
+   The server runs the effect on its own clock from the message's arrival. The client sends no frames for it.
+
+7. **Off switches,** in this order:
+   1. `WARPINE_ANIMATIONS=off|on`;
+   2. the host setting `animations` in `settings.toml`, written only by `warpine --settings` as every host setting is;
+   3. the host's reduced-motion preference, read through Warpine's own session-bus client (ADR-0171): the Settings portal's appearance keys, or GNOME's `enable-animations` where the portal has none. The exact keys are checked against their published documentation before this step is built.
+
+   Effects are on when none of these says otherwise. Tests and golden pictures set them off. A GUI script command steps the effect clock, so a test can dump a chosen frame.
+
+8. **Built in stages, each its own round with a stop:**
+   1. `effects.rs`, the switches, open and close in the in-process software compositor;
+   2. the layered compositor and both server paths, the protocol;
+   3. minimize, restore and the maximize morph, with `WrpSetTaskbarButtonRect` and the Shell's Task Bar calling it;
+   4. menu fades and the reduced-motion preference.
+
+## Consequences
+
+- **What programs see:** opening, closing, minimizing and maximizing look like a current desktop, and no program sees a difference in what its calls return.
+- **Cost:** the compositor draws extra frames during an effect, and the server keeps a closed window's picture for up to 150 ms.
+- **Tests:**
+  - `effects.rs`'s unit tests (the rectangle and opacity at chosen times, the ends exact);
+  - each path's frame at a stepped time against the CPU frame;
+  - a GUI script that dumps an opening window's middle frame (a golden picture, looked at);
+  - the off switches' order;
+  - the protocol round trips;
+  - a closed window's picture released when its effect ends.
+
+  The existing golden pictures stay unchanged, since tests run with effects off.
+- **Warpine's own (unverified):** every duration, the easing and the 90 % scale; the bilinear filter and the one-level tolerance; the fade-out keeping of a destroyed window; `WrpSetTaskbarButtonRect`; the switches' order (`doc/unverified.md`).
