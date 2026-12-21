@@ -84,11 +84,11 @@ const REFUSED_CHECK: (&str, &str) = (CALLIN, "the ten hook kinds Warpine calls f
 pub(crate) const NEVER_CALLED: &str = "Warpine calls this hook for no program; WinSetHook fails with PMERR_INVALID_PARAMETERS";
 
 const VALUES: &str = "values only, in the frame every call shares (set_up_guest_call)";
-const SAME_LAYOUT: &str = "a structure of 32-bit fields, alike at both widths, in the frame every call shares";
 
 const CALLIN: &str = "we_callin_test/we_callin_test.c";
 const PM: &str = "we_pm_test/we_pm_test.c";
 const CONTROLS: &str = "we_pm_controls/we_pm_controls.c";
+const INPUT: &str = "we_input_test/we_input_test.c";
 const CNR: &str = "we_cnr_test/we_cnr_test.c";
 const HELLO: &str = "we_hello/we_hello.c";
 const XCPT: &str = "we_xcpt_test/we_xcpt_test.c";
@@ -142,8 +142,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "a message of SMI_AUTODISPATCH goes to the procedure, the loop gets the next"),
     made("WM_CREATE", ("vcpu.rs", "create.words_we("), "mp1 the control data, mp2 a 64-bit CREATESTRUCT below the caller's stack",
          PM, "... with a 64-bit CREATESTRUCT in mp2"),
-    shared("WM_CREATE for a dialog template's window of the program's class", ("pm_win.rs", "fn dialog_item_chain"),
-           "as WM_CREATE", "the CREATESTRUCT of WM_CREATE, written by the same words_we"),
+    made("WM_CREATE for a dialog template's window of the program's class", ("pm_win.rs", "fn dialog_item_chain"),
+         "as WM_CREATE", INPUT, "WM_CREATE for a dialog item of the program's class, its 64-bit CREATESTRUCT"),
     made("WM_MINMAXFRAME", ("pm_win.rs", "fn send_minmax"), "mp1 an SWP below the caller's stack",
          CALLIN, "WinSetWindowPos(SWP_MAXIMIZE) asks the client: WM_MINMAXFRAME with its SWP"),
     made("WM_MINMAXFRAME from WinSetMultWindowPos", ("pm_frame.rs", "ChainThen::MultMinMax"), "as WM_MINMAXFRAME, in a chain",
@@ -164,7 +164,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          PM, "WinCalcFrameRect through a subclass, its rectangle past 4 GB"),
     made("WM_PRESPARAMCHANGED", ("pm_presparam.rs", "WM_PRESPARAMCHANGED, id, 0"), "the parameter's id",
          CALLIN, "WinSetPresParam tells the window: WM_PRESPARAMCHANGED with the parameter's id"),
-    shared("WM_QUERYTRACKINFO", ("pm_track.rs", "WM_QUERYTRACKINFO"), "mp2 a TRACKINFO in Warpine's memory", SAME_LAYOUT),
+    made("WM_QUERYTRACKINFO", ("pm_track.rs", "WM_QUERYTRACKINFO"), "mp2 a TRACKINFO in Warpine's memory",
+         INPUT, "WM_QUERYTRACKINFO with its TRACKINFO"),
     shared("the tracking loop's message filter", ("pm_track.rs", "HK_MSGFILTER"), "hab, a 64-bit QMSG, MSGF_TRACK",
            "the step HK_MSGFILTER's row checks, its QMSG copied by the same code (a unit test of pm_track.rs holds the MPARAMs whole)"),
     shared("WM_HITTEST from another program", ("pm_remote.rs", "fn hit_test_chain"), "values", VALUES),
@@ -225,18 +226,30 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CONTROLS, "WM_MEASUREITEM for the owner-drawn list box"),
     made("WM_DRAWITEM with an OWNERITEM", ("pm_owner.rs", "OwnerCallKind::DrawListItem"), "mp2 an OWNERITEM below the caller's stack",
          CONTROLS, "WM_DRAWITEM with an OWNERITEM"),
-    shared("WM_DRAWITEM and WM_MEASUREITEM of a menu item, a slider's and a value set's part, the font dialog's preview",
-           ("pm_owner.rs", "fn menu_item_setup"), "an OWNERITEM", "the OWNERITEM of a list box's WM_DRAWITEM, by the same call"),
-    shared("WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown", ("pm_menubar.rs", "OwnerCallKind::MenuInit"), "values", VALUES),
-    shared("WM_ERASEBACKGROUND and a painted window's WM_PAINT", ("pm_paint_style.rs", "OwnerCallKind::EraseBackground"),
-           "a presentation space and a RECTL", SAME_LAYOUT),
+    made("WM_DRAWITEM and WM_MEASUREITEM of a menu item", ("pm_owner.rs", "fn menu_item_setup"),
+         "an OWNERITEM, its hItem the item's handle whole",
+         INPUT, "WM_DRAWITEM for an owner-drawn menu item, its handle of 64 bits whole"),
+    made("WM_DRAWITEM of a slider's part", ("pm_owner.rs", "OwnerCallKind::SliderPart"), "an OWNERITEM",
+         INPUT, "WM_DRAWITEM for an owner-drawn slider's parts"),
+    made("WM_DRAWITEM of a value set's part", ("pm_owner.rs", "OwnerCallKind::ValueSet"), "an OWNERITEM",
+         INPUT, "WM_DRAWITEM for a value set's item"),
+    shared("the font dialog's preview drawn", ("pm_fontdlg.rs", "OwnerCallKind::FontPreview"), "an OWNERITEM",
+           "the OWNERITEM of a list box's WM_DRAWITEM, by the same call"),
+    made("WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown", ("pm_menubar.rs", "OwnerCallKind::MenuInit"), "values",
+         INPUT, "WM_INITMENU with the pull-down"),
+    made("WM_ERASEBACKGROUND and a painted window's WM_PAINT", ("pm_paint_style.rs", "OwnerCallKind::EraseBackground"),
+         "a presentation space and a RECTL", INPUT, "WM_ERASEBACKGROUND with a presentation space and a RECTL"),
     made("BN_PAINT of a user button", ("pm_owner.rs", "OwnerCallKind::UserButton"), "mp2 a USERBUTTON below the caller's stack",
          CALLIN, "a user button's BN_PAINT with its USERBUTTON"),
     made("a notebook's BKN_ notifications", ("pm_owner.rs", "OwnerCallKind::NotebookSelected"),
          "mp2 a PAGESELECTNOTIFY or DELETENOTIFY below the caller's stack",
          CALLIN, "a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY"),
-    shared("MLN_OVERFLOW, WM_CONTROLPOINTER and a circular slider's background colour", ("pm_owner.rs", "OwnerCallKind::MleOverflow"),
-           "an MLEOVERFLOW, or values", SAME_LAYOUT),
+    made("MLN_OVERFLOW", ("pm_owner.rs", "OwnerCallKind::MleOverflow"), "an MLEOVERFLOW",
+         INPUT, "MLN_OVERFLOW with its MLEOVERFLOW"),
+    made("WM_CONTROLPOINTER", ("pm_owner.rs", "OwnerCallKind::ControlPointer"), "the control's id and a pointer's handle",
+         INPUT, "WM_CONTROLPOINTER with the entry field's I-beam"),
+    made("a circular slider's background colour", ("pm_owner.rs", "OwnerCallKind::CircSliderBackground"), "values",
+         INPUT, "CSN_QUERYBACKGROUNDCOLOR from a circular slider"),
     made("WM_QUERYFRAMECTLCOUNT and WM_FORMATFRAME to a subclassed frame", ("pm_frame.rs", "fn frame_format_setup"),
          "an array of SWPs and the client's RECTL below the caller's stack",
          CALLIN, "... and WM_FORMATFRAME with its array of SWPs, the client's among them"),
@@ -247,12 +260,16 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CNR, "CN_BEGINEDIT's CNREDITDATA"),
     made("a container's WM_DRAWITEM", ("pm_owner.rs", "OwnerCallKind::ContainerDrawItem"),
          "an OWNERITEM whose hItem names a 64-bit CNRDRAWITEMINFO", CNR, "WM_DRAWITEM's CNRDRAWITEMINFO"),
-    shared("a container's notifications with a record in mp2 and its background", ("pm_owner.rs", "OwnerCallKind::ContainerValue"),
-           "mp2 a record of Warpine's own memory below 4 GB, or an OWNERBACKGROUND",
-           "a record is memory CM_ALLOCRECORD gave, below 4 GB at both widths; the structure is of 32-bit fields"),
-    shared("a container's and a value set's drag notifications", ("pm_owner.rs", "OwnerCallKind::InitDrag"),
-           "mp2 a CNRDRAGINIT, CNRDRAGINFO or VSDRAGINFO at the program's layout",
-           "written by cnr_block, which the container's other notifications check; a drag needs the pointer's input"),
+    made("a container's notifications with a record in mp2", ("pm_owner.rs", "OwnerCallKind::ContainerValue"),
+         "mp2 a record of Warpine's own memory below 4 GB", INPUT, "CN_CONTEXTMENU with the record in mp2"),
+    made("a container's background", ("pm_container.rs", "OwnerCallKind::ContainerBackground"), "mp1 an OWNERBACKGROUND",
+         INPUT, "CM_PAINTBACKGROUND with its OWNERBACKGROUND"),
+    made("a container's and a value set's drags begun and drop help", ("pm_owner.rs", "OwnerCallKind::InitDrag"),
+         "mp2 a CNRDRAGINIT, VSDRAGINIT, CNRDRAGINFO or VSDRAGINFO at the program's layout",
+         INPUT, "CN_INITDRAG with its CNRDRAGINIT, the record whole"),
+    made("a drag over a container or a value set, and its drop", ("pm_drag.rs", "fn drag_owner_step"),
+         "mp2 a CNRDRAGINFO, CNRLAZYDRAGINFO or VSDRAGINFO at the program's layout",
+         INPUT, "CN_DROP with its CNRDRAGINFO"),
 
     // ── SOM: the kernel calls a class's code (8-byte words, ADR-0189) ──
     made("SOM initializers, somInit and somUninit", ("som.rs", "fn som_root_walk"), "the object whole, a control block of Warpine's",
@@ -315,17 +332,21 @@ pub(crate) fn owner_row(kind: &OwnerCallKind) -> &'static str {
         MeasureList { .. } => "WM_MEASUREITEM of a list box",
         DrawListItem { .. } => "WM_DRAWITEM with an OWNERITEM",
         UserButton => "BN_PAINT of a user button",
-        DrawMenuItem { .. } | MeasureMenuItem { .. } | SliderPart { .. } | ValueSet { .. } | FontPreview =>
-            "WM_DRAWITEM and WM_MEASUREITEM of a menu item, a slider's and a value set's part, the font dialog's preview",
+        DrawMenuItem { .. } | MeasureMenuItem { .. } => "WM_DRAWITEM and WM_MEASUREITEM of a menu item",
+        SliderPart { .. } => "WM_DRAWITEM of a slider's part",
+        ValueSet { .. } => "WM_DRAWITEM of a value set's part",
+        FontPreview => "the font dialog's preview drawn",
         MenuInit { .. } | MenuSelect { .. } | MenuEnd { .. } | ShowPopup | RefreshPopup =>
             "WM_INITMENU, WM_MENUSELECT, WM_MENUEND and a menu shown",
         EraseBackground | SyncPaint => "WM_ERASEBACKGROUND and a painted window's WM_PAINT",
         NotebookPending { .. } | NotebookSelected { .. } | NotebookDeleted { .. } => "a notebook's BKN_ notifications",
         ContainerNotify { .. } => "a container's notifications with a structure",
-        MleOverflow { .. } | ControlPointer { .. } | CircSliderBackground =>
-            "MLN_OVERFLOW, WM_CONTROLPOINTER and a circular slider's background colour",
-        DropHelp { .. } | InitDrag { .. } => "a container's and a value set's drag notifications",
-        ContainerValue { .. } | ContainerBackground => "a container's notifications with a record in mp2 and its background",
+        MleOverflow { .. } => "MLN_OVERFLOW",
+        ControlPointer { .. } => "WM_CONTROLPOINTER",
+        CircSliderBackground => "a circular slider's background colour",
+        DropHelp { .. } | InitDrag { .. } => "a container's and a value set's drags begun and drop help",
+        ContainerValue { .. } => "a container's notifications with a record in mp2",
+        ContainerBackground => "a container's background",
         ContainerEdit { .. } => "a container's edit notifications",
         ContainerDrawItem { .. } => "a container's WM_DRAWITEM",
         FrameFormat { .. } => "WM_QUERYFRAMECTLCOUNT and WM_FORMATFRAME to a subclassed frame",
@@ -521,8 +542,8 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 53);
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 19);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 67);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 12);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 10);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 4);
     }

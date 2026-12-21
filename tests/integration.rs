@@ -61,7 +61,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "rust_pm_more", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -4317,6 +4317,46 @@ fn we_program_is_called_with_its_structures_at_64_bits() {
         let exe = dir.path().join("we_callin_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
         assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 24/24"), "{compiler} (exit {code:?}):\n{out}");
+    }
+}
+
+/// we_input_test's session: the client's origin is screen (102, 567).
+const WE_INPUT_STEPS: &str = "\
+    1000 move 160 436\n\
+    1300 click 125 298\n\
+    1900 click 125 318\n\
+    2500 rdrag 152 467 352 467\n\
+    3300 rdrag 322 349 122 467\n\
+    4100 rdrag 154 387 239 387\n\
+    4900 dblclick 322 349\n\
+    5700 rclick 322 349\n\
+    6300 drag 498 566 380 500\n\
+    7300 key alt+f4\n\
+    9500 quit\n";
+
+/// we_input_test (round thirty-seven): the calls Warpine makes into a WE
+/// program that need the pointer's or the keyboard's input, each a System
+/// V call with its structures at the program's width: WM_CONTROLPOINTER,
+/// the menu's messages and an owner-drawn item (its handle of 64 bits),
+/// the drag notifications of a (subclassed) container and a value set,
+/// CN_ENTER, CN_CONTEXTMENU, WM_QUERYTRACKINFO; and those a painted
+/// control makes. The drags' images, a slider's, a value set's and a
+/// picture button's control data and a menu's template lie in the
+/// reservation area. GCC and clang.
+#[test]
+fn gui_we_program_is_called_by_the_users_input() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_input_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let exe = dir.path().join("we_input_test.exe");
+        assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 31, WE_INPUT_STEPS);
     }
 }
 

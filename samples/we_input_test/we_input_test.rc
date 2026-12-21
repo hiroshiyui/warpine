@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* we_input_test.rc - a dialog with an item of the program's own class and
+   its control data, and a menu whose template the program copies. */
+#define INCL_WIN
+#include <os2.h>
+#include "we_input_test.h"
+
+DLGTEMPLATE ID_DLG
+BEGIN
+    DIALOG "Its own class", ID_DLG, 300, 60, 120, 60, 0, FCF_TITLEBAR
+    BEGIN
+        /* A ULONG size (two words: a CTLDATA number is two bytes), then
+           two words of its own. */
+        CONTROL "Kid", ID_KID, 8, 20, 80, 20, "InputKid", WS_VISIBLE
+                CTLDATA 8, 0, 0x5A5A, 0x1234
+    END
+END
+
+MENU ID_TMPL
+BEGIN
+    SUBMENU "~Template", IDM_TMPL
+    BEGIN
+        MENUITEM "~Item", IDM_ITEM
+    END
+END
