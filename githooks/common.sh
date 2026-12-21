@@ -23,8 +23,11 @@ docs_only() {
 # out-of-memory killer ending unrelated work. Override the limits with
 # WARPINE_TEST_MEMORY_MAX / WARPINE_TEST_TASKS_MAX; without a user systemd
 # instance (CI containers, other systems) the checks run without the caps.
+# Tasks: 8192, as a session's own scope (ADR-0116); at 4096 the tests running
+# beside a_process_gets_more_threads_than_the_old_caps, whose one process
+# starts 1199 threads, could take the host threads it needs.
 MEMORY_MAX="${WARPINE_TEST_MEMORY_MAX:-24G}"
-TASKS_MAX="${WARPINE_TEST_TASKS_MAX:-4096}"
+TASKS_MAX="${WARPINE_TEST_TASKS_MAX:-8192}"
 
 if command -v systemd-run >/dev/null 2>&1 \
     && systemd-run --user --scope --quiet -- true >/dev/null 2>&1; then
