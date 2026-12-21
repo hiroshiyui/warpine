@@ -2023,15 +2023,26 @@ impl Loader {
         let core = self.cnr_size(core, cnr::RECORDCORE);
         // The container keeps pointers as 32-bit words: one into a WE
         // program's reservation area as its stand-in (`we_alias.rs`,
-        // ADR-0213 stage 5b), followed through `alias_ptr`.
-        let (mp1, mp2) = (self.alias_of_message(1, mp1), self.alias_of_message(2, mp2));
+        // ADR-0213 stage 5b), followed through `alias_ptr`. A parameter's
+        // own stand-in lives as long as the message: the structure it names
+        // is read while it is handled (what it names and the container
+        // keeps is kept by the container). One the handling goes on with
+        // in a call chain (a sort's `pStorage`) is the container's
+        // (code review of round thirty-six: every message's parameters
+        // were kept until the container went).
+        use super::we_alias::{with_keeper, Keeper};
+        let message = super::we_alias::next_call();
+        let (mp1, mp2) = with_keeper(Keeper::Call(message), || (self.alias_of_message(1, mp1), self.alias_of_message(2, mp2)));
         let c = CnrCall { hwnd, msg, mp1, mp2, style, core, mini, vcpu: super::interrupt::current_vcpu() };
         // Each message is in one group only: the first that knows it answers.
-        self.cnr_input_message(&c)
+        let r = self.cnr_input_message(&c)
             .or_else(|| self.cnr_record_message(&c))
             .or_else(|| self.cnr_field_message(&c))
             .or_else(|| self.cnr_scroll_message(&c))
-            .or_else(|| self.cnr_view_message(&c))
+            .or_else(|| self.cnr_view_message(&c));
+        let to = match r { Some(ApiResult::Normal(_)) | None => None, Some(_) => Some(Keeper::Window(hwnd)) };
+        self.shared.we_aliases.lock_or_recover().hand_over(message, to);
+        r
     }
 
     /// [`Self::container_message`]'s messages of the pointer, the keyboard and the editing field; `None` for another.
@@ -2728,7 +2739,9 @@ impl Loader {
         let text = self.with_cnr(hwnd, |c, _| c.edit_text.take()).flatten();
         let (ppsz, cb) = (block[4], block[5]);
         if result != 0 && let Some(mut bytes) = text {
-            let ptr = self.read_gptr(ppsz).unwrap_or(0);
+            // At the end of a chain: the word is kept by the container (the
+            // title's), not for ever (code review of round thirty-six).
+            let ptr = super::we_alias::with_keeper(super::we_alias::Keeper::Window(hwnd), || self.read_gptr(ppsz)).unwrap_or(0);
             bytes.truncate(cb.saturating_sub(1) as usize);
             bytes.push(0);
             // The owner's string, at the end of the chain: no error to give.
@@ -4566,7 +4579,15 @@ mod tests {
             assert!(matches!(set, Some(ApiResult::Normal(1))));
             let kept = l.with_cnr(cnr, |c, _| c.info.title).unwrap();
             assert_eq!(l.alias_address(kept), Some(title), "kept as its stand-in");
-            assert!(made() >= 1);
+            assert_eq!(made(), 1, "the CNRINFO's own stand-in lived as long as the message");
+            // A structure only read (written) while the message is handled,
+            // at ever new places: no stand-in stays (the review's finding).
+            for k in 0..64u64 {
+                let out = far + 0xA000 + 0x80 * k;
+                let asked = l.with_builtin_message(cnr, CM_QUERYCNRINFO, out, 108, |a, b| l.dispatch_builtin_control(cnr, CM_QUERYCNRINFO, a, b));
+                assert!(matches!(asked, Some(ApiResult::Normal(n)) if n > 0), "{k}: {asked:?}");
+            }
+            assert_eq!(made(), 1, "the title's alone");
             l.shared.window_mgr.lock_or_recover().destroy_window(cnr);
             l.free_pending_guest_blocks();
             assert_eq!((made(), l.alias_address(kept)), (0, None), "container {i}: released with it");

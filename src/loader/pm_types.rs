@@ -1303,6 +1303,9 @@ impl WindowManager {
     }
     pub fn create_window(&mut self, class_name: String, parent: u32, hmq: u32) -> u32 {
         let h = self.next_hwnd;
+        // A handle given again is no destroyed window: its stand-ins are
+        // not to be released (code review of round thirty-six).
+        if !self.destroyed.is_empty() { self.destroyed.retain(|&d| d != h); }
         let pfn_wp = self.classes.get(&class_name).map(|c| c.pfn_wp).unwrap_or(0);
         self.windows.insert(h, OS2Window {
             handle: h, class_name, pfn_wp, parent, hmq,

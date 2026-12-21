@@ -79,6 +79,12 @@ pub(crate) fn with_keeper<R>(k: Keeper, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// A new [`Keeper::Call`]'s number.
+pub(crate) fn next_call() -> u64 {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn current_keeper() -> Keeper {
     KEEPER.with(Cell::get)
 }
@@ -192,11 +198,16 @@ impl Aliases {
     fn replace_keeper(&mut self, to: impl Fn(Keeper) -> Option<Keeper>) {
         let mut done = Vec::new();
         for (&first, (steps, keepers)) in &mut self.runs {
-            let mut kept: Vec<Keeper> = Vec::with_capacity(keepers.len());
-            for k in keepers.iter().filter_map(|&k| to(k)) {
-                if !kept.contains(&k) { kept.push(k); }
+            // In place, no allocation for a run that stays as it is (code
+            // review: every window destroyed walked the table this way).
+            let mut i = 0;
+            while i < keepers.len() {
+                match to(keepers[i]) {
+                    Some(k) if keepers[..i].contains(&k) => { keepers.remove(i); }
+                    Some(k) => { keepers[i] = k; i += 1; }
+                    None => { keepers.remove(i); }
+                }
             }
-            *keepers = kept;
             if keepers.is_empty() { done.push((first, *steps)); }
         }
         for (first, steps) in done {
@@ -217,8 +228,9 @@ impl Aliases {
     /// The object whose stand-in is `word` is freed (`somFree`): the
     /// runs for its address go, whoever keeps them, as freed memory's do.
     /// Stand-ins of addresses further into it stay: its memory may be the
-    /// program's still. Nothing for a word that is no stand-in, or one
-    /// into a run's later step (it names a part).
+    /// program's still. Nothing for a word that is no stand-in, or one a
+    /// few bytes into a step (it names a part); a word at a run's later
+    /// step names the address there, whose runs go.
     pub(crate) fn release_object(&mut self, word: u32) {
         if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return; }
         let Some(va) = self.resolve(word) else { return };
@@ -327,8 +339,7 @@ impl super::Loader {
     /// window: the call created none), or [`Keeper::Memory`] for a result
     /// that does not tell.
     pub(crate) fn with_created_keeper<R>(&self, f: impl FnOnce() -> R, created: impl FnOnce(&R) -> Keeper) -> R {
-        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let call = next_call();
         let r = with_keeper(Keeper::Call(call), f);
         let to = match created(&r) {
             Keeper::Window(h) => (h != 0 && self.shared.window_mgr.lock_or_recover().get_window(h).is_some()).then_some(Keeper::Window(h)),

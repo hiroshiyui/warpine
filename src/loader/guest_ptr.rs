@@ -157,11 +157,6 @@ impl super::Loader {
         self.read_at::<u32>(p.checked_add(off)?)
     }
 
-    /// The pointer member at `off` bytes past `p`, at the program's width
-    /// (4 bytes, a WE program's 8), as the word Warpine keeps: a WE
-    /// pointer lowered, or a stand-in for one into the reservation area
-    /// (`alias_ptr` follows either). None when it cannot be read or is no
-    /// memory of the program.
     /// The pointer member at `p + off`, at the program's width, to follow
     /// now: no stand-in is made for it, so a pointer read only for the
     /// call's length takes no step of the table (code review of round
@@ -172,6 +167,11 @@ impl super::Loader {
         self.read_at::<u64>(at).map(GuestPtr::wide)
     }
 
+    /// The pointer member at `off` bytes past `p`, at the program's width
+    /// (4 bytes, a WE program's 8), as the word Warpine keeps: a WE
+    /// pointer lowered, or a stand-in for one into the reservation area
+    /// (`alias_ptr` follows either). None when it cannot be read or is no
+    /// memory of the program.
     pub(crate) fn ptr_word_at(&self, p: GuestPtr, off: u64) -> Option<u32> {
         let at = p.checked_add(off)?;
         if !self.is_we() { return self.read_at::<u32>(at); }

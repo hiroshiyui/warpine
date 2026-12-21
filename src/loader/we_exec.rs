@@ -1461,7 +1461,8 @@ impl super::Loader {
                                                     || self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack)),
             Some(CallKeeper::Created) => self.with_created_keeper(|| self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
                                                                   |r| match r { ApiResult::Normal(h) => Keeper::Window(*h), _ => Keeper::Memory }),
-            None => self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
+            // Said, not inherited from what runs around it (code review).
+            None => with_keeper(Keeper::Memory, || self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack)),
         }
     }
 
