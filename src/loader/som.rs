@@ -594,10 +594,12 @@ pub struct SomRuntime {
     /// for, given to new methods first (ADR-0191 rule 7).
     pub free_tokens: Vec<u32>,
     /// Classes made while the class manager loaded a module: its handle.
-    pub modules: HashMap<u32, u32>,
+    /// (The handle is a `somToken`, whole: a program's own SOMLoadModule
+    /// may give any.)
+    pub modules: HashMap<u32, u64>,
     /// The class whose lookup loaded each module (the first of its
     /// affinity group, `somGetRelatedClasses`).
-    pub module_cause: HashMap<u32, u32>,
+    pub module_cause: HashMap<u64, u32>,
     /// The guest copy of "SOMInitModule" the default
     /// `SOMClassInitFuncName` returns.
     pub init_func_name: u32,
@@ -1993,9 +1995,12 @@ impl Loader {
         self.som_free_classes(&made);
         let deleter = self.som_var(SOM_VAR_DELETE_MODULE);
         if deleter == thunk(SOM_DEFAULT_DELETE_MODULE) || deleter == 0 {
+            // A token wider than a handle is no module DosFreeModule knows.
+            let Ok(hmod) = u32::try_from(hmod) else { return ApiResult::Normal(super::constants::ERROR_INVALID_HANDLE) };
             return self.dos_free_module(hmod);
         }
-        self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(deleter, vec![hmod], false)], false, ChainThen::ReturnLast))
+        let step = CallStep::hook_whole(deleter, vec![hmod as u32], 0, hmod, false);
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::ReturnLast))
     }
 
     /// `somBuildClass(inheritVars, sci, major, minor)`: build the class
@@ -2681,11 +2686,12 @@ impl Loader {
         let file = if file == 0 { name.to_string() } else {
             match self.som_name(file) { Some(f) => f, None => return ApiResult::Normal(0) }
         };
-        // A block for the strings and the module handle SOMLoadModule takes.
+        // A block for the module handle SOMLoadModule fills (a somToken, a
+        // word at the program's width) and the strings it takes.
         let strings = [name, file.as_str(), func];
-        let size = 4 + strings.iter().map(|s| s.len() as u32 + 1).sum::<u32>();
+        let size = self.som_w() + strings.iter().map(|s| s.len() as u32 + 1).sum::<u32>();
         let Some(block) = self.som_malloc(size) else { return ApiResult::Normal(0) };
-        let mut at = block + 4;
+        let mut at = block + self.som_w();
         let mut ptrs = Vec::new();
         for s in strings {
             self.write_out_bytes(at, s.as_bytes());
@@ -2719,7 +2725,8 @@ impl Loader {
     /// whose handle is in the block's first word.
     pub(crate) fn som_class_loaded(&self, id: u32, block: u32, how: SomLoad, first: u32, version: (u32, u32),
                                    chain: &CallChain) -> u32 {
-        let hmod = self.guest_read::<u32>(block).unwrap_or(0);
+        let hmod = if self.is_we() { self.guest_read::<u64>(block) } else { self.guest_read::<u32>(block).map(u64::from) }
+            .unwrap_or(0);
         self.som_free_mem(block);
         let loaded = match how {
             SomLoad::Program => chain.last == 0,
