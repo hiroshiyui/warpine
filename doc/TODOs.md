@@ -251,6 +251,11 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153).
   - [ ] REXXUTIL's `SysGetKey` under RexxStart; `WinSetFileIcon`'s `ICON_RESOURCE` (an icon resource of a module by its handle) and `WinSetFileIconN`; `WinSaveObject` of an object awake in the calling program's own libwps (round seven K7).
   - [ ] `TRACE ?`; a separate error output.
+- [ ] **Network tools ported as WE programs** (the maintainer's request, 2026-12-21: real programs as a workload for TCPIP64, ADR-0181; built from source with the SDK, since bitwiseworks' OS/2 builds are 32-bit), each with an integration test on loopback only, so CI cannot skip it:
+  - [ ] **netcat** (OpenBSD's, BSD licence) first: listen and accept, half-closing a connection (`shutdown`), UDP, two WE processes talking to each other.
+  - [ ] **curl** (its MIT-like licence) next: plain HTTP to a server the test starts (name lookup, non-blocking `connect`, `select` / `poll`, IPv4 and IPv6, redirects, timeouts, long transfers); HTTPS only with a TLS library ported too.
+  - [ ] **The C runtime they need**, for both widths and with its own tests: no `fcntl` (nor `fcntl.h`), `signal` / `sigaction`, `gettimeofday` or `getopt` yet (a first look at the headers; a first build gives the full list).
+  - [ ] **nmap** only after its licence (the Nmap Public Source License) is checked against GPL-3.0-or-later (ADR-0175); only its connect scan (`-sT`) can work, raw sockets and packet capture being denied to guests, and its tests would be held to loopback.
 
 ## WE (Warpine Executable), a 64-bit platform with an OS/2-style API
 
