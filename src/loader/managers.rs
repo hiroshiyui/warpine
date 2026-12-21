@@ -16,48 +16,7 @@ pub fn take_freed_here() -> bool {
     FREED_HERE.with(|f| f.replace(false))
 }
 
-/// An address width the allocator and page states work in (ADR-0210,
-/// its second stage): `u32` for 32-bit and 16-bit programs and the WE
-/// regions below 4 GB, `u64` for WE address space past it. Addresses and
-/// sizes are both of it; arithmetic on them is checked where a guest's
-/// value could overflow it.
-pub trait Address:
-    Copy + Ord + std::hash::Hash + std::fmt::Debug + std::fmt::LowerHex
-    + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> + std::ops::AddAssign + 'static
-{
-    const ZERO: Self;
-    /// A 32-bit value at this width.
-    fn from_u32(v: u32) -> Self;
-    fn checked_add(self, other: Self) -> Option<Self>;
-    fn saturating_sub(self, other: Self) -> Self;
-    fn checked_next_multiple_of(self, m: Self) -> Option<Self>;
-    /// Up to whole 4 KB pages; None past the width.
-    fn page_round_up(self) -> Option<Self>;
-    /// At 64 bits.
-    fn wide(self) -> u64;
-    /// From 64 bits; None past this width.
-    fn narrow(v: u64) -> Option<Self>;
-}
-
-macro_rules! address_width {
-    ($t:ty) => {
-        impl Address for $t {
-            const ZERO: Self = 0;
-            fn from_u32(v: u32) -> Self { v.into() }
-            fn checked_add(self, other: Self) -> Option<Self> { <$t>::checked_add(self, other) }
-            fn saturating_sub(self, other: Self) -> Self { <$t>::saturating_sub(self, other) }
-            fn checked_next_multiple_of(self, m: Self) -> Option<Self> { <$t>::checked_next_multiple_of(self, m) }
-            fn page_round_up(self) -> Option<Self> {
-                let page = <$t>::from(super::constants::PAGE_SIZE);
-                <$t>::checked_add(self, page - 1).map(|v| v & !(page - 1))
-            }
-            fn wide(self) -> u64 { self.into() }
-            fn narrow(v: u64) -> Option<Self> { <$t>::try_from(v).ok() }
-        }
-    };
-}
-address_width!(u32);
-address_width!(u64);
+pub use super::page_map::Address;
 
 /// Guest address randomisation, opt-in (ADR-0125 addendum 2026-12-13):
 /// with `WARPINE_ASLR=1` a process's allocator starts at a random page

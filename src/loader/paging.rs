@@ -187,46 +187,7 @@ fn ring0_code(page: u32) -> bool {
     (IDT_BASE & !(PAGE_SIZE - 1)..TIB_BASE).contains(&page)
 }
 
-/// What a process-table entry lets the guest do with its page (ADR-0114,
-/// ADR-0131).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageAccess {
-    /// Not present: reserved but not committed, or a guard page.
-    None,
-    Read,
-    ReadWrite,
-    /// Read and execute.
-    ReadExec,
-    /// Read, write and execute.
-    ReadWriteExec,
-}
-
-impl PageAccess {
-    /// The access a page of these permissions gives.
-    pub fn of(read: bool, write: bool, exec: bool) -> PageAccess {
-        match (read || write || exec, write, exec) {
-            (false, _, _) => PageAccess::None,
-            (true, false, false) => PageAccess::Read,
-            (true, true, false) => PageAccess::ReadWrite,
-            (true, false, true) => PageAccess::ReadExec,
-            (true, true, true) => PageAccess::ReadWriteExec,
-        }
-    }
-    pub fn present(self) -> bool { self != PageAccess::None }
-    pub fn writable(self) -> bool { matches!(self, PageAccess::ReadWrite | PageAccess::ReadWriteExec) }
-    pub fn executable(self) -> bool { matches!(self, PageAccess::ReadExec | PageAccess::ReadWriteExec) }
-    /// The same access, executable as well when `exec`.
-    pub fn with_exec(self, exec: bool) -> PageAccess {
-        if !self.present() { return PageAccess::None; }
-        PageAccess::of(true, self.writable(), self.executable() || exec)
-    }
-    /// Whether going from `self` to `new` takes any permission away (a TLB
-    /// may hold the old entry).
-    pub fn loses_to(self, new: PageAccess) -> bool {
-        (self.present() && !new.present()) || (self.writable() && !new.writable())
-            || (self.executable() && !new.executable())
-    }
-}
+pub use super::page_map::PageAccess;
 
 /// Whether execute permission is enforced in this process (ADR-0131): on
 /// for 32-bit processes unless `WARPINE_NX=off`; 16-bit processes turn it

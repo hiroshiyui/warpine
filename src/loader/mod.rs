@@ -90,6 +90,7 @@ pub(crate) mod ne_fixup;
 mod ne_exec;
 mod descriptors;
 mod ring;
+mod page_map;
 mod vmem;
 pub mod paging;
 pub(crate) mod track;

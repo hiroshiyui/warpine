@@ -75,6 +75,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "page_map"
+path = "fuzz_targets/page_map.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "we_args"
 path = "fuzz_targets/we_args.rs"
 test = false
