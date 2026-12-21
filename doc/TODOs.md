@@ -42,6 +42,10 @@ Every item below serves these goals, in this order:
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
   - [ ] The loader under a fuzzer, what is left: the initialisation calls themselves (they run guest code) and resource objects' allocation. Everything before a module's first instruction is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13), and the module tables at run time (handles, counts, pending initialisations, resources, module names) as `loader_runtime` since round eleven (addendum 2026-12-19).
 
+- [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
+- [ ] **Trusting and updating packages** (ADR first; 2026-12-21): `.WAP` packages may be signed (ADR-0165), but there is no trust store: which keys are trusted, how a key is revoked, and how a newer version of a package replaces an installed one, its data kept.
+- [ ] **A session service that dies** (2026-12-21): a test kills the desktop server, the message bus, the service manager (and the GPU process of ADR-0217, once built) in the middle of a call, and checks that programs get errors rather than hang, and that the service starts again.
+
 ## SOM / Workplace Shell
 
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
@@ -92,6 +96,10 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
   - [ ] Chart Open32 (PMWINX): no public export list at hand (OpenGL, DIVE, MMIO, MCIAPI and LIBUNI are charted since round eight K5, from Open Watcom's import libraries; TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
+
+- [ ] **Idle CPU use** (2026-12-21): a program waiting in `WinGetMsg`, `DosSleep` or a semaphore uses almost no host CPU (no busy loop in a vCPU, no timer polling that never stops); a test measures the CPU time of idle samples (a PM window, a VIO prompt, the Shell's desktop) and holds each to a budget.
+- [ ] **Startup time and memory per process** (2026-12-21): every OS/2 process is a host process with its own VM; a script like `ci/measure_smoothness.sh` measures `hello.exe`'s and a PM program's start and resident memory, with budgets that catch regressions.
+- [ ] **The host's sleep, clock and time zone** (2026-12-21): what timers, `DosSleep`, `WinStartTimer` and the session clock (ADR-0039) do when the host suspends and resumes, its clock jumps, or its time zone changes while programs run; a decision on which times follow the wall clock and which the time elapsed, then tests that fake a jump.
 
 ## Presentation Manager
 
@@ -327,3 +335,8 @@ Each waits on a permissive public source; where none turns up and the original c
 ## Long-term: Warpine as a Wayland compositor
 
 - [ ] **Linux applications in a Warpine session** (after level 2 of the login session): the desktop server as a Wayland compositor (Smithay), Linux windows as surfaces in Warpine's own compositor (ADR-0011) beside OS/2 programs; its own seccomp role and Landlock policy for the larger surface; needs an ADR.
+
+## Long-term: the host
+
+- [ ] **Saving and restoring a running program** (optional, an ADR first; 2026-12-21): a VM's state (registers, memory) can be saved and restored, so a program could be closed and brought back where it was; the host resources it holds (files, sockets, windows) make it hard. The Shell's desktop is restored already (`session_restore.rs`), running programs are not.
+- [ ] **Other hosts' hypervisors** (2026-12-21): the VM sits behind `VmBackend`, so Apple's Hypervisor.framework or FreeBSD's bhyve could serve as backends one day. ARM hosts would need x86 emulation: out of scope.
