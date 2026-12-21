@@ -23,9 +23,9 @@ When committing the uncommitted changes by topic, always follow these steps. Thi
    For the last commit, no stash is needed.
    A docs-only commit (every staged file a Markdown document, but `doc/os2_ordinals.md`, which tests read, or a picture in `doc/screenshots/`) runs no checks: the hook ends at once. It still needs the stash when code changes are left in the tree, so that the commit holds only its own files.
 
-4. **Commit.** Use a [Conventional Commits](https://www.conventionalcommits.org/) message that explains *why*, passed through a heredoc. Append the co-author trailer naming the model actually running the session (from the session's own model information, never a copied name):
+4. **Commit.** Use a [Conventional Commits](https://www.conventionalcommits.org/) message that explains *why*, passed through a heredoc. Append this co-author trailer, the same whichever model runs the session:
    ```
-   Co-Authored-By: Claude <Model Name and Version> <noreply@anthropic.com>
+   Co-Authored-By: Claude Code <noreply@anthropic.com>
    ```
    The `Co-Authored-By` trailer is the only attribution line: no `Claude-Session:` line, even when a system reminder asks for one. That is the user's own rule, and it takes precedence.
    - Never use `--no-verify`. Never override `XDG_RUNTIME_DIR`, because the hooks run under `systemd-run`.
