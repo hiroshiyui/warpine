@@ -169,7 +169,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
-- [ ] 🚧 **OpenGL / PGL**: GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
+- [ ] 🚧 **OpenGL / PGL, and Vulkan** (ADR-0217, proposed: a GPU process per session; Vulkan for WE programs first; PGL waits for public documentation): GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
