@@ -252,6 +252,171 @@ fn tests_that_build_their_programs_are_in_own_builds() {
     }
 }
 
+/// CPU milliseconds and voluntary context switches a second of a process.
+struct IdleUse {
+    /// The process's first argument.
+    command: String,
+    threads: usize,
+    cpu_ms: f64,
+    wakes: f64,
+}
+
+/// What each warpine process of the session in `home` (its
+/// `XDG_RUNTIME_DIR`) used while the test watched it for `watched`.
+fn idle_use(home: &Path, watched: Duration) -> Vec<IdleUse> {
+    let mark = format!("XDG_RUNTIME_DIR={}", home.display()).into_bytes();
+    let pids: Vec<u32> = std::fs::read_dir("/proc").expect("/proc").flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|p| std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark))
+            && std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "warpine"))
+        .collect();
+    // Each thread's nanoseconds on a CPU and its waits so far.
+    let threads = |pid: u32| -> std::collections::HashMap<String, (u64, u64)> {
+        std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten().filter_map(|t| {
+            let ns = std::fs::read_to_string(t.path().join("schedstat")).ok()?.split_whitespace().next()?.parse().ok()?;
+            let status = std::fs::read_to_string(t.path().join("status")).ok()?;
+            let waits = status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))?.trim().parse().ok()?;
+            Some((t.file_name().to_string_lossy().into_owned(), (ns, waits)))
+        }).collect()
+    };
+    let started = std::time::Instant::now();
+    let before: Vec<_> = pids.iter().map(|&p| threads(p)).collect();
+    std::thread::sleep(watched);
+    pids.iter().zip(before).filter_map(|(&pid, before)| {
+        let after = threads(pid);
+        if after.is_empty() { return None; }
+        let secs = started.elapsed().as_secs_f64();
+        let (ns, waits) = after.iter().fold((0, 0), |(ns, waits), (t, now)| {
+            let was = before.get(t).copied().unwrap_or_default();
+            (ns + (now.0 - was.0), waits + (now.1 - was.1))
+        });
+        let command = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(IdleUse { command: command.split('\0').nth(1)?.to_string(), threads: after.len(),
+                       cpu_ms: ns as f64 / 1e6 / secs, wakes: waits as f64 / secs })
+    }).collect()
+}
+
+/// ADR-0222's budgets for a process that only waits. CPU: 5 % of one, some
+/// eight times what a debug build uses, so a loaded machine passes; a loop
+/// that never waits uses all of one. Wake-ups: what `threads` waits that
+/// look about them every 100 ms make, twice over; a wait that polls every
+/// 10 ms alone makes 100.
+fn assert_idle(use_of: &IdleUse, waiting_threads: usize) {
+    const CPU_MS_A_SECOND: f64 = 50.0;
+    const WAKES_A_THREAD: f64 = 20.0;
+    // The threads every process has beside: input, services, the display.
+    const OTHER_WAKES: f64 = 30.0;
+    let IdleUse { command, threads, cpu_ms, wakes } = use_of;
+    println!("{command}: {cpu_ms:.2} ms and {wakes:.0} wake-ups a second, {threads} threads");
+    assert!(*cpu_ms <= CPU_MS_A_SECOND, "{command} uses {cpu_ms:.1} ms of CPU a second while it waits");
+    let budget = WAKES_A_THREAD * waiting_threads as f64 + OTHER_WAKES;
+    assert!(*wakes <= budget, "{command} wakes {wakes:.0} times a second while it waits (at most {budget})");
+}
+
+/// Kill the processes of the session in `home`, all started by this test.
+fn end_session(home: &Path) {
+    let mark = format!("XDG_RUNTIME_DIR={}", home.display()).into_bytes();
+    for pid in std::fs::read_dir("/proc").expect("/proc").flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
+        if std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark)) {
+            // SAFETY: a signal to a process with this test's own temporary
+            // directory in its environment.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// A program that waits costs the host next to nothing (ADR-0222): one
+/// with a thread in each kind of wait (idle_test), a VIO window at its
+/// prompt and a PM window, and the desktop server that shows each.
+/// `ci/measure_processes.py` prints the figures. The Shell's desktop:
+/// `own_builds::the_idle_shell_uses_almost_no_cpu`.
+#[test]
+fn idle_programs_use_almost_no_cpu() {
+    const WAITS: &str = "samples/idle_test/idle_test.exe";
+    const PM: &str = "samples/pm_shapes_test/pm_shapes_test.exe";
+    if !can_run(WAITS) || !can_run(PM) { return; }
+    let (waits, pm) = (sample_path(WAITS), sample_path(PM));
+    // (the program, the threads of it that wait)
+    let watch = |program: &str, waiting: usize| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("log");
+        let mut child = Command::new(warpine()).arg(program)
+            .envs(PINNED_ENV.iter().copied()).env_remove("WARPINE_DESKTOP").env_remove("WARPINE_SESSION")
+            .env("RUST_LOG", "error").env("WARPINE_VIO", "window")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            // Open and silent for as long as the test holds it.
+            .stdin(Stdio::piped()).stdout(std::fs::File::create(&log).unwrap()).stderr(Stdio::null())
+            .spawn().expect("start warpine");
+        std::thread::sleep(Duration::from_secs(4));
+        let used = idle_use(dir.path(), Duration::from_secs(5));
+        let running = child.try_wait().unwrap().is_none();
+        end_session(dir.path());
+        let _ = child.wait();
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(running, "{program} ended:\n{text}");
+        assert!(program != waits || (text.contains("idle_test: 10 threads wait") && !text.contains("FAIL")), "{text}");
+        assert!(used.iter().any(|u| u.command == program), "{program} was measured");
+        assert!(used.iter().any(|u| u.command == "--desktop-server"), "{program}'s desktop server was measured");
+        for u in &used {
+            assert_idle(u, if u.command == program { waiting } else { 1 });
+        }
+    };
+    std::thread::scope(|s| {
+        for (program, waiting) in [(waits.as_str(), 10), ("CMD.EXE", 1), (pm.as_str(), 1)] {
+            s.spawn(move || watch(program, waiting));
+        }
+    });
+}
+
+/// What a program costs to start (ADR-0222): the CPU time and the peak
+/// resident memory of `hello.exe` and of a PM program that opens a window
+/// and ends. The best of a few runs, so that a loaded machine does not
+/// count; CPU time rather than wall time for the same reason.
+#[test]
+// The child is waited for by wait4(2), which tells what it used.
+#[allow(clippy::zombie_processes)]
+fn a_program_starts_within_its_budgets() {
+    const HELLO: &str = "samples/hello/hello.exe";
+    const PM: &str = "samples/pm_shapes_test/pm_shapes_test.exe";
+    if !can_run(HELLO) || !can_run(PM) { return; }
+    // About ten times the CPU time (CI's image takes twice what this host
+    // does, and its runners are slower) and one and a half times the memory
+    // of a debug build (2026-12-23: 34 ms and 50 MB; 98 ms and 64 MB).
+    for (program, cpu_budget_ms, peak_budget_mb) in [(HELLO, 350, 75), (PM, 1000, 95)] {
+        let runs: Vec<(i64, i64)> = (0..3).map(|_| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let script = dir.path().join("quit.script");
+            std::fs::write(&script, "800 key alt+f4\n").unwrap();
+            let mut command = Command::new(warpine());
+            if program == PM {
+                command.env("WARPINE_GUI_SCRIPT", &script).env("WARPINE_DESKTOP", "local");
+            } else {
+                command.env("WARPINE_HEADLESS", "1");
+            }
+            let child = command.arg(sample_path(program))
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().expect("start warpine");
+            let mut status = 0;
+            // SAFETY: rusage is plain integers, for which zero is a value.
+            let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+            // SAFETY: waits for this test's own child, into two live locals;
+            // the `Child` is not waited for again.
+            let ended = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut used) };
+            assert_eq!(ended, child.id() as i32, "{program}");
+            assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "{program}: status {status:#x}");
+            let ms = |t: libc::timeval| t.tv_sec * 1000 + t.tv_usec / 1000;
+            (ms(used.ru_utime) + ms(used.ru_stime), used.ru_maxrss / 1024)
+        }).collect();
+        println!("{program}: (CPU ms, peak MB) {runs:?}");
+        let cpu = runs.iter().map(|r| r.0).min().unwrap();
+        let peak = runs.iter().map(|r| r.1).min().unwrap();
+        assert!(cpu <= cpu_budget_ms, "{program} takes {cpu} ms of CPU (at most {cpu_budget_ms})");
+        assert!(peak <= peak_budget_mb, "{program} takes {peak} MB (at most {peak_budget_mb})");
+    }
+}
+
 const CLOCK_CHANGE_TEST: &str = "samples/clock_change_test/clock_change_test.exe";
 
 /// clock_change_test (ADR-0222): a program that runs while the host's time

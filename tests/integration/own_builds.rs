@@ -5266,6 +5266,35 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     assert!(shell_end.is_some(), "the shell did not end with the session's desktop: {rest:?}");
 }
 
+/// The Workplace Shell's desktop with nobody at it keeps to the budgets of
+/// a waiting process (ADR-0222), as do the session's services.
+#[test]
+fn the_idle_shell_uses_almost_no_cpu() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let mut shell = Command::new(warpine()).arg(shell_dir.join("WPSHELL.EXE")).arg("/DESKTOP")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("start the shell");
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(shell.stdout.take().unwrap()), &mut first).unwrap();
+    // Its first pictures are drawn after it says so.
+    std::thread::sleep(Duration::from_secs(4));
+    let used = idle_use(&home, Duration::from_secs(5));
+    end_session(&home);
+    let _ = shell.wait();
+    assert!(first.contains("the desktop open"), "{first}");
+    assert!(used.iter().any(|u| u.command.ends_with("WPSHELL.EXE")), "the shell was measured");
+    for u in &used {
+        // The shell: its pipe's instances, the desktop's and the Task
+        // Bar's threads.
+        assert_idle(u, if u.command.ends_with("WPSHELL.EXE") { 8 } else { 1 });
+    }
+}
+
 /// The desktop opened again looks as it was made: in the second session
 /// the shell brings its objects back from their records, and the
 /// LaunchPad's buttons (the Text Editor's program object, the Drives
