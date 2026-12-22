@@ -716,7 +716,7 @@ Round thirty-four left a message parameter that is a value by the API at 32 bits
 - **Measures:** `REACH_COUNTS` is unchanged (`Values` 327, `Whole` 674); `tests/we_area_gaps.txt` stays empty.
 
 **Left open.**
-- `WinBroadcastMsg` does not carry such a value whole.
+- `WinBroadcastMsg` does not carry such a value whole *(closed: round forty)*.
 - `FILEDLG.ulUser`, `FONTDLG.ulUser` and `WrpNotify`'s `ulUser` stay 32 bits (`doc/TODOs.md`).
 - An owner-drawn menu item's `OWNERITEM` in a WE program, a posted handle message and a combination box passing a handle on to its list are checked by unit tests or not at all, by no sample (round thirty-seven's scripted sample).
 
@@ -812,10 +812,15 @@ No test finds the next such pointer by itself: a new call served outside the tab
 
 The stages of this record are done, and so is the plan that followed them (rounds sixteen to forty). A WE program's call answers alike wherever its memory lies, with the exceptions the reference manual's *Where a call's memory may lie* names. The addenda above are the history: a "left open" there holds only if `doc/TODOs.md`'s WE section or that chapter still names it.
 
-This round changed no code. It read the chapter *The WE Platform* against the code and corrected what was no longer so:
+The round read the chapter *The WE Platform* against the code and corrected what was no longer so:
 
 - `OWNERITEM` and `MENUITEM` were said to be laid out alike at both widths, which ended with ADR-0214;
 - a drag's conversation between a WE and a 32-bit program was said not to be converted (`drag_transfers_cross_between_the_widths` holds that it is);
 - an object of 4 GB or more was listed as not there, and area memory as never given without asking.
 
 And it wrote down what only these addenda said: what is stricter in the area than below 4 GB (bounded copies, one place for two answers, a buffer's whole stated size, stand-ins, no shared memory).
+
+**What its review found.** A reader held the whole chapter to the code. Older mistakes in it are corrected: the 1 MB bound is a buffer's (the calls' converted structures share one), not a call's, as the addenda of rounds thirty-six and thirty-eight have it too; a window pointer takes no stand-in; an exception's registration record in the area is refused. Two faults were in the code, and are fixed there:
+
+- `WinBroadcastMsg` gave a built-in window a kept value (ADR-0214) as the words its other messages take, so a list box answered a pointer into the pool's window with the pool's own address. It arrives whole now, sent or posted, which closes round thirty-five's gap.
+- A PM or registry call with no memory for its copies answered as for a bad argument. It answers `ERROR_NOT_ENOUGH_MEMORY`, or 0 with `PMERR_INSUFFICIENT_MEMORY`.

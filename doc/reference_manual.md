@@ -1741,11 +1741,11 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 
 | Modules | Calls | How their pointers are taken |
 |---|---|---|
-| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 180 | where they are, at the program's width |
+| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 180 | at the program's width: where they are, or in the area as copies for the call |
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
-| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's bits where they are |
+| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits and the program list's queries where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
 | WARPINE | 45 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
@@ -1753,15 +1753,19 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 
 A pointer may name memory in any of the three places, and the call answers the same. The three-place test (`samples/we_places`) holds 425 calls to it; SOM's and the bus calls are checked by samples of their own. A program that never names the area meets it too: `OBJ_ANY` memory lies there once it has filled the pool. `WARPINE_HIGH_MEMORY=pool` keeps a run out of the area.
 
-- **Every call takes its pointers there.** `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
+- **Every call takes its pointers there,** but for an exception handler's registration record (`DosSetExceptionHandler`), which lies below 4 GB or in the window, as one on the stack does. `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
 - **A built-in control's structures in messages** are read where the program has them, at its width: a notebook's `BOOKPAGEINFO` (108 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does.
 
 **What is stricter in the reservation area** than below 4 GB or in the window:
 
-- **Copies are bounded.** A pointer that goes as a copy is bounded at 1 MB a call, for all of a call's copies together: small structures and strings. Large buffers are taken where they lie: `DosRead`'s and `DosWrite`'s, a bitmap's bits and a metafile's. A socket's send or receive moves a bounded piece a call wherever its buffer is, and says how much.
-- **One place for two answers is refused.** A call that writes two results through copies needs them apart: `VioGetCurPos(&x, &x)`, one set given to `select` twice, or two reads into one buffer in a `DosListIO` answer an error, where below 4 GB the last write wins.
-- **A copied buffer is checked for its whole stated size** before the call: an output buffer must be writable to its end, and a string given with a count readable to it, where below 4 GB only what is used must be.
-- **Pointers Warpine keeps** (a container's title, a window pointer, a help table, a SOM object) are held as stand-ins, 65536 at a time in a process; past them a further one is refused.
+- **Copies are bounded.** Most calls reach memory there through a copy below 4 GB for the call: a buffer that goes so is bounded at 1 MB, what a call's converted structures name at 1 MB together, and a longer one fails the call.
+  - Taken where they lie, at any length: the buffers of `DosRead`, `DosWrite`, `DosProtectRead` and `DosProtectWrite`, `WrpIo*`, UCONV and PMWIN, a bitmap's bits and a metafile's, and the program list's queries.
+  - Any other buffer with a length (a `DosListIO` entry, a named pipe transaction, a profile's data) is a copy: one over 1 MB belongs in the window, or in pieces.
+  - A socket's send or receive moves at most 64 KB a call wherever its buffer is, and says how much.
+  - A string that goes as a copy has its NUL within 64 KB; of a longer one the call gets the first 4 KB.
+- **Two answers into one place are refused** when both go through copies and the places overlap: `VioGetCurPos(&x, &x)` answers `ERROR_INVALID_PARAMETER`, so does a `DosListIO` with two reads into one buffer (nothing is read), and `select` given one set twice -1 with `SOCEFAULT`. Below 4 GB the last write wins. (`WrpAllocMem` refuses overlapping places everywhere.)
+- **A copied buffer is checked for its whole stated size** before the call, or as much of it as the call can use: an output buffer must be writable to its end, and a string given with a count readable to it, where below 4 GB only what is used must be.
+- **Pointers Warpine keeps** (a container's title, a help table, a standard dialog's structure, a SOM object) are held as stand-ins, 65536 at a time in a process; past them a further one is refused.
   - A stand-in is released when what keeps it goes: the window a message gave it to is destroyed (a container, a notebook, an MLE; a help instance for its tables), the SOM object is freed; and in any case when the program frees the object of the area its address lies in (`DosFreeMem`).
   - One with no keeper known (SOM's and the bus calls' arguments, the standard dialogs' structures) lives until then.
   - A word still holding a released one names no memory (once the table has been used up and its steps are given out again, it may name other memory of the program's own, as a dangling pointer does).
@@ -1777,9 +1781,9 @@ A pointer may name memory in any of the three places, and the call answers the s
 | an error code (`APIRET`, `SPLERR`) | `ERROR_INVALID_PARAMETER` (87) |
 | a PM result (`BOOL`, a handle, `GPI_ERROR`) | 0, with `PMERR_INVALID_PARAMETERS` as the thread's PM error |
 | a pointer | NULL |
-| a TCPIP64 result | -1 with `SOCEFAULT` (a pointer result NULL with it) |
+| a TCPIP64 result | -1 with `SOCEFAULT` (a pointer result NULL with it); `getaddrinfo` and `getnameinfo` `EAI_FAIL` |
 
-A call for whose copies Warpine has no memory answers `ERROR_NOT_ENOUGH_MEMORY` (a PM call 0 with `PMERR_INSUFFICIENT_MEMORY`).
+A call for whose copies Warpine has no memory answers `ERROR_NOT_ENOUGH_MEMORY` (a PM call 0 with `PMERR_INSUFFICIENT_MEMORY`; a TCPIP64 call as the table says).
 
 **Pointers the call writes.** A pointer to a pointer the call writes (`DosAllocMem`'s `ppb` …) is an 8-byte place, written whole, whatever it held before; a place the call also reads (UCONV's buffer and count places) is refused when its value is past 32 bits. An address in the pool comes back as its window address.
 
@@ -1787,7 +1791,7 @@ A call for whose copies Warpine has no memory answers `ERROR_NOT_ENOUGH_MEMORY` 
 
 A structure holding pointers, `long` or 64-bit members has a 64-bit layout of its own. Warpine converts these, at the call boundary or in the call's own handler.
 
-**Of calls:** `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`, and `DosQueryPathInfo` / `DosQueryFileInfo` at `FIL_QUERYEASFROMLIST`, `DosSetPathInfo` / `DosSetFileInfo` at `FIL_QUERYEASIZE`), `FILELOCKL` (`DosSetFileLocksL`, `DosProtectSetFileLocksL`, `DosCancelLockRequestL`), `PRFPROFILE` (`PrfQueryProfile`, `PrfReset`), `PROGDETAILS` (`WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`; its `Length` narrowed to the 32-bit size it covers), `PROGTITLE` (`PrfQueryProgramTitles`) and arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, at most 1024). Each is passed in its 64-bit layout, as the SDK headers declare it under `__x86_64__`; what the call writes (a count, `oError`, `Actual` / `RetCode`) comes back into it. `samples/we_struct_test`.
+**Of calls:** `EAOP2` (`DosOpen`, `DosProtectOpen`, `DosCreateDir`, `DosFindFirst` / `DosFindNext`, `DosQueryPathInfo` / `DosQueryFileInfo` and `DosProtectQueryFileInfo` at `FIL_QUERYEASFROMLIST`, `DosSetPathInfo` / `DosSetFileInfo` and `DosProtectSetFileInfo` at `FIL_QUERYEASIZE`), `PRFPROFILE` (`PrfQueryProfile`, `PrfReset`), `PROGDETAILS` (`WinStartApp`, `PrfAddProgram`, `PrfChangeProgram`, `PrfQueryDefinition`; its `Length` narrowed to the 32-bit size it covers), `PROGTITLE` (`PrfQueryProgramTitles`) and arrays of `LISTIO` / `LISTIOL` (`DosListIO`, `DosListIOL`, at most 1024). Each is passed in its 64-bit layout, as the SDK headers declare it under `__x86_64__`; what the call writes (a count, `oError`, `Actual` / `RetCode`) comes back into it. `samples/we_struct_test`.
 
 `VIOMODEINFO` (`VioGetMode` / `VioSetMode`, its `cb` narrowed) and `VIOPHYSBUF` (`VioGetPhysBuf`) are converted too, and PM's `QMSG` and `CLASSINFO` (*PM*, below). A converted structure may lie anywhere in the program's memory, and so may what its pointers name: a `PROGDETAILS`' strings and environment, `PRFPROFILE`'s buffers, `DevOpenDC`'s and `SplQmOpen`'s open data, a `POLYGON`'s points, `HELPINIT`'s strings and its help table, an `ICONINFO`'s file name and icon bytes (`WinSetFileIcon`), the strings and lists a `FILEDLG` or `FONTDLG` names.
 
@@ -1800,7 +1804,7 @@ ADR-0188. A window or dialog procedure (`PFNWP`) is code below 4 GB, called back
 | It is given to | It arrives |
 |---|---|
 | the program's own window procedures, in any thread (sent, posted, broadcast, through the `QMSG` loop and dialogs) | whole |
-| Warpine's own handling: a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to | as a pointer, read where it points, in the reservation area too; or as a value the control keeps (below) |
+| Warpine's own handling: a built-in control, `WinDefWindowProc`, the built-in procedure a subclass passes on to | as a pointer, read where it points, in the reservation area too; or as a value the control keeps (below); a value that is neither fails the message with 0 and `PMERR_PARAMETER_OUT_OF_RANGE` |
 | another program's window procedures | whole to a WE program, its low half to a 32-bit one; a sent message's `MRESULT` comes back by the same rule |
 
 - **Structures:** `QMSG` is the 40-byte 64-bit one, and `CLASSINFO` the 16-byte one (`WinQueryClassInfo` gives the window procedure back whole). `SWCNTRL` and `FRAMECDATA` are laid out alike at both widths. What a message to the program's procedure points to is under *Calls into the program*.
@@ -1814,9 +1818,8 @@ ADR-0188. A window or dialog procedure (`PFNWP`) is code below 4 GB, called back
 | a menu item's handle | `MM_SETITEMHANDLE`; `MENUITEM.hItem` of `MM_INSERTITEM` and `MM_SETITEM` | `MM_QUERYITEM`'s `MENUITEM.hItem`; an owner-drawn item's `OWNERITEM.hItem` (`WM_MEASUREITEM` and `WM_DRAWITEM`) |
 | a notebook page's data | `BKM_SETPAGEDATA`; `BOOKPAGEINFO.ulPageData` of `BKM_SETPAGEINFO` | `BKM_QUERYPAGEDATA`; `BKM_QUERYPAGEINFO`; `BKN_PAGEDELETED`'s `DELETENOTIFY.ulAppPageData` |
 
-These members are `ULONG_PTR`s, so in a WE program the structures are `OWNERITEM` 52 bytes, `MENUITEM` 20, `BOOKPAGEINFO` 108 and `DELETENOTIFY` 20 (2-byte packed, as all of PM's); in a 32-bit program they are the Toolkit's. Two limits:
+These members are `ULONG_PTR`s, so in a WE program the structures are `OWNERITEM` 52 bytes, `MENUITEM` 20, `BOOKPAGEINFO` 108 and `DELETENOTIFY` 20 (2-byte packed, as all of PM's); in a 32-bit program they are the Toolkit's. One limit:
 
-- `WinBroadcastMsg` does not know such a value: a broadcast gives a built-in window a pointer as a pointer, and of any other value past 32 bits the low half.
 - `BKM_QUERYPAGEDATA` answers `BOOKERR_INVALID_PARAMETERS` (-1 as a `LONG`, `0xFFFFFFFF`) for no such page, which a page's data of that value cannot be told from, as in OS/2.
 
 Other integers a program might keep a pointer in stay 32 bits (`DRAGITEM.ulItemID`, `REQUESTDATA.ulData`, `SEMRECORD.ulUser`, `FILEDLG.ulUser`, `FONTDLG.ulUser`, `WrpNotify`'s `ulUser`): a WE program keeps an index or a token there (ADR-0214 gives each one's reason).

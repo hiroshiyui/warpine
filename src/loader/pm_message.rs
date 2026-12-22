@@ -171,7 +171,8 @@ impl Loader {
     /// A WE program's parameters past 32 bits (ADR-0188 addendum 5) go
     /// whole to its own windows' procedures, posted or sent, a pointer
     /// above 4 GB lowered for a built-in window (any other wide value its
-    /// low half there), and whole to other programs (protocol 30, ADR-0188
+    /// low half there; one the window keeps for the program whole,
+    /// ADR-0214), and whole to other programs (protocol 30, ADR-0188
     /// addendum 10; a 32-bit one's procedures get the low halves); a send
     /// hook takes none (`PMERR_PARAMETER_OUT_OF_RANGE`).
     pub(crate) fn win_broadcast_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64, fl: u32) -> ApiResult {
@@ -211,13 +212,16 @@ impl Loader {
         let targets = wm.broadcast_targets(parent, fl & BMSG_DESCENDANTS != 0, fl & BMSG_FRAMEONLY != 0);
         drop(wm);
         if fl & BMSG_SEND == BMSG_POST {
+            // A value a built-in window keeps for the program (ADR-0214)
+            // stays whole, asked before the lock.
+            let targets: Vec<(u32, bool)> = targets.into_iter().map(|h| (h, self.value_mparams(h, msg, mp1, mp2) != 0)).collect();
             let wm = self.shared.window_mgr.lock_or_recover();
-            for h in targets {
+            for (h, value) in targets {
                 // A built-in window reads 32 bits (a pointer lowered, one
                 // into the reservation area whole, as WinPostMsg keeps
                 // it); a window procedure gets the values whole
                 // (OS2Message::wide).
-                let builtin = wm.get_window(h).is_some_and(|w| w.pfn_wp == 0);
+                let builtin = !value && wm.get_window(h).is_some_and(|w| w.pfn_wp == 0);
                 let kept = |mp: u64, l: u32| if self.builtin_mparam(mp).is_none() && self.ext_offset(mp).is_some() { mp } else { u64::from(l) };
                 let (a, b) = if builtin { (kept(mp1, low1), kept(mp2, low2)) } else { (mp1, mp2) };
                 if let Some(hmq) = wm.find_hmq_for_hwnd(h) { wm.post_wide_to_queue(hmq, h, msg, a, b); }
@@ -239,7 +243,9 @@ impl Loader {
                 // nine W3).
                 steps.extend(self.send_hook_steps(tid, target, (h, msg), (mp1, mp2), inter_thread));
             }
-            steps.push(if pfn_wp == 0 { CallStep::send_builtin(h, msg, (mp1, mp2), (low1, low2), far) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
+            // Whole too when the window keeps one as a value (ADR-0214).
+            let whole = far || (pfn_wp == 0 && self.value_mparams(h, msg, mp1, mp2) != 0);
+            steps.push(if pfn_wp == 0 { CallStep::send_builtin(h, msg, (mp1, mp2), (low1, low2), whole) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
         }
         if steps.is_empty() {
             return ApiResult::Normal(1);
@@ -458,6 +464,30 @@ mod tests {
             q.messages.drain(..).map(|m| (m.hwnd, m.wide)).collect()
         };
         assert_eq!(queued, vec![(0, Some([WIDE, 0]))], "to the queue, whole");
+    }
+
+    /// A value a control keeps for the program (ADR-0214) reaches it whole
+    /// by a broadcast as by a send: a pointer into the pool's window was
+    /// stored as the pool's own address (round forty's review). A control
+    /// that keeps no such value still gets the words.
+    #[test]
+    fn a_broadcast_carries_a_kept_value_whole() {
+        let (loader, hmq, frame, client) = setup();
+        loader.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(loader.enable_we_pool());
+        let (list, button) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            (wm.create_window(super::super::pm_controls::CLASS_LISTBOX.into(), client, hmq), wm.create_window("WC_BUTTON".into(), client, hmq))
+        };
+        for handle in [WE_HIGH_BASE + 0x1000, 0xFEDC_BA98_7654_3210] {
+            let c = chain(loader.win_broadcast_msg(TID, client, LM_SETITEMHANDLE, 0, handle, BMSG_SEND));
+            assert!(c.steps.iter().any(|s| matches!(s, CallStep::BuiltinWhole { hwnd, mp2, .. } if *hwnd == list && *mp2 == handle)), "{handle:#x} sent");
+            assert!(c.steps.iter().any(|s| matches!(s, CallStep::Builtin { hwnd, .. } if *hwnd == button)));
+            loader.win_broadcast_msg(TID, frame, LM_SETITEMHANDLE, 0, handle, BMSG_POST | BMSG_DESCENDANTS);
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            let posted: Vec<_> = mq.lock_or_recover().messages.drain(..).filter(|m| m.hwnd == list).map(|m| m.wide).collect();
+            assert_eq!(posted, vec![Some([0, handle])], "{handle:#x} posted");
+        }
     }
 
     #[test]

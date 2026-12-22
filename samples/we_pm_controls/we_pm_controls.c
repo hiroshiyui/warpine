@@ -64,7 +64,7 @@ static void check(const char *what, int ok)
 
 /* A subclass that passes everything on to the list box's own procedure. */
 static PFNWP list_proc;
-static int subclass_calls, subclass_ok;
+static int subclass_calls, subclass_ok, broadcast_ok;
 
 static MRESULT EXPENTRY list_subclass(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 {
@@ -118,6 +118,13 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             subclass_ok = subclass_ok
                 && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(3), 0) == low
                 && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(2), 0) == handles[2];
+            /* A broadcast reaches the list as a send does (round forty). */
+            broadcast_ok = 1;
+            for (i = 0; i < 3; i++) {
+                broadcast_ok = broadcast_ok
+                    && WinBroadcastMsg(hwnd, LM_SETITEMHANDLE, MPFROMSHORT(3), (MPARAM)handles[i], BMSG_SEND)
+                    && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(3), 0) == handles[i];
+            }
         }
         /* A combination box hands a handle on to its list. */
         {
@@ -327,6 +334,7 @@ int main(void)
     check("WM_MEASUREITEM for the owner-drawn list box", measured >= 1);
     check("WM_DRAWITEM with an OWNERITEM", drawn >= 1 && draw_ok == drawn);
     check("LM_SETITEMHANDLE keeps a pointer past 4 GB, LM_QUERYITEMHANDLE gives it whole", handles_ok);
+    check("... and set by WinBroadcastMsg", broadcast_ok);
     check("OWNERITEM.hItem is the item's handle, whole", handle_draws >= 1 && draw_handle_ok == handle_draws);
     check("a subclassed list keeps handles whole, and one that reads as a pool address as set", subclass_ok);
     check("a combination box's items keep handles whole", combo_ok);

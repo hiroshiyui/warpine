@@ -127,6 +127,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **WE programs** (round forty): a handle or a page's data set by `WinBroadcastMsg` reaches a list box, menu or notebook whole (a pointer above 4 GB came back as another address), and a PM call that finds no memory for its copies says so instead of naming a bad argument.
 - **Drags and menus of the Workplace Shell start where the user pressed**: the LaunchPad dragged by its grip, a colour or font dragged from a palette and a folder's context menu took the pointer's position when they came to handle the message, so on a busy machine the bar stopped short of the pointer and another colour could be dragged. They take the message's position.
 - **Integration tests no longer stall on a full pipe**: the helpers read a program's output only after it ended, so a text-mode sample waited for ever when the pipe was small, as it is when a user has many open (two test suites at once). They read it while the program runs.
 - **A subclassed container or value set takes drops** (round thirty-seven): a drag over a control whose window procedure the program replaced asked its owner nothing, so nothing could be dropped there; at both widths.

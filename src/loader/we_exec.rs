@@ -326,6 +326,14 @@ pub(super) enum Refusal {
     NoMemory,
 }
 
+impl Refusal {
+    /// Why `through_low_all` made no copies, or could not write one back,
+    /// from its code.
+    fn of_copying(rc: u32) -> Self {
+        if rc == ERROR_NOT_ENOUGH_MEMORY { Refusal::NoMemory } else { Refusal::Arguments }
+    }
+}
+
 /// The WE call made at thunk `ordinal`: its registry entry and the table's
 /// row, or None for a call WE programs cannot make yet.
 fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, &'static WeCall)> {
@@ -812,7 +820,7 @@ impl super::Loader {
             return self.we_through_copies(&raw, &spans, registers, stack, &mut |r, s| self.we_pm_from(vcpu_id, relative, call, r, s))
                 .unwrap_or_else(|rc| {
                     warn!("[VCPU {vcpu_id}] WE {}: its memory past 4 GB cannot be copied ({rc})", call.name);
-                    (self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments), None)
+                    (self.we_refused(vcpu_id, call.refused, call.result, Refusal::of_copying(rc)), None)
                 });
         }
         let structs = struct_args(module, call.name);
@@ -1440,7 +1448,7 @@ impl super::Loader {
                                                           &mut |r, s| self.we_registry_from(vcpu, vcpu_id, entry, call, r, s));
                         made.unwrap_or_else(|rc| {
                             warn!("[VCPU {vcpu_id}] WE {}: its memory past 4 GB cannot be copied ({rc})", entry.name);
-                            self.we_refused(vcpu_id, call.refused, call.result, Refusal::Arguments)
+                            self.we_refused(vcpu_id, call.refused, call.result, Refusal::of_copying(rc))
                         })
                     }
                     None => self.we_registry_from(vcpu, vcpu_id, entry, call, registers, &stack),
@@ -2115,6 +2123,8 @@ mod tests {
         assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Plain, Refusal::Arguments), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
         assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Plain, Refusal::NoMemory), ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY)));
         // A pointer result: NULL, not a code read as an address.
+        // The copies' code says which (round forty).
+        assert_eq!((Refusal::of_copying(ERROR_NOT_ENOUGH_MEMORY), Refusal::of_copying(ERROR_INVALID_PARAMETER)), (Refusal::NoMemory, Refusal::Arguments));
         for why in [Refusal::Arguments, Refusal::NoMemory] {
             assert!(matches!(l.we_refused(1, WeRefused::Code, WeResult::Pointer, why), ApiResult::Normal(0)));
         }
