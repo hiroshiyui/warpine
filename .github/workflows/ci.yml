@@ -36,7 +36,7 @@ jobs:
         # In parallel (ADR-0106 addendum, 2026-12-09): the slowest entry
         # decides how long a run takes, so the tests, the checks and the
         # fuzzing are entries of their own.
-        entry: [watcom, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang]
+        entry: [watcom, own-builds, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang]
     steps:
       - name: Check out the commit (plain git)
         env:

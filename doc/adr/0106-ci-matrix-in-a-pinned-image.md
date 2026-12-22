@@ -103,3 +103,15 @@ A run took as long as its slowest entry, `watcom`, about 30 minutes; `gcc` and `
 **Warpine's choices (unverified):** that a push is tested by CI's compilers and not the host's.
 
 **Consequences.** A push takes about as long as before (some 8 minutes), plus Warpine's own build in `target/ci` the first time. The host's newer compilers are no longer tested at each push; `cargo test` by hand does, and `WARPINE_SAMPLES=gcc` with the host's.
+
+## Addendum (2026-12-22): the tests that build their own programs run once
+
+**Context.** A run took 27 minutes, `watcom` the longest and `gcc` and `clang` 23 to 25. In `watcom` 21 of them were the integration tests: about 71 minutes of tests on four threads (run 50922370449, each test's time worked out from the log). 83 of the 488 tests take about 53 of those minutes: they build their programs themselves, with GCC, clang or the Rust nightly, whatever `WARPINE_SAMPLES` says, and `watcom`, `gcc` and `clang` each ran them all.
+
+**Decision.**
+- Those tests are a module of their own, `tests/integration/own_builds.rs`, in the same test binary. A new entry, `own-builds`, runs only them; `watcom`, `gcc` and `clang` skip them (`--skip own_builds::`).
+- A module rather than a list of names, which would go stale: `tests_that_build_their_programs_are_in_own_builds` fails when a test in `tests/integration.rs` runs `make`, cargo, GCC or clang.
+- One exception stays in every entry: `gui_pm_xdrag_test_drags_between_widths` drags between a WE program it builds and the entry's own 32-bit sample.
+- `push`, the pre-push hook's entry, runs every test, as before.
+
+**Consequences.** Every test still runs on each push to GitHub, those 83 once instead of three times. Seven of them also start a prebuilt sample beside their own program (`pm_font_test`, `hello`, `pm_background_test`): on CI that is Open Watcom's build only now. A run should take as long as `own-builds`, an estimated 17 to 18 minutes; when it grows past the fuzz entries again, it can be split as they are.

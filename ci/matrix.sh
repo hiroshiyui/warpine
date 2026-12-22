@@ -3,7 +3,8 @@
 # ci/matrix.sh - one entry of the CI matrix (ADR-0106), run in the image
 # vendor/setup_ci_image.sh builds (ci/run.sh starts it there):
 #
-#   ci/matrix.sh watcom   # Open Watcom's samples: every unit and integration test
+#   ci/matrix.sh watcom   # Open Watcom's samples: every unit test, the integration tests on the samples
+#   ci/matrix.sh own-builds  # the integration tests that build their own programs (tests/integration/own_builds.rs)
 #   ci/matrix.sh push     # what githooks/pre-push runs: the whole suite, with the samples already built
 #   ci/matrix.sh lint     # clippy, the generators, cargo deny with advisories (no KVM)
 #   ci/matrix.sh fuzz-1   # a third of the fuzz targets for a minute each (fuzz-2, fuzz-3 the rest)
@@ -19,7 +20,7 @@
 # is left when the tests end.
 set -euo pipefail
 
-MODE=${1:?usage: ci/matrix.sh watcom|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
+MODE=${1:?usage: ci/matrix.sh watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
 JOBS=${CI_JOBS:-2}
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
@@ -44,6 +45,10 @@ chmod 700 "$SCRATCH"
 export XDG_DATA_HOME="$SCRATCH" XDG_RUNTIME_DIR="$SCRATCH"
 
 step() { echo; echo "=== $* ==="; }
+
+# The tests that build the programs they run: the same in every entry, so
+# only own-builds runs them (ADR-0106 addendum, 2026-12-22).
+OWN_BUILDS=own_builds::
 
 # The fuzz targets CI runs, in the three shares fuzz-1, fuzz-2 and fuzz-3
 # (every third one, from the first, second or third): every target of
@@ -96,11 +101,20 @@ case "$MODE" in
         # (ADR-0175 addendum), so that ported_libcn_tools_load does not skip.
         step "ported software (pinned packages)"
         ./vendor/setup_ported.sh
+        step "unit and integration tests"
+        cargo test -- --test-threads="$JOBS" --skip "$OWN_BUILDS"
+        ;;
+    own-builds)
+        # Some of them run Open Watcom's samples beside their own programs
+        # or compare with its compiler.
+        step "Open Watcom (pinned snapshot) and its samples"
+        ./vendor/setup_watcom.sh
+        make -C samples
         # LLVM's libc++ (pinned release), so libcxx_from_clang does not skip.
         step "libc++ (pinned release)"
         ./vendor/setup_libcxx.sh
-        step "unit and integration tests"
-        cargo test -- --test-threads="$JOBS"
+        step "integration tests that build their own programs"
+        cargo test --test integration -- --test-threads="$JOBS" "$OWN_BUILDS"
         ;;
     push)
         # The whole suite on the working tree, before a push: CI's
@@ -189,10 +203,10 @@ case "$MODE" in
         # Under their own tag, apart from a workstation's own builds.
         OUT_TAG="ci-$MODE" samples/build_sdk.sh "$MODE"
         step "integration tests on the $MODE builds"
-        WARPINE_SAMPLES="ci-$MODE" cargo test --test integration -- --test-threads="$JOBS"
+        WARPINE_SAMPLES="ci-$MODE" cargo test --test integration -- --test-threads="$JOBS" --skip "$OWN_BUILDS"
         ;;
     *)
-        echo "ci/matrix.sh: unknown entry $MODE (watcom, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz or probe)" >&2
+        echo "ci/matrix.sh: unknown entry $MODE (watcom, own-builds, push, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz or probe)" >&2
         exit 2
         ;;
 esac

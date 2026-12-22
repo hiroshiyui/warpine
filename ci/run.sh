@@ -27,7 +27,7 @@ else
     "$ROOT/vendor/setup_ci_image.sh"
 fi
 IMAGE=$("$ROOT/vendor/setup_ci_image.sh" --print-image)
-[ $# -gt 0 ] || set -- watcom lint fuzz-1 fuzz-2 fuzz-3 gcc clang
+[ $# -gt 0 ] || set -- watcom own-builds lint fuzz-1 fuzz-2 fuzz-3 gcc clang
 for mode in "$@"; do
     echo "##### $mode #####"
     podman run --rm --device /dev/kvm --userns=keep-id --security-opt label=disable \
