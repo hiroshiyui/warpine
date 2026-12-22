@@ -226,8 +226,9 @@ pub enum HighMemory {
     /// The pool and the memory past 4 GB (the default).
     All,
     /// Both, `OBJ_ANY` memory from the reservation area first and from
-    /// the pool only when the area has none: every `OBJ_ANY` block as if
-    /// asked for with `WRP_OBJ_AREA`, for tests.
+    /// the pool only when the area has none, the other way round than by
+    /// default: every `OBJ_ANY` block as if asked for with
+    /// `WRP_OBJ_AREA`, for tests.
     AreaFirst,
     /// The pool alone.
     Pool,

@@ -1066,7 +1066,8 @@ impl super::Loader {
     /// ADR-0210 addendum 2026-12-20): the memory calls with their sizes
     /// `ULONGLONG`s at `pcb`, read and written wherever the program has
     /// them. A block goes where `DosAllocMem`'s flags put it; one of 4 GB
-    /// or more only into the reservation area (`WRP_OBJ_AREA`). A block
+    /// or more only into the reservation area (`WRP_OBJ_AREA`, or
+    /// `OBJ_ANY`, as the pool has no room for it). A block
     /// address in the area is taken whole, one below 4 GB or in the
     /// pool's window as the 32-bit calls take it.
     fn we_wide_memory_call(&self, name: &str, [a0, a1, a2]: [u64; 3]) -> u32 {
@@ -1089,8 +1090,10 @@ impl super::Loader {
                     self.we_memory_call("DosAllocMem", [a0, u64::from(cb), a2]).unwrap_or_else(|| {
                         self.alloc_mem_with(cb, flag, |gpa| self.we_write_u64(a0, self.we_raise(gpa)).is_some())
                     })
+                } else if flag & OBJ_ANY != 0 {
+                    self.alloc_any(cb, flag, |va| self.we_write_u64(a0, va).is_some())
                 } else {
-                    // 4 GB and more fit the area alone.
+                    // Below 4 GB there is no room for it.
                     ERROR_NOT_ENOUGH_MEMORY
                 };
                 if rc == NO_ERROR {
@@ -1121,12 +1124,29 @@ impl super::Loader {
         }
     }
 
+    /// A WE program's `OBJ_ANY` block of `cb` bytes (ADR-0213 addendum
+    /// 2026-12-22): from the pool, and from the reservation area when the
+    /// pool has no room for it; the area first for tests only
+    /// (`WARPINE_HIGH_MEMORY=area`). A tiled block stays out of the area,
+    /// as one asked for there does. `write` takes the address the program
+    /// has the block at.
+    fn alloc_any(&self, cb: u64, flag: u32, write: impl Fn(u64) -> bool) -> u32 {
+        // A size past the pool's 32 bits is one it has no room for.
+        let pool = || u32::try_from(cb).map_or(ERROR_NOT_ENOUGH_MEMORY,
+                                               |cb| self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa))));
+        let area = || if flag & OBJ_TILE != 0 { ERROR_NOT_ENOUGH_MEMORY } else { self.ext_alloc_mem(cb, flag, &write) };
+        if self.shared.we_area_first.load(Ordering::Acquire) {
+            match area() { ERROR_NOT_ENOUGH_MEMORY => pool(), rc => rc }
+        } else {
+            match pool() { ERROR_NOT_ENOUGH_MEMORY => area(), rc => rc }
+        }
+    }
+
     /// `DosAllocMem(ppb, cb, flag)`, `DosFreeMem(pb)`, `DosSetMem(pb, cb,
     /// flag)` and `DosQueryMem(pb, pcb, pflag)` of a WE program at 64 bits
-    /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool and nowhere
-    /// else, `WRP_OBJ_AREA` memory from the reservation area and nowhere
-    /// else (ADR-0213 addendum 2026-12-19: where a block lies never
-    /// depends on how full the pool is), its 8-byte address written whole;
+    /// (ADR-0203 addendum): `OBJ_ANY` memory from the pool, then the
+    /// reservation area ([`Self::alloc_any`]), `WRP_OBJ_AREA` memory from
+    /// the area and nowhere else, its 8-byte address written whole;
     /// a block past 4 GB freed, changed or queried (`DosRead` / `DosWrite`
     /// are native calls, ADR-0213). None leaves the call to the generated
     /// table (a process without memory past 4 GB, an allocation without
@@ -1155,16 +1175,7 @@ impl super::Loader {
         match name {
             "DosAllocMem" if flag & OBJ_ANY != 0 => {
                 if self.we_read_u64(a0).is_none() { return Some(ERROR_INVALID_PARAMETER) }
-                let write = |va: u64| self.we_write_u64(a0, va).is_some();
-                let pool = || self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa)));
-                // The pool, which fails when it is full; the area first
-                // only for tests (`WARPINE_HIGH_MEMORY=area`).
-                let rc = if self.shared.we_area_first.load(Ordering::Acquire) {
-                    match self.ext_alloc_mem(u64::from(cb), flag, write) { ERROR_NOT_ENOUGH_MEMORY => pool(), rc => rc }
-                } else {
-                    pool()
-                };
-                Some(rc)
+                Some(self.alloc_any(u64::from(cb), flag, |va| self.we_write_u64(a0, va).is_some()))
             }
             // Without either flag the block lies below 4 GB, but its
             // address's place may lie in the area, where the row's
@@ -1738,9 +1749,13 @@ mod tests {
         assert!(rc == NO_ERROR && low != 0 && low < 1 << 32 && got == 0x2000, "below 4 GB: {rc} {low:#x} {got:#x}");
         let (rc, window, _) = alloc(0x1000, rw | PAG_COMMIT | OBJ_ANY);
         assert!(rc == NO_ERROR && (WE_HIGH_BASE..WE_EXT_AREA).contains(&window), "the pool's window: {window:#x}");
-        // 4 GB and more: the area alone.
+        // 4 GB and more: the area alone, by its flag or by OBJ_ANY.
         assert_eq!(alloc(4 * GB, rw).0, ERROR_NOT_ENOUGH_MEMORY, "below 4 GB there is no room");
-        assert_eq!(alloc(4 * GB, rw | OBJ_ANY).0, ERROR_NOT_ENOUGH_MEMORY, "nor in the pool");
+        assert_eq!(alloc(4 * GB, rw | OBJ_ANY | OBJ_TILE).0, ERROR_NOT_ENOUGH_MEMORY, "nor for a tiled block");
+        assert_eq!(alloc(4 * GB, OBJ_ANY).0, ERROR_INVALID_PARAMETER, "its flags checked as the area's are");
+        let (rc, any, got) = alloc(4 * GB + 1, rw | OBJ_ANY);
+        assert!(rc == NO_ERROR && any >= WE_EXT_AREA && got == 4 * GB + 0x1000, "OBJ_ANY: {rc} {any:#x} {got:#x}");
+        assert_eq!(l.we_memory_call("DosFreeMem", [any, 0, 0]), Some(NO_ERROR));
         let (rc, big, got) = alloc(6 * GB + 5, rw | WRP_OBJ_AREA);
         assert!(rc == NO_ERROR && big >= WE_EXT_AREA && got == 6 * GB + 0x1000, "{rc} {big:#x} {got:#x}");
         assert_eq!(alloc(6 * GB, rw | WRP_OBJ_AREA | OBJ_TILE).0, ERROR_INVALID_PARAMETER);
@@ -1777,11 +1792,11 @@ mod tests {
         }
     }
 
-    /// Where a block lies never depends on how full the pool is (ADR-0213
-    /// addendum 2026-12-19): `OBJ_ANY` is the pool and fails when it is
-    /// full, `WRP_OBJ_AREA` the reservation area alone.
+    /// `OBJ_ANY` is the pool, and the reservation area when the pool has
+    /// no room (ADR-0213 addendum 2026-12-22); `WRP_OBJ_AREA` is the area
+    /// alone.
     #[test]
-    fn obj_any_stays_in_the_pool_and_the_area_is_asked_for() {
+    fn obj_any_goes_on_in_the_area_when_the_pool_is_full() {
         let l = crate::loader::Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
@@ -1794,10 +1809,18 @@ mod tests {
         let window = WE_HIGH_BASE..WE_EXT_AREA;
         let (rc, at) = alloc(0x10000, rw | OBJ_ANY);
         assert!(rc == Some(NO_ERROR) && window.contains(&at), "OBJ_ANY: the pool's window, {at:#x}");
-        // The pool filled: OBJ_ANY fails, and nothing is taken from the area.
+        // The pool filled: what does not fit goes on in the area, but for
+        // a tiled block; what fits is still the pool's.
         while l.shared.pool_mgr.lock_or_recover().alloc(0x1000_0000).is_some() {}
         let (rc, at) = alloc(0x1000_0000, rw | OBJ_ANY);
-        assert_eq!((rc, at), (Some(ERROR_NOT_ENOUGH_MEMORY), 0), "no fallback past the pool");
+        assert!(rc == Some(NO_ERROR) && at >= WE_EXT_AREA, "{rc:?} at {at:#x}");
+        assert_eq!(alloc(0x1000_0000, rw | OBJ_ANY | OBJ_TILE), (Some(ERROR_NOT_ENOUGH_MEMORY), 0), "a tiled block");
+        let (rc, at) = alloc(0x1000, rw | OBJ_ANY);
+        assert!(rc == Some(NO_ERROR) && window.contains(&at), "{rc:?} at {at:#x}");
+        // Neither has room: more committed than the area has frames.
+        assert_eq!(alloc(WE_EXT_SIZE + 0x1000, rw | PAG_COMMIT | OBJ_ANY), (Some(ERROR_NOT_ENOUGH_MEMORY), 0), "nowhere");
+        // Bad flags are refused, not taken for a lack of room.
+        assert_eq!(alloc(0x1000_0000, OBJ_ANY), (Some(ERROR_INVALID_PARAMETER), 0), "no access asked for");
         // The flag, with OBJ_ANY or without: the area, the pool full or not.
         for flag in [rw | WRP_OBJ_AREA, rw | WRP_OBJ_AREA | OBJ_ANY] {
             let (rc, at) = alloc(0x1000_0000, flag);
@@ -1836,10 +1859,12 @@ mod tests {
         assert_eq!(l.we_memory_call("DosSetMem", [far, 0x1000, u64::from(PAG_DECOMMIT)]), Some(NO_ERROR));
         assert_eq!(l.we_memory_call("DosAllocMem", [far, 0x1000, u64::from(rw)]), Some(ERROR_INVALID_PARAMETER), "a place that cannot be read");
         assert_eq!(l.we_memory_call("DosAllocMem", [place, 0x1000, u64::from(rw)]), None, "a place below 4 GB: the row's");
-        // The test mode: OBJ_ANY is the area.
+        // The test mode: OBJ_ANY is the area, but for a tiled block.
         l.shared.we_area_first.store(true, Ordering::Release);
         let (rc, at) = alloc(0x10000, rw | OBJ_ANY);
         assert!(rc == Some(NO_ERROR) && at >= WE_EXT_AREA, "area first: {at:#x}");
+        let (rc, at) = alloc(0x10000, rw | OBJ_ANY | OBJ_TILE);
+        assert!(rc == Some(NO_ERROR) && window.contains(&at), "area first, tiled: {at:#x}");
     }
 
     /// A process with the pool and no area (the review of round
@@ -1873,6 +1898,15 @@ mod tests {
             assert_eq!(l.we_wide_memory_call("WrpAllocMem", [a, b, flag]), ERROR_INVALID_PARAMETER, "{a:#x} {b:#x}");
         }
         assert_eq!(l.guest_read::<u64>(place as u32), Some(0x1000));
+        // What the pool has no room for: no area to go on in, below 4 GB
+        // of size or past it, by either call.
+        l.guest_write::<u64>(place as u32, 0).unwrap();
+        for cb in [0xF000_0000u64, 5 << 30] {
+            l.guest_write::<u64>(pcb as u32, cb).unwrap();
+            assert_eq!(l.we_wide_memory_call("WrpAllocMem", [place, pcb, u64::from(PAG_READ | OBJ_ANY)]), ERROR_NOT_ENOUGH_MEMORY, "{cb:#x}");
+        }
+        assert_eq!(l.we_memory_call("DosAllocMem", [place, 0xF000_0000, u64::from(PAG_READ | OBJ_ANY)]), None, "left to the row");
+        assert_eq!(l.guest_read::<u64>(place as u32), Some(0));
     }
 
     /// A process without the area has no memory for `WRP_OBJ_AREA`: the

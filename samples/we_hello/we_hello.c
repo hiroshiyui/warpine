@@ -292,20 +292,38 @@ static int run_high(void)
     char *last = (char *)big + bigsize - 0x1000;
     check("its last page committed and written",
           big && DosSetMem(last, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR && (last[0] = 'z', last[0xFFF] = 'z', last[0] == 'z'));
-    /* OBJ_ANY is the pool and nowhere else (ADR-0213 addendum): 1 GB more
-     * does not fit beside the 2.25 GB and fails, and what fits is still
-     * given. Not with WARPINE_HIGH_MEMORY=area, where OBJ_ANY is the area
-     * for tests. */
+    /* OBJ_ANY goes on in the reservation area when the pool has no room
+     * (ADR-0213 addendum 2026-12-22): 1 GB more does not fit beside the
+     * 2.25 GB and lies at 512 GB and up, a tiled block is not given there,
+     * and what fits is still the pool's. A process with the pool alone has
+     * no memory for it. Not with WARPINE_HIGH_MEMORY=area, where OBJ_ANY is
+     * the area first, for tests. */
     if (big && (ULONG_PTR)big < 0x8000000000UL) {
-        PVOID none = 0, fits = 0;
-        check("DosAllocMem(OBJ_ANY) with the pool full is ERROR_NOT_ENOUGH_MEMORY",
-              DosAllocMem(&none, 0x40000000UL, PAG_READ | PAG_WRITE | OBJ_ANY) == ERROR_NOT_ENOUGH_MEMORY && none == 0);
+        PVOID more = 0, tiled = 0, fits = 0;
+        int have_area = DosAllocMem(&fits, 0x1000, PAG_READ | WRP_OBJ_AREA) == NO_ERROR;
+        if (have_area) DosFreeMem(fits);
+        rc = DosAllocMem(&more, 0x40000000UL, PAG_READ | PAG_WRITE | OBJ_ANY);
+        if (have_area) {
+            char *m = (char *)more + 0x3FFFF000UL;
+            check("DosAllocMem(OBJ_ANY) with the pool full goes on in the area",
+                  rc == NO_ERROR && (ULONG_PTR)more >= 0x8000000000UL);
+            check("its last page committed, written and taken by a call",
+                  rc == NO_ERROR && DosSetMem(m, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE) == NO_ERROR
+                  && (strcpy(m, "C:\\"), DosQueryPathInfo(m, FIL_STANDARD, m + 0x100, sizeof(FILESTATUS3))) == NO_ERROR
+                  && (((FILESTATUS3 *)(m + 0x100))->attrFile & FILE_DIRECTORY));
+            check("DosFreeMem of it", rc == NO_ERROR && DosFreeMem(more) == NO_ERROR);
+        } else {
+            check("DosAllocMem(OBJ_ANY) with the pool full and no area is ERROR_NOT_ENOUGH_MEMORY",
+                  rc == ERROR_NOT_ENOUGH_MEMORY && more == 0);
+        }
+        check("a tiled block stays out of the area",
+              DosAllocMem(&tiled, 0x40000000UL, PAG_READ | PAG_WRITE | OBJ_ANY | OBJ_TILE) == ERROR_NOT_ENOUGH_MEMORY && tiled == 0);
         check("and the pool still gives what fits",
               DosAllocMem(&fits, 0x10000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == NO_ERROR
               && (ULONG_PTR)fits >= 0x100000000UL && (ULONG_PTR)fits < 0x8000000000UL && DosFreeMem(fits) == NO_ERROR);
     }
     /* Memory past 4 GB of guest memory (ADR-0203 addendum, stage 4): a
-     * program asks for it by name, WRP_OBJ_AREA, and it lies in the
+     * program can ask for it by name, WRP_OBJ_AREA, and it lies in the
      * reservation area from 512 GB (ADR-0210); the program uses it,
      * DosQueryMem and DosSetMem reach it, a guard page there reaches the
      * handler, and a call not converted yet refuses a pointer into it. */

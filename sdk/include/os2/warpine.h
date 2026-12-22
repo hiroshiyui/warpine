@@ -24,12 +24,11 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
 #define WRP_FAPPTYP_WE  0x00010000
 
 /* DosAllocMem in a WE program: the block from the reservation area past
- * 4 GB (at 512 GB and up) and nowhere else (ADR-0213 addendum). OBJ_ANY
- * alone gives memory from the high-memory pool, which every call takes,
- * and fails with ERROR_NOT_ENOUGH_MEMORY when the pool is full; memory in
- * the area is taken only by the calls that take pointers there, so a
- * program asks for it by name. ERROR_NOT_ENOUGH_MEMORY where the process
- * has no area; refused with OBJ_TILE, and to a 32-bit program
+ * 4 GB (at 512 GB and up) and nowhere else (ADR-0213 addenda). OBJ_ANY
+ * alone gives memory from the high-memory pool (2.75 GB from 4 GB), and
+ * from the area when the pool has no room for the block; every call takes
+ * its pointers in both. ERROR_NOT_ENOUGH_MEMORY where the process has no
+ * area; refused with OBJ_TILE, and to a 32-bit program
  * (ERROR_INVALID_PARAMETER). Warpine's own bit, above those the memory
  * calls use. */
 #define WRP_OBJ_AREA    0x40000000
@@ -43,8 +42,8 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  *
  * WrpAllocMem(ppb, pcb, flag) allocates *pcb bytes and writes the size it
  * gave, rounded up to whole pages, back to *pcb. A size of 4 GB or more is
- * given only in a WE program's reservation area (flag with WRP_OBJ_AREA):
- * anywhere else, and in a 32-bit program, it is ERROR_NOT_ENOUGH_MEMORY, as
+ * given only in a WE program's reservation area (flag with WRP_OBJ_AREA or
+ * OBJ_ANY): anywhere else, and in a 32-bit program, it is ERROR_NOT_ENOUGH_MEMORY, as
  * is one larger than the area. Such an object is address space: its pages
  * take memory when committed and first touched, and what can be committed
  * at once stays bounded by the area's memory (ERROR_NOT_ENOUGH_MEMORY).

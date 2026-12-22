@@ -327,14 +327,14 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 64, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 67, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
         assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
-        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 19
+        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 20
                 || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
                                           &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
@@ -919,7 +919,7 @@ fn we_program_holds_a_memory_object_of_more_than_4_gb() {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
             continue;
         }
-        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 31/31"), "{compiler} (exit {code:?}):\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 32/32"), "{compiler} (exit {code:?}):\n{out}");
     }
 }
 

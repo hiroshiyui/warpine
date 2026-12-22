@@ -10,7 +10,7 @@
  *   - pages committed at both ends and across the block's 4 GB mark,
  *     written and read back, and taken by another call as a buffer;
  *   - committing all of it refused (no memory for it), as are sizes no
- *     area holds, 4 GB anywhere but the area, a range past the block and
+ *     area holds, 4 GB below 4 GB, a range past the block and
  *     one place for the size and the address;
  *   - a free stretch told up to the next block;
  *   - a second block of 8 GB beside it; small blocks at each place
@@ -131,8 +131,11 @@ int main(void)
         check("one place for the size and the block's address", WrpAllocMem((PPVOID)&both, &both, RW | WRP_OBJ_AREA) == ERROR_INVALID_PARAMETER && both == PAGE);
     }
     check("a size no area holds", alloc(~0ULL, RW | WRP_OBJ_AREA, &p, &given) == ERROR_NOT_ENOUGH_MEMORY && p == NULL && given == ~0ULL);
-    check("4 GB below 4 GB, or in the pool: no room",
-          alloc(4 * GB, RW, &p, &given) == ERROR_NOT_ENOUGH_MEMORY && alloc(4 * GB, RW | OBJ_ANY, &p, &given) == ERROR_NOT_ENOUGH_MEMORY);
+    check("4 GB below 4 GB, or tiled: no room",
+          alloc(4 * GB, RW, &p, &given) == ERROR_NOT_ENOUGH_MEMORY && alloc(4 * GB, RW | OBJ_ANY | OBJ_TILE, &p, &given) == ERROR_NOT_ENOUGH_MEMORY);
+    rc = alloc(4 * GB, RW | OBJ_ANY, &p, &given);
+    check("4 GB with OBJ_ANY: the area, as the pool has no room",
+          rc == NO_ERROR && (ULONGLONG)p >= AREA && given == 4 * GB && DosFreeMem(p) == NO_ERROR);
     check("6 GB committed at once: no memory for it", alloc(6 * GB, PAG_COMMIT | RW | WRP_OBJ_AREA, &p, &given) == ERROR_NOT_ENOUGH_MEMORY);
 
     /* A second block beside the first. */

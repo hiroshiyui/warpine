@@ -160,7 +160,7 @@ The user asked for a review of the whole 64-bit support, for a consistent and re
 
 **The user's decision.** Until every call takes pointers in the reservation area, where a block lies must not depend on how full the pool is.
 
-- **`OBJ_ANY` is the pool and nowhere else.** A full pool answers `ERROR_NOT_ENOUGH_MEMORY`. This supersedes ADR-0203's addendum, decision 5 ("the pool first, and the region past 4 GB when the pool has no room").
+- **`OBJ_ANY` is the pool and nowhere else.** *(Since round thirty-eight `OBJ_ANY` goes on in the area when the pool has no room: this ADR's addendum of 2026-12-22, `OBJ_ANY` falls over to the area.)* A full pool answers `ERROR_NOT_ENOUGH_MEMORY`. This supersedes ADR-0203's addendum, decision 5 ("the pool first, and the region past 4 GB when the pool has no room").
 - **`WRP_OBJ_AREA`** (`os2/warpine.h`, 0x40000000) asks for the reservation area and nowhere else, with `OBJ_ANY` beside it or without. It never falls back to the pool.
 - **Refusals:**
   - `ERROR_NOT_ENOUGH_MEMORY` where the process has no area (`WARPINE_HIGH_MEMORY=pool` or `off`, or a host that refuses it), so a program's "no memory past 4 GB" path stays one test;
@@ -593,7 +593,7 @@ After stage 5d, 37 calls still took a pointer in the pool's window only, 7 took 
 - **`Reach` is `Values`, `Whole` or `Partly`.** `Copied` and `Window` are gone. The five rows of `Partly` are named with their reasons in `we_exec::PARTLY`, which the count test compares, so a sixth is a decision.
 - **`we_exec.rs` is split in three.** It keeps the call boundary. A thread's set-up (descriptors, IDT, TSS, the 64-bit TIB and PIB, exception frames) is `we_thread.rs`; the loader's side of the structure conversion is `we_convert.rs`. The plan named `we_structs.rs` for the conversions; that file must need no loader, as its fuzz target includes it, so the loader's side got a module of its own.
 
-**`OBJ_ANY` stays in the pool.** The plan left this to an addendum: whether `OBJ_ANY` may fall over to the reservation area once the pool is full, now that nearly every call takes memory there. It may not, and `WRP_OBJ_AREA` stays the way to ask (Warpine's own choice, unverified):
+**`OBJ_ANY` stays in the pool.** *(Since round thirty-eight `OBJ_ANY` goes on in the area when the pool has no room: this ADR's addendum of 2026-12-22, `OBJ_ANY` falls over to the area.)* The plan left this to an addendum: whether `OBJ_ANY` may fall over to the reservation area once the pool is full, now that nearly every call takes memory there. It may not, and `WRP_OBJ_AREA` stays the way to ask (Warpine's own choice, unverified):
 
 - five calls still take only some pointers there (below);
 - a pointer that goes through a copy is bounded at 1 MB a call, which memory in the pool is not;
@@ -766,3 +766,29 @@ Round thirty's table of the calls into a program (`loader/we_calls_in.rs`) had 1
 - A drag's polygon image names its points in `DRAGIMAGE.hImage`, an `LHANDLE` (32 bits): they must lie below 4 GB (`doc/TODOs.md`).
 - `SOMMalloc`, `SOMCalloc` and `SOMRealloc` of 1 GB and more return 0 in a WE program without raising `SOMError`: the call boundary refuses a size that reads as an address of the pool (`we_args.rs`).
 - The module handle a program's `SOMLoadModule` gives is checked with the class loaded and deleted by name; a wide handle with the kernel's own `SOMDeleteModule` answers `ERROR_INVALID_HANDLE`, which no sample does.
+
+## Addendum 2026-12-22: `OBJ_ANY` falls over to the area (round thirty-eight)
+
+**The user's decision (2026-12-22).** On 2026-12-19 `OBJ_ANY` was kept in the pool "until every call takes pointers in the reservation area". Every call has since round twenty-nine, so `DosAllocMem(OBJ_ANY)` gives a block from the reservation area when the pool has no room for it. This supersedes the first point of *area memory is asked for* and stage 6's *`OBJ_ANY` stays in the pool*, and returns to ADR-0203's decision 5.
+
+**Of stage 6's four reasons against it:**
+
+- the five calls that took only some pointers in the area: gone (round twenty-nine);
+- a stand-in table never emptied: emptied with the memory (round twenty-nine) and with what keeps the pointer (round thirty-six). Left are SOM's and the bus calls' arguments and the standard dialogs' structures, whose stand-ins live until their memory is freed: 65536 different addresses at a time;
+- a copy bounded at 1 MB a call: small structures and strings only, the large buffers go whole (round thirty-six);
+- a copy's cost: still there, for the calls that copy.
+
+A program that filled the pool had no memory at all before; now it has memory with these limits.
+
+**The rule.**
+
+- **The pool first.** The area is asked only when the pool has no room for the block: it is full, too fragmented, or smaller than the block. A program that stays within the pool sees no change.
+- **`WrpAllocMem` alike**, so `OBJ_ANY` with 4 GB or more is given in the area; a block that must lie below 4 GB (no flag) is still `ERROR_NOT_ENOUGH_MEMORY` at that size.
+- **`OBJ_TILE` keeps a block out of the area**, as it does with `WRP_OBJ_AREA`: with `OBJ_ANY` it is the pool or nothing. (With `WARPINE_HIGH_MEMORY=area` such a block went to the area; it goes to the pool.)
+- **`ERROR_NOT_ENOUGH_MEMORY`** when neither has room: the area's address space, or its frames for a commit.
+- **`WRP_OBJ_AREA`** is unchanged: the area and nowhere else.
+- **A process without the area** (`WARPINE_HIGH_MEMORY=pool`, or a host that refuses it) has the pool alone, as before; `WARPINE_HIGH_MEMORY=area` stays the test mode, the area first.
+
+**Warpine's choices (unverified):** the order, and that a tiled block is not given there.
+
+**Consequences.** Where an `OBJ_ANY` block lies depends on how full the pool is; what the calls answer does not, which `we_places` and the WE samples run with the area first hold (`tests/we_area_gaps.txt` is empty). A program can commit the pool's 2.75 GB and the area's 3 GB without naming the area; the session's cgroup (8 GB, ADR-0116) bounds it as before.
