@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4052 unit tests (3847 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 487 integration tests
+cargo test                                 # 4052 unit tests (3847 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 492 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -29,7 +29,7 @@ cargo run -- --install-desktop-entries     # host menu entries (ADR-0196; --remo
 dist/session/install.sh [PREFIX]           # a Warpine login session (ADR-0206)
 ```
 
-- **Helper scripts** (developer guide, *Helper scripts*): `samples/build_we.sh` (every WE sample and the WE apps, failures only), `tools/quiet.sh CMD` (a build's errors and warnings only), `tools/run_sample.sh PROGRAM` (ok / FAIL / skip summary, exit code, processes left), `tools/layout.sh TYPE` (a structure's offsets at both widths), `ci/gen.sh [check|write]` (the generators below in one go), `tools/test_counts.sh --check`, `tools/patch.py SPEC.py` (replacements, all or none).
+- **Helper scripts** (developer guide, *Helper scripts*): `samples/build_we.sh` (every WE sample and the WE apps, failures only), `tools/quiet.sh CMD` (a build's errors and warnings only), `tools/run_sample.sh PROGRAM` (ok / FAIL / skip summary, exit code, processes left), `ci/measure_processes.py` (start, memory and idle use of a process, ADR-0222), `tools/layout.sh TYPE` (a structure's offsets at both widths), `ci/gen.sh [check|write]` (the generators below in one go), `tools/test_counts.sh --check`, `tools/patch.py SPEC.py` (replacements, all or none).
 - **Prerequisites:** Linux with `/dev/kvm` on x86_64; Rust 1.100.0 (`rust-toolchain.toml`); `libsdl3-dev`.
 - **Integration tests** skip when KVM or a sample is missing: guard with `can_run(sample)`; name samples via `sample_path` / `sample_exists`. GUI tests run on SDL's `dummy` driver under scripts (`WARPINE_GUI_SCRIPT`, `src/gui/gui_script.rs`) and compare dumps with `tests/golden/*.sig`.
 - **Open Watcom samples:** `./vendor/setup_watcom.sh` (pinned snapshot, SHA-256, ADR-0066), then `make -C samples/<name>` or `make -C samples`. VIO / KBD / MOU samples generate a 32-bit `bsesub.h` (`samples/bsesub32.mk`).

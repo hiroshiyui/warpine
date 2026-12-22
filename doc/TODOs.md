@@ -90,10 +90,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
   - [ ] Chart Open32 (PMWINX): no public export list at hand (OpenGL, DIVE, MMIO, MCIAPI and LIBUNI are charted since round eight K5, from Open Watcom's import libraries; TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
 
-- [ ] **Idle CPU use** (2026-12-21): a program waiting in `WinGetMsg`, `DosSleep` or a semaphore uses almost no host CPU (no busy loop in a vCPU, no timer polling that never stops); a test measures the CPU time of idle samples (a PM window, a VIO prompt, the Shell's desktop) and holds each to a budget.
-- [ ] **Startup time and memory per process** (2026-12-21): every OS/2 process is a host process with its own VM; a script like `ci/measure_smoothness.sh` measures `hello.exe`'s and a PM program's start and resident memory, with budgets that catch regressions.
-- [ ] **The host's sleep, clock and time zone** (2026-12-21): what timers, `DosSleep`, `WinStartTimer` and the session clock (ADR-0039) do when the host suspends and resumes, its clock jumps, or its time zone changes while programs run; a decision on which times follow the wall clock and which the time elapsed, then tests that fake a jump.
-
 ## Presentation Manager
 
 

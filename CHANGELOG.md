@@ -13,8 +13,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A child's accented and CJK text** (round forty-eight b) reaches its parent's screen, a redirected file and a pipe whole. It was written there as UTF-8 and read as the program's codepage.
 - **The VIO window draws its cells at its border** (round forty-eight b), not two pels inside: no white strip at the left, no last column cut, the pointer on the cell it shows.
 - **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
+- **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
+
+### Added
+- **Budgets for idle use, start and memory** (round forty-nine, ADR-0222), held by tests: a waiting text program, a VIO window, a PM window and the Shell's desktop, and the start of `hello.exe` and a PM program. `ci/measure_processes.py` prints the figures.
 
 ### Changed
+- **A session's first program starts about 45 ms sooner** (round forty-nine): it looks for the starting package helper every 10 ms, not after 50.
 - **Text programs run in PM windows only** (round forty-eight b, ADR-0221). A window opens by default, also without a terminal, so the host menu's "OS/2 Command Prompt" entry works. `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open it too. A program runs on plain standard input and output when standard output is a pipe or a file, when its parent gave it streams, or with `WARPINE_HEADLESS`; there `DosWrite` and `VioWrtTTY` write what the program wrote, and the host edits a line typed at a terminal, where Ctrl+C drops CMD's line or ends its script.
 - **Debug builds hold programs with several threads to the checks across kernel tables** (round forty-eight, ADR-0193 addendum): before, only a program with one thread.
 
