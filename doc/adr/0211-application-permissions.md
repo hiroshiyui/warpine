@@ -195,7 +195,7 @@ An independent read of the five commits found these, fixed together:
 - **System Setup** says when a package's list does not fit, in place of showing nothing.
 - **The broker** keeps the 15 minutes for calls that wait for the user (a program outside packages, a package's `ChooseFile`); a package's other calls are forgotten after 70 s again.
 
-Left open (`doc/TODOs.md`): the portal's round trip runs under the drive manager's lock (against ADR-0168's rule; 5 s at worst, once); no test starts a same-ID package with wider grants through the starter.
+Left open (`doc/TODOs.md`): the portal's round trip runs under the drive manager's lock (against ADR-0168's rule; 5 s at worst, once; closed by the addendum of 2026-12-23); no test starts a same-ID package with wider grants through the starter.
 
 One consequence showed at the push: the Text Editor's package (`apps/textedit/WAP.TOML`) asks for `write = ["C:\\"]`, so it is now asked about at its first start, and refused headless until `warpine --allow-grants org.warpine.textedit`. Its manifest is left as it is: narrowing it to named folders with the file portal would stop it opening a file anywhere on drive C by its name (a `.TXT` opened from a folder), so the user decided to keep it (2026-12-18) until the Shell grants a file opened from a folder as it does one picked in the dialog (`doc/TODOs.md`).
 
@@ -206,3 +206,7 @@ One consequence showed at the push: the Text Editor's package (`apps/textedit/WA
 - **A package's own ID with wider grants.** One of its programs started in its sandbox, inside its namespaces, inherits that sandbox's rules and cannot widen them, so it is not asked about. One the package starter runs afresh (a package run without namespaces, where the kernel refuses them) is asked as any first start. The decision is `main.rs`'s `asks_about_dangerous`, unit-tested. The starter's path cannot be reached by an integration test here: it needs a host that refuses namespaces to one process and not to the starter.
 
 Tested by `allowed_grants_are_taken_back`, `dangerous_grants_are_asked_where_a_manifest_takes_effect` and `workplace_shell_process_carries_out_object_calls` (forget by ID, refused headless, asked, No refuses and keeps nothing).
+
+## Addendum 2026-12-23: the portal asked without the drive manager's lock (round forty-eight)
+
+`vfs::open_file` lets the drive manager's lock go between the drives' refusal and the portal's answer, as ADR-0168 wants for I/O; the process's other threads use their files meanwhile. It keeps the drive's backend and the path as the program's open resolved them. When the answer comes, the drive must still have that backend (`ERROR_INVALID_DRIVE`), and the process a handle left (`ERROR_TOO_MANY_OPEN_FILES`); a file already created by the portal's open then stays. A file the portal refuses fails with the drive's own error. `DosOpen`, REXX's streams, recordings, sound files and metafiles open through it; `DriveManager::open_file`, for files Warpine names itself, asks no portal. Tests: `a_portal_is_asked_without_the_drive_managers_lock`, `a_portals_file_joins_only_the_drive_it_was_asked_for` (`vfs.rs`).

@@ -89,3 +89,12 @@ Tests: `a_mixed_muxwait_list_waits_for_the_session_without_the_manager` (`shared
 ## Addendum 2026-12-16: checks across tables at quiet points (round eight K2)
 
 Rule 8's checks across two tables were not made, as a thread ending between the two looks would make a sound state of a program with several threads look broken. They are made now where no other thread runs: after a DOSCALLS or QUECALLS call while the calling thread is the process's only one (spaced by the semaphore table's size, as the walks of large tables are), and once at the process's end, after its threads ended (`check_tables_at_end`). `cross_table_invariants` holds every mutex with requests to a running owner, and the pipe table (`HandleManager`) to the numbers the drive manager reserved for it (`pipe_handle_numbers`), both ways. Each manager's lock is taken alone, `handle_mgr` before `drive_mgr`. Debug builds only; a broken one panics, naming the call. Test: `cross_table_checks_catch_a_dead_owner_and_unreserved_pipes`.
+
+## Addendum 2026-12-23: checks across tables with other threads running (round forty-eight)
+
+The checks of the addendum before this one were made only while the calling thread was the process's only one, so the programs most likely to break them were not held to them. They are made after the calls of any thread now, because the two facts they rest on hold with threads running:
+
+- **Mutexes.** A thread gives up its mutexes (`owner_ended`) before the thread table says it ended, it is in the table before it runs, and its number is never given again. So a mutex whose owner is not running at the first look is looked at again: still held, it is broken.
+- **Pipes.** Every change of the pipe table and of the drive manager's reserved numbers is made under `handle_mgr`, held through both (`add_pipe_handle`, `put_pipe_handle_at`, `close_pipe_handle`). Both are read under it, `handle_mgr` before `drive_mgr` as everywhere.
+
+The thread table, `handle_mgr` and `drive_mgr` are taken with `try_lock`: a busy one is left for a later call, as in the checks of one table. A new place that changes one of the two pipe tables must hold `handle_mgr` through the change of both. Test: `cross_table_checks_hold_while_threads_change_the_tables` (`pm_win.rs`).

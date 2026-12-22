@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
+- **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
+
+### Changed
+- **Debug builds hold programs with several threads to the checks across kernel tables** (round forty-eight, ADR-0193 addendum): before, only a program with one thread.
+
 ## [0.3.0] - 2026-12-23
 
 A milestone: Warpine runs 32-bit OS/2 programs and its own 64-bit WE programs, and no longer 16-bit OS/2 1.x (NE) ones (ADR-0220; the git tag `16bit-ne-support-removal` keeps the last code that did). 32-bit programs keep the 16-bit calls they make. The other large part is WE: its programs' memory past 4 GB is taken by every call.

@@ -1882,6 +1882,7 @@ All OS/2 API calls return a `u32` error code in the EAX register. 0 = success.
 | 145 | `DIR_NOT_EMPTY` | Directory not empty |
 | 206 | `FILENAME_EXCED_RANGE` | Filename too long |
 | 254 | `EA_NOT_FOUND` | Extended attribute not found |
+| 259 | `NO_MORE_ITEMS` | `DosQueryFSAttach`: past the end of the list of drives or devices |
 | 24 | `BAD_LENGTH` | `DosQueryModuleName` buffer too small |
 | 310–314 | `DOSSUB_SHRINK` / `NOMEM` / `OVERLAP` / `BADSIZE` / `BADFLAG` | Suballocation errors |
 | 323 / 324 / 326 | `TS_SEMHANDLE` / `TS_NOTIMER` / `TS_HANDLE` | Timer errors |
