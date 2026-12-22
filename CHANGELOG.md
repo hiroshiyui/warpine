@@ -124,6 +124,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **Integration tests no longer stall on a full pipe**: the helpers read a program's output only after it ended, so a text-mode sample waited for ever when the pipe was small, as it is when a user has many open (two test suites at once). They read it while the program runs.
 - **A subclassed container or value set takes drops** (round thirty-seven): a drag over a control whose window procedure the program replaced asked its owner nothing, so nothing could be dropped there; at both widths.
 - **`SOMLoadModule` in a WE program** (round thirty-seven): the handle it fills had room for 4 of its 8 bytes; the rest ran over the class's name beside it, and `SOMDeleteModule` got another handle than the program had given.
 - **`WrpAllocMem` in a 32-bit program** (round thirty-seven) took the place of the block's address for 8 bytes, and refused one lying just before the size's.

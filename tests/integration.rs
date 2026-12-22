@@ -84,6 +84,20 @@ fn sample_exists(path: impl AsRef<Path>) -> bool {
     Path::new(&sample_path(path)).exists()
 }
 
+/// Read `pipe` (a child's output) to its end while the child runs. A child
+/// whose output is read only once it has ended waits for ever when the pipe
+/// fills: at 64 KB as a rule, but after a few writes when the user has many
+/// pipes open (`/proc/sys/fs/pipe-user-pages-soft`), as with two test suites
+/// at once.
+fn read_while_it_runs(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+    let mut pipe = pipe.expect("a piped output");
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        pipe.read_to_end(&mut out).ok();
+        String::from_utf8_lossy(&out).into_owned()
+    })
+}
+
 /// Return `true` if KVM is accessible on this machine.
 fn kvm_available() -> bool {
     Path::new("/dev/kvm").exists()
@@ -163,6 +177,7 @@ fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|e| panic!("Failed to spawn warpine for {sample}: {e}"));
+    let output = read_while_it_runs(child.stdout.take());
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
         stdin.write_all(input).expect("write the sample's input");
@@ -173,11 +188,7 @@ fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[
     loop {
         match child.try_wait().expect("try_wait failed") {
             Some(status) => {
-                let out = child.stdout.take().unwrap();
-                use std::io::Read;
-                let mut buf = String::new();
-                // stdout handle is a pipe; read it to EOF
-                std::io::BufReader::new(out).read_to_string(&mut buf).ok();
+                let mut buf = output.join().unwrap();
                 let code = status.code().unwrap_or(-1);
                 if code != 0 {
                     append_crash_dumps(&mut buf, data_home.path());
@@ -196,6 +207,16 @@ fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
+
+/// A child that writes more than its pipe holds ends, its output whole.
+#[test]
+fn a_childs_output_is_read_while_it_runs() {
+    let mut child = Command::new("head").args(["-c", "1000000", "/dev/zero"])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).spawn().expect("run head");
+    let output = read_while_it_runs(child.stdout.take());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(output.join().unwrap().len(), 1_000_000);
+}
 
 /// `warpine --licenses` prints Warpine's licence and the notices of the
 /// fonts built into the binary, and needs no KVM (ADR-0076).
@@ -866,6 +887,7 @@ fn test_cmd_ends_at_the_end_of_piped_input() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn warpine");
+    let output = read_while_it_runs(child.stdout.take());
     {
         use std::io::Write;
         let mut stdin = child.stdin.take().unwrap();
@@ -880,9 +902,7 @@ fn test_cmd_ends_at_the_end_of_piped_input() {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let mut out = String::new();
-    use std::io::Read;
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let out = output.join().unwrap();
     assert_eq!(status.code(), Some(0), "exit status at the end of input:\n{out}");
     assert!(out.contains("piped-Qz7"), "the piped command ran:\n{out}");
     let ver = format!("[Builtin CMD.EXE] version {}", env!("CARGO_PKG_VERSION"));
@@ -921,6 +941,7 @@ fn test_cmd_pipe_to_an_external_program() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn warpine");
+    let output = read_while_it_runs(child.stdout.take());
     {
         use std::io::Write;
         let mut stdin = child.stdin.take().unwrap();
@@ -935,9 +956,7 @@ fn test_cmd_pipe_to_an_external_program() {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let mut out = String::new();
-    use std::io::Read;
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let out = output.join().unwrap();
     assert_eq!(status.code(), Some(0), "{out}");
     assert!(out.contains("pipes-done"), "CMD.EXE went on after the pipelines:\n{out}");
     // VER's line comes out once, through the second FIND; the first finds
@@ -985,14 +1004,7 @@ fn run_cmd_headless(args: &[&str], input: &[u8], prepare: impl FnOnce(&Path))
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input).unwrap();
     } // closed: end of input
-    // Read the output while the shell runs, so a full pipe never blocks it.
-    let mut stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut out = Vec::new();
-        stdout.read_to_end(&mut out).ok();
-        out
-    });
+    let output = read_while_it_runs(child.stdout.take());
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() { break s; }
@@ -1003,8 +1015,7 @@ fn run_cmd_headless(args: &[&str], input: &[u8], prepare: impl FnOnce(&Path))
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let out = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
-    Some((status.code(), out, dir))
+    Some((status.code(), output.join().unwrap(), dir))
 }
 
 /// kbd_layout_test (ADR-0139): CONFIG.SYS `DEVINFO=KBD,GR,…` makes
@@ -1891,6 +1902,7 @@ fn run_paging_abuse(exe: &str, sigterm_after: Option<Duration>) -> Option<(Strin
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn warpine");
+    let output = read_while_it_runs(child.stdout.take());
     if let Some(after) = sigterm_after {
         std::thread::sleep(after);
         let sent = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
@@ -1905,9 +1917,7 @@ fn run_paging_abuse(exe: &str, sigterm_after: Option<Duration>) -> Option<(Strin
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let mut out = String::new();
-    use std::io::Read;
-    child.stdout.take().unwrap().read_to_string(&mut out).ok();
+    let out = output.join().unwrap();
     // Crash dumps go to $XDG_STATE_HOME/warpine (ADR-0111).
     let dumps = std::fs::read_dir(work.path().join("warpine")).into_iter().flatten()
         .filter_map(|e| e.ok())
@@ -2231,6 +2241,7 @@ fn run_kill_test_mode(mode: &str, stdin: &[u8]) -> (String, i32, tempfile::TempD
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn warpine");
+    let output = read_while_it_runs(child.stdout.take());
     child.stdin.take().unwrap().write_all(stdin).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while child.try_wait().unwrap().is_none() {
@@ -2240,8 +2251,8 @@ fn run_kill_test_mode(mode: &str, stdin: &[u8]) -> (String, i32, tempfile::TempD
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let out = child.wait_with_output().unwrap();
-    (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1), data_home)
+    let status = child.wait().unwrap();
+    (output.join().unwrap(), status.code().unwrap_or(-1), data_home)
 }
 
 /// The file `name` on drive C under `data_home`, if any.
@@ -2795,16 +2806,17 @@ fn ported_libcn_tools_load() {
             .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path())
             .env("XDG_RUNTIME_DIR", home.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "warn")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run warpine");
+        let output = read_while_it_runs(child.stdout.take());
+        let errors = read_while_it_runs(child.stderr.take());
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while child.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline { let _ = child.kill(); }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let out = child.wait_with_output().unwrap();
+        let status = child.wait().unwrap();
         let crashed = std::fs::read_dir(home.path().join("warpine")).into_iter().flatten().flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("warpine-crash"));
-        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned(),
-         out.status.code(), crashed)
+        (output.join().unwrap(), errors.join().unwrap(), status.code(), crashed)
     };
     let mut tools: Vec<_> = std::fs::read_dir(&bin).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "exe")).collect();
@@ -8920,13 +8932,7 @@ fn run_gui_script_args(sample: &str, args: &[&str], script: &Path, capture: bool
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|e| panic!("Failed to spawn warpine for {sample}: {e}"));
-    // Read stdout on a thread so a chatty sample cannot fill the pipe and block.
-    let reader = child.stdout.take().map(|out| std::thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = String::new();
-        std::io::BufReader::new(out).read_to_string(&mut buf).ok();
-        buf
-    }));
+    let reader = child.stdout.take().map(|out| read_while_it_runs(Some(out)));
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while child.try_wait().expect("try_wait failed").is_none() {
         if std::time::Instant::now() >= deadline {
