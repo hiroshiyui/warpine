@@ -1008,7 +1008,7 @@ impl super::Loader {
     /// Returns FSQBUFFER2 (`os2/dos.h`): four USHORTs (iType, cbName,
     /// cbFSDName, cbFSAData), then szName, szFSDName and rgFSAData, each
     /// name with its NUL; not the 1.x FSQBUFFER, whose lengths come
-    /// before each name (`ne_misc16.rs` converts to it).
+    /// before each name.
     pub fn dos_query_fs_attach(&self, psz_dev: u32, _ordinal: u32, level: u32, p_buf: u32, pcb_buf: u32) -> u32 {
         let dev = if psz_dev != 0 { self.read_guest_string(psz_dev) } else { String::new() };
         debug!("  DosQueryFSAttach('{}', level={})", dev, level);

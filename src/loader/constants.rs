@@ -156,7 +156,7 @@ pub const QUECALLS_BASE: u32 = 1024;
 /// range, past its ordinals): offsets below this from `QUECALLS_BASE`.
 pub const QUECALLS_16: u32 = 64;
 /// PMSHAPI's 16-bit entry points in the 16-bit thunk tile (between MSG's
-/// and MDM's ranges; `ne_shell16.rs`).
+/// and MDM's ranges).
 pub const PMSHAPI16_BASE: u32 = 9216;
 pub const PMSHAPI_16: u32 = 128;
 /// OS/2 1.x's `OS2SM` (the switch list's module in Open Watcom's 16-bit
@@ -333,7 +333,6 @@ pub const IDT_HANDLER_BASE: u32 = SYSTEM_AREA_BASE + 0xD800;
 const _: () = assert!(GDT_BASE + GDT_SIZE <= IDT_BASE);
 
 // NE (16-bit) loader constants
-pub const NE_SEGMENT_BASE: u32 = 0x00100000;   // 1MB — NE segments start here
 pub const NE_THUNK_BASE: u32 = 0x00F00000;     // 16-bit API thunk stubs at 15MB
 pub const NE_THUNK_TILE_INDEX: u32 = NE_THUNK_BASE / TILE_SIZE; // tile 240
 // The NE thunk tile's LDT selector (ADR-0134): its descriptor is code,
@@ -2231,11 +2230,6 @@ pub const QSV_PAGE_SIZE: u32 = 10;
 /// 20, `QSV_VERSION_MINOR` 45; `WinQueryVersion`).
 pub const OS2_VERSION_MAJOR: u32 = 20;
 pub const OS2_VERSION_MINOR: u32 = 45;
-/// `DosGetHugeShift`: a huge block's selectors are `1 << 3` apart (the
-/// GDT tiles are consecutive descriptors).
-pub const HUGE_SHIFT_16: u16 = 3;
-/// `DosGetMachineMode`: OS/2 mode (0 would be DOS mode).
-pub const MACHINE_MODE_OS2: u8 = 1;
 pub const QSV_VERSION_MAJOR: u32 = 11;
 pub const QSV_VERSION_MINOR: u32 = 12;
 pub const QSV_VERSION_REVISION: u32 = 13;

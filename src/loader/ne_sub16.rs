@@ -17,7 +17,7 @@
 //! `doc/os2_ordinals.md`'s `VIO16…` / `KBD16…` / `MOU16…` ordinals.
 
 use super::constants::*;
-use super::ne_file16::NeArgs;
+use super::ne_exec::NeArgs;
 
 /// The subsystem of a 16-bit call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

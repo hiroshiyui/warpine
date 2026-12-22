@@ -3275,6 +3275,20 @@ fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ADR-0220: a 32-bit program that makes a 16-bit call Warpine no longer
+/// provides ends at once with a report naming the call, after its exit
+/// list (`TC_EXCEPTION`), and never gets an answer.
+#[test]
+fn a_16_bit_call_that_is_gone_ends_the_program_by_name() {
+    const SAMPLE: &str = "samples/far16_test/far16_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample_args(SAMPLE, &["removed"], 15, &[]);
+    assert!(out.contains("DOSCALLS.49 is a 16-bit OS/2 call Warpine does not provide"), "{out}");
+    assert!(out.contains("far16_test: exit routine ran, code 4"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 1, "{out}");
+}
+
 /// ADR-0220: a 16-bit OS/2 1.x program is refused by its header, saying
 /// what it is, on the command line and when a package is built with it.
 /// (`DosExecPgm`, `WinStartApp` and `DosLoadModule`: unit tests.)

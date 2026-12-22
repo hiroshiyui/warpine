@@ -55,7 +55,7 @@ use log::warn;
 use super::constants::*;
 use super::ipc::{check_mux_attr, check_mux_records, EventSemaphore, MuxWaitRecord, SemKind};
 // The slots' codec, decoded alone (round four, fuzzed as `session_records`).
-pub use super::session_records::{valid_name, Owner, Proc, Slot, State, MAX_OPENERS, SEM16_PREFIX};
+pub use super::session_records::{valid_name, Owner, Proc, Slot, State, MAX_OPENERS};
 use super::session_records::{get_u32, put_u32, KIND_FREE, SLOT_BYTES};
 #[cfg(test)]
 use super::session_records::{KIND_MUXWAIT, NAME_AT, RECORDS_AT, RECORD_BYTES};
@@ -82,8 +82,9 @@ pub const SEGMENT_BYTES: usize = HEADER_BYTES + MAX_SHARED_SEMS * SLOT_BYTES;
 const _: () = assert!(HEADER_BYTES.is_multiple_of(4096));
 const MAGIC: u32 = 0x4D45_5357; // "WSEM"
 /// 3: 64K slots of 4 KB and the used-slot bitmap; 4: OS/2 1.x system
-/// semaphores (`KIND_SYS16`); 5: the session clock's offset.
-const VERSION: u32 = 5;
+/// semaphores; 5: the session clock's offset; 6: without 4's semaphores
+/// (ADR-0220).
+const VERSION: u32 = 6;
 /// Offset of the generation word in the header.
 const GENERATION_AT: usize = 8;
 /// Offset of the session clock's offset from the host's, in milliseconds
@@ -104,7 +105,6 @@ impl Slot {
             State::Event { .. } => SemKind::Event,
             State::Mutex { .. } => SemKind::Mutex,
             State::MuxWait { .. } => SemKind::MuxWait,
-            State::Sys16 { .. } => SemKind::Sys16,
         }
     }
 
@@ -121,15 +121,6 @@ impl Slot {
             *died = Some((o.proc.os2pid, o.tid));
             *owner = None;
             *count = 0;
-        }
-        // An exclusive 1.x semaphore whose owner ended is clear; its next
-        // request learns that the owner died.
-        if let State::Sys16 { set, owner, count, died } = &mut self.state
-            && let Some(o) = *owner && !alive(o.proc.host) {
-            *died = Some((o.proc.os2pid, o.tid));
-            *owner = None;
-            *count = 0;
-            *set = false;
         }
         !self.openers.is_empty()
     }
@@ -148,7 +139,7 @@ impl Slot {
     pub fn mutex_available(&self, who: Owner) -> bool {
         match &self.state {
             State::Mutex { owner, died, .. } => died.is_some() || owner.is_none_or(|o| o == who),
-            State::Event { .. } | State::MuxWait { .. } | State::Sys16 { .. } => false,
+            State::Event { .. } | State::MuxWait { .. } => false,
         }
     }
 
@@ -182,7 +173,7 @@ impl Slot {
 }
 
 /// The kinds a slot can hold.
-const ALL_KINDS: [SemKind; 4] = [SemKind::Event, SemKind::Mutex, SemKind::MuxWait, SemKind::Sys16];
+const ALL_KINDS: [SemKind; 3] = [SemKind::Event, SemKind::Mutex, SemKind::MuxWait];
 
 /// The handle of slot `i` with generation `generation_no`.
 pub fn handle(i: usize, generation_no: u32) -> u32 {
@@ -784,70 +775,12 @@ impl SharedSems {
         })
     }
 
-    /// `DosSemSet` on 1.x system semaphore `h` for thread `tid`.
-    pub fn sys16_set(&self, h: u32, tid: u32) -> u32 {
-        let who = Owner { proc: self.me, tid };
-        self.with_mine(h, SemKind::Sys16, |s| {
-            let exclusive = s.attr == 0;
-            let State::Sys16 { set, owner, count, .. } = &mut s.state else { return ERROR_INVALID_HANDLE };
-            if exclusive && owner.is_some_and(|o| o != who) { return ERROR_EXCL_SEM_ALREADY_OWNED; }
-            *set = true;
-            if exclusive && owner.is_none() { *owner = Some(who); *count = 1; }
-            NO_ERROR
-        }).unwrap_or_else(|e| e)
-    }
-
-    /// `DosSemClear`: an exclusive semaphore only by its owner, once per
-    /// request.
-    pub fn sys16_clear(&self, h: u32, tid: u32) -> u32 {
-        let who = Owner { proc: self.me, tid };
-        self.with_mine(h, SemKind::Sys16, |s| {
-            let exclusive = s.attr == 0;
-            let State::Sys16 { set, owner, count, .. } = &mut s.state else { return ERROR_INVALID_HANDLE };
-            if exclusive && owner.is_some_and(|o| o != who) { return ERROR_EXCL_SEM_ALREADY_OWNED; }
-            if exclusive && *count > 1 { *count -= 1; return NO_ERROR; }
-            *set = false;
-            *owner = None;
-            *count = 0;
-            NO_ERROR
-        }).unwrap_or_else(|e| e)
-    }
-
-    /// One look for `DosSemRequest`: `Some(rc)` when thread `tid` took it
-    /// (`ERROR_SEM_OWNER_DIED` when its owner had ended), `None` to wait.
-    pub fn sys16_try_request(&self, h: u32, tid: u32) -> Result<Option<u32>, u32> {
-        let who = Owner { proc: self.me, tid };
-        self.with_mine(h, SemKind::Sys16, |s| {
-            let exclusive = s.attr == 0;
-            let State::Sys16 { set, owner, count, died } = &mut s.state else { return None };
-            if exclusive && *set && *owner == Some(who) {
-                // Code review 2026-12-04: the count grew past what a slot
-                // decodes (`MAX_SEM_REQUESTS`), and the semaphore vanished.
-                if *count >= MAX_SEM_REQUESTS { return Some(ERROR_TOO_MANY_SEM_REQUESTS); }
-                *count += 1;
-                return Some(NO_ERROR);
-            }
-            if *set { return None; }
-            *set = true;
-            if exclusive { *owner = Some(who); *count = 1; }
-            Some(if died.take().is_some() { ERROR_SEM_OWNER_DIED } else { NO_ERROR })
-        })
-    }
-
-    /// Whether 1.x system semaphore `h` is clear (`DosSemWait`).
-    pub fn sys16_clear_now(&self, h: u32) -> Result<bool, u32> {
-        self.with_mine(h, SemKind::Sys16, |s| matches!(s.state, State::Sys16 { set: false, .. }))
-    }
-
     /// The flags and name of `h` (any kind this process has open).
     pub fn attr(&self, h: u32) -> Option<u32> {
         self.mine_any(h).map(|s| s.attr)
     }
 
-    /// Thread `tid` of this process ended: its mutexes are owner-died, and
-    /// so are the 16-bit system semaphores it held exclusively, which are
-    /// cleared (code review 2026-12-03: they stayed set until the process
-    /// ended, and every DosSemRequest waited).
+    /// Thread `tid` of this process ended: its mutexes are owner-died.
     pub fn owner_ended(&self, tid: u32) {
         let me = self.me;
         self.with_lock(|l| {
@@ -859,12 +792,6 @@ impl SharedSems {
                         *died = Some((me.os2pid, tid));
                         *owner = None;
                         *count = 0;
-                    }
-                    State::Sys16 { set, owner, count, died } if mine(owner) => {
-                        *died = Some((me.os2pid, tid));
-                        *owner = None;
-                        *count = 0;
-                        *set = false;
                     }
                     _ => continue,
                 }
@@ -1337,45 +1264,6 @@ mod tests {
         assert_eq!(a.query_mutex(h), Err(ERROR_INVALID_HANDLE), "a closed it by ending");
     }
 
-    /// OS/2 1.x system semaphores: an exclusive one is cleared only by its
-    /// owner, who may request it again; a public one by anyone; an owner
-    /// that ended leaves it clear, and the next request learns of it.
-    #[test]
-    fn system_semaphores_of_os2_1() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
-        let s16 = |set| State::Sys16 { set, owner: None, count: 0, died: None };
-        let slot = Slot { generation_no: 1, attr: 0, name: Some("\\SEM\\LOCK".into()), state: s16(true), openers: vec![(proc(1, 1), 1)] };
-        assert_eq!(Slot::decode(&slot.encode()), Some(slot), "round trip, \\SEM\\ name");
-        let ghost_alive = Arc::new(AtomicBool::new(true));
-        let alive = { let g = ghost_alive.clone(); move |who: Identity| who.pid != 300 || g.load(Ordering::SeqCst) };
-        let a = SharedSems::create(proc(1, 100)).unwrap().with_alive(alive.clone());
-        let b = SharedSems::map(a.fd.try_clone().unwrap(), proc(2, 200)).unwrap().with_alive(alive.clone());
-        let ghost = SharedSems::map(a.fd.try_clone().unwrap(), proc(3, 300)).unwrap().with_alive(alive);
-        // Exclusive (attr 0).
-        let h = a.create_sem(Some("\\SEM\\EXCL".into()), 0, s16(false)).unwrap();
-        let hb = b.open(SemKind::Sys16, Some("\\SEM\\EXCL"), 0).unwrap();
-        assert_eq!(a.sys16_try_request(h, 1), Ok(Some(NO_ERROR)));
-        assert_eq!(a.sys16_try_request(h, 1), Ok(Some(NO_ERROR)), "its owner again");
-        assert_eq!(b.sys16_try_request(hb, 1), Ok(None), "another waits");
-        assert_eq!(b.sys16_clear(hb, 1), ERROR_EXCL_SEM_ALREADY_OWNED);
-        assert_eq!(a.sys16_clear(h, 1), NO_ERROR);
-        assert_eq!(a.sys16_clear_now(h), Ok(false), "requested twice: still set");
-        assert_eq!(a.sys16_clear(h, 1), NO_ERROR);
-        assert_eq!(b.sys16_clear_now(hb), Ok(true));
-        // Public (attr 1): set and cleared by anyone.
-        let p = a.create_sem(Some("\\SEM\\PUB".into()), 1, s16(false)).unwrap();
-        let pb = b.open(SemKind::Sys16, Some("\\SEM\\PUB"), 0).unwrap();
-        assert_eq!(a.sys16_set(p, 1), NO_ERROR);
-        assert_eq!(b.sys16_clear(pb, 7), NO_ERROR);
-        // The owner of an exclusive one ends.
-        let hg = ghost.open(SemKind::Sys16, Some("\\SEM\\EXCL"), 0).unwrap();
-        assert_eq!(ghost.sys16_try_request(hg, 1), Ok(Some(NO_ERROR)));
-        ghost_alive.store(false, Ordering::SeqCst);
-        assert_eq!(b.sys16_clear_now(hb), Ok(true), "clear once its owner is gone");
-        assert_eq!(b.sys16_try_request(hb, 1), Ok(Some(ERROR_SEM_OWNER_DIED)));
-    }
-
     #[test]
     fn dead_processes_are_swept() {
         use std::sync::atomic::AtomicBool;
@@ -1697,23 +1585,12 @@ mod tests {
         assert_eq!(first.offset_ms(), second.offset_ms());
     }
 
-    /// Code review 2026-12-04: an exclusive 1.x system semaphore's owner
-    /// could request it past 65535 times, and the slot then failed to
-    /// decode, so the semaphore vanished; a shared mutex's nested requests
-    /// were unbounded. Both now stop with ERROR_TOO_MANY_SEM_REQUESTS.
+    /// Code review 2026-12-04: a shared mutex's nested requests were
+    /// unbounded; they stop with ERROR_TOO_MANY_SEM_REQUESTS.
     #[test]
     fn nested_requests_stop_at_the_limit() {
-        let (a, b) = pair();
+        let (a, _b) = pair();
         let who = Owner { proc: a.me(), tid: 1 };
-        let sys = a.create_sem(Some("\\SEM\\DEEP".into()), 0,
-            State::Sys16 { set: true, owner: Some(who), count: MAX_SEM_REQUESTS - 1, died: None }).unwrap();
-        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(NO_ERROR)));
-        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(ERROR_TOO_MANY_SEM_REQUESTS)));
-        let hb = b.open(SemKind::Sys16, Some("\\SEM\\DEEP"), 0).unwrap();
-        assert_eq!(b.sys16_clear_now(hb), Ok(false), "still there, still set");
-        assert_eq!(a.sys16_clear(sys, 1), NO_ERROR);
-        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(NO_ERROR)), "room again");
-
         let mtx = a.create_sem(None, DC_SEM_SHARED,
             State::Mutex { owner: Some(who), count: MAX_SEM_REQUESTS - 1, died: None }).unwrap();
         assert_eq!(a.try_mutex(mtx, 1), Ok(Some(false)));

@@ -154,16 +154,8 @@ pub(crate) mod vio_font;
 pub mod kbd_line;
 pub mod key_relay;
 pub(crate) mod kbd_layout;
-mod ne_proc16;
-mod sem16;
 pub(crate) mod term_keys;
 mod ne_signal16;
-mod ne_fileinfo16;
-mod ne_ea16;
-mod fileio16;
-mod ne_misc16;
-mod ne_que16;
-mod ne_shell16;
 pub mod vio_text;
 pub mod vio_utf8;
 pub mod wrp_io;
@@ -236,8 +228,6 @@ mod critsec;
 pub mod dostimer;
 pub mod suballoc;
 pub mod suballoc_table;
-pub mod seg16;
-pub mod ne_file16;
 pub mod ne_sub16;
 mod module_load;
 mod modpath;
@@ -752,16 +742,6 @@ pub struct SharedState {
     /// How many bytes of frames may lie behind it, at most
     /// `WE_EXT_FRAMES_MAX`: the host's setting, taken with `ext_area`.
     pub ext_frames: std::sync::atomic::AtomicU64,
-    /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
-    pub seg16: Mutex<seg16::Seg16Table>,
-    /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
-    /// a call takes one for its run and gives it back.
-    pub ne_scratch: Mutex<Vec<u32>>,
-    /// The level each 16-bit `DosFindFirst2` chose, by 32-bit directory
-    /// handle (`ne_ea16.rs`).
-    pub ne_find_levels: Mutex<std::collections::HashMap<u32, u16>>,
-    /// `DosSetVec`'s routines by vector (recorded, not called; `ne_misc16.rs`).
-    pub ne_vectors: Mutex<std::collections::HashMap<u16, u32>>,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -769,8 +749,6 @@ pub struct SharedState {
     /// Condvar paired with `console_mgr` to wake the full-screen waits
     /// (`VioSavRedrawWait`, `VioModeWait`) when they are undone.
     pub vio_cond: Condvar,
-    /// OS/2 1.x semaphores and timers of 16-bit programs (`sem16.rs`).
-    pub sem16: sem16::Sem16State,
     /// The OS/2 1.x signal handlers recorded (`ne_signal16.rs`).
     pub sig16: Mutex<ne_signal16::Sig16State>,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
@@ -970,14 +948,9 @@ impl Loader {
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             ext_frames: std::sync::atomic::AtomicU64::new(WE_EXT_FRAMES_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
-            seg16: Mutex::new(seg16::Seg16Table::default()),
-            ne_scratch: Mutex::new(Vec::new()),
-            ne_find_levels: Default::default(),
-            ne_vectors: Default::default(),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             vio_cond: Condvar::new(),
-            sem16: Default::default(),
             sig16: Default::default(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
@@ -1136,14 +1109,9 @@ impl Loader {
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
             ext_frames: std::sync::atomic::AtomicU64::new(WE_EXT_FRAMES_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
-            seg16: Mutex::new(seg16::Seg16Table::default()),
-            ne_scratch: Mutex::new(Vec::new()),
-            ne_find_levels: Default::default(),
-            ne_vectors: Default::default(),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             vio_cond:     Condvar::new(),
-            sem16:        Default::default(),
             sig16:        Default::default(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),

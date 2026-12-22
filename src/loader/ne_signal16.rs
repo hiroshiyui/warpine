@@ -16,7 +16,7 @@
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::ne_file16::NeArgs;
+use super::ne_exec::NeArgs;
 
 /// `SIGA_*` actions.
 const SIGA_ACCEPT: u16 = 2;

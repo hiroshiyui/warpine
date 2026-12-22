@@ -1208,15 +1208,13 @@ impl super::Loader {
                     }
                     // 16-bit NE API thunk: breakpoint in the NE thunk tile
                     // Use flat_rip (CS.base + rip) since rip is a segment offset in 16-bit mode.
-                    // When the program's own objects cover the tile (it was
-                    // then not set up), an INT 3 there from 32-bit code is
-                    // the program's breakpoint (code review 2026-12-06); 32-bit
-                    // code reaches the tile's thunks otherwise (a 32-bit DLL
-                    // returning to 16-bit code, ADR-0138).
+                    // Any other INT 3 there is the program's own: when its
+                    // objects cover the tile, which was then not set up
+                    // (code review 2026-12-06), or from 32-bit code.
                     if flat_rip >= NE_THUNK_BASE as u64 && flat_rip < (NE_THUNK_BASE + TILE_SIZE) as u64
                         && !self.is_we()
-                        && !(self.shared.far16_tile_declined.load(Ordering::Relaxed)
-                             && vcpu.get_sregs().is_ok_and(|s| s.cs.db != 0)) {
+                        && !self.shared.far16_tile_declined.load(Ordering::Relaxed)
+                        && vcpu.get_sregs().is_ok_and(|s| s.cs.db == 0) {
                         let ordinal = (flat_rip - NE_THUNK_BASE as u64) as u16;
                         {
                             let regs_dbg = vcpu.get_regs().unwrap();
@@ -1229,8 +1227,7 @@ impl super::Loader {
                                 vcpu_id, ordinal, flat_rip, ret_cs_dbg, ret_ip_dbg, sp_dbg);
                         }
                         // A blocking 16-bit call can be interrupted too (a
-                        // kill, the process end; 16-bit code takes no
-                        // signal-handler call): it is made again at the
+                        // kill, the process end): it is made again at the
                         // thunk, where the top of the loop ends the thread.
                         // Thread 1 takes a signal handler's call even in a
                         // blocking call, which is made again after it.
@@ -1240,8 +1237,24 @@ impl super::Loader {
                             debug!("  [VCPU {}] 16-bit call {} interrupted; it is made again", vcpu_id, ordinal);
                             continue;
                         }
-                        self.return16(&mut *vcpu, ordinal, result);
-                        continue;
+                        if let Some(result) = result {
+                            self.return16(&mut *vcpu, ordinal, result);
+                            continue;
+                        }
+                        // A call Warpine does not provide: the bytes it
+                        // would pop are not known, so the program cannot go
+                        // on (ADR-0220).
+                        let name = super::ne_exec::entry_name_16(ordinal);
+                        error!("  [VCPU {}] {} is a 16-bit OS/2 call Warpine does not provide; the program ends", vcpu_id, name);
+                        let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
+                            description: format!("{name} is a 16-bit OS/2 call Warpine does not provide"),
+                        });
+                        let path = self.dump_crash_report(&report);
+                        self.show_crash_box(&report, &path);
+                        match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
+                            Some(end) => return end,
+                            None => continue,
+                        }
                     }
                     if rip >= MAGIC_API_BASE && rip < MAGIC_API_BASE + STUB_AREA_SIZE as u64 {
                         if rip == EXIT_TRAP_ADDR as u64 {

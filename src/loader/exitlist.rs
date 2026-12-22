@@ -308,6 +308,9 @@ impl super::Loader {
             return self.call_we_exit_routine(vcpu, pfn, run);
         }
         let Some(sp) = run.initial_esp.checked_sub(ROUTINE_FRAME) else { return false };
+        // The process may have ended in 16-bit code (a fault in a Far16
+        // thunk): the routine is 32-bit code on the thread's flat stack.
+        self.enter_flat_for_handler(vcpu);
         let (Ok(mut regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let framed = self.guest_write::<u32>(sp, EXIT_TRAP_ADDR).is_some()
             && self.guest_write::<u32>(sp.wrapping_add(4), run.tc).is_some();

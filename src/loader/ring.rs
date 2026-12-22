@@ -148,10 +148,10 @@ impl super::Loader {
         (segment.present == 1).then_some(segment)
     }
 
-    /// Before an exception handler is called: when the thread ran 16-bit
-    /// code or on a 16-bit stack, load the flat code, data and TIB
-    /// selectors and make ESP the flat address of SS:SP, as OS/2 calls its
-    /// 32-bit handlers (ADR-0110 addendum, 2026-12-09: a fault in LIBCn's
+    /// Before an exception handler or an exit-list routine is called: when
+    /// the thread ran 16-bit code or on a 16-bit stack, load the flat code,
+    /// data and TIB selectors and make ESP the flat address of SS:SP, as
+    /// OS/2 calls its 32-bit handlers (ADR-0110 addendum, 2026-12-09: a fault in LIBCn's
     /// Far16 thunk reached its handler with the 16-bit CS and SS, which
     /// faulted again). The fault's own segments stay in its context record.
     pub(crate) fn enter_flat_for_handler(&self, vcpu: &mut dyn VcpuBackend) {

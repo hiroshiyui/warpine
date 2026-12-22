@@ -18,7 +18,8 @@
  * the font (a 16:16 pointer in a structure), KbdGetStatus, KbdPeek and
  * KbdCharIn reading the key the test pipes in ("k"), and the mouse where
  * there is one. Last, shared memory with OBJ_TILE: this program again
- * ("child") finds it at a tile's start and writes to it. "far16_test: <check>: ok" (or FAIL) per check; the
+ * ("child") finds it at a tile's start and writes to it. With "removed" it
+ * makes a call only 16-bit programs made, which ends it. "far16_test: <check>: ok" (or FAIL) per check; the
  * exit code is the failures.
  */
 #define INCL_DOS
@@ -35,6 +36,8 @@ APIRET16 APIENTRY16 DOS16GETVERSION( PUSHORT pversion );
 APIRET16 APIENTRY16 DOS16GETPID( PUSHORT ppidinfo );
 APIRET16 APIENTRY16 DOS16SETSIGHANDLER( ULONG pfn, PULONG pprev, PUSHORT paction, USHORT action, USHORT sig );
 APIRET16 APIENTRY16 DOS16FLAGPROCESS( USHORT pid, USHORT action, USHORT flag, USHORT arg );
+/* A call only 16-bit programs made: Warpine no longer provides it. */
+APIRET16 APIENTRY16 DOS16GETMACHINEMODE( PCHAR pmode );
 APIRET16 APIENTRY16 VIO16GETCURPOS( PUSHORT prow, PUSHORT pcol, USHORT hvio );
 /* DOSCALLS 426, EAX in and out (as the thunks call it). */
 ULONG DosSelToFlat( ULONG sel_off );
@@ -207,6 +210,25 @@ static void tiled_shared_memory( PPIB ppib )
     DosFreeMem( blk );
 }
 
+static VOID APIENTRY at_exit( ULONG code )
+{
+    printf( "far16_test: exit routine ran, code %lu\n", code );
+    fflush( stdout );
+    DosExitList( EXLST_EXIT, 0 );
+}
+
+/* "removed": a 16-bit call Warpine does not provide ends the program, which
+ * never sees an answer, after its exit list. */
+static int removed( void )
+{
+    CHAR mode = 0x55;
+
+    DosExitList( EXLST_ADD, at_exit );
+    DOS16GETMACHINEMODE( &mode );
+    printf( "far16_test: DOS16GETMACHINEMODE returned: FAIL\n" );
+    return( 0 );
+}
+
 int main( int argc, char **argv )
 {
     PTIB    ptib;
@@ -217,6 +239,7 @@ int main( int argc, char **argv )
     USHORT *linfo;
 
     if( argc > 1 && strcmp( argv[1], "child" ) == 0 ) return( child() );
+    if( argc > 1 && strcmp( argv[1], "removed" ) == 0 ) return( removed() );
     DosGetInfoBlocks( &ptib, &ppib );
     check( "DOS16GETINFOSEG", DOS16GETINFOSEG( &gsel, &lsel ), 0 );
     check( "-> LDT selectors at RPL 3", ( gsel & 7 ) == 7 && ( lsel & 7 ) == 7, 1 );

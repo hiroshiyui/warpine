@@ -160,8 +160,6 @@ pub enum SemKind {
     Event,
     Mutex,
     MuxWait,
-    /// An OS/2 1.x system semaphore (`\SEM\…`, 16-bit programs; `sem16.rs`).
-    Sys16,
 }
 
 /// One `SEMRECORD` of a muxwait list.
@@ -202,9 +200,6 @@ pub const KIND_FREE: u32 = 0;
 pub const KIND_EVENT: u32 = 1;
 pub const KIND_MUTEX: u32 = 2;
 pub const KIND_MUXWAIT: u32 = 3;
-pub const KIND_SYS16: u32 = 4;
-/// The name prefix of OS/2 1.x system semaphores.
-pub const SEM16_PREFIX: &str = "\\SEM\\";
 
 /// A process of the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,10 +229,6 @@ pub enum State {
     /// A muxwait list of shared semaphores of one kind (`None` while it is
     /// empty); `DCMW_WAIT_ALL` is in the slot's flags.
     MuxWait { records: Vec<MuxWaitRecord>, list: Option<SemKind> },
-    /// An OS/2 1.x system semaphore (`sem16.rs`): set or clear; an
-    /// exclusive one (`attr` 0, `CSEM_PRIVATE`) also has an owner, who may
-    /// request it again (`count`), and an owner that ended (`died`).
-    Sys16 { set: bool, owner: Option<Owner>, count: u32, died: Option<(u32, u32)> },
 }
 
 /// One semaphore of the segment.
@@ -258,8 +249,7 @@ pub fn put_u64(b: &mut [u8], at: usize, v: u64) { b[at..at + 8].copy_from_slice(
 
 /// Whether `name` is an upper-case `\SEM32\…` name within the bounds.
 pub fn valid_name(name: &str) -> bool {
-    let prefix = if name.starts_with(SEM32_PREFIX) { SEM32_PREFIX } else { SEM16_PREFIX };
-    name.len() <= MAX_NAME && name.len() > prefix.len() && name.starts_with(prefix)
+    name.len() <= MAX_NAME && name.len() > SEM32_PREFIX.len() && name.starts_with(SEM32_PREFIX)
         && name.to_ascii_uppercase() == name && !name.chars().any(char::is_control)
 }
 
@@ -285,17 +275,6 @@ impl Slot {
                 if owner.is_some() != (count > 0) || (owner.is_some() && died.is_some())
                     || count > MAX_SEM_REQUESTS { return None; }
                 State::Mutex { owner, count, died }
-            }
-            KIND_SYS16 => {
-                let (pid, tid, host_pid, count, start) =
-                    (get_u32(b, 16), get_u32(b, 20), get_u32(b, 24), get_u32(b, 28), get_u64(b, 32));
-                let owner = (pid != 0).then_some(Owner {
-                    proc: Proc { os2pid: pid, host: Identity { pid: host_pid, start } }, tid,
-                });
-                let died = (get_u32(b, 40) != 0).then(|| (get_u32(b, 40), get_u32(b, 44)));
-                let set = match get_u32(b, 12) { 0 => false, 1 => true, _ => return None };
-                if owner.is_some() != (count > 0) || count > MAX_SEM_REQUESTS { return None; }
-                State::Sys16 { set, owner, count, died }
             }
             KIND_MUXWAIT => {
                 if !mux_attr_ok(attr) { return None; }
@@ -354,21 +333,6 @@ impl Slot {
             }
             State::Mutex { owner, count, died } => {
                 put_u32(&mut b, 0, KIND_MUTEX);
-                if let Some(o) = owner {
-                    put_u32(&mut b, 16, o.proc.os2pid);
-                    put_u32(&mut b, 20, o.tid);
-                    put_u32(&mut b, 24, o.proc.host.pid);
-                    put_u64(&mut b, 32, o.proc.host.start);
-                }
-                put_u32(&mut b, 28, *count);
-                if let Some((pid, tid)) = died {
-                    put_u32(&mut b, 40, *pid);
-                    put_u32(&mut b, 44, *tid);
-                }
-            }
-            State::Sys16 { set, owner, count, died } => {
-                put_u32(&mut b, 0, KIND_SYS16);
-                put_u32(&mut b, 12, u32::from(*set));
                 if let Some(o) = owner {
                     put_u32(&mut b, 16, o.proc.os2pid);
                     put_u32(&mut b, 20, o.tid);
