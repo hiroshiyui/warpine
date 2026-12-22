@@ -627,16 +627,40 @@ pub fn ready_package(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &st
 /// the process's other threads go on with their files (ADR-0168).
 pub fn open_file(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, mode: OpenMode, sharing: SharingMode,
                  flags: OpenFlags, attributes: FileAttribute) -> VfsResult<(u32, OpenAction)> {
+    open_file_then(dm, os2_path, mode, sharing, flags, attributes, |_, handle| handle)
+}
+
+/// [`open_file`], with `then` run on the new handle before the lock that
+/// made it is let go: a handle of Warpine's own is a number the program's
+/// other threads could close and get again (review of round forty-eight).
+pub fn open_file_then<T>(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, mode: OpenMode, sharing: SharingMode,
+                         flags: OpenFlags, attributes: FileAttribute, then: impl FnOnce(&mut DriveManager, u32) -> T)
+                         -> VfsResult<(T, OpenAction)> {
     use super::mutex_ext::MutexExt;
-    let opened = dm.lock_or_recover().open_or_ask(os2_path, mode, sharing, flags, attributes);
-    let OpenRefused { error, ask } = match opened {
-        Ok(o) => return Ok(o),
-        Err(refused) => refused,
+    let OpenRefused { error, ask } = {
+        let mut dm = dm.lock_or_recover();
+        match dm.open_or_ask(os2_path, mode, sharing, flags, attributes) {
+            Ok((handle, action)) => return Ok((then(&mut dm, handle), action)),
+            Err(refused) => refused,
+        }
     };
     let Some(ask) = ask else { return Err(error) };
     let (file, action) = (ask.portal)(&ask.full_name(), mode, flags).map_err(|_| error)?;
-    let handle = dm.lock_or_recover().adopt_portal_file(ask, file, mode, sharing)?;
-    Ok((handle, action))
+    let mut dm = dm.lock_or_recover();
+    let handle = dm.adopt_portal_file(ask, file, mode, sharing)?;
+    Ok((then(&mut dm, handle), action))
+}
+
+/// The host's file of an OS/2 file opened as [`open_file`] does, for I/O of
+/// Warpine's own: it takes no handle of the program's. `None` for a file
+/// that has none.
+pub fn open_host_file(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, mode: OpenMode, sharing: SharingMode,
+                      flags: OpenFlags) -> VfsResult<Option<std::fs::File>> {
+    open_file_then(dm, os2_path, mode, sharing, flags, FileAttribute::NORMAL, |dm, handle| {
+        let host = dm.clone_host_file(handle);
+        let _ = dm.close_file(handle);
+        host
+    }).map(|(host, _)| host)
 }
 
 /// An open the drives refused, and what the process's portal may be asked.
@@ -3355,6 +3379,14 @@ mod tests {
             });
             seen.store(rx.recv().unwrap_or(false), std::sync::atomic::Ordering::SeqCst);
         }));
+        // What follows on the handle is done before the lock is let go.
+        for name in ["C:\\DOCS\\GRANTED.TXT", "C:\\own.txt"] {
+            let (alone, _) = open_file_then(&dm, name, OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags::from_raw(0x01),
+                                            FileAttribute::NORMAL,
+                                            |held, h| held.close_file(h).is_ok() && std::thread::scope(|s|
+                                                s.spawn(|| dm.try_lock().is_none()).join().unwrap())).unwrap();
+            assert!(alone, "{name}");
+        }
         let (h, action) = open_through(&dm, "C:\\DOCS\\GRANTED.TXT").expect("the granted file");
         assert!(used.load(std::sync::atomic::Ordering::SeqCst), "another thread opened a file meanwhile");
         assert_eq!(action, OpenAction::Existed);

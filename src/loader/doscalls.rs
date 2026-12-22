@@ -2778,10 +2778,13 @@ impl super::Loader {
                 }
             }
             HandleTarget::File | HandleTarget::Console(_) => {
-                if let Some(n) = requested {
-                    self.close_pipe_handle(n);
-                }
+                // Both tables' locks through the change, as in
+                // `put_pipe_handle_at`: a pipe made by another thread could
+                // get the number in between (review of round forty-eight).
+                let mut hm = self.shared.handle_mgr.lock_or_recover();
                 let mut dm = self.shared.drive_mgr.lock_or_recover();
+                if target == HandleTarget::File && !dm.is_file(old_hf) { return ERROR_INVALID_HANDLE; }
+                if let Some(n) = requested && hm.close(n) { dm.release_pipe_handle(n); }
                 match target {
                     HandleTarget::Console(stream) => dm.dup_console(stream, requested),
                     _ => match dm.dup_file(old_hf, requested) {
@@ -4219,6 +4222,41 @@ mod tests {
         loader.guest_write::<u8>(NAME + name.len() as u32, 0).unwrap();
         let rc = loader.dos_open(NAME, PHF, PACTION, 0x01, mode);
         (rc, loader.guest_read::<u32>(PHF).unwrap())
+    }
+
+    /// Review of round forty-eight: a file duplicated onto a pipe's number
+    /// takes it in one step; a pipe another thread makes meanwhile gets
+    /// another number (before, the number could be a file and a pipe).
+    #[test]
+    fn a_duplicate_takes_a_pipes_number_in_one_step() {
+        use super::super::managers::{PipeHandle, PipeObject};
+        const DUPLICATES: usize = 5000;
+        /// Threads that make and close pipes meanwhile.
+        const PIPE_MAKERS: usize = 3;
+        let (loader, _dir) = loader_with_drive_c();
+        let file = create(&loader, "C:\\F.TXT");
+        let null = std::sync::Arc::new(std::fs::File::open("/dev/null").expect("/dev/null"));
+        let pipe = || PipeHandle { obj: PipeObject::Host(null.clone()), fh_state: 0 };
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..PIPE_MAKERS {
+                s.spawn(|| while !done.load(Ordering::Relaxed) {
+                    let h = loader.add_pipe_handle(pipe());
+                    loader.close_pipe_handle(h);
+                });
+            }
+            let mut broken = None;
+            for _ in 0..DUPLICATES {
+                let n = loader.add_pipe_handle(pipe());
+                let rc = dup(&loader, file, n).0;
+                let mut dm = loader.shared.drive_mgr.lock_or_recover();
+                broken = dm.check_invariants().err().or_else(|| (rc != NO_ERROR).then(|| format!("rc {rc}")));
+                if broken.is_some() { break; }
+                dm.close_file(n).expect("the duplicate");
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(broken, None);
+        });
     }
 
     /// A FIFO on a drive (ADR-0035 addendum): a write-only open waits for a

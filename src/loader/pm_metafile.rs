@@ -451,9 +451,10 @@ impl super::Loader {
             // points to (code review 2026-12-19).
             let name = self.shared.drive_mgr.lock_or_recover().qualified_name(&name);
             let Ok(name) = name else { return fail(PMERR_DOSOPEN_FAILURE) };
-            match super::vfs::open_file(&self.shared.drive_mgr, &name, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
-                                        OpenFlags::from_raw(SAVE_OPEN_FLAGS), FileAttribute::NORMAL) {
-                Ok((h, _)) => { let target = self.shared.drive_mgr.lock_or_recover().io_target(h); (h, target, name) }
+            match super::vfs::open_file_then(&self.shared.drive_mgr, &name, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
+                                             OpenFlags::from_raw(SAVE_OPEN_FLAGS), FileAttribute::NORMAL,
+                                             |dm, h| (h, dm.io_target(h))) {
+                Ok(((h, target), _)) => (h, target, name),
                 Err(e) => { log::debug!("  GpiSaveMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
             }
         };

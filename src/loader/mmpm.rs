@@ -1180,31 +1180,16 @@ impl super::Loader {
 
     /// Load a WAV file through the VFS and decode it (`parse_wav`).
     fn load_wav_via_vfs(&self, os2_path: &str) -> Result<(PcmSpec, Vec<u8>), String> {
-        use super::vfs::{ExistAction, FileAttribute, NewAction, OpenFlags, OpenMode, SharingMode};
+        use super::vfs::{ExistAction, NewAction, OpenFlags, OpenMode, SharingMode};
 
         // Read file bytes through the VFS: the drive manager's lock only to
         // open and close it, the size checked first, and the handle closed
         // on every path (code review 2026-12-04: a multi-GB file was read
         // whole with every file call of the process waiting, and a read
         // error left the handle open).
-        let host = {
-            let open_flags = OpenFlags {
-                exist_action: ExistAction::Open,
-                new_action:   NewAction::Fail,
-            };
-            let (hf, _) = super::vfs::open_file(
-                &self.shared.drive_mgr,
-                os2_path,
-                OpenMode::ReadOnly,
-                SharingMode::DenyNone,
-                open_flags,
-                FileAttribute::NORMAL,
-            ).map_err(|e| format!("{:?}", e))?;
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
-            let host = dm.clone_host_file(hf);
-            let _ = dm.close_file(hf);
-            host.ok_or_else(|| "not a file".to_string())?
-        };
+        let open_flags = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail };
+        let host = super::vfs::open_host_file(&self.shared.drive_mgr, os2_path, OpenMode::ReadOnly, SharingMode::DenyNone, open_flags)
+            .map_err(|e| format!("{e:?}"))?.ok_or_else(|| "not a file".to_string())?;
         let size = host.metadata().map_err(|e| e.to_string())?.len();
         if size > MAX_WAV_FILE {
             return Err(format!("WAV file of {size} bytes, more than {MAX_WAV_FILE}"));

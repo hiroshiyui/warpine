@@ -241,19 +241,11 @@ impl super::Loader {
     /// program's `DosOpen` would (made or replaced), the drive manager's
     /// lock held only to open and close it.
     fn write_file_via_vfs(&self, os2_path: &str, bytes: &[u8]) -> Result<(), String> {
-        use super::vfs::{ExistAction, FileAttribute, NewAction, OpenFlags, OpenMode, SharingMode};
+        use super::vfs::{ExistAction, NewAction, OpenFlags, OpenMode, SharingMode};
         use std::io::Write;
-        let host = {
-            let flags = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create };
-            let (hf, _) = super::vfs::open_file(&self.shared.drive_mgr, os2_path, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
-                                                flags, FileAttribute::NORMAL)
-                .map_err(|e| format!("{e:?}"))?;
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
-            let host = dm.clone_host_file(hf);
-            let _ = dm.close_file(hf);
-            host.ok_or_else(|| "not a file".to_string())?
-        };
-        let mut host = host;
+        let flags = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create };
+        let mut host = super::vfs::open_host_file(&self.shared.drive_mgr, os2_path, OpenMode::WriteOnly, SharingMode::DenyReadWrite, flags)
+            .map_err(|e| format!("{e:?}"))?.ok_or_else(|| "not a file".to_string())?;
         host.write_all(bytes).map_err(|e| e.to_string())
     }
 }

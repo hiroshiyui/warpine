@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 - **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
 - **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
+- **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.
 
 ### Changed
 - **Debug builds hold programs with several threads to the checks across kernel tables** (round forty-eight, ADR-0193 addendum): before, only a program with one thread.
