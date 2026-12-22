@@ -17,6 +17,7 @@
 //! enabled = false
 //! [high-memory]
 //! area = "128G"             # a WE program's address space past 4 GB
+//! frames = "8G"             # how much memory may lie behind it
 //! [package-1]               # the user's overrides of one package's grants
 //! id = "org.example.app"    # (ADR-0211 decision 4), numbered from 1
 //! deny = ["network", "documents"]
@@ -40,6 +41,10 @@ pub const MAX_DESKTOP_SIDE: u32 = 8192;
 /// past 4 GB, in gigabytes (ADR-0210: the largest is a whole PML4 entry).
 pub const MIN_AREA_GB: u32 = 1;
 pub const MAX_AREA_GB: u32 = 512;
+/// The least and the most memory behind it, in gigabytes (ADR-0210
+/// addendum 2026-12-22: guest-physical addresses end at 64 GB).
+pub const MIN_FRAMES_GB: u32 = 1;
+pub const MAX_FRAMES_GB: u32 = 48;
 /// The longest host path of a drive, in bytes (Linux's `PATH_MAX`).
 pub const MAX_HOST_PATH: usize = 4096;
 
@@ -65,6 +70,9 @@ pub struct Settings {
     /// The reservation area of a WE program's memory past 4 GB, in
     /// gigabytes; None for Warpine's default.
     pub high_memory_area: Option<u32>,
+    /// The memory behind that area, in gigabytes; None for Warpine's
+    /// default.
+    pub high_memory_frames: Option<u32>,
     /// The user's overrides of packages' grants, by package ID (ADR-0211
     /// decision 4).
     pub packages: BTreeMap<String, PackageOverride>,
@@ -302,6 +310,10 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                         settings.high_memory_area = Some(parse_area(s).ok_or_else(|| format!(
                             "line {line}: area {s:?} is not gigabytes as \"64G\", {MIN_AREA_GB} to {MAX_AREA_GB}"))?);
                     }
+                    ("frames", Value::Str(s)) => {
+                        settings.high_memory_frames = Some(parse_frames(s).ok_or_else(|| format!(
+                            "line {line}: frames {s:?} is not gigabytes as \"8G\", {MIN_FRAMES_GB} to {MAX_FRAMES_GB}"))?);
+                    }
                     _ => return unknown(key, *line),
                 }
             }
@@ -341,9 +353,20 @@ pub fn parse(text: &str) -> Result<Settings, String> {
 /// A reservation area's size in gigabytes, from `64G` (or `64g`): digits
 /// alone before the letter, [`MIN_AREA_GB`] to [`MAX_AREA_GB`].
 pub fn parse_area(s: &str) -> Option<u32> {
+    gigabytes(s, MIN_AREA_GB..=MAX_AREA_GB)
+}
+
+/// The memory behind it in gigabytes, written alike, [`MIN_FRAMES_GB`] to
+/// [`MAX_FRAMES_GB`].
+pub fn parse_frames(s: &str) -> Option<u32> {
+    gigabytes(s, MIN_FRAMES_GB..=MAX_FRAMES_GB)
+}
+
+/// Gigabytes from `64G` or `64g` within `range`.
+fn gigabytes(s: &str, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
     let digits = s.strip_suffix(['G', 'g'])?;
     if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    digits.parse().ok().filter(|n| (MIN_AREA_GB..=MAX_AREA_GB).contains(n))
+    digits.parse().ok().filter(|n| range.contains(n))
 }
 
 /// A basic TOML string of `s`.
@@ -374,7 +397,11 @@ pub fn render(settings: &Settings) -> String {
     }
     if let Some((w, h)) = settings.desktop_size { out.push_str(&format!("\n[desktop]\nsize = \"{w}x{h}\"\n")); }
     if let Some(on) = settings.sound { out.push_str(&format!("\n[sound]\nenabled = {on}\n")); }
-    if let Some(gb) = settings.high_memory_area { out.push_str(&format!("\n[high-memory]\narea = \"{gb}G\"\n")); }
+    if settings.high_memory_area.is_some() || settings.high_memory_frames.is_some() {
+        out.push_str("\n[high-memory]\n");
+        if let Some(gb) = settings.high_memory_area { out.push_str(&format!("area = \"{gb}G\"\n")); }
+        if let Some(gb) = settings.high_memory_frames { out.push_str(&format!("frames = \"{gb}G\"\n")); }
+    }
     let list = |entries: &[String]| entries.iter().map(|e| quoted(e)).collect::<Vec<_>>().join(", ");
     for (n, (id, o)) in settings.packages.iter().filter(|(_, o)| **o != PackageOverride::default()).enumerate() {
         out.push_str(&format!("\n[package-{}]\nid = {}\n", n + 1, quoted(id)));
@@ -392,9 +419,11 @@ mod tests {
     fn a_full_file_parses_and_renders_back_alike() {
         let text = "[settings]\nformat = \"1\"\n[drive-D]\npath = \"/srv/os2 data\"\nlabel = \"DATA\"\nread-only = true\n\
                     [drive-z]\npath = '/tmp/z'\n[desktop]\nsize = \"1280x800\"\n[sound]\nenabled = false\n\
-                    [high-memory]\narea = \"128G\"\n";
+                    [high-memory]\narea = \"128G\"\nframes = \"8g\"\n";
         let s = parse(text).expect("parses");
-        assert_eq!(s.high_memory_area, Some(128));
+        assert_eq!((s.high_memory_area, s.high_memory_frames), (Some(128), Some(8)));
+        let alone = Settings { high_memory_frames: Some(48), ..Settings::default() };
+        assert_eq!(parse(&render(&alone)), Ok(alone), "one key without the other");
         assert_eq!(s.drives[&3], DriveSetting { path: "/srv/os2 data".into(), label: Some("DATA".into()), read_only: true });
         assert_eq!(s.drives[&25].path, "/tmp/z");
         assert_eq!((s.desktop_size, s.sound), (Some((1280, 800)), Some(false)));
@@ -419,6 +448,8 @@ mod tests {
             ("[high-memory]\narea = \"513G\"\n", "gigabytes"),
             ("[high-memory]\narea = \"64\"\n", "gigabytes"),
             ("[high-memory]\narea = \"+64G\"\n", "gigabytes"),
+            ("[high-memory]\nframes = \"0G\"\n", "gigabytes"),
+            ("[high-memory]\nframes = \"49G\"\n", "gigabytes"),
             ("[high-memory]\nsize = \"64G\"\n", "no key"),
             ("[settings]\nformat = \"2\"\n", "newer Warpine"),
             ("[network]\nmode = \"x\"\n", "no table"),

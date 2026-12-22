@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WE programs' memory past 4 GB (ADR-0203 addendum 2026-12-18, ADR-0210):
-//! 3 GB of frames, guest-physical memory at `WE_EXT_BASE` handed to pages
-//! when first touched, and its address space, the reservation area at
+//! its frames, 3 GB of guest-physical memory at `WE_EXT_BASE` and, where
+//! the host's setting allows more, regions added when a commit needs them,
+//! handed to pages when first touched; and its address space, the reservation area at
 //! `WE_EXT_AREA` (512 GB, 64 GB of it), mapped by tables made on demand in
-//! the same KVM slot, which no guest address reaches.
+//! the first frames' KVM slot, which no guest address reaches.
 //!
 //! Its allocator and page states work in 64-bit offsets from the area's
 //! start, its page states in runs (`page_map::Runs`), and its changes in spans
@@ -47,7 +48,7 @@ const ZERO_CHUNK: usize = 1 << 20;
 /// size below 4 GB, a write through a host buffer of it.
 const IO_CHUNK: u32 = 1 << 20;
 
-/// The region's frames (ADR-0210 stage 4): its memory in 4 KB frames,
+/// The frames (ADR-0210 stage 4): the regions' memory in 4 KB frames,
 /// handed to pages when first touched, never fixed to an offset. Fresh
 /// frames are zero: a freed one goes back to the host (or is zeroed)
 /// before it is free again.
@@ -57,16 +58,20 @@ pub struct Frames {
     free: Vec<u32>,
     /// Frames from here on were never handed out.
     next: u32,
+    /// Frames there is memory for: the first region's, and those of every
+    /// region added since (`Loader::frames_for`).
+    have: u32,
 }
 
-/// How many frames the region has.
-const FRAMES: u32 = WE_EXT_SIZE / PAGE_SIZE;
+/// How many frames the first region has, and each added one.
+const FIRST_FRAMES: u32 = WE_EXT_SIZE / PAGE_SIZE;
+const MORE_FRAMES: u32 = (WE_EXT_MORE_SIZE / PAGE) as u32;
 
 impl Frames {
     /// A frame for a page: its guest-physical address. None when every
     /// frame is in use, which the commit count keeps from happening.
     fn take(&mut self) -> Option<u64> {
-        let frame = self.free.pop().or_else(|| (self.next < FRAMES).then(|| { self.next += 1; self.next - 1 }))?;
+        let frame = self.free.pop().or_else(|| (self.next < self.have).then(|| { self.next += 1; self.next - 1 }))?;
         Some(frame_phys(frame))
     }
 
@@ -76,15 +81,30 @@ impl Frames {
     }
 }
 
-/// Frame `frame`'s guest-physical address.
+/// Frame `frame`'s guest-physical address: in the first region, or in the
+/// added ones, which follow each other from `WE_EXT_MORE_BASE`.
 fn frame_phys(frame: u32) -> u64 {
-    WE_EXT_BASE + u64::from(frame) * PAGE
+    match frame.checked_sub(FIRST_FRAMES) {
+        None => WE_EXT_BASE + u64::from(frame) * PAGE,
+        Some(more) => WE_EXT_MORE_BASE + u64::from(more) * PAGE,
+    }
 }
 
-/// The frame at guest-physical `gpa`.
+/// The frame at guest-physical `gpa`; None for memory that is no frame
+/// (the tables past the first region's).
 fn frame_of(gpa: u64) -> Option<u32> {
-    let frame = u32::try_from((gpa.checked_sub(WE_EXT_BASE)?) / PAGE).ok()?;
-    (frame < FRAMES).then_some(frame)
+    if let Some(at) = gpa.checked_sub(WE_EXT_MORE_BASE) {
+        let more = u32::try_from(at / PAGE).ok().filter(|&f| f < WE_EXT_MORE_REGIONS * MORE_FRAMES)?;
+        return Some(FIRST_FRAMES + more);
+    }
+    u32::try_from(gpa.checked_sub(WE_EXT_BASE)? / PAGE).ok().filter(|&f| f < FIRST_FRAMES)
+}
+
+/// Whether an added region starts at `gpa`. The memory before it is
+/// another mapping of the host's, so a run of frames ends there though the
+/// guest-physical addresses go on.
+fn starts_region(gpa: u64) -> bool {
+    gpa.checked_sub(WE_EXT_MORE_BASE).is_some_and(|at| at.is_multiple_of(WE_EXT_MORE_SIZE))
 }
 
 /// The area's allocator, page states, frames and commit count, in offsets
@@ -92,6 +112,8 @@ fn frame_of(gpa: u64) -> Option<u32> {
 pub struct ExtMemory {
     /// The area's size in bytes: the address space offsets lie in.
     size: u64,
+    /// The most pages it may commit: the host's setting, in frames.
+    limit: u32,
     alloc: MemoryManager<u64>,
     pages: PageMap<u64>,
     frames: Frames,
@@ -113,8 +135,9 @@ impl ExtMemory {
     /// without page states while `ext_free_mem` gives its pages back.
     pub fn check_invariants(&self) -> Result<(), String> {
         self.alloc.check_invariants()?;
-        if self.frames.in_use() > self.committed || self.committed > FRAMES {
-            return Err(format!("{} frames in use, {} pages committed of {FRAMES}", self.frames.in_use(), self.committed));
+        if self.frames.in_use() > self.committed || self.committed > self.limit.min(self.frames.have) {
+            return Err(format!("{} frames in use, {} pages committed of {}, memory for {}",
+                               self.frames.in_use(), self.committed, self.limit, self.frames.have));
         }
         if (self.pages.committed_total() as u64) > u64::from(self.committed) {
             return Err(format!("{} pages committed, {} counted", self.pages.committed_total(), self.committed));
@@ -169,18 +192,20 @@ impl ExtMemory {
 
 impl Default for ExtMemory {
     fn default() -> Self {
-        Self::of_size(WE_EXT_AREA_DEFAULT)
+        Self::of_size(WE_EXT_AREA_DEFAULT, WE_EXT_FRAMES_DEFAULT)
     }
 }
 
 impl ExtMemory {
-    /// An empty area of `size` bytes of address space.
-    pub(crate) fn of_size(size: u64) -> Self {
+    /// An empty area of `size` bytes of address space, at most `frames`
+    /// bytes of it committed at a time.
+    pub(crate) fn of_size(size: u64, frames: u64) -> Self {
         ExtMemory {
             size,
+            limit: u32::try_from(frames / PAGE).unwrap_or(u32::MAX),
             alloc: MemoryManager::new(0, size),
             pages: PageMap::default(),
-            frames: Frames::default(),
+            frames: Frames { have: FIRST_FRAMES, ..Frames::default() },
             committed: 0,
             chunk_frames: BTreeMap::new(),
         }
@@ -309,13 +334,41 @@ impl super::Loader {
         Some(Piece::Memory(frame + within))
     }
 
+    /// Whether `commit` more pages can be promised a frame: within the
+    /// process's limit, and with memory there for them, the next regions
+    /// added now if it takes them (ADR-0210 decision 2). A region stays
+    /// once added; its untouched pages cost the host nothing. False when
+    /// the limit or the host refuses: the commit fails at its call, never
+    /// a touch later.
+    fn frames_for(&self, ext: &mut ExtMemory, commit: u32) -> bool {
+        let Some(want) = ext.committed.checked_add(commit).filter(|&n| n <= ext.limit) else { return false };
+        while ext.frames.have < want {
+            let base = frame_phys(ext.frames.have);
+            // The same region again when it was mapped but KVM refused it.
+            let Some(region) = self.shared.guest_mem.add_region(base, WE_EXT_MORE_SIZE) else {
+                log::warn!("WE memory past 4 GB: the host has no memory for more frames at {base:#x}");
+                return false;
+            };
+            if let Err(e) = self.vm.register_guest_memory_slot(region.slot, region.base, region.size, region.host_addr()) {
+                log::warn!("WE memory past 4 GB: more frames at {base:#x} could not be registered: {e}");
+                return false;
+            }
+            if !self.shared.guest_mem.advise_huge_phys(base, WE_EXT_MORE_SIZE as usize) {
+                log::debug!("WE memory past 4 GB: no transparent huge pages for the frames at {base:#x}");
+            }
+            ext.frames.have += MORE_FRAMES;
+            log::debug!("WE memory past 4 GB: 4 GB more of frames at {base:#x}");
+        }
+        true
+    }
+
     /// Give committed page `page` a frame now, with the access `access`
     /// (a call writes it, or the program touched it): its frame's address.
     fn back_page(&self, ext: &mut ExtMemory, page: u64, access: PageAccess) -> Option<u64> {
         let frame = ext.frames.take()?;
         self.set_table_entry(pte_at(page), process_pte_phys(frame, access));
         ext.gained(page >> LARGE_SHIFT);
-        let _ = self.settle_chunk(ext, page >> LARGE_SHIFT);
+        let _ = self.settle_reached(ext, page >> LARGE_SHIFT);
         Some(frame)
     }
 
@@ -331,7 +384,7 @@ impl super::Loader {
             let n = ((at | (PAGE - 1)) + 1).min(end) - at;
             let piece = self.ext_translate(ext, at, write)?;
             match (pieces.last_mut(), piece) {
-                (Some((Piece::Memory(g), l)), Piece::Memory(gpa)) if *g + *l as u64 == gpa => *l += n as usize,
+                (Some((Piece::Memory(g), l)), Piece::Memory(gpa)) if *g + *l as u64 == gpa && !starts_region(gpa) => *l += n as usize,
                 (Some((Piece::Zeros, l)), Piece::Zeros) => *l += n as usize,
                 _ => pieces.push((piece, n as usize)),
             }
@@ -435,11 +488,11 @@ impl super::Loader {
         }
         let mut lost = false;
         let mut last = None;
-        for &(off, _) in changes {
+        for &(off, access) in changes {
             let chunk = off >> LARGE_SHIFT;
             if last == Some(chunk) { continue; }
             last = Some(chunk);
-            lost |= self.settle_chunk(ext, chunk);
+            lost |= if access.present() { self.settle_reached(ext, chunk) } else { self.settle_chunk(ext, chunk) };
         }
         lost
     }
@@ -490,14 +543,14 @@ impl super::Loader {
     }
 
     /// Give `frames` back: their host memory first (`discard_phys`, runs of
-    /// adjacent frames at once; zeroed where that fails), so a frame is zero
+    /// adjacent frames in one region at once; zeroed where that fails), so a frame is zero
     /// when it is handed out again. After every TLB has forgotten them.
     fn release_frames(&self, frames: &mut [u32]) {
         frames.sort_unstable();
         let mut i = 0;
         while i < frames.len() {
             let mut j = i + 1;
-            while j < frames.len() && frames[j] == frames[j - 1] + 1 { j += 1; }
+            while j < frames.len() && frames[j] == frames[j - 1] + 1 && !starts_region(frame_phys(frames[j])) { j += 1; }
             let (gpa, len) = (frame_phys(frames[i]), (j - i) * PAGE_SIZE as usize);
             if !self.shared.guest_mem.discard_phys(gpa, len) && !self.zero_phys(gpa, len) {
                 log::warn!("WE memory past 4 GB: frames at {gpa:#x} freed but neither given back nor zeroed");
@@ -535,6 +588,17 @@ impl super::Loader {
         (is_large_pde(now) && !is_large_pde(want)) || (now != 0 && want == 0)
     }
 
+    /// [`Self::settle_chunk`] after a page of 2 MB `chunk` became one the
+    /// program reaches: its table is right already when it is in and not
+    /// every page has a frame, so the 512 entries are read only for the
+    /// first page touched and the last, not for each (round thirty-nine:
+    /// touching gigabytes spent its time there).
+    fn settle_reached(&self, ext: &ExtMemory, chunk: u64) -> bool {
+        let part = ext.chunk_frames.get(&chunk).is_some_and(|&n| u64::from(n) < PAGE / 8);
+        if part && self.table_entry(pde_at(chunk)) == Some(table_pde(table_at(chunk))) { return false; }
+        self.settle_chunk(ext, chunk)
+    }
+
     /// Zero `len` bytes at guest-physical `gpa`: frames being freed whose
     /// host memory could not be given back.
     fn zero_phys(&self, gpa: u64, len: usize) -> bool {
@@ -569,7 +633,7 @@ impl super::Loader {
         let off = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
             let commit = if flag & PAG_COMMIT != 0 { pages } else { 0 };
-            if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) { return ERROR_NOT_ENOUGH_MEMORY; }
+            if !self.frames_for(&mut ext, commit) { return ERROR_NOT_ENOUGH_MEMORY; }
             let Some(off) = ext.alloc.alloc(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
             ext.alloc.take_pending();
             ext.committed += commit;
@@ -631,7 +695,7 @@ impl super::Loader {
             // (`set` refuses a committed one): counted before.
             // More pages than `u32` counts are more than the frames.
             let commit = if flag & PAG_COMMIT != 0 { u32::try_from(pages_spanned(off, cb)).unwrap_or(u32::MAX) } else { 0 };
-            if ext.committed.checked_add(commit).is_none_or(|c| c > FRAMES) {
+            if !self.frames_for(&mut ext, commit) {
                 // A range no block holds is that first, as `set` answers
                 // it: only a range of a block has no memory.
                 return if ext.pages.holds(off, cb) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
@@ -834,6 +898,100 @@ mod tests {
         l
     }
 
+    /// A WE process whose host set how much memory its frames may take.
+    fn we_loader_with_frames(bytes: u64) -> crate::loader::Loader {
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        l.shared.ext_frames.store(bytes, Ordering::Release);
+        assert!(l.enable_we_pool());
+        l
+    }
+
+    /// Every frame has its own guest-physical address and is found by it,
+    /// on both sides of each region's start; the tables between the first
+    /// region and the added ones are no frames.
+    #[test]
+    fn frames_and_their_addresses_name_each_other() {
+        let last = FIRST_FRAMES + WE_EXT_MORE_REGIONS * MORE_FRAMES - 1;
+        for f in [0, 1, FIRST_FRAMES - 1, FIRST_FRAMES, FIRST_FRAMES + 1, FIRST_FRAMES + MORE_FRAMES - 1, FIRST_FRAMES + MORE_FRAMES, last] {
+            assert_eq!(frame_of(frame_phys(f)), Some(f), "frame {f}");
+        }
+        assert_eq!(frame_phys(FIRST_FRAMES - 1) + PAGE, WE_EXT_TABLES);
+        assert_eq!(frame_phys(FIRST_FRAMES), WE_EXT_MORE_BASE);
+        for no in [WE_EXT_BASE - 1, WE_EXT_TABLES, WE_EXT_PDPT, WE_EXT_MORE_BASE - PAGE, frame_phys(last) + PAGE, u64::MAX] {
+            assert_eq!(frame_of(no), None, "{no:#x}");
+        }
+        assert!(starts_region(WE_EXT_MORE_BASE) && starts_region(WE_EXT_MORE_BASE + WE_EXT_MORE_SIZE));
+        assert!(!starts_region(WE_EXT_MORE_BASE + PAGE) && !starts_region(WE_EXT_BASE));
+    }
+
+    /// More frames than the first 3 GB (ADR-0210 addendum 2026-12-22):
+    /// nothing is added until a commit needs it, a commit adds the regions
+    /// it takes and no more, one past the limit none; a call's buffer
+    /// whose pages lie in two regions is read and written whole; a free
+    /// gives the frames of both back, zero when they are taken again.
+    #[test]
+    fn a_commit_past_the_first_frames_adds_regions() {
+        const GB: u64 = 1 << 30;
+        let l = we_loader_with_frames(12 * GB);
+        let alloc = |cb: u64, flag: u32| { let mut va = 0; (l.ext_alloc_mem(cb, flag, |v| { va = v; true }), l.ext_offset(va)) };
+        let regions = || l.shared.guest_mem.regions().count();
+        let state = |f: &dyn Fn(&mut ExtMemory)| f(&mut l.shared.ext_mem.lock_or_recover());
+        let before = regions();
+        let (rc, small) = alloc(3 * GB, PAG_COMMIT | RW);
+        assert_eq!((rc, regions()), (NO_ERROR, before), "the first region holds 3 GB");
+        // Reserving adds none; committing by DosSetMem does, one for 4 GB.
+        let (rc, big) = alloc(9 * GB + PAGE, RW);
+        let big = big.unwrap();
+        assert_eq!((rc, regions()), (NO_ERROR, before));
+        assert_eq!(l.ext_set_mem(big, 9 * GB + PAGE, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY, "a page past the limit");
+        assert_eq!(regions(), before, "a refused commit adds nothing");
+        assert_eq!(l.ext_set_mem(big, PAGE, PAG_COMMIT | RW), NO_ERROR);
+        assert_eq!(regions(), before + 1);
+        assert_eq!(l.ext_set_mem(big + PAGE, 5 * GB, PAG_COMMIT | RW), NO_ERROR);
+        assert_eq!(regions(), before + 2, "8 GB and a page take the second");
+        // Two frames short of the first region's end, then of the second's:
+        // four pages written at once lie in two regions.
+        for end in [FIRST_FRAMES, FIRST_FRAMES + MORE_FRAMES] {
+            state(&|ext| ext.frames.next = end - 2);
+            let at = big + u64::from(end) * PAGE / 2;
+            let data: Vec<u8> = (0..4 * PAGE).map(|i| (i % 253) as u8 + 1).collect();
+            assert!(l.ext_write_bytes(at, &data).is_some(), "written over the seam at frame {end}");
+            assert_eq!(l.ext_read_bytes(at, data.len()).as_deref(), Some(&data[..]));
+            let frames: Vec<Option<u32>> = (0..4).map(|i| frame_of(pte_frame(entry(&l, at + i * PAGE)))).collect();
+            assert_eq!(frames, [end - 2, end - 1, end, end + 1].map(Some));
+            // Decommitted: the runs of both regions go back to the host.
+            assert_eq!(l.ext_set_mem(at, 4 * PAGE, PAG_DECOMMIT), NO_ERROR);
+            state(&|ext| assert_eq!(ext.frames.free.len(), 4));
+            assert_eq!(l.ext_set_mem(at, 4 * PAGE, PAG_COMMIT | RW), NO_ERROR);
+            assert!(l.ext_writable(at, 4 * PAGE as usize));
+            assert_eq!(l.ext_read_bytes(at, data.len()), Some(vec![0; data.len()]), "taken again, zero");
+            assert_eq!(l.ext_set_mem(at, 4 * PAGE, PAG_DECOMMIT), NO_ERROR);
+            // The frames skipped above were never handed out.
+            state(&|ext| { ext.frames.free.clear(); ext.frames.next = 0; });
+        }
+        assert_eq!(l.ext_free_mem(big), NO_ERROR);
+        assert_eq!(l.ext_free_mem(small.unwrap()), NO_ERROR);
+        state(&|ext| assert_eq!(ext.committed, 0));
+        assert_eq!(regions(), before + 2, "a region stays");
+    }
+
+    /// The limit alone bounds a commit: lower than the first region's
+    /// memory, and at the most a host may set every region is added.
+    #[test]
+    fn the_frames_are_as_many_as_the_host_set() {
+        const GB: u64 = 1 << 30;
+        let commit = |l: &crate::loader::Loader, cb: u64| l.ext_alloc_mem(cb, PAG_COMMIT | RW, |_| true);
+        let l = we_loader_with_frames(GB);
+        assert_eq!(commit(&l, GB + PAGE), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!((commit(&l, GB), commit(&l, PAGE)), (NO_ERROR, ERROR_NOT_ENOUGH_MEMORY));
+        // Asked for more than the most: clamped.
+        let l = we_loader_with_frames(1 << 40);
+        assert_eq!(commit(&l, WE_EXT_FRAMES_MAX + PAGE), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!((commit(&l, WE_EXT_FRAMES_MAX), commit(&l, PAGE)), (NO_ERROR, ERROR_NOT_ENOUGH_MEMORY));
+        assert!(l.shared.guest_mem.region_end_phys(WE_EXT_FRAMES_MAX + 14 * GB).is_some_and(|end| end <= 1 << 36));
+    }
+
     /// The area's size is the host's setting (ADR-0210 addendum): a small
     /// one names and maps no more than its gigabytes and reserves no more;
     /// the largest, the whole PML4 entry, reserves hundreds of gigabytes,
@@ -994,14 +1152,14 @@ mod tests {
         assert_eq!(l.shared.ext_mem.lock_or_recover().frames.free.len(), 1, "the other freed frame waits");
         assert_eq!(l.ext_free_mem(off), NO_ERROR);
         // The commit count: past the frames, refused at the call.
-        l.shared.ext_mem.lock_or_recover().committed = FRAMES - 1;
+        l.shared.ext_mem.lock_or_recover().committed = FIRST_FRAMES - 1;
         assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | RW, |_| true), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!(l.ext_alloc_mem(0x2000, RW, |v| { va = v; true }), NO_ERROR, "reserving costs no frame");
         let off = l.ext_offset(va).unwrap();
         assert_eq!(l.ext_set_mem(off, 0x2000, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!(l.ext_set_mem(off, 0x1000, PAG_COMMIT | RW), NO_ERROR, "the last frame");
         assert_eq!(l.ext_free_mem(off), NO_ERROR);
-        assert_eq!(l.shared.ext_mem.lock_or_recover().committed, FRAMES - 1);
+        assert_eq!(l.shared.ext_mem.lock_or_recover().committed, FIRST_FRAMES - 1);
         l.shared.ext_mem.lock_or_recover().committed = 0;
     }
 

@@ -829,7 +829,8 @@ impl super::Loader {
         // table is put in); nothing past it is mapped.
         let area = self.shared.ext_area.load(Ordering::Acquire).clamp(WE_EXT_AREA_UNIT, WE_EXT_AREA_MAX) & !(WE_EXT_AREA_UNIT - 1);
         self.shared.ext_area.store(area, Ordering::Release);
-        *self.shared.ext_mem.lock_or_recover() = super::we_ext::ExtMemory::of_size(area);
+        let frames = self.shared.ext_frames.load(Ordering::Acquire).min(WE_EXT_FRAMES_MAX);
+        *self.shared.ext_mem.lock_or_recover() = super::we_ext::ExtMemory::of_size(area, frames);
         let pdpt: Vec<u8> = (0..u64::from(PAGE_SIZE) / 8)
             .flat_map(|k| if k < area / WE_EXT_AREA_UNIT { (WE_EXT_DIRS + k * u64::from(PAGE_SIZE)) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())
             .collect();

@@ -151,8 +151,10 @@ impl Region {
     pub fn host_addr(&self) -> u64 { self.ptr as u64 }
 }
 
-/// Most regions past the low memory (Warpine's bound).
-pub const MAX_EXTRA_REGIONS: usize = 8;
+/// Most regions past the low memory (Warpine's bound): a WE process's
+/// pool, its first frames with their tables, and the regions of more
+/// frames.
+pub const MAX_EXTRA_REGIONS: usize = 2 + super::constants::WE_EXT_MORE_REGIONS as usize;
 /// A region's base and size are multiples of this, so the host can back
 /// the guest's 2 MB pages with large pages of its own.
 const REGION_ALIGN: GuestPhys = 2 << 20;

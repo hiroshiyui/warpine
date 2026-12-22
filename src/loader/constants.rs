@@ -35,6 +35,22 @@ pub const WE_POOL_DIRS: u32 = WE_POOL_TABLES - WE_POOL_DIRECTORIES * 0x1000;
 /// program reserves more than it commits (ADR-0210 stage 5).
 pub const WE_EXT_BASE: u64 = 0x1_0000_0000;
 pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB of frames
+/// More frames than those (ADR-0210 addendum 2026-12-22): regions of 4 GB
+/// each, a KVM slot of its own, from guest-physical 16 GB (past the first
+/// slot's tables) in order, each added when a commit first needs it, as far
+/// as the process's frames may reach (`SharedState::ext_frames`).
+pub const WE_EXT_MORE_BASE: u64 = 0x4_0000_0000;
+pub const WE_EXT_MORE_SIZE: u64 = 0x1_0000_0000;
+pub const WE_EXT_MORE_REGIONS: u32 = 12;
+/// How much memory the frames are unless the host's settings say otherwise
+/// (`[high-memory] frames`, `WARPINE_HIGH_MEMORY_FRAMES`), and the most a
+/// host may set. A guest's physical addresses have 36 bits, KVM's answer
+/// for a guest whose CPUID names no width (`kvm_backend::nx_cpuid`), so
+/// every region ends by 64 GB.
+pub const WE_EXT_FRAMES_DEFAULT: u64 = WE_EXT_SIZE as u64;
+pub const WE_EXT_FRAMES_MAX: u64 = 48 << 30;
+const _: () = assert!(WE_EXT_MORE_BASE + WE_EXT_MORE_REGIONS as u64 * WE_EXT_MORE_SIZE <= 1 << 36);
+const _: () = assert!(WE_EXT_FRAMES_MAX <= WE_EXT_SIZE as u64 + WE_EXT_MORE_REGIONS as u64 * WE_EXT_MORE_SIZE);
 pub const WE_EXT_AREA: u64 = 0x80_0000_0000; // 512 GB
 /// The area's size unless the host's settings say otherwise (`[high-memory]
 /// area`, `WARPINE_HIGH_MEMORY_AREA`): 64 GB of address space.
@@ -57,6 +73,7 @@ pub const WE_EXT_DIRS: u64 = WE_EXT_TABLES + WE_EXT_AREA_MAX / 512;
 pub const WE_EXT_PDPT: u64 = WE_EXT_DIRS + WE_EXT_DIRECTORIES as u64 * 0x1000;
 /// The tables', directories' and PDPT's part of the slot, in whole 2 MB.
 pub const WE_EXT_TABLES_SIZE: u32 = ((WE_EXT_AREA_MAX / 512) as u32 + (WE_EXT_DIRECTORIES + 1) * 0x1000).next_multiple_of(1 << 21);
+const _: () = assert!(WE_EXT_TABLES + WE_EXT_TABLES_SIZE as u64 <= WE_EXT_MORE_BASE);
 /// The pool's allocatable part: below its own directories.
 pub const WE_POOL_ALLOC_END: u32 = WE_POOL_DIRS;
 /// Where WE's page tables map the pool: guest address `WE_HIGH_BASE + n`

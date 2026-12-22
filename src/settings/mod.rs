@@ -26,6 +26,9 @@ pub const DESKTOP_H_ENV: &str = "WARPINE_DESKTOP_H";
 /// (ADR-0210): overrides the file, and carries it into a package's
 /// namespaces.
 pub const HIGH_MEMORY_AREA_ENV: &str = "WARPINE_HIGH_MEMORY_AREA";
+/// The memory behind that area, as `8G` (ADR-0210 addendum 2026-12-22):
+/// likewise.
+pub const HIGH_MEMORY_FRAMES_ENV: &str = "WARPINE_HIGH_MEMORY_FRAMES";
 /// The drives a package's anchor passes its process inside (a settings
 /// file's text), read only there.
 const PASSED_DRIVES_ENV: &str = "WARPINE_PACKAGE_DRIVES";
@@ -110,6 +113,29 @@ pub fn high_memory_area(value: Option<&str>, default: u64) -> u64 {
     gb.map_or(default, |gb| u64::from(gb) << 30)
 }
 
+/// How much memory may lie behind that area, in bytes:
+/// `WARPINE_HIGH_MEMORY_FRAMES` (`value`), else the file's, else
+/// `default`. More than the default only as far as `room` holds it, what
+/// the session's memory limit (ADR-0116) leaves one program: a commit is a
+/// promise, and memory past that limit would end the session's programs
+/// when touched.
+pub fn high_memory_frames(value: Option<&str>, default: u64, room: Option<u64>) -> u64 {
+    let gb = match value {
+        Some(v) => file::parse_frames(v).or_else(|| {
+            log::warn!("[settings] {HIGH_MEMORY_FRAMES_ENV}={v}: not gigabytes as 8G, {} to {}", file::MIN_FRAMES_GB, file::MAX_FRAMES_GB);
+            None
+        }),
+        None => None,
+    }.or(current().high_memory_frames);
+    let Some(want) = gb.map(|gb| u64::from(gb) << 30) else { return default };
+    let most = room.map_or(u64::MAX, |room| room.max(default));
+    if want > most {
+        log::warn!("[settings] high-memory frames: {} GB asked for, {} MB given: the session's memory limit has no room for more ({} raises it)",
+                   want >> 30, most >> 20, crate::cgroup::MEMORY_MAX_ENV);
+    }
+    want.min(most)
+}
+
 /// What a process run again inside a package's namespaces (ADR-0169)
 /// cannot read itself, the file being outside them: the desktop size and
 /// sound off, as variables, and the drives its grants lie on (`held`: the
@@ -132,6 +158,9 @@ pub fn pass_to(cmd: &mut std::process::Command, held: &[&Path]) {
     if s.sound == Some(false) { cmd.env(crate::loader::inherit::NO_SOUND_ENV, "1"); }
     if let Some(gb) = s.high_memory_area && std::env::var_os(HIGH_MEMORY_AREA_ENV).is_none() {
         cmd.env(HIGH_MEMORY_AREA_ENV, format!("{gb}G"));
+    }
+    if let Some(gb) = s.high_memory_frames && std::env::var_os(HIGH_MEMORY_FRAMES_ENV).is_none() {
+        cmd.env(HIGH_MEMORY_FRAMES_ENV, format!("{gb}G"));
     }
 }
 
@@ -217,6 +246,7 @@ pub enum Change {
     DesktopSize(Option<(u32, u32)>),
     Sound(bool),
     HighMemoryArea(Option<u32>),
+    HighMemoryFrames(Option<u32>),
     /// A package's override (ADR-0211 decision 4): `grant` denied or
     /// allowed to package `id`, or taken out of both lists (and, a file,
     /// out of what the user granted it through the file portal).
@@ -226,7 +256,7 @@ pub enum Change {
 }
 
 const USAGE: &str = "usage: warpine --settings [map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
-                     | desktop-size WxH|default | sound on|off | high-memory-area NG|default \
+                     | desktop-size WxH|default | sound on|off | high-memory-area NG|default | high-memory-frames NG|default \
                      | deny-grant ID GRANT | allow-grant ID GRANT | forget-grant ID GRANT]\n\
                      a GRANT: sound, network[:loopback|client|server], or a place (documents, D:\\DATA, D:) with :ro or :rw";
 
@@ -264,6 +294,11 @@ pub fn parse_command(args: &[String]) -> Result<Option<Change>, String> {
         [cmd, s] if cmd == "high-memory-area" => match file::parse_area(s) {
             Some(gb) => Ok(Some(Change::HighMemoryArea(Some(gb)))),
             None => bad(&format!("{s}: not gigabytes as 64G, {} to {}", file::MIN_AREA_GB, file::MAX_AREA_GB)),
+        },
+        [cmd, s] if cmd == "high-memory-frames" && s == "default" => Ok(Some(Change::HighMemoryFrames(None))),
+        [cmd, s] if cmd == "high-memory-frames" => match file::parse_frames(s) {
+            Some(gb) => Ok(Some(Change::HighMemoryFrames(Some(gb)))),
+            None => bad(&format!("{s}: not gigabytes as 8G, {} to {}", file::MIN_FRAMES_GB, file::MAX_FRAMES_GB)),
         },
         [cmd, id, grant] if matches!(cmd.as_str(), "deny-grant" | "allow-grant" | "forget-grant") => {
             if crate::wap::manifest::check_id(id).is_err() { return bad(&format!("{id}: not a package ID")); }
@@ -314,6 +349,14 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
         Change::Sound(on) => {
             settings.sound = (!on).then_some(false);
             format!("sound is {}", if on { "on" } else { "off" })
+        }
+        Change::HighMemoryFrames(gb) => {
+            settings.high_memory_frames = gb;
+            match gb {
+                Some(gb) => format!("WE programs started from now on may commit up to {gb} GB of the area past 4 GB, \
+                                     within the session's memory limit ({})", crate::cgroup::MEMORY_MAX_ENV),
+                None => "the memory behind the area past 4 GB is the default".into(),
+            }
         }
         Change::HighMemoryArea(gb) => {
             settings.high_memory_area = gb;
@@ -386,6 +429,10 @@ pub fn describe(settings: &Settings, path: &Path) -> String {
         Some(gb) => out.push_str(&format!("high-memory area: {gb} GB\n")),
         None => out.push_str("high-memory area: the default size\n"),
     }
+    match settings.high_memory_frames {
+        Some(gb) => out.push_str(&format!("high-memory frames: {gb} GB\n")),
+        None => out.push_str("high-memory frames: the default\n"),
+    }
     for (id, o) in &settings.packages {
         for d in &o.deny { out.push_str(&format!("package {id}: deny {d}\n")); }
         for a in &o.allow { out.push_str(&format!("package {id}: allow {a}\n")); }
@@ -454,6 +501,27 @@ mod tests {
         assert!(s.high_memory_area.is_none() && describe(&s, Path::new("/x")).contains("high-memory area: the default size"));
     }
 
+    /// The memory behind it: as the area's size, and no more than the
+    /// session's limit has room for, but never less than the default for it.
+    #[test]
+    fn the_high_memory_frames_stay_within_the_sessions_limit() {
+        const GB: u64 = 1 << 30;
+        let frames = |v: Option<&str>, room: Option<u64>| high_memory_frames(v, 3 * GB, room);
+        assert_eq!(frames(None, None), 3 * GB);
+        assert_eq!(frames(None, Some(GB)), 3 * GB, "the default as it always was");
+        assert_eq!(frames(Some("8G"), None), 8 * GB, "a session without a limit");
+        assert_eq!(frames(Some("8G"), Some(5 * GB)), 5 * GB);
+        assert_eq!(frames(Some("8G"), Some(GB)), 3 * GB);
+        assert_eq!(frames(Some("1G"), Some(5 * GB)), GB, "less may be asked for");
+        assert_eq!((frames(Some("49G"), None), frames(Some("much"), None)), (3 * GB, 3 * GB));
+        let mut s = Settings::default();
+        let said = apply(&mut s, Change::HighMemoryFrames(Some(16)), Path::new("/nonexistent")).unwrap();
+        assert!(said.contains("16 GB") && said.contains("WARPINE_SESSION_MEMORY_MAX") && s.high_memory_frames == Some(16));
+        assert!(describe(&s, Path::new("/x")).contains("high-memory frames: 16 GB"));
+        apply(&mut s, Change::HighMemoryFrames(None), Path::new("/nonexistent")).unwrap();
+        assert!(s.high_memory_frames.is_none() && describe(&s, Path::new("/x")).contains("high-memory frames: the default"));
+    }
+
     #[test]
     fn the_commands_parse() {
         assert_eq!(parse_command(&[]).unwrap(), None);
@@ -465,8 +533,10 @@ mod tests {
         assert_eq!(parse_command(&args("sound off")).unwrap(), Some(Change::Sound(false)));
         assert_eq!(parse_command(&args("high-memory-area 128G")).unwrap(), Some(Change::HighMemoryArea(Some(128))));
         assert_eq!(parse_command(&args("high-memory-area default")).unwrap(), Some(Change::HighMemoryArea(None)));
+        assert_eq!(parse_command(&args("high-memory-frames 16G")).unwrap(), Some(Change::HighMemoryFrames(Some(16))));
+        assert_eq!(parse_command(&args("high-memory-frames default")).unwrap(), Some(Change::HighMemoryFrames(None)));
         for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3",
-                    "high-memory-area 1024G", "high-memory-area 64"] {
+                    "high-memory-area 1024G", "high-memory-area 64", "high-memory-frames 49G", "high-memory-frames 8"] {
             assert!(parse_command(&args(bad)).is_err(), "{bad}");
         }
     }

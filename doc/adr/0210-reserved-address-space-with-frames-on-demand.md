@@ -236,10 +236,33 @@ Tests: `gen_api`'s `listed_arrays_are_marked_with_their_lengths`; `we_exec`'s `a
 
 - `WrpAllocMem` of 4 GB or more with flags that are no flags answers `ERROR_NOT_ENOUGH_MEMORY` before the flags are looked at; `WrpQueryMem` at an address that is no memory answers `ERROR_INVALID_ADDRESS` where `DosQueryMem`'s row answers the boundary's refusal;
 - reserving costs no frames, and nothing bounds the number of blocks in the area but the session's memory limit (as before this round);
-- more frames than 3 GB (regions added as needed), so that more can be committed at once;
-- a memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`);
+- more frames than 3 GB (regions added as needed), so that more can be committed at once *(built: addendum 2026-12-22)*;
+- a memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`) *(left out by decision: addendum 2026-12-22)*;
 - `warpine-os2`'s `memory` module has no wrapper for the three calls (the raw bindings have them);
 - no fuzz target drives the page map: the test `a_wide_map_takes_lengths_of_4_gb_and_more` runs a fixed pseudo-random sequence of 64-bit offsets and lengths instead;
 - a decommitted page is a run of its own beside pages never committed, at both widths, so `WrpQueryMem` tells such a stretch in pieces.
 
 Tests: `vmem`'s `a_wide_map_takes_lengths_of_4_gb_and_more` and `the_wide_memory_calls_of_a_32_bit_program`; `we_ext`'s `an_object_of_more_than_4_gb_is_one_block`; `we_exec`'s `the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does` and `wrpallocmem_names_a_pool_block_at_its_window_without_an_area`; `samples/c_sdk_test`'s five checks from a 32-bit program; `samples/we_big_test` (31 checks, GCC and clang: 6 GB reserved, pages committed at both ends and across the 4 GB mark, a second block of 8 GB), test `we_program_holds_a_memory_object_of_more_than_4_gb`; the three calls at three places (`samples/we_places`).
+
+## Addendum 2026-12-22: more frames, and no larger pools (round thirty-nine)
+
+**Context.** The last stage: "regions added as needed". What a program could commit of the reservation area at once was the first region's 3 GB, however much memory the host had.
+
+**Decision.**
+
+1. **How much is the host's setting:** `[high-memory] frames = "8G"` in the settings file (`warpine --settings high-memory-frames NG|default`), or `WARPINE_HIGH_MEMORY_FRAMES`, which overrides it and carries it into a package's namespaces. Whole gigabytes, 1 to 48; 3 GB when nothing is said, as before. A program cannot ask for more: memory is the host's to give.
+2. **Regions of 4 GB, added at a commit.** The first region (3 GB of frames, then the area's tables) is as it was. Up to twelve more follow from guest-physical 16 GB, each with a KVM slot of its own. `Loader::frames_for` adds what a commit needs before it is counted, so a commit is still a promise: when the host refuses the memory or the slot, the call answers `ERROR_NOT_ENOUGH_MEMORY`, never a touch later. A region stays until the process ends; its untouched pages, and those given back, cost the host nothing.
+3. **Within the session's memory limit.** The session's cgroup (ADR-0116, 8 GB) ends its programs when they touch more than it allows, so a setting above what it leaves one program is lowered with a warning: the limit less the program's low memory and pool (3 GB together), so 5 GB by default; `WARPINE_SESSION_MEMORY_MAX` raises it. The default of 3 GB is never lowered. The limit is the one the environment names, not read back from the cgroup; several programs together can still pass it, as before.
+4. **No sub-allocator pool of 4 GB or more** (the user's decision). `DosSubSetMem`'s size stays a `ULONG`, with no `WrpSubSetMem` beside it: a program can have several pools, or one object of any size (`WrpAllocMem`), nothing built with Warpine wants more, and the pools' table is 32 bits wide for 32-bit programs and the session's shared pools alike. To be opened again when a program needs it.
+
+**Why 48 GB.** Warpine shows a guest only the CPUID leaf that says NX (`kvm_backend::nx_cpuid`), and KVM takes a guest whose CPUID names no address width to have 36 bits: 64 GB of guest-physical addresses. The regions end there. More would need the leaf `0x80000008`.
+
+**What had to be watched.** Two regions that follow each other in guest-physical addresses are two mappings of the host's, so a run of adjacent frames ends at a region's start: in a call's pieces (`ext_pieces`) and in what is given back (`release_frames`). A large page never spans two, as each starts on 2 MB. Page counts stay `u32`: 48 GB are 12.6 million pages.
+
+**Faster first touches.** Every first touch read the 512 entries of its 2 MB's table, to see whether the table belongs in and whether it can be one large page. Neither can change while the table is in and a page of it still has no frame, so the entries are now read for a 2 MB's first page and its last (`settle_reached`). In a debug build, touching 3 GB and 64 MB page by page went from 286 to 103 s; a release build takes 16 s, about 20 microseconds a page, the trip out of the machine and back.
+
+**Warpine's choices (unverified):** the key, the variable and their range; 4 GB a region; the regions' place; lowering the setting to the session's limit.
+
+**Tests:** `we_ext.rs`'s `frames_and_their_addresses_name_each_other`, `a_commit_past_the_first_frames_adds_regions` (none added by a reservation or a refused commit; buffers over both seams, read, written, given back and zero again) and `the_frames_are_as_many_as_the_host_set`; the settings' `the_high_memory_frames_stay_within_the_sessions_limit`; `cgroup.rs`'s `the_sessions_memory_limit_is_every_programs`; `we_big_test commit` (3, 4, 2, 5 and 48 GB by default, file, variable, limit and raised limit; a package) and `we_big_test touch`, which has 3 GB and 64 MB in use at once.
+
+**Left open.** The page map's fuzz target is as it was: the map did not change, and frames are handed out by Warpine, not named by the program. Only 3.06 GB are used at once in a test, so only the first added region is used on a real machine; the others are committed there, and used in the unit test.

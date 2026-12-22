@@ -765,6 +765,9 @@ pub struct SharedState {
     /// `WE_EXT_AREA_MAX`): the host's setting, taken when the process's
     /// memory past 4 GB is set up (`enable_we_ext`) and fixed from then.
     pub ext_area: std::sync::atomic::AtomicU64,
+    /// How many bytes of frames may lie behind it, at most
+    /// `WE_EXT_FRAMES_MAX`: the host's setting, taken with `ext_area`.
+    pub ext_frames: std::sync::atomic::AtomicU64,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
     /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
@@ -987,6 +990,7 @@ impl Loader {
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
             we_aliases: Mutex::new(we_alias::Aliases::default()),
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
+            ext_frames: std::sync::atomic::AtomicU64::new(WE_EXT_FRAMES_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
@@ -1153,6 +1157,7 @@ impl Loader {
             ext_mem: Mutex::new(we_ext::ExtMemory::default()),
             we_aliases: Mutex::new(we_alias::Aliases::default()),
             ext_area: std::sync::atomic::AtomicU64::new(WE_EXT_AREA_DEFAULT),
+            ext_frames: std::sync::atomic::AtomicU64::new(WE_EXT_FRAMES_DEFAULT),
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),

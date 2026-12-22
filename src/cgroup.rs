@@ -73,6 +73,13 @@ pub fn limits(env: &dyn Fn(&str) -> Option<String>) -> Limits {
     }
 }
 
+/// The memory limit a session's programs share, as `env` sets it; None
+/// when the session's cgroup is turned off. A program another one started
+/// and a package's share the limit without making a scope ([`wanted`]).
+pub fn session_memory_max(env: &dyn Fn(&str) -> Option<String>) -> Option<u64> {
+    (!turned_off(env)).then(|| limits(env).memory_max)
+}
+
 /// The name of the scope for the session whose first process is `pid`.
 pub fn unit_name(pid: u32) -> String {
     format!("warpine-session-{pid}.scope")
@@ -103,7 +110,11 @@ pub fn busctl_args(unit: &str, pid: u32, limits: Limits) -> Vec<String> {
 pub fn wanted(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(crate::loader::inherit::PPID_ENV).is_none()
         && env(crate::namespace::INSIDE_ENV).is_none()
-        && !env(CGROUP_ENV).is_some_and(|v| v.eq_ignore_ascii_case("off"))
+        && !turned_off(env)
+}
+
+fn turned_off(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(CGROUP_ENV).is_some_and(|v| v.eq_ignore_ascii_case("off"))
 }
 
 /// Where the cgroup v2 hierarchy is mounted.
@@ -202,6 +213,16 @@ mod tests {
         for bad in ["", "G", "0", "0K", "-1G", "1.5G", "8GB", "99999999999T"] {
             assert_eq!(parse_size(bad), None, "{bad:?}");
         }
+    }
+
+    /// Every program of the session is under its limit, not only the one
+    /// that made the scope.
+    #[test]
+    fn the_sessions_memory_limit_is_every_programs() {
+        assert_eq!(session_memory_max(&env_of(&[])), Some(DEFAULT_MEMORY_MAX));
+        assert_eq!(session_memory_max(&env_of(&[(crate::loader::inherit::PPID_ENV, "7"), (MEMORY_MAX_ENV, "16G")])), Some(16 << 30));
+        assert_eq!(session_memory_max(&env_of(&[(crate::namespace::INSIDE_ENV, "1")])), Some(DEFAULT_MEMORY_MAX));
+        assert_eq!(session_memory_max(&env_of(&[(CGROUP_ENV, "OFF"), (MEMORY_MAX_ENV, "16G")])), None);
     }
 
     #[test]

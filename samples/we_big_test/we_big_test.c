@@ -15,6 +15,8 @@
  *   - a free stretch told up to the next block;
  *   - a second block of 8 GB beside it; small blocks at each place
  *     DosAllocMem has; everything freed with DosFreeMem.
+ * Run with "commit" or "touch": more memory behind the area, as the host's
+ * setting allows (round thirty-nine; see run_commit and run_touch).
  * Without memory past 4 GB (the host gave none) it prints "skipped".
  * Each check prints an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_DOS
@@ -68,13 +70,83 @@ static ULONGLONG query(char *pb, ULONGLONG cb, ULONG *flags)
     return WrpQueryMem(pb, &cb, flags) == NO_ERROR ? cb : 0;
 }
 
-int main(void)
+/* Run with "commit": how many gigabytes of the area can be committed at a
+ * time, the host's setting (WARPINE_HIGH_MEMORY_FRAMES, ADR-0210 addendum
+ * 2026-12-22). Nothing is touched. */
+static int run_commit(void)
+{
+    char *big, line[] = "we_big_test: commits 00 GB\n";
+    ULONGLONG given;
+    int n = 0;
+    if (alloc(60 * GB, RW | WRP_OBJ_AREA, &big, &given) == NO_ERROR)
+        while (n < 60 && set(big + n * GB, GB, PAG_COMMIT | RW) == NO_ERROR) n++;
+    line[21] = (char)('0' + n / 10);
+    line[22] = (char)('0' + n % 10);
+    say(line);
+    return 0;
+}
+
+/* Run with "touch": more memory in use at once than the first 3 GB behind
+ * the area. The first 3 GB are filled by DosRead, a megabyte a call (each
+ * page the program touches first is a trip out of the machine), the 64 MB
+ * after them by the program's own touches, which lie in the memory added
+ * for them; every page is numbered, then every page read back; a buffer
+ * over the place where the one ends and the other begins (a megabyte to
+ * each side of 3 GB, more than the pages used before it) is written to a
+ * file and read back by calls. */
+#define TOUCHED  (3 * GB + 64 * 0x100000ULL)
+static int run_touch(void)
+{
+    char *big, *copy;
+    ULONGLONG given, at, wrong = 0;
+    ULONG n, done = 0, action;
+    HFILE hf;
+    const ULONG span = 2 * 0x100000;
+    char *seam;
+    const ULONG step = 0x100000;
+    int filled = 1;
+    APIRET rc = alloc(5 * GB, PAG_COMMIT | RW | WRP_OBJ_AREA, &big, &given);
+    check("5 GB committed at once", rc == NO_ERROR);
+    if (rc != NO_ERROR) return 1;
+    copy = big + 4 * GB;
+    memset(copy, 0x5A, step);
+    rc = DosOpen("C:\\WEFILL.DAT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
+    filled = rc == NO_ERROR && DosWrite(hf, copy, step, &n) == NO_ERROR && n == step;
+    for (at = 0; filled && at < 3 * GB; at += step)
+        filled = DosSetFilePtr(hf, 0, FILE_BEGIN, &n) == NO_ERROR && DosRead(hf, big + at, step, &n) == NO_ERROR && n == step;
+    DosClose(hf);
+    DosDelete("C:\\WEFILL.DAT");
+    check("3 GB filled by DosRead", filled);
+    for (at = 0; at < TOUCHED; at += PAGE) *(ULONGLONG *)(big + at) = at + 1;
+    for (at = 0; at < TOUCHED; at += PAGE)
+        if (*(ULONGLONG *)(big + at) != at + 1 || *(ULONGLONG *)(big + at + PAGE - 8) != (at < 3 * GB ? 0x5A5A5A5A5A5A5A5AULL : 0)) wrong++;
+    check("every page of 3 GB and 64 MB numbered and read back", wrong == 0);
+    seam = big + 3 * GB - span / 2;
+    rc = DosOpen("C:\\WESEAM.DAT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
+    check("a call reads a buffer over the 3 GB mark", rc == NO_ERROR && DosWrite(hf, seam, span, &n) == NO_ERROR && n == span);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    check("... and one writes it past there", DosRead(hf, copy, span, &done) == NO_ERROR && done == span
+          && memcmp(copy, seam, span) == 0);
+    DosClose(hf);
+    DosDelete("C:\\WESEAM.DAT");
+    check("freed, and committed again: zero", DosFreeMem(big) == NO_ERROR
+          && alloc(5 * GB, PAG_COMMIT | RW | WRP_OBJ_AREA, &big, &given) == NO_ERROR
+          && *(ULONGLONG *)big == 0 && *(ULONGLONG *)(big + 3 * GB) == 0 && DosFreeMem(big) == NO_ERROR);
+    say(passed == total ? "we_big_test: touched, all ok\n" : "we_big_test: touched, some failed\n");
+    return passed == total ? 0 : 1;
+}
+
+int main(int argc, char **argv)
 {
     char *big, *second, *small, *p;
     ULONGLONG given, cb;
     ULONG flags, cb32, n;
     APIRET rc;
 
+    if (argc > 1 && strcmp(argv[1], "commit") == 0) return run_commit();
+    if (argc > 1 && strcmp(argv[1], "touch") == 0) return run_touch();
     check("a ULONGLONG is 8 bytes, a ULONG 4", sizeof(ULONGLONG) == 8 && sizeof(ULONG) == 4);
     rc = alloc(PAGE, RW | WRP_OBJ_AREA, &small, &given);
     if (rc == ERROR_NOT_ENOUGH_MEMORY) {

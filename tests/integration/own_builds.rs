@@ -923,6 +923,73 @@ fn we_program_holds_a_memory_object_of_more_than_4_gb() {
     }
 }
 
+/// we_big_test with "commit" and "touch" (round thirty-nine, ADR-0210
+/// addendum 2026-12-22): how much of the area a program may commit is the
+/// host's setting, 3 GB unless it says otherwise, the variable before the
+/// settings file, passed into a package's namespaces, and never past what
+/// the session's memory limit leaves one program; and more than the first
+/// 3 GB in use at once, each page holding what was written there. One
+/// compiler: the memory is Warpine's, whichever built the program. The
+/// second part writes 3 GB and 64 MB, so it is left out on a machine
+/// without 8 GB to spare.
+#[test]
+fn we_program_uses_more_memory_than_the_first_frames() {
+    const SPARE_KB: u64 = 8 << 20;
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_big_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_big_test.exe");
+    let settings = dir.path().join("frames.toml");
+    std::fs::write(&settings, "[settings]\nformat = \"1\"\n[high-memory]\nframes = \"4G\"\n").unwrap();
+    let file = ("WARPINE_SETTINGS_FILE", settings.to_str().unwrap());
+    let commits = |out: &str| out.lines().find_map(|l| l.strip_prefix("we_big_test: commits ")?.strip_suffix(" GB")?.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("no count:\n{out}"));
+    let run = |env: &[(&str, &str)]| commits(&run_sample_args(exe.to_str().unwrap(), &["commit"], 30, env).0);
+    let got = run(&[]);
+    if got == 0 {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "no memory past 4 GB, and it is required");
+        return;
+    }
+    const FRAMES: &str = "WARPINE_HIGH_MEMORY_FRAMES";
+    const LIMIT: &str = "WARPINE_SESSION_MEMORY_MAX";
+    assert_eq!((got, run(&[file]), run(&[file, (FRAMES, "2G")])), (3, 4, 2), "the default, the file's, the variable's");
+    assert_eq!((run(&[(FRAMES, "48G")]), run(&[(FRAMES, "48G"), (LIMIT, "64G")])), (5, 48),
+               "8 GB for a session leave 5 beside the program's other 3; a session with more");
+    // A package, where the settings file is not seen: passed in.
+    let (home, run_dir, pkg) = (dir.path().join("home"), dir.path().join("run"), dir.path().join("pkg"));
+    for d in [home.join("warpine/drive_c"), run_dir.clone(), pkg.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(&exe, pkg.join("BIG.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.big\"\nname = \"Big\"\nversion = \"1\"\nprogram = \"BIG.EXE\"\n").unwrap();
+    let wap = home.join("warpine/drive_c/BIG.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).arg("commit")
+        .env("WARPINE_NAMESPACES", "on").env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &run_dir)
+        .envs(PINNED_ENV.iter().copied()).env(file.0, file.1).env("RUST_LOG", "warn")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if err.contains("no namespaces here") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+    } else {
+        assert_eq!(commits(&text), 4, "the file's inside the package\n{err}");
+    }
+    let spare = std::fs::read_to_string("/proc/meminfo").ok()
+        .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok())).unwrap_or(0);
+    if spare < SPARE_KB {
+        eprintln!("skipped: {} MB of memory to spare, 8 GB wanted to use more than 3", spare >> 10);
+        return;
+    }
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["touch"], 180, &[(FRAMES, "5G")]);
+    assert!(!out.contains("FAIL") && out.contains("we_big_test: touched, all ok") && out.matches(": ok").count() == 6 && code == 0, "{out}");
+}
+
 /// dde_width_test (round thirty): WinDdeInitiate from a 32-bit program to a
 /// WE one and the other way. The DDEINIT, whose two pointers make its
 /// layout differ, is written at the sender's width and rewritten at the
