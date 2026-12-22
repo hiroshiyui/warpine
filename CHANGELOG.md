@@ -135,6 +135,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - **An exit list after a program ended in 16-bit code** (a fault in a Far16 thunk): its routines ran with 16-bit segments and faulted.
+- **Ctrl+C, a closed window and the end of piped input while a 32-bit program waits in a 16-bit call** (`KbdCharIn` through a Far16 thunk): Ctrl+C made the program spin for ever, and the others ended it without its exit list or only after 5 seconds. Its signal handlers and exit routines run now.
+- **A keyboard read of piped input that is open but empty** blocked in the host with the console locked: other threads' screen output stopped, `KbdPeek` and a non-waiting `KbdCharIn` waited, and the process's end took 5 seconds.
 - **DLLs loaded from several threads** (round forty-seven, ADR-0219), at both widths and through SOM: a thread could get a DLL's handle while another thread was still initializing it, and two threads could load one DLL twice. A load now waits for the other thread's initialization, and fails with it.
 - **Failed loads leave nothing loaded** (round forty-seven): a DLL whose `_DLL_InitTerm` returned FALSE stayed loaded, so the next `DosLoadModule` succeeded without it being initialized; the imports of a failed load stayed too.
 - **A DLL is no longer unloaded while another one imports it** (round forty-seven). **`DosFreeModule` now also unloads the imports nothing else uses,** and calls their terminations: a program that goes on using such a DLL after the free must load it itself.

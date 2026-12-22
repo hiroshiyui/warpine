@@ -19,11 +19,16 @@
  * KbdCharIn reading the key the test pipes in ("k"), and the mouse where
  * there is one. Last, shared memory with OBJ_TILE: this program again
  * ("child") finds it at a tile's start and writes to it. With "removed" it
- * makes a call only 16-bit programs made, which ends it. "far16_test: <check>: ok" (or FAIL) per check; the
- * exit code is the failures.
+ * makes a call only 16-bit programs made, which ends it. "flagged" is the
+ * child DOS16FLAGPROCESS raises a flag in: it lives on.
+ * "wait", "caught" and "thread" wait in a 16-bit KbdCharIn: Ctrl+C or the end of the
+ * piped input ends the program with its exit list, a handler that
+ * continues has the call made again, and another thread ends the process.
+ * "far16_test: <check>: ok" (or FAIL) per check; the exit code is the failures.
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
+#define INCL_DOSEXCEPTIONS
 #define INCL_VIO
 #define INCL_KBD
 #define INCL_MOU
@@ -229,6 +234,102 @@ static int removed( void )
     return( 0 );
 }
 
+/* "wait": Ctrl+C or the end of the input while thread 1 waits in a 16-bit
+ * call ends the program, which gets no answer, after its exit list. */
+static int wait_for_a_key( void )
+{
+    KBDKEYINFO key;
+
+    DosExitList( EXLST_ADD, at_exit );
+    KbdCharIn( &key, IO_WAIT, 0 );
+    printf( "far16_test: the wait returned: FAIL\n" );
+    return( 0 );
+}
+
+static VOID APIENTRY end_the_process( ULONG code )
+{
+    DosSleep( 300 );
+    DosExit( EXIT_PROCESS, code );
+}
+
+/* "thread": thread 2 ends the process meanwhile. */
+static int ended_by_a_thread( void )
+{
+    TID tid;
+
+    check( "DosCreateThread", DosCreateThread( &tid, end_the_process, 5, 0, 16384 ), 0 );
+    fflush( stdout );
+    return( wait_for_a_key() );
+}
+
+static ULONG caught;
+
+static ULONG APIENTRY on_signal( PEXCEPTIONREPORTRECORD rep, PEXCEPTIONREGISTRATIONRECORD reg,
+                                 PCONTEXTRECORD ctx, PVOID disp )
+{
+    (void)reg; (void)ctx; (void)disp;
+    if( rep->fHandlerFlags & ( EH_UNWINDING | EH_EXIT_UNWIND ) ) return( XCPT_CONTINUE_SEARCH );
+    if( rep->ExceptionNum != XCPT_SIGNAL ) return( XCPT_CONTINUE_SEARCH );
+    caught = rep->ExceptionInfo[0];
+    return( XCPT_CONTINUE_EXECUTION );
+}
+
+/* "caught": the handler takes Ctrl+C and continues; the call is made
+ * again and gives the next key. */
+static int signal_caught( void )
+{
+    EXCEPTIONREGISTRATIONRECORD rec = { 0 };
+    KBDKEYINFO key;
+    ULONG      times;
+
+    rec.ExceptionHandler = (ERR)on_signal;
+    DosSetExceptionHandler( &rec );
+    DosSetSignalExceptionFocus( SIG_SETFOCUS, &times );
+    memset( &key, 0, sizeof( key ) );
+    check( "KbdCharIn after Ctrl+C", KbdCharIn( &key, IO_WAIT, 0 ), 0 );
+    check( "-> the next key", key.chChar, 'x' );
+    check( "-> the handler got the signal", caught, XCPT_SIGNAL_INTR );
+    DosUnsetExceptionHandler( &rec );
+    printf( "far16_test: done %d/%d\n", checks - failures, checks );
+    return( failures );
+}
+
+#define READY "\\SEM32\\FAR16RDY"
+
+/* "flagged": alive after the parent raised a process flag. */
+static int flagged( void )
+{
+    HEV hev = 0;
+
+    if( DosOpenEventSem( READY, &hev ) != 0 ) return( 1 );
+    if( DosPostEventSem( hev ) != 0 ) return( 2 );
+    DosSleep( 500 );
+    return( 7 );
+}
+
+/* What LIBCn's kill() does to another process. */
+static void flag_a_child( PPIB ppib )
+{
+    HEV         hev = 0;
+    char        self[260], args[300], fail[64];
+    RESULTCODES res;
+    PID         ended;
+
+    DosQueryModuleName( ppib->pib_hmte, sizeof( self ), self );
+    memset( args, 0, sizeof( args ) );
+    strcpy( args, self );
+    strcpy( args + strlen( args ) + 1, "flagged" );
+    DosCreateEventSem( READY, &hev, 0, FALSE );
+    check( "DosExecPgm(a child to flag)",
+           DosExecPgm( fail, sizeof( fail ), EXEC_ASYNCRESULT, (PSZ)args, NULL, &res, (PSZ)self ), 0 );
+    check( "-> it runs", DosWaitEventSem( hev, 10000 ), 0 );
+    check( "DOS16FLAGPROCESS of the child", DOS16FLAGPROCESS( (USHORT)res.codeTerminate, 1, 0, 1 ), 0 );
+    check( "DosWaitChild", DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, res.codeTerminate ), 0 );
+    check( "-> the flag did not end it", res.codeTerminate, TC_EXIT );
+    check( "-> and it returned", res.codeResult, 7 );
+    DosCloseEventSem( hev );
+}
+
 int main( int argc, char **argv )
 {
     PTIB    ptib;
@@ -240,6 +341,10 @@ int main( int argc, char **argv )
 
     if( argc > 1 && strcmp( argv[1], "child" ) == 0 ) return( child() );
     if( argc > 1 && strcmp( argv[1], "removed" ) == 0 ) return( removed() );
+    if( argc > 1 && strcmp( argv[1], "flagged" ) == 0 ) return( flagged() );
+    if( argc > 1 && strcmp( argv[1], "wait" ) == 0 ) return( wait_for_a_key() );
+    if( argc > 1 && strcmp( argv[1], "thread" ) == 0 ) return( ended_by_a_thread() );
+    if( argc > 1 && strcmp( argv[1], "caught" ) == 0 ) return( signal_caught() );
     DosGetInfoBlocks( &ptib, &ppib );
     check( "DOS16GETINFOSEG", DOS16GETINFOSEG( &gsel, &lsel ), 0 );
     check( "-> LDT selectors at RPL 3", ( gsel & 7 ) == 7 && ( lsel & 7 ) == 7, 1 );
@@ -272,6 +377,7 @@ int main( int argc, char **argv )
     }
     subsystems();
     tiled_shared_memory( ppib );
+    flag_a_child( ppib );
     printf( "far16_test: done %d/%d\n", checks - failures, checks );
     return failures;
 }

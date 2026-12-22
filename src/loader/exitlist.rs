@@ -379,6 +379,28 @@ mod tests {
         assert_eq!(l.guest_read::<u64>(regs.rsp as u32), Some(u64::from(EXIT_TRAP_ADDR)));
     }
 
+    /// Review of round 47b: a process that ends in a Far16 thunk's 16-bit
+    /// code calls its routines as 32-bit code on the flat stack.
+    #[test]
+    fn an_exit_routine_is_called_flat_from_16_bit_code() {
+        use crate::loader::vm_backend::mock::MockVcpu;
+        let l = crate::loader::Loader::new_mock();
+        l.setup_idt();
+        let mut vcpu = MockVcpu::new();
+        vcpu.sregs.cs.db = 0;
+        vcpu.sregs.cs.base = 0x5_0000;
+        vcpu.sregs.ss.db = 0;
+        vcpu.sregs.ss.base = 0x6_0000;
+        vcpu.regs.rsp = 0x100;
+        let run = ExitRun { initial_esp: 0x8_0FF8, ..run_on(0) };
+        assert!(l.call_exit_routine(&mut vcpu, 0x1_2340, run));
+        let (regs, sregs) = (vcpu.get_regs().unwrap(), vcpu.get_sregs().unwrap());
+        assert_eq!((regs.rip, regs.rsp), (0x1_2340, u64::from(0x8_0FF8 - ROUTINE_FRAME)));
+        for (name, seg) in [("CS", &sregs.cs), ("SS", &sregs.ss), ("DS", &sregs.ds), ("ES", &sregs.es)] {
+            assert_eq!((seg.base, seg.db, seg.selector & 3), (0, 1, 3), "{name}: flat, 32-bit, ring 3");
+        }
+    }
+
     #[test]
     fn order_codes_parse_as_documented() {
         assert_eq!(parse_order_code(order_code(EXLST_ADD, 0x80)), Ok(ExitListAction::Add { order: 0x80 }));

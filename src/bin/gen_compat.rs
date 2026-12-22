@@ -192,7 +192,7 @@ struct Dated {
     skipped: usize,
     lib: usize,
     other: usize,
-    /// 16-bit entry points (the NE rows).
+    /// 16-bit entry points (the 16-bit rows).
     far16: usize,
 }
 

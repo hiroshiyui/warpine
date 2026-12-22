@@ -25,7 +25,7 @@
 //!   removed no message, a pipe connect or wait).
 //!
 //! Signals only interrupt thread 1 while it can take the handler call
-//! (32-bit code with room on its stack, decided at `begin_call`), and not
+//! (room on its stack, decided at `begin_call`), and not
 //! while it runs the exit list — the same rules `signal_action` applies,
 //! so an interrupted call always finds the signal delivered and is not
 //! interrupted again at once.
@@ -41,7 +41,7 @@ use super::threads::MAIN_TID;
 struct CallState {
     /// OS/2 thread id (0: not in a call the vCPU loop knows).
     tid: u32,
-    /// Thread 1 can take a signal-handler call (32-bit, stack room).
+    /// Thread 1 can take a signal-handler call (stack room).
     signals: bool,
     /// The call gave up to be made again.
     restart: bool,
@@ -178,7 +178,7 @@ mod tests {
         assert!(!loader.interrupted(), "nothing pending");
         loader.post_signal(XCPT_SIGNAL_BREAK);
         assert!(loader.interrupted());
-        // 16-bit code or no stack room: the signal waits for the call.
+        // No stack room: the signal waits for the call.
         begin_call(MAIN_TID, false);
         assert!(!loader.interrupted());
         // Other threads never take signals.

@@ -630,7 +630,7 @@ impl super::Loader {
         // The segment state an exit-list routine can run with after a fault
         // (`end_by_fault`): a 32-bit thread's, or a WE thread's long mode
         // (64-bit code: L set, D clear; ADR-0180 addendum, robustness
-        // part 3). 16-bit threads have none.
+        // part 3).
         let restart_sregs = vcpu.get_sregs().ok().filter(|s| (s.cs.db != 0 && s.ss.db != 0) || s.cs.l != 0);
 
         vcpu.enable_software_breakpoints().unwrap();
@@ -707,16 +707,14 @@ impl super::Loader {
                     self.end_process(SIGNAL_EXIT_CODE);
                     return ThreadEnd::Process;
                 }
-                SignalAction::Terminate { rc, tc, exit_list } => {
+                SignalAction::Terminate { rc, tc } => {
                     // The process ends as DosExit(EXIT_PROCESS) would, its exit
                     // list with `tc` (a closed session, the end of piped input,
                     // a fault on another thread).
-                    if exit_list {
-                        match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, tc, initial_esp, callback_stack) {
-                            ExitListStart::Running => continue,
-                            ExitListStart::Finished => return ThreadEnd::Process,
-                            ExitListStart::NotStarted => {}
-                        }
+                    match self.begin_exit_list(&mut *vcpu, vcpu_id, rc, tc, initial_esp, callback_stack) {
+                        ExitListStart::Running => continue,
+                        ExitListStart::Finished => return ThreadEnd::Process,
+                        ExitListStart::NotStarted => {}
                     }
                     self.end_process(rc);
                     return ThreadEnd::Process;
@@ -950,9 +948,10 @@ impl super::Loader {
 
                         // ── Far16 thunk bypass ───────────────────────────────
                         // Watcom __Far16 thunks do `JMP FAR <tiled_sel>:<off>`
-                        // to enter 16-bit mode.  Warpine cannot execute 16-bit
-                        // code, so we intercept the #GP, fully unwind the
-                        // thunk, and return 0 to the caller.
+                        // to enter 16-bit mode.  That works, unless the
+                        // program's objects cover the 16-bit thunk tile
+                        // (`setup_far16_tile`): then we intercept the #GP,
+                        // fully unwind the thunk, and return 0 to the caller.
                         //
                         // Thunk prologue pattern (Watcom):
                         //   PUSH EBP/EDI/EBX/EDX/ES/DS   (6 saves, 24 bytes)
@@ -1222,12 +1221,11 @@ impl super::Loader {
                             debug!("  [VCPU {}] 16-bit API call: ordinal {} at flat=0x{:08X}, ret=0x{:04X}:0x{:04X}, SP=0x{:04X}",
                                 vcpu_id, ordinal, flat_rip, ret_cs_dbg, ret_ip_dbg, sp_dbg);
                         }
-                        // A blocking 16-bit call can be interrupted too (a
-                        // kill, the process end): it is made again at the
-                        // thunk, where the top of the loop ends the thread.
-                        // Thread 1 takes a signal handler's call even in a
-                        // blocking call, which is made again after it.
-                        interrupt::begin_call(tid, tid == MAIN_TID);
+                        // A blocking 16-bit call can be interrupted as a
+                        // 32-bit one is (a kill, the process end, a signal
+                        // for thread 1 when it can take it): it is made
+                        // again at the thunk, after the top of the loop.
+                        interrupt::begin_call(tid, tid == MAIN_TID && self.can_take_signal(&*vcpu));
                         let result = self.handle_far16_call(&mut *vcpu, vcpu_id, ordinal);
                         if interrupt::end_call() {
                             debug!("  [VCPU {}] 16-bit call {} interrupted; it is made again", vcpu_id, ordinal);
@@ -3189,8 +3187,8 @@ pub(super) mod tests {
         }
     }
 
-    /// The host refusing a thread fails DosCreateThread, 32-bit and
-    /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
+    /// The host refusing a thread fails DosCreateThread
+    /// with ERROR_MAX_THRDS_REACHED instead of a panic (security
     /// review 2026-12-08): the stack, TIB, page tables, the session's slot
     /// and the vCPU go back, and no thread is recorded.
     #[test]

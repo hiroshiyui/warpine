@@ -192,9 +192,6 @@ fn refresh_ginfoseg(shared: Arc<SharedState>) {
 }
 
 impl super::Loader {
-    /// `DosGetInfoSeg` (DOSCALLS 8): build both segments, start the
-    /// `GINFOSEG` refresher on the first call, and write the two selectors
-    /// to `p_global_sel` / `p_local_sel` (flat addresses of `SEL`s).
     /// The 16-bit view of the process's environment: the tiled selector of
     /// the environment's tile and the command line's offset in it (0 when
     /// it lies elsewhere).
@@ -206,6 +203,9 @@ impl super::Loader {
         (tile_selector(env & !(TILE_SIZE - 1)), offset)
     }
 
+    /// `DosGetInfoSeg` (DOSCALLS 8): build both segments, start the
+    /// `GINFOSEG` refresher on the first call, and write the two selectors
+    /// to `p_global_sel` / `p_local_sel` (flat addresses of `SEL`s).
     pub fn dos_get_info_seg(&self, vcpu_id: u32, p_global_sel: u32, p_local_sel: u32) -> u32 {
         debug!("DosGetInfoSeg(pGlobal=0x{:08X}, pLocal=0x{:08X})", p_global_sel, p_local_sel);
         if p_global_sel == 0 || p_local_sel == 0 {

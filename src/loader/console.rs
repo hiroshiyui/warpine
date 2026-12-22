@@ -914,10 +914,16 @@ impl VioManager {
                 KeyInput::End => HostInput::EndOfInput,
             };
         }
+        // A pipe left open with nothing in it would block here, with the
+        // console's lock held; a raw terminal comes back by itself.
+        let is_terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        if !is_terminal && super::npipe::poll_revents(libc::STDIN_FILENO, libc::POLLIN, PIPED_KEY_WAIT_MS) == 0 {
+            return HostInput::Empty;
+        }
         let mut buf = [0u8; 1];
         // SAFETY: reads at most one byte into a one-byte local buffer.
         let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
-        classify_read(n, buf[0], std::io::IsTerminal::is_terminal(&std::io::stdin()))
+        classify_read(n, buf[0], is_terminal)
     }
 }
 
@@ -933,11 +939,16 @@ pub fn host_stdin_is_data() -> bool {
     matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFIFO)
 }
 
+/// How long a keyboard read waits for a byte of piped input before it says
+/// there is none yet.
+const PIPED_KEY_WAIT_MS: i32 = 20;
+
 /// What a read of the host's standard input found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostInput {
     Byte(u8),
-    /// Nothing yet (a terminal with no key pressed, or a read to retry).
+    /// Nothing yet (a terminal with no key pressed, an open pipe with
+    /// nothing in it, or a read to retry).
     Empty,
     /// A pipe or file at its end: no key will ever come.
     EndOfInput,

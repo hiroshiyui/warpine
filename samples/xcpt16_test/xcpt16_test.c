@@ -17,6 +17,9 @@
  * with its own segments, so the write lands and the code returns
  * (code review 2026-12-09: it resumed with the flat ones).
  *
+ * With "unhandled" nothing handles the illegal instruction: the program
+ * ends, and its exit routine runs all the same, as 32-bit code.
+ *
  * Prints "xcpt16_test: <check>: ok|FAIL" lines and
  * "xcpt16_test: done <passed>/<total>".
  */
@@ -27,6 +30,7 @@
 
 static int passed = 0, total = 0;
 static volatile USHORT fault_cs = 0, handler_cs = 0;
+static USHORT flat_code = 0;
 static volatile ULONG faults = 0, guards = 0;
 
 static void say(const char *s)
@@ -90,7 +94,13 @@ static ULONG APIENTRY handler(PEXCEPTIONREPORTRECORD rep, PEXCEPTIONREGISTRATION
     return XCPT_CONTINUE_EXECUTION;
 }
 
-int main(void)
+static VOID APIENTRY at_exit(ULONG code)
+{
+    say(code == TC_EXCEPTION && get_cs() == flat_code ? "xcpt16_test: exit routine: ok\r\n" : "xcpt16_test: exit routine: FAIL\r\n");
+    DosExitList(EXLST_EXIT, 0);
+}
+
+int main(int argc, char **argv)
 {
     EXCEPTIONREGISTRATIONRECORD rec = { 0 };
     struct { ULONG off; USHORT sel; } target;
@@ -102,10 +112,17 @@ int main(void)
     const char *head = "xcpt16_test: done ";
     ULONG n;
 
-    rec.ExceptionHandler = (ERR)handler;
-    DosSetExceptionHandler(&rec);
     target.off = flat & 0xFFFF;
     target.sel = tile;
+    if (argc > 1 && strcmp(argv[1], "unhandled") == 0) {
+        flat_code = flat_cs;
+        DosExitList(EXLST_ADD, at_exit);
+        call_far(&target);
+        say("xcpt16_test: went on after the fault: FAIL\r\n");
+        return 0;
+    }
+    rec.ExceptionHandler = (ERR)handler;
+    DosSetExceptionHandler(&rec);
     call_far(&target);
     if (DosAllocMem((PPVOID)&page, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | PAG_GUARD) == 0) {
         flat = (ULONG)poke16;

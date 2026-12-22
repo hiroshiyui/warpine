@@ -90,7 +90,7 @@ enum ChildStdio {
     Closed,
 }
 
-/// Why a 16-bit program or DLL is refused (ADR-0220; Warpine's own words).
+/// Why a 16-bit program is refused (ADR-0220; Warpine's own words).
 pub const NO_16_BIT_PROGRAMS: &str =
     "it is a 16-bit OS/2 1.x program, and Warpine no longer runs those (the real OS/2 does, in a virtual machine)";
 

@@ -134,23 +134,6 @@ pub fn build_fea2_list(eas: &[Fea2]) -> Vec<u8> {
     out
 }
 
-/// The `GEA2LIST` asking for `names`, `cbList` its whole length.
-pub fn build_gea2_list(names: &[Vec<u8>]) -> Vec<u8> {
-    let entries: Vec<Vec<u8>> = names.iter().map(|n| {
-        let n = &n[..n.len().min(u8::MAX as usize)];
-        let mut e = vec![0u8; 4];
-        e.push(n.len() as u8);
-        e.extend_from_slice(n);
-        e.push(0);
-        e.resize(e.len().next_multiple_of(ENTRY_ALIGN), 0);
-        e
-    }).collect();
-    let body = link(&entries);
-    let mut out = ((body.len() + 4) as u32).to_le_bytes().to_vec();
-    out.extend(body);
-    out
-}
-
 /// The `DENA2` entries of `eas` that fit in `room` bytes, from the first:
 /// the bytes and how many there are.
 pub fn build_dena2(eas: &[Fea2], room: usize) -> (Vec<u8>, usize) {

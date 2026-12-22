@@ -378,8 +378,7 @@ pub(crate) enum SignalAction {
     /// The default action: end the process.
     EndProcess,
     /// End the process with exit code `rc`; the exit list runs with `tc`
-    /// when `exit_list` (thread 1 runs 32-bit code).
-    Terminate { rc: u32, tc: u32, exit_list: bool },
+    Terminate { rc: u32, tc: u32 },
     /// Call a WE program's handlers with `XCPT_SIGNAL` for this signal
     /// (`we_xcpt.rs`, ADR-0180 addendum, robustness part 9).
     We(u32),
@@ -808,8 +807,11 @@ impl super::Loader {
     }
 
     /// Whether thread 1, now at `vcpu`'s registers, can take a handler
-    /// call: 32-bit code with room on its stack, or a WE program's 64-bit
-    /// code at ring 3 with room below its red zone for the records.
+    /// call: room on its stack, or for a WE program's 64-bit code at ring 3
+    /// below its red zone for the records. In the 16-bit code of a Far16
+    /// thunk too: the handler runs flat on the same stack, as after a fault
+    /// there (`enter_flat_for_handler`), and the context record brings the
+    /// 16-bit registers back.
     pub(crate) fn can_take_signal(&self, vcpu: &dyn VcpuBackend) -> bool {
         let (Ok(regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         if sregs.cs.l != 0 {
@@ -818,10 +820,11 @@ impl super::Loader {
                     .and_then(|rsp| rsp.checked_sub(super::we_xcpt::FRAME_BYTES))
                     .is_some_and(|low| self.guest_read::<u64>(low).is_some());
         }
-        let esp = regs.rsp as u32;
-        let room = esp.checked_sub(HANDLER_FRAME_BYTES)
-            .is_some_and(|low| self.guest_read::<u32>(low).is_some() && self.guest_read::<u32>(esp - 4).is_some());
-        sregs.cs.db != 0 && sregs.ss.db != 0 && room
+        // The stack seen flat: a 16-bit one is SS's base and SP.
+        let offset = if sregs.ss.db != 0 { regs.rsp as u32 } else { u32::from(regs.rsp as u16) };
+        let esp = (sregs.ss.base as u32).wrapping_add(offset);
+        esp.checked_sub(HANDLER_FRAME_BYTES)
+            .is_some_and(|low| self.guest_read::<u32>(low).is_some() && self.guest_read::<u32>(esp - 4).is_some())
     }
 
     /// Whether thread 1, waiting in a loop Warpine runs on its behalf (a
@@ -856,15 +859,10 @@ impl super::Loader {
         // A termination asked for from outside comes before signals.
         let termination = threads.signals.lock_or_recover().take_termination();
         if let Some((rc, tc)) = termination {
-            // 32-bit code, or a WE program's long mode (ADR-0180 addendum,
-            // robustness part 3: a WE program's exit list was skipped for a
-            // termination from another thread, a fault there included).
-            let exit_list = vcpu.get_sregs().is_ok_and(|s| (s.cs.db != 0 && s.ss.db != 0) || s.cs.l != 0);
             debug!("  [VCPU {}] the process is to end (rc={}, tc={})", vcpu_id, rc, tc);
-            return SignalAction::Terminate { rc, tc, exit_list };
+            return SignalAction::Terminate { rc, tc };
         }
-        // Only 32-bit code or a WE program's with room on its stack can
-        // take a handler call.
+        // Only a thread with room on its stack can take a handler call.
         if !self.can_take_signal(vcpu) {
             return SignalAction::None;
         }
@@ -1278,13 +1276,10 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_waits_for_16_bit_code_and_a_usable_stack() {
+    fn a_signal_waits_for_a_usable_stack() {
         let loader = Loader::new_mock();
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         loader.post_signal(XCPT_SIGNAL_INTR);
-        let mut vcpu = main_vcpu(0x8000);
-        vcpu.sregs.cs.db = 0;
-        assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::None));
         let vcpu = main_vcpu(8);
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::None));
         let vcpu = main_vcpu(0xFFFF_FFF0);
@@ -1414,15 +1409,35 @@ mod kill_tests {
         request_termination(&loader.shared, 8, TC_EXIT);
         assert!(matches!(loader.signal_action(&vcpu, 2), SignalAction::None), "not thread 1");
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID),
-                         SignalAction::Terminate { rc: 7, tc: TC_TRAP, exit_list: true }));
+                         SignalAction::Terminate { rc: 7, tc: TC_TRAP }));
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::None));
-        // 16-bit code: the process ends without an exit list.
+    }
+
+    /// Thread 1 in a Far16 thunk's 16-bit code takes signals and
+    /// terminations as in 32-bit code (review of round 47b: a signal was
+    /// left pending there while the blocking call it interrupted was made
+    /// again at once, for ever).
+    #[test]
+    fn thread_1_takes_a_signal_in_16_bit_code() {
+        let vcpu16 = |sp: u64| {
+            let mut v = main_vcpu();
+            v.sregs.cs.db = 0;
+            v.sregs.ss.db = 0;
+            v.sregs.ss.base = 0x2_0000;
+            v.regs.rsp = sp;
+            v
+        };
         let loader = Loader::new_mock();
-        let mut vcpu16 = main_vcpu();
-        vcpu16.sregs.cs.db = 0;
+        // The upper half of RSP is no part of a 16-bit stack pointer.
+        assert!(loader.can_take_signal(&vcpu16(0xFFFF_8000)));
+        assert!(!loader.can_take_signal(&{ let mut v = vcpu16(8); v.sregs.ss.base = 0; v }), "no room below SP");
+        // Without the focus, Ctrl+C ends the process.
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        assert!(matches!(loader.signal_action(&vcpu16(0x8000), MAIN_VCPU_ID), SignalAction::EndProcess));
+        let loader = Loader::new_mock();
         request_termination(&loader.shared, 2, TC_EXIT);
-        assert!(matches!(loader.signal_action(&vcpu16, MAIN_VCPU_ID),
-                         SignalAction::Terminate { exit_list: false, .. }));
+        assert!(matches!(loader.signal_action(&vcpu16(0x8000), MAIN_VCPU_ID),
+                         SignalAction::Terminate { rc: 2, tc: TC_EXIT }));
     }
 
     #[test]

@@ -155,6 +155,13 @@ fn run_sample_args(sample: &str, args: &[&str], timeout_secs: u64, env: &[(&str,
 /// (then its end).
 fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[(&str, &str)],
                          input: &[u8]) -> (String, i32) {
+    run_sample_on_input(sample, args, timeout_secs, env, input, true)
+}
+
+/// [`run_sample_with_input`]; without `ends` the input stays open after
+/// `input`, so a program that reads on waits.
+fn run_sample_on_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[(&str, &str)],
+                       input: &[u8], ends: bool) -> (String, i32) {
     // A test skips a sample that is not built (`can_run`): say which.
     assert!(sample_exists(sample), "{} is not built: guard the test with can_run", sample_path(sample));
     // Drive C: is $XDG_DATA_HOME/warpine/drive_c: a fresh one per run, never
@@ -176,16 +183,19 @@ fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[
         // `input`, then the end of input: a sample that waits for a key
         // (audio_test's "Press ENTER") must not block on the test runner's
         // own stdin.
-        .stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdin(if input.is_empty() && ends { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap_or_else(|e| panic!("Failed to spawn warpine for {sample}: {e}"));
     let output = read_while_it_runs(child.stdout.take());
-    if let Some(mut stdin) = child.stdin.take() {
+    let mut stdin = child.stdin.take();
+    if let Some(stdin) = &mut stdin {
         use std::io::Write;
         stdin.write_all(input).expect("write the sample's input");
-    } // closed: the end of input
+    }
+    // Dropped: the end of input. Else held until this function returns.
+    let _open = stdin.filter(|_| !ends);
 
     // Poll until the process exits or the deadline passes.
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
@@ -2822,6 +2832,17 @@ fn exceptions_in_16_bit_code_reach_flat_handlers() {
     text_checks_pass_env("samples/xcpt16_test/xcpt16_test.exe", "xcpt16_test", 6, &[]);
 }
 
+/// A fault in 16-bit code that nothing handles ends the program with its
+/// exit list, whose routines are 32-bit code (review of round 47b).
+#[test]
+fn an_unhandled_fault_in_16_bit_code_runs_the_exit_list() {
+    const SAMPLE: &str = "samples/xcpt16_test/xcpt16_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let (out, _) = run_sample_args(SAMPLE, &["unhandled"], 15, &[]);
+    assert!(out.contains("xcpt16_test: exit routine: ok"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+}
+
 /// Ported software as regression inputs (ADR-0175 addendum): the tools of
 /// bitwiseworks' LIBCn package (`vendor/setup_ported.sh`; the test skips
 /// without them, CI's watcom entry fetches them). Each loads with every
@@ -3270,7 +3291,7 @@ fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     const SAMPLE: &str = "samples/far16_test/far16_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
-    assert!(out.contains("far16_test: done 58/58"), "{out}");
+    assert!(out.contains("far16_test: done 64/64"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
@@ -3287,6 +3308,27 @@ fn a_16_bit_call_that_is_gone_ends_the_program_by_name() {
     assert!(out.contains("far16_test: exit routine ran, code 4"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 1, "{out}");
+}
+
+/// Review of round 47b: thread 1 waits in a 16-bit `KbdCharIn`. Ctrl+C ends
+/// the program (it span for ever), so does the end of the piped input, and
+/// so does another thread, each with the exit list; a handler that continues
+/// has the call made again.
+#[test]
+fn a_wait_in_a_16_bit_call_is_interrupted_as_a_32_bit_one() {
+    const SAMPLE: &str = "samples/far16_test/far16_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    // (mode, input, whether it ends, the exit routine's code, the exit code)
+    for (mode, input, ends, tc, want) in [("wait", &b"\x03"[..], false, 3, 1), ("wait", b"", true, 0, 0),
+                                          ("thread", b"", false, 0, 5)] {
+        let (out, code) = run_sample_on_input(SAMPLE, &[mode], 15, &[], input, ends);
+        assert!(out.contains(&format!("far16_test: exit routine ran, code {tc}")), "{mode} {input:?}: {out}");
+        assert!(!out.contains("FAIL"), "{mode} {input:?}: {out}");
+        assert_eq!(code, want, "{mode} {input:?}: {out}");
+    }
+    let (out, code) = run_sample_with_input(SAMPLE, &["caught"], 15, &[], b"\x03x");
+    assert!(out.contains("far16_test: done 3/3"), "{out}");
+    assert_eq!(code, 0, "{out}");
 }
 
 /// ADR-0220: a 16-bit OS/2 1.x program is refused by its header, saying

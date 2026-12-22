@@ -81,9 +81,10 @@ In a round of its own, before round forty-eight, so that the kernel rounds no lo
 
 ## As built (2026-12-23)
 
-- **The tag** is `16bit-ne-support-removal`, on the last commit that runs 16-bit programs.
+- **The tag** is `16bit-ne-support-removal`, on the last commit before the change.
 - **A call that went** ends the program as an unhandled exception does: the report names it ("DOSCALLS.49 is a 16-bit OS/2 call Warpine does not provide"), the exit list runs with `TC_EXCEPTION`, the exit code is 1. Found on the way: an exit routine started from 16-bit code ran with 16-bit segments and faulted, so also after a fault in a Far16 thunk; it starts flat now.
 - **`DosSetSigHandler`** keeps a handler and gives it back, and never calls it; **`DosFlagProcess`** tells whether the process is there. A 32-bit program ignored the flags before, too.
+- **Thread 1 in 16-bit code** now takes signals and terminations as in 32-bit code: its handlers and exit routines run flat. Before, 1.x signal handlers had it interrupt a blocking call that a 32-bit program then made again for ever (Ctrl+C at `KbdCharIn` through a thunk), and a termination from another thread skipped the exit list.
 - **The evidence** for the five Control Program calls: the 16:16 imports of every LX program and DLL in the samples, the applications and the pinned ports. Outside VIO, KBD and MOU the only others were `DOSCALLS.69` and `WDIO` in Open Watcom's `parserv.exe`, which Warpine never provided.
 - **The modules:** `loader/far16.rs`, `far16_signal.rs`, `far16_sub.rs`.
 - **The chart:** 5 of 235 calls of the 16-bit Control Program (141 before), 0 of 70 of the shell (24), and 100 of 110 of VIO, KBD and MOU, unchanged. The whole change took about 10000 lines out of the tree.
