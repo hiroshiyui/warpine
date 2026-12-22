@@ -479,22 +479,21 @@ impl super::Loader {
         }
 
         // `load_dll` handles the "already loaded → increment refcount" case internally.
-        let result = match self.find_module_file(&name) {
+        let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
+        let result = self.begin_load(vcpu_id, || match self.find_module_file(&name) {
             Some((module, path)) => self.load_dll(&module, &path),
             None => Err(format!("'{}' not found on host", name).into()),
-        };
+        });
 
         match result {
-            Ok(h) => {
+            Ok(super::module_load::Begun { hmod: h, inits }) => {
                 // Its _DLL_InitTerm and those of the modules loaded with
                 // it (a module after the ones it imports) run as one
                 // chain, which writes the handle when all succeeded.
-                let inits = self.shared.dll_mgr.lock_or_recover().begin_inits(h);
                 if inits.is_empty() {
                     if phmod != 0 { self.write_out::<u32>(phmod, h); }
                     return ApiResult::Normal(NO_ERROR);
                 }
-                let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
                 self.init_chain(vcpu_id, &inits, Vec::new(),
                                 super::pm_hook::ChainThen::LoadModule { hmod: h, phmod: super::guest_ptr::GuestPtr::narrow(phmod) })
             }

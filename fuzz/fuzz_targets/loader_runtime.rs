@@ -12,7 +12,8 @@
 //! importers, a module gone with its last use (its resources, its pending
 //! initialisation and the imports nothing else uses with it, an importer
 //! first), only an initialised one terminated, a load that failed known as
-//! such (ADR-0219), the pending ones in load order, each once. Module names come from the input
+//! such (ADR-0219), the pending ones in load order, each once, and never
+//! every loading thread waiting for another. Module names come from the input
 //! through `lx_image::module_request`, as `DosLoadModule` shapes them.
 #![no_main]
 
@@ -134,11 +135,13 @@ fuzz_target!(|data: &[u8]| {
     dlls.exe_objects = vec![(EXE_BASE, EXE_SIZE)];
     let mut model: Vec<Loaded> = Vec::new();
     // The loads whose init calls run: their module and the ones to init.
-    let mut running: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut running: Vec<(u32, u32, Vec<u32>)> = Vec::new();
+    // The threads that wait, for which module.
+    let mut waiting: std::collections::BTreeMap<u32, u32> = Default::default();
     let mut next_tile = FIRST_TILE;
     for _ in 0..MAX_STEPS {
         if input.done() { break; }
-        match input.byte() % 7 {
+        match input.byte() % 8 {
             // Load a module by name: again (its count up), or new.
             0 => {
                 let name = input.name();
@@ -199,17 +202,28 @@ fuzz_target!(|data: &[u8]| {
             // The waiting initialisations begin, for a load.
             2 => {
                 let root = if model.is_empty() { EXE_MODULE_KEY } else { model[usize::from(input.byte()) % model.len()].handle };
-                if running.iter().any(|(r, _)| *r == root) { continue; }
+                let tid = u32::from(input.byte() % 4);
+                if waiting.contains_key(&tid) || running.iter().any(|(_, r, _)| *r == root) { continue; }
                 let want: Vec<(u32, u32)> = model.iter().filter(|m| m.state == State::Waiting)
                     .map(|m| (m.handle, m.init.expect("it has one"))).collect();
-                assert_eq!(dlls.begin_inits(root), want, "in load order");
+                assert_eq!(dlls.begin_inits(tid, root), want, "in load order");
                 for m in model.iter_mut().filter(|m| m.state == State::Waiting) { m.state = State::Running; }
-                if !want.is_empty() { running.push((root, want.into_iter().map(|(h, _)| h).collect())); }
+                if !want.is_empty() { running.push((tid, root, want.into_iter().map(|(h, _)| h).collect())); }
+            }
+            // A thread loads one, and waits if it must.
+            7 => {
+                let tid = u32::from(input.byte() % 4);
+                if model.is_empty() { continue; }
+                let root = model[usize::from(input.byte()) % model.len()].handle;
+                let wait = dlls.must_wait(tid, root);
+                assert!(!wait || running.iter().any(|(t, _, _)| *t != tid), "it waits for another thread");
+                dlls.set_waiting(tid, wait.then_some(root));
+                if wait { waiting.insert(tid, root); } else { waiting.remove(&tid); }
             }
             // They end, the first ones having succeeded.
             6 => {
                 if running.is_empty() { continue; }
-                let (root, inits) = running.remove(usize::from(input.byte()) % running.len());
+                let (_, root, inits) = running.remove(usize::from(input.byte()) % running.len());
                 let ready = usize::from(input.byte()) % (inits.len() + 1);
                 for (i, h) in inits.iter().enumerate() {
                     if let Some(m) = model.iter_mut().find(|m| m.handle == *h) {
@@ -244,7 +258,9 @@ fuzz_target!(|data: &[u8]| {
                 let name = input.name();
                 let Some(ModuleRequest::Plain { module, .. } | ModuleRequest::Path { module }) = module_request(&name) else { continue };
                 let found = dlls.find_by_name(&module.to_ascii_lowercase()).map(|d| d.handle);
-                assert_eq!(found, model.iter().find(|m| m.name == module).map(|m| m.handle));
+                // One that failed, still held, is not found.
+                let want = model.iter().find(|m| m.name == module && !uses_failed(&model, m.handle));
+                assert_eq!(found, want.map(|m| m.handle));
             }
         }
         // The tables agree with the model.
@@ -259,6 +275,8 @@ fuzz_target!(|data: &[u8]| {
             assert!(dlls.module_path(m.handle).is_some());
         }
         assert_eq!(dlls.has_pending_init(), model.iter().any(|m| m.state == State::Waiting));
+        assert!(running.is_empty() || running.iter().any(|(t, _, _)| waiting.get(t).is_none_or(|&r| !dlls.must_wait(*t, r))),
+            "one of the initializing threads goes on");
         for m in &model { assert_eq!(dlls.uses_failed(m.handle), uses_failed(&model, m.handle)); }
     }
     // What is left is freed in any order the model holds.

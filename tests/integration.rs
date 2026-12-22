@@ -470,6 +470,21 @@ fn test_dll_initialization_and_module_names() {
     assert_eq!((code, out.as_str()), (295 & 0xFF, ""));
 }
 
+/// dllload_test (ADR-0219): threads that load DLLs at the same time get
+/// them initialized, once; a load that fails, on either thread or through
+/// an import, leaves nothing; DLLs whose initializations load each other
+/// do not block; imports go with their last importer.
+#[test]
+fn dlls_load_from_any_thread() {
+    if !can_run("samples/dllload_test/dllload_test.exe") || !sample_exists("samples/dllload_test/circleb.dll") { return; }
+    let (out, code) = run_sample("samples/dllload_test/dllload_test.exe", 30);
+    assert!(!out.contains("FAIL") && out.contains("dllload_test: done"), "{out}");
+    assert_eq!((code, out.matches("ok   ").count()), (0, 13), "{out}");
+    // The importer's termination first, then its import's, each once a load.
+    assert_eq!(out.matches("user: terminated\r\nslowa: terminated").count(), 2, "{out}");
+    assert!(!out.contains("slowbad: terminated"), "never initialized:\n{out}");
+}
+
 /// alloc_test: DosAllocMem / DosFreeMem round-trip.
 #[test]
 fn test_alloc_test() {

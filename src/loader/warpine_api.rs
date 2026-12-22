@@ -77,7 +77,7 @@ impl super::Loader {
     /// `_DLL_InitTerm` routines: runs them as one call chain, which returns
     /// into the program's entry point (ADR-0059).
     pub(crate) fn start_process(&self, vcpu: u32) -> super::ApiResult {
-        let inits = self.shared.dll_mgr.lock_or_recover().begin_inits(super::module_table::EXE_MODULE_KEY);
+        let inits = self.shared.dll_mgr.lock_or_recover().begin_inits(vcpu, super::module_table::EXE_MODULE_KEY);
         self.init_chain(vcpu, &inits, Vec::new(), super::pm_hook::ChainThen::StartProcess)
     }
 

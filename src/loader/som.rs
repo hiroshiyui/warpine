@@ -2520,15 +2520,15 @@ impl Loader {
     /// Gives the module and those calls; without either entry point the
     /// load fails (SOM Programming Reference) and the module is given back
     /// before anything of it ran. Or an OS/2 error.
-    fn som_module_steps(&self, file: &str, func: Option<&str>, class: &str, class_ptr: u32,
-                        major: u32, minor: u32) -> Result<(u32, SomModuleCalls), u32> {
+    fn som_module_steps(&self, vcpu: u32, file: &str, func: Option<&str>, class: &str, class_ptr: u32,
+                        (major, minor): (u32, u32)) -> Result<(u32, SomModuleCalls), u32> {
         let Some((module, path)) = self.find_module_file(file) else {
             log::warn!("SOM: no class file {file} for class {class}");
             return Err(super::constants::ERROR_MOD_NOT_FOUND);
         };
-        let hmod = self.load_dll(&module, &path).map_err(|e| {
+        let super::module_load::Begun { hmod, inits } = self.begin_load(vcpu, || self.load_dll(&module, &path)).map_err(|e| {
             log::warn!("SOM: loading {file} for class {class} failed: {e}");
-            super::constants::ERROR_MOD_NOT_FOUND
+            if e.rc == super::constants::ERROR_INIT_ROUTINE_FAILED { e.rc } else { super::constants::ERROR_MOD_NOT_FOUND }
         })?;
         let export = |name: &str| {
             let dlls = self.shared.dll_mgr.lock_or_recover();
@@ -2540,11 +2540,10 @@ impl Loader {
             CallStep::hook(addr, vec![major, minor], false)
         } else {
             log::warn!("SOM: {file} has neither {} nor {class}NewClass", func.unwrap_or(SOM_INIT_MODULE));
-            let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
-            self.unload_now(gone);
+            self.abandon_load(hmod);
             return Err(super::constants::ERROR_PROC_NOT_FOUND);
         };
-        Ok((hmod, SomModuleCalls { inits: self.shared.dll_mgr.lock_or_recover().begin_inits(hmod), entry }))
+        Ok((hmod, SomModuleCalls { inits, entry }))
     }
 
     /// `somFindClass` / `somFindClsInFile` / `somLoadClassFile`: class
@@ -2745,7 +2744,7 @@ impl Loader {
         let loader = self.som_var(SOM_VAR_LOAD_MODULE);
         let first = self.shared.som.lock_or_recover().ready_order.len() as u32;
         if loader == thunk(SOM_DEFAULT_LOAD_MODULE) {
-            match self.som_module_steps(&file, Some(func), name, ptrs[0], major, minor) {
+            match self.som_module_steps(vcpu, &file, Some(func), name, ptrs[0], (major, minor)) {
                 Ok((hmod, calls)) => {
                     // The whole word: the block is not zeroed.
                     if self.is_we() { self.write_out::<u64>(block, u64::from(hmod)); } else { self.write_out::<u32>(block, hmod); }
@@ -2929,7 +2928,7 @@ impl Loader {
                     return ok(super::constants::ERROR_INVALID_PARAMETER);
                 };
                 let func = if a[2] == 0 { None } else { self.som_name(a[2]) };
-                match self.som_module_steps(&file, func.as_deref(), &class, a[0], a[3], a[4]) {
+                match self.som_module_steps(vcpu, &file, func.as_deref(), &class, a[0], (a[3], a[4])) {
                     Ok((hmod, calls)) => self.init_chain(vcpu, &calls.inits, vec![calls.entry],
                                                          ChainThen::SomModuleLoaded { hmod, phandle: a[5] }),
                     Err(e) => ok(e),
@@ -4083,7 +4082,7 @@ mod tests {
                     exports_by_ordinal: Default::default(), exports_by_name: Default::default(), ref_count: 1,
                     initterm_addr: Some(0x5000), is_builtin: false, imports: vec![] });
                 m.add_pending_init(handle, 0x5000);
-                assert_eq!(m.begin_inits(handle).len(), 1);
+                assert_eq!(m.begin_inits(0, handle).len(), 1);
                 handle
             };
             let ApiResult::CallChain(mut c) = l.init_chain(0, &[(hmod, 0x5000)], vec![CallStep::hook(0x6000, vec![], false)],

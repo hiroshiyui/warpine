@@ -14,7 +14,9 @@
  *     through it, its _DLL_InitTerm's handle as the HLIB, WinDeleteLibrary
  *     (round seven W4);
  *   - SOMLoadModule of WE_SOM.DLL, a class library: its SOMInitModule
- *     with the version and class name; SOMDeleteModule;
+ *     with the version and class name, while another thread's
+ *     DosLoadModule still initializes the DLL (ADR-0219);
+ *     SOMDeleteModule;
  *   - DosLoadModule of LX32.DLL, a 32-bit DLL: ERROR_BAD_EXE_FORMAT.
  * we_dll_lx.exe, a 32-bit program, checks the other way round. */
 #define INCL_DOS
@@ -56,6 +58,14 @@ static int same(const char *a, const char *b)
     return *a == *b;
 }
 
+static HMODULE som_other;
+
+static void APIENTRY load_som(ULONG_PTR arg)
+{
+    (void)arg;
+    if (DosLoadModule(0, 0, "WE_SOM", &som_other) != NO_ERROR) som_other = 0;
+}
+
 int main(void)
 {
     check("a load-time import: WeDllAdd(2, 3) is 5", WeDllAdd(2, 3) == 5);
@@ -95,13 +105,20 @@ int main(void)
     /* SOM's class library load path: SOMLoadModule finds WE_SOM.DLL and
      * calls its SOMInitModule; SOMDeleteModule frees it. */
     somToken som = 0;
+    TID tid = 0;
+    DosCreateThread(&tid, load_som, 0, 0, 65536);
+    DosSleep(50);
     check("SOMLoadModule loads a WE class library",
           SOMLoadModule("WeSomThing", "WE_SOM", "SOMInitModule", 1, 2, &som) == 0 && som != 0);
     PFN recorded = 0;
     check("its SOMInitModule got the version and the class name",
           som && DosQueryProcAddr((HMODULE)(ULONG_PTR)som, 0, "WeSomRecorded", &recorded) == NO_ERROR
           && ((NO_ARG)(void (*)(void))recorded)() == 1);
-    check("SOMDeleteModule", som && SOMDeleteModule(som) == 0);
+    DosWaitThread(&tid, DCWW_WAIT);
+    check("the other thread's load got it too", som_other && som_other == (HMODULE)(ULONG_PTR)som);
+    check("SOMDeleteModule", som && SOMDeleteModule(som) == 0 && DosQueryModuleHandle("WE_SOM", &som_other) == NO_ERROR);
+    check("the last free unloads it", DosFreeModule(som_other) == NO_ERROR
+          && DosQueryModuleHandle("WE_SOM", &som_other) != NO_ERROR);
 
     HMODULE lx = 1;
     check("a 32-bit DLL is refused (ERROR_BAD_EXE_FORMAT)",

@@ -610,6 +610,13 @@ pub struct SharedState {
     /// Audio output, played by the main-thread loop (`gui::audio`).
     pub audio: crate::gui::audio::AudioService,
     pub dll_mgr: Mutex<DllManager>,
+    /// Held while a load reads its modules' files (`module_load.rs`): one
+    /// load at a time. Taken before every other lock, never while the
+    /// program runs.
+    pub module_loads: Mutex<()>,
+    /// Signalled when a module's initialization ends (waited on with the
+    /// `dll_mgr` lock).
+    pub module_ready: std::sync::Condvar,
     pub uconv_mgr: Mutex<uconv::UconvManager>,
     pub socket_mgr: Mutex<tcpip::SocketManager>,
     /// Named pipes served by this process and the session's pipe directory.
@@ -919,6 +926,8 @@ impl Loader {
                 audio
             },
             dll_mgr: Mutex::new(DllManager::new()),
+            module_loads: Mutex::new(()),
+            module_ready: Default::default(),
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
             socket_mgr: Mutex::new(tcpip::SocketManager::new()),
             npipes: Mutex::new(named_pipes),
@@ -1080,6 +1089,8 @@ impl Loader {
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),
             dll_mgr:      Mutex::new(DllManager::new()),
+            module_loads: Mutex::new(()),
+            module_ready: Default::default(),
             uconv_mgr:    Mutex::new(uconv::UconvManager::new()),
             socket_mgr:   Mutex::new(tcpip::SocketManager::new()),
             npipes:       Default::default(),

@@ -122,6 +122,8 @@ pub struct Unloaded {
 
 /// A load whose `_DLL_InitTerm` calls are being made.
 struct InitClaim {
+    /// The thread that makes them.
+    tid: u32,
     /// The module loaded ([`EXE_MODULE_KEY`]: the program's start).
     root: u32,
     /// The modules to initialize, in order.
@@ -147,6 +149,9 @@ pub struct DllManager {
     claims: Vec<InitClaim>,
     /// Loaded modules whose initialization failed or was not reached.
     failed: HashSet<u32>,
+    /// The threads whose load waits for other threads' initializations:
+    /// the module each loads.
+    waiting: HashMap<u32, u32>,
     /// Pages of modules whose `_DLL_InitTerm(hmod, 1)` runs before they
     /// are freed (`WinDeleteLibrary`, ADR-0086), by handle.
     pub pending_free: HashMap<u32, Vec<u32>>,
@@ -165,7 +170,7 @@ impl Default for DllManager {
 
 impl DllManager {
     pub fn new() -> Self {
-        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), pending_free: HashMap::new(),
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), waiting: HashMap::new(), pending_free: HashMap::new(),
                      exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
     }
 
@@ -224,12 +229,60 @@ impl DllManager {
     }
 
     /// The modules whose `_DLL_InitTerm` is to run now, in order, for the
-    /// load of `root`: until [`Self::finish_inits`] they are initialized
-    /// by it.
-    pub fn begin_inits(&mut self, root: u32) -> Vec<(u32, u32)> {
+    /// load of `root` by thread `tid`: until [`Self::finish_inits`] other
+    /// threads wait for them.
+    pub fn begin_inits(&mut self, tid: u32, root: u32) -> Vec<(u32, u32)> {
         let inits = self.take_pending_init();
-        if !inits.is_empty() { self.claims.push(InitClaim { root, modules: inits.iter().map(|&(h, _)| h).collect() }); }
+        self.claim_inits(tid, root, inits.iter().map(|&(h, _)| h).collect());
         inits
+    }
+
+    /// Thread `tid` initializes `modules` for the load of `root` (one
+    /// already claimed stays as it is).
+    pub fn claim_inits(&mut self, tid: u32, root: u32, modules: Vec<u32>) {
+        if modules.is_empty() || self.claims.iter().any(|c| c.root == root) { return; }
+        self.claims.push(InitClaim { tid, root, modules });
+    }
+
+    /// Whether thread `tid`, loading `root`, must wait: another thread is
+    /// initializing it or a module it imports ([`EXE_MODULE_KEY`]: any
+    /// module). Not when that thread waits, directly or through others,
+    /// for one `tid` itself is initializing: each would wait for ever.
+    pub fn must_wait(&self, tid: u32, root: u32) -> bool {
+        let first = self.initializing(tid, root);
+        let mut next = first.clone();
+        let mut seen = HashSet::new();
+        while let Some(t) = next.pop() {
+            if t == tid { return false; }
+            if seen.insert(t) && let Some(&r) = self.waiting.get(&t) { next.extend(self.initializing(t, r)); }
+        }
+        !first.is_empty()
+    }
+
+    /// The threads but `tid` that initialize `root` or its imports.
+    fn initializing(&self, tid: u32, root: u32) -> Vec<u32> {
+        if self.claims.is_empty() { return Vec::new(); }
+        let needed = self.with_imports(root);
+        self.claims.iter()
+            .filter(|c| c.tid != tid && (root == EXE_MODULE_KEY || c.modules.iter().any(|m| needed.contains(m))))
+            .map(|c| c.tid).collect()
+    }
+
+    /// Thread `tid` waits to load `root`, or no longer.
+    pub fn set_waiting(&mut self, tid: u32, root: Option<u32>) {
+        match root {
+            Some(r) => { self.waiting.insert(tid, r); }
+            None => { self.waiting.remove(&tid); }
+        }
+    }
+
+    /// Thread `tid` ended: what it was still initializing is `ready` as it
+    /// is, or failed.
+    pub fn thread_ended(&mut self, tid: u32, ready: bool) {
+        self.waiting.remove(&tid);
+        while let Some(root) = self.claims.iter().find(|c| c.tid == tid).map(|c| c.root) {
+            self.finish_inits(root, if ready { usize::MAX } else { 0 });
+        }
     }
 
     /// The initializations of the load of `root` are over, the first
@@ -277,10 +330,12 @@ impl DllManager {
         h
     }
 
-    /// Find a loaded DLL by module name (case-insensitive).
+    /// Find a loaded DLL by module name (case-insensitive). One that
+    /// failed to initialize, still held by a load that waited for it, is
+    /// not found: a new load reads it anew.
     pub fn find_by_name(&self, name: &str) -> Option<&LoadedDll> {
         let upper = name.to_ascii_uppercase();
-        self.dlls.iter().find(|d| d.name == upper)
+        self.dlls.iter().find(|d| d.name == upper && !self.uses_failed(d.handle))
     }
 
     /// Record the OS/2 path (`DosQueryModuleName`) of loaded module `handle`.
@@ -532,7 +587,7 @@ mod tests {
         let left = add("LEFT", 0x2010, &[base]);
         let top = add("TOP", 0x3010, &[base, left]);
         m.increment_refcount(base);
-        assert_eq!(m.begin_inits(top).len(), 3);
+        assert_eq!(m.begin_inits(1, top).len(), 3);
         // Loaded: BASE ready, LEFT failed, TOP not reached.
         assert!(!m.finish_inits(top, 1));
         assert!(m.uses_failed(left) && m.uses_failed(top) && !m.uses_failed(base));
@@ -540,5 +595,42 @@ mod tests {
         assert_eq!(gone, [(top, None), (left, None), (base, Some(0x1010))]);
         assert!(!m.uses_failed(EXE_MODULE_KEY), "the marks go with the modules");
         assert!(!m.finish_inits(top, 9), "a module that is gone is not ready");
+    }
+
+    /// A load waits for the modules another thread initializes, imports of
+    /// imports too, but never in a circle and never for its own thread's.
+    #[test]
+    fn a_load_waits_for_other_threads_but_not_in_a_circle() {
+        let mut m = DllManager::new();
+        let mut add = |name: &str, imports: &[u32]| {
+            let handle = m.alloc_handle();
+            let mut d = make_dll(handle, name, vec![]);
+            d.imports = imports.to_vec();
+            m.register(d);
+            handle
+        };
+        let (a, b, c) = (add("A", &[]), add("B", &[]), add("C", &[]));
+        let mid = add("MID", &[a]);
+        let far = add("FAR", &[mid]);
+        m.claim_inits(1, a, vec![a]);
+        assert!(m.must_wait(2, a) && m.must_wait(2, mid) && m.must_wait(2, far) && m.must_wait(2, EXE_MODULE_KEY));
+        assert!(!m.must_wait(2, b) && !m.must_wait(1, a) && !m.must_wait(1, far));
+        // Thread 1, in A's routine, waits for B of thread 2; thread 2, in
+        // B's, for C of thread 3: thread 3 may not wait for A.
+        m.claim_inits(2, b, vec![b]);
+        m.claim_inits(3, c, vec![c]);
+        assert!(m.must_wait(1, b));
+        m.set_waiting(1, Some(b));
+        assert!(m.must_wait(2, c));
+        m.set_waiting(2, Some(c));
+        assert!(!m.must_wait(3, far), "1 waits for 2 waits for 3");
+        assert!(m.must_wait(4, far), "a thread outside the circle waits");
+        // Thread 2 ends: B failed, found no more, and 1 goes on to see it.
+        m.thread_ended(2, false);
+        assert!(!m.must_wait(1, b) && m.uses_failed(b));
+        assert!(m.find_by_name("B").is_none() && m.find_by_handle(b).is_some());
+        m.set_waiting(1, None);
+        m.thread_ended(1, true);
+        assert!(!m.uses_failed(far) && !m.must_wait(2, far));
     }
 }

@@ -428,7 +428,7 @@ fn test_we_dlls_from_gcc_and_clang() {
         let exe = dir.path().join("we_dll_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 21, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 23, "{compiler}:\n{out}");
         assert!(out.contains("we_dll_test: done"), "{compiler}:\n{out}");
         // WE_DYN's termination ran in DosFreeModule, with its handle.
         let term = out.find("we_dyn: terminated, its handle as at initialization").unwrap_or(usize::MAX);

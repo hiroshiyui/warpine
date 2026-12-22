@@ -127,6 +127,21 @@ build_special() {
             program "$out/dllinit.exe" "$out/dllinit.o" "$out/goodinit.dll" "$out/badinit.dll"
             program "$out/badstart.exe" "$out/badstart.o" "$out/badinit.dll"
             ;;
+        dllload_test)
+            for v in slowa:SlowaReady:SLOW slowb:SlowbReady:SLOW slowbad:SlowbadReady:SLOW,FAILS \
+                     circlea:CircleaReady:SLOW,PARTNER=\"CIRCLEB\" circleb:CirclebReady:SLOW,PARTNER=\"CIRCLEA\" \
+                     user:UserReady:USES impbad:ImpbadReady:IMPORTBAD; do
+                local base=${v%%:*} rest=${v#*:} deps=()
+                local ready=${rest%%:*} defs
+                IFS=, read -ra defs <<< "${rest#*:}"
+                [ "$base" = user ] && deps=("$out/slowa.dll")
+                [ "$base" = impbad ] && deps=("$out/slowbad.dll")
+                cc "$out/$base.o" "$src/loaddll.c" "${defs[@]/#/-D}" "-DREADY=$ready" "-DNAME=\"$base\""
+                dll "$out/$base.dll" "$ready.1" "$out/$base.o" "${deps[@]}"
+            done
+            cc "$out/dllload_test.o" "$src/dllload_test.c"
+            program "$out/dllload_test.exe" "$out/dllload_test.o"
+            ;;
         exitlist_test)
             cc "$out/exitlist_test.o" "$src/exitlist_test.c"
             program "$out/exitlist_test.exe" "$out/exitlist_test.o"

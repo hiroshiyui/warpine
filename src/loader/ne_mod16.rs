@@ -71,7 +71,7 @@ impl super::Loader {
                 if !MODULES16.contains(&stem) && module_base(stem).is_none() {
                     // A DLL of the program's own (ne_dll16.rs): its
                     // initialization runs before the call returns.
-                    match self.load_ne_dll16(&name, true) {
+                    match self.load_module16(&name) {
                         Ok(h) => if self.guest_write::<u16>(ph, h as u16).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER },
                         Err((rc, failed)) => {
                             if p_fail != 0 && cb > 0 {

@@ -7,8 +7,16 @@
 //! A module counts one use for each load by the program and one for each
 //! loaded module that imports it, so a module goes with the last of both.
 //! `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` load through here.
+//!
+//! Any thread may load. The files are read by one load at a time
+//! (`SharedState::module_loads`, never held while the program runs). Then a
+//! load waits, on `module_ready`, while another thread initializes the
+//! module or one it imports; not where the threads would wait for each
+//! other (`DllManager::must_wait`), and not for its own thread's, whose
+//! `_DLL_InitTerm` made the load: those get the module as it is.
 
-use super::constants::{ERROR_INIT_ROUTINE_FAILED, NO_ERROR};
+use super::constants::{ERROR_INIT_ROUTINE_FAILED, ERROR_INTERRUPT, NO_ERROR};
+use super::lx_loader::DllLoadError;
 use super::guest_ptr::GuestPtr;
 use super::module_table::Unloaded;
 use super::mutex_ext::MutexExt;
@@ -19,7 +27,77 @@ use super::{ApiResult, Loader};
 const INIT_FLAG: u32 = 0;
 const TERM_FLAG: u32 = 1;
 
+/// How often a load that waits looks whether its thread is to stop.
+const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A module loaded for the program, whose `_DLL_InitTerm`s
+/// ([`Loader::init_chain`]) the caller is to make next.
+#[derive(Debug)]
+pub(crate) struct Begun {
+    pub hmod: u32,
+    pub inits: Vec<(u32, u32)>,
+}
+
 impl Loader {
+    /// Load a module for thread `vcpu` with `load`, which gives its handle
+    /// with one use counted, and wait until what it imports is ready. A
+    /// module, or an import, whose initialization failed on another thread
+    /// fails this load too.
+    pub(crate) fn begin_load(&self, vcpu: u32, load: impl FnOnce() -> Result<u32, DllLoadError>) -> Result<Begun, DllLoadError> {
+        let begun = {
+            let _one = self.shared.module_loads.lock_or_recover();
+            let hmod = load()?;
+            Begun { hmod, inits: self.shared.dll_mgr.lock_or_recover().begin_inits(vcpu, hmod) }
+        };
+        let hmod = begun.hmod;
+        if !self.wait_for_inits(vcpu, hmod, || self.stop_or_restart()) {
+            self.abandon_load(hmod);
+            return Err(DllLoadError { rc: ERROR_INTERRUPT, message: "the thread is to stop".into() });
+        }
+        if self.shared.dll_mgr.lock_or_recover().uses_failed(hmod) {
+            self.abandon_load(hmod);
+            return Err(DllLoadError { rc: ERROR_INIT_ROUTINE_FAILED, message: "its _DLL_InitTerm, or an imported module's, failed on another thread".into() });
+        }
+        Ok(begun)
+    }
+
+    /// Give back a load of `hmod` none of whose calls was made.
+    pub(crate) fn abandon_load(&self, hmod: u32) {
+        self.finish_inits(hmod, 0);
+        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+        self.unload_now(gone);
+    }
+
+    /// Wait while another thread initializes `root` or a module it imports
+    /// (`EXE_MODULE_KEY`: any module); false when `stop` ended the wait.
+    pub(crate) fn wait_for_inits(&self, vcpu: u32, root: u32, stop: impl Fn() -> bool) -> bool {
+        loop {
+            {
+                let mut modules = self.shared.dll_mgr.lock_or_recover();
+                if !modules.must_wait(vcpu, root) {
+                    modules.set_waiting(vcpu, None);
+                    return true;
+                }
+                modules.set_waiting(vcpu, Some(root));
+                drop(self.shared.module_ready.wait_timeout(modules, WAIT_SLICE));
+            }
+            // Asked without the table's lock: it takes the threads'.
+            if stop() {
+                self.shared.dll_mgr.lock_or_recover().set_waiting(vcpu, None);
+                return false;
+            }
+        }
+    }
+
+    /// Thread `vcpu` ended: a load it was initializing is over. (Its
+    /// calls' frames were let go before, `module_load_left`; a 16-bit
+    /// program's modules stay, as after a failed initialization.)
+    pub(crate) fn end_thread_loads(&self, vcpu: u32) {
+        let ready = self.shared.ne_program.load(std::sync::atomic::Ordering::Relaxed);
+        self.shared.dll_mgr.lock_or_recover().thread_ended(vcpu, ready);
+        self.shared.module_ready.notify_all();
+    }
+
     /// The chain that calls the `_DLL_InitTerm(hmod, 0)` of the modules
     /// `inits` (a module after those it imports; the first that returns
     /// FALSE ends it), then `more`, then goes on as `then` says.
@@ -34,6 +112,7 @@ impl Loader {
     /// of them TRUE: whether the load succeeded.
     pub(crate) fn finish_inits(&self, hmod: u32, ready: u32) -> bool {
         let done = self.shared.dll_mgr.lock_or_recover().finish_inits(hmod, ready as usize);
+        self.shared.module_ready.notify_all();
         if !done { log::warn!("the _DLL_InitTerm of module {hmod:#x}, or of a module it imports, failed"); }
         done
     }
@@ -162,7 +241,7 @@ mod tests {
 
     /// The chain of `DosLoadModule` for `hmod`, whose calls return `results`.
     fn loaded(l: &Loader, hmod: u32, results: &[u32]) -> CallChain {
-        let inits = l.shared.dll_mgr.lock_or_recover().begin_inits(hmod);
+        let inits = l.shared.dll_mgr.lock_or_recover().begin_inits(1, hmod);
         let ApiResult::CallChain(mut c) = l.init_chain(1, &inits, vec![], ChainThen::LoadModule { hmod, phmod: GuestPtr::narrow(PHMOD) })
             else { panic!() };
         for &r in results {
@@ -229,14 +308,62 @@ mod tests {
     fn a_load_that_was_left_is_no_longer_found() {
         let l = Loader::new_mock();
         let (h, at) = module(&l, "THROWS", true, &[]);
-        assert_eq!(l.shared.dll_mgr.lock_or_recover().begin_inits(h).len(), 1);
+        assert_eq!(l.shared.dll_mgr.lock_or_recover().begin_inits(1, h).len(), 1);
         l.module_load_left(h, 0);
         assert!(!is_loaded(&l, "THROWS"));
         assert!(l.shared.mem_mgr.lock_or_recover().block_size(at).is_some(), "the unwinder may run there");
         // Its initializations done (SOMLoadModule's entry function threw).
         let (h, _) = module(&l, "LATER", true, &[]);
-        l.shared.dll_mgr.lock_or_recover().begin_inits(h);
+        l.shared.dll_mgr.lock_or_recover().begin_inits(1, h);
         l.module_load_left(h, 1);
         assert!(is_loaded(&l, "LATER"));
+    }
+
+    /// A second thread's load of a module being initialized waits, and
+    /// gets it ready; when the initialization fails, it fails too, and
+    /// nothing is left.
+    #[test]
+    fn another_threads_load_waits_for_the_initialization() {
+        for result in [1, 0] {
+            let l = Loader::new_mock();
+            let (dep, _) = module(&l, "DEP", true, &[]);
+            let begun = l.begin_load(1, || Ok(dep)).expect("loaded");
+            assert_eq!(begun.inits.len(), 1);
+            let finished = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let other = s.spawn(|| {
+                    // USER imports DEP and has no routine of its own.
+                    let r = l.begin_load(2, || {
+                        l.shared.dll_mgr.lock_or_recover().increment_refcount(dep);
+                        Ok(module(&l, "USER", false, &[dep]).0)
+                    });
+                    assert!(finished.load(std::sync::atomic::Ordering::SeqCst), "it waited");
+                    r.map(|b| b.inits.len()).map_err(|e| e.rc)
+                });
+                while !is_loaded(&l, "USER") { std::thread::yield_now(); }
+                // Long enough for a load that does not wait to return.
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let ApiResult::CallChain(mut c) = l.init_chain(1, &begun.inits, vec![], ChainThen::LoadLibrary { hmod: dep }) else { panic!() };
+                c.steps.clear();
+                c.returned(result, false);
+                finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(l.finish_chain(&c), ChainEnd::Return(if result == 1 { dep } else { 0 }));
+                assert_eq!(other.join().unwrap(), if result == 1 { Ok(0) } else { Err(ERROR_INIT_ROUTINE_FAILED) });
+            });
+            assert_eq!((is_loaded(&l, "DEP"), is_loaded(&l, "USER")), (result == 1, result == 1));
+            assert_eq!(l.shared.dll_mgr.lock_or_recover().find_by_handle(dep).is_some(), result == 1);
+        }
+    }
+
+    /// A thread told to stop while it waits gives its load back.
+    #[test]
+    fn a_stopped_wait_ends() {
+        let l = Loader::new_mock();
+        let (h, _) = module(&l, "SLOW", true, &[]);
+        assert!(l.begin_load(1, || Ok(h)).is_ok());
+        assert!(!l.wait_for_inits(2, h, || true));
+        l.end_thread_loads(1);
+        assert!(l.wait_for_inits(2, h, || true), "nothing to wait for");
+        assert!(l.shared.dll_mgr.lock_or_recover().uses_failed(h), "its thread ended in the middle");
     }
 }

@@ -89,12 +89,20 @@ struct Init16 {
     flat: Option<u32>,
 }
 
+/// The initializations of one load, running.
+struct Running16 {
+    /// The first one's module, which they are claimed under.
+    first: u16,
+    left: Vec<Init16>,
+    saved: super::ne_signal16::Saved,
+}
+
 thread_local! {
     /// Initializations of DLLs this thread loaded, still to start.
     static PENDING: RefCell<Vec<Init16>> = const { RefCell::new(Vec::new()) };
     /// Initializations running on this thread: the ones left and the
     /// registers to come back to.
-    static RUNNING: RefCell<Vec<(Vec<Init16>, super::ne_signal16::Saved)>> = const { RefCell::new(Vec::new()) };
+    static RUNNING: RefCell<Vec<Running16>> = const { RefCell::new(Vec::new()) };
 }
 
 /// How a 16-bit import names its entry (`ne_fixup.rs`).
@@ -151,6 +159,38 @@ impl super::Loader {
         if flags & super::vmem::LX_OBJECT_BIG != 0 { return Err(ERROR_INVALID_SEGMENT_NUMBER); }
         let selector = if flags & super::vmem::LX_OBJECT_EXEC != 0 { code_tile_selector(addr) } else { ldt_selector(addr) };
         Ok((u32::from(selector) << 16) | (addr & 0xFFFF))
+    }
+
+    /// [`Self::load_ne_dll16`] for a running program's call: one load at a
+    /// time, and, once loaded, a wait while another thread initializes a
+    /// module (any: what a 16-bit module imports is not recorded;
+    /// ADR-0219). [`Self::begin_dll_init16`] follows as the call returns.
+    pub(crate) fn load_module16(&self, name: &str) -> Result<u32, (u32, String)> {
+        let vcpu = super::interrupt::current_vcpu().unwrap_or(0);
+        let loaded = {
+            let _one = self.shared.module_loads.lock_or_recover();
+            let loaded = self.load_ne_dll16(name, true);
+            self.claim_inits16(vcpu);
+            loaded
+        };
+        // Not made again for a signal: the load is done.
+        self.wait_for_inits(vcpu, super::module_table::EXE_MODULE_KEY, || self.killed_or_ending());
+        loaded
+    }
+
+    /// Thread `vcpu` initializes the DLLs it just loaded: other threads'
+    /// loads wait for them until the last one is done.
+    pub(crate) fn claim_inits16(&self, vcpu: u32) {
+        let modules: Vec<u32> = PENDING.with(|p| p.borrow().iter().map(|i| u32::from(i.hmod)).collect());
+        if let Some(&first) = modules.first() {
+            self.shared.dll_mgr.lock_or_recover().claim_inits(vcpu, first, modules);
+        }
+    }
+
+    /// The initializations claimed under `first` are over.
+    fn end_inits16(&self, first: u16) {
+        self.shared.dll_mgr.lock_or_recover().finish_inits(u32::from(first), usize::MAX);
+        self.shared.module_ready.notify_all();
     }
 
     /// Load the DLL `name` (a plain module name) of a 16-bit program's
@@ -388,9 +428,12 @@ impl super::Loader {
     /// none.
     pub(crate) fn begin_dll_init16(&self, vcpu: &mut dyn VcpuBackend) -> bool {
         let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-        if pending.is_empty() { return false; }
-        let Some(saved) = self.capture16(vcpu) else { return false };
-        RUNNING.with(|r| r.borrow_mut().push((pending, saved)));
+        let Some(first) = pending.first().map(|i| i.hmod) else { return false };
+        let Some(saved) = self.capture16(vcpu) else {
+            self.end_inits16(first);
+            return false;
+        };
+        RUNNING.with(|r| r.borrow_mut().push(Running16 { first, left: pending, saved }));
         self.next_dll_init16(vcpu, false);
         true
     }
@@ -404,12 +447,13 @@ impl super::Loader {
         loop {
             let next = RUNNING.with(|r| {
                 let mut r = r.borrow_mut();
-                let (queue, _) = r.last_mut()?;
-                if queue.is_empty() { None } else { Some(queue.remove(0)) }
+                let left = &mut r.last_mut()?.left;
+                if left.is_empty() { None } else { Some(left.remove(0)) }
             });
             let Some(init) = next else {
-                if let Some((_, saved)) = RUNNING.with(|r| r.borrow_mut().pop()) {
-                    self.restore16(vcpu, &saved);
+                if let Some(done) = RUNNING.with(|r| r.borrow_mut().pop()) {
+                    self.end_inits16(done.first);
+                    self.restore16(vcpu, &done.saved);
                 }
                 return;
             };

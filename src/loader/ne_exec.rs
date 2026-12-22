@@ -319,6 +319,7 @@ impl super::Loader {
 
         // The program's DLLs initialize first, in load order, then the
         // program starts with these registers (ne_dll16.rs).
+        self.claim_inits16(super::threads::MAIN_VCPU_ID);
         self.begin_dll_init16(&mut *vcpu);
         // Other Warpine processes may signal or flag this one (signals.rs,
         // DosFlagProcess); 32-bit programs start the same listener in

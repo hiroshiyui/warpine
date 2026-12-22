@@ -277,7 +277,7 @@ impl super::Loader {
     /// 16-bit DLL of the program's own).
     fn register16(&self, sub: Sub, module: u32, entry: u32, masks: [u32; 2]) -> u32 {
         let (module, entry) = (self.read_guest_string(module), self.read_guest_string(entry));
-        let hmod = match self.load_ne_dll16(&module, true) {
+        let hmod = match self.load_module16(&module) {
             Ok(h) => h,
             Err((rc, _)) => return rc,
         };
