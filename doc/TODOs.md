@@ -51,9 +51,7 @@ Every item below serves these goals, in this order:
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
 
 - [ ] **Drag items by serial** (ADR-0191 addendum 2026-12-12): a `DRM_OBJECT` item's `ulItemID` is still the object's pointer, checked against the live objects, as Workplace programs read it; an object made at a freed one's address during a drag would pass. A serial would need a field of the item that programs do not read.
-- [ ] **Kernel calls missing**: applying IBM-built classes (their apply-stub protocol is not public).
-- [ ] 🚧 **IBM's SOM.DLL ordinals 48+ and control blocks**: Warpine's own ordinals (3072+, ADR-0123) serve programs built from source; IBM-built binaries need IBM's.
-  - [ ] IBM's ordinals and the initializer / destructor / assignment control blocks.
+- [ ] 🚧 **What IBM's SOM holds that no public document describes** (its ordinals 48 and up and its control blocks are given up, ADR-0218)
   - [ ] Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits).
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
@@ -88,8 +86,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Queues between processes** (ADR-0172 addendum)
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
-- [ ] **Profiles**
-  - [ ] 🚧 Binary OS/2 INI files.
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
 - [ ] **Compatibility chart** (ADR-0033)
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).
@@ -114,11 +110,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
-  - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
   - [ ] Lazy drag (ADR-0045 addendum), what is left:
     - over another program's windows (today only the program's own windows are targets: its GUI thread sees only their pointer input; the desktop server would have to feed the source's program the moves and route `DM_*` as for `DrgDrag`, ADR-0057);
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
-  - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] Host drop positions on real displays.
 - [ ] **Backgrounds and wallpapers, what is left** (ADR-0208)
   - [ ] JPEG pictures (no decoder is vendored).
@@ -129,8 +123,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Dialogs, menus, message boxes**
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Standard dialogs**
-  - [ ] 🚧 `FNTM_COLORCHANGED`: only its parameters are public (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`), not when it is sent.
-  - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`, 269): only its value is public, not what it sets.
+  - [ ] `FNTM_COLORCHANGED`, Warpine's own design (ADR-0218, unverified): sent to the font dialog's owner when the user picks a colour, with the documented parameters (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`).
+  - [ ] The file dialog's read-only check box (`DID_READ_ONLY`, 269), Warpine's own design (ADR-0218, unverified): shown for an Open dialog, its state returned in the dialog's flags.
   - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
@@ -143,26 +137,21 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **PM errors**
   - [ ] `WM_CREATE`'s rest (round twelve P1 gave `mp2` its `CREATESTRUCT`, a WE program's at 64 bits since round thirteen W3, `WinCreateStdWindow` its client's veto and a dialog template's items of the program's classes their `WM_CREATE`): a notebook page's items get none, as its `WM_INITDLG` is queued, not sent; a template's items get theirs once all of them are made (PM sends each as its item is created, so an item's `WM_CREATE` sees the later ones already there), and `hwndInsertBehind` is `HWND_TOP` for them and for a standard window's client.
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
-  - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
-  - [ ] 🚧 `HK_LOADER` (its `LHK_*` contexts have no public values: neither the PM Reference's page nor Open Watcom's headers give them) and `HK_REGISTERUSERMSG` (its page types `arRMP` "PULONG/PUSHORT" and leaves its entries unclear): stored, never called.
   - [ ] The other hook types (`HK_PLIST_ENTRY`, `HK_PLIST_EXIT`, `HK_CALLHOOK`, `HK_WINDOWDC`, `HK_CHECKMSGFILTER`, `HK_MSGINPUT`, `HK_LOCKUP`, `HK_FLUSHBUF`: stored, never called); hooks across processes (`HK_JOURNALRECORD` and `HK_JOURNALPLAYBACK` are called within the process).
 - [ ] **Windows and colours**
   - [ ] Direct messages to subclassed controls passing their subclass: repaints do since round eight P3, a dialog's keys pressing a button since round nine P3 (`BM_CLICK` through the subclass), the check states a click changes since the round nine follow-ups (`BM_SETCHECK` through the subclass), and a spin button's or combination box's field text since round thirteen P2 (`WM_SETWINDOWPARAMS` through the field's subclass, from an API call of the program; a change made outside one is still set directly: a modal dialog's loop (`WinDlgBox` / `WinProcessDlg`, where most spin buttons and combination boxes are), a timer's spin, the standard dialogs' own field texts). The window-parameter sends (ADR-0209) run no `HK_SENDMSG` hooks, across threads either.
 - [ ] **Presentation parameters**
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] Locking one window (`SS_ICON` / `SS_BITMAP` from the dialog's module are done, round seven P5).
-  - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
-- [ ] **Applications, switch list**
-  - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
+  - [ ] `DB_RAISED` / `DB_DEPRESSED`, Warpine's own design (ADR-0218, unverified): 0x0400 and 0x0800 (the values of Rick Papo's *Undocumented Features of OS/2*, "not official"), drawn as a raised and a sunken border in the system's border colours.
 
 **Graphics**
 - [ ] **GPI**
   - [ ] Fonts as pattern sets (`GpiSetPatternSet` with a logical font's identifier, the symbol a character; bitmaps are, round eight P7); `GpiCreateLogColorTable(LCOLF_PALETTE)` and palettes realized on a palette display (Warpine's surfaces are true colour, `pm_palette.rs`).
   - [ ] 🚧 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`: the public descriptions (EDM/2's `BITMAPINFOHEADER2` and `GpiQueryBitmapBits`) list no bit counts, call Huffman 1D only "modified Huffman encoding" for one bit per pel (not its end-of-line codes, row alignment, first run's colour or white's index), and do not say which compression `GpiQueryBitmapBits` writes (round eight P7).
-  - [ ] 🚧 Elliptic, rounded and polygon regions (`GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion`, PMGPI 662 / 661 / 663): only their declarations are public; EDM/2 lists them as not documented (S13).
+  - [ ] Elliptic, rounded and polygon regions (`GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion`, PMGPI 662 / 661 / 663), Warpine's own design (ADR-0218, unverified): the region of the shape their names and arguments describe, filled as `GpiBox` and `GpiPolygons` fill it.
   - [ ] Segments past ADR-0201's step one (kept drawing operations, `GpiDrawSegment` / `GpiDrawChain`): segment attributes and chain flags, tags and `GpiCorrelate*`, element editing, segment transforms and `GpiCallSegmentMatrix`, kept segments drawn with the current transforms (orders rather than operations).
-  - [ ] 🚧 `GpiTabbedCharStringAt` (PMGPI 659) and `GpiQueryTabbedTextExtent`: only their declarations are public (Open Watcom's `pmgpi.h`); EDM/2 lists them as not documented (doc/compat/SOURCES.md S13).
   - [ ] Outline text in paths and areas; GPOS pair kerning (char-box width scaling since round nine P7); a negative character box mirroring the characters (Warpine draws them at the font's own width).
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
@@ -228,12 +217,10 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
   - [ ] The resolver's `_res` state and options: they need its data export (TCPIP32 143, below); until then the default options hold.
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
-  - [ ] 🚧 SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`. IBM's TCP/IP reference ("Socket Secure Support", "The SOCKS Server", "The SOCKS Library") gives the calls and SOCKS 4, but names its configuration only (`socks_flag` in `socks.env`, the rules of `socks.cfg`): no public source gives either file's format (a GitHub search, 2026-12-16, found none), so where the server is and which connections go through it cannot be read as OS/2 does.
   - [ ] 🚧 TCPIP32's `os2_ioctl` `SIOSTATSO` (`sostats`: no public source says what its 13 shorts a socket hold) and `send_file`'s `SF_REUSE` (no value in a public header).
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**
   - [ ] The rest of the Command Reference's table (ADR-0139 addendum, round eight C7): the Baltic, Albanian, Bosnian, Estonian and Turkish ones (SQ, BA, EE, LV, LT, TR) need their codepages (775, 857 …) and, for the Baltic ones, the macron as a dead accent (the Latin-2 CZ, SK, HU, HR, SL, PL 214 / 457 and RO are there since round nine C2); the Cyrillic, Greek, Hebrew, Arabic and Thai ones (BG, MK, RU 441 / 443, SR, GK, HE, AR, TH) need a second (national) shift state; TW a DBCS input method; IS and CF a description of OS/2's own keyboard (Canada's French one has several).
-  - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**
   - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), to the PDF printer (ADR-0202).
@@ -274,7 +261,7 @@ Built: console and PM programs from GCC, clang and Rust, WE DLLs (ADR-0198), SOM
   - [ ] `FILEDLG.ulUser` and `FONTDLG.ulUser` pass through a converted copy (`we_structs.rs`), so widening them needs a member the conversion keeps whole; `WrpNotify`'s `ulUser` (Warpine's own call) returns as a message parameter and could be a `ULONG_PTR`. `DRAGITEM.ulItemID`, `REQUESTDATA.ulData` and `SEMRECORD.ulUser` stay 32 bits by decision (shared between programs of both widths, or returned through a `PULONG`).
   - [ ] A drag's polygon image (`DRG_POLYGON`) names its points in `DRAGIMAGE.hImage`, an `LHANDLE` of 32 bits, so a WE program must have them below 4 GB.
 - [ ] **SOM:** the metrics calls (`somSaveMetrics`, `somWriteMetrics`) no public header declares, so neither the SDK nor WE programs have them. `somBuildClass` takes an instance data size over 16 MB as 16 MB, and one past 32 bits by its low half, where `somInitClass` refuses both.
-- [ ] **Built for both widths when they are built:** the ten hook kinds Warpine calls for no program (PM's *Hooks* item; `we_calls_in.rs`'s test fails until then), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).
+- [ ] **Built for both widths when they are built:** the eight hook kinds still to be called for a program (PM's *Hooks* item; `we_calls_in.rs`'s test fails until then), and the messages with pointers not built yet (the help manager's `HM_CREATE_HELP_TABLE` and its like, `LM_INSERTMULTITEMS`).
 - [ ] **Elsewhere in this list, for both widths:** the Rust crates' PM wrappers (*Rust as a first-class SDK language*: each new one needs its WE build and sample check), and C++ exceptions through the calls still refused (*CI and C++*).
 
 ## Development toolchain
@@ -295,7 +282,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 - [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause). Pinned as regression inputs (2026-12-09: `vendor/setup_ported.sh`, LIBCn 0.1.14's tools and DLLs, LIBCx 0.7.5, GCC 9.2.0's `GCC1.DLL`; `ported_libcn_tools_load`): all 18 tools run to their end (`emxexp` does its work). What is left:
   - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
   - [ ] LIBCn's `fork` and signals between processes, run end to end with its tools (its `DosFlagProcess` to another process is served since 2026-12-11, `ne_dos_test`'s "flagged" child; `fork` reads pages with `DosQueryMemState`).
-  - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.
+  - [ ] `DosSysCtl` (DOSCALLS 876), Warpine's own design (ADR-0218, unverified): it answers that the process is not being debugged, the one question LIBCn asks; other functions fail with `ERROR_INVALID_FUNCTION`.
 
 ## RIIR: Rewrite It in Rust
 
@@ -315,11 +302,16 @@ Kept in their languages:
 
 ## Blockers
 
-Each waits on a permissive public source; where none turns up and the original cannot be rebuilt, a design of Warpine's own may close it, agreed first and recorded in an ADR naming the compatibility given up. ADR-0218 (proposed) sorts every 🚧 item into given up, Warpine's own design, or still waiting; once it is accepted, only the waiting ones stay here. Most valuable of those: the DIVE / PGL export lists (the IPF format has a route now, ADR-0132).
+Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-22) sorted them: what is given up left this list, with the compatibility lost named in the record, and what Warpine designs itself is an ordinary item above. Any of them reopens, as an addendum there, if a suitable source appears. Still waiting:
 
-- **Unpublished formats**: binary OS/2 INI, `ERRINFO`, TCP/IP's `socks.env` / `socks.cfg`.
-- **Missing export lists**: Open32 (PMWINX), dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
-- **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED` (only an unofficial source); `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `WinQueryWindowPos` / `WinCreateWindow` errors.
+- **Graphics:** DIVE's and PGL's export lists and documentation (lower priority since ADR-0217); 16-bit and Huffman-compressed bitmaps; IBM's `.MET` metafiles (Warpine reads its own).
+- **SOM:** IBM's `.ir` files (Warpine reads its own); what `somBuildClass` leaves unused.
+- **TCP/IP:** `SIOSTATSO`, `SF_REUSE` and the undescribed exports of TCP/IP 4.0's lists.
+- **Exports:** Open32's (PMWINX) list, and the dates of the `unknown` ones.
+- **Formats:** `ERRINFO`; `os2rc`'s `ASSOCTABLE` and `FONTDIR`.
+- **Behaviour:** `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
+
+Two 🚧 items wait for a proposed ADR instead: the input method API (ADR-0215), and OpenGL and Vulkan (ADR-0217).
 
 ## Long-term: Warpine as a Wayland compositor
 

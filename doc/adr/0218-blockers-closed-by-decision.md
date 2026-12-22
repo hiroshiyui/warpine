@@ -1,6 +1,6 @@
 # ADR-0218: Blockers closed by decision
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-22)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Extends:** ADR-0004's addendum (spec-equivalent implementations), ADR-0123 (ordinals); `doc/TODOs.md`'s *Blockers*, which asks for such a record
