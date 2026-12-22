@@ -3453,15 +3453,20 @@ fn a_16_bit_program_calls_a_32_bit_dll() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// far16_test (ADR-0134 addendum): a 32-bit program calls 16-bit APIs
-/// through Open Watcom's Far16 thunks — DOS16GETINFOSEG, DOS16GETVERSION,
-/// DOS16GETPID, VIO16GETCURPOS — and gets real answers, not a bypass.
+/// far16_test (ADR-0134 addendum, ADR-0220): a 32-bit program calls 16-bit
+/// APIs through Open Watcom's Far16 thunks: the calls of LIBCn's start-up
+/// and kill() (DOS16GETINFOSEG, DOS16GETVERSION, DOS16GETPID,
+/// DOS16SETSIGHANDLER, DOS16FLAGPROCESS), then VIO, KBD and MOU, which the
+/// headers declare as 16-bit calls: cells written and read back, the logical
+/// video buffer, the refusals of the full-screen protocol, the font, and a
+/// key read from piped input. Then the program runs itself as a child, which
+/// finds its OBJ_TILE shared memory at a tile's start.
 #[test]
 fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     const SAMPLE: &str = "samples/far16_test/far16_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 15);
-    assert!(out.contains("far16_test: done 12/12"), "{out}");
+    let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
+    assert!(out.contains("far16_test: done 55/55"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

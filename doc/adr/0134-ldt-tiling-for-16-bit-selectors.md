@@ -43,7 +43,7 @@ The call now runs:
 
 MOUCALLS was missing from the 16-bit modules (`thunk_offset_16`): a 16-bit program's mouse imports now reach the dispatcher too.
 
-Tests: `far16_targets_pick_their_selector`, `sixteen_bit_entry_points_have_thunk_offsets`; `samples/far16_test` (12 checks: `DOS16GETINFOSEG`, `DOS16GETVERSION`, `DOS16GETPID`, `VIO16GETCURPOS`); `bigdata_test`'s `DOS16GETINFOSEG` now runs instead of being skipped.
+Tests: `far16_targets_pick_their_selector`, `sixteen_bit_entry_points_have_thunk_offsets`; `samples/far16_test` (`DOS16GETINFOSEG`, `DOS16GETVERSION`, `DOS16GETPID`, `VIO16GETCURPOS`; since ADR-0220 also signals, VIO, KBD, MOU and `OBJ_TILE`); `bigdata_test`'s `DOS16GETINFOSEG` now runs instead of being skipped.
 
 Warpine's own choices (unverified): the thunk tile at a fixed place in the program area, given up when the program's objects are there; GDT code tiles (over the first 128 MB) for 16-bit code in executable objects.
 
