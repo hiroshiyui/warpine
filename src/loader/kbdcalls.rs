@@ -757,7 +757,7 @@ mod tests {
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
         loader.shared.active_codepage.store(super::super::codepage::CP_UTF8, Ordering::Relaxed);
         loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
-        crate::gui::text_renderer::kbd_text_input(&loader.shared, "अ");
+        crate::gui::vio_keys::kbd_text_input(&loader.shared, "अ");
         let key = 0x0020_2000u32;
         for b in [0xE0u8, 0xA4, 0x85] {
             assert_eq!(loader.kbd_char_in(key, 0, 0), 0);
@@ -767,7 +767,7 @@ mod tests {
         let (buf, sib) = (0x0020_0000u32, 0x0020_1000u32);
         loader.guest_write::<u16>(sib, 40).unwrap();
         loader.guest_write::<u16>(sib.wrapping_add(2), 0).unwrap();
-        crate::gui::text_renderer::kbd_text_input(&loader.shared, "日é");
+        crate::gui::vio_keys::kbd_text_input(&loader.shared, "日é");
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
             q.push_back(KbdKeyInfo { ch: 0x08, scan: 0x0E, state: 0 });

@@ -424,13 +424,13 @@ impl super::Loader {
                                    swp, title, icon };
         let env_ptr = field(PD_ENVIRONMENT);
         let extra_env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
-        self.launch_app(AppLaunch { notify, category, exe, params, start_dir, start, extra_env })
+        self.launch_app(AppLaunch { notify, exe, params, start_dir, start, extra_env })
     }
 
     /// Start the program `app` describes (the host part of `WinStartApp`):
     /// its `HAPP`, or a `PMERR_*` code.
     pub(super) fn launch_app(&self, app: AppLaunch) -> Result<u32, u32> {
-        let AppLaunch { notify, category, exe, params, start_dir, start, extra_env } = app;
+        let AppLaunch { notify, exe, params, start_dir, start, extra_env } = app;
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
         let prog_path = self.resolve_program(&exe_name)
@@ -477,7 +477,6 @@ impl super::Loader {
         // A text program opens a window, whatever this process's own
         // standard output is.
         crate::text_screen::window_for(&mut cmd);
-        if category == PROG_FULLSCREEN { cmd.env(crate::text_screen::VIO_ENV, "fullscreen"); }
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
         cmd.stdin(Stdio::null());
         // A session of its own: its own host process group, so its own
@@ -526,8 +525,6 @@ impl super::Loader {
 pub(super) struct AppLaunch {
     /// The window told when it ends (`WM_APPTERMINATENOTIFY`; 0: none).
     pub notify: u32,
-    /// `PROG_*`.
-    pub category: u32,
     /// Its executable and parameters, start directory (codepage text).
     pub exe: Vec<u8>,
     pub params: Vec<u8>,

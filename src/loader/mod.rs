@@ -675,12 +675,6 @@ pub struct SharedState {
     /// The verify flag (`DosSetVerify`, CMD's `VERIFY`); writes are not
     /// verified either way.
     pub verify: AtomicBool,
-    /// A VIO session may switch between its PM window and full screen with
-    /// Alt+Home (the program is window-compatible); set by `run_vio_session`.
-    pub vio_switchable: AtomicBool,
-    /// Alt+Home was pressed in a switchable VIO session: the GUI loop returns
-    /// so `run_vio_session` can show the other display (`gui::vio_window`).
-    pub vio_switch_requested: AtomicBool,
     pub exit_code: AtomicI32,
     /// `DosDumpProcess`'s process dumps are on (`DDP_ENABLEPROCDUMP`); off
     /// at the start, as OS/2's are until `PROCDUMP ON`.
@@ -926,8 +920,6 @@ impl Loader {
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
             verify: AtomicBool::new(false),
-            vio_switchable: AtomicBool::new(false),
-            vio_switch_requested: AtomicBool::new(false),
             exit_code: AtomicI32::new(0),
             proc_dump_enabled: AtomicBool::new(false),
             active_codepage: AtomicU32::new(locale.codepage),
@@ -1081,8 +1073,6 @@ impl Loader {
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
             verify: AtomicBool::new(false),
-            vio_switchable: AtomicBool::new(false),
-            vio_switch_requested: AtomicBool::new(false),
             exit_code:    AtomicI32::new(0),
             proc_dump_enabled: AtomicBool::new(false),
             // Pinned to the default country / codepage so tests do not

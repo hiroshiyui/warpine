@@ -46,7 +46,7 @@ pub const VIO_DEFAULT_CELL: CellSize = (VIO_CELL_W, VIO_CELL_H);
 
 /// The cell sizes the system menu's Font Size offers (Warpine's choice:
 /// OS/2's list depends on the display's fonts). Each is drawn from the
-/// 8 × 16 Unifont glyphs (`gui::text_renderer::render_cells_sized`).
+/// 8 × 16 Unifont glyphs (`gui::text_cells::render_cells_sized`).
 pub const VIO_FONT_SIZES: [CellSize; 6] = [(8, 8), (8, 12), (8, 14), VIO_DEFAULT_CELL, (12, 24), (16, 32)];
 
 /// The frame-creation flags of a VIO window.

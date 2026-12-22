@@ -68,7 +68,7 @@ pub fn passed_on_vars() -> Vec<&'static str> {
     use crate::loader::{clock, config_sys, inherit, key_relay, npipe, session_threads, signals};
     let mut vars: Vec<&'static str> = crate::bus::launcher::PROCESS_ENV.into_iter()
         .filter(|v| *v != crate::namespace::INSIDE_ENV && *v != crate::bus::client::LINK_FD_ENV).collect();
-    vars.extend([inherit::PACKAGE_IDENTITY_ENV, signals::DETACHED_ENV, crate::gui::vio_window::VIO_ENV,
+    vars.extend([inherit::PACKAGE_IDENTITY_ENV, signals::DETACHED_ENV, crate::text_screen::VIO_ENV,
                  npipe::PIPE_DIR_ENV, key_relay::KBD_RELAY_ENV, key_relay::KBD_RELAY_NOECHO_ENV,
                  session_threads::THREAD_DIR_ENV, clock::CLOCK_OFFSET_ENV, config_sys::THREADS_ENV]);
     vars.extend(SHOWN_ENV);

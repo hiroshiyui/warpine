@@ -13,7 +13,7 @@
 
 use crate::loader::vio_frame::{vio_scroll_bars, CellSize, VIO_SCROLLBAR_W};
 use crate::loader::KbdKeyInfo;
-use super::text_renderer::CellKind;
+use super::text_cells::CellKind;
 
 /// Shortest scroll-bar thumb, in pels (Warpine's choice).
 pub const MIN_THUMB: i32 = 8;
@@ -421,7 +421,7 @@ pub fn rect_text(cells: &[(char, u8)], kinds: &[CellKind], cols: u16, rect: Cell
 /// GG24-3731): each line break (CR LF, CR or LF) is Enter, a tab is Tab,
 /// other control characters are dropped, and every other character is
 /// encoded in codepage `cp` and typed byte by byte with scan code 0, as
-/// `text_renderer::kbd_text_input` types composed text. At most
+/// `vio_keys::kbd_text_input` types composed text. At most
 /// [`MAX_PASTE_KEYS`] keystrokes. Scan codes and the dropped characters
 /// are Warpine's choice.
 pub fn paste_keys(text: &str, cp: u32) -> Vec<KbdKeyInfo> {

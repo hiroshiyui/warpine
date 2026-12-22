@@ -26,7 +26,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::face::{point, Face, GlyphId};
 
-use super::text_renderer::{get_glyph_dbcs, get_glyph_for_char};
+use super::text_cells::{get_glyph_dbcs, get_glyph_for_char};
 
 /// Line height (ascent + descent) of the PM system font, in pixels.
 ///

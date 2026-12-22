@@ -10,9 +10,8 @@
 // ordinals from the Open Watcom `os2386.lib` import library.
 //
 // The mouse of the one VIO session is per process here. Its events come from
-// the host: the VIO window on the PM desktop (`gui::vio_window`) and the
-// full-screen text window (`gui::text_renderer`) report the pointer in text
-// cells through [`mouse_moved`] / [`mouse_button`].
+// the host: the VIO window on the PM desktop (`gui::vio_window`) reports the
+// pointer in text cells through [`mouse_moved`] / [`mouse_button`].
 //
 // Choices without a documented source (unverified):
 // - one handle, `MOU_HANDLE`; a second `MouOpen` returns it again without
@@ -35,9 +34,8 @@
 //   image stores the size in `cb` and fails with `ERROR_MOUSE_INV_PARMS`;
 // - 3 buttons, `MOU_MICKEYS_PER_CM` mickeys per centimetre;
 // - the default text pointer is AND 0xFFFF / XOR 0x7700 (attribute inverted);
-//   only the attribute byte of the masks is applied when the pointer is
-//   drawn in the full-screen text window; in a PM window the PM pointer is
-//   shown and the text pointer is never drawn;
+//   the VIO window shows the PM pointer, so the text pointer is never drawn:
+//   `MouDrawPtr` and `MouRemovePtr` only check their arguments;
 // - the hot key is a set of button bits (1, 2, 4 for buttons 1–3; none at
 //   first); other bits are `ERROR_MOUSE_INV_PARMS`;
 // - `MouGetThreshold` / `MouSetThreshold` take the device handle the
@@ -146,23 +144,6 @@ fn motion_bits(buttons: u8) -> u16 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellRect { pub row: u16, pub col: u16, pub row2: u16, pub col2: u16 }
 
-impl CellRect {
-    fn contains(&self, row: u16, col: u16) -> bool {
-        (self.row..=self.row2).contains(&row) && (self.col..=self.col2).contains(&col)
-    }
-}
-
-/// Where and how to draw the text pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextPointer { pub row: u16, pub col: u16, pub and_mask: u16, pub xor_mask: u16 }
-
-impl TextPointer {
-    /// Apply the masks' attribute bytes to the attribute `attr` of the cell.
-    pub fn apply_attr(&self, attr: u8) -> u8 {
-        (attr & (self.and_mask >> 8) as u8) ^ (self.xor_mask >> 8) as u8
-    }
-}
-
 /// The mouse of the VIO session.
 #[derive(Debug)]
 pub struct MouManager {
@@ -176,8 +157,6 @@ pub struct MouManager {
     buttons: u8,
     shape: (u16, u16),
     hot: (u16, u16),
-    /// The collision area: the pointer is not drawn inside it.
-    collision: Option<CellRect>,
     /// Threads blocked in `MouReadEventQue`.
     readers: u32,
     /// `MouSetHotKey`'s buttons; `MouSetThreshold`'s levels. They
@@ -203,7 +182,6 @@ impl MouManager {
             buttons: 0,
             shape: (MOU_DEFAULT_AND, MOU_DEFAULT_XOR),
             hot: (0, 0),
-            collision: None,
             readers: 0,
             hot_key: 0,
             threshold: MOU_DEFAULT_THRESHOLD,
@@ -223,9 +201,8 @@ impl MouManager {
     pub fn set_threshold(&mut self, t: [u16; 4]) { self.threshold = t; }
 
     /// `MouOpen` on a `cols × rows` screen: the first open sets the state
-    /// the reference lists (pointer centred and not drawn — the collision
-    /// area is the whole screen —, all events, empty queue, status bits
-    /// clear, scale 16/8, default shape). Returns the handle.
+    /// the reference lists (pointer centred, all events, empty queue, status
+    /// bits clear, scale 16/8, default shape). Returns the handle.
     pub fn open(&mut self, rows: u16, cols: u16) -> u16 {
         if !self.open {
             let (buttons, hot_key, threshold) = (self.buttons, self.hot_key, self.threshold);
@@ -234,9 +211,6 @@ impl MouManager {
             self.open = true;
             self.row = rows / 2;
             self.col = cols / 2;
-            self.collision = Some(CellRect {
-                row: 0, col: 0, row2: rows.saturating_sub(1), col2: cols.saturating_sub(1),
-            });
         }
         MOU_HANDLE
     }
@@ -294,31 +268,19 @@ impl MouManager {
         Ok(())
     }
 
-    /// `MouRemovePtr` on a `cols × rows` screen.
-    pub fn remove_pointer(&mut self, area: CellRect, rows: u16, cols: u16) -> Result<(), u32> {
+    /// `MouRemovePtr` on a `cols × rows` screen: whether its area is one.
+    pub fn check_area(area: CellRect, rows: u16, cols: u16) -> Result<(), u32> {
         if area.row > area.row2 || area.col > area.col2 || area.row2 >= rows || area.col2 >= cols {
             return Err(ERROR_MOUSE_INV_PARMS);
         }
-        self.collision = Some(area);
         Ok(())
     }
-
-    /// `MouDrawPtr`: no collision area any more.
-    pub fn draw_pointer(&mut self) { self.collision = None; }
 
     pub fn shape(&self) -> ((u16, u16), (u16, u16)) { (self.shape, self.hot) }
 
     pub fn set_shape(&mut self, and_mask: u16, xor_mask: u16, col_hot: u16, row_hot: u16) {
         self.shape = (and_mask, xor_mask);
         self.hot = (col_hot, row_hot);
-    }
-
-    /// The text pointer to draw, if any: the mouse is open, drawing is not
-    /// disabled and the pointer is outside the collision area.
-    pub fn text_pointer(&self) -> Option<TextPointer> {
-        if !self.open || self.dev_status & MOUSE_DISABLED != 0 { return None; }
-        if self.collision.is_some_and(|c| c.contains(self.row, self.col)) { return None; }
-        Some(TextPointer { row: self.row, col: self.col, and_mask: self.shape.0, xor_mask: self.shape.1 })
     }
 
     /// Queue `ev` if the mouse is open and the mask reports one of `kind`.
@@ -391,11 +353,6 @@ pub fn any_button_down(shared: &SharedState) -> bool {
     shared.mou_mgr.lock_or_recover().buttons() != 0
 }
 
-/// The text pointer to draw in the full-screen text window, if any.
-pub fn text_pointer(shared: &SharedState) -> Option<TextPointer> {
-    shared.mou_mgr.lock_or_recover().text_pointer()
-}
-
 impl super::Loader {
     pub(crate) fn handle_moucalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
         let esp = vcpu.get_regs().unwrap().rsp as u32;
@@ -466,7 +423,7 @@ impl super::Loader {
             // MouSetDevStatus(pStatus, hmou)
             25 => self.mou_set_u16(arg(2), h(1), MouManager::set_dev_status),
             // MouDrawPtr(hmou)
-            26 => self.mou_with(h(1), |m| { m.draw_pointer(); Ok(()) }),
+            26 => self.mou_with(h(1), |_| Ok(())),
             _ => {
                 warn!("Unimplemented MOUCALLS ordinal {}", ordinal);
                 ERROR_INVALID_FUNCTION
@@ -631,7 +588,7 @@ impl super::Loader {
         let rect = (p_rect != 0).then(|| Some(CellRect { row: rd(0)?, col: rd(2)?, row2: rd(4)?, col2: rd(6)? })).flatten();
         let Some(rect) = rect else { return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS)); };
         let (rows, cols) = self.vio_screen_size();
-        self.mou_with(hmou, |m| m.remove_pointer(rect, rows, cols))
+        self.mou_with(hmou, |_| MouManager::check_area(rect, rows, cols))
     }
 
     /// MouGetPtrShape (ordinal 1): the 4-byte text pointer image.
@@ -733,9 +690,7 @@ mod tests {
         assert_eq!(m.position(), (12, 40), "centred");
         assert_eq!(m.event_mask(), MOU_EVENT_BITS, "all events");
         assert_eq!((m.dev_status(), m.scale(), m.len()), (0, (16, 8), 0));
-        assert_eq!(m.text_pointer(), None, "the collision area is the whole screen");
-        m.draw_pointer();
-        assert_eq!(m.text_pointer(), Some(TextPointer { row: 12, col: 40, and_mask: 0xFFFF, xor_mask: 0x7700 }));
+        assert_eq!(m.shape(), ((0xFFFF, 0x7700), (0, 0)));
         // A second open keeps the state.
         m.set_event_mask(MOUSE_BN1_DOWN).unwrap();
         m.open(25, 80);
@@ -850,27 +805,9 @@ mod tests {
         assert_eq!(m.set_position(0, 80, 25, 80), Err(ERROR_MOUSE_INV_PARMS));
         assert_eq!(m.set_position(24, 79, 25, 80), Ok(()));
         let r = |row, col, row2, col2| CellRect { row, col, row2, col2 };
-        assert_eq!(m.remove_pointer(r(5, 5, 4, 5), 25, 80), Err(ERROR_MOUSE_INV_PARMS));
-        assert_eq!(m.remove_pointer(r(0, 0, 25, 0), 25, 80), Err(ERROR_MOUSE_INV_PARMS));
-        // Drawing disabled: no text pointer, whatever the collision area.
-        m.draw_pointer();
-        assert_eq!(m.text_pointer(), None);
-        m.set_dev_status(0).unwrap();
-        assert!(m.text_pointer().is_some());
-        // The pointer inside the collision area is not drawn; outside it is.
-        m.remove_pointer(r(20, 70, 24, 79), 25, 80).unwrap();
-        assert_eq!(m.text_pointer(), None);
-        m.set_position(0, 0, 25, 80).unwrap();
-        assert!(m.text_pointer().is_some());
-    }
-
-    #[test]
-    fn the_text_pointer_inverts_the_attribute_by_default() {
-        let p = TextPointer { row: 0, col: 0, and_mask: MOU_DEFAULT_AND, xor_mask: MOU_DEFAULT_XOR };
-        assert_eq!(p.apply_attr(0x07), 0x70);
-        assert_eq!(p.apply_attr(0x1E), 0x69);
-        let p = TextPointer { and_mask: 0x00FF, xor_mask: 0x4F00, ..p };
-        assert_eq!(p.apply_attr(0x07), 0x4F);
+        assert_eq!(MouManager::check_area(r(5, 5, 4, 5), 25, 80), Err(ERROR_MOUSE_INV_PARMS));
+        assert_eq!(MouManager::check_area(r(0, 0, 25, 0), 25, 80), Err(ERROR_MOUSE_INV_PARMS));
+        assert_eq!(MouManager::check_area(r(20, 70, 24, 79), 25, 80), Ok(()));
     }
 
     // ── The API ─────────────────────────────────────────────────────────────
@@ -1004,14 +941,11 @@ mod tests {
         assert_eq!(loader.shared.mou_mgr.lock().unwrap().position(), (2, 79));
         loader.guest_write::<u16>(BUF + 2, 80).unwrap();
         assert_eq!(call(&loader, 21, &[BUF, H]), ERROR_MOUSE_INV_PARMS);
-        assert_eq!(text_pointer(&loader.shared), None, "not drawn after MouOpen");
         assert_eq!(call(&loader, 26, &[H]), NO_ERROR);
-        assert_eq!(text_pointer(&loader.shared).map(|p| (p.row, p.col)), Some((2, 79)));
         for (i, v) in [0u16, 70, 5, 79].iter().enumerate() {
             loader.guest_write::<u16>(BUF + 2 * i as u32, *v).unwrap();
         }
         assert_eq!(call(&loader, 18, &[BUF, H]), NO_ERROR);
-        assert_eq!(text_pointer(&loader.shared), None, "inside the collision area");
         loader.guest_write::<u16>(BUF + 4, 25).unwrap();
         assert_eq!(call(&loader, 18, &[BUF, H]), ERROR_MOUSE_INV_PARMS);
     }

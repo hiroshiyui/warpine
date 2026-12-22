@@ -224,7 +224,7 @@ modules = ["desktop/mod.rs", "desktop/client.rs", "desktop/proto.rs", "desktop/t
 id = "textdisplay"
 zone = "host"
 label = "Text-mode display: VIO window and full-screen text (ADR-0013)"
-modules = ["gui/text_renderer.rs", "gui/vio_window.rs", "gui/vio_view.rs", "gui/vio_switch.rs"]
+modules = ["gui/text_cells.rs", "gui/vio_window.rs", "gui/vio_view.rs", "gui/vio_keys.rs"]
 
 [[layer]]
 id = "debug"

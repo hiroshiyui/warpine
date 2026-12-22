@@ -629,7 +629,7 @@ impl super::Loader {
     /// [`Self::dos_put_message`] with its message at the program's width.
     pub(crate) fn dos_put_message_at(&self, hf: u32, cb_msg: u32, p_msg: GuestPtr) -> u32 {
         if p_msg.is_null() || cb_msg == 0 { return NO_ERROR; }
-        // Route through DosWrite so SDL text window and terminal both work
+        // Route through DosWrite so the window and the streams both work
         self.dos_write_at(hf, p_msg, cb_msg, GuestPtr::narrow(0))
     }
 

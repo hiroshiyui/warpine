@@ -3,7 +3,7 @@
 // A child's keyboard input from its parent's window (ADR-0014 addendum,
 // 2026-12-10).
 //
-// A program in an SDL window (a VIO window, the full-screen window, the
+// A program in an SDL window (a VIO window, the
 // built-in CMD.EXE's window) reads its keys from the window's queue
 // (`SharedState::kbd_queue`); a child it starts and waits for is a host
 // process of its own, whose standard input used to be the host's. While

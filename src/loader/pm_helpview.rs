@@ -826,7 +826,7 @@ impl super::Loader {
                 let (exe, params) = launch_command(&command);
                 if exe.is_empty() { return; }
                 let app = super::pm_startapp::AppLaunch {
-                    notify: 0, category: super::pm_startapp::PROG_DEFAULT, exe, params, start_dir: None,
+                    notify: 0, exe, params, start_dir: None,
                     start: Default::default(), extra_env: Vec::new(),
                 };
                 if let Err(code) = self.launch_app(app) {

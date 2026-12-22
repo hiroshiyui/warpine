@@ -6,7 +6,7 @@
 // context is created there and `AudioSubsystem` / `AudioStream` are neither
 // `Send` nor `Sync`. The guest's API threads therefore do not touch SDL.
 // They hand PCM data to the `AudioService` in `SharedState` and get back a
-// voice number; the main-thread loop (PM desktop or VGA text window) owns an
+// voice number; the main-thread loop (`run_pm_loop`) owns an
 // `SdlAudio` that drains the commands into SDL audio streams and reports how
 // much of each voice is still queued. Callers that must block (`MCI_WAIT`,
 // DosBeep) or post a completion message (`MCI_NOTIFY`) wait on the service.

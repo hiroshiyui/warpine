@@ -50,12 +50,9 @@ pub trait PmRenderer {
 ///
 /// Must be called from the **main thread** when using `SdlRenderer`
 /// (SDL event pump requirement).  Returns when `shared.exit_requested`
-/// is set, or when `renderer.poll_events` returns `false` for Alt+Home (a
-/// VIO session leaving its PM window for full screen); any other `false`
-/// (the session closed) asks the program to end and goes on until it
-/// has (`signals::end_session`). The
-/// channel stays with the caller, so a later loop — another renderer — can
-/// carry on with it.
+/// is set; `renderer.poll_events` returning `false` (the session closed)
+/// asks the program to end, and the loop goes on until it has
+/// (`signals::end_session`).
 pub fn run_pm_loop(
     renderer: &mut dyn PmRenderer,
     shared: Arc<SharedState>,
@@ -72,11 +69,8 @@ pub fn run_pm_loop(
         }
 
         // Poll backend events; false: the session was closed (desktop
-        // window, VIO window), or Alt+Home switches a VIO session's display.
+        // window, VIO window).
         if !renderer.poll_events(&shared) {
-            if super::vio_switch::switch_pending(&shared) {
-                return;
-            }
             // The program is asked to end (XCPT_SIGNAL_KILLPROC, then its
             // exit list); the desktop stays until it has, at most
             // `KILL_GRACE`. A second close ends it at once.

@@ -626,9 +626,8 @@ fn main() {
                 confine(&loader, None);
                 let shared = loader.get_shared();
                 *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
-                // CMD.EXE runs windowed or full screen on OS/2.
                 let responder: Arc<dyn desktop::client::Responder> = loader.clone();
-                run_vio_session(shared, "Warpine — CMD.EXE", lx::header::AppType::WindowCompatible, responder, move || {
+                run_vio_session(shared, "Warpine — CMD.EXE", responder, move || {
                     std::thread::spawn(move || loader.run_builtin_cmd_sdl(host_args));
                 });
             }
@@ -970,12 +969,11 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
 
 /// Whether a package's program needs its link to the desktop server opened
 /// before its sandbox closes (ADR-0167 amendment): a PM program, and a VIO
-/// program that can show a window on the session's desktop: not on its
-/// streams (`text_screen.rs`) and window-compatible, in a window or in one
-/// Alt+Home opens (round nine C4; before, only PM programs had it, and a VIO
-/// window fell back to a desktop of its own).
-fn needs_early_desktop(pm: bool, app_type: lx::header::AppType, on_streams: bool) -> bool {
-    pm || (!on_streams && app_type != lx::header::AppType::NotWindowCompatible)
+/// text program that opens a window: one not on its streams
+/// (`text_screen.rs`; round nine C4: before, only PM programs had it, and a
+/// VIO window fell back to a desktop of its own).
+fn needs_early_desktop(pm: bool, on_streams: bool) -> bool {
+    pm || !on_streams
 }
 
 /// No display can be opened for a text program's window: say so and end. It
@@ -987,75 +985,42 @@ fn no_display(why: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Run a VIO program on the SDL front end: `start` launches its guest
-/// thread once the display exists. A windowed session (the default) puts
-/// the text screen in a frame on the PM desktop; a full-screen one
-/// (`WARPINE_VIO=fullscreen`, or a program that is not window-compatible)
-/// uses the full-screen text display. Alt+Home switches a window-compatible
-/// program between the two (`gui::vio_switch`): the current display's loop
-/// returns, its window is parked and the other display opens on the same SDL
-/// context, while the guest, its VIO buffer and keyboard queue carry on.
-/// Never returns.
-fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::header::AppType,
+/// Run a VIO program in a window on the PM desktop, whatever screen its
+/// starter or its module flags ask for (ADR-0221): `start` launches its guest
+/// thread once the display exists. Never returns.
+fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
                    responder: Arc<dyn desktop::client::Responder>, start: impl FnOnce()) -> ! {
     use std::sync::atomic::Ordering;
-    use gui::vio_window::{choose_display, VioDisplay, VIO_ENV};
-    use gui::vio_switch::{alt_home_target, take_switch_request, Parked};
     shared.console_mgr.lock_or_recover().enable_sdl_mode();
     shared.use_sdl_text.store(true, Ordering::Relaxed);
 
     // CMD's `START "title"` names the window (round eight C1).
     let title = gui::vio_window::session_title(std::env::var(gui::vio_window::SESSION_TITLE_ENV).ok().as_deref(), title);
-    let title = title.as_str();
-    let env = std::env::var(VIO_ENV).ok();
-    let (mut display, warning) = choose_display(app_type, env.as_deref());
-    if let Some(warning) = warning {
-        eprintln!("warpine: {warning}");
+    if let Some(other) = std::env::var_os(text_screen::VIO_ENV).filter(|v| !v.eq_ignore_ascii_case(text_screen::VIO_WINDOW)) {
+        eprintln!("warpine: {}={} is not {}; ignored", text_screen::VIO_ENV, other.to_string_lossy(), text_screen::VIO_WINDOW);
     }
-    shared.vio_switchable.store(alt_home_target(app_type, display).is_some(), Ordering::Relaxed);
     let sdl = sdl3::init().expect("Failed to initialise SDL");
-    // The PM side's channel outlives each of its renderers.
     let (gui_sender, gui_rx) = gui::create_gui_channel();
     shared.window_mgr.lock_or_recover().gui_tx = Some(gui_sender);
-    let mut parked = Parked::default();
-    let mut start = Some(start);
-    loop {
-        // The renderer (and its audio output) exists before the guest runs.
-        match display {
-            VioDisplay::FullScreen => {
-                let mut renderer = gui::SdlTextRenderer::open(&sdl, title, &shared.audio, &mut parked);
-                if let Some(start) = start.take() { start(); }
-                gui::run_text_loop(&mut renderer, shared.clone());
-                renderer.park(&mut parked);
-            }
-            VioDisplay::Window => {
-                // On the session's desktop with its other programs, as a PM
-                // program is (round eight C1), else on a desktop of its own.
-                let link = shared.desktop_link.get().cloned().or_else(|| desktop_link(&shared));
-                let mut renderer = match link {
-                    Some(link) => {
-                        // Other programs' calls on the window (the Window
-                        // List, the Task Bar) are answered.
-                        link.set_responder(responder.clone());
-                        gui::SdlRenderer::new_remote_parked(&sdl, &shared.audio, link, &mut parked)
-                    }
-                    None => {
-                        if let Err(e) = sdl.video() { no_display(&e.to_string()); }
-                        gui::SdlRenderer::open(&sdl, &shared.audio, &mut parked)
-                    }
-                };
-                renderer.attach_vio_window(&shared, title);
-                if let Some(start) = start.take() { start(); }
-                gui::run_pm_loop(&mut renderer, shared.clone(), &gui_rx);
-                renderer.park(&mut parked, &shared);
-            }
+    // On the session's desktop with its other programs, as a PM program is
+    // (round eight C1), else on a desktop of its own. The renderer (and its
+    // audio output) exists before the guest runs.
+    let link = shared.desktop_link.get().cloned().or_else(|| desktop_link(&shared));
+    let mut renderer = match link {
+        Some(link) => {
+            // Other programs' calls on the window (the Window List, the Task
+            // Bar) are answered.
+            link.set_responder(responder);
+            gui::SdlRenderer::new_remote(&sdl, &shared.audio, link)
         }
-        let switch = take_switch_request(&shared);
-        match alt_home_target(app_type, display) {
-            Some(next) if switch && !shared.exit_requested.load(Ordering::Relaxed) => display = next,
-            _ => break,
+        None => {
+            if let Err(e) = sdl.video() { no_display(&e.to_string()); }
+            gui::SdlRenderer::new(&sdl, &shared.audio)
         }
-    }
+    };
+    renderer.attach_vio_window(&shared, &title);
+    start();
+    gui::run_pm_loop(&mut renderer, shared.clone(), &gui_rx);
 
     shared.exit_requested.store(true, Ordering::Relaxed);
     shared.kbd_cond.notify_all();
@@ -1617,7 +1582,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     }
     if format == ExeFormat::LX && desktop::client::server_wanted()
         && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| {
-            needs_early_desktop(loader.is_pm_app(&lx), lx.header.app_type(), text_screen::on_streams())
+            needs_early_desktop(loader.is_pm_app(&lx), text_screen::on_streams())
         })
         && let Some(services) = loader.shared.npipes.lock_or_recover().services_dir() {
         match desktop::client::DesktopLink::open(&services) {
@@ -1891,16 +1856,13 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
             // Run directly (never returns).
             loader.setup_and_run_cli(&lx_file);
         } else {
-            // In a window on the PM desktop or
-            // in the separate text window, as the module flags and
-            // WARPINE_VIO say; the VCPU runs on a worker thread.
+            // In a window on the PM desktop; the VCPU runs on a worker thread.
             let path = module.to_string();
             let exe_title = path.rsplit(['/', '\\']).next().unwrap_or(&path);
             let title = format!("Warpine — {exe_title}");
-            let app_type = lx_file.header.app_type();
             let loader = Arc::new(loader);
             let responder: Arc<dyn desktop::client::Responder> = loader.clone();
-            run_vio_session(shared, &title, app_type, responder, move || {
+            run_vio_session(shared, &title, responder, move || {
                 loader.clone().setup_and_spawn_vcpu(&lx_file);
             });
         }
@@ -1948,12 +1910,9 @@ mod tests {
     /// it will show a window.
     #[test]
     fn a_package_that_shows_a_window_opens_its_desktop_link_early() {
-        use super::lx::header::AppType;
-        assert!(needs_early_desktop(true, AppType::Pm, true), "a PM program, always");
-        assert!(needs_early_desktop(false, AppType::WindowCompatible, false), "a VIO window");
-        assert!(needs_early_desktop(false, AppType::Unspecified, false), "a VIO window by default");
-        assert!(!needs_early_desktop(false, AppType::NotWindowCompatible, false), "full screen only");
-        assert!(!needs_early_desktop(false, AppType::WindowCompatible, true), "headless");
+        assert!(needs_early_desktop(true, true), "a PM program, always");
+        assert!(needs_early_desktop(false, false), "a VIO window");
+        assert!(!needs_early_desktop(false, true), "on its streams");
     }
 
     /// An executable's format from its first bytes (a host file's, or a

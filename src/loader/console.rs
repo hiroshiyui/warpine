@@ -756,7 +756,7 @@ impl VioManager {
 
     /// What `echo_span` writes.
     fn span_bytes(&self, row: u16, from: u16, to: u16) -> Vec<u8> {
-        use crate::gui::text_renderer::{annotate_cells, CellKind};
+        use crate::gui::text_cells::{annotate_cells, CellKind};
         let cols = self.cols as usize;
         let base = row as usize * cols;
         let (Some(raw), Some(cells)) = (self.raw_bytes.get(base..base + cols), self.buffer.get(base..base + cols)) else {

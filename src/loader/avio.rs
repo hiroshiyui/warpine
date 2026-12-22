@@ -184,7 +184,7 @@ pub fn changed_cells(old: &[(char, u8)], new: &[(char, u8)], cols: u16) -> Optio
 /// The pels of `rows` × `cols` cells of `vio` from cell `origin` on, bottom
 /// row first (a blit's source), `glyph` giving each character's 16 rows.
 pub fn cell_pels(vio: &VioManager, origin: (u16, u16), (rows, cols): (u16, u16), glyph: impl Fn(char) -> [u8; 16]) -> Vec<Option<u32>> {
-    use crate::gui::text_renderer::CGA_PALETTE;
+    use crate::gui::text_cells::CGA_PALETTE;
     let (cw, ch) = (usize::from(CELL.0), usize::from(CELL.1));
     let (w, h) = (usize::from(cols) * cw, usize::from(rows) * ch);
     let mut pels = vec![Some(CGA_PALETTE[0]); w * h];
@@ -393,7 +393,7 @@ impl Loader {
             s.shown = Some(Shown { origin: s.origin, extent: (rows, cols), height: cy, cells });
             let Some((r0, c0, r1, c1)) = block else { return };
             let from = (s.origin.0 + r0, s.origin.1 + c0);
-            let pels = cell_pels(&s.vio, from, (r1 - r0, c1 - c0), crate::gui::text_renderer::get_glyph_for_char);
+            let pels = cell_pels(&s.vio, from, (r1 - r0, c1 - c0), crate::gui::text_cells::get_glyph_for_char);
             let x = i32::from(c0) * i32::from(CELL.0);
             let w = u32::from(c1 - c0) * u32::from(CELL.0);
             let top = cy - i32::from(r1) * i32::from(CELL.1);
@@ -434,7 +434,7 @@ mod tests {
         // A glyph of one full top row.
         let glyph = |c: char| { let mut g = [0u8; 16]; if c == 'A' { g[0] = 0xFF; } g };
         let pels = cell_pels(vio, (1, 2), (1, 1), glyph);
-        use crate::gui::text_renderer::CGA_PALETTE;
+        use crate::gui::text_cells::CGA_PALETTE;
         assert_eq!(pels.len(), 8 * 16);
         // Bottom row first: the glyph's top row is the last pel row.
         assert!(pels[15 * 8..].iter().all(|&p| p == Some(CGA_PALETTE[0xE])), "yellow on the top row");

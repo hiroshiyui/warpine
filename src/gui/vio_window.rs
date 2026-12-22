@@ -2,16 +2,14 @@
 
 //! A VIO program in a window on the PM desktop (a windowed VIO session).
 //!
-//! On OS/2 a window-compatible text-mode program runs either full screen or
-//! in an "OS/2 window" on the PM desktop; the starter chooses (the LX module
-//! flags only say what the program allows). Warpine runs it in a PM window
-//! by default and in the separate 640 × 400 text window ("full screen")
-//! when `WARPINE_VIO=fullscreen` or the program is not window-compatible.
+//! On OS/2 a text-mode program runs either full screen or in an "OS/2
+//! window" on the PM desktop. Warpine has the window only (ADR-0221): what
+//! asks for full screen, a starter or the program's LX module flags, gets it
+//! too.
 //!
 //! [`VioWindow`] lives on the GUI thread: each pass it snapshots the VIO
 //! buffer and, when the screen, the view or the cursor blink phase changed,
-//! draws the visible part of the cells ([`render_cells`], the text window's
-//! renderer) into the frame's surface inside its border, with scroll bars
+//! draws the visible part of the cells (`text_cells.rs`) into the frame's surface inside its border, with scroll bars
 //! when the window is smaller than the screen (`vio_view.rs`). The frame
 //! itself is made by `WindowManager::create_vio_frame` (`loader/vio_frame.rs`).
 //!
@@ -36,7 +34,6 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::lx::header::AppType;
 use crate::loader::constants::{frame_border_width, chrome_title_height, WS_MAXIMIZED, WS_MINIMIZED};
 use crate::loader::moucalls::{self, MouButton};
 use crate::loader::pm_minmax::WinRect;
@@ -49,7 +46,7 @@ use super::frame_track::{KeyTrack, TrackOutcome};
 pub use super::frame_track::TrackKey;
 use super::popup_menu::PopupItem;
 use super::system_menu::{can_track, window_items};
-use super::text_renderer::{render_cells_sized, render_rows_from, render_rows_outline, render_rows_sized, OutlineCells, VgaTextBuffer};
+use super::text_cells::{render_cells_sized, render_rows_from, render_rows_outline, render_rows_sized, OutlineCells, VgaTextBuffer};
 
 /// Environment variable choosing a VIO window's font at a display scale
 /// (ADR-0178): `unifont` keeps the 8 × 16 bitmaps everywhere; `plex` draws
@@ -89,10 +86,6 @@ struct BigKey {
 pub use super::vio_view::ViewKey;
 use super::vio_view::{follow_cursor, mark_key, paste_keys, rect_text, BarHit, CellRect, ScrollBar, VioLayout};
 
-/// Environment variable choosing how a VIO program is shown:
-/// `window` (the default) or `fullscreen`.
-pub use crate::text_screen::VIO_ENV;
-
 /// The title CMD's `START "title"` gives a session's window (round eight
 /// C1): its own variable, dropped for the session's children.
 pub const SESSION_TITLE_ENV: &str = "WARPINE_SESSION_TITLE";
@@ -108,7 +101,7 @@ pub fn session_title(given: Option<&str>, default: &str) -> String {
     if title.trim().is_empty() { default.to_string() } else { title }
 }
 
-/// Half period of the cursor blink, as in the text window.
+/// Half period of the cursor blink.
 pub const CURSOR_BLINK: Duration = Duration::from_millis(500);
 
 /// How often the GUI loop looks at the VIO buffer while the screen is
@@ -125,7 +118,7 @@ pub const VIO_ACTIVE_FOR: Duration = Duration::from_secs(1);
 /// again: [`VIO_POLL`] while it changed or input came within
 /// [`VIO_ACTIVE_FOR`] of `last_activity`, else [`VIO_IDLE_POLL`]; never past
 /// the cursor's next blink (counted from `blink_epoch`), so the blink keeps
-/// its beat. Shared by the VIO window and the full-screen text window.
+/// its beat.
 pub fn screen_poll_wait(now: Instant, last_activity: Instant, blink_epoch: Instant) -> Duration {
     let pace = if now.saturating_duration_since(last_activity) < VIO_ACTIVE_FOR { VIO_POLL } else { VIO_IDLE_POLL };
     let into = now.saturating_duration_since(blink_epoch).as_millis() % CURSOR_BLINK.as_millis();
@@ -240,7 +233,6 @@ pub fn help_items() -> Vec<PopupItem> {
         line("Minimize, Maximize", "Alt+F9, Alt+F10"),
         line("Hide", "Alt+F11"),
         line("Close", "Alt+F4"),
-        line("Full screen", "Alt+Home"),
         PopupItem::separator(),
         line("Mark: drag, or move with", "arrows, PgUp, PgDn, Home, End"),
         line("Extend the mark", "Shift+key"),
@@ -249,35 +241,6 @@ pub fn help_items() -> Vec<PopupItem> {
         line("Top, bottom of the screen", "Ctrl+Home, Ctrl+End"),
         line("Leave Mark or Scroll", "Esc"),
     ]
-}
-
-/// How a VIO program is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VioDisplay {
-    /// A frame on the PM desktop (an "OS/2 window" session).
-    Window,
-    /// The separate text window (an "OS/2 full screen" session).
-    FullScreen,
-}
-
-/// Choose the display of a VIO program of type `app_type`, given the value
-/// of [`VIO_ENV`]. A program that is not window-compatible always runs full
-/// screen, as OS/2 does; otherwise `fullscreen` asks for the text window and
-/// anything else (or nothing) for a PM window. Returns the choice and, for
-/// a request that cannot be honoured or is not understood, a warning.
-pub fn choose_display(app_type: AppType, env: Option<&str>) -> (VioDisplay, Option<String>) {
-    let wanted = match env.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        None | Some("") | Some("window") => VioDisplay::Window,
-        Some("fullscreen") => VioDisplay::FullScreen,
-        Some(other) => return (choose_display(app_type, None).0,
-                               Some(format!("{VIO_ENV}={other} is not window or fullscreen; ignored"))),
-    };
-    if app_type == AppType::NotWindowCompatible {
-        let warning = (wanted == VioDisplay::Window && env.is_some()).then(||
-            "the program is not window-compatible; running it full screen".to_string());
-        return (VioDisplay::FullScreen, warning);
-    }
-    (wanted, None)
 }
 
 /// What the window last showed, to redraw only on a change.
@@ -703,7 +666,7 @@ impl VioWindow {
                 for r in parts {
                     let hr = s.hires_rect(r);
                     let span = (hr.y0 - hv.y0).max(0) as usize..(hr.y1 - hv.y0).max(0) as usize;
-                    let block = super::text_renderer::reduce_smoothly_rows(src, size, dst, span);
+                    let block = super::text_cells::reduce_smoothly_rows(src, size, dst, span);
                     s.put_hires(r, &block, dst.0);
                 }
             } else {
@@ -1170,24 +1133,6 @@ mod tests {
     };
 
     #[test]
-    fn window_is_the_default_unless_the_program_or_the_user_says_otherwise() {
-        use AppType::*;
-        assert_eq!(choose_display(WindowCompatible, None), (VioDisplay::Window, None));
-        assert_eq!(choose_display(Unspecified, None), (VioDisplay::Window, None));
-        assert_eq!(choose_display(WindowCompatible, Some("window")), (VioDisplay::Window, None));
-        assert_eq!(choose_display(WindowCompatible, Some(" FullScreen ")), (VioDisplay::FullScreen, None));
-        // A program that cannot run in a window runs full screen.
-        assert_eq!(choose_display(NotWindowCompatible, None), (VioDisplay::FullScreen, None));
-        let (d, warning) = choose_display(NotWindowCompatible, Some("window"));
-        assert_eq!(d, VioDisplay::FullScreen);
-        assert!(warning.is_some());
-        // An unknown value is reported and ignored.
-        let (d, warning) = choose_display(WindowCompatible, Some("tiny"));
-        assert_eq!(d, VioDisplay::Window);
-        assert!(warning.unwrap().contains("tiny"));
-    }
-
-    #[test]
     fn cells_and_pointer_events_map_to_text_cells() {
         let shared = crate::loader::Loader::new_mock().get_shared();
         shared.console_mgr.lock_or_recover().enable_sdl_mode();
@@ -1551,7 +1496,7 @@ mod tests {
         let s = surface.lock().unwrap();
         let lit = |w: usize, h: usize| (0..h as i32).flat_map(|r| s.row_pels(s.height as i32 - 1 - r).unwrap()
             [2..2 + w].to_vec()).filter(|&p| p == 0xAA_AA_AA).count();
-        let x_pels = crate::gui::text_renderer::get_glyph_for_char('X').iter().map(|b| b.count_ones() as usize).sum::<usize>();
+        let x_pels = crate::gui::text_cells::get_glyph_for_char('X').iter().map(|b| b.count_ones() as usize).sum::<usize>();
         assert_eq!(lit(16, 32), 4 * x_pels);
         // The pointer maps to the bigger cells.
         assert_eq!(vio.cell_at(17, 33), Some((1, 1)));

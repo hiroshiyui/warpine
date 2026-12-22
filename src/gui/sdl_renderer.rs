@@ -1505,12 +1505,6 @@ struct LocalHost {
     pointer: super::pointer::HostPointer,
 }
 
-/// The desktop window and its compositor while a VIO session is full screen
-/// (Alt+Home): hidden, to be shown again by the next [`SdlRenderer::open`].
-/// Kept rather than dropped because the compositor's process-lifetime
-/// texture creator would keep the window alive anyway.
-pub struct ParkedDesktop(Box<dyn Compositor>);
-
 impl SdlRenderer {
     /// Create an `SdlRenderer` from an existing SDL context.
     ///
@@ -1527,14 +1521,38 @@ impl SdlRenderer {
     /// early sounds are not lost; commands wake the loop once
     /// `install_waker` has run.
     pub fn new(sdl: &sdl3::Sdl, audio: &super::audio::AudioService) -> Self {
-        Self::open(sdl, audio, &mut super::vio_switch::Parked::default())
+        let (dw, dh) = crate::loader::constants::desktop_size();
+        let video      = sdl.video().expect("SDL video subsystem init failed");
+        log::info!("PM window: SDL video driver {}", video.current_video_driver());
+        let event      = sdl.event().expect("SDL event subsystem init failed");
+        let event_pump = sdl.event_pump().expect("SDL event pump init failed");
+        let real_display = driver_can_wait(video.current_video_driver());
+        let kind = CompositorKind::choose(std::env::var(compositor::COMPOSITOR_ENV).ok().as_deref(), real_display);
+        // The session's scale (ADR-0159), fixed before the window is made
+        // at it.
+        let content = video.get_primary_display().and_then(|d| d.get_content_scale()).ok();
+        super::scale::set_active(super::scale::SessionScale::from_env(content));
+        let desktop = compositor::create(&video, dw, dh, kind);
+        // Typed characters are taken from SDL TextInput events (see
+        // `build_wm_char`); SDL3 generates them per window, once started.
+        video.text_input().start(desktop.window());
+        // Block in SDL's own wait only where the video driver can really
+        // block on input; the headless drivers have no input to wait for and
+        // SDL would poll internally instead.
+        let native_wait = real_display && wake_event_registered(&event);
+        let script = GuiScript::from_env().inspect(|_| {
+            log::info!("[GUI] GUI script active: host mouse and keyboard input is ignored");
+        });
+        let scripted = script.is_some();
+        let host = Host::Local(Box::new(LocalHost {
+            video, event, event_pump, desktop, mouse: sdl.mouse(), pointer: super::pointer::HostPointer::new(sdl.mouse()),
+        }));
+        Self::with_host(sdl, audio, host, native_wait, script, scripted)
     }
 
     /// Show a VIO program in a window on the desktop titled `title`, drawn
     /// from the VIO buffer on every pass. The frame is created now, at the
-    /// size of the VIO buffer — or, when the session comes back from full
-    /// screen (Alt+Home) and the frame still exists, that frame is brought
-    /// to the top and activated again.
+    /// size of the VIO buffer.
     pub fn attach_vio_window(&mut self, shared: &SharedState, title: &str) {
         let (cols, rows) = {
             let con = shared.console_mgr.lock_or_recover();
@@ -1542,40 +1560,11 @@ impl SdlRenderer {
         };
         let frame = {
             let mut wm = shared.window_mgr.lock_or_recover();
-            let existing = wm.vio_frame;
-            if existing != 0 && wm.get_window(existing).is_some() {
-                // Hidden on the session's desktop while full screen.
-                wm.show_window(existing, true);
-                wm.z_push_top(existing);
-                wm.claim_activation(existing);
-                existing
-            } else {
-                let frame = wm.create_vio_frame(title, cols, rows);
-                wm.add_vio_switch(shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
-                frame
-            }
+            let frame = wm.create_vio_frame(title, cols, rows);
+            wm.add_vio_switch(shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
+            frame
         };
         self.vio = Some(super::vio_window::VioWindow::new(frame));
-    }
-
-    /// Hide the desktop and leave its window, audio output and GUI script in
-    /// `parked` for the next display of a VIO session (Alt+Home).
-    pub fn park(mut self, parked: &mut super::vio_switch::Parked, shared: &Arc<SharedState>) {
-        // On the session's desktop the window stays among the others':
-        // it is hidden there while the session is full screen.
-        if let (Host::Remote(_), Some(vio)) = (&self.host, &self.vio)
-            && !shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) {
-            shared.window_mgr.lock_or_recover().show_window(vio.frame(), false);
-            self.composite_and_present(shared);
-        }
-        let SdlRenderer { host, audio, script, .. } = self;
-        if let Host::Local(l) = host {
-            l.desktop.window().clone().hide();
-            parked.desktop = Some(ParkedDesktop(l.desktop));
-            // A remote desktop's script is the server's.
-            parked.script = Some(script);
-        }
-        parked.audio = Some(audio);
     }
 
     /// Where the host's input method places its candidate window (round
@@ -2155,53 +2144,8 @@ impl SdlRenderer {
             vio.update(shared);
             return true;
         }
-        super::text_renderer::kbd_key_down(shared, kc, sc, keymod);
+        super::vio_keys::kbd_key_down(shared, kc, sc, keymod);
         true
-    }
-
-    /// Create an `SdlRenderer`, reusing what `parked` holds: the desktop
-    /// window, audio output and GUI script of an earlier display of a VIO
-    /// session (Alt+Home). See [`new`](Self::new).
-    pub fn open(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
-                parked: &mut super::vio_switch::Parked) -> Self {
-        let (dw, dh) = crate::loader::constants::desktop_size();
-        let video      = sdl.video().expect("SDL video subsystem init failed");
-        log::info!("PM window: SDL video driver {}", video.current_video_driver());
-        let event      = sdl.event().expect("SDL event subsystem init failed");
-        let event_pump = sdl.event_pump().expect("SDL event pump init failed");
-        let real_display = driver_can_wait(video.current_video_driver());
-        let desktop = match parked.desktop.take() {
-            Some(ParkedDesktop(desktop)) => {
-                let mut window = desktop.window().clone();
-                window.show();
-                window.raise();
-                desktop
-            }
-            None => {
-                let kind = CompositorKind::choose(
-                    std::env::var(compositor::COMPOSITOR_ENV).ok().as_deref(), real_display);
-                // The session's scale (ADR-0159), fixed before the window is
-                // made at it.
-                let content = video.get_primary_display().and_then(|d| d.get_content_scale()).ok();
-                super::scale::set_active(super::scale::SessionScale::from_env(content));
-                compositor::create(&video, dw, dh, kind)
-            }
-        };
-        // Typed characters are taken from SDL TextInput events (see
-        // `build_wm_char`); SDL3 generates them per window, once started.
-        video.text_input().start(desktop.window());
-        // Block in SDL's own wait only where the video driver can really
-        // block on input; the headless drivers have no input to wait for and
-        // SDL would poll internally instead.
-        let native_wait = real_display && wake_event_registered(&event);
-        let script = parked.take_script().inspect(|_| {
-            log::info!("[GUI] GUI script active: host mouse and keyboard input is ignored");
-        });
-        let scripted = script.is_some();
-        let host = Host::Local(Box::new(LocalHost {
-            video, event, event_pump, desktop, mouse: sdl.mouse(), pointer: super::pointer::HostPointer::new(sdl.mouse()),
-        }));
-        Self::with_host(sdl, audio, parked, host, native_wait, script, scripted)
     }
 
     /// Show the desktop through the session's desktop server (ADR-0052)
@@ -2210,24 +2154,14 @@ impl SdlRenderer {
     /// comes from the server.
     pub fn new_remote(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
                       link: Arc<crate::desktop::client::DesktopLink>) -> Self {
-        Self::new_remote_parked(sdl, audio, link, &mut super::vio_switch::Parked::default())
-    }
-
-    /// [`Self::new_remote`] for a VIO session's window (round eight C1),
-    /// taking the audio output a full-screen stretch left in `parked`
-    /// (Alt+Home).
-    pub fn new_remote_parked(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
-                             link: Arc<crate::desktop::client::DesktopLink>,
-                             parked: &mut super::vio_switch::Parked) -> Self {
         let host = Host::Remote(Box::new(compositor::RemoteDesktop::new(link)));
-        // The desktop server plays a GUI script; one a full-screen stretch
-        // was playing stays parked for the next.
+        // The desktop server plays a GUI script.
         let scripted = std::env::var_os(gui_script::SCRIPT_ENV).is_some();
-        Self::with_host(sdl, audio, parked, host, false, None, scripted)
+        Self::with_host(sdl, audio, host, false, None, scripted)
     }
 
-    fn with_host(sdl: &sdl3::Sdl, audio: &super::audio::AudioService, parked: &mut super::vio_switch::Parked,
-                 host: Host, native_wait: bool, script: Option<GuiScript>, scripted: bool) -> Self {
+    fn with_host(sdl: &sdl3::Sdl, audio: &super::audio::AudioService, host: Host,
+                 native_wait: bool, script: Option<GuiScript>, scripted: bool) -> Self {
         let now = Instant::now();
         let wake_slot: Arc<std::sync::OnceLock<Arc<GuiWake>>> = Arc::default();
         let mut renderer = SdlRenderer {
@@ -2239,7 +2173,7 @@ impl SdlRenderer {
             clipboard_synced: false,
             native_wait,
             audio: {
-                let mut a = parked.take_audio(sdl, audio);
+                let mut a = super::audio::SdlAudio::new(sdl, audio);
                 let slot = wake_slot.clone();
                 a.attach(audio, Box::new(move || {
                     if let Some(w) = slot.get() { w.wake(); }
@@ -2330,11 +2264,6 @@ impl SdlRenderer {
             Host::Local(l) => l.desktop.resize(w, h),
             Host::Remote(r) => r.resize(w, h),
         }
-    }
-
-    /// Whether SDL window `id` is this process's desktop window.
-    fn is_desktop_window(&self, id: u32) -> bool {
-        matches!(&self.host, Host::Local(l) if l.desktop.window().id() == id)
     }
 
     /// Whether this process may reach the session's clipboard now: always,
@@ -2789,8 +2718,7 @@ impl SdlRenderer {
     }
 
     /// Handle a single SDL event, posting OS/2 messages to `shared` as needed.
-    /// Returns `false` when the loop should return: the application exits,
-    /// or (Alt+Home) a VIO session switches to full screen.
+    /// Returns `false` when the session was closed.
     /// A mouse button event as PM sees it: left and right traded under
     /// `SV_SWAPBUTTON`, and, when `count`, a press's click count PM's own
     /// (the system values' double-click time and area, not the host's).
@@ -2857,10 +2785,6 @@ impl SdlRenderer {
             // program to end; it gets XCPT_SIGNAL_KILLPROC and its exit list
             // runs).
             Event::Quit { .. } => return false,
-            // Events of another SDL window — the full-screen text display of
-            // a VIO session, still queued after Alt+Home — are not the
-            // desktop's: its size change must not resize the desktop.
-            Event::Window { window_id, .. } if !self.is_desktop_window(window_id) => {}
             Event::Window { win_event, .. } => return self.on_window_event(shared, win_event),
             Event::ClipboardUpdate { .. } => {
                 self.sync_host_clipboard(shared);
@@ -2880,10 +2804,9 @@ impl SdlRenderer {
             // moment (a control that was clicked or given the focus with
             // WinSetFocus), else to the active frame's client.
             // Keys for a windowed VIO program go to its keyboard queue
-            // (KbdCharIn), as in the text window.
+            // (KbdCharIn).
             // The window's own keys (its system menu, Mark mode, a keyboard
-            // move or size) come first; Alt+Home sends the session full
-            // screen (the loop returns; input after it in this pass is dropped).
+            // move or size) come first.
             // A pop-up menu or a keyboard move / size of a PM frame takes
             // the keyboard too.
             // Esc ends a running drag without a drop (pm_drag.rs).
@@ -2898,12 +2821,8 @@ impl SdlRenderer {
                     && !self.takes_keys(shared) && self.vio_takes_window_list_key(shared) => {
                 self.open_vio_window_list(shared);
             }
-            Event::KeyDown { keycode: Some(kc), scancode: Some(sc), keymod, repeat, .. }
+            Event::KeyDown { keycode: Some(kc), scancode: Some(sc), keymod, .. }
                 if self.takes_keys(shared) => {
-                if self.popup.is_none() && self.frame_track.is_none()
-                    && super::vio_switch::request_switch(shared, kc, keymod, repeat) {
-                    return false;
-                }
                 return self.window_key(shared, kc, sc, keymod);
             }
             // An input method composing for the active VIO window (round
@@ -2926,7 +2845,7 @@ impl SdlRenderer {
                 if self.popup.is_none() && self.frame_track.is_none() && self.vio_active(shared)
                     && self.vio.as_ref().is_some_and(|v| v.mode() == super::vio_window::VioMode::Normal
                                                        && !v.tracking()) {
-                    super::text_renderer::kbd_text_input(shared, &text);
+                    super::vio_keys::kbd_text_input(shared, &text);
                 }
             }
             Event::KeyDown { keycode, scancode, keymod, repeat, .. } => {
@@ -3971,7 +3890,7 @@ pub(crate) struct WakeEvent;
 
 /// Whether [`WakeEvent`] is registered with SDL. SDL accepts a custom event
 /// type once per process; whether that worked is remembered for every later
-/// renderer (the PM window's and the full-screen text window's).
+/// renderer.
 pub(crate) fn wake_event_registered(event: &sdl3::EventSubsystem) -> bool {
     static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REGISTERED.get_or_init(|| event.register_custom_event::<WakeEvent>()

@@ -667,7 +667,7 @@ impl GuiScript {
     /// comes alone. What is left is due at once ([`next_due`](Self::next_due)
     /// is past), for the loop's next pass. So a loop that came late, a dump
     /// and the `quit` after it due together, still writes the dump: the
-    /// text window ended first and lost it, on a loaded machine only
+    /// session ended first and lost it, on a loaded machine only
     /// (2026-12-17).
     pub fn due(&mut self) -> Vec<Input> {
         let elapsed = self.started.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;

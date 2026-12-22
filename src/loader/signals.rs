@@ -356,7 +356,7 @@ pub fn keyboard_byte_signal(byte: u8) -> Option<u32> {
     }
 }
 
-/// The signal a key pressed in a VIO window or the text window raises:
+/// The signal a key pressed in a VIO window raises:
 /// Ctrl+C is `XCPT_SIGNAL_INTR`, Ctrl+Break (`ctrl` with Pause, or a
 /// Break key) `XCPT_SIGNAL_BREAK`; `None` for any other key.
 pub fn key_signal(ctrl: bool, is_c: bool, is_pause: bool, is_break: bool) -> Option<u32> {
@@ -482,7 +482,7 @@ pub(crate) fn exit_after(shared: &Arc<SharedState>, grace: Duration) {
 }
 
 /// The process is asked to end from outside: its session (desktop, VIO
-/// window, text window) was closed, or `XCPT_SIGNAL_KILLPROC` came from
+/// window) was closed, or `XCPT_SIGNAL_KILLPROC` came from
 /// another process or the host's `SIGTERM`. Thread 1 gets
 /// `XCPT_SIGNAL_KILLPROC` (its exit list runs with `TC_KILLPROCESS` unless
 /// a handler goes on); after `KILL_GRACE` the process ends regardless.

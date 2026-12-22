@@ -33,9 +33,9 @@ pub mod headless;
 pub mod sdl_renderer;
 pub mod desktop_server;
 pub mod desktop_events;
-pub mod text_renderer;
+pub mod text_cells;
 pub mod vio_window;
-pub mod vio_switch;
+pub mod vio_keys;
 pub mod vio_view;
 pub mod popup_menu;
 pub mod preedit;
@@ -49,7 +49,4 @@ pub use surface::{DrawOp, Mix, SharedSurface, Surface};
 pub use font::{CjkRegion, FontSpec, FontFamily};
 pub use headless::HeadlessRenderer;
 pub use sdl_renderer::{SdlRenderer, push_msg, sdl_scancode_to_os2, sdl_keycode_to_vk};
-pub use text_renderer::{
-    CGA_PALETTE, VgaTextBuffer, TextModeRenderer, HeadlessTextRenderer,
-    SdlTextRenderer, run_text_loop, get_glyph_for_char,
-};
+pub use text_cells::{CGA_PALETTE, VgaTextBuffer, get_glyph_for_char};

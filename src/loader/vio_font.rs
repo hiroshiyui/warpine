@@ -66,7 +66,7 @@ pub fn cell_height_for(rows: u16, vres: Option<u16>, dbcs: bool) -> u8 {
 /// in the first `rows` bytes: the ROM font's, or Unifont's reduced when it
 /// has none.
 pub fn screen_glyph(ch: char, rows: usize) -> [u8; 16] {
-    let unifont = crate::gui::text_renderer::get_glyph_for_char(ch);
+    let unifont = crate::gui::text_cells::get_glyph_for_char(ch);
     let mut out = [0u8; 16];
     let key = ch as u32;
     let found: Option<&[u8]> = match rows {
@@ -93,7 +93,7 @@ pub fn rom_font(cp: u32) -> Vec<u8> {
     for b in 0..=255u8 {
         if super::locale::is_dbcs_lead_byte(b, cp) { continue; }
         let ch = super::console::VioManager::decode_vio_byte(b, cp);
-        let glyph = crate::gui::text_renderer::get_glyph_for_char(ch);
+        let glyph = crate::gui::text_cells::get_glyph_for_char(ch);
         font[b as usize * 16..][..16].copy_from_slice(&glyph);
     }
     font
@@ -120,7 +120,7 @@ pub fn rom_font_of(cp: u32, cell: (u16, u16)) -> Option<Vec<u8>> {
         let cell = &mut font[b as usize * rows..][..rows];
         match glyph {
             Some(g) => cell.copy_from_slice(g),
-            None => cell.copy_from_slice(&reduced(&crate::gui::text_renderer::get_glyph_for_char(ch), rows)),
+            None => cell.copy_from_slice(&reduced(&crate::gui::text_cells::get_glyph_for_char(ch), rows)),
         }
     }
     Some(font)
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(cell_height_for(43, Some(350), false), 8, "vres not a multiple: by the rows");
         assert_eq!(cell_height_for(25, Some(250), false), 16, "10-pel cells do not exist");
         assert_eq!(cell_height_for(50, None, true), 16, "DBCS");
-        assert_eq!(screen_glyph('A', 16), crate::gui::text_renderer::get_glyph_for_char('A'));
+        assert_eq!(screen_glyph('A', 16), crate::gui::text_cells::get_glyph_for_char('A'));
         let a8 = screen_glyph('A', 8);
         assert!(a8[..8].iter().any(|&r| r != 0) && a8[8..].iter().all(|&r| r == 0));
         assert_eq!(&a8[..8], &rom_font_of(437, (8, 8)).unwrap()[usize::from(b'A') * 8..][..8]);
@@ -292,7 +292,7 @@ mod tests {
         let font = rom_font(437);
         assert_eq!(font.len(), FONT_BYTES);
         let a = &font[b'A' as usize * 16..][..16];
-        assert_eq!(a, crate::gui::text_renderer::get_glyph_for_char('A'));
+        assert_eq!(a, crate::gui::text_cells::get_glyph_for_char('A'));
         // CP437 0xDB is the full block.
         assert!(font[0xDB * 16..][..16].iter().all(|&r| r == 0xFF));
     }

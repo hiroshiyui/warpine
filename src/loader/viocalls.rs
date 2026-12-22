@@ -212,8 +212,8 @@ impl super::Loader {
     ///   +0 cb(u16)  +2 fbType(u8)  +3 color(u8)  +4 col(u16)  +6 row(u16)
     ///   +8 hres(u16)  +10 vres(u16)
     ///
-    /// Only text mode (fbType == 1) is supported.  The SDL text window will
-    /// resize automatically on the next rendered frame.
+    /// Only text mode (fbType == 1) is supported.  The window
+    /// follows on the next rendered frame.
     fn vio_set_mode(&self, p_mode: u32, _hvio: u32) -> u32 {
         debug!("  VioSetMode(p_mode=0x{:08X})", p_mode);
         if p_mode == 0 { return ERROR_INVALID_FUNCTION; }
@@ -447,7 +447,7 @@ impl super::Loader {
     ///   2 → DBCS lead cell
     ///   3 → DBCS trail cell
     fn vio_check_char_type(&self, p_type: u32, row: u32, col: u32, _hvio: u32) -> u32 {
-        use crate::gui::text_renderer::{annotate_cells, CellKind};
+        use crate::gui::text_cells::{annotate_cells, CellKind};
         debug!("  VioCheckCharType(p_type=0x{:08X}, row={}, col={})", p_type, row, col);
         let console = self.shared.console_mgr.lock_or_recover();
         let rows = console.rows as u32;

@@ -724,8 +724,8 @@ impl super::Loader {
         std::process::exit(exit_code as i32);
     }
 
-    /// Entry point for the **SDL text-window path**: spawned on a worker thread
-    /// while `run_text_loop` runs on the main thread. Signals completion via
+    /// Entry point for the **VIO window**: spawned on a worker thread
+    /// while `run_pm_loop` runs on the main thread. Signals completion via
     /// `SharedState::exit_code` + `exit_requested` so the main thread can clean up.
     pub fn run_builtin_cmd_sdl(self: Arc<Self>, host_args: Vec<String>) {
         let args: Vec<&str> = host_args.iter().map(|s| s.as_str()).collect();

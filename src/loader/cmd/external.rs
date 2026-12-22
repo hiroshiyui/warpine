@@ -243,16 +243,16 @@ impl CmdShell {
     /// - `/C command`, or a command that is not a program: CMD.EXE runs it
     ///   and the session ends.
     /// - A program (or `/N`, `/PGM`): the program itself.
-    /// - `/FS` full screen, `/WIN` (default) in a window on the session's
-    ///   desktop, among its other programs' (round eight C1); the title
-    ///   names that window. `/I`: the shell's environment, else Warpine's
-    ///   default.
+    /// - A text program gets a window on the session's desktop, among its
+    ///   other programs' (round eight C1), with `/FS` (full screen) as with
+    ///   `/WIN` (ADR-0221); the title names that window. `/I`: the shell's
+    ///   environment, else Warpine's default.
     /// - `/F`, `/B`, `/MAX`, `/MIN` and `/PM` are accepted and not acted on
     ///   (unverified).
     pub(super) fn cmd_start(&self, rest: &str) {
         let mut rest = rest.trim_start();
         let mut keep = None; // Some(true) /K, Some(false) /C
-        let (mut direct, mut inherit_env, mut fullscreen) = (false, false, false);
+        let (mut direct, mut inherit_env) = (false, false);
         let mut title = None;
         loop {
             if let Some(quoted) = rest.strip_prefix('"') {
@@ -273,9 +273,7 @@ impl CmdShell {
                 "/K" => keep = Some(true),
                 "/N" | "/PGM" => direct = true,
                 "/I" => inherit_env = true,
-                "/FS" => fullscreen = true,
-                "/WIN" => fullscreen = false,
-                "/F" | "/B" | "/MAX" | "/MIN" | "/PM" => {}
+                "/FS" | "/WIN" | "/F" | "/B" | "/MAX" | "/MIN" | "/PM" => {}
                 "/DOS" => return self.error("DOS sessions are not supported."),
                 _ => return self.error(&format!("Invalid switch: {word}")),
             }
@@ -319,7 +317,6 @@ impl CmdShell {
         // Nor writes its host-pixel dump (code review 2026-12-09).
         cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
         crate::text_screen::window_for(&mut cmd);
-        if fullscreen { cmd.env(crate::text_screen::VIO_ENV, "fullscreen"); }
         if let Some(title) = &title { cmd.env(crate::gui::vio_window::SESSION_TITLE_ENV, title); }
         cmd.stdin(std::process::Stdio::null());
         let _ = self.start_in_background(cmd, slot, word);

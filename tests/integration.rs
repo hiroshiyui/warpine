@@ -599,10 +599,10 @@ fn test_vio_palette_blink_and_code_page() {
 fn gui_vio_palette_and_blink_mode() {
     let sample = "samples/vio_palette_test/vio_palette_test.exe";
     if !sample_exists(sample) { return; }
-    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+    let Some(mut frames) = run_vio_script(sample, None, &["screen"], |d| {
         format!("3000 dump {}\n3100 quit\n", d[0].display())
     }) else { return };
-    let (w, _, rgb) = frames.remove(0);
+    let (w, _, rgb) = vio_cells(&frames.remove(0));
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
     const BRIGHT_RED: [u8; 3] = [0xFF, 0x00, 0x00];
     assert_eq!(pel(1, 1), BRIGHT_RED, "row 0: background 1 from palette register 1");
@@ -627,10 +627,10 @@ fn test_vio_mode_of_50_rows() {
 fn gui_vio_rows_screen() {
     let sample = "samples/vio_rows_test/vio_rows_test.exe";
     if !sample_exists(sample) { return; }
-    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+    let Some(mut frames) = run_vio_script(sample, None, &["screen"], |d| {
         format!("3000 dump {}\n3100 quit\n", d[0].display())
     }) else { return };
-    let (w, h, rgb) = frames.remove(0);
+    let (w, h, rgb) = vio_cells(&frames.remove(0));
     assert_eq!((w, h), (640, 400), "50 rows of 8 pels");
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
     // A cell's background shows in its last column of pels.
@@ -658,10 +658,10 @@ fn gui_vio_rows_screen() {
 fn gui_vio_dbcs_screen() {
     let sample = "samples/dbcs_test/dbcs_test.exe";
     if !sample_exists(sample) { return; }
-    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+    let Some(mut frames) = run_vio_script(sample, None, &["screen"], |d| {
         format!("3000 dump {}\n3100 quit\n", d[0].display())
     }) else { return };
-    let (w, h, rgb) = frames.remove(0);
+    let (w, h, rgb) = vio_cells(&frames.remove(0));
     assert_eq!((w, h), (640, 400));
     // White pels in a cell span of row 0 (cells of 8 × 16 pels).
     let white_in = |cols: std::ops::Range<usize>| (0..16).flat_map(|y| cols.clone().map(move |x| (x, y)))
@@ -694,7 +694,7 @@ fn gui_vio_dbcs_screen() {
 fn gui_a_child_gets_its_parents_window_keys() {
     let sample = "samples/kbd_relay_test/kbd_relay_test.exe";
     if !sample_exists(sample) { return; }
-    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+    let Some(mut frames) = run_vio_script(sample, None, &["screen"], |d| {
         // The sample on drive C, for the pipeline (round five: its first
         // program reads the window's keys).
         let drive_c = d[0].parent().unwrap().join("warpine/drive_c");
@@ -706,7 +706,7 @@ fn gui_a_child_gets_its_parents_window_keys() {
                  13000 text z\n15500 text echo async> C:\\ASYNC.TXT\n17000 key enter\n18000 text exit\n18600 key enter\n\
                  21000 text y\n24000 text w\n27000 dump {}\n27100 quit\n", d[0].display())
     }) else { return };
-    let (w, h, rgb) = frames.remove(0);
+    let (w, h, rgb) = vio_cells(&frames.remove(0));
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
     const CGA_GREEN: [u8; 3] = [0x00, 0xAA, 0x00];
     assert_eq!(pel(2, h - 2), CGA_GREEN, "the bottom row is green: the child got the keys, the parent the last one");
@@ -786,10 +786,10 @@ fn a_package_opts_its_program_in_to_utf8() {
 fn gui_vio_utf8_screen() {
     let sample = "samples/vio_utf8_test/vio_utf8_test.exe";
     if !sample_exists(sample) { return; }
-    let Some(mut frames) = run_vio_script_env(sample, Some("fullscreen"), &[("WARPINE_CODEPAGE", "1208")], &["screen"], |d| {
+    let Some(mut frames) = run_vio_script_env(sample, None, &[("WARPINE_CODEPAGE", "1208")], &["screen"], |d| {
         format!("3000 dump {}\n3100 quit\n", d[0].display())
     }) else { return };
-    let (w, h, rgb) = frames.remove(0);
+    let (w, h, rgb) = vio_cells(&frames.remove(0));
     assert_eq!((w, h), (640, 400));
     let white_in = |cols: std::ops::Range<usize>| (0..16).flat_map(|y| cols.clone().map(move |x| (x, y)))
         .filter(|&(x, y)| { let i = 3 * (y * w + x); rgb[i..i + 3] == [0xFF; 3] }).count();
@@ -2661,13 +2661,6 @@ fn gui_ctrl_c_and_close_in_a_vio_window() {
     assert_eq!(out, "intr;tc=3;");
 }
 
-/// The same in the full-screen text window.
-#[test]
-fn gui_ctrl_c_and_close_in_the_full_screen_text_window() {
-    let Some(out) = run_kill_test_window(Some("fullscreen")) else { return };
-    assert_eq!(out, "intr;tc=3;");
-}
-
 /// npipe_test: named pipes in one process and across processes, pipes
 /// passed to child processes (an inherited handle, standard input,
 /// standard output), the environment given to DosExecPgm, and
@@ -4350,6 +4343,61 @@ fn run_vio_script_env(sample: &str, vio: Option<&str>, env: &[(&str, &str)], dum
     }).collect())
 }
 
+/// The text cells (640 × 400 pels) of the VIO window in a desktop dump: the
+/// window at its first place, at one pel a pel.
+fn vio_cells(shot: &(usize, usize, Vec<u8>)) -> (usize, usize, Vec<u8>) {
+    const CELLS: (usize, usize) = (640, 400);
+    let (w, _, rgb) = shot;
+    let rows = (VIO_CELLS_Y..VIO_CELLS_Y + CELLS.1).flat_map(|y| {
+        let at = 3 * (y * w + VIO_CELLS_X);
+        rgb[at..at + 3 * CELLS.0].iter().copied()
+    });
+    (CELLS.0, CELLS.1, rows.collect())
+}
+
+/// What asks for full screen gets the window (ADR-0221): a program whose LX
+/// module flags say it is not compatible with PM windowing, with the old
+/// `WARPINE_VIO=fullscreen` in the environment.
+#[test]
+fn a_program_that_asks_for_full_screen_gets_the_window() {
+    /// The module flags in the LX header, and the application type in them.
+    const MODULE_FLAGS: usize = 0x10;
+    const TYPE_MASK: u32 = 0x300;
+    const NOT_WINDOW_COMPATIBLE: u32 = 0x100;
+    let sample = "samples/vio_rows_test/vio_rows_test.exe";
+    if !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut exe = std::fs::read(sample_path(sample)).unwrap();
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let flags = word(&exe, 0x3C) as usize + MODULE_FLAGS;
+    let marked = word(&exe, flags) & !TYPE_MASK | NOT_WINDOW_COMPATIBLE;
+    exe[flags..flags + 4].copy_from_slice(&marked.to_le_bytes());
+    let path = dir.path().join("marked.exe");
+    std::fs::write(&path, exe).unwrap();
+    let Some(mut frames) = run_vio_script(path.to_str().unwrap(), Some("fullscreen"), &["screen"], |d| {
+        format!("3000 dump {}\n3100 quit\n", d[0].display())
+    }) else { return };
+    let shot = frames.remove(0);
+    assert!(title_in_row(&shot, VIO_TITLE_Y) > 300, "the window's title bar");
+    let (w, _, rgb) = vio_cells(&shot);
+    let at = 3 * (49 * 8 * w + 47);
+    assert_eq!(rgb[at..at + 3], [0xAA, 0x00, 0x00], "its last row on red");
+}
+
+/// `START /FS` opens a window too, on the desktop its starter is on
+/// (ADR-0221): the new session's, active and with nothing but its prompt,
+/// over its starter's, as each program's first frame has the same place.
+#[test]
+fn start_with_full_screen_opens_a_window() {
+    let Some((shots, _, _dir)) = run_cmd_windowed("\
+        900 text ver\n1000 key enter\n1600 text start /fs \"Full\"\n2000 dump {dump0}\n2100 key enter\n\
+        4800 dump {dump1}\n4900 quit\n", 2) else { return };
+    let lines = |shot: &Screen| (0..25).filter(|&row| lit_in_cell_row(shot, row) > 0).count();
+    assert!(lines(&shots[0]) > 2, "the starter's screen: {} lines", lines(&shots[0]));
+    assert_eq!(lines(&shots[1]), 1, "the new session's prompt only");
+    assert!(title_in_row(&shots[1], VIO_TITLE_Y) > 300, "in an active window");
+}
+
 /// Fewest light-grey pels that mean text is on the screen: the shell's
 /// prompt and one `ver` line give about 900; a blank screen none.
 const MIN_TEXT_PELS: usize = 500;
@@ -4424,23 +4472,6 @@ fn assert_mou_results(out: &str) {
 fn mouse_events_reach_a_windowed_vio_program() {
     let Some(out) = run_mou_session(None, (32 + 2, 32 + 20)) else { return };
     assert_mou_results(&out);
-}
-
-/// MOUCALLS full screen: the 640 × 400 text window maps the pointer to cells.
-#[test]
-fn mouse_events_reach_a_full_screen_vio_program() {
-    let Some(out) = run_mou_session(Some("fullscreen"), (0, 0)) else { return };
-    assert_mou_results(&out);
-}
-
-/// WARPINE_VIO=fullscreen: the separate text window replays the GUI script —
-/// `ver` typed and Enter — and `dump` writes its 640×400 frame.
-#[test]
-fn text_mode_window_replays_a_gui_script_and_dumps_the_screen() {
-    let Some((w, h, rgb)) = run_cmd_session(Some("fullscreen")) else { return };
-    assert_eq!((w, h), (640, 400), "80×25 cells of 8×16 pels");
-    let lit = light_grey_pels(&rgb);
-    assert!(lit > MIN_TEXT_PELS, "only {lit} light-grey pels: no text on the screen");
 }
 
 /// `warpine` in a drive C and session of its own under `dir`, a GUI script
@@ -4536,51 +4567,6 @@ fn vio_program_runs_in_a_pm_window_by_default() {
     const PURPLE: [u8; 3] = [0x40, 0x00, 0x80];
     let title = rgb.chunks(3).filter(|p| *p == PURPLE).count();
     assert!(title > 1000, "only {title} purple pels: no active title bar");
-}
-
-/// Alt+Home switches a running VIO program from its PM window to full
-/// screen (the dump is the 640×400 text screen) and back to the desktop;
-/// the program and its screen carry on across both switches, and keys typed
-/// full screen reach it.
-#[test]
-fn alt_home_switches_a_vio_program_between_window_and_full_screen() {
-    // On a desktop of its own: on the session's, the desktop server plays
-    // the window's part of a GUI script and the full-screen display its
-    // own (round eight C1).
-    let Some(frames) = run_vio_script_env("CMD.EXE", None, &[("WARPINE_DESKTOP", "local")], &["window", "full", "back"], |d| format!(
-        "1500 text ver\n1700 key enter\n2800 dump {}\n3000 key alt+home\n\
-         4000 text ver\n4200 key enter\n5000 dump {}\n5500 key alt+home\n6500 dump {}\n6600 quit\n",
-        d[0].display(), d[1].display(), d[2].display())) else { return };
-    let [(ww, wh, window), (fw, fh, full), (bw, bh, back)] = &frames[..] else { unreachable!() };
-    assert!((*ww, *wh) != (640, 400), "starts in a window on the desktop");
-    assert_eq!((*fw, *fh), (640, 400), "full screen: the 80×25 text screen");
-    assert_eq!((*bw, *bh), (*ww, *wh), "back on the desktop");
-    let (before, full_lit, after) = (light_grey_pels(window), light_grey_pels(full), light_grey_pels(back));
-    assert!(before > MIN_TEXT_PELS, "only {before} light-grey pels in the window");
-    // `ver` typed full screen adds its output to what was there.
-    assert!(full_lit > before, "full screen shows the screen and the new output: {full_lit} <= {before}");
-    assert!(after >= full_lit, "the window shows the same screen again: {after} < {full_lit}");
-    const PURPLE: [u8; 3] = [0x40, 0x00, 0x80];
-    let title = back.chunks(3).filter(|p| *p == PURPLE).count();
-    assert!(title > 1000, "only {title} purple pels: the VIO window is not active again");
-}
-
-/// WARPINE_VIO=fullscreen starts full screen; Alt+Home then opens the PM
-/// desktop with the program's screen in a window, and switches back. On a
-/// desktop of its own, as the server would play the script's window part
-/// (round eight C1, recorded in the TODOs).
-#[test]
-fn alt_home_from_full_screen_opens_the_pm_window() {
-    let Some(frames) = run_vio_script_env("CMD.EXE", Some("fullscreen"), &[("WARPINE_DESKTOP", "local")], &["full", "window", "again"], |d| format!(
-        "1500 text ver\n1700 key enter\n2800 dump {}\n3000 key alt+home\n4000 dump {}\n\
-         4200 key alt+home\n5200 dump {}\n5300 quit\n",
-        d[0].display(), d[1].display(), d[2].display())) else { return };
-    let sizes: Vec<_> = frames.iter().map(|(w, h, _)| (*w, *h)).collect();
-    assert_eq!(sizes[0], (640, 400), "starts full screen");
-    assert!(sizes[1] != (640, 400), "then the desktop");
-    assert_eq!(sizes[2], (640, 400), "full screen again");
-    let lit: Vec<_> = frames.iter().map(|(_, _, rgb)| light_grey_pels(rgb)).collect();
-    assert!(lit.iter().all(|&n| n > MIN_TEXT_PELS), "the screen is shown every time: {lit:?}");
 }
 
 /// A desktop dump: width, height and RGB pels.

@@ -305,7 +305,7 @@ impl super::Loader {
         match exec_flag {
             0 => {
                 // EXEC_SYNC: pipe only stdout so the child's program output
-                // appears in the same SDL text window (or terminal) as the
+                // appears in the same window (or streams) as the
                 // parent (e.g. 4OS2).  stderr is left inherited so warpine's
                 // own diagnostic log messages continue going to the terminal
                 // and do NOT clutter the SDL window.
@@ -368,8 +368,8 @@ impl super::Loader {
                 // so the child detects it's not a terminal and skips SDL.
                 // stderr inherits so warpine diagnostics reach the terminal.
                 // A background relay thread forwards the child's stdout to the
-                // parent's VioManager so the output appears in the same SDL
-                // text window as the parent (e.g. 4OS2). Redirected standard
+                // parent's VioManager so the output appears in the same
+                // window as the parent (e.g. 4OS2). Redirected standard
                 // handles go to their file or pipe instead.
                 // The window's keys go to a child not waited for too, while
                 // it runs (round four, ADR-0014 addendum); its relay ends by
