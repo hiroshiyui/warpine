@@ -116,9 +116,9 @@ pub fn high_memory_area(value: Option<&str>, default: u64) -> u64 {
 /// How much memory may lie behind that area, in bytes:
 /// `WARPINE_HIGH_MEMORY_FRAMES` (`value`), else the file's, else
 /// `default`. More than the default only as far as `room` holds it, what
-/// the session's memory limit (ADR-0116) leaves one program: a commit is a
-/// promise, and memory past that limit would end the session's programs
-/// when touched.
+/// the session's memory limit (ADR-0116), a tighter cgroup and the
+/// machine's memory leave one program (`cgroup::memory_bound`): a commit
+/// is a promise, and memory past those would end programs when touched.
 pub fn high_memory_frames(value: Option<&str>, default: u64, room: Option<u64>) -> u64 {
     let gb = match value {
         Some(v) => file::parse_frames(v).or_else(|| {
@@ -130,7 +130,7 @@ pub fn high_memory_frames(value: Option<&str>, default: u64, room: Option<u64>) 
     let Some(want) = gb.map(|gb| u64::from(gb) << 30) else { return default };
     let most = room.map_or(u64::MAX, |room| room.max(default));
     if want > most {
-        log::warn!("[settings] high-memory frames: {} GB asked for, {} MB given: the session's memory limit has no room for more ({} raises it)",
+        log::warn!("[settings] high-memory frames: {} GB asked for, {} MB given: no more fits the session's memory limit ({} raises it) and the machine's memory",
                    want >> 30, most >> 20, crate::cgroup::MEMORY_MAX_ENV);
     }
     want.min(most)
@@ -354,7 +354,7 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             settings.high_memory_frames = gb;
             match gb {
                 Some(gb) => format!("WE programs started from now on may commit up to {gb} GB of the area past 4 GB, \
-                                     within the session's memory limit ({})", crate::cgroup::MEMORY_MAX_ENV),
+                                     within the session's memory limit ({}) and the machine's memory", crate::cgroup::MEMORY_MAX_ENV),
                 None => "the memory behind the area past 4 GB is the default".into(),
             }
         }

@@ -101,8 +101,8 @@ fn frame_of(gpa: u64) -> Option<u32> {
 }
 
 /// Whether an added region starts at `gpa`. The memory before it is
-/// another mapping of the host's, so a run of frames ends there though the
-/// guest-physical addresses go on.
+/// another mapping of the host's, so a run of frames ends there though
+/// their numbers go on, and between added regions their addresses too.
 fn starts_region(gpa: u64) -> bool {
     gpa.checked_sub(WE_EXT_MORE_BASE).is_some_and(|at| at.is_multiple_of(WE_EXT_MORE_SIZE))
 }
@@ -338,8 +338,9 @@ impl super::Loader {
     /// process's limit, and with memory there for them, the next regions
     /// added now if it takes them (ADR-0210 decision 2). A region stays
     /// once added; its untouched pages cost the host nothing. False when
-    /// the limit or the host refuses: the commit fails at its call, never
-    /// a touch later.
+    /// the limit, the host's mapping or KVM refuses: the commit fails at
+    /// its call. (The host backs a page only when it is touched: that it
+    /// can is what the limit is for, `cgroup::memory_bound`.)
     fn frames_for(&self, ext: &mut ExtMemory, commit: u32) -> bool {
         let Some(want) = ext.committed.checked_add(commit).filter(|&n| n <= ext.limit) else { return false };
         while ext.frames.have < want {
@@ -695,11 +696,9 @@ impl super::Loader {
             // (`set` refuses a committed one): counted before.
             // More pages than `u32` counts are more than the frames.
             let commit = if flag & PAG_COMMIT != 0 { u32::try_from(pages_spanned(off, cb)).unwrap_or(u32::MAX) } else { 0 };
-            if !self.frames_for(&mut ext, commit) {
-                // A range no block holds is that first, as `set` answers
-                // it: only a range of a block has no memory.
-                return if ext.pages.holds(off, cb) { ERROR_NOT_ENOUGH_MEMORY } else { ERROR_INVALID_ADDRESS };
-            }
+            // Only a range of a block has no memory, and adds some: any
+            // other is `set`'s to refuse.
+            if ext.pages.holds(off, cb) && !self.frames_for(&mut ext, commit) { return ERROR_NOT_ENOUGH_MEMORY; }
             let outcome = match ext.pages.set_spans(off, cb, flag) {
                 None => return ERROR_INVALID_ADDRESS,
                 Some(Err(e)) => return e,
@@ -946,6 +945,9 @@ mod tests {
         assert_eq!((rc, regions()), (NO_ERROR, before));
         assert_eq!(l.ext_set_mem(big, 9 * GB + PAGE, PAG_COMMIT | RW), ERROR_NOT_ENOUGH_MEMORY, "a page past the limit");
         assert_eq!(regions(), before, "a refused commit adds nothing");
+        // (The limit would hold these 5 GB: the block ends before them.)
+        assert_eq!(l.ext_set_mem(big + 5 * GB, 5 * GB, PAG_COMMIT | RW), ERROR_INVALID_ADDRESS);
+        assert_eq!(regions(), before, "nor does one past its block");
         assert_eq!(l.ext_set_mem(big, PAGE, PAG_COMMIT | RW), NO_ERROR);
         assert_eq!(regions(), before + 1);
         assert_eq!(l.ext_set_mem(big + PAGE, 5 * GB, PAG_COMMIT | RW), NO_ERROR);
@@ -974,6 +976,29 @@ mod tests {
         assert_eq!(l.ext_free_mem(small.unwrap()), NO_ERROR);
         state(&|ext| assert_eq!(ext.committed, 0));
         assert_eq!(regions(), before + 2, "a region stays");
+    }
+
+    /// KVM refusing a region fails the commit that wanted it and changes
+    /// nothing; the next one finds the same region and goes on.
+    #[test]
+    fn a_region_kvm_refuses_is_tried_again() {
+        const GB: u64 = 1 << 30;
+        let mut l = we_loader_with_frames(8 * GB);
+        let vm = std::sync::Arc::new(crate::loader::vm_backend::mock::RefusingVmBackend::default());
+        l.vm = vm.clone();
+        let commit = |cb: u64| l.ext_alloc_mem(cb, PAG_COMMIT | RW, |_| true);
+        let state = || { let ext = l.shared.ext_mem.lock_or_recover(); (ext.committed, ext.frames.have) };
+        vm.refuse.store(true, Ordering::Relaxed);
+        assert_eq!(commit(4 * GB), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(state(), (0, FIRST_FRAMES));
+        assert_eq!(commit(3 * GB), NO_ERROR, "what there is stays usable");
+        let regions = l.shared.guest_mem.regions().count();
+        vm.refuse.store(false, Ordering::Relaxed);
+        assert_eq!(commit(4 * GB), NO_ERROR);
+        assert_eq!(state(), (FIRST_FRAMES + MORE_FRAMES, FIRST_FRAMES + MORE_FRAMES));
+        assert_eq!(l.shared.guest_mem.regions().count(), regions, "the region mapped before, not a second");
+        let slots = vm.slots.lock().unwrap().clone();
+        assert!(slots.len() == 2 && slots[0] == slots[1], "asked twice for one slot: {slots:?}");
     }
 
     /// The limit alone bounds a commit: lower than the first region's

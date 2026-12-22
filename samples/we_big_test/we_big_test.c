@@ -91,9 +91,11 @@ static int run_commit(void)
  * page the program touches first is a trip out of the machine), the 64 MB
  * after them by the program's own touches, which lie in the memory added
  * for them; every page is numbered, then every page read back; a buffer
- * over the place where the one ends and the other begins (a megabyte to
- * each side of 3 GB, more than the pages used before it) is written to a
- * file and read back by calls. */
+ * over the place where the one ends and the other begins is written to a
+ * file and read back by calls. That place is a megabyte before 3 GB, as
+ * pages take memory in the order they are touched and the megabyte the
+ * file is made from came first; it lies in the middle of the buffer's
+ * first megabyte, which is what a call reads at once. */
 #define TOUCHED  (3 * GB + 64 * 0x100000ULL)
 static int run_touch(void)
 {
@@ -122,7 +124,7 @@ static int run_touch(void)
     for (at = 0; at < TOUCHED; at += PAGE)
         if (*(ULONGLONG *)(big + at) != at + 1 || *(ULONGLONG *)(big + at + PAGE - 8) != (at < 3 * GB ? 0x5A5A5A5A5A5A5A5AULL : 0)) wrong++;
     check("every page of 3 GB and 64 MB numbered and read back", wrong == 0);
-    seam = big + 3 * GB - span / 2;
+    seam = big + 3 * GB - step - step / 2;
     rc = DosOpen("C:\\WESEAM.DAT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
                  OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
     check("a call reads a buffer over the 3 GB mark", rc == NO_ERROR && DosWrite(hf, seam, span, &n) == NO_ERROR && n == span);

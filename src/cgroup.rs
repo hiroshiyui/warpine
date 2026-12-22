@@ -60,24 +60,57 @@ pub fn parse_size(text: &str) -> Option<u64> {
 /// The limits `env` asks for; a value that does not parse keeps the
 /// default, with a warning.
 pub fn limits(env: &dyn Fn(&str) -> Option<String>) -> Limits {
-    let read = |name: &str, default: u64, parse: &dyn Fn(&str) -> Option<u64>| match env(name) {
-        None => default,
-        Some(v) => parse(&v).unwrap_or_else(|| {
+    let warned = |name: &str, default: u64, parse: &dyn Fn(&str) -> Option<u64>| {
+        if let Some(v) = env(name).filter(|v| parse(v).is_none()) {
             log::warn!("{name}={v:?} is not a valid limit; using {default}");
-            default
-        }),
+        }
     };
+    let tasks = |v: &str| v.trim().parse().ok().filter(|&n| n > 0);
+    warned(MEMORY_MAX_ENV, DEFAULT_MEMORY_MAX, &parse_size);
+    warned(TASKS_MAX_ENV, DEFAULT_TASKS_MAX, &tasks);
     Limits {
-        memory_max: read(MEMORY_MAX_ENV, DEFAULT_MEMORY_MAX, &parse_size),
-        tasks_max: read(TASKS_MAX_ENV, DEFAULT_TASKS_MAX, &|v| v.trim().parse().ok().filter(|&n| n > 0)),
+        memory_max: memory_max(env),
+        tasks_max: env(TASKS_MAX_ENV).and_then(|v| tasks(&v)).unwrap_or(DEFAULT_TASKS_MAX),
     }
+}
+
+/// The memory limit `env` asks for, or the default.
+fn memory_max(env: &dyn Fn(&str) -> Option<String>) -> u64 {
+    env(MEMORY_MAX_ENV).and_then(|v| parse_size(&v)).unwrap_or(DEFAULT_MEMORY_MAX)
+}
+
+/// The most memory this process could ever use: the least of the
+/// session's limit, those of the cgroups it is in, and the machine's
+/// memory. None when nothing tells.
+pub fn memory_bound() -> Option<u64> {
+    let cgroup = own_cgroup().and_then(|path| tightest_memory_max(std::path::Path::new(CGROUP_ROOT), &path));
+    let machine = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| mem_total(&text));
+    [session_memory_max(&|name| std::env::var(name).ok()), cgroup, machine].into_iter().flatten().min()
 }
 
 /// The memory limit a session's programs share, as `env` sets it; None
 /// when the session's cgroup is turned off. A program another one started
 /// and a package's share the limit without making a scope ([`wanted`]).
-pub fn session_memory_max(env: &dyn Fn(&str) -> Option<String>) -> Option<u64> {
-    (!turned_off(env)).then(|| limits(env).memory_max)
+fn session_memory_max(env: &dyn Fn(&str) -> Option<String>) -> Option<u64> {
+    (!turned_off(env)).then(|| memory_max(env))
+}
+
+/// The least `memory.max` from `root` down to the cgroup at `path`: the
+/// root's own is there in a container, whose path is `/`.
+fn tightest_memory_max(root: &std::path::Path, path: &str) -> Option<u64> {
+    let mut dir = root.to_path_buf();
+    let mut dirs = vec![dir.clone()];
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        dir.push(part);
+        dirs.push(dir.clone());
+    }
+    dirs.iter().filter_map(|d| std::fs::read_to_string(d.join("memory.max")).ok()?.trim().parse().ok()).min()
+}
+
+/// The machine's memory in bytes, from `/proc/meminfo`'s text.
+fn mem_total(meminfo: &str) -> Option<u64> {
+    let kb: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().strip_suffix(" kB")?.parse().ok())?;
+    kb.checked_mul(1024)
 }
 
 /// The name of the scope for the session whose first process is `pid`.
@@ -223,6 +256,28 @@ mod tests {
         assert_eq!(session_memory_max(&env_of(&[(crate::loader::inherit::PPID_ENV, "7"), (MEMORY_MAX_ENV, "16G")])), Some(16 << 30));
         assert_eq!(session_memory_max(&env_of(&[(crate::namespace::INSIDE_ENV, "1")])), Some(DEFAULT_MEMORY_MAX));
         assert_eq!(session_memory_max(&env_of(&[(CGROUP_ENV, "OFF"), (MEMORY_MAX_ENV, "16G")])), None);
+    }
+
+    /// What else bounds a program's memory: the tightest cgroup on its
+    /// path, a container's root included, and the machine's memory.
+    #[test]
+    fn the_tightest_cgroup_and_the_machine_bound_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |dir: &str, v: &str| {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+            std::fs::write(root.path().join(dir).join("memory.max"), v).unwrap();
+        };
+        let tightest = |path: &str| tightest_memory_max(root.path(), path);
+        assert_eq!((tightest("/"), tightest("/gone/away")), (None, None));
+        write("a", "4294967296\n");
+        write("a/b", "max\n");
+        write("a/c", "1073741824\n");
+        assert_eq!((tightest("/a/b"), tightest("/a/c"), tightest("/")), (Some(4 << 30), Some(1 << 30), None));
+        write("", "2147483648\n");
+        assert_eq!((tightest("/"), tightest("/a/b")), (Some(2 << 30), Some(2 << 30)), "a container's own limit");
+        assert_eq!(mem_total("MemTotal:       16384 kB\nMemFree: 1 kB\n"), Some(16 << 20));
+        assert_eq!((mem_total("MemFree: 1 kB\n"), mem_total("MemTotal: much kB\n")), (None, None));
+        assert!(memory_bound().is_some_and(|b| b > 0), "this machine tells");
     }
 
     #[test]

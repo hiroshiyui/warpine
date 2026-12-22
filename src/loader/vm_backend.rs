@@ -346,6 +346,25 @@ pub mod mock {
         }
     }
 
+    /// A VM backend that refuses more guest memory while `refuse` is set,
+    /// and keeps the (slot, base) of each request.
+    #[derive(Default)]
+    pub struct RefusingVmBackend {
+        pub refuse: std::sync::atomic::AtomicBool,
+        pub slots: std::sync::Mutex<Vec<(u32, u64)>>,
+    }
+
+    impl VmBackend for RefusingVmBackend {
+        fn register_guest_memory(&self, _: u64, _: u64, _: u64) -> Result<(), String> { Ok(()) }
+        fn register_guest_memory_slot(&self, slot: u32, base: u64, _: u64, _: u64) -> Result<(), String> {
+            self.slots.lock().unwrap().push((slot, base));
+            if self.refuse.load(Ordering::Relaxed) { Err("refused".into()) } else { Ok(()) }
+        }
+        fn create_vcpu(&self, _id: u64) -> Result<Box<dyn VcpuBackend>, String> {
+            Ok(Box::new(MockVcpu::new()))
+        }
+    }
+
     #[test]
     fn a_kick_interrupts_the_next_run_once() {
         let mut vcpu = MockVcpu::new();

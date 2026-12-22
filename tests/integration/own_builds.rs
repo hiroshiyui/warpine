@@ -958,8 +958,12 @@ fn we_program_uses_more_memory_than_the_first_frames() {
     const FRAMES: &str = "WARPINE_HIGH_MEMORY_FRAMES";
     const LIMIT: &str = "WARPINE_SESSION_MEMORY_MAX";
     assert_eq!((got, run(&[file]), run(&[file, (FRAMES, "2G")])), (3, 4, 2), "the default, the file's, the variable's");
-    assert_eq!((run(&[(FRAMES, "48G")]), run(&[(FRAMES, "48G"), (LIMIT, "64G")])), (5, 48),
-               "8 GB for a session leave 5 beside the program's other 3; a session with more");
+    assert_eq!(run(&[(FRAMES, "48G")]), 5, "8 GB for a session leave 5 beside the program's other 3");
+    // A session with more: as far as this machine and the cgroup the tests
+    // run in have it (12 GB and more in both of the suite's places).
+    let raised = run(&[(FRAMES, "48G"), (LIMIT, "64G")]);
+    assert!((6..=48).contains(&raised), "a session with more: {raised} GB");
+    assert_eq!(run(&[(FRAMES, "6G"), (LIMIT, "64G")]), 6, "what was asked for, where it fits");
     // A package, where the settings file is not seen: passed in.
     let (home, run_dir, pkg) = (dir.path().join("home"), dir.path().join("run"), dir.path().join("pkg"));
     for d in [home.join("warpine/drive_c"), run_dir.clone(), pkg.clone()] { std::fs::create_dir_all(d).unwrap(); }

@@ -1863,13 +1863,16 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     // The reservation area's size: the host's setting (ADR-0210).
     let area = settings::high_memory_area(std::env::var(settings::HIGH_MEMORY_AREA_ENV).ok().as_deref(), loader::constants::WE_EXT_AREA_DEFAULT);
     shared.ext_area.store(area, std::sync::atomic::Ordering::Release);
-    // How much memory may lie behind it: beside the process's other guest
-    // memory, within the session's limit (ADR-0210 addendum 2026-12-22).
-    let other = u64::from(loader::constants::GUEST_MEM_SIZE) + u64::from(loader::constants::WE_POOL_SIZE);
-    let room = cgroup::session_memory_max(&|name| std::env::var(name).ok()).map(|max| max.saturating_sub(other));
-    let frames = settings::high_memory_frames(std::env::var(settings::HIGH_MEMORY_FRAMES_ENV).ok().as_deref(),
-                                              loader::constants::WE_EXT_FRAMES_DEFAULT, room);
-    shared.ext_frames.store(frames, std::sync::atomic::Ordering::Release);
+    if we {
+        // How much memory may lie behind it: beside the process's other
+        // guest memory, within what the session and the machine have
+        // (ADR-0210 addendum 2026-12-22).
+        let other = u64::from(loader::constants::GUEST_MEM_SIZE) + u64::from(loader::constants::WE_POOL_SIZE);
+        let room = cgroup::memory_bound().map(|max| max.saturating_sub(other));
+        let frames = settings::high_memory_frames(std::env::var(settings::HIGH_MEMORY_FRAMES_ENV).ok().as_deref(),
+                                                  loader::constants::WE_EXT_FRAMES_DEFAULT, room);
+        shared.ext_frames.store(frames, std::sync::atomic::Ordering::Release);
+    }
     if we && !loader.enable_we_high_memory(high) {
         log::warn!("no high memory for this WE program: DosAllocMem(OBJ_ANY) allocates below 4 GB");
     }
