@@ -366,16 +366,22 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                                                      |buffer, place, p| l.dos_query_fs_attach(p[0], value(a[1]), value(a[2]), buffer, place)) },
     // DosTransactNPipe(hpipe, pOutbuf (sent), cbOut, pInbuf (received), cbIn, pcbRead).
     WeNative { module: "DOSCALLS", name: "DosTransactNPipe",
-               handler: |l, _v, _i, a| through(l, &[(a[1], read(value(a[2]))), (a[3], written(value(a[4]))), (a[5], PLACE)],
-                                              |p| l.dos_transact_npipe(value(a[0]), p[0], value(a[2]), p[1], value(a[4]), p[2])) },
+               handler: |l, _v, _i, a| {
+                   let at = GuestPtr::wide;
+                   ApiResult::Normal(l.dos_transact_npipe_at(value(a[0]), at(a[1]), value(a[2]), at(a[3]), value(a[4]), at(a[5])))
+               } },
     // DosCallNPipe(pszName, pInbuf (sent), cbIn, pOutbuf (received), cbOut, pcbActual, msec).
     WeNative { module: "DOSCALLS", name: "DosCallNPipe",
-               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], read(value(a[2]))), (a[3], written(value(a[4]))), (a[5], PLACE)],
-                                              |p| l.dos_call_npipe(p[0], p[1], value(a[2]), p[2], value(a[4]), p[3], value(a[6]))) },
+               handler: |l, _v, _i, a| {
+                   let at = GuestPtr::wide;
+                   ApiResult::Normal(l.dos_call_npipe_at(at(a[0]), at(a[1]), value(a[2]), at(a[3]), value(a[4]), at(a[5]), value(a[6])))
+               } },
     // DosPeekNPipe(hpipe, pBuf, cbBuf, pcbActual, pAvail (AVAILDATA, two USHORTs), pState).
     WeNative { module: "DOSCALLS", name: "DosPeekNPipe",
-               handler: |l, _v, _i, a| through(l, &[(a[1], written(value(a[2]))), (a[3], PLACE), (a[4], PLACE), (a[5], PLACE)],
-                                              |p| l.dos_peek_npipe(value(a[0]), p[0], value(a[2]), p[1], p[2], p[3])) },
+               handler: |l, _v, _i, a| {
+                   let at = GuestPtr::wide;
+                   ApiResult::Normal(l.dos_peek_npipe_at(value(a[0]), at(a[1]), value(a[2]), at(a[3]), at(a[4]), at(a[5])))
+               } },
     // Stage 3a (round nineteen): DOSCALLS' files and paths, and its other
     // calls that refused memory in the area or took it in part.
     // DosOpen(pszFileName, phf, pulAction, cbFile, ulAttribute, fsOpenFlags, fsOpenMode, peaop2).

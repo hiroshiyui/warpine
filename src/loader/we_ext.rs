@@ -760,6 +760,29 @@ impl super::Loader {
         Ok(Some(pcb))
     }
 
+    /// Whether handle `hf` is a regular file, which may be read and written
+    /// a chunk at a time. A pipe, a stream (a FIFO or a device,
+    /// `stream_file`) and the console may not: a wait after the first
+    /// chunk that a signal ends has the whole call made again, the chunks
+    /// before it with it (round forty-two).
+    fn chunked(&self, hf: u32) -> bool {
+        self.handle_target(hf) == Some(super::doscalls::HandleTarget::File)
+            && self.shared.drive_mgr.lock_or_recover().io_target(hf).is_ok_and(|t| t.stream_file().is_none())
+    }
+
+    /// The bytes of a `len`-byte write to `hf` handed over at a time: a
+    /// regular file's by chunks, any other's whole, as the 32-bit call
+    /// does; of a message no pipe takes (`MAX_MESSAGE`), enough to have it
+    /// refused.
+    fn write_piece(&self, hf: u32, len: u32) -> u32 {
+        const TOO_LONG: u32 = super::npipe::MAX_MESSAGE as u32 + 1;
+        if self.chunked(hf) { return IO_CHUNK; }
+        match self.np_end(hf) {
+            Some((end, _)) if end.spec().message_type() => len.min(TOO_LONG),
+            _ => len,
+        }
+    }
+
     /// How a chunked read or write ends: a failed chunk after others
     /// counts what those moved (the data is in place) as done, else its
     /// error; the count goes to its place.
@@ -780,7 +803,7 @@ impl super::Loader {
     pub(crate) fn ext_read(&self, hf: u32, off: u64, len: u32, pcb: GuestPtr) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
-        let file = self.handle_target(hf) == Some(super::doscalls::HandleTarget::File);
+        let file = self.chunked(hf);
         let chunk = len.clamp(1, IO_CHUNK);
         // The chunk, and after it the count's place.
         let Some(scratch) = self.alloc_for_warpine(chunk + 4) else { return ERROR_NOT_ENOUGH_MEMORY };
@@ -805,14 +828,16 @@ impl super::Loader {
     /// `DosWrite(hf, buf, len, pcb)` from a buffer past 4 GB at offset
     /// `off`: read at 64 bits a chunk at a time and written to the handle
     /// (`write_handle`, as the 32-bit call does), on while each chunk is
-    /// taken whole.
+    /// taken whole; what is no regular file gets it in one piece
+    /// (`write_piece`).
     pub(crate) fn ext_write(&self, hf: u32, off: u64, len: u32, pcb: GuestPtr) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
+        let piece = self.write_piece(hf, len);
         let mut done = 0u32;
         let mut rc = NO_ERROR;
         loop {
-            let want = (len - done).min(IO_CHUNK);
+            let want = (len - done).min(piece);
             let Some(data) = self.ext_read_bytes(off + u64::from(done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
             match self.write_handle(hf, &data) {
                 Ok(n) => {
@@ -1486,7 +1511,7 @@ mod tests {
     }
 
     /// `DosWrite` from memory past 4 GB into a pipe and `DosRead` back into
-    /// another block there, past one chunk (the write in two, the read as a
+    /// another block there, past one chunk (the write whole, the read as a
     /// pipe gives it, one chunk a call), the counts in places past 4 GB
     /// too; a buffer running past the region's end refused.
     #[test]
@@ -1518,6 +1543,10 @@ mod tests {
         });
         assert_eq!(writer, NO_ERROR);
         assert_eq!(read_u32(&l, dof + u64::from(len) + 4), Some(len), "the write's count, whole");
+        // Only a regular file goes by chunks: what waits is made again
+        // whole when a signal ends it, and would send its first twice.
+        assert!(!l.chunked(hw) && !l.chunked(1));
+        assert_eq!((l.write_piece(hw, 3 * IO_CHUNK), l.write_piece(1, 3 * IO_CHUNK)), (3 * IO_CHUNK, 3 * IO_CHUNK));
         assert_eq!(l.ext_read(hr, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER, "past the region's end");
         assert_eq!(l.ext_write(hw, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_read(hr, dof, 0x10, GuestPtr::wide(0x8000_0000_0000)), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");

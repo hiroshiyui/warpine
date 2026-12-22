@@ -907,6 +907,8 @@ fn gui_we_program_is_called_by_the_users_input() {
 /// with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
 #[test]
 fn we_program_holds_a_memory_object_of_more_than_4_gb() {
+    /// The checks of its "buffers" run.
+    const BUFFER_CHECKS: usize = 6;
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
     for compiler in ["gcc", "clang"] {
@@ -924,6 +926,10 @@ fn we_program_holds_a_memory_object_of_more_than_4_gb() {
             continue;
         }
         assert!(!out.contains("FAIL") && out.contains("we_big_test: done 32/32"), "{compiler} (exit {code:?}):\n{out}");
+        // Calls given more than 1 MB of the area at once (round forty-two).
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["buffers"], 60, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("we_big_test: buffers, all ok") && out.matches(": ok").count() == BUFFER_CHECKS && code == 0,
+                "{compiler} (exit {code}):\n{out}");
     }
 }
 

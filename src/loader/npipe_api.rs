@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use log::debug;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::managers::{PipeHandle, PipeObject};
 use super::mutex_ext::MutexExt;
 use super::npipe::{self, BlockedGuard, ClientEnd, EndMode, PipeSpec, ReadOut, ServerInstance};
@@ -169,10 +170,11 @@ impl super::Loader {
     }
 
     /// `DosRead` on a named-pipe end: `ERROR_MORE_DATA` with the first part
-    /// of a message that did not fit.
-    pub(crate) fn np_read(&self, end: &NpEnd, fh_state: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
+    /// of a message that did not fit. The buffer is read into where the
+    /// program has it, at either width.
+    pub(crate) fn np_read(&self, end: &NpEnd, fh_state: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
+        if !self.place_ok_at(actual, 4) { return ERROR_INVALID_PARAMETER; }
         if !end.may_read(fh_state & 0x7) {
             return ERROR_ACCESS_DENIED;
         }
@@ -183,20 +185,20 @@ impl super::Loader {
         let mode = end.mode();
         let message = mode.read_message && end.spec().message_type();
         let _blocked = BlockedGuard::new(end.blocked());
-        let len = len.min(NP_MAX_READ) as usize;
+        let len = len.min(NP_MAX_READ);
         // The buffer first: a read into one the program may not write must
         // not take the data (code review 2026-12-04, as for anonymous pipes).
-        if len > 0 && self.guest_slice_mut(buf_ptr, len).is_none() { return ERROR_INVALID_PARAMETER; }
-        match conn.read(len, message, mode.nowait, &|| self.stop_or_restart()) {
+        if len > 0 && !self.room_ok_at(buf, len) { return ERROR_INVALID_PARAMETER; }
+        match conn.read(len as usize, message, mode.nowait, &|| self.stop_or_restart()) {
             Ok(ReadOut { data, more }) => {
-                if self.guest_write_bytes(buf_ptr, &data).is_none() {
+                if !data.is_empty() && self.write_bytes_at(buf, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, data.len() as u32); }
+                self.write_out_at::<u32>(actual, data.len() as u32);
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
             Err(e) => {
-                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
+                self.write_out_at::<u32>(actual, 0);
                 e
             }
         }
@@ -366,8 +368,14 @@ impl super::Loader {
     /// DosPeekNPipe (ordinal 244): look at the data and state without
     /// taking anything; never blocks.
     pub fn dos_peek_npipe(&self, h: u32, buf: u32, cb: u32, pcb_actual: u32, p_avail: u32, p_state: u32) -> u32 {
+        let at = GuestPtr::narrow;
+        self.dos_peek_npipe_at(h, at(buf), cb, at(pcb_actual), at(p_avail), at(p_state))
+    }
+
+    /// [`Self::dos_peek_npipe`] with its pointers at the program's width.
+    pub(crate) fn dos_peek_npipe_at(&self, h: u32, buf: GuestPtr, cb: u32, actual: GuestPtr, avail: GuestPtr, p_state: GuestPtr) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if (pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4)) || (p_avail != 0 && !self.guest_output_ok(p_avail, 4)) || (p_state != 0 && !self.guest_output_ok(p_state, 4)) { return ERROR_INVALID_PARAMETER; }
+        if ![actual, avail, p_state].iter().all(|&p| self.place_ok_at(p, 4)) { return ERROR_INVALID_PARAMETER; }
         let Some((end, _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         let state = end.state();
         let (data, bytes, current) = match end.conn() {
@@ -381,16 +389,13 @@ impl super::Loader {
             // Not connected: no data, the state says why (unverified).
             Err(_) => (Vec::new(), 0, 0),
         };
-        if !data.is_empty() && self.guest_write_bytes(buf, &data).is_none() {
+        if !data.is_empty() && self.write_bytes_at(buf, &data).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, data.len() as u32); }
-        if p_avail != 0 {
-            // AVAILDATA: cbpipe, cbmessage (USHORTs).
-            self.write_out::<u16>(p_avail, bytes.min(0xFFFF) as u16);
-            self.write_out::<u16>(p_avail.wrapping_add(2), current.min(0xFFFF) as u16);
-        }
-        if p_state != 0 { self.write_out::<u32>(p_state, state); }
+        self.write_out_at::<u32>(actual, data.len() as u32);
+        // AVAILDATA: cbpipe, cbmessage (USHORTs).
+        self.write_out_at::<u32>(avail, bytes.min(0xFFFF) as u32 | (current.min(0xFFFF) as u32) << 16);
+        self.write_out_at::<u32>(p_state, state);
         NO_ERROR
     }
 
@@ -404,7 +409,7 @@ impl super::Loader {
         if pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4) { return ERROR_INVALID_PARAMETER; }
         let Some((end, fh_state)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         if !end.spec().message_type() {
-            return self.np_read(&end, fh_state, buf, cb, pcb_actual);
+            return self.np_read(&end, fh_state, GuestPtr::narrow(buf), cb, GuestPtr::narrow(pcb_actual));
         }
         if !end.may_read(fh_state & 0x7) {
             return ERROR_ACCESS_DENIED;
@@ -467,10 +472,10 @@ impl super::Loader {
     /// Write a message and read the reply on a duplex message pipe in
     /// message-read mode (DosTransactNPipe / DosCallNPipe).
     #[allow(clippy::too_many_arguments)]
-    fn np_transact(&self, end: &NpEnd, fh_state: u32, out: u32, cb_out: u32,
-                   inb: u32, cb_in: u32, pcb_read: u32) -> u32 {
+    fn np_transact(&self, end: &NpEnd, fh_state: u32, out: GuestPtr, cb_out: u32,
+                   inb: GuestPtr, cb_in: u32, pcb_read: GuestPtr) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if pcb_read != 0 && !self.guest_output_ok(pcb_read, 4) { return ERROR_INVALID_PARAMETER; }
+        if !self.place_ok_at(pcb_read, 4) { return ERROR_INVALID_PARAMETER; }
         let spec = end.spec();
         if spec.access() != NP_ACCESS_DUPLEX || !spec.message_type() || !end.mode().read_message {
             return ERROR_BAD_FORMAT;
@@ -483,12 +488,12 @@ impl super::Loader {
             // "fails if the pipe still has unread data" (error unverified).
             return ERROR_PIPE_BUSY;
         }
-        let Some(msg) = self.guest_read_bytes(out, cb_out.min(npipe::MAX_MESSAGE as u32 + 1) as usize) else {
+        let Some(msg) = self.read_bytes_at(out, cb_out.min(npipe::MAX_MESSAGE as u32 + 1) as usize) else {
             return ERROR_INVALID_PARAMETER;
         };
         // The reply's buffer is checked before the message goes out.
-        let reply_len = cb_in.min(NP_MAX_READ) as usize;
-        if reply_len > 0 && self.guest_slice_mut(inb, reply_len).is_none() { return ERROR_INVALID_PARAMETER; }
+        let reply_len = cb_in.min(NP_MAX_READ);
+        if reply_len > 0 && !self.room_ok_at(inb, reply_len) { return ERROR_INVALID_PARAMETER; }
         let _blocked = BlockedGuard::new(end.blocked());
         // Non-blocking mode has no effect on a transaction.
         if let Err(e) = conn.write(&msg, true, false, &|| self.np_stop(), &|fresh| self.np_interrupt(fresh)) {
@@ -497,12 +502,12 @@ impl super::Loader {
         // The message is out, so the transaction cannot be made again: an
         // interrupted wait for the reply fails with ERROR_INTERRUPT
         // (unverified; ADR-0093).
-        match conn.read(reply_len, true, false, &|| self.np_stop() || self.interrupted()) {
+        match conn.read(reply_len as usize, true, false, &|| self.np_stop() || self.interrupted()) {
             Ok(ReadOut { data, more }) => {
-                if self.guest_write_bytes(inb, &data).is_none() {
+                if !data.is_empty() && self.write_bytes_at(inb, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if pcb_read != 0 { self.write_out::<u32>(pcb_read, data.len() as u32); }
+                self.write_out_at::<u32>(pcb_read, data.len() as u32);
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
             Err(e) => e,
@@ -511,6 +516,12 @@ impl super::Loader {
 
     /// DosTransactNPipe (ordinal 252).
     pub fn dos_transact_npipe(&self, h: u32, out: u32, cb_out: u32, inb: u32, cb_in: u32, pcb_read: u32) -> u32 {
+        let at = GuestPtr::narrow;
+        self.dos_transact_npipe_at(h, at(out), cb_out, at(inb), cb_in, at(pcb_read))
+    }
+
+    /// [`Self::dos_transact_npipe`] with its pointers at the program's width.
+    pub(crate) fn dos_transact_npipe_at(&self, h: u32, out: GuestPtr, cb_out: u32, inb: GuestPtr, cb_in: u32, pcb_read: GuestPtr) -> u32 {
         let Some((end, fh_state)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         self.np_transact(&end, fh_state, out, cb_out, inb, cb_in, pcb_read)
     }
@@ -522,7 +533,15 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_call_npipe(&self, psz_name: u32, inb: u32, cb_in: u32, out: u32, cb_out: u32,
                           pcb_actual: u32, msec: u32) -> u32 {
-        let name = self.read_guest_string(psz_name);
+        let at = GuestPtr::narrow;
+        self.dos_call_npipe_at(at(psz_name), at(inb), cb_in, at(out), cb_out, at(pcb_actual), msec)
+    }
+
+    /// [`Self::dos_call_npipe`] with its pointers at the program's width.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dos_call_npipe_at(&self, psz_name: GuestPtr, inb: GuestPtr, cb_in: u32, out: GuestPtr, cb_out: u32,
+                                    pcb_actual: GuestPtr, msec: u32) -> u32 {
+        let name = self.string_at(psz_name);
         debug!("  DosCallNPipe('{}', cbIn={}, cbOut={}, msec={})", name, cb_in, cb_out, msec);
         if !npipe::is_pipe_name(&name) {
             return ERROR_FILE_NOT_FOUND;
@@ -825,6 +844,90 @@ mod tests {
         assert_eq!(write(&l, hs, b"x"), ERROR_BROKEN_PIPE);
         assert_eq!(l.dos_connect_npipe(hs), ERROR_BROKEN_PIPE);
         assert_eq!(l.dos_close(hs), NO_ERROR);
+    }
+
+    /// A WE program's buffers in the reservation area (round forty-two):
+    /// messages as long as a pipe takes and rooms past 1 MB, read and
+    /// written where they are. A message longer than its reader's room
+    /// gives its first part, one a pipe does not take sends nothing, and
+    /// a room that is not all the program's takes no message.
+    #[test]
+    fn pipes_reach_buffers_in_the_area() {
+        use super::super::constants::{PAG_COMMIT, PAG_READ, PAG_WRITE};
+        const MESSAGE: u32 = npipe::MAX_MESSAGE as u32;
+        const ROOM: u32 = 2 * MESSAGE;
+        let (l, _d) = loader();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let l = Arc::new(l);
+        let area = |len: u32| {
+            let mut at = 0u64;
+            assert_eq!(l.ext_alloc_mem(u64::from(len), PAG_COMMIT | PAG_READ | PAG_WRITE, |va| { at = va; true }), NO_ERROR);
+            at
+        };
+        let (question, answer, places) = (area(ROOM), area(ROOM), area(0x1000));
+        let wide = GuestPtr::wide;
+        let count = || l.read_at::<u32>(wide(places)).unwrap();
+        let bytes = |at: u64, n: u32| l.read_bytes_at(wide(at), n as usize).unwrap();
+        let long: Vec<u8> = (0..MESSAGE).map(|i| (i % 251) as u8).collect();
+        l.write_bytes_at(wide(question), &long).unwrap();
+
+        let hs = create(&l, "\\PIPE\\AREA", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1).unwrap();
+        let hc = connect(&l, hs, "\\PIPE\\AREA", OPEN_ACCESS_READWRITE);
+        assert_eq!(l.dos_set_nph_state(hc, NP_READMODE_MESSAGE), NO_ERROR);
+
+        // The longest message there and back, into rooms of twice as much.
+        let srv = {
+            let (l, long) = (l.clone(), long.clone());
+            std::thread::spawn(move || {
+                let end = l.np_end(hs).unwrap().0;
+                let got = end.conn().unwrap().read(ROOM as usize, true, false, &|| false).unwrap().data;
+                assert!(got == long, "{} bytes asked", got.len());
+                let turned: Vec<u8> = got.iter().rev().copied().collect();
+                l.np_write(&end, OPEN_ACCESS_READWRITE, &turned)
+            })
+        };
+        assert_eq!(l.dos_transact_npipe_at(hc, wide(question), MESSAGE, wide(answer), ROOM, wide(places)), NO_ERROR);
+        assert_eq!(srv.join().unwrap(), Ok(MESSAGE));
+        assert_eq!(count(), MESSAGE);
+        assert!(bytes(answer, MESSAGE).iter().eq(long.iter().rev()));
+
+        // DosWrite of it, peeked at whole, read in two parts.
+        let writer = { let l = l.clone(); std::thread::spawn(move || l.dos_write_at(hc, wide(question), MESSAGE, wide(places + 8))) };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert_eq!(l.dos_peek_npipe_at(hs, wide(answer), ROOM, wide(places), wide(places + 12), wide(places + 16)), NO_ERROR);
+            if count() == MESSAGE { break; }
+            assert!(Instant::now() < deadline, "peeked {}", count());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(bytes(answer, MESSAGE) == long);
+        assert_eq!(l.read_at::<u32>(wide(places + 16)), Some(NP_STATE_CONNECTED));
+        assert_eq!(writer.join().unwrap(), NO_ERROR);
+        assert_eq!(l.dos_read_at(hs, wide(answer), 100, wide(places)), ERROR_MORE_DATA);
+        assert_eq!((count(), bytes(answer, 100)), (100, long[..100].to_vec()), "the first part of a longer message");
+        assert_eq!(l.dos_read_at(hs, wide(answer), ROOM, wide(places)), NO_ERROR);
+        assert_eq!(count(), MESSAGE - 100);
+        assert!(bytes(answer, MESSAGE - 100) == long[100..]);
+
+        // A byte more than a message holds is refused, not sent as two.
+        assert_eq!(l.dos_write_at(hc, wide(question), MESSAGE + 1, wide(places)), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_transact_npipe_at(hc, wide(question), MESSAGE + 1, wide(answer), 16, wide(places)), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.dos_peek_npipe_at(hs, wide(answer), 16, wide(places), wide(0), wide(0)), NO_ERROR);
+        assert_eq!(count(), 0, "nothing was sent");
+
+        // A room running past the block's end takes nothing.
+        l.write_bytes_at(wide(question), b"kept").unwrap();
+        assert_eq!(l.dos_write_at(hc, wide(question), 4, wide(0)), NO_ERROR);
+        for room in [wide(places + 0x800), wide(0x7000_0000_0000)] {
+            assert_eq!(l.dos_read_at(hs, room, 0x1000, wide(places)), ERROR_INVALID_PARAMETER);
+        }
+        assert_eq!(l.dos_read_at(hs, wide(answer), ROOM, wide(places)), NO_ERROR);
+        assert_eq!((count(), bytes(answer, 4)), (4, b"kept".to_vec()));
+        // DosCallNPipe's name and rooms there too; no such pipe.
+        l.write_bytes_at(wide(places + 0x100), b"\\PIPE\\NOBODY\0").unwrap();
+        assert_eq!(l.dos_call_npipe_at(wide(places + 0x100), wide(question), 4, wide(answer), ROOM, wide(places), 1), ERROR_FILE_NOT_FOUND);
+        for h in [hc, hs] { assert_eq!(l.dos_close(h), NO_ERROR); }
     }
 
     /// Byte pipes: data flows as a stream; access directions are enforced;

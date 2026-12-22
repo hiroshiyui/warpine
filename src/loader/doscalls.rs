@@ -328,8 +328,11 @@ impl super::Loader {
     /// buffer that is not the program's memory to write (checked as far
     /// as a read goes, without backing its pages) is `NO_MEMORY` to the
     /// handler, which fails it after the checks it makes first, as for a
-    /// 32-bit program (ADR-0213 addendum, one refusal rule).
+    /// 32-bit program (ADR-0213 addendum, one refusal rule). A named
+    /// pipe's end reads into the buffer itself: the first part of a longer
+    /// message comes with `ERROR_MORE_DATA`, and must reach the program.
     pub(crate) fn dos_read_at(&self, hf: u32, buf: GuestPtr, len: u32, actual: GuestPtr) -> u32 {
+        if let Some((end, fh_state)) = self.np_end(hf) { return self.np_read(&end, fh_state, buf, len, actual); }
         let low = match self.ext_of(buf) {
             // One length for the check and the read: what a read takes,
             // as for a 32-bit program (review of round seventeen).
@@ -373,7 +376,7 @@ impl super::Loader {
             // A pipe: the read may block, so it runs without the table's
             // lock (another thread may write the other end meanwhile).
             if let Some((end, fh_state)) = self.np_end(hf) {
-                return self.np_read(&end, fh_state, buf_ptr, len, actual_ptr);
+                return self.np_read(&end, fh_state, GuestPtr::narrow(buf_ptr), len, GuestPtr::narrow(actual_ptr));
             }
             let Some(file) = self.shared.handle_mgr.lock_or_recover().host_file(hf) else {
                 return ERROR_INVALID_HANDLE;

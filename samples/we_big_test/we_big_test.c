@@ -17,6 +17,8 @@
  *     DosAllocMem has; everything freed with DosFreeMem.
  * Run with "commit" or "touch": more memory behind the area, as the host's
  * setting allows (round thirty-nine; see run_commit and run_touch).
+ * Run with "buffers": calls given more than 1 MB of the area at once, read
+ * and written where it lies (round forty-two; see run_buffers).
  * Without memory past 4 GB (the host gave none) it prints "skipped".
  * Each check prints an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_DOS
@@ -140,6 +142,100 @@ static int run_touch(void)
     return passed == total ? 0 : 1;
 }
 
+/* Run with "buffers": each buffer lies in the area (WRP_OBJ_AREA). A copy
+ * below 4 GB held 1 MB at most, so a longer one failed the call. */
+#define MB       0x100000UL
+#define PIPE     "\\PIPE\\WEBIG"
+
+static char *area(ULONG cb)
+{
+    PVOID p = NULL;
+    return DosAllocMem(&p, cb, PAG_COMMIT | RW | WRP_OBJ_AREA) == NO_ERROR ? p : NULL;
+}
+
+/* Bytes that repeat at no power of two, from a seed. */
+static void fill(char *p, ULONG cb, ULONG seed)
+{
+    ULONG i;
+    for (i = 0; i < cb; i++) p[i] = (char)((i + seed) % 251);
+}
+
+static int filled(const char *p, ULONG cb, ULONG seed)
+{
+    ULONG i;
+    for (i = 0; i < cb; i++) if (p[i] != (char)((i + seed) % 251)) return 0;
+    return 1;
+}
+
+struct server { HPIPE pipe; char *room; int ok; };
+
+/* The pipe's other end: takes one message of 1 MB into a room of 2 MB and
+ * answers it, then sends one more. */
+static VOID APIENTRY serve(ULONG_PTR arg)
+{
+    struct server *s = (struct server *)arg;
+    ULONG n = 0;
+    s->ok = DosConnectNPipe(s->pipe) == NO_ERROR
+        && DosRead(s->pipe, s->room, 2 * MB, &n) == NO_ERROR && n == MB && filled(s->room, MB, 1);
+    fill(s->room, MB, 2);
+    s->ok = DosWrite(s->pipe, s->room, MB, &n) == NO_ERROR && n == MB && s->ok;
+    fill(s->room, MB, 3);
+    s->ok = DosWrite(s->pipe, s->room, MB, &n) == NO_ERROR && n == MB && s->ok;
+}
+
+static void buffers_pipe(void)
+{
+    struct server s = { 0, area(2 * MB), 0 };
+    char *ask = area(2 * MB), *room = area(2 * MB);
+    HFILE hf = 0;
+    ULONG n = 0, action, state = 0;
+    AVAILDATA avail;
+    TID tid = 0;
+    APIRET rc = DosCreateNPipe(PIPE, &s.pipe, NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1, 65536, 65536, 0);
+    if (rc != NO_ERROR || !s.room || !ask || !room || DosCreateThread(&tid, serve, (ULONG_PTR)&s, 0, 65536) != NO_ERROR) {
+        check("a message pipe and its buffers", 0);
+        return;
+    }
+    do {
+        rc = DosOpen(PIPE, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
+        if (rc == ERROR_PIPE_BUSY) DosSleep(5);
+    } while (rc == ERROR_PIPE_BUSY);
+    DosSetNPHState(hf, NP_READMODE_MESSAGE);
+    fill(ask, 2 * MB, 1);
+    rc = DosTransactNPipe(hf, ask, MB, room, 2 * MB, &n);
+    check("DosTransactNPipe of 1 MB each way, a room of 2 MB for the answer", rc == NO_ERROR && n == MB && filled(room, MB, 2));
+    do {
+        rc = DosPeekNPipe(hf, room, 2 * MB, &n, &avail, &state);
+        if (rc == NO_ERROR && n < MB) DosSleep(5);
+    } while (rc == NO_ERROR && n < MB);
+    check("DosPeekNPipe into a room of 2 MB", rc == NO_ERROR && n == MB && filled(room, MB, 3) && state == NP_STATE_CONNECTED);
+    memset(room, 0, MB);
+    rc = DosRead(hf, room, 1000, &n);
+    check("DosRead of a message's first part: ERROR_MORE_DATA, the part given", rc == ERROR_MORE_DATA && n == 1000 && filled(room, 1000, 3) && room[1000] == 0);
+    rc = DosRead(hf, room, 2 * MB, &n);
+    check("... and the rest", rc == NO_ERROR && n == MB - 1000 && filled(room, MB - 1000, 3 + 1000));
+    DosWaitThread(&tid, DCWW_WAIT);
+    check("the other end's DosRead and DosWrite", s.ok);
+    check("a message over 1 MB, which no pipe takes, refused whole",
+          DosWrite(hf, ask, MB + 1, &n) == ERROR_INVALID_PARAMETER
+          && DosPeekNPipe(s.pipe, room, 16, &n, &avail, &state) == NO_ERROR && n == 0);
+    DosClose(hf);
+    DosClose(s.pipe);
+    DosFreeMem(s.room);
+    DosFreeMem(ask);
+    DosFreeMem(room);
+}
+
+static int run_buffers(void)
+{
+    char *probe = area(PAGE);
+    if (!probe) { say("we_big_test: skipped: no memory past 4 GB\n"); return 0; }
+    DosFreeMem(probe);
+    buffers_pipe();
+    say(passed == total ? "we_big_test: buffers, all ok\n" : "we_big_test: buffers, some failed\n");
+    return passed == total ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     char *big, *second, *small, *p;
@@ -149,6 +245,7 @@ int main(int argc, char **argv)
 
     if (argc > 1 && strcmp(argv[1], "commit") == 0) return run_commit();
     if (argc > 1 && strcmp(argv[1], "touch") == 0) return run_touch();
+    if (argc > 1 && strcmp(argv[1], "buffers") == 0) return run_buffers();
     check("a ULONGLONG is 8 bytes, a ULONG 4", sizeof(ULONGLONG) == 8 && sizeof(ULONG) == 4);
     rc = alloc(PAGE, RW | WRP_OBJ_AREA, &small, &given);
     if (rc == ERROR_NOT_ENOUGH_MEMORY) {

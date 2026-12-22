@@ -202,6 +202,32 @@ impl super::Loader {
         }
     }
 
+    /// Whether `len` bytes at `p` are memory the program may write, as
+    /// [`Self::output_ok_at`] says, without backing a page of the area for
+    /// it: for a buffer whose length is the room the program gives, of
+    /// which the call may fill little (a pipe's read of up to 64 MB).
+    pub(crate) fn room_ok_at(&self, p: GuestPtr, len: u32) -> bool {
+        match (self.ext_of(p), self.low_of(p)) {
+            (Some(off), _) => self.ext_reachable(off, len, true),
+            (None, Some(low)) => self.guest_slice_mut(low, len as usize).is_some(),
+            (None, None) => false,
+        }
+    }
+
+    /// Whether an output the call may leave out (NULL) can be written.
+    pub(crate) fn place_ok_at(&self, p: GuestPtr, len: usize) -> bool {
+        p.is_null() || self.output_ok_at(p, len)
+    }
+
+    /// Write an output the call checked with [`Self::place_ok_at`] before
+    /// it changed anything, unless it is NULL (`write_out`'s rule: a page
+    /// taken away since is logged, as what the call did stands).
+    pub(crate) fn write_out_at<T: GuestValue>(&self, p: GuestPtr, v: T) {
+        if !p.is_null() && self.write_at::<T>(p, v).is_none() {
+            log::warn!("an output at {p:x?} checked first was taken away before the call wrote it");
+        }
+    }
+
     /// `p` as an address below 4 GB, for code that takes one: a narrow
     /// pointer as it is, a wide one below 4 GB or in the pool's window
     /// lowered (`we_lower`); None for one in the reservation area or no
