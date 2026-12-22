@@ -1323,9 +1323,10 @@ fn ctrl_c_at_a_terminal_leaves_the_shell_running() {
     std::fs::copy(sample_path(TOOL), drive_c.join("TOOL.EXE")).unwrap();
     std::fs::write(drive_c.join("ASK.CMD"), "@echo off\r\npause\r\necho answered\r\npause\r\necho not reached\r\n").unwrap();
     // `timeout` outside the terminal: in it, it would hand each Ctrl+C on to
-    // the shell, which the terminal has sent it already.
+    // the shell, which the terminal has sent it already. `exec`, as the
+    // `sh` of `script` may stay and take the Ctrl+C too.
     let mut child = Command::new("timeout")
-        .args(["60", "script", "-qec", &format!("{} CMD.EXE", warpine()), "/dev/null"])
+        .args(["60", "script", "-qec", &format!("exec {} CMD.EXE", warpine()), "/dev/null"])
         .envs(PINNED_ENV.iter().copied())
         .env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
@@ -1376,7 +1377,8 @@ fn ctrl_c_at_a_terminal_leaves_the_shell_running() {
     wait("still here"); // the shell's answer
     send(b"exit\n");
     drop(keys);
-    assert!(child.wait().unwrap().success());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}: {text}");
     assert!(!text.contains("not reached"), "{text}");
 }
 
@@ -2242,8 +2244,10 @@ fn a_terminal_gives_and_takes_plain_streams() {
     let drive_c = dir.path().join("warpine/drive_c");
     std::fs::create_dir_all(&drive_c).unwrap();
     std::fs::copy(sample_path(TOOL), drive_c.join("TOOL.EXE")).unwrap();
+    // `exec`: under an `sh` that stays, `timeout` is a background process
+    // group of the terminal, which may not read it.
     let mut child = Command::new("script")
-        .args(["-qec", &format!("timeout 40 {} CMD.EXE", warpine()), "/dev/null"])
+        .args(["-qec", &format!("exec timeout 40 {} CMD.EXE", warpine()), "/dev/null"])
         .envs(PINNED_ENV.iter().copied())
         .env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
