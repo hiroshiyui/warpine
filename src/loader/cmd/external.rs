@@ -326,20 +326,31 @@ impl CmdShell {
     /// output's file or pipe (`pipe`, when it feeds the next command) for
     /// `2>&1` (the shell's own standard error when the output is the
     /// screen), else the shell's own.
-    fn child_stderr(&self, pipe: Option<&std::io::PipeWriter>) -> std::process::Stdio {
+    fn set_child_stderr(&self, cmd: &mut std::process::Command, pipe: Option<&std::io::PipeWriter>) {
         use std::process::Stdio;
-        let file = |f: &std::fs::File| f.try_clone().map_or_else(|_| Stdio::inherit(), Stdio::from);
-        match &*self.error_sink.borrow() {
+        // A file or a pipe takes the program's own codepage, as the shell's
+        // standard error does when a parent gave it one.
+        let mut in_codepage = crate::text_screen::in_codepage(2);
+        let mut file = |f: &std::fs::File| f.try_clone().map_or_else(|_| Stdio::inherit(), |f| {
+            in_codepage = true;
+            Stdio::from(f)
+        });
+        let stderr = match &*self.error_sink.borrow() {
             ErrorSink::Screen => Stdio::inherit(),
             ErrorSink::File(f) => file(f),
             ErrorSink::Discard => Stdio::null(),
-            ErrorSink::Output if let Some(w) = pipe => w.try_clone().map_or_else(|_| Stdio::inherit(), Stdio::from),
+            ErrorSink::Output if let Some(w) = pipe => w.try_clone().map_or_else(|_| Stdio::inherit(), |w| {
+                in_codepage = true;
+                Stdio::from(w)
+            }),
             ErrorSink::Output => match &*self.output_sink.borrow() {
                 OutputSink::File(f) => file(f),
                 OutputSink::Discard => Stdio::null(),
                 _ => Stdio::inherit(),
             },
-        }
+        };
+        cmd.stderr(stderr);
+        if in_codepage { crate::text_screen::errors_in_codepage(cmd); }
     }
 
     /// Spawn `warpine <prog_path> [args...]` as a child process and relay its
@@ -374,7 +385,8 @@ impl CmdShell {
             },
             None => std::process::Stdio::piped(),
         };
-        cmd.stdout(stdout).stderr(self.child_stderr(pipe.as_ref().map(|(_, w)| w)));
+        cmd.stdout(stdout);
+        self.set_child_stderr(&mut cmd, pipe.as_ref().map(|(_, w)| w));
         let (pipe_read, pipe_write) = pipe.unzip();
         // The keys of the shell's window, while it waits for the program
         // (ADR-0014 addendum).

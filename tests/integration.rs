@@ -1294,6 +1294,21 @@ fn test_cmd_start_begins_sessions() {
     assert!(touched("TWO.TXT"), "the command run by a new CMD.EXE");
 }
 
+/// A child's text stays in its codepage on its way through its parent, into
+/// a file and through a pipe; only the host's own output is UTF-8 (0x82 is
+/// CP437's é).
+#[test]
+fn a_childs_accented_text_reaches_screen_file_and_pipe_whole() {
+    const TEXT: &[u8] = b"caf\x82\r\n";
+    let line = "TOOL cat < IN.TXT & TOOL cat < IN.TXT > OUT.TXT & TOOL cat < IN.TXT | TOOL cat > PIPED.TXT";
+    let Some((_, out, dir)) = run_cmd_headless(&["/C", line], b"", |c| std::fs::write(c.join("IN.TXT"), TEXT).unwrap()) else { return };
+    assert!(out.contains("café"), "through the shell's screen to the host:\n{out}");
+    let drive_c = dir.path().join("warpine/drive_c");
+    for name in ["OUT.TXT", "PIPED.TXT"] {
+        assert_eq!(std::fs::read(drive_c.join(name)).unwrap(), TEXT, "{name}");
+    }
+}
+
 /// START's window sessions share the session's desktop (round eight C1):
 /// a CMD.EXE on a terminal starts `START "First"` and `START "Second"`,
 /// then a third session that finds both in the session's switch list (the

@@ -263,7 +263,8 @@ impl VioManager {
     pub fn write_tty(&mut self, text: &[u8], cp: u32) {
         self.track_tty(text, cp);
         let Some(stream) = self.stream.as_mut() else { return };
-        let shown = stream.utf8(text, cp);
+        // A child's output is read by OS/2 programs, its parent first.
+        let shown = if crate::text_screen::in_codepage(1) { text.to_vec() } else { stream.utf8(text, cp) };
         let mut stdout = io::stdout();
         // A reader that is gone is found by the program's own DosWrite.
         let _ = stdout.write_all(&shown).and_then(|()| stdout.flush());

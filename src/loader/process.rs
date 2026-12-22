@@ -214,9 +214,15 @@ impl super::Loader {
             cmd.env(super::key_relay::KBD_RELAY_NOECHO_ENV, "1");
         }
         match self.child_stdio(2) {
-            ChildStdio::Host(s) => { cmd.stderr(s); }
+            ChildStdio::Host(s) => {
+                cmd.stderr(s);
+                crate::text_screen::errors_in_codepage(cmd);
+            }
             ChildStdio::Closed => { cmd.stderr(Stdio::null()); }
-            ChildStdio::Console => { cmd.stderr(Stdio::inherit()); }
+            ChildStdio::Console => {
+                cmd.stderr(Stdio::inherit());
+                if crate::text_screen::in_codepage(2) { crate::text_screen::errors_in_codepage(cmd); }
+            }
         }
         relay
     }

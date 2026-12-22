@@ -21,8 +21,14 @@ pub const HEADLESS_ENV: &str = "WARPINE_HEADLESS";
 pub const VIO_ENV: &str = "WARPINE_VIO";
 /// [`VIO_ENV`]'s one value.
 pub const VIO_WINDOW: &str = "window";
-/// Set by a Warpine parent for a child it gave streams.
+/// Set by a Warpine parent for a child it gave streams. Its standard output
+/// is read by OS/2 programs then (the parent's screen, a file, a pipe), so
+/// what it writes stays in its codepage ([`in_codepage`]).
 pub const STREAMS_ENV: &str = "WARPINE_STREAMS";
+/// [`STREAMS_ENV`]'s value when the child's standard error is the host's.
+const STREAMS_OUTPUT: &str = "1";
+/// Its value when OS/2 programs read the child's standard error too.
+const STREAMS_AND_ERRORS: &str = "2";
 
 /// Whether this process's text program runs on its standard streams.
 pub fn on_streams() -> bool {
@@ -53,7 +59,26 @@ fn is_a_stream(file: &std::fs::File) -> bool {
 
 /// `cmd` starts a child on the streams it is given.
 pub fn streams_for(cmd: &mut Command) {
-    cmd.env(STREAMS_ENV, "1").env_remove(VIO_ENV);
+    cmd.env(STREAMS_ENV, STREAMS_OUTPUT).env_remove(VIO_ENV);
+}
+
+/// `cmd`, a child on streams, has its standard error in a file or a pipe
+/// OS/2 programs read ([`in_codepage`]).
+pub fn errors_in_codepage(cmd: &mut Command) {
+    cmd.env(STREAMS_ENV, STREAMS_AND_ERRORS);
+}
+
+/// Whether what this process writes to the host's stream `stream` (1 or 2)
+/// is for OS/2 programs, and stays in its codepage; the host's own files,
+/// pipes and terminals get UTF-8.
+pub fn in_codepage(stream: u32) -> bool {
+    static STREAMS: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    codepage_stream(STREAMS.get_or_init(|| std::env::var_os(STREAMS_ENV)).as_deref(), stream)
+}
+
+/// [`in_codepage`]'s rule for `STREAMS_ENV`'s value.
+fn codepage_stream(streams: Option<&std::ffi::OsStr>, stream: u32) -> bool {
+    streams.is_some_and(|v| stream == 1 || v == STREAMS_AND_ERRORS)
 }
 
 /// `cmd` starts a program of its own session: a text one opens a window.
@@ -84,6 +109,14 @@ mod tests {
             assert_eq!(wants_streams(headless, by_parent, window, stream), streams,
                        "headless {headless}, by_parent {by_parent}, window {window}, stream {stream}");
         }
+    }
+
+    #[test]
+    fn a_childs_output_stays_in_its_codepage() {
+        let of = |v: Option<&str>| [1, 2].map(|s| codepage_stream(v.map(std::ffi::OsStr::new), s));
+        assert_eq!(of(None), [false, false], "the user's own terminal, file or pipe");
+        assert_eq!(of(Some(STREAMS_OUTPUT)), [true, false]);
+        assert_eq!(of(Some(STREAMS_AND_ERRORS)), [true, true]);
     }
 
     #[test]

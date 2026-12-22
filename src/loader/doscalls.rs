@@ -668,16 +668,21 @@ impl super::Loader {
                     self.shared.console_mgr.lock_or_recover().write_tty(data, cp);
                     return Ok(data.len() as u32);
                 }
-                // The bytes go to the host's stream as they are, as
-                // UTF-8; the VIO screen still follows them. Written in steps
+                // The bytes go to the host's stream as they are, as UTF-8
+                // unless OS/2 programs read it; the VIO screen still
+                // follows them. Written in steps
                 // a signal or the process end can stop (a full pipe whose
                 // reader stopped reading would hold the thread for ever).
                 if stream != 1 && stream != 2 { return Err(ERROR_INVALID_HANDLE); }
-                let out = crate::api::doscalls::utf8_of(data, cp);
+                let out = if crate::text_screen::in_codepage(stream) {
+                    std::borrow::Cow::Borrowed(data)
+                } else {
+                    crate::api::doscalls::utf8_of(data, cp).into_bytes().into()
+                };
                 // What std's buffered stdout holds goes first.
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
-                match self.write_fd_steps(stream as std::os::fd::RawFd, out.as_bytes(), false) {
+                match self.write_fd_steps(stream as std::os::fd::RawFd, &out, false) {
                     Ok(_) => {
                         self.shared.console_mgr.lock_or_recover().track_tty(data, cp);
                         Ok(data.len() as u32)
