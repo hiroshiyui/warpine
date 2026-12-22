@@ -842,3 +842,17 @@ And it wrote down what only these addenda said: what is stricter in the area tha
 - **The C++ unwinder took every record for one on the stack** (`sdk/libcxx/unwind.c`, both widths): its walk ended at the first one above it, so the records of the frames being left stayed in the chain behind it. One below the stack was always taken for a frame's that is left. The walk goes by the stack's bounds in the TIB now. A record off the stack does not say whose it is: it leaves with an older one of a frame that is left, and stays when there is none.
 - **More SOM values cut to their low half:** `somInitClass`'s data size (4 GB and 48 bytes made a class of 48), an index, an offset, a token, a version. They are in `SATURATED_VALUES`, which `somDispatch` and `somApply` keep to as well, reading them from the caller's `va_list`.
 - **A handler that lets go of its own record** no longer ends the chain there: the record before it is read as the handler is called, as on the 32-bit path.
+
+## Addendum 2026-12-22: large buffers where they lie (round forty-two)
+
+A copy below 4 GB is bounded at 1 MB, so a call given more data in the reservation area failed, and its author had to know which calls copy. Data no longer goes through copies, and room for an answer does not count against the bound.
+
+- **Named pipes** (`npipe_api.rs`): `DosRead`, `DosPeekNPipe`, `DosTransactNPipe` and `DosCallNPipe` receive into the program's buffer. The survey found faults here, not only a limit. `DosRead` and `DosWrite` cut a long transfer in pieces for every handle, which is right for a file only: a message longer than the buffer lost its first part with `ERROR_MORE_DATA`, a long message went as several, and an interrupted write to a pipe or a device started over, sending its first pieces twice. Only a regular file's transfers go in pieces now (`we_ext.rs`'s `chunked`).
+- **`DosListIO` and `DosListIOL`** have one handler for both widths, which reads each entry where it lies and hands its buffer to `DosRead` or `DosWrite`. Two reads into one buffer are made one after the other, as below 4 GB; this supersedes round twenty's refusal. `DosPutMessage` and `DosMapCase` take their buffers as they are too.
+- **A profile's data and strings** are read and written in the program's buffer (`REGISTRY_WHOLE`).
+- **Rooms for answers** are told to the handler as no more than a copy holds (`we_native.rs`'s `room`, `we_sized.rs`'s `Extent::Room`), so any stated size is taken. This is for calls whose answer is never longer, a name, a structure, a list the call says is cut short; a search gives what fits and goes on with its next call.
+- **`SplQmWrite`** never reads its data, no spooler handle being valid: it takes no copy.
+
+**Left as copies:** arrays given with a count, PMGPI's mostly, and data a call reads as one piece (`DosInsertMessage`'s text, extended attributes). Most have a limit of their own below 1 MB.
+
+**Checked by** `we_big_test buffers` (19 checks, GCC and clang), unit tests of the pipes, the lists and the rooms. That an interrupted write to a pipe is not repeated is shown only by which handles are cut in pieces, not by an interruption.

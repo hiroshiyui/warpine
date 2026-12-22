@@ -276,7 +276,7 @@ Built: console and PM programs from GCC, clang and Rust, WE DLLs (ADR-0198), SOM
 
 - [ ] **Memory in the reservation area**
   - [ ] Stand-ins with no keeper known (`we_alias::Keeper::Memory`: SOM's and the bus calls' arguments, the standard dialogs' structures) live until their memory is freed: a program that passes them ever new addresses inside one object it keeps can use up the table's 65536 steps. Each SOM table that keeps a word would need its keeper surveyed (ADR-0213 addendum 2026-12-22, round thirty-six).
-  - [ ] What is stricter there than below 4 GB (the reference manual's *Where a call's memory may lie*): copies of at most 1 MB, two answers into one place refused, a copied buffer good for its whole stated size. Each goes when its handler reads the memory where it lies.
+  - [ ] What is stricter there than below 4 GB (the reference manual's *Where a call's memory may lie*): arrays given with a count (PMGPI's points) copied, at most 1 MB, two answers into one place refused, a copied buffer good for its whole stated size. Each goes when its handler reads the memory where it lies.
   - [ ] Stand-ins kept longer than needed (never shorter): a control's data given to `WinCreateWindow`, a container's title it replaced, those of a window destroyed outside `WinDestroyWindow` until the next one is (ADR-0213 addendum, round thirty-six).
   - [ ] A memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`): left out by decision until a program needs it (ADR-0210 addendum 2026-12-22).
   - [ ] More than 48 GB of frames: the guest's CPUID would have to name its physical address width (leaf `0x80000008`; the same addendum).
