@@ -649,7 +649,7 @@ Stage 6 left five calls taking only some of their pointers in the reservation ar
 
 **The SOM calls round twenty-six left to indirect tests** are made with memory anywhere (a WE program's in the area): `somSetException` / `somExceptionFree` with an `Environment` and a name there; `somDispatch` and `somApply`, of a root method and through an apply stub `somidl` wrote, with the result's place, the method data and the `va_list` there; `TypeCodeNew` and `TypeCode_parameter` with names and an `Environment` there; `somBuildClass` from static class information held there entirely. All passed without a change to the kernel.
 
-**`OBJ_ANY` still stays in the pool** (the user's decision of 2026-12-19, and stage 6's addendum). What is left of the reasons:
+**`OBJ_ANY` still stays in the pool** (the user's decision of 2026-12-19, and stage 6's addendum). *(No longer since round thirty-eight, addendum of 2026-12-22.)* What is left of the reasons:
 
 - a pointer that goes through a copy is bounded at 1 MB a call;
 - the stand-in table holds 65536 steps, released only when a whole object of the area is freed: a program that names more than 65536 distinct addresses inside objects it keeps (pieces of one long-lived heap) has further ones refused;
@@ -792,3 +792,7 @@ A program that filled the pool had no memory at all before; now it has memory wi
 **Warpine's choices (unverified):** the order, and that a tiled block is not given there.
 
 **Consequences.** Where an `OBJ_ANY` block lies depends on how full the pool is; what the calls answer does not, which `we_places` and the WE samples run with the area first hold (`tests/we_area_gaps.txt` is empty). A program can commit the pool's 2.75 GB and the area's 3 GB without naming the area; the session's cgroup (8 GB, ADR-0116) bounds it as before.
+
+**Measures.** `we_hello high` has 67 checks: with 2.25 GB of the pool taken, 1 GB more lies at 512 GB and up, its last page committed, written and taken by `DosQueryPathInfo`, and freed; the same block tiled fails; what fits is still the pool's. With the pool alone (20 checks) it fails. `we_big_test` (32 checks) is given 4 GB with `OBJ_ANY`. Unit tests: `obj_any_goes_on_in_the_area_when_the_pool_is_full`, and `WrpAllocMem`'s with and without an area.
+
+**Left open.** Nothing tells a program that its `OBJ_ANY` memory went on in the area but the address. No sample fills the stand-in table with SOM or bus arguments; the limit is stated, not lifted (`doc/TODOs.md`). The area's 3 GB of frames are round thirty-nine's.
