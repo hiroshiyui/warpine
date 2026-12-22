@@ -714,8 +714,8 @@ impl super::Loader {
         super::constants::NO_ERROR
     }
 
-    /// Entry point for the **terminal path**: `warpine CMD.EXE [args]` with
-    /// `WARPINE_HEADLESS=1` or when stdout is not a terminal. Runs the shell
+    /// `warpine CMD.EXE [args]` on its standard streams
+    /// (`text_screen::on_streams`): runs the shell
     /// synchronously and calls `std::process::exit` when done.
     pub fn run_builtin_cmd_main(&mut self, host_args: &[&str]) {
         let exit_code = self.run_builtin_cmd_main_inner(host_args);

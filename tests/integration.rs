@@ -2614,7 +2614,7 @@ fn test_ctrl_backslash_from_the_keyboard_is_ctrl_break() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// SIGQUIT from the host (Ctrl+\\ at a terminal not in raw mode) is
+/// SIGQUIT from the host (Ctrl+\\ at a terminal) is
 /// XCPT_SIGNAL_BREAK: a handler that continues it sees the break, and the
 /// process goes on (ADR-0093).
 #[test]

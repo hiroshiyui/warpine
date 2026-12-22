@@ -212,15 +212,12 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Console and multimedia
 
-- [ ] **Text programs in PM windows only** (ADR-0221, accepted 2026-12-23; a round of its own after round forty-eight, before the input methods):
-  - [ ] A window by default, not only when standard output is a terminal: today a text program started without one, as from the host menu's "OS/2 Command Prompt" entry, opens no window and ends at once (tried 2026-12-23).
-  - [ ] The full-screen text window and Alt+Home go; `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open the VIO window.
-  - [ ] The Linux terminal as a screen goes; plain standard input and output stay for pipes, files, children and `WARPINE_HEADLESS`.
-  - [ ] Documents and screenshots (the README's first picture shows the full-screen window).
+- [ ] **A child's standard error in its parent's window**: `DosExecPgm` and CMD relay a child's standard output to the window, but its standard error goes to the host's, where nobody may see it. Warpine's own log goes there too, so the two need separate descriptors.
+- [ ] **A child in another codepage than its parent's** (a `--utf8` program started from CMD at 437): its output is shown in the parent's codepage.
 
 - [ ] **Recording** (round nine C3): SDL3's recording device path (`SdlAudio`'s `Record` streams) has no test, CI having no device; a package records nothing until a manifest grant for the microphone exists (a new grant needs a manifest format).
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082)
-  - [ ] A VIO window on the session's desktop (round eight C1): Alt+Home under a GUI script is tested on a desktop of its own only (the server plays the window's part of the script); a package's VIO window program, which now opens its early desktop link (round nine C4), has no integration test of its own.
+  - [ ] A package's VIO window program, which now opens its early desktop link (round nine C4), has no integration test of its own.
   - [ ] The window's keys beside a data stdin (round eight C3): a package entering its namespaces with the relay has no test of its own (`DosExecPgm`'s `ChildStdio::Host` path is tested since round nine C4, `kbd_relay_test`).
   - [ ] Further OS/2 commands, case by case.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)

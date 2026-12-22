@@ -7,7 +7,7 @@
  * column errors), VioScrollLf / VioScrollRt and VioScrollUp inside a
  * rectangle (0 lines, limits beyond the screen), VioGetCp, VioPopUp /
  * VioEndPopUp (the screen saved and put back), VioScrLock / VioScrUnLock
- * and VioGetState (the overscan colour is the window's border), VioPrtSc /
+ * and VioGetState (the overscan colour is kept and reported), VioPrtSc /
  * VioPrtScToggle refused (the session manager's), VioGetBuf / VioShowBuf (the logical video buffer), the
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
  * waiting threads), VioGetFont (ROM fonts of 8 x 8, 8 x 14 and 8 x 16 cells) /

@@ -1,6 +1,6 @@
 # ADR-0013: Run text-mode (VIO) programs in a PM window by default
 
-- **Status:** Accepted
+- **Status:** Accepted; its full-screen display, Alt+Home and terminal session superseded by [ADR-0221](0221-text-programs-in-pm-windows-only.md)
 - **Date:** 2026-11-17
 - **Sources:** commits 3705715 (plan), 928a428 (VIO window); developer guide (VIO programs in a PM window); `src/gui/vio_window.rs`
 

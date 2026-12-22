@@ -10,9 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
 - **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
 - **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.
+- **A child's accented and CJK text** (round forty-eight b) reaches its parent's screen, a redirected file and a pipe whole. It was written there as UTF-8 and read as the program's codepage.
+- **The VIO window draws its cells at its border** (round forty-eight b), not two pels inside: no white strip at the left, no last column cut, the pointer on the cell it shows.
+- **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
 
 ### Changed
+- **Text programs run in PM windows only** (round forty-eight b, ADR-0221). A window opens by default, also without a terminal, so the host menu's "OS/2 Command Prompt" entry works. `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open it too. A program runs on plain standard input and output when these are a pipe or a file, when its parent gave it streams, or with `WARPINE_HEADLESS`; there `DosWrite` and `VioWrtTTY` write what the program wrote, and the host edits a line typed at a terminal.
 - **Debug builds hold programs with several threads to the checks across kernel tables** (round forty-eight, ADR-0193 addendum): before, only a program with one thread.
+
+### Removed
+- **The full-screen text window**, `WARPINE_VIO=fullscreen` and Alt+Home, and **the Linux terminal as a screen**: its raw mode, and the decoding of its function and cursor keys (round forty-eight b, ADR-0221).
 
 ## [0.3.0] - 2026-12-23
 

@@ -1,9 +1,9 @@
 # ADR-0221: Text programs in PM windows only
 
-- **Status:** Accepted (2026-12-23); not yet built
+- **Status:** Accepted (2026-12-23); built (round forty-eight b)
 - **Date:** 2026-12-23
 - **Deciders:** the maintainer, with Claude.
-- **Supersedes, once built:** ADR-0013's full-screen display and Alt+Home, and its terminal session without a display
+- **Supersedes:** ADR-0013's full-screen display and Alt+Home, and its terminal session without a display
 - **Keeps:** ADR-0013's VIO window; ADR-0014 (children's output and keys relayed to the window); ADR-0135 (the logical video buffer); ADR-0178 (Plex Mono in the window)
 - **Sources:** Warpine's own code and tests, read and run 2026-12-23. The session types are those of `DosStartSession` and `PROGDETAILS` in the *Control Program* and *PM* references.
 
@@ -90,3 +90,12 @@ In a round of its own, after round forty-eight and before the input methods (rou
 
 1. **Full screen goes for good.** A borderless maximized VIO window can be added later, as a feature of the window.
 2. **Without a display** the program ends with an error that names `WARPINE_HEADLESS`.
+
+## Addendum (2026-12-23): as built
+
+- `src/text_screen.rs` holds the choice between window and streams. `WARPINE_HEADLESS` wins over `WARPINE_VIO=window`: the user's word before a launcher's.
+- A Warpine parent marks the child it gives streams (`WARPINE_STREAMS`). A detached program's standard output is `/dev/null`, which would open a window otherwise.
+- **A child's output stays in its codepage.** It was turned into UTF-8 as if for the host, and its parent, or the program reading the file, took it as codepage text: `é` came out as two wrong characters. Only the host's own files, pipes and terminals get UTF-8.
+- **The overscan colour** and the text-mode mouse pointer were drawn full screen only. `VioSetState` still keeps the one, `MouDrawPtr` still checks its arguments; nothing shows them.
+- **At a terminal** Ctrl+D ends the input, a line reaches `DosRead` with CR LF, and what is typed is echoed by the host only.
+- The window drew its cells two pels to the right of where the pointer was taken to be, with a white strip at the left; the pictures of the full-screen window, moved to the window, showed it.

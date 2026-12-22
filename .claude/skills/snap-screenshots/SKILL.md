@@ -23,8 +23,8 @@ When capturing screenshots for the README, always follow these steps:
    | `pm_combo_spin` | `samples/pm_combo_spin_test/pm_combo_spin_test.exe` | the `COMBO_SPIN_STEPS` of `tests/integration.rs` (separate them with `;`) | Combination boxes, spin buttons and owner drawing |
    | `pm_slider_valueset` | `samples/pm_slider_valueset_test/pm_slider_valueset_test.exe` | the `SLIDER_VALUESET_STEPS` of `tests/integration.rs` (separate them with `;`) | Sliders and value sets |
    | `pm_stddlg` | `samples/pm_stddlg_test/pm_stddlg_test.exe` | none (the Open dialog is up after about 1.8 s; the sample creates its files on drive C, which `snap.sh` keeps in its work directory) | The standard file dialog |
-   | `cmd_window` | the built-in `CMD.EXE` (`target/debug/warpine CMD.EXE`) | `1500 text ver;1700 key enter;2300 text mkdir PROJECTS;2500 key enter;2900 text echo Hello from the built-in CMD.EXE > HELLO.TXT;3100 key enter;3500 text dir;3700 key enter;4300 text type HELLO.TXT;4500 key enter` | The built-in shell in a window on the PM desktop: a directory and a redirected file on drive C (needs a pseudo-terminal: capture it as described under step 3 without `WARPINE_VIO`, and trim it like `snap.sh`) |
-   | `vio_system_menu` | the built-in `CMD.EXE` | `2000 text ver;2200 key enter;3000 drag 675 453 400 300;4000 key alt+space` | The VIO window resized with scroll bars and its system menu open (pseudo-terminal capture, trimmed) |
+   | `cmd_window` | the built-in `CMD.EXE` (`target/debug/warpine CMD.EXE`) | `1500 text ver;1700 key enter;2300 text mkdir PROJECTS;2500 key enter;2900 text echo Hello from the built-in CMD.EXE > HELLO.TXT;3100 key enter;3500 text dir;3700 key enter;4300 text type HELLO.TXT;4500 key enter` | The built-in shell in a window on the PM desktop: a directory and a redirected file on drive C (capture it as described under step 3) |
+   | `vio_system_menu` | the built-in `CMD.EXE` | `2000 text ver;2200 key enter;3000 drag 675 453 400 300;4000 key alt+space` | The VIO window resized with scroll bars and its system menu open (captured as `cmd_window`) |
 
    Keep the list to what the README can show (about six to eight images): every shot captured in this run is embedded in step 5, so leave out a shot here rather than capture it and not use it.
 
@@ -37,18 +37,16 @@ When capturing screenshots for the README, always follow these steps:
    It runs the sample on SDL's dummy video driver (no display needed) with drive C and the session directories in its own temporary work directory (never the user's drive C), replays the steps, dumps the desktop, trims the desktop background and writes `doc/screenshots/<name>.png`. Capture independent shots in parallel.
    - **Animated shots** show working states (the pointer changing, a window resized, a drag): `SNAP_ANIMATE="START END EVERY"` (ms) takes a frame every EVERY ms from START to END with the pointer drawn in (the GUI script's `pdump`; plain dumps leave the host cursor out), crops every frame to their common trimmed box and writes a looping lossless `doc/screenshots/<name>.webp` (`SNAP_FORMAT=gif` for a GIF). Use 40 ms frames (`EVERY` = 40) and slow, smooth motion: `glide X1 Y1 X2 Y2 MS` moves the pointer over MS milliseconds, `drag` / `rdrag X1 Y1 X2 Y2 MS` drag over MS (a plain `drag` is over in 100 ms, between two frames). Start the frames once the program's windows are up and place the pointer (a `glide` or `move`) before the first frame you want it in; script the steps so the change happens between START and END; `SNAP_ARGS` passes program arguments (e.g. `wps_object_test`'s `dragview`), and `SNAP_DRIVE_C` copies a host folder's files onto drive C first (the Text Editor's shot: `SNAP_DRIVE_C=<dir with UDHR.TXT> SNAP_ARGS='C:\UDHR.TXT' … apps/textedit/textedit.exe "1500 click 611 650"`). Look at the frames before embedding (`magick X.webp -coalesce f.png`), embed it like a PNG, and say "(animated)" in its caption. Keep animations few (one or two) and short.
    - If a sample binary is missing, build it (`./vendor/setup_watcom.sh` once, then `make -C samples/<name>`). If it cannot be built, skip that shot and say so in the final report — do not reuse an old image under a new claim.
-   - Text-mode (VIO) programs, such as the built-in `CMD.EXE`, open only on a terminal, so `snap.sh` cannot run them; capture them under a pseudo-terminal with the same GUI scripts. By default they run in a window on the PM desktop (dump the desktop and trim it like `snap.sh`); the README's hero image is the full-screen text window (`WARPINE_VIO=fullscreen`), converted without trimming (the frame is a fixed 640 × 400):
+   - Text-mode (VIO) programs open their window with `WARPINE_VIO=window`. `snap.sh` runs samples; for the built-in `CMD.EXE`, from the repository root (trim as `snap.sh` does):
      ```bash
-     printf '1500 text ver\n1700 key enter\n2300 text mkdir PROJECTS\n2500 key enter\n2900 text echo Hello from Warpine! > HELLO.TXT\n3100 key enter\n3500 text dir\n3700 key enter\n4300 text type HELLO.TXT\n4500 key enter\n5500 dump /ABS/PATH/cmd.ppm\n5600 quit\n' > s.script
+     printf '1500 text ver\n1700 key enter\n… 5500 dump /ABS/PATH/cmd_window.ppm\n5600 quit\n' > s.script
      mkdir -m 700 /ABS/PATH/home   # a scratch drive C and runtime directory, never the user's
-     XDG_DATA_HOME=/ABS/PATH/home XDG_RUNTIME_DIR=/ABS/PATH/home \
-     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_VIO=fullscreen WARPINE_GUI_SCRIPT=s.script \
-       script -qec "timeout 60 target/debug/warpine CMD.EXE" /dev/null
-     magick /ABS/PATH/cmd.ppm -strip doc/screenshots/cmd.png
+     XDG_DATA_HOME=/ABS/PATH/home XDG_STATE_HOME=/ABS/PATH/home XDG_RUNTIME_DIR=/ABS/PATH/home \
+     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_VIO=window WARPINE_GUI_SCRIPT=s.script \
+       timeout 60 target/debug/warpine CMD.EXE
      ```
-     Run it from the repository root. `doc/screenshots/cmd.png` is the README's hero image (outside the screenshot markers). Recapture it only when asked or when text mode changed visibly, and when you do, update that image's alt text.
 
-   - The README's second hero image, `doc/screenshots/wps_task_bar_launchpad.webp` (animated, outside the screenshot markers), is the Workplace Shell as the session's desktop. `snap.sh` cannot take it: only the program in `C:\WARPINE\SHELL` may create the shell's pipe, so the shell runs from a scratch drive C the apps are installed on. From the repository root, after `cargo build` and `make -C apps`:
+   - The README's hero image, `doc/screenshots/wps_task_bar_launchpad.webp` (animated, outside the screenshot markers), is the Workplace Shell as the session's desktop. `snap.sh` cannot take it: only the program in `C:\WARPINE\SHELL` may create the shell's pipe, so the shell runs from a scratch drive C the apps are installed on. From the repository root, after `cargo build` and `make -C apps`:
      ```bash
      W=/ABS/PATH; mkdir -m 700 $W/home; mkdir -p $W/home/warpine/drive_c/Desktop $W/f
      make -s -C apps install DRIVE_C=$W/home/warpine/drive_c

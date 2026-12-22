@@ -18,8 +18,6 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.
 
-![The built-in CMD.EXE in its 80×25 text window: ver, mkdir, echo into a file, dir and type](doc/screenshots/cmd.png)
-
 ![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders opened, the Text Editor started and typed into, the Warpine menu opened](doc/screenshots/wps_task_bar_launchpad.webp)
 
 *The built-in `CMD.EXE`, and the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), animated.*
@@ -133,7 +131,7 @@ _Captured between 2026-12-13 and 2026-12-19._
 - **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1226 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
-- **Text mode:** VIO, KBD and MOU in a window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
+- **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
 - **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
 - **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants.
@@ -185,7 +183,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4074 unit tests and 484 integration tests (these need /dev/kvm)
+cargo test                                  # 4051 unit tests and 485 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
