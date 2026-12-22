@@ -255,14 +255,11 @@ impl super::Loader {
         // Every thread has ended: the kernel's tables against each other
         // (debug builds, round eight K2).
         super::pm_win::check_tables_at_end(&self.shared);
-        // Restore terminal before process::exit() which skips all destructors.
-        // Must restore termios FIRST so OPOST is active, then emit ANSI reset.
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
         super::pm_startapp::end_child_apps(&self.shared);
         self.shared.leave_thread_session();
-        self.shared.console_mgr.lock_or_recover().disable_raw_mode();
         let code = self.shared.exit_code.load(Ordering::Relaxed);
         // The whole code for the parent (exit_report.rs).
         super::exit_report::report(code as u32);
@@ -295,7 +292,6 @@ impl super::Loader {
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
         super::pm_startapp::end_child_apps(&self.shared);
         self.shared.leave_thread_session();
-        self.shared.console_mgr.lock_or_recover().disable_raw_mode();
         let code = self.shared.exit_code.load(Ordering::Relaxed);
         // The whole code for the parent (exit_report.rs).
         super::exit_report::report(code as u32);

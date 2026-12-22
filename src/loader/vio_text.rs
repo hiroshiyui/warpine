@@ -13,7 +13,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Write};
 
 use super::console::VioManager;
 
@@ -62,7 +61,7 @@ impl Default for VioState {
 }
 
 /// The logical keyboard's state (`KbdSetStatus` / `KbdGetStatus`,
-/// `KbdSetCp` / `KbdGetCp`) and a key `KbdPeek` read from the host terminal
+/// `KbdSetCp` / `KbdGetCp`) and a key `KbdPeek` read from standard input
 /// but left for the next `KbdCharIn`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbdState {
@@ -79,8 +78,8 @@ pub struct KbdState {
     pub shift: u16,
     /// The keyboard codepage of `KbdSetCp`; 0 is the default table.
     pub codepage: u16,
-    /// `(character, scan code)` of a key `KbdPeek` took from the terminal.
-    pub peeked: Option<super::term_keys::Key>,
+    /// A key `KbdPeek` took from standard input.
+    pub peeked: Option<super::key_codes::Key>,
     /// The logical keyboard handles `KbdOpen` gave out (0, the default
     /// keyboard, is always valid).
     pub handles: Vec<u16>,
@@ -159,8 +158,7 @@ impl VioManager {
     pub fn write_chars(&mut self, row: u16, col: u16, bytes: &[u8], cp: u32) {
         let Some(start) = self.cell_index(row, col) else { return };
         if cp == super::codepage::CP_UTF8 {
-            let span = self.write_utf8_chars(start, bytes);
-            self.repaint_cells(span.start, span.end);
+            self.write_utf8_chars(start, bytes);
             return;
         }
         let end = (start + bytes.len()).min(self.buffer.len());
@@ -168,7 +166,6 @@ impl VioManager {
             self.buffer[idx].0 = Self::decode_vio_byte(raw, cp);
             self.raw_bytes[idx] = raw;
         }
-        self.repaint_cells(start, end);
     }
 
     /// The guest bytes of up to `max` cells from (row, col) on, going on at
@@ -221,9 +218,6 @@ impl VioManager {
                 self.raw_bytes[at(r, c)] = raw;
             }
         }
-        for r in top..=bottom {
-            self.repaint_cells(at(r, left), at(r, right) + 1);
-        }
     }
 
     /// Save the screen for a pop-up; a non-transparent one starts blank
@@ -246,40 +240,9 @@ impl VioManager {
             self.buffer = saved.buffer;
             self.raw_bytes = saved.raw_bytes;
         }
-        let len = self.buffer.len();
-        self.repaint_cells(0, len);
         self.set_cursor_pos(saved.cursor.0, saved.cursor.1);
     }
 
-    /// Show cells `start..end` on the host terminal (terminal mode; the SDL
-    /// renderer reads the buffer itself).
-    fn repaint_cells(&self, start: usize, end: usize) {
-        if self.sdl_mode || start >= end || self.cols == 0 { return; }
-        let cols = self.cols as usize;
-        let mut out = String::new();
-        let mut attr = None;
-        let end = end.min(self.buffer.len());
-        let mut placed = false;
-        for (idx, &(ch, a)) in self.buffer.iter().enumerate().take(end).skip(start) {
-            // A wide character's tail: the terminal gave the character both
-            // columns (an orphaned one is a blank).
-            if self.is_tail(idx) { continue; }
-            let ch = if ch == super::vio_utf8::WIDE_TAIL { ' ' } else { ch };
-            if !placed || idx % cols == 0 {
-                placed = true;
-                out.push_str(&format!("\x1b[{};{}H", idx / cols + 1, idx % cols + 1));
-            }
-            if attr != Some(a) {
-                out.push_str(&super::console::ansi_attr_escape(a));
-                attr = Some(a);
-            }
-            out.push(ch);
-        }
-        out.push_str(&format!("\x1b[0m\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1));
-        let mut stdout = io::stdout();
-        let _ = stdout.write_all(out.as_bytes());
-        let _ = stdout.flush();
-    }
 }
 
 #[cfg(test)]
@@ -289,7 +252,6 @@ mod tests {
     /// A 4×3 SDL-mode screen whose cells read "abcd" / "efgh" / "ijkl".
     fn screen() -> VioManager {
         let mut v = VioManager::new();
-        v.sdl_mode = true;
         v.rows = 3;
         v.cols = 4;
         v.buffer = "abcdefghijkl".chars().map(|c| (c, 0x07)).collect();

@@ -17,7 +17,7 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
                     keymod: sdl3::keyboard::Mod) {
     use sdl3::keyboard::{Keycode, Mod as KeyMod};
     use crate::gui::sdl_renderer::sdl_scancode_to_os2;
-    use crate::loader::term_keys::{lock_bits, KBDSTF_LOCKS};
+    use crate::loader::key_codes::{lock_bits, KBDSTF_LOCKS};
     // The host's Caps / Num / Scroll Lock, in KbdGetStatus's shift state
     // and every key's (lock keys included: their press changes it).
     let locks = lock_bits(keymod.contains(KeyMod::CAPSMOD), keymod.contains(KeyMod::NUMMOD),
@@ -43,13 +43,13 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
         crate::loader::signals::post_signal(shared, signal);
         return;
     }
-    use crate::loader::term_keys::{named_from_set1, named_key, KBDSTF_ALT, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
+    use crate::loader::key_codes::{named_from_set1, named_key, KBDSTF_ALT, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
     let ch = host_layout_char(sc, keymod).unwrap_or_else(|| sdl_keycode_to_text_char(kc, keymod));
     let (shift, ctrl, alt) = (keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD),
                               keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD),
                               keymod.intersects(KeyMod::LALTMOD | KeyMod::RALTMOD));
     // An extended key's code is the BIOS's, with its modifiers (Shift+F1
-    // 0x54, F11 0x85 …), as a terminal's keys are (term_keys.rs).
+    // 0x54, F11 0x85 …), as a terminal's keys are (key_codes.rs).
     let mut scan = sdl_scancode_to_os2(sc);
     if ch == 0
         && let Some(k) = named_from_set1(scan).and_then(|n| named_key(n, u8::from(shift) | u8::from(alt) << 1 | u8::from(ctrl) << 2)) {
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(sdl_keycode_to_text_char(Keycode::A, KeyMod::CAPSMOD), b'A');
         assert_eq!(sdl_keycode_to_text_char(Keycode::A, KeyMod::CAPSMOD | KeyMod::LSHIFTMOD), b'a');
         assert_eq!(sdl_keycode_to_text_char(Keycode::_1, KeyMod::CAPSMOD), b'1');
-        assert_eq!(crate::loader::term_keys::lock_bits(true, true, false), 0x0060);
+        assert_eq!(crate::loader::key_codes::lock_bits(true, true, false), 0x0060);
     }
 
     #[test]

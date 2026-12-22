@@ -1135,7 +1135,6 @@ mod tests {
     #[test]
     fn cells_and_pointer_events_map_to_text_cells() {
         let shared = crate::loader::Loader::new_mock().get_shared();
-        shared.console_mgr.lock_or_recover().enable_sdl_mode();
         shared.console_mgr.lock_or_recover().cursor_visible = false;
         let frame = shared.window_mgr.lock_or_recover().create_vio_frame("t", 80, 25);
         let mut vio = VioWindow::new(frame);
@@ -1199,7 +1198,6 @@ mod tests {
 
     fn setup() -> (std::sync::Arc<SharedState>, VioWindow) {
         let shared = crate::loader::Loader::new_mock().get_shared();
-        shared.console_mgr.lock_or_recover().enable_sdl_mode();
         // Hide the cursor so the blink phase does not matter.
         shared.console_mgr.lock_or_recover().cursor_visible = false;
         let frame = shared.window_mgr.lock_or_recover().create_vio_frame("t", 80, 25);

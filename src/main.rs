@@ -991,7 +991,7 @@ fn no_display(why: &str) -> ! {
 fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
                    responder: Arc<dyn desktop::client::Responder>, start: impl FnOnce()) -> ! {
     use std::sync::atomic::Ordering;
-    shared.console_mgr.lock_or_recover().enable_sdl_mode();
+    shared.console_mgr.lock_or_recover().close_streams();
     shared.use_sdl_text.store(true, Ordering::Relaxed);
 
     // CMD's `START "title"` names the window (round eight C1).
@@ -1029,7 +1029,6 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
     // SAF_STARTCHILDAPP applications end with it (round seven P6).
     loader::pm_startapp::end_child_apps(&shared);
     shared.leave_thread_session();
-    shared.console_mgr.lock_or_recover().disable_raw_mode();
     let code = shared.exit_code.load(Ordering::Relaxed);
     loader::exit_report::report(code as u32);
     std::process::exit(code);
@@ -1842,7 +1841,6 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
         loader::pm_startapp::end_child_apps(&shared);
         shared.leave_thread_session();
-        shared.console_mgr.lock_or_recover().disable_raw_mode();
         let code = shared.exit_code.load(std::sync::atomic::Ordering::Relaxed);
         loader::exit_report::report(code as u32);
         std::process::exit(code);

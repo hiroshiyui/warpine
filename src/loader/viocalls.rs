@@ -895,7 +895,6 @@ mod tests {
         // and the bottom (row 24) should be filled with '.' / 0x4F.
         {
             let mut con = loader.shared.console_mgr.lock_or_recover();
-            con.enable_sdl_mode(); // fix to 80x25
             let cols = con.cols as usize;
             con.buffer[cols] = ('Z', 0x07); // row 1, col 0
         }
@@ -928,7 +927,6 @@ mod tests {
 
         {
             let mut con = loader.shared.console_mgr.lock_or_recover();
-            con.enable_sdl_mode();
             con.buffer[0] = ('Q', 0x07); // row 0, col 0
         }
 
@@ -1103,7 +1101,6 @@ mod tests {
     #[test]
     fn test_vio_wrt_tty_interprets_ansi_only_when_on() {
         let loader = Loader::new_mock();
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         let mut vcpu = MockVcpu::new();
         let esp: u32 = 0x1000;
         let text: u32 = 0x3000;
@@ -1232,7 +1229,6 @@ mod tests {
         loader.shared.active_codepage.store(932, std::sync::atomic::Ordering::Relaxed);
         let (rows, cols) = {
             let mut c = loader.shared.console_mgr.lock_or_recover();
-            c.enable_sdl_mode();
             c.codepage = 932;
             (c.rows as u32, c.cols as u32)
         };
@@ -1300,7 +1296,6 @@ mod tests {
     fn vio_read_char_str_popup_options_and_palette() {
         use super::super::constants::{NO_ERROR, ERROR_VIO_NO_POPUP};
         let loader = Loader::new_mock();
-        loader.shared.console_mgr.lock_or_recover().sdl_mode = true;
         let buf = 0x0020_0000;
         let pcb = buf + 0x100;
         loader.shared.console_mgr.lock_or_recover().write_chars(0, 0, b"abc", 437);

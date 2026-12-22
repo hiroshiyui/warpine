@@ -59,8 +59,8 @@ pub fn encode(ki: &KbdKeyInfo) -> [u8; RECORD_SIZE] {
 }
 
 /// The key of record `rec`.
-pub fn decode(rec: &[u8; RECORD_SIZE]) -> super::term_keys::Key {
-    super::term_keys::Key { ch: rec[0], scan: rec[1], state: u16::from_le_bytes([rec[4], rec[5]]) }
+pub fn decode(rec: &[u8; RECORD_SIZE]) -> super::key_codes::Key {
+    super::key_codes::Key { ch: rec[0], scan: rec[1], state: u16::from_le_bytes([rec[4], rec[5]]) }
 }
 
 /// The next key of the window's queue for this process's own reads: none

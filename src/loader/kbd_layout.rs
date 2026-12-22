@@ -24,7 +24,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::term_keys::{KBDSTF_ALT, KBDSTF_CAPSLOCK_ON, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
+use super::key_codes::{KBDSTF_ALT, KBDSTF_CAPSLOCK_ON, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
 
 /// `KBDSTF_RIGHTSHIFT` (<bsesub.h>).
 const KBDSTF_RIGHTSHIFT: u16 = 0x0001;

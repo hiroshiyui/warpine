@@ -106,7 +106,6 @@ impl AvioTable {
     pub fn create(&mut self, rows: u16, cols: u16) -> Option<u16> {
         if self.spaces.len() >= MAX_SPACES { return None; }
         let mut vio = VioManager::new();
-        vio.enable_sdl_mode();
         vio.resize(rows, cols);
         let mut h = self.last;
         loop {

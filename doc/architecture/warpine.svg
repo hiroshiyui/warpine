@@ -303,7 +303,7 @@
 <text xml:space="preserve" text-anchor="start" x="1492.5" y="-1785.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_text.rs, loader/vio_utf8.rs, loader/vio_lvb.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1486.88" y="-1777.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_fullscreen.rs, loader/vio_font.rs, loader/avio.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1481.25" y="-1769.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/kbd_line.rs, loader/key_relay.rs, loader/kbd_layout.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1484.25" y="-1761.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/term_keys.rs, loader/kbdcalls.rs, loader/moucalls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1483.88" y="-1761.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/key_codes.rs, loader/kbdcalls.rs, loader/moucalls.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1552.5" y="-1753.15" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_frame.rs</text>
 </g>
 <!-- dispatch&#45;&gt;textmode -->

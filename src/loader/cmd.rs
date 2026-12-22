@@ -5,8 +5,8 @@
 // Invoked by `Loader::run_builtin_cmd()` when `DosExecPgm` synchronously targets
 // "CMD.EXE" or "OS2SHELL.EXE" (an asynchronous start runs `warpine CMD.EXE`
 // as a child process, process.rs).  The shell runs entirely on the host; it uses
-// the existing `VioManager` for output and `kbd_queue` / termios for input so
-// it works identically in SDL text-mode and headless terminal sessions.
+// the existing `VioManager` for output and `kbd_queue` or
+// standard input for its keys, so it works the same in a window and on streams.
 //
 // Supported built-ins: DIR, CD, SET, ECHO, CLS, VER, TYPE, MD/MKDIR,
 //   RD/RMDIR, DEL/ERASE, HELP, REM, EXIT.

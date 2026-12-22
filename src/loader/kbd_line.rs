@@ -16,7 +16,7 @@
 // ends), Esc cancels the line, Backspace takes the last character back (and
 // the template position with it). Keys come as `KBDKEYINFO`'s character and scan code: an SDL
 // window's as they are, a terminal's escape sequences decoded first
-// (`term_keys.rs`), so both read the same (`sdl_key`).
+// (`key_codes.rs`), so both read the same (`sdl_key`).
 
 #![forbid(unsafe_code)]
 

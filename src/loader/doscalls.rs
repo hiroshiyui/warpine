@@ -483,8 +483,9 @@ impl super::Loader {
     ///
     /// In SDL text mode, reads from `kbd_queue` (populated by the SDL renderer)
     /// and echoes typed characters into the VioManager buffer.
-    /// In terminal mode, enables raw mode and reads from the real stdin fd.
-    /// Translates CR → CR+LF (OS/2 console convention) with a pending-LF mechanism.
+    /// Translates CR → CR+LF (OS/2 console convention) with a pending-LF
+    /// mechanism. Without a window, standard input is read as data
+    /// (`dos_read_redirected_stdin`).
     fn dos_read_stdin(&self, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if (actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4)) || (len > 0 && !self.guest_output_ok(buf_ptr, 1)) { return ERROR_INVALID_PARAMETER; }
@@ -498,8 +499,7 @@ impl super::Loader {
             let mut console = self.shared.console_mgr.lock_or_recover();
             // A cursor position report (`ESC[6n`) waits in the keyboard
             // input of a console: it comes first, unechoed.
-            let console_input = self.shared.use_sdl_text.load(Ordering::Relaxed)
-                || std::io::IsTerminal::is_terminal(&std::io::stdin());
+            let console_input = self.shared.use_sdl_text.load(Ordering::Relaxed);
             if console_input && !console.ansi_reply.is_empty() {
                 let n = (len as usize).min(console.ansi_reply.len());
                 // Taken only when the buffer can hold it.
@@ -587,73 +587,22 @@ impl super::Loader {
             return self.dos_read_relayed_keys(buf_ptr, actual_ptr);
         }
 
-        // Redirected standard input (a pipe or a file) is data: read as
-        // much as asked, with no echo and no CR → CR LF (OS/2 echoes and
-        // edits only what is typed at the console).
-        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            return self.dos_read_redirected_stdin(buf_ptr, len, actual_ptr);
-        }
-
-        // Terminal (termios) path — enable raw mode and read from stdin fd.
-        {
-            let mut console = self.shared.console_mgr.lock_or_recover();
-            console.enable_raw_mode();
-        }
-        loop {
-            if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
-            if !self.wait_fd_readable(libc::STDIN_FILENO) { return ERROR_INTERRUPT; }
-            let mut buf = [0u8; 1];
-            let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
-            // Ctrl+C typed at a terminal is a signal, not input (piped
-            // standard input is data: it may hold any byte).
-            if n == 1 && std::io::IsTerminal::is_terminal(&std::io::stdin()) && self.keyboard_signal(buf[0]) {
-                continue;
-            }
-            if n == 1 {
-                let byte = buf[0];
-                if byte == 0x0D {
-                    // CR from Enter key → deliver CR now, queue LF for next read
-                    let mut console = self.shared.console_mgr.lock_or_recover();
-                    console.stdin_pending_lf = true;
-                    let _ = unsafe { libc::write(libc::STDOUT_FILENO, b"\r\n".as_ptr() as *const libc::c_void, 2) };
-                } else if byte == 0x08 || byte == 0x7F {
-                    let _ = unsafe { libc::write(libc::STDOUT_FILENO, b"\x08 \x08".as_ptr() as *const libc::c_void, 3) };
-                } else if byte >= 0x20 {
-                    let _ = unsafe { libc::write(libc::STDOUT_FILENO, buf.as_ptr() as *const libc::c_void, 1) };
-                }
-                self.write_out::<u8>(buf_ptr, byte);
-                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
-                return 0;
-            }
-            if n == 0 {
-                // A terminal in raw mode returns 0 while no key is pressed;
-                // anything else (pipe, file, /dev/null) is at end of input,
-                // which DosRead reports as 0 bytes read.
-                if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
-                    return 0;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-            if n < 0 {
-                let err = unsafe { *libc::__errno_location() };
-                if err == libc::EAGAIN || err == libc::EINTR {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
-                return ERROR_ACCESS_DENIED;
-            }
-        }
+        // Standard input is data: read as much as asked, with no echo and no
+        // CR → CR LF (OS/2 echoes and edits only what is typed at the
+        // console). At a terminal the host edits and echoes (ADR-0221).
+        self.dos_read_redirected_stdin(buf_ptr, len, actual_ptr)
     }
 
-    /// `DosRead` of a standard input that is a host pipe or file: up to
-    /// `len` bytes (at most `MAX_REDIRECTED_READ` at once), 0 at its end.
+    /// `DosRead` of the host's standard input: up to `len` bytes (at most
+    /// `MAX_REDIRECTED_READ` at once), 0 at its end. A line typed at a
+    /// terminal ends with CR LF, as at OS/2's console.
     fn dos_read_redirected_stdin(&self, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
         const MAX_REDIRECTED_READ: usize = 64 * 1024;
-        let mut buf = vec![0u8; (len as usize).min(MAX_REDIRECTED_READ)];
-        if self.guest_slice_mut(buf_ptr, buf.len()).is_none() { return ERROR_INVALID_PARAMETER; }
+        let room = (len as usize).min(MAX_REDIRECTED_READ);
+        if self.guest_slice_mut(buf_ptr, room).is_none() { return ERROR_INVALID_PARAMETER; }
+        let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        // Of a typed line half the room, as each LF may take two bytes.
+        let mut buf = vec![0u8; if typed { (room / 2).max(1) } else { room }];
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
             // Wait in steps, so the end of the process (SIGTERM, a kill)
@@ -664,9 +613,17 @@ impl super::Loader {
             // size owned here; no guest memory is involved.
             let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n >= 0 {
-                let n = n as usize;
-                self.write_out_bytes(buf_ptr, &buf[..n]);
-                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
+                let mut data = buf[..n as usize].to_vec();
+                if typed {
+                    data = typed_lines(&data);
+                    // One byte asked for: the LF comes with the next read.
+                    if data.len() > room {
+                        data.truncate(room);
+                        self.shared.console_mgr.lock_or_recover().stdin_pending_lf = true;
+                    }
+                }
+                self.write_out_bytes(buf_ptr, &data);
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, data.len() as u32); }
                 return NO_ERROR;
             }
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -698,21 +655,20 @@ impl super::Loader {
     ///
     /// The console goes through `VioManager::write_tty`, as OS/2's
     /// `DosWrite` to the screen goes through `VioWrtTTY` — so ANSI escape
-    /// sequences are carried out — in the SDL text window and when the
-    /// host's standard output is a terminal. Output to a host pipe or file
-    /// stays a plain byte stream, while the VIO screen buffer still follows
-    /// it (`VioManager::track_tty`).
+    /// sequences are carried out — in a window. Without one (ADR-0221) it
+    /// goes to the host's stream as it is, while the VIO screen buffer still
+    /// follows it (`VioManager::track_tty`).
     pub(crate) fn write_handle(&self, fd: u32, data: &[u8]) -> Result<u32, u32> {
         match self.handle_target(fd) {
             Some(HandleTarget::Console(stream)) => {
                 // Writing to the keyboard handle writes to the screen (CON).
                 let stream = if stream == 0 { STDOUT_HANDLE } else { stream };
                 let cp = self.shared.active_codepage.load(Ordering::Relaxed);
-                if self.console_is_tty(stream) {
+                if self.shared.use_sdl_text.load(Ordering::Relaxed) {
                     self.shared.console_mgr.lock_or_recover().write_tty(data, cp);
                     return Ok(data.len() as u32);
                 }
-                // The bytes go to the host pipe or file as they are, as
+                // The bytes go to the host's stream as they are, as
                 // UTF-8; the VIO screen still follows them. Written in steps
                 // a signal or the process end can stop (a full pipe whose
                 // reader stopped reading would hold the thread for ever).
@@ -767,19 +723,6 @@ impl super::Loader {
             }
             None => Err(ERROR_INVALID_HANDLE),
         }
-    }
-
-    /// Whether console output on `stream` (1 or 2) goes through the VIO
-    /// screen: always in the SDL text window; on the host only when both
-    /// the stream and the host's standard output are terminals (VIO echoes
-    /// to standard output).
-    fn console_is_tty(&self, stream: u32) -> bool {
-        use std::io::IsTerminal;
-        if self.shared.use_sdl_text.load(Ordering::Relaxed) {
-            return true;
-        }
-        let stdout_tty = std::io::stdout().is_terminal();
-        stdout_tty && (stream == STDOUT_HANDLE || std::io::stderr().is_terminal())
     }
 
     /// Move `hf`'s file pointer (`FILE_BEGIN` / `FILE_CURRENT` /
@@ -2921,6 +2864,12 @@ impl super::Loader {
     }
 }
 
+/// What was typed at a terminal, its line ends (LF from the host) as
+/// OS/2's console gives them, CR LF.
+fn typed_lines(data: &[u8]) -> Vec<u8> {
+    data.iter().flat_map(|&b| if b == b'\n' { vec![b'\r', b'\n'] } else { vec![b] }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Loader;
@@ -4182,7 +4131,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
-        loader.shared.console_mgr.lock_or_recover().enable_sdl_mode();
         loader.shared.drive_mgr.lock_or_recover().mount(2,
             Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
         (loader, dir)

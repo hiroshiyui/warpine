@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::console::{HostInput, KeyInput};
-use super::term_keys::Key;
+use super::console::KeyInput;
+use super::key_codes::Key;
 use super::kbd_line::{KeyIn, LineEditor};
 
 /// `KBDINFO`'s size, its `cb`.
@@ -19,8 +19,6 @@ const KBDINFO_SIZE: u16 = 10;
 const KBDKEYINFO_SIZE: usize = 10;
 /// The most bytes `KbdStringIn` reads.
 const KBD_STRING_IN_MAX: u32 = 255;
-/// The most typed-ahead bytes `KbdFlushBuffer` reads from the terminal.
-const MAX_FLUSHED_BYTES: usize = 4096;
 /// `KBDHWID`'s size, and the least `cb` it takes: cb and idKbd.
 const KBDHWID_SIZE: u16 = 8;
 const KBDHWID_MIN: u16 = 4;
@@ -150,22 +148,17 @@ impl super::Loader {
             return NO_ERROR;
         }
 
-        // Terminal (termios) path — ensure raw mode is active
-        {
-            let mut console = self.shared.console_mgr.lock_or_recover();
-            console.enable_raw_mode();
-            // A key KbdPeek read is the next one.
-            if let Some(key) = console.kbd.peeked.take() {
-                drop(console);
-                self.write_key(p_key_info, key);
-                return NO_ERROR;
-            }
+        // Standard input as data. A key KbdPeek read is the next one.
+        let peeked = self.shared.console_mgr.lock_or_recover().kbd.peeked.take();
+        if let Some(key) = peeked {
+            self.write_key(p_key_info, key);
+            return NO_ERROR;
         }
         self.kbd_char_in_host(p_key_info, wait, || self.shared.console_mgr.lock_or_recover().read_key())
     }
 
-    /// End the process because a waiting keyboard read found the end of a
-    /// piped (non-terminal) standard input: no key will ever come, and
+    /// End the process because a waiting keyboard read found the end of
+    /// standard input: no key will ever come, and
     /// waiting is `KbdCharIn`'s contract, so Warpine ends the program as
     /// `DosExit(EXIT_PROCESS, EXIT_CODE_KBD_END_OF_INPUT)` would — its own
     /// choice; the KBD reference lists no end-of-input error.
@@ -180,9 +173,8 @@ impl super::Loader {
         ERROR_KBD_NO_DEVICE
     }
 
-    /// `KbdCharIn` from the host's standard input (`read` gives a key —
-    /// a terminal's escape sequences decoded, `term_keys.rs` — or says why
-    /// it has none).
+    /// `KbdCharIn` from the host's standard input (`read` gives a key or
+    /// says why it has none).
     fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, mut read: impl FnMut() -> KeyInput) -> u32 {
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
@@ -267,7 +259,6 @@ impl super::Loader {
             return NO_ERROR;
         }
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.enable_raw_mode();
         if console.kbd.peeked.is_none()
             && let KeyInput::Key(key) = console.read_key()
             && (key.is_ext() || !self.keyboard_signal(key.ch))
@@ -291,12 +282,6 @@ impl super::Loader {
         let mut console = self.shared.console_mgr.lock_or_recover();
         console.kbd.peeked = None;
         console.ansi_reply.clear();
-        if !self.shared.use_sdl_text.load(Ordering::Relaxed) && console.is_raw_mode() {
-            // What the terminal holds; bounded, in case input never pauses.
-            for _ in 0..MAX_FLUSHED_BYTES {
-                if !matches!(console.read_input(), HostInput::Byte(_)) { break; }
-            }
-        }
         NO_ERROR
     }
 
@@ -520,11 +505,6 @@ impl super::Loader {
             });
         }
 
-        // Ensure raw mode
-        {
-            let mut console = self.shared.console_mgr.lock_or_recover();
-            console.enable_raw_mode();
-        }
         self.kbd_string_in_host(p_buf, p_length, max_len, wait,
                                 || self.shared.console_mgr.lock_or_recover().read_key())
     }
@@ -534,8 +514,7 @@ impl super::Loader {
         self.shared.console_mgr.lock_or_recover().kbd.mask & super::vio_text::KEYBOARD_BINARY_MODE != 0
     }
 
-    /// `KbdStringIn` from the host's standard input, its keys decoded
-    /// (`term_keys.rs`) and read as an SDL window's are (`kbd_line::sdl_key`):
+    /// `KbdStringIn` from the host's standard input, its keys read as an SDL window's are (`kbd_line::sdl_key`):
     /// in ASCII mode the editing keys, in binary mode every key, an
     /// extended one as its two bytes.
     fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
@@ -580,7 +559,7 @@ impl super::Loader {
         let show = |bytes: &[u8]| {
             if echo && !bytes.is_empty() {
                 let cp = self.shared.active_codepage.load(Ordering::Relaxed);
-                self.shared.console_mgr.lock_or_recover().write_tty(bytes, cp);
+                self.shared.console_mgr.lock_or_recover().echo_typed(bytes, cp);
             }
         };
         loop {
@@ -627,14 +606,10 @@ mod tests {
     use super::super::console::{HostInput, KeyInput};
     use super::super::mutex_ext::MutexExt;
 
-    /// Keys from piped bytes, as `VioManager::read_key` reads a terminal.
+    /// Keys from piped bytes, as `VioManager::read_key` reads them.
     fn keys(input: Vec<HostInput>) -> impl FnMut() -> KeyInput {
         let mut input = input.into_iter();
-        let mut pushed: Option<u8> = None;
-        move || {
-            if let Some(b) = pushed.take() { return KeyInput::Key(super::super::term_keys::char_key(b)); }
-            super::super::console::next_key(&mut || input.next().unwrap_or(HostInput::Empty), &mut pushed)
-        }
+        move || input.next().unwrap_or(HostInput::Empty).key()
     }
 
     /// Push Pascal-convention args: args[0] at ESP+4, args[1] at ESP+8, …
@@ -731,7 +706,6 @@ mod tests {
     fn kbd_string_in_reads_an_sdl_windows_keys() {
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         let (buf, sib) = (0x0020_0000u32, 0x0020_1000u32);
         loader.guest_write_bytes(buf, b"dir").unwrap();
         loader.guest_write::<u16>(sib, 40).unwrap();
@@ -756,7 +730,6 @@ mod tests {
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
         loader.shared.active_codepage.store(super::super::codepage::CP_UTF8, Ordering::Relaxed);
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         crate::gui::vio_keys::kbd_text_input(&loader.shared, "अ");
         let key = 0x0020_2000u32;
         for b in [0xE0u8, 0xA4, 0x85] {
@@ -868,7 +841,7 @@ mod tests {
         assert!(matches!(result, ApiResult::Normal(ERROR_INVALID_FUNCTION)));
     }
 
-    // ── End of piped input (terminal path) ───────────────────────────────────
+    // ── End of piped input ───────────────────────────────────
 
     use super::super::constants::{EXIT_CODE_KBD_END_OF_INPUT, IO_NOWAIT, IO_WAIT};
 
@@ -927,7 +900,7 @@ mod tests {
     fn test_kbd_char_in_delivers_a_piped_byte() {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
-        let rc = loader.kbd_char_in_host(p, IO_WAIT, || KeyInput::Key(super::super::term_keys::char_key(b'q')));
+        let rc = loader.kbd_char_in_host(p, IO_WAIT, || KeyInput::Key(super::super::key_codes::char_key(b'q')));
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
         assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0x40), "final character");
@@ -938,7 +911,6 @@ mod tests {
     #[test]
     fn test_kbd_string_in_at_end_of_input() {
         let loader = Loader::new_mock();
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode(); // echo stays in the buffer
         let (buf, len) = (0x3000u32, 0x2000u32);
         let mut reads = keys(vec![HostInput::Byte(b'h'), HostInput::Byte(b'i'), HostInput::EndOfInput]);
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
@@ -962,7 +934,6 @@ mod tests {
         use super::super::console::HostInput;
         use super::super::vio_text::*;
         let loader = Loader::new_mock();
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         let (buf, len) = (0x0020_0000u32, 0x0020_1000u32);
         let feed = |bytes: &[u8]| {
             keys(bytes.iter().map(|&b| HostInput::Byte(b)).collect())
@@ -1002,7 +973,6 @@ mod tests {
         use super::super::interrupt;
         use super::super::threads::MAIN_TID;
         let loader = Loader::new_mock();
-        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         loader.dos_set_signal_exception_focus(super::super::constants::SIG_SETFOCUS, 0);
         let (buf, len) = (0x3000u32, 0x2000u32);
         interrupt::begin_call(MAIN_TID, true);

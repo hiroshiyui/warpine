@@ -298,7 +298,7 @@ impl VioManager {
     /// its width; a wide character that does not fit at the row's end
     /// blanks the last cell and goes on at the next row (with wrapping off
     /// it is shown in the last cell alone).
-    pub(super) fn put_tty_utf8(&mut self, ch: char, attr: u8, out: &mut super::console::TtyOut) {
+    pub(super) fn put_tty_utf8(&mut self, ch: char, attr: u8) {
         if self.rows == 0 || self.cols == 0 { return; }
         let ch = screen_char(ch);
         self.cursor_row = self.cursor_row.min(self.rows - 1);
@@ -312,7 +312,6 @@ impl VioManager {
                 let idx = self.cursor_row as usize * self.cols as usize + self.cursor_col as usize;
                 self.set_utf8_cell(idx, ' ', false, Some(attr));
                 self.mend_wide(idx, idx + 1);
-                out.text(' ', attr);
                 self.cursor_col = 0;
                 self.tty_line_feed();
             } else {
@@ -323,14 +322,11 @@ impl VioManager {
         let width = if wide { 2 } else { 1 };
         self.set_utf8_cell(idx, ch, wide, Some(attr));
         self.mend_wide(idx, idx + width);
-        out.text(ch, attr);
         if self.cursor_col as usize + width < self.cols as usize {
             self.cursor_col += width as u16;
         } else if self.wrap {
             self.cursor_col = 0;
             self.tty_line_feed();
-        } else {
-            out.cursor(self.cursor_row, self.cursor_col);
         }
     }
 
@@ -368,7 +364,6 @@ mod tests {
 
     fn screen(rows: u16, cols: u16) -> VioManager {
         let mut v = VioManager::new();
-        v.sdl_mode = true;
         v.resize(rows, cols);
         v.codepage = CP_UTF8 as u16;
         v

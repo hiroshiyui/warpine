@@ -154,7 +154,7 @@ pub(crate) mod vio_font;
 pub mod kbd_line;
 pub mod key_relay;
 pub(crate) mod kbd_layout;
-pub(crate) mod term_keys;
+pub(crate) mod key_codes;
 mod far16_signal;
 pub mod vio_text;
 pub mod vio_utf8;
@@ -686,7 +686,7 @@ pub struct SharedState {
     /// Active process codepage — updated by DosSetProcessCp; read by DosQueryCp.
     /// Starts as `locale.codepage` (host locale or `WARPINE_CODEPAGE`).
     pub active_codepage: AtomicU32,
-    /// Keyboard event queue for SDL text-mode (CLI) apps.
+    /// Keyboard event queue of a text program's window.
     /// The VCPU thread blocks on `kbd_cond` when `use_sdl_text` is set.
     pub kbd_queue: Mutex<VecDeque<KbdKeyInfo>>,
     /// Condvar paired with `kbd_queue` to wake `KbdCharIn` when a key arrives.
@@ -700,8 +700,9 @@ pub struct SharedState {
     /// WE programs' exception handler calls in progress, by vCPU
     /// (`we_xcpt.rs`, ADR-0180 addendum).
     pub we_xcpt: Mutex<we_xcpt::Dispatches>,
-    /// When `true`, `KbdCharIn` reads from `kbd_queue` instead of termios stdin.
-    /// Set before spawning the VCPU for SDL text-mode CLI apps.
+    /// The program's screen is a window (ADR-0221): `KbdCharIn` reads from
+    /// `kbd_queue` instead of standard input, and console output goes to the
+    /// window alone. Set before its first thread starts.
     pub use_sdl_text: AtomicBool,
     /// The program is a Presentation Manager application (it imports PMWIN
     /// or PMGPI); set before its first thread runs. Calls OS/2 refuses to
@@ -823,6 +824,9 @@ impl Loader {
         let locale = locale::Os2Locale::from_host_and_config(config.country, config.codepage);
         let mut console_mgr = console::VioManager::new();
         console_mgr.codepage = locale.codepage as u16;
+        // Until a window opens (`run_vio_session`), standard output is what
+        // shows the program's text (ADR-0221).
+        console_mgr.open_streams();
         // A parent's window gives this process its keys (ADR-0014 addendum).
         console_mgr.key_relay = key_relay::from_env();
         crate::gui::font::set_active_codepage(locale.codepage);

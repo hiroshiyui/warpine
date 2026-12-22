@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The built-in CMD.EXE's line editor: keys from the PM / text window or the
-// terminal, backspace, Esc and the history.
+// The built-in CMD.EXE's line editor: keys from its window, a parent's
+// window or standard input, backspace, Esc and the history.
 
 use super::*;
 
@@ -33,9 +33,10 @@ impl CmdShell {
                     .unwrap();
                 queue = q;
             }
-        } else if self.shared.console_mgr.lock_or_recover().key_relay {
-            // A parent's window's keys, as records (ADR-0014 addendum): whole
-            // keys with their scan codes; the end of the pipe ends the shell.
+        } else {
+            // A parent's window's keys, as records with their scan codes
+            // (ADR-0014 addendum), or standard input as characters; its end
+            // ends the shell.
             loop {
                 if self.shared.exit_requested.load(Ordering::Relaxed) {
                     return None;
@@ -46,51 +47,6 @@ impl CmdShell {
                     crate::loader::console::KeyInput::Empty => {}
                     crate::loader::console::KeyInput::End => return None,
                 }
-            }
-        } else {
-            // Termios path: enable raw mode and read a byte.
-            {
-                let mut vio = self.shared.console_mgr.lock_or_recover();
-                vio.enable_raw_mode();
-            }
-            loop {
-                if self.shared.exit_requested.load(Ordering::Relaxed) {
-                    return None;
-                }
-                let byte = {
-                    let vio = self.shared.console_mgr.lock_or_recover();
-                    vio.read_byte()
-                };
-                if let Some(b) = byte {
-                    // Minimal byte → KbdKeyInfo mapping for line-editor needs.
-                    let (ch, scan) = match b {
-                        0x0D       => (0x0D, SCAN_ENTER),
-                        0x08 | 127 => (0x08, SCAN_BACKSPACE),
-                        // ESC or ESC sequences for arrow keys: \x1b[ A/B
-                        0x1B => {
-                            let b2 = { self.shared.console_mgr.lock_or_recover().read_byte() };
-                            if b2 == Some(b'[') {
-                                let b3 = { self.shared.console_mgr.lock_or_recover().read_byte() };
-                                match b3 {
-                                    Some(b'A') => (0, SCAN_UP),
-                                    Some(b'B') => (0, SCAN_DOWN),
-                                    _ => (0x1B, SCAN_ESCAPE),
-                                }
-                            } else {
-                                (0x1B, SCAN_ESCAPE)
-                            }
-                        }
-                        other => (other, 0),
-                    };
-                    return Some(KbdKeyInfo { ch, scan, state: 0 });
-                }
-                // Only a terminal returns "nothing yet"; a pipe or file that
-                // returns nothing is at end of input (`echo dir | warpine
-                // CMD.EXE`), which ends the shell.
-                if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -130,7 +86,7 @@ impl CmdShell {
 
             // Enter
             if ki.ch == 0x0D || ki.scan == SCAN_ENTER {
-                self.write_out(b"\r\n");
+                self.echo_typed(b"\r\n");
                 return ReadResult::Line(line);
             }
 
@@ -184,8 +140,18 @@ impl CmdShell {
                     None => vec![ki.ch],
                 };
                 line.push_str(&super::super::codepage::cp_decode(&bytes, cp));
-                self.write_out(&bytes);
+                self.echo_typed(&bytes);
             }
+        }
+    }
+
+    /// Show what was typed (`VioManager::echo_typed`), or write it where the
+    /// output goes.
+    fn echo_typed(&self, bytes: &[u8]) {
+        if matches!(*self.output_sink.borrow(), OutputSink::Vio) {
+            self.shared.console_mgr.lock_or_recover().echo_typed(bytes, self.codepage());
+        } else {
+            self.write_out(bytes);
         }
     }
 
@@ -193,7 +159,7 @@ impl CmdShell {
     /// console's codepage (a double-byte character takes two).
     fn erase_input(&self, text: &str) {
         for _ in 0..super::super::codepage::cp_encode(text, self.codepage()).len() {
-            self.write_out(b"\x08 \x08");
+            self.echo_typed(b"\x08 \x08");
         }
     }
 

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Console manager for OS/2 VIO (Video I/O) subsystem.
-// Maintains a screen buffer and cursor state, outputs via ANSI escape sequences.
+// Maintains the screen in memory (cells, cursor, attributes), which a VIO
+// window draws. A program without a window (`text_screen.rs`, ADR-0221) has
+// the same screen, and what it writes as a terminal's text (`write_tty`)
+// goes to its standard output too, as it wrote it.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use super::ansi::{AnsiParser, Csi, Feed, Rendition, DEFAULT_ATTR, ESC};
 
@@ -22,10 +25,9 @@ const ANSI_DSR_CURSOR: u16 = 6;
 /// Most bytes of cursor reports waiting to be read; further reports are
 /// dropped, so a program that never reads them cannot grow the queue.
 pub const MAX_ANSI_REPLY: usize = 256;
-/// How long a read of key records waits for one before saying "no key yet",
-/// as a terminal in raw mode does (its `VTIME`, 100 ms).
+/// How long a read of key records waits for one before saying "no key yet".
 pub(crate) const KEY_RELAY_WAIT_MS: i32 = 100;
-/// Glyph shown on a terminal for an ESC written as a character (CP437 0x1B).
+/// Glyph of an ESC written as a character in UTF-8 (CP437 0x1B).
 const ESC_GLYPH: char = '\u{2190}';
 
 /// Convert a CP437 byte to its Unicode character.
@@ -57,11 +59,6 @@ pub fn cp437_to_char(byte: u8) -> char {
     CP437_HIGH[(byte - 0x80) as usize]
 }
 
-/// OS/2 VIO attribute byte: bits 0-2 = fg color, 3 = fg bright, 4-6 = bg color, 7 = blink/bg bright.
-/// Maps to standard 16-color CGA palette.
-const CGA_TO_ANSI_FG: [u8; 8] = [30, 34, 32, 36, 31, 35, 33, 37]; // black, blue, green, cyan, red, magenta, brown, white
-const CGA_TO_ANSI_BG: [u8; 8] = [40, 44, 42, 46, 41, 45, 43, 47];
-
 pub struct VioManager {
     /// Screen buffer: (Unicode codepoint, attribute) pairs, row-major.
     /// Characters are decoded from the guest's active codepage at write time.
@@ -92,14 +89,9 @@ pub struct VioManager {
     /// Wrap at the end of a line (ANSI mode 7; on by default).
     pub wrap: bool,
     pub codepage: u16,
-    /// When `true`, all ANSI escape output is suppressed; the SDL text
-    /// renderer reads the buffer directly.  Also forces rows/cols to 80×25
-    /// and prevents `enable_raw_mode` from touching termios.
-    pub sdl_mode: bool,
-    /// Whether terminal raw mode has been activated.
-    raw_mode_active: bool,
-    /// Original termios saved for restore.
-    original_termios: Option<libc::termios>,
+    /// The program has no window: its TTY output goes to the host's standard
+    /// output as well ([`VioManager::open_streams`]).
+    stream: Option<StreamText>,
     /// Pending LF byte after CR→CRLF translation for DosRead on stdin.
     pub stdin_pending_lf: bool,
     /// Number of characters typed (echoed) since the last CR/LF in cooked-mode
@@ -120,7 +112,7 @@ pub struct VioManager {
     pub ansi_reply: std::collections::VecDeque<u8>,
     /// Keys reassigned by `ESC[…p` (ANSI keyboard reassignment).
     pub key_map: std::collections::HashMap<super::ansi::AnsiKey, Vec<u8>>,
-    /// The rest of a reassigned key's string, read before the terminal.
+    /// The rest of a reassigned key's string, read before standard input.
     key_pending: std::cell::RefCell<std::collections::VecDeque<u8>>,
     /// The logical video buffer `VioGetBuf` gave, once it has (`vio_lvb.rs`).
     pub lvb: Option<super::vio_lvb::Lvb>,
@@ -132,10 +124,6 @@ pub struct VioManager {
     /// The height of the screen's cells in pels, 8, 14 or 16: chosen by the
     /// text mode (`VioSetMode`, `vio_font::cell_height_for`, round nine C1).
     pub cell_h: u8,
-    /// Terminal mode: the cell of a DBCS lead byte written by TTY output and
-    /// not yet shown — the terminal shows it with its trail byte, as one
-    /// character over both cells (`put_tty_char`).
-    tty_lead: Option<(u16, u16)>,
     /// TTY output in UTF-8: a character's bytes received so far, as a
     /// write may end inside one (`vio_utf8.rs`).
     tty_utf8: super::vio_utf8::Utf8Assembler,
@@ -149,14 +137,10 @@ impl Default for VioManager {
 }
 
 impl VioManager {
-    pub fn new() -> Self {
-        let (rows, cols) = Self::detect_terminal_size();
-        Self::with_size(rows, cols)
-    }
+    /// The standard text mode, 80 × 25.
+    pub fn new() -> Self { Self::with_size(25, 80) }
 
-    /// A screen of `rows` × `cols` cells, whatever the host terminal's
-    /// size: the tests' mock loader uses 25 × 80, so they answer the
-    /// same in any terminal.
+    /// A screen of `rows` × `cols` cells.
     pub fn with_size(rows: u16, cols: u16) -> Self {
         let size = rows as usize * cols as usize;
         VioManager {
@@ -175,9 +159,7 @@ impl VioManager {
             saved_cursor: None,
             wrap: true,
             codepage: 437,
-            sdl_mode: false,
-            raw_mode_active: false,
-            original_termios: None,
+            stream: None,
             stdin_pending_lf: false,
             stdin_cooked_chars: 0,
             popup: None,
@@ -191,25 +173,23 @@ impl VioManager {
             fs_waits: Default::default(),
             font: None,
             cell_h: super::vio_font::FONT_CELL.1 as u8,
-            tty_lead: None,
             tty_utf8: Default::default(),
             key_relay: false,
         }
     }
 
-    /// Switch to SDL text-mode: initialise to 80×25, suppress ANSI output.
-    pub fn enable_sdl_mode(&mut self) {
-        self.sdl_mode = true;
-        // Start at the standard 80×25 text mode; VioSetMode may later change
-        // the dimensions and the SDL window will resize to match.
-        self.set_text_mode(25, 80, None);
-    }
+    /// The program runs without a window (ADR-0221): what it writes as a
+    /// terminal's text goes to standard output too.
+    pub fn open_streams(&mut self) { self.stream = Some(StreamText::default()); }
+
+    /// The program's screen is a window: nothing goes to standard output.
+    pub fn close_streams(&mut self) { self.stream = None; }
 
     /// Resize the virtual screen to `new_rows` × `new_cols`.
     ///
     /// Preserves as much of the existing buffer content as possible (top-left
     /// content is kept; new cells are initialised to space/attribute 0x07).
-    /// Called by `VioSetMode` and `enable_sdl_mode`.
+    /// Called by `VioSetMode`.
     pub fn resize(&mut self, new_rows: u16, new_cols: u16) {
         if self.rows == new_rows && self.cols == new_cols { return; }
         let new_size = new_rows as usize * new_cols as usize;
@@ -255,65 +235,6 @@ impl VioManager {
         self.cursor_end = end;
     }
 
-    /// Detect terminal size, defaulting to 25x80.
-    fn detect_terminal_size() -> (u16, u16) {
-        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-        let ret = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) };
-        if ret == 0 && ws.ws_row > 0 && ws.ws_col > 0 {
-            (ws.ws_row, ws.ws_col)
-        } else {
-            (25, 80)
-        }
-    }
-
-    /// Enable terminal raw mode for keyboard input.
-    /// No-op in SDL text mode (keyboard events come from SDL instead).
-    /// Whether the host terminal is in raw mode (`enable_raw_mode`).
-    pub fn is_raw_mode(&self) -> bool { self.raw_mode_active }
-
-    pub fn enable_raw_mode(&mut self) {
-        if self.raw_mode_active || self.sdl_mode { return; }
-        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut termios) } == 0 {
-            self.original_termios = Some(termios);
-            let mut raw = termios;
-            // Disable canonical mode, echo, and signal generation
-            raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
-            // Disable input processing
-            raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
-            // Disable output processing
-            raw.c_oflag &= !libc::OPOST;
-            // Read returns after 1 byte, with 100ms timeout
-            raw.c_cc[libc::VMIN] = 0;
-            raw.c_cc[libc::VTIME] = 1; // 100ms timeout
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw); }
-            self.raw_mode_active = true;
-        }
-    }
-
-    /// Restore terminal to original mode.
-    pub fn disable_raw_mode(&mut self) {
-        if let Some(orig) = self.original_termios.as_ref() {
-            // Restore saved termios first
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, orig); }
-            self.raw_mode_active = false;
-        }
-        // As a safety net, force-enable critical cooked-mode flags if raw mode
-        // was ever activated.  Guard is intentional: a child warpine process
-        // running headless (stdout piped) never sets raw mode, so calling
-        // TCSAFLUSH here would flush pending input on the *parent's* shared
-        // terminal fd and break the parent shell's prompt.
-        if self.raw_mode_active || self.original_termios.is_some() {
-            let mut cur: libc::termios = unsafe { std::mem::zeroed() };
-            if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut cur) } == 0 {
-                cur.c_lflag |= libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN;
-                cur.c_iflag |= libc::ICRNL;
-                cur.c_oflag |= libc::OPOST;
-                unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &cur); }
-            }
-        }
-    }
-
     /// Decode a single VIO byte to a Unicode char via the active codepage.
     pub(crate) fn decode_vio_byte(b: u8, cp: u32) -> char {
         if b < 0x80 { return b as char; }
@@ -336,11 +257,26 @@ impl VioManager {
     /// CR, LF, backspace (non-destructive), BEL and TAB (to the next multiple
     /// of 8) are commands; the rest is text in the current ANSI attribute.
     /// While ANSI support is on, escape sequences are carried out — also when
-    /// split across calls. Updates the screen buffer; in terminal (non-SDL)
-    /// mode also echoes the result to the host terminal.
+    /// split across calls. Updates the screen; without a window the text goes
+    /// to standard output too, in UTF-8, its escape sequences as they are.
     /// `cp` is the active OS/2 codepage used to decode non-ASCII bytes.
     pub fn write_tty(&mut self, text: &[u8], cp: u32) {
-        self.write_tty_to(text, cp, !self.sdl_mode);
+        self.track_tty(text, cp);
+        let Some(stream) = self.stream.as_mut() else { return };
+        let shown = stream.utf8(text, cp);
+        let mut stdout = io::stdout();
+        // A reader that is gone is found by the program's own DosWrite.
+        let _ = stdout.write_all(&shown).and_then(|()| stdout.flush());
+    }
+
+    /// Show what the user typed. Typed at a terminal, the host's line
+    /// editing has shown it already: only the screen in memory follows.
+    pub fn echo_typed(&mut self, text: &[u8], cp: u32) {
+        if self.stream.is_some() && !self.key_relay && io::stdin().is_terminal() {
+            self.track_tty(text, cp);
+        } else {
+            self.write_tty(text, cp);
+        }
     }
 
     /// `write_tty` that only updates the screen buffer and cursor, for
@@ -348,46 +284,24 @@ impl VioManager {
     /// screen the program reads back (`VioReadCellStr`, `VioGetCurPos`)
     /// stays the one it wrote.
     pub fn track_tty(&mut self, text: &[u8], cp: u32) {
-        self.write_tty_to(text, cp, false);
-    }
-
-    fn write_tty_to(&mut self, text: &[u8], cp: u32, echo: bool) {
-        let mut out = TtyOut::new(!echo);
-        self.feed_tty(text, cp, &mut out);
-        out.finish();
-    }
-
-    fn feed_tty(&mut self, text: &[u8], cp: u32, out: &mut TtyOut) {
         for &b in text {
             if !self.ansi_mode {
-                self.tty_byte(b, cp, out);
+                self.tty_byte(b, cp);
                 continue;
             }
             match self.ansi.feed(b) {
                 Feed::Pending => {}
-                Feed::Text(b) => self.tty_byte(b, cp, out),
+                Feed::Text(b) => self.tty_byte(b, cp),
                 Feed::EscThen(b) => {
-                    self.tty_byte(ESC, cp, out);
-                    self.tty_byte(b, cp, out);
+                    self.tty_byte(ESC, cp);
+                    self.tty_byte(b, cp);
                 }
                 Feed::Sequence(csi) => {
-                    self.show_tty_lead(out);
-                    self.flush_tty_utf8(out);
-                    self.apply_csi(&csi, out);
+                    self.flush_tty_utf8();
+                    self.apply_csi(&csi);
                 }
             }
         }
-    }
-
-    /// Show a waiting DBCS lead byte alone, as the character its byte
-    /// decodes to (`�`), where it was written.
-    fn show_tty_lead(&mut self, out: &mut TtyOut) {
-        let Some((row, col)) = self.tty_lead.take() else { return };
-        let idx = row as usize * self.cols as usize + col as usize;
-        let Some(&(ch, attr)) = self.buffer.get(idx) else { return };
-        out.cursor(row, col);
-        out.text(ch, attr);
-        out.cursor(self.cursor_row, self.cursor_col);
     }
 
     /// `write_tty` in attribute `attr` instead of the ANSI one (the built-in
@@ -400,47 +314,40 @@ impl VioManager {
     }
 
     /// One TTY byte that is not part of an escape sequence.
-    fn tty_byte(&mut self, ch: u8, cp: u32, out: &mut TtyOut) {
+    fn tty_byte(&mut self, ch: u8, cp: u32) {
         if matches!(ch, b'\n' | b'\r' | 0x08 | 0x07 | b'\t') {
-            self.show_tty_lead(out);
-            self.flush_tty_utf8(out);
+            self.flush_tty_utf8();
         }
         match ch {
             b'\n' => {
                 self.cursor_col = 0;
                 self.line_feed();
-                out.newline();
             }
-            b'\r' => {
-                self.cursor_col = 0;
-                out.raw(b"\r");
-            }
-            0x08 => {
-                self.cursor_col = self.cursor_col.saturating_sub(1);
-                out.raw(b"\x08");
-            }
-            0x07 => out.raw(b"\x07"),
+            b'\r' => self.cursor_col = 0,
+            0x08 => self.cursor_col = self.cursor_col.saturating_sub(1),
+            // BEL makes no sound.
+            0x07 => {}
             b'\t' => {
                 let next = (self.cursor_col / TAB_WIDTH + 1) * TAB_WIDTH;
                 let spaces = next.min(self.cols).saturating_sub(self.cursor_col).max(1);
                 for _ in 0..spaces {
-                    self.put_tty_char(b' ', cp, out);
+                    self.put_tty_char(b' ', cp);
                 }
             }
-            _ => self.put_tty_char(ch, cp, out),
+            _ => self.put_tty_char(ch, cp),
         }
     }
 
     /// Put one character at the cursor and advance, wrapping (or, with
     /// wrapping off, staying in the last column) and scrolling.
-    fn put_tty_char(&mut self, ch: u8, cp: u32, out: &mut TtyOut) {
+    fn put_tty_char(&mut self, ch: u8, cp: u32) {
         if self.rows == 0 || self.cols == 0 { return; }
         let attr = self.tty_attr();
         if cp == super::codepage::CP_UTF8 {
             let step = self.tty_utf8.feed(ch);
-            if step.broken { self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr, out); }
+            if step.broken { self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr); }
             if let Some(c) = step.ch {
-                self.put_tty_utf8(if c == '\x1b' { ESC_GLYPH } else { c }, attr, out);
+                self.put_tty_utf8(if c == '\x1b' { ESC_GLYPH } else { c }, attr);
             }
             return;
         }
@@ -452,47 +359,25 @@ impl VioManager {
             self.buffer[idx] = (decoded, attr);
             self.raw_bytes[idx] = ch;
         }
-        // A DBCS character reaches the terminal once its trail byte is here
-        // (the lead may end one write and the trail start the next).
-        match self.tty_lead.take() {
-            Some((row, col)) if row == self.cursor_row && col + 1 == self.cursor_col => {
-                let lead = self.raw_bytes[idx - 1];
-                out.cursor(row, col);
-                out.text(super::codepage::decode_dbcs(lead, ch, cp), attr);
-            }
-            stale => {
-                self.tty_lead = stale;
-                self.show_tty_lead(out);
-                if super::locale::is_dbcs_lead_byte(ch, cp) && self.cursor_col + 1 < self.cols {
-                    self.tty_lead = Some((self.cursor_row, self.cursor_col));
-                } else {
-                    let shown = if ch == ESC { ESC_GLYPH } else { decoded };
-                    out.text(shown, attr);
-                }
-            }
-        }
         if self.cursor_col + 1 < self.cols {
             self.cursor_col += 1;
         } else if self.wrap {
             self.cursor_col = 0;
             self.line_feed();
-        } else {
-            // Wrapping off: later characters overwrite the last column.
-            out.cursor(self.cursor_row, self.cursor_col);
         }
+        // Wrapping off: later characters overwrite the last column.
     }
 
     /// Show a UTF-8 sequence that a control character or an escape
     /// sequence cut short as U+FFFD.
-    fn flush_tty_utf8(&mut self, out: &mut TtyOut) {
+    fn flush_tty_utf8(&mut self) {
         if self.tty_utf8.flush() {
             let attr = self.tty_attr();
-            self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr, out);
+            self.put_tty_utf8(char::REPLACEMENT_CHARACTER, attr);
         }
     }
 
-    /// Move the cursor down a row, scrolling the screen at the bottom. The
-    /// terminal scrolls by itself when the newline or wrapped text reaches it.
+    /// Move the cursor down a row, scrolling the screen at the bottom.
     pub(super) fn tty_line_feed(&mut self) { self.line_feed() }
 
     fn line_feed(&mut self) {
@@ -505,7 +390,7 @@ impl VioManager {
     }
 
     /// Carry out a complete ANSI control sequence.
-    fn apply_csi(&mut self, csi: &Csi, out: &mut TtyOut) {
+    fn apply_csi(&mut self, csi: &Csi) {
         if self.rows == 0 || self.cols == 0 { return; }
         let (last_row, last_col) = (self.rows - 1, self.cols - 1);
         match (csi.private, csi.final_byte) {
@@ -540,8 +425,6 @@ impl VioManager {
                 self.raw_bytes.fill(b' ');
                 self.cursor_row = 0;
                 self.cursor_col = 0;
-                out.clear_screen(attr);
-                return;
             }
             (None, b'K') if csi.param(0, 0) == 0 => {
                 let attr = self.tty_attr();
@@ -551,12 +434,9 @@ impl VioManager {
                     self.buffer[start..end].fill((' ', attr));
                     self.raw_bytes[start..end].fill(b' ');
                 }
-                out.erase_line(attr);
-                return;
             }
             (None, b'm') => {
                 self.rendition.apply_sgr(&csi.params);
-                return;
             }
             // Display modes: 0–3 are the 40 / 80 × 25 text modes (mono or
             // colour: the same here), set like VioSetMode and cleared; the
@@ -569,11 +449,9 @@ impl VioManager {
                 self.raw_bytes.fill(b' ');
                 self.cursor_row = 0;
                 self.cursor_col = 0;
-                out.clear_screen(attr);
-                return;
             }
-            (Some(_), b'h') if csi.param(0, 0) == ANSI_MODE_WRAP => { self.wrap = true; return; }
-            (Some(_), b'l') if csi.param(0, 0) == ANSI_MODE_WRAP => { self.wrap = false; return; }
+            (Some(_), b'h') if csi.param(0, 0) == ANSI_MODE_WRAP => self.wrap = true,
+            (Some(_), b'l') if csi.param(0, 0) == ANSI_MODE_WRAP => self.wrap = false,
             // The cursor position report: `ESC[row;colR` (1-based) goes
             // into the keyboard input, as a program reads its answer there.
             (None, b'n') if csi.param(0, 0) == ANSI_DSR_CURSOR => {
@@ -581,20 +459,15 @@ impl VioManager {
                 if self.ansi_reply.len() + report.len() <= MAX_ANSI_REPLY {
                     self.ansi_reply.extend(report.bytes());
                 }
-                return;
             }
             // Graphics display modes 4–6 and keyboard reassignment
             // (ESC[...p) are not supported; other sequences are dropped.
-            _ => {
-                log::debug!("ANSI: ignored sequence {:?}", csi);
-                return;
-            }
+            _ => log::debug!("ANSI: ignored sequence {:?}", csi),
         }
-        out.cursor(self.cursor_row, self.cursor_col);
     }
 
     /// Scroll rows `top..=bottom` of the buffer up by `lines` (≥ 1), filling
-    /// the vacated rows; no terminal output.
+    /// the vacated rows.
     fn shift_up(&mut self, top: u16, bottom: u16, lines: u16, fill_cell: (char, u8), fill_raw: u8) {
         if top > bottom || bottom >= self.rows || lines == 0 { return; }
         let cols = self.cols as usize;
@@ -627,9 +500,6 @@ impl VioManager {
         self.raw_bytes.fill(b' ');
         self.cursor_row = 0;
         self.cursor_col = 0;
-        let mut out = TtyOut::new(self.sdl_mode);
-        out.clear_screen(attr);
-        out.finish();
     }
 
     /// Write an attributed string at a specific position.
@@ -637,16 +507,14 @@ impl VioManager {
     pub fn write_char_str_att(&mut self, row: u16, col: u16, text: &[u8], attr: u8, cp: u32) {
         if cp == super::codepage::CP_UTF8 {
             let start = self.cells_from(row, col, 0).start;
-            let span = self.write_utf8_att(start, text, attr);
-            self.echo_cells(span);
+            self.write_utf8_att(start, text, attr);
             return;
         }
         let span = self.cells_from(row, col, text.len());
-        for (idx, &ch) in span.clone().zip(text) {
+        for (idx, &ch) in span.zip(text) {
             self.buffer[idx] = (Self::decode_vio_byte(ch, cp), attr);
             self.raw_bytes[idx] = ch;
         }
-        self.echo_cells(span);
     }
 
     /// The cells `n` writes from (row, col) on cover: on to the next rows,
@@ -658,29 +526,16 @@ impl VioManager {
         start..start.saturating_add(n).min(self.buffer.len())
     }
 
-    /// Show the cells of `span`, row by row.
-    fn echo_cells(&mut self, span: std::ops::Range<usize>) {
-        let cols = self.cols.max(1) as usize;
-        let mut idx = span.start;
-        while idx < span.end {
-            let (row, col) = (idx / cols, idx % cols);
-            let end = (cols - col).min(span.end - idx) + col;
-            self.echo_span(row as u16, col as u16, end as u16);
-            idx += end - col;
-        }
-    }
-
     /// Fill N cells starting at (row, col) with a character+attribute pair.
     /// `cell.0` is already a decoded Unicode char (caller decodes via active codepage).
     /// `raw_byte` is the original guest byte, stored for the DBCS annotation pass.
     pub fn write_n_cell(&mut self, row: u16, col: u16, raw_byte: u8, cell: (char, u8), count: u16) {
-        let mut span = self.cells_from(row, col, usize::from(count));
+        let span = self.cells_from(row, col, usize::from(count));
         for idx in span.clone() {
             self.buffer[idx] = cell;
             self.raw_bytes[idx] = raw_byte;
         }
-        if u32::from(self.codepage) == super::codepage::CP_UTF8 { span = self.mend_utf8(span); }
-        self.echo_cells(span);
+        if u32::from(self.codepage) == super::codepage::CP_UTF8 { self.mend_utf8(span); }
     }
 
     /// Write (byte, attribute) cells from (row, col) onwards, continuing at the
@@ -692,8 +547,7 @@ impl VioManager {
     pub fn write_cell_str(&mut self, row: u16, col: u16, cells: &[(u8, u8)], cp: u32) {
         if cp == super::codepage::CP_UTF8 {
             let start = self.cells_from(row, col, 0).start;
-            let span = self.write_utf8_cells(start, cells);
-            self.echo_cells(span);
+            self.write_utf8_cells(start, cells);
             return;
         }
         self.write_byte_cells(row, col, cells, cp);
@@ -704,17 +558,15 @@ impl VioManager {
     /// (`VioShowBuf`), whose places are the screen's.
     pub fn write_byte_cells(&mut self, row: u16, col: u16, cells: &[(u8, u8)], cp: u32) {
         let span = self.cells_from(row, col, cells.len());
-        for (idx, &(raw, attr)) in span.clone().zip(cells) {
+        for (idx, &(raw, attr)) in span.zip(cells) {
             self.buffer[idx] = (Self::decode_vio_byte(raw, cp), attr);
             self.raw_bytes[idx] = raw;
         }
-        self.echo_cells(span);
     }
 
     /// Show the screen in code page `cp` (`VioSetCp`, `DosSetProcessCp`):
     /// every cell's byte decoded again, as a hardware screen's code-page
-    /// font would show it; on a terminal the rows whose characters changed
-    /// are shown again (on an ASCII screen none).
+    /// font would show it.
     pub fn set_codepage(&mut self, cp: u16) {
         if cp == self.codepage { return; }
         let utf8 = super::codepage::CP_UTF8;
@@ -723,80 +575,20 @@ impl VioManager {
             // their characters (`vio_utf8.rs`).
             self.codepage = cp;
             self.recode_utf8(u32::from(cp));
-            let len = self.buffer.len();
-            self.echo_cells(0..len);
             return;
         }
         self.codepage = cp;
-        let cols = self.cols.max(1) as usize;
-        let mut changed_rows = Vec::new();
-        for (i, (cell, &raw)) in self.buffer.iter_mut().zip(&self.raw_bytes).enumerate() {
-            let ch = Self::decode_vio_byte(raw, u32::from(cp));
-            if cell.0 != ch {
-                cell.0 = ch;
-                if changed_rows.last() != Some(&(i / cols)) { changed_rows.push(i / cols); }
-            }
+        for (cell, &raw) in self.buffer.iter_mut().zip(&self.raw_bytes) {
+            cell.0 = Self::decode_vio_byte(raw, u32::from(cp));
         }
-        for row in changed_rows {
-            self.echo_span(row as u16, 0, self.cols);
-        }
-    }
-
-    /// Terminal mode: show cells `from..to` of `row` again, a DBCS pair as
-    /// its one character (the terminal gives it two columns), widened to
-    /// whole pairs at both ends; then the cursor goes back.
-    fn echo_span(&self, row: u16, from: u16, to: u16) {
-        if self.sdl_mode { return; }
-        let bytes = self.span_bytes(row, from, to);
-        if bytes.is_empty() { return; }
-        let mut stdout = io::stdout();
-        let _ = stdout.write_all(&bytes);
-        let _ = stdout.flush();
-    }
-
-    /// What `echo_span` writes.
-    fn span_bytes(&self, row: u16, from: u16, to: u16) -> Vec<u8> {
-        use crate::gui::text_cells::{annotate_cells, CellKind};
-        let cols = self.cols as usize;
-        let base = row as usize * cols;
-        let (Some(raw), Some(cells)) = (self.raw_bytes.get(base..base + cols), self.buffer.get(base..base + cols)) else {
-            return Vec::new();
-        };
-        let cp = u32::from(self.codepage);
-        let kinds = annotate_cells(cells, raw, cp, self.cols);
-        let (mut from, mut to) = ((from as usize).min(cols), (to as usize).min(cols));
-        if from >= to { return Vec::new(); }
-        if kinds[from] == CellKind::DbcsTail { from -= 1; }
-        if kinds[to - 1] == CellKind::DbcsLead { to += 1; }
-        let mut out = format!("\x1b[{};{}H", row + 1, from + 1).into_bytes();
-        let mut attr = None;
-        let mut c = from;
-        while c < to {
-            let (mut ch, a) = cells[c];
-            if attr != Some(a) {
-                out.extend_from_slice(ansi_attr_escape(a).as_bytes());
-                attr = Some(a);
-            }
-            let width = if kinds[c] == CellKind::DbcsLead {
-                if cp != super::codepage::CP_UTF8 { ch = super::codepage::decode_dbcs(raw[c], raw[c + 1], cp); }
-                2
-            } else { 1 };
-            if ch == super::vio_utf8::WIDE_TAIL { ch = ' '; }
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-            c += width;
-        }
-        out.extend_from_slice(format!("\x1b[0m\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1).as_bytes());
-        out
     }
 
     /// Fill N attribute bytes starting at (row, col), preserving characters.
     pub fn write_n_attr(&mut self, row: u16, col: u16, attr: u8, count: u16) {
         let span = self.cells_from(row, col, usize::from(count));
-        for idx in span.clone() {
+        for idx in span {
             self.buffer[idx].1 = attr;
         }
-        self.echo_cells(span);
     }
 
     /// Up to `n` cells from (row, col) on as the program wrote them: each
@@ -826,105 +618,55 @@ impl VioManager {
         result
     }
 
-
-    /// Set cursor position and output ANSI escape (in terminal mode).
+    /// Set the cursor's position, within the screen.
     pub fn set_cursor_pos(&mut self, row: u16, col: u16) {
         self.cursor_row = row.min(self.rows - 1);
         self.cursor_col = col.min(self.cols - 1);
-        if !self.sdl_mode {
-            let mut stdout = io::stdout();
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
     }
 
-    /// Set cursor visibility (in terminal mode, also emits ANSI escape).
+    /// Show or hide the cursor.
     pub fn set_cursor_type(&mut self, visible: bool) {
         self.cursor_visible = visible;
-        if !self.sdl_mode {
-            let mut stdout = io::stdout();
-            if visible {
-                let _ = stdout.write_all(b"\x1b[?25h");
-            } else {
-                let _ = stdout.write_all(b"\x1b[?25l");
-            }
-            let _ = stdout.flush();
-        }
-    }
-
-    /// Read a single byte from stdin (non-blocking with short timeout).
-    /// Returns None if no input available within timeout.
-    pub fn read_byte(&self) -> Option<u8> {
-        match self.read_input() {
-            HostInput::Byte(b) => Some(b),
-            HostInput::Empty | HostInput::EndOfInput => None,
-        }
-    }
-
-    /// Read a byte from the host's standard input, telling "no key yet" from
-    /// the end of input: a terminal in raw mode returns no bytes while no
-    /// key is pressed, anything else (pipe, file, `/dev/null`) only at its end.
-    pub fn read_input(&self) -> HostInput {
-        // A reassigned key (`ESC[…p`) reads as its string.
-        if let Some(b) = self.key_pending.borrow_mut().pop_front() { return HostInput::Byte(b); }
-        let input = self.read_host_byte();
-        if let HostInput::Byte(b) = input
-            && let Some(string) = self.key_map.get(&super::ansi::AnsiKey::Char(b))
-            && let Some((&first, rest)) = string.split_first()
-        {
-            self.key_pending.borrow_mut().extend(rest);
-            return HostInput::Byte(first);
-        }
-        input
     }
 
     /// The next key of the host's standard input (`KbdCharIn`, `KbdPeek`,
-    /// `KbdStringIn`): a terminal's escape sequences decoded into extended
-    /// keys (`term_keys.rs`), and keys reassigned by `ESC[…p` — characters
-    /// and extended keys alike — read as their strings.
+    /// `KbdStringIn`, the built-in CMD.EXE): its bytes as characters, or the
+    /// key records of a parent's window; keys reassigned by `ESC[…p` —
+    /// characters and extended keys alike — read as their strings.
     pub fn read_key(&self) -> KeyInput {
         if let Some(b) = self.key_pending.borrow_mut().pop_front() {
-            return KeyInput::Key(super::term_keys::char_key(b));
+            return KeyInput::Key(super::key_codes::char_key(b));
         }
-        let mut pushed = None;
         let key = if self.key_relay {
             // A parent's window's keys, scan codes and shift state kept.
             super::key_relay::read_record(KEY_RELAY_WAIT_MS)
         } else {
-            next_key(&mut || self.read_host_byte(), &mut pushed)
+            read_host_byte().key()
         };
-        if let Some(b) = pushed { self.key_pending.borrow_mut().push_front(b); }
         let KeyInput::Key(key) = key else { return key };
         let assigned = if key.is_ext() { super::ansi::AnsiKey::Ext(key.scan) } else { super::ansi::AnsiKey::Char(key.ch) };
         if let Some((&first, rest)) = self.key_map.get(&assigned).and_then(|s| s.split_first()) {
             self.key_pending.borrow_mut().extend(rest);
-            return KeyInput::Key(super::term_keys::char_key(first));
+            return KeyInput::Key(super::key_codes::char_key(first));
         }
         KeyInput::Key(key)
     }
 
-    /// One byte of the host's standard input, as it comes; with key
-    /// records on it, a character key's character (extended keys have none).
-    fn read_host_byte(&self) -> HostInput {
-        // Records beside a standard input of data: that is read as data.
-        if self.key_relay && super::key_relay::on_stdin() {
-            return match super::key_relay::read_record(KEY_RELAY_WAIT_MS) {
-                KeyInput::Key(k) if !k.is_ext() => HostInput::Byte(k.ch),
-                KeyInput::Key(_) | KeyInput::Empty => HostInput::Empty,
-                KeyInput::End => HostInput::EndOfInput,
-            };
-        }
-        // A pipe left open with nothing in it would block here, with the
-        // console's lock held; a raw terminal comes back by itself.
-        let is_terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
-        if !is_terminal && super::npipe::poll_revents(libc::STDIN_FILENO, libc::POLLIN, PIPED_KEY_WAIT_MS) == 0 {
-            return HostInput::Empty;
-        }
-        let mut buf = [0u8; 1];
-        // SAFETY: reads at most one byte into a one-byte local buffer.
-        let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
-        classify_read(n, buf[0], is_terminal)
+}
+
+/// One byte of the host's standard input, with the end of its lines at a
+/// terminal as the Enter key's CR (a pipe's or a file's bytes stay as they
+/// are).
+fn read_host_byte() -> HostInput {
+    // Input left open with nothing in it (a pipe, a terminal nobody types
+    // at) would block here, with the console's lock held.
+    if super::npipe::poll_revents(libc::STDIN_FILENO, libc::POLLIN, STDIN_KEY_WAIT_MS) == 0 {
+        return HostInput::Empty;
     }
+    let mut buf = [0u8; 1];
+    // SAFETY: reads at most one byte into a one-byte local buffer.
+    let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
+    classify_read(n, buf[0], io::stdin().is_terminal())
 }
 
 /// Whether the host's standard input is data, a regular file or a pipe,
@@ -939,201 +681,97 @@ pub fn host_stdin_is_data() -> bool {
     matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFIFO)
 }
 
-/// How long a keyboard read waits for a byte of piped input before it says
-/// there is none yet.
-const PIPED_KEY_WAIT_MS: i32 = 20;
+/// How long a keyboard read waits for a byte of standard input before it
+/// says there is none yet.
+const STDIN_KEY_WAIT_MS: i32 = 20;
 
 /// What a read of the host's standard input found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostInput {
     Byte(u8),
-    /// Nothing yet (a terminal with no key pressed, an open pipe with
-    /// nothing in it, or a read to retry).
+    /// Nothing yet (nothing in the pipe, no line typed, or a read to retry).
     Empty,
-    /// A pipe or file at its end: no key will ever come.
+    /// The input's end (Ctrl+D at a terminal): no key will ever come.
     EndOfInput,
+}
+
+impl HostInput {
+    /// The input as a key: a byte is a character's.
+    pub(crate) fn key(self) -> KeyInput {
+        match self {
+            HostInput::Byte(b) => KeyInput::Key(super::key_codes::char_key(b)),
+            HostInput::Empty => KeyInput::Empty,
+            HostInput::EndOfInput => KeyInput::End,
+        }
+    }
 }
 
 /// What [`VioManager::read_key`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyInput {
-    Key(super::term_keys::Key),
+    Key(super::key_codes::Key),
     /// Nothing yet.
     Empty,
-    /// A pipe or file at its end.
+    /// The input's end.
     End,
-}
-
-/// The next key of the bytes `read` gives: an escape sequence decoded
-/// (`term_keys.rs`), an unknown one dropped (`Empty`); a byte read after an
-/// `ESC` that starts no sequence goes to `pushed`, to be read next.
-pub(crate) fn next_key(read: &mut dyn FnMut() -> HostInput, pushed: &mut Option<u8>) -> KeyInput {
-    use super::term_keys::{char_key, decode_escape, Escape};
-    let b = match read() {
-        HostInput::Byte(b) => b,
-        HostInput::Empty => return KeyInput::Empty,
-        HostInput::EndOfInput => return KeyInput::End,
-    };
-    if b != ESC { return KeyInput::Key(char_key(b)); }
-    match decode_escape(|| match read() { HostInput::Byte(b) => Some(b), _ => None }) {
-        Escape::Key(k) => KeyInput::Key(k),
-        Escape::Esc => KeyInput::Key(char_key(ESC)),
-        Escape::EscThen(then) => {
-            *pushed = Some(then);
-            KeyInput::Key(char_key(ESC))
-        }
-        Escape::Unknown => KeyInput::Empty,
-    }
 }
 
 /// Classify the result `n` of a one-byte `read(2)` of standard input.
 fn classify_read(n: isize, byte: u8, stdin_is_terminal: bool) -> HostInput {
     match n {
+        1 if stdin_is_terminal && byte == b'\n' => HostInput::Byte(b'\r'),
         1 => HostInput::Byte(byte),
-        0 if !stdin_is_terminal => HostInput::EndOfInput,
+        0 => HostInput::EndOfInput,
         _ => HostInput::Empty,
     }
 }
 
-/// Host-terminal echo of `write_tty` (terminal mode); does nothing in SDL
-/// mode, where the renderer reads the buffer.
-pub(super) struct TtyOut {
-    bytes: Option<Vec<u8>>,
-    /// The attribute last set on the terminal, if any.
-    attr: Option<u8>,
+/// TTY output on its way to standard output: the program's codepage as
+/// UTF-8, a double-byte character whole also when two writes split it.
+#[derive(Default)]
+struct StreamText {
+    /// A lead byte whose trail byte the next write brings.
+    lead: Option<u8>,
 }
 
-impl TtyOut {
-    fn new(silent: bool) -> Self {
-        TtyOut { bytes: if silent { None } else { Some(Vec::new()) }, attr: None }
-    }
-
-    fn raw(&mut self, b: &[u8]) {
-        if let Some(v) = self.bytes.as_mut() { v.extend_from_slice(b); }
-    }
-
-    fn set_attr(&mut self, attr: u8) {
-        // The default attribute is the terminal's own colours, so plain
-        // output keeps the user's terminal theme.
-        if attr == DEFAULT_ATTR {
-            self.reset_attr();
-        } else if self.bytes.is_some() && self.attr != Some(attr) {
-            self.raw(ansi_attr_escape(attr).as_bytes());
-            self.attr = Some(attr);
+impl StreamText {
+    fn utf8(&mut self, text: &[u8], cp: u32) -> Vec<u8> {
+        // Already UTF-8, and a stream puts split characters together.
+        if cp == super::codepage::CP_UTF8 { return text.to_vec(); }
+        let mut bytes: Vec<u8> = self.lead.take().into_iter().collect();
+        bytes.extend_from_slice(text);
+        let mut at = 0;
+        while at < bytes.len() {
+            let lead = super::locale::is_dbcs_lead_byte(bytes[at], cp);
+            if lead && at + 1 == bytes.len() { self.lead = bytes.pop(); }
+            at += if lead { 2 } else { 1 };
         }
-    }
-
-    fn reset_attr(&mut self) {
-        if self.attr.take().is_some() { self.raw(b"\x1b[0m"); }
-    }
-
-    pub(super) fn text(&mut self, ch: char, attr: u8) {
-        if self.bytes.is_none() { return; }
-        self.set_attr(attr);
-        let mut buf = [0u8; 4];
-        self.raw(ch.encode_utf8(&mut buf).as_bytes());
-    }
-
-    fn newline(&mut self) {
-        // Reset first so the scrolled-in line is not painted in the colour.
-        self.reset_attr();
-        self.raw(b"\n");
-    }
-
-    pub(super) fn cursor(&mut self, row: u16, col: u16) {
-        if self.bytes.is_some() {
-            let s = format!("\x1b[{};{}H", row as u32 + 1, col as u32 + 1);
-            self.raw(s.as_bytes());
-        }
-    }
-
-    fn clear_screen(&mut self, attr: u8) {
-        if self.bytes.is_none() { return; }
-        self.set_attr(attr);
-        self.raw(b"\x1b[2J\x1b[1;1H");
-    }
-
-    fn erase_line(&mut self, attr: u8) {
-        if self.bytes.is_none() { return; }
-        self.set_attr(attr);
-        self.raw(b"\x1b[K");
-    }
-
-    /// Bytes collected so far (tests).
-    #[cfg(test)]
-    fn collected(&self) -> &[u8] { self.bytes.as_deref().unwrap_or(&[]) }
-
-    fn finish(mut self) {
-        self.reset_attr();
-        if let Some(v) = self.bytes.take()
-            && !v.is_empty() {
-            let mut stdout = io::stdout();
-            let _ = stdout.write_all(&v);
-            let _ = stdout.flush();
-        }
+        crate::api::doscalls::utf8_of(&bytes, cp).into_bytes()
     }
 }
-
-/// Terminal SGR escape for a VIO attribute byte.
-pub(crate) fn ansi_attr_escape(attr: u8) -> String {
-    let fg = CGA_TO_ANSI_FG[(attr & 0x07) as usize];
-    let bg = CGA_TO_ANSI_BG[((attr >> 4) & 0x07) as usize];
-    if attr & 0x08 != 0 {
-        format!("\x1b[{};{};1m", fg, bg)
-    } else {
-        format!("\x1b[{};{}m", fg, bg)
-    }
-}
-
-impl Drop for VioManager {
-    fn drop(&mut self) {
-        self.disable_raw_mode();
-    }
-}
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `ESC[6n` puts `ESC[row;colR` (1-based) into the keyboard input and
-    /// leaves the cursor; unanswered reports are bounded; other device
-    /// status requests are ignored.
     #[test]
-    fn tty_output_shows_a_dbcs_pair_as_one_character_across_writes() {
-        let mut v = VioManager::new();
-        v.ansi_mode = false;
-        let mut out = TtyOut::new(false);
+    fn stream_text_is_utf8_with_the_programs_own_sequences() {
+        let mut s = StreamText::default();
+        assert_eq!(s.utf8(b"a\x1b[1;31m\x9B\r\n", 850), "a\x1b[1;31mø\r\n".as_bytes());
         // あ in CP932 (0x82 0xA0), its bytes split over two writes.
-        v.feed_tty(b"a\x82", 932, &mut out);
-        assert_eq!(out.collected(), b"a", "the lead waits for its trail");
-        v.feed_tty(b"\xA0b", 932, &mut out);
-        assert_eq!(out.collected(), "a\x1b[1;2Hあb".as_bytes());
-        assert_eq!(v.cursor_col, 4);
-        assert_eq!(&v.raw_bytes[1..3], &[0x82, 0xA0]);
-    }
-
-    #[test]
-    fn a_dbcs_lead_byte_without_its_trail_is_shown_alone() {
-        let mut v = VioManager::new();
-        v.ansi_mode = false;
-        let mut out = TtyOut::new(false);
-        v.feed_tty(b"\x82\r\n", 932, &mut out);
-        assert_eq!(out.collected(), "\x1b[1;1H\u{FFFD}\x1b[1;2H\r\n".as_bytes());
-        // In the last column a lead byte has no room for its trail.
-        let mut v = VioManager::new();
-        v.ansi_mode = false;
-        v.cursor_col = v.cols - 1;
-        let mut out = TtyOut::new(false);
-        v.feed_tty(b"\x82", 932, &mut out);
-        assert_eq!(out.collected(), "\u{FFFD}".as_bytes());
+        assert_eq!(s.utf8(b"a\x82", 932), b"a", "the lead waits for its trail");
+        assert_eq!(s.utf8(b"", 932), b"");
+        assert_eq!(s.utf8(b"\xA0b", 932), "あb".as_bytes());
+        assert_eq!(s.utf8(b"\x82\xA0\x82\xA2", 932), "あい".as_bytes());
+        // UTF-8 goes as it is, in whatever parts.
+        assert_eq!(s.utf8(b"\xE3\x81", 1208), b"\xE3\x81");
+        assert_eq!(s.utf8(b"\x82", 1208), b"\x82");
     }
 
     #[test]
     fn esc_p_reassigns_keys_without_touching_the_screen() {
         use super::super::ansi::AnsiKey;
         let mut v = VioManager::new();
-        v.sdl_mode = true;
         v.write_tty(b"\x1b[0;59;\"help\";13p\x1b[\"k\";\"OK\"p", 437);
         assert_eq!(v.key_map.get(&AnsiKey::Ext(59)).map(Vec::as_slice), Some(&b"help\r"[..]), "F1");
         assert_eq!(v.key_map.get(&AnsiKey::Char(b'k')).map(Vec::as_slice), Some(&b"OK"[..]));
@@ -1152,26 +790,12 @@ mod tests {
         assert_eq!(v.buffer[0].0, 'A');
     }
 
-    #[test]
-    fn cell_writes_show_whole_dbcs_pairs() {
-        let mut v = VioManager::new();
-        v.codepage = 936;
-        // 你 (0xC4 0xE3) then 'x' in attribute 0x1E at row 2.
-        v.write_char_str_att(2, 0, b"\xC4\xE3x", 0x1E, 936);
-        let esc = ansi_attr_escape(0x1E);
-        assert_eq!(v.span_bytes(2, 0, 3), format!("\x1b[3;1H{esc}你x\x1b[0m\x1b[1;1H").into_bytes());
-        // A span from the pair's second cell, or ending on its first, takes the whole pair.
-        assert_eq!(v.span_bytes(2, 1, 3), v.span_bytes(2, 0, 3));
-        assert_eq!(v.span_bytes(2, 0, 1), format!("\x1b[3;1H{esc}你\x1b[0m\x1b[1;1H").into_bytes());
-        // SBCS code pages show each byte.
-        v.codepage = 437;
-        assert_eq!(v.span_bytes(2, 2, 3), format!("\x1b[3;3H{esc}x\x1b[0m\x1b[1;1H").into_bytes());
-    }
-
+    /// `ESC[6n` puts `ESC[row;colR` (1-based) into the keyboard input and
+    /// leaves the cursor; unanswered reports are bounded; other device
+    /// status requests are ignored.
     #[test]
     fn the_cursor_position_report_goes_to_the_keyboard_input() {
         let mut v = VioManager::new();
-        v.sdl_mode = true;
         v.track_tty(b"\x1b[3;5H\x1b[6n", 437);
         assert_eq!(v.ansi_reply.iter().copied().collect::<Vec<u8>>(), b"\x1b[3;5R");
         assert_eq!((v.cursor_row, v.cursor_col), (2, 4), "the cursor stays");
@@ -1255,13 +879,13 @@ mod tests {
         assert_eq!(cells[1], ('Y', 0x2A));
     }
 
-    /// A string `ESC[…p` gave a key comes before the terminal's input.
+    /// A string `ESC[…p` gave a key comes before standard input.
     #[test]
     fn reassigned_strings_come_first() {
         let mgr = VioManager::new();
         mgr.key_pending.borrow_mut().extend(b"ab");
-        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::term_keys::char_key(b'a')));
-        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::term_keys::char_key(b'b')));
+        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::key_codes::char_key(b'a')));
+        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::key_codes::char_key(b'b')));
     }
 
     #[test]
@@ -1308,12 +932,8 @@ mod tests {
 
     // ── ANSI escape sequences in TTY output ─────────────────────────────────
 
-    /// An 80×25 screen whose TTY output does not echo to the test's stdout.
-    fn screen() -> VioManager {
-        let mut m = VioManager::new();
-        m.enable_sdl_mode();
-        m
-    }
+    /// An 80×25 screen.
+    fn screen() -> VioManager { VioManager::new() }
 
     fn row_text(m: &VioManager, row: usize, n: usize) -> String {
         let cols = m.cols as usize;
@@ -1448,36 +1068,12 @@ mod tests {
     }
 
     #[test]
-    fn test_track_tty_updates_the_buffer_silently() {
-        let mut m = VioManager::new();
-        m.resize(25, 80);
-        // Not in SDL mode: write_tty would echo; track_tty must not (the
-        // test would otherwise print to stdout) but still move the cursor.
-        m.track_tty(b"\x1b[3;3Hok", 437);
-        assert_eq!(m.buffer[2 * 80 + 2].0, 'o');
-        assert_eq!((m.cursor_row, m.cursor_col), (2, 4));
-    }
-
-    #[test]
-    fn test_terminal_echo_of_tty_output() {
-        let mut out = TtyOut::new(false);
-        out.text('a', 0x07);
-        assert_eq!(out.collected(), b"a", "the default attribute uses the terminal's colours");
-        out.text('b', 0x1F);
-        out.text('c', 0x1F);
-        out.newline();
-        out.clear_screen(0x07);
-        out.cursor(4, 9);
-        assert_eq!(out.collected(), b"a\x1b[37;44;1mbc\x1b[0m\n\x1b[2J\x1b[1;1H\x1b[5;10H");
-        let silent = TtyOut::new(true);
-        assert!(silent.collected().is_empty());
-    }
-
-    #[test]
     fn test_classify_read_tells_end_of_input_from_no_key() {
         assert_eq!(classify_read(1, b'x', false), HostInput::Byte(b'x'));
+        assert_eq!(classify_read(1, b'\n', false), HostInput::Byte(b'\n'), "data as it is");
+        assert_eq!(classify_read(1, b'\n', true), HostInput::Byte(b'\r'), "Enter at a terminal");
         assert_eq!(classify_read(0, 0, false), HostInput::EndOfInput);
-        assert_eq!(classify_read(0, 0, true), HostInput::Empty, "a raw terminal with no key pressed");
+        assert_eq!(classify_read(0, 0, true), HostInput::EndOfInput, "Ctrl+D");
         assert_eq!(classify_read(-1, 0, false), HostInput::Empty, "an error such as EAGAIN is retried");
     }
 }

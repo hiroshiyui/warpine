@@ -575,10 +575,11 @@ fn test_dbcs_env_and_vio_char_types() {
                  "CP1381 lead bytes 0x8C-0xFE OK"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
-    // On the terminal each DBCS pair is one character (ADR-0012 addendum):
-    // the cell write as a whole, the TTY one once its trail byte arrives.
-    assert!(out.contains("漢○"), "VioWrtCharStrAtt's DBCS pairs not shown:\n{out}");
-    assert!(out.contains("あ") && out.contains("→"), "VioWrtTTY's DBCS pairs not shown:\n{out}");
+    // Without a window VioWrtTTY's text goes to standard output, a pair
+    // split over two writes whole; what is written to cells does not
+    // (ADR-0221; `gui_vio_dbcs_screen` looks at the cells).
+    assert!(out.contains("あ") && out.contains("→"), "VioWrtTTY's DBCS pairs not written:\n{out}");
+    assert!(!out.contains("漢"), "VioWrtCharStrAtt wrote to standard output:\n{out}");
 }
 
 /// vio_palette_test: VioSetState's palette register and blink mode,
@@ -589,7 +590,6 @@ fn test_vio_palette_blink_and_code_page() {
     if !kvm_available() || !sample_exists(sample) { return; }
     let (out, code) = run_sample(sample, 15);
     assert!(out.contains("Passed: 6") && out.contains("Failed: 0"), "vio_palette_test (exit {code}):\n{out}");
-    assert!(out.contains('ø'), "VioSetCp(850) shows the 0x9B cell again as CP850's ø:\n{out}");
 }
 
 /// vio_palette_test full-screen: palette register 1 set to EGA 0x24 makes
@@ -714,15 +714,15 @@ fn gui_a_child_gets_its_parents_window_keys() {
 
 /// vio_utf8_test (ADR-0184 step 2): with `WARPINE_CODEPAGE=1208` VIO writes
 /// split UTF-8 into characters, a wide one over two cells (VioCheckCharType
-/// 2 / 3), and reads give the characters back in UTF-8; on a terminal the
-/// cells show as their characters, the TTY write's split one once whole.
+/// 2 / 3), and reads give the characters back in UTF-8; the TTY write's
+/// text goes to standard output as it is.
 #[test]
 fn test_vio_in_utf8() {
     let sample = "samples/vio_utf8_test/vio_utf8_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
     let (out, code) = run_sample_env(sample, 15, &[("WARPINE_CODEPAGE", "1208")]);
     assert!(out.contains("Passed: 13") && out.contains("Failed: 0"), "vio_utf8_test (exit {code}):\n{out}");
-    assert!(out.contains("漢字 UTF-8") && out.contains("→ é"), "the UTF-8 screen not shown:\n{out}");
+    assert!(out.contains("→ é"), "VioWrtTTY's text not written:\n{out}");
 }
 
 /// vio_utf8_test keys (ADR-0184 step 3): typed UTF-8 reaches KbdCharIn as
@@ -1142,7 +1142,7 @@ fn test_cmd_programs_get_pipes_files_and_the_current_directory() {
     }) else { return };
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("cmd_tool: count 4\r\n"), "`hi` and CR LF through the pipe:\n{out}");
-    assert!(out.contains("cmd_tool: count 9\r\n"), "the file's 9 bytes:\n{out}");
+    assert!(out.contains("cmd_tool: count 9\r"), "the file's 9 bytes:\n{out}");
     assert!(out.contains("[Builtin CMD.EXE] version"), "VER through TOOL cat:\n{out}");
     assert_eq!(out.matches("cmd_tool: cwd C:\\WORK\r\n").count(), 2,
                "the shell's directory, and DosExecPgm's after DosSetCurrentDir; TOOL found along PATH:\n{out}");
@@ -2083,18 +2083,83 @@ fn test_audio() {
 /// font of VioGetFont / VioSetFont, the ROM fonts of 8 × 8 and 8 × 14 cells,
 /// modes of 43 and 50 rows in 8 × 8 cells and their fonts, round nine C1)
 /// and the
-/// logical keyboard (status,
-/// codepage, hardware ID, handles, KbdPeek on the piped keys "ab"), and
-/// a terminal's escape sequences as extended keys (term_keys.rs): F1 in
-/// binary mode, Shift+F5, Ctrl+Left, Del, and a reassigned F10; Del and Ins
-/// editing the KbdStringIn template.
+/// logical keyboard (status, codepage, hardware ID, handles, KbdPeek on the
+/// keys "ab"), and extended keys: F1 in binary mode, Shift+F5, Ctrl+Left,
+/// Del, and a reassigned F10; Del and Ins editing the KbdStringIn template.
+/// The keys come as a parent's window gives them (`key_relay.rs`).
 #[test]
 fn test_vio_text_and_keyboard_calls() {
     if !can_run("samples/vio_kbd_test/vio_kbd_test.exe") { return; }
-    let (out, code) = run_sample_with_input("samples/vio_kbd_test/vio_kbd_test.exe", &[], 20, &[], b"abxz\x08y\r\x1bOR!\r\x1bOPQ\x1b[13~\r\x1b[3~\x1b[2~Z\x1b[2~\x1b[13~\rq\x08;\x1bOPkk\x1b[15;2~\x1b[1;5D\x1b[3~\x1b[21~");
+    const F1: Typed = Typed::Ext(0x3B, 0);
+    const F3: Typed = Typed::Ext(0x3D, 0);
+    const F10: Typed = Typed::Ext(0x44, 0);
+    const INS: Typed = Typed::Ext(0x52, 0);
+    const DEL: Typed = Typed::Ext(0x53, 0);
+    const SHIFT_F5: Typed = Typed::Ext(0x58, 0x0002);
+    const CTRL_LEFT: Typed = Typed::Ext(0x73, 0x0004);
+    let keys = key_records(&[
+        Typed::Text("abxz\x08y\r"), F3, Typed::Text("!\r"), F1, Typed::Text("Q"), F3, Typed::Text("\r"),
+        DEL, INS, Typed::Text("Z"), INS, F3, Typed::Text("\rq\x08;"), F1, Typed::Text("kk"),
+        SHIFT_F5, CTRL_LEFT, DEL, F10,
+    ]);
+    let (out, code) = run_sample_with_input("samples/vio_kbd_test/vio_kbd_test.exe", &[], 20,
+                                            &[("WARPINE_KBD_RELAY", "0")], &keys);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAILED")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
     assert!(out.contains("Passed: 109"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
+}
+
+/// Keys as a window has them.
+enum Typed {
+    /// Characters.
+    Text(&'static str),
+    /// An extended key: its scan code and shift state.
+    Ext(u8, u16),
+}
+
+/// `keys` as the records a parent's window passes to its child
+/// (`key_relay.rs`): character, scan code, status, 0, shift state, 0, 0.
+fn key_records(keys: &[Typed]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for key in keys {
+        match *key {
+            Typed::Text(s) => for b in s.bytes() { out.extend([b, 0, 0x40, 0, 0, 0, 0, 0]); },
+            Typed::Ext(scan, state) => out.extend([0, scan, 0x02, 0, state as u8, (state >> 8) as u8, 0, 0]),
+        }
+    }
+    out
+}
+
+/// A terminal used as plain streams (ADR-0221): `WARPINE_HEADLESS` under a
+/// pseudo-terminal in its own line mode. The host echoes what is typed,
+/// once; the built-in CMD.EXE and a program's DosRead get whole lines, the
+/// program's ended by CR LF, and Ctrl+D ends its input; Warpine writes no
+/// escape sequence of its own.
+#[test]
+fn a_terminal_gives_and_takes_plain_streams() {
+    const TOOL: &str = "samples/cmd_tool/cmd_tool.exe";
+    let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !can_run(TOOL) || !has_script { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(sample_path(TOOL), drive_c.join("TOOL.EXE")).unwrap();
+    let mut child = Command::new("script")
+        .args(["-qec", &format!("timeout 40 {} CMD.EXE", warpine()), "/dev/null"])
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .stdin(Stdio::piped()).stdout(Stdio::piped())
+        .spawn().expect("run script");
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(),
+        b"echo one two\ntool count\nabc\nde\n\x04color 1f\ncls\nexit\n").unwrap();
+    let out = child.wait_with_output().expect("wait for script");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert_eq!(text.matches("echo one two").count(), 1, "echoed once, by the terminal:\n{text}");
+    assert_eq!(text.matches("one two").count(), 2, "and answered:\n{text}");
+    assert!(text.contains("cmd_tool: count 9\r"), "CR LF ends each line the program read:\n{text}");
+    assert!(!text.contains('\x1b'), "an escape sequence of Warpine's own: {text:?}");
 }
 
 /// uconv_test: UCONV loaded at run time, its calls resolved at the ordinals
