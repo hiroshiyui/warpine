@@ -389,6 +389,17 @@ const RAISED_RESULTS: &[(&str, &str)] = &[("SOM", "somvalistGetTarget")];
 /// (`som_lower`), not cut to its low half. `somvalistSetTarget`'s value.
 const LOWERED_VALUES: &[(&str, &str, usize)] = &[("SOM", "somvalistSetTarget", 1)];
 
+/// Calls with an argument that is a value a WE program passes in 64 bits
+/// and the handler takes in 32 (the call, the argument): one past 32 bits
+/// becomes the largest, never its low half. A size that large is one no
+/// heap has, so the call fails as for any size it has no room for
+/// (`SOMError`); a module handle, the program's own `SOMLoadModule`'s, is
+/// one the kernel's `SOMDeleteModule` does not know (round forty-one).
+const SATURATED_VALUES: &[(&str, &str, usize)] = &[
+    ("SOM", "WrpSomMalloc", 0), ("SOM", "WrpSomCalloc", 0), ("SOM", "WrpSomCalloc", 1), ("SOM", "WrpSomRealloc", 1),
+    ("SOM", "WrpSOMClass_somAllocate", 1), ("SOM", "WrpSomDeleteModule", 0),
+];
+
 /// The pointer arguments of `module`'s call `name`, as a call step's
 /// mask of arguments to raise (its first eight).
 pub(crate) fn pointer_mask(module: &str, name: &str) -> u8 {
@@ -539,7 +550,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 327), (Reach::Whole, 674)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 329), (Reach::Whole, 672)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -1532,6 +1543,9 @@ impl super::Loader {
         for &(_, _, k) in LOWERED_VALUES.iter().filter(|v| (v.0, v.1) == (entry.module, entry.name)) {
             if k < REGISTER_ARGS { registers[k] = u64::from(self.som_lower(registers[k])); }
         }
+        for &(_, _, k) in SATURATED_VALUES.iter().filter(|v| (v.0, v.1) == (entry.module, entry.name)) {
+            registers[k] = registers[k].min(u64::from(u32::MAX));
+        }
         let argc = usize::from(call.args);
         // The pointers this call's handler takes where they are
         // (`we_sized::REGISTRY_WHOLE`, `pointer`).
@@ -2062,6 +2076,24 @@ mod tests {
         let hini = u64::from(crate::loader::constants::HINI_USERPROFILE);
         assert!(matches!(l.we_registry_from(&mut vcpu, 0, entry, call, [hini, 0x0002_7777, at, 64, 0, 0], &|_| None), ApiResult::Normal(0)));
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, crate::loader::constants::PMERR_INVALID_PROGRAM_HANDLE);
+
+        // A SOM size past 32 bits, or one that reads as an address of the
+        // pool or its window, is no memory for it: SOMError's code, the
+        // default routine ending the program (round forty-one).
+        use crate::loader::som::SOMERROR_OUT_OF_MEMORY;
+        for size in [0x4000_0000, WE_HIGH_BASE + 48, at, u64::MAX] {
+            for (name, args) in [("WrpSomMalloc", [size, 0]), ("WrpSomCalloc", [size, 1]), ("WrpSomCalloc", [1, size]), ("WrpSomRealloc", [0, size])] {
+                let (entry, call) = find("SOM", name);
+                let r = l.we_registry_from(&mut vcpu, 0, entry, call, [args[0], args[1], 0, 0, 0, 0], &|_| None);
+                assert!(matches!(r, ApiResult::ExitProcess(SOMERROR_OUT_OF_MEMORY)), "{name} {size:#x}");
+            }
+        }
+        // A module handle that is none of the kernel's, whatever its low half.
+        let (entry, call) = find("SOM", "WrpSomDeleteModule");
+        for token in [0x12_3456_7890, WE_HIGH_BASE + 0x1000, at] {
+            let r = l.we_registry_from(&mut vcpu, 0, entry, call, [token, 0, 0, 0, 0, 0], &|_| None);
+            assert!(matches!(r, ApiResult::Normal(ERROR_INVALID_HANDLE)), "{token:#x}");
+        }
 
         // WinFreeFileDlgList(papsz): a list is memory Warpine gave; one in
         // the area is none of them, by the handler's own answer.

@@ -3294,6 +3294,9 @@ impl Loader {
             3326 => {
                 let malloc = self.som_var(SOM_VAR_MALLOC);
                 if malloc == thunk(SOM_MALLOC) || malloc == 0 { return self.som_call(vcpu, SOM_MALLOC, &[a[1], 0, 0, 0, 0, 0, 0, 0, 0, 0]); }
+                // A size past 32 bits (`we_exec::SATURATED_VALUES`): the
+                // program's own SOMMalloc is not asked for less than that.
+                if self.is_we() && a[1] == u32::MAX { return self.som_raise(vcpu, SOMERROR_OUT_OF_MEMORY, 0, 0, 0); }
                 self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(malloc, vec![a[1]], false)], false, ChainThen::ReturnLast))
             }
             // somDeallocate: the block goes; an object freed this way (a

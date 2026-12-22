@@ -769,6 +769,9 @@ const SOM_VARIABLE_PROCS: &[(&str, &str)] = &[
 /// integer).
 fn pass_som(ty: &Ty, words: &str) -> Option<u8> {
     if words.split_whitespace().any(|w| w == "va_list") { return Some(1); }
+    // A size is pointer-sized but no address: `we_exec.rs` keeps one past
+    // 32 bits from being cut (`SATURATED_VALUES`).
+    if words.trim() == "size_t" { return Some(0); }
     match ty {
         Ty::Scalar | Ty::Long | Ty::Unknown(_) => Some(0),
         Ty::Ptr(to) if matches!(to.as_ref(), Ty::Func) => Some(4),
@@ -1141,7 +1144,8 @@ typedef void SOMLINK somTP_SOMClass_somOverrideSMethod( SOMClass *, somId, somMe
 typedef void SOMLINK somTP_SOMClass_somInitMIClass( SOMClass *, long, zString, SOMClassSequence, long );
 typedef SOMObject *SOMLINK somTP_SOMClass_somRenew( SOMClass *, void * );
 typedef somTP_SOMClass_somRenew *somTD_SOMClass_somRenewNoInit;
-typedef void * SOMLINK somTD_SOMMalloc( unsigned long size );
+typedef void * SOMLINK somTD_SOMMalloc( size_t size );
+typedef void * SOMLINK somTD_SOMRealloc( void *p, size_t size );
 typedef struct { SOMClass *classObject; } somClassDataStructure;
 typedef void SOMLINK somTD_classInitRoutine( SOMClass *parentClass, SOMClass *metaClass );
 SOMEXTERN void SOMLINK somConstructClass( somTD_classInitRoutine *init, SOMClass *parent, SOMClass *meta, somClassDataStructure *cds );
@@ -1160,6 +1164,7 @@ SOMEXTERN void SOMLINK somConstructClass( somTD_classInitRoutine *init, SOMClass
         assert!(!c.contains_key("WrpSOMClass_somInitMIClass"), "a structure by value");
         assert_eq!(c["WrpSOMClass_somRenewNoInit"].pointers, 0b11, "somRenew's type");
         assert_eq!((c["WrpSomMalloc"].args, c["WrpSomMalloc"].ret), (1, RetKind::Pointer), "SOMMalloc's procedure");
+        assert_eq!((c["WrpSomMalloc"].pointers, c["WrpSomRealloc"].pointers), (0, 0b01), "a size is a value (round forty-one)");
         assert_eq!(ret_kind("unsigned long", &types), RetKind::Plain);
         assert_eq!(ret_kind("integer4", &types), RetKind::Signed);
         // A function type whose parameters hold a `*` is no pointer: a

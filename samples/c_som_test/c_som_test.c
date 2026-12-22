@@ -26,8 +26,11 @@
  * The routines a program replaces (round thirty-seven, both widths):
  * SOMOutCharRoutine, SOMError, SOMMalloc / SOMFree, SOMClassInitFuncName,
  * SOMLoadModule / SOMDeleteModule with a module handle of the token's
- * whole width, and a class that overrides somDumpSelfInt or, of the class
+ * whole width (which the kernel's own SOMDeleteModule does not know), and
+ * a class that overrides somDumpSelfInt or, of the class
  * manager, somLocateClassFile; what they give back lies in OBJ_ANY memory.
+ * Sizes no heap has, those that read as an address among them, call
+ * SOMError and give NULL (round forty-one).
  * Each check is written as "c_som_test: <name>: ok" or "... FAIL", then
  * "c_som_test: done <passed>/<total>".
  */
@@ -260,6 +263,47 @@ static void SOMLINK catch_error( int code, zString file, int line )
 }
 
 static void * SOMLINK own_malloc( size_t size ) { malloc_size = size; return( given + 0x100 ); }
+
+/* Counts the errors that say the runtime has no memory. */
+#define OUT_OF_MEMORY 20099
+static int memory_errors, other_errors;
+static void SOMLINK count_error( int code, zString file, int line )
+{
+    (void)file; (void)line;
+    if( code == OUT_OF_MEMORY ) memory_errors++; else other_errors++;
+}
+
+static void size_checks( void )
+{
+    somTD_SOMError *old_error = SOMError;
+    size_t past = sizeof( size_t ) > 4 ? (size_t)0x100000030ULL : (size_t)0xC0000030UL;
+    SOMClass *object = SOMObjectClassData.classObject;
+    char *block = (char *)SOMMalloc( 16 );
+
+    SOMError = count_error;
+    check( "SOMMalloc of 1 GB: NULL and SOMError", SOMMalloc( 0x40000000 ) == 0 && memory_errors == 1 );
+    check( "... and of a size whose low half would fit", SOMMalloc( past ) == 0 && memory_errors == 2 );
+    check( "SOMCalloc, by its count and by its size", SOMCalloc( 0x40000000, 1 ) == 0 && SOMCalloc( 1, past ) == 0 && memory_errors == 4 );
+    strcpy( block, "kept" );
+    check( "SOMRealloc: the block stays as it was",
+           SOMRealloc( block, 0x40000000 ) == 0 && SOMRealloc( block, past ) == 0 && memory_errors == 6 && strcmp( block, "kept" ) == 0 );
+    check( "somAllocate", SOM_Resolve( object, SOMClass, somAllocate )( object, (long)past ) == 0 && memory_errors == 7 && other_errors == 0 );
+    if( sizeof( size_t ) > 4 ) {
+        somTD_SOMMalloc *old_malloc = SOMMalloc;
+        void *p;
+        malloc_size = 0;
+        SOMMalloc = own_malloc;
+        p = SOM_Resolve( object, SOMClass, somAllocate )( object, (long)past );
+        SOMMalloc = old_malloc;
+        check( "... which asks the program's own SOMMalloc for no less", p == 0 && malloc_size == 0 && memory_errors == 8 );
+    } else {
+        check( "... which asks the program's own SOMMalloc for no less (WE only)", 1 );
+    }
+    SOMError = old_error;
+    SOMFree( block );
+    check( "the kernel's SOMDeleteModule: a handle it never gave is ERROR_INVALID_HANDLE", SOMDeleteModule( MODULE_TOKEN ) == 6 );
+}
+
 static void   SOMLINK own_free( void *p )       { freed = p; }
 
 static zString SOMLINK own_init_name( void )
@@ -382,6 +426,7 @@ int main( void )
     kernel_checks();
     /* Before any somSetOutChar, which gives this thread its own routine. */
     replaced_checks();
+    size_checks();
 
     Base   = make( "Base", ONE( object ), 1, (somMethodProc *)baseInit, (somMethodProc *)baseDestruct );
     Left   = make( "Left", ONE( Base ), 1, (somMethodProc *)leftInit, (somMethodProc *)leftDestruct );
