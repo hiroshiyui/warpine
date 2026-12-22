@@ -238,8 +238,8 @@ Tests: `gen_api`'s `listed_arrays_are_marked_with_their_lengths`; `we_exec`'s `a
 - reserving costs no frames, and nothing bounds the number of blocks in the area but the session's memory limit (as before this round);
 - more frames than 3 GB (regions added as needed), so that more can be committed at once *(built: addendum 2026-12-22)*;
 - a memory pool of 4 GB or more (`DosSubSetMem`'s size is a `ULONG`) *(left out by decision: addendum 2026-12-22)*;
-- `warpine-os2`'s `memory` module has no wrapper for the three calls (the raw bindings have them);
-- no fuzz target drives the page map: the test `a_wide_map_takes_lengths_of_4_gb_and_more` runs a fixed pseudo-random sequence of 64-bit offsets and lengths instead;
+- `warpine-os2`'s `memory` module has no wrapper for the three calls (the raw bindings have them) *(built: `memory::Region`, round thirty-seven)*;
+- no fuzz target drives the page map *(built: `page_map`, round thirty-seven)*: the test `a_wide_map_takes_lengths_of_4_gb_and_more` runs a fixed pseudo-random sequence of 64-bit offsets and lengths instead;
 - a decommitted page is a run of its own beside pages never committed, at both widths, so `WrpQueryMem` tells such a stretch in pieces.
 
 Tests: `vmem`'s `a_wide_map_takes_lengths_of_4_gb_and_more` and `the_wide_memory_calls_of_a_32_bit_program`; `we_ext`'s `an_object_of_more_than_4_gb_is_one_block`; `we_exec`'s `the_memory_calls_with_64_bit_sizes_place_blocks_as_dosallocmem_does` and `wrpallocmem_names_a_pool_block_at_its_window_without_an_area`; `samples/c_sdk_test`'s five checks from a 32-bit program; `samples/we_big_test` (31 checks, GCC and clang: 6 GB reserved, pages committed at both ends and across the 4 GB mark, a second block of 8 GB), test `we_program_holds_a_memory_object_of_more_than_4_gb`; the three calls at three places (`samples/we_places`).

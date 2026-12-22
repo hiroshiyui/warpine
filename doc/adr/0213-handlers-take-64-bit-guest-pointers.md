@@ -795,7 +795,7 @@ A program that filled the pool had no memory at all before; now it has memory wi
 
 **Measures.** `we_hello high` has 69 checks: with 2.25 GB of the pool taken, 1 GB more lies at 512 GB and up, its last page committed, written and taken by `DosQueryPathInfo`, and freed; the same block tiled fails; what fits is still the pool's. With the pool alone (20 checks) it fails. `we_big_test` (32 checks) is given 4 GB with `OBJ_ANY`. Unit tests: `obj_any_goes_on_in_the_area_when_the_pool_is_full`, and `WrpAllocMem`'s with and without an area.
 
-**Left open.** Nothing tells a program that its `OBJ_ANY` memory went on in the area but the address. No sample fills the stand-in table with SOM or bus arguments; the limit is stated, not lifted (`doc/TODOs.md`). The area's 3 GB of frames are round thirty-nine's.
+**Left open.** Nothing tells a program that its `OBJ_ANY` memory went on in the area but the address. No sample fills the stand-in table with SOM or bus arguments; the limit is stated, not lifted (`doc/TODOs.md`). The area's 3 GB of frames are round thirty-nine's *(built: ADR-0210 addendum 2026-12-22)*.
 
 ### What the review of round thirty-eight found
 
@@ -807,3 +807,15 @@ A program that filled the pool had no memory at all before; now it has memory wi
 The other direct uses of `we_lower` were read for the same fault: they fall back to the whole pointer, take the area first, or are the exception records on a stack. `OBJ_ANY` with flags that ask for no access answers `ERROR_INVALID_PARAMETER` at every size, tiled too.
 
 No test finds the next such pointer by itself: a new call served outside the table, or a pointer inside a buffer, needs its own check with the area's memory.
+
+## Addendum 2026-12-22: the stages done, and the contract read against the code (round forty)
+
+The stages of this record are done, and so is the plan that followed them (rounds sixteen to forty). A WE program's call answers alike wherever its memory lies, with the exceptions the reference manual's *Where a call's memory may lie* names. The addenda above are the history: a "left open" there holds only if `doc/TODOs.md`'s WE section or that chapter still names it.
+
+This round changed no code. It read the chapter *The WE Platform* against the code and corrected what was no longer so:
+
+- `OWNERITEM` and `MENUITEM` were said to be laid out alike at both widths, which ended with ADR-0214;
+- a drag's conversation between a WE and a 32-bit program was said not to be converted (`drag_transfers_cross_between_the_widths` holds that it is);
+- an object of 4 GB or more was listed as not there, and area memory as never given without asking.
+
+And it wrote down what only these addenda said: what is stricter in the area than below 4 GB (bounded copies, one place for two answers, a buffer's whole stated size, stand-ins, no shared memory).
