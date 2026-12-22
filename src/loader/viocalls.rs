@@ -8,7 +8,6 @@ use log::{debug, warn};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::vio_text::ScrollDir;
-use super::ne_sub16::Sub;
 use super::vio_fullscreen::FsWaitKind;
 
 /// `VioGetState` / `VioSetState` request types (<bsesub.h> structures).
@@ -51,21 +50,10 @@ impl super::Loader {
         // so LAST arg is at ESP+4, first arg at highest offset.
         // Example: VioGetMode(pMode, hvio) → ESP+4=hvio, ESP+8=pMode
         match ordinal {
-            // Registered subsystems (ne_register16.rs, ADR-0137): a 16-bit
-            // program's calls are handled before they reach here.
-            45 => {
-                // VioRegister(pszModName, pszEntryName, flFun1, flFun2)
-                let r = read_stack;
-                self.register_call(Sub::Vio, 45, (r(16), r(12), r(8), r(4)), &|| None).unwrap_or(NO_ERROR)
-            }
-            6 => {
-                // VioDeRegister()
-                self.register_call(Sub::Vio, 6, (0, 0, 0, 0), &|| None).unwrap_or(NO_ERROR)
-            }
-            70 => {
-                // VioGlobalReg(pszModName, pszEntryName, flFun1, flFun2, usReturn)
-                self.register_call(Sub::Vio, 70, (0, 0, 0, 0), &|| None).unwrap_or(NO_ERROR)
-            }
+            // Replacing VIO calls is refused (ADR-0220): VioRegister,
+            // VioGlobalReg and VioDeRegister, which has nothing to undo.
+            45 | 70 => ERROR_VIO_REGISTER,
+            6 => ERROR_VIO_DEREGISTER,
             // VioWrtTTY(pStr, len, hvio) → ESP+4=hvio, +8=len, +12=pStr
             19 => self.vio_wrt_tty(read_stack(12), read_stack(8), read_stack(4)),
             // VioGetMode(pMode, hvio) → ESP+4=hvio, +8=pMode
@@ -188,7 +176,7 @@ impl super::Loader {
             5 => 8, 3 => 8, 51 => 8, 42 => 12, 46 => 12,
             22 => 8, 31 => 12, 43 => 12, 2 => 8,
             25 | 28 | 35 | 37 => 12, // the full-screen protocol
-            45 => 16, 70 => 20,      // VioRegister, VioGlobalReg (ne_register16.rs)
+            45 => 16, 70 => 20,      // VioRegister, VioGlobalReg
             10 => 20, // VioWrtCellStr — ordinal per Open Watcom VIOCALLS.LIB
             75 => 16, // VioCheckCharType(pType, usRow, usCol, hvio) — 4 args × 4 bytes
             44 | 12 => 28, // VioScrollLf / VioScrollRt

@@ -13,7 +13,8 @@
  * DOS16FLAGPROCESS as LIBCn's start-up and kill() use them; then VIO, KBD
  * and MOU, 16-bit subsystems whose calls the headers declare APIENTRY16:
  * the mode, the cursor, cells written and read back, a scroll, the logical
- * video buffer (its 16:16 address), the full-screen protocol's refusals,
+ * video buffer (its 16:16 address), the refusals of the full-screen protocol
+ * and of a replacement (VioRegister and the others, ADR-0220),
  * the font (a 16:16 pointer in a structure), KbdGetStatus, KbdPeek and
  * KbdCharIn reading the key the test pipes in ("k"), and the mouse where
  * there is one. Last, shared memory with OBJ_TILE: this program again
@@ -155,6 +156,10 @@ static void subsystems( void )
         }
         /* Headless there is no mouse: MouOpen fails, but answers. */
     }
+    /* Replacing the subsystems' calls is refused (ADR-0220). */
+    check( "VioRegister", VioRegister( "SUBSYS", "ROUTER", 1, 0 ), ERROR_VIO_REGISTER );
+    check( "KbdRegister", KbdRegister( "SUBSYS", "ROUTER", 1 ), ERROR_KBD_REGISTER );
+    check( "MouRegister", MouRegister( "SUBSYS", "ROUTER", 1 ), ERROR_MOUSE_REGISTER );
     ki.cb = sizeof( ki );
     check( "KbdGetStatus", KbdGetStatus( &ki, 0 ), 0 );
     check( "KbdPeek", KbdPeek( &key, 0 ), 0 );

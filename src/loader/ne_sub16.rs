@@ -152,16 +152,6 @@ impl super::Loader {
     /// `None` when it is none of the calls in `SIGNATURES`.
     pub(crate) fn ne_sub_call(&self, vcpu_id: u32, ordinal: u32, a: &NeArgs) -> Option<u32> {
         let (sub, ord) = Sub::of(ordinal)?;
-        signature(sub, ord)?;
-        // The registration calls (ne_register16.rs).
-        if let Some(rc) = self.ne_register_call(vcpu_id, sub, ord, a) { return Some(rc); }
-        self.ne_sub_base(vcpu_id, sub, ord, a)
-    }
-
-    /// Run 16-bit VIO / KBD / MOU call `ord` of `sub` with Warpine's own
-    /// subsystem (the base subsystem); `None` when it is not in
-    /// `SIGNATURES`.
-    pub(crate) fn ne_sub_base(&self, vcpu_id: u32, sub: Sub, ord: u16, a: &NeArgs) -> Option<u32> {
         let sig = signature(sub, ord)?;
         // The arguments widened, last first: slot k is at offset 4 + 4 k.
         let mut slots = Vec::with_capacity(sig.len());

@@ -120,8 +120,6 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     CallIn { name: "32-bit exception dispatch and unwind", made_in: ("seh.rs", "fn chain_dispatch"),
              given: "four pointers to 32-bit records, a 32-bit frame",
              we: We::NotReached("a WE program's handlers are called by we_xcpt.rs; we_return ends a process that would get this") },
-    CallIn { name: "16-bit entries, signal handlers and registered routines", made_in: ("ne_exec.rs", "fn "),
-             given: "16-bit frames", we: We::NotReached("a WE process has no 16-bit tile and loads no NE module") },
     CallIn { name: "REXX handlers", made_in: ("rexxapi.rs", "CallStep::hook(proc_addr, args"),
              given: "32-bit arguments", we: We::NotReached("REXX has no row in WE_CALLS: a WE program can register none") },
 
@@ -551,6 +549,6 @@ mod tests {
         assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 75);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 10);
-        assert_eq!(count(|w| matches!(w, We::NotReached(_))), 3);
+        assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);
     }
 }

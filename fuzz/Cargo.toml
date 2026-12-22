@@ -20,7 +20,7 @@ publish = false
 [dependencies]
 # libFuzzer's driver; pinned exactly, checked by fuzz/deny.toml.
 libfuzzer-sys = "=0.4.13"
-# Warpine's own logging facade, at the version Warpine locks (src/ne.rs
+# Warpine's own logging facade, at the version Warpine locks (lx_fixup.rs
 # logs through it; nothing is printed while fuzzing).
 log = "=0.4.29"
 # The host's address families (src/loader/sockaddr.rs), at the version
@@ -89,12 +89,6 @@ doc = false
 [[bin]]
 name = "we_structs"
 path = "fuzz_targets/we_structs.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "ne_parse"
-path = "fuzz_targets/ne_parse.rs"
 test = false
 doc = false
 

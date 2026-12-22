@@ -224,17 +224,11 @@ int main(void)
     check("MouGetThreshold short structure", rc == ERROR_MOUSE_INV_PARMS, rc);
     rc = MouDeRegister();
     check("MouDeRegister with none", rc == ERROR_MOUSE_DEREGISTER, rc);
-    /* The routine's module must load (ADR-0137): MOUSUB is nowhere, and
-     * nothing is registered. reg32_test (samples/ne_dll_test) registers a
-     * real one. */
+    /* Replacing the mouse calls is refused (ADR-0220). */
     rc = MouRegister("MOUSUB", "MouRouter", 0x00000003UL);
-    check("MouRegister of a module not there", rc == ERROR_FILE_NOT_FOUND, rc);
+    check("MouRegister refused", rc == ERROR_MOUSE_REGISTER, rc);
     rc = MouDeRegister();
     check("MouDeRegister after it", rc == ERROR_MOUSE_DEREGISTER, rc);
-    rc = MouRegister("A_LONG_MODULE", "MouRouter", 1UL);
-    check("MouRegister long module name", rc == ERROR_MOUSE_INVALID_ASCIIZ, rc);
-    rc = MouRegister("MOUSUB", "MouRouter", 0x00400000UL);
-    check("MouRegister unknown function", rc == ERROR_MOUSE_INVALID_MASK, rc);
     rc = MouInitReal("POINTDD");
     check("MouInitReal (the Base Video Subsystem's)", rc == ERROR_MOUSE_SMG_ONLY, rc);
 

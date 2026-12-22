@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::constants::*;
-use crate::ne::NeFile;
-use std::sync::atomic::Ordering;
 use super::vm_backend::VcpuBackend;
 use log::{debug, warn};
 
@@ -33,33 +31,7 @@ pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
     u16::try_from(base + u32::from(ordinal)).ok()
 }
 
-/// The size of NE segment `seg_num` (1-based) in memory (`ne_fixup.rs`).
-pub(crate) use super::ne_fixup::ne_segment_size;
-
 impl super::Loader {
-    // ── NE (16-bit) loader methods ──
-
-    /// Apply the NE relocations of a module whose segment `i` (from 0) is
-    /// at `bases[i]`: imports from built-in modules go to their 16-bit
-    /// thunks, imports from DLLs of the program's own load them
-    /// (ne_dll16.rs; `ldt_ready`: their descriptors can be set at once).
-    /// The error and the module name when an import cannot be resolved.
-    pub(crate) fn apply_ne_fixups(&self, ne_file: &NeFile, bases: &[u32], ldt_ready: bool) -> Result<(), (u32, String)> {
-        /// The loader as the pure relocation code's host (ne_fixup.rs,
-        /// fuzzed as loader_image).
-        struct Host<'a> { loader: &'a super::Loader, ldt_ready: bool }
-        impl super::ne_fixup::NeFixupHost for Host<'_> {
-            fn import(&self, module: &str, import: super::ne_fixup::Import16) -> Result<(u16, u16), (u32, String)> {
-                self.loader.ne_import_target(module, import, self.ldt_ready)
-            }
-            fn read_u16(&self, at: u32) -> Option<u16> { self.loader.guest_read::<u16>(at) }
-            // Into the segment the loader has just mapped, before the
-            // program runs: write_out logs a fixup the file placed off it.
-            fn write(&self, at: u32, bytes: &[u8]) { self.loader.write_out_bytes(at, bytes); }
-        }
-        super::ne_fixup::apply_ne_fixups(ne_file, bases, &Host { loader: self, ldt_ready })
-    }
-
     /// The 16-bit thunk tile in a 32-bit process (ADR-0134 addendum): INT 3s
     /// behind an LDT code descriptor, executable and read-only, so that a
     /// Far16 call into a 16-bit API (`far16_target`) reaches the 16-bit
@@ -123,9 +95,6 @@ impl super::Loader {
             && let Some(rc) = self.ne_sem_call(vcpu_id, ordinal, &args) {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE
-            && let Some(rc) = self.ne_mod_call(ordinal, &args) {
-            rc
-        } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_signal_call(ordinal, &args) {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE
@@ -139,16 +108,6 @@ impl super::Loader {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
-                // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
-                // Stack: [ret] [usExitCode:16] [fTerminate:16]
-                5 => {
-                    let exit_code = read_arg16(0);
-                    let _terminate = read_arg16(2);
-                    debug!("  16-bit DosExit(code={})", exit_code);
-                    self.shared.exit_code.store(exit_code as i32, Ordering::Relaxed);
-                    self.shared.exit_requested.store(true, Ordering::Relaxed);
-                    0
-                }
                 // DosWrite(hf:16, pBuf:far, cbBuf:16, pcbWritten:far) — Pascal
                 // Pushed: hf, pBuf(seg:off), cbBuf, pcbWritten(seg:off)
                 // Stack (after ret): [pcbWritten_off:16] [pcbWritten_seg:16] [cbBuf:16] [pBuf_off:16] [pBuf_seg:16] [hf:16]
@@ -174,13 +133,6 @@ impl super::Loader {
                         }
                         Err(rc) => rc,
                     }
-                }
-                // DosCreateThread(pfn:far, ptid:far, pbStack:far) — 145
-                // (ne_thread16.rs): the caller's DS for the new thread.
-                145 => {
-                    let ds = vcpu.get_sregs().map_or(0, |s| s.ds.selector);
-                    self.dos_create_thread16(vcpu_id, ds, (read_arg16(10), read_arg16(8)), read_far_ptr(4),
-                                             (read_arg16(2), read_arg16(0)))
                 }
                 // DosGetInfoSeg(pGlobalSeg:far, pLocalSeg:far) — ordinal 8
                 // Pascal: the last argument (pLocalSeg) is nearest the top.
@@ -327,6 +279,52 @@ impl super::Loader {
         }
     }
 
+    /// The bytes of arguments a 32-bit call `ordinal` pops itself (Pascal:
+    /// VIOCALLS, KBDCALLS, MOUCALLS, MSG); 0 for the others.
+    pub(crate) fn pascal_pop32(&self, ordinal: u32) -> u64 {
+        if (VIOCALLS_BASE..SESMGR_BASE).contains(&ordinal) {
+            self.viocalls_arg_bytes(ordinal - VIOCALLS_BASE)
+        } else if (KBDCALLS_BASE..VIOCALLS_BASE).contains(&ordinal) {
+            self.kbdcalls_arg_bytes(ordinal - KBDCALLS_BASE)
+        } else if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&ordinal) {
+            self.moucalls_arg_bytes(ordinal - MOUCALLS_BASE)
+        } else if (MSG_BASE..MDM_BASE).contains(&ordinal) {
+            super::msgcalls::msg_callee_pop(ordinal - MSG_BASE)
+        } else {
+            0
+        }
+    }
+
+    /// End 16-bit call `ordinal` with `result`: AX (DX the high word), the
+    /// far return address and the Pascal arguments popped, the data
+    /// segments reloaded (a call may have resized their segment).
+    pub(crate) fn return16(&self, vcpu: &mut dyn VcpuBackend, ordinal: u16, result: u32) {
+        let Ok(mut regs) = vcpu.get_regs() else { return };
+        regs.rax = u64::from(result);
+        // A 32-bit result's high word in DX (DX:AX), as 16-bit code reads
+        // one; DX is not kept across a call anyway.
+        regs.rdx = (regs.rdx & !0xFFFF) | u64::from(result >> 16);
+        let Ok(sregs) = vcpu.get_sregs() else { return };
+        let ss_base = sregs.ss.base as u32;
+        let sp = regs.rsp as u16;
+        let ret_ip = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp))).unwrap_or(0);
+        let ret_cs_sel = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp)).wrapping_add(2)).unwrap_or(0);
+        // The far return address and, Pascal, the arguments.
+        regs.rsp = u64::from(sp.wrapping_add(4).wrapping_add(self.ne_api_arg_bytes(ordinal)));
+        regs.rip = u64::from(ret_ip);
+        let _ = vcpu.set_regs(&regs);
+        // CS becomes the return code segment, whole from its descriptor
+        // (every field, so that VM entry finds a consistent segment on any
+        // CPU); the data segment registers come back reloaded, as OS/2's
+        // call path restores them (DosReallocSeg on DGROUP).
+        let Ok(mut sregs) = vcpu.get_sregs() else { return };
+        if let Some(cs) = self.user_code_segment(ret_cs_sel) { sregs.cs = cs; }
+        for seg in [&mut sregs.ds, &mut sregs.es, &mut sregs.ss] {
+            if let Some(fresh) = self.gdt_segment(seg.selector) { *seg = fresh; }
+        }
+        let _ = vcpu.set_sregs(&sregs);
+    }
+
     /// Return the number of argument bytes for Pascal callee cleanup of a 16-bit API.
     pub(crate) fn ne_api_arg_bytes(&self, ordinal: u16) -> u16 {
         let que_ord = (ordinal as u32).wrapping_sub(QUECALLS_BASE);
@@ -344,7 +342,6 @@ impl super::Loader {
             }
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
-                5 => 4,    // DosExit: 2 + 2
                 8 => 8,    // DosGetInfoSeg: 4 + 4
                 34 => 8,   // DosAllocSeg: Size + pSel:far + Flags
                 35 => 10,  // DosAllocShrSeg: Size + pszName:far + pSel:far
@@ -399,7 +396,6 @@ impl super::Loader {
                 144 => 24,       // DosExecPgm: 4 + 2 + 2 + 4 + 4 + 4 + 4
                 156 => 6,        // DosGetPPID: 2 + 4
                 166 => 8,        // DosQSysInfo: 2 + 4 + 2
-                145 => 12,       // DosCreateThread: 4 + 4 + 4 (ne_thread16.rs)
                 // sem16.rs
                 143 | 141 | 23 => 4,      // DosSemSet / DosSemClear / DosCloseSem: HSEM
                 142 | 574 | 20 | 140 => 8, // DosSemWait / DosPMSemWait / DosSemSetWait / DosSemRequest: HSEM + LONG
@@ -410,21 +406,9 @@ impl super::Loader {
                 162 => 4,                // DosFSRamSemClear: 4
                 29 | 30 => 12,           // DosTimerAsync / DosTimerStart: ULONG + HSEM + 4
                 31 => 2,                 // DosTimerStop: HTIMER
-                // ne_mod16.rs
-                44 => 14,                // DosLoadModule: 4 + 2 + 4 + 4
-                45 => 10,                // DosGetProcAddr: 2 + 4 + 4
-                46 => 2,                 // DosFreeModule: HMODULE
-                47 => 8,                 // DosGetModHandle: 4 + 4
-                48 => 8,                 // DosGetModName: 2 + 2 + 4
-                163 => 8,                // DosQAppType: 4 + 4
-                155 | 207 => 10,         // DosGetResource / DosGetResource2: 2 + 2 + 2 + 4
-                208 => 4,                // DosFreeResource: PBYTE
                 // ne_signal16.rs
                 14 => 16,                // DosSetSigHandler: 4 + 4 + 4 + 2 + 2
-                13 => 2,                 // DosHoldSignal: USHORT
-                134 => 4,                // DosSendSignal: 2 + 2
                 15 => 8,                 // DosFlagProcess: 2 + 2 + 2 + 2
-                7 => 6,                  // DosExitList: 2 + 4
                 // ne_fileinfo16.rs
                 61 | 73 => 6,            // DosDupHandle / DosQFHandState: HFILE + far pointer
                 56 | 85 | 86 => 2,       // DosBufReset / DosSetMaxFH / DosSetVerify
@@ -499,56 +483,17 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::super::{Loader, MutexExt};
-    use super::ne_segment_size;
     use super::super::constants::*;
 
-    /// Code review 2026-12-03: a relocation chain that loops is refused
-    /// rather than followed for ever, and a reference to a movable
-    /// segment (0xFF) is resolved through the entry table.
     #[test]
-    fn ne_relocation_chains_end_and_movable_references_resolve() {
-        use crate::ne::{NeFile, header::*};
-        let loader = Loader::new_mock();
-        let base = NE_SEGMENT_BASE;
-        let reloc = |offset_field: u16, segment_num: u8, source: u16| NeRelocationEntry {
-            source_type: RELOC_OFFSET, flags: 0, source_offset: source,
-            target: NeRelocationTarget::InternalRef { segment_num, offset: offset_field },
-        };
-        // The word at 0x10 points back at 0x10.
-        loader.guest_write::<u16>(base.wrapping_add(0x10), 0x0010).unwrap();
-        let looping = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(0x10, 1, 0x10)]], vec![]);
-        assert!(loader.apply_ne_fixups(&looping, &[base], true).is_err());
-        // Movable entry ordinal 3 is segment 1, offset 0x1234.
-        loader.guest_write::<u16>(base.wrapping_add(0x20), 0xFFFF).unwrap();
-        let entries = vec![NeEntry { ordinal: 3, flags: 0, segment_num: 1, offset: 0x1234 }];
-        let movable = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(3, ENTRY_MOVABLE, 0x20)]], entries);
-        assert!(loader.apply_ne_fixups(&movable, &[base], true).is_ok());
-        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x20)), Some(0x1234));
-    }
-
-    /// Code review 2026-12-04: an additive fixup adds the target's offset
-    /// to the word there, and a patch that would reach past its segment is
-    /// a broken file.
-    #[test]
-    fn ne_additive_fixups_add_and_patches_stay_in_their_segment() {
-        use crate::ne::{NeFile, header::*};
-        let loader = Loader::new_mock();
-        let base = NE_SEGMENT_BASE;
-        let reloc = |source_type: u8, flags: u8, source: u16| NeRelocationEntry {
-            source_type, flags, source_offset: source,
-            target: NeRelocationTarget::InternalRef { segment_num: 1, offset: 0x0100 },
-        };
-        loader.guest_write::<u16>(base.wrapping_add(0x10), 0x0004).unwrap();
-        loader.guest_write::<u32>(base.wrapping_add(0x20), 0x0000_000A).unwrap();
-        let additive = NeFile::synthetic(NeHeader::default(), 1, vec![vec![
-            reloc(RELOC_OFFSET, RELFLAG_ADDITIVE, 0x10), reloc(RELOC_FAR_POINTER, RELFLAG_ADDITIVE, 0x20),
-        ]], vec![]);
-        assert!(loader.apply_ne_fixups(&additive, &[base], true).is_ok());
-        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x10)), Some(0x0104), "0x100 + 4");
-        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x20)), Some(0x010A), "0x100 + 10");
-        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x22)), Some(ldt_selector(base)));
-        let past = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(RELOC_FAR_POINTER, 0, 0xFFFD)]], vec![]);
-        assert!(loader.apply_ne_fixups(&past, &[base], true).is_err(), "4 bytes at 0xFFFD");
+    fn a_32_bit_call_pops_its_pascal_arguments() {
+        let l = Loader::new_mock();
+        assert_eq!(l.pascal_pop32(VIOCALLS_BASE + 45), 16, "VioRegister: 4 + 4 + 4 + 4");
+        assert_eq!(l.pascal_pop32(VIOCALLS_BASE + 70), 20, "VioGlobalReg");
+        assert_eq!(l.pascal_pop32(KBDCALLS_BASE + 8), 12, "KbdRegister");
+        assert_eq!(l.pascal_pop32(MOUCALLS_BASE + 24), 12, "MouRegister");
+        assert_eq!(l.pascal_pop32(VIOCALLS_BASE + 19), 12, "VioWrtTTY");
+        assert_eq!(l.pascal_pop32(300), 0, "DosAllocMem: _System, the caller pops");
     }
 
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts
@@ -556,7 +501,6 @@ mod tests {
     #[test]
     fn ne_api_arg_bytes_known_ordinals() {
         let loader = Loader::new_mock();
-        assert_eq!(loader.ne_api_arg_bytes(5),   4,  "DosExit: fTerminate(2)+usExitCode(2)");
         assert_eq!(loader.ne_api_arg_bytes(138), 12, "DosWrite: hf(2)+pBuf(4)+cb(2)+pcb(4)");
         // Open Watcom's import library: 41 DosGetHugeShift, 49
         // DosGetMachineMode, 91 DosGetEnv, 92 DosGetVersion, 94 DosGetPID.
@@ -638,33 +582,6 @@ mod tests {
         assert_eq!(console.buffer[1].0, 'i', "buffer[1]='i'");
         assert_eq!(console.buffer[2].0, '!', "buffer[2]='!'");
     }
-
-    /// The automatic data segment gets the header's heap and, with SS in
-    /// it, the header's stack; other segments their minimum allocation;
-    /// 65536 at most.
-    #[test]
-    fn the_automatic_data_segment_holds_heap_and_stack() {
-        use crate::ne::header::{NeHeader, NeSegmentEntry};
-        let seg = |min: u16| NeSegmentEntry { min_alloc_size: min, ..Default::default() };
-        let segs = [seg(0x2000), seg(0x4E0)];
-        let mut h = NeHeader { auto_data_segment: 2, initial_heap_size: 0x100, initial_stack_size: 0x1000,
-                               initial_ss_sp: 2 << 16, ..Default::default() };
-        assert_eq!(ne_segment_size(&h, &segs, 1), 0x2000, "code: its own size");
-        assert_eq!(ne_segment_size(&h, &segs, 2), 0x4E0 + 0x100 + 0x1000);
-        h.initial_ss_sp = 1 << 16;
-        assert_eq!(ne_segment_size(&h, &segs, 2), 0x4E0 + 0x100, "the stack elsewhere");
-        h.initial_heap_size = 0xFFFF;
-        assert_eq!(ne_segment_size(&h, &segs, 2), 0x10000, "at most 64 KB");
-        assert_eq!(ne_segment_size(&h, &segs, 3), 0, "no such segment");
-        assert_eq!(loader_arg_bytes(&[77, 130]), [10, 10]);
-        assert_eq!(Loader::new_mock().ne_api_arg_bytes((NLS_BASE + 4) as u16), 10, "DosGetDBCSEv");
-    }
-
-    fn loader_arg_bytes(ords: &[u16]) -> Vec<u16> {
-        let l = Loader::new_mock();
-        ords.iter().map(|&o| l.ne_api_arg_bytes(o)).collect()
-    }
-
 
     /// A built-in module's 16-bit entry point is its offset in the thunk
     /// tile; MOUCALLS is one of them.

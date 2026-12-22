@@ -209,8 +209,7 @@ const GRACE_POLL: Duration = Duration::from_millis(50);
 const HANDLER_FRAME_BYTES: u32 = 20;
 
 fn signal_bit(signal: u32) -> Option<u32> {
-    // 5–7: OS/2 1.x's process flags (DosFlagProcess, ne_signal16.rs).
-    matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_KILLPROC | XCPT_SIGNAL_BREAK | 5..=7).then(|| 1 << signal)
+    matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_KILLPROC | XCPT_SIGNAL_BREAK).then(|| 1 << signal)
 }
 
 /// The process's signal-exception state (pure bookkeeping).
@@ -273,10 +272,7 @@ impl SignalState {
 
     /// Whether `signal` ends the process without reaching its handlers
     /// (a PM program's handlers always get it: callers check `pm_app`):
-    /// INTR and BREAK without the focus. OS/2 1.x's process flags (5–7,
-    /// `DosFlagProcess`) never do: their default action is to ignore them
-    /// (code review 2026-12-04: one ended a 16-bit process whose thread 1
-    /// had ended).
+    /// INTR and BREAK without the focus.
     pub fn ends_process(&self, signal: u32) -> bool {
         matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_BREAK) && self.focus == 0
     }
@@ -384,9 +380,6 @@ pub(crate) enum SignalAction {
     /// End the process with exit code `rc`; the exit list runs with `tc`
     /// when `exit_list` (thread 1 runs 32-bit code).
     Terminate { rc: u32, tc: u32, exit_list: bool },
-    /// Call a 16-bit program's handler (`ne_signal16.rs`): handler,
-    /// signal, argument.
-    Handler16(super::ne_signal16::Far, u16, u16),
     /// Call a WE program's handlers with `XCPT_SIGNAL` for this signal
     /// (`we_xcpt.rs`, ADR-0180 addendum, robustness part 9).
     We(u32),
@@ -807,7 +800,9 @@ impl super::Loader {
                     loader.kill_children();
                     end_session(&shared);
                 }
-                HostRequest::Flag(flag) => loader.host_flag16(flag),
+                // No program has a handler for OS/2 1.x's process flags
+                // that Warpine calls: the default, to ignore one.
+                HostRequest::Flag(flag) => { let _ = super::host_signal::take_flag_arg(flag); }
             }
         });
     }
@@ -867,16 +862,6 @@ impl super::Loader {
             let exit_list = vcpu.get_sregs().is_ok_and(|s| (s.cs.db != 0 && s.ss.db != 0) || s.cs.l != 0);
             debug!("  [VCPU {}] the process is to end (rc={}, tc={})", vcpu_id, rc, tc);
             return SignalAction::Terminate { rc, tc, exit_list };
-        }
-        // A 16-bit program: OS/2 1.x's handlers (ne_signal16.rs). A 32-bit
-        // program in 16-bit code waits for its 32-bit handlers (below).
-        if self.shared.ne_program.load(Ordering::Relaxed) {
-            use super::ne_signal16::Signal16;
-            return match self.signal16_action() {
-                Signal16::Handler(h, signal, arg) => SignalAction::Handler16(h, signal, arg),
-                Signal16::End => SignalAction::EndProcess,
-                Signal16::Nothing => SignalAction::None,
-            };
         }
         // Only 32-bit code or a WE program's with room on its stack can
         // take a handler call.
@@ -1182,9 +1167,6 @@ mod tests {
         assert!(s.ends_process(XCPT_SIGNAL_INTR));
         assert!(s.ends_process(XCPT_SIGNAL_BREAK));
         assert!(!s.ends_process(XCPT_SIGNAL_KILLPROC));
-        for flag in 5..=7 {
-            assert!(!s.ends_process(flag), "DosFlagProcess flag {flag}");
-        }
         s.set_focus(true).unwrap();
         assert!(!s.ends_process(XCPT_SIGNAL_INTR));
     }
@@ -1308,18 +1290,6 @@ mod tests {
         let vcpu = main_vcpu(0xFFFF_FFF0);
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::None));
         assert!(loader.shared.threads.signals.lock_or_recover().deliverable(), "still pending");
-    }
-
-    /// A 16-bit program's thread 1 takes OS/2 1.x's actions (ne_signal16.rs):
-    /// Ctrl+C with no handler ends it, in 16-bit code at once.
-    #[test]
-    fn a_16_bit_program_takes_1_x_signal_actions() {
-        let loader = Loader::new_mock();
-        loader.shared.ne_program.store(true, Ordering::Relaxed);
-        loader.post_signal(XCPT_SIGNAL_INTR);
-        let mut vcpu = main_vcpu(0x8000);
-        vcpu.sregs.cs.db = 0;
-        assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::EndProcess));
     }
 
     #[test]
@@ -1470,21 +1440,6 @@ mod kill_tests {
         loader.shared.threads.table.lock_or_recover().end(MAIN_TID);
         loader.post_signal(XCPT_SIGNAL_KILLPROC);
         assert!(loader.shared.exit_requested.load(Ordering::Relaxed));
-    }
-
-    /// Code review 2026-12-04: a `DosFlagProcess` flag (signals 5–7), whose
-    /// default action is to be ignored, ended a 16-bit process whose thread
-    /// 1 had ended (its other threads still running).
-    #[test]
-    fn process_flags_never_end_a_process_without_thread_1() {
-        let loader = Loader::new_mock();
-        loader.shared.threads.table.lock_or_recover().end(MAIN_TID);
-        for flag in 5..=7 {
-            loader.post_signal(flag);
-            assert!(!loader.shared.exit_requested.load(Ordering::Relaxed), "flag {flag}");
-        }
-        loader.post_signal(XCPT_SIGNAL_INTR);
-        assert!(loader.shared.exit_requested.load(Ordering::Relaxed), "INTR without the focus still does");
     }
 
     #[test]

@@ -181,7 +181,7 @@ fuzz_target!(|data: &[u8]| {
                 let init = (input.byte() % 2 == 1).then(|| objects[0].0 + input.word() % objects[0].1);
                 dlls.register(LoadedDll {
                     name: module.clone(), handle, object_bases: objects.iter().map(|o| o.0).collect(),
-                    object_sizes: objects.iter().map(|o| o.1).collect(), object_flags: Vec::new(),
+                    object_sizes: objects.iter().map(|o| o.1).collect(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
                     ref_count: 1, initterm_addr: init, is_builtin: false, imports: imports.clone(),
                 });

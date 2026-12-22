@@ -3270,7 +3270,7 @@ fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     const SAMPLE: &str = "samples/far16_test/far16_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
-    assert!(out.contains("far16_test: done 55/55"), "{out}");
+    assert!(out.contains("far16_test: done 58/58"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

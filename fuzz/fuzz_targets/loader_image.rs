@@ -6,10 +6,8 @@
 //! object's pages read (as stored, zeroed or EXEPACK-expanded) into a mock
 //! memory at the object's place (where the file asks when its objects fit
 //! the program area, else a 64 KB tile each), its fixups applied there
-//! (`lx_fixup.rs`) and the modules it depends on worked out; an NE file's
-//! segments are read (iterated ones expanded) into their tiles and its
-//! relocations applied (`ne_fixup.rs`). Every byte written lies in an
-//! object or segment; nothing panics.
+//! (`lx_fixup.rs`) and the modules it depends on worked out. Every byte
+//! written lies in an object; nothing panics.
 #![no_main]
 
 use std::cell::RefCell;
@@ -19,28 +17,26 @@ use std::io::Cursor;
 use libfuzzer_sys::fuzz_target;
 
 // Through a module whose path is Warpine's src/, as lx_fixup.rs: the
-// modules' `crate::lx` and `crate::ne` paths resolve to the re-exports.
+// modules' `crate::lx` path resolves to the re-export.
 #[path = "../../src"]
 #[allow(dead_code)]
 mod src {
     pub mod lx;
-    pub mod ne;
     #[path = "loader/lx_fixup.rs"]
     pub mod lx_fixup;
     #[path = "loader/lx_image.rs"]
     pub mod lx_image;
-    #[path = "loader/ne_fixup.rs"]
-    pub mod ne_fixup;
 }
-use src::{lx, ne};
+use src::lx;
 use src::lx::header::FixupTarget;
 use src::lx_fixup::{apply_fixups, FixupHost};
 use src::lx_image::{self as image, OBJ_RESOURCE, PAGE_SIZE};
-use src::ne_fixup::{self as nefix, Import16, NeFixupHost, TILE_SIZE};
 
 /// Where made-up import thunks lie, and how many ordinals a module has.
 const THUNKS: u32 = 0x0100_0000;
 const ORDINALS: u32 = 1024;
+/// A tile of guest memory.
+const TILE_SIZE: u32 = 0x1_0000;
 /// The most objects or segments placed in tiles (the program area's).
 const MAX_TILES: usize = 240;
 /// The most pages of memory a run writes (bounds the mock memory).
@@ -76,12 +72,6 @@ impl Memory {
             done += n;
         }
     }
-
-    fn read_u16(&self, at: u32) -> Option<u16> {
-        let pages = self.pages.borrow();
-        let byte = |a: u32| pages.get(&(a / PAGE_SIZE)).map_or(0, |p| p[(a % PAGE_SIZE) as usize]);
-        Some(u16::from_le_bytes([byte(at), byte(at.wrapping_add(1))]))
-    }
 }
 
 impl FixupHost for Memory {
@@ -100,18 +90,6 @@ impl FixupHost for Memory {
     }
     fn far32(&self, _lx: &lx::LxFile, _target: &FixupTarget, addr: u32) -> (u32, u16) { (addr, 0x0B) }
     fn write(&self, at: u32, bytes: &[u8]) -> bool { Memory::write(self, at, bytes); true }
-}
-
-impl NeFixupHost for Memory {
-    fn import(&self, module: &str, import: Import16) -> Result<(u16, u16), (u32, String)> {
-        match import {
-            Import16::Ordinal(o) if o > 0 && u32::from(o) < ORDINALS => Ok((o, 0x0F07)),
-            Import16::Name(n) if !n.is_empty() => Ok((n.len() as u16, 0x0F07)),
-            _ => Err((2, module.to_string())),
-        }
-    }
-    fn read_u16(&self, at: u32) -> Option<u16> { Memory::read_u16(self, at) }
-    fn write(&self, at: u32, bytes: &[u8]) { Memory::write(self, at, bytes) }
 }
 
 /// An LX or WE module as `Loader::load` / `load_dll` treat its bytes.
@@ -158,30 +136,7 @@ fn load_lx(data: &[u8], module: &lx::LxFile) {
     }
 }
 
-/// An NE module as the 16-bit loader treats its bytes.
-fn load_ne(data: &[u8], module: &ne::NeFile) {
-    if module.segment_table.len() > MAX_TILES { return; }
-    let bases: Vec<u32> = (0..module.segment_table.len()).map(|i| TILE_SIZE.wrapping_mul(i as u32 + 1)).collect();
-    let extents: Vec<(u64, u64)> = bases.iter().enumerate().map(|(i, &b)| {
-        let size = nefix::ne_segment_size(&module.header, &module.segment_table, i + 1);
-        (u64::from(b), u64::from(b) + u64::from(size))
-    }).collect();
-    let memory = Memory::new(extents);
-    let mut file = Cursor::new(data);
-    for (i, seg) in module.segment_table.iter().enumerate() {
-        assert!(nefix::ne_loaded_length(seg) <= TILE_SIZE);
-        if let Ok(bytes) = nefix::ne_segment_bytes(&mut file, seg, module.header.alignment_shift_count) {
-            assert!(bytes.len() as u32 <= TILE_SIZE, "a segment longer than a tile");
-            // What fits the segment's place, as the loader copies it.
-            let size = nefix::ne_segment_size(&module.header, &module.segment_table, i + 1) as usize;
-            memory.write(bases[i], &bytes[..bytes.len().min(size)]);
-        }
-    }
-    let _ = nefix::apply_ne_fixups(module, &bases, &memory);
-}
-
 fuzz_target!(|data: &[u8]| {
     if let Ok(m) = lx::LxFile::parse_we(Cursor::new(data)) { load_lx(data, &m); }
     if let Ok(m) = lx::LxFile::parse(Cursor::new(data)) { load_lx(data, &m); }
-    if let Ok(m) = ne::NeFile::parse(Cursor::new(data)) { load_ne(data, &m); }
 });

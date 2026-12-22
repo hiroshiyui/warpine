@@ -1385,6 +1385,9 @@ pub const ERROR_VIO_MODE: u32 = 355;
 pub const ERROR_VIO_WAIT_FLAG: u32 = 366;
 pub const ERROR_VIO_UNLOCK: u32 = 367;
 pub const ERROR_VIO_SMG_ONLY: u32 = 402;
+/// Replacing VIO calls is refused (ADR-0220).
+pub const ERROR_VIO_REGISTER: u32 = 426;
+pub const ERROR_VIO_DEREGISTER: u32 = 404;
 pub const ERROR_VIO_NO_POPUP: u32 = 405;
 pub const ERROR_VIO_EXISTING_POPUP: u32 = 406;
 pub const ERROR_VIO_LOCK: u32 = 434;
@@ -1420,6 +1423,9 @@ pub const ERROR_KBD_PARAMETER: u32 = 373;
 pub const ERROR_KBD_INVALID_LENGTH: u32 = 376;
 pub const ERROR_KBD_INVALID_ECHO_MASK: u32 = 377;
 pub const ERROR_KBD_INVALID_INPUT_MASK: u32 = 378;
+/// Replacing KBD calls is refused (ADR-0220).
+pub const ERROR_KBD_REGISTER: u32 = 410;
+pub const ERROR_KBD_DEREGISTER: u32 = 411;
 pub const ERROR_KBD_INVALID_HANDLE: u32 = 439;
 pub const ERROR_KBD_INVALID_CODEPAGE: u32 = 448;
 /// `VioSetAnsi` / `VioGetAnsi` states (`<bsesub.h>`).

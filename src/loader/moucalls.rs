@@ -45,12 +45,9 @@
 //   `usLength` is below its size is `ERROR_MOUSE_INV_PARMS`; the defaults
 //   are Warpine's (`MOU_DEFAULT_THRESHOLD`), and the levels change nothing,
 //   as the host does the pointer's acceleration;
-// - `MouRegister` checks its names' lengths (9 and 33 bytes with the NUL,
-//   `ERROR_MOUSE_INVALID_ASCIIZ`) and the mask (bits for function codes 0
-//   to 14H, `ERROR_MOUSE_INVALID_MASK`), and refuses a second registration
-//   (`ERROR_MOUSE_REGISTER`); the registration is per process, and the
-//   calls go to the registered routine (`ne_register16.rs`, ADR-0137);
-//   `MouDeRegister` without one is `ERROR_MOUSE_DEREGISTER`;
+// - `MouRegister` is refused (`ERROR_MOUSE_REGISTER`): the routine it
+//   names is 16-bit code (ADR-0220); `MouDeRegister` has nothing to undo
+//   (`ERROR_MOUSE_DEREGISTER`);
 // - `MouInitReal`, for the Base Video Subsystem at system initialisation,
 //   is `ERROR_MOUSE_SMG_ONLY` for programs.
 
@@ -80,11 +77,6 @@ pub const THRESHOLD_SIZE: u16 = 10;
 pub const MOU_DEFAULT_THRESHOLD: [u16; 4] = [4, 2, 12, 4];
 /// The hot key's possible button bits.
 const MOU_HOTKEY_BUTTONS: u16 = 0x0007;
-/// `MouRegister`'s longest module and entry names, NUL included.
-const MOU_MODULE_NAME_MAX: u32 = 9;
-const MOU_ENTRY_NAME_MAX: u32 = 33;
-/// `MouRegister`'s mask: one bit per function code, 00H to 14H.
-const MOU_REGISTER_MASK: u32 = (1 << 0x15) - 1;
 /// Default scale factors after `MouOpen`: row, column (mickeys per 8 pels).
 pub const MOU_DEFAULT_SCALE: (u16, u16) = (16, 8);
 /// Largest valid scale factor (32K − 1).
@@ -188,11 +180,10 @@ pub struct MouManager {
     collision: Option<CellRect>,
     /// Threads blocked in `MouReadEventQue`.
     readers: u32,
-    /// `MouSetHotKey`'s buttons; `MouSetThreshold`'s levels; whether a
-    /// subsystem is registered (`MouRegister`). They outlast `MouOpen`.
+    /// `MouSetHotKey`'s buttons; `MouSetThreshold`'s levels. They
+    /// outlast `MouOpen`.
     hot_key: u16,
     threshold: [u16; 4],
-    registered: bool,
 }
 
 impl Default for MouManager {
@@ -216,7 +207,6 @@ impl MouManager {
             readers: 0,
             hot_key: 0,
             threshold: MOU_DEFAULT_THRESHOLD,
-            registered: false,
         }
     }
 
@@ -232,29 +222,15 @@ impl MouManager {
     pub fn threshold(&self) -> [u16; 4] { self.threshold }
     pub fn set_threshold(&mut self, t: [u16; 4]) { self.threshold = t; }
 
-    /// `MouRegister` with mask `mask`: one at a time.
-    pub fn register(&mut self, mask: u32) -> Result<(), u32> {
-        if mask == 0 || mask & !MOU_REGISTER_MASK != 0 { return Err(ERROR_MOUSE_INVALID_MASK); }
-        if self.registered { return Err(ERROR_MOUSE_REGISTER); }
-        self.registered = true;
-        Ok(())
-    }
-
-    /// `MouDeRegister`.
-    pub fn deregister(&mut self) -> Result<(), u32> {
-        if !std::mem::take(&mut self.registered) { return Err(ERROR_MOUSE_DEREGISTER); }
-        Ok(())
-    }
-
     /// `MouOpen` on a `cols × rows` screen: the first open sets the state
     /// the reference lists (pointer centred and not drawn — the collision
     /// area is the whole screen —, all events, empty queue, status bits
     /// clear, scale 16/8, default shape). Returns the handle.
     pub fn open(&mut self, rows: u16, cols: u16) -> u16 {
         if !self.open {
-            let (buttons, hot_key, threshold, registered) = (self.buttons, self.hot_key, self.threshold, self.registered);
+            let (buttons, hot_key, threshold) = (self.buttons, self.hot_key, self.threshold);
             *self = MouManager::new();
-            (self.buttons, self.hot_key, self.threshold, self.registered) = (buttons, hot_key, threshold, registered);
+            (self.buttons, self.hot_key, self.threshold) = (buttons, hot_key, threshold);
             self.open = true;
             self.row = rows / 2;
             self.col = cols / 2;
@@ -479,9 +455,9 @@ impl super::Loader {
             4  => self.mou_write_u16(arg(2), h(1), MouManager::hot_key),
             10 => self.mou_set_u16(arg(2), h(1), MouManager::set_hot_key),
             // MouDeRegister()
-            14 => self.shared.mou_mgr.lock_or_recover().deregister().err().unwrap_or(NO_ERROR),
+            14 => ERROR_MOUSE_DEREGISTER,
             // MouRegister(pszModName, pszEntryName, flFuncs)
-            24 => self.mou_register(arg(3), arg(2), arg(1)),
+            24 => ERROR_MOUSE_REGISTER,
             // MouInitReal(pszDriver): the Base Video Subsystem's alone.
             27 => ERROR_MOUSE_SMG_ONLY,
             // MouGetThreshold(pThreshold, hmou) / MouSetThreshold(pThreshold, hmou)
@@ -506,17 +482,6 @@ impl super::Loader {
             7 | 9 | 23 | 26 | 27 => 4,
             _ => 0,
         }
-    }
-
-    /// `MouRegister`: the names must fit (NUL included), the mask name
-    /// functions that exist.
-    fn mou_register(&self, module: u32, entry: u32, mask: u32) -> u32 {
-        let fits = |p: u32, max: u32| p != 0
-            && (0..max).any(|i| self.guest_read::<u8>(p.wrapping_add(i)) == Some(0));
-        if !fits(module, MOU_MODULE_NAME_MAX) || !fits(entry, MOU_ENTRY_NAME_MAX) {
-            return ERROR_MOUSE_INVALID_ASCIIZ;
-        }
-        self.shared.mou_mgr.lock_or_recover().register(mask).err().unwrap_or(NO_ERROR)
     }
 
     /// `MouGetThreshold` (`set` false) / `MouSetThreshold` with the
@@ -1124,20 +1089,14 @@ mod tests {
     }
 
     #[test]
-    fn one_subsystem_registers_at_a_time() {
+    fn replacing_the_mouse_calls_is_refused() {
         let loader = Loader::new_mock();
         const MODULE: u32 = 0x3000;
         const ENTRY: u32 = 0x3100;
         loader.guest_write_bytes(MODULE, b"MOUSUB\0").unwrap();
         loader.guest_write_bytes(ENTRY, b"MouRouter\0").unwrap();
+        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0x0000_0003]), ERROR_MOUSE_REGISTER);
         assert_eq!(call(&loader, 14, &[]), ERROR_MOUSE_DEREGISTER, "nothing registered");
-        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0x0000_0003]), NO_ERROR);
-        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0x0000_0003]), ERROR_MOUSE_REGISTER, "one at a time");
-        assert_eq!(call(&loader, 14, &[]), NO_ERROR);
-        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 1 << 0x15]), ERROR_MOUSE_INVALID_MASK, "no function 15H");
-        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0]), ERROR_MOUSE_INVALID_MASK);
-        loader.guest_write_bytes(MODULE, b"TOOLONGNAME\0").unwrap();
-        assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 1]), ERROR_MOUSE_INVALID_ASCIIZ, "9 bytes at most");
         assert_eq!(call(&loader, 27, &[MODULE]), ERROR_MOUSE_SMG_ONLY, "MouInitReal");
     }
 }

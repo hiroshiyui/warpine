@@ -642,7 +642,7 @@ impl super::Loader {
         let handle = {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
             let handle = dll_mgr.alloc_handle();
-            dll_mgr.register(LoadedDll { object_flags: lx_file.object_table.iter().map(|o| o.flags).collect(),
+            dll_mgr.register(LoadedDll {
                 name: dll_name_upper.clone(),
                 handle,
                 object_bases,
@@ -1065,11 +1065,13 @@ mod tests {
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
         let handle = loader.load_dll("NOINIT", &path.into()).expect("load_dll failed");
         let is_code = |addr: u32| loader.descriptor(ldt_selector(addr)) >> 40 & 0x18 == 0x18;
-        let (bases, sizes, flags) = {
+        let (bases, sizes) = {
             let dlls = loader.shared.dll_mgr.lock_or_recover();
             let d = dlls.find_by_handle(handle).expect("registered");
-            (d.object_bases.clone(), d.object_sizes.clone(), d.object_flags.clone())
+            (d.object_bases.clone(), d.object_sizes.clone())
         };
+        let lx = crate::lx::LxFile::parse(std::fs::File::open(path).unwrap()).unwrap();
+        let flags: Vec<u32> = lx.object_table.iter().map(|o| o.flags).collect();
         assert!(flags.iter().any(|f| f & super::super::vmem::LX_OBJECT_EXEC != 0), "a code object");
         // (noinit.dll has its code alone; a data object, where there is one, keeps a data tile.)
         for ((&base, &size), &f) in bases.iter().zip(&sizes).zip(&flags) {

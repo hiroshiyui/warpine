@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pub mod lx;
-pub mod ne;
 pub mod loader;
 pub mod api;
 pub mod gui;

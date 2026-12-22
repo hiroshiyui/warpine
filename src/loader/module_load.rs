@@ -116,11 +116,9 @@ impl Loader {
     }
 
     /// Thread `vcpu` ended: a load it was initializing is over. (Its
-    /// calls' frames were let go before, `module_load_left`; a 16-bit
-    /// program's modules stay, as after a failed initialization.)
+    /// calls' frames were let go before, `module_load_left`.)
     pub(crate) fn end_thread_loads(&self, vcpu: u32) {
-        let ready = self.shared.ne_program.load(std::sync::atomic::Ordering::Relaxed);
-        self.shared.dll_mgr.lock_or_recover().thread_ended(vcpu, ready);
+        self.shared.dll_mgr.lock_or_recover().thread_ended(vcpu);
         self.shared.module_ready.notify_all();
     }
 
@@ -248,7 +246,7 @@ mod tests {
         let base = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
         let mut m = l.shared.dll_mgr.lock_or_recover();
         let handle = m.alloc_handle();
-        m.register(LoadedDll { name: name.into(), handle, object_bases: vec![base], object_sizes: vec![0x1000], object_flags: vec![],
+        m.register(LoadedDll { name: name.into(), handle, object_bases: vec![base], object_sizes: vec![0x1000],
                                exports_by_ordinal: Default::default(), exports_by_name: Default::default(), ref_count: 1,
                                initterm_addr: init.then_some(base), is_builtin: false, imports: imports.to_vec() });
         if init { m.add_pending_init(handle, base); }

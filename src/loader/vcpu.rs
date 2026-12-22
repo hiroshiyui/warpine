@@ -700,14 +700,6 @@ impl super::Loader {
 }
                     continue;
                 }
-                SignalAction::Handler16(handler, signal, arg) => {
-                    if !self.enter_signal16(&mut *vcpu, handler, signal, arg) {
-                        // No room for the handler's frame: the default action.
-                        self.end_process(SIGNAL_EXIT_CODE);
-                        return ThreadEnd::Process;
-                    }
-                    continue;
-                }
                 SignalAction::We(signal) if self.we_signal_to_handlers(&mut *vcpu, vcpu_id, signal) => continue,
                 SignalAction::EndProcess | SignalAction::We(_) => {
                     match self.begin_exit_list(&mut *vcpu, vcpu_id, SIGNAL_EXIT_CODE, TC_KILLPROCESS,
@@ -716,7 +708,6 @@ impl super::Loader {
                         ExitListStart::Finished => return ThreadEnd::Process,
                         ExitListStart::NotStarted => {}
                     }
-                    if self.begin_exit_list16(&mut *vcpu, SIGNAL_EXIT_CODE, TC_KILLPROCESS as u16) { continue; }
                     self.end_process(SIGNAL_EXIT_CODE);
                     return ThreadEnd::Process;
                 }
@@ -730,8 +721,6 @@ impl super::Loader {
                             ExitListStart::Finished => return ThreadEnd::Process,
                             ExitListStart::NotStarted => {}
                         }
-                    } else if self.begin_exit_list16(&mut *vcpu, rc, tc as u16) {
-                        continue;
                     }
                     self.end_process(rc);
                     return ThreadEnd::Process;
@@ -1243,51 +1232,6 @@ impl super::Loader {
                         // kill, the process end; 16-bit code takes no
                         // signal-handler call): it is made again at the
                         // thunk, where the top of the loop ends the thread.
-                        // OS/2 1.x signal handlers and exit lists
-                        // (ne_signal16.rs): a handler returned; an exit-list
-                        // routine ended (returned, DosExitList(EXLST_EXIT),
-                        // or DosExit in it).
-                        let args = {
-                            let regs = vcpu.get_regs().unwrap();
-                            (vcpu.get_sregs().unwrap().ss.base as u32).wrapping_add(regs.rsp as u16 as u32 + 4)
-                        };
-                        use super::ne_signal16::{SIGNAL_RETURN, EXIT_LIST_RETURN};
-                        if ordinal == SIGNAL_RETURN {
-                            self.leave_signal16(&mut *vcpu);
-                            continue;
-                        }
-                        // A registered subsystem's routine returned to the
-                        // router (ne_register16.rs).
-                        if ordinal == super::ne_register16::REGISTER_RETURN {
-                            self.routed_return16(&mut *vcpu);
-                            continue;
-                        }
-                        // A DLL's initialization returned (ne_dll16.rs).
-                        if ordinal == super::ne_dll16::DLL_INIT_RETURN {
-                            self.next_dll_init16(&mut *vcpu, true);
-                            continue;
-                        }
-                        let exit_routine_ends = ordinal == EXIT_LIST_RETURN
-                            || (self.exit_list16_running() && (ordinal == super::ne_thread16::DOS16_EXIT
-                                || (ordinal == 7 && self.guest_read::<u16>(args.wrapping_add(4)).unwrap_or(0) & 0xFF == 3)));
-                        if exit_routine_ends {
-                            if self.next_exit16(&mut *vcpu) { continue; }
-                            return ThreadEnd::Process;
-                        }
-                        // DosExit(EXIT_THREAD, code) ends only this thread
-                        // (ne_thread16.rs), as the 32-bit DosExit does;
-                        // DosExit(EXIT_PROCESS) runs the exit list first.
-                        if ordinal == super::ne_thread16::DOS16_EXIT {
-                            let code = self.guest_read::<u16>(args).unwrap_or(0);
-                            let terminate = self.guest_read::<u16>(args.wrapping_add(2)).unwrap_or(1);
-                            if terminate == super::ne_thread16::EXIT_THREAD_16 {
-                                return ThreadEnd::Thread(u32::from(code));
-                            }
-                            if self.begin_exit_list16(&mut *vcpu, u32::from(code), TC_EXIT as u16) { continue; }
-                        }
-                        // A call a registered subsystem replaces goes to its
-                        // routine (ne_register16.rs).
-                        if self.route16(&mut *vcpu, ordinal) { continue; }
                         // Thread 1 takes a signal handler's call even in a
                         // blocking call, which is made again after it.
                         interrupt::begin_call(tid, tid == MAIN_TID);
@@ -1297,9 +1241,6 @@ impl super::Loader {
                             continue;
                         }
                         self.return16(&mut *vcpu, ordinal, result);
-                        // DLLs the call loaded initialize before the
-                        // program goes on (DosLoadModule, ne_dll16.rs).
-                        self.begin_dll_init16(&mut *vcpu);
                         continue;
                     }
                     if rip >= MAGIC_API_BASE && rip < MAGIC_API_BASE + STUB_AREA_SIZE as u64 {
@@ -1660,17 +1601,7 @@ impl super::Loader {
                             None
                         };
                         let api_result = if let Some(r) = we_result { r } else {
-                            // A call a registered 16-bit subsystem replaces goes
-                            // to its routine; the registration calls themselves
-                            // (ne_register16.rs, ADR-0137 addendum).
-                            if self.route32(&mut *vcpu, ordinal) {
-                                interrupt::end_call();
-                                continue;
-                            }
-                            let api_result = match self.register_call32(&*vcpu, ordinal) {
-                                Some(rc) => ApiResult::Normal(rc),
-                                None => self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal),
-                            };
+                            let api_result = self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal);
                             if interrupt::end_call() && matches!(api_result, ApiResult::Normal(_)) {
                                 // Interrupted, to be made again: the guest stays at
                                 // the thunk with the call's stack; the top of the
@@ -1709,9 +1640,6 @@ impl super::Loader {
                                 // (callee cleanup): the arguments go too.
                                 regs.rsp += self.pascal_pop32(ordinal);
                                 vcpu.set_regs(&regs).unwrap();
-                                // 16-bit DLLs the call loaded (a registered
-                                // subsystem's, ADR-0137) initialize first.
-                                if self.begin_dll_init16(&mut *vcpu) { continue; }
                                 // Owner drawing queued by the call runs before
                                 // its result reaches the caller (pm_owner.rs).
                                 if let Some(hmq) = self.begin_owner_chain_for_thread(vcpu_id) {

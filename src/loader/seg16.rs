@@ -394,20 +394,6 @@ mod tests {
         assert_eq!(l.dos_realloc_seg16(10, 0x0007), ERROR_ACCESS_DENIED, "not a segment");
     }
 
-    /// Code review 2026-12-04: a loaded module's data segment grows with
-    /// DosReallocSeg but DosFreeSeg refuses it.
-    #[test]
-    fn a_loaded_data_segment_cannot_be_freed() {
-        let l = Loader::new_mock();
-        l.setup_idt();
-        let base = 0x0050_0000;
-        l.set_ne_descriptors(&[(base, 0xFF, false)]);
-        let sel = ldt_selector(base);
-        assert_eq!(l.dos_free_seg16(sel), ERROR_ACCESS_DENIED);
-        assert_eq!(l.dos_realloc_seg16(0x200, sel), NO_ERROR, "it still grows");
-        assert_eq!(l.gdt_segment(sel).unwrap().limit, 0x1FF);
-    }
-
     /// A shared segment shrinks only with the sizeable flag.
     #[test]
     fn shared_segments_shrink_only_when_sizeable() {

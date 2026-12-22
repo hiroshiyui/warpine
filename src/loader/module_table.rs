@@ -70,10 +70,6 @@ pub struct LoadedDll {
     /// The size of each object (DosQueryModFromEIP); empty for built-in
     /// modules.
     pub object_sizes: Vec<u32>,
-    /// The LX flags of each object (empty for built-in and NE modules):
-    /// a 16-bit program's import of an entry in a 16-bit object gets its
-    /// 16:16 address (ADR-0138).
-    pub object_flags: Vec<u32>,
     /// ordinal → guest flat address
     pub exports_by_ordinal: HashMap<u32, u32>,
     /// name, as the module wrote it → guest flat address
@@ -283,12 +279,11 @@ impl DllManager {
         }
     }
 
-    /// Thread `tid` ended: what it was still initializing is `ready` as it
-    /// is, or failed.
-    pub fn thread_ended(&mut self, tid: u32, ready: bool) {
+    /// Thread `tid` ended: what it was still initializing has failed.
+    pub fn thread_ended(&mut self, tid: u32) {
         self.waiting.remove(&tid);
         while let Some(root) = self.claims.iter().find(|c| c.tid == tid).map(|c| c.root) {
-            self.finish_inits(root, usize::MAX, if ready { usize::MAX } else { 0 });
+            self.finish_inits(root, usize::MAX, 0);
         }
     }
 
@@ -460,7 +455,7 @@ mod tests {
     }
 
     fn user_dll(name: &str, handle: u32, bases: Vec<u32>, builtin: bool) -> LoadedDll {
-        LoadedDll { object_flags: Vec::new(), name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
+        LoadedDll { name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
                     ref_count: 1, initterm_addr: None, is_builtin: builtin, imports: Vec::new() }
     }
@@ -513,7 +508,7 @@ mod tests {
     }
 
     fn make_dll(handle: u32, name: &str, bases: Vec<u32>) -> LoadedDll {
-        LoadedDll { object_flags: Vec::new(),
+        LoadedDll {
             name: name.to_string(),
             handle,
             object_bases: bases,
@@ -647,12 +642,12 @@ mod tests {
         assert!(!m.must_wait(3, far), "1 waits for 2 waits for 3");
         assert!(m.must_wait(4, far), "a thread outside the circle waits");
         // Thread 2 ends: B failed, found no more, and 1 goes on to see it.
-        m.thread_ended(2, false);
+        m.thread_ended(2);
         assert!(!m.must_wait(1, b) && m.uses_failed(b));
         assert!(m.find_by_name("B").is_none() && m.find_by_handle(b).is_some());
         m.set_waiting(1, None);
-        m.thread_ended(1, true);
-        assert!(!m.uses_failed(far) && !m.must_wait(2, far));
+        m.thread_ended(1);
+        assert!(!m.must_wait(2, far), "nothing is initialized any more");
     }
 
     /// One thread in a circle does not keep a load from waiting for

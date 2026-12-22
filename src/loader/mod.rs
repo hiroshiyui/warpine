@@ -86,7 +86,6 @@ pub(crate) mod lx_loader;
 pub(crate) mod lx_fixup;
 pub(crate) mod lx_image;
 pub(crate) mod module_table;
-pub(crate) mod ne_fixup;
 mod ne_exec;
 mod descriptors;
 mod ring;
@@ -156,13 +155,8 @@ pub mod kbd_line;
 pub mod key_relay;
 pub(crate) mod kbd_layout;
 mod ne_proc16;
-mod ne_thread16;
 mod sem16;
-mod ne_mod16;
-mod ne_dll16;
-mod ne_register16;
 pub(crate) mod term_keys;
-mod ne_names16;
 mod ne_signal16;
 mod ne_fileinfo16;
 mod ne_ea16;
@@ -763,9 +757,6 @@ pub struct SharedState {
     /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
     /// a call takes one for its run and gives it back.
     pub ne_scratch: Mutex<Vec<u32>>,
-    /// The program is a 16-bit (NE) one: OS/2 1.x's signals apply
-    /// (`ne_signal16.rs`), not a 32-bit program's in 16-bit code.
-    pub ne_program: AtomicBool,
     /// The level each 16-bit `DosFindFirst2` chose, by 32-bit directory
     /// handle (`ne_ea16.rs`).
     pub ne_find_levels: Mutex<std::collections::HashMap<u32, u16>>,
@@ -780,13 +771,8 @@ pub struct SharedState {
     pub vio_cond: Condvar,
     /// OS/2 1.x semaphores and timers of 16-bit programs (`sem16.rs`).
     pub sem16: sem16::Sem16State,
-    /// OS/2 1.x signals and exit list of a 16-bit program (`ne_signal16.rs`).
+    /// The OS/2 1.x signal handlers recorded (`ne_signal16.rs`).
     pub sig16: Mutex<ne_signal16::Sig16State>,
-    /// A 16-bit program's own NE DLLs (`ne_dll16.rs`, ADR-0136).
-    pub(crate) ne_modules: Mutex<ne_dll16::Ne16Modules>,
-    /// Registered VIO / KBD / MOU subsystems of a 16-bit program
-    /// (`ne_register16.rs`, ADR-0137).
-    pub(crate) reg16: Mutex<ne_register16::Reg16State>,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
     /// regardless of log level, so crash dumps include full call history.
     pub api_ring: Mutex<ApiRingBuffer>,
@@ -986,7 +972,6 @@ impl Loader {
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
-            ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
             ne_vectors: Default::default(),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
@@ -994,8 +979,6 @@ impl Loader {
             vio_cond: Condvar::new(),
             sem16: Default::default(),
             sig16: Default::default(),
-            ne_modules: Default::default(),
-            reg16: Default::default(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(inherit::inherited_libpath(inherit::BEGINLIBPATH_ENV)),
@@ -1155,7 +1138,6 @@ impl Loader {
             pool_mgr: Mutex::new(MemoryManager::new(WE_POOL_BASE, WE_POOL_ALLOC_END)),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
-            ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
             ne_vectors: Default::default(),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
@@ -1163,8 +1145,6 @@ impl Loader {
             vio_cond:     Condvar::new(),
             sem16:        Default::default(),
             sig16:        Default::default(),
-            ne_modules:   Default::default(),
-            reg16:        Default::default(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(String::new()),

@@ -4079,7 +4079,7 @@ mod tests {
                 let mut m = l.shared.dll_mgr.lock_or_recover();
                 let handle = m.alloc_handle();
                 m.register(crate::loader::module_table::LoadedDll {
-                    name: "SOMDLL".into(), handle, object_bases: vec![], object_sizes: vec![], object_flags: vec![],
+                    name: "SOMDLL".into(), handle, object_bases: vec![], object_sizes: vec![],
                     exports_by_ordinal: Default::default(), exports_by_name: Default::default(), ref_count: 1,
                     initterm_addr: Some(0x5000), is_builtin: false, imports: vec![] });
                 m.add_pending_init(handle, 0x5000);
