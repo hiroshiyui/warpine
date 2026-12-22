@@ -76,8 +76,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Module loads from two threads at once** (found in round eleven K3): `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` are not serialized. One thread's `take_pending_init` can take another's pending `_DLL_InitTerm` calls, so the other returns its handle before its DLL is initialised. Two threads loading the same new module can both load it. Thread B's chain may also run A's initialisation, and report its failure as B's `ERROR_INIT_ROUTINE_FAILED`; A, given its handle early, may free its module while B's chain still holds its entry, which then runs in freed memory (a guest fault, no host effect). A load lock from the lookup to taking the pending calls is not enough alone: a later loader's fast path (`find_by_name`, `increment_refcount`) must also wait while the module's initialisation runs, so a module needs an "initialising" state.
-- [ ] **A failed `DosLoadModule` keeps what it loaded** (code review of round eleven): when module A loads its import B and then fails (its fixups, B's own refusal now stops it), B stays loaded with its initialisation pending, to run in some later, unrelated load's chain, or never. The failed load should give back the modules it loaded.
+- [ ] **16-bit DLLs' lifecycle** (left open by ADR-0219): `DosFreeModule` (46) of a 16-bit DLL does not unload the DLLs it imports; a 16-bit load that fails keeps the imports it loaded; a 16-bit DLL whose initialization fails is logged and stays loaded.
 - [ ] **`DosQueryFSAttach`'s levels:** it reads the drive from `pszDeviceName` at every level: `FSAIL_DRVNUMBER` (the drive by `ulOrdinal`, 1 for A:) and `FSAIL_DEVNUMBER` (the `ulOrdinal`-th character or pseudo device) are documented in the Control Program Reference but not followed (found 2026-12-21).
 
 - [ ] **Processes** (ADR-0090)

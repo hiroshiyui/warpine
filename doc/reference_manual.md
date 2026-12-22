@@ -430,6 +430,13 @@ In a value given to `DosSetExtLIBPATH`, `%BeginLIBPATH%` and `%EndLIBPATH%` (any
 
 Each directory is an OS/2 path on a mounted drive, with `.` meaning the current directory. Names match as they do on the drive, and an entry cannot lead outside the drives. Up to 64 directories of up to 260 bytes are used.
 
+**Loading and freeing modules** (ADR-0219; 32-bit and WE programs, `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` alike):
+
+- Any thread may load. A load that finds another thread initializing the module, or one it imports, waits, so the handle it returns is of an initialized module. Two DLLs whose initializations load each other do not block: the last load to ask gets the module as it is.
+- `DosQueryModuleHandle` does not wait. A `_DLL_InitTerm` that waits for a thread which loads the same DLL blocks for ever.
+- A module counts one use for each load and one for each loaded module that imports it. With the last one it goes, then the imports nothing else uses, each one's `_DLL_InitTerm(hmod, 1)` called first, the freed module's before its imports'. A program that uses a DLL's code must have loaded it itself, or keep its importer loaded.
+- A load that fails leaves nothing loaded: neither a module whose `_DLL_InitTerm` returned FALSE (`ERROR_INIT_ROUTINE_FAILED`, for every thread that waited for it too), nor the imports it brought. Trying again loads it anew.
+
 `SET name=value` puts a variable in the environment a program starts with when no other program gives it one. This applies to the first program of a session, a CMD.EXE nobody started, and CMD's `START` without `/I`. That environment is Warpine's base, `PATH=C:\;C:\WARPINE\BIN` (ADR-0152: where command-line tools such as `PING.EXE` are installed), `COMSPEC=C:\CMD.EXE`, `OS=OS2` and `TMP=C:\TMP`, with the `SET` statements applied in order:
 - the name is upper-cased;
 - a later statement replaces an earlier one;
@@ -1157,7 +1164,7 @@ What they do:
   - `SOMMalloc`, `SOMCalloc`, `SOMRealloc`, `SOMFree`: variables holding the runtime's allocation procedures (which call `SOMError` with `SOMERROR_OutOfMemory`, 20099, when they cannot allocate; `somAllocate` / `somDeallocate` go through these variables, a program's replacements included) (zeroed blocks from the runtime's heap), called through as `SOMMalloc(n)`;
   - `SOM_TraceLevel`, `SOM_WarnLevel`, `SOM_AssertLevel` (`long`, 0);
   - `SOMOutCharRoutine(c)` — `somPrintf` writes its output through it, one character per call; `somSetOutChar(routine)` sets the calling thread's own routine instead, which comes first (0: the default, which writes to standard output); `somPrintSelf` and `somDumpSelf` write through the same routine;
-  - `SOMLoadModule(className, fileName, functionName, major, minor, &handle)` — loads a class's DLL, runs its `_DLL_InitTerm`, calls its `functionName` (`SOMInitModule(major, minor, className)`) or else `<className>NewClass(major, minor)`, stores the module handle and returns 0 (`ERROR_MOD_NOT_FOUND`, `ERROR_INIT_ROUTINE_FAILED`, or `ERROR_PROC_NOT_FOUND` when the DLL has neither entry point; it stays loaded);
+  - `SOMLoadModule(className, fileName, functionName, major, minor, &handle)` — loads a class's DLL, runs its `_DLL_InitTerm`, calls its `functionName` (`SOMInitModule(major, minor, className)`) or else `<className>NewClass(major, minor)`, stores the module handle and returns 0 (`ERROR_MOD_NOT_FOUND`, `ERROR_INIT_ROUTINE_FAILED`, or `ERROR_PROC_NOT_FOUND` when the DLL has neither entry point: none of its code ran, and it is not kept);
   - `SOMDeleteModule(handle)` — `DosFreeModule`;
   - `SOMError(code, file, line)` — writes `SOM error <code> in file <file>, line <line>` to standard error and ends the process when the code's last digit is 9.
 
