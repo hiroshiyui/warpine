@@ -332,13 +332,12 @@ struct Probe {
 }
 
 /// Where the client area was last written: the surface (by address), its
-/// height, the left border and the client's width. Rows are written again
+/// height and the client's width. Rows are written again
 /// only into the same place.
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 struct WrittenTo {
     surface: usize,
     height: u32,
-    border: i32,
     width: usize,
 }
 
@@ -440,9 +439,9 @@ impl VioWindow {
         let w = wm.get_window(self.frame)?;
         let bw = frame_border_width(w.frame_flags);
         let top = desk_h - (w.y + w.cy) + chrome_title_height();
-        // The frame's surface starts inside its left border, and the cells
-        // `border` further in (`update`'s `put_span(border, …)`).
-        Some((w.x + 2 * bw + lx, top + ly, cw, ch))
+        // The frame's surface starts inside its left border, below the title
+        // bar, and the cells at its corner.
+        Some((w.x + bw + lx, top + ly, cw, ch))
     }
 
     /// Whether the window is in Mark mode.
@@ -533,13 +532,13 @@ impl VioWindow {
         let cursor_shown = buf.cursor_visible && blink_on;
 
         // Lock order: window manager, then surface.
-        let (surface, border, client, cell) = {
+        let (surface, client, cell) = {
             let mut wm = shared.window_mgr.lock_or_recover();
             if wm.vio_frame != self.frame { return false; }
             wm.fit_vio_frame(buf.cols, buf.rows, buf.cell_h);
             let Some(f) = wm.get_window(self.frame) else { return false };
             let minimized = f.style & WS_MINIMIZED != 0;
-            let (border, client) = (frame_border_width(f.frame_flags), vio_client_size(f.cx, f.cy));
+            let client = vio_client_size(f.cx, f.cy);
             if minimized || client.0 == 0 || client.1 == 0 {
                 self.layout = None;
                 self.shown = None;
@@ -548,12 +547,12 @@ impl VioWindow {
             }
             let Some(surface) = wm.frame_surface(self.frame) else { return false };
             // The client is composed in a buffer of its size and copied
-            // into the surface right of the left border: no larger than
-            // the surface (itself at most `MAX_SURFACE_DIM`), whatever size
+            // into the surface, which starts inside the left border: no
+            // larger than the surface (itself at most `MAX_SURFACE_DIM`), whatever size
             // the frame was given.
             let client = {
                 let s = surface.lock_or_recover();
-                (client.0.min((s.width as i32 - border).max(0)), client.1.min(s.height as i32))
+                (client.0.min(s.width as i32), client.1.min(s.height as i32))
             };
             if client.0 == 0 || client.1 == 0 {
                 self.layout = None;
@@ -561,7 +560,7 @@ impl VioWindow {
                 self.written = Default::default();
                 return false;
             }
-            (surface, border, client, wm.vio_cell)
+            (surface, client, wm.vio_cell)
         };
         let layout = VioLayout::new(client.0, client.1, buf.cols, buf.rows, cell);
         let cursor = (buf.cursor_col as i32, buf.cursor_row as i32);
@@ -612,14 +611,15 @@ impl VioWindow {
 
         {
             let mut s = surface.lock_or_recover();
-            // The client starts at the top of the surface (just below the
-            // title bar), inside the left border; PM rows count from the bottom.
+            // The client starts at the surface's top left corner (just below
+            // the title bar, inside the left border); PM rows count from the
+            // bottom.
             let top = s.height as i32 - 1;
-            let to = WrittenTo { surface: std::sync::Arc::as_ptr(&surface) as usize, height: s.height, border, width: cw };
+            let to = WrittenTo { surface: std::sync::Arc::as_ptr(&surface) as usize, height: s.height, width: cw };
             let same = self.written.0 == to && self.written.1.len() == self.client_px.len();
             for (r, row) in self.client_px.chunks(cw).enumerate() {
                 if same && self.written.1[r * cw..(r + 1) * cw] == *row { continue; }
-                s.put_span(border, top - r as i32, row);
+                s.put_span(0, top - r as i32, row);
             }
             self.written.0 = to;
             // At a fractional scale the text view's cells are drawn at the
@@ -627,7 +627,7 @@ impl VioWindow {
             // pixels (ADR-0159 step 2b part 4); at a whole scale its pels
             // enlarged are the same picture.
             let dp = f64::from(s.dp());
-            let view = super::damage::Rect::at(border, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
+            let view = super::damage::Rect::at(0, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
             let hv = s.hires_rect(view);
             if !hv.is_empty() && outline_text(dp, vio_font_choice()) {
                 // IBM Plex Mono at the host pixels (ADR-0178): each cell in
@@ -1233,7 +1233,7 @@ mod tests {
 
     /// Round six (ADR-0197 addendum): an input method's composition goes
     /// at the cursor's cell, where the cells are drawn (inside the frame's
-    /// border, and the surface's own border, below the title bar); none
+    /// border, below the title bar); none
     /// before the window was shown.
     #[test]
     fn the_cursor_cell_places_a_composition() {
@@ -1246,7 +1246,7 @@ mod tests {
             let wm = shared.window_mgr.lock_or_recover();
             let w = wm.get_window(vio.frame()).unwrap();
             let bw = frame_border_width(w.frame_flags);
-            (w.x + 2 * bw, desk_h - (w.y + w.cy) + chrome_title_height(), wm.vio_cell)
+            (w.x + bw, desk_h - (w.y + w.cy) + chrome_title_height(), wm.vio_cell)
         };
         let (cw, ch) = (cell.0, cell.1);
         assert_eq!(vio.cursor_area(&shared, desk_h), Some((x0 + 7 * cw, y0 + 3 * ch, cw, ch)));
@@ -1280,13 +1280,13 @@ mod tests {
         assert!(vio.update(&shared), "first update draws");
         assert!(!vio.update(&shared), "nothing changed");
         let surface = shared.window_mgr.lock_or_recover().frame_surface(frame).unwrap();
-        let border = frame_border_width(crate::loader::vio_frame::VIO_FRAME_FLAGS);
-        // An empty screen is black cells inside the border.
+        // An empty screen is black cells from the surface's first pel on:
+        // the surface itself starts inside the frame's border.
         let top = {
             let s = surface.lock().unwrap();
             s.row_pels(s.height as i32 - 1).unwrap()
         };
-        assert!(top[border as usize..border as usize + 640].iter().all(|&p| p == 0));
+        assert!(top[..640].iter().all(|&p| p == 0));
         // A character written to the buffer is drawn.
         {
             let mut con = shared.console_mgr.lock_or_recover();
@@ -1295,7 +1295,7 @@ mod tests {
         assert!(vio.update(&shared));
         let s = surface.lock().unwrap();
         let lit = (0..16).flat_map(|r| s.row_pels(s.height as i32 - 1 - r).unwrap()
-            [border as usize..border as usize + 8].to_vec()).filter(|&p| p == 0xAA_AA_AA).count();
+            [..8].to_vec()).filter(|&p| p == 0xAA_AA_AA).count();
         assert!(lit > 10, "the X is drawn in light grey: {lit} pels");
     }
 
@@ -1340,9 +1340,8 @@ mod tests {
         assert!(vio.update(&shared));
         let surface = shared.window_mgr.lock_or_recover().frame_surface(vio.frame()).unwrap();
         let s = surface.lock().unwrap();
-        let bw = 2;
         let white = (0..16).flat_map(|r| s.row_pels(s.height as i32 - 1 - r).unwrap()
-            [bw..bw + 8].to_vec()).filter(|&p| p == 0xFF_FF_FF).count();
+            [..8].to_vec()).filter(|&p| p == 0xFF_FF_FF).count();
         assert!(white > 10, "column 39 of row 1 is the top-left cell: {white}");
         // A click on the text is not the window's outside Mark mode.
         drop(s);
@@ -1411,8 +1410,8 @@ mod tests {
         {
             let s = surface.lock().unwrap();
             let row = s.row_pels(s.height as i32 - 1 - 2 * 16).unwrap();
-            assert_eq!(row[2 + 6 * 8 + 7], 0xFF_FF_FF, "inside the mark");
-            assert_eq!(row[2 + 7 * 8], 0, "outside it");
+            assert_eq!(row[6 * 8 + 7], 0xFF_FF_FF, "inside the mark");
+            assert_eq!(row[7 * 8], 0, "outside it");
         }
         assert_eq!(vio.copy_mark(&shared).as_deref(), Some("hello\r\nworld"));
         assert!(!vio.marking() && vio.mark().is_none());

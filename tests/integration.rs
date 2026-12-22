@@ -4755,7 +4755,7 @@ fn vio_window_copy_all_and_paste_round_trip() {
 }
 
 /// Pels of row `row` of the VIO window's cells that are not black, from the
-/// second cell on (the first pels of the first cell are the frame's edge).
+/// second cell on.
 fn lit_in_cell_row(shot: &(usize, usize, Vec<u8>), row: usize) -> usize {
     (VIO_CELLS_Y + row * 16..VIO_CELLS_Y + row * 16 + 16).flat_map(|y| {
         (VIO_CELLS_X + 8..VIO_CELLS_X + 80 * 8).map(move |x| (x, y))
