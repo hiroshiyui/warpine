@@ -745,3 +745,22 @@ Round twenty-nine released a stand-in only when the area memory it names was fre
 - Stand-ins with no keeper known (above) still live until their memory is freed: a program that passes SOM or the bus ever new addresses inside one object it keeps can use up the table. Each SOM table that keeps a word would need its keeper surveyed.
 - A word a window keeps for another window (an owner, a drag's target) is released with the window the message went to; none such was found, but no test would see one.
 - A freed SOM object's release and a help instance's are checked by unit tests only, by no sample.
+
+## Addendum 2026-12-22: the proof that was indirect (round thirty-seven)
+
+Round thirty's table of the calls into a program (`loader/we_calls_in.rs`) had 19 kinds whose check was another row's, and the TODOs named calls no sample made with memory in the area.
+
+- **Calls that need the user's input.** `samples/we_input_test` (31 checks, GCC and clang, a GUI script): a container's and a value set's drag notifications, `CN_ENTER`, `CN_CONTEXTMENU`, menus' `WM_INITMENU` / `WM_MENUEND` and an owner-drawn item with its `OWNERITEM.hItem`, `WM_QUERYTRACKINFO`, `WM_CONTROLPOINTER`, and handles posted and set through a combination box. A drag's images, a menu's template and a slider's, value set's and picture button's control data lie in the area.
+- **SOM's.** `c_som_test` (66 checks, both widths) replaces the kernel's routines and overrides a class's `somDumpSelfInt` and a class manager's `somLocateClassFile`.
+- **The table:** 75 kinds with a check of their own, nine by another row's (the same code, the same layout), ten refused, four not reached.
+- **The spooler's queries** needed nothing: `samples/we_places` makes all eight at the three places since round twenty-five.
+- **The page map** is a module without guest memory or page tables (`loader/page_map.rs`), and the fuzz target `page_map` holds it to a model (ADR-0112 addendum of this date).
+
+**What the proof found** (each fixed with its test, all but the second and the last at both widths): a subclassed container or value set took no drops; `SOMLoadModule`'s handle had room for 4 of its 8 bytes; a run of reserved pages ended where decommitted ones began; `warpine_os2::memory::alloc` cut 5 GB to 1 GB.
+
+**Measures.** `REACH_COUNTS` is unchanged: `Values` 327, `Whole` 674. `tests/we_area_gaps.txt` stays empty.
+
+**Left open.**
+- A drag's polygon image names its points in `DRAGIMAGE.hImage`, an `LHANDLE` (32 bits): they must lie below 4 GB (`doc/TODOs.md`).
+- `SOMMalloc`, `SOMCalloc` and `SOMRealloc` of 1 GB and more return 0 in a WE program without raising `SOMError`: the call boundary refuses a size that reads as an address of the pool (`we_args.rs`).
+- The module handle a program's `SOMLoadModule` gives is checked with the class loaded and deleted by name; a wide handle with the kernel's own `SOMDeleteModule` answers `ERROR_INVALID_HANDLE`, which no sample does.
