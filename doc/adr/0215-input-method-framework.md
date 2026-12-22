@@ -1,66 +1,123 @@
-# ADR-0215: An input method framework
+# ADR-0215: An input method framework and service of Warpine's own
 
-- **Status:** Proposed
-- **Date:** 2026-12-21
+- **Status:** Accepted (2026-12-22; rewritten the same day at the maintainer's direction; the draft of 2026-12-21 kept the host's input method as the engine and guest engines as an optional last step)
+- **Date:** 2026-12-22
 - **Deciders:** the maintainer, with Claude.
-- **Extends:** ADR-0197 (inline preedit; the input type follows the focused control), ADR-0171 (the host's session bus through Warpine's own client)
-- **Sources:** SDL3's text input; Apple's [InputMethodKit](https://developer.apple.com/documentation/inputmethodkit), Microsoft's [Text Services Framework](https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework) and Android's [`InputMethodService`](https://developer.android.com/reference/android/inputmethodservice/InputMethodService) / [`InputConnection`](https://developer.android.com/reference/android/view/inputmethod/InputConnection) as designs to learn from (their structure only, no code or interface copied); own design otherwise.
+- **Extends:** ADR-0197 (inline preedit, the input type of the focused control), ADR-0186 (session services), ADR-0165 / 0211 (packages and their permissions), ADR-0139 (keyboard layouts)
+- **Sources:** Apple's [InputMethodKit](https://developer.apple.com/documentation/inputmethodkit), Microsoft's [Text Services Framework](https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework) and Android's [`InputMethodService`](https://developer.android.com/reference/android/inputmethodservice/InputMethodService) / [`InputConnection`](https://developer.android.com/reference/android/view/inputmethod/InputConnection) as designs to learn from (their structure only, no code or interface copied); own design otherwise.
 
 ## Context
 
-The host's input method (fcitx5, IBus) already reaches PM and VIO programs through SDL3. The committed text becomes `WM_CHAR` in the program's codepage. The composition is drawn at the caret (ADR-0197), and a password field tells the input method so. What is missing (`doc/TODOs.md`, *Input methods*):
+Warpine is to become a practical platform of its own, one day on mobile devices too. There may be no fcitx5 or IBus there, and no desktop around Warpine at all: a login session (ADR-0206) already runs without one. Text input is part of such a platform, not a service borrowed from whatever it runs on.
 
-- **A program cannot ask or choose.** It cannot ask whether the input method is on or what mode it is in (for example kana or alphanumeric), and it cannot switch it. OS/2's DBCS editions offered programs such calls, but no public documentation of them is in `doc/sources.md`.
-- **Per-control switching:** the input method should be on in text controls and off where a program reads raw keys.
-- **Engines as OS/2 programs:** an optional later step.
+Today it is borrowed. The host's input method reaches programs through SDL3: committed text becomes `WM_CHAR` in the program's codepage, and Warpine draws the composition at the caret (ADR-0197). So:
+- which languages can be typed depends on the host;
+- the candidate window is the host's, with its own look and place;
+- no program can ask for the input method's state or switch it;
+- a device without a keyboard has no way to type.
 
-Three platforms solve the same problem, and they share one shape:
+What exists and stays useful: the composition drawn at the caret for PM and VIO windows, the caret's area, each focused control's type (text or password), the session services, the packages with their grants, and the guest itself as a sandbox.
 
-| | macOS InputMethodKit | Windows TSF | Android |
-|---|---|---|---|
-| The engine | a separate process (`IMKServer`, an `IMKInputController` per client) | a text service (TIP) loaded into the program | a separate app's `InputMethodService` |
-| What the editor gives it | the `IMKTextInput` client: insert text, set marked text, ranges | a text store (`ITextStoreACP`): the document's text, selection and layout | an `InputConnection`: composing text, commit, text around the cursor |
-| What the field says it takes | the client's attributes | the context's input scope | `EditorInfo`'s `inputType` and `imeOptions` |
-| Who routes focus | the system's text input manager | the thread manager (`ITfThreadMgr`) and document manager | `InputMethodManager` |
-
-- **What they share:** the engine is kept apart from the program. The editor offers a narrow text context instead of raw keys, and each field states what it takes.
-- **What sets TSF apart:** it lets a program that knows nothing of it work through a default context, and lets one that does take part fully.
+The other platforms share one shape, which this record takes: the engine is a separate program; a manager owned by the system stands between it and the applications; an editor offers a narrow text context instead of raw keys; each field states what it takes.
 
 ## Decision
 
-Warpine takes the shared shape. **Warpine itself is the manager**, between the program's windows and an engine. In stages:
+**Warpine has a complete input method framework: a session service, an engine interface, engines, the windows they need, and calls for programs. Nothing in it needs an input method on the host.**
 
-1. **The engine stays the host's.** fcitx5 or IBus, through SDL3, as now; nothing changes for programs that know nothing of the framework (TSF's default context). SDL3 does not expose an input method's mode. Reading and switching it goes through the host's session bus with Warpine's own client (ADR-0171), where the input method offers it; without that, the calls answer `ERROR_NOT_SUPPORTED`.
+### 1. The input service
 
-2. **Each window states what it takes** (Android's `inputType`, TSF's input scope). This generalises ADR-0197's `TextKind`:
-   - a built-in control's type follows from its style (an entry field's text, `ES_UNREADABLE`'s password, a numeric spin button's digits);
-   - a program's own window says so with a Warpine call;
-   - the input method is on for text, off (raw keys) for a window that says none or is no text control. This closes *Per-control switching*.
+A session process of Warpine's own (`warpine --input-service`), started with the session, with its own seccomp role and Landlock policy. It holds:
+- which engines are installed, which are enabled, and the one in use for each program;
+- the composition in progress, the candidates, and the engine's mode;
+- the user's choices (in the host settings, ADR-0204, changed from System Setup).
 
-3. **A program's calls, in `WARPINE.DLL`** (Warpine's own, ordinals assigned when built):
-   - query whether the input method is open, and its mode;
-   - open, close or switch it for one of the program's windows;
-   - set a window's input type;
-   - a message posted to the focus window when the open state or the mode changes.
+The desktop server, which knows the focus, gives it the key events of a focused window that takes text, and gets back what to do: pass the key on, show a composition, commit a text. An in-process desktop (`WARPINE_DESKTOP=local`) talks to it the same way.
 
-   If public documentation of the DBCS editions' calls is found first, those calls are implemented from it instead, and the Warpine ones are left out or kept as a thin layer over them.
+- **Keys keep their order.** Keys typed while the service is asked wait behind the one asked about.
+- **It cannot take the keyboard away.** An engine that does not answer in time is passed over and restarted, and the keys go to the program as typed. The same holds when the service itself ends.
 
-4. **Built-in controls offer a text context** (Android's `InputConnection`, TSF's text store, at their smallest): the text around the caret and the selection, so that an engine can convert what was already typed. A program's own window offers one by answering a message; one that does not answer gets the commit-only behaviour of today.
+### 2. Engines are guest programs
 
-5. **Engines as OS/2 programs** (optional, last; InputMethodKit's and Android's separate engine process):
-   - a guest program registers on the message bus (ADR-0166) as an engine;
-   - Warpine forwards it the focused window's keys and text context, and draws the composition and commits it as for the host's engine.
+An engine is a WE program in a process of its own, installed as a `.WAP` package whose manifest declares it (the languages, the modes, its icon). It talks to the service over a channel of its own, not over the message bus, where other programs could take part.
 
-   This needs its own addendum before it is built: which keys it may see, which programs, and how it is confined.
+| It is given | It answers |
+|---|---|
+| a key with its modifiers, or a touch panel's action | taken, or not |
+| the field's type, and the text around the caret when the field offers it | a composition: text, segments, cursor |
+| focus gained and lost, a candidate chosen | candidates, a commit, a mode |
+
+An engine is what sees everything typed, so its sandbox is the strictest a package has:
+- no network, no files but its own dictionaries and its user's dictionary, no windows of its own;
+- never a key from a password field, nor one typed while no text field has the focus;
+- only an engine the user has enabled is started, and never by another program;
+- the engine cannot learn which program the text is for, unless a later addendum finds a need.
+
+An engine written for this interface runs wherever Warpine does. The SDK gets it for C and Rust (`warpine-os2`), Rust first.
+
+### 3. Warpine draws what the user sees
+
+The composition (as now), the candidate list, the mode indicator in the Task Bar and the on-screen keyboard are drawn by the desktop, from what the engine describes. So they look alike for every engine, follow the display's scale and the contrast rules (ADR-0208), are placed on the right monitor, and can be used by keyboard, pointer and touch. An engine cannot draw over other programs.
+
+### 4. An on-screen keyboard is part of it
+
+For a device without a keyboard, a panel at the desktop's edge:
+- its layouts come from the engine, or from Warpine's keyboard tables (ADR-0139) where no engine is in use;
+- it opens when a text field gets the focus by touch, and its shape follows the field's type (digits, an address);
+- the desktop's usable area shrinks while it is open, and the field with the focus stays visible.
+
+Touch input itself (fingers as pointers, gestures, larger targets) is a separate decision; the panel works with a pointer until then.
+
+### 5. Each window states what it takes
+
+`TextKind` (ADR-0197) grows into an input type: text, multi-line text, digits, an address, a password, or none.
+- A built-in control's follows from its class and style; a program's own window says so with a call.
+- The input method is on for text and off for a window that states none, which reads raw keys. An older program that draws its own text states nothing, but it shows a text cursor (`WinCreateCursor`): such a window counts as text while it has one. The user can always switch the input method on or off by hand.
+
+### 6. What a program sees
+
+- **A program that knows nothing of it** gets `WM_CHAR` for the committed text in its codepage, as today, in PM and VIO windows alike. A character its codepage does not have is not committed as another: the candidate is shown as unavailable.
+- **A program that takes part** can query and switch the open state and the mode, set a window's input type, hear of changes by a message, offer the text around its caret, and draw the composition itself. These are calls of `WARPINE.DLL`, at both widths. Should public documentation of the calls OS/2's DBCS editions had be found, they are built over the same service.
+
+### 7. The host's input method becomes a bridge
+
+It is one more choice in the list of input methods, *the host's*, offered only where Warpine runs on a desktop that has one. No call, window or rule above depends on it.
+- With an engine of Warpine's in use, SDL's text input is off, so the host's input method does not take the same keys.
+- It stays the default until Warpine has an engine for the user's language; afterwards the user's choice decides.
+
+### 8. The engines
+
+Warpine ships engines as packages, each a decision on its own source: written for Warpine, or a library ported to WE whose licence passes ADR-0175, with a dictionary whose licence does too, all pinned.
+
+- **A test engine** first, converting fixed strings, for the tests.
+- **Hangul** next: composing it is an algorithm over the Unicode standard's jamo, with no dictionary, so it proves the whole path with a real language.
+- **Those with a dictionary** then, one by one: Chinese by Bopomofo and by Pinyin, Japanese by kana-to-kanji conversion. The order is the maintainer's.
+- **Compose and dead keys** for Latin scripts come from the keyboard tables and need no engine.
+
+## Stages
+
+Each is usable and tested on its own; each gets its addendum.
+
+1. **The service and its protocol**, the test engine, keys and commits through it, PM windows; what happens when an engine or the service hangs or dies.
+2. **The candidate list and the mode indicator**; VIO windows; the input types; the bridge as a choice.
+3. **The engine interface in the SDK** (Rust, then C), the manifest's declaration, the engine sandbox; the Hangul engine as the first package.
+4. **The calls for programs** and the text context.
+5. **System Setup's page:** engines, their order, the key that switches them.
+6. **The first dictionary engine**, with the user's own dictionary.
+7. **The on-screen keyboard.**
+
+## Alternatives not taken
+
+- **The host's input method as the engine** (this record's first draft): least work, but the platform's text input would end where the host's does.
+- **Porting fcitx5 or IBus whole:** each brings its own process model, bus and toolkit for its windows, made for a Linux desktop. Their engines' libraries may still be ported (decision 8).
+- **Engines inside the program** (TSF's way): faster, but an engine's fault would end the program, and it would see the program's memory.
+- **Engines as host processes in Rust:** simpler to write, but each would add host code that reads everything typed, and only Warpine could ship one.
 
 ## Consequences
 
-- **What stays the same:** programs that know nothing of the framework keep working unchanged. Ones written for a DBCS edition can be served once their calls are known.
-- **The host-bus dependency:** the mode calls work only where the host's input method exposes its mode on the session bus. SDL3 alone cannot switch it.
-- **Privacy:** an engine sees what is typed, so stage 5 must not reach password fields or other programs' windows. A guest engine never sees keys from a window whose type is password.
-- **Warpine's own (unverified):** the calls, the message and the input types; the text context's message; the rule that the input method is off for windows that state no type (`doc/unverified.md`).
-- **Tests, per stage:**
-  - unit tests of the type each control states;
-  - a GUI script's dump records the type and open state, as ADR-0197's `.input` file does;
-  - a sample that queries and switches the mode, which skips where the host offers no input method on the bus;
-  - for stage 5, a test engine that converts a fixed string.
+- **Any language whose engine exists can be typed on any device Warpine runs on**, with one look, and by a program of 1992 as well as a new one.
+- **It is a large work**, the largest part being the dictionary engines, not the framework.
+- **Latency matters:** a key passes the desktop server, the service, an engine in its own VM and back. Stage 1 measures it and sets a budget that a test holds; keys outside text fields do not take the way at all.
+- **Privacy:** one process and one chosen engine see what is typed, both without network. What a user's dictionary learns stays in the engine's own data, can be cleared from System Setup, and learns nothing from password fields.
+- **New to maintain:** a service with its seccomp role, a protocol (fuzzed, as an engine is not trusted), a permission kind in the manifest, dictionaries.
+- **Warpine's own (unverified):** the service, the protocol, the calls and their message, the input types, the panel (`doc/unverified.md`).
+- **Tests:** the test engine drives every stage from GUI scripts with golden pictures; an engine that hangs, one that dies, one that answers nonsense; a password field's keys never reaching an engine; an engine refused the network and other programs' files.

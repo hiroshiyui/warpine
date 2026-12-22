@@ -179,11 +179,16 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
 
 
-**Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
-- [ ] **Per-control switching**: the input method on in text controls, off in password fields, other controls and programs reading raw keys (start and stop on focus changes).
-- [ ] **Candidate placement on several monitors** (VIO windows, the desktop server, scrolled controls and HiDPI place it since round eight D4); the area is seen by no GUI script yet, so only unit tests check where it goes.
-- [ ] 🚧 **An input method API for programs**: query and switch the input mode, as OS/2's DBCS editions offered; public documentation first, otherwise Warpine's own calls in `WARPINE.DLL` (ADR-0215, proposed: its stages 1–4; per-control switching is its stage 2, guest engines its stage 5).
-- [ ] **Input methods as OS/2 programs** (optional, after the above): a framework for guest-side input method engines.
+**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; today the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge)
+- [ ] **Stage 1:** the input service and its protocol, a test engine, keys and commits in PM windows; an engine or the service that hangs or dies; the latency budget.
+- [ ] **Stage 2:** the candidate list and the mode indicator, drawn by the desktop and placed on the right monitor; VIO windows; input types (the input method on in text controls, off for passwords and programs reading raw keys); the host's input method as a choice.
+- [ ] **Stage 3:** the engine interface in the SDK (Rust, then C), engines as packages in their own sandbox, a Hangul engine as the first.
+- [ ] **Stage 4:** calls for programs in `WARPINE.DLL` (query, switch, input type, change message) and the text context; public documentation of the DBCS editions' calls is followed if it is found.
+- [ ] **Stage 5:** System Setup's page for engines.
+- [ ] **Stage 6:** engines with a dictionary (Bopomofo, Pinyin, Japanese; sources and licences decided one by one, ADR-0175).
+- [ ] **Stage 7:** the on-screen keyboard.
+- [ ] **Until then, with the host's:** its candidate window's place on several monitors is seen by no GUI script, only by unit tests.
+- [ ] **Touch input** (an ADR first): fingers as pointers, gestures, targets large enough; the on-screen keyboard needs it on a device without a pointer.
 
 **Host and session**
 - [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
@@ -311,7 +316,7 @@ Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-
 - **Formats:** `ERRINFO`; `os2rc`'s `ASSOCTABLE` and `FONTDIR`.
 - **Behaviour:** `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
 
-Two 🚧 items wait for a proposed ADR instead: the input method API (ADR-0215), and OpenGL and Vulkan (ADR-0217).
+One 🚧 item waits for a proposed ADR instead: OpenGL and Vulkan (ADR-0217).
 
 ## Long-term: Warpine as a Wayland compositor
 
