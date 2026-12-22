@@ -1746,7 +1746,7 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
-| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits and the program list's queries where they are; help tables and the standard dialogs' structures through stand-ins |
+| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data and the program list's queries where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
 | WARPINE | 45 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
@@ -1760,7 +1760,7 @@ A pointer may name memory in any of the three places, and the call answers the s
 **What is stricter in the reservation area** than below 4 GB or in the window:
 
 - **Copies are bounded.** Most calls reach memory there through a copy below 4 GB for the call: a buffer that goes so is bounded at 1 MB, what a call's converted structures name at 1 MB together, and a longer one fails the call. Data and rooms for answers do not meet that bound (round forty-two):
-  - Taken where they lie, at any length: the buffers of `DosRead`, `DosWrite`, `DosProtectRead` and `DosProtectWrite`, `DosListIO` and `DosListIOL` (their entries too), `DosPutMessage`, `DosMapCase`, the named pipe calls (`DosPeekNPipe`, `DosTransactNPipe`, `DosCallNPipe`), `WrpIo*`, UCONV and PMWIN, a profile's data and strings, a bitmap's bits and a metafile's, and the program list's queries.
+  - Taken at any length (what a call itself allows stays: a pipe's message is at most 1 MB, a profile's value 64 KB, and a read may give less than was asked): the buffers of `DosRead`, `DosWrite`, `DosProtectRead` and `DosProtectWrite`, `DosListIO` and `DosListIOL` (their entries too), `DosPutMessage`, `DosMapCase`, the named pipe calls (`DosPeekNPipe`, `DosTransactNPipe`, `DosCallNPipe`), `WrpIo*`, UCONV and PMWIN, a profile's data (`PrfQueryProfileData`, `PrfWriteProfileData`) and the buffer of `PrfQueryProfileString`, a bitmap's bits and a metafile's, and the program list's queries.
   - Room for an answer (`DosFindFirst`, the information levels of files and paths, `DosEnumAttribute`, `DosSearchPath`, `DosGetMessage`, a window list, a title, a name) may be stated at any size: the call uses 1 MB of it at most, and no answer is longer. A search that found more goes on with `DosFindNext`.
   - What is left are arrays given with a count (`GpiPolyLine`'s points and their like in PMGPI) and data a call reads as one piece (`DosInsertMessage`'s text, extended attributes, a drawing order): over 1 MB they belong in the window, or in pieces. Most of these have a smaller limit of their own.
   - A socket's send or receive moves at most 64 KB a call wherever its buffer is, and says how much.

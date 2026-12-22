@@ -1753,6 +1753,24 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// A call's room for an answer in the area reaches the handler as long
+    /// as its copy is; below 4 GB it is the program's own number.
+    #[test]
+    fn a_room_in_the_area_is_told_as_its_copy() {
+        use super::super::guest_ptr::THROUGH_LOW_MAX;
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x40_0000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        let title = super::super::we_calls::WE_CALLS.iter().find(|c| c.name == "WinQueryTaskTitle").expect("a WE call");
+        // (sid, pszTitle, cbTitle)
+        let (raw, spans) = l.we_sized_spans(title, [0, at, 0x40_0000, 0, 0, 0], &|_| None).expect("a pointer in the area");
+        assert_eq!(raw[2], u64::from(THROUGH_LOW_MAX));
+        assert!(matches!(spans[..], [(1, Some(Span::Bytes { len: THROUGH_LOW_MAX, written: true }))]));
+        assert!(l.we_sized_spans(title, [0, 0x2000, 0x40_0000, 0, 0, 0], &|_| None).is_none());
+    }
+
     /// The memory calls with 64-bit sizes (ADR-0210 addendum 2026-12-20):
     /// a block where `DosAllocMem`'s flags put it, 4 GB and more in the
     /// area alone, sizes and places read and written whole.

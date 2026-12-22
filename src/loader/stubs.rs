@@ -404,9 +404,19 @@ impl super::Loader {
         let len = cb as usize;
         if len == 0 { return true; }
         if !self.output_ok_at(p, len) { return false; }
-        let Some(mut buf) = self.read_bytes_at(p, len) else { return false };
-        map_case_bytes(&mut buf, cp);
-        self.write_bytes_at(p, &buf).is_some()
+        // In pieces of whole characters: the length is the program's.
+        const PIECE: usize = 1 << 20;
+        let mut done = 0;
+        while done < len {
+            let want = (len - done).min(PIECE);
+            let Some(at) = p.checked_add(done as u64) else { return false };
+            let Some(mut buf) = self.read_bytes_at(at, want) else { return false };
+            if done + want < len { buf.truncate(super::codepage::whole_characters(&buf, cp)); }
+            map_case_bytes(&mut buf, cp);
+            if self.write_bytes_at(at, &buf).is_none() { return false; }
+            done += buf.len();
+        }
+        true
     }
 
     // ── Step 4: Module Loading Stubs ──

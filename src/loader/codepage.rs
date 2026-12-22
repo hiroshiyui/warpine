@@ -171,6 +171,28 @@ pub fn opt_in_utf8() { UTF8_OPT_IN.store(true, std::sync::atomic::Ordering::Rela
 
 /// Whether this process opted in to codepage 1208.
 pub fn utf8_opted_in() -> bool { UTF8_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// How many bytes of `data` end with a whole character of codepage `cp`:
+/// all of them, or up to three fewer, for text taken in pieces.
+pub fn whole_characters(data: &[u8], cp: u32) -> usize {
+    use super::locale::{dbcs_lead_ranges, is_dbcs_lead_byte};
+    if cp == CP_UTF8 {
+        // The last lead byte, when its character needs more than there is.
+        let Some(lead) = (data.len().saturating_sub(4)..data.len()).rev().find(|&i| data[i] & 0xC0 != 0x80) else { return data.len() };
+        let needs = match data[lead] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
+        return if lead + needs > data.len() { lead } else { data.len() };
+    }
+    if dbcs_lead_ranges(cp).is_empty() { return data.len(); }
+    // A trail byte may look like a lead: read from the start.
+    let mut i = 0;
+    while i < data.len() {
+        let bytes = if is_dbcs_lead_byte(data[i], cp) { 2 } else { 1 };
+        if i + bytes > data.len() { return i; }
+        i += bytes;
+    }
+    data.len()
+}
+
 const CP1004_C0: [(u8, char); 7] = [
     (0x04, '\u{02C9}'), // ˉ MODIFIER LETTER MACRON
     (0x05, '\u{02D8}'), // ˘ BREVE
@@ -896,6 +918,20 @@ mod tests {
     }
 
     // Invalid pair for SBCS codepage → U+FFFD
+    /// Text taken in pieces ends each at a whole character.
+    #[test]
+    fn pieces_end_at_whole_characters() {
+        for (data, cp, whole) in [
+            (&b"abc"[..], 437u32, 3usize), (b"ab\x82", 437, 3), (b"", 932, 0),
+            // CP932: a lead alone; a pair whose trail looks like a lead.
+            (b"ab\x82", 932, 2), (b"a\x82\xA0", 932, 3), (b"\x82\x82", 932, 2), (b"a\x82\x82\x82", 932, 3),
+            ("aé".as_bytes(), CP_UTF8, 3), (b"a\xC3", CP_UTF8, 1), (b"a\xE6\x97", CP_UTF8, 1), (b"\xF0\x9F\x98", CP_UTF8, 0),
+            ("😀".as_bytes(), CP_UTF8, 4), (b"\x80\x80\x80\x80\x80", CP_UTF8, 5),
+        ] {
+            assert_eq!(whole_characters(data, cp), whole, "{data:?} in {cp}");
+        }
+    }
+
     /// Codepage 1208 (ADR-0184): UTF-8 through as it is, a byte that is no
     /// UTF-8 replaced (strictly: refused); a process codepage only after
     /// the process opted in.

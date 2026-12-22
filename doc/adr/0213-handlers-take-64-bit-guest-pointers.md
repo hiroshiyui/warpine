@@ -845,14 +845,20 @@ And it wrote down what only these addenda said: what is stricter in the area tha
 
 ## Addendum 2026-12-22: large buffers where they lie (round forty-two)
 
-A copy below 4 GB is bounded at 1 MB, so a call given more data in the reservation area failed, and its author had to know which calls copy. Data no longer goes through copies, and room for an answer does not count against the bound.
+A copy below 4 GB is bounded at 1 MB, so a call given more data in the reservation area failed, and its author had to know which calls copy. Data is taken at any length now, where it lies or a piece at a time, and room for an answer does not count against the bound.
 
-- **Named pipes** (`npipe_api.rs`): `DosRead`, `DosPeekNPipe`, `DosTransactNPipe` and `DosCallNPipe` receive into the program's buffer. The survey found faults here, not only a limit. `DosRead` and `DosWrite` cut a long transfer in pieces for every handle, which is right for a file only: a message longer than the buffer lost its first part with `ERROR_MORE_DATA`, a long message went as several, and an interrupted write to a pipe or a device started over, sending its first pieces twice. Only a regular file's transfers go in pieces now (`we_ext.rs`'s `chunked`).
+- **Named pipes** (`npipe_api.rs`): `DosRead`, `DosPeekNPipe`, `DosTransactNPipe` and `DosCallNPipe` receive into the program's buffer. The survey found faults here, not only a limit. A message longer than the buffer lost its first part with `ERROR_MORE_DATA`; `DosWrite`'s pieces of 1 MB sent a long message as several; and a write to a pipe or a device interrupted between two pieces was made again whole, sending the first ones twice. A message goes in one piece now, and an interrupted write ends short with the count of what went (`interrupt::keep_result`).
 - **`DosListIO` and `DosListIOL`** have one handler for both widths, which reads each entry where it lies and hands its buffer to `DosRead` or `DosWrite`. Two reads into one buffer are made one after the other, as below 4 GB; this supersedes round twenty's refusal. `DosPutMessage` and `DosMapCase` take their buffers as they are too.
-- **A profile's data and strings** are read and written in the program's buffer (`REGISTRY_WHOLE`).
-- **Rooms for answers** are told to the handler as no more than a copy holds (`we_native.rs`'s `room`, `we_sized.rs`'s `Extent::Room`), so any stated size is taken. This is for calls whose answer is never longer, a name, a structure, a list the call says is cut short; a search gives what fits and goes on with its next call.
+- **A profile's data** is read and written in the program's buffer, and `PrfQueryProfileString` answers there (`REGISTRY_WHOLE`); the strings a profile call only reads stay copies of at most 64 KB.
+- **Rooms for answers** in the area are told to the handler as no more than a copy holds (`we_native.rs`'s `room`, `we_sized.rs`'s `Extent::Room`), so any stated size is taken. This is for calls whose answer is never longer, a name, a structure, a list the call says is cut short; a search gives what fits and goes on with its next call.
 - **`SplQmWrite`** never reads its data, no spooler handle being valid: it takes no copy.
 
 **Left as copies:** arrays given with a count, PMGPI's mostly, and data a call reads as one piece (`DosInsertMessage`'s text, extended attributes). Most have a limit of their own below 1 MB.
 
-**Checked by** `we_big_test buffers` (19 checks, GCC and clang), unit tests of the pipes, the lists and the rooms. That an interrupted write to a pipe is not repeated is shown only by which handles are cut in pieces, not by an interruption.
+**Checked by** `we_big_test buffers` (20 checks, GCC and clang), unit tests of the pipes, the lists, the rooms and an interrupted write.
+
+### What the review of round forty-two found
+
+- **A stream's write held all of its data on the host.** The round's first form gave a pipe, a device or the console the whole buffer at once, up to 4 GB of host memory for as long as the reader kept it waiting. It goes by the megabyte again, and an interruption between two pieces ends it short. The console's text and `DosMapCase`'s are cut at whole characters of the codepage (`codepage::whole_characters`).
+- **A room was cut to 1 MB wherever it lay**, so `DosFindFirst` with a larger buffer below 4 GB or in the window gave fewer entries than it had room for. Only a room in the area is.
+- Not taken: a read of nothing into a bad buffer from a named pipe answers `NO_ERROR`, where it was `ERROR_INVALID_PARAMETER`; nothing is written there.

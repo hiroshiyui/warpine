@@ -34,13 +34,15 @@ fn value(v: u64) -> u32 {
     v as u32
 }
 
-/// The room a program states for an answer, or a structure's stated size:
-/// no more than a copy holds. The handler is told the same, and no answer
-/// of these calls is longer, so a program may state as much as it has
-/// (round forty-two: a room of more than 1 MB was refused). A search gives
-/// what fits and goes on from there with its next call.
-fn room(v: u64) -> u32 {
-    value(v).min(THROUGH_LOW_MAX)
+/// The room a program states for an answer at `at`, or a structure's
+/// stated size: in the reservation area no more than a copy holds, and the
+/// handler is told the same. No answer of these calls is longer, so a
+/// program may state as much as it has (round forty-two: a room of more
+/// than 1 MB was refused); a search gives what fits and goes on from there
+/// with its next call. Anywhere else there is no copy, and the room is
+/// what the program says.
+fn room(l: &super::Loader, at: u64, v: u64) -> u32 {
+    if l.ext_offset(at).is_some() { value(v).min(THROUGH_LOW_MAX) } else { value(v) }
 }
 
 /// `len` bytes the call writes, or only reads.
@@ -262,7 +264,7 @@ fn message_table(l: &super::Loader, table: u64, count: u32, f: impl FnOnce(u32) 
 /// program's own data, below 4 GB), pTable, cTable, pBuf, cbBuf,
 /// msgnumber, pszFile, pcbMsg.
 pub(crate) fn get_message(l: &super::Loader, a: [u64; NATIVE_ARGS]) -> ApiResult {
-    let (count, room) = (value(a[2]), room(a[4]));
+    let (count, room) = (value(a[2]), room(l, a[3], a[4]));
     ApiResult::Normal(message_table(l, a[1], count, |table| {
         low(l, &[(a[3], written(room)), (a[6], Span::Str), (a[7], PLACE)],
             |p| l.dos_get_message(address(l, a[0]), table, count, p[0], room, value(a[5]), p[1], p[2]))
@@ -281,7 +283,7 @@ fn open(l: &super::Loader, a: [u64; NATIVE_ARGS], lock: u64, f: impl FnOnce(&[u3
 /// type says.
 fn enum_attribute(l: &super::Loader, a: [u64; NATIVE_ARGS], f: impl FnOnce(&[u32]) -> u32) -> ApiResult {
     let file = if value(a[0]) == ENUMEA_REFTYPE_FHANDLE { read(4) } else { Span::Str };
-    through(l, &[(a[1], file), (a[3], written(room(a[4]))), (a[5], PLACE)], f)
+    through(l, &[(a[1], file), (a[3], written(room(l, a[3], a[4]))), (a[5], PLACE)], f)
 }
 
 /// DosQueryMemState(pb, pcb, pflState): memory in the reservation area by
@@ -319,12 +321,12 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_ext_libpath(GuestPtr::wide(a[0]), value(a[1]))) },
     // DosFindFirst(pszSpec, phdir, flAttribute, pfindbuf, cbBuf, pcFileNames, ulInfoLevel).
     WeNative { module: "DOSCALLS", name: "DosFindFirst",
-               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE), (a[3], written(room(a[4]))), (a[5], PLACE)],
-                                              |p| l.dos_find_first(p[0], p[1], value(a[2]), p[2], room(a[4]), p[3], value(a[6]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE), (a[3], written(room(l, a[3], a[4]))), (a[5], PLACE)],
+                                              |p| l.dos_find_first(p[0], p[1], value(a[2]), p[2], room(l, a[3], a[4]), p[3], value(a[6]))) },
     // DosFindNext(hDir, pfindbuf, cbfindbuf, pcFilenames).
     WeNative { module: "DOSCALLS", name: "DosFindNext",
-               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(a[2]))), (a[3], PLACE)],
-                                              |p| l.dos_find_next(value(a[0]), p[0], room(a[2]), p[1])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(l, a[1], a[2]))), (a[3], PLACE)],
+                                              |p| l.dos_find_next(value(a[0]), p[0], room(l, a[1], a[2]), p[1])) },
     // DosQueryFSAttach(pszDeviceName, ulOrdinal, ulFSAInfoLevel, pfsqb, pcbBuffLength).
     WeNative { module: "DOSCALLS", name: "DosQueryFSAttach",
                handler: |l, _v, _i, a| sized_by_place(l, a[3], a[4], &[(a[0], Span::Str)],
@@ -360,27 +362,27 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(with_eaop2(l, a[1], false, |eaop2| low(l, &[(a[0], Span::Str)], |p| l.dos_create_dir_with_eas(p[0], eaop2)))) },
     // DosQueryPathInfo(pszPathName, ulInfoLevel, pInfoBuf, cbInfoBuf).
     WeNative { module: "DOSCALLS", name: "DosQueryPathInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(a[3]), true, |buffer| {
-                   low(l, &[(a[0], Span::Str)], |p| l.dos_query_path_info(p[0], value(a[1]), buffer, room(a[3])))
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true, |buffer| {
+                   low(l, &[(a[0], Span::Str)], |p| l.dos_query_path_info(p[0], value(a[1]), buffer, room(l, a[2], a[3])))
                })) },
     // DosQueryFileInfo(hf, ulInfoLevel, pInfo, cbInfoBuf) / DosProtectQueryFileInfo(…, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosQueryFileInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(a[3]), true,
-                                                                   |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(a[3])))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true,
+                                                                   |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))) },
     WeNative { module: "DOSCALLS", name: "DosProtectQueryFileInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
-                   info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(a[3]), true,
-                               |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(a[3])))
+                   info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true,
+                               |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))
                })) },
     // DosSetPathInfo(pszPathName, ulInfoLevel, pInfoBuf, cbInfoBuf, flOptions).
     WeNative { module: "DOSCALLS", name: "DosSetPathInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(a[3]), false, |buffer| {
-                   low(l, &[(a[0], Span::Str)], |p| l.dos_set_path_info(p[0], value(a[1]), buffer, room(a[3]), value(a[4])))
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(l, a[2], a[3]), false, |buffer| {
+                   low(l, &[(a[0], Span::Str)], |p| l.dos_set_path_info(p[0], value(a[1]), buffer, room(l, a[2], a[3]), value(a[4])))
                })) },
     // DosSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf).
     WeNative { module: "DOSCALLS", name: "DosSetFileInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(a[3]), false,
-                                                                   |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(a[3])))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(l, a[2], a[3]), false,
+                                                                   |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))) },
     // DosSetFileMode(pszFileName, ulAttribute, ulReserved).
     WeNative { module: "DOSCALLS", name: "DosSetFileMode",
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_set_file_mode(p[0], value(a[1]))) },
@@ -389,15 +391,15 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| sized_by_place(l, a[1], a[2], &[], |buffer, place, _| l.dos_query_current_dir(value(a[0]), buffer, place)) },
     // DosEditName(metalevel, pszSource, pszEdit, pszTarget, cbTarget).
     WeNative { module: "DOSCALLS", name: "DosEditName",
-               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(room(a[4])))],
-                                              |p| l.dos_edit_name(value(a[0]), p[0], p[1], p[2], room(a[4]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(room(l, a[3], a[4])))],
+                                              |p| l.dos_edit_name(value(a[0]), p[0], p[1], p[2], room(l, a[3], a[4]))) },
     // DosEnumAttribute / DosProtectEnumAttribute(…, fhFileHandleLockID): the
     // lock is checked for a handle's reference alone.
     WeNative { module: "DOSCALLS", name: "DosEnumAttribute",
-               handler: |l, _v, _i, a| enum_attribute(l, a, |p| l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], room(a[4]), p[2], value(a[6]))) },
+               handler: |l, _v, _i, a| enum_attribute(l, a, |p| l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], room(l, a[3], a[4]), p[2], value(a[6]))) },
     WeNative { module: "DOSCALLS", name: "DosProtectEnumAttribute",
                handler: |l, _v, _i, a| enum_attribute(l, a, |p| {
-                   let call = || l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], room(a[4]), p[2], value(a[6]));
+                   let call = || l.dos_enum_attribute(value(a[0]), p[0], value(a[2]), p[1], room(l, a[3], a[4]), p[2], value(a[6]));
                    if value(a[0]) == ENUMEA_REFTYPE_FHANDLE { l.dos_protect(l.guest_read::<u32>(p[0]).unwrap_or(0), value(a[7]), call) } else { call() }
                }) },
     // DosProtectRead / DosProtectWrite(hFile, pBuffer, cb, pcbActual, fhFileHandleLockID).
@@ -420,7 +422,7 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL)], |p| l.dos_cancel_lock_request(value(a[0]), p[0])) },
     // DosQueryNPipeInfo(hpipe, infolevel, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQueryNPipeInfo",
-               handler: |l, _v, _i, a| through(l, &[(a[2], written(room(a[3])))], |p| l.dos_query_npipe_info(value(a[0]), value(a[1]), p[0], room(a[3]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[2], written(room(l, a[2], a[3])))], |p| l.dos_query_npipe_info(value(a[0]), value(a[1]), p[0], room(l, a[2], a[3]))) },
     // DosScanEnv(pszName, ppszValue).
     WeNative { module: "DOSCALLS", name: "DosScanEnv",
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], POINTER_PLACE)], |p| raised(l, p[1], |place| l.dos_scan_env(p[0], place))) },
@@ -454,8 +456,8 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosQueryModFromEIP(phMod, pObjNum, cbBuf, pBuf, pOffset, address): the
     // address is a `ULONG`, as the header has it.
     WeNative { module: "DOSCALLS", name: "DosQueryModFromEIP",
-               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE), (a[3], written(room(a[2]))), (a[4], PLACE)],
-                                              |p| l.dos_query_mod_from_eip(p[0], p[1], room(a[2]), p[2], p[3], value(a[5]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE), (a[3], written(room(l, a[3], a[2]))), (a[4], PLACE)],
+                                              |p| l.dos_query_mod_from_eip(p[0], p[1], room(l, a[3], a[2]), p[2], p[3], value(a[5]))) },
     // DosAllocThreadLocalMemory(cb, p).
     WeNative { module: "DOSCALLS", name: "DosAllocThreadLocalMemory",
                handler: |l, _v, _i, a| through(l, &[(a[1], POINTER_PLACE)], |p| raised(l, p[0], |place| l.dos_alloc_thread_local_memory(value(a[0]), place))) },
@@ -474,16 +476,16 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], Span::Str)], |p| l.dos_copy(p[0], p[1], value(a[2]))) },
     // DosSearchPath(flag, pszPathOrName, pszFilename, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosSearchPath",
-               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(room(a[4])))],
-                                              |p| l.dos_search_path(value(a[0]), p[0], p[1], p[2], room(a[4]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], Span::Str), (a[2], Span::Str), (a[3], written(room(l, a[3], a[4])))],
+                                              |p| l.dos_search_path(value(a[0]), p[0], p[1], p[2], room(l, a[3], a[4]))) },
     // DosQueryAppType(pszName, pFlags).
     WeNative { module: "DOSCALLS", name: "DosQueryAppType",
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE)], |p| l.dos_query_app_type(p[0], p[1])) },
     // DosQueryFSInfo / DosSetFSInfo(disknum, infolevel, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQueryFSInfo",
-               handler: |l, _v, _i, a| through(l, &[(a[2], written(room(a[3])))], |p| l.dos_query_fs_info(value(a[0]), value(a[1]), p[0], room(a[3]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[2], written(room(l, a[2], a[3])))], |p| l.dos_query_fs_info(value(a[0]), value(a[1]), p[0], room(l, a[2], a[3]))) },
     WeNative { module: "DOSCALLS", name: "DosSetFSInfo",
-               handler: |l, _v, _i, a| through(l, &[(a[2], read(room(a[3])))], |p| l.dos_set_fs_info(value(a[0]), value(a[1]), p[0], room(a[3]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[2], read(room(l, a[2], a[3])))], |p| l.dos_set_fs_info(value(a[0]), value(a[1]), p[0], room(l, a[2], a[3]))) },
     // DosQueryCurrentDisk(pdisknum, plogical); DosQueryVerify(pBool).
     WeNative { module: "DOSCALLS", name: "DosQueryCurrentDisk",
                handler: |l, _v, _i, a| through(l, &[(a[0], PLACE), (a[1], PLACE)], |p| l.dos_query_current_disk(p[0], p[1])) },
@@ -521,8 +523,8 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosProtectSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosProtectSetFileInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
-                   info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(a[3]), false,
-                               |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(a[3])))
+                   info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(l, a[2], a[3]), false,
+                               |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))
                })) },
     // Stage 3b (round twenty): the rest of DOSCALLS that went through the
     // boundary's copies.
@@ -559,22 +561,22 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_wait_npipe(p[0], value(a[1]))) },
     // DosQueryNPipeSemState(hsem, pnpss, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQueryNPipeSemState",
-               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(a[2])))], |p| l.dos_query_npipe_sem_state(value(a[0]), p[0], room(a[2]))) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(l, a[1], a[2])))], |p| l.dos_query_npipe_sem_state(value(a[0]), p[0], room(l, a[1], a[2]))) },
     // DosWaitChild(action, option, pres, ppid, pid).
     WeNative { module: "DOSCALLS", name: "DosWaitChild",
                handler: |l, _v, _i, a| through(l, &[(a[2], written(RESULTCODES_BYTES)), (a[3], PLACE)],
                                               |p| l.dos_wait_child(value(a[0]), value(a[1]), p[0], p[1], value(a[4]))) },
     // DosExecPgm(pObjname, cbObjname, execFlag, pArg, pEnv, pRes, pName).
     WeNative { module: "DOSCALLS", name: "DosExecPgm",
-               handler: |l, _v, _i, a| through(l, &[(a[0], written(room(a[1]))), (a[3], strings(l, a[3], true)), (a[4], strings(l, a[4], false)),
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(room(l, a[0], a[1]))), (a[3], strings(l, a[3], true)), (a[4], strings(l, a[4], false)),
                                                     (a[5], written(RESULTCODES_BYTES)), (a[6], Span::Str)],
-                                              |p| l.dos_exec_pgm(p[0], room(a[1]), value(a[2]), p[1], p[2], p[3], p[4])) },
+                                              |p| l.dos_exec_pgm(p[0], room(l, a[0], a[1]), value(a[2]), p[1], p[2], p[3], p[4])) },
     // DosWaitThread(ptid, option).
     WeNative { module: "DOSCALLS", name: "DosWaitThread",
                handler: |l, _v, i, a| through(l, &[(a[0], PLACE)], |p| l.dos_wait_thread(i, p[0], value(a[1]))) },
     // DosQueryCp(cb, arCP, pcCP).
     WeNative { module: "DOSCALLS", name: "DosQueryCp",
-               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(a[0]))), (a[2], PLACE)], |p| l.dos_query_cp(room(a[0]), p[0], p[1])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], written(room(l, a[1], a[0]))), (a[2], PLACE)], |p| l.dos_query_cp(room(l, a[1], a[0]), p[0], p[1])) },
     // DosQueryModuleHandle(pszModname, phmod); DosQueryProcType(hmod, ordinal,
     // pszName, pulProcType); DosQueryResourceSize(hmod, idt, idn, pulSize);
     // DosSetExtLIBPATH(pszExtLIBPATH, flags).
@@ -679,8 +681,8 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosLoadModule",
                handler: |l, _v, i, a| {
                    let mut result = None;
-                   let refused = low(l, &[(a[0], written(room(a[1]))), (a[2], Span::Str), (a[3], PLACE)], |p| {
-                       result = Some(l.dos_load_module(p[0], room(a[1]), p[1], p[2]));
+                   let refused = low(l, &[(a[0], written(room(l, a[0], a[1]))), (a[2], Span::Str), (a[3], PLACE)], |p| {
+                       result = Some(l.dos_load_module(p[0], room(l, a[0], a[1]), p[1], p[2]));
                        NO_ERROR
                    });
                    // No result: a span the copies cannot hold, the handler
@@ -741,7 +743,7 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                                               |p| l.dos_query_message_cp(p[0], value(a[1]), p[1], p[2])) },
     WeNative { module: "MSG", name: "DosInsertMessage",
                handler: |l, _v, _i, a| {
-                   let (count, len, room) = (value(a[1]), value(a[3]), room(a[5]));
+                   let (count, len, room) = (value(a[1]), value(a[3]), room(l, a[4], a[5]));
                    ApiResult::Normal(message_table(l, a[0], count, |table| {
                        // A longer text is refused before it is read.
                        low(l, &[(a[2], read(len.min(THROUGH_LOW_MAX))), (a[4], written(room)), (a[6], PLACE)], |p| l.dos_insert_message(table, count, p[0], len, p[1], room, p[2]))
@@ -1179,6 +1181,12 @@ mod tests {
         put(text, b"ab");
         assert_eq!(call(&l, "DosMapCase", &[LONG + 0x1000, 0, text]), ERROR_INVALID_PARAMETER);
         assert_eq!(ends(text), b"ab");
+        // Room for an answer: told as what a copy holds in the area only.
+        let window = crate::loader::constants::WE_HIGH_BASE;
+        for (at, told) in [(text, THROUGH_LOW_MAX), (window, 4 * THROUGH_LOW_MAX), (0x2000, 4 * THROUGH_LOW_MAX)] {
+            assert_eq!(room(&l, at, u64::from(4 * THROUGH_LOW_MAX)), told, "{at:#x}");
+            assert_eq!(room(&l, at, 16), 16);
+        }
         // An entry that is no memory fails the call.
         put(table + 8, &0x7000_0000_0000u64.to_le_bytes());
         assert_eq!(call(&l, "DosInsertMessage", &[table, 2, message, 9, buffer, 64, length]), ERROR_INVALID_PARAMETER);

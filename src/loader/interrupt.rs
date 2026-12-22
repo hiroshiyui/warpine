@@ -71,6 +71,12 @@ pub(crate) fn end_call() -> bool {
     CALL.with(|c| c.replace(CallState::default()).restart)
 }
 
+/// The call had done part of its work when a wait inside it gave up to be
+/// made again: it answers with that part instead, and is not made again.
+pub(crate) fn keep_result() {
+    CALL.with(|c| c.set(CallState { restart: false, ..c.get() }));
+}
+
 /// Whether the call the calling thread is blocked in should stop (see
 /// [`super::Loader::interrupted`]), for code that holds only the shared
 /// state.

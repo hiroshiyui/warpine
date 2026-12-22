@@ -761,32 +761,33 @@ impl super::Loader {
     }
 
     /// Whether handle `hf` is a regular file, which may be read and written
-    /// a chunk at a time. A pipe, a stream (a FIFO or a device,
-    /// `stream_file`) and the console may not: a wait after the first
-    /// chunk that a signal ends has the whole call made again, the chunks
-    /// before it with it (round forty-two).
+    /// a chunk at a time, on while each comes back whole: a pipe, a stream
+    /// (a FIFO or a device, `stream_file`) and the console give what one
+    /// read of them would.
     fn chunked(&self, hf: u32) -> bool {
         self.handle_target(hf) == Some(super::doscalls::HandleTarget::File)
             && self.shared.drive_mgr.lock_or_recover().io_target(hf).is_ok_and(|t| t.stream_file().is_none())
     }
 
     /// The bytes of a `len`-byte write to `hf` handed over at a time: a
-    /// regular file's by chunks, any other's whole, as the 32-bit call
-    /// does; of a message no pipe takes (`MAX_MESSAGE`), enough to have it
-    /// refused.
+    /// chunk, which bounds what the host holds of it while it waits; a
+    /// message whole, or of one no pipe takes (`MAX_MESSAGE`) enough to
+    /// have it refused.
     fn write_piece(&self, hf: u32, len: u32) -> u32 {
         const TOO_LONG: u32 = super::npipe::MAX_MESSAGE as u32 + 1;
-        if self.chunked(hf) { return IO_CHUNK; }
         match self.np_end(hf) {
             Some((end, _)) if end.spec().message_type() => len.min(TOO_LONG),
-            _ => len,
+            _ => IO_CHUNK,
         }
     }
 
     /// How a chunked read or write ends: a failed chunk after others
     /// counts what those moved (the data is in place) as done, else its
-    /// error; the count goes to its place.
+    /// error; the count goes to its place. A chunk whose wait a signal
+    /// ended would have the call made again, the chunks before it a second
+    /// time with it (round forty-two): it ends short instead.
     fn ext_io_end(&self, rc: u32, done: u32, count_at: Option<GuestPtr>) -> u32 {
+        if done > 0 { super::interrupt::keep_result(); }
         let rc = if done > 0 { NO_ERROR } else { rc };
         if rc == NO_ERROR && let Some(at) = count_at && self.write_at::<u32>(at, done).is_none() {
             return ERROR_INVALID_PARAMETER;
@@ -828,17 +829,22 @@ impl super::Loader {
     /// `DosWrite(hf, buf, len, pcb)` from a buffer past 4 GB at offset
     /// `off`: read at 64 bits a chunk at a time and written to the handle
     /// (`write_handle`, as the 32-bit call does), on while each chunk is
-    /// taken whole; what is no regular file gets it in one piece
-    /// (`write_piece`).
+    /// taken whole; a message in one piece (`write_piece`), the console's
+    /// text in pieces of whole characters.
     pub(crate) fn ext_write(&self, hf: u32, off: u64, len: u32, pcb: GuestPtr) -> u32 {
         let Some(len) = self.ext_span(off, len) else { return ERROR_INVALID_PARAMETER };
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let piece = self.write_piece(hf, len);
+        let console = matches!(self.handle_target(hf), Some(super::doscalls::HandleTarget::Console(_)));
         let mut done = 0u32;
         let mut rc = NO_ERROR;
         loop {
             let want = (len - done).min(piece);
-            let Some(data) = self.ext_read_bytes(off + u64::from(done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
+            let Some(mut data) = self.ext_read_bytes(off + u64::from(done), want as usize) else { rc = ERROR_INVALID_PARAMETER; break };
+            if console && done + want < len {
+                data.truncate(super::codepage::whole_characters(&data, self.shared.active_codepage.load(Ordering::Relaxed)));
+            }
+            let want = data.len() as u32;
             match self.write_handle(hf, &data) {
                 Ok(n) => {
                     done += n.min(want);
@@ -1543,12 +1549,40 @@ mod tests {
         });
         assert_eq!(writer, NO_ERROR);
         assert_eq!(read_u32(&l, dof + u64::from(len) + 4), Some(len), "the write's count, whole");
-        // Only a regular file goes by chunks: what waits is made again
-        // whole when a signal ends it, and would send its first twice.
-        assert!(!l.chunked(hw) && !l.chunked(1));
-        assert_eq!((l.write_piece(hw, 3 * IO_CHUNK), l.write_piece(1, 3 * IO_CHUNK)), (3 * IO_CHUNK, 3 * IO_CHUNK));
+        assert!(!l.chunked(hw) && !l.chunked(1), "one read of a stream is one chunk");
         assert_eq!(l.ext_read(hr, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER, "past the region's end");
         assert_eq!(l.ext_write(hw, WE_EXT_AREA_DEFAULT - 0x10, 0x20, GuestPtr::wide(0)), ERROR_INVALID_PARAMETER);
         assert_eq!(l.ext_read(hr, dof, 0x10, GuestPtr::wide(0x8000_0000_0000)), ERROR_INVALID_PARAMETER, "a count's place nobody can reach");
+    }
+
+    /// A write whose first chunk the pipe took and whose next waits when
+    /// the thread is told to stop ends short with that chunk's count: the
+    /// call is not made again, which would send the chunk twice.
+    #[test]
+    fn an_interrupted_write_counts_the_chunks_that_went() {
+        use crate::loader::interrupt::{begin_call, end_call};
+        use crate::loader::threads::ThreadMemory;
+        use std::os::fd::AsRawFd;
+        let l = we_loader();
+        assert_eq!(l.dos_create_pipe(0x4500, 0x4504, 0), NO_ERROR);
+        let (hr, hw) = (l.guest_read::<u32>(0x4500).unwrap(), l.guest_read::<u32>(0x4504).unwrap());
+        let file = l.shared.handle_mgr.lock_or_recover().host_file(hw).unwrap();
+        // SAFETY: fcntl on a descriptor this test holds.
+        let room = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETPIPE_SZ, IO_CHUNK as libc::c_int) };
+        assert_eq!(room, IO_CHUNK as libc::c_int, "a pipe with room for one chunk");
+        let mut src = 0u64;
+        assert_eq!(l.ext_alloc_mem(u64::from(2 * IO_CHUNK), PAG_COMMIT | RW, |va| { src = va; true }), NO_ERROR);
+        let so = l.ext_offset(src).unwrap();
+        l.shared.threads.table.lock_or_recover().start(2, ThreadMemory { stack: 0x1000, tib: 0x2000, paging: 0 });
+        assert_eq!(l.dos_kill_thread(1, 2), NO_ERROR);
+        begin_call(2, false);
+        assert_eq!(l.ext_write(hw, so, 2 * IO_CHUNK - 8, GuestPtr::narrow(0x4508)), NO_ERROR);
+        assert!(!end_call(), "not made again");
+        assert_eq!(l.guest_read::<u32>(0x4508), Some(IO_CHUNK));
+        // With nothing written the call is made again, as at 32 bits.
+        begin_call(2, false);
+        assert_eq!(l.ext_write(hw, so, IO_CHUNK, GuestPtr::narrow(0x4508)), ERROR_INTERRUPT);
+        assert!(end_call(), "made again");
+        assert_eq!(l.dos_close(hr), NO_ERROR);
     }
 }

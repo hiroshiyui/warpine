@@ -908,7 +908,7 @@ fn gui_we_program_is_called_by_the_users_input() {
 #[test]
 fn we_program_holds_a_memory_object_of_more_than_4_gb() {
     /// The checks of its "buffers" run.
-    const BUFFER_CHECKS: usize = 19;
+    const BUFFER_CHECKS: usize = 20;
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
     for compiler in ["gcc", "clang"] {

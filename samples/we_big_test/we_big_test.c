@@ -300,6 +300,8 @@ static void buffers_rooms(void)
     HDIR hdir = HDIR_CREATE;
     HFILE hf = scratch();
     ULONG n = 1, got = 0;
+    SWCNTRL sw;
+    HSWITCH hsw;
     APIRET rc;
     if (!room || !data || !hf) { check("rooms for answers", 0); return; }
     DosWrite(hf, data, 10, &got);
@@ -324,6 +326,14 @@ static void buffers_rooms(void)
     n = PrfQueryProfileString(HINI_USERPROFILE, "WeBig", "None", "the default", room, 2 * MB);
     check("PrfQueryProfileString into it", n == 12 && strcmp(room, "the default") == 0);
     PrfWriteProfileData(HINI_USERPROFILE, "WeBig", NULL, NULL, 0);
+    /* A program with no entry in the task list has no title. */
+    memset(&sw, 0, sizeof sw);
+    strcpy(sw.szSwtitle, "Large rooms");
+    sw.uchVisibility = SWL_VISIBLE;
+    hsw = WinAddSwitchEntry(&sw);
+    memset(room, 0, 256);
+    check("WinQueryTaskTitle into it", hsw != 0 && WinQueryTaskTitle(0, room, 2 * MB) == 0 && strcmp(room, "Large rooms") == 0);
+    WinRemoveSwitchEntry(hsw);
     DosFreeMem(room);
     DosFreeMem(data);
 }
