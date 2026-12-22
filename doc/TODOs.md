@@ -76,7 +76,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **16-bit DLLs' lifecycle** (left open by ADR-0219): `DosFreeModule` (46) of a 16-bit DLL does not unload the DLLs it imports; a 16-bit load that fails keeps the imports it loaded; a 16-bit DLL whose initialization fails is logged and stays loaded.
+- [ ] **Drop 16-bit (NE) programs and DLLs** (ADR-0220, accepted 2026-12-22): refuse them with a clear message; remove their loader, start-up, threads, signals, the calls only they make, and the registration of VIO / KBD / MOU routines; keep, under names of their own, the LDT tiles and the 16-bit calls of 32-bit programs (VIO, KBD, MOU, DOSCALLS 8, 14, 15, 92, 94).
 - [ ] **A SOM class load that cannot be interrupted** (review of round forty-seven): where a program replaces `SOMClassInitFuncName`, the load runs at a chain's end, so its wait for another thread's initialization does not see `DosKillThread` or a signal until that initialization ends.
 - [ ] **`DosQueryFSAttach`'s levels:** it reads the drive from `pszDeviceName` at every level: `FSAIL_DRVNUMBER` (the drive by `ulOrdinal`, 1 for A:) and `FSAIL_DEVNUMBER` (the `ulOrdinal`-th character or pseudo device) are documented in the Control Program Reference but not followed (found 2026-12-21).
 
