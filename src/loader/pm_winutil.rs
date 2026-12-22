@@ -766,8 +766,11 @@ impl super::Loader {
         match loaded {
             ApiResult::Normal(rc) => ApiResult::Normal(if rc == 0 { handle } else { 0 }),
             ApiResult::CallChain(mut chain) => {
-                if let super::pm_hook::ChainThen::LoadModule { hmod, .. } = chain.then {
-                    chain.then = super::pm_hook::ChainThen::LoadLibrary { hmod };
+                match &mut chain.then {
+                    super::pm_hook::ChainThen::LoadModule { hmod, .. } => chain.then = super::pm_hook::ChainThen::LoadLibrary { hmod: *hmod },
+                    // A failed load's terminations: no handle.
+                    super::pm_hook::ChainThen::FreeModule { rc, .. } => *rc = 0,
+                    _ => {}
                 }
                 ApiResult::CallChain(chain)
             }

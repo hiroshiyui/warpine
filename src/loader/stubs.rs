@@ -497,7 +497,7 @@ impl super::Loader {
                 self.init_chain(vcpu_id, &inits, Vec::new(),
                                 super::pm_hook::ChainThen::LoadModule { hmod: h, phmod: super::guest_ptr::GuestPtr::narrow(phmod) })
             }
-            Err(e) => {
+            Err(super::module_load::Refused { error: e, gone }) => {
                 log::warn!("DosLoadModule('{}') failed: {}", name, e.message);
                 if psz_fail_name != 0 && cb_fail_name > 0 {
                     let bytes = name.as_bytes();
@@ -508,7 +508,7 @@ impl super::Loader {
                 }
                 if phmod != 0 { self.write_out::<u32>(phmod, 0); }
                 // ERROR_BAD_EXE_FORMAT for a DLL of the other width (ADR-0198).
-                ApiResult::Normal(e.rc)
+                self.end_refused(vcpu_id, gone, e.rc)
             }
         }
     }

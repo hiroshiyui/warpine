@@ -275,11 +275,11 @@ impl Loader {
             }
             // As a failed initialization: the program gets no handle.
             ChainThen::LoadModule { hmod, phmod } => {
-                self.module_load_left(hmod, chain.inits_ready());
+                self.module_load_left(hmod, chain);
                 self.give_module_handle(phmod, 0);
             }
             ChainThen::LoadLibrary { hmod } | ChainThen::SomModuleLoaded { hmod, .. } =>
-                self.module_load_left(hmod, chain.inits_ready()),
+                self.module_load_left(hmod, chain),
             ChainThen::FreeModule { hmod, .. } => {
                 let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
                 self.module_free_left(hmod, bases);
@@ -299,7 +299,7 @@ impl Loader {
             ChainThen::SomReturnScratch { at } => self.som_release(at),
             ChainThen::SomClassLoaded { block, how, .. } => {
                 self.som_free_mem(block);
-                if let super::som::SomLoad::Default { hmod } = how { self.module_load_left(hmod, chain.inits_ready()); }
+                if let super::som::SomLoad::Default { hmod } = how { self.module_load_left(hmod, chain); }
             }
             ChainThen::SomIrClassLoaded { block } | ChainThen::SomDllName { block, .. } => {
                 self.som_free_mem(block);

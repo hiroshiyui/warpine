@@ -219,6 +219,9 @@ fuzz_target!(|data: &[u8]| {
                 assert!(!wait || running.iter().any(|(t, _, _)| *t != tid), "it waits for another thread");
                 dlls.set_waiting(tid, wait.then_some(root));
                 if wait { waiting.insert(tid, root); } else { waiting.remove(&tid); }
+                // A load with no call to make ends no other's.
+                assert_eq!(dlls.finish_inits(root, 0, 0), !uses_failed(&model, root));
+                assert_eq!(dlls.must_wait(tid, root), wait);
             }
             // They end, the first ones having succeeded.
             6 => {
@@ -230,9 +233,9 @@ fuzz_target!(|data: &[u8]| {
                         m.state = if i < ready { State::Ready } else { State::Failed };
                     }
                 }
-                let want = if root == EXE_MODULE_KEY { model.iter().all(|m| m.state != State::Failed) }
+                let want = if root == EXE_MODULE_KEY { ready == inits.len() }
                     else { model.iter().any(|m| m.handle == root) && !uses_failed(&model, root) };
-                assert_eq!(dlls.finish_inits(root, ready), want, "whether the load succeeded");
+                assert_eq!(dlls.finish_inits(root, inits.len(), ready), want, "whether the load succeeded");
             }
             // Which module an address lies in.
             3 => {

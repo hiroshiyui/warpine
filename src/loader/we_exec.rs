@@ -1706,7 +1706,11 @@ impl super::Loader {
         use super::pm_hook::ChainThen;
         match result {
             ApiResult::CallChain(mut chain) => {
-                if let ChainThen::LoadModule { hmod, .. } = chain.then { chain.then = ChainThen::LoadModule { hmod, phmod }; }
+                match chain.then {
+                    ChainThen::LoadModule { hmod, .. } => chain.then = ChainThen::LoadModule { hmod, phmod },
+                    // The terminations of a load that failed: no handle.
+                    _ => self.give_module_handle(phmod, 0),
+                }
                 ApiResult::CallChain(chain)
             }
             other => other,

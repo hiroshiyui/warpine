@@ -85,7 +85,7 @@ impl super::Loader {
     /// program, or, when one returned 0, end it with
     /// `ERROR_INIT_ROUTINE_FAILED` (OS/2 does not start such a program).
     pub(crate) fn start_inits_done(&self, chain: &super::pm_hook::CallChain) -> super::pm_hook::ChainEnd {
-        if !self.finish_inits(super::module_table::EXE_MODULE_KEY, chain.inits_ready()) {
+        if !self.finish_inits(super::module_table::EXE_MODULE_KEY, chain.inits, chain.inits_ready()) {
             log::warn!("a DLL's _DLL_InitTerm failed: the program does not start");
             let _ = self.write_handle(super::constants::STDERR_HANDLE,
                 b"The initialization routine of a DLL the program uses failed; the program does not start.\r\n");

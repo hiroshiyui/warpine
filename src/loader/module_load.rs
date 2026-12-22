@@ -38,34 +38,60 @@ pub(crate) struct Begun {
     pub inits: Vec<(u32, u32)>,
 }
 
+/// A load refused before its first call. The caller tells the program and
+/// ends with [`Loader::end_refused`].
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub error: DllLoadError,
+    /// What goes with it, to be terminated and freed.
+    pub gone: Vec<Unloaded>,
+}
+
+impl From<DllLoadError> for Refused {
+    fn from(error: DllLoadError) -> Self { Refused { error, gone: Vec::new() } }
+}
+
 impl Loader {
     /// Load a module for thread `vcpu` with `load`, which gives its handle
     /// with one use counted, and wait until what it imports is ready. A
     /// module, or an import, whose initialization failed on another thread
     /// fails this load too.
-    pub(crate) fn begin_load(&self, vcpu: u32, load: impl FnOnce() -> Result<u32, DllLoadError>) -> Result<Begun, DllLoadError> {
+    pub(crate) fn begin_load(&self, vcpu: u32, load: impl FnOnce() -> Result<u32, DllLoadError>) -> Result<Begun, Refused> {
         let begun = {
             let _one = self.shared.module_loads.lock_or_recover();
             let hmod = load()?;
             Begun { hmod, inits: self.shared.dll_mgr.lock_or_recover().begin_inits(vcpu, hmod) }
         };
         let hmod = begun.hmod;
+        let refused = |rc, message: &str, gone| Err(Refused { error: DllLoadError { rc, message: message.into() }, gone });
         if !self.wait_for_inits(vcpu, hmod, || self.stop_or_restart()) {
-            self.abandon_load(hmod);
-            return Err(DllLoadError { rc: ERROR_INTERRUPT, message: "the thread is to stop".into() });
+            // The call is made again, or the thread ends: no place for a
+            // call into the program.
+            let gone = self.abandon_load(&begun);
+            self.unload_now(gone);
+            return refused(ERROR_INTERRUPT, "the thread is to stop", Vec::new());
         }
         if self.shared.dll_mgr.lock_or_recover().uses_failed(hmod) {
-            self.abandon_load(hmod);
-            return Err(DllLoadError { rc: ERROR_INIT_ROUTINE_FAILED, message: "its _DLL_InitTerm, or an imported module's, failed on another thread".into() });
+            let gone = self.abandon_load(&begun);
+            return refused(ERROR_INIT_ROUTINE_FAILED, "its _DLL_InitTerm, or an imported module's, failed on another thread", gone);
         }
         Ok(begun)
     }
 
-    /// Give back a load of `hmod` none of whose calls was made.
-    pub(crate) fn abandon_load(&self, hmod: u32) {
-        self.finish_inits(hmod, 0);
-        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
-        self.unload_now(gone);
+    /// Give back a load none of whose calls was made: the modules that go.
+    pub(crate) fn abandon_load(&self, begun: &Begun) -> Vec<Unloaded> {
+        self.finish_inits(begun.hmod, begun.inits.len() as u32, 0);
+        self.shared.dll_mgr.lock_or_recover().release(begun.hmod)
+    }
+
+    /// The end of a refused load's API, which returns `rc`: after the
+    /// terminations of what goes with it (a module another thread's load
+    /// had initialized before one failed).
+    pub(crate) fn end_refused(&self, tid: u32, gone: Vec<Unloaded>, rc: u32) -> ApiResult {
+        match self.unload(tid, gone, rc) {
+            Some(chain) => self.start_chain(chain),
+            None => ApiResult::Normal(rc),
+        }
     }
 
     /// Wait while another thread initializes `root` or a module it imports
@@ -108,10 +134,10 @@ impl Loader {
         self.start_chain(chain)
     }
 
-    /// The `_DLL_InitTerm` calls of the load of `hmod` are over, `ready`
-    /// of them TRUE: whether the load succeeded.
-    pub(crate) fn finish_inits(&self, hmod: u32, ready: u32) -> bool {
-        let done = self.shared.dll_mgr.lock_or_recover().finish_inits(hmod, ready as usize);
+    /// The `inits` `_DLL_InitTerm` calls of a load of `hmod` are over,
+    /// `ready` of them TRUE: whether the load succeeded.
+    pub(crate) fn finish_inits(&self, hmod: u32, inits: u32, ready: u32) -> bool {
+        let done = self.shared.dll_mgr.lock_or_recover().finish_inits(hmod, inits as usize, ready as usize);
         self.shared.module_ready.notify_all();
         if !done { log::warn!("the _DLL_InitTerm of module {hmod:#x}, or of a module it imports, failed"); }
         done
@@ -120,7 +146,7 @@ impl Loader {
     /// The end of `DosLoadModule`'s chain: the handle to `*phmod`; or, a
     /// `_DLL_InitTerm` having failed, 0, and what was loaded is given back.
     pub(crate) fn load_module_done(&self, hmod: u32, phmod: GuestPtr, chain: &CallChain) -> ChainEnd {
-        if self.finish_inits(hmod, chain.inits_ready()) {
+        if self.finish_inits(hmod, chain.inits, chain.inits_ready()) {
             self.give_module_handle(phmod, hmod);
             return ChainEnd::Return(NO_ERROR);
         }
@@ -130,7 +156,7 @@ impl Loader {
 
     /// The end of `WinLoadLibrary`'s: the handle, or 0.
     pub(crate) fn load_library_done(&self, hmod: u32, chain: &CallChain) -> ChainEnd {
-        if self.finish_inits(hmod, chain.inits_ready()) { return ChainEnd::Return(hmod); }
+        if self.finish_inits(hmod, chain.inits, chain.inits_ready()) { return ChainEnd::Return(hmod); }
         self.give_back_end(chain.tid, hmod, 0)
     }
 
@@ -147,10 +173,7 @@ impl Loader {
     /// As [`Self::give_back_end`], as an API's result.
     pub(crate) fn give_back(&self, tid: u32, hmod: u32, rc: u32) -> ApiResult {
         let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
-        match self.unload(tid, gone, rc) {
-            Some(chain) => self.start_chain(chain),
-            None => ApiResult::Normal(rc),
-        }
+        self.end_refused(tid, gone, rc)
     }
 
     /// Unload `gone`: the chain of their `_DLL_InitTerm(hmod, 1)` calls,
@@ -197,15 +220,16 @@ impl Loader {
         self.free_module_objects(bases);
     }
 
-    /// A load of `hmod` whose chain an exception left, `ready` of its
-    /// `_DLL_InitTerm`s done: as one that failed, unless all were. The
-    /// unwinder may be running in the DLL's own code, so the objects stay
-    /// until the process ends (ADR-0207 addendum 2026-12-18), but no later
-    /// load finds the modules.
-    pub(crate) fn module_load_left(&self, hmod: u32, ready: u32) {
-        if self.finish_inits(hmod, ready) { return; }
+    /// A load of `hmod` whose `chain` an exception left: as one that
+    /// failed, unless its `_DLL_InitTerm`s were done. The unwinder may be
+    /// running in the DLL's own code, so the objects stay until the process
+    /// ends (ADR-0207 addendum 2026-12-18), but no later load finds the
+    /// modules.
+    pub(crate) fn module_load_left(&self, hmod: u32, chain: &CallChain) {
+        let gone = self.shared.dll_mgr.lock_or_recover().leave_load(hmod, chain.inits as usize, chain.inits_ready() as usize);
+        self.shared.module_ready.notify_all();
+        let Some(gone) = gone else { return };
         log::warn!("an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
-        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
         self.forget_modules(&gone);
     }
 }
@@ -248,7 +272,7 @@ mod tests {
             c.steps.pop_front().expect("a call for each result");
             c.returned(r, false);
         }
-        assert!(c.steps.is_empty(), "no call after a failed one");
+        assert!(c.steps.is_empty() || results.is_empty(), "no call after a failed one");
         *c
     }
 
@@ -308,14 +332,17 @@ mod tests {
     fn a_load_that_was_left_is_no_longer_found() {
         let l = Loader::new_mock();
         let (h, at) = module(&l, "THROWS", true, &[]);
-        assert_eq!(l.shared.dll_mgr.lock_or_recover().begin_inits(1, h).len(), 1);
-        l.module_load_left(h, 0);
+        // Another thread waits for it: dropping the last use does not free
+        // the objects either.
+        l.shared.dll_mgr.lock_or_recover().increment_refcount(h);
+        l.module_load_left(h, &loaded(&l, h, &[]));
+        assert!(l.shared.dll_mgr.lock_or_recover().uses_failed(h));
+        assert!(matches!(l.give_back(2, h, 5), ApiResult::Normal(5)));
         assert!(!is_loaded(&l, "THROWS"));
         assert!(l.shared.mem_mgr.lock_or_recover().block_size(at).is_some(), "the unwinder may run there");
         // Its initializations done (SOMLoadModule's entry function threw).
         let (h, _) = module(&l, "LATER", true, &[]);
-        l.shared.dll_mgr.lock_or_recover().begin_inits(1, h);
-        l.module_load_left(h, 1);
+        l.module_load_left(h, &loaded(&l, h, &[1]));
         assert!(is_loaded(&l, "LATER"));
     }
 
@@ -338,7 +365,7 @@ mod tests {
                         Ok(module(&l, "USER", false, &[dep]).0)
                     });
                     assert!(finished.load(std::sync::atomic::Ordering::SeqCst), "it waited");
-                    r.map(|b| b.inits.len()).map_err(|e| e.rc)
+                    r.map(|b| b.inits.len()).map_err(|e| e.error.rc)
                 });
                 while !is_loaded(&l, "USER") { std::thread::yield_now(); }
                 // Long enough for a load that does not wait to return.
@@ -365,5 +392,49 @@ mod tests {
         l.end_thread_loads(1);
         assert!(l.wait_for_inits(2, h, || true), "nothing to wait for");
         assert!(l.shared.dll_mgr.lock_or_recover().uses_failed(h), "its thread ended in the middle");
+    }
+
+    /// Loads of a module another load is initializing, which have no call
+    /// of their own to make, leave that load's alone: one that is
+    /// interrupted, and one made inside the initialization that ends
+    /// (`SOMLoadModule` of the DLL's own class).
+    #[test]
+    fn a_load_ends_only_its_own_initializations() {
+        let l = Loader::new_mock();
+        let (h, _) = module(&l, "SLOW", true, &[]);
+        let chain = loaded(&l, h, &[]);
+        let again = || { l.shared.dll_mgr.lock_or_recover().increment_refcount(h); Ok(h) };
+        // Thread 1 inside the initialization: at once, with no calls.
+        let nested = l.begin_load(1, again).expect("its own thread's");
+        assert!(nested.inits.is_empty() && l.finish_inits(h, 0, 0));
+        // Thread 2 waits, and is given up.
+        l.shared.exit_requested.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(l.begin_load(2, again).map(|b| b.hmod).map_err(|e| e.error.rc), Err(ERROR_INTERRUPT));
+        l.shared.exit_requested.store(false, std::sync::atomic::Ordering::Release);
+        assert!(l.shared.dll_mgr.lock_or_recover().must_wait(2, h), "still being initialized");
+        let mut chain = chain;
+        chain.steps.clear();
+        chain.returned(1, false);
+        assert_eq!(l.finish_chain(&chain), ChainEnd::Return(NO_ERROR));
+        assert!(is_loaded(&l, "SLOW"));
+    }
+
+    /// Two loads of TOP, whose import GOOD was initialized and BAD failed:
+    /// the load that drops the last use terminates GOOD.
+    #[test]
+    fn the_last_load_to_fail_terminates_what_was_initialized() {
+        let l = Loader::new_mock();
+        let (good, good_at) = module(&l, "GOOD", true, &[]);
+        let (bad, _) = module(&l, "BAD", true, &[]);
+        let (top, _) = module(&l, "TOP", true, &[good, bad]);
+        let chain = loaded(&l, top, &[1, 0]);
+        l.shared.dll_mgr.lock_or_recover().increment_refcount(top);
+        assert_eq!(l.finish_chain(&chain), ChainEnd::Return(ERROR_INIT_ROUTINE_FAILED), "the other load holds them");
+        let refused = l.begin_load(2, || Ok(top)).expect_err("failed");
+        assert_eq!(refused.error.rc, ERROR_INIT_ROUTINE_FAILED);
+        let ApiResult::CallChain(c) = l.end_refused(2, refused.gone, 7) else { panic!("GOOD's termination") };
+        assert_eq!(calls(&c), [(good_at, good, 1)]);
+        assert_eq!(l.finish_chain(&c), ChainEnd::Return(7));
+        assert!(!is_loaded(&l, "GOOD"));
     }
 }

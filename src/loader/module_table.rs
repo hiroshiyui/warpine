@@ -79,8 +79,8 @@ pub struct LoadedDll {
     /// name, as the module wrote it → guest flat address
     /// ([`LoadedDll::export_by_name`] finds one)
     pub exports_by_name: HashMap<String, u32>,
-    /// Reference count — starts at 1 on first load; DosFreeModule decrements it;
-    /// the DLL is unloaded when it reaches 0.
+    /// Its uses: one for each load by the program, one for each loaded
+    /// module that imports it. At 0 it is unloaded.
     pub ref_count: u32,
     /// Guest flat address of the DLL's `_DLL_InitTerm` entry point, if present
     /// (LX header eip_object != 0).  `None` for DLLs without an init routine.
@@ -113,7 +113,7 @@ impl LoadedDll {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unloaded {
     pub handle: u32,
-    /// Its objects, still allocated.
+    /// Its objects, still allocated (none when they are to stay).
     pub object_bases: Vec<u32>,
     /// Its `_DLL_InitTerm`, to be called with 1 before they are freed:
     /// only of a module whose initialization succeeded.
@@ -149,11 +149,14 @@ pub struct DllManager {
     claims: Vec<InitClaim>,
     /// Loaded modules whose initialization failed or was not reached.
     failed: HashSet<u32>,
+    /// Modules of a load an exception left: whoever drops their last use,
+    /// their objects stay allocated, as the unwinder may run in them.
+    kept: HashSet<u32>,
     /// The threads whose load waits for other threads' initializations:
     /// the module each loads.
     waiting: HashMap<u32, u32>,
     /// Pages of modules whose `_DLL_InitTerm(hmod, 1)` runs before they
-    /// are freed (`WinDeleteLibrary`, ADR-0086), by handle.
+    /// are freed, by the handle of the first of them (ADR-0219).
     pub pending_free: HashMap<u32, Vec<u32>>,
     /// The program's objects (base, size) and module name
     /// (DosQueryModFromEIP).
@@ -170,7 +173,7 @@ impl Default for DllManager {
 
 impl DllManager {
     pub fn new() -> Self {
-        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), waiting: HashMap::new(), pending_free: HashMap::new(),
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), kept: HashSet::new(), waiting: HashMap::new(), pending_free: HashMap::new(),
                      exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
     }
 
@@ -246,17 +249,21 @@ impl DllManager {
 
     /// Whether thread `tid`, loading `root`, must wait: another thread is
     /// initializing it or a module it imports ([`EXE_MODULE_KEY`]: any
-    /// module). Not when that thread waits, directly or through others,
+    /// module). Not for a thread that waits, directly or through others,
     /// for one `tid` itself is initializing: each would wait for ever.
     pub fn must_wait(&self, tid: u32, root: u32) -> bool {
-        let first = self.initializing(tid, root);
-        let mut next = first.clone();
+        self.initializing(tid, root).into_iter().any(|t| !self.waits_for(t, tid))
+    }
+
+    /// Whether thread `t` waits, directly or through others, for `tid`.
+    fn waits_for(&self, t: u32, tid: u32) -> bool {
+        let mut next = vec![t];
         let mut seen = HashSet::new();
         while let Some(t) = next.pop() {
-            if t == tid { return false; }
+            if t == tid { return true; }
             if seen.insert(t) && let Some(&r) = self.waiting.get(&t) { next.extend(self.initializing(t, r)); }
         }
-        !first.is_empty()
+        false
     }
 
     /// The threads but `tid` that initialize `root` or its imports.
@@ -281,27 +288,40 @@ impl DllManager {
     pub fn thread_ended(&mut self, tid: u32, ready: bool) {
         self.waiting.remove(&tid);
         while let Some(root) = self.claims.iter().find(|c| c.tid == tid).map(|c| c.root) {
-            self.finish_inits(root, if ready { usize::MAX } else { 0 });
+            self.finish_inits(root, usize::MAX, if ready { usize::MAX } else { 0 });
         }
     }
 
-    /// The initializations of the load of `root` are over, the first
-    /// `ready` of them successful: the rest are marked failed. Whether
-    /// `root` is loaded and all of it ready.
-    pub fn finish_inits(&mut self, root: u32, ready: usize) -> bool {
-        if let Some(i) = self.claims.iter().position(|c| c.root == root) {
+    /// The `inits` initializations of a load of `root` are over, the first
+    /// `ready` of them successful: the rest are marked failed. A load that
+    /// had none to make ends no other load's of the same module. Whether
+    /// `root` is loaded and nothing of it failed; for [`EXE_MODULE_KEY`],
+    /// whether these succeeded.
+    pub fn finish_inits(&mut self, root: u32, inits: usize, ready: usize) -> bool {
+        if inits > 0 && let Some(i) = self.claims.iter().position(|c| c.root == root) {
             for h in self.claims.remove(i).modules.into_iter().skip(ready) {
                 if self.find_by_handle(h).is_some() { self.failed.insert(h); }
             }
         }
-        (root == EXE_MODULE_KEY || self.find_by_handle(root).is_some()) && !self.uses_failed(root)
+        if root == EXE_MODULE_KEY { return ready >= inits; }
+        self.find_by_handle(root).is_some() && !self.uses_failed(root)
+    }
+
+    /// An exception left a load of `root` with `ready` of its `inits`
+    /// initializations done: `None` when they were all; else it failed,
+    /// the modules that go now, and no object of it is freed, now or by
+    /// another load that still holds it.
+    pub fn leave_load(&mut self, root: u32, inits: usize, ready: usize) -> Option<Vec<Unloaded>> {
+        if self.finish_inits(root, inits, ready) { return None; }
+        let all = self.with_imports(root);
+        self.kept.extend(all.into_iter().filter(|&h| self.dlls.iter().any(|d| d.handle == h)));
+        Some(self.release(root))
     }
 
     /// Whether module `handle` or one it imports, directly or not, failed
-    /// to initialize; for [`EXE_MODULE_KEY`], any module.
+    /// to initialize.
     pub fn uses_failed(&self, handle: u32) -> bool {
         if self.failed.is_empty() { return false; }
-        if handle == EXE_MODULE_KEY { return true; }
         self.with_imports(handle).iter().any(|h| self.failed.contains(h))
     }
 
@@ -417,7 +437,8 @@ impl DllManager {
             let failed = self.failed.remove(&h);
             let terminate = dll.initterm_addr.filter(|_| !waiting && !running && !failed);
             uses.extend(dll.imports);
-            gone.push(Unloaded { handle: h, object_bases: dll.object_bases, terminate });
+            let object_bases = if self.kept.remove(&h) { Vec::new() } else { dll.object_bases };
+            gone.push(Unloaded { handle: h, object_bases, terminate });
         }
         gone
     }
@@ -589,12 +610,12 @@ mod tests {
         m.increment_refcount(base);
         assert_eq!(m.begin_inits(1, top).len(), 3);
         // Loaded: BASE ready, LEFT failed, TOP not reached.
-        assert!(!m.finish_inits(top, 1));
+        assert!(!m.finish_inits(top, 2, 1));
         assert!(m.uses_failed(left) && m.uses_failed(top) && !m.uses_failed(base));
         let gone: Vec<_> = m.release(top).into_iter().map(|u| (u.handle, u.terminate)).collect();
         assert_eq!(gone, [(top, None), (left, None), (base, Some(0x1010))]);
         assert!(!m.uses_failed(EXE_MODULE_KEY), "the marks go with the modules");
-        assert!(!m.finish_inits(top, 9), "a module that is gone is not ready");
+        assert!(!m.finish_inits(top, 9, 9), "a module that is gone is not ready");
     }
 
     /// A load waits for the modules another thread initializes, imports of
@@ -632,5 +653,31 @@ mod tests {
         m.set_waiting(1, None);
         m.thread_ended(1, true);
         assert!(!m.uses_failed(far) && !m.must_wait(2, far));
+    }
+
+    /// One thread in a circle does not keep a load from waiting for
+    /// another that is in none; and the program's start asks only for its
+    /// own initializations.
+    #[test]
+    fn a_circle_does_not_end_the_other_waits() {
+        let mut m = DllManager::new();
+        let mut add = |name: &str, imports: &[u32]| {
+            let handle = m.alloc_handle();
+            let mut d = make_dll(handle, name, vec![]);
+            d.imports = imports.to_vec();
+            m.register(d);
+            handle
+        };
+        let (a, c) = (add("A", &[]), add("C", &[]));
+        let top = add("TOP", &[a, c]);
+        m.claim_inits(1, a, vec![a]);
+        m.claim_inits(3, c, vec![c]);
+        m.claim_inits(2, top, vec![top]);
+        m.set_waiting(1, Some(top));
+        assert!(m.must_wait(2, top), "for C");
+        assert!(m.finish_inits(c, 1, 1));
+        assert!(!m.must_wait(2, top), "only the circle is left");
+        assert!(!m.finish_inits(a, 1, 0) && m.uses_failed(top));
+        assert!(m.finish_inits(EXE_MODULE_KEY, 2, 2) && !m.finish_inits(EXE_MODULE_KEY, 2, 1));
     }
 }

@@ -189,7 +189,7 @@ impl super::Loader {
 
     /// The initializations claimed under `first` are over.
     fn end_inits16(&self, first: u16) {
-        self.shared.dll_mgr.lock_or_recover().finish_inits(u32::from(first), usize::MAX);
+        self.shared.dll_mgr.lock_or_recover().finish_inits(u32::from(first), usize::MAX, usize::MAX);
         self.shared.module_ready.notify_all();
     }
 

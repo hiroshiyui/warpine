@@ -433,7 +433,7 @@ Each directory is an OS/2 path on a mounted drive, with `.` meaning the current 
 **Loading and freeing modules** (ADR-0219; 32-bit and WE programs, `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` alike):
 
 - Any thread may load. A load that finds another thread initializing the module, or one it imports, waits, so the handle it returns is of an initialized module. Two DLLs whose initializations load each other do not block: the last load to ask gets the module as it is.
-- `DosQueryModuleHandle` does not wait. A `_DLL_InitTerm` that waits for a thread which loads the same DLL blocks for ever.
+- `DosQueryModuleHandle` does not wait. A `_DLL_InitTerm` that waits for a thread which loads the same DLL blocks for ever, and one left by `longjmp` keeps other threads' loads of the DLL waiting until its thread ends.
 - A module counts one use for each load and one for each loaded module that imports it. With the last one it goes, then the imports nothing else uses, each one's `_DLL_InitTerm(hmod, 1)` called first, the freed module's before its imports'. A program that uses a DLL's code must have loaded it itself, or keep its importer loaded.
 - A load that fails leaves nothing loaded: neither a module whose `_DLL_InitTerm` returned FALSE (`ERROR_INIT_ROUTINE_FAILED`, for every thread that waited for it too), nor the imports it brought. Trying again loads it anew.
 

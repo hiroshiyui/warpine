@@ -613,7 +613,7 @@ impl super::Loader {
     ///
     /// A thread that ends inside call chains (`DosExit` from a window
     /// procedure a chain called) leaves their scratch blocks (message
-    /// interest, playback, standard dialogs, `WinLoadLibrary`); they are
+    /// interest, playback, standard dialogs); they are
     /// freed with the thread's other leftovers (`pending_guest_frees`,
     /// round eight R5).
     fn vcpu_loop(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, initial_esp: u32, resumed: bool) -> ThreadEnd {

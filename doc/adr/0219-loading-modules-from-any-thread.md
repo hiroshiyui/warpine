@@ -21,10 +21,10 @@
 3. **A failed load leaves nothing.** It gives back the use it counted, and so all it loaded. The first `_DLL_InitTerm` that returns FALSE ends the calls. Modules initialized before it are terminated; it and those not reached are not. A SOM class file with neither entry point is refused before any of its code runs.
 4. **One load at a time reads files.** `SharedState::module_loads` is held while a load finds, reads and links its modules, and claims their initializations for its thread. It is taken before every other lock and never held while the program runs.
 5. **A load waits for other threads' initializations.** While another thread initializes the module or one it imports, at any depth, the load waits. When that initialization fails, the waiting load fails too (`ERROR_INIT_ROUTINE_FAILED`), and a module that failed is found by no later load. A thread that ends in the middle of an initialization has failed it.
-6. **Never in a circle.** A thread whose own initialization loads a module gets that module as it is, ready or not, as it would when it imported it. The same holds between threads: where waiting would close a circle of threads waiting for each other's initializations, the last one goes on without waiting.
+6. **Never in a circle.** A thread whose own initialization loads a module gets that module as it is, ready or not, as it would when it imported it. The same holds between threads: where waiting would close a circle of threads waiting for each other's initializations, the last one goes on without waiting for those in the circle. It still waits for a thread outside it.
 7. **16-bit programs** wait while any other thread initializes a module: what a 16-bit module imports is not recorded.
 8. **One path.** Every initialization and termination is a step of a call chain (`loader/module_load.rs`), at both widths. The separate frame 32-bit programs had for a single call is gone.
-9. **A load an exception leaves** (ADR-0207) is a failed one, but its objects stay in memory until the process ends, as the unwinder may be running in them. No later load finds the module.
+9. **A load an exception leaves** (ADR-0207) is a failed one, but its objects stay in memory until the process ends, as the unwinder may be running in them, also when another thread's load drops their last use. No later load finds the module.
 
 ## Alternatives considered
 
@@ -36,7 +36,8 @@
 - A thread that gets a module's handle can use it: it was initialized, once.
 - `DosQueryModuleHandle` does not wait: it may give the handle of a module another thread is still initializing.
 - A DLL whose initialization waits, by a semaphore or `DosWaitThread`, for a thread that loads the same DLL still blocks for ever. Warpine sees only the waits of loads.
+- A `longjmp` out of an initialization leaves it running, for Warpine: loads of that DLL on other threads wait until the thread ends. A C++ exception does not (decision 9).
 - A program that loads and frees plug-ins again and again keeps nothing behind.
 - **A program that uses an imported DLL's code after freeing the DLL that imported it,** without having loaded it itself, worked before and may now fault. It has to load what it uses.
-- A DLL initialized earlier whose other uses all end while a load that imports it fails goes without its termination call: no call can be made there.
+- An initialized DLL whose last use goes when a load is interrupted, or fails while its files are read, gets no termination call: no call can be made there.
 - 16-bit DLLs (ADR-0136) keep their own rules: a free does not unload what they import, and a failed initialization is logged only.

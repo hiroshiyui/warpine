@@ -104,7 +104,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          DLL, "the DLL initialized once, before the program"),
     made("_DLL_InitTerm at DosLoadModule and DosFreeModule", ("module_load.rs", "fn init_chain"), "the module handle, 0 or 1",
          DLL, "its _DLL_InitTerm got its module handle"),
-    made("_DLL_InitTerm at WinLoadLibrary and WinDeleteLibrary", ("pm_winutil.rs", "fn win_load_library"),
+    made("_DLL_InitTerm at WinLoadLibrary and WinDeleteLibrary", ("module_load.rs", "fn init_chain"),
          "the module handle, 0 or 1", DLL, "its _DLL_InitTerm got the HLIB"),
     made("thread function", ("doscalls.rs", "fn create_thread"), "DosCreateThread's parameter, whole",
          HELLO, "DosCreateThread runs a WE thread"),

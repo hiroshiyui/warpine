@@ -2521,15 +2521,17 @@ impl Loader {
     /// load fails (SOM Programming Reference) and the module is given back
     /// before anything of it ran. Or an OS/2 error.
     fn som_module_steps(&self, vcpu: u32, file: &str, func: Option<&str>, class: &str, class_ptr: u32,
-                        (major, minor): (u32, u32)) -> Result<(u32, SomModuleCalls), u32> {
+                        (major, minor): (u32, u32)) -> Result<(u32, SomModuleCalls), (u32, Vec<super::module_table::Unloaded>)> {
         let Some((module, path)) = self.find_module_file(file) else {
             log::warn!("SOM: no class file {file} for class {class}");
-            return Err(super::constants::ERROR_MOD_NOT_FOUND);
+            return Err((super::constants::ERROR_MOD_NOT_FOUND, Vec::new()));
         };
-        let super::module_load::Begun { hmod, inits } = self.begin_load(vcpu, || self.load_dll(&module, &path)).map_err(|e| {
-            log::warn!("SOM: loading {file} for class {class} failed: {e}");
-            if e.rc == super::constants::ERROR_INIT_ROUTINE_FAILED { e.rc } else { super::constants::ERROR_MOD_NOT_FOUND }
+        let begun = self.begin_load(vcpu, || self.load_dll(&module, &path)).map_err(|e| {
+            log::warn!("SOM: loading {file} for class {class} failed: {}", e.error);
+            let failed = e.error.rc == super::constants::ERROR_INIT_ROUTINE_FAILED;
+            (if failed { e.error.rc } else { super::constants::ERROR_MOD_NOT_FOUND }, e.gone)
         })?;
+        let hmod = begun.hmod;
         let export = |name: &str| {
             let dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.find_by_handle(hmod)?.export_by_name(name)
@@ -2540,10 +2542,9 @@ impl Loader {
             CallStep::hook(addr, vec![major, minor], false)
         } else {
             log::warn!("SOM: {file} has neither {} nor {class}NewClass", func.unwrap_or(SOM_INIT_MODULE));
-            self.abandon_load(hmod);
-            return Err(super::constants::ERROR_PROC_NOT_FOUND);
+            return Err((super::constants::ERROR_PROC_NOT_FOUND, self.abandon_load(&begun)));
         };
-        Ok((hmod, SomModuleCalls { inits, entry }))
+        Ok((hmod, SomModuleCalls { inits: begun.inits, entry }))
     }
 
     /// `somFindClass` / `somFindClsInFile` / `somLoadClassFile`: class
@@ -2751,7 +2752,7 @@ impl Loader {
                     self.init_chain(vcpu, &calls.inits, vec![calls.entry],
                                     ChainThen::SomClassLoaded { id, block, how: SomLoad::Default { hmod }, first, major, minor })
                 }
-                Err(_) => { self.som_free_mem(block); ApiResult::Normal(0) }
+                Err((_, gone)) => { self.som_free_mem(block); self.end_refused(vcpu, gone, 0) }
             }
         } else {
             // The program's own SOMLoadModule; 0 is success, the module
@@ -2775,7 +2776,7 @@ impl Loader {
         let loaded = match how {
             SomLoad::Program => chain.last == 0,
             SomLoad::Default { hmod } => {
-                if !self.finish_inits(hmod, chain.inits_ready()) { return self.give_back_end(chain.tid, hmod, 0); }
+                if !self.finish_inits(hmod, chain.inits, chain.inits_ready()) { return self.give_back_end(chain.tid, hmod, 0); }
                 true
             }
         };
@@ -2801,7 +2802,7 @@ impl Loader {
     /// to `phandle` and 0 is returned when every `_DLL_InitTerm` succeeded;
     /// else the module is given back.
     pub(crate) fn som_module_loaded(&self, hmod: u32, phandle: u32, chain: &CallChain) -> super::pm_hook::ChainEnd {
-        if !self.finish_inits(hmod, chain.inits_ready()) {
+        if !self.finish_inits(hmod, chain.inits, chain.inits_ready()) {
             return self.give_back_end(chain.tid, hmod, super::constants::ERROR_INIT_ROUTINE_FAILED);
         }
         if phandle != 0 { let _ = self.set_som_word(phandle, hmod); }
@@ -2931,7 +2932,7 @@ impl Loader {
                 match self.som_module_steps(vcpu, &file, func.as_deref(), &class, a[0], (a[3], a[4])) {
                     Ok((hmod, calls)) => self.init_chain(vcpu, &calls.inits, vec![calls.entry],
                                                          ChainThen::SomModuleLoaded { hmod, phandle: a[5] }),
-                    Err(e) => ok(e),
+                    Err((e, gone)) => self.end_refused(vcpu, gone, e),
                 }
             }
             SOM_DEFAULT_DELETE_MODULE => self.dos_free_module(a[0]),
