@@ -102,12 +102,16 @@ pub(crate) static ICONINFO: Layout = Layout { size64: 36, size32: 28, members: &
 /// Where a 64-bit `ICONINFO`'s `cbIconData` lies.
 pub(crate) const ICONINFO_CB_ICON_DATA_64: u32 = 24;
 /// `LISTIO` (packed): the handle, command and offset, the buffer pointer,
-/// then the counts, results and reserved words.
+/// then the counts, results and reserved words. `DosListIO` reads its
+/// entries where they lie (`dos_list_io_at`), so no call converts these
+/// two; kept for the layout test, which holds the offsets there to them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) static LISTIO: Layout = Layout { size64: 56, size32: 52, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 12 }, Member::Pointer { at64: 12, at32: 12 },
     Member::Bytes { at64: 20, at32: 16, len: 36 },
 ] };
 /// `LISTIOL` (packed): as `LISTIO` with a `LONGLONG` offset.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) static LISTIOL: Layout = Layout { size64: 60, size32: 56, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 16 }, Member::Pointer { at64: 16, at32: 16 },
     Member::Bytes { at64: 24, at32: 20, len: 36 },

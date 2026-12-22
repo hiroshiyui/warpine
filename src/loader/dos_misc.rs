@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 
 /// The rate DosTmrQueryTime counts at: the PC timer's 1.193182 MHz
@@ -152,40 +153,54 @@ impl super::Loader {
     /// and the others still run; more than `MAX_LISTIO_ENTRIES` is
     /// `ERROR_INVALID_PARAMETER`.
     pub fn dos_list_io(&self, mode: u32, count: u32, plist: u32, large: bool) -> u32 {
+        self.dos_list_io_at(mode, count, GuestPtr::narrow(plist), large)
+    }
+
+    /// [`Self::dos_list_io`] with a list at the program's width: a WE
+    /// program's entries hold an 8-byte buffer pointer (56 and 60 bytes).
+    /// Entries and buffers are read and written where they lie, one entry
+    /// after the other, so that of two reads into one place the last wins
+    /// and an entry may read what one before it read.
+    pub(crate) fn dos_list_io_at(&self, mode: u32, count: u32, plist: GuestPtr, large: bool) -> u32 {
         const SEEK_METHOD: u32 = 3;
         if mode != LISTIO_ORDERED && mode != LISTIO_UNORDERED { return ERROR_INVALID_PARAMETER; }
         if count > MAX_LISTIO_ENTRIES { return ERROR_INVALID_PARAMETER; }
-        // Field offsets; the LONGLONG offset moves the rest by 4.
-        let (size, shift) = if large { (LISTIOL_SIZE, 4) } else { (LISTIO_SIZE, 0) };
+        // Member offsets; the LONGLONG offset moves the rest by 4, an
+        // 8-byte pointer what follows it by 4 more.
+        let wide = matches!(plist, GuestPtr::Wide(_));
+        let (size, buffer_at) = if large { (LISTIOL_SIZE, 16) } else { (LISTIO_SIZE, 12) };
+        let (size, len_at) = if wide { (size + 4, buffer_at + 8) } else { (size, buffer_at + 4) };
+        let (actual_at, rc_at) = (len_at + 4, len_at + 8);
+        let entry = |i: u32| plist.checked_add(u64::from(i) * u64::from(size)).filter(|e| e.checked_add(u64::from(size)).is_some());
         // Every entry's Actual and RetCode are checked before any I/O, so
         // a list with an unwritable output does nothing (ADR-0193 rule 6).
         for i in 0..count {
-            let Some(e) = i.checked_mul(size).and_then(|o| plist.checked_add(o)) else { return ERROR_INVALID_PARAMETER };
-            if !self.guest_output_ok(e.wrapping_add(20 + shift), 8) { return ERROR_INVALID_PARAMETER; }
+            let Some(outputs) = entry(i).and_then(|e| e.checked_add(actual_at)) else { return ERROR_INVALID_PARAMETER };
+            if !self.output_ok_at(outputs, 8) { return ERROR_INVALID_PARAMETER; }
         }
         let mut first_error = NO_ERROR;
         for i in 0..count {
-            let Some(e) = i.checked_mul(size).and_then(|o| plist.checked_add(o)) else { return ERROR_INVALID_PARAMETER };
-            let field = |off: u32| e.wrapping_add(off);
-            let (Some(hf), Some(cmd)) = (self.guest_read::<u32>(e), self.guest_read::<u32>(field(4))) else {
+            let Some(e) = entry(i) else { return ERROR_INVALID_PARAMETER };
+            let offset = if large {
+                e.checked_add(8).and_then(|p| self.read_at::<u64>(p)).map(|v| v as i64)
+            } else {
+                self.i32_at(e, 8).map(i64::from)
+            };
+            let (Some(hf), Some(cmd), Some(offset), Some(buf), Some(len), Some(actual), Some(result)) =
+                (self.u32_at(e, 0), self.u32_at(e, 4), offset, self.ptr_at(e, buffer_at), self.u32_at(e, len_at),
+                 e.checked_add(actual_at), e.checked_add(rc_at)) else {
                 return ERROR_INVALID_PARAMETER;
             };
-            let offset = if large { self.guest_read::<i64>(field(8)) } else { self.guest_read::<i32>(field(8)).map(i64::from) };
-            let (Some(offset), Some(buf), Some(len)) =
-                (offset, self.guest_read::<u32>(field(12 + shift)), self.guest_read::<u32>(field(16 + shift))) else {
-                return ERROR_INVALID_PARAMETER;
-            };
-            let actual = field(20 + shift);
-            self.write_out::<u32>(actual, 0);
+            self.write_out_at::<u32>(actual, 0);
             let rc = match cmd & (LISTIO_READ | LISTIO_WRITE) {
                 LISTIO_READ | LISTIO_WRITE => match self.dos_set_file_ptr_l(hf, offset, cmd & SEEK_METHOD, 0) {
-                    NO_ERROR if cmd & LISTIO_READ != 0 => self.dos_read(hf, buf, len, actual),
-                    NO_ERROR => self.dos_write(hf, buf, len, actual),
+                    NO_ERROR if cmd & LISTIO_READ != 0 => self.dos_read_at(hf, buf, len, actual),
+                    NO_ERROR => self.dos_write_at(hf, buf, len, actual),
                     e => e,
                 },
                 _ => ERROR_INVALID_PARAMETER,
             };
-            self.write_out::<u32>(field(24 + shift), rc);
+            self.write_out_at::<u32>(result, rc);
             if first_error == NO_ERROR { first_error = rc; }
         }
         first_error

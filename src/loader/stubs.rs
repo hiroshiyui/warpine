@@ -7,6 +7,7 @@ use log::{debug, warn};
 
 use super::clock;
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 
 /// Codepages the guest may select: those `codepage.rs` can convert to and
@@ -395,13 +396,17 @@ impl super::Loader {
     /// changed and the result is false (ADR-0193 rule 6: a byte-by-byte
     /// pass stopped at the first bad byte, having changed those before).
     pub fn map_case_guest_buf(&self, p_str: u32, cb: u32, cp: u32) -> bool {
+        self.map_case_at(GuestPtr::narrow(p_str), cb, cp)
+    }
+
+    /// [`Self::map_case_guest_buf`] on a buffer at the program's width.
+    pub(crate) fn map_case_at(&self, p: GuestPtr, cb: u32, cp: u32) -> bool {
         let len = cb as usize;
         if len == 0 { return true; }
-        if !self.guest_output_ok(p_str, len) { return false; }
-        let Some(mut buf) = self.guest_read_buffer(p_str, len) else { return false };
+        if !self.output_ok_at(p, len) { return false; }
+        let Some(mut buf) = self.read_bytes_at(p, len) else { return false };
         map_case_bytes(&mut buf, cp);
-        self.write_out_bytes(p_str, &buf);
-        true
+        self.write_bytes_at(p, &buf).is_some()
     }
 
     // ── Step 4: Module Loading Stubs ──
@@ -633,9 +638,14 @@ impl super::Loader {
     /// DosPutMessage (MSG ordinal 3): write a message to a file handle.
     pub fn dos_put_message(&self, hf: u32, cb_msg: u32, p_msg: u32) -> u32 {
         debug!("  DosPutMessage(hf={}, cb={})", hf, cb_msg);
-        if p_msg == 0 || cb_msg == 0 { return NO_ERROR; }
-        // Route through dos_write so SDL text window and terminal both work
-        self.dos_write(hf, p_msg, cb_msg, 0)
+        self.dos_put_message_at(hf, cb_msg, GuestPtr::narrow(p_msg))
+    }
+
+    /// [`Self::dos_put_message`] with its message at the program's width.
+    pub(crate) fn dos_put_message_at(&self, hf: u32, cb_msg: u32, p_msg: GuestPtr) -> u32 {
+        if p_msg.is_null() || cb_msg == 0 { return NO_ERROR; }
+        // Route through DosWrite so SDL text window and terminal both work
+        self.dos_write_at(hf, p_msg, cb_msg, GuestPtr::narrow(0))
     }
 
     // ── Step 5: File Metadata APIs ──

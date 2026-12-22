@@ -226,12 +226,77 @@ static void buffers_pipe(void)
     DosFreeMem(room);
 }
 
+static HFILE scratch(void)
+{
+    HFILE hf = 0;
+    ULONG action;
+    return DosOpen("C:\\WEBUF.DAT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR ? hf : 0;
+}
+
+static void entry(LISTIO *io, HFILE hf, ULONG cmd, LONG offset, char *p, ULONG cb)
+{
+    memset(io, 0, sizeof *io);
+    io->hFile = hf;
+    io->CmdFlag = cmd | FILE_BEGIN;
+    io->Offset = offset;
+    io->pBuffer = p;
+    io->NumBytes = cb;
+}
+
+/* The list lies in the area as its buffers do. */
+static void buffers_file(void)
+{
+    char *data = area(4 * MB), *room = area(4 * MB);
+    LISTIO *io = (LISTIO *)area(PAGE);
+    LISTIOL *iol = (LISTIOL *)((char *)io + 1024);
+    HFILE hf = scratch();
+    ULONG n = 0;
+    APIRET rc;
+    if (!data || !room || !io || !hf) { check("a file and its buffers", 0); return; }
+    fill(data, 3 * MB, 5);
+    entry(&io[0], hf, LISTIO_WRITE, 0, data, 3 * MB);
+    entry(&io[1], hf, LISTIO_READ, 0, room, 3 * MB);
+    rc = DosListIO(LISTIO_ORDERED, 2, io);
+    check("DosListIO writes 3 MB and reads them back", rc == NO_ERROR && io[0].Actual == 3 * MB && io[1].Actual == 3 * MB
+          && io[0].RetCode == NO_ERROR && io[1].RetCode == NO_ERROR && filled(room, 3 * MB, 5));
+    memset(room, 0, 3 * MB);
+    entry(&io[0], hf, LISTIO_READ, 0, room, 2 * MB);
+    entry(&io[1], hf, LISTIO_READ, MB, room, 10);
+    rc = DosListIO(LISTIO_ORDERED, 2, io);
+    check("two reads into one buffer: the last wins, the rest is the first's", rc == NO_ERROR && io[0].Actual == 2 * MB && io[1].Actual == 10
+          && filled(room, 10, 5 + MB) && filled(room + 10, 2 * MB - 10, 5 + 10));
+    memset(iol, 0, sizeof *iol);
+    iol->hFile = hf;
+    iol->CmdFlag = LISTIO_READ | FILE_BEGIN;
+    iol->Offset = MB;
+    iol->pBuffer = room;
+    iol->NumBytes = 2 * MB;
+    rc = DosListIOL(LISTIO_ORDERED, 1, iol);
+    check("DosListIOL reads 2 MB", rc == NO_ERROR && iol->Actual == 2 * MB && iol->RetCode == NO_ERROR && filled(room, 2 * MB, 5 + MB));
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    fill(data, 2 * MB, 7);
+    rc = DosPutMessage(hf, 2 * MB, data);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &n);
+    check("DosPutMessage of 2 MB", rc == NO_ERROR && DosRead(hf, room, 2 * MB, &n) == NO_ERROR && n == 2 * MB && filled(room, 2 * MB, 7));
+    memset(room, 'a', 2 * MB);
+    rc = DosMapCase(2 * MB, &(COUNTRYCODE){ 0, 437 }, room);
+    for (n = 0; n < 2 * MB && room[n] == 'A'; n++) ;
+    check("DosMapCase of 2 MB", rc == NO_ERROR && n == 2 * MB);
+    DosClose(hf);
+    DosDelete("C:\\WEBUF.DAT");
+    DosFreeMem(io);
+    DosFreeMem(data);
+    DosFreeMem(room);
+}
+
 static int run_buffers(void)
 {
     char *probe = area(PAGE);
     if (!probe) { say("we_big_test: skipped: no memory past 4 GB\n"); return 0; }
     DosFreeMem(probe);
     buffers_pipe();
+    buffers_file();
     say(passed == total ? "we_big_test: buffers, all ok\n" : "we_big_test: buffers, some failed\n");
     return passed == total ? 0 : 1;
 }
