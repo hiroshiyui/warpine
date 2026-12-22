@@ -2967,6 +2967,10 @@ fn continue_call_chain(
     saved_rsp: u64,
 ) {
     use super::pm_hook::{qmsg_words_64, CallStep, ChainEnd, CHAIN_BLOCK_BYTES, MAX_CHAIN_ARGS, QMSG_WORDS};
+    // A SOM call's chain goes on as the call: what it makes here is the
+    // call's, until its result is back in the program's registers.
+    let stand_ins = chain.stand_ins.clone();
+    let _keeper = stand_ins.as_ref().map(super::we_alias::CallStandIns::enter);
     while let Some(step) = chain.steps.pop_front() {
         match step {
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {

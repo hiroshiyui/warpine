@@ -675,7 +675,7 @@ impl super::Loader {
         self.release_frames(&mut frames);
         // The stand-ins of its addresses go with it (`we_alias.rs`),
         // before another allocation may take the block.
-        self.shared.we_aliases.lock_or_recover().release(area(off), area(off).saturating_add(size));
+        self.release_stand_ins_of(area(off), area(off).saturating_add(size));
         let mut ext = self.shared.ext_mem.lock_or_recover();
         ext.frames.free.extend(frames);
         ext.committed -= committed;

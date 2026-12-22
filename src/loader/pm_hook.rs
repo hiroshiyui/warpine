@@ -714,6 +714,9 @@ pub(crate) struct CallChain {
     /// [`QMSG_WHOLE_IN_BLOCK`], those of the `QMSG` each step is given as
     /// its block (the tracking loop's filters).
     pub qmsg_whole: Option<(u32, [u64; 2])>,
+    /// The stand-ins of the SOM call that began the chain: the call's
+    /// until the last chain that follows from it ends or is left.
+    pub stand_ins: Option<super::we_alias::CallStandIns>,
 }
 
 /// [`CallChain::qmsg_whole`]'s address for the `QMSG` a step is given as
@@ -745,7 +748,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -795,6 +798,7 @@ impl Loader {
         // A chain's end changes the window manager as a call does (ADR-0191
         // addendum, rule 5; debug builds).
         self.check_window_invariants("a call chain's end", 0);
+        if let ChainEnd::Next(next) = &mut end && next.stand_ins.is_none() { next.stand_ins = chain.stand_ins.clone(); }
         // A WE call's copies its end has read (round nine W3): back to the
         // program, or on with the chain that follows.
         if !chain.we_kept.is_empty() {

@@ -26,9 +26,16 @@
 //! a call that creates its keeper (`WinCreateHelpInstance`) makes the
 //! window it returns one, and a run whose last keeper goes is released
 //! as freed memory's are: a window destroyed (`release_kept_by`), a SOM
-//! object freed (`release_object`). A stand-in made with no keeper known
-//! ([`Keeper::Memory`]: SOM's and the bus's arguments, a standard
-//! dialog's structure) stays until its memory is freed, as before.
+//! object freed (`release_object`). A SOM or bus call keeps what it is
+//! given while it runs, the calls it makes into the program included
+//! ([`CallStandIns`], round forty-six); after it, only what SOM's tables
+//! still hold stays ([`Keeper::Som`], `SomRuntime::keeps`; the bus keeps
+//! nothing). A stand-in made with no keeper known ([`Keeper::Memory`]: a
+//! standard dialog's structure) stays until its memory is freed.
+//!
+//! A run a call under way keeps is never given to another address while
+//! the call runs, also when its object or memory is freed meanwhile: the
+//! call's words name what they did, and the run goes with the call.
 //! Unverified, Warpine's own design.
 
 use std::cell::Cell;
@@ -61,6 +68,9 @@ pub(crate) enum Keeper {
     /// A call that creates its keeper, while it runs: handed to what it
     /// created when it returns (`Aliases::hand_over`).
     Call(u64),
+    /// SOM's tables (`SomRuntime::keeps`): released when they let go of
+    /// the word.
+    Som,
 }
 
 thread_local! {
@@ -71,12 +81,55 @@ thread_local! {
 /// Run `f` with `k` as the keeper of the stand-ins it makes or finds
 /// again; the keeper before comes back after, also when `f` unwinds.
 pub(crate) fn with_keeper<R>(k: Keeper, f: impl FnOnce() -> R) -> R {
-    struct Restore(Keeper);
-    impl Drop for Restore {
-        fn drop(&mut self) { KEEPER.with(|c| c.set(self.0)); }
-    }
-    let _restore = Restore(KEEPER.with(|c| c.replace(k)));
+    let _scope = KeeperScope::new(k);
     f()
+}
+
+/// While it lives, its keeper is the thread's; dropped, the one before
+/// comes back.
+pub(crate) struct KeeperScope(Keeper);
+
+impl KeeperScope {
+    fn new(k: Keeper) -> Self { KeeperScope(KEEPER.with(|c| c.replace(k))) }
+}
+
+impl Drop for KeeperScope {
+    fn drop(&mut self) { KEEPER.with(|c| c.set(self.0)); }
+}
+
+/// The stand-ins of one SOM or bus call: kept by the call while it, or a
+/// chain of calls into the program it began, holds this; when the last
+/// holder goes, by SOM where its tables hold the word, or by nothing.
+#[derive(Clone)]
+pub(crate) struct CallStandIns(std::sync::Arc<CallKept>);
+
+struct CallKept {
+    call: u64,
+    shared: std::sync::Arc<super::SharedState>,
+}
+
+impl CallStandIns {
+    /// The stand-ins this thread makes or finds again while the scope
+    /// lives are this call's.
+    pub(crate) fn enter(&self) -> KeeperScope { KeeperScope::new(Keeper::Call(self.0.call)) }
+}
+
+impl Drop for CallKept {
+    /// The call is over. SOM's lock is taken before the table's, as
+    /// everywhere; neither may be held by who drops this.
+    fn drop(&mut self) {
+        if !self.shared.we_aliases.lock_or_recover().calls.contains_key(&self.call) { return; }
+        let som = self.shared.som.lock_or_recover();
+        self.shared.we_aliases.lock_or_recover().hand_over_each(self.call, |word| som.keeps(word).then_some(Keeper::Som));
+    }
+}
+
+impl PartialEq for CallStandIns {
+    fn eq(&self, other: &Self) -> bool { self.0.call == other.0.call }
+}
+
+impl std::fmt::Debug for CallStandIns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "CallStandIns({})", self.0.call) }
 }
 
 /// A new [`Keeper::Call`]'s number.
@@ -105,10 +158,25 @@ pub struct Aliases {
     lowest_released: usize,
     /// The table filled, and that was logged, once.
     full_logged: bool,
-    /// Each run, by its first step: how many steps it has, and its
-    /// keepers (round thirty-six).
-    runs: HashMap<usize, (usize, Vec<Keeper>)>,
+    /// Each run, by its first step.
+    runs: HashMap<usize, Run>,
+    /// The runs each call under way keeps or kept, by their first steps:
+    /// its end looks at these, not at the whole table.
+    calls: HashMap<u64, Vec<usize>>,
 }
+
+/// A run of steps for one address.
+#[derive(Debug)]
+struct Run {
+    steps: usize,
+    keepers: Vec<Keeper>,
+    /// Its object or memory was freed while a call kept it: no lookup
+    /// finds it any more, and it goes with the last such call.
+    freed: bool,
+}
+
+/// The alias a run's first step is.
+fn alias_of(first: usize) -> u32 { ALIAS_BASE + ALIAS_STEP * first as u32 }
 
 impl Aliases {
     /// The alias of `va`, made at its first use; None once the table is full.
@@ -128,8 +196,15 @@ impl Aliases {
     /// `k` keeps the run alias `a` begins, too.
     fn keep(&mut self, a: u32, k: Keeper) {
         let first = ((a - ALIAS_BASE) / ALIAS_STEP) as usize;
-        if let Some((_, keepers)) = self.runs.get_mut(&first)
-            && !keepers.contains(&k) { keepers.push(k); }
+        if let Some(run) = self.runs.get_mut(&first) && !run.keepers.contains(&k) {
+            run.keepers.push(k);
+            self.note_call(first, k);
+        }
+    }
+
+    /// When `k` is a call, the run at `first` is one of its.
+    fn note_call(&mut self, first: usize, k: Keeper) {
+        if let Keeper::Call(call) = k { self.calls.entry(call).or_default().push(first); }
     }
 
     /// An alias of `va` that stands for `len` bytes there: a run of the
@@ -172,9 +247,10 @@ impl Aliases {
         for (i, slot) in self.addresses[first..first + steps].iter_mut().enumerate() {
             *slot = Some((va + i as u64 * u64::from(ALIAS_STEP), va));
         }
-        let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
+        let alias = alias_of(first);
         self.by_address.insert(va, (alias, steps));
-        self.runs.insert(first, (steps, vec![k]));
+        self.runs.insert(first, Run { steps, keepers: vec![k], freed: false });
+        self.note_call(first, k);
         Some(alias)
     }
 
@@ -186,47 +262,75 @@ impl Aliases {
         self.lowest_released = if self.released == steps { first } else { self.lowest_released.min(first) };
     }
 
-    /// Every run's keepers that `gone` names are no longer there: a run
-    /// left with none is released, its steps free for others and a word
-    /// still holding it no memory.
-    pub(crate) fn release_kept(&mut self, gone: impl Fn(Keeper) -> bool) {
-        self.replace_keeper(|k| if gone(k) { None } else { Some(k) });
+    /// The run at `first` goes: its steps are free for others, a word
+    /// still holding it names no memory, and its address has no alias
+    /// any more, unless a later run took the address over.
+    fn release_run(&mut self, first: usize) {
+        let Some(run) = self.runs.remove(&first) else { return };
+        self.forget_address(first);
+        self.free_steps(first, run.steps);
     }
 
-    /// Each keeper `k` of every run becomes `to(k)`, None for one that
-    /// is gone; a run left with none is released.
-    fn replace_keeper(&mut self, to: impl Fn(Keeper) -> Option<Keeper>) {
+    /// No lookup of its address finds the run at `first` any more.
+    fn forget_address(&mut self, first: usize) {
+        if let Some((va, _)) = self.addresses[first]
+            && self.by_address.get(&va).is_some_and(|&(a, _)| a == alias_of(first)) { self.by_address.remove(&va); }
+    }
+
+    /// What the run at `first` stands for is freed: it goes, whoever
+    /// keeps it, but with the last call under way that does.
+    fn freed_run(&mut self, first: usize) {
+        self.forget_address(first);
+        let Some(run) = self.runs.get_mut(&first) else { return };
+        run.keepers.retain(|k| matches!(k, Keeper::Call(_)));
+        run.freed = true;
+        if run.keepers.is_empty() { self.release_run(first); }
+    }
+
+    /// Every run's keepers that `gone` names (the run's alias, the
+    /// keeper) are no longer there: a run left with none is released, its
+    /// steps free for others and a word still holding it no memory.
+    pub(crate) fn release_kept(&mut self, gone: impl Fn(u32, Keeper) -> bool) {
         let mut done = Vec::new();
-        for (&first, (steps, keepers)) in &mut self.runs {
-            // In place, no allocation for a run that stays as it is (code
-            // review: every window destroyed walked the table this way).
-            let mut i = 0;
-            while i < keepers.len() {
-                match to(keepers[i]) {
-                    Some(k) if keepers[..i].contains(&k) => { keepers.remove(i); }
-                    Some(k) => { keepers[i] = k; i += 1; }
-                    None => { keepers.remove(i); }
-                }
-            }
-            if keepers.is_empty() { done.push((first, *steps)); }
+        // In place, no allocation for a run that stays as it is (code
+        // review: every window destroyed walked the table this way).
+        for (&first, run) in &mut self.runs {
+            run.keepers.retain(|&k| !gone(alias_of(first), k));
+            if run.keepers.is_empty() { done.push(first); }
         }
-        for (first, steps) in done {
-            self.runs.remove(&first);
-            let alias = ALIAS_BASE + ALIAS_STEP * first as u32;
-            if let Some((va, _)) = self.addresses[first]
-                && self.by_address.get(&va).is_some_and(|&(a, _)| a == alias) { self.by_address.remove(&va); }
-            self.free_steps(first, steps);
-        }
+        for first in done { self.release_run(first); }
+    }
+
+    /// `k` no longer keeps the run that `word` begins.
+    fn let_go(&mut self, word: u32, k: Keeper) {
+        if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return; }
+        let first = ((word - ALIAS_BASE) / ALIAS_STEP) as usize;
+        let Some(run) = self.runs.get_mut(&first) else { return };
+        run.keepers.retain(|&has| has != k);
+        if run.keepers.is_empty() { self.release_run(first); }
     }
 
     /// The call `call` returned: what it kept is kept by `to` from now
     /// on (the window it created), or by nothing (it created none).
     pub(crate) fn hand_over(&mut self, call: u64, to: Option<Keeper>) {
-        self.replace_keeper(|k| if k == Keeper::Call(call) { to } else { Some(k) });
+        self.hand_over_each(call, |_| to);
+    }
+
+    /// [`Self::hand_over`], each run to what `to` names for its alias.
+    fn hand_over_each(&mut self, call: u64, to: impl Fn(u32) -> Option<Keeper>) {
+        for first in self.calls.remove(&call).unwrap_or_default() {
+            let Some(run) = self.runs.get_mut(&first) else { continue };
+            // A run released since, and its step given to another.
+            let Some(i) = run.keepers.iter().position(|&k| k == Keeper::Call(call)) else { continue };
+            run.keepers.remove(i);
+            if !run.freed && let Some(k) = to(alias_of(first)) { self.keep(alias_of(first), k); }
+            if self.runs.get(&first).is_some_and(|r| r.keepers.is_empty()) { self.release_run(first); }
+        }
     }
 
     /// The object whose stand-in is `word` is freed (`somFree`): the
-    /// runs for its address go, whoever keeps them, as freed memory's do.
+    /// runs for its address go, whoever keeps them, as freed memory's do
+    /// (one a call under way keeps, with that call).
     /// Stand-ins of addresses further into it stay: its memory may be the
     /// program's still. Nothing for a word that is no stand-in, or one a
     /// few bytes into a step (it names a part); a word at a run's later
@@ -234,7 +338,7 @@ impl Aliases {
     pub(crate) fn release_object(&mut self, word: u32) {
         if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return; }
         let Some(va) = self.resolve(word) else { return };
-        self.release(va, va.saturating_add(1));
+        let _ = self.release(va, va.saturating_add(1));
     }
 
     /// How many steps hold an address (tests).
@@ -259,20 +363,16 @@ impl Aliases {
     /// steps that name addresses past `end` and a run the address has
     /// since replaced. A run that began outside keeps all its steps (its
     /// object is not the one freed). (Code review: a run across the end
-    /// of its block left its later steps behind for good.)
-    pub(crate) fn release(&mut self, start: u64, end: u64) {
-        if self.addresses.len() == self.released { return; }
-        let freed = |va: &u64| (start..end).contains(va);
-        self.by_address.retain(|va, _| !freed(va));
+    /// of its block left its later steps behind for good.) One a call
+    /// under way keeps goes with that call ([`Self::freed_run`]). Gives
+    /// the aliases the runs began with, for tables that hold them.
+    pub(crate) fn release(&mut self, start: u64, end: u64) -> Vec<u32> {
+        if self.runs.is_empty() { return Vec::new(); }
         let addresses = &self.addresses;
-        self.runs.retain(|&first, _| !addresses[first].as_ref().is_some_and(|(_, began)| freed(began)));
-        for (i, slot) in self.addresses.iter_mut().enumerate() {
-            if slot.as_ref().is_some_and(|(_, began)| freed(began)) {
-                *slot = None;
-                self.lowest_released = if self.released == 0 { i } else { self.lowest_released.min(i) };
-                self.released += 1;
-            }
-        }
+        let freed: Vec<usize> = self.runs.iter().filter(|(_, r)| !r.freed).map(|(&first, _)| first)
+            .filter(|&first| addresses[first].is_some_and(|(va, _)| (start..end).contains(&va))).collect();
+        for &first in &freed { self.freed_run(first); }
+        freed.into_iter().map(alias_of).collect()
     }
 
     /// The address `word` stands for: an alias's, or one up to
@@ -330,7 +430,7 @@ impl super::Loader {
         let gone = std::mem::take(&mut self.shared.window_mgr.lock_or_recover().destroyed);
         if gone.is_empty() { return; }
         let gone: std::collections::HashSet<u32> = gone.into_iter().collect();
-        self.shared.we_aliases.lock_or_recover().release_kept(|k| matches!(k, Keeper::Window(h) if gone.contains(&h)));
+        self.shared.we_aliases.lock_or_recover().release_kept(|_, k| matches!(k, Keeper::Window(h) if gone.contains(&h)));
     }
 
     /// Run `f`, a call that creates the keeper of what it keeps, with a
@@ -347,6 +447,34 @@ impl super::Loader {
         };
         self.shared.we_aliases.lock_or_recover().hand_over(call, to);
         r
+    }
+
+    /// The stand-ins of a SOM or bus call that begins.
+    pub(crate) fn call_stand_ins(&self) -> CallStandIns {
+        CallStandIns(std::sync::Arc::new(CallKept { call: next_call(), shared: self.shared.clone() }))
+    }
+
+    /// SOM's tables changed: those that kept `word` may have let go of it.
+    pub(crate) fn som_let_go(&self, word: u32) {
+        if self.alias_address(word).is_none() { return; }
+        let som = self.shared.som.lock_or_recover();
+        if !som.keeps(word) { self.shared.we_aliases.lock_or_recover().let_go(word, Keeper::Som); }
+    }
+
+    /// [`Self::som_let_go`] for every word, after classes went.
+    pub(crate) fn som_let_go_all(&self) {
+        if !self.is_we() { return; }
+        let som = self.shared.som.lock_or_recover();
+        self.shared.we_aliases.lock_or_recover().release_kept(|word, k| k == Keeper::Som && !som.keeps(word));
+    }
+
+    /// The area's memory from `start` to `end` is freed: its stand-ins go,
+    /// and SOM's tables forget what they held there (an object in freed
+    /// memory is none, and its word may soon stand for another address).
+    pub(crate) fn release_stand_ins_of(&self, start: u64, end: u64) {
+        let mut som = self.shared.som.lock_or_recover();
+        let words = self.shared.we_aliases.lock_or_recover().release(start, end);
+        if !words.is_empty() { som.forget_words(&words.into_iter().collect()); }
     }
 
     /// The SOM object whose stand-in is `obj` is freed: the stand-ins of
@@ -460,10 +588,10 @@ mod tests {
         assert_eq!(a.of_kept(va, Keeper::Window(2)), Some(both), "found again: kept by both");
         let alone = a.of_kept(va + 0x40, Keeper::Window(1)).unwrap();
         let pinned = a.of_kept(va + 0x80, Keeper::Memory).unwrap();
-        a.release_kept(|k| k == Keeper::Window(1));
+        a.release_kept(|_, k| k == Keeper::Window(1));
         assert_eq!((a.resolve(both), a.resolve(alone), a.resolve(pinned)), (Some(va), None, Some(va + 0x80)));
         assert_eq!(a.of_kept(va + 0x40, Keeper::Window(3)).map(|w| a.resolve(w)), Some(Some(va + 0x40)), "made again");
-        a.release_kept(|k| matches!(k, Keeper::Window(_)));
+        a.release_kept(|_, k| matches!(k, Keeper::Window(_)));
         assert_eq!((a.resolve(both), a.made()), (None, 1), "only the pinned one is left");
         a.release(va, va + 0x1000);
         assert_eq!(a.made(), 0);
@@ -485,14 +613,14 @@ mod tests {
                 assert!(a.of_kept(va, Keeper::Window(window)).is_some(), "window {window}, {i}");
                 made += 1;
             }
-            a.release_kept(|k| k == Keeper::Window(window));
+            a.release_kept(|_, k| k == Keeper::Window(window));
             assert_eq!(a.made(), 0);
         }
         assert!(made > ALIAS_MAX);
         // Kept ones fill it: the next is refused.
         for i in 0..ALIAS_MAX as u64 { assert!(a.of_kept(object + i * 8, Keeper::Window(9)).is_some()); }
         assert_eq!(a.of_kept(object + 0x100_0000, Keeper::Window(9)), None, "full: refused");
-        a.release_kept(|k| k == Keeper::Window(9));
+        a.release_kept(|_, k| k == Keeper::Window(9));
         assert!(a.of_kept(object + 0x100_0000, Keeper::Window(10)).is_some(), "room again");
     }
 
@@ -507,11 +635,45 @@ mod tests {
         a.of_kept(va + 0x40, Keeper::Window(5));
         let other = a.of_kept(va + 0x80, Keeper::Call(8)).unwrap();
         a.hand_over(7, Some(Keeper::Window(4)));
-        assert_eq!(a.runs[&0].1, vec![Keeper::Window(4)]);
+        assert_eq!(a.runs[&0].keepers, vec![Keeper::Window(4)]);
         a.hand_over(8, None);
         assert_eq!((a.resolve(given), a.resolve(shared), a.resolve(other)), (Some(va), Some(va + 0x40), None));
-        a.release_kept(|k| k == Keeper::Window(4));
+        a.release_kept(|_, k| k == Keeper::Window(4));
         assert_eq!((a.resolve(given), a.resolve(shared)), (None, Some(va + 0x40)));
+    }
+
+    /// What a call under way keeps stays its own when the object or its
+    /// memory is freed meanwhile: no other address gets the steps, the
+    /// address gets a new alias, and the call's end releases the run
+    /// whatever it would hand it to.
+    #[test]
+    fn a_freed_run_goes_with_the_call_that_keeps_it() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_4000u64;
+        let word = a.of_kept(va, Keeper::Call(1)).unwrap();
+        a.keep(word, Keeper::Som);
+        assert_eq!(a.release(va, va + 0x100), vec![word]);
+        assert_eq!(a.resolve(word), Some(va), "the call's still");
+        let again = a.of_kept(va, Keeper::Window(3)).unwrap();
+        assert_ne!(again, word, "the address's next object has its own");
+        a.hand_over(1, Some(Keeper::Window(2)));
+        assert_eq!((a.resolve(word), a.resolve(again), a.made()), (None, Some(va), 1));
+        assert!(a.calls.is_empty());
+        assert_eq!(a.of(va), Some(again));
+    }
+
+    /// Each run a call leaves goes to what still holds its word.
+    #[test]
+    fn a_calls_runs_are_handed_over_one_by_one() {
+        let mut a = Aliases::default();
+        let va = 0x80_0000_5000u64;
+        let (kept, done) = (a.of_kept(va, Keeper::Call(1)).unwrap(), a.of_kept(va + 8, Keeper::Call(1)).unwrap());
+        a.hand_over_each(1, |w| (w == kept).then_some(Keeper::Som));
+        assert_eq!((a.resolve(kept), a.resolve(done)), (Some(va), None));
+        a.let_go(kept + 4, Keeper::Som);
+        assert_eq!(a.resolve(kept), Some(va), "a word into it names a part");
+        a.let_go(kept, Keeper::Som);
+        assert_eq!(a.made(), 0);
     }
 
     /// A freed object's runs for its address go, whoever keeps them;

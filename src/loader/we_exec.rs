@@ -432,7 +432,8 @@ pub(crate) enum CallKeeper {
 /// the help instance's, a help instance's `HELPINIT` the instance's.
 /// The built-in classes' window procedure ([`LOWERED_MPARAM_CALLS`])
 /// keeps them in its window, its first argument. Every other call's are
-/// kept until their memory is freed (`we_alias::Keeper::Memory`).
+/// kept until their memory is freed (`we_alias::Keeper::Memory`), but SOM's and the bus's, which are the
+/// call's own (`we_alias::CallStandIns`).
 pub(crate) const CALL_KEEPERS: &[(&str, &str, CallKeeper)] = &[
     ("HELPMGR", "WinCreateHelpTable", CallKeeper::Arg(0)),
     ("HELPMGR", "WinCreateHelpInstance", CallKeeper::Created),
@@ -1349,6 +1350,13 @@ impl super::Loader {
             .or(pm_call.map(|(_, _, c)| c.result)).or(sub_call.map(|(_, _, c)| c.result))
             .unwrap_or(WeResult::Plain);
         let som_special = api_registry::find(ordinal).filter(|_| route == Route::SomSpecial).map(|e| e.name);
+        // A SOM or bus call's stand-ins are its own (round forty-six):
+        // dropped once its result, which may be one, is given back, or
+        // with the calls into the program it goes on with.
+        let stand_ins = api_registry::find(ordinal)
+            .filter(|e| route == Route::SomSpecial || (route == Route::Registry && aliased(e.module, e.name)))
+            .map(|_| self.call_stand_ins());
+        let keeper = stand_ins.as_ref().map(super::we_alias::CallStandIns::enter);
         let result = match we_call(ordinal) {
             None if som_special.is_some() => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
@@ -1477,6 +1485,7 @@ impl super::Loader {
                 }
             }
         };
+        drop(keeper);
         // WM_SETFOCUS owed for focus changes this call made (round five P1).
         let result = self.send_deferred_focus(vcpu_id, result);
         // Taken whatever the result, so none is left for a later call.
@@ -1485,6 +1494,10 @@ impl super::Loader {
             ApiResult::Normal(v) => {
                 let rax = kept.filter(|&w| w as u32 == v).unwrap_or_else(|| result_kind.rax(self, v));
                 self.we_return_raw(vcpu, vcpu_id, ordinal, rax)
+            }
+            ApiResult::CallChain(mut chain) => {
+                chain.stand_ins = stand_ins;
+                self.we_return(vcpu, vcpu_id, ordinal, ApiResult::CallChain(chain))
             }
             r => self.we_return(vcpu, vcpu_id, ordinal, r),
         }
@@ -1504,6 +1517,8 @@ impl super::Loader {
                                                     || self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack)),
             Some(CallKeeper::Created) => self.with_created_keeper(|| self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
                                                                   |r| match r { ApiResult::Normal(h) => Keeper::Window(*h), _ => Keeper::Memory }),
+            // The call's own (`we_api_call`).
+            None if aliased(entry.module, entry.name) => self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack),
             // Said, not inherited from what runs around it (code review).
             None => with_keeper(Keeper::Memory, || self.we_registry_args(vcpu, vcpu_id, entry, call, registers, stack)),
         }

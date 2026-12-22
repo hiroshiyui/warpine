@@ -638,6 +638,34 @@ pub struct SomRuntime {
 }
 
 impl SomRuntime {
+    /// Whether a table here still holds `word`, a stand-in for a WE
+    /// program's address in the reservation area (`we_alias::Keeper::Som`),
+    /// after the call that gave it: an object, a class's `ClassData`, one
+    /// a class is being built for, the interface repository, the class
+    /// manager, or a `somVaBuf` the program placed. Everything else the
+    /// tables hold is SOMMalloc's, code, or a copy. A new table that keeps
+    /// a pointer the program gave joins this and [`Self::forget_words`].
+    pub(crate) fn keeps(&self, word: u32) -> bool {
+        self.instances.contains(&word) || self.constructing.contains_key(&word)
+            || [self.interface_repository, self.own_repository, self.mgr].contains(&word)
+            || self.va_buffers.values().any(|b| b.header == word)
+            || self.classes.values().any(|c| c.class_data == word)
+    }
+
+    /// The memory `words` name is freed: the tables hold them no longer.
+    /// (A class being built is left to the end of its building.)
+    pub(crate) fn forget_words(&mut self, words: &HashSet<u32>) {
+        for w in words {
+            self.instances.remove(w);
+            self.casts.remove(w);
+            self.freeing.remove(w);
+        }
+        let kept = [&mut self.interface_repository, &mut self.own_repository, &mut self.mgr].into_iter()
+            .chain(self.va_buffers.values_mut().map(|b| &mut b.header))
+            .chain(self.classes.values_mut().map(|c| &mut c.class_data));
+        for w in kept { if words.contains(w) { *w = 0; } }
+    }
+
     /// The registered class a lookup by `name` gives (`somFindClass`,
     /// `somFindClsInFile`, `somClassFromId`): a substitute when
     /// `somSubstituteClass` made one, else the class of that name.
@@ -1892,7 +1920,14 @@ impl Loader {
         if obj == 0 { return None; }
         // An object in the reservation area: a stand-in for all of it, so
         // that an address in it (a data token's) is counted in it.
+        let given = obj;
         let obj = self.alias_span(obj, size);
+        // An object made here before is known by the shorter stand-in: it
+        // is this one now.
+        if obj != given {
+            self.som_forget_object(given);
+            self.som_let_go(given);
+        }
         if zero { self.write_bytes_at(self.som_at(obj), &vec![0u8; size as usize])?; }
         self.set_som_word(obj, mtab)?;
         self.shared.som.lock_or_recover().instances.insert(obj);
@@ -1966,6 +2001,8 @@ impl Loader {
         }
         for b in blocks { self.som_free_mem(b); }
         for &c in classes { self.som_free_done(c); }
+        // Their ClassData, and the objects that died with them.
+        self.som_let_go_all();
     }
 
     /// `somUnregisterClass`: the class is unregistered and its object
@@ -3391,7 +3428,11 @@ impl Loader {
                     (set, _) => ok(set),
                 }
             }
-            3414 => { self.shared.som.lock_or_recover().interface_repository = a[1]; ok(0) }
+            3414 => {
+                let before = std::mem::replace(&mut self.shared.som.lock_or_recover().interface_repository, a[1]);
+                self.som_let_go(before);
+                ok(0)
+            }
             // somLocateClassFile: without an interface repository, the
             // class's name.
             3404 => self.som_ir_dllname(vcpu, a[1], DllNameFor::Locate)
@@ -3448,7 +3489,8 @@ impl Loader {
         let Some(var) = self.som_data_address(SOM_CLASS_MGR_OBJECT) else { return 0 };
         if self.som_word(var) == Some(receiver) {
             let _ = self.set_som_word(var, target);
-            self.shared.som.lock_or_recover().mgr = target;
+            let before = std::mem::replace(&mut self.shared.som.lock_or_recover().mgr, target);
+            self.som_let_go(before);
         }
         0
     }
@@ -3468,7 +3510,9 @@ impl Loader {
     /// The stand-ins of an object in the reservation area go with it
     /// (round thirty-six).
     pub(crate) fn som_free_done(&self, obj: u32) -> u32 {
+        let class_data = self.shared.som.lock_or_recover().classes.get(&obj).map_or(0, |c| c.class_data);
         if self.som_forget_object(obj) {
+            self.som_let_go(class_data);
             self.som_free_mem(obj);
             self.release_object_stand_ins(obj);
         }
@@ -5318,6 +5362,88 @@ mod tests {
         assert_ne!(l.read_at::<u64>(wide(0x1000)), Some(0), "its method table");
         assert_eq!(ok(call(&l, SOM_IS_OBJ, &[obj])), 1);
         assert_eq!(l.som_class_of(obj), Some(big));
+    }
+
+    /// Round forty-six: a SOM call's stand-ins go with the call, but
+    /// those its tables keep, which go when the tables let go of them.
+    #[test]
+    fn a_calls_stand_ins_go_but_what_the_tables_keep() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let area = || {
+            let mut va = 0u64;
+            assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+            va
+        };
+        let made = || l.shared.we_aliases.lock_or_recover().made();
+        let va = area();
+        // As `we_api_call` makes a call: its stand-ins until its end.
+        let during = |f: &dyn Fn() -> u32| { let kept = l.call_stand_ins(); let _k = kept.enter(); f() };
+        let far = |off: u64| l.alias_lower(va + off).expect("a stand-in");
+        let (som_class, som_object) = (root(&l, SOM_CLASS_CLASS_DATA), root(&l, SOM_OBJECT_CLASS_DATA));
+        ok(call(&l, SOM_ENVIRONMENT_NEW, &[]));
+        let small = new_class(&l, som_class, "FarSmall", &[som_object], 16, &[]);
+        let big = new_class(&l, som_class, "FarBigger", &[som_object], 1024, &[]);
+        assert_eq!(during(&|| ok(call(&l, SOM_IS_OBJ, &[far(0x100)]))), 0);
+        assert_eq!(made(), 0, "only asked about");
+        // An object: kept, then known by the longer run a bigger class
+        // needs there, the shorter one gone.
+        let first = during(&|| ok(call(&l, 3329, &[small, far(0x1000)])));
+        assert_eq!((made(), l.alias_address(first)), (1, Some(va + 0x1000)));
+        let obj = during(&|| ok(call(&l, 3329, &[big, far(0x1000)])));
+        assert_eq!((l.alias_address(first), l.alias_address(obj + 0x300)), (None, Some(va + 0x1300)));
+        assert!(!l.shared.som.lock_or_recover().instances.contains(&first), "one object, one word");
+        assert_eq!(during(&|| ok(call(&l, SOM_IS_OBJ, &[far(0x1000)]))), 1, "found again");
+        let one_object = made();
+        // A class's ClassData, let go of with the class.
+        during(&|| { l.shared.som.lock_or_recover().classes.get_mut(&small).unwrap().class_data = far(0x200); 0 });
+        assert_eq!(made(), one_object + 1);
+        l.som_free_classes(&[small]);
+        assert_eq!(made(), one_object);
+        // A somVaBuf the program placed.
+        let vb = during(&|| l.som_va_buf_create(far(0x300), 64));
+        assert_eq!((l.alias_address(vb), made()), (Some(va + 0x300), one_object + 1));
+        during(&|| l.som_va_buf_destroy(far(0x300)));
+        assert_eq!(made(), one_object);
+        // The interface repository, replaced.
+        let mgr = root(&l, SOM_CLASS_MGR_OBJECT);
+        during(&|| ok(call(&l, 3414, &[mgr, far(0x400)])));
+        assert_eq!(made(), one_object + 1);
+        during(&|| ok(call(&l, 3414, &[mgr, 0])));
+        assert_eq!(made(), one_object);
+        // Freed with its memory: no table still has its word, which may
+        // now stand for another address.
+        assert_eq!(l.ext_free_mem(l.ext_offset(va).unwrap()), NO_ERROR);
+        assert_eq!(made(), 0);
+        assert!(!l.shared.som.lock_or_recover().instances.contains(&obj));
+    }
+
+    /// The calls a SOM call makes into the program go on as the call: its
+    /// stand-ins last until the last chain ends, or is left.
+    #[test]
+    fn a_chains_stand_ins_last_as_long_as_it_does() {
+        use super::super::pm_hook::{CallChain, ChainEnd, ChainThen};
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        let kept = l.call_stand_ins();
+        let word = { let _k = kept.enter(); l.alias_lower(va).unwrap() };
+        let mut chain = CallChain::new(0, Vec::new(), false, ChainThen::ReturnRaised(word));
+        chain.stand_ins = Some(kept);
+        // The object freed meanwhile, by a method the chain called: the
+        // word stays the chain's.
+        l.release_object_stand_ins(word);
+        let again = l.alias_lower(va).unwrap();
+        assert_ne!(again, word);
+        assert_eq!(l.finish_chain(&chain), ChainEnd::Return(word));
+        assert_eq!(l.we_raise(word), va, "still there for the result");
+        drop(chain);
+        assert_eq!((l.alias_address(word), l.alias_address(again)), (None, Some(va)));
     }
 
     /// A string the program's `somLocateClassFile` or

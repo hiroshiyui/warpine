@@ -40,6 +40,10 @@
 #include <stdio.h>
 #include <string.h>
 
+/* More than the stand-ins a WE program's process has (65536); a 32-bit
+ * one has none. */
+#define MANY ( sizeof( void * ) == 8 ? 70000 : 1000 )
+
 static int  passed, total;
 static char trail[64];
 
@@ -700,6 +704,33 @@ int main( void )
                     check( "... its method resolved by the token written there",
                            one_built && ( (weigh_proc *)somResolve( one_built, cds->weigh ) )( one_built ) == 77 );
                     if( one_built ) _somFree( one_built );
+                }
+                /* Round forty-six: more addresses inside one block than
+                 * Warpine has stand-ins for (65536): what a call was
+                 * given is let go of when it returns, what SOM keeps
+                 * (the object there, its class data) is not. */
+                {
+                    char *many = 0;
+                    if( DosAllocMem( (PPVOID)&many, MANY * 8, PAG_COMMIT | PAG_READ | PAG_WRITE | where ) == 0 ) {
+                        char **ids = (char **)many;     /* each a somId: the place of a string's pointer */
+                        ULONG  i, same = 0, asked = 0;
+                        for( i = 0; i < MANY; i++ ) ids[i] = (char *)"somInit";
+                        for( i = 0; i < MANY; i += 2 )
+                            if( somCompareIds( (somId)&ids[i], (somId)&ids[i + 1] ) == 1 ) same++;   /* a refused call's code is not 1 */
+                        check( "somCompareIds: every id of a block, each at its address", same == MANY / 2 );
+                        /* No bus is open: the handle is what is wrong,
+                         * never the strings. */
+                        for( i = 0; i < MANY; i += 2 )
+                            if( WrpBusReplyError( 0, 0, (PCSZ)&ids[i], (PCSZ)&ids[i + 1] ) == ERROR_INVALID_HANDLE ) asked++;
+                        check( "WrpBusReplyError: as many addresses", asked == MANY / 2 );
+                        DosFreeMem( many );
+                    } else {
+                        check( "DosAllocMem for many ids", 0 );
+                    }
+                    check( "... and the objects there are what they were",
+                           somIsObj( big ) && _somGetClass( big ) == Big && strcmp( _somGetClassName( big ), "BigFar" ) == 0
+                           && somIsObj( deep ) && _somIsA( deep, Big )
+                           && (char *)somDataResolve( deep, _somGetInstanceToken( Deep ) ) == at_far && at_far[0] == 'x' );
                 }
                 DosFreeMem( far );
             } else {

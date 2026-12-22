@@ -520,6 +520,7 @@ impl Loader {
         // Its buffer is gone; a record that cannot say so is the program's.
         if self.write_at::<u32>(self.som_at(vb), 0).is_none() { log::debug!("  somVaBuf_destroy: the somVaBuf is not writable"); }
         if owned != 0 { self.som_release(vb); }
+        self.som_let_go(vb);
         0
     }
 
