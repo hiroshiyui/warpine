@@ -87,7 +87,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Kernel invariants (ADR-0193 rule 8): debug builds check the memory, semaphore, queue, thread, critical-section and file-handle tables after every DOSCALLS and QUECALLS call (`check_kernel_invariants`; the last three by `try_lock`, as their locks are held across waits); checks across two tables (mutex owners against running threads, the pipe table against the drive manager's reserved numbers) are made only while the calling thread is the process's only one, and at the process's end (ADR-0193 addendum 2026-12-16): a program with several threads is not held to them between its quiet points. The `session_records` fuzz target covers queue requests, thread-directory records, `/proc` stat lines (round three) and the shared semaphore slots (round four: their codec moved into `session_records.rs`), and since round seven the `shmem` arena table, the `queues` table and the `trees` lines (ADR-0112 addendum 2026-12-15).
 - [ ] **Queues between processes** (ADR-0172 addendum)
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
-- [ ] **Signals** (ADR-0035, 0093)
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Profiles**
   - [ ] 🚧 Binary OS/2 INI files.
@@ -141,7 +140,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Frames, input, messages**
 - [ ] **Frames**
   - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
-- [ ] **System and pop-up menus**
 - [ ] **PM errors**
   - [ ] `WM_CREATE`'s rest (round twelve P1 gave `mp2` its `CREATESTRUCT`, a WE program's at 64 bits since round thirteen W3, `WinCreateStdWindow` its client's veto and a dialog template's items of the program's classes their `WM_CREATE`): a notebook page's items get none, as its `WM_INITDLG` is queued, not sent; a template's items get theirs once all of them are made (PM sends each as its item is created, so an item's `WM_CREATE` sees the later ones already there), and `hwndInsertBehind` is `HWND_TOP` for them and for a standard window's client.
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
@@ -157,9 +155,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
 - [ ] **Applications, switch list**
   - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
-  - [ ] Real `.MSG` files.
-- [ ] **Desktop server** (ADR-0052–0057)
-  - [ ] Composited on the CPU (presented with vsync on a real display).
 
 **Graphics**
 - [ ] **GPI**
@@ -241,7 +236,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**
-  - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), once there is a spooler.
+  - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), to the PDF printer (ADR-0202).
   - [ ] Advanced VIO's rest (round eight C9 built the presentation spaces, `avio.rs`): the cursor drawn in an associated window (`VioSetCurType` on a space), the attribute formats past the VGA one, `VioCreateLogFont` / `VioQueryFonts` / `VioQuerySetIds` / `VioDeleteSetId` (VIOCALLS 60, 64, 62, 57), and `WinDefAVioWindowProc`.
 - [ ] **DBCS code pages**
   - [ ] IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available.
@@ -262,11 +257,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Locales: LIBUNI** (ADR first; 2026-12-21): the compatibility chart's *Locales (LIBUNI)* row is 0 of 78 exports. LIBUNI is the locale half of Warp 4's Universal Language Support (UCONV, the conversion half, is built): locale objects and their items (`UniCreateLocaleObject`, `UniQueryLocaleItem`), formatting (`UniStrftime`, numbers, money), comparing and sorting (`UniStrcoll`, `UniStrxfrm`), character types and case (`UniQueryCharType`, `UniTolower`, `UniToupper`), and Unicode string functions. Sources: IBM's *Unicode Programming Reference* (`doc/compat/SOURCES.md` S45) and Open Watcom's `libuls.lib` for the ordinals (S69).
   - [ ] **The ADR:** ICU4X (the Unicode Consortium's Rust ICU, Unicode-3.0, already allowed by `deny.toml`) as the base, not ICU4C: plain Rust in the host process instead of a C++ library through `unsafe`, and its data built in, so every host gives the same answers; which locales are built in (or a data file); how a host locale (`ja_JP.UTF-8`) maps to an OS/2 locale name; what is Warpine's own (`UniStrftime` over CLDR's names, as ICU4X has no `strftime`; currency formatting, incomplete in ICU4X); CLDR's values differing from Warp's own data, marked unverified.
   - [ ] Then in stages, each with a sample and tests at both widths: locale objects and items; formatting; comparing and sorting; character types and case.
-- [ ] **Network tools ported as WE programs** (the maintainer's request, 2026-12-21: real programs as a workload for TCPIP64, ADR-0181; built from source with the SDK, since bitwiseworks' OS/2 builds are 32-bit), each with an integration test on loopback only, so CI cannot skip it:
-  - [ ] **netcat** (OpenBSD's, BSD licence) first: listen and accept, half-closing a connection (`shutdown`), UDP, two WE processes talking to each other.
-  - [ ] **curl** (its MIT-like licence) next: plain HTTP to a server the test starts (name lookup, non-blocking `connect`, `select` / `poll`, IPv4 and IPv6, redirects, timeouts, long transfers); HTTPS only with a TLS library ported too.
-  - [ ] **The C runtime they need**, for both widths and with its own tests: no `fcntl` (nor `fcntl.h`), `signal` / `sigaction`, `gettimeofday` or `getopt` yet (a first look at the headers; a first build gives the full list).
-  - [ ] **nmap** only after its licence (the Nmap Public Source License) is checked against GPL-3.0-or-later (ADR-0175); only its connect scan (`-sT`) can work, raw sockets and packet capture being denied to guests, and its tests would be held to loopback.
 
 ## WE (Warpine Executable), a 64-bit platform with an OS/2-style API
 
@@ -309,9 +299,9 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 
 ## RIIR: Rewrite It in Rust
 
-Evaluated 2026-12-15. The host (`src/`, about 282k lines) is Rust already; what is left in other languages is mostly guest code, which runs under KVM at ring 3 inside Landlock and seccomp, so a rewrite makes Warpine's own programs sturdier and tests the Rust SDK, but adds nothing to the host's safety. Warpine's applications are C by ADR-0148: porting one needs an ADR-0148 addendum first, and `make -C apps` (`we`, `install`, `install-we`) building it with cargo and the custom targets. Step 1 is done (round eight T1, the addendum of 2026-12-16): FIND, SORT and MORE are Rust, built by `apps/common/rust_tool.mk`. Step 2 too (round nine T2, the addendum of 2026-12-17): PING, HOST and HOSTNAME, on `warpine_os2::net` at both widths.
+Evaluated 2026-12-15. The host (`src/`, about 308k lines) is Rust already; what is left in other languages is mostly guest code, which runs under KVM at ring 3 inside Landlock and seccomp, so a rewrite makes Warpine's own programs sturdier and tests the Rust SDK, but adds nothing to the host's safety. Warpine's applications are C by ADR-0148: porting one needs an ADR-0148 addendum first, and `make -C apps` (`we`, `install`, `install-we`) building it with cargo and the custom targets. Step 1 is done (round eight T1, the addendum of 2026-12-16): FIND, SORT and MORE are Rust, built by `apps/common/rust_tool.mk`. Step 2 too (round nine T2, the addendum of 2026-12-17): PING, HOST and HOSTNAME, on `warpine_os2::net` at both widths.
 
-- [ ] **`apps/textedit`** (about 1.1k lines): waits on the Rust PM wrappers (dialogs from a `.res`, menus, the MLE's messages, fonts, profiles; the Rust SDK item above), and would drive them.
+- [ ] **`apps/textedit`** (about 1.2k lines): the Rust PM wrappers it waited for are there (dialogs and menus from a `.res`, the MLE's messages, fonts, profiles, the clipboard's text, the file dialog); it needs the ADR-0148 addendum first, and would show what the wrappers still lack.
 - [ ] **`assets/src/*.py`** (the icon library, the OS/2 icon writer, the packs; about 700 lines), optional: as `gen_*`-style binaries they would use one pinned toolchain and could share the icon format's code with `src/gui`; only if the Python dependency becomes a problem.
 
 Kept in their languages:
