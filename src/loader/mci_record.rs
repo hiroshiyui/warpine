@@ -244,10 +244,11 @@ impl super::Loader {
         use super::vfs::{ExistAction, FileAttribute, NewAction, OpenFlags, OpenMode, SharingMode};
         use std::io::Write;
         let host = {
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
             let flags = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create };
-            let (hf, _) = dm.open_file(os2_path, OpenMode::WriteOnly, SharingMode::DenyReadWrite, flags, FileAttribute::NORMAL)
+            let (hf, _) = super::vfs::open_file(&self.shared.drive_mgr, os2_path, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
+                                                flags, FileAttribute::NORMAL)
                 .map_err(|e| format!("{e:?}"))?;
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
             let host = dm.clone_host_file(hf);
             let _ = dm.close_file(hf);
             host.ok_or_else(|| "not a file".to_string())?

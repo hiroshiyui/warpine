@@ -76,8 +76,7 @@ impl VfsFiles<'_> {
             OpenFor::Replace => (OpenMode::ReadWrite, OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create }),
         };
         let path = self.os2(name);
-        self.shared.drive_mgr.lock_or_recover()
-            .open_file(&path, access, SharingMode::DenyNone, flags, FileAttribute::NORMAL)
+        super::vfs::open_file(&self.shared.drive_mgr, &path, access, SharingMode::DenyNone, flags, FileAttribute::NORMAL)
             .map(|(h, _)| h).map_err(|e| e.0)
     }
 

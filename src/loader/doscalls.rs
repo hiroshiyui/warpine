@@ -228,11 +228,7 @@ impl super::Loader {
         // manager's lock is not held while it waits.
         const FIFO_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
         let (handle, action) = loop {
-            // The result taken first: a guard made in the `match` itself
-            // would be held to its end, the sleep below included (round
-            // three: the debug check waiting on drive_mgr hung behind it).
-            let opened = self.shared.drive_mgr.lock_or_recover().open_file(&name, mode, sharing, flags, FileAttribute::NORMAL);
-            match opened {
+            match super::vfs::open_file(&self.shared.drive_mgr, &name, mode, sharing, flags, FileAttribute::NORMAL) {
                 Ok(r) => break r,
                 Err(e) if e == Os2Error::PIPE_NOT_CONNECTED => {
                     if self.stop_or_restart() { return ERROR_INTERRUPT; }

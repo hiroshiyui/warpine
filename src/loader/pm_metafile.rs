@@ -446,15 +446,15 @@ impl super::Loader {
         if name == 0 { return fail(PMERR_DOSOPEN_FAILURE); }
         let name = self.read_guest_string(name);
         let (handle, target, name) = {
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
             // Resolved once: a write that fails removes the file it made,
             // not one of that name another thread's directory change
             // points to (code review 2026-12-19).
-            let Ok(name) = dm.qualified_name(&name) else { drop(dm); return fail(PMERR_DOSOPEN_FAILURE) };
-            match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyReadWrite, OpenFlags::from_raw(SAVE_OPEN_FLAGS),
-                               FileAttribute::NORMAL) {
-                Ok((h, _)) => { let target = dm.io_target(h); (h, target, name) }
-                Err(e) => { drop(dm); log::debug!("  GpiSaveMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
+            let name = self.shared.drive_mgr.lock_or_recover().qualified_name(&name);
+            let Ok(name) = name else { return fail(PMERR_DOSOPEN_FAILURE) };
+            match super::vfs::open_file(&self.shared.drive_mgr, &name, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
+                                        OpenFlags::from_raw(SAVE_OPEN_FLAGS), FileAttribute::NORMAL) {
+                Ok((h, _)) => { let target = self.shared.drive_mgr.lock_or_recover().io_target(h); (h, target, name) }
+                Err(e) => { log::debug!("  GpiSaveMetaFile: {name}: {e:?}"); return fail(PMERR_DOSOPEN_FAILURE); }
             }
         };
         // Every byte, or the file goes (a short write on a full disk).

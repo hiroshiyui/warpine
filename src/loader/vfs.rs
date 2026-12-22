@@ -621,6 +621,49 @@ pub fn ready_package(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &st
     }
 }
 
+/// Open a file for the program: the drives', or one the user granted a
+/// package, through its portal (ADR-0211 decision 3). The portal answers
+/// after up to 5 seconds, so it is asked with `dm`'s lock let go, and
+/// the process's other threads go on with their files (ADR-0168).
+pub fn open_file(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, mode: OpenMode, sharing: SharingMode,
+                 flags: OpenFlags, attributes: FileAttribute) -> VfsResult<(u32, OpenAction)> {
+    use super::mutex_ext::MutexExt;
+    let opened = dm.lock_or_recover().open_or_ask(os2_path, mode, sharing, flags, attributes);
+    let OpenRefused { error, ask } = match opened {
+        Ok(o) => return Ok(o),
+        Err(refused) => refused,
+    };
+    let Some(ask) = ask else { return Err(error) };
+    let (file, action) = (ask.portal)(&ask.full_name(), mode, flags).map_err(|_| error)?;
+    let handle = dm.lock_or_recover().adopt_portal_file(ask, file, mode, sharing)?;
+    Ok((handle, action))
+}
+
+/// An open the drives refused, and what the process's portal may be asked.
+struct OpenRefused {
+    error: Os2Error,
+    ask: Option<PortalAsk>,
+}
+
+impl From<Os2Error> for OpenRefused {
+    fn from(error: Os2Error) -> Self { OpenRefused { error, ask: None } }
+}
+
+/// The file to ask a portal for, resolved when the program opened it.
+struct PortalAsk {
+    portal: std::sync::Arc<PortalOpen>,
+    backend: std::sync::Arc<dyn VfsBackend>,
+    drive: u8,
+    rel_path: String,
+}
+
+impl PortalAsk {
+    /// The file's fully qualified OS/2 name.
+    fn full_name(&self) -> String {
+        format!("{}:\\{}", (b'A' + self.drive) as char, self.rel_path.trim_matches('/').replace('/', "\\"))
+    }
+}
+
 fn identity_of(meta: &std::fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
@@ -1588,6 +1631,9 @@ impl DriveManager {
 
     /// Open a file and assign an OS/2 handle.
     /// Returns (os2_handle, open_action).
+    ///
+    /// A package's program opens through the function [`open_file`], which
+    /// asks its portal too, with the drive manager's lock let go.
     pub fn open_file(
         &mut self,
         os2_path: &str,
@@ -1596,16 +1642,29 @@ impl DriveManager {
         flags: OpenFlags,
         attributes: FileAttribute,
     ) -> VfsResult<(u32, OpenAction)> {
+        self.open_or_ask(os2_path, mode, sharing, flags, attributes).map_err(|refused| refused.error)
+    }
+
+    /// [`Self::open_file`]; an open the drives refuse that the process's
+    /// portal may grant says what to ask it.
+    fn open_or_ask(
+        &mut self,
+        os2_path: &str,
+        mode: OpenMode,
+        sharing: SharingMode,
+        flags: OpenFlags,
+        attributes: FileAttribute,
+    ) -> Result<(u32, OpenAction), OpenRefused> {
         // Intercept OS/2 device names — they bypass the filesystem
         if let Some(device) = Self::check_device_name(os2_path) {
             log::debug!("Device name '{}' detected in path '{}'", device, os2_path);
             // NUL device: open /dev/null
             if device == "NUL" {
                 // Use HandleManager for device handles (not VFS-backed)
-                return Err(Os2Error::INVALID_PARAMETER); // caller should handle NUL specially
+                return Err(Os2Error::INVALID_PARAMETER.into()); // caller should handle NUL specially
             }
             // Other devices (CON, KBD$, SCREEN$) — not filesystem-backed
-            return Err(Os2Error::INVALID_PARAMETER);
+            return Err(Os2Error::INVALID_PARAMETER.into());
         }
 
         let (drive, rel_path) = self.resolve_path(os2_path)?;
@@ -1619,7 +1678,7 @@ impl DriveManager {
         let exists = |dm: &Self, d: u8, p: &str| dm.slot(d).is_some_and(|b| b.query_path_info(p, 1).is_ok());
         let (drive, rel_path, changes) = match inside {
             Some((wap, inner)) => {
-                if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES); }
+                if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES.into()); }
                 let view = self.package_view(drive, &wap)?;
                 let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
                     || (flags.new_action == NewAction::Create && !exists(self, view, &inner));
@@ -1627,7 +1686,7 @@ impl DriveManager {
                     // No handle uses the view: it is let go (code review,
                     // round six: it stayed pinned until its slot was reused).
                     self.let_go_unused_view(view);
-                    return Err(Os2Error::WRITE_PROTECT);
+                    return Err(Os2Error::WRITE_PROTECT.into());
                 }
                 (view, inner, false)
             }
@@ -1643,37 +1702,44 @@ impl DriveManager {
         // not kept).
         if self.open_handle_count() >= self.max_file_handles {
             self.let_go_unused_view(drive);
-            return Err(Os2Error::TOO_MANY_OPEN_FILES);
+            return Err(Os2Error::TOO_MANY_OPEN_FILES.into());
         }
         let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
-        let opened = backend.open(&rel_path, mode, sharing, flags, attributes);
-        // What the drive refuses or does not show a package's process, its
-        // portal may hold: a file the user granted it (ADR-0211 decision
-        // 3), adopted as the drive's own open file.
-        let opened = match (opened, &self.portal) {
-            (Err(e), Some(portal)) if !in_package_file
-                && [Os2Error::ACCESS_DENIED, Os2Error::PATH_NOT_FOUND, Os2Error::FILE_NOT_FOUND].contains(&e) => {
-                let full = format!("{}:\\{}", (b'A' + drive) as char, rel_path.trim_matches('/').replace('/', "\\"));
-                match portal(&full, mode, flags) {
-                    Ok((file, action)) => backend.adopt_host_file(&rel_path, file, mode, sharing).map(|h| (h, action)),
-                    Err(_) => Err(e),
-                }
-            }
-            (opened, _) => opened,
-        };
-        // A failed open inside a package lets its view go when nothing else
-        // uses it (code review, round six).
-        let (vfs_handle, action) = match opened {
+        let (vfs_handle, action) = match backend.open(&rel_path, mode, sharing, flags, attributes) {
             Ok(o) => o,
-            Err(e) => {
+            Err(error) => {
+                // What the drive refuses or does not show a package's
+                // process, its portal may hold: a file the user granted it
+                // (ADR-0211 decision 3).
+                let ask = self.portal.as_ref()
+                    .filter(|_| !in_package_file
+                        && [Os2Error::ACCESS_DENIED, Os2Error::PATH_NOT_FOUND, Os2Error::FILE_NOT_FOUND].contains(&error))
+                    .map(|portal| PortalAsk { portal: portal.clone(), backend: backend.clone(), drive, rel_path: rel_path.clone() });
+                // A failed open inside a package lets its view go when
+                // nothing else uses it (code review, round six).
                 self.let_go_unused_view(drive);
-                return Err(e);
+                return Err(OpenRefused { error, ask });
             }
         };
+        Ok((self.add_file(drive, vfs_handle, rel_path), action))
+    }
+
+    /// A handle for the backend's open file `vfs_handle`.
+    fn add_file(&mut self, drive: u8, vfs_handle: VfsFileHandle, rel_path: String) -> u32 {
         let os2_handle = self.alloc_handle();
         self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into(), busy: std::sync::Arc::default() });
         self.file_refs.insert((drive, vfs_handle), 1);
-        Ok((os2_handle, action))
+        os2_handle
+    }
+
+    /// Take `file`, which the portal gave for `ask`, as an open file of
+    /// its drive. The lock was let go meanwhile: the drive must still be
+    /// the one asked for, and the process may have used up its handles.
+    fn adopt_portal_file(&mut self, ask: PortalAsk, file: std::fs::File, mode: OpenMode, sharing: SharingMode) -> VfsResult<u32> {
+        if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES); }
+        if !self.slot(ask.drive).is_some_and(|b| std::sync::Arc::ptr_eq(b, &ask.backend)) { return Err(Os2Error::INVALID_DRIVE); }
+        let vfs_handle = ask.backend.adopt_host_file(&ask.rel_path, file, mode, sharing)?;
+        Ok(self.add_file(ask.drive, vfs_handle, ask.rel_path))
     }
 
     /// The file handles the process has open: the standard three and its
@@ -3235,5 +3301,91 @@ mod tests {
         assert_eq!(dm.write_file(d, b"x").unwrap_err(), Os2Error::INVALID_HANDLE);
         assert_eq!(std::fs::read(dir.path().join("f.txt")).unwrap(), b"12345");
         assert_eq!(dm.dup_file(99, None).unwrap_err(), Os2Error::INVALID_HANDLE);
+    }
+
+    /// A drive manager with an empty drive C, whose portal answers after
+    /// `meanwhile` ran with a file of its own.
+    fn with_portal(root: &std::path::Path, granted: std::path::PathBuf,
+                   meanwhile: impl Fn(&crate::loader::mutex_ext::Ordered<DriveManager>) + Send + Sync + 'static)
+        -> std::sync::Arc<crate::loader::mutex_ext::Ordered<DriveManager>> {
+        use crate::loader::mutex_ext::{MutexExt, Ordered};
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(root.to_path_buf()).unwrap()));
+        let dm = std::sync::Arc::new(Ordered::new(dm, crate::loader::LOCK_LEVEL_DRIVE_MGR, "drive_mgr"));
+        let weak = std::sync::Arc::downgrade(&dm);
+        dm.lock_or_recover().set_portal(std::sync::Arc::new(move |path: &str, _, _| {
+            if path != "C:\\DOCS\\GRANTED.TXT" { return Err(Os2Error::ACCESS_DENIED); }
+            meanwhile(&weak.upgrade().expect("the drive manager is in use"));
+            Ok((std::fs::File::open(&granted).unwrap(), OpenAction::Existed))
+        }));
+        dm
+    }
+
+    fn open_through(dm: &crate::loader::mutex_ext::Ordered<DriveManager>, name: &str) -> VfsResult<(u32, OpenAction)> {
+        open_file(dm, name, OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags::from_raw(0x01), FileAttribute::NORMAL)
+    }
+
+    /// Round forty-eight: the portal is asked with the drive manager's lock
+    /// let go: another thread uses the drives until the portal answers.
+    #[test]
+    fn a_portal_is_asked_without_the_drive_managers_lock() {
+        use crate::loader::mutex_ext::MutexExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, granted) = (dir.path().join("c"), dir.path().join("granted.txt"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("own.txt"), b"own").unwrap();
+        std::fs::write(&granted, b"granted").unwrap();
+        let used = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = used.clone();
+        let dm = with_portal(&root, granted, move |dm| std::thread::scope(|s| {
+            // A thread of its own, not waited for longer than it needs: with
+            // the lock held it would never get it.
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let opened = loop {
+                    if let Some(mut dm) = dm.try_lock() {
+                        break dm.open_file("C:\\own.txt", OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags::from_raw(0x01),
+                                           FileAttribute::NORMAL).is_ok();
+                    }
+                    if std::time::Instant::now() > deadline { break false; }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                };
+                let _ = tx.send(opened);
+            });
+            seen.store(rx.recv().unwrap_or(false), std::sync::atomic::Ordering::SeqCst);
+        }));
+        let (h, action) = open_through(&dm, "C:\\DOCS\\GRANTED.TXT").expect("the granted file");
+        assert!(used.load(std::sync::atomic::Ordering::SeqCst), "another thread opened a file meanwhile");
+        assert_eq!(action, OpenAction::Existed);
+        let mut buf = [0u8; 16];
+        let mut dm = dm.lock_or_recover();
+        let n = dm.read_file(h, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"granted");
+        assert!(dm.close_file(h).is_ok());
+    }
+
+    /// Round forty-eight: what changed while the portal answered fails the
+    /// open, and a file the portal refuses fails as the drive said.
+    #[test]
+    fn a_portals_file_joins_only_the_drive_it_was_asked_for() {
+        use crate::loader::mutex_ext::MutexExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, granted) = (dir.path().join("c"), dir.path().join("granted.txt"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&granted, b"granted").unwrap();
+        let other = root.clone();
+        let dm = with_portal(&root, granted.clone(), move |dm| dm.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(other.clone()).unwrap())));
+        let open = dm.lock_or_recover().open_handle_count();
+        assert_eq!(open_through(&dm, "C:\\DOCS\\GRANTED.TXT"), Err(Os2Error::INVALID_DRIVE), "another drive is there now");
+        assert_eq!(open_through(&dm, "C:\\NONE.TXT"), Err(Os2Error::FILE_NOT_FOUND), "the drive's own answer");
+        assert_eq!(dm.lock_or_recover().open_handle_count(), open);
+        let dm = with_portal(&root, granted, |dm| {
+            let mut dm = dm.lock_or_recover();
+            let open = dm.open_handle_count();
+            dm.set_max_file_handles(open).unwrap();
+        });
+        assert_eq!(open_through(&dm, "C:\\DOCS\\GRANTED.TXT"), Err(Os2Error::TOO_MANY_OPEN_FILES));
     }
 }

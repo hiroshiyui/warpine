@@ -1188,18 +1188,19 @@ impl super::Loader {
         // whole with every file call of the process waiting, and a read
         // error left the handle open).
         let host = {
-            let mut dm = self.shared.drive_mgr.lock_or_recover();
             let open_flags = OpenFlags {
                 exist_action: ExistAction::Open,
                 new_action:   NewAction::Fail,
             };
-            let (hf, _) = dm.open_file(
+            let (hf, _) = super::vfs::open_file(
+                &self.shared.drive_mgr,
                 os2_path,
                 OpenMode::ReadOnly,
                 SharingMode::DenyNone,
                 open_flags,
                 FileAttribute::NORMAL,
             ).map_err(|e| format!("{:?}", e))?;
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
             let host = dm.clone_host_file(hf);
             let _ = dm.close_file(hf);
             host.ok_or_else(|| "not a file".to_string())?
