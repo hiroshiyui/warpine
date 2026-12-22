@@ -252,6 +252,45 @@ fn tests_that_build_their_programs_are_in_own_builds() {
     }
 }
 
+const CLOCK_CHANGE_TEST: &str = "samples/clock_change_test/clock_change_test.exe";
+
+/// clock_change_test (ADR-0222): a program that runs while the host's time
+/// zone is changed reports local time in the new one. The change is made as
+/// the program sees it, by another file under `/etc/localtime`, in a mount
+/// namespace of the test's own: the host's zone is never touched. (`TZ`
+/// would not do: the C library looks at the file again only without it.)
+#[test]
+fn a_running_program_follows_the_hosts_time_zone() {
+    if !can_run(CLOCK_CHANGE_TEST) { return; }
+    const ZONES: [&str; 2] = ["/usr/share/zoneinfo/Asia/Tokyo", "/usr/share/zoneinfo/America/New_York"];
+    // Exit 90: the mounts cannot be made here.
+    const SCRIPT: &str = r#"
+        zone=$(readlink -f /etc/localtime) && mount --bind "$1" "$zone" || exit 90
+        "$3" "$4" zone > "$5" &
+        i=0
+        until grep -q "ready 1" "$5" || [ $i -ge 600 ]; do sleep 0.1; i=$((i + 1)); done
+        mount --bind "$2" "$zone" || exit 90
+        wait $!
+    "#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = dir.path().join("log");
+    let out = Command::new("timeout").args(["100", "unshare", "--user", "--map-root-user", "--mount", "sh", "-c", SCRIPT, "sh"])
+        .args(ZONES).arg(warpine()).arg(sample_path(CLOCK_CHANGE_TEST)).arg(&log)
+        .envs(PINNED_ENV.iter().copied()).env_remove("TZ")
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .stdin(Stdio::null()).output().expect("run unshare");
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    if text.is_empty() && !out.status.success() {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no other time zone could be mounted here:\n{err}");
+        eprintln!("skipping: no other time zone can be mounted here: {err}");
+        return;
+    }
+    assert!(text.contains("the time zone is another OK") && text.contains("the local time moved with it OK"), "{text}{err}");
+    assert!(out.status.success(), "{:?}: {text}{err}", out.status);
+}
+
 /// `warpine --licenses` prints Warpine's licence and the notices of the
 /// fonts built into the binary, and needs no KVM (ADR-0076).
 #[test]

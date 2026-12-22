@@ -5049,6 +5049,46 @@ fn gui_the_color_palette_colours_another_programs_window_and_keeps_it() {
             count_in(&shot, 20, 360, 388, PALETTE_APPLIED));
 }
 
+/// clock_change_test (ADR-0222): while the host's clock jumps two hours on,
+/// then four back, `DosSleep`, a semaphore's timeout, `DosStartTimer`,
+/// `WinStartTimer`, `QSV_MS_COUNT` and `DosTmrQueryTime` count the time that
+/// passed, and only the date jumps. The clock is moved for this program
+/// alone, by a preloaded `clock_gettime` (`tests/clock_shim`).
+#[test]
+fn only_the_date_follows_a_jump_of_the_hosts_clock() {
+    if !can_run(CLOCK_CHANGE_TEST) || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (shim, moved) = (dir.path().join("shim.so"), dir.path().join("moved"));
+    let out = Command::new("gcc").args(["-shared", "-fPIC", "-O1", "-Wall", "-Werror", "-o"]).arg(&shim)
+        .arg("tests/clock_shim/clock_shim.c").output().expect("run gcc");
+    assert!(out.status.success(), "gcc:\n{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(&moved, 0i64.to_ne_bytes()).unwrap();
+    // In place: the program has the file mapped.
+    let clock = std::fs::OpenOptions::new().write(true).open(&moved).unwrap();
+    let move_clock = |secs: i64| std::os::unix::fs::FileExt::write_all_at(&clock, &secs.to_ne_bytes(), 0).unwrap();
+    let mut child = Command::new("timeout").arg("60").arg(warpine()).arg(sample_path(CLOCK_CHANGE_TEST))
+        .envs(PINNED_ENV.iter().copied())
+        .env("LD_PRELOAD", &shim).env("CLOCK_SHIM", &moved)
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("start warpine");
+    let mut text = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap())).map_while(Result::ok) {
+        // In the middle of the program's waits of two seconds.
+        let jump = match line.trim() { "ready 1" => Some(7200), "ready 2" => Some(-7200), _ => None };
+        if let Some(secs) = jump {
+            std::thread::sleep(Duration::from_millis(500));
+            move_clock(secs);
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    let status = child.wait().unwrap();
+    assert_eq!(text.matches("the date follows the clock OK").count(), 2, "{text}");
+    assert!(status.success() && !text.contains("FAIL"), "{status:?}:\n{text}");
+}
+
 /// Build `WPSHELL.EXE` with gcc into `dir` and install it as the shell, in
 /// `C:\WARPINE\SHELL` of a home directory of its own there (with a
 /// `C:\Desktop`): the home and the shell's folder.

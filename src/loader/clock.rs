@@ -24,6 +24,11 @@
 //! 1980–2107 ([`pack_fdate_ftime`] clamps to them) and `QSV_TIME_LOW` wraps
 //! in 2106 (`QSV_TIME_HIGH` holds the rest).
 //!
+//! Only the date follows the host's clock and its time zone, changed while
+//! programs run or not (ADR-0222). What counts time — `DosSleep`, timeouts,
+//! timers, `QSV_MS_COUNT`, `DosTmrQueryTime` — is `CLOCK_MONOTONIC`: it does
+//! not jump, and stands still while the machine sleeps.
+//!
 //! Unverified (no source): what OS/2 reports for host file times outside
 //! the `FDATE` range (Warpine clamps), and which years `DosSetDateTime`
 //! accepts beyond the calendar checks (Warpine takes 1980–9999).
@@ -221,6 +226,14 @@ pub const fn days_in_month(year: i32, month: u8) -> u8 {
     }
 }
 
+// SAFETY: the C library's function of this name (POSIX; the `libc` crate has
+// it for other systems only). Safe to call: it takes nothing, locks its own
+// state and reads the environment, which Warpine never changes
+// (`clippy.toml`).
+unsafe extern "C" {
+    safe fn tzset();
+}
+
 /// `secs` since 1970-01-01 00:00 UTC in the host's local time zone, or
 /// `None` when the year does not fit.
 pub fn unix_to_local(secs: i64) -> Option<LocalTime> {
@@ -228,6 +241,10 @@ pub fn unix_to_local(secs: i64) -> Option<LocalTime> {
     // SAFETY: an all-zero `tm` is a valid value (integers and a null
     // `tm_zone` pointer), and localtime_r only writes it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // The host's time zone as it is now: `localtime_r` alone keeps the one
+    // the process first saw (POSIX lets it), so a program would go on in the
+    // old zone after the user changed it. `mktime` looks by itself.
+    tzset();
     // SAFETY: both pointers refer to live locals; localtime_r is the
     // reentrant variant and keeps no reference to them.
     if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
