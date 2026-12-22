@@ -1,6 +1,6 @@
 # ADR-0138: 16-bit code calling 32-bit DLLs
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0220 (16-bit programs are not run; its 16:32 fixups and tile-aligned 16-bit objects stay)
 - **Date:** 2026-12-01
 - **Sources:** the LX format as Warpine reads it (`src/lx.rs`: entry bundles ENTRY16 / CALLGATE / ENTRY32 with their object number; object flags `OBJBIGDEF` 0x2000 and the 16:16 alias flag; fixup source types 2, 3 and 6); OS/2's tiling, `(selector >> 3) << 16` (ADR-0134); ADR-0136 (16-bit DLLs of a program's own, their initialization path). The test DLL is hand-written: no compiler in the toolchain (Open Watcom, GCC, clang) makes a 32-bit DLL with 16-bit entry points, so `samples/ne_lx_test/ne32dll.asm` (Open Watcom's `wasm`, linked by `wlink` as an LX DLL) is the oracle, built from these public format facts
 

@@ -1,6 +1,6 @@
 # ADR-0049: Shared memory across processes: a sealed memfd arena at the top of guest memory, a table in the session directory
 
-- **Status:** Accepted; extends ADR-0020, ADR-0022 and ADR-0032
+- **Status:** Accepted; extends ADR-0020, ADR-0022 and ADR-0032; its 16-bit shared segments removed by ADR-0220
 - **Date:** 2026-11-19
 - **Sources:** `src/loader/shared_arena.rs`, `src/loader/session_threads.rs` (`SessionTables`, the OS/2 process id in records), `src/loader/guest_mem.rs` (`map_shared`), `src/loader/inherit.rs` (`admit_child`), `src/loader/stubs.rs`, `src/loader/doscalls.rs` (`DosFreeMem`); `samples/shmem_test`; IBM *Control Program Programming Reference* (`DosAllocSharedMem`, `DosGetNamedSharedMem`, `DosGetSharedMem`, `DosGiveSharedMem`, `DosFreeMem`), as on EDM/2
 

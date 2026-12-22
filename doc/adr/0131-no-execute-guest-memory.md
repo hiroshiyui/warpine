@@ -1,6 +1,6 @@
 # ADR-0131: No-execute guest memory: PAE paging with EFER.NXE, strict with an opt-out
 
-- **Status:** Accepted; supersedes the page-table format of ADR-0088, ADR-0114 and ADR-0115 (their mappings stay); extends ADR-0113
+- **Status:** Accepted; supersedes the page-table format of ADR-0088, ADR-0114 and ADR-0115 (their mappings stay); extends ADR-0113; no 16-bit programs to exempt since ADR-0220
 - **Date:** 2026-11-26
 - **Sources:** `src/loader/paging.rs`, `src/loader/vmem.rs`, `src/loader/shared_arena.rs`, `src/loader/vcpu.rs`, `src/loader/seh.rs`, `src/loader/kvm_backend.rs`; `samples/nx_test`; Intel SDM vol. 3, 4.4 (PAE paging) and 4.6 (access rights, the XD bit); IBM *Control Program Programming Reference* (`DosAllocMem`, `DosSetMem`: `PAG_EXECUTE`); Open Watcom's `bsexcpt.h` (`XCPT_EXECUTE_ACCESS`)
 

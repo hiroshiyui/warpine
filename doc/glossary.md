@@ -22,7 +22,8 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Landlock** — the Linux security module each Warpine process uses to confine its own file access (ADR-0111).
 - **LIBPATH** — the list of directories searched for DLLs, set in `CONFIG.SYS`.
 - **lx-link** — Warpine's linker: builds LX programs and DLLs from i386 ELF objects made by GCC or clang (ADR-0095).
-- **LX, NE** — the executable formats: LX ("linear executable") for 32-bit OS/2 programs, NE ("new executable") for 16-bit OS/2 1.x ones.
+- **LX, NE** — the executable formats: LX ("linear executable") for 32-bit OS/2 programs, NE ("new executable") for 16-bit OS/2 1.x ones, which Warpine refuses (ADR-0220).
+- **Far16 call** — a 32-bit program's call of a 16-bit API, through a thunk its compiler makes.
 - **Muxwait semaphore** — a semaphore that waits on a list of event or mutex semaphores, for any or all of them.
 - **NX** — no-execute: a processor feature that keeps stacks, heaps and data from running as code; Warpine requires it (ADR-0131).
 - **Ordinal** — the number by which a DLL exports a function; OS/2 programs import most system calls by ordinal (ADR-0123).

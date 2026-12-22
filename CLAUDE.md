@@ -4,7 +4,7 @@ Guidance for AI agents working in this repository.
 
 ## Project
 
-Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX) and 16-bit OS/2 1.x (NE) programs run natively under KVM. GPL-3.0-or-later (ADR-0074).
+Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX) programs run natively under KVM. 16-bit OS/2 1.x (NE) programs and DLLs are refused; the 16-bit calls 32-bit programs make stay (`loader/far16*.rs`, ADR-0220; a further one is added on evidence). GPL-3.0-or-later (ADR-0074).
 - **Goal:** an OS/2-alike API and runtime as the foundation of a Free Software platform — API-compatible, not a clone. Legacy applications are handled case by case; anything needing proprietary IP is skipped, not worked around.
 - **Ordinals** (ADR-0123): public ones always (Open Watcom's import libraries, osFree's SOM list, bitwiseworks libc's TCP/IP 4.0 lists). Where no public source gives them (SOM above 47; SO32DLL / TCP32DLL from 100, ADR-0173), Warpine assigns its own (`# NOTE: Warpine's own ordinal` in the def): programs built with Warpine's tools link by name.
 - **Near-clean-room, blackbox policy:**
@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4135 unit tests (3930 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 492 integration tests
+cargo test                                 # 4067 unit tests (3862 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 482 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -68,9 +68,9 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 ## Architecture in brief
 
-1. **Execution:** `main.rs` parses the executable (`src/lx/`, `src/ne/`); `Loader::load` maps it and applies fixups (`lx_fixup.rs`, `lx_image.rs`, `ne_fixup.rs`, `module_table.rs`; fuzzed as `lx_fixup`, `loader_image`, `loader_runtime`); `Loader::run` sets up TIB / PIB and runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 719 entries) or a sub-dispatcher (VIOCALLS / KBDCALLS / MOUCALLS / PMWIN / PMGPI, 507 ordinals) — 1226 entry points (`--compat`).
+1. **Execution:** `main.rs` parses the executable (`src/lx/`); `Loader::load` maps it and applies fixups (`lx_fixup.rs`, `lx_image.rs`, `module_table.rs`; fuzzed as `lx_fixup`, `loader_image`, `loader_runtime`); `Loader::run` sets up TIB / PIB and runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 719 entries) or a sub-dispatcher (VIOCALLS / KBDCALLS / MOUCALLS / PMWIN / PMGPI, 507 ordinals) — 1226 entry points (`--compat`).
 2. **Threads:** one OS/2 thread = one host thread with its own vCPU.
-   - All threads run paged at ring 3 (`ring.rs`, ADR-0113). 32-bit threads have their own page tables, identity-mapped except the thread-local page (`paging.rs`, ADR-0088), PAE with NX (ADR-0131; mandatory; `WARPINE_NX=off`; 16-bit processes run without it). GDT, IDT, ring-0 window, process tables and the paging arena (≤ 4096 threads, ADR-0115) are supervisor-only, thunks read-only, CR0.WP set. No guest ring 0.
+   - All threads run paged at ring 3 (`ring.rs`, ADR-0113). 32-bit threads have their own page tables, identity-mapped except the thread-local page (`paging.rs`, ADR-0088), PAE with NX (ADR-0131; mandatory; `WARPINE_NX=off`). GDT, IDT, ring-0 window, process tables and the paging arena (≤ 4096 threads, ADR-0115) are supervisor-only, thunks read-only, CR0.WP set. No guest ring 0.
    - Warpine never writes its protected memory through a guest-given address: `guest_write` / `guest_write_bytes` / `guest_slice_mut` refuse it (`guest_mem::protected`); only Warpine's setup uses `system_write` / `system_write_bytes`, as must any new structure there. Guest-named reads (`guest_read*`, guest strings) never read it either; Warpine's own reads use `system_read`. Before an API runs, the stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`), else the process ends as by a fault.
    - The host never walks guest page tables. After an MMIO exit `finish_mmio` completes the access before registers change.
    - OS/2 page states (`vmem.rs`, the states themselves in `page_map.rs`, fuzzed; ADR-0114): reserve, commit, decommit, read-only and guard pages in shared process tables; stacks committed as touched (`allocate_stack`, `grow_stack`); lost access flushes every vCPU's TLB (`flush_tlbs`); free memory is not present (`sync_allocations`).

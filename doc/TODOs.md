@@ -76,7 +76,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Drop 16-bit (NE) programs and DLLs** (ADR-0220, accepted 2026-12-22): refuse them with a clear message; remove their loader, start-up, threads, signals, the calls only they make, and the registration of VIO / KBD / MOU routines; keep, under names of their own, the LDT tiles and the 16-bit calls of 32-bit programs (VIO, KBD, MOU, DOSCALLS 8, 14, 15, 92, 94).
 - [ ] **A SOM class load that cannot be interrupted** (review of round forty-seven): where a program replaces `SOMClassInitFuncName`, the load runs at a chain's end, so its wait for another thread's initialization does not see `DosKillThread` or a signal until that initialization ends.
 - [ ] **`DosQueryFSAttach`'s levels:** it reads the drive from `pszDeviceName` at every level: `FSAIL_DRVNUMBER` (the drive by `ulOrdinal`, 1 for A:) and `FSAIL_DEVNUMBER` (the `ulOrdinal`-th character or pseudo device) are documented in the Control Program Reference but not followed (found 2026-12-21).
 
@@ -241,7 +240,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 - [ ] **REXX** (ADR-0081, 0083–0085)
   - [ ] The macro space (stubs), tokenized images.
-  - [ ] `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits; 16-bit entry points.
+  - [ ] `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits.
   - [ ] System-wide queues and registrations; `RxFuncAdd` of DLL packages.
   - [ ] rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153).
   - [ ] REXXUTIL's `SysGetKey` under RexxStart; `WinSetFileIcon`'s `ICON_RESOURCE` (an icon resource of a module by its handle) and `WinSetFileIconN`; `WinSaveObject` of an object awake in the calling program's own libwps (round seven K7).
@@ -286,7 +285,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
 - [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause). Pinned as regression inputs (2026-12-09: `vendor/setup_ported.sh`, LIBCn 0.1.14's tools and DLLs, LIBCx 0.7.5, GCC 9.2.0's `GCC1.DLL`; `ported_libcn_tools_load`): all 18 tools run to their end (`emxexp` does its work). What is left:
   - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
-  - [ ] LIBCn's `fork` and signals between processes, run end to end with its tools (its `DosFlagProcess` to another process is served since 2026-12-11, `ne_dos_test`'s "flagged" child; `fork` reads pages with `DosQueryMemState`).
+  - [ ] LIBCn's `fork` and signals between processes, run end to end with its tools (its `DosFlagProcess` to another process finds the process and is ignored there, ADR-0220; `fork` reads pages with `DosQueryMemState`).
   - [ ] `DosSysCtl` (DOSCALLS 876), Warpine's own design (ADR-0218, unverified): it answers that the process is not being debugged, the one question LIBCn asks; other functions fail with `ERROR_INVALID_FUNCTION`.
 
 ## RIIR: Rewrite It in Rust

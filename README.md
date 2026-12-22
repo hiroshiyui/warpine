@@ -13,7 +13,7 @@
 
 > ⚠️ **Experimental — not for production use.** A research and hobby project: APIs are incomplete, behaviour may be wrong, and security is not hardened.
 
-Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs on Linux under KVM, as WINE does for Windows. Its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
+Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Windows. 16-bit OS/2 1.x programs are not run ([ADR-0220](doc/adr/0220-dropping-16-bit-programs.md)): use the real OS/2 in a virtual machine. Its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
 - **API-compatible, not a clone:** programs written to the documented OS/2 APIs run; legacy applications are handled case by case.
 - **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.
@@ -130,7 +130,7 @@ _Captured between 2026-12-13 and 2026-12-19._
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1226 API entry points (`warpine --compat`).
+- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1226 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Text mode:** VIO, KBD and MOU in a window, full screen or in the host terminal; a built-in `CMD.EXE` with batch files and REXX.
@@ -185,7 +185,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4135 unit tests and 492 integration tests (these need /dev/kvm)
+cargo test                                  # 4067 unit tests and 482 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
@@ -197,7 +197,7 @@ Open work is in [doc/TODOs.md](doc/TODOs.md); behaviour still to be checked agai
 | Area | Status |
 |---|---|
 | LX loader, KVM, Control Program, VFS, threads, IPC, processes | ✅ |
-| Presentation Manager, text mode, CMD.EXE, REXX, MMPM/2 audio, 16-bit NE programs | ✅ |
+| Presentation Manager, text mode, CMD.EXE, REXX, MMPM/2 audio | ✅ |
 | Application compatibility, SOM and the Workplace Shell, Warpine's own applications | 🔄 In progress |
 | WE (Warpine Executable) | 🔄 In progress |
 

@@ -1,6 +1,6 @@
 # ADR-0136: 16-bit DLLs of a program's own
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0220 (16-bit DLLs are not loaded)
 - **Date:** 2026-12-01
 - **Sources:** the NE format as Warpine already reads it (`src/ne/`, ADR-0134 for the tiles); Open Watcom's 16-bit `bsedos.h` (`DosLoadModule`, `DosGetProcAddr`, `DosFreeModule`); Open Watcom's 16-bit OS/2 DLL startup, `bld/clib/startup/a/cstrto16.asm` (<https://github.com/open-watcom/open-watcom-v2/blob/master/bld/clib/startup/a/cstrto16.asm>: `__DLLstart_` shares the program's start, reading AX and BX) and `bld/clib/startup/c/maino16.c`; the test oracle `samples/ne_dll_test`, built by Open Watcom's `wcc` / `wlink` (`system os2_dll`). No public page describing the registers OS/2 1.x hands a DLL's initialization routine was at hand: those are marked unverified
 

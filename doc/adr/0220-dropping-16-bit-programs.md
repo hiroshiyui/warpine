@@ -1,9 +1,9 @@
 # ADR-0220: Dropping 16-bit programs, keeping the 16-bit calls of 32-bit programs
 
-- **Status:** Accepted (2026-12-22); to be built
+- **Status:** Accepted (2026-12-22); built 2026-12-23
 - **Date:** 2026-12-22
 - **Deciders:** the maintainer, with Claude.
-- **Supersedes,** from the round that builds it: ADR-0136 (16-bit DLLs), ADR-0137 (registered VIO / KBD / MOU subsystems), ADR-0138 (16-bit code calling 32-bit DLLs); the 16-bit programs' parts of ADR-0050 (OS/2 1.x semaphores), ADR-0049 (shared segments), ADR-0113 (ring 3), ADR-0131 (their exemption from NX) and ADR-0219 (their loads)
+- **Supersedes:** ADR-0136 (16-bit DLLs), ADR-0137 (registered VIO / KBD / MOU subsystems), ADR-0138 (16-bit code calling 32-bit DLLs); the 16-bit programs' parts of ADR-0050 (OS/2 1.x semaphores), ADR-0049 (shared segments), ADR-0113 (ring 3), ADR-0131 (their exemption from NX) and ADR-0219 (their loads)
 - **Keeps:** ADR-0040 (information segments), ADR-0134 (LDT tiling, Far16 calls), ADR-0110's exceptions in 16-bit code
 - **Sources:** Open Watcom's 32-bit headers (`bsesub.h`, `bsedos.h`, `pmavio.h`, `bdcalls.h`: which calls are `APIENTRY16`); the fixups of the pinned LIBCn and LIBCx binaries (`vendor/setup_ported.sh`, ADR-0175) and of Warpine's samples.
 
@@ -44,8 +44,8 @@ Keeping it has a price:
 
 ### 3. What a program gets instead
 
-- **Starting an NE program** fails before any of it runs: `DosExecPgm`, `DosStartSession` and `WinStartApp` as for any file that is no program Warpine runs (`ERROR_BAD_EXE_FORMAT`, 193). The command line says that the file is a 16-bit OS/2 1.x program and that Warpine no longer runs those. Only the header's signature is looked at.
-- **Loading an NE DLL** fails with the same error. `wap` refuses to pack an NE program or DLL.
+- **Starting an NE program** fails before any of it runs: `DosExecPgm` with `ERROR_BAD_EXE_FORMAT` (193), `WinStartApp` with `PMERR_INVALID_APPL`. (`DosStartSession` starts nothing: it is a stub.) The command line says that the file is a 16-bit OS/2 1.x program and that Warpine no longer runs those. Only the header's signature is looked at.
+- **Loading an NE DLL** fails with `ERROR_BAD_EXE_FORMAT`. `wap` refuses to pack an NE program or DLL.
 - **A 32-bit program that calls a 16-bit entry point that went** ends with a report that names the call. Returning from it is not safe: a 16-bit Pascal call removes its own arguments, and only a known call says how many.
 - **`DosQueryAppType`** still says that an NE file is a 16-bit program.
 
@@ -78,3 +78,12 @@ In a round of its own, before round forty-eight, so that the kernel rounds no lo
 - Coming back is possible from the tag, but costs more the further the kernel moves on.
 - Warpine's own choices (the errors, the message, the end of a program that calls what went) are unverified (`doc/unverified.md`).
 - ADR-0219's open point on 16-bit DLLs' lifecycle is closed by it.
+
+## As built (2026-12-23)
+
+- **The tag** is `16bit-ne-support-removal`, on the last commit that runs 16-bit programs.
+- **A call that went** ends the program as an unhandled exception does: the report names it ("DOSCALLS.49 is a 16-bit OS/2 call Warpine does not provide"), the exit list runs with `TC_EXCEPTION`, the exit code is 1. Found on the way: an exit routine started from 16-bit code ran with 16-bit segments and faulted, so also after a fault in a Far16 thunk; it starts flat now.
+- **`DosSetSigHandler`** keeps a handler and gives it back, and never calls it; **`DosFlagProcess`** tells whether the process is there. A 32-bit program ignored the flags before, too.
+- **The evidence** for the five Control Program calls: the 16:16 imports of every LX program and DLL in the samples, the applications and the pinned ports. Outside VIO, KBD and MOU the only others were `DOSCALLS.69` and `WDIO` in Open Watcom's `parserv.exe`, which Warpine never provided.
+- **The modules:** `loader/far16.rs`, `far16_signal.rs`, `far16_sub.rs`.
+- **The chart:** 5 of 235 calls of the 16-bit Control Program (141 before), 0 of 70 of the shell (24), and 100 of 110 of VIO, KBD and MOU, unchanged. The whole change took about 10000 lines out of the tree.

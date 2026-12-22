@@ -1,6 +1,6 @@
 # ADR-0113: Running 32-bit guests at ring 3
 
-- **Status:** Accepted, all five steps done: every program runs at ring 3, with no way back (step 5, after v0.0.10)
+- **Status:** Accepted, all five steps done: every program runs at ring 3, with no way back (step 5, after v0.0.10); its 16-bit programs gone with ADR-0220
 - **Date:** 2026-11-21
 - **Sources:**
   - Intel SDM vol. 3: privilege levels and checks (5.5–5.8), stack switching through the TSS on an interrupt from ring 3 (6.12.1, 7.2), the gate DPL check that `INT n`, `INT3` and `INTO` make (6.12.1.1), the 32-bit TSS and its I/O map base (8.2.1), CR0.WP and the U/S page bit (4.6).

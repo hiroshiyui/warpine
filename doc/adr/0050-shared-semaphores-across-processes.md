@@ -1,6 +1,6 @@
 # ADR-0050: Shared semaphores across processes: a host-only memfd of slots, an OFD lock and a futex
 
-- **Status:** Accepted; extends ADR-0035 and ADR-0049
+- **Status:** Accepted; extends ADR-0035 and ADR-0049; its OS/2 1.x semaphores removed by ADR-0220
 - **Date:** 2026-11-19
 - **Sources:** `src/loader/shared_sem.rs`, `src/loader/ipc.rs` (`SemaphoreManager::shared`, `try_mixed_mux`, `check_mux_records`), `src/loader/doscalls.rs` (the `Dos*Sem` calls), `src/loader/session_threads.rs`, `src/loader/inherit.rs`; `samples/shsem_test`; IBM *Control Program Programming Reference* (`DosCreateEventSem`, `DosOpenEventSem`, `DosCreateMutexSem`, `DosRequestMutexSem`, `DosQueryMutexSem`, `DosCreateMuxWaitSem`, `DosOpenMuxWaitSem`, `DosAddMuxWaitSem`), as on EDM/2
 

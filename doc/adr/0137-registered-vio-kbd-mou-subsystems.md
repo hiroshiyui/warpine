@@ -1,6 +1,6 @@
 # ADR-0137: Registered VIO, KBD and MOU subsystems of 16-bit programs
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0220 (the registrations are refused)
 - **Date:** 2026-12-01
 - **Sources:** EDM/2's reference pages <https://www.edm2.com/index.php/VioRegister>, <https://www.edm2.com/index.php/KbdRegister>, <https://www.edm2.com/index.php/MouRegister> and <https://www.edm2.com/index.php/VioGlobalReg> (the frame a replacement routine gets, its return values, the masks, VIO's index numbers, the mouse function codes); Open Watcom's 16-bit `bsesub.h` (prototypes) and `bseerr.h` (`ERROR_VIO_INVALID_MASK` 349, `ERROR_VIO_INVALID_ASCIIZ` 403, `ERROR_VIO_DEREGISTER` 404, `ERROR_KBD_INVALID_ASCIIZ` 408, `ERROR_KBD_INVALID_MASK` 409, `ERROR_KBD_REGISTER` 410, `ERROR_KBD_DEREGISTER` 411, `ERROR_VIO_REGISTER` 426); ADR-0136 (the routines live in 16-bit DLLs)
 

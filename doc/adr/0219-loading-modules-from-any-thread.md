@@ -1,6 +1,6 @@
 # ADR-0219: Loading modules from any thread
 
-- **Status:** Accepted (2026-12-22)
+- **Status:** Accepted (2026-12-22); 16-bit programs' loads removed by ADR-0220
 - **Date:** 2026-12-22
 - **Deciders:** the maintainer (the plan of rounds 47 to 58; that a free unloads imports too), with Claude.
 - **Relates to:** ADR-0026 (call chains), ADR-0059 and ADR-0063 (`_DLL_InitTerm`), ADR-0136 and ADR-0138 (16-bit programs' DLLs), ADR-0198 (WE DLLs), ADR-0207 (exceptions through calls), ADR-0112 (fuzzing)

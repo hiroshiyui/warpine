@@ -128,8 +128,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
+### Removed
+- **16-bit OS/2 1.x (NE) programs and DLLs are no longer run** (ADR-0220): the command line, `DosExecPgm`, `WinStartApp`, `DosLoadModule` and `wap` refuse them, the first with a message that says why. Gone with them are the 16-bit calls only such programs made (files, processes, threads, semaphores, segments, queues, extended attributes, the shell's 1.x calls) and their samples. For those programs, use the real OS/2 in a virtual machine; the git tag `16bit-ne-support-removal` marks the last version that ran them.
+- **32-bit programs keep the 16-bit calls they make:** VIO, KBD and MOU, `DosGetInfoSeg`, `DosSetSigHandler`, `DosFlagProcess`, `DosGetVersion` and `DosGetPID`. A program that calls another one ends with a report that names it.
+- **`VioRegister`, `KbdRegister` and `MouRegister` are refused**: the routine they register is 16-bit code.
+
 ### Fixed
-- **DLLs loaded from several threads** (round forty-seven, ADR-0219), at both widths, through SOM and in 16-bit programs: a thread could get a DLL's handle while another thread was still initializing it, and two threads could load one DLL twice. A load now waits for the other thread's initialization, and fails with it.
+- **An exit list after a program ended in 16-bit code** (a fault in a Far16 thunk): its routines ran with 16-bit segments and faulted.
+- **DLLs loaded from several threads** (round forty-seven, ADR-0219), at both widths and through SOM: a thread could get a DLL's handle while another thread was still initializing it, and two threads could load one DLL twice. A load now waits for the other thread's initialization, and fails with it.
 - **Failed loads leave nothing loaded** (round forty-seven): a DLL whose `_DLL_InitTerm` returned FALSE stayed loaded, so the next `DosLoadModule` succeeded without it being initialized; the imports of a failed load stayed too.
 - **A DLL is no longer unloaded while another one imports it** (round forty-seven). **`DosFreeModule` now also unloads the imports nothing else uses,** and calls their terminations: a program that goes on using such a DLL after the free must load it itself.
 - **Named pipes with buffers in the reservation area** (round forty-two): a message longer than the reader's buffer lost the part already read when the call answered `ERROR_MORE_DATA`; a write of more than 1 MB to a message pipe went as several messages; an interrupted write in pieces to a pipe or a device was made again from its start (it ends short now, with the count of what went). Two reads of one `DosListIO` into one buffer there are made one after the other, not refused.
