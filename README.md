@@ -13,7 +13,7 @@
 
 > ⚠️ **Experimental — not for production use.** A research and hobby project: APIs are incomplete, behaviour may be wrong, and security is not hardened.
 
-Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Windows. 16-bit OS/2 1.x programs are not run ([ADR-0220](doc/adr/0220-dropping-16-bit-programs.md)): use the real OS/2 in a virtual machine. Its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
+Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Windows. Its goal is an **OS/2-alike API and runtime as a foundation for Free Software**:
 - **API-compatible, not a clone:** programs written to the documented OS/2 APIs run; legacy applications are handled case by case.
 - **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.

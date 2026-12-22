@@ -1,6 +1,6 @@
 # Warpine Reference Manual
 
-Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applications (LX format) natively using KVM hardware virtualization, and its own 64-bit programs (*The WE Platform*). 16-bit OS/2 1.x programs (NE format) are not run (ADR-0220).
+Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applications (LX format) natively using KVM hardware virtualization, and its own 64-bit programs (*The WE Platform*).
 
 [![Warpine architecture: the OS/2 program runs inside a KVM virtual machine; its API calls trap to the Warpine host process, which dispatches them to the kernel, text-mode, PM window-manager, GPI and shell layers and draws its frames into shared pixmaps that the session's desktop server process composites on SDL3, with drive C: on a host directory.](architecture/warpine.svg)](architecture/warpine.svg)
 

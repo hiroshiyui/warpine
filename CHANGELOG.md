@@ -129,7 +129,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Removed
-- **16-bit OS/2 1.x (NE) programs and DLLs are no longer run** (ADR-0220): the command line, `DosExecPgm`, `WinStartApp`, `DosLoadModule` and `wap` refuse them, the first with a message that says why. Gone with them are the 16-bit calls only such programs made (files, processes, threads, semaphores, segments, queues, extended attributes, the shell's 1.x calls) and their samples. For those programs, use the real OS/2 in a virtual machine; the git tag `16bit-ne-support-removal` marks the last version that ran them.
+- **16-bit OS/2 1.x (NE) programs and DLLs are no longer run** (ADR-0220): the command line, `DosExecPgm`, `WinStartApp`, `DosLoadModule` and `wap` refuse them, the first with a message that says why. Gone with them are the 16-bit calls only such programs made (files, processes, threads, semaphores, segments, queues, extended attributes, the shell's 1.x calls) and their samples. The git tag `16bit-ne-support-removal` marks the last version that ran them.
 - **32-bit programs keep the 16-bit calls they make:** VIO, KBD and MOU, `DosGetInfoSeg`, `DosSetSigHandler`, `DosFlagProcess`, `DosGetVersion` and `DosGetPID`. A program that calls another one ends with a report that names it.
 - **`VioRegister`, `KbdRegister` and `MouRegister` are refused**: the routine they register is 16-bit code.
 
