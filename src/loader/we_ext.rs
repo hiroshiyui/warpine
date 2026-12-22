@@ -6,7 +6,7 @@
 //! the same KVM slot, which no guest address reaches.
 //!
 //! Its allocator and page states work in 64-bit offsets from the area's
-//! start, its page states in runs (`vmem::Runs`), and its changes in spans
+//! start, its page states in runs (`page_map::Runs`), and its changes in spans
 //! walked 2 MB by 2 MB over those holding frames, so a reservation of
 //! gigabytes costs a few words and a call on it touches only memory in
 //! use. Only a WE program's `DosAllocMem(WRP_OBJ_AREA)` allocates there

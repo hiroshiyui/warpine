@@ -1215,6 +1215,14 @@ impl Loader {
         u32::try_from(v).ok().or_else(|| self.alias_lower(v)).unwrap_or_else(none)
     }
 
+    /// What the program's routine a chain called last returned, as the
+    /// kernel keeps a pointer: a string or an object a WE program has in
+    /// the reservation area is its stand-in (`CallChain::last` has its
+    /// low half, which is another address or none).
+    fn som_last(&self, chain: &CallChain) -> u32 {
+        if self.is_we() && chain.last_wide > u64::from(u32::MAX) { self.som_lower(chain.last_wide) } else { chain.last }
+    }
+
     /// Where the kernel's address `at` is in the program's memory: the
     /// program's own address for a stand-in, `at` itself for any other.
     /// Every access to memory a program may have named goes through it;
@@ -2572,7 +2580,7 @@ impl Loader {
     /// The kernel's own `Repository` was made (the chain's result): keep
     /// it and ask it for the `dllname`.
     pub(crate) fn som_ir_repository_made(&self, chain: &CallChain, id: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
-        let repo = chain.last;
+        let repo = self.som_last(chain);
         if repo != 0 { self.shared.som.lock_or_recover().own_repository = repo; }
         match (repo != 0).then(|| self.som_dllname_chain(chain.tid, repo, id, why)).flatten() {
             Some(c) => super::pm_hook::ChainEnd::Next(c),
@@ -2584,7 +2592,7 @@ impl Loader {
     /// or NULL): free the argument strings and go on.
     pub(crate) fn som_dllname_done(&self, chain: &CallChain, id: u32, block: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
         self.som_free_mem(block);
-        self.som_dllname_found(chain.tid, id, chain.last, why)
+        self.som_dllname_found(chain.tid, id, self.som_last(chain), why)
     }
 
     /// `somInterfaceRepository` loaded the `Repository` class from
@@ -2593,7 +2601,7 @@ impl Loader {
     pub(crate) fn som_ir_class_loaded(&self, chain: &CallChain, block: u32) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         self.som_free_mem(block);
-        let class = chain.last;
+        let class = self.som_last(chain);
         if class == 0 { return ChainEnd::Return(0); }
         let step = CallStep::hook_raised(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], RAISED_FIRST, false);
         ChainEnd::Next(Box::new(CallChain::new(chain.tid, vec![step], false, ChainThen::ReturnLast)))
@@ -2652,7 +2660,7 @@ impl Loader {
         -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let find_in = self.som_resolve(mgr, TOKEN_SOM_FIND_CLS_IN_FILE);
-        let step = CallStep::hook_raised(find_in, vec![mgr, id, major, minor, chain.last], 0b10011, false);
+        let step = CallStep::hook_raised(find_in, vec![mgr, id, major, minor, self.som_last(chain)], 0b10011, false);
         ChainEnd::Next(Box::new(CallChain::new(chain.tid, vec![step], false, ChainThen::ReturnLast)))
     }
 
@@ -2662,7 +2670,7 @@ impl Loader {
         -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
         let Some(name) = self.som_id_name(id) else { return ChainEnd::Return(0) };
-        let func = self.som_name(chain.last).filter(|f| !f.is_empty()).unwrap_or_else(|| SOM_INIT_MODULE.to_string());
+        let func = self.som_name(self.som_last(chain)).filter(|f| !f.is_empty()).unwrap_or_else(|| SOM_INIT_MODULE.to_string());
         match self.som_load_class(chain.tid, id, &name, (major, minor), file, &func) {
             ApiResult::CallChain(c) => ChainEnd::Next(c),
             ApiResult::Normal(v) => ChainEnd::Return(v),
@@ -2704,7 +2712,8 @@ impl Loader {
         if loader == thunk(SOM_DEFAULT_LOAD_MODULE) {
             match self.som_module_steps(&file, Some(func), name, ptrs[0], major, minor) {
                 Ok((hmod, steps, inits, entry)) => {
-                    self.write_out::<u32>(block, hmod);
+                    // The whole word: the block is not zeroed.
+                    if self.is_we() { self.write_out::<u64>(block, u64::from(hmod)); } else { self.write_out::<u32>(block, hmod); }
                     self.start_chain(CallChain::new(vcpu, steps, false,
                         ChainThen::SomClassLoaded { id, block, how: SomLoad::Default { inits, entry }, first, major, minor }))
                 }
@@ -5306,5 +5315,28 @@ mod tests {
         assert_ne!(l.read_at::<u64>(wide(0x1000)), Some(0), "its method table");
         assert_eq!(ok(call(&l, SOM_IS_OBJ, &[obj])), 1);
         assert_eq!(l.som_class_of(obj), Some(big));
+    }
+
+    /// A string the program's `somLocateClassFile` or
+    /// `SOMClassInitFuncName` returns may lie in the reservation area
+    /// (round thirty-seven): the kernel goes on with its stand-in, not
+    /// with the address's low half.
+    #[test]
+    fn a_routines_result_in_the_area_is_followed() {
+        use crate::loader::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        let l = Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        l.write_bytes_at(GuestPtr::wide(va + 0x40), b"LOCATED.DLL\0").unwrap();
+        let mut chain = CallChain::new(0, Vec::new(), false, ChainThen::ReturnLast);
+        chain.returned_wide(va + 0x40, l.we_narrow(va + 0x40), false);
+        assert_eq!(l.som_name(l.som_last(&chain)).as_deref(), Some("LOCATED.DLL"));
+        // One below 4 GB, and none, are as they are.
+        chain.returned_wide(0x9000, 0x9000, false);
+        assert_eq!(l.som_last(&chain), 0x9000);
+        chain.returned_wide(0, 0, false);
+        assert_eq!(l.som_last(&chain), 0);
     }
 }

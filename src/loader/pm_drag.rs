@@ -424,10 +424,10 @@ pub struct DragTable {
     /// The container the last `CN_DRAGOVER` / `CN_DRAGAFTER` went to and
     /// the target emphasis it draws if its owner answers `DOR_DROP`.
     pub cnr_pending: Option<(u32, super::pm_container::TargetEmph)>,
-    /// Whether the drag's message last sent to a window's own procedure
-    /// was a lazy drag's: what its built-in procedure, handed the message
-    /// by a subclass, tells the owner of a drop.
-    forwarded_lazy: bool,
+    /// The window and `DRAGINFO` of the lazy drag's message last sent to a
+    /// window's own procedure, until its drop is told: what its built-in
+    /// procedure, handed the message by a subclass, tells the owner of it.
+    forwarded_lazy: Option<(u32, u32)>,
     run: DragRun,
     /// Host files dropped on a window, waiting for its thread
     /// ([`Loader::host_drop_draginfo`]): OS/2 paths, whether each is a
@@ -1794,7 +1794,13 @@ impl Loader {
         if pfn != 0 {
             // A subclassed container's procedure that hands the message on
             // asks the owner then (`forwarded_drag_message`).
-            self.shared.window_mgr.lock_or_recover().drag.forwarded_lazy = lazy;
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if lazy {
+                wm.drag.forwarded_lazy = Some((target, pdinfo));
+            } else if wm.drag.forwarded_lazy == Some((target, pdinfo)) {
+                wm.drag.forwarded_lazy = None;
+            }
+            drop(wm);
             return Some(CallStep::send(pfn, target, msg, pdinfo, mp2));
         }
         self.drag_owner_step(target, msg, pdinfo, local, lazy)
@@ -1857,7 +1863,8 @@ impl Loader {
     /// or a program sent it. Its owner is asked, as for one that is not
     /// subclassed, and the owner's answer is the message's (round
     /// thirty-seven: a subclassed container took no drop). `None` for
-    /// another window or message.
+    /// another window or message, and for a `DRAGINFO` that is no drag's
+    /// this program knows: its owner is told of none.
     pub(crate) fn forwarded_drag_message(&self, tid: u32, hwnd: u32, msg: u32, pdinfo: u32, mp2: u32) -> Option<ApiResult> {
         let point = |x: u16, y: u16| (i32::from(x as i16), i32::from(y as i16));
         let pos = match msg {
@@ -1867,9 +1874,13 @@ impl Loader {
             DM_DRAGLEAVE => (0, 0),
             _ => return None,
         };
+        if msg != DM_DRAGLEAVE { self.info_items(pdinfo)?; }
         let (origin, lazy) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            (wm.window_origin(hwnd)?, wm.drag.forwarded_lazy)
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let origin = wm.window_origin(hwnd)?;
+            let lazy = wm.drag.forwarded_lazy == Some((hwnd, pdinfo));
+            if lazy && msg == DM_DROP { wm.drag.forwarded_lazy = None; }
+            (origin, lazy)
         };
         let step = self.drag_owner_step(hwnd, msg, pdinfo, (pos.0 - origin.0, pos.1 - origin.1), lazy)?;
         Some(ApiResult::CallChain(Box::new(CallChain::new(tid, vec![step], false, ChainThen::ReturnLast))))
@@ -2706,8 +2717,22 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+        // A drop the program sends itself after a lazy one is a drop.
+        let code_of = |msg: u32, pd: u32| match l.forwarded_drag_message(0, cnr, msg, pd, at) {
+            Some(ApiResult::CallChain(c)) => match &c.steps[0] {
+                CallStep::Guest { args, .. } => Some(args[2] >> 16),
+                other => panic!("{other:?}"),
+            },
+            None => None,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code_of(DM_DROP, pd), Some(CN_DROP));
+        assert_eq!(code_of(DM_DRAGLEAVE, pd), Some(super::super::pm_container::CN_DRAGLEAVE));
         assert!(l.forwarded_drag_message(0, client, DM_DRAGOVER, pd, at).is_none(), "no container");
-        assert!(l.forwarded_drag_message(0, cnr, DM_DROP, 0xFFFF_FFF0, 0).is_none(), "no DRAGINFO to read a point from");
+        // Memory that is no drag's DRAGINFO, readable or not.
+        for (msg, no_info) in [(DM_DROP, 0xFFFF_FFF0), (DM_DROP, 0x9000), (DM_DRAGOVER, 0x9000)] {
+            assert_eq!(code_of(msg, no_info), None, "{msg:#x} {no_info:#x}");
+        }
     }
 
     #[test]

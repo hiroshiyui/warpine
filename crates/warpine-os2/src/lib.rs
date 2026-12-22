@@ -210,7 +210,13 @@ pub mod memory {
     /// Free a block previously returned by [`alloc`].
     ///
     /// Returns `Ok(())` or `Err(rc)` on failure.
-    pub fn free(ptr: *mut u8) -> Result<(), u32> {
+    ///
+    /// # Safety
+    ///
+    /// The block is the caller's own (no [`Region`]'s), and nothing uses
+    /// it afterwards.
+    pub unsafe fn free(ptr: *mut u8) -> Result<(), u32> {
+        // SAFETY: the caller's promise.
         let rc = unsafe { sys::DosFreeMem(ptr.cast()) };
         if rc == 0 { Ok(()) } else { Err(rc) }
     }
@@ -221,8 +227,14 @@ pub mod memory {
     /// `0x04` PAG_EXECUTE, `0x08` PAG_GUARD, `0x10` PAG_COMMIT,
     /// `0x20` PAG_DECOMMIT, `0x400` PAG_DEFAULT. No block of [`alloc`]'s is
     /// 4 GB long, so a longer `size` is `ERROR_INVALID_ADDRESS`.
-    pub fn set_mem(ptr: *mut u8, size: usize, flag: u32) -> Result<(), u32> {
+    ///
+    /// # Safety
+    ///
+    /// The pages are the caller's own (no [`Region`]'s), and nothing uses
+    /// them afterwards in a way the new access does not allow.
+    pub unsafe fn set_mem(ptr: *mut u8, size: usize, flag: u32) -> Result<(), u32> {
         let size = sys::ULONG::try_from(size).map_err(|_| sys::ERROR_INVALID_ADDRESS)?;
+        // SAFETY: the caller's promise.
         let rc = unsafe { sys::DosSetMem(ptr.cast(), size, flag) };
         if rc == 0 { Ok(()) } else { Err(rc) }
     }
@@ -235,7 +247,9 @@ pub mod memory {
     ///
     /// Its bytes are reached only through [`Region::bytes`] and
     /// [`Region::bytes_mut`], which give committed ones alone, and pages
-    /// change only through `&mut self`: no slice outlives its pages.
+    /// change only through `&mut self`: no slice outlives its pages. An
+    /// empty range has bytes (none), but cannot be committed or
+    /// decommitted (`ERROR_INVALID_PARAMETER`).
     #[derive(Debug)]
     pub struct Region {
         base: *mut u8,

@@ -528,7 +528,10 @@ impl super::Loader {
         let Some(cb) = self.guest_read::<u64>(pcb) else { return ERROR_INVALID_PARAMETER };
         // Both places are written, so apart (the size would overwrite
         // the block's address and leave it unnamed).
-        if !self.guest_output_ok(pcb, 8) || ppb.abs_diff(pcb) < 8 { return ERROR_INVALID_PARAMETER; }
+        // A 32-bit program's (a WE program's call: `we_exec.rs`): the
+        // address takes 4 bytes, the size 8, and either may come first.
+        let apart = if ppb < pcb { pcb - ppb >= 4 } else { ppb - pcb >= 8 };
+        if !self.guest_output_ok(pcb, 8) || !apart { return ERROR_INVALID_PARAMETER; }
         let Ok(cb) = u32::try_from(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
         let rc = self.dos_alloc_mem(ppb, cb, flag);
         if rc == NO_ERROR {
@@ -1164,6 +1167,12 @@ mod tests {
         l.guest_write::<u64>(pcb, 0x1000).unwrap();
         assert_eq!(l.wrp_query_mem(pb, pcb, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_free_mem(pb), NO_ERROR);
+        // The places side by side, either first (round thirty-seven: the
+        // address's was taken for 8 bytes); overlapping, refused.
+        for (ppb, rc) in [(pcb - 4, NO_ERROR), (pcb + 8, NO_ERROR), (pcb - 3, ERROR_INVALID_PARAMETER), (pcb, ERROR_INVALID_PARAMETER),
+                          (pcb + 4, ERROR_INVALID_PARAMETER)] {
+            l.guest_write::<u64>(pcb, 0x1000).unwrap();
+            assert_eq!(l.wrp_alloc_mem(ppb, pcb, rw), rc, "{ppb:#x}");
+        }
     }
-
 }

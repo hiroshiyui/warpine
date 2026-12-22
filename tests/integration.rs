@@ -3600,7 +3600,7 @@ fn rust_pm_more_runs_as_lx_and_we() {
         std::fs::write(&script, "1500 key enter\n2200 key ctrl+o\n2800 key f5\n3500 rdrag 300 250 380 250\n15000 quit\n").unwrap();
         let out = run_gui_script_env(&exe, &script, true, &[]);
         assert!(!out.contains("FAIL"), "{target}:\n{out}");
-        assert_eq!(out.matches("rust_pm_more: ok").count(), 71, "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_more: ok").count(), 75, "{target}:\n{out}");
         assert!(out.contains("rust_pm_more: done"), "{target}:\n{out}");
     }
 }
@@ -4356,7 +4356,7 @@ fn gui_we_program_is_called_by_the_users_input() {
         let out = Command::new("make").args(["-s", "-C", "samples/we_input_test"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_input_test.exe");
-        assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 31, WE_INPUT_STEPS);
+        assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 32, WE_INPUT_STEPS);
     }
 }
 
@@ -4447,7 +4447,7 @@ fn we_pm_controls_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_pm_controls.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 24/24"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 26/26"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

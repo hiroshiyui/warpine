@@ -40,7 +40,7 @@ static int sent_wide_ok, high_text_ok;
  * window, one into the reservation area (where the host gives one) and a
  * value that is no address, each kept as given. */
 static ULONG_PTR handles[3];
-static int handles_ok, handle_draws, draw_handle_ok;
+static int handles_ok, handle_draws, draw_handle_ok, combo_ok, posted_handle_ok;
 static MPARAM posted_mp1, posted_mp2;
 /* ADR-0188 addendum 5: whole MPARAMs to another thread's window and
  * through a broadcast within the program. */
@@ -119,6 +119,19 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
                 && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(3), 0) == low
                 && (ULONG_PTR)WinSendMsg(list, LM_QUERYITEMHANDLE, MPFROMSHORT(2), 0) == handles[2];
         }
+        /* A combination box hands a handle on to its list. */
+        {
+            HWND combo = WinCreateWindow(hwnd, WC_COMBOBOX, (PCSZ)"", CBS_SIMPLE, 0, 0, 60, 60,
+                                         hwnd, HWND_BOTTOM, ID_COMBO, NULL, NULL);
+            combo_ok = combo != NULLHANDLE;
+            for (i = 0; i < 3 && combo_ok; i++) {
+                combo_ok = SHORT1FROMMR(WinSendMsg(combo, LM_INSERTITEM, MPFROMSHORT(LIT_END), MPFROMP(items[i]))) == i
+                    && WinSendMsg(combo, LM_SETITEMHANDLE, MPFROMSHORT(i), (MPARAM)handles[i])
+                    && (ULONG_PTR)WinSendMsg(combo, LM_QUERYITEMHANDLE, MPFROMSHORT(i), 0) == handles[i];
+            }
+        }
+        /* Posted: set when the dialog's loop dispatches it, by WM_TIMER. */
+        WinPostMsg(WinWindowFromID(hwnd, ID_LIST), LM_SETITEMHANDLE, MPFROMSHORT(0), (MPARAM)handles[1]);
         WinInvalidateRect(WinWindowFromID(hwnd, ID_OWNER), NULL, FALSE);
         /* Dismissed once the owner-drawn items have been painted. */
         WinStartTimer(WinQueryAnchorBlock(hwnd), hwnd, TIMER_ID, 300);
@@ -156,6 +169,7 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
     case WM_TIMER:
         if (SHORT1FROMMP(mp1) == TIMER_ID) {
             WinStopTimer(WinQueryAnchorBlock(hwnd), hwnd, TIMER_ID);
+            posted_handle_ok = (ULONG_PTR)WinSendDlgItemMsg(hwnd, ID_LIST, LM_QUERYITEMHANDLE, MPFROMSHORT(0), 0) == handles[1];
             WinSendDlgItemMsg(hwnd, DID_OK, BM_CLICK, MPFROMSHORT(TRUE), 0);
             return 0;
         }
@@ -315,6 +329,8 @@ int main(void)
     check("LM_SETITEMHANDLE keeps a pointer past 4 GB, LM_QUERYITEMHANDLE gives it whole", handles_ok);
     check("OWNERITEM.hItem is the item's handle, whole", handle_draws >= 1 && draw_handle_ok == handle_draws);
     check("a subclassed list keeps handles whole, and one that reads as a pool address as set", subclass_ok);
+    check("a combination box's items keep handles whole", combo_ok);
+    check("a posted LM_SETITEMHANDLE sets the handle whole", posted_handle_ok);
     check("BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox", dlg_result == DLG_RESULT);
     check("WM_CLOSE ends the loop, WinDestroyWindow", WinDestroyWindow(frame));
     DosFreeMem(mem);

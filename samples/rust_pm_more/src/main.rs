@@ -325,6 +325,24 @@ fn is_offered_first(info: &drag::Info) -> bool {
 }
 
 /// Entry point, called by `warpine-os2-rt::_start`.
+/// `memory::Region` at this program's width: ordinary memory in a 32-bit
+/// program, the reservation area in a WE one.
+fn region_checks() {
+    use warpine_os2::memory::Region;
+    const PAGE: usize = 4096;
+    let Ok(mut region) = Region::reserve(8 * PAGE - 1) else { return report("memory::Region::reserve", false) };
+    report("memory::Region::reserve, whole pages", region.len() == 8 * PAGE && region.query(0) == Ok((8 * PAGE, false)));
+    let committed = region.commit(PAGE..3 * PAGE);
+    report("memory::Region::commit, two pages of it", committed == Ok(()) && region.query(PAGE) == Ok((2 * PAGE, true)));
+    let wrote = region.bytes_mut(2 * PAGE - 1..2 * PAGE + 1).map(|b| b.copy_from_slice(b"ab"));
+    report("memory::Region::bytes, committed ones only",
+           wrote == Ok(()) && region.bytes(2 * PAGE - 2..2 * PAGE + 1) == Ok(&b"\0ab"[..])
+               && region.bytes(PAGE - 1..PAGE + 1) == Err(sys::ERROR_ACCESS_DENIED)
+               && region.bytes(8 * PAGE..8 * PAGE + 1) == Err(sys::ERROR_INVALID_ADDRESS));
+    report("memory::Region::decommit, one run again",
+           region.decommit(PAGE..3 * PAGE) == Ok(()) && region.query(0) == Ok((8 * PAGE, false)));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn os2_main() -> u32 {
     let Some(anchor) = pm::Anchor::new() else { report("WinInitialize", false); return 1 };
@@ -334,6 +352,7 @@ pub extern "C" fn os2_main() -> u32 {
                                                             sys::FCF_TITLEBAR | sys::FCF_SYSMENU | sys::FCF_SIZEBORDER
                                                                 | sys::FCF_MENU, ID_MAIN)
     else { report("WinCreateStdWindow", false); return 1 };
+    region_checks();
     menu_checks(frame);
     accelerator_checks(&anchor, frame);
     control_checks(client);

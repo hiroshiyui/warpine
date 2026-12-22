@@ -334,6 +334,16 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
+/* The value set's subclass hands everything on: its owner is asked about
+ * a drag as if there were none. */
+static PFNWP old_vs;
+static int vsub_drags;
+static MRESULT EXPENTRY vs_sub(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == DM_DRAGOVER || msg == DM_DROP) vsub_drags++;
+    return old_vs(hwnd, msg, mp1, mp2);
+}
+
 /* The container's subclass, asked to paint its background. */
 static PFNWP old_cnr;
 static MRESULT EXPENTRY cnr_sub(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
@@ -394,6 +404,7 @@ static void report(void)
     check("VN_INITDRAG with its VSDRAGINIT", vinit_calls == 1 && vinit_ok);
     check("VN_DRAGOVER with its VSDRAGINFO", vover_ok);
     check("VN_DROP with its VSDRAGINFO", vdrop_calls == 1 && vdrop_ok && third_result == vs);
+    check("a subclassed value set hands the drag on", vsub_drags >= 2);
     check("CN_ENTER from a double click, its record", enter_calls == 1 && enter_ok);
     check("CN_CONTEXTMENU with the record in mp2", context_calls == 1 && context_ok);
     check("WM_QUERYTRACKINFO with its TRACKINFO", track_calls >= 1 && track_ok);
@@ -446,6 +457,7 @@ static void area_controls(void)
     vd->usColumnCount = 2;
     vs = WinCreateWindow(client, WC_VALUESET, (PCSZ)"", WS_VISIBLE | VS_RGB | VS_BORDER, 10, 150, 170, 60,
                          client, HWND_TOP, ID_VS, vd, NULL);
+    old_vs = WinSubclassWindow(vs, vs_sub);
     WinSendMsg(vs, VM_SETITEM, MPFROM2SHORT(1, 1), MPFROMLONG(0x00C00000));
     check("a value set's VSCDATA in the area",
           vs != NULLHANDLE && LONGFROMMR(WinSendMsg(vs, VM_SETITEM, MPFROM2SHORT(1, 2), MPFROMLONG(0x000000C0)))

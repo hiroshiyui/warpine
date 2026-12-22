@@ -8,3 +8,4 @@
 #define ID_DLG      100
 #define ID_LIST     101
 #define ID_OWNER    102
+#define ID_COMBO    103
