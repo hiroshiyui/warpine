@@ -95,6 +95,15 @@ pub fn desktop_file(e: &Entry) -> String {
     s
 }
 
+/// What a menu entry sets: a text program opens a window even where the
+/// session's standard output is a log file (ADR-0221 decision 5).
+const WINDOW_SETTING: &str = "WARPINE_VIO=window";
+
+/// The command that runs `program` with `warpine` from a menu.
+fn in_a_window(warpine: &str, program: String) -> Vec<String> {
+    vec!["env".into(), WINDOW_SETTING.into(), warpine.into(), program]
+}
+
 /// The shared-mime-info package naming `.WAP` files.
 pub fn mime_xml() -> String {
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -130,7 +139,7 @@ fn package_entry(path: &Path, warpine: &Path) -> Option<(Entry, Option<Vec<u8>>)
         icon: icon.as_ref().map(|_| format!("{PREFIX}{id}")),
         comment: format!("{} {} (an OS/2 program run by Warpine)", one_line(&m.name), one_line(&m.version)),
         name: m.name, id,
-        exec: vec![warpine.display().to_string(), path.display().to_string()],
+        exec: in_a_window(&warpine.display().to_string(), path.display().to_string()),
         terminal: false, mime: Vec::new(),
     };
     Some((entry, icon))
@@ -142,10 +151,10 @@ pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> 
     let library = |name: &str| crate::gui::icon_library::icon(name, ICON_PX).filter(|i| i.size == ICON_PX).map(|i| i.rgba);
     let mut out = vec![
         (Entry { id: "cmd".into(), name: "OS/2 Command Prompt".into(), comment: "Warpine's built-in CMD.EXE".into(),
-                 exec: vec![exe.clone(), "CMD.EXE".into()], icon: Some(format!("{PREFIX}cmd")), terminal: false,
+                 exec: in_a_window(&exe, "CMD.EXE".into()), icon: Some(format!("{PREFIX}cmd")), terminal: false,
                  mime: Vec::new() }, library("utilities-terminal")),
         (Entry { id: "package".into(), name: "Warpine Package".into(), comment: "Run an OS/2 application package".into(),
-                 exec: vec![exe.clone()], icon: Some(format!("{PREFIX}package")), terminal: false,
+                 exec: vec!["env".into(), WINDOW_SETTING.into(), exe.clone()], icon: Some(format!("{PREFIX}package")), terminal: false,
                  mime: vec![PACKAGE_MIME.into()] }, library("package-x-generic")),
     ];
     let shell = drive_c.join("WARPINE/SHELL/WPSHELL.EXE");
@@ -191,7 +200,7 @@ fn program_entries(apps: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)>
         let entry = Entry {
             icon: icon.as_ref().map(|_| format!("{PREFIX}{id}")),
             name: one_line(&stem), comment: "An OS/2 program run by Warpine".into(), id,
-            exec: vec![warpine.display().to_string(), path.display().to_string()],
+            exec: in_a_window(&warpine.display().to_string(), path.display().to_string()),
             terminal: false, mime: Vec::new(),
         };
         (entry, icon)
@@ -310,6 +319,12 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_entry_asks_for_a_window() {
+        use crate::text_screen::{VIO_ENV, VIO_WINDOW};
+        assert_eq!(WINDOW_SETTING, format!("{VIO_ENV}={VIO_WINDOW}"));
+    }
+
+    #[test]
     fn an_entry_keeps_its_name_on_one_line() {
         let e = Entry { id: "pkg-x".into(), name: "Evil\nExec=rm -rf ~".into(), comment: String::new(),
                         exec: vec!["/w".into(), "/a/X.WAP".into()], icon: Some("warpine-pkg-x".into()),
@@ -331,7 +346,7 @@ mod tests {
         let n = install(data.path(), drive_c.path(), Path::new("/opt/warpine")).unwrap();
         assert_eq!(n, 2, "CMD.EXE and the package runner; no shell, no packages");
         let cmd = std::fs::read_to_string(apps.join("warpine-cmd.desktop")).unwrap();
-        assert!(cmd.contains("Exec=\"/opt/warpine\" \"CMD.EXE\"\n"), "{cmd}");
+        assert!(cmd.contains("Exec=\"env\" \"WARPINE_VIO=window\" \"/opt/warpine\" \"CMD.EXE\"\n"), "{cmd}");
         assert!(data.path().join("icons/hicolor/32x32/apps/warpine-cmd.png").is_file());
         assert!(std::fs::read_to_string(data.path().join("mime/packages/warpine-package.xml")).unwrap().contains("*.wap"));
         remove(data.path()).unwrap();
@@ -379,7 +394,7 @@ mod tests {
         if !built { eprintln!("skipping the icon: {} not built", sample.display()); return; }
         let (e, icon) = list.iter().find(|(e, _)| e.id == "exe-HIDPI-HIDPI").expect("the program's entry");
         assert_eq!(e.name, "HIDPI");
-        assert_eq!(e.exec[1], folder.join("HIDPI.EXE").display().to_string());
+        assert_eq!(e.exec[3], folder.join("HIDPI.EXE").display().to_string());
         assert_eq!(e.icon.as_deref(), Some("warpine-exe-HIDPI-HIDPI"));
         let rgba = icon.as_ref().expect("its own icon");
         assert_eq!(rgba.len(), (ICON_PX * ICON_PX * 4) as usize);

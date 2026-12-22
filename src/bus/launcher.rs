@@ -53,7 +53,7 @@ pub const START_WINDOW: Duration = Duration::from_secs(15);
 /// The variables a Warpine parent passes to its child (its command line,
 /// handles, shared memory, links, a package's limits): a provider starts
 /// without them, as a program started from a terminal would.
-pub const PROCESS_ENV: [&str; 23] = {
+pub const PROCESS_ENV: [&str; 24] = {
     use crate::loader::inherit as i;
     [
         i::HANDLES_ENV, i::ARG0_ENV, i::ARGS_ENV, i::ENV_ENV, i::CWD_ENV, i::KBD_LAYOUT_ENV, i::PID_ENV, i::PPID_ENV,
@@ -61,6 +61,7 @@ pub const PROCESS_ENV: [&str; 23] = {
         i::BEGINLIBPATH_ENV, i::ENDLIBPATH_ENV, crate::loader::shared_arena::ARENA_FD_ENV,
         crate::loader::shared_sem::SEM_FD_ENV, crate::loader::exit_report::EXIT_FD_ENV, super::client::LINK_FD_ENV,
         crate::loader::pm_startapp::START_ENV, crate::loader::session_threads::SLOT_ENV, crate::namespace::INSIDE_ENV,
+        crate::text_screen::STREAMS_ENV,
     ]
 };
 
@@ -261,6 +262,8 @@ fn session_command(exe: &Path, session: &Path) -> std::process::Command {
     use std::process::Stdio;
     let mut cmd = std::process::Command::new(exe);
     for var in PROCESS_ENV { cmd.env_remove(var); }
+    // A service has no screen.
+    crate::text_screen::streams_for(&mut cmd);
     cmd.env(crate::loader::npipe::PIPE_DIR_ENV, session)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     cmd

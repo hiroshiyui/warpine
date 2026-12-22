@@ -19,6 +19,7 @@ pub mod settings;
 pub mod permission_store;
 pub mod host_entries;
 pub mod login_session;
+pub mod text_screen;
 
 use std::env;
 use std::sync::Arc;
@@ -599,9 +600,8 @@ fn main() {
     cgroup::enter_session_scope();
 
     // Intercept CMD.EXE / OS2SHELL.EXE directly from the command line.
-    // When stdout is a real terminal and WARPINE_HEADLESS is not set, open an
-    // SDL 640×400 text window just like a normal CLI app.  Otherwise fall back
-    // to terminal/headless mode.
+    // In a window or on its standard streams, as any text program
+    // (`text_screen.rs`, ADR-0221).
     {
         let base = std::path::Path::new(file_path)
             .file_name()
@@ -609,16 +609,12 @@ fn main() {
             .unwrap_or(file_path)
             .to_ascii_uppercase();
         if base == "CMD.EXE" || base == "OS2SHELL.EXE" {
-            use std::io::IsTerminal;
             use std::sync::Arc;
-
-            let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
-                                              std::io::stdout().is_terminal());
 
             let host_args: Vec<String> = remaining_args[1..].iter()
                 .map(|s| s.to_string()).collect();
 
-            if headless {
+            if text_screen::on_streams() {
                 let mut loader = loader::Loader::new();
                 join_thread_session(&loader);
                 confine(&loader, None);
@@ -974,19 +970,21 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
 
 /// Whether a package's program needs its link to the desktop server opened
 /// before its sandbox closes (ADR-0167 amendment): a PM program, and a VIO
-/// program that can show a window on the session's desktop: on a terminal
-/// and window-compatible, in a window or in one Alt+Home opens (round nine
-/// C4; before, only PM programs had it, and a VIO window fell back to a
-/// desktop of its own).
-fn needs_early_desktop(pm: bool, app_type: lx::header::AppType, headless: bool) -> bool {
-    pm || (!headless && app_type != lx::header::AppType::NotWindowCompatible)
+/// program that can show a window on the session's desktop: not on its
+/// streams (`text_screen.rs`) and window-compatible, in a window or in one
+/// Alt+Home opens (round nine C4; before, only PM programs had it, and a VIO
+/// window fell back to a desktop of its own).
+fn needs_early_desktop(pm: bool, app_type: lx::header::AppType, on_streams: bool) -> bool {
+    pm || (!on_streams && app_type != lx::header::AppType::NotWindowCompatible)
 }
 
-/// Whether a VIO program runs headless (host terminal / plain output): when
-/// `WARPINE_HEADLESS` is set, or stdout is not a terminal (a program started
-/// by `DosExecPgm` with its output piped back).
-fn headless_requested(env_set: bool, stdout_is_terminal: bool) -> bool {
-    env_set || !stdout_is_terminal
+/// No display can be opened for a text program's window: say so and end. It
+/// does not go on without a screen by itself, as a program waiting for keys
+/// nobody can give is worse (ADR-0221 decision 5).
+fn no_display(why: &str) -> ! {
+    eprintln!("warpine: no display for the program's window: {why}\n\
+               warpine: to run a text program on its standard input and output, set {}=1", text_screen::HEADLESS_ENV);
+    std::process::exit(1);
 }
 
 /// Run a VIO program on the SDL front end: `start` launches its guest
@@ -1041,7 +1039,10 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::
                         link.set_responder(responder.clone());
                         gui::SdlRenderer::new_remote_parked(&sdl, &shared.audio, link, &mut parked)
                     }
-                    None => gui::SdlRenderer::open(&sdl, &shared.audio, &mut parked),
+                    None => {
+                        if let Err(e) = sdl.video() { no_display(&e.to_string()); }
+                        gui::SdlRenderer::open(&sdl, &shared.audio, &mut parked)
+                    }
                 };
                 renderer.attach_vio_window(&shared, title);
                 if let Some(start) = start.take() { start(); }
@@ -1616,9 +1617,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     }
     if format == ExeFormat::LX && desktop::client::server_wanted()
         && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| {
-            use std::io::IsTerminal;
-            let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(), std::io::stdout().is_terminal());
-            needs_early_desktop(loader.is_pm_app(&lx), lx.header.app_type(), headless)
+            needs_early_desktop(loader.is_pm_app(&lx), lx.header.app_type(), text_screen::on_streams())
         })
         && let Some(services) = loader.shared.npipes.lock_or_recover().services_dir() {
         match desktop::client::DesktopLink::open(&services) {
@@ -1883,20 +1882,16 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         loader::exit_report::report(code as u32);
         std::process::exit(code);
     } else {
-        // CLI app: use SDL text-mode window only when stdout is a real terminal.
-        // When stdout is piped (e.g. spawned as a child by DosExecPgm), fall
-        // back to headless mode automatically — no env var needed.
-        use std::io::IsTerminal;
+        // A text program: in a window, or on its standard streams
+        // (`text_screen.rs`, ADR-0221).
         // A WE program too: its DosWrite / DosRead of the console are the
         // window's (ADR-0180 addendum, part 12); the VIO, KBD and MOU calls
         // are not WE calls yet.
-        let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
-                                          std::io::stdout().is_terminal());
-        if headless {
-            // Headless / terminal mode: run directly (never returns).
+        if text_screen::on_streams() {
+            // Run directly (never returns).
             loader.setup_and_run_cli(&lx_file);
         } else {
-            // A VIO program on a terminal: in a window on the PM desktop or
+            // In a window on the PM desktop or
             // in the separate text window, as the module flags and
             // WARPINE_VIO say; the VCPU runs on a worker thread.
             let path = module.to_string();
@@ -1914,7 +1909,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_about_dangerous, format_of, headless_requested, license_notices, needs_early_desktop, ExeFormat};
+    use super::{asks_about_dangerous, format_of, license_notices, needs_early_desktop, ExeFormat};
 
     /// A package's dangerous grants are asked about at its first process,
     /// and at a program of its own ID the package starter runs afresh
@@ -1949,20 +1944,16 @@ mod tests {
         assert!(text.contains("unscii-8 by viznut"));
     }
 
-    /// WARPINE_HEADLESS forces headless mode even on a terminal; a piped
-    /// stdout is headless anyway.
+    /// A package's program opens its link to the desktop server early when
+    /// it will show a window.
     #[test]
-    fn headless_when_asked_or_without_a_terminal() {
+    fn a_package_that_shows_a_window_opens_its_desktop_link_early() {
         use super::lx::header::AppType;
         assert!(needs_early_desktop(true, AppType::Pm, true), "a PM program, always");
         assert!(needs_early_desktop(false, AppType::WindowCompatible, false), "a VIO window");
         assert!(needs_early_desktop(false, AppType::Unspecified, false), "a VIO window by default");
         assert!(!needs_early_desktop(false, AppType::NotWindowCompatible, false), "full screen only");
         assert!(!needs_early_desktop(false, AppType::WindowCompatible, true), "headless");
-        assert!(!headless_requested(false, true));
-        assert!(headless_requested(true, true));
-        assert!(headless_requested(false, false));
-        assert!(headless_requested(true, false));
     }
 
     /// An executable's format from its first bytes (a host file's, or a

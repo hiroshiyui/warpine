@@ -4443,6 +4443,87 @@ fn text_mode_window_replays_a_gui_script_and_dumps_the_screen() {
     assert!(lit > MIN_TEXT_PELS, "only {lit} light-grey pels: no text on the screen");
 }
 
+/// `warpine` in a drive C and session of its own under `dir`, a GUI script
+/// dumping the desktop to `dir`/screen.ppm; no variable of the test's own
+/// choosing a window or streams.
+fn text_program_env(cmd: &mut Command, dir: &Path) {
+    let session = dir.join("session.script");
+    std::fs::write(&session, format!("2500 dump {}\n2600 quit\n", dir.join("screen.ppm").display())).unwrap();
+    cmd.envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir).env("XDG_RUNTIME_DIR", dir)
+        .env("WARPINE_GUI_SCRIPT", &session)
+        .env_remove("WARPINE_VIO").env_remove("WARPINE_HEADLESS").env_remove("WARPINE_STREAMS")
+        .stdin(Stdio::null()).stderr(Stdio::null());
+}
+
+/// Whether the desktop [`text_program_env`]'s script dumped shows an active
+/// window; `None` when it dumped none.
+fn dumped_a_window(dir: &Path) -> Option<bool> {
+    let shot = parse_ppm(&std::fs::read(dir.join("screen.ppm")).ok()?);
+    Some(title_in_row(&shot, VIO_TITLE_Y) > 300)
+}
+
+/// The host's menu entry of the Command Prompt opens its window without a
+/// terminal, with a log file for its standard output as some desktops give
+/// (ADR-0221; before, it ended at once without one).
+#[test]
+fn a_menu_entry_opens_the_command_prompts_window() {
+    if !kvm_available() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut install = Command::new(warpine());
+    text_program_env(&mut install, dir.path());
+    assert!(install.arg("--install-desktop-entries").stdout(Stdio::null()).status().expect("run warpine").success());
+    let entry = std::fs::read_to_string(dir.path().join("applications/warpine-cmd.desktop")).expect("the entry");
+    // Its quoting is the shell's for these arguments.
+    let exec = entry.lines().find_map(|l| l.strip_prefix("Exec=")).expect("an Exec line");
+    let log = std::fs::File::create(dir.path().join("xsession-errors")).unwrap();
+    let mut run = Command::new("timeout");
+    text_program_env(&mut run, dir.path());
+    let status = run.args(["30", "sh", "-c", exec]).stdout(log).status().expect("run the entry");
+    assert_session_closed(status, exec);
+    assert_eq!(dumped_a_window(dir.path()), Some(true));
+}
+
+/// Where a text program runs (ADR-0221 decisions 4 and 5): a window with
+/// `/dev/null` for its standard output; its streams with a pipe or a regular
+/// file, and with WARPINE_HEADLESS whatever a launcher asked for; without a
+/// display, an error that names the variable.
+#[test]
+fn a_text_program_opens_a_window_unless_it_has_streams() {
+    if !kvm_available() { return; }
+    let run = |stdout: Stdio, env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cmd = Command::new("timeout");
+        text_program_env(&mut cmd, dir.path());
+        cmd.args(["30", warpine(), "CMD.EXE", "/K", "echo hello"]).envs(env.iter().copied()).stdout(stdout).stderr(Stdio::piped());
+        let out = cmd.output().expect("run CMD.EXE");
+        (dumped_a_window(dir.path()), out)
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| assert_eq!(run(Stdio::null(), &[]).0, Some(true), "/dev/null"));
+        s.spawn(|| {
+            let (window, out) = run(Stdio::piped(), &[]);
+            assert_eq!(window, None, "a pipe");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("hello"));
+        });
+        s.spawn(|| {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            assert_eq!(run(file.reopen().unwrap().into(), &[]).0, None, "a file");
+            assert!(std::fs::read_to_string(file.path()).unwrap().contains("hello"));
+        });
+        s.spawn(|| assert_eq!(run(Stdio::null(), &[("WARPINE_HEADLESS", "1"), ("WARPINE_VIO", "window")]).0, None, "headless"));
+        s.spawn(|| {
+            // No compositor there.
+            let (window, out) = run(Stdio::null(), &[("SDL_VIDEODRIVER", "wayland"), ("WAYLAND_DISPLAY", "none"),
+                                                     ("WARPINE_DESKTOP", "local")]);
+            assert_eq!((window, out.status.code()), (None, Some(1)), "no display");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(said.contains("WARPINE_HEADLESS=1"), "{said}");
+        });
+    });
+}
+
 /// By default a window-compatible VIO program runs in a window on the PM
 /// desktop: the dump is the whole desktop, with the active frame's purple
 /// title bar and the shell's text in it.

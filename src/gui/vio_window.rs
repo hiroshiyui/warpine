@@ -91,7 +91,7 @@ use super::vio_view::{follow_cursor, mark_key, paste_keys, rect_text, BarHit, Ce
 
 /// Environment variable choosing how a VIO program is shown:
 /// `window` (the default) or `fullscreen`.
-pub const VIO_ENV: &str = "WARPINE_VIO";
+pub use crate::text_screen::VIO_ENV;
 
 /// The title CMD's `START "title"` gives a session's window (round eight
 /// C1): its own variable, dropped for the session's children.

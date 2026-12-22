@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Whether a text program (one that uses VIO, KBD and MOU, or only its
+//! standard streams) opens a window on the PM desktop or runs on its
+//! standard input and output, without a screen (ADR-0221).
+//!
+//! A window is the default. A program runs on its streams when:
+//! - the user asks for it ([`HEADLESS_ENV`]), which wins over the rest;
+//! - its parent gave it streams ([`streams_for`]): a child of `DosExecPgm`
+//!   or CMD.EXE, whose output its parent shows, and what has no screen at
+//!   all, a detached program or a service of the bus;
+//! - its standard output is a pipe or a regular file, unless the launcher
+//!   asked for a window ([`VIO_ENV`]; [`window_for`]).
+
+use std::process::Command;
+
+/// Set by the user: text programs run on their standard streams.
+pub const HEADLESS_ENV: &str = "WARPINE_HEADLESS";
+/// `window`: the text program opens a window, whatever its standard output
+/// is (menu entries, `START`, `WinStartApp`, the Shell).
+pub const VIO_ENV: &str = "WARPINE_VIO";
+/// [`VIO_ENV`]'s one value.
+pub const VIO_WINDOW: &str = "window";
+/// Set by a Warpine parent for a child it gave streams.
+pub const STREAMS_ENV: &str = "WARPINE_STREAMS";
+
+/// Whether this process's text program runs on its standard streams.
+pub fn on_streams() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some();
+    let window = std::env::var_os(VIO_ENV).is_some_and(|v| v.eq_ignore_ascii_case(VIO_WINDOW));
+    wants_streams(set(HEADLESS_ENV), set(STREAMS_ENV), window, stdout_is_a_stream())
+}
+
+/// [`on_streams`]'s rule: `headless` the user's word, `by_parent` the
+/// parent's, `window` a launcher's, `stream` standard output's kind.
+fn wants_streams(headless: bool, by_parent: bool, window: bool, stream: bool) -> bool {
+    headless || by_parent || (stream && !window)
+}
+
+/// Whether standard output is a pipe or a regular file. A terminal,
+/// `/dev/null`, a socket (a desktop session's journal) and a closed one are
+/// not.
+fn stdout_is_a_stream() -> bool {
+    use std::os::fd::AsFd;
+    std::io::stdout().as_fd().try_clone_to_owned().is_ok_and(|fd| is_a_stream(&std::fs::File::from(fd)))
+}
+
+/// Whether `file` is a pipe or a regular file.
+fn is_a_stream(file: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    file.metadata().is_ok_and(|m| m.file_type().is_file() || m.file_type().is_fifo())
+}
+
+/// `cmd` starts a child on the streams it is given.
+pub fn streams_for(cmd: &mut Command) {
+    cmd.env(STREAMS_ENV, "1").env_remove(VIO_ENV);
+}
+
+/// `cmd` starts a program of its own session: a text one opens a window.
+pub fn window_for(cmd: &mut Command) {
+    cmd.env(VIO_ENV, VIO_WINDOW).env_remove(STREAMS_ENV);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_opens_unless_something_says_streams() {
+        for (headless, by_parent, window, stream, streams) in [
+            (false, false, false, false, false),
+            (false, false, false, true, true),
+            // A launcher whose output is a log file.
+            (false, false, true, true, false),
+            (false, false, true, false, false),
+            // A child's streams, whatever they are: a detached one's is
+            // /dev/null.
+            (false, true, false, false, true),
+            (false, true, false, true, true),
+            // The user's word wins.
+            (true, false, true, false, true),
+            (true, false, false, false, true),
+        ] {
+            assert_eq!(wants_streams(headless, by_parent, window, stream), streams,
+                       "headless {headless}, by_parent {by_parent}, window {window}, stream {stream}");
+        }
+    }
+
+    #[test]
+    fn pipes_and_files_are_streams_and_the_null_device_and_sockets_are_not() {
+        use std::fs::File;
+        use std::os::fd::OwnedFd;
+        assert!(is_a_stream(&tempfile::tempfile().unwrap()));
+        let (_read, write) = std::io::pipe().unwrap();
+        assert!(is_a_stream(&File::from(OwnedFd::from(write))));
+        assert!(!is_a_stream(&File::options().write(true).open("/dev/null").unwrap()));
+        let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(!is_a_stream(&File::from(OwnedFd::from(socket))));
+    }
+
+    /// Each start sets one of the two and drops the other: a program
+    /// started from a menu passes no window on to its children, nor a
+    /// child its streams to what it starts in a session of its own.
+    #[test]
+    fn a_start_drops_what_its_parent_was_told() {
+        let set = |cmd: &Command| {
+            let of = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).expect("set or dropped").1.is_some();
+            (of(STREAMS_ENV), of(VIO_ENV))
+        };
+        let mut cmd = Command::new("true");
+        streams_for(&mut cmd);
+        assert_eq!(set(&cmd), (true, false));
+        window_for(&mut cmd);
+        assert_eq!(set(&cmd), (false, true));
+    }
+}

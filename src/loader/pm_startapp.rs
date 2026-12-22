@@ -474,11 +474,10 @@ impl super::Loader {
             Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
             None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
         }
-        match category {
-            PROG_FULLSCREEN => { cmd.env(crate::gui::vio_window::VIO_ENV, "fullscreen"); }
-            PROG_WINDOWABLEVIO => { cmd.env(crate::gui::vio_window::VIO_ENV, "window"); }
-            _ => {}
-        }
+        // A text program opens a window, whatever this process's own
+        // standard output is.
+        crate::text_screen::window_for(&mut cmd);
+        if category == PROG_FULLSCREEN { cmd.env(crate::text_screen::VIO_ENV, "fullscreen"); }
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
         cmd.stdin(Stdio::null());
         // A session of its own: its own host process group, so its own

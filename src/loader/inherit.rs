@@ -341,6 +341,9 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     cmd.env_remove(PACKAGE_IDENTITY_ENV);
     // A START title names that session alone (set again by `cmd_start`).
     cmd.env_remove(crate::gui::vio_window::SESSION_TITLE_ENV);
+    // It runs on the streams it is given; what starts a session of its own
+    // (`START`, `WinStartApp`) says so after this.
+    crate::text_screen::streams_for(cmd);
     // The folders a package's process holds from its guest, for each
     // descendant (one that inherited the variable passes it on unchanged).
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
