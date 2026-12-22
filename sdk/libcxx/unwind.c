@@ -23,7 +23,9 @@
  * thread's chain at fs:[0], in records on the stack. Before control moves
  * to a landing pad, the records of the frames being left (below its stack
  * pointer) are unwound with DosUnwindException: their handlers are called
- * with EH_UNWINDING and leave the chain, as on OS/2 (ADR-0110).
+ * with EH_UNWINDING and leave the chain, as on OS/2 (ADR-0110). A record
+ * off the stack does not say whose it is: it leaves with an older one that
+ * does, and stays when there is none.
  *
  * Warpine calls an exception handler with the return address
  * XCPT_RET_TRAP (os2/warpine.h). The unwinder steps from such a handler
@@ -705,6 +707,20 @@ static uw_t exception_chain(void)
 }
 #endif
 
+/* The thread's stack, from its TIB: `at` lies on it. */
+static int on_stack(uw_t at)
+{
+    uw_t low, limit;
+#if defined(__x86_64__)
+    __asm__ volatile("movq %%fs:8, %0" : "=r"(low));
+    __asm__ volatile("movq %%fs:16, %0" : "=r"(limit));
+#else
+    __asm__ volatile("movl %%fs:4, %0" : "=r"(low));
+    __asm__ volatile("movl %%fs:8, %0" : "=r"(limit));
+#endif
+    return at >= low && at < limit;
+}
+
 static __attribute__((noreturn)) void install(struct _Unwind_Context *ctx)
 {
     uw_t reg[DWARF_REGS];
@@ -713,10 +729,17 @@ static __attribute__((noreturn)) void install(struct _Unwind_Context *ctx)
     reg[REG_ESP] += ctx->args_size;
     /* OS/2 handlers registered in the frames being left (their records lie
      * below the landing pad's stack) are unwound: called with EH_UNWINDING,
-     * then off the chain. The first record that stays is the target. */
+     * then off the chain. The record before the oldest of them is the
+     * target: one off the stack between them was registered since, so it
+     * goes too (round forty-one: the walk ended at it, and the records of
+     * dead frames below it stayed in the chain). */
     uw_t stay = exception_chain();
-    for (int n = 0; stay != ~(uw_t)0 && stay != 0 && stay < reg[REG_ESP] && n < 256; n++) {
-        stay = (uw_t)((const EXCEPTIONREGISTRATIONRECORD *)stay)->prev_structure;
+    uw_t at = stay;
+    for (int n = 0; at != ~(uw_t)0 && at != 0 && n < 256; n++) {
+        int local = on_stack(at);
+        if (local && at >= reg[REG_ESP]) break;
+        at = (uw_t)((const EXCEPTIONREGISTRATIONRECORD *)at)->prev_structure;
+        if (local) stay = at;
     }
     if (stay != exception_chain()) {
         DosUnwindException((PEXCEPTIONREGISTRATIONRECORD)(uintptr_t)stay, NULL, NULL);

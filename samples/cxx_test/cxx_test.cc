@@ -31,6 +31,7 @@
  * OS/2 handlers' 64-bit records, and with cxxwe.dll, the same DLL as a
  * WE DLL whose unwind tables its runtime registers (round seven W4).
  */
+#define INCL_DOSMEMMGR
 #define INCL_DOS
 #define INCL_DOSEXCEPTIONS
 #include <os2.h>
@@ -155,6 +156,21 @@ __attribute__((noinline)) static void throw_past_os2_handler()
     rec.ExceptionHandler = os2_handler;
     DosSetExceptionHandler(&rec);
     throw std::logic_error("past an OS/2 handler");
+}
+
+// A record off the stack, registered above one on it (round forty-one).
+// The unwinder must tell both kinds: one above the stack and one below it.
+static EXCEPTIONREGISTRATIONRECORD far_record;
+static PEXCEPTIONREGISTRATIONRECORD high_record;
+__attribute__((noinline)) static void throw_past_a_record_off_the_stack()
+{
+    EXCEPTIONREGISTRATIONRECORD rec;
+    std::memset(&rec, 0, sizeof rec);
+    rec.ExceptionHandler = os2_handler;
+    DosSetExceptionHandler(&rec);
+    high_record->ExceptionHandler = os2_handler;
+    DosSetExceptionHandler(high_record);
+    throw std::logic_error("past a record off the stack");
 }
 
 // ── A trap made a C++ exception (ADR-0110) ─────────────────────────────
@@ -402,6 +418,30 @@ int main(int argc, char **argv)
     }
     check("... whose registration left the chain", chain_head() == head_before);
     check("... after its handler was called with EH_UNWINDING", os2_unwound == 1);
+    os2_unwound = 0;
+    bool far_caught = false;
+    PVOID high = nullptr;
+    check("memory above the stack", DosAllocMem(&high, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) == 0
+          && (ULONG_PTR)high > (ULONG_PTR)&high);
+    high_record = static_cast<PEXCEPTIONREGISTRATIONRECORD>(high);
+    try {
+        throw_past_a_record_off_the_stack();
+    } catch (const std::logic_error &) {
+        far_caught = true;
+    }
+    check("a record off the stack leaves with an older one of a frame left",
+          far_caught && os2_unwound == 2 && chain_head() == head_before);
+    DosFreeMem(high);
+    // One with no such record below it stays: whose it is nothing says.
+    os2_unwound = 0;
+    far_record.ExceptionHandler = os2_handler;
+    DosSetExceptionHandler(&far_record);
+    try {
+        throw std::logic_error("under a record off the stack");
+    } catch (const std::logic_error &) {
+        check("... and stays without one", os2_unwound == 0 && chain_head() == (ULONG_PTR)&far_record);
+    }
+    DosUnsetExceptionHandler(&far_record);
 
     for (int round = 1; round <= 3; round++) {
         ULONG_PTR trap_head = chain_head();

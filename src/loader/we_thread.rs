@@ -190,17 +190,25 @@ impl super::Loader {
         }
     }
 
+    /// The 64-bit TIB (its 32-bit one at `tib`) and PIB of a thread that
+    /// starts: no registration record in its chain yet. Later writes leave
+    /// the chain's head alone, which is the program's (round forty-one:
+    /// each `DosGetInfoBlocks` forgot the thread's handlers).
+    #[must_use]
+    pub(crate) fn start_we_info_blocks(&self, tib: u32) -> bool {
+        tib.checked_add(WE_TIB_OFFSET + we_tib::PEXCHAIN).is_some_and(|at| self.guest_write::<u64>(at, 0).is_some())
+            && self.write_we_info_blocks(tib).is_some()
+    }
+
     /// Write a WE thread's 64-bit TIB and the process's 64-bit PIB from the
     /// 32-bit ones (the thread's TIB at `tib`): where they are, or None when
     /// they cannot be written.
-    pub(crate) fn write_we_info_blocks(&self, tib: u32) -> Option<(u32, u32)> {
+    fn write_we_info_blocks(&self, tib: u32) -> Option<(u32, u32)> {
         let read = |at: u32| self.guest_read::<u32>(at).unwrap_or(0);
         let we_tib = tib.checked_add(WE_TIB_OFFSET)?;
         let we_pib = PIB_BASE + WE_PIB_OFFSET;
         let wide = |at: u32, v: u32| self.guest_write::<u64>(at, u64::from(v));
         let narrow = |at: u32, v: u32| self.guest_write::<u32>(at, v);
-        // No registration records in WE (ADR-0109 addendum): its place, NULL.
-        wide(we_tib + we_tib::PEXCHAIN, 0)?;
         wide(we_tib + we_tib::PSTACK, read(tib + TIB32_PSTACK))?;
         wide(we_tib + we_tib::PSTACKLIMIT, read(tib + TIB32_PSTACKLIMIT))?;
         wide(we_tib + we_tib::PTIB2, read(tib + TIB_PTIB2_OFFSET))?;
@@ -307,7 +315,7 @@ impl super::Loader {
             std::process::exit(1);
         };
         self.setup_vcpu_segments_64bit(&mut *vcpu, u64::from(TIB_BASE), cr3);
-        if self.write_we_info_blocks(TIB_BASE).is_none() {
+        if !self.start_we_info_blocks(TIB_BASE) {
             tracing::error!("the 64-bit TIB and PIB cannot be written: the program cannot start");
             std::process::exit(1);
         }
@@ -407,6 +415,13 @@ mod tests {
         assert_eq!(l.we_get_info_blocks(u64::from(places), 0), NO_ERROR);
         assert_eq!(l.guest_read::<u64>(places), Some(u64::from(tib)), "the upper half cleared");
         assert_eq!(l.we_get_info_blocks(1 << 32, 0), ERROR_INVALID_PARAMETER);
+        // The thread's handlers stay in their chain; a thread that starts
+        // has none, whoever had its TIB before.
+        assert_eq!(l.we_set_exception_handler(0, 0x0007_0000), NO_ERROR);
+        assert_eq!(l.we_get_info_blocks(u64::from(places), 0), NO_ERROR);
+        assert_eq!(l.guest_read::<u64>(tib + we_tib::PEXCHAIN), Some(0x0007_0000));
+        assert!(l.start_we_info_blocks(TIB_BASE));
+        assert_eq!(l.guest_read::<u64>(tib + we_tib::PEXCHAIN), Some(0));
         // The 64-bit blocks fit before what follows the 32-bit ones.
         const { assert!(WE_TIB_OFFSET + we_tib::ORDINAL + 4 <= 0x100 && WE_PIB_OFFSET >= 0x1C) };
     }

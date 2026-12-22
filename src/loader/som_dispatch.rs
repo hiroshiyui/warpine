@@ -296,7 +296,13 @@ impl Loader {
         // A WE program's arguments from its System V va_list (ADR-0189).
         let words = if self.is_we() {
             let mut va = SysVArgs::new(self, args)?;
-            (0..argc).map(|_| va.next_word()).collect()
+            // A value too wide is not cut here either (round forty-one).
+            let cut = |k: u32, v: u64| if super::we_exec::saturated(entry.module, entry.name, k as usize) {
+                u32::try_from(v).unwrap_or(u32::MAX)
+            } else {
+                self.som_lower(v)
+            };
+            (0..argc).map(|k| cut(k, va.next_gp())).collect()
         } else {
             let bytes = self.guest_read_buffer(args, 4 * argc as usize)?;
             bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()

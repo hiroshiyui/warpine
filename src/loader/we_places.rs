@@ -208,8 +208,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosListIO", values: &[(0, Lit(LISTIO_ORDERED))], sizes: &[(2, 56)], ..H },
     Hint { name: "DosListIOL", values: &[(0, Lit(LISTIO_ORDERED))], sizes: &[(2, 60)], ..H },
     Hint { name: "DosLoadModule", values: &[(1, Lit(32))], strings: &[(2, "NOSUCHDL")], sizes: &[(0, 32)], ..H },
-    Hint { name: "DosSetExceptionHandler", skip: Some("its record is on the thread's stack"), ..H },
-    Hint { name: "DosUnsetExceptionHandler", skip: Some("its record is on the thread's stack"), ..H },
+    Hint { name: "DosSetExceptionHandler", skip: Some("it links the thread's chain: we_xcpt_test has records in the area"), ..H },
+    Hint { name: "DosUnsetExceptionHandler", skip: Some("it links the thread's chain: we_xcpt_test has records in the area"), ..H },
     Hint { name: "DosUnwindException", skip: Some("it unwinds the thread's stack"), ..H },
     // Stubs: they answer alike whatever they are given.
     Hint { name: "DosDevIOCtl", sizes: &[(3, 16), (6, 16)], ..H },

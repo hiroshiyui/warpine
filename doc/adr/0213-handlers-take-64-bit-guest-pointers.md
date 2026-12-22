@@ -832,6 +832,13 @@ And it wrote down what only these addenda said: what is stricter in the area tha
 - **An exception's registration record may lie in the reservation area.** This supersedes round twenty's choice. The API asks for a record on the stack, but Warpine never held a program to that below 4 GB or in the window, at either width, so only the area refused one.
 - **`doc/unverified.md`**: entries that still described the first WE stages (parameters and `MPARAM`s of 32 bits, no exception handlers, memory past 4 GB for six calls) say what is so now.
 
-**Measures.** `REACH_COUNTS`: `Values` 329 (327), `Whole` 672 (674), as `SOMMalloc` and `SOMCalloc` have no pointer. `c_som_test` has 73 checks (66), `we_xcpt_test` 27 (22).
+**Measures.** `REACH_COUNTS`: `Values` 330 (327), `Whole` 671 (674), as `SOMMalloc`, `SOMCalloc` and `SOMDeleteModule` have no pointer. `c_som_test` has 76 checks (66), `we_xcpt_test` 28 (22), `cxx_test` 50 as a WE program (47).
 
-**Warpine's choices (unverified):** `SOMERROR_OutOfMemory` for a size past 32 bits; a record off the stack taken.
+**Warpine's choices (unverified):** `SOMERROR_OutOfMemory` for a size past 32 bits; a record off the stack taken; which of them a C++ exception unwinds.
+
+### What the review of round forty-one found
+
+- **`DosGetInfoBlocks` forgot the thread's exception handlers.** It writes the 64-bit TIB afresh, and wrote NULL over `tib_pexchain` with it, since before WE had handlers. A program that asked for its TIB after `DosSetExceptionHandler`, or called the SDK's `tmpnam` or a DLL's first `getenv`, ended at its next exception as if it had no handler. The head is written when a thread starts, and by the program's calls from then.
+- **The C++ unwinder took every record for one on the stack** (`sdk/libcxx/unwind.c`, both widths): its walk ended at the first one above it, so the records of the frames being left stayed in the chain behind it. One below the stack was always taken for a frame's that is left. The walk goes by the stack's bounds in the TIB now. A record off the stack does not say whose it is: it leaves with an older one of a frame that is left, and stays when there is none.
+- **More SOM values cut to their low half:** `somInitClass`'s data size (4 GB and 48 bytes made a class of 48), an index, an offset, a token, a version. They are in `SATURATED_VALUES`, which `somDispatch` and `somApply` keep to as well, reading them from the caller's `va_list`.
+- **A handler that lets go of its own record** no longer ends the chain there: the record before it is read as the handler is called, as on the 32-bit path.

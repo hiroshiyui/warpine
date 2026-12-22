@@ -874,6 +874,7 @@ DosRaiseException (356), DosUnwindException (357), DosSetSignalExceptionFocus (3
 `DosUnwindException(phandler, pTargetIP, pERepRec)` (ADR-0110):
 - **The handlers:** those above `phandler` are called with `EH_UNWINDING`, newest first, and each leaves the chain when it returns. `END_OF_CHAIN` or `UNWIND_ALL` (0) unwinds the whole chain. A `phandler` that is not on the chain is refused with `ERROR_INVALID_PARAMETER`, and nothing is unwound.
 - **The records they get:** `pERepRec` with `EH_UNWINDING` added to its flags, or a report of `XCPT_UNWIND` when it is NULL. The context record holds the caller's state.
+- **A C++ exception** (the SDK's runtime) unwinds the handlers registered in the frames it leaves. A record off the stack goes with an older one of such a frame; alone it stays, so a frame that registers one takes it off itself (a destructor does).
 - **Afterwards** the thread goes on at `pTargetIP` with the registers and stack of the call's return, or returns when `pTargetIP` is NULL.
 
 `DosRaiseException` sets the report's `ExceptionAddress` to the address its call returns to.

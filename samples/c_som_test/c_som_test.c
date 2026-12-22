@@ -288,6 +288,12 @@ static void size_checks( void )
     check( "SOMRealloc: the block stays as it was",
            SOMRealloc( block, 0x40000000 ) == 0 && SOMRealloc( block, past ) == 0 && memory_errors == 6 && strcmp( block, "kept" ) == 0 );
     check( "somAllocate", SOM_Resolve( object, SOMClass, somAllocate )( object, (long)past ) == 0 && memory_errors == 7 && other_errors == 0 );
+    {
+        size_t further = sizeof( size_t ) > 4 ? (size_t)0x200000030ULL : (size_t)0xC0000030UL;
+        somToken result = (somToken)block;
+        _somDispatch( object, &result, somIdFromString( "somAllocate" ), object, (long)further );
+        check( "... and by somDispatch", result == 0 && memory_errors == 8 );
+    }
     if( sizeof( size_t ) > 4 ) {
         somTD_SOMMalloc *old_malloc = SOMMalloc;
         void *p;
@@ -295,12 +301,28 @@ static void size_checks( void )
         SOMMalloc = own_malloc;
         p = SOM_Resolve( object, SOMClass, somAllocate )( object, (long)past );
         SOMMalloc = old_malloc;
-        check( "... which asks the program's own SOMMalloc for no less", p == 0 && malloc_size == 0 && memory_errors == 8 );
+        check( "... which asks the program's own SOMMalloc for no less", p == 0 && malloc_size == 0 && memory_errors == 9 );
     } else {
         check( "... which asks the program's own SOMMalloc for no less (WE only)", 1 );
     }
     SOMError = old_error;
     SOMFree( block );
+    {
+        /* Values whose low half another call would take: 48 bytes of data,
+         * the class's first method, its first byte of data. */
+        SOMClass *cls = _somNew( SOMClassClassData.classObject );
+        size_t wide = sizeof( size_t ) > 4 ? (size_t)0x100000000ULL : (size_t)0xC0000000UL;
+        somId id = 0;
+        _somInitClass( cls, "Huge", object, (long)past, 0, 1, 0 );
+        _somInitClass( cls, "Huge", object, 16, 0, 1, 0 );
+        _somClassReady( cls );
+        check( "somInitClass: more data than a class may have is refused", _somGetInstancePartSize( cls ) == 16 );
+        check( "an index, an offset or a version too wide is none the class has",
+               _somGetNthMethodInfo( cls, 0, &id ) != 0 && _somGetNthMethodInfo( cls, (long)wide, &id ) == 0
+               && _somGetMemberToken( cls, 0, _somGetInstanceToken( cls ) ) != 0
+               && _somGetMemberToken( cls, (long)wide, _somGetInstanceToken( cls ) ) == 0
+               && _somCheckVersion( cls, 1, 0 ) && !_somCheckVersion( cls, (long)( wide + 1 ), 0 ) );
+    }
     check( "the kernel's SOMDeleteModule: a handle it never gave is ERROR_INVALID_HANDLE", SOMDeleteModule( MODULE_TOKEN ) == 6 );
 }
 

@@ -394,11 +394,24 @@ const LOWERED_VALUES: &[(&str, &str, usize)] = &[("SOM", "somvalistSetTarget", 1
 /// becomes the largest, never its low half. A size that large is one no
 /// heap has, so the call fails as for any size it has no room for
 /// (`SOMError`); a module handle, the program's own `SOMLoadModule`'s, is
-/// one the kernel's `SOMDeleteModule` does not know (round forty-one).
+/// one the kernel's `SOMDeleteModule` does not know; an index, an offset,
+/// a token or a version is none a class or TypeCode has (round forty-one).
+/// Every SOM argument whose low half could pass for another valid value
+/// belongs here.
 const SATURATED_VALUES: &[(&str, &str, usize)] = &[
     ("SOM", "WrpSomMalloc", 0), ("SOM", "WrpSomCalloc", 0), ("SOM", "WrpSomCalloc", 1), ("SOM", "WrpSomRealloc", 1),
     ("SOM", "WrpSOMClass_somAllocate", 1), ("SOM", "WrpSomDeleteModule", 0),
+    ("SOM", "WrpSOMClass_somInitClass", 3), ("SOM", "WrpSOMClass_somCheckVersion", 1), ("SOM", "WrpSOMClass_somCheckVersion", 2),
+    ("SOM", "WrpSOMClass_somGetMemberToken", 1), ("SOM", "WrpSOMClass_somGetNthMethodInfo", 1),
+    ("SOM", "WrpSOMClass_somGetNthMethodData", 1), ("SOM", "WrpTypeCode_parameter", 3),
+    ("SOM", "somResolve", 1), ("SOM", "somClassResolve", 1), ("SOM", "somDataResolve", 1), ("SOM", "somDataResolveChk", 1),
 ];
+
+/// Whether argument `k` of `module`'s call `name` is one of
+/// [`SATURATED_VALUES`].
+pub(crate) fn saturated(module: &str, name: &str, k: usize) -> bool {
+    SATURATED_VALUES.contains(&(module, name, k))
+}
 
 /// The pointer arguments of `module`'s call `name`, as a call step's
 /// mask of arguments to raise (its first eight).
@@ -550,7 +563,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 329), (Reach::Whole, 672)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 330), (Reach::Whole, 671)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -585,9 +598,8 @@ pub(crate) fn reach(row: &WeCall) -> Reach {
     // (Code review: such a row was counted whole.)
     let needed = row.pointers | row.null_only;
     if row.pointers | row.null_only | row.mparams == 0 { Reach::Values }
-    // The exception calls' registration records are on the thread's
-    // stack, by the API's rule and below 4 GB; a report is read where the
-    // program has it (`we_xcpt.rs`).
+    // The exception calls read a registration record and a report where
+    // the program has them (`we_xcpt.rs`).
     // The subsystem calls' pointers are copied by `we_sub.rs`'s lengths.
     else if matches!(route, Route::Native | Route::Memory | Route::Exception | Route::Subsystem)
         || (needed & !(whole | struct_whole) == 0 && row.null_only & !(structs | whole) == 0 && mparams == 0) { Reach::Whole }
@@ -2090,9 +2102,15 @@ mod tests {
         }
         // A module handle that is none of the kernel's, whatever its low half.
         let (entry, call) = find("SOM", "WrpSomDeleteModule");
-        for token in [0x12_3456_7890, WE_HIGH_BASE + 0x1000, at] {
+        for token in [0x4000_1000, 0x12_3456_7890, WE_HIGH_BASE + 0x1000, at] {
             let r = l.we_registry_from(&mut vcpu, 0, entry, call, [token, 0, 0, 0, 0, 0], &|_| None);
             assert!(matches!(r, ApiResult::Normal(ERROR_INVALID_HANDLE)), "{token:#x}");
+        }
+
+        // Every row of the list is a value of a SOM call, not a pointer.
+        for &(module, name, k) in SATURATED_VALUES {
+            let (_, call) = find(module, name);
+            assert!(k < usize::from(call.args) && k < REGISTER_ARGS && call.pointers & (1 << k) == 0, "{name}'s argument {k}");
         }
 
         // WinFreeFileDlgList(papsz): a list is memory Warpine gave; one in

@@ -89,8 +89,8 @@
     { "DosStartTimer", F(DosStartTimer), 3, 0, B_NONE, R_SAME, { VALUE(0xEA60), SETUP(S_EVENT2), DATA(4, AF_VOLATILE) }, 0, { { 0, 0, 0, 0 } } },
     { "DosGetResource", F(DosGetResource), 4, 0, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosFreeResource", F(DosFreeResource), 1, 0, B_NONE, R_SAME, { DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
-    /* DosSetExceptionHandler: not made, its record is on the thread's stack. */
-    /* DosUnsetExceptionHandler: not made, its record is on the thread's stack. */
+    /* DosSetExceptionHandler: not made, it links the thread's chain: we_xcpt_test has records in the area. */
+    /* DosUnsetExceptionHandler: not made, it links the thread's chain: we_xcpt_test has records in the area. */
     /* DosUnwindException: not made, it unwinds the thread's stack. */
     { "DosQueryModFromEIP", F(DosQueryModFromEIP), 6, 0, B_NONE, R_SAME, { DATA(4, 0), DATA(4, 0), VALUE(0x104), DATA(260, 0), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosTmrQueryFreq", F(DosTmrQueryFreq), 1, 0, B_NONE, R_SAME, { DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },

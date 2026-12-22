@@ -741,6 +741,8 @@ pub fn classify_som(text: &str, types: &Types) -> Vec<WeCallSpec> {
         if let Some(mut spec) = spec_of(&name, params, types, true) {
             spec.ret = ret_kind(ret.trim(), types);
             spec.ret_code = returns_code(ret.trim());
+            // Its `somToken` (a `void *`) is a module's handle.
+            if spec.name == "WrpSomDeleteModule" { spec.pointers = 0; }
             out.push(spec);
         }
     }

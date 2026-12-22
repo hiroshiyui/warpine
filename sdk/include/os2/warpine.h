@@ -27,8 +27,7 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  * 4 GB (at 512 GB and up) and nowhere else (ADR-0213 addenda). OBJ_ANY
  * alone gives memory from the high-memory pool (2.75 GB from 4 GB), and
  * from the area when the pool has no room for the block; calls take their
- * pointers in both, but an exception's registration record lies on the
- * thread's stack. ERROR_NOT_ENOUGH_MEMORY where the process has no
+ * pointers in both. ERROR_NOT_ENOUGH_MEMORY where the process has no
  * area; refused with OBJ_TILE, and to a 32-bit program
  * (ERROR_INVALID_PARAMETER). Warpine's own bit, above those the memory
  * calls use. */

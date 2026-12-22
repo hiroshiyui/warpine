@@ -196,7 +196,10 @@ int main(int argc, char **argv)
         PEXCEPTIONREGISTRATIONRECORD far_out, far_in;
         void *before = chain_head();
         if (DosAllocMem(&mem, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR)
+        {
+            say("we_xcpt_test: no reservation area\n");
             DosAllocMem(&mem, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+        }
         far_out = (PEXCEPTIONREGISTRATIONRECORD)mem;
         far_in = (PEXCEPTIONREGISTRATIONRECORD)((char *)mem + 4096 - 8);
         far_out->ExceptionHandler = outer;
@@ -204,6 +207,12 @@ int main(int argc, char **argv)
         inner_calls = outer_calls = unwound = 0;
         check("DosSetExceptionHandler of records past 4 GB",
               DosSetExceptionHandler(far_out) == NO_ERROR && DosSetExceptionHandler(far_in) == NO_ERROR && chain_head() == far_in);
+        {
+            PTIB ptib;
+            PPIB ppib;
+            DosGetInfoBlocks(&ptib, &ppib);
+            check("DosGetInfoBlocks leaves the chain alone", chain_head() == far_in && ptib->tib_pexchain == far_in);
+        }
         __asm__ volatile("int3");
         check("their handlers are called, with the record", inner_calls == 1 && outer_calls == 1 && outer_reg == far_out);
         check("DosUnwindException to one of them", DosUnwindException(far_out, 0, 0) == NO_ERROR && unwound == 1 && chain_head() == far_out);

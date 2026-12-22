@@ -1839,7 +1839,7 @@ impl super::Loader {
         let sp_addr = if we { (stack_top & !0xF) - 8 } else { stack_top - INITIAL_FRAME };
         let stack_ok = if we {
             self.guest_write::<u64>(sp_addr, u64::from(EXIT_TRAP_ADDR)).is_some()
-                && self.write_we_info_blocks(tib_addr).is_some()
+                && self.start_we_info_blocks(tib_addr)
         } else {
             self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
                 && self.guest_write::<u32>(sp_addr.wrapping_add(4), param as u32).is_some()

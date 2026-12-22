@@ -127,6 +127,9 @@ pub struct Dispatch {
     report: u32,
     context: u32,
     record: u64,
+    /// The record before it, read as its handler was called: the handler
+    /// may free its record, which then says nothing (as `seh.rs` reads it).
+    prev: u64,
     /// The stack the handler was called on (its return address's slot): a
     /// later exception above it means the handler never returned.
     ret_slot: u64,
@@ -264,8 +267,8 @@ impl super::Loader {
             return false;
         }
         let fpu = vcpu.save_fpu_state().unwrap_or_default();
-        let d = Dispatch { report: report_at, context: context_at, record: head, ret_slot, fpu, fp_controls: false, kind, continues: false, tc };
-        if !self.we_call_handler(vcpu, &d) { return false; }
+        let mut d = Dispatch { report: report_at, context: context_at, record: head, prev: 0, ret_slot, fpu, fp_controls: false, kind, continues: false, tc };
+        if !self.we_call_handler(vcpu, &mut d) { return false; }
         debug!("[VCPU {vcpu_id}] WE exception {num:#x} to handler record {head:#x}");
         self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
         true
@@ -304,8 +307,9 @@ impl super::Loader {
     }
 
     /// Call `d`'s record's handler on its records, at ring 3.
-    fn we_call_handler(&self, vcpu: &mut dyn VcpuBackend, d: &Dispatch) -> bool {
-        let Some((_, handler)) = self.we_record(d.record) else { return false };
+    fn we_call_handler(&self, vcpu: &mut dyn VcpuBackend, d: &mut Dispatch) -> bool {
+        let Some((prev, handler)) = self.we_record(d.record) else { return false };
+        d.prev = prev;
         if handler == 0 || u32::try_from(handler).is_err() { return false; }
         let Some(slot) = self.we_lower(d.ret_slot) else { return false };
         if self.guest_write::<u64>(slot, u64::from(XCPT_RET_TRAP)).is_none() { return false; }
@@ -358,7 +362,7 @@ impl super::Loader {
         };
         let unhandled = Returned::Unhandled { tc: d.tc };
         let answer = vcpu.get_regs().map_or(XCPT_CONTINUE_SEARCH, |r| r.rax as u32);
-        let prev = self.we_record(d.record).map_or(0, |(prev, _)| prev);
+        let prev = d.prev;
         let resume = |l: &Self, vcpu: &mut dyn VcpuBackend, d: &Dispatch| {
             let mut fpu = d.fpu.clone();
             if d.fp_controls && let Ok(now) = vcpu.save_fpu_state() && now.len() == fpu.len() {
@@ -384,7 +388,7 @@ impl super::Loader {
                     return if d.continues { resume(self, vcpu, &d) } else { unhandled };
                 }
                 d.record = prev;
-                if !self.we_call_handler(vcpu, &d) { return unhandled; }
+                if !self.we_call_handler(vcpu, &mut d) { return unhandled; }
                 self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
                 Returned::Running
             }
@@ -402,7 +406,7 @@ impl super::Loader {
                     return resume(self, vcpu, &d);
                 }
                 d.record = prev;
-                if !self.we_call_handler(vcpu, &d) { return unhandled; }
+                if !self.we_call_handler(vcpu, &mut d) { return unhandled; }
                 self.shared.we_xcpt.lock_or_recover().entry(vcpu_id).or_default().push(d);
                 Returned::Running
             }
@@ -604,12 +608,15 @@ mod tests {
         assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_thread::WeFault::Other));
         let mut r = vcpu.get_regs().unwrap();
         assert_eq!((r.rip, r.rsi), (0x0001_5000, far));
-        // It searches on: the record below it is asked next.
+        // It searches on: the record below it is asked next, though the
+        // handler let go of its own.
+        assert_eq!(l.write_at::<u64>(GuestPtr::wide(far + XREG_PREV), 0), Some(()));
         r.rax = u64::from(XCPT_CONTINUE_SEARCH);
         vcpu.set_regs(&r).unwrap();
         assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
         let r = vcpu.get_regs().unwrap();
         assert_eq!((r.rip, r.rsi), (0x0001_6000, low));
+        assert_eq!(l.write_at::<u64>(GuestPtr::wide(far + XREG_PREV), low), Some(()));
         assert_eq!(l.we_unset_exception_handler(0, far), NO_ERROR);
         assert_eq!(l.we_chain_head(0), Some(low));
         for (rec, why) in [(at + 0x2000, "past the block"), (at + 0x1FF8, "half in it"), (u64::MAX - 8, "no address"), (0, "NULL")] {

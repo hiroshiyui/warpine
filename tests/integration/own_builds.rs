@@ -671,7 +671,11 @@ fn we_exception_handlers_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_xcpt_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 27/27"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 28/28"), "{compiler}:\n{out}");
+        // Its records off the stack lie in the reservation area.
+        if out.contains("no reservation area") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
+        }
         assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
         // A raise nobody handles: the exit list runs, given TC_EXCEPTION.
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["raise"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
@@ -1953,7 +1957,7 @@ fn test_cxx_we_from_gcc_and_clang() {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 47/47"), "{cxx}:\n{out}");
+        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 50/50"), "{cxx}:\n{out}");
         assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
         assert_eq!(code, 0, "{cxx}:\n{out}");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
@@ -2546,7 +2550,7 @@ fn som_in_we_programs_from_gcc_and_clang() {
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 73/73"),
+        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 76/76"),
                                     ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 73/73")] {
             let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).output().expect("run make");
             assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
@@ -2641,7 +2645,7 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("c_som_test: done 73/73"), "{compiler}:\n{text}");
+        assert!(text.contains("c_som_test: done 76/76"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }
