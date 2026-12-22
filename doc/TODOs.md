@@ -213,6 +213,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 ## Console and multimedia
 
 - [ ] **A child's standard error in its parent's window**: `DosExecPgm` and CMD relay a child's standard output to the window, but its standard error goes to the host's, where nobody may see it. Warpine's own log goes there too, so the two need separate descriptors.
+- [ ] **`tool > file 2>&1` may mix the lines' order**: CMD passes a child's standard output on into the file itself, while its standard error goes there directly.
+- [ ] **Ctrl+C at the prompt of a CMD.EXE window ends the shell**; at a terminal it drops the line.
+- [ ] **A character typed at a terminal is not turned into the program's codepage**: output is UTF-8 there, input goes in as it is (`é` at codepage 437 is two characters).
 - [ ] **A child in another codepage than its parent's** (a `--utf8` program started from CMD at 437): its output is shown in the parent's codepage.
 
 - [ ] **Recording** (round nine C3): SDL3's recording device path (`SdlAudio`'s `Record` streams) has no test, CI having no device; a package records nothing until a manifest grant for the microphone exists (a new grant needs a manifest format).

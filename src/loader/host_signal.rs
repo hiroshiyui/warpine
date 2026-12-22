@@ -37,7 +37,7 @@ use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Once;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 use super::constants::{XCPT_SIGNAL_BREAK, XCPT_SIGNAL_INTR, XCPT_SIGNAL_KILLPROC};
@@ -347,6 +347,30 @@ extern "C" fn on_request(sig: libc::c_int) {
         wake_listener(WAKE_FD.load(Ordering::SeqCst));
     }
 }
+
+/// Ctrl+C or Ctrl+\ was typed at the terminal of the built-in CMD.EXE.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Handler of the shell's `SIGINT` and `SIGQUIT`: one atomic store.
+extern "C" fn on_interrupt(_sig: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// The built-in CMD.EXE reads a terminal: Ctrl+C, which the terminal sends
+/// to every process of its group, is noted ([`take_interrupt`]) instead of
+/// ending the shell. The programs it starts take the signal themselves (a
+/// handler does not outlive `execve`).
+pub fn note_interrupts() {
+    for sig in [libc::SIGINT, libc::SIGQUIT] {
+        if !install(sig, on_interrupt) { log::warn!("cannot install the handler of signal {sig}"); }
+    }
+}
+
+/// Whether Ctrl+C was typed since the last call ([`note_interrupts`]).
+pub fn take_interrupt() -> bool { INTERRUPTED.swap(false, Ordering::SeqCst) }
+
+/// Whether there is one for [`take_interrupt`] to take.
+pub fn interrupt_waits() -> bool { INTERRUPTED.load(Ordering::SeqCst) }
 
 /// Each process flag's argument, once raised and not yet taken: bit 16
 /// set, the argument below.

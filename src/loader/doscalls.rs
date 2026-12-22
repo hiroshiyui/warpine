@@ -601,8 +601,8 @@ impl super::Loader {
         let room = (len as usize).min(MAX_REDIRECTED_READ);
         if self.guest_slice_mut(buf_ptr, room).is_none() { return ERROR_INVALID_PARAMETER; }
         let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());
-        // Of a typed line half the room, as each LF may take two bytes.
-        let mut buf = vec![0u8; if typed { (room / 2).max(1) } else { room }];
+        // Of a typed line one byte less, as its LF takes two.
+        let mut buf = vec![0u8; if typed { room.saturating_sub(1).max(1) } else { room }];
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
             // Wait in steps, so the end of the process (SIGTERM, a kill)
@@ -674,11 +674,7 @@ impl super::Loader {
                 // a signal or the process end can stop (a full pipe whose
                 // reader stopped reading would hold the thread for ever).
                 if stream != 1 && stream != 2 { return Err(ERROR_INVALID_HANDLE); }
-                let out = if crate::text_screen::in_codepage(stream) {
-                    std::borrow::Cow::Borrowed(data)
-                } else {
-                    crate::api::doscalls::utf8_of(data, cp).into_bytes().into()
-                };
+                let out = self.shared.console_mgr.lock_or_recover().host_text(stream, data, cp);
                 // What std's buffered stdout holds goes first.
                 use std::io::Write;
                 let _ = std::io::stdout().flush();

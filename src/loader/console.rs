@@ -92,6 +92,11 @@ pub struct VioManager {
     /// The program has no window: its TTY output goes to the host's standard
     /// output as well ([`VioManager::open_streams`]).
     stream: Option<StreamText>,
+    /// Standard error's text on its way to the host.
+    error_stream: StreamText,
+    /// Standard input ended for the keyboard calls. A terminal says so once
+    /// (Ctrl+D), and a call that does not wait may be the one to hear it.
+    input_ended: std::cell::Cell<bool>,
     /// Pending LF byte after CR→CRLF translation for DosRead on stdin.
     pub stdin_pending_lf: bool,
     /// Number of characters typed (echoed) since the last CR/LF in cooked-mode
@@ -169,6 +174,8 @@ impl VioManager {
             ansi_reply: std::collections::VecDeque::new(),
             key_map: Default::default(),
             key_pending: Default::default(),
+            error_stream: StreamText::default(),
+            input_ended: Default::default(),
             lvb: None,
             fs_waits: Default::default(),
             font: None,
@@ -262,18 +269,33 @@ impl VioManager {
     /// `cp` is the active OS/2 codepage used to decode non-ASCII bytes.
     pub fn write_tty(&mut self, text: &[u8], cp: u32) {
         self.track_tty(text, cp);
-        let Some(stream) = self.stream.as_mut() else { return };
-        // A child's output is read by OS/2 programs, its parent first.
-        let shown = if crate::text_screen::in_codepage(1) { text.to_vec() } else { stream.utf8(text, cp) };
+        if self.stream.is_none() { return; }
+        let shown = self.host_text(1, text, cp);
         let mut stdout = io::stdout();
         // A reader that is gone is found by the program's own DosWrite.
         let _ = stdout.write_all(&shown).and_then(|()| stdout.flush());
     }
 
+    /// `text`, written to the host's stream `stream` (1 or 2), as the stream
+    /// takes it: a child's is read by OS/2 programs, its parent first, and
+    /// stays in the codepage; the host's own is UTF-8, a character split over
+    /// two writes put together (`DosWrite` and `VioWrtTTY` alike).
+    pub(crate) fn host_text(&mut self, stream: u32, text: &[u8], cp: u32) -> Vec<u8> {
+        if crate::text_screen::in_codepage(stream) { return text.to_vec(); }
+        if stream == 2 { return self.error_stream.utf8(text, cp); }
+        self.stream.get_or_insert_default().utf8(text, cp)
+    }
+
+    /// Whether the keyboard calls read lines typed at a terminal, which the
+    /// host edits and echoes.
+    pub(crate) fn typed_at_a_terminal(&self) -> bool {
+        self.stream.is_some() && !self.key_relay && io::stdin().is_terminal()
+    }
+
     /// Show what the user typed. Typed at a terminal, the host's line
     /// editing has shown it already: only the screen in memory follows.
     pub fn echo_typed(&mut self, text: &[u8], cp: u32) {
-        if self.stream.is_some() && !self.key_relay && io::stdin().is_terminal() {
+        if self.typed_at_a_terminal() {
             self.track_tty(text, cp);
         } else {
             self.write_tty(text, cp);
@@ -642,7 +664,7 @@ impl VioManager {
             // A parent's window's keys, scan codes and shift state kept.
             super::key_relay::read_record(KEY_RELAY_WAIT_MS)
         } else {
-            read_host_byte().key()
+            self.host_byte().key()
         };
         let KeyInput::Key(key) = key else { return key };
         let assigned = if key.is_ext() { super::ansi::AnsiKey::Ext(key.scan) } else { super::ansi::AnsiKey::Char(key.ch) };
@@ -653,6 +675,35 @@ impl VioManager {
         KeyInput::Key(key)
     }
 
+    /// The next byte of standard input, and its end from then on.
+    fn host_byte(&self) -> HostInput {
+        if self.input_ended.get() { return HostInput::EndOfInput; }
+        let input = read_host_byte();
+        self.input_ended.set(input == HostInput::EndOfInput);
+        input
+    }
+
+    /// Drop what was typed ahead at a terminal (`KbdFlushBuffer`), and the
+    /// rest of a reassigned key's string. What a pipe or a file holds is
+    /// data, not typing, and stays.
+    pub(crate) fn drop_typed_ahead(&self) {
+        /// More than a terminal's line discipline holds (4096 bytes).
+        const MOST_TYPED: usize = 8192;
+        self.key_pending.borrow_mut().clear();
+        if !self.typed_at_a_terminal() { return; }
+        for _ in 0..MOST_TYPED {
+            if !matches!(self.host_byte(), HostInput::Byte(_)) { break; }
+        }
+    }
+
+    /// Drop the rest of the line whose first key answered a question asked
+    /// for one key: at a terminal its Enter would answer the next one.
+    pub(crate) fn drop_rest_of_line(&self) {
+        if !self.typed_at_a_terminal() { return; }
+        while let KeyInput::Key(k) = self.read_key() {
+            if k.ch == b'\r' { break; }
+        }
+    }
 }
 
 /// One byte of the host's standard input, with the end of its lines at a
@@ -667,6 +718,8 @@ fn read_host_byte() -> HostInput {
     let mut buf = [0u8; 1];
     // SAFETY: reads at most one byte into a one-byte local buffer.
     let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
+    let retry = n < 0 && matches!(io::Error::last_os_error().kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock);
+    if retry { return HostInput::Empty; }
     classify_read(n, buf[0], io::stdin().is_terminal())
 }
 
@@ -717,13 +770,13 @@ pub enum KeyInput {
     End,
 }
 
-/// Classify the result `n` of a one-byte `read(2)` of standard input.
+/// Classify the result `n` of a one-byte `read(2)` of standard input that is
+/// not one to retry: an input that only fails has ended.
 fn classify_read(n: isize, byte: u8, stdin_is_terminal: bool) -> HostInput {
     match n {
         1 if stdin_is_terminal && byte == b'\n' => HostInput::Byte(b'\r'),
         1 => HostInput::Byte(byte),
-        0 => HostInput::EndOfInput,
-        _ => HostInput::Empty,
+        _ => HostInput::EndOfInput,
     }
 }
 
@@ -754,6 +807,19 @@ impl StreamText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A character split over two writes reaches the host whole on either
+    /// stream, each keeping its own half (`DosWrite` goes through this).
+    #[test]
+    fn a_split_character_is_whole_on_each_host_stream() {
+        let mut vio = VioManager::new();
+        vio.open_streams();
+        assert_eq!(vio.host_text(1, b"\x82", 932), b"");
+        assert_eq!(vio.host_text(2, b"err", 932), b"err", "the other stream's text is its own");
+        assert_eq!(vio.host_text(1, b"\xA0", 932), "あ".as_bytes());
+        let (a, b) = "é".as_bytes().split_at(1);
+        assert_eq!([vio.host_text(2, a, 1208), vio.host_text(2, b, 1208)].concat(), "é".as_bytes());
+    }
 
     #[test]
     fn stream_text_is_utf8_with_the_programs_own_sequences() {
@@ -1075,6 +1141,6 @@ mod tests {
         assert_eq!(classify_read(1, b'\n', true), HostInput::Byte(b'\r'), "Enter at a terminal");
         assert_eq!(classify_read(0, 0, false), HostInput::EndOfInput);
         assert_eq!(classify_read(0, 0, true), HostInput::EndOfInput, "Ctrl+D");
-        assert_eq!(classify_read(-1, 0, false), HostInput::Empty, "an error such as EAGAIN is retried");
+        assert_eq!(classify_read(-1, 0, false), HostInput::EndOfInput, "an input that fails gives no key");
     }
 }

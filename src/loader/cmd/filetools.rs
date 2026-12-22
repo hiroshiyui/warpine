@@ -312,7 +312,7 @@ impl CmdShell {
     }
 
     /// XCOPY /P's answer for `path`: whether to copy it, `None` when the
-    /// input ended (the user ends XCOPY). A byte of a pipe or file read as
+    /// input ended or Ctrl+C was typed (the user ends XCOPY). A byte of a pipe or file read as
     /// input, else a key; other answers ask again.
     fn xcopy_ask(&self, path: &str) -> Option<bool> {
         loop {
@@ -324,9 +324,13 @@ impl CmdShell {
             };
             let answer = match from_data {
                 Some(byte) => byte?,
-                None => self.read_key()?.ch,
+                None => self.read_answer()?.ch,
             };
-            self.writeln(&char::from(answer).to_string());
+            if answer == crate::loader::signals::CTRL_C { return None; }
+            // A terminal has shown the answer and its Enter already.
+            if from_data.is_some() || !self.shared.console_mgr.lock_or_recover().typed_at_a_terminal() {
+                self.writeln(&char::from(answer).to_string());
+            }
             match answer.to_ascii_uppercase() {
                 b'Y' => return Some(true),
                 b'N' => return Some(false),

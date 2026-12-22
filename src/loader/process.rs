@@ -315,8 +315,7 @@ impl super::Loader {
                 // parent (e.g. 4OS2).  stderr is left inherited so warpine's
                 // own diagnostic log messages continue going to the terminal
                 // and do NOT clutter the SDL window.
-                // The child detects the piped stdout via isatty() and runs in
-                // headless mode automatically — no env var required.
+                // The child runs on these streams (`text_screen::streams_for`).
                 // Standard handles the parent redirected go to the same file
                 // or pipe instead.
                 let mut relay = self.set_child_stdio(&mut cmd, true, true);
@@ -371,7 +370,7 @@ impl super::Loader {
             }
             1 | 2 | 4 => {
                 // EXEC_ASYNC / EXEC_ASYNCRESULT / EXEC_BACKGROUND: pipe stdout
-                // so the child detects it's not a terminal and skips SDL.
+                // (the child runs on its streams, `text_screen::streams_for`).
                 // stderr inherits so warpine diagnostics reach the terminal.
                 // A background relay thread forwards the child's stdout to the
                 // parent's VioManager so the output appears in the same
@@ -667,8 +666,8 @@ impl super::Loader {
 }
 
 /// Read from `pipe` in a loop and write every chunk to the parent's
-/// VioManager so the child's text output appears in the same SDL text
-/// window (or terminal) as the parent process.
+/// VioManager so the child's text output appears in the same
+/// window, or on the same streams, as the parent process's.
 fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedState>) {
     use super::mutex_ext::MutexExt;
     let mut buf = [0u8; 512];

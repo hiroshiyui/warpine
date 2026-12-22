@@ -20,8 +20,7 @@
 // before any `VioGetBuf`, or an offset past the buffer, is
 // `ERROR_VIO_INVALID_PARMS`; a length past its end is cut there.
 // `VioGetPhysBuf` is refused with `ERROR_VIO_EXTENDED_SG`: Warpine's
-// screens are windows or terminals, never a full-screen session's video
-// memory.
+// screens are windows, never a full-screen session's video memory.
 
 #![forbid(unsafe_code)]
 

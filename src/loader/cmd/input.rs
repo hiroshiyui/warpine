@@ -9,6 +9,7 @@ use super::*;
 /// whether the process is ending (it is woken for both): the keyboard
 /// calls' safety net.
 use super::super::kbdcalls::KEY_WAIT_SAFETY;
+use super::super::signals::CTRL_C;
 
 impl CmdShell {
     // ── Keyboard input ───────────────────────────────────────────────────────
@@ -41,6 +42,9 @@ impl CmdShell {
                 if self.shared.exit_requested.load(Ordering::Relaxed) {
                     return None;
                 }
+                if crate::loader::host_signal::take_interrupt() {
+                    return Some(KbdKeyInfo { ch: CTRL_C, scan: 0, state: 0 });
+                }
                 let key = self.shared.console_mgr.lock_or_recover().read_key();
                 match key {
                     crate::loader::console::KeyInput::Key(k) => return Some(KbdKeyInfo { ch: k.ch, scan: k.scan, state: k.state }),
@@ -49,6 +53,16 @@ impl CmdShell {
                 }
             }
         }
+    }
+
+    /// The key that answers a question asked for one key. At a terminal it
+    /// comes with the rest of its line, which is dropped.
+    pub(super) fn read_answer(&self) -> Option<KbdKeyInfo> {
+        let key = self.read_key()?;
+        if key.ch != 0x0D && key.ch != CTRL_C && !self.shared.use_sdl_text.load(Ordering::Relaxed) {
+            self.shared.console_mgr.lock_or_recover().drop_rest_of_line();
+        }
+        Some(key)
     }
 
     /// Read a full line with basic line-editing: backspace, history (↑/↓), Esc
@@ -75,6 +89,9 @@ impl CmdShell {
         // A DBCS lead byte waiting for its trail byte (the keyboard sends a
         // double-byte character as two keys).
         let mut lead: Option<u8> = None;
+        // A Ctrl+C the last command's program took is not this line's.
+        let _ = crate::loader::host_signal::take_interrupt();
+        self.interrupted.set(false);
         let mut hist_idx = self.history.len(); // past-end = "no history entry"
 
         loop {
@@ -83,6 +100,14 @@ impl CmdShell {
             };
             // A lead byte followed by anything but a character is dropped.
             if ki.ch < 0x20 { lead = None; }
+
+            // Ctrl+C typed at a terminal: the line is dropped (the host has
+            // dropped what it held of it).
+            if ki.ch == CTRL_C {
+                self.writeln("");
+                self.interrupted.set(true);
+                return ReadResult::Line(String::new());
+            }
 
             // Enter
             if ki.ch == 0x0D || ki.scan == SCAN_ENTER {

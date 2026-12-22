@@ -2,9 +2,8 @@
 //
 // Builtin CMD.EXE — host-Rust command shell for Warpine.
 //
-// Invoked by `Loader::run_builtin_cmd()` when `DosExecPgm` synchronously targets
-// "CMD.EXE" or "OS2SHELL.EXE" (an asynchronous start runs `warpine CMD.EXE`
-// as a child process, process.rs).  The shell runs entirely on the host; it uses
+// `warpine CMD.EXE` (or OS2SHELL.EXE), which `DosExecPgm` of either starts as
+// a child process (process.rs). The shell runs entirely on the host; it uses
 // the existing `VioManager` for output and `kbd_queue` or
 // standard input for its keys, so it works the same in a window and on streams.
 //
@@ -134,6 +133,8 @@ struct CmdShell {
     failed: Cell<bool>,
     /// ECHO ON: the prompt shows, and a script's lines are echoed.
     echo_on: Cell<bool>,
+    /// Ctrl+C at a terminal ends the script this shell runs, and its callers.
+    interrupted: Cell<bool>,
     /// The script this shell runs, if any (`batch.rs`).
     batch: RefCell<Option<batch::Batch>>,
     /// How many scripts deep this shell is.
@@ -206,6 +207,7 @@ impl CmdShell {
             last_rc: Cell::new(0),
             failed: Cell::new(false),
             echo_on: Cell::new(true),
+            interrupted: Cell::new(false),
             batch: RefCell::new(None),
             depth: 0,
             depth_of_groups: Cell::new(0),
@@ -718,6 +720,9 @@ impl super::Loader {
     /// (`text_screen::on_streams`): runs the shell
     /// synchronously and calls `std::process::exit` when done.
     pub fn run_builtin_cmd_main(&mut self, host_args: &[&str]) {
+        if self.shared.console_mgr.lock_or_recover().typed_at_a_terminal() {
+            super::host_signal::note_interrupts();
+        }
         let exit_code = self.run_builtin_cmd_main_inner(host_args);
         self.shared.leave_thread_session();
         super::exit_report::report(exit_code);

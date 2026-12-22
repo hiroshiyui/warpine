@@ -337,6 +337,8 @@ impl Manager {
         let mut cmd = std::process::Command::new(&self.exe);
         cmd.arg(&host);
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+        // A service has no screen: a text program opens no window.
+        crate::text_screen::streams_for(&mut cmd);
         if svc.package.is_some() { cmd.env(crate::loader::inherit::PACKAGE_PROGRAM_ENV, &svc.program); }
         cmd.env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(file.as_bytes()))
             .env(crate::loader::inherit::ARGS_ENV, crate::loader::inherit::escape(svc.arguments.as_bytes()))

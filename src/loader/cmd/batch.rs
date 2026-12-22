@@ -107,6 +107,9 @@ impl CmdShell {
                 exit = Some(code);
                 break;
             }
+            // Ctrl+C at a terminal ends the script, and those that called it.
+            if crate::loader::host_signal::take_interrupt() { self.interrupted.set(true); }
+            if self.interrupted.get() { break; }
         }
         // An open SETLOCAL ends with its script.
         while self.end_local() {}
@@ -152,6 +155,7 @@ impl CmdShell {
         if in_script {
             // ECHO is one state for a script and the scripts it runs.
             self.echo_on.set(shell.echo_on.get());
+            self.interrupted.set(shell.interrupted.get());
             if !call && let Some(b) = self.batch.borrow_mut().as_mut() { b.ended = true; }
         }
         end
@@ -231,7 +235,9 @@ impl CmdShell {
             InputSource::Data(data) => { data.pop_front(); true }
             InputSource::Kbd | InputSource::Pipe(_) => false,
         };
-        if !from_data { let _ = self.read_key(); }
+        if !from_data && self.read_answer().is_some_and(|k| k.ch == crate::loader::signals::CTRL_C) {
+            self.interrupted.set(true);
+        }
     }
 
     /// `IF [NOT] condition command`. The command runs when the condition

@@ -1309,6 +1309,89 @@ fn a_childs_accented_text_reaches_screen_file_and_pipe_whole() {
     }
 }
 
+/// Ctrl+C at a terminal used as plain streams: the shell drops the line and
+/// goes on, a program it waits for ends and the shell does not, a script
+/// ends; a one-key answer takes its Enter with it.
+#[test]
+fn ctrl_c_at_a_terminal_leaves_the_shell_running() {
+    const TOOL: &str = "samples/cmd_tool/cmd_tool.exe";
+    let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !can_run(TOOL) || !has_script { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(sample_path(TOOL), drive_c.join("TOOL.EXE")).unwrap();
+    std::fs::write(drive_c.join("ASK.CMD"), "@echo off\r\npause\r\necho answered\r\npause\r\necho not reached\r\n").unwrap();
+    // `timeout` outside the terminal: in it, it would hand each Ctrl+C on to
+    // the shell, which the terminal has sent it already.
+    let mut child = Command::new("timeout")
+        .args(["60", "script", "-qec", &format!("{} CMD.EXE", warpine()), "/dev/null"])
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .stdin(Stdio::piped()).stdout(Stdio::piped())
+        .spawn().expect("run script");
+    // Each piece once the one before it was answered: Ctrl+C drops what
+    // the terminal still holds.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut out = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut out, &mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() { return; }
+        }
+    });
+    let mut text = String::new();
+    let mut from = 0;
+    let mut wait = |what: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(at) = text[from..].find(what) { from += at + what.len(); return; }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(b) => text.push_str(&String::from_utf8_lossy(&b)),
+                Err(e) => panic!("no {what:?} ({e}) after {:?} in:\n{text}", &text[..from]),
+            }
+        }
+    };
+    let mut keys = child.stdin.take().unwrap();
+    let mut send = |b: &[u8]| std::io::Write::write_all(&mut keys, b).unwrap();
+    wait("[C:\\]");
+    send(b"echo dropped\x03");
+    wait("[C:\\]");
+    send(b"tool cat\nready\n");
+    wait("ready\r\n");
+    wait("ready"); // the program's own
+    send(b"\x03");
+    wait("[C:\\]");
+    send(b"ask\n");
+    wait("Press any key");
+    send(b"x\n");
+    wait("answered");
+    wait("Press any key");
+    send(b"\x03");
+    wait("[C:\\]");
+    send(b"echo still here\n");
+    wait("still here\r\n"); // the terminal's echo
+    wait("still here"); // the shell's answer
+    send(b"exit\n");
+    drop(keys);
+    assert!(child.wait().unwrap().success());
+    assert!(!text.contains("not reached"), "{text}");
+}
+
+/// A child's standard error stays in its codepage too where OS/2 programs
+/// read it: a file (`2>`), or the pipe its output goes to (`2>&1`).
+#[test]
+fn a_childs_standard_error_goes_to_a_file_as_written() {
+    const TEXT: &[u8] = b"caf\x82\r\n";
+    let line = "TOOL caterr < IN.TXT 2> ERR.TXT & TOOL caterr < IN.TXT 2>&1 | TOOL cat > PIPED.TXT";
+    let Some((_, out, dir)) = run_cmd_headless(&["/C", line], b"", |c| std::fs::write(c.join("IN.TXT"), TEXT).unwrap()) else { return };
+    for name in ["ERR.TXT", "PIPED.TXT"] {
+        assert_eq!(std::fs::read(dir.path().join("warpine/drive_c").join(name)).unwrap(), TEXT, "{name}:\n{out}");
+    }
+}
+
 /// START's window sessions share the session's desktop (round eight C1):
 /// a CMD.EXE on a terminal starts `START "First"` and `START "Second"`,
 /// then a third session that finds both in the session's switch list (the
@@ -3915,7 +3998,9 @@ fn the_service_manager_starts_orders_and_restarts_services() {
         let mut cmd = Command::new("timeout");
         cmd.arg("30").arg(warpine()).args(args)
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
-            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_HEADLESS", "1")
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+            // A service that tried to open a window would end with code 1.
+            .env("SDL_VIDEODRIVER", "no-such-driver").env_remove("WARPINE_HEADLESS")
             .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER").stdin(Stdio::null());
         cmd.output().expect("run warpine")
     };
@@ -4357,8 +4442,8 @@ fn assert_session_closed(status: std::process::ExitStatus, what: &str) {
     }
 }
 
-/// Run the built-in CMD.EXE on a pseudo-terminal (VIO programs get a display
-/// only when stdout is a terminal; `script` from util-linux provides one)
+/// Run the built-in CMD.EXE on a pseudo-terminal (`script` from util-linux;
+/// with a pipe as stdout a VIO program runs on its streams)
 /// with `WARPINE_VIO` set to `vio` (None: the default), type `ver` and
 /// Enter, and return the dumped screen. `None` when KVM or `script` is
 /// missing.
@@ -4488,8 +4573,8 @@ fn light_grey_pels(rgb: &[u8]) -> usize {
     rgb.chunks(3).filter(|p| *p == LIGHT_GREY).count()
 }
 
-/// Run samples/mou_test under a pseudo-terminal (a VIO program gets a
-/// display only when stdout is a terminal), windowed or with `WARPINE_VIO`
+/// Run samples/mou_test under a pseudo-terminal (as
+/// `run_cmd_session`), windowed or with `WARPINE_VIO`
 /// = `vio`, clicking, right-clicking and dragging on the cells the sample
 /// expects. `origin` is the desktop point of the top-left corner of the
 /// cells. Returns the sample's result file (C:\MOU_TEST.OUT), or `None`

@@ -282,6 +282,7 @@ impl super::Loader {
         let mut console = self.shared.console_mgr.lock_or_recover();
         console.kbd.peeked = None;
         console.ansi_reply.clear();
+        console.drop_typed_ahead();
         NO_ERROR
     }
 

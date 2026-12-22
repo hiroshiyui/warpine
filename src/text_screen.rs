@@ -8,7 +8,7 @@
 //! - the user asks for it ([`HEADLESS_ENV`]), which wins over the rest;
 //! - its parent gave it streams ([`streams_for`]): a child of `DosExecPgm`
 //!   or CMD.EXE, whose output its parent shows, and what has no screen at
-//!   all, a detached program or a service of the bus;
+//!   all, a detached program or a service (the bus's, the session's);
 //! - its standard output is a pipe or a regular file, unless the launcher
 //!   asked for a window ([`VIO_ENV`]; [`window_for`]).
 
@@ -82,8 +82,15 @@ fn codepage_stream(streams: Option<&std::ffi::OsStr>, stream: u32) -> bool {
 }
 
 /// `cmd` starts a program of its own session: a text one opens a window.
+/// Where the user wants none ([`HEADLESS_ENV`]) it writes to this process's
+/// own streams, so it keeps the mark that says who reads them.
 pub fn window_for(cmd: &mut Command) {
-    cmd.env(VIO_ENV, VIO_WINDOW).env_remove(STREAMS_ENV);
+    window_unless(std::env::var_os(HEADLESS_ENV).is_some(), cmd);
+}
+
+fn window_unless(headless: bool, cmd: &mut Command) {
+    cmd.env(VIO_ENV, VIO_WINDOW);
+    if !headless { cmd.env_remove(STREAMS_ENV); }
 }
 
 #[cfg(test)]
@@ -143,7 +150,11 @@ mod tests {
         let mut cmd = Command::new("true");
         streams_for(&mut cmd);
         assert_eq!(set(&cmd), (true, false));
-        window_for(&mut cmd);
+        window_unless(false, &mut cmd);
         assert_eq!(set(&cmd), (false, true));
+        // Without windows it inherits this process's streams and their mark.
+        let mut cmd = Command::new("true");
+        window_unless(true, &mut cmd);
+        assert!(cmd.get_envs().all(|(k, _)| k != STREAMS_ENV));
     }
 }

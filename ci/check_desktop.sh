@@ -50,9 +50,9 @@ if [ -n "${CHECK_SHOTS:-}" ] && [ -z "$SHOT_TOOL" ]; then
 fi
 
 # name | sample | GUI script | marker of a complete run. A VIO program
-# opens its window only when standard output is a terminal (else it
-# writes to the host's): the vio-* runs get one through util-linux's
-# script(1). Their output goes to the window, so their markers are the
+# runs on its streams when standard output is a pipe or a file: the vio-*
+# runs get a terminal through util-linux's script(1), so they open their
+# window. Their output goes to the window, so their markers are the
 # window and the sound device opening; every check also wants the same
 # exit code confined as open. wps-shell (ADR-0162) is a session of three
 # processes built by GCC, run by run_wps below: WPSHELL.EXE serving

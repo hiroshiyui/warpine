@@ -1493,7 +1493,7 @@ mod tests {
         let surface = shared.window_mgr.lock_or_recover().frame_surface(frame).unwrap();
         let s = surface.lock().unwrap();
         let lit = |w: usize, h: usize| (0..h as i32).flat_map(|r| s.row_pels(s.height as i32 - 1 - r).unwrap()
-            [2..2 + w].to_vec()).filter(|&p| p == 0xAA_AA_AA).count();
+            [..w].to_vec()).filter(|&p| p == 0xAA_AA_AA).count();
         let x_pels = crate::gui::text_cells::get_glyph_for_char('X').iter().map(|b| b.count_ones() as usize).sum::<usize>();
         assert_eq!(lit(16, 32), 4 * x_pels);
         // The pointer maps to the bigger cells.

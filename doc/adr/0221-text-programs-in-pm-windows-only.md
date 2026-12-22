@@ -74,7 +74,7 @@ In a round of its own, after round forty-eight and before the input methods (rou
 ## Consequences
 
 - **One path** for keys, the mouse, signals and drawing, the one input methods need.
-- **Lost:** interactive text programs over SSH or on a machine without a display; keys one at a time from a Linux terminal; a text screen that fills the display (a maximized window comes close, and larger cells can be chosen with Font Size).
+- **Lost:** interactive text programs over SSH or on a machine without a display; keys one at a time from a Linux terminal, and typing there without echo (a password); a text screen that fills the display (a maximized window comes close, and larger cells can be chosen with Font Size).
 - **Tests:** nine integration tests start the full-screen window; each moves to the VIO window or goes with what it tested. Those that run on pipes stay. Any that relies on positioned VIO output reaching standard output has to read the screen back or dump the window: how many is found in step 3.
 - **Not measured:** how much code goes. `text_renderer.rs` holds shared drawing and `console.rs` the screen buffer, so neither goes whole.
 - **Programs that measure the screen** see no change: the window has the same modes and cells.
@@ -97,5 +97,6 @@ In a round of its own, after round forty-eight and before the input methods (rou
 - A Warpine parent marks the child it gives streams (`WARPINE_STREAMS`). A detached program's standard output is `/dev/null`, which would open a window otherwise.
 - **A child's output stays in its codepage.** It was turned into UTF-8 as if for the host, and its parent, or the program reading the file, took it as codepage text: `é` came out as two wrong characters. Only the host's own files, pipes and terminals get UTF-8.
 - **The overscan colour** and the text-mode mouse pointer were drawn full screen only. `VioSetState` still keeps the one, `MouDrawPtr` still checks its arguments; nothing shows them.
-- **At a terminal** Ctrl+D ends the input, a line reaches `DosRead` with CR LF, and what is typed is echoed by the host only.
+- **Session services** (`.SVC` files, `RUN=`) have no screen, as those of the bus.
+- **At a terminal** Ctrl+C no longer reaches the built-in CMD.EXE as a key, so the shell takes the signal: it drops the line or ends the script, and goes on. Ctrl+D ends the input, a line reaches `DosRead` with CR LF, and what is typed is echoed by the host only.
 - The window drew its cells two pels to the right of where the pointer was taken to be, with a white strip at the left; the pictures of the full-screen window, moved to the window, showed it.

@@ -14,9 +14,8 @@
 // template's next character, Ins toggles insertion (typed characters then
 // leave the template position where it is, until Ins again or the line
 // ends), Esc cancels the line, Backspace takes the last character back (and
-// the template position with it). Keys come as `KBDKEYINFO`'s character and scan code: an SDL
-// window's as they are, a terminal's escape sequences decoded first
-// (`key_codes.rs`), so both read the same (`sdl_key`).
+// the template position with it). Keys come as `KBDKEYINFO`'s character and scan code
+// (`key_codes.rs`), a window's and standard input's alike.
 
 #![forbid(unsafe_code)]
 

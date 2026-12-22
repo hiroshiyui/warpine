@@ -17,7 +17,7 @@
 // - one handle, `MOU_HANDLE`; a second `MouOpen` returns it again without
 //   resetting the state; a call with another or a closed handle fails with
 //   `ERROR_MOUSE_INV_HANDLE`; `MouOpen` fails with `ERROR_MOUSE_NO_DEVICE`
-//   when the program has no display (no mouse source: a terminal session);
+//   when the program has no window (no mouse source: it runs on streams);
 // - the queue holds `MOU_QUEUE_MAX` events and drops the oldest when full;
 // - a pointer that moves and changes a button in one host event is queued as
 //   a motion event followed by a button event without motion;
@@ -527,7 +527,7 @@ impl super::Loader {
     fn mou_open(&self, psz_driver: u32, phmou: u32) -> u32 {
         debug!("  MouOpen(driver=0x{:08X})", psz_driver);
         if !self.shared.use_sdl_text.load(Ordering::Relaxed) {
-            // No display, so no pointer: a session on the host terminal.
+            // No window, so no pointer: the program runs on its streams.
             return ERROR_MOUSE_NO_DEVICE;
         }
         if phmou == 0 { return ERROR_MOUSE_INV_PARMS; }

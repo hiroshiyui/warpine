@@ -62,6 +62,9 @@ impl Host for ShellHost<'_> {
     fn interrupted(&self) -> bool {
         self.shell.shared.exit_requested.load(Ordering::Relaxed)
             || crate::loader::interrupt::call_interrupted(&self.shell.shared)
+            // Ctrl+C at a terminal, at a PULL or not.
+            || self.shell.interrupted.get()
+            || crate::loader::host_signal::interrupt_waits()
     }
 
     fn now(&self) -> Option<(crate::loader::clock::LocalTime, u8)> {
@@ -121,7 +124,7 @@ impl Host for ShellHost<'_> {
     fn screen_read(&mut self, row: u16, col: u16, len: Option<usize>) -> Option<Vec<u8>> {
         Some(self.files().screen_read(row, col, len))
     }
-    fn get_key(&mut self) -> Option<(u8, u8)> { self.shell.read_key().map(|k| (k.ch, k.scan)) }
+    fn get_key(&mut self) -> Option<(u8, u8)> { self.shell.read_answer().map(|k| (k.ch, k.scan)) }
     fn ea_get(&mut self, name: &[u8], ea: &[u8]) -> Result<Vec<u8>, u32> { self.files().ea_get(name, ea) }
     fn ea_put(&mut self, name: &[u8], ea: &[u8], value: &[u8]) -> u32 { self.files().ea_put(name, ea, value) }
     fn ini(&mut self, req: crate::loader::rexx::interp::IniRequest) -> Option<crate::loader::rexx::interp::IniAnswer> {

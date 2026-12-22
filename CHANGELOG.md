@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
 
 ### Changed
-- **Text programs run in PM windows only** (round forty-eight b, ADR-0221). A window opens by default, also without a terminal, so the host menu's "OS/2 Command Prompt" entry works. `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open it too. A program runs on plain standard input and output when these are a pipe or a file, when its parent gave it streams, or with `WARPINE_HEADLESS`; there `DosWrite` and `VioWrtTTY` write what the program wrote, and the host edits a line typed at a terminal.
+- **Text programs run in PM windows only** (round forty-eight b, ADR-0221). A window opens by default, also without a terminal, so the host menu's "OS/2 Command Prompt" entry works. `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open it too. A program runs on plain standard input and output when standard output is a pipe or a file, when its parent gave it streams, or with `WARPINE_HEADLESS`; there `DosWrite` and `VioWrtTTY` write what the program wrote, and the host edits a line typed at a terminal, where Ctrl+C drops CMD's line or ends its script.
 - **Debug builds hold programs with several threads to the checks across kernel tables** (round forty-eight, ADR-0193 addendum): before, only a program with one thread.
 
 ### Removed

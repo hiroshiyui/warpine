@@ -26,7 +26,7 @@
  * Anything else prints "cmd_tool: usage" and ends with exit code 2. The
  * program uses DosRead and DosWrite on handles 0 and 1 only, so it reads
  * whatever the shell gives it: a pipe, a file or the terminal; `err`
- * writes to handle 2 too.
+ * and `caterr` (`cat` to standard error) write to handle 2 too.
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
@@ -65,12 +65,12 @@ static ULONG parse_ulong( const char *s )
     return n;
 }
 
-static int do_cat( void )
+static int do_cat( ULONG to )
 {
     char  buf[512];
-    ULONG n;
+    ULONG n, written;
     while( DosRead( STDIN, buf, sizeof( buf ), &n ) == NO_ERROR && n > 0 )
-        write_stdout( buf, n );
+        DosWrite( to, buf, n, &written );
     return 0;
 }
 
@@ -166,7 +166,8 @@ int main( int argc, char **argv )
 {
     const char *mode = argc >= 2 ? argv[1] : "";
     if( strcmp( mode, "exit" ) == 0 && argc >= 3 ) return (int)( parse_ulong( argv[2] ) & 0xFF );
-    if( strcmp( mode, "cat" ) == 0 ) return do_cat();
+    if( strcmp( mode, "cat" ) == 0 ) return do_cat( STDOUT );
+    if( strcmp( mode, "caterr" ) == 0 ) return do_cat( STDERR );
     if( strcmp( mode, "err" ) == 0 ) return do_err();
     if( strcmp( mode, "count" ) == 0 ) return do_count();
     if( strcmp( mode, "cwd" ) == 0 ) return do_cwd();
