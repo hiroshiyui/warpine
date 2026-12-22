@@ -3481,6 +3481,30 @@ pub(super) mod tests {
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x1_0000);
     }
 
+    /// Round forty-six: what a SOM call's chain makes on the way (here
+    /// the file name a program's somLocateClassFile returned from the
+    /// reservation area) is the call's, goes on with the chain that
+    /// follows, and is released when the program leaves that one.
+    #[test]
+    fn a_som_chains_stand_ins_go_on_with_it_and_end_with_it() {
+        use super::super::constants::{NO_ERROR, PAG_COMMIT, PAG_READ, PAG_WRITE};
+        use super::super::pm_hook::{CallChain, ChainThen};
+        let l = super::super::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let mut va = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { va = v; true }), NO_ERROR);
+        let made = || l.shared.we_aliases.lock_or_recover().made();
+        let mut chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::SomFindInFile { mgr: 0, id: 0, major: 0, minor: 0 }));
+        chain.returned_wide(va, va as u32, false);
+        chain.stand_ins = Some(l.call_stand_ins());
+        let (mut vcpu, mut stack) = (MockVcpu::new(), Vec::new());
+        continue_call_chain(&mut vcpu, &l, &mut stack, chain, 0x4242, 0x8_0000);
+        assert_eq!((stack.len(), made()), (1, 1), "somFindClsInFile is called with the name");
+        l.let_go(stack.pop().unwrap());
+        assert_eq!(made(), 0, "left by an exception");
+    }
+
     /// Every host frame goes through one nesting check (security review
     /// 2026-12-08): at `MAX_FRAME_NESTING` frames a window procedure's
     /// call, an exception handler's and a `WM_DESTROY` are not made — the

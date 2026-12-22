@@ -120,7 +120,7 @@ impl Drop for CallKept {
     fn drop(&mut self) {
         if !self.shared.we_aliases.lock_or_recover().calls.contains_key(&self.call) { return; }
         let som = self.shared.som.lock_or_recover();
-        self.shared.we_aliases.lock_or_recover().hand_over_each(self.call, |word| som.keeps(word).then_some(Keeper::Som));
+        self.shared.we_aliases.lock_or_recover().end_call(self.call, |word| som.keeps(word));
     }
 }
 
@@ -313,17 +313,30 @@ impl Aliases {
     /// The call `call` returned: what it kept is kept by `to` from now
     /// on (the window it created), or by nothing (it created none).
     pub(crate) fn hand_over(&mut self, call: u64, to: Option<Keeper>) {
-        self.hand_over_each(call, |_| to);
+        self.hand_over_each(call, |_, _| to);
     }
 
-    /// [`Self::hand_over`], each run to what `to` names for its alias.
-    fn hand_over_each(&mut self, call: u64, to: impl Fn(u32) -> Option<Keeper>) {
+    /// The SOM or bus call `call` is over: SOM keeps each of its runs
+    /// whose alias `keeps` finds in its tables, and no longer one it kept
+    /// before that they let go of during the call (code review: an object
+    /// `somDeallocate` dropped stayed SOM's).
+    fn end_call(&mut self, call: u64, keeps: impl Fn(u32) -> bool) {
+        self.hand_over_each(call, |alias, keepers| {
+            let kept = keeps(alias);
+            if !kept { keepers.retain(|&k| k != Keeper::Som); }
+            kept.then_some(Keeper::Som)
+        });
+    }
+
+    /// [`Self::hand_over`], each run to what `to` names for its alias and
+    /// its other keepers.
+    fn hand_over_each(&mut self, call: u64, to: impl Fn(u32, &mut Vec<Keeper>) -> Option<Keeper>) {
         for first in self.calls.remove(&call).unwrap_or_default() {
             let Some(run) = self.runs.get_mut(&first) else { continue };
             // A run released since, and its step given to another.
             let Some(i) = run.keepers.iter().position(|&k| k == Keeper::Call(call)) else { continue };
             run.keepers.remove(i);
-            if !run.freed && let Some(k) = to(alias_of(first)) { self.keep(alias_of(first), k); }
+            if !run.freed && let Some(k) = to(alias_of(first), &mut run.keepers) { self.keep(alias_of(first), k); }
             if self.runs.get(&first).is_some_and(|r| r.keepers.is_empty()) { self.release_run(first); }
         }
     }
@@ -335,10 +348,10 @@ impl Aliases {
     /// program's still. Nothing for a word that is no stand-in, or one a
     /// few bytes into a step (it names a part); a word at a run's later
     /// step names the address there, whose runs go.
-    pub(crate) fn release_object(&mut self, word: u32) {
-        if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return; }
-        let Some(va) = self.resolve(word) else { return };
-        let _ = self.release(va, va.saturating_add(1));
+    /// Gives the aliases released, as [`Self::release`].
+    pub(crate) fn release_object(&mut self, word: u32) -> Vec<u32> {
+        if !(ALIAS_BASE..ALIAS_END).contains(&word) || !(word - ALIAS_BASE).is_multiple_of(ALIAS_STEP) { return Vec::new(); }
+        self.resolve(word).map_or_else(Vec::new, |va| self.release(va, va.saturating_add(1)))
     }
 
     /// How many steps hold an address (tests).
@@ -478,9 +491,13 @@ impl super::Loader {
     }
 
     /// The SOM object whose stand-in is `obj` is freed: the stand-ins of
-    /// its memory go (`Aliases::release_object`).
+    /// its memory go (`Aliases::release_object`), and SOM's tables forget
+    /// it (code review: the interface repository freed was still given).
     pub(crate) fn release_object_stand_ins(&self, obj: u32) {
-        self.shared.we_aliases.lock_or_recover().release_object(obj);
+        if self.alias_address(obj).is_none() { return; }
+        let mut som = self.shared.som.lock_or_recover();
+        let words = self.shared.we_aliases.lock_or_recover().release_object(obj);
+        if !words.is_empty() { som.forget_words(&words.into_iter().collect()); }
     }
 
     /// Message parameter `k` (1 or 2) of the message being handled, whose
@@ -668,12 +685,20 @@ mod tests {
         let mut a = Aliases::default();
         let va = 0x80_0000_5000u64;
         let (kept, done) = (a.of_kept(va, Keeper::Call(1)).unwrap(), a.of_kept(va + 8, Keeper::Call(1)).unwrap());
-        a.hand_over_each(1, |w| (w == kept).then_some(Keeper::Som));
+        a.end_call(1, |w| w == kept);
         assert_eq!((a.resolve(kept), a.resolve(done)), (Some(va), None));
+        // Another call sees SOM let go of it, but not a window.
+        a.of_kept(va, Keeper::Call(2)).unwrap();
+        let shown = a.of_kept(va + 8, Keeper::Window(1)).unwrap();
+        a.of_kept(va + 8, Keeper::Call(2)).unwrap();
+        a.end_call(2, |_| false);
+        assert_eq!((a.resolve(kept), a.resolve(shown)), (None, Some(va + 8)));
+        // Let go of outside a call.
+        let kept = a.of_kept(va, Keeper::Som).unwrap();
         a.let_go(kept + 4, Keeper::Som);
         assert_eq!(a.resolve(kept), Some(va), "a word into it names a part");
         a.let_go(kept, Keeper::Som);
-        assert_eq!(a.made(), 0);
+        assert_eq!((a.resolve(kept), a.made()), (None, 1), "the window's is left");
     }
 
     /// A freed object's runs for its address go, whoever keeps them;

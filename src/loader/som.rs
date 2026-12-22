@@ -3277,7 +3277,9 @@ impl Loader {
             // SOMCLS.H; round nine W5), the one its build was given until
             // set again. A WE program's comes back raised.
             3341 => {
-                if let Some(c) = self.shared.som.lock_or_recover().classes.get_mut(&a[0]) { c.class_data = a[1]; }
+                let before = self.shared.som.lock_or_recover().classes.get_mut(&a[0])
+                    .map_or(0, |c| std::mem::replace(&mut c.class_data, a[1]));
+                self.som_let_go(before);
                 ok(0)
             }
             3342 => ok(info(a[0], &|c| c.class_data)),
@@ -5407,12 +5409,27 @@ mod tests {
         assert_eq!((l.alias_address(vb), made()), (Some(va + 0x300), one_object + 1));
         during(&|| l.som_va_buf_destroy(far(0x300)));
         assert_eq!(made(), one_object);
-        // The interface repository, replaced.
+        // An object whose class is given its block back, not freed.
+        let other = during(&|| ok(call(&l, 3329, &[big, far(0x2000)])));
+        assert!(made() > one_object && l.alias_address(other).is_some());
+        during(&|| ok(call(&l, 3327, &[big, far(0x2000)])));
+        assert_eq!(made(), one_object);
+        // A class's ClassData replaced.
+        during(&|| ok(call(&l, 3341, &[big, far(0x500)])));
+        during(&|| ok(call(&l, 3341, &[big, far(0x600)])));
+        assert_eq!(made(), one_object + 1, "the one it has now");
+        during(&|| ok(call(&l, 3341, &[big, 0])));
+        assert_eq!(made(), one_object);
+        // The interface repository, replaced, and freed.
         let mgr = root(&l, SOM_CLASS_MGR_OBJECT);
         during(&|| ok(call(&l, 3414, &[mgr, far(0x400)])));
         assert_eq!(made(), one_object + 1);
         during(&|| ok(call(&l, 3414, &[mgr, 0])));
         assert_eq!(made(), one_object);
+        let repository = during(&|| ok(call(&l, 3329, &[big, far(0x3000)])));
+        during(&|| ok(call(&l, 3414, &[mgr, far(0x3000)])));
+        during(&|| l.som_free_done(repository));
+        assert_eq!((made(), l.shared.som.lock_or_recover().interface_repository), (one_object, 0));
         // Freed with its memory: no table still has its word, which may
         // now stand for another address.
         assert_eq!(l.ext_free_mem(l.ext_offset(va).unwrap()), NO_ERROR);
