@@ -169,6 +169,25 @@ int main(int argc, char **argv)
                   && memcmp(f->szName + 8, "hello", 5) == 0 && name[0] == 12 && memcmp(name + 1, "WESTRUCT.DAT", 12) == 0);
         }
         DosFindClose(hdir);
+        /* The list of names in the reservation area at 512 GB (in the pool
+         * where the host gives none): the same entry (review of round
+         * thirty-eight: the call refused it there). */
+        {
+            PVOID far = NULL;
+            union { EAOP2 op; char b[512]; } again;
+            if (DosAllocMem(&far, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR)
+                DosAllocMem(&far, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+            if (far) memcpy(far, &gea, sizeof(gea));
+            memset(&again, 0, sizeof(again));
+            again.op.fpGEA2List = (PGEA2LIST)far;
+            hdir = HDIR_CREATE;
+            count = 1;
+            rc = far ? DosFindFirst("C:\\WESTRUCT.DAT", &hdir, FILE_NORMAL, &again, sizeof(again), &count, FIL_QUERYEASFROMLIST) : 1;
+            check("... and with its list of names past 4 GB", rc == NO_ERROR && count == 1
+                  && memcmp(again.b + sizeof(EAOP2), find.b + sizeof(EAOP2), 64) == 0);
+            DosFindClose(hdir);
+            if (far) DosFreeMem(far);
+        }
     }
 
     /* PRFPROFILE: the profiles' names and their lengths. */

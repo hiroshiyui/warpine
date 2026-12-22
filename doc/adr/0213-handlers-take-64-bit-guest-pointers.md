@@ -769,7 +769,7 @@ Round thirty's table of the calls into a program (`loader/we_calls_in.rs`) had 1
 
 ## Addendum 2026-12-22: `OBJ_ANY` falls over to the area (round thirty-eight)
 
-**The user's decision (2026-12-22).** On 2026-12-19 `OBJ_ANY` was kept in the pool "until every call takes pointers in the reservation area". Every call has since round twenty-nine, so `DosAllocMem(OBJ_ANY)` gives a block from the reservation area when the pool has no room for it. This supersedes the first point of *area memory is asked for* and stage 6's *`OBJ_ANY` stays in the pool*, and returns to ADR-0203's decision 5.
+**The user's decision (2026-12-22).** On 2026-12-19 `OBJ_ANY` was kept in the pool "until every call takes pointers in the reservation area". Every call of the generated table has since round twenty-nine (three pointers outside it had not: the review, below), so `DosAllocMem(OBJ_ANY)` gives a block from the reservation area when the pool has no room for it. This supersedes the first point of *area memory is asked for* and stage 6's *`OBJ_ANY` stays in the pool*, and returns to ADR-0203's decision 5.
 
 **Of stage 6's four reasons against it:**
 
@@ -791,8 +791,19 @@ A program that filled the pool had no memory at all before; now it has memory wi
 
 **Warpine's choices (unverified):** the order, and that a tiled block is not given there.
 
-**Consequences.** Where an `OBJ_ANY` block lies depends on how full the pool is; what the calls answer does not, which `we_places` and the WE samples run with the area first hold (`tests/we_area_gaps.txt` is empty). A program can commit the pool's 2.75 GB and the area's 3 GB without naming the area; the session's cgroup (8 GB, ADR-0116) bounds it as before.
+**Consequences.** Where an `OBJ_ANY` block lies depends on how full the pool is; what the calls answer does not, which `we_places` and the WE samples run with the area first hold (`tests/we_area_gaps.txt` is empty); an exception's registration record is the exception, refused off the stack wherever it lies, as the API asks. A program can commit the pool's 2.75 GB and the area's 3 GB without naming the area; the session's cgroup (8 GB, ADR-0116) bounds it as before.
 
-**Measures.** `we_hello high` has 67 checks: with 2.25 GB of the pool taken, 1 GB more lies at 512 GB and up, its last page committed, written and taken by `DosQueryPathInfo`, and freed; the same block tiled fails; what fits is still the pool's. With the pool alone (20 checks) it fails. `we_big_test` (32 checks) is given 4 GB with `OBJ_ANY`. Unit tests: `obj_any_goes_on_in_the_area_when_the_pool_is_full`, and `WrpAllocMem`'s with and without an area.
+**Measures.** `we_hello high` has 69 checks: with 2.25 GB of the pool taken, 1 GB more lies at 512 GB and up, its last page committed, written and taken by `DosQueryPathInfo`, and freed; the same block tiled fails; what fits is still the pool's. With the pool alone (20 checks) it fails. `we_big_test` (32 checks) is given 4 GB with `OBJ_ANY`. Unit tests: `obj_any_goes_on_in_the_area_when_the_pool_is_full`, and `WrpAllocMem`'s with and without an area.
 
 **Left open.** Nothing tells a program that its `OBJ_ANY` memory went on in the area but the address. No sample fills the stand-in table with SOM or bus arguments; the limit is stated, not lifted (`doc/TODOs.md`). The area's 3 GB of frames are round thirty-nine's.
+
+### What the review of round thirty-eight found
+
+`REACH_COUNTS` and `we_places` cover the generated table's calls. A call the boundary serves itself, and a pointer inside a buffer, are in neither, and three such pointers were still lowered to 32 bits, so refused in the area:
+
+- `DosCreateThread`'s place for the thread's number and `DosGetInfoBlocks`' two places are written where the program has them, checked before the thread starts or anything is written (`we_hello high`);
+- the `GEA2LIST` that `DosFindFirst` / `DosFindNext` read at `FIL_QUERYEASFROMLIST` and `FIL_QUERYEASFROMLISTL` is read where it lies (`we_struct_test`).
+
+The other direct uses of `we_lower` were read for the same fault: they fall back to the whole pointer, take the area first, or are the exception records on a stack. `OBJ_ANY` with flags that ask for no access answers `ERROR_INVALID_PARAMETER` at every size, tiled too.
+
+No test finds the next such pointer by itself: a new call served outside the table, or a pointer inside a buffer, needs its own check with the area's memory.

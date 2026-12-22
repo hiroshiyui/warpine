@@ -1545,20 +1545,17 @@ impl super::Loader {
         let (eaop_size, error_at) = if we { (24u32, 16u32) } else { (12, 8) };
         if buf_len < eaop_size { return (ERROR_BUFFER_OVERFLOW, 0); }
         let p_gea = if we {
-            // Lowered as any pointer a WE program passes: a list in the
-            // high-memory window is the pool's (ADR-0187; code review
-            // 2026-12-12: it was refused above 4 GB).
-            match self.guest_read::<u64>(buf_ptr).map(|v| self.we_lower(v)) {
-                Some(Some(p)) => p,
-                _ => return (ERROR_INVALID_PARAMETER, 0),
-            }
+            // The list is read where the program has it, in the pool's
+            // window or the reservation area too (review of round
+            // thirty-eight: it was refused in the area).
+            self.guest_read::<u64>(buf_ptr).map(GuestPtr::wide)
         } else {
-            match self.guest_read::<u32>(buf_ptr) { Some(p) => p, None => return (ERROR_INVALID_PARAMETER, 0) }
+            self.guest_read::<u32>(buf_ptr).map(GuestPtr::narrow)
         };
-        if p_gea == 0 { return (ERROR_INVALID_PARAMETER, 0); }
-        let Some(cb_gea) = self.guest_read::<u32>(p_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
+        let Some(p_gea) = p_gea.filter(|p| !p.is_null()) else { return (ERROR_INVALID_PARAMETER, 0) };
+        let Some(cb_gea) = self.read_at::<u32>(p_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
         let cb_gea = (cb_gea as usize).clamp(4, super::ea_list::MAX_FEA2_LIST);
-        let Some(gea) = self.guest_read_buffer(p_gea, cb_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
+        let Some(gea) = self.read_bytes_at(p_gea, cb_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
         let names = match super::ea_list::parse_gea2_list(&gea) {
             Ok(n) => n,
             Err(offset) => {
@@ -1758,15 +1755,16 @@ impl super::Loader {
     /// committed as it grows, `XCPT_UNABLE_TO_GROW_STACK` near its bottom;
     /// `STACK_COMMITTED` commits it whole. Other flag bits are ignored.
     pub fn dos_create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u32, flags: u32, cb_stack: u32) -> u32 {
-        self.create_thread(vcpu_id, ptid_ptr, pfn, u64::from(param), flags, cb_stack)
+        self.create_thread(vcpu_id, GuestPtr::narrow(ptid_ptr), pfn, u64::from(param), flags, cb_stack)
     }
 
     /// [`dos_create_thread`](Self::dos_create_thread) with a parameter of
     /// 64 bits: a WE program's (in its thread's RDI, whole; ADR-0180
-    /// addendum, robustness part 4), a 32-bit program's widened.
-    pub(crate) fn create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u64, flags: u32, cb_stack: u32) -> u32 {
+    /// addendum, robustness part 4), a 32-bit program's widened. The
+    /// TID's place is the program's, wherever it has it.
+    pub(crate) fn create_thread(&self, vcpu_id: u32, ptid: GuestPtr, pfn: u32, param: u64, flags: u32, cb_stack: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
-        if ptid_ptr != 0 && !self.guest_output_ok(ptid_ptr, 4) { return ERROR_INVALID_PARAMETER; }
+        if !ptid.is_null() && !self.output_ok_at(ptid, 4) { return ERROR_INVALID_PARAMETER; }
         use super::threads::ThreadMemory;
         let stack_size = if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack };
         // A WE program's thread runs in long mode (ADR-0180 addendum).
@@ -1821,7 +1819,7 @@ impl super::Loader {
                 return ERROR_MAX_THRDS_REACHED;
             }
         };
-        debug!("  [VCPU {}] Creating thread {} (ptid_ptr=0x{:08X}, pfn=0x{:08X}, param=0x{:08X})", vcpu_id, tid, ptid_ptr, pfn, param);
+        debug!("  [VCPU {}] Creating thread {} (ptid={:x?}, pfn=0x{:08X}, param=0x{:08X})", vcpu_id, tid, ptid, pfn, param);
 
         // TIB + TIB2 (the memory may have belonged to an ended thread).
         let tib2_addr = tib_addr + TIB2_FROM_TIB;
@@ -1902,7 +1900,10 @@ impl super::Loader {
                 table.suspend(super::threads::tid_of_vcpu(vcpu_id), tid);
             }
         }
-        if ptid_ptr != 0 { self.write_out::<u32>(ptid_ptr, tid); }
+        if !ptid.is_null() && self.write_at::<u32>(ptid, tid).is_none() {
+            // Checked above: the program took the memory away meanwhile.
+            log::warn!("  [VCPU {vcpu_id}] DosCreateThread: thread {tid} runs, its number could not be written");
+        }
         launch.run(new_vcpu);
         NO_ERROR
     }

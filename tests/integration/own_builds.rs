@@ -300,10 +300,10 @@ fn test_we_hello_from_gcc_and_clang() {
         assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
         // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
         // passed to calls, a guard page there; 2.25 GB of it reserved, past
-        // the 2 GB pool ADR-0187 gave; OBJ_ANY with the pool full failing;
+        // the 2 GB pool ADR-0187 gave; OBJ_ANY with the pool full in the area;
         // 1 GB more past 4 GB of guest memory, asked for with WRP_OBJ_AREA
         // (ADR-0213 addendum), used, queried, changed, written to a file and read back
-        // from it, refused by a call not converted and freed (ADR-0203
+        // from it, and freed (ADR-0203
         // addenda); 32 GB reserved in the reservation area, a page of each
         // block touched, a commit past the frames refused; a name and a
         // buffer past 4 GB copied below it for DosOpen, DosQueryPathInfo
@@ -327,7 +327,7 @@ fn test_we_hello_from_gcc_and_clang() {
             assert!(!required, "no high memory here, and it is required:\n{out}");
             eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
         } else {
-            assert_eq!(out.matches("ok   ").count(), 67, "{compiler} high:\n{out}");
+            assert_eq!(out.matches("ok   ").count(), 69, "{compiler} high:\n{out}");
         }
         // The pool alone and no high memory, as such a host gives them
         // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
@@ -699,7 +699,7 @@ fn we_structures_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_struct_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_struct_test: done 18/18"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_struct_test: done 19/19"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

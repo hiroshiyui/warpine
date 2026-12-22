@@ -8,6 +8,7 @@
 
 use tracing::warn;
 
+use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
@@ -219,12 +220,14 @@ impl super::Loader {
     /// 64-bit TIB and PIB, written afresh, their addresses in the 8-byte
     /// places the arguments point to (either may be NULL).
     pub(super) fn we_get_info_blocks(&self, pptib: u64, pppib: u64) -> u32 {
-        let lower = |p: u64| if p == 0 { Some(0) } else { self.we_lower(p) };
-        let (Some(pptib), Some(pppib)) = (lower(pptib), lower(pppib)) else { return ERROR_INVALID_PARAMETER };
+        // The places wherever the program has them, the reservation area
+        // too; both checked before either is written.
+        let places = [pptib, pppib].map(GuestPtr::wide);
+        if places.iter().any(|&p| !p.is_null() && !self.output_ok_at(p, 8)) { return ERROR_INVALID_PARAMETER; }
         let tib = match super::guest_mem::thread_tib() { 0 => TIB_BASE, t => t };
         let Some((we_tib, we_pib)) = self.write_we_info_blocks(tib) else { return ERROR_INVALID_PARAMETER };
-        for (place, value) in [(pptib, we_tib), (pppib, we_pib)] {
-            if place != 0 && self.guest_write::<u64>(place, u64::from(value)).is_none() {
+        for (place, value) in places.into_iter().zip([we_tib, we_pib]) {
+            if !place.is_null() && self.write_at::<u64>(place, u64::from(value)).is_none() {
                 return ERROR_INVALID_PARAMETER;
             }
         }

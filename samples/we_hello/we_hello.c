@@ -340,6 +340,22 @@ static int run_high(void)
     check("DosAllocMem(WRP_OBJ_AREA) lies at 512 GB and up", rc == NO_ERROR && (ULONG_PTR)ext >= 0x8000000000UL);
     check("DosCreateThread hands a thread a pointer past 4 GB, whole",
           window_thread && ext && thread_doubles((ULONG *)ext + 1));
+    /* The two calls the boundary serves itself write their results there
+     * too (review of round thirty-eight: both refused the place). */
+    {
+        PTID ptid = (PTID)ext;
+        ULONG_PTR *blocks = (ULONG_PTR *)ext + 1;
+        PTIB tib = 0;
+        PPIB pib = 0;
+        static ULONG word;
+        word = 21;
+        check("DosCreateThread writes the thread's number past 4 GB", ext
+              && DosCreateThread(ptid, pointed, (ULONG_PTR)&word, 0, 65536) == NO_ERROR && *ptid > 1
+              && DosWaitThread(ptid, DCWW_WAIT) == NO_ERROR && word == 42);
+        check("DosGetInfoBlocks writes both addresses past 4 GB", ext
+              && DosGetInfoBlocks((PTIB *)blocks, (PPIB *)(blocks + 1)) == NO_ERROR && DosGetInfoBlocks(&tib, &pib) == NO_ERROR
+              && blocks[0] == (ULONG_PTR)tib && blocks[1] == (ULONG_PTR)pib);
+    }
     char *e = (char *)ext;
     if (e) { e[0] = 'e'; e[extsize - 1] = 'e'; }
     check("memory past 4 GB is the program's", e && e[0] == 'e' && e[extsize - 1] == 'e');

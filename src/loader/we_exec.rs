@@ -1131,6 +1131,8 @@ impl super::Loader {
     /// as one asked for there does. `write` takes the address the program
     /// has the block at.
     fn alloc_any(&self, cb: u64, flag: u32, write: impl Fn(u64) -> bool) -> u32 {
+        // The flags' rules are the same in both.
+        if !Self::alloc_mem_args_valid(1, flag) { return ERROR_INVALID_PARAMETER; }
         // A size past the pool's 32 bits is one it has no room for.
         let pool = || u32::try_from(cb).map_or(ERROR_NOT_ENOUGH_MEMORY,
                                                |cb| self.alloc_mem_with(cb, flag, |gpa| write(self.we_raise(gpa))));
@@ -1293,7 +1295,7 @@ impl super::Loader {
             _ => {}
         }
         // Memory past 4 GB (ADR-0203 addendum): the four memory calls take
-        // its 64-bit addresses; every other call refuses a pointer there.
+        // its 64-bit addresses and sizes themselves.
         if let Some(rc) = doscall.filter(|_| route == Route::Memory).and_then(|name| self.we_memory_call(name, [regs.rdi, regs.rsi, regs.rdx])) {
             return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
@@ -1345,14 +1347,14 @@ impl super::Loader {
             }
             None if create_thread => {
                 const CREATE_THREAD_ARGS: usize = 5;
-                const CREATE_THREAD_POINTERS: u16 = 0b00001; // the TID's place
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 // The function is code: the program's, below 4 GB (ADR-0187).
                 let function_ok = u32::try_from(registers[1]).is_ok();
-                match we_args(CREATE_THREAD_ARGS, CREATE_THREAD_POINTERS, 0, registers, |_| None, &|v| self.we_lower(v))
+                match we_args(CREATE_THREAD_ARGS, 0, 0, registers, |_| None, &|_| None)
                     .and_then(|a| if function_ok { Ok(a) } else { Err(ArgError::PointerAbove4Gb(1)) }) {
-                    // The parameter whole: a pointer or value of 64 bits.
-                    Ok(a) => ApiResult::Normal(self.create_thread(vcpu_id, a[0], a[1], registers[2], a[3], a[4])),
+                    // The TID's place wherever the program has it, and the
+                    // parameter whole: a pointer or value of 64 bits.
+                    Ok(a) => ApiResult::Normal(self.create_thread(vcpu_id, GuestPtr::wide(registers[0]), a[1], registers[2], a[3], a[4])),
                     Err(e) => {
                         warn!("[VCPU {vcpu_id}] WE DosCreateThread: {e:?}");
                         ApiResult::Normal(ERROR_INVALID_PARAMETER)
@@ -1752,7 +1754,9 @@ mod tests {
         // 4 GB and more: the area alone, by its flag or by OBJ_ANY.
         assert_eq!(alloc(4 * GB, rw).0, ERROR_NOT_ENOUGH_MEMORY, "below 4 GB there is no room");
         assert_eq!(alloc(4 * GB, rw | OBJ_ANY | OBJ_TILE).0, ERROR_NOT_ENOUGH_MEMORY, "nor for a tiled block");
-        assert_eq!(alloc(4 * GB, OBJ_ANY).0, ERROR_INVALID_PARAMETER, "its flags checked as the area's are");
+        for flag in [OBJ_ANY, OBJ_ANY | OBJ_TILE] {
+            assert_eq!(alloc(4 * GB, flag).0, ERROR_INVALID_PARAMETER, "no access asked for: {flag:#x}");
+        }
         let (rc, any, got) = alloc(4 * GB + 1, rw | OBJ_ANY);
         assert!(rc == NO_ERROR && any >= WE_EXT_AREA && got == 4 * GB + 0x1000, "OBJ_ANY: {rc} {any:#x} {got:#x}");
         assert_eq!(l.we_memory_call("DosFreeMem", [any, 0, 0]), Some(NO_ERROR));
