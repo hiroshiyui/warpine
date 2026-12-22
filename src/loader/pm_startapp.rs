@@ -340,7 +340,8 @@ pub fn merge_env(base: Vec<Vec<u8>>, extra: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 }
 
 /// Whether program file `file` is a file that starts like an OS/2
-/// executable (an MZ stub, or a bare LX / NE header), or a package
+/// executable (an MZ stub, or a bare LX header) and is no 16-bit program
+/// (ADR-0220), or a package
 /// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
 /// `warpine` runs as its program.
 fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile) -> bool {
@@ -353,7 +354,7 @@ fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile
     };
     let mut sig = [0u8; 2];
     file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
-        && (matches!(&sig, b"MZ" | b"LX" | b"NE") || package && &sig == b"PK")
+        && (matches!(&sig, b"MZ" | b"LX") && !super::process::is_16_bit(shared, file) || package && &sig == b"PK")
 }
 
 impl super::Loader {
@@ -613,6 +614,14 @@ mod tests {
         std::fs::write(&txt, b"hello").unwrap();
         assert!(!is_executable(&l.shared, &Host(txt)));
         assert!(!is_executable(&l.shared, &Host(dir.path().join("missing"))));
+        // A 16-bit program (ADR-0220), told by its new header.
+        let mut ne = vec![0u8; 0x90];
+        ne[..2].copy_from_slice(b"MZ");
+        ne[0x3C] = 0x80;
+        ne[0x80..0x82].copy_from_slice(b"NE");
+        let old = dir.path().join("old.exe");
+        std::fs::write(&old, &ne).unwrap();
+        assert!(!is_executable(&l.shared, &Host(old)), "a 16-bit program");
         assert!(!is_executable(&l.shared, &Host(dir.path().to_path_buf())), "a folder");
         // A package (ADR-0165), by its extension and signature.
         let wap = dir.path().join("App.Wap");

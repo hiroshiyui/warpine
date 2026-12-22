@@ -99,12 +99,13 @@ fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
     // An LX file without an MZ stub (bitwiseworks' LIBCN0.DLL and others).
     if head.starts_with(b"LX") { return Ok(ExeFormat::LX); }
     if head.starts_with(b"WE") { return Ok(ExeFormat::WE); }
+    if head.starts_with(b"NE") { return Err(loader::process::NO_16_BIT_PROGRAMS.into()); }
     if head.len() < 64 || &head[0..2] != b"MZ" {
         return Err("Not a DOS/OS2 executable (missing MZ header)".into());
     }
     let e_lfanew = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as usize;
     match head.get(e_lfanew..e_lfanew + 2) {
-        Some(b"NE") => Ok(ExeFormat::NE),
+        Some(b"NE") => Err(loader::process::NO_16_BIT_PROGRAMS.into()),
         Some(b"LX") | Some(b"LE") => Ok(ExeFormat::LX),
         // Warpine's 64-bit format (ADR-0179).
         Some(b"WE") => Ok(ExeFormat::WE),
@@ -114,7 +115,7 @@ fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-enum ExeFormat { LX, NE, WE }
+enum ExeFormat { LX, WE }
 
 /// Whether `path` names a Warpine Application Package (ADR-0165): its
 /// extension is `.WAP`, in any case.
@@ -647,14 +648,13 @@ fn main() {
     let format = match detect_format(file_path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("Failed to detect executable format '{}': {}", file_path, e);
+            eprintln!("Cannot run '{}': {}", file_path, e);
             std::process::exit(1);
         }
     };
 
-    // Execute protection (ADR-0131): on for 32-bit and WE programs; 16-bit
-    // programs' code is guarded by its segments. `WARPINE_NX=off` turns it
-    // off for 32-bit programs only: a WE program always has it (long mode
+    // Execute protection (ADR-0131). `WARPINE_NX=off` turns it off for
+    // 32-bit programs only: a WE program always has it (long mode
     // has no segments to fall back on).
     // Its permissions file, if one lies beside it (ADR-0211 decision 6):
     // `execute-protection = false` is `WARPINE_NX=off` for this program.
@@ -664,7 +664,6 @@ fn main() {
     loader::paging::set_nx_enforced(nx);
     let permissions = permissions.as_ref();
     match format {
-        ExeFormat::NE => run_ne(file_path, &remaining_args[1..], permissions),
         ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false, permissions),
         // Warpine's 64-bit programs (ADR-0179, ADR-0180); the debugger
         // speaks x86-64 to them (ADR-0180 addendum).
@@ -767,13 +766,11 @@ fn confine_program(loader: &loader::Loader, file_path: &str, permissions: Option
 
 /// Whether a program of `format` runs with execute protection (ADR-0131):
 /// a WE program always (a fix of 2026-12-10: it ran without, so every
-/// present page was executable), a 32-bit one unless `WARPINE_NX=off`, a
-/// 16-bit one never.
+/// present page was executable), a 32-bit one unless `WARPINE_NX=off`.
 fn nx_for(format: &ExeFormat) -> bool {
     match format {
         ExeFormat::WE => true,
         ExeFormat::LX => loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()),
-        ExeFormat::NE => false,
     }
 }
 
@@ -905,42 +902,6 @@ fn set_host_args(loader: &loader::Loader, args: &[&str]) {
     if !loader::inherit::StartupInfo::from_parent() {
         loader.get_shared().startup.lock_or_recover().args = args.join(" ").into_bytes();
     }
-}
-
-fn run_ne(file_path: &str, args: &[&str], permissions: Option<&wap::manifest::ProgramPermissions>) -> ! {
-    let ne_file = match ne::NeFile::open(file_path) {
-        Ok(ne) => ne,
-        Err(e) => {
-            eprintln!("Failed to parse NE executable '{}': {}", file_path, e);
-            std::process::exit(1);
-        }
-    };
-    info!("Successfully parsed NE file: {} ({} segments, {} modules)",
-        file_path, ne_file.segment_table.len(), ne_file.imported_modules.len());
-    for (i, seg) in ne_file.segment_table.iter().enumerate() {
-        debug!("  Segment {}: {} bytes, {} alloc, {}",
-            i + 1, seg.actual_data_length(), seg.actual_min_alloc(),
-            if seg.is_code() { "CODE" } else { "DATA" });
-    }
-
-    let loader = loader::Loader::new();
-    join_thread_session(&loader);
-    confine_program(&loader, file_path, permissions);
-    // The program's name (argv[0], DosGetModName, DosExecPgm of itself),
-    // as for LX programs.
-    *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
-    run_ne_program(loader, ne_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), args)
-}
-
-/// Run a 16-bit program, `module` being its file, in the terminal.
-fn run_ne_program(mut loader: loader::Loader, ne_file: ne::NeFile, module: loader::lx_loader::ModuleFile,
-                  args: &[&str]) -> ! {
-    set_host_args(&loader, args);
-    if let Err(e) = loader.load_ne(&ne_file, &module) {
-        eprintln!("Failed to load NE executable: {}", e);
-        std::process::exit(1);
-    }
-    loader.setup_and_run_ne_cli(&ne_file)
 }
 
 /// Connect a PM program to the session's desktop server (ADR-0052),
@@ -1829,12 +1790,6 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 .unwrap_or_else(|e| fail(format!("{program}: {e}")));
             run_lx_program(loader, lx_file, module, gdb, args);
         }
-        // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
-        ExeFormat::NE => {
-            let ne_file = ne::NeFile::parse(std::io::Cursor::new(image))
-                .unwrap_or_else(|e| fail(format!("{program}: {e}")));
-            run_ne_program(loader, ne_file, module, args);
-        }
     }
 }
 
@@ -2022,7 +1977,11 @@ mod tests {
             b[0x80..0x82].copy_from_slice(sig);
             b
         };
-        assert!(format_of(&exe(b"NE", 0x80)) == Ok(ExeFormat::NE));
+        // A 16-bit program is told apart from a file that is no program
+        // (ADR-0220).
+        let no_16_bit = Err(crate::loader::process::NO_16_BIT_PROGRAMS.to_string());
+        assert_eq!(format_of(&exe(b"NE", 0x80)), no_16_bit);
+        assert_eq!(format_of(b"NE\0\0"), no_16_bit, "without an MZ stub");
         assert!(format_of(&exe(b"LX", 0x80)) == Ok(ExeFormat::LX));
         assert!(format_of(&exe(b"LE", 0x80)) == Ok(ExeFormat::LX));
         assert!(format_of(&exe(b"PE", 0x80)).is_err());

@@ -487,6 +487,12 @@ impl super::Loader {
         // 1. Parse the DLL LX file
         let mut file = dll_path.open(&self.shared)
             .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
+        // A 16-bit DLL is no longer loaded, by a program of any width
+        // (ADR-0220).
+        if super::process::new_header_signature(&mut *file) == Some(*b"NE") {
+            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
+                message: format!("DLL '{dll_name_upper}' is a 16-bit OS/2 1.x DLL, which Warpine no longer loads") });
+        }
         // An LX or a WE DLL: held to the process's width below.
         let lx_file = LxFile::parse_any(&mut file)
             .map_err(|e| format!("Failed to parse DLL '{}': {}", dll_path, e))?;
@@ -1498,6 +1504,15 @@ mod tests {
         let v2: ModuleFile = v2_path.to_str().unwrap().into();
         let e = we_process.load_dll("WEV2", &v2).expect_err("a WE DLL of x86-64-v2 on a v1 host");
         assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
+        // A 16-bit DLL, in either process (ADR-0220).
+        let ne_path = dir.path().join("NEDLL.DLL");
+        std::fs::write(&ne_path, dll(b"NE")).unwrap();
+        let ne: ModuleFile = ne_path.to_str().unwrap().into();
+        for process in [&lx_process, &we_process] {
+            let e = process.load_dll("NEDLL", &ne).expect_err("a 16-bit DLL");
+            assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
+            assert!(e.to_string().contains("16-bit"), "{e}");
+        }
         // Other failures stay ERROR_MOD_NOT_FOUND.
         let gone: ModuleFile = dir.path().join("GONE.DLL").to_str().unwrap().into();
         assert_eq!(we_process.load_dll("GONE", &gone).expect_err("no file").rc, ERROR_MOD_NOT_FOUND);

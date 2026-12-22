@@ -40,7 +40,8 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
         None => problems.push(format!("the program {program} is not in the package")),
         Some(name) => match read(&name) {
             Ok(data) if imports::is_executable(&data) => {}
-            Ok(_) => problems.push(format!("the program {name} is not an LX or NE executable")),
+            Ok(data) if imports::is_16_bit(&data) => {} // told below, with the other files
+            Ok(_) => problems.push(format!("the program {name} is not an LX or WE executable")),
             Err(e) => problems.push(e),
         },
     }
@@ -52,6 +53,7 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
             None => problems.push(format!("service {}'s program {path} is not in the package", service.name)),
             Some(name) => match read(&name) {
                 Ok(data) if imports::is_executable(&data) => {}
+                Ok(data) if imports::is_16_bit(&data) => {}
                 Ok(_) => problems.push(format!("service {}'s program {name} is not an executable", service.name)),
                 Err(e) => problems.push(e),
             },
@@ -77,8 +79,15 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
     }
     for name in names {
         let upper = zip::fold(name);
-        if !(upper.ends_with(".EXE") || upper.ends_with(".DLL")) { continue; }
+        let program = |p: &str| zip::fold(&manifest::package_path(p)) == upper;
+        if !(upper.ends_with(".EXE") || upper.ends_with(".DLL") || program(&m.program)
+             || m.services.iter().any(|s| program(&s.program))) { continue; }
         let data = match read(name) { Ok(d) => d, Err(e) => { problems.push(e); continue; } };
+        // Packed for other systems or not, it would not run (ADR-0220).
+        if imports::is_16_bit(&data) {
+            problems.push(format!("{name} is a 16-bit OS/2 1.x executable, which Warpine no longer runs"));
+            continue;
+        }
         if !imports::is_executable(&data) { continue; }
         let Some(modules) = imports::imported_modules(&data) else {
             problems.push(format!("{name}: its import table is damaged"));

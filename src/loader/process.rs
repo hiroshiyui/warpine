@@ -90,6 +90,39 @@ enum ChildStdio {
     Closed,
 }
 
+/// Why a 16-bit program or DLL is refused (ADR-0220; Warpine's own words).
+pub const NO_16_BIT_PROGRAMS: &str =
+    "it is a 16-bit OS/2 1.x program, and Warpine no longer runs those (the real OS/2 does, in a virtual machine)";
+
+/// The signature of `file`'s new header: at the MZ header's `e_lfanew`, or
+/// at the file's start without an MZ stub. The file is left at its start,
+/// where the parsers read from.
+pub(crate) fn new_header_signature(file: &mut (impl Read + std::io::Seek + ?Sized)) -> Option<[u8; 2]> {
+    let found = signature_in(file);
+    file.rewind().ok()?;
+    found
+}
+
+/// [`new_header_signature`], leaving the file where it read last.
+fn signature_in(file: &mut (impl Read + std::io::Seek + ?Sized)) -> Option<[u8; 2]> {
+    /// `e_lfanew`'s place in the MZ header.
+    const E_LFANEW: u64 = 0x3C;
+    let mut sig_at = |at: u64| {
+        let mut sig = [0u8; 2];
+        file.seek(std::io::SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut sig).ok().map(|()| sig)
+    };
+    let first = sig_at(0)?;
+    if &first != b"MZ" { return Some(first); }
+    let (low, high) = (sig_at(E_LFANEW)?, sig_at(E_LFANEW + 2)?);
+    sig_at(u64::from(u32::from_le_bytes([low[0], low[1], high[0], high[1]])))
+}
+
+/// Whether program file `file` is a 16-bit (NE) one.
+pub(super) fn is_16_bit(shared: &super::SharedState, file: &ProgramFile) -> bool {
+    file.module().open(shared).ok().and_then(|mut f| new_header_signature(&mut *f)) == Some(*b"NE")
+}
+
 impl super::Loader {
     /// What the child of `DosExecPgm` inherits for standard handle `hf`: a
     /// handle the parent redirected (`DosDupHandle(hFile, &1)`, as shells do
@@ -220,16 +253,20 @@ impl super::Loader {
                 Some(p) => p,
                 None => {
                     warn!("  DosExecPgm: cannot resolve '{}' via VFS", prog_name);
-                    if p_objname != 0 && cb_objname > 0 {
-                        let bytes = prog_name.as_bytes();
-                        let n = bytes.len().min(cb_objname as usize - 1);
-                        self.write_out_bytes(p_objname, &bytes[..n]);
-                        self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
-                    }
+                    self.report_failing_name(p_objname, cb_objname, &prog_name);
                     return ERROR_FILE_NOT_FOUND;
                 }
             }
         };
+
+        // A 16-bit program is no longer run (ADR-0220): refused here, with
+        // the file's name as for any program that cannot start, before a
+        // child is made.
+        if !builtin_shell && is_16_bit(&self.shared, &prog_path) {
+            warn!("  DosExecPgm: '{prog_name}': {NO_16_BIT_PROGRAMS}");
+            self.report_failing_name(p_objname, cb_objname, &prog_name);
+            return ERROR_BAD_EXE_FORMAT;
+        }
 
         // Find the warpine executable path (ourselves)
         let warpine_exe = match std::env::current_exe() {
@@ -521,6 +558,16 @@ impl super::Loader {
             if self.shutting_down() { return ERROR_INVALID_FUNCTION; }
             std::thread::sleep(CHILD_WAIT_POLL);
         }
+    }
+
+    /// `DosExecPgm`'s failing object name: `name` in the caller's buffer,
+    /// cut to it.
+    fn report_failing_name(&self, p_objname: u32, cb_objname: u32, name: &str) {
+        if p_objname == 0 || cb_objname == 0 { return; }
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(cb_objname as usize - 1);
+        self.write_out_bytes(p_objname, &bytes[..n]);
+        self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
     }
 
     /// DosQueryAppType (ordinal 323): query application type.
@@ -822,6 +869,40 @@ mod tests {
         loader.guest_write_bytes(0x3000, name).unwrap();
         let rc = loader.dos_query_app_type(0x3000, 0);
         assert_eq!(rc, 2, "missing file should return ERROR_FILE_NOT_FOUND (2)");
+    }
+
+    /// ADR-0220: a 16-bit program is refused by its header alone, before a
+    /// child is made, with its name as the failing object; DosQueryAppType
+    /// still tells what it is.
+    #[test]
+    fn a_16_bit_program_is_not_started() {
+        use super::new_header_signature;
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
+        let mut ne = vec![0u8; 0x90];
+        ne[..2].copy_from_slice(b"MZ");
+        ne[0x3C] = 0x80;
+        ne[0x80..0x82].copy_from_slice(b"NE");
+        std::fs::write(dir.path().join("OLD.EXE"), &ne).unwrap();
+        let (p_name, p_obj, p_type) = (0x3000u32, 0x3100u32, 0x3200u32);
+        loader.guest_write_bytes(p_name, b"C:\\OLD.EXE\0").unwrap();
+        let started = loader.dos_exec_pgm(p_obj, 32, 0, 0, 0, 0, p_name);
+        assert_eq!(started, ERROR_BAD_EXE_FORMAT);
+        assert_eq!(loader.read_guest_string(p_obj), "C:\\OLD.EXE");
+        assert_eq!(loader.dos_query_app_type(p_name, p_type), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(p_type), Some(FAPPTYP_NOTWINDOWCOMPAT));
+        // Its signature is found without a stub too, and never past the end.
+        let sig = |b: &[u8]| new_header_signature(&mut std::io::Cursor::new(b));
+        assert_eq!(sig(b"NE\0\0"), Some(*b"NE"));
+        assert_eq!(sig(&ne[..0x81]), None);
+        assert_eq!(sig(b"MZ"), None);
+        assert_eq!(sig(b""), None);
+        // The file is back at its start (LIBCN0.DLL did not load).
+        let mut file = std::io::Cursor::new(b"LX\0\0");
+        assert_eq!((new_header_signature(&mut file), file.position()), (Some(*b"LX"), 0));
     }
 
     #[test]

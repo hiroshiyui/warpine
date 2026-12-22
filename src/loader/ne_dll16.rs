@@ -364,14 +364,6 @@ impl super::Loader {
         self.protect_objects(&code);
     }
 
-    /// Set the descriptors of every 16-bit DLL loaded before the LDT was
-    /// set up (the program's imports).
-    pub(crate) fn set_loaded_ne_descriptors(&self) {
-        let all: Vec<_> = self.shared.ne_modules.lock_or_recover().by_handle.values()
-            .flat_map(|m| m.segments.clone()).collect();
-        self.set_ne_descriptors(&all);
-    }
-
     /// Give back segments' tiles; their descriptors become plain data
     /// tiles again.
     fn drop_segments16(&self, segments: &[(u32, u16, bool)]) {

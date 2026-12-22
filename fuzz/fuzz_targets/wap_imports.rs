@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Warpine Application Packages (ADR-0165): the modules an LX or NE file
+//! Warpine Application Packages (ADR-0165): the modules an LX or WE file
 //! in a package imports, read by `wap build` and `wap verify` from a
 //! package's untrusted files (code review 2026-12-06: no target yet).
 #![no_main]

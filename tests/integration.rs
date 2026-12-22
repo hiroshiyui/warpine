@@ -65,7 +65,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "rust_pm_more", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3257,202 +3257,6 @@ fn test_queue() {
     assert!(out.contains("a closed queue's reader woken: ok"), "ADR-0193 rule 1:\n{out}");
 }
 
-/// ne_ring_test (ADR-0113): a 16-bit program runs at ring 3, its data and
-/// stack selectors at its code's RPL, and CLI ends it as an unhandled
-/// #GP, its page tables intact.
-#[test]
-fn a_16_bit_program_runs_at_ring_3() {
-    const SAMPLE: &str = "samples/ne_ring_test/ne_ring_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 15);
-    assert!(out.contains("ne_ring_test info: running at ring 3"), "{out}");
-    assert!(out.contains("ne_ring_test: data and stack at the code's ring: ok"), "{out}");
-    assert!(out.contains("ne_ring_test info: executing CLI"), "{out}");
-    assert!(!out.contains("went on after CLI"), "CLI is privileged at ring 3:\n{out}");
-    assert_ne!(code, 0, "{out}");
-    // A program that ends by a fault leaves a crash dump, which a failed
-    // run's output carries (`append_crash_dumps`).
-    assert!(out.contains("--- warpine-crash-") && out.contains("General Protection"), "{out}");
-}
-
-/// ne_arena_test: a 16-bit program reads its own data, then tries the
-/// session's shared arena through the GDT data tile that covers it; the
-/// arena's pages are present only for blocks the process holds (ADR-0049
-/// addendum), so the read traps and ends the program before it can say
-/// it got through.
-#[test]
-fn a_16_bit_program_cannot_reach_the_shared_arena() {
-    const SAMPLE: &str = "samples/ne_arena_test/ne_arena_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 15);
-    assert!(out.contains("ne_arena_test: own data read: ok"), "{out}");
-    assert!(out.contains("ne_arena_test info: reading the arena"), "{out}");
-    assert!(!out.contains("read the arena: FAIL"), "the arena was reachable:\n{out}");
-    assert_ne!(code, 0, "{out}");
-}
-
-/// ne_startup_test: a 16-bit program's selectors are LDT tiles at RPL 3
-/// (ADR-0134); it starts with AX = its environment's
-/// selector and BX = the command line's offset (as DosGetEnv and the
-/// LINFOSEG say), the environment at offset 0 of its segment; DosGetPID,
-/// DosGetVersion, DosGetHugeShift and DosGetMachineMode answer.
-#[test]
-fn a_16_bit_program_gets_its_environment_at_the_start() {
-    const SAMPLE: &str = "samples/ne_startup_test/ne_startup_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 15);
-    let checks: Vec<&str> = out.lines().filter(|l| l.starts_with("ne_startup_test: ") && !l.ends_with(": done")).collect();
-    assert_eq!(checks.len(), 11, "every check reported:\n{out}");
-    assert!(checks.iter().all(|l| l.ends_with(": ok")), "{out}");
-    assert!(out.contains("ne_startup_test: done"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
-/// ne_seg_test (ADR-0134): DosAllocSeg gives an LDT tile sized to the
-/// segment, DosSizeSeg / DosReallocSeg / DosLockSeg / DosUnlockSeg /
-/// DosFreeSeg work on it, a huge block's selectors are 1 << shift apart and
-/// DosReallocHuge grows it; a read past a segment's size faults.
-#[test]
-fn a_16_bit_program_allocates_segments() {
-    const SAMPLE: &str = "samples/ne_seg_test/ne_seg_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 15);
-    let checks: Vec<&str> = out.lines().filter(|l| l.starts_with("ne_seg_test: ")).collect();
-    assert_eq!(checks.len(), 9, "every check reported:\n{out}");
-    assert!(checks.iter().all(|l| l.ends_with(": ok")), "{out}");
-    assert!(out.contains("ne_seg_test info: reading past the end"), "{out}");
-    assert!(!out.contains("went on: FAIL"), "a read past the end must fault:\n{out}");
-    assert_ne!(code, 0, "{out}");
-}
-
-/// ne_crt_test: a 16-bit C program on Open Watcom's 16-bit C runtime, in
-/// the small and the large memory model (ADR-0134): start-up, argv, the
-/// near and far heaps, getenv, printf, and file I/O through the 16-bit
-/// file calls (fopen / fread / fseek, stat, mkdir, opendir, rename,
-/// remove, rmdir); its exit code is its failures.
-#[test]
-fn a_16_bit_c_program_runs_on_open_watcoms_runtime() {
-    for sample in ["samples/ne_crt_test/ne_crt_test.exe", "samples/ne_crt_test/ne_crt_test_l.exe"] {
-        if !kvm_available() || !sample_exists(sample) { return; }
-        let (out, code) = run_sample_args(sample, &["one", "two"], 15, &[]);
-        assert!(out.contains("ne_crt_test: done 26/26"), "{sample}:\n{out}");
-        assert!(!out.contains("FAIL"), "{sample}:\n{out}");
-        assert_eq!(code, 0, "{sample}:\n{out}");
-    }
-}
-
-/// ne_vio_test: a 16-bit C program's VIO and KBD calls run Warpine's VIO /
-/// KBD code with their arguments widened (ne_sub16.rs): the mode, the
-/// cursor, cells written and read back, a scroll, the keyboard status,
-/// a key read from piped input and the 8 × 16 font by a far pointer.
-#[test]
-fn a_16_bit_program_uses_vio_and_kbd() {
-    const SAMPLE: &str = "samples/ne_vio_test/ne_vio_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
-    assert!(out.contains("ne_vio_test: done 30/30"), "{out}");
-    assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
-/// ne_dos_test: a 16-bit C program's process, time and error calls
-/// (ne_proc16.rs) — the date and time, DosSleep, priorities, DosGetPPID,
-/// DosErrClass, DosMemAvail, DosQSysInfo, critical sections — and
-/// DosExecPgm of itself (synchronous; asynchronous with DosCwait; killed
-/// with DosKillProcess), and 16-bit threads (ne_thread16.rs): one ending
-/// with DosExit(EXIT_THREAD), one returning from its function; OS/2 1.x
-/// semaphores (sem16.rs) cleared by a thread, a timer and a child process;
-/// DOSCALLS through DosGetProcAddr and an RCDATA resource (ne_mod16.rs);
-/// 1.x signal handlers and an exit list (ne_signal16.rs); file calls on a
-/// file of drive C: and a pipe (ne_fileinfo16.rs); extended attributes
-/// (ne_ea16.rs); async I/O, suballocation and DosFileIO (ne_misc16.rs); a
-/// queue, NLS and the code page (ne_que16.rs); profiles and the switch list
-/// (ne_shell16.rs).
-#[test]
-fn a_16_bit_program_runs_children_and_reads_the_time() {
-    const SAMPLE: &str = "samples/ne_dos_test/ne_dos_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 30);
-    assert!(out.contains("ne_dos_test: done 166/166"), "{out}");
-    // The exit list runs after main returns (ne_signal16.rs).
-    assert!(out.contains("exit routine 1 (TC_EXIT): ok") && out.contains("exit routine 2 (returns): ok"), "{out}");
-    assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
-/// ne_dll_test (ADR-0136): a 16-bit program's own NE DLLs — NEDLL16
-/// imported (by name) and initialized by Open Watcom's 16-bit DLL startup
-/// before the program starts, its data, a call from it into DOSCALLS, and
-/// DosGetProcAddr by name and ordinal; NEDYN16 loaded with DosLoadModule,
-/// its own initialization routine run in the call (DI the handle, DS its
-/// data), then freed; a missing DLL fails with its name. Registered
-/// subsystems (ADR-0137): NEREG16's routines replace VioWrtTTY (one call
-/// swallowed, one passed on after the routine's own VioWrtTTY reaches the
-/// base subsystem), VioGetCurPos, KbdGetStatus and MouGetNumButtons.
-#[test]
-fn a_16_bit_program_loads_its_own_dlls() {
-    const SAMPLE: &str = "samples/ne_dll_test/ne_dll_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 20);
-    assert!(out.contains("ne_dll_test: done 43/43"), "{out}");
-    assert!(out.contains("[repl] shown") && !out.contains("!hidden"), "{out}");
-    assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(code, 0, "{out}");
-    // The same program as a package's (ADR-0165): the 16-bit program and
-    // its NE DLLs, in a folder of their own, read through the package.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let pkg = dir.path().join("pkg");
-    std::fs::create_dir_all(pkg.join("DLL")).unwrap();
-    let from = Path::new(&sample_path(SAMPLE)).parent().unwrap().to_path_buf();
-    std::fs::copy(from.join("ne_dll_test.exe"), pkg.join("NE_DLL_TEST.EXE")).unwrap();
-    for dll in ["NEDLL16", "NEDYN16", "NEREG16"] {
-        std::fs::copy(from.join(format!("{}.dll", dll.to_lowercase())), pkg.join(format!("DLL/{dll}.DLL"))).unwrap();
-    }
-    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ne\"\nname = \"NE\"\nversion = \"1\"\nprogram = \"NE_DLL_TEST.EXE\"\n").unwrap();
-    let wap = dir.path().join("ne.wap");
-    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
-    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
-        .env("WARPINE_HEADLESS", "1")
-        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
-        .envs(PINNED_ENV.iter().copied())
-        .env("RUST_LOG", "error")
-        .stdin(Stdio::null())
-        .output().expect("run warpine");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("ne_dll_test: done 43/43") && !text.contains("FAIL"), "from the package:\n{text}");
-    assert_eq!(out.status.code(), Some(0), "{text}");
-}
-
-/// reg32_test (ADR-0137 addendum): a 32-bit program registers NEREG16's
-/// 16-bit routines; its VioWrtTTY (one swallowed, one passed on),
-/// VioGetCurPos (16:16 pointers to its stack), KbdGetStatus and
-/// MouGetNumButtons reach them.
-#[test]
-fn a_32_bit_program_registers_16_bit_subsystems() {
-    const SAMPLE: &str = "samples/ne_dll_test/reg32_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 20);
-    assert!(out.contains("reg32_test: done 17/17"), "{out}");
-    assert!(out.contains("[repl] shown32") && !out.contains("!hidden32"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
-/// ne_lx_test (ADR-0138): a 16-bit program calls a 32-bit DLL with 16-bit
-/// entry points (hand-written ne32dll.asm): imported NE32DLL, initialized
-/// before the program; arguments, a 16:16 buffer, a 32-bit API call from
-/// the DLL; NE32DYN loaded with DosLoadModule, its initialization in the
-/// call, then freed.
-#[test]
-fn a_16_bit_program_calls_a_32_bit_dll() {
-    const SAMPLE: &str = "samples/ne_lx_test/ne_lx_test.exe";
-    if !kvm_available() || !sample_exists(SAMPLE) { return; }
-    let (out, code) = run_sample(SAMPLE, 20);
-    assert!(out.contains("ne_lx_test: done 16/16"), "{out}");
-    assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
 /// far16_test (ADR-0134 addendum, ADR-0220): a 32-bit program calls 16-bit
 /// APIs through Open Watcom's Far16 thunks: the calls of LIBCn's start-up
 /// and kill() (DOS16GETINFOSEG, DOS16GETVERSION, DOS16GETPID,
@@ -3471,39 +3275,33 @@ fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// ne_shr_test: 16-bit shared segments between a 32-bit parent and a
-/// 16-bit child (ADR-0134, ADR-0049): the child gets the parent's OBJ_TILE
-/// block by name (DosGetShrSeg), has a named segment of its own
-/// (DosAllocShrSeg, counted uses), gives the parent a segment (DosGiveSeg)
-/// the parent reads through its selector, and gets a gettable one
-/// (DosGetSeg). The child runs from drive C.
+/// ADR-0220: a 16-bit OS/2 1.x program is refused by its header, saying
+/// what it is, on the command line and when a package is built with it.
+/// (`DosExecPgm`, `WinStartApp` and `DosLoadModule`: unit tests.)
 #[test]
-fn sixteen_bit_shared_segments_cross_processes() {
-    let sample = "samples/ne_shr_test/ne_shr_test.exe";
-    let child = "samples/ne_shr_test/ne_shr_c.exe";
-    if !kvm_available() || !sample_exists(sample) || !sample_exists(child) { return; }
-    let data = tempfile::tempdir().expect("tempdir");
-    let c = data.path().join("warpine/drive_c");
-    std::fs::create_dir_all(&c).unwrap();
-    std::fs::copy(sample_path(child), c.join("NE_SHR_C.EXE")).unwrap();
-    let home = data.path().to_str().unwrap();
-    let (out, code) = run_sample_env(sample, 30, &[("XDG_DATA_HOME", home)]);
-    assert!(out.contains("ne_shr_child: done 19/19"), "{out}");
-    assert!(out.contains("ne_shr_test: done 7/7"), "{out}");
-    assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(code, 0, "{out}");
-}
-
-/// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
-#[test]
-fn test_ne_hello() {
-    if !kvm_available() || !sample_exists("samples/ne_hello/ne_hello.exe") { return; }
-    let (out, code) = run_sample("samples/ne_hello/ne_hello.exe", 15);
-    assert_eq!(code, 0, "ne_hello exited with {code}\nstdout:\n{out}");
-    assert!(
-        out.contains("Hello from NE (16-bit OS/2)!"),
-        "unexpected output:\n{out}"
-    );
+fn a_16_bit_program_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut ne = vec![0u8; 0x90];
+    ne[..2].copy_from_slice(b"MZ");
+    ne[0x3C] = 0x80;
+    ne[0x80..0x82].copy_from_slice(b"NE");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::write(pkg.join("OLD.EXE"), &ne).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.old\"\nname = \"Old\"\nversion = \"1\"\nprogram = \"OLD.EXE\"\n").unwrap();
+    let run = Command::new("timeout").arg("30").arg(warpine()).arg(pkg.join("OLD.EXE"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(said.contains("OLD.EXE") && said.contains("16-bit OS/2 1.x program"), "{said}");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(dir.path().join("old.wap"))
+        .output().expect("wap build");
+    let said = String::from_utf8_lossy(&packed.stderr);
+    assert!(!packed.status.success() && said.contains("OLD.EXE is a 16-bit OS/2 1.x executable"), "{said}");
+    assert!(!dir.path().join("old.wap").exists());
 }
 
 /// thunk_test: TIB/PIB layout, DosGetInfoBlocks, DosQuerySysInfo.

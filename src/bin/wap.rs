@@ -405,7 +405,7 @@ mod tests {
         let e = check(vec![("BIN/P.EXE", lx(&["DOSCALLS", "OTHER"]))], &m).unwrap_err();
         assert!(e.len() == 1 && e[0].contains("OTHER"), "{e:?}");
         let e = check(vec![("BIN/P.EXE", b"text".to_vec())], &m).unwrap_err();
-        assert!(e[0].contains("not an LX or NE"), "{e:?}");
+        assert!(e[0].contains("not an LX or WE"), "{e:?}");
         let e = check(vec![], &m).unwrap_err();
         assert!(e[0].contains("not in the package"), "{e:?}");
         let e = check(vec![("BIN/P.EXE", lx(&[])), ("A/X.DLL", lx(&[])), ("B/x.dll", lx(&[]))], &m).unwrap_err();

@@ -94,6 +94,7 @@ impl super::Loader {
     }
 
     /// The limit of the descriptor `selector` names (GDT or LDT).
+    #[cfg(test)]
     pub(crate) fn gdt_entry_limit(&self, selector: u16) -> u32 {
         let entry = self.descriptor(selector);
         let limit_lo = (entry & 0xFFFF) as u32;

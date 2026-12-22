@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::constants::*;
-use super::MutexExt;
 use crate::ne::NeFile;
-use crate::ne::header::NeHeader;
-use std::io;
 use std::sync::atomic::Ordering;
-use super::vm_backend::{VcpuBackend, GuestSegment};
-use log::{info, debug, error, warn};
+use super::vm_backend::VcpuBackend;
+use log::{debug, warn};
 
 /// The offset in the 16-bit thunk tile of a built-in module's 16-bit entry
 /// point `ordinal` (`None`: not a module with 16-bit entry points here, or
@@ -39,75 +36,8 @@ pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
 /// The size of NE segment `seg_num` (1-based) in memory (`ne_fixup.rs`).
 pub(crate) use super::ne_fixup::ne_segment_size;
 
-/// The most segments an NE program has: its tiles from `NE_SEGMENT_BASE`
-/// must end below the 16-bit thunk tile (code review 2026-12-03: a 255-
-/// segment file reached the thunks and `MAGIC_API_BASE`).
-pub const MAX_NE_SEGMENTS: usize = ((NE_THUNK_BASE - NE_SEGMENT_BASE) / TILE_SIZE) as usize;
-
-/// The LDT tile selector of NE segment `seg_num` (1-based): each segment
-/// has a tile of its own from `NE_SEGMENT_BASE` (ADR-0134).
-fn ne_segment_selector(seg_num: u32) -> u16 {
-    ldt_selector(NE_SEGMENT_BASE + seg_num.wrapping_sub(1) * TILE_SIZE)
-}
-
-/// A program's entry point (CS) and stack (SS) must each name one of its
-/// `count` segments. Segment 0 is no segment (code review 2026-12-08: a
-/// program with CS or SS 0 started on the flat 32-bit selectors, in low
-/// memory); only a DLL may have no entry point, and DLLs are not loaded here.
-fn check_ne_start(h: &NeHeader, count: usize) -> io::Result<()> {
-    let in_range = |seg: u16| (1..=count).contains(&usize::from(seg));
-    if !in_range(h.entry_cs()) || !in_range(h.stack_ss()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData,
-            format!("NE entry point segment {} or stack segment {} is not one of the {count} segments",
-                    h.entry_cs(), h.stack_ss())));
-    }
-    Ok(())
-}
-
 impl super::Loader {
     // ── NE (16-bit) loader methods ──
-
-    /// Load an NE (16-bit) executable into guest memory from its file: a
-    /// host file, or one a drive serves (a package's, ADR-0165).
-    pub(crate) fn load_ne(&mut self, ne_file: &NeFile, path: &super::lx_loader::ModuleFile) -> io::Result<()> {
-        let mut file = path.open(&self.shared)?;
-        let shift = ne_file.header.alignment_shift_count;
-        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
-        let count = ne_file.segment_table.len();
-        if count > MAX_NE_SEGMENTS {
-            return Err(bad("too many NE segments"));
-        }
-        check_ne_start(&ne_file.header, count)?;
-
-        for (i, seg) in ne_file.segment_table.iter().enumerate() {
-            let guest_addr = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
-            let data = super::ne_dll16::ne_segment_bytes(&mut *file, seg, shift)?;
-            let data_len = data.len();
-            if !data.is_empty() {
-                self.guest_write_bytes(guest_addr, &data).ok_or_else(|| bad("NE segment outside the program area"))?;
-            }
-            debug!("  NE Segment {}: {} bytes at 0x{:08X} ({})",
-                i + 1, data_len, guest_addr, if seg.is_code() { "CODE" } else { "DATA" });
-        }
-
-        // The resources (each a segment of its own) for DosGetResource.
-        {
-            let mut res = self.shared.resource_mgr.lock_or_recover();
-            for r in &ne_file.resources {
-                let i = usize::from(r.segment) - 1;
-                if let Some(seg) = ne_file.segment_table.get(i) {
-                    res.add(super::managers::EXE_RESOURCE_MODULE, r.type_id, r.name_id,
-                            NE_SEGMENT_BASE + i as u32 * TILE_SIZE, super::ne_dll16::ne_loaded_length(seg));
-                }
-            }
-        }
-        let bases: Vec<u32> = (0..ne_file.segment_table.len() as u32).map(|i| NE_SEGMENT_BASE + i * TILE_SIZE).collect();
-        // The DLLs of the program's own it imports load here (ne_dll16.rs);
-        // one missing ends the start, as on OS/2.
-        self.apply_ne_fixups(ne_file, &bases, false).map_err(|(rc, name)| {
-            io::Error::other(format!("cannot load the 16-bit DLL {name}: error {rc}"))
-        })
-    }
 
     /// Apply the NE relocations of a module whose segment `i` (from 0) is
     /// at `bases[i]`: imports from built-in modules go to their 16-bit
@@ -128,217 +58,6 @@ impl super::Loader {
             fn write(&self, at: u32, bytes: &[u8]) { self.loader.write_out_bytes(at, bytes); }
         }
         super::ne_fixup::apply_ne_fixups(ne_file, bases, &Host { loader: self, ldt_ready })
-    }
-
-    /// Set up guest memory for an NE executable and return (entry_cs_sel,
-    /// entry_ip, ss_sel, sp, cr3): `cr3` is the thread's paging block when
-    /// it runs at ring 3 (ADR-0113), 0 when it runs unpaged at ring 0.
-    fn setup_guest_ne(&self, ne_file: &NeFile) -> (u16, u16, u16, u16, u32) {
-        // Reuse common setup: TIB, PIB, environment, BDA
-        let (env_block, cmdline_offset) = self.startup_block();
-        let cmdline_offset = cmdline_offset as u32;
-        // The environment starts a tile: its selector (AX at entry,
-        // DosGetEnv, the LINFOSEG) addresses it at offset 0, as OS/2 1.x
-        // programs read it.
-        let env_addr = self.shared.mem_mgr.lock_or_recover()
-            .alloc_tile_aligned(env_block.len() as u32)
-            .expect("setup_guest_ne: env alloc failed");
-        let cmdline_addr = env_addr + cmdline_offset;
-        self.guest_write_bytes(env_addr, &env_block).expect("setup_guest_ne: env write OOB");
-
-        // TIB/PIB setup
-        let tib2_addr = TIB_BASE + 0x40;
-        self.guest_write::<u32>(TIB_BASE + 0x0C, tib2_addr).unwrap();
-        self.guest_write::<u32>(TIB_BASE + 0x18, TIB_BASE).unwrap();
-        self.guest_write::<u32>(TIB_BASE + 0x30, PIB_BASE).unwrap();
-        self.guest_write::<u32>(tib2_addr, 1).unwrap();
-        self.guest_write::<u32>(tib2_addr.wrapping_add(0x04), 0).unwrap();
-        self.write_pib_process_ids();
-        self.guest_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, cmdline_addr).unwrap();
-        self.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env_addr).unwrap();
-
-        // BDA
-        {
-            let console = self.shared.console_mgr.lock_or_recover();
-            let cols = console.cols;
-            let rows = console.rows;
-            drop(console);
-            self.guest_write::<u8>(0x449, 0x03).unwrap();
-            self.guest_write::<u16>(0x44A, cols).unwrap();
-            self.guest_write::<u16>(0x44C, cols * rows * 2).unwrap();
-            self.guest_write::<u16>(0x44E, 0).unwrap();
-            self.guest_write::<u16>(0x450, 0).unwrap();
-            self.guest_write::<u8>(0x462, 0).unwrap();
-            self.guest_write::<u16>(0x463, 0x3D4).unwrap();
-            self.guest_write::<u8>(0x484, (rows - 1) as u8).unwrap();
-            self.guest_write::<u16>(0x485, 16).unwrap();
-        }
-
-        // Set up 32-bit API stubs (still needed for some internal dispatches)
-        self.setup_stubs();
-
-        // The thread runs paged at ring 3 (ADR-0113), so that its page
-        // tables, TSS and Warpine's descriptor tables are supervisor-only.
-        let Some(cr3) = self.alloc_paging_block(TIB_BASE) else {
-            error!("no memory for the 16-bit program's page tables: it cannot start");
-            std::process::exit(1);
-        };
-
-        // The GDT, the LDT's data tiles (ADR-0134) and the IDT stubs, as
-        // for LX executables.
-        self.setup_idt();
-
-        // The 16-bit API thunk tile at NE_THUNK_BASE: INT 3s, behind a code
-        // descriptor (CALL FAR needs one).
-        for i in 0..TILE_SIZE {
-            self.guest_write::<u8>(NE_THUNK_BASE + i, 0xCC).expect("setup_ne_thunks: write OOB");
-        }
-        self.set_ldt_tile(NE_THUNK_BASE, 0xFFFF, true);
-        debug!("  NE thunk tile: selector=0x{:04X} base=0x{:08X}", NE_THUNK_SELECTOR, NE_THUNK_BASE);
-
-        // Each NE segment's tile gets the segment's descriptor: code or
-        // data, limited to its allocation so that accesses past it fault.
-        for (i, seg) in ne_file.segment_table.iter().enumerate() {
-            let guest_base = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
-            let limit = (ne_segment_size(&ne_file.header, &ne_file.segment_table, i + 1) - 1) as u16;
-            self.set_ldt_tile(guest_base, limit, seg.is_code());
-            // Its data segments are segments like DosAllocSeg's: the C
-            // runtime grows its DGROUP with DosReallocSeg (within the tile).
-            if !seg.is_code() {
-                self.shared.seg16.lock_or_recover().insert(guest_base / TILE_SIZE, super::seg16::Seg16 {
-                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1, loaded: true,
-                });
-            }
-            debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
-                i + 1, if seg.is_code() { "CODE" } else { "DATA" }, guest_base, limit, ldt_selector(guest_base));
-        }
-        // The DLLs of the program's own loaded with it (ne_dll16.rs).
-        self.set_loaded_ne_descriptors();
-
-        // Return entry point and stack as selectors
-        let entry_cs = ne_file.header.entry_cs();
-        let entry_ip = ne_file.header.entry_ip();
-        let stack_ss = ne_file.header.stack_ss();
-        let stack_sp = ne_file.header.stack_sp();
-
-        // Both name a segment: `load_ne` refused 0 (`check_ne_start`).
-        let cs_sel = ne_segment_selector(u32::from(entry_cs));
-        let ss_sel = ne_segment_selector(u32::from(stack_ss));
-
-        // SP = 0: the stack's top is the end of its segment (with the
-        // header's stack and heap added to the automatic data segment);
-        // 65536 bytes wrap to SP 0.
-        let actual_sp = if stack_sp == 0 && stack_ss > 0 {
-            ne_segment_size(&ne_file.header, &ne_file.segment_table, usize::from(stack_ss)) as u16
-        } else { stack_sp };
-
-        info!("NE entry: CS:IP = 0x{:04X}:0x{:04X}, SS:SP = 0x{:04X}:0x{:04X}",
-            cs_sel, entry_ip, ss_sel, actual_sp);
-
-        // Selectors at ring 3 (RPL 3).
-        let rpl = super::ring::user_selector;
-        (rpl(cs_sel), entry_ip, rpl(ss_sel), actual_sp, cr3)
-    }
-
-    /// Run an NE (16-bit) CLI application.
-    pub fn setup_and_run_ne_cli(self, ne_file: &NeFile) -> ! {
-        self.shared.ne_program.store(true, Ordering::Relaxed);
-        let (cs_sel, entry_ip, ss_sel, sp, cr3) = self.setup_guest_ne(ne_file);
-        let ring = super::ring::USER_RING;
-
-        let mut vcpu = self.vm.create_vcpu(0).unwrap();
-        let mut regs = vcpu.get_regs().unwrap();
-        regs.rip = entry_ip as u64;
-        regs.rsp = sp as u64;
-        // OS/2 1.x hands a program its environment: AX the environment
-        // segment's selector, BX the command line's offset in it (Open
-        // Watcom's 16-bit startup reads them so, cstrto16.asm).
-        let (env_sel, cmd_offset) = self.environment16();
-        regs.rax = u64::from(env_sel);
-        regs.rbx = u64::from(cmd_offset);
-        regs.rflags = 2;
-        vcpu.set_regs(&regs).unwrap();
-
-        // Set up 16-bit protected mode segments
-        let mut sregs = vcpu.get_sregs().unwrap();
-        // GDT — use the full tiled GDT written by setup_idt()
-        sregs.gdt_base  = GDT_BASE as u64;
-        sregs.gdt_limit = GDT_SIZE - 1;
-        // IDT
-        sregs.idt_base  = IDT_BASE as u64;
-        sregs.idt_limit = 32 * 8 - 1;
-        // CR0: protected mode enabled
-        sregs.cr0 = 0x00000011; // PE + ET
-        // Paging with the thread's block (its TSS in the ring-0 window,
-        // Warpine's pages supervisor-only, the thunks read-only), as for
-        // 32-bit threads (ADR-0113).
-        sregs.cr3 = u64::from(cr3);
-        sregs.cr4 |= super::paging::CR4_PAE;
-        sregs.efer |= super::paging::EFER_NXE;
-        sregs.cr0 |= super::paging::CR0_PG | super::paging::CR0_WP;
-        sregs.tr = super::vcpu::task_register();
-        sregs.ldt = super::vcpu::ldt_register();
-
-        // CS: 16-bit code segment
-        sregs.cs = GuestSegment {
-            base: self.gdt_entry_base(cs_sel) as u64, limit: self.gdt_entry_limit(cs_sel),
-            selector: cs_sel, type_: 11, present: 1, dpl: ring, db: 0, s: 1, l: 0, g: 0, avl: 0, unusable: 0,
-        };
-
-        // DS/ES: NE header's auto_data_segment identifies the automatic data segment.
-        // Fall back to the stack segment if auto_data_segment is 0 or out of range.
-        let auto_ds = ne_file.header.auto_data_segment;
-        let ds_sel = if auto_ds > 0 && (auto_ds as usize) <= ne_file.segment_table.len() {
-            ne_segment_selector(u32::from(auto_ds))
-        } else {
-            ss_sel
-        };
-        let ds_seg = GuestSegment {
-            base: self.gdt_entry_base(ds_sel) as u64, limit: self.gdt_entry_limit(ds_sel),
-            selector: ds_sel, type_: 3, present: 1, dpl: ring, db: 0, s: 1, l: 0, g: 0, avl: 0, unusable: 0,
-        };
-        sregs.ds = ds_seg.clone();
-        sregs.es = ds_seg;
-
-        // SS: stack segment
-        sregs.ss = GuestSegment {
-            base: self.gdt_entry_base(ss_sel) as u64, limit: self.gdt_entry_limit(ss_sel),
-            selector: ss_sel, type_: 3, present: 1, dpl: ring, db: 0, s: 1, l: 0, g: 0, avl: 0, unusable: 0,
-        };
-
-        // FS/GS: use 32-bit flat data for now
-        let flat_seg = GuestSegment {
-            base: 0, limit: 0xFFFFFFFF,
-            selector: super::ring::user_selector(0x10), type_: 3, present: 1, dpl: ring, db: 1, s: 1, l: 0, g: 1, avl: 0, unusable: 0,
-        };
-        sregs.fs = flat_seg.clone();
-        sregs.gs = flat_seg;
-
-        vcpu.set_sregs(&sregs).unwrap();
-        vcpu.enable_software_breakpoints().unwrap();
-
-        // The program's DLLs initialize first, in load order, then the
-        // program starts with these registers (ne_dll16.rs).
-        self.claim_inits16(super::threads::MAIN_VCPU_ID);
-        self.begin_dll_init16(&mut *vcpu);
-        // Other Warpine processes may signal or flag this one (signals.rs,
-        // DosFlagProcess); 32-bit programs start the same listener in
-        // their setup (vcpu.rs).
-        self.listen_for_signals();
-        info!("Starting NE 16-bit execution at 0x{:04X}:0x{:04X}", cs_sel, entry_ip);
-        self.run_vcpu(vcpu, super::threads::MAIN_VCPU_ID, TIB_BASE as u64);
-        self.wait_for_process_end();
-
-        self.shared.npipes.lock_or_recover().close_all();
-        self.shared.pipe_sems.lock_or_recover().stop_all();
-        // SAF_STARTCHILDAPP applications end with it (round seven P6).
-        super::pm_startapp::end_child_apps(&self.shared);
-        self.shared.leave_thread_session();
-        self.shared.console_mgr.lock_or_recover().disable_raw_mode();
-        let code = self.shared.exit_code.load(Ordering::Relaxed);
-        // The whole code for the parent (exit_report.rs).
-        super::exit_report::report(code as u32);
-        std::process::exit(code);
     }
 
     /// The 16-bit thunk tile in a 32-bit process (ADR-0134 addendum): INT 3s
@@ -805,7 +524,6 @@ mod tests {
         let movable = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(3, ENTRY_MOVABLE, 0x20)]], entries);
         assert!(loader.apply_ne_fixups(&movable, &[base], true).is_ok());
         assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x20)), Some(0x1234));
-        assert!(super::MAX_NE_SEGMENTS * TILE_SIZE as usize <= (NE_THUNK_BASE - NE_SEGMENT_BASE) as usize);
     }
 
     /// Code review 2026-12-04: an additive fixup adds the target's offset
@@ -831,20 +549,6 @@ mod tests {
         assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x22)), Some(ldt_selector(base)));
         let past = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(RELOC_FAR_POINTER, 0, 0xFFFD)]], vec![]);
         assert!(loader.apply_ne_fixups(&past, &[base], true).is_err(), "4 bytes at 0xFFFD");
-    }
-
-    /// Code review 2026-12-08: a program whose entry point or stack names
-    /// segment 0 (or one past its table) is refused, not started in low
-    /// memory on the flat selectors.
-    #[test]
-    fn ne_programs_start_in_their_own_segments() {
-        use crate::ne::header::NeHeader;
-        let header = |cs: u32, ss: u32| NeHeader { initial_cs_ip: cs << 16 | 0x10, initial_ss_sp: ss << 16, ..NeHeader::default() };
-        assert!(super::check_ne_start(&header(1, 2), 2).is_ok());
-        assert!(super::check_ne_start(&header(0, 2), 2).is_err(), "CS 0");
-        assert!(super::check_ne_start(&header(1, 0), 2).is_err(), "SS 0");
-        assert!(super::check_ne_start(&header(3, 1), 2).is_err(), "CS past the table");
-        assert!(super::check_ne_start(&header(1, 3), 2).is_err(), "SS past the table");
     }
 
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts
