@@ -1753,7 +1753,7 @@ Only the 1001 calls of Warpine's table of WE calls (generated from the SDK heade
 
 A pointer may name memory in any of the three places, and the call answers the same. The three-place test (`samples/we_places`) holds 425 calls to it; SOM's and the bus calls are checked by samples of their own. A program that never names the area meets it too: `OBJ_ANY` memory lies there once it has filled the pool. `WARPINE_HIGH_MEMORY=pool` keeps a run out of the area.
 
-- **Every call takes its pointers there,** but for an exception handler's registration record (`DosSetExceptionHandler`), which lies below 4 GB or in the window, as one on the stack does. `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
+- **Every call takes its pointers there,** an exception handler's registration record (`DosSetExceptionHandler`) too. `DrgSendTransferMsg`'s message parameters are values of 32 bits by decision: a `DRAGTRANSFER` is memory only `DrgAllocDragtransfer` gives, below 4 GB.
 - **A built-in control's structures in messages** are read where the program has them, at its width: a notebook's `BOOKPAGEINFO` (108 bytes in a WE program) and a page's dialog template, the MLE's transfer buffer and `MLE_SEARCHDATA`, a spin button's array, the container's structures and arrays, the sliders' buffers; a broadcast carries such a pointer as a send does.
 
 **What is stricter in the reservation area** than below 4 GB or in the window:
@@ -1831,7 +1831,7 @@ Other integers a program might keep a pointer in stay 32 bits (`DRAGITEM.ulItemI
 
 ADR-0189. The kernel's functions and the root classes' methods; every SOM structure (method tables, `ClassData`, `somStaticClassInfo`, `somId`, `Environment`, sequences, `any` …) has words of 8 bytes, each pointer, `long` and `unsigned long` of the SDK's headers, and instance data is 8-aligned. A `long` or pointer result is 64-bit (`somGetMethodIndex`'s -1 is -1). `somApply`, `somDispatch` and `somVaBuf` take the System V `va_list`, which a WE apply stub reads with `va_arg` (`SOM_APPLY_ARG`); `somPrintf`, `somLPrintf` and `TypeCodeNew` are the SDK's guest code (over `somVprintf`, `WrpSomVLPrintf`, `WrpTypeCodeNewV`). TypeCodes give LP64's sizes. `$(OS2_WE_LIBWPS)` and `$(OS2_WE_LIBSOMIR)` are the Workplace Shell and Interface Repository classes as x86-64 code, `$(OS2_WE_WPS_DLL)` and `$(OS2_WE_SOMIR_DLL)` the same as WE DLLs (`WPSCLS.DLL`, `SOMIR.DLL`; ADR-0189 addendum); `SOMLoadModule` loads a WE class DLL and calls its `SOMInitModule` System V. The bus calls' `any` values are laid out at the same width; a `long` value must fit CDR's 32 bits.
 
-`SOMMalloc`, `SOMCalloc` and `SOMRealloc` of 1 GB and more return 0 without raising `SOMError`; `DosAllocMem` and `WrpAllocMem` give such blocks.
+The runtime's heap gives blocks of up to 64 MB: `SOMMalloc`, `SOMCalloc`, `SOMRealloc` and `somAllocate` answer a larger size, of 64 bits too, with `SOMError` (20099) and NULL; `DosAllocMem` and `WrpAllocMem` give such blocks. The kernel's own `SOMDeleteModule` knows only handles the kernel gave: a program that replaces `SOMLoadModule` replaces both.
 
 ### Calls into the program
 

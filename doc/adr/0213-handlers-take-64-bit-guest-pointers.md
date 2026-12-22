@@ -824,3 +824,14 @@ And it wrote down what only these addenda said: what is stricter in the area tha
 
 - `WinBroadcastMsg` gave a built-in window a kept value (ADR-0214) as the words its other messages take, so a list box answered a pointer into the pool's window with the pool's own address. It arrives whole now, sent or posted, which closes round thirty-five's gap.
 - A PM or registry call with no memory for its copies answered as for a bad argument. It answers `ERROR_NOT_ENOUGH_MEMORY`, or 0 with `PMERR_INSUFFICIENT_MEMORY`.
+
+## Addendum 2026-12-22: wrong answers at the edges (round forty-one)
+
+- **A SOM size is a value.** `gen_api` took `size_t`, a type of a pointer's width, for a pointer. So `SOMMalloc`, `SOMCalloc` and `SOMRealloc` of 1 GB and more were refused at the call boundary, NULL without the `SOMError` the *SOM Programming Reference* names. `somAllocate`'s size, a `long`, lost its upper half instead: 4 GB and 48 bytes gave a block of 48. `we_exec.rs`'s `SATURATED_VALUES` names the arguments whose value past 32 bits becomes the largest one, never its low half: no heap has that size, so the call fails as for any other it has no room for. A program's own `SOMMalloc` is not asked for less than `somAllocate` was.
+- **A module handle past 32 bits** given to the kernel's own `SOMDeleteModule` is `ERROR_INVALID_HANDLE` when it is called directly too (it was `ERROR_INVALID_PARAMETER`). This is the answer, not a limit: the kernel never gave such a handle, and a program that replaces `SOMLoadModule` replaces both routines.
+- **An exception's registration record may lie in the reservation area.** This supersedes round twenty's choice. The API asks for a record on the stack, but Warpine never held a program to that below 4 GB or in the window, at either width, so only the area refused one.
+- **`doc/unverified.md`**: entries that still described the first WE stages (parameters and `MPARAM`s of 32 bits, no exception handlers, memory past 4 GB for six calls) say what is so now.
+
+**Measures.** `REACH_COUNTS`: `Values` 329 (327), `Whole` 672 (674), as `SOMMalloc` and `SOMCalloc` have no pointer. `c_som_test` has 73 checks (66), `we_xcpt_test` 27 (22).
+
+**Warpine's choices (unverified):** `SOMERROR_OutOfMemory` for a size past 32 bits; a record off the stack taken.
