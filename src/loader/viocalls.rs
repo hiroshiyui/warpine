@@ -29,7 +29,7 @@ impl super::Loader {
     /// The call `ordinal` with its arguments read by `read_stack(offset)`
     /// as Pascal stack slots (the last argument at offset 4): from a
     /// 32-bit caller's stack, or a 16-bit caller's arguments widened
-    /// (`ne_sub16.rs`).
+    /// (`far16_sub.rs`).
     pub(crate) fn viocalls_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
         // A presentation space's handle (avio.rs) given to a call of the
         // screen alone; the handle is the last parameter, at offset 4, of

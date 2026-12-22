@@ -1,4 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//
+//! The 16-bit calls of 32-bit programs (ADR-0134, ADR-0220).
+//!
+//! A 32-bit program reaches a 16-bit OS/2 API through its compiler's Far16
+//! thunk: it switches to a 16-bit stack and code tile and calls far to the
+//! entry point, an INT 3 in Warpine's 16-bit thunk tile
+//! ([`thunk_offset_16`]). [`super::Loader::handle_far16_call`] runs the
+//! call and `return16` ends it.
+//!
+//! Provided are the calls 32-bit programs are known to make: `DosGetInfoSeg`,
+//! `DosGetVersion` and `DosGetPID` here, `DosSetSigHandler` and
+//! `DosFlagProcess` in `far16_signal.rs`, VIO, KBD and MOU in
+//! `far16_sub.rs`. Any other ends the program with a report naming it.
 
 use super::constants::*;
 use super::vm_backend::VcpuBackend;
@@ -45,12 +58,12 @@ pub(crate) fn entry_name_16(offset: u16) -> String {
 
 /// The arguments of a 16-bit Pascal call at `base` (just above the return
 /// address): words, doublewords, and far pointers made flat.
-pub(crate) struct NeArgs<'a> {
+pub(crate) struct Far16Args<'a> {
     pub(crate) loader: &'a super::Loader,
     pub(crate) base: u32,
 }
 
-impl NeArgs<'_> {
+impl Far16Args<'_> {
     pub(crate) fn w(&self, off: u32) -> u16 { self.loader.guest_read::<u16>(self.base.wrapping_add(off)).unwrap_or(0) }
     pub(crate) fn d(&self, off: u32) -> u32 { self.loader.guest_read::<u32>(self.base.wrapping_add(off)).unwrap_or(0) }
     /// A far pointer (offset, then selector); 0:0 is 0.
@@ -67,39 +80,39 @@ impl super::Loader {
     /// dispatcher. Not when `objects` (base, size) overlap it: then such a
     /// call faults, and the Far16 bypass in `vcpu.rs` skips it.
     pub(crate) fn setup_far16_tile(&self, objects: &[(u32, u32)]) -> bool {
-        let (lo, hi) = (NE_THUNK_BASE, NE_THUNK_BASE + TILE_SIZE);
+        let (lo, hi) = (FAR16_THUNK_BASE, FAR16_THUNK_BASE + TILE_SIZE);
         if objects.iter().any(|&(b, s)| b < hi && lo < b.saturating_add(s)) {
             warn!("the program's objects cover the 16-bit thunk tile: Far16 calls are skipped");
             self.shared.far16_tile_declined.store(true, std::sync::atomic::Ordering::Relaxed);
             return false;
         }
-        if self.guest_write_bytes(NE_THUNK_BASE, &vec![0xCC; TILE_SIZE as usize]).is_none() {
+        if self.guest_write_bytes(FAR16_THUNK_BASE, &vec![0xCC; TILE_SIZE as usize]).is_none() {
             return false;
         }
-        self.set_ldt_tile(NE_THUNK_BASE, 0xFFFF, true);
-        self.protect_objects(&[(NE_THUNK_BASE, TILE_SIZE, super::vmem::LX_OBJECT_EXEC)]);
+        self.set_ldt_tile(FAR16_THUNK_BASE, 0xFFFF, true);
+        self.protect_objects(&[(FAR16_THUNK_BASE, TILE_SIZE, super::vmem::LX_OBJECT_EXEC)]);
         true
     }
 
     /// Run the 16-bit call at offset `ordinal` of the thunk tile; `None`
     /// when Warpine does not provide it: only the calls 32-bit programs are
     /// known to make are left (ADR-0220).
-    pub(crate) fn handle_ne_api_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u16) -> Option<u32> {
+    pub(crate) fn handle_far16_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u16) -> Option<u32> {
         let (regs, sregs) = (vcpu.get_regs().ok()?, vcpu.get_sregs().ok()?);
         // The stack after CALL FAR: the return IP and CS, then the arguments
         // (Pascal: pushed left to right, the last one nearest the return
         // address). Guest-chosen bases: wrapping, and every read goes
         // through the bounded accessors.
         let base = (sregs.ss.base as u32).wrapping_add(u32::from(regs.rsp as u16)).wrapping_add(4);
-        let args = NeArgs { loader: self, base };
-        self.ne_doscall(vcpu_id, ordinal, &args)
-            .or_else(|| self.ne_signal_call(ordinal, &args))
-            .or_else(|| self.ne_sub_call(vcpu_id, u32::from(ordinal), &args))
+        let args = Far16Args { loader: self, base };
+        self.far16_doscall(vcpu_id, ordinal, &args)
+            .or_else(|| self.far16_signal_call(ordinal, &args))
+            .or_else(|| self.far16_sub_call(vcpu_id, u32::from(ordinal), &args))
     }
 
     /// The information calls of DOSCALLS: `DosGetInfoSeg` (8),
     /// `DosGetVersion` (92) and `DosGetPID` (94).
-    fn ne_doscall(&self, vcpu_id: u32, ordinal: u16, a: &NeArgs) -> Option<u32> {
+    fn far16_doscall(&self, vcpu_id: u32, ordinal: u16, a: &Far16Args) -> Option<u32> {
         let written = |p: u32, bytes: &[u8]| {
             if p == 0 || self.guest_write_bytes(p, bytes).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
         };
@@ -152,7 +165,7 @@ impl super::Loader {
         let ret_ip = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp))).unwrap_or(0);
         let ret_cs_sel = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp)).wrapping_add(2)).unwrap_or(0);
         // The far return address and, Pascal, the arguments.
-        regs.rsp = u64::from(sp.wrapping_add(4).wrapping_add(self.ne_api_arg_bytes(ordinal)));
+        regs.rsp = u64::from(sp.wrapping_add(4).wrapping_add(self.far16_arg_bytes(ordinal)));
         regs.rip = u64::from(ret_ip);
         let _ = vcpu.set_regs(&regs);
         // CS becomes the return code segment, whole from its descriptor
@@ -168,9 +181,9 @@ impl super::Loader {
 
     /// The argument bytes a 16-bit call pops (Pascal); 0 for a call Warpine
     /// does not provide, which never returns.
-    pub(crate) fn ne_api_arg_bytes(&self, ordinal: u16) -> u16 {
-        if let Some((sub, o)) = super::ne_sub16::Sub::of(u32::from(ordinal)) {
-            return super::ne_sub16::signature(sub, o).map_or(0, super::ne_sub16::arg_bytes);
+    pub(crate) fn far16_arg_bytes(&self, ordinal: u16) -> u16 {
+        if let Some((sub, o)) = super::far16_sub::Sub::of(u32::from(ordinal)) {
+            return super::far16_sub::signature(sub, o).map_or(0, super::far16_sub::arg_bytes);
         }
         match ordinal {
             8 => 8,   // DosGetInfoSeg: 4 + 4
@@ -203,9 +216,9 @@ mod tests {
     fn a_16_bit_call_pops_its_arguments() {
         let l = Loader::new_mock();
         for (ordinal, bytes) in [(8, 8), (14, 16), (15, 8), (92, 4), (94, 4)] {
-            assert_eq!(l.ne_api_arg_bytes(ordinal), bytes, "DOSCALLS.{ordinal}");
+            assert_eq!(l.far16_arg_bytes(ordinal), bytes, "DOSCALLS.{ordinal}");
         }
-        assert_eq!(l.ne_api_arg_bytes((VIOCALLS_BASE + 19) as u16), 8, "VioWrtTTY: PCH, USHORT, HVIO");
+        assert_eq!(l.far16_arg_bytes((VIOCALLS_BASE + 19) as u16), 8, "VioWrtTTY: PCH, USHORT, HVIO");
     }
 
     /// A vCPU at a 16-bit call: SS:SP at 0:0x200, the return address there
@@ -230,17 +243,17 @@ mod tests {
     fn only_the_calls_of_32_bit_programs_are_left() {
         let l = Loader::new_mock();
         let mut vcpu = at_a_call(&l, &[0x3000, 0]);
-        assert_eq!(l.handle_ne_api_call(&mut vcpu, 0, 92), Some(NO_ERROR));
+        assert_eq!(l.handle_far16_call(&mut vcpu, 0, 92), Some(NO_ERROR));
         assert_eq!(l.guest_read::<u16>(0x3000), Some(((OS2_VERSION_MAJOR << 8) | OS2_VERSION_MINOR) as u16));
-        assert_eq!(l.handle_ne_api_call(&mut vcpu, 0, 94), Some(NO_ERROR));
+        assert_eq!(l.handle_far16_call(&mut vcpu, 0, 94), Some(NO_ERROR));
         assert_eq!(l.guest_read::<u16>(0x3000), Some(l.shared.process_id() as u16));
         assert_eq!(l.guest_read::<u16>(0x3002), Some(1), "thread 1");
         let mut vcpu = at_a_call(&l, &[0, 0]);
-        assert_eq!(l.handle_ne_api_call(&mut vcpu, 0, 92), Some(ERROR_INVALID_PARAMETER), "no place for the answer");
+        assert_eq!(l.handle_far16_call(&mut vcpu, 0, 92), Some(ERROR_INVALID_PARAMETER), "no place for the answer");
         for (module, ordinal) in [("DOSCALLS", 138), ("DOSCALLS", 49), ("QUECALLS", 6), ("NLS", 4), ("PMSHAPI", 38),
                                   ("OS2SM", 1), ("SESMGR", 17), ("MSG", 5), ("VIOCALLS", 999), ("DOSCALLS", 1023)] {
             let at = super::thunk_offset_16(module, ordinal).expect(module);
-            assert_eq!(l.handle_ne_api_call(&mut vcpu, 0, at), None, "{module}.{ordinal}");
+            assert_eq!(l.handle_far16_call(&mut vcpu, 0, at), None, "{module}.{ordinal}");
             assert_eq!(super::entry_name_16(at), format!("{module}.{ordinal}"));
         }
         assert_eq!(super::entry_name_16(0xFFFF), "offset 0xFFFF of the 16-bit entry points");
@@ -270,13 +283,13 @@ mod tests {
     /// VioWrtTTY dispatch: a call to ordinal VIOCALLS_BASE+19 writes to the console
     /// screen buffer.
     #[test]
-    fn ne_vio_wrt_tty_writes_to_screen() {
+    fn vio_wrt_tty_writes_to_the_screen() {
         let loader = Loader::new_mock();
         loader.guest_write_bytes(0x3000, b"Hi!").unwrap();
         loader.setup_idt();
         // hvio, cbStr, then the string's far pointer (tile 0).
         let mut vcpu = at_a_call(&loader, &[0, 3, 0x3000, 0x0030]);
-        assert_eq!(loader.handle_ne_api_call(&mut vcpu, 0, (VIOCALLS_BASE + 19) as u16), Some(NO_ERROR));
+        assert_eq!(loader.handle_far16_call(&mut vcpu, 0, (VIOCALLS_BASE + 19) as u16), Some(NO_ERROR));
 
         // The VioManager screen buffer should contain 'H', 'i', '!'
         let console = loader.shared.console_mgr.lock_or_recover();

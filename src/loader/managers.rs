@@ -285,16 +285,15 @@ impl<A: Address> MemoryManager<A> {
     }
 
     /// [`Self::alloc`] at the start of a 64 KB tile, so that a tiled
-    /// selector addresses the block at offset 0 (a 16-bit program's
-    /// environment segment). The space skipped to reach the tile goes to
+    /// selector addresses the block at offset 0 (`OBJ_TILE`, the VIO video
+    /// buffer). The space skipped to reach the tile goes to
     /// the free list.
     pub fn alloc_tile_aligned(&mut self, size: A) -> Option<A> {
         let tile = A::from_u32(super::constants::TILE_SIZE);
         let size_pages = size.page_round_up()?;
         if size_pages == A::ZERO { return None; }
         // A freed block holding a tile-aligned run of `size`: what lies
-        // before and after the run stays free. Rare (16-bit programs'
-        // segments): a walk of the free blocks.
+        // before and after the run stays free. Rare: a walk of the free blocks.
         let fit = self.free.iter().find_map(|(&b, &n)| {
             let a = b.checked_next_multiple_of(tile)?;
             a.checked_add(size_pages).filter(|&e| e <= b + n).map(|_| (b, n, a))

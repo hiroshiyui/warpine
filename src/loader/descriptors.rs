@@ -317,7 +317,7 @@ impl super::Loader {
         // The LDT (ADR-0134): tile i, [i*64KB .. (i+1)*64KB), is entry i,
         // selector (i << 3) | 7 — OS/2's tiling. 16-bit read/write data,
         // DPL 3, accessed bit set (the processor never writes the table);
-        // a 16-bit program's code segments get code descriptors later
+        // the 16-bit thunk tile gets a code descriptor later
         // (`set_ldt_tile`). The code tiles of the 32-bit modules loaded
         // before this runs (`set_code_tiles`) stay: the table starts
         // zeroed, so a present entry is one the loader wrote.

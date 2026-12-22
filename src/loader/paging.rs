@@ -190,8 +190,7 @@ fn ring0_code(page: u32) -> bool {
 pub use super::page_map::PageAccess;
 
 /// Whether execute permission is enforced in this process (ADR-0131): on
-/// for 32-bit processes unless `WARPINE_NX=off`; 16-bit processes turn it
-/// off. One OS/2 process is one host process, so it is process-wide.
+/// unless `WARPINE_NX=off`. One OS/2 process is one host process, so it is process-wide.
 static NX_ENFORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The environment variable that turns execute protection off for a run.

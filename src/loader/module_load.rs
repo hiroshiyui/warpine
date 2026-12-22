@@ -194,7 +194,7 @@ impl Loader {
 
     /// Unload `gone` without calling into the program: modules never
     /// initialized, or a place that can make no call (a load that fails
-    /// before its first call; a 16-bit program's free, ADR-0138).
+    /// before its first call).
     pub(crate) fn unload_now(&self, gone: Vec<Unloaded>) {
         self.forget_modules(&gone);
         self.free_module_objects(gone.into_iter().flat_map(|m| m.object_bases));

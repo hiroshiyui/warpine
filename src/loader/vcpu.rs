@@ -304,10 +304,6 @@ impl super::Loader {
 
     /// Configure vCPU segment registers, CR0/CR4, GDT, and IDT for 32-bit flat mode.
     ///
-    /// Called by the LX (32-bit) execution paths.  The NE (16-bit) path sets up
-    /// its own segment registers in `setup_and_run_ne_cli` before calling
-    /// `run_vcpu`, so this helper must NOT be called from there.
-    ///
     /// `cr3`: the thread's paging block (`paging.rs`). Every thread runs
     /// paged, at ring 3 (ADR-0113).
     pub(crate) fn setup_vcpu_segments_32bit(&self, vcpu: &mut dyn VcpuBackend, tib_base: u64, cr3: u32) {
@@ -510,7 +506,7 @@ impl super::Loader {
             let mut table = self.shared.threads.table.lock_or_recover();
             let ended = table.end(tid);
             // Only created threads' vCPUs are reused (thread 1's runs on the
-            // initial vCPU, which the NE path sets up for 16-bit code).
+            // initial vCPU).
             if vcpu_id != MAIN_VCPU_ID {
                 table.put_vcpu(vcpu);
             }
@@ -854,8 +850,8 @@ impl super::Loader {
                         let flat_rip_ss = u64::from(flat_pc);
                         let in_api_range = rip >= MAGIC_API_BASE && rip < MAGIC_API_BASE + STUB_AREA_SIZE as u64;
                         let in_idt_range = rip >= IDT_HANDLER_BASE as u64 && rip < IDT_HANDLER_BASE as u64 + 32 * 16;
-                        let in_ne_range  = flat_rip_ss >= NE_THUNK_BASE as u64 && flat_rip_ss < (NE_THUNK_BASE + TILE_SIZE) as u64;
-                        if vector == DB_VECTOR && !in_api_range && !in_idt_range && !in_ne_range {
+                        let in_far16_range  = flat_rip_ss >= FAR16_THUNK_BASE as u64 && flat_rip_ss < (FAR16_THUNK_BASE + TILE_SIZE) as u64;
+                        if vector == DB_VECTOR && !in_api_range && !in_idt_range && !in_far16_range {
                             // Single-step stop.
                             vcpu.set_single_step(false).unwrap();
                             gdb.notify_stopped(GdbStopInfo::of(GdbVcpuStopReason::SingleStep, &*vcpu));
@@ -1206,16 +1202,16 @@ impl super::Loader {
                             }
                         }
                     }
-                    // 16-bit NE API thunk: breakpoint in the NE thunk tile
+                    // A Far16 call: a breakpoint in the 16-bit thunk tile.
                     // Use flat_rip (CS.base + rip) since rip is a segment offset in 16-bit mode.
                     // Any other INT 3 there is the program's own: when its
                     // objects cover the tile, which was then not set up
                     // (code review 2026-12-06), or from 32-bit code.
-                    if flat_rip >= NE_THUNK_BASE as u64 && flat_rip < (NE_THUNK_BASE + TILE_SIZE) as u64
+                    if flat_rip >= FAR16_THUNK_BASE as u64 && flat_rip < (FAR16_THUNK_BASE + TILE_SIZE) as u64
                         && !self.is_we()
                         && !self.shared.far16_tile_declined.load(Ordering::Relaxed)
                         && vcpu.get_sregs().is_ok_and(|s| s.cs.db == 0) {
-                        let ordinal = (flat_rip - NE_THUNK_BASE as u64) as u16;
+                        let ordinal = (flat_rip - FAR16_THUNK_BASE as u64) as u16;
                         {
                             let regs_dbg = vcpu.get_regs().unwrap();
                             let sregs_dbg = vcpu.get_sregs().unwrap();
@@ -1232,7 +1228,7 @@ impl super::Loader {
                         // Thread 1 takes a signal handler's call even in a
                         // blocking call, which is made again after it.
                         interrupt::begin_call(tid, tid == MAIN_TID);
-                        let result = self.handle_ne_api_call(&mut *vcpu, vcpu_id, ordinal);
+                        let result = self.handle_far16_call(&mut *vcpu, vcpu_id, ordinal);
                         if interrupt::end_call() {
                             debug!("  [VCPU {}] 16-bit call {} interrupted; it is made again", vcpu_id, ordinal);
                             continue;
@@ -1244,7 +1240,7 @@ impl super::Loader {
                         // A call Warpine does not provide: the bytes it
                         // would pop are not known, so the program cannot go
                         // on (ADR-0220).
-                        let name = super::ne_exec::entry_name_16(ordinal);
+                        let name = super::far16::entry_name_16(ordinal);
                         error!("  [VCPU {}] {} is a 16-bit OS/2 call Warpine does not provide; the program ends", vcpu_id, name);
                         let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
                             description: format!("{name} is a 16-bit OS/2 call Warpine does not provide"),

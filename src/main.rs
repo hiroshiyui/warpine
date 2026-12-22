@@ -79,7 +79,7 @@ fn init_logging() {
     }
 }
 
-/// Detect executable format by reading the signature at the NE/LX header offset.
+/// Detect executable format by reading the signature at the new header's offset.
 fn detect_format(path: &str) -> Result<ExeFormat, String> {
     use std::io::Read;
     let mut head = Vec::new();

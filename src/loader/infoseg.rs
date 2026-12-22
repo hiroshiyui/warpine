@@ -197,8 +197,7 @@ impl super::Loader {
     /// to `p_global_sel` / `p_local_sel` (flat addresses of `SEL`s).
     /// The 16-bit view of the process's environment: the tiled selector of
     /// the environment's tile and the command line's offset in it (0 when
-    /// it lies elsewhere). A 16-bit program's environment starts its tile
-    /// (`alloc_tile_aligned`), so the selector addresses it at offset 0.
+    /// it lies elsewhere).
     pub fn environment16(&self) -> (u16, u16) {
         let env = self.system_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(0);
         let cmd = self.system_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(0);

@@ -86,7 +86,7 @@ pub(crate) mod lx_loader;
 pub(crate) mod lx_fixup;
 pub(crate) mod lx_image;
 pub(crate) mod module_table;
-mod ne_exec;
+mod far16;
 mod descriptors;
 mod ring;
 mod page_map;
@@ -155,7 +155,7 @@ pub mod kbd_line;
 pub mod key_relay;
 pub(crate) mod kbd_layout;
 pub(crate) mod term_keys;
-mod ne_signal16;
+mod far16_signal;
 pub mod vio_text;
 pub mod vio_utf8;
 pub mod wrp_io;
@@ -228,7 +228,7 @@ mod critsec;
 pub mod dostimer;
 pub mod suballoc;
 pub mod suballoc_table;
-pub mod ne_sub16;
+pub mod far16_sub;
 mod module_load;
 mod modpath;
 
@@ -749,8 +749,8 @@ pub struct SharedState {
     /// Condvar paired with `console_mgr` to wake the full-screen waits
     /// (`VioSavRedrawWait`, `VioModeWait`) when they are undone.
     pub vio_cond: Condvar,
-    /// The OS/2 1.x signal handlers recorded (`ne_signal16.rs`).
-    pub sig16: Mutex<ne_signal16::Sig16State>,
+    /// The OS/2 1.x signal handlers recorded (`far16_signal.rs`).
+    pub sig16: Mutex<far16_signal::Sig16State>,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
     /// regardless of log level, so crash dumps include full call history.
     pub api_ring: Mutex<ApiRingBuffer>,

@@ -34,7 +34,7 @@ use seccompiler::sock_filter;
 /// Which process the filter is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// An OS/2 program (LX, NE) or CMD.EXE: runs guest code under KVM and
+    /// An OS/2 program (LX, WE) or CMD.EXE: runs guest code under KVM and
     /// starts child processes.
     Guest,
     /// The session's desktop server (ADR-0052): composites and reads input;

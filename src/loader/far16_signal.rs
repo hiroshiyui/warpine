@@ -16,7 +16,7 @@
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::ne_exec::NeArgs;
+use super::far16::Far16Args;
 
 /// `SIGA_*` actions.
 const SIGA_ACCEPT: u16 = 2;
@@ -37,7 +37,7 @@ pub struct Sig16State {
 
 impl super::Loader {
     /// Run 16-bit signal call `ord`; `None` when it is not one.
-    pub(crate) fn ne_signal_call(&self, ord: u16, a: &NeArgs) -> Option<u32> {
+    pub(crate) fn far16_signal_call(&self, ord: u16, a: &Far16Args) -> Option<u32> {
         let rc = match ord {
             // DosSetSigHandler(pfn, PFNSIGHANDLER FAR *pPrev, PUSHORT pAction,
             // USHORT action, USHORT sig)
@@ -87,7 +87,7 @@ mod tests {
     fn call(l: &Loader, ord: u16, words: &[u16]) -> u32 {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         l.guest_write_bytes(ARGS, &bytes).unwrap();
-        l.ne_signal_call(ord, &NeArgs { loader: l, base: ARGS }).expect("a signal call")
+        l.far16_signal_call(ord, &Far16Args { loader: l, base: ARGS }).expect("a signal call")
     }
 
     #[test]

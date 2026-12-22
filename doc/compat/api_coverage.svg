@@ -166,5 +166,5 @@
 <text x="220" y="1370" font-size="11" fill="#52514e">0% · 0/70</text>
 <text x="220" y="1384" font-size="11" fill="#52514e">0% · 0/70</text>
 <text x="24" y="1430" font-size="10.5" fill="#898781">1844 dated exports: 912 of the Open Watcom os2386.lib, 932 of the other modules; 63 dated after 4.0 or undated are left out.</text>
-<text x="24" y="1445" font-size="10.5" fill="#898781">16-bit rows: the 415 DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API, in every version. Sources: doc/compat/SOURCES.md; by gen_compat.</text>
+<text x="24" y="1445" font-size="10.5" fill="#898781">16-bit rows: the 415 DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API; Warpine has those 32-bit programs call (ADR-0220). Sources: doc/compat/SOURCES.md; by gen_compat.</text>
 </svg>

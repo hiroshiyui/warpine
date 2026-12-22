@@ -21,7 +21,7 @@
 //!   an atomic and writes one byte to a pipe (both async-signal-safe); a
 //!   listener thread reads the pipe and hands the request to the process
 //!   (`signals.rs`).
-//! - **Process flags** (`DosFlagProcess`, 16-bit programs): a flag and its
+//! - **Process flags** (`DosFlagProcess`, a 16-bit call): a flag and its
 //!   16-bit argument travel as one more real-time signal, queued with a
 //!   value (`SI_QUEUE`, `pidfd_send_signal`); its `SA_SIGINFO` handler
 //!   keeps the argument per flag and wakes the listener as above.

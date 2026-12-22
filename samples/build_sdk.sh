@@ -41,7 +41,7 @@ OUT_ROOT=$SAMPLES/build/$OUT_TAG
 LX_LINK=${LX_LINK:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/lx_link}
 OS2RC=${OS2RC:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/os2rc}
 
-# Not built here: the 16-bit NE program, the SDK's own samples (their
+# Not built here: the SDK's own samples (their
 # Makefiles build them with either compiler), the Rust guest, the
 # samples only Open Watcom builds (shapes; socket44_test, its own TCP/IP
 # headers; wcxx_throw_test, Open Watcom C++), and the SOM samples whose classes come from the SOM compiler's

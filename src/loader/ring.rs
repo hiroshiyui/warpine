@@ -18,8 +18,8 @@
 //! - EFLAGS Warpine takes from a context record or a saved context cannot
 //!   raise the I/O privilege level or set IF ([`guest_eflags`]).
 //!
-//! 16-bit (NE) programs too (`ne_exec.rs`). The pages a ring-3 guest must
-//! not reach are supervisor-only (`paging.rs`), and Warpine does not write
+//! 16-bit code of a 32-bit program too (`far16.rs`). The pages a ring-3
+//! guest must not reach are supervisor-only (`paging.rs`), and Warpine does not write
 //! them on a guest's behalf (`guest_mem::protected`).
 
 use super::constants::*;

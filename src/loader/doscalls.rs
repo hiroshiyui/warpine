@@ -2848,8 +2848,7 @@ impl super::Loader {
     ///
     /// The vector is a series of `(first, last)` byte pairs representing the
     /// lead-byte ranges of the codepage (`nls_codepage`), terminated by
-    /// `(0x00, 0x00)`; for SBCS codepages only the terminator. The 16-bit
-    /// `DosGetDBCSEv` (NLS ordinal 4, `ne_exec.rs`) answers the same.
+    /// `(0x00, 0x00)`; for SBCS codepages only the terminator.
     ///
     /// A buffer that is too small gets "as much information as possible ...
     /// in the order in which the data would appear" (CP Reference); the call

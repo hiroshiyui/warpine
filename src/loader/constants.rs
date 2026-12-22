@@ -219,7 +219,7 @@ const _: () = assert!(TCPIP64_BASE + 1024 <= TCPIP32_BASE);
 const _: () = assert!(TCPIP32_BASE + 1024 <= STUB_AREA_SIZE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
-// The NE loader addresses stubs with 16-bit offsets.
+// A Far16 call addresses its stub with a 16-bit offset.
 const _: () = assert!(STUB_AREA_SIZE <= u16::MAX as u32);
 
 // ── The system area (ADR-0094) ───────────────────────────────────────────────
@@ -271,8 +271,7 @@ pub const GDT_BASE: u32 = SYSTEM_AREA_BASE;
 //   [6..2053] 16-bit code tiles — execute/read, for 32-bit programs' 16:16 code,
 //   [2054..2056] ring-0 code, ring-0 data, the TSS (ADR-0113),
 //   [2057] the LDT (ADR-0134).
-// 16-bit data, a 16-bit program's segments and every 16-bit selector
-// handed out are LDT tiles with OS/2's arithmetic (ADR-0134).
+// 16-bit data and every 16-bit selector handed out are LDT tiles with OS/2's arithmetic (ADR-0134).
 pub const TILE_SIZE: u32 = 0x10000;             // 64KB per tile
 /// The selectors of a 32-bit thread's flat code and data and of its TIB
 /// (GDT 1, 2 and 3 at RPL 3, `ring.rs`; the TIB's is FS, ADR-0110).
@@ -332,12 +331,12 @@ pub const IDT_BASE: u32 = SYSTEM_AREA_BASE + 0xD000;
 pub const IDT_HANDLER_BASE: u32 = SYSTEM_AREA_BASE + 0xD800;
 const _: () = assert!(GDT_BASE + GDT_SIZE <= IDT_BASE);
 
-// NE (16-bit) loader constants
-pub const NE_THUNK_BASE: u32 = 0x00F00000;     // 16-bit API thunk stubs at 15MB
-pub const NE_THUNK_TILE_INDEX: u32 = NE_THUNK_BASE / TILE_SIZE; // tile 240
-// The NE thunk tile's LDT selector (ADR-0134): its descriptor is code,
+// The 16-bit thunk tile (`far16.rs`)
+pub const FAR16_THUNK_BASE: u32 = 0x00F00000;     // 16-bit API thunk stubs at 15MB
+pub const FAR16_THUNK_TILE_INDEX: u32 = FAR16_THUNK_BASE / TILE_SIZE; // tile 240
+// The thunk tile's LDT selector (ADR-0134): its descriptor is code,
 // as CALL FAR needs.
-pub const NE_THUNK_SELECTOR: u16 = ldt_selector(NE_THUNK_BASE); // 0x0787
+pub const FAR16_THUNK_SELECTOR: u16 = ldt_selector(FAR16_THUNK_BASE); // 0x0787
 
 // OS/2 WM_ message constants
 pub const WM_CREATE: u32 = 0x0001;
@@ -2433,8 +2432,7 @@ pub const MAX_MUXWAIT_SEMS: usize = 64;
 pub const MAX_EVENT_POSTS: u32 = 65535;
 /// Highest usage (open) count of a semaphore.
 pub const MAX_SEM_OPENS: u32 = 65535;
-/// Most nested requests the owner of a mutex (or of an exclusive 1.x
-/// system semaphore) may hold; one more is `ERROR_TOO_MANY_SEM_REQUESTS`
+/// Most nested requests the owner of a mutex may hold; one more is `ERROR_TOO_MANY_SEM_REQUESTS`
 /// (Control Program Reference, `DosRequestMutexSem`: 65535).
 pub const MAX_SEM_REQUESTS: u32 = 65535;
 /// Private semaphores a process may have (Control Program Guide: 64K).

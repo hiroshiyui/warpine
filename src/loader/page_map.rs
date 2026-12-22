@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::constants::*;
 
 /// An address width the allocator and page states work in (ADR-0210,
-/// its second stage): `u32` for 32-bit and 16-bit programs and the WE
+/// its second stage): `u32` for 32-bit programs and the WE
 /// regions below 4 GB, `u64` for WE address space past it. Addresses and
 /// sizes are both of it; arithmetic on them is checked where a guest's
 /// value could overflow it.

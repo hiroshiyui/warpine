@@ -119,8 +119,8 @@ fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
         if super::descriptors::is_absolute_import(module, *proc_ordinal) {
             return (0, target_addr as u16);
         }
-        if let Some(off) = u16::try_from(*proc_ordinal).ok().and_then(|o| super::ne_exec::thunk_offset_16(module, o)) {
-            return (off, NE_THUNK_SELECTOR);
+        if let Some(off) = u16::try_from(*proc_ordinal).ok().and_then(|o| super::far16::thunk_offset_16(module, o)) {
+            return (off, FAR16_THUNK_SELECTOR);
         }
     }
     if let FixupTarget::Internal { object_num, .. } = target
@@ -881,7 +881,7 @@ mod tests {
         lx.object_table[0].flags |= super::super::vmem::LX_OBJECT_EXEC;
         lx.object_table[1].flags &= !super::super::vmem::LX_OBJECT_EXEC;
         let api = FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 8 };
-        assert_eq!(super::far16_target(&lx, &api, 0x0100_0008), (8, NE_THUNK_SELECTOR));
+        assert_eq!(super::far16_target(&lx, &api, 0x0100_0008), (8, FAR16_THUNK_SELECTOR));
         let user = FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 8 };
         assert_eq!(super::far16_target(&lx, &user, 0x0203_0010), (0x10, ldt_selector(0x0203_0010)), "a user DLL: data");
         let code = FixupTarget::Internal { object_num: 1, target_offset: 0x34 };

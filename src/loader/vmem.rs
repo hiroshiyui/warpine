@@ -243,8 +243,7 @@ impl super::Loader {
     /// Bring the allocator's pages into the process tables: allocated
     /// pages present and writable, freed pages not present (ADR-0114,
     /// phase 4). Pages of `DosAllocMem` regions keep their own states.
-    /// A process without page tables (a 16-bit program at ring 0) only
-    /// drops the record.
+    /// Before the process has its page tables this only drops the record.
     pub(crate) fn sync_allocations(&self) {
         if !self.shared.alloc_pending.load(Ordering::Acquire) {
             // Nothing new; but a batch another thread took (which clears

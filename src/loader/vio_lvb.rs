@@ -9,8 +9,7 @@
 // (character, attribute), which the program changes directly;
 // `VioShowBuf(off, cb)` shows the cells `off..off + cb` of it on the
 // screen. The buffer gets a tile of its own and an LDT selector
-// (ADR-0134), so 16-bit programs use it as a far pointer and 32-bit ones
-// through the tiling formula (`DosSelToFlat`).
+// (ADR-0134); 32-bit programs reach it through the tiling formula (`DosSelToFlat`).
 //
 // Warpine's own choices (unverified, `doc/unverified.md`): the buffer
 // follows what other VIO output does to the screen — after each VIO call,

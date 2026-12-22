@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! 16-bit VIO, KBD and MOU calls for NE programs.
+//! 16-bit VIO, KBD and MOU calls (Far16 thunks, `far16.rs`).
 //!
 //! These were 16-bit APIs on OS/2 too: a 32-bit program reached them
 //! through thunks, with the same structures (USHORT fields, 16:16 pointers
@@ -17,7 +17,7 @@
 //! `doc/os2_ordinals.md`'s `VIO16…` / `KBD16…` / `MOU16…` ordinals.
 
 use super::constants::*;
-use super::ne_exec::NeArgs;
+use super::far16::Far16Args;
 
 /// The subsystem of a 16-bit call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,7 +150,7 @@ pub fn arg_bytes(sig: &str) -> u16 {
 impl super::Loader {
     /// Run 16-bit VIO / KBD / MOU call `ordinal` (Warpine's flat ordinal);
     /// `None` when it is none of the calls in `SIGNATURES`.
-    pub(crate) fn ne_sub_call(&self, vcpu_id: u32, ordinal: u32, a: &NeArgs) -> Option<u32> {
+    pub(crate) fn far16_sub_call(&self, vcpu_id: u32, ordinal: u32, a: &Far16Args) -> Option<u32> {
         let (sub, ord) = Sub::of(ordinal)?;
         let sig = signature(sub, ord)?;
         // The arguments widened, last first: slot k is at offset 4 + 4 k.
@@ -208,16 +208,16 @@ mod tests {
         for (off, v) in [(0u32, 0u16), (2, 7), (4, 3)] {
             l.guest_write::<u16>(base + off, v).unwrap();
         }
-        let a = NeArgs { loader: &l, base };
-        assert_eq!(l.ne_sub_call(0, VIOCALLS_BASE + 15, &a), Some(NO_ERROR), "VioSetCurPos");
+        let a = Far16Args { loader: &l, base };
+        assert_eq!(l.far16_sub_call(0, VIOCALLS_BASE + 15, &a), Some(NO_ERROR), "VioSetCurPos");
         let (p_row, p_col) = (0x6000u16, 0x6002u16);
         let (r, c) = (p_row.to_le_bytes(), p_col.to_le_bytes());
         // VioGetCurPos(pRow, pCol, hvio): flat addresses as far pointers
         // with selector 0's base (0) — the test writes them as offset:0.
         l.guest_write_bytes(base.wrapping_add(0x100), &[0, 0, c[0], c[1], 0, 0, r[0], r[1], 0, 0]).unwrap();
-        let a = NeArgs { loader: &l, base: base + 0x100 };
-        assert_eq!(l.ne_sub_call(0, VIOCALLS_BASE + 9, &a), Some(NO_ERROR));
+        let a = Far16Args { loader: &l, base: base + 0x100 };
+        assert_eq!(l.far16_sub_call(0, VIOCALLS_BASE + 9, &a), Some(NO_ERROR));
         assert_eq!((l.guest_read::<u16>(u32::from(p_row)), l.guest_read::<u16>(u32::from(p_col))), (Some(3), Some(7)));
-        assert_eq!(l.ne_sub_call(0, VIOCALLS_BASE + 999, &a), None, "not a known call");
+        assert_eq!(l.far16_sub_call(0, VIOCALLS_BASE + 999, &a), None, "not a known call");
     }
 }

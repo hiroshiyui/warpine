@@ -296,7 +296,7 @@ pub trait Mode: 'static + Send {
     fn write(c: &mut Cached, regs: &<Self::Arch as Arch>::Registers);
 }
 
-/// A 32-bit program (LX, or an NE one through its flat view).
+/// A 32-bit program.
 pub struct I386;
 /// A WE program (ADR-0179 / ADR-0180).
 pub struct X86_64;

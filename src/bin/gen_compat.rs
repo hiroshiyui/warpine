@@ -46,11 +46,11 @@ const REGISTRY_RS: &str = "src/loader/api_registry.rs";
 /// Open Watcom's import library as a table: the 16-bit entry points
 /// (`DOS16…`, `VIO16…`) are read from it.
 const ORDINALS_MD: &str = "doc/os2_ordinals.md";
-/// The 16-bit (NE) dispatcher: the calls in its `ne_api_arg_bytes` are
+/// The dispatcher of 32-bit programs' 16-bit calls: the calls in its `far16_arg_bytes` are
 /// implemented.
-const NE_EXEC_RS: &str = "src/loader/ne_exec.rs";
+const FAR16_RS: &str = "src/loader/far16.rs";
 /// The 16-bit VIO / KBD / MOU calls: the entries of its `SIGNATURES`.
-const NE_SUB16_RS: &str = "src/loader/ne_sub16.rs";
+const FAR16_SUB_RS: &str = "src/loader/far16_sub.rs";
 const LOADER_DIR: &str = "src/loader";
 
 /// The VIO / KBD / MOU sub-dispatchers and their modules; their stub arms
@@ -87,8 +87,8 @@ enum Rows {
     Lib,
     /// These modules, from either 32-bit table.
     Modules(&'static [&'static str]),
-    /// These modules' 16-bit entry points (NE programs).
-    Ne(&'static [&'static str]),
+    /// These modules' 16-bit entry points.
+    Far16(&'static [&'static str]),
 }
 
 /// Chart rows: a label and what it sums. The first is the headline.
@@ -114,18 +114,18 @@ const GROUPS: &[(&str, Rows)] = &[
     ("Locales (LIBUNI)", Rows::Modules(&["LIBUNI"])),
     ("OpenGL", Rows::Modules(&["OPENGL"])),
     ("TCP/IP sockets", Rows::Modules(&["SO32DLL", "TCP32DLL", "TCPIP64", "TCPIP32"])),
-    ("16-bit Control Program", Rows::Ne(&["DOSCALLS", "QUECALLS", "SESMGR", "NLS", "BDCALLS"])),
-    ("16-bit video, kbd, mouse", Rows::Ne(&["VIOCALLS", "KBDCALLS", "MOUCALLS"])),
-    ("16-bit shell (PMSHAPI)", Rows::Ne(&["PMSHAPI"])),
+    ("16-bit Control Program", Rows::Far16(&["DOSCALLS", "QUECALLS", "SESMGR", "NLS", "BDCALLS"])),
+    ("16-bit video, kbd, mouse", Rows::Far16(&["VIOCALLS", "KBDCALLS", "MOUCALLS"])),
+    ("16-bit shell (PMSHAPI)", Rows::Far16(&["PMSHAPI"])),
 ];
 
 impl Rows {
     fn includes(self, e: &Export) -> bool {
         match self {
-            Rows::All => e.table != Table::Ne,
+            Rows::All => e.table != Table::Far16,
             Rows::Lib => e.table == Table::Lib,
-            Rows::Modules(m) => e.table != Table::Ne && m.contains(&e.module.as_str()),
-            Rows::Ne(m) => e.table == Table::Ne && m.contains(&e.module.as_str()),
+            Rows::Modules(m) => e.table != Table::Far16 && m.contains(&e.module.as_str()),
+            Rows::Far16(m) => e.table == Table::Far16 && m.contains(&e.module.as_str()),
         }
     }
 }
@@ -142,8 +142,8 @@ enum Table {
     Other,
     /// The 16-bit entry points of `os2_ordinals.md` (`DOS16…`, `VIO16…`):
     /// OS/2 1.x's API, in every charted version; matched by module and
-    /// ordinal against the NE dispatcher.
-    Ne,
+    /// ordinal against the 16-bit dispatcher.
+    Far16,
 }
 
 /// One dated export.
@@ -193,7 +193,7 @@ struct Dated {
     lib: usize,
     other: usize,
     /// 16-bit entry points (the NE rows).
-    ne: usize,
+    far16: usize,
 }
 
 fn dated(root: &Path) -> Result<Dated, String> {
@@ -202,10 +202,10 @@ fn dated(root: &Path) -> Result<Dated, String> {
     let (other, other_skipped) = parse_versions(&read(root, OTHER_TSV)?, OTHER_TSV, Table::Other)?;
     let n_other = other.len();
     exports.extend(other);
-    let ne = ne_exports(&read(root, ORDINALS_MD)?);
-    let n_ne = ne.len();
-    exports.extend(ne);
-    Ok(Dated { exports, skipped: lib_skipped + other_skipped, lib, other: n_other, ne: n_ne })
+    let sixteen = exports_16(&read(root, ORDINALS_MD)?);
+    let n_far16 = sixteen.len();
+    exports.extend(sixteen);
+    Ok(Dated { exports, skipped: lib_skipped + other_skipped, lib, other: n_other, far16: n_far16 })
 }
 
 /// What Warpine implements, read from its source.
@@ -220,8 +220,8 @@ struct Implemented {
     /// (module, ordinal) of the stubs: `STUB_ORDINALS` and the VIO / KBD /
     /// MOU arms that say "(stub)".
     stubs: HashSet<(String, u32)>,
-    /// (module, 16-bit ordinal) the NE dispatcher handles.
-    ne: HashSet<(String, u32)>,
+    /// (module, 16-bit ordinal) the 16-bit dispatcher handles.
+    far16: HashSet<(String, u32)>,
 }
 
 impl Implemented {
@@ -231,7 +231,7 @@ impl Implemented {
                 self.registry.contains(&(e.module.clone(), o))
                     || self.arms.contains(&(o, e.name.to_ascii_uppercase()))
             }),
-            Table::Ne => e.ordinal.is_some_and(|o| self.ne.contains(&(e.module.clone(), o))),
+            Table::Far16 => e.ordinal.is_some_and(|o| self.far16.contains(&(e.module.clone(), o))),
             Table::Other => pool(&e.module).iter().any(|&m| {
                 self.defined.get(&(m.to_owned(), e.name.to_ascii_uppercase()))
                     .is_some_and(|&o| !self.stubs.contains(&(m.to_owned(), o)))
@@ -327,7 +327,7 @@ fn dispatch_arms(source: &str) -> Vec<(u32, String, bool)> {
 
 /// The 16-bit entry points of the ordinal table: rows `| N | XXX16NAME |`
 /// (a module prefix, `16`, the name) under each `## MODULE` heading.
-fn ne_exports(ordinals_md: &str) -> Vec<Export> {
+fn exports_16(ordinals_md: &str) -> Vec<Export> {
     let mut module = String::new();
     let mut out = Vec::new();
     for line in ordinals_md.lines() {
@@ -342,39 +342,27 @@ fn ne_exports(ordinals_md: &str) -> Vec<Export> {
         let sixteen_bit = prefix.len() >= 2 && prefix.chars().all(|c| c.is_ascii_uppercase())
             && name[prefix.len() + 2..].starts_with(|c: char| c.is_ascii_uppercase());
         if sixteen_bit {
-            out.push(Export { module: module.clone(), ordinal: Some(ordinal), name: name.to_owned(), since: 0, table: Table::Ne });
+            out.push(Export { module: module.clone(), ordinal: Some(ordinal), name: name.to_owned(), since: 0, table: Table::Far16 });
         }
     }
     out
 }
 
-/// The (module, 16-bit ordinal) pairs `ne_api_arg_bytes` (ne_exec.rs)
-/// knows: `match ordinal` is DOSCALLS's ordinals, `match vio_ord`
-/// VIOCALLS's, `match nls_ord` NLS's.
-/// Arms are `N => …` or `N | M => …`.
-fn ne_dispatched(ne_exec: &str) -> HashSet<(String, u32)> {
-    let mut out = HashSet::new();
-    let Some(start) = ne_exec.find("fn ne_api_arg_bytes") else { return out };
-    let body = &ne_exec[start..];
+/// The (DOSCALLS, ordinal) pairs `far16_arg_bytes` (far16.rs) knows, the
+/// arms of its `match ordinal`: `N => …` or `N | M => …`.
+fn far16_dispatched(far16: &str) -> HashSet<(String, u32)> {
+    let Some(start) = far16.find("fn far16_arg_bytes") else { return HashSet::new() };
+    let body = &far16[start..];
     let body = &body[..body.find("\n    }\n").unwrap_or(body.len())];
-    let mut module = None;
-    for line in body.lines().map(str::trim) {
-        if line.starts_with("match ordinal") { module = Some("DOSCALLS"); continue; }
-        if line.starts_with("match vio_ord") { module = Some("VIOCALLS"); continue; }
-        if line.starts_with("match nls_ord") { module = Some("NLS"); continue; }
-        if line.starts_with("match que_ord") { module = Some("QUECALLS"); continue; }
-        if line.starts_with("match shell_ord") { module = Some("PMSHAPI"); continue; }
-        let (Some(m), Some((arms, _))) = (module, line.split_once("=>")) else { continue };
-        for o in arms.split('|').filter_map(|a| a.trim().parse::<u32>().ok()) {
-            out.insert((m.to_owned(), o));
-        }
-    }
-    out
+    body.lines().skip_while(|l| !l.trim().starts_with("match ordinal"))
+        .filter_map(|l| l.split_once("=>"))
+        .flat_map(|(arms, _)| arms.split('|').filter_map(|a| a.trim().parse::<u32>().ok()))
+        .map(|o| ("DOSCALLS".to_owned(), o)).collect()
 }
 
-/// The (module, 16-bit ordinal) pairs of ne_sub16.rs's `SIGNATURES`:
+/// The (module, 16-bit ordinal) pairs of far16_sub.rs's `SIGNATURES`:
 /// lines `(Sub::Vio, 19, "pww"),`.
-fn ne_sub_signatures(src: &str) -> HashSet<(String, u32)> {
+fn far16_sub_signatures(src: &str) -> HashSet<(String, u32)> {
     src.lines().map(str::trim).filter_map(|l| {
         let rest = l.strip_prefix("(Sub::")?;
         let (sub, rest) = rest.split_once(',')?;
@@ -391,8 +379,8 @@ fn read(root: &Path, rel: &str) -> Result<String, String> {
 fn implemented(root: &Path) -> Result<Implemented, String> {
     let registry = read(root, REGISTRY_RS)?;
     let mut imp = Implemented {
-        ne: ne_dispatched(&read(root, NE_EXEC_RS)?).into_iter()
-            .chain(ne_sub_signatures(&read(root, NE_SUB16_RS)?)).collect(),
+        far16: far16_dispatched(&read(root, FAR16_RS)?).into_iter()
+            .chain(far16_sub_signatures(&read(root, FAR16_SUB_RS)?)).collect(),
         defined: def_entries(&read(root, API_DEF)?),
         stubs: stub_ordinals(&registry).into_iter().collect(),
         ..Implemented::default()
@@ -552,7 +540,7 @@ fn render(rows: &[[Share; 3]], d: &Dated, theme: &Theme, title_suffix: &str) -> 
         }
     }
     let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">{} dated exports: {} of the Open Watcom os2386.lib, {} of the other modules; {} dated after 4.0 or undated are left out.</text>", height - 28, theme.muted, d.lib + d.other, d.lib, d.other, d.skipped);
-    let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">16-bit rows: the {} DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API, in every version. Sources: doc/compat/SOURCES.md; by gen_compat.</text>", height - 13, theme.muted, d.ne);
+    let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">16-bit rows: the {} DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API; Warpine has those 32-bit programs call (ADR-0220). Sources: doc/compat/SOURCES.md; by gen_compat.</text>", height - 13, theme.muted, d.far16);
     s.push_str("</svg>\n");
     s
 }
@@ -621,29 +609,26 @@ mod tests {
     #[test]
     fn sixteen_bit_exports_are_read_from_the_ordinal_table() {
         let md = "## DOSCALLS (3 exports)\n\n| Ordinal | Function |\n|---|---|\n| 34 | DOS16ALLOCSEG |\n| 300 | DosAllocMem |\n| 425 | DosFlatToSel |\n## VIOCALLS\n| 19 | VIO16WRTTTY |\n| 30 | VioSetCp16 |\n";
-        let e = ne_exports(md);
+        let e = exports_16(md);
         let got: Vec<(&str, u32, &str)> = e.iter().map(|e| (e.module.as_str(), e.ordinal.unwrap(), e.name.as_str())).collect();
         assert_eq!(got, [("DOSCALLS", 34, "DOS16ALLOCSEG"), ("VIOCALLS", 19, "VIO16WRTTTY")]);
-        assert!(e.iter().all(|e| e.table == Table::Ne && e.since == 0));
+        assert!(e.iter().all(|e| e.table == Table::Far16 && e.since == 0));
     }
 
     #[test]
-    fn ne_sub_signatures_are_read() {
+    fn far16_sub_signatures_are_read() {
         let src = "pub const SIGNATURES: &[(Sub, u16, &str)] = &[\n    (Sub::Kbd, 4, \"pww\"), // KbdCharIn\n    (Sub::Mou, 14, \"\"), // x\n    (Sub::Vio, 19, \"pww\"),\n];\n";
         let want: HashSet<(String, u32)> = [("KBDCALLS", 4), ("MOUCALLS", 14), ("VIOCALLS", 19)]
             .into_iter().map(|(m, o)| (m.to_owned(), o)).collect();
-        assert_eq!(ne_sub_signatures(src), want);
+        assert_eq!(far16_sub_signatures(src), want);
     }
 
-    /// The NE dispatcher's calls are the arms of `ne_api_arg_bytes`: its
-    /// first match DOSCALLS, its second VIOCALLS, `|` arms each.
+    /// The 16-bit dispatcher's calls are the arms of `far16_arg_bytes`.
     #[test]
-    fn ne_dispatched_calls_are_read_from_the_arg_bytes_table() {
-        let src = "    pub(crate) fn ne_api_arg_bytes(&self, ordinal: u16) -> u16 {\n        if x {\n            match ordinal {\n                5 => 4,\n                122 | 123 => 2, // x\n                _ => 0,\n            }\n        } else {\n            match vio_ord {\n                19 => 8,\n                _ => 0,\n            }\n        }\n    }\n}\n";
-        let got = ne_dispatched(src);
-        let want: HashSet<(String, u32)> = [("DOSCALLS", 5), ("DOSCALLS", 122), ("DOSCALLS", 123), ("VIOCALLS", 19)]
-            .into_iter().map(|(m, o)| (m.to_owned(), o)).collect();
-        assert_eq!(got, want);
+    fn far16_calls_are_read_from_the_arg_bytes_table() {
+        let src = "    pub(crate) fn far16_arg_bytes(&self, ordinal: u16) -> u16 {\n        match ordinal {\n            8 => 8, // x\n            92 | 94 => 4,\n            _ => 0,\n        }\n    }\n    fn other() {\n        5 => 4,\n    }\n";
+        let want: HashSet<(String, u32)> = [8, 92, 94].map(|o| ("DOSCALLS".to_owned(), o)).into();
+        assert_eq!(far16_dispatched(src), want);
     }
 
     #[test]
@@ -763,15 +748,15 @@ mod tests {
     fn every_dated_module_has_a_row() {
         let d = dated(&root()).expect("tables");
         let missing: BTreeSet<(&str, bool)> = d.exports.iter()
-            .filter(|e| !GROUPS.iter().any(|(_, r)| matches!(r, Rows::Modules(_) | Rows::Ne(_)) && r.includes(e)))
-            .map(|e| (e.module.as_str(), e.table == Table::Ne)).collect();
+            .filter(|e| !GROUPS.iter().any(|(_, r)| matches!(r, Rows::Modules(_) | Rows::Far16(_)) && r.includes(e)))
+            .map(|e| (e.module.as_str(), e.table == Table::Far16)).collect();
         assert!(missing.is_empty(), "modules without a chart row (module, 16-bit): {missing:?}");
     }
 
     /// A row whose module a version did not have shows a dash, not 0%.
     #[test]
     fn an_empty_version_shows_a_dash() {
-        let d = Dated { exports: Vec::new(), skipped: 0, lib: 0, other: 0, ne: 0 };
+        let d = Dated { exports: Vec::new(), skipped: 0, lib: 0, other: 0, far16: 0 };
         let rows = vec![[Share::default(), Share::default(), Share { covered: 1, total: 2 }]; GROUPS.len()];
         let svg = render(&rows, &d, &LIGHT, "");
         assert!(svg.contains(">—</text>"));
