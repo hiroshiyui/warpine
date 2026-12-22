@@ -8,9 +8,11 @@
 //! `ResourceManager` beside a plain model of what should be loaded. After
 //! every step the tables agree with the model (the tables, not the
 //! search for a module's file, which needs the drives): handles unique and in
-//! Warpine's range, each module's count as loaded minus freed, a freed
-//! module gone with its resources and its pending initialisation, the
-//! pending ones in load order, each once. Module names come from the input
+//! Warpine's range, each module's count as loaded minus freed plus its
+//! importers, a module gone with its last use (its resources, its pending
+//! initialisation and the imports nothing else uses with it, an importer
+//! first), only an initialised one terminated, a load that failed known as
+//! such (ADR-0219), the pending ones in load order, each once. Module names come from the input
 //! through `lx_image::module_request`, as `DosLoadModule` shapes them.
 #![no_main]
 
@@ -53,7 +55,48 @@ struct Loaded {
     /// Its objects: (base, size).
     objects: Vec<(u32, u32)>,
     init: Option<u32>,
+    state: State,
+    /// The handles of the modules it imports.
+    imports: Vec<u32>,
     resources: Vec<(u16, u16)>,
+}
+
+/// Where a module's initialisation stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State { Waiting, Running, Ready, Failed }
+
+/// One use of `handle` less in the model: the modules that go, in order.
+fn release(model: &mut Vec<Loaded>, handle: u32) -> Vec<Loaded> {
+    let (mut gone, mut uses) = (Vec::new(), std::collections::VecDeque::from([handle]));
+    while let Some(h) = uses.pop_front() {
+        let Some(i) = model.iter().position(|m| m.handle == h) else { continue };
+        model[i].count -= 1;
+        if model[i].count > 0 { continue; }
+        let m = model.remove(i);
+        uses.extend(&m.imports);
+        gone.push(m);
+    }
+    gone
+}
+
+/// Whether `handle` or a module it imports, however far, failed.
+fn uses_failed(model: &[Loaded], handle: u32) -> bool {
+    model.iter().find(|m| m.handle == handle)
+        .is_some_and(|m| m.state == State::Failed || m.imports.iter().any(|&h| uses_failed(model, h)))
+}
+
+/// Free `handle` in both; what goes agrees.
+fn free(dlls: &mut DllManager, res: &mut ResourceManager, model: &mut Vec<Loaded>, handle: u32) {
+    let gone = dlls.release(handle);
+    let want = release(model, handle);
+    assert_eq!(gone.len(), want.len());
+    for (g, m) in gone.iter().zip(&want) {
+        assert_eq!((g.handle, &g.object_bases), (m.handle, &m.objects.iter().map(|o| o.0).collect::<Vec<_>>()));
+        assert_eq!(g.terminate, m.init.filter(|_| m.state == State::Ready), "only an initialised module is terminated");
+        assert!(dlls.find_by_handle(m.handle).is_none() && dlls.module_path(m.handle).is_none());
+        res.remove_module(m.handle);
+        for &(t, n) in &m.resources { assert!(res.find(m.handle, t, n).is_none()); }
+    }
 }
 
 /// The input, read a byte or a word at a time; zeros past its end.
@@ -90,12 +133,12 @@ fuzz_target!(|data: &[u8]| {
     let mut res = ResourceManager::new();
     dlls.exe_objects = vec![(EXE_BASE, EXE_SIZE)];
     let mut model: Vec<Loaded> = Vec::new();
-    // The init calls the model expects, in load order.
-    let mut pending: Vec<(u32, u32)> = Vec::new();
+    // The loads whose init calls run: their module and the ones to init.
+    let mut running: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut next_tile = FIRST_TILE;
     for _ in 0..MAX_STEPS {
         if input.done() { break; }
-        match input.byte() % 6 {
+        match input.byte() % 7 {
             // Load a module by name: again (its count up), or new.
             0 => {
                 let name = input.name();
@@ -122,40 +165,61 @@ fuzz_target!(|data: &[u8]| {
                     next_tile = next_tile.wrapping_add(TILE).max(FIRST_TILE);
                     (base, 1 + (input.word() % TILE))
                 }).collect();
+                // Imports among the loaded ones, each once: a use more.
+                let mut imports: Vec<u32> = Vec::new();
+                for _ in 0..input.byte() % 4 {
+                    if model.is_empty() { break; }
+                    let i = usize::from(input.byte()) % model.len();
+                    if imports.contains(&model[i].handle) { continue; }
+                    assert!(dlls.increment_refcount(model[i].handle));
+                    model[i].count += 1;
+                    imports.push(model[i].handle);
+                }
                 let init = (input.byte() % 2 == 1).then(|| objects[0].0 + input.word() % objects[0].1);
                 dlls.register(LoadedDll {
                     name: module.clone(), handle, object_bases: objects.iter().map(|o| o.0).collect(),
                     object_sizes: objects.iter().map(|o| o.1).collect(), object_flags: Vec::new(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
-                    ref_count: 1, initterm_addr: init, is_builtin: false,
+                    ref_count: 1, initterm_addr: init, is_builtin: false, imports: imports.clone(),
                 });
                 dlls.set_module_path(handle, name.clone());
-                if let Some(entry) = init { dlls.add_pending_init(handle, entry); pending.push((handle, entry)); }
+                if let Some(entry) = init { dlls.add_pending_init(handle, entry); }
                 let resources: Vec<(u16, u16)> = (0..input.byte() % 4)
                     .map(|_| (u16::from(input.byte()), u16::from(input.byte()))).collect();
                 for &(t, n) in &resources { res.add(handle, t, n, objects[0].0, 1); }
-                model.push(Loaded { name: module, handle, count: 1, objects, init, resources });
+                let state = if init.is_some() { State::Waiting } else { State::Ready };
+                model.push(Loaded { name: module, handle, count: 1, objects, init, state, imports, resources });
             }
             // Free a module (one loaded, or a handle the input names).
             1 => {
                 let pick = input.byte();
                 let handle = if !model.is_empty() && pick < 0xF0 { model[usize::from(pick) % model.len()].handle } else { input.word() };
-                let freed = dlls.decrement_refcount(handle);
-                match model.iter().position(|m| m.handle == handle) {
-                    None => assert!(freed.is_none(), "a handle of no module freed one"),
-                    Some(i) if model[i].count > 1 => { assert!(freed.is_none()); model[i].count -= 1; }
-                    Some(i) => {
-                        let m = model.remove(i);
-                        let (bases, init) = freed.expect("the last free unloads");
-                        assert_eq!(bases, m.objects.iter().map(|o| o.0).collect::<Vec<_>>());
-                        assert_eq!(init, m.init);
-                        res.remove_module(handle);
-                        pending.retain(|&(h, _)| h != handle);
+                free(&mut dlls, &mut res, &mut model, handle);
+            }
+            // The waiting initialisations begin, for a load.
+            2 => {
+                let root = if model.is_empty() { EXE_MODULE_KEY } else { model[usize::from(input.byte()) % model.len()].handle };
+                if running.iter().any(|(r, _)| *r == root) { continue; }
+                let want: Vec<(u32, u32)> = model.iter().filter(|m| m.state == State::Waiting)
+                    .map(|m| (m.handle, m.init.expect("it has one"))).collect();
+                assert_eq!(dlls.begin_inits(root), want, "in load order");
+                for m in model.iter_mut().filter(|m| m.state == State::Waiting) { m.state = State::Running; }
+                if !want.is_empty() { running.push((root, want.into_iter().map(|(h, _)| h).collect())); }
+            }
+            // They end, the first ones having succeeded.
+            6 => {
+                if running.is_empty() { continue; }
+                let (root, inits) = running.remove(usize::from(input.byte()) % running.len());
+                let ready = usize::from(input.byte()) % (inits.len() + 1);
+                for (i, h) in inits.iter().enumerate() {
+                    if let Some(m) = model.iter_mut().find(|m| m.handle == *h) {
+                        m.state = if i < ready { State::Ready } else { State::Failed };
                     }
                 }
+                let want = if root == EXE_MODULE_KEY { model.iter().all(|m| m.state != State::Failed) }
+                    else { model.iter().any(|m| m.handle == root) && !uses_failed(&model, root) };
+                assert_eq!(dlls.finish_inits(root, ready), want, "whether the load succeeded");
             }
-            // Run the pending initialisations.
-            2 => assert_eq!(dlls.take_pending_init(), std::mem::take(&mut pending), "pending inits in load order"),
             // Which module an address lies in.
             3 => {
                 let at = if !model.is_empty() && input.byte() < 0xC0 {
@@ -194,15 +258,13 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!((d.ref_count, d.name.as_str()), (m.count, m.name.as_str()));
             assert!(dlls.module_path(m.handle).is_some());
         }
-        assert_eq!(dlls.has_pending_init(), !pending.is_empty());
+        assert_eq!(dlls.has_pending_init(), model.iter().any(|m| m.state == State::Waiting));
+        for m in &model { assert_eq!(dlls.uses_failed(m.handle), uses_failed(&model, m.handle)); }
     }
     // What is left is freed in any order the model holds.
-    for m in model.drain(..) {
-        for _ in 1..m.count { assert!(dlls.decrement_refcount(m.handle).is_none()); }
-        assert!(dlls.decrement_refcount(m.handle).is_some());
-        assert!(dlls.find_by_handle(m.handle).is_none() && dlls.module_path(m.handle).is_none());
-        res.remove_module(m.handle);
-        for &(t, n) in &m.resources { assert!(res.find(m.handle, t, n).is_none()); }
+    while let Some(m) = model.first() {
+        let handle = m.handle;
+        free(&mut dlls, &mut res, &mut model, handle);
     }
     assert!(dlls.take_pending_init().is_empty(), "no init left for a freed module");
 });

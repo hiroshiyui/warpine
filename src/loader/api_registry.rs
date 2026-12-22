@@ -937,7 +937,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: WARPINE_BASE + 5, module: "WARPINE", name: "WrpBuiltinWindowProc", argc: 4,
                handler: |l,_v,_i,a| l.wrp_builtin_window_proc(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: WARPINE_BASE + 6, module: "WARPINE", name: "WrpStartProcess", argc: 0,
-               handler: |l,_v,i,_a| l.dll_init_chain(i, super::pm_hook::ChainThen::StartProcess) },
+               handler: |l,_v,i,_a| l.start_process(i) },
     ApiEntry { ordinal: WARPINE_BASE + 7, module: "WARPINE", name: "WrpRegisterUnwindTables",   argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_register_unwind_tables(a[0])) },
     ApiEntry { ordinal: WARPINE_BASE + 8, module: "WARPINE", name: "WrpDeregisterUnwindTables", argc: 1,

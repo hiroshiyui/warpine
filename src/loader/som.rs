@@ -406,11 +406,19 @@ const LOOKUP_MODIFIER: &str = "lookup_modifier";
 /// How a class's file was loaded, and so how to read the calls' results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SomLoad {
-    /// The default `SOMLoadModule`: `inits` `_DLL_InitTerm`s first, then
-    /// the entry point, if the module has one (`entry`).
-    Default { inits: u32, entry: bool },
+    /// The default `SOMLoadModule`: module `hmod`'s `_DLL_InitTerm`s
+    /// first, then its entry point.
+    Default { hmod: u32 },
     /// A program's own `SOMLoadModule`: its result last, 0 for success.
     Program,
+}
+
+/// What the default `SOMLoadModule` calls in a module it loaded.
+struct SomModuleCalls {
+    /// The `_DLL_InitTerm`s of it and the modules loaded with it.
+    inits: Vec<(u32, u32)>,
+    /// Its initialization function, or `<Class>NewClass`.
+    entry: CallStep,
 }
 
 /// The initialization function `somFindClass` asks `SOMLoadModule` to
@@ -847,12 +855,6 @@ impl SomRuntime {
             (parents.to_vec(), slots, parts, 0, size, instance_size);
         Some(())
     }
-}
-
-/// Whether the first `inits` calls of a chain, `_DLL_InitTerm`s, all
-/// succeeded (TRUE).
-fn som_inits_ok(results: &[u32], inits: u32) -> bool {
-    !results.iter().take(inits as usize).any(|&r| r == 0)
 }
 
 /// The `somStaticClassInfo` layout versions `somBuildClass` reads
@@ -2515,12 +2517,11 @@ impl Loader {
     /// the module, the `_DLL_InitTerm`s of it and the modules loaded with
     /// it, then its initialization function `func(major, minor,
     /// class_ptr)` or, without one, `<class>NewClass(major, minor)`.
-    /// Gives the module, the calls to make, how many of them are
-    /// `_DLL_InitTerm`s, and whether the module has either entry point
-    /// (without one the load fails, SOM Programming Reference); or an
-    /// OS/2 error.
+    /// Gives the module and those calls; without either entry point the
+    /// load fails (SOM Programming Reference) and the module is given back
+    /// before anything of it ran. Or an OS/2 error.
     fn som_module_steps(&self, file: &str, func: Option<&str>, class: &str, class_ptr: u32,
-                        major: u32, minor: u32) -> Result<(u32, Vec<CallStep>, u32, bool), u32> {
+                        major: u32, minor: u32) -> Result<(u32, SomModuleCalls), u32> {
         let Some((module, path)) = self.find_module_file(file) else {
             log::warn!("SOM: no class file {file} for class {class}");
             return Err(super::constants::ERROR_MOD_NOT_FOUND);
@@ -2529,24 +2530,21 @@ impl Loader {
             log::warn!("SOM: loading {file} for class {class} failed: {e}");
             super::constants::ERROR_MOD_NOT_FOUND
         })?;
-        let pending = self.shared.dll_mgr.lock_or_recover().take_pending_init();
-        let mut steps: Vec<CallStep> = pending.iter().map(|&(m, e)| CallStep::hook(e, vec![m, 0], false)).collect();
-        let inits = steps.len() as u32;
         let export = |name: &str| {
             let dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.find_by_handle(hmod)?.export_by_name(name)
         };
         let entry = if let Some(addr) = func.and_then(export) {
-            steps.push(CallStep::hook_raised(addr, vec![major, minor, class_ptr], 0b100, false));
-            true
+            CallStep::hook_raised(addr, vec![major, minor, class_ptr], 0b100, false)
         } else if let Some(addr) = export(&format!("{class}NewClass")) {
-            steps.push(CallStep::hook(addr, vec![major, minor], false));
-            true
+            CallStep::hook(addr, vec![major, minor], false)
         } else {
             log::warn!("SOM: {file} has neither {} nor {class}NewClass", func.unwrap_or(SOM_INIT_MODULE));
-            false
+            let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+            self.unload_now(gone);
+            return Err(super::constants::ERROR_PROC_NOT_FOUND);
         };
-        Ok((hmod, steps, inits, entry))
+        Ok((hmod, SomModuleCalls { inits: self.shared.dll_mgr.lock_or_recover().begin_inits(hmod), entry }))
     }
 
     /// `somFindClass` / `somFindClsInFile` / `somLoadClassFile`: class
@@ -2748,11 +2746,11 @@ impl Loader {
         let first = self.shared.som.lock_or_recover().ready_order.len() as u32;
         if loader == thunk(SOM_DEFAULT_LOAD_MODULE) {
             match self.som_module_steps(&file, Some(func), name, ptrs[0], major, minor) {
-                Ok((hmod, steps, inits, entry)) => {
+                Ok((hmod, calls)) => {
                     // The whole word: the block is not zeroed.
                     if self.is_we() { self.write_out::<u64>(block, u64::from(hmod)); } else { self.write_out::<u32>(block, hmod); }
-                    self.start_chain(CallChain::new(vcpu, steps, false,
-                        ChainThen::SomClassLoaded { id, block, how: SomLoad::Default { inits, entry }, first, major, minor }))
+                    self.init_chain(vcpu, &calls.inits, vec![calls.entry],
+                                    ChainThen::SomClassLoaded { id, block, how: SomLoad::Default { hmod }, first, major, minor })
                 }
                 Err(_) => { self.som_free_mem(block); ApiResult::Normal(0) }
             }
@@ -2770,13 +2768,17 @@ impl Loader {
     /// The classes that became ready since `first` came from the module
     /// whose handle is in the block's first word.
     pub(crate) fn som_class_loaded(&self, id: u32, block: u32, how: SomLoad, first: u32, version: (u32, u32),
-                                   chain: &CallChain) -> u32 {
+                                   chain: &CallChain) -> super::pm_hook::ChainEnd {
+        use super::pm_hook::ChainEnd;
         let hmod = if self.is_we() { self.guest_read::<u64>(block) } else { self.guest_read::<u32>(block).map(u64::from) }
             .unwrap_or(0);
         self.som_free_mem(block);
         let loaded = match how {
             SomLoad::Program => chain.last == 0,
-            SomLoad::Default { inits, entry } => entry && som_inits_ok(&chain.results, inits),
+            SomLoad::Default { hmod } => {
+                if !self.finish_inits(hmod, chain.inits_ready()) { return self.give_back_end(chain.tid, hmod, 0); }
+                true
+            }
         };
         let name = self.som_id_name(id);
         if loaded && hmod != 0 {
@@ -2787,26 +2789,24 @@ impl Loader {
                 rt.module_cause.insert(hmod, cause);
             }
         }
-        let Some(name) = name else { return 0 };
+        let Some(name) = name else { return ChainEnd::Return(0) };
         let cls = self.shared.som.lock_or_recover().lookup(&name);
-        match (loaded, cls) {
+        ChainEnd::Return(match (loaded, cls) {
             (true, Some(cls)) => self.som_version_checked(cls, &name, version),
             (true, None) => { log::warn!("SOM: the class file of {name} did not make the class"); 0 }
             (false, _) => { log::warn!("SOM: loading the class file of {name} failed"); 0 }
-        }
+        })
     }
 
     /// The default `SOMLoadModule` made its calls: the module handle goes
-    /// to `phandle` and 0 is returned when every `_DLL_InitTerm` succeeded.
-    pub(crate) fn som_module_loaded(&self, hmod: u32, phandle: u32, inits: u32, entry: bool, chain: &CallChain) -> u32 {
-        if !som_inits_ok(&chain.results, inits) {
-            return super::constants::ERROR_INIT_ROUTINE_FAILED;
+    /// to `phandle` and 0 is returned when every `_DLL_InitTerm` succeeded;
+    /// else the module is given back.
+    pub(crate) fn som_module_loaded(&self, hmod: u32, phandle: u32, chain: &CallChain) -> super::pm_hook::ChainEnd {
+        if !self.finish_inits(hmod, chain.inits_ready()) {
+            return self.give_back_end(chain.tid, hmod, super::constants::ERROR_INIT_ROUTINE_FAILED);
         }
-        // Neither the initialization function nor <Class>NewClass: the
-        // load fails (the module stays loaded, Warpine's choice).
-        if !entry { return super::constants::ERROR_PROC_NOT_FOUND; }
         if phandle != 0 { let _ = self.set_som_word(phandle, hmod); }
-        0
+        super::pm_hook::ChainEnd::Return(0)
     }
 
     /// The text `somPrintSelf` and `somDumpSelf` give an object.
@@ -2930,8 +2930,8 @@ impl Loader {
                 };
                 let func = if a[2] == 0 { None } else { self.som_name(a[2]) };
                 match self.som_module_steps(&file, func.as_deref(), &class, a[0], a[3], a[4]) {
-                    Ok((hmod, steps, inits, entry)) => self.start_chain(CallChain::new(vcpu, steps, false,
-                        ChainThen::SomModuleLoaded { hmod, phandle: a[5], inits, entry })),
+                    Ok((hmod, calls)) => self.init_chain(vcpu, &calls.inits, vec![calls.entry],
+                                                         ChainThen::SomModuleLoaded { hmod, phandle: a[5] }),
                     Err(e) => ok(e),
                 }
             }
@@ -4020,8 +4020,6 @@ mod tests {
         let (cls_name, file_name) = (put(&l, 0x3680, "Lazy"), put(&l, 0x36A0, "NOFILE"));
         assert_eq!(ok(call(&l, SOM_DEFAULT_LOAD_MODULE, &[cls_name, file_name, 0, 0, 0, 0x36C0])),
                    crate::loader::constants::ERROR_MOD_NOT_FOUND);
-        assert!(som_inits_ok(&[1, 5, 0], 2));
-        assert!(!som_inits_ok(&[1, 0, 7], 2));
     }
 
     /// somFindClass answers NULL for a class that does not meet the
@@ -4074,20 +4072,33 @@ mod tests {
         let ChainEnd::Next(next) = l.finish_chain(&c) else { panic!() };
         let Some(CallStep::Guest { args, .. }) = next.steps.front() else { panic!() };
         assert_eq!(l.read_guest_string(args[2]), SOM_INIT_MODULE);
-        // The default SOMLoadModule: no entry point is ERROR_PROC_NOT_FOUND,
-        // a failing _DLL_InitTerm ERROR_INIT_ROUTINE_FAILED, else the handle.
-        let chain = |results: &[u32]| {
-            let mut c = CallChain::new(0, Vec::new(), false, ChainThen::Return(0));
-            for &r in results { c.returned(r, false); }
-            c
+        // The default SOMLoadModule: a failing _DLL_InitTerm is
+        // ERROR_INIT_ROUTINE_FAILED and the module goes, else the handle.
+        let loaded = |result: u32| {
+            let hmod = {
+                let mut m = l.shared.dll_mgr.lock_or_recover();
+                let handle = m.alloc_handle();
+                m.register(crate::loader::module_table::LoadedDll {
+                    name: "SOMDLL".into(), handle, object_bases: vec![], object_sizes: vec![], object_flags: vec![],
+                    exports_by_ordinal: Default::default(), exports_by_name: Default::default(), ref_count: 1,
+                    initterm_addr: Some(0x5000), is_builtin: false, imports: vec![] });
+                m.add_pending_init(handle, 0x5000);
+                assert_eq!(m.begin_inits(handle).len(), 1);
+                handle
+            };
+            let ApiResult::CallChain(mut c) = l.init_chain(0, &[(hmod, 0x5000)], vec![CallStep::hook(0x6000, vec![], false)],
+                                                           ChainThen::SomModuleLoaded { hmod, phandle: 0x3700 }) else { panic!() };
+            c.steps.pop_front();
+            c.returned(result, false);
+            assert_eq!(c.steps.len() as u32, result, "the entry point only of an initialized module");
+            (hmod, l.finish_chain(&c))
         };
-        assert_eq!(l.som_module_loaded(0x55, 0x3700, 1, false, &chain(&[1])),
-                   crate::loader::constants::ERROR_PROC_NOT_FOUND);
-        assert_eq!(l.som_module_loaded(0x55, 0x3700, 1, true, &chain(&[0])),
-                   crate::loader::constants::ERROR_INIT_ROUTINE_FAILED);
+        let (hmod, end) = loaded(0);
+        assert_eq!(end, ChainEnd::Return(crate::loader::constants::ERROR_INIT_ROUTINE_FAILED));
+        assert!(l.shared.dll_mgr.lock_or_recover().find_by_handle(hmod).is_none());
         assert_eq!(l.guest_read::<u32>(0x3700), Some(0), "no handle on failure");
-        assert_eq!(l.som_module_loaded(0x55, 0x3700, 1, true, &chain(&[1])), 0);
-        assert_eq!(l.guest_read::<u32>(0x3700), Some(0x55));
+        let (hmod, end) = loaded(1);
+        assert_eq!((end, l.guest_read::<u32>(0x3700)), (ChainEnd::Return(0), Some(hmod)));
     }
 
     /// Warpine's initializer protocol (ADR-0122): a class's table lists its

@@ -6,7 +6,7 @@
 //! the fuzz target `loader_runtime` drives it through load, free and
 //! load-again sequences the input chooses (ADR-0112 addendum 2026-12-19).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The next handle from `*next` that `in_use` does not claim, counting up
 /// and wrapping back to `first` past `u32::MAX`; `*next` moves past it.
@@ -88,6 +88,9 @@ pub struct LoadedDll {
     /// True for warpine builtin modules (UCONV, MDM, VIOCALLS, etc.) that have
     /// no real DLL file — DosQueryProcAddr resolves ordinals to thunk stubs.
     pub is_builtin: bool,
+    /// The loaded modules it imports, each counting one use for it until
+    /// it goes (ADR-0219); none for built-in and 16-bit modules.
+    pub imports: Vec<u32>,
 }
 
 impl LoadedDll {
@@ -106,6 +109,25 @@ impl LoadedDll {
     }
 }
 
+/// A module that left the table with its last use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unloaded {
+    pub handle: u32,
+    /// Its objects, still allocated.
+    pub object_bases: Vec<u32>,
+    /// Its `_DLL_InitTerm`, to be called with 1 before they are freed:
+    /// only of a module whose initialization succeeded.
+    pub terminate: Option<u32>,
+}
+
+/// A load whose `_DLL_InitTerm` calls are being made.
+struct InitClaim {
+    /// The module loaded ([`EXE_MODULE_KEY`]: the program's start).
+    root: u32,
+    /// The modules to initialize, in order.
+    modules: Vec<u32>,
+}
+
 /// The first module handle `DllManager` gives out.
 const FIRST_MODULE_HANDLE: u32 = 0x1000;
 
@@ -121,6 +143,10 @@ pub struct DllManager {
     /// Modules loaded whose `_DLL_InitTerm(hmod, 0)` has not run yet, in
     /// load order (a module after the ones it imports): (handle, entry).
     pending_init: Vec<(u32, u32)>,
+    /// The loads whose initializations run now.
+    claims: Vec<InitClaim>,
+    /// Loaded modules whose initialization failed or was not reached.
+    failed: HashSet<u32>,
     /// Pages of modules whose `_DLL_InitTerm(hmod, 1)` runs before they
     /// are freed (`WinDeleteLibrary`, ADR-0086), by handle.
     pub pending_free: HashMap<u32, Vec<u32>>,
@@ -139,7 +165,7 @@ impl Default for DllManager {
 
 impl DllManager {
     pub fn new() -> Self {
-        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), pending_free: HashMap::new(),
+        DllManager { dlls: Vec::new(), next_handle: FIRST_MODULE_HANDLE, paths: HashMap::new(), host_files: HashMap::new(), pending_init: Vec::new(), claims: Vec::new(), failed: HashSet::new(), pending_free: HashMap::new(),
                      exe_objects: Vec::new(), exe_name: String::new(), unwind_tables: HashMap::new() }
     }
 
@@ -195,6 +221,45 @@ impl DllManager {
     /// The modules whose `_DLL_InitTerm` is to run now, in order.
     pub fn take_pending_init(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.pending_init)
+    }
+
+    /// The modules whose `_DLL_InitTerm` is to run now, in order, for the
+    /// load of `root`: until [`Self::finish_inits`] they are initialized
+    /// by it.
+    pub fn begin_inits(&mut self, root: u32) -> Vec<(u32, u32)> {
+        let inits = self.take_pending_init();
+        if !inits.is_empty() { self.claims.push(InitClaim { root, modules: inits.iter().map(|&(h, _)| h).collect() }); }
+        inits
+    }
+
+    /// The initializations of the load of `root` are over, the first
+    /// `ready` of them successful: the rest are marked failed. Whether
+    /// `root` is loaded and all of it ready.
+    pub fn finish_inits(&mut self, root: u32, ready: usize) -> bool {
+        if let Some(i) = self.claims.iter().position(|c| c.root == root) {
+            for h in self.claims.remove(i).modules.into_iter().skip(ready) {
+                if self.find_by_handle(h).is_some() { self.failed.insert(h); }
+            }
+        }
+        (root == EXE_MODULE_KEY || self.find_by_handle(root).is_some()) && !self.uses_failed(root)
+    }
+
+    /// Whether module `handle` or one it imports, directly or not, failed
+    /// to initialize; for [`EXE_MODULE_KEY`], any module.
+    pub fn uses_failed(&self, handle: u32) -> bool {
+        if self.failed.is_empty() { return false; }
+        if handle == EXE_MODULE_KEY { return true; }
+        self.with_imports(handle).iter().any(|h| self.failed.contains(h))
+    }
+
+    /// `handle` and the modules it imports, directly or not.
+    fn with_imports(&self, handle: u32) -> HashSet<u32> {
+        let mut seen = HashSet::new();
+        let mut next = vec![handle];
+        while let Some(h) = next.pop() {
+            if seen.insert(h) && let Some(d) = self.find_by_handle(h) { next.extend(&d.imports); }
+        }
+        seen
     }
 
     /// Allocate a new HMODULE handle value.
@@ -271,31 +336,35 @@ impl DllManager {
         }
     }
 
-    /// Decrement the reference count of the DLL identified by `handle`.
-    ///
-    /// Returns `Some((object_bases, initterm_addr))` if the count reached zero
-    /// (caller must free those guest memory blocks, optionally after calling
-    /// the INITTERM unload routine), or `None` if the DLL is still referenced.
-    pub fn decrement_refcount(&mut self, handle: u32) -> Option<(Vec<u32>, Option<u32>)> {
-        let idx = self.dlls.iter().position(|d| d.handle == handle)?;
-        if self.dlls[idx].ref_count > 0 {
-            self.dlls[idx].ref_count -= 1;
-        }
-        if self.dlls[idx].ref_count == 0 {
-            let bases = self.dlls[idx].object_bases.clone();
-            let initterm_addr = self.dlls[idx].initterm_addr;
-            self.dlls.remove(idx);
-            self.paths.remove(&handle);
-            self.host_files.remove(&handle);
-            self.unwind_tables.remove(&handle);
+    /// One use of module `handle` less (none for an unknown one). The
+    /// modules that go with it, an importing one before those it imports:
+    /// at its last use it leaves the table, and so do the modules it
+    /// imports that nothing else uses. The caller frees their objects,
+    /// after calling [`Unloaded::terminate`].
+    pub fn release(&mut self, handle: u32) -> Vec<Unloaded> {
+        let mut gone = Vec::new();
+        let mut uses = VecDeque::from([handle]);
+        while let Some(h) = uses.pop_front() {
+            let Some(at) = self.dlls.iter().position(|d| d.handle == h) else { continue };
+            let count = &mut self.dlls[at].ref_count;
+            *count = count.saturating_sub(1);
+            if *count > 0 { continue; }
+            let dll = self.dlls.remove(at);
+            self.paths.remove(&h);
+            self.host_files.remove(&h);
+            self.unwind_tables.remove(&h);
             // An initialisation still waiting for it would run code in
             // the objects about to be freed (round eleven K3, found by the
             // fuzz target's invariants).
-            self.pending_init.retain(|&(h, _)| h != handle);
-            Some((bases, initterm_addr))
-        } else {
-            None
+            let waiting = self.pending_init.iter().any(|&(p, _)| p == h);
+            self.pending_init.retain(|&(p, _)| p != h);
+            let running = self.claims.iter().any(|c| c.modules.contains(&h));
+            let failed = self.failed.remove(&h);
+            let terminate = dll.initterm_addr.filter(|_| !waiting && !running && !failed);
+            uses.extend(dll.imports);
+            gone.push(Unloaded { handle: h, object_bases: dll.object_bases, terminate });
         }
+        gone
     }
 }
 
@@ -317,7 +386,7 @@ mod tests {
     fn user_dll(name: &str, handle: u32, bases: Vec<u32>, builtin: bool) -> LoadedDll {
         LoadedDll { object_flags: Vec::new(), name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
-                    ref_count: 1, initterm_addr: None, is_builtin: builtin }
+                    ref_count: 1, initterm_addr: None, is_builtin: builtin, imports: Vec::new() }
     }
 
     #[test]
@@ -330,7 +399,7 @@ mod tests {
         m.set_host_file(0x1003, "/x/b.dll".into());
         assert_eq!(m.loaded_files(), vec![("/x/a.dll".into(), vec![0x0200_0000, 0x0201_0000]),
                                           ("/x/b.dll".into(), vec![0x0203_0000])]);
-        assert!(m.decrement_refcount(0x1001).is_some());
+        assert_eq!(m.release(0x1001).len(), 1);
         assert_eq!(m.loaded_files(), vec![(std::path::PathBuf::from("/x/b.dll"), vec![0x0203_0000])]);
     }
 
@@ -378,6 +447,7 @@ mod tests {
             ref_count: 1,
             initterm_addr: None,
             is_builtin: false,
+            imports: Vec::new(),
         }
     }
 
@@ -397,8 +467,8 @@ mod tests {
         let h = mgr.alloc_handle();
         mgr.register(make_dll(h, "TESTDLL", vec![0x1000]));
         mgr.increment_refcount(h); // ref_count = 2
-        let result = mgr.decrement_refcount(h); // ref_count = 1 → still loaded
-        assert!(result.is_none(), "should not unload at refcount 1");
+        let result = mgr.release(h); // ref_count = 1 → still loaded
+        assert!(result.is_empty(), "should not unload at refcount 1");
         assert!(mgr.find_by_handle(h).is_some());
     }
 
@@ -407,8 +477,8 @@ mod tests {
         let mut mgr = DllManager::new();
         let h = mgr.alloc_handle();
         mgr.register(make_dll(h, "TESTDLL", vec![0x2000, 0x3000]));
-        let freed = mgr.decrement_refcount(h); // ref_count 1 → 0
-        assert_eq!(freed, Some((vec![0x2000, 0x3000], None)));
+        let freed = mgr.release(h); // ref_count 1 → 0
+        assert_eq!(freed, [Unloaded { handle: h, object_bases: vec![0x2000, 0x3000], terminate: None }]);
         assert!(mgr.find_by_handle(h).is_none(), "DLL should be removed");
     }
 
@@ -419,8 +489,8 @@ mod tests {
         let mut dll = make_dll(h, "TESTDLL", vec![0x4000]);
         dll.initterm_addr = Some(0x4100);
         mgr.register(dll);
-        let freed = mgr.decrement_refcount(h);
-        assert_eq!(freed, Some((vec![0x4000], Some(0x4100))));
+        let freed = mgr.release(h);
+        assert_eq!(freed, [Unloaded { handle: h, object_bases: vec![0x4000], terminate: Some(0x4100) }]);
         assert!(mgr.find_by_handle(h).is_none());
     }
 
@@ -434,13 +504,41 @@ mod tests {
         mgr.register(make_dll(b, "B", vec![0x3000]));
         mgr.add_pending_init(a, 0x2010);
         mgr.add_pending_init(b, 0x3010);
-        assert!(mgr.decrement_refcount(a).is_some());
+        assert_eq!(mgr.release(a).len(), 1);
         assert_eq!(mgr.take_pending_init(), vec![(b, 0x3010)]);
     }
 
     #[test]
     fn test_dll_manager_decrement_unknown_handle() {
         let mut mgr = DllManager::new();
-        assert!(mgr.decrement_refcount(0xBEEF).is_none());
+        assert!(mgr.release(0xBEEF).is_empty());
+    }
+
+    /// Modules that import each other's imports go once each, an importer
+    /// before what it imports, and only an initialized one is terminated.
+    #[test]
+    fn a_module_goes_with_its_importers() {
+        let mut m = DllManager::new();
+        let mut add = |name: &str, init: u32, imports: &[u32]| {
+            let handle = m.alloc_handle();
+            let mut d = make_dll(handle, name, vec![init & !0xFFF]);
+            (d.initterm_addr, d.imports) = (Some(init), imports.to_vec());
+            m.register(d);
+            m.add_pending_init(handle, init);
+            handle
+        };
+        // TOP imports LEFT and BASE, LEFT imports BASE.
+        let base = add("BASE", 0x1010, &[]);
+        let left = add("LEFT", 0x2010, &[base]);
+        let top = add("TOP", 0x3010, &[base, left]);
+        m.increment_refcount(base);
+        assert_eq!(m.begin_inits(top).len(), 3);
+        // Loaded: BASE ready, LEFT failed, TOP not reached.
+        assert!(!m.finish_inits(top, 1));
+        assert!(m.uses_failed(left) && m.uses_failed(top) && !m.uses_failed(base));
+        let gone: Vec<_> = m.release(top).into_iter().map(|u| (u.handle, u.terminate)).collect();
+        assert_eq!(gone, [(top, None), (left, None), (base, Some(0x1010))]);
+        assert!(!m.uses_failed(EXE_MODULE_KEY), "the marks go with the modules");
+        assert!(!m.finish_inits(top, 9), "a module that is gone is not ready");
     }
 }

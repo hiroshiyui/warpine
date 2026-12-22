@@ -3,7 +3,9 @@
  * dllinit.c - Warpine's check of DLL initialization and module names
  * (ADR-0063):
  *   - goodinit.dll, imported, initializes before main;
- *   - DosLoadModule of badinit.dll fails with ERROR_INIT_ROUTINE_FAILED;
+ *   - DosLoadModule of badinit.dll fails with ERROR_INIT_ROUTINE_FAILED,
+ *     and again when it is tried again: a failed load leaves nothing
+ *     loaded (ADR-0219);
  *   - DosLoadModule by a full OS/2 path (C:\LIBS\GOODINIT.DLL, which the
  *     test puts on drive C) finds the module already loaded;
  *   - DosQueryProcAddr by name finds an export of the resident names table;
@@ -29,6 +31,10 @@ int main( void )
 
     rc = DosLoadModule( fail, sizeof( fail ), "BADINIT", &h );
     printf( "DosLoadModule(BADINIT) = %lu, handle %s\n", rc, h ? "set" : "0" );
+
+    rc = DosLoadModule( fail, sizeof( fail ), "BADINIT", &h );
+    printf( "DosLoadModule(BADINIT) again = %lu, handle %s\n", rc, h ? "set" : "0" );
+    printf( "DosQueryModuleHandle(BADINIT) = %lu\n", DosQueryModuleHandle( "BADINIT", &h ) );
 
     rc = DosLoadModule( fail, sizeof( fail ), "GOODINIT", &h );
     rc = DosLoadModule( fail, sizeof( fail ), "C:\\LIBS\\GOODINIT.DLL", &h2 );

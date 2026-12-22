@@ -1473,29 +1473,6 @@ impl super::Loader {
                                         );
                                         continue;
                                     }
-                                    FrameKind::InitTerm { hmod, phmod } => {
-                                        // _DLL_InitTerm returns 1 on success, 0 on failure.
-                                        if result != 0 {
-                                            debug!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) succeeded", vcpu_id, hmod);
-                                            if phmod != 0 {
-                                                self.write_out::<u32>(phmod, hmod);
-                                            }
-                                            regs.rax = NO_ERROR as u64;
-                                        } else {
-                                            warn!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) returned 0 — init failed", vcpu_id, hmod);
-                                            if phmod != 0 {
-                                                self.write_out::<u32>(phmod, 0);
-                                            }
-                                            regs.rax = ERROR_INIT_ROUTINE_FAILED as u64;
-                                        }
-                                    }
-                                    FrameKind::InitTermUnload { hmod, object_bases } => {
-                                        // Unload-time INITTERM: OS/2 does not allow a DLL to
-                                        // refuse unloading, so the return value is ignored.
-                                        debug!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}, flag=1) unload complete (ret={})", vcpu_id, hmod, result);
-                                        self.free_module_objects(object_bases);
-                                        regs.rax = NO_ERROR as u64;
-                                    }
                                     FrameKind::UnwindHandler { unwind } => {
                                         drive_unwind(&mut *vcpu, self, vcpu_id, callback_stack, unwind);
                                         continue;
@@ -1953,35 +1930,6 @@ impl super::Loader {
                                 let target_ip = unwind.target_ip;
                                 unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
                                 drive_unwind(&mut *vcpu, self, vcpu_id, callback_stack, unwind);
-                            }
-                            ApiResult::CallGuest { addr, hmod, phmod, object_bases } => {
-                                let mut regs = vcpu.get_regs().unwrap();
-                                let return_addr = self.guest_read::<u32>(regs.rsp as u32)
-                                    .unwrap_or(0);
-                                // Distinguish load-time (flag=0, object_bases empty) from
-                                // unload-time (flag=1, object_bases carries pages to free).
-                                let (kind, flag) = if object_bases.is_empty() {
-                                    (FrameKind::InitTerm { hmod, phmod }, 0u32)
-                                } else {
-                                    (FrameKind::InitTermUnload { hmod, object_bases }, 1u32)
-                                };
-                                let made = push_frame(callback_stack, CallbackFrame {
-                                    // The 12 bytes below: the CFA past the trap's slot.
-                                    call_cfa: regs.rsp - 8,
-                                    saved_rip: return_addr as u64,
-                                    saved_rsp: regs.rsp + 4,
-                                    kind,
-                                });
-                                // _DLL_InitTerm(hmod: u32, flag: u32) — _System, 2 args.
-                                // Push: [CALLBACK_RET_TRAP][hmod][flag] = 12 bytes.
-                                regs.rsp -= 12;
-                                let sp = regs.rsp as u32;
-                                self.write_out::<u32>(sp,     CALLBACK_RET_TRAP);
-                                self.write_out::<u32>(sp.wrapping_add(4), hmod);
-                                self.write_out::<u32>(sp.wrapping_add(8), flag);
-                                regs.rip = addr as u64;
-                                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
-                                vcpu.set_regs(&regs).unwrap();
                             }
                         }
                     }

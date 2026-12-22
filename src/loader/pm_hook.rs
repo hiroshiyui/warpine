@@ -533,7 +533,7 @@ pub(crate) enum ChainThen {
     Drag,
     /// `DosLoadModule` ran the `_DLL_InitTerm` of the module `hmod` and of
     /// the modules loaded with it: write the handle to `phmod` when all
-    /// succeeded (`warpine_api.rs`).
+    /// succeeded, else give them back (`module_load.rs`).
     LoadModule { hmod: u32, phmod: super::guest_ptr::GuestPtr },
     /// `WrpStartProcess` ran the `_DLL_InitTerm`s of the program's DLLs
     /// (`warpine_api.rs`): into the program, or end it when one failed.
@@ -550,16 +550,13 @@ pub(crate) enum ChainThen {
     /// freed).
     SomReturnScratch { at: u32 },
     /// `WinLoadLibrary` ran the `_DLL_InitTerm`s of module `hmod` (and the
-    /// modules loaded with it): return the handle (0 when one failed) and
-    /// free the scratch word at `scratch` (`pm_winutil.rs`).
-    LoadLibrary { hmod: u32, scratch: u32 },
-    /// `WinDeleteLibrary` ran module `hmod`'s `_DLL_InitTerm(hmod, 1)`:
-    /// free its pages and return TRUE.
-    FreeLibrary { hmod: u32 },
-    /// A WE program's `DosFreeModule` ran module `hmod`'s
-    /// `_DLL_InitTerm(hmod, 1)` (ADR-0198): free its pages and return
-    /// `NO_ERROR`.
-    FreeModule { hmod: u32 },
+    /// modules loaded with it): return the handle (0 when one failed).
+    LoadLibrary { hmod: u32 },
+    /// The `_DLL_InitTerm(hmod, 1)` of module `hmod` and the modules
+    /// unloaded with it ran: free their pages and return `rc`
+    /// (`module_load.rs`; `DosFreeModule`, `WinDeleteLibrary` and a load
+    /// that failed).
+    FreeModule { hmod: u32, rc: u32 },
     /// A handler of RexxStart session `session` returned (`rexxapi.rs`):
     /// give its result to the interpreter and make its next call, or
     /// return from RexxStart.
@@ -576,9 +573,8 @@ pub(crate) enum ChainThen {
     /// meets version `major`.`minor`; `how` the file was loaded.
     SomClassLoaded { id: u32, block: u32, how: super::som::SomLoad, first: u32, major: u32, minor: u32 },
     /// The default `SOMLoadModule` loaded module `hmod`: its handle to
-    /// `phandle` when its `inits` `_DLL_InitTerm`s succeeded and it has an
-    /// entry point (`entry`).
-    SomModuleLoaded { hmod: u32, phandle: u32, inits: u32, entry: bool },
+    /// `phandle` when its `_DLL_InitTerm`s succeeded.
+    SomModuleLoaded { hmod: u32, phandle: u32 },
     /// The program's `SOMClassInitFuncName` returned the initialization
     /// function's name: go on finding class `id` (`som.rs`).
     SomFindClassNamed { id: u32, major: u32, minor: u32, file: u32 },
@@ -717,6 +713,9 @@ pub(crate) struct CallChain {
     /// The stand-ins of the SOM call that began the chain: the call's
     /// until the last chain that follows from it ends or is left.
     pub stand_ins: Option<super::we_alias::CallStandIns>,
+    /// How many of its first calls are a load's `_DLL_InitTerm(hmod, 0)`s:
+    /// one that returns FALSE ends the chain's calls (`module_load.rs`).
+    pub inits: u32,
 }
 
 /// [`CallChain::qmsg_whole`]'s address for the `QMSG` a step is given as
@@ -748,7 +747,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0 }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -777,6 +776,13 @@ impl CallChain {
             self.answered = self.calling;
             self.steps.clear();
         }
+        if result == 0 && self.results.len() <= self.inits as usize { self.steps.clear(); }
+    }
+
+    /// How many of the chain's `_DLL_InitTerm`s returned TRUE
+    /// ([`Self::inits`]).
+    pub fn inits_ready(&self) -> u32 {
+        self.results.iter().take(self.inits as usize).take_while(|&&r| r != 0).count() as u32
     }
 }
 
@@ -892,24 +898,22 @@ impl Loader {
                 ChainEnd::Rerun(ordinal)
             }
             ChainThen::Drag => self.drag_chain_done(chain.last),
-            ChainThen::LoadModule { hmod, phmod } => ChainEnd::Return(self.dll_inits_done(hmod, phmod, chain)),
+            ChainThen::LoadModule { hmod, phmod } => self.load_module_done(hmod, phmod, chain),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),
             ChainThen::SomConstructed { cds } => ChainEnd::Return(self.som_constructed(cds)),
             ChainThen::SomStoreLast { at } => ChainEnd::Return(self.som_store_last(at, chain.last, chain.last_wide)),
             ChainThen::SomReturnScratch { at } => ChainEnd::Return(self.som_return_scratch(at)),
             ChainThen::SomWalkDone { ctrl, obj, result } => ChainEnd::Return(self.som_walk_done(ctrl, obj, result)),
-            ChainThen::LoadLibrary { hmod, scratch } => ChainEnd::Return(self.load_library_done(hmod, scratch, chain)),
-            ChainThen::FreeLibrary { hmod } => ChainEnd::Return(self.free_library_done(hmod)),
-            ChainThen::FreeModule { hmod } => {
-                self.free_library_done(hmod);
-                ChainEnd::Return(super::constants::NO_ERROR)
+            ChainThen::LoadLibrary { hmod } => self.load_library_done(hmod, chain),
+            ChainThen::FreeModule { hmod, rc } => {
+                self.free_module_done(hmod);
+                ChainEnd::Return(rc)
             }
             ChainThen::Rexx { session } => self.rexx_handler_returned(session, chain.last),
             ChainThen::StartProcess => self.start_inits_done(chain),
             ChainThen::SomClassLoaded { id, block, how, first, major, minor } =>
-                ChainEnd::Return(self.som_class_loaded(id, block, how, first, (major, minor), chain)),
-            ChainThen::SomModuleLoaded { hmod, phandle, inits, entry } =>
-                ChainEnd::Return(self.som_module_loaded(hmod, phandle, inits, entry, chain)),
+                self.som_class_loaded(id, block, how, first, (major, minor), chain),
+            ChainThen::SomModuleLoaded { hmod, phandle } => self.som_module_loaded(hmod, phandle, chain),
             ChainThen::SomFindClassNamed { id, major, minor, file } =>
                 self.som_find_class_named(chain, id, major, minor, file),
             ChainThen::SomFindInFile { mgr, id, major, minor } => self.som_find_in_file(chain, mgr, id, major, minor),

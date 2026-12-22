@@ -104,7 +104,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
         | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
         | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
-        | ChainThen::SomModuleLoaded { .. } | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
+        | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
         | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
         | ChainThen::HelpAfterHooks { .. } => Leave::Nothing,
         // A block freed, a thread's note forgotten, a job dropped, a
@@ -114,8 +114,8 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::ModalLoop { .. } | ChainThen::StdDialog { .. } | ChainThen::ContainerSort { .. }
         | ChainThen::ContainerFilter { .. } | ChainThen::TrackFilter { .. } | ChainThen::TrackFrameInfo { .. }
         | ChainThen::LoadModule { .. } | ChainThen::SomFree { .. } | ChainThen::SomConstructed { .. }
-        | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. } | ChainThen::FreeLibrary { .. }
-        | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
+        | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. }
+        | ChainThen::SomModuleLoaded { .. } | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
         | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. } => Leave::Finish,
         // The pointer event that waited for the answer is dropped.
         ChainThen::HitTest { after, .. } => match leave_of_after(after) { Leave::Nothing => Leave::Finish, other => other },
@@ -137,8 +137,8 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
 ///   waited for its own messages in `WinGetMsg`, `WinPeekMsg`,
 ///   `WinWaitMsg`, or in a modal loop).
 /// - A module's `_DLL_InitTerm` at its load is left as an initialization
-///   that failed (ADR-0207 addendum 2026-12-18): nothing is freed, so the
-///   DLL's code the unwinder may be running stays. At its free it is left
+///   that failed (ADR-0207 addendum 2026-12-18): no memory is freed, so the
+///   DLL's code the unwinder may be running stays (`module_load_left`). At its free it is left
 ///   as a termination that returned: the module is gone, but its objects
 ///   stay until the process ends, for the same reason (second addendum).
 /// - A window's destruction is left with its windows removed and no more
@@ -149,7 +149,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
 pub(crate) fn leave_of(kind: &FrameKind) -> Leave {
     match kind {
         FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => Leave::Nothing,
-        FrameKind::InitTerm { .. } | FrameKind::InitTermUnload { .. } | FrameKind::DestroyWindows { .. }
+        FrameKind::DestroyWindows { .. }
         | FrameKind::DlgRunLoop { .. } | FrameKind::OwnerDraw { .. }
         | FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. } => Leave::Finish,
         FrameKind::CallChain { chain, .. } => leave_of_chain(&chain.then),
@@ -196,8 +196,6 @@ impl Loader {
         match frame.kind {
             FrameKind::ExceptionHandler { guest_allocs, .. } => self.free_exception_records(guest_allocs),
             FrameKind::UnwindHandler { mut unwind } => self.free_exception_records(std::mem::take(&mut unwind.allocs)),
-            FrameKind::InitTerm { hmod, phmod } => self.module_load_left(hmod, super::guest_ptr::GuestPtr::narrow(phmod)),
-            FrameKind::InitTermUnload { hmod, object_bases } => self.module_free_left(hmod, object_bases),
             // The windows go without more calls into the program.
             FrameKind::DestroyWindows { chain } => self.destroy_left(chain),
             // The dialog's procedure, or a window's the loop dispatched to.
@@ -229,7 +227,7 @@ impl Loader {
             ChainThen::Return(_) | ChainThen::ReturnRaised(_) | ChainThen::ReturnWide(_) | ChainThen::ReturnLast
             | ChainThen::ReturnStopped | ChainThen::Again { .. } | ChainThen::SendAgain | ChainThen::Message { .. }
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
-            | ChainThen::SomModuleLoaded { .. } | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
+            | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
             | ChainThen::HelpAfterHooks { .. } | ChainThen::Drag | ChainThen::Rexx { .. } | ChainThen::StartProcess => {}
             // No frame changes its state: the innermost call's list goes.
@@ -275,12 +273,14 @@ impl Loader {
                 };
                 if let Some(s) = track { self.finish_track(tid, &s); }
             }
-            ChainThen::LoadModule { hmod, phmod } => self.module_load_left(hmod, phmod),
-            ChainThen::LoadLibrary { hmod, scratch } => {
-                free(scratch);
-                log::warn!("WinLoadLibrary: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
+            // As a failed initialization: the program gets no handle.
+            ChainThen::LoadModule { hmod, phmod } => {
+                self.module_load_left(hmod, chain.inits_ready());
+                self.give_module_handle(phmod, 0);
             }
-            ChainThen::FreeModule { hmod } | ChainThen::FreeLibrary { hmod } => {
+            ChainThen::LoadLibrary { hmod } | ChainThen::SomModuleLoaded { hmod, .. } =>
+                self.module_load_left(hmod, chain.inits_ready()),
+            ChainThen::FreeModule { hmod, .. } => {
                 let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
                 self.module_free_left(hmod, bases);
             }
@@ -297,7 +297,11 @@ impl Loader {
                 self.shared.som_constructed.notify_all();
             }
             ChainThen::SomReturnScratch { at } => self.som_release(at),
-            ChainThen::SomClassLoaded { block, .. } | ChainThen::SomIrClassLoaded { block } | ChainThen::SomDllName { block, .. } => {
+            ChainThen::SomClassLoaded { block, how, .. } => {
+                self.som_free_mem(block);
+                if let super::som::SomLoad::Default { hmod } = how { self.module_load_left(hmod, chain.inits_ready()); }
+            }
+            ChainThen::SomIrClassLoaded { block } | ChainThen::SomDllName { block, .. } => {
                 self.som_free_mem(block);
             }
             // The source hears that this item and the rest failed.
@@ -313,15 +317,6 @@ impl Loader {
                 self.after_left(after);
             }
         }
-    }
-
-    /// A `DosLoadModule` whose `_DLL_InitTerm` (or an imported module's)
-    /// an exception left: as a failed initialization, the program gets no
-    /// handle (`*phmod` 0); the call's own result goes nowhere, as the
-    /// program goes on at its `catch`.
-    fn module_load_left(&self, hmod: u32, phmod: super::guest_ptr::GuestPtr) {
-        log::warn!("DosLoadModule: an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
-        self.give_module_handle(phmod, 0);
     }
 
     /// A `DosFreeModule` or `WinDeleteLibrary` whose `_DLL_InitTerm(hmod,
@@ -382,8 +377,6 @@ mod tests {
     fn only_calls_with_nothing_left_to_finish_are_left() {
         assert!(leavable(&FrameKind::PmCallback));
         assert!(leavable(&FrameKind::WmCreate { h_frame: 1, veto: false, client_out: crate::loader::guest_ptr::GuestPtr::narrow(0) }));
-        assert!(leavable(&FrameKind::InitTerm { hmod: 1, phmod: 0 }), "a load's initialization (ADR-0207 addendum)");
-        assert!(leavable(&FrameKind::InitTermUnload { hmod: 1, object_bases: vec![] }), "a free's termination (second addendum)");
         assert!(leavable(&FrameKind::DlgRunLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 }), "a dialog's loop (round thirty-one)");
     }
 
@@ -527,8 +520,7 @@ mod tests {
         for then in [|buf| ChainThen::FindWord { ordinal: 1, buf, len: 4 },
                      |buf| ChainThen::WindowParams { block: buf, ask: pm_hook::ParamsAsk::Set },
                      |buf| ChainThen::Playback { ordinal: 1, buf, modal: None },
-                     |buf| ChainThen::StdDialog { hwnd: 1, buf, ret: 0 },
-                     |buf| ChainThen::LoadLibrary { hmod: 1, scratch: buf }] {
+                     |buf| ChainThen::StdDialog { hwnd: 1, buf, ret: 0 }] {
             let buf = block();
             l.let_go(chain_frame(TID, then(buf)));
             assert!(!held(buf), "{:?}", then(buf));
@@ -610,43 +602,31 @@ mod tests {
     }
 
     /// ADR-0207 addendum 2026-12-18: an exception leaving a DLL's
-    /// `_DLL_InitTerm` at its load (a 32-bit frame, or a chain: a WE DLL's,
-    /// or one with imported modules) leaves the program no handle.
+    /// `_DLL_InitTerm` at its load leaves the program no handle.
     #[test]
     fn leaving_a_modules_initialization_gives_no_handle() {
         use crate::loader::pm_hook::CallChain;
         let l = Loader::new_mock();
         const PHMOD: u32 = 0x3000;
         assert!(l.guest_write::<u32>(PHMOD, 0x5555).is_some());
-        let mut stack = vec![frame(0x9008, FrameKind::InitTerm { hmod: 0x1234, phmod: PHMOD })];
-        assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
-        assert!(stack.is_empty());
-        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle");
-        assert!(l.guest_write::<u32>(PHMOD, 0x5555).is_some());
         let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::LoadModule { hmod: 0x1234, phmod: crate::loader::guest_ptr::GuestPtr::narrow(PHMOD) }));
         let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle from a chain either");
+        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle");
     }
 
     /// Second ADR-0207 addendum of 2026-12-18: an exception leaving a
-    /// module's termination (a 32-bit frame, a WE DLL's chain, or
-    /// `WinDeleteLibrary`'s) leaves its objects where they are: the chains'
+    /// module's termination leaves its objects where they are: the chain's
     /// pages to free are dropped from the pending list, never freed.
     #[test]
     fn leaving_a_modules_termination_keeps_its_objects() {
         use crate::loader::pm_hook::CallChain;
         let l = Loader::new_mock();
-        let mut stack = vec![frame(0x9008, FrameKind::InitTermUnload { hmod: 0x1234, object_bases: vec![0x0200_0000] })];
+        l.shared.dll_mgr.lock_or_recover().pending_free.insert(0x1234, vec![0x0200_0000]);
+        let chain = Box::new(CallChain::new(0, Vec::new(), false, ChainThen::FreeModule { hmod: 0x1234, rc: 0 }));
+        let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
-        assert!(stack.is_empty());
-        for then in [ChainThen::FreeModule { hmod: 0x1234 }, ChainThen::FreeLibrary { hmod: 0x1234 }] {
-            l.shared.dll_mgr.lock_or_recover().pending_free.insert(0x1234, vec![0x0200_0000]);
-            let chain = Box::new(CallChain::new(0, Vec::new(), false, then));
-            let mut stack = vec![frame(0x9008, FrameKind::CallChain { chain, stops: false })];
-            assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa: 0x8F08 }), NO_ERROR);
-            assert!(l.shared.dll_mgr.lock_or_recover().pending_free.is_empty(), "nothing left to free");
-        }
+        assert!(l.shared.dll_mgr.lock_or_recover().pending_free.is_empty(), "nothing left to free");
     }
 
     /// Code review 2026-12-17: the program waiting for the answer to a

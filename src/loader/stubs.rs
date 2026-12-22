@@ -427,10 +427,10 @@ impl super::Loader {
     /// the existing handle is returned.  Otherwise the DLL (and all of its
     /// imported user-DLL dependencies) is loaded recursively.
     ///
-    /// When the loaded DLL has a `_DLL_InitTerm` entry point (LX eip_object != 0)
-    /// this returns `ApiResult::CallGuest` so the vCPU injects a call to
-    /// `_DLL_InitTerm(hmod, 0)` before resuming the guest.  The phmod output
-    /// pointer is written only after INITTERM succeeds.
+    /// When a loaded DLL has a `_DLL_InitTerm` entry point (LX eip_object != 0)
+    /// the call goes on as a chain of `_DLL_InitTerm(hmod, 0)` calls; the
+    /// phmod output pointer is written only after they succeeded, and a
+    /// load that fails leaves nothing loaded (`module_load.rs`, ADR-0219).
     pub(crate) fn dos_load_module(&self, psz_fail_name: u32, cb_fail_name: u32, psz_mod_name: u32, phmod: u32) -> super::ApiResult {
         use super::ApiResult;
         use super::managers::LoadedDll;
@@ -470,6 +470,7 @@ impl super::Loader {
                 ref_count: 1,
                 initterm_addr: None,
                 is_builtin: true,
+                imports: Vec::new(),
             });
             drop(dll_mgr);
             debug!("  DosLoadModule: registered builtin '{}' as hmod={:#x}", stem, h);
@@ -485,27 +486,17 @@ impl super::Loader {
 
         match result {
             Ok(h) => {
-                // If the DLL has an INITTERM entry, inject the call before writing
-                // the handle to *phmod — the handle is written by the vcpu handler
-                // after INITTERM returns successfully.
-                // The modules it imports that were loaded with it
-                // initialize first, then it: one chain.
-                let pending = self.shared.dll_mgr.lock_or_recover().take_pending_init();
-                if pending.len() > 1 || pending.first().is_some_and(|&(m, _)| m != h) {
-                    let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-                    for (m, e) in pending { dll_mgr.add_pending_init(m, e); }
-                    drop(dll_mgr);
-                    let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
-                    return self.dll_init_chain(vcpu_id, super::pm_hook::ChainThen::LoadModule { hmod: h, phmod: super::guest_ptr::GuestPtr::narrow(phmod) });
-                }
-                let initterm = pending.first().map(|&(_, e)| e);
-                if let Some(addr) = initterm {
-                    debug!("  DosLoadModule: injecting _DLL_InitTerm(hmod={:#x}, 0) at 0x{:08X}", h, addr);
-                    ApiResult::CallGuest { addr, hmod: h, phmod, object_bases: vec![] }
-                } else {
+                // Its _DLL_InitTerm and those of the modules loaded with
+                // it (a module after the ones it imports) run as one
+                // chain, which writes the handle when all succeeded.
+                let inits = self.shared.dll_mgr.lock_or_recover().begin_inits(h);
+                if inits.is_empty() {
                     if phmod != 0 { self.write_out::<u32>(phmod, h); }
-                    ApiResult::Normal(NO_ERROR)
+                    return ApiResult::Normal(NO_ERROR);
                 }
+                let vcpu_id = super::interrupt::current_vcpu().unwrap_or(0);
+                self.init_chain(vcpu_id, &inits, Vec::new(),
+                                super::pm_hook::ChainThen::LoadModule { hmod: h, phmod: super::guest_ptr::GuestPtr::narrow(phmod) })
             }
             Err(e) => {
                 log::warn!("DosLoadModule('{}') failed: {}", name, e.message);
@@ -525,39 +516,16 @@ impl super::Loader {
 
     /// DosFreeModule (ordinal 322): decrement a DLL's reference count.
     ///
-    /// When the count reaches zero:
-    /// - If the DLL has an INITTERM entry point, inject `_DLL_InitTerm(hmod, 1)`
-    ///   via `ApiResult::CallGuest`; the vcpu handler frees pages after the call.
-    /// - Otherwise free the guest memory pages immediately and return `NO_ERROR`.
+    /// At its last use it is unloaded, with the modules it imports that
+    /// nothing else uses: their `_DLL_InitTerm(hmod, 1)` are called, then
+    /// their objects freed (`module_load.rs`, ADR-0219).
     pub(crate) fn dos_free_module(&self, hmod: u32) -> super::ApiResult {
         debug!("  DosFreeModule(hmod={})", hmod);
-        let freed = {
-            let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            // A handle of no loaded module (never one, or already freed).
-            if dll_mgr.find_by_handle(hmod).is_none() {
-                return super::ApiResult::Normal(super::constants::ERROR_INVALID_HANDLE);
-            }
-            dll_mgr.decrement_refcount(hmod)
-        };
-        if freed.is_some() {
-            // Its resources live in the pages about to be freed.
-            self.shared.resource_mgr.lock_or_recover().remove_module(hmod);
-            if let Some(gdb) = self.shared.gdb_state.as_ref() { gdb.libraries_changed(); }
+        // A handle of no loaded module (never one, or already freed).
+        if self.shared.dll_mgr.lock_or_recover().find_by_handle(hmod).is_none() {
+            return super::ApiResult::Normal(super::constants::ERROR_INVALID_HANDLE);
         }
-        match freed {
-            Some((bases, Some(addr))) => {
-                // DLL has INITTERM — inject _DLL_InitTerm(hmod, 1) before freeing.
-                debug!("  DosFreeModule: hmod={} has INITTERM at {:#x}, injecting unload call", hmod, addr);
-                super::ApiResult::CallGuest { addr, hmod, phmod: 0, object_bases: bases }
-            }
-            Some((bases, None)) => {
-                // No INITTERM — free pages now.
-                self.free_module_objects(bases);
-                debug!("  DosFreeModule: hmod={} unloaded", hmod);
-                super::ApiResult::Normal(NO_ERROR)
-            }
-            None => super::ApiResult::Normal(NO_ERROR),
-        }
+        self.give_back(super::interrupt::current_vcpu().unwrap_or(0), hmod, NO_ERROR)
     }
 
     /// DosQueryModuleHandle (ordinal 319): query module handle.
@@ -2338,7 +2306,7 @@ mod tests {
 
         let mut dll_mgr = loader.shared.dll_mgr.lock_or_recover();
         let h = dll_mgr.alloc_handle();
-        dll_mgr.register(LoadedDll { object_flags: Vec::new(),
+        dll_mgr.register(LoadedDll { object_flags: Vec::new(), imports: Vec::new(),
             name: name.to_ascii_uppercase(),
             handle: h,
             object_bases: bases,
@@ -2541,26 +2509,24 @@ mod tests {
     }
 
     #[test]
-    fn test_dos_free_module_with_initterm_returns_call_guest() {
+    fn test_dos_free_module_with_initterm_terminates_it_first() {
         use super::super::ApiResult;
+        use super::super::pm_hook::{CallStep, ChainEnd, ChainThen};
 
         let loader = Loader::new_mock();
         let base = loader.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
         let initterm = 0x5000u32;
         let h = register_fake_dll(&loader, "INITTDLL", vec![base], Some(initterm));
 
-        let result = loader.dos_free_module(h);
-        match result {
-            ApiResult::CallGuest { addr, hmod, phmod, ref object_bases } => {
-                assert_eq!(addr, initterm);
-                assert_eq!(hmod, h);
-                assert_eq!(phmod, 0, "phmod must be 0 for unload");
-                assert_eq!(object_bases, &vec![base], "bases must be carried for deferred free");
-            }
-            other => panic!("expected CallGuest, got {:?}", other),
-        }
-        // DLL must already be removed from manager (pages deferred, but DLL entry gone)
+        let ApiResult::CallChain(mut chain) = loader.dos_free_module(h) else { panic!("a call") };
+        assert_eq!(chain.steps.pop_front(), Some(CallStep::hook(initterm, vec![h, 1], false)));
+        assert!(chain.steps.is_empty() && chain.then == ChainThen::FreeModule { hmod: h, rc: NO_ERROR });
+        // The module is gone at once, its objects after the call.
         assert!(loader.shared.dll_mgr.lock_or_recover().find_by_handle(h).is_none());
+        assert!(loader.shared.mem_mgr.lock_or_recover().block_size(base).is_some());
+        chain.returned(0, false);
+        assert_eq!(loader.finish_chain(&chain), ChainEnd::Return(NO_ERROR), "a DLL cannot refuse");
+        assert!(loader.shared.mem_mgr.lock_or_recover().block_size(base).is_none());
     }
 
     // ── dos_map_case / map_case_guest_buf ─────────────────────────────────────

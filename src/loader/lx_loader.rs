@@ -363,7 +363,8 @@ impl super::Loader {
         self.apply_program_flags();
 
         // The DLLs the program imports, before its fixups refer to them.
-        self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new())
+        // They stay as long as it runs.
+        self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new(), &mut Vec::new())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
         self.apply_fixups(lx_file, &object_bases)?;
         // Objects without the write flag are read-only from now on (ADR-0114).
@@ -380,15 +381,21 @@ impl super::Loader {
     /// other width, a resource past its object) fails the load, naming it
     /// (code review of round eleven: it was only logged, the importer
     /// starting with its imports from it left at 0); a module not found is
-    /// still only logged, as before.
-    fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>) -> Result<(), DllLoadError> {
+    /// still only logged, as before. The handles of those loaded go into
+    /// `imports`, a use counted for each (ADR-0219).
+    fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>,
+                         imports: &mut Vec<u32>) -> Result<(), DllLoadError> {
         // Built-in emulated modules are handled by the thunk mechanism;
         // each other one once (lx_image.rs, fuzzed as loader_image).
         for dep_upper in super::lx_image::modules_to_load(imported, is_builtin_module) {
-            // Already loaded — no further action needed (fixups will resolve via dll_mgr).
+            // Already loaded: one use more (fixups will resolve via dll_mgr).
             {
-                let dll_mgr = self.shared.dll_mgr.lock_or_recover();
-                if dll_mgr.find_by_name(&dep_upper).is_some() { continue; }
+                let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
+                if let Some(h) = dll_mgr.find_by_name(&dep_upper).map(|d| d.handle) {
+                    dll_mgr.increment_refcount(h);
+                    imports.push(h);
+                    continue;
+                }
             }
             // Cycle guard.
             if loading.contains(&dep_upper) {
@@ -397,15 +404,29 @@ impl super::Loader {
             }
             match self.find_dll_path(&dep_upper) {
                 Some(dep_path) => {
-                    if let Err(e) = self.load_dll_impl(&dep_upper, &dep_path, loading) {
-                        warn!("'{}': dependency '{}' failed: {}", owner, dep_upper, e);
-                        return Err(DllLoadError { rc: e.rc, message: format!("{owner}: its module {dep_upper}: {}", e.message) });
+                    match self.load_dll_impl(&dep_upper, &dep_path, loading) {
+                        Ok(h) => imports.push(h),
+                        Err(e) => {
+                            warn!("'{}': dependency '{}' failed: {}", owner, dep_upper, e);
+                            return Err(DllLoadError { rc: e.rc, message: format!("{owner}: its module {dep_upper}: {}", e.message) });
+                        }
                     }
                 }
                 None => warn!("'{}': dependency '{}' not found on host", owner, dep_upper),
             }
         }
         Ok(())
+    }
+
+    /// One use less of each of `imports`, for a module that did not load:
+    /// those loaded for it go, uninitialized. (One that was initialized
+    /// before, and whose other uses ended during this load, goes without
+    /// its termination call: no call can be made here.)
+    fn drop_imports(&self, imports: Vec<u32>) {
+        for h in imports {
+            let gone = self.shared.dll_mgr.lock_or_recover().release(h);
+            self.unload_now(gone);
+        }
     }
 
     /// Apply LX fixup records using the given per-object base addresses
@@ -544,9 +565,12 @@ impl super::Loader {
         // 3.5. Recursively load imported user-DLL dependencies before applying
         //      fixups, so that `resolve_import` finds them in `dll_mgr`.
         loading.insert(dll_name_upper.clone());
-        if let Err(e) = self.load_dependencies(&dll_name_upper, &lx_file.imported_modules, loading) {
+        //      A load that fails from here on gives them back.
+        let mut imports = Vec::new();
+        if let Err(e) = self.load_dependencies(&dll_name_upper, &lx_file.imported_modules, loading, &mut imports) {
             loading.remove(&dll_name_upper);
             self.free_module_objects(object_bases);
+            self.drop_imports(imports);
             return Err(e);
         }
 
@@ -555,6 +579,7 @@ impl super::Loader {
         if let Err(e) = self.apply_fixups(&lx_file, &object_bases) {
             loading.remove(&dll_name_upper);
             self.free_module_objects(object_bases);
+            self.drop_imports(imports);
             return Err(format!("DLL fixup error for '{}': {}", dll_name_upper, e).into());
         }
         // Objects without the write flag are read-only from now on (ADR-0114).
@@ -621,6 +646,7 @@ impl super::Loader {
                 ref_count: 1,
                 initterm_addr,
                 is_builtin: false,
+                imports,
             });
             dll_mgr.set_module_path(handle, os2_path);
             if let Some(host) = dll_path.host() { dll_mgr.set_host_file(handle, std::path::PathBuf::from(host)); }

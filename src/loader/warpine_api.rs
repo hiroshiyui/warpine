@@ -73,43 +73,25 @@ pub const WRP_MAX_YEAR: i32 = 9999;
 const MS_PER_SECOND: i64 = 1000;
 
 impl super::Loader {
-    /// Run the `_DLL_InitTerm(hmod, 0)` of the modules waiting for it
-    /// (`DllManager::take_pending_init`: a module after those it imports)
-    /// as one call chain, then go on as `then` says: `WARPINE.6`, where a
-    /// program starts when DLLs it imports have such routines, returns into
-    /// the program's entry point (ADR-0059).
-    pub(crate) fn dll_init_chain(&self, vcpu: u32, then: super::pm_hook::ChainThen) -> super::ApiResult {
-        let pending = self.shared.dll_mgr.lock_or_recover().take_pending_init();
-        let steps = pending.into_iter()
-            .map(|(hmod, entry)| super::pm_hook::CallStep::hook(entry, vec![hmod, 0], false))
-            .collect();
-        self.start_chain(super::pm_hook::CallChain::new(vcpu, steps, false, then))
+    /// `WARPINE.6`, where a program starts when DLLs it imports have
+    /// `_DLL_InitTerm` routines: runs them as one call chain, which returns
+    /// into the program's entry point (ADR-0059).
+    pub(crate) fn start_process(&self, vcpu: u32) -> super::ApiResult {
+        let inits = self.shared.dll_mgr.lock_or_recover().begin_inits(super::module_table::EXE_MODULE_KEY);
+        self.init_chain(vcpu, &inits, Vec::new(), super::pm_hook::ChainThen::StartProcess)
     }
 
     /// `WrpStartProcess`'s `_DLL_InitTerm` calls returned: into the
     /// program, or, when one returned 0, end it with
     /// `ERROR_INIT_ROUTINE_FAILED` (OS/2 does not start such a program).
     pub(crate) fn start_inits_done(&self, chain: &super::pm_hook::CallChain) -> super::pm_hook::ChainEnd {
-        if chain.results.contains(&0) {
+        if !self.finish_inits(super::module_table::EXE_MODULE_KEY, chain.inits_ready()) {
             log::warn!("a DLL's _DLL_InitTerm failed: the program does not start");
             let _ = self.write_handle(super::constants::STDERR_HANDLE,
                 b"The initialization routine of a DLL the program uses failed; the program does not start.\r\n");
             return super::pm_hook::ChainEnd::Exit(super::constants::ERROR_INIT_ROUTINE_FAILED);
         }
         super::pm_hook::ChainEnd::Return(0)
-    }
-
-    /// The chain of `DosLoadModule`'s `_DLL_InitTerm` calls returned: the
-    /// handle goes to `*phmod` when every routine said TRUE; else
-    /// `ERROR_INIT_ROUTINE_FAILED`.
-    pub(crate) fn dll_inits_done(&self, hmod: u32, phmod: super::guest_ptr::GuestPtr, chain: &super::pm_hook::CallChain) -> u32 {
-        if chain.results.contains(&0) {
-            log::warn!("DosLoadModule: a _DLL_InitTerm of module {hmod:#x} or a module it imports failed");
-            self.give_module_handle(phmod, 0);
-            return super::constants::ERROR_INIT_ROUTINE_FAILED;
-        }
-        self.give_module_handle(phmod, hmod);
-        super::constants::NO_ERROR
     }
 
     /// A loaded module's handle (0: none) into `DosLoadModule`'s place,
@@ -572,7 +554,7 @@ mod tests {
         let l = Loader::new_mock();
         let mut d = l.shared.dll_mgr.lock_or_recover();
         d.exe_objects = vec![(0x1_0000, 0x1000), (0x2_0000, 0x1000)];
-        d.register(LoadedDll { object_flags: Vec::new(), name: "X".into(), handle: 0x1001, object_bases: vec![0x0200_0000],
+        d.register(LoadedDll { object_flags: Vec::new(), imports: Vec::new(), name: "X".into(), handle: 0x1001, object_bases: vec![0x0200_0000],
                                object_sizes: vec![0x2000], exports_by_ordinal: Default::default(),
                                exports_by_name: Default::default(), ref_count: 1, initterm_addr: None, is_builtin: false });
         drop(d);
@@ -600,7 +582,7 @@ mod tests {
     fn freeing_a_dll_forgets_its_unwind_tables() {
         let l = with_modules();
         assert_eq!(l.wrp_register_unwind_tables(0x0200_0800), NO_ERROR);
-        assert!(l.shared.dll_mgr.lock_or_recover().decrement_refcount(0x1001).is_some());
+        assert!(l.shared.dll_mgr.lock_or_recover().release(0x1001).len() == 1);
         assert_eq!(l.wrp_query_unwind_tables(0x0200_0010, OUT), ERROR_INVALID_ADDRESS);
     }
 
@@ -612,48 +594,22 @@ mod tests {
         assert_eq!(l.wrp_query_runtime_block(0), ERROR_INVALID_PARAMETER);
     }
 
-    /// The _DLL_InitTerm routines waiting run as one chain (WARPINE.6,
-    /// DosLoadModule); DosLoadModule's handle is written only when every
-    /// one said TRUE.
-    #[test]
-    fn pending_dll_inits_run_as_one_chain() {
-        use super::super::pm_hook::{CallStep, ChainEnd, ChainThen};
-        use super::super::{ApiResult, Loader};
-        let l = Loader::new_mock();
-        {
-            let mut m = l.shared.dll_mgr.lock_or_recover();
-            m.add_pending_init(0x1001, 0x5000);
-            m.add_pending_init(0x1002, 0x6000);
-        }
-        let ApiResult::CallChain(mut c) = l.dll_init_chain(0, ChainThen::LoadModule { hmod: 0x1002, phmod: crate::loader::guest_ptr::GuestPtr::narrow(0x3000) })
-            else { panic!() };
-        assert_eq!(c.steps.front(), Some(&CallStep::hook(0x5000, vec![0x1001, 0], false)), "the imported one first");
-        assert!(!l.shared.dll_mgr.lock_or_recover().has_pending_init());
-        c.steps.clear();
-        c.returned(1, false);
-        c.returned(1, false);
-        assert_eq!(l.finish_chain(&c), ChainEnd::Return(NO_ERROR));
-        assert_eq!(l.guest_read::<u32>(0x3000), Some(0x1002));
-        c.returned(0, false);
-        assert_eq!(l.finish_chain(&c), ChainEnd::Return(ERROR_INIT_ROUTINE_FAILED));
-        assert_eq!(l.guest_read::<u32>(0x3000), Some(0), "no handle");
-    }
-
     /// At process start (WrpStartProcess): into the program when every
     /// _DLL_InitTerm said TRUE, else the process ends with
     /// ERROR_INIT_ROUTINE_FAILED through DosExit (ADR-0063).
     #[test]
     fn a_failed_startup_routine_ends_the_program() {
-        use super::super::pm_hook::{ChainEnd, ChainThen};
-        use super::super::{ApiResult, Loader};
-        let l = Loader::new_mock();
-        l.shared.dll_mgr.lock_or_recover().add_pending_init(0x1001, 0x5000);
-        let ApiResult::CallChain(mut c) = l.dll_init_chain(0, ChainThen::StartProcess) else { panic!() };
-        c.steps.clear();
-        c.returned(1, false);
-        assert_eq!(l.finish_chain(&c), ChainEnd::Return(0));
-        c.returned(0, false);
-        assert_eq!(l.finish_chain(&c), ChainEnd::Exit(ERROR_INIT_ROUTINE_FAILED));
+        use super::super::pm_hook::{CallStep, ChainEnd};
+        use super::super::ApiResult;
+        for (result, end) in [(1, ChainEnd::Return(0)), (0, ChainEnd::Exit(ERROR_INIT_ROUTINE_FAILED))] {
+            let l = with_modules();
+            l.shared.dll_mgr.lock_or_recover().add_pending_init(0x1001, 0x5000);
+            let ApiResult::CallChain(mut c) = l.start_process(0) else { panic!() };
+            assert_eq!(c.steps.pop_front(), Some(CallStep::hook(0x5000, vec![0x1001, 0], false)));
+            assert!(!l.shared.dll_mgr.lock_or_recover().has_pending_init());
+            c.returned(result, false);
+            assert_eq!(l.finish_chain(&c), end);
+        }
     }
 
     use super::*;

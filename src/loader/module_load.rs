@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Loading and freeing a program's DLLs as a whole (ADR-0219): the
+//! `_DLL_InitTerm` calls a load makes, what a failed load gives back, and
+//! the `_DLL_InitTerm(hmod, 1)` calls of the modules a free unloads. The
+//! tables are `module_table.rs`'s; the files are read by `lx_loader.rs`.
+//!
+//! A module counts one use for each load by the program and one for each
+//! loaded module that imports it, so a module goes with the last of both.
+//! `DosLoadModule`, `WinLoadLibrary` and `SOMLoadModule` load through here.
+
+use super::constants::{ERROR_INIT_ROUTINE_FAILED, NO_ERROR};
+use super::guest_ptr::GuestPtr;
+use super::module_table::Unloaded;
+use super::mutex_ext::MutexExt;
+use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
+use super::{ApiResult, Loader};
+
+/// `_DLL_InitTerm`'s second argument at a module's load and at its free.
+const INIT_FLAG: u32 = 0;
+const TERM_FLAG: u32 = 1;
+
+impl Loader {
+    /// The chain that calls the `_DLL_InitTerm(hmod, 0)` of the modules
+    /// `inits` (a module after those it imports; the first that returns
+    /// FALSE ends it), then `more`, then goes on as `then` says.
+    pub(crate) fn init_chain(&self, vcpu: u32, inits: &[(u32, u32)], more: Vec<CallStep>, then: ChainThen) -> ApiResult {
+        let steps = inits.iter().map(|&(hmod, entry)| CallStep::hook(entry, vec![hmod, INIT_FLAG], false)).chain(more).collect();
+        let mut chain = CallChain::new(vcpu, steps, false, then);
+        chain.inits = inits.len() as u32;
+        self.start_chain(chain)
+    }
+
+    /// The `_DLL_InitTerm` calls of the load of `hmod` are over, `ready`
+    /// of them TRUE: whether the load succeeded.
+    pub(crate) fn finish_inits(&self, hmod: u32, ready: u32) -> bool {
+        let done = self.shared.dll_mgr.lock_or_recover().finish_inits(hmod, ready as usize);
+        if !done { log::warn!("the _DLL_InitTerm of module {hmod:#x}, or of a module it imports, failed"); }
+        done
+    }
+
+    /// The end of `DosLoadModule`'s chain: the handle to `*phmod`; or, a
+    /// `_DLL_InitTerm` having failed, 0, and what was loaded is given back.
+    pub(crate) fn load_module_done(&self, hmod: u32, phmod: GuestPtr, chain: &CallChain) -> ChainEnd {
+        if self.finish_inits(hmod, chain.inits_ready()) {
+            self.give_module_handle(phmod, hmod);
+            return ChainEnd::Return(NO_ERROR);
+        }
+        self.give_module_handle(phmod, 0);
+        self.give_back_end(chain.tid, hmod, ERROR_INIT_ROUTINE_FAILED)
+    }
+
+    /// The end of `WinLoadLibrary`'s: the handle, or 0.
+    pub(crate) fn load_library_done(&self, hmod: u32, chain: &CallChain) -> ChainEnd {
+        if self.finish_inits(hmod, chain.inits_ready()) { return ChainEnd::Return(hmod); }
+        self.give_back_end(chain.tid, hmod, 0)
+    }
+
+    /// One use of `hmod` less at a chain's end, which then returns `rc`:
+    /// after the terminations of what that unloads.
+    pub(crate) fn give_back_end(&self, tid: u32, hmod: u32, rc: u32) -> ChainEnd {
+        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+        match self.unload(tid, gone, rc) {
+            Some(chain) => ChainEnd::Next(Box::new(chain)),
+            None => ChainEnd::Return(rc),
+        }
+    }
+
+    /// As [`Self::give_back_end`], as an API's result.
+    pub(crate) fn give_back(&self, tid: u32, hmod: u32, rc: u32) -> ApiResult {
+        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+        match self.unload(tid, gone, rc) {
+            Some(chain) => self.start_chain(chain),
+            None => ApiResult::Normal(rc),
+        }
+    }
+
+    /// Unload `gone`: the chain of their `_DLL_InitTerm(hmod, 1)` calls,
+    /// an importing module before those it imports, whose end frees the
+    /// objects of all and returns `rc`; `None` when there is none to call
+    /// and they are freed.
+    fn unload(&self, tid: u32, gone: Vec<Unloaded>, rc: u32) -> Option<CallChain> {
+        let steps: Vec<CallStep> = gone.iter()
+            .filter_map(|m| m.terminate.map(|entry| CallStep::hook(entry, vec![m.handle, TERM_FLAG], false))).collect();
+        if steps.is_empty() {
+            self.unload_now(gone);
+            return None;
+        }
+        self.forget_modules(&gone);
+        let hmod = gone[0].handle;
+        let bases = gone.into_iter().flat_map(|m| m.object_bases).collect();
+        self.shared.dll_mgr.lock_or_recover().pending_free.insert(hmod, bases);
+        Some(CallChain::new(tid, steps, false, ChainThen::FreeModule { hmod, rc }))
+    }
+
+    /// Unload `gone` without calling into the program: modules never
+    /// initialized, or a place that can make no call (a load that fails
+    /// before its first call; a 16-bit program's free, ADR-0138).
+    pub(crate) fn unload_now(&self, gone: Vec<Unloaded>) {
+        self.forget_modules(&gone);
+        self.free_module_objects(gone.into_iter().flat_map(|m| m.object_bases));
+    }
+
+    /// The resources of `gone`, which lie in the pages about to be freed,
+    /// and the debugger's list.
+    fn forget_modules(&self, gone: &[Unloaded]) {
+        if gone.is_empty() { return; }
+        {
+            let mut resources = self.shared.resource_mgr.lock_or_recover();
+            for m in gone { resources.remove_module(m.handle); }
+        }
+        if let Some(gdb) = self.shared.gdb_state.as_ref() { gdb.libraries_changed(); }
+    }
+
+    /// The terminations of the modules freed with `hmod` returned: their
+    /// objects go.
+    pub(crate) fn free_module_done(&self, hmod: u32) {
+        let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
+        self.free_module_objects(bases);
+    }
+
+    /// A load of `hmod` whose chain an exception left, `ready` of its
+    /// `_DLL_InitTerm`s done: as one that failed, unless all were. The
+    /// unwinder may be running in the DLL's own code, so the objects stay
+    /// until the process ends (ADR-0207 addendum 2026-12-18), but no later
+    /// load finds the modules.
+    pub(crate) fn module_load_left(&self, hmod: u32, ready: u32) {
+        if self.finish_inits(hmod, ready) { return; }
+        log::warn!("an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
+        let gone = self.shared.dll_mgr.lock_or_recover().release(hmod);
+        self.forget_modules(&gone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::constants::ERROR_INVALID_HANDLE;
+    use crate::loader::module_table::LoadedDll;
+
+    const PHMOD: u32 = 0x3000;
+
+    /// A loaded module of one object, its `_DLL_InitTerm` at the object's
+    /// start (when `init`), importing `imports`, waiting for its init.
+    fn module(l: &Loader, name: &str, init: bool, imports: &[u32]) -> (u32, u32) {
+        let base = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        let mut m = l.shared.dll_mgr.lock_or_recover();
+        let handle = m.alloc_handle();
+        m.register(LoadedDll { name: name.into(), handle, object_bases: vec![base], object_sizes: vec![0x1000], object_flags: vec![],
+                               exports_by_ordinal: Default::default(), exports_by_name: Default::default(), ref_count: 1,
+                               initterm_addr: init.then_some(base), is_builtin: false, imports: imports.to_vec() });
+        if init { m.add_pending_init(handle, base); }
+        (handle, base)
+    }
+
+    /// The calls of a chain: (procedure, hmod, flag).
+    fn calls(c: &CallChain) -> Vec<(u32, u32, u32)> {
+        c.steps.iter().map(|s| match s {
+            CallStep::Guest { proc_addr, args, .. } => (*proc_addr, args[0], args[1]),
+            other => panic!("{other:?}"),
+        }).collect()
+    }
+
+    /// The chain of `DosLoadModule` for `hmod`, whose calls return `results`.
+    fn loaded(l: &Loader, hmod: u32, results: &[u32]) -> CallChain {
+        let inits = l.shared.dll_mgr.lock_or_recover().begin_inits(hmod);
+        let ApiResult::CallChain(mut c) = l.init_chain(1, &inits, vec![], ChainThen::LoadModule { hmod, phmod: GuestPtr::narrow(PHMOD) })
+            else { panic!() };
+        for &r in results {
+            c.steps.pop_front().expect("a call for each result");
+            c.returned(r, false);
+        }
+        assert!(c.steps.is_empty(), "no call after a failed one");
+        *c
+    }
+
+    fn is_loaded(l: &Loader, name: &str) -> bool { l.shared.dll_mgr.lock_or_recover().find_by_name(name).is_some() }
+
+    /// A `_DLL_InitTerm` that fails: the ones after it are not called, the
+    /// ones before it are told to terminate, and nothing stays loaded (the
+    /// module used to stay, and its next load succeeded uninitialized).
+    #[test]
+    fn a_failed_initialization_gives_back_what_the_load_loaded() {
+        let l = Loader::new_mock();
+        let (dep, dep_at) = module(&l, "DEP", true, &[]);
+        let (bad, _) = module(&l, "BAD", true, &[dep]);
+        let (top, _) = module(&l, "TOP", true, &[bad]);
+        l.guest_write::<u32>(PHMOD, 0x5555).unwrap();
+        let chain = loaded(&l, top, &[1, 0]);
+        let ChainEnd::Next(next) = l.finish_chain(&chain) else { panic!("DEP's termination") };
+        assert_eq!(l.guest_read::<u32>(PHMOD), Some(0), "no handle");
+        assert_eq!(calls(&next), [(dep_at, dep, 1)], "only the initialized one terminates");
+        assert!(!["DEP", "BAD", "TOP"].iter().any(|n| is_loaded(&l, n)));
+        assert_eq!(l.finish_chain(&next), ChainEnd::Return(ERROR_INIT_ROUTINE_FAILED));
+        assert!(l.shared.mem_mgr.lock_or_recover().block_size(dep_at).is_none(), "its objects freed");
+
+        // An import another module uses stays, and is not terminated.
+        let (dep, _) = module(&l, "DEP", true, &[]);
+        assert_eq!(l.finish_chain(&loaded(&l, dep, &[1])), ChainEnd::Return(NO_ERROR));
+        assert_eq!(l.guest_read::<u32>(PHMOD), Some(dep));
+        l.shared.dll_mgr.lock_or_recover().increment_refcount(dep);
+        let (bad, _) = module(&l, "BAD", true, &[dep]);
+        assert_eq!(l.finish_chain(&loaded(&l, bad, &[0])), ChainEnd::Return(ERROR_INIT_ROUTINE_FAILED));
+        assert!(is_loaded(&l, "DEP") && !is_loaded(&l, "BAD"));
+    }
+
+    /// A module goes with its last use, imports included: freed by the
+    /// program while another module imports it, it stays; the importer's
+    /// free terminates the importer first, then it.
+    #[test]
+    fn a_free_unloads_the_imports_nothing_else_uses() {
+        let l = Loader::new_mock();
+        let (dep, dep_at) = module(&l, "DEP", true, &[]);
+        assert_eq!(l.finish_chain(&loaded(&l, dep, &[1])), ChainEnd::Return(NO_ERROR));
+        l.shared.dll_mgr.lock_or_recover().increment_refcount(dep);
+        let (top, top_at) = module(&l, "TOP", true, &[dep]);
+        assert_eq!(l.finish_chain(&loaded(&l, top, &[1])), ChainEnd::Return(NO_ERROR));
+        assert!(matches!(l.dos_free_module(dep), ApiResult::Normal(NO_ERROR)));
+        assert!(is_loaded(&l, "DEP"), "TOP uses it");
+        let ApiResult::CallChain(c) = l.dos_free_module(top) else { panic!("terminations") };
+        assert_eq!(calls(&c), [(top_at, top, 1), (dep_at, dep, 1)]);
+        assert!(matches!(l.dos_free_module(top), ApiResult::Normal(ERROR_INVALID_HANDLE)));
+        assert_eq!(l.finish_chain(&c), ChainEnd::Return(NO_ERROR));
+        let mm = l.shared.mem_mgr.lock_or_recover();
+        assert!(mm.block_size(top_at).is_none() && mm.block_size(dep_at).is_none());
+    }
+
+    /// Left by an exception, a load is a failed one whose objects stay.
+    #[test]
+    fn a_load_that_was_left_is_no_longer_found() {
+        let l = Loader::new_mock();
+        let (h, at) = module(&l, "THROWS", true, &[]);
+        assert_eq!(l.shared.dll_mgr.lock_or_recover().begin_inits(h).len(), 1);
+        l.module_load_left(h, 0);
+        assert!(!is_loaded(&l, "THROWS"));
+        assert!(l.shared.mem_mgr.lock_or_recover().block_size(at).is_some(), "the unwinder may run there");
+        // Its initializations done (SOMLoadModule's entry function threw).
+        let (h, _) = module(&l, "LATER", true, &[]);
+        l.shared.dll_mgr.lock_or_recover().begin_inits(h);
+        l.module_load_left(h, 1);
+        assert!(is_loaded(&l, "LATER"));
+    }
+}

@@ -679,7 +679,7 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // when the call's copies are gone, so a chain is given the place as
     // the program passed it (`we_load_module_result`).
     WeNative { module: "DOSCALLS", name: "DosLoadModule",
-               handler: |l, _v, i, a| {
+               handler: |l, _v, _i, a| {
                    let mut result = None;
                    let refused = low(l, &[(a[0], written(room(l, a[0], a[1]))), (a[2], Span::Str), (a[3], PLACE)], |p| {
                        result = Some(l.dos_load_module(p[0], room(l, a[0], a[1]), p[1], p[2]));
@@ -689,7 +689,7 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                    // never ran. With one the module's initialization goes
                    // on, also when a copy could not be written back.
                    match result {
-                       Some(result) => l.we_load_module_result(i, result, GuestPtr::wide(a[3])),
+                       Some(result) => l.we_load_module_result(result, GuestPtr::wide(a[3])),
                        None => ApiResult::Normal(refused),
                    }
                } },
@@ -1280,16 +1280,10 @@ mod tests {
         // A chain of initializations is given the place as the program
         // passed it, and writes the handle there when it ends.
         use crate::loader::pm_hook::ChainThen;
-        l.shared.dll_mgr.lock_or_recover().add_pending_init(0x1001, 0x5000);
-        let chain = l.dll_init_chain(0, ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::narrow(0x3000) });
-        let ApiResult::CallChain(chain) = l.we_load_module_result(0, chain, GuestPtr::wide(handle)) else { panic!("a chain") };
+        let chain = l.init_chain(0, &[(0x1001, 0x5000)], vec![], ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::narrow(0x3000) });
+        let ApiResult::CallChain(chain) = l.we_load_module_result(chain, GuestPtr::wide(handle)) else { panic!("a chain") };
         assert_eq!(chain.then, ChainThen::LoadModule { hmod: 0x1001, phmod: GuestPtr::wide(handle) });
         l.give_module_handle(GuestPtr::wide(handle), 0x1001);
         assert_eq!(word(handle), 0x1001);
-        // One initialization alone (the handler's `CallGuest`) becomes
-        // the chain, with the program's place too.
-        let one = ApiResult::CallGuest { addr: 0x0200_1000, hmod: 0x1002, phmod: 0x3000, object_bases: vec![] };
-        let ApiResult::CallChain(chain) = l.we_load_module_result(0, one, GuestPtr::wide(handle)) else { panic!("a chain") };
-        assert_eq!(chain.then, ChainThen::LoadModule { hmod: 0x1002, phmod: GuestPtr::wide(handle) });
     }
 }

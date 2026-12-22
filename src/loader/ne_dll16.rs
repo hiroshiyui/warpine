@@ -247,7 +247,7 @@ impl super::Loader {
                 name: stem.clone(), handle, object_bases: bases.clone(),
                 object_sizes: module.segments.iter().map(|s| u32::from(s.1) + 1).collect(),
                 exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
-                ref_count: 1, initterm_addr: None, is_builtin: false,
+                ref_count: 1, initterm_addr: None, is_builtin: false, imports: Vec::new(),
             });
             dlls.set_module_path(handle, os2_path);
             if let Some(host) = path.host() { dlls.set_host_file(handle, std::path::PathBuf::from(host)); }
@@ -350,7 +350,7 @@ impl super::Loader {
     fn free_ne_dll16(&self, handle: u32) {
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
-            while dlls.find_by_handle(handle).is_some() { dlls.decrement_refcount(handle); }
+            while dlls.find_by_handle(handle).is_some() { dlls.release(handle); }
         }
         self.shared.resource_mgr.lock_or_recover().remove_module(handle);
         // Taken out first: in an `if let` the guard would be held through
@@ -369,13 +369,11 @@ impl super::Loader {
             let lx = self.shared.dll_mgr.lock_or_recover().find_by_handle(handle)
                 .is_some_and(|d| !d.is_builtin && !d.object_flags.is_empty());
             if !lx { return None; }
-            return Some(match self.dos_free_module(handle) {
-                super::ApiResult::CallGuest { object_bases, .. } => { self.free_module_objects(object_bases); NO_ERROR }
-                super::ApiResult::Normal(rc) => rc,
-                _ => NO_ERROR,
-            });
+            let gone = self.shared.dll_mgr.lock_or_recover().release(handle);
+            self.unload_now(gone);
+            return Some(NO_ERROR);
         }
-        let freed = self.shared.dll_mgr.lock_or_recover().decrement_refcount(handle).is_some();
+        let freed = !self.shared.dll_mgr.lock_or_recover().release(handle).is_empty();
         if freed {
             self.shared.resource_mgr.lock_or_recover().remove_module(handle);
             if let Some(m) = self.shared.ne_modules.lock_or_recover().by_handle.remove(&handle) {

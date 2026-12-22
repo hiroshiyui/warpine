@@ -375,7 +375,7 @@ mod tests {
     fn register(l: &Loader, name: &str, builtin: bool, path: Option<&str>) -> u32 {
         let mut dm = l.shared.dll_mgr.lock_or_recover();
         let handle = dm.alloc_handle();
-        dm.register(LoadedDll { object_flags: Vec::new(),
+        dm.register(LoadedDll { object_flags: Vec::new(), imports: Vec::new(),
             name: name.into(), handle, object_bases: vec![], object_sizes: vec![], exports_by_ordinal: HashMap::new(),
             exports_by_name: HashMap::new(), ref_count: 1, initterm_addr: None, is_builtin: builtin,
         });
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(module_name(&l, EXE_MODULE_HANDLE, 12), Err(ERROR_BAD_LENGTH));
         assert_eq!(l.dos_query_module_name(EXE_MODULE_HANDLE, 260, crate::loader::guest_ptr::GuestPtr::narrow(u32::MAX - 2)), ERROR_INVALID_PARAMETER);
         // The last DosFreeModule forgets the path.
-        assert!(l.shared.dll_mgr.lock_or_recover().decrement_refcount(dll).is_some());
+        assert!(l.shared.dll_mgr.lock_or_recover().release(dll).len() == 1);
         assert_eq!(module_name(&l, dll, 260), Err(ERROR_INVALID_HANDLE));
         assert!(l.shared.dll_mgr.lock_or_recover().module_path(dll).is_none());
     }

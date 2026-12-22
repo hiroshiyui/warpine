@@ -100,11 +100,11 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     // ── The process, its threads, modules and exceptions ──
     made("program entry", ("we_thread.rs", "fn create_initial_vcpu_we"), "the module handle, 0, the environment, the command line",
          HELLO, "the program's name is argv[0]"),
-    made("_DLL_InitTerm before the entry", ("warpine_api.rs", "fn dll_init_chain"), "the module handle, 0",
+    made("_DLL_InitTerm before the entry", ("warpine_api.rs", "fn start_process"), "the module handle, 0",
          DLL, "the DLL initialized once, before the program"),
-    made("_DLL_InitTerm at DosLoadModule and DosFreeModule", ("we_exec.rs", "fn we_init_term_chain"), "the module handle, 0 or 1",
+    made("_DLL_InitTerm at DosLoadModule and DosFreeModule", ("module_load.rs", "fn init_chain"), "the module handle, 0 or 1",
          DLL, "its _DLL_InitTerm got its module handle"),
-    made("_DLL_InitTerm at WinLoadLibrary and WinDeleteLibrary", ("pm_winutil.rs", "CallStep::hook(addr, vec![hmod, 0], false)"),
+    made("_DLL_InitTerm at WinLoadLibrary and WinDeleteLibrary", ("pm_winutil.rs", "fn win_load_library"),
          "the module handle, 0 or 1", DLL, "its _DLL_InitTerm got the HLIB"),
     made("thread function", ("doscalls.rs", "fn create_thread"), "DosCreateThread's parameter, whole",
          HELLO, "DosCreateThread runs a WE thread"),
@@ -120,8 +120,6 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     CallIn { name: "32-bit exception dispatch and unwind", made_in: ("seh.rs", "fn chain_dispatch"),
              given: "four pointers to 32-bit records, a 32-bit frame",
              we: We::NotReached("a WE program's handlers are called by we_xcpt.rs; we_return ends a process that would get this") },
-    CallIn { name: "32-bit _DLL_InitTerm frame", made_in: ("vcpu.rs", "ApiResult::CallGuest { addr, hmod, phmod, object_bases }"),
-             given: "a 32-bit frame", we: We::NotReached("we_return turns CallGuest into a chain of System V calls") },
     CallIn { name: "16-bit entries, signal handlers and registered routines", made_in: ("ne_exec.rs", "fn "),
              given: "16-bit frames", we: We::NotReached("a WE process has no 16-bit tile and loads no NE module") },
     CallIn { name: "REXX handlers", made_in: ("rexxapi.rs", "CallStep::hook(proc_addr, args"),
@@ -371,7 +369,6 @@ pub(crate) fn result_row(result: &ApiResult) -> Option<&'static str> {
         ApiResult::Callback { .. } => Some("sent message"),
         ApiResult::WmCreateCallback { .. } => Some("WM_CREATE"),
         ApiResult::MinMaxFrame { .. } => Some("WM_MINMAXFRAME"),
-        ApiResult::CallGuest { .. } => Some("32-bit _DLL_InitTerm frame"),
         ApiResult::DlgRunLoop { .. } => Some("dialog procedure in a modal loop"),
         ApiResult::DestroyWindows { .. } => Some("WM_DESTROY"),
         // A chain's steps are the rows of the modules that build them
@@ -506,7 +503,7 @@ mod tests {
             let name = result_row(r).expect("it enters the program");
             assert!(row(name).is_some(), "{name}");
         }
-        for name in ["WM_CREATE", "WM_MINMAXFRAME", "WM_DESTROY", "32-bit _DLL_InitTerm frame", "32-bit exception dispatch and unwind"] {
+        for name in ["WM_CREATE", "WM_MINMAXFRAME", "WM_DESTROY", "32-bit exception dispatch and unwind"] {
             assert!(row(name).is_some(), "{name}");
         }
         assert_eq!(result_row(&ApiResult::Normal(0)), None);
@@ -540,7 +537,7 @@ mod tests {
         // (code review: cutting at the first test-only item saw none in
         // six of them).
         assert!(seen >= 20, "{seen} modules seen building a call step");
-        for file in ["vcpu.rs", "we_exec.rs", "pm_frame.rs", "pm_presparam.rs", "pm_controls.rs"] {
+        for file in ["vcpu.rs", "module_load.rs", "pm_frame.rs", "pm_presparam.rs", "pm_controls.rs"] {
             let text = source(file);
             assert!(BUILDERS.iter().any(|b| before_tests(&text).contains(b)), "{file}: its call steps are not seen");
         }
@@ -554,6 +551,6 @@ mod tests {
         assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 75);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 10);
-        assert_eq!(count(|w| matches!(w, We::NotReached(_))), 4);
+        assert_eq!(count(|w| matches!(w, We::NotReached(_))), 3);
     }
 }

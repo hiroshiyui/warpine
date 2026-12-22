@@ -245,6 +245,7 @@ pub mod suballoc_table;
 pub mod seg16;
 pub mod ne_file16;
 pub mod ne_sub16;
+mod module_load;
 mod modpath;
 
 pub use constants::*;
@@ -312,14 +313,6 @@ pub(crate) enum FrameKind {
     /// A PM window-procedure callback (WinCallWindowProc / WinDispatchMsg).
     /// EAX is returned as-is to the original API caller.
     PmCallback,
-    /// A DLL _DLL_InitTerm(hmod, 0) call injected by DosLoadModule.
-    /// EAX == 0 → init failed → return ERROR_INIT_ROUTINE_FAILED.
-    /// EAX != 0 → init succeeded → write hmod to *phmod, return NO_ERROR.
-    InitTerm { hmod: u32, phmod: u32 },
-    /// A DLL _DLL_InitTerm(hmod, 1) call injected by DosFreeModule.
-    /// Return value is ignored — OS/2 does not allow a DLL to refuse unload.
-    /// After the call the guest pages in `object_bases` are freed.
-    InitTermUnload { hmod: u32, object_bases: Vec<u32> },
     /// An OS/2 exception handler callback (SEH).
     ///
     /// EAX on return is `XCPT_CONTINUE_EXECUTION` (restore fault context and
@@ -457,16 +450,6 @@ pub(crate) enum ApiResult {
         op:       u32,
         target:   pm_minmax::WinRect,
         ret:      u32,
-    },
-    /// Inject a guest call to `addr` with two _System args `(hmod, flag)`.
-    /// Used for DLL INITTERM.  `phmod` is the address to write the handle on
-    /// successful load-time init (0 for unload).  `object_bases` is non-empty
-    /// for unload-time calls and holds the guest pages to free after the call.
-    CallGuest {
-        addr:         u32,
-        hmod:         u32,
-        phmod:        u32,
-        object_bases: Vec<u32>,
     },
     /// Run a modal dialog message loop on behalf of WinDlgBox / WinProcessDlg
     /// / WinMessageBox (`dlg_proc` 0: a dialog without a dialog procedure).

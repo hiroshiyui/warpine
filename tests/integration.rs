@@ -458,6 +458,7 @@ fn test_dll_initialization_and_module_names() {
     let want = concat!(
         "goodinit: initialized\n", "main: GoodValue() = 42\n",
         "DosLoadModule(BADINIT) = 295, handle 0\n",
+        "DosLoadModule(BADINIT) again = 295, handle 0\n", "DosQueryModuleHandle(BADINIT) = 126\n",
         "DosLoadModule(C:\\LIBS\\GOODINIT.DLL) = 0, the loaded module\n",
         "DosQueryProcAddr(GoodValue) = 0, value 42\n",
         "DosLoadModule(outside drive C) = 126\n", "DosLoadModule(..\\GOODINIT) = 126\n",

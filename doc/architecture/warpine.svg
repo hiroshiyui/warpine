@@ -270,8 +270,8 @@
 <text xml:space="preserve" text-anchor="start" x="1765" y="-1664.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/msgcalls.rs, loader/msgfile.rs, loader/pm_startapp.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1736.88" y="-1656.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/config_sys.rs, loader/config_sys_parse.rs, loader/session_threads.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1738.75" y="-1648.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/session_records.rs, loader/shared_arena.rs, loader/shared_sem.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1756.75" y="-1640.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/segment_share.rs, loader/clock.rs, loader/warpine_api.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1809.25" y="-1632.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/wrp_io.rs, loader/infoseg.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1755.62" y="-1640.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/segment_share.rs, loader/clock.rs, loader/module_load.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1768.38" y="-1632.65" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/warpine_api.rs, loader/wrp_io.rs, loader/infoseg.rs</text>
 </g>
 <!-- dispatch&#45;&gt;kernel -->
 <g id="edge10" class="edge">

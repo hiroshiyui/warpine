@@ -423,7 +423,7 @@ mod tests {
         {
             let mut dm = l.shared.dll_mgr.lock_or_recover();
             let handle = dm.alloc_handle();
-            dm.register(super::super::managers::LoadedDll { object_flags: Vec::new(),
+            dm.register(super::super::managers::LoadedDll { object_flags: Vec::new(), imports: Vec::new(),
                 name: "LIBCN0".into(), handle, object_bases: vec![], object_sizes: vec![], exports_by_ordinal: HashMap::new(),
                 exports_by_name: HashMap::from([("___read".to_string(), 0x0203_0040), ("Twin".to_string(), 0x0203_0050),
                                                 ("TWIN".to_string(), 0x0203_0060)]), ref_count: 1, initterm_addr: None,

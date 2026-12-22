@@ -453,7 +453,7 @@ impl super::Loader {
             777 => {
                 // WinLoadLibrary(HAB hab, PSZ pszLibname) -> HLIB: as DosLoadModule, the
                 // handle returned (0 on failure).
-                self.win_load_library(vcpu_id, ptr(1))
+                self.win_load_library(ptr(1))
             }
             986 => {
                 // WinLoadProcedure(HAB hab, HLIB hlib, PSZ pszProcname) -> PFNWP
@@ -469,11 +469,9 @@ impl super::Loader {
                 let hlib = read_stack(8);
                 match self.dos_free_module(hlib) {
                     ApiResult::Normal(rc) => ApiResult::Normal((rc == 0) as u32),
-                    ApiResult::CallGuest { addr, hmod, object_bases, .. } => {
-                        self.shared.dll_mgr.lock_or_recover().pending_free.insert(hmod, object_bases);
-                        let step = super::pm_hook::CallStep::hook(addr, vec![hmod, 1], false);
-                        self.start_chain(super::pm_hook::CallChain::new(vcpu_id, vec![step], false,
-                            super::pm_hook::ChainThen::FreeLibrary { hmod }))
+                    ApiResult::CallChain(mut chain) => {
+                        if let super::pm_hook::ChainThen::FreeModule { rc, .. } = &mut chain.then { *rc = 1; }
+                        ApiResult::CallChain(chain)
                     }
                     other => other,
                 }
@@ -752,9 +750,8 @@ impl super::Loader {
 
     /// WinLoadLibrary: DosLoadModule into a scratch word; the handle, after
     /// the module's `_DLL_InitTerm` calls when it has some.
-    fn win_load_library(&self, vcpu_id: u32, psz: GuestPtr) -> ApiResult {
+    fn win_load_library(&self, psz: GuestPtr) -> ApiResult {
         let Some(scratch) = self.alloc_zeroed(4) else { return ApiResult::Normal(0) };
-        let then = |hmod| super::pm_hook::ChainThen::LoadLibrary { hmod, scratch };
         // The name is read before anything runs, so a copy of it serves
         // (ADR-0213: `through_low_all`, the handler's own length).
         let mut loaded = None;
@@ -762,41 +759,20 @@ impl super::Loader {
             loaded = Some(self.dos_load_module(0, 0, p[0], scratch));
             NO_ERROR
         });
-        let Some(loaded) = loaded else {
-            self.shared.mem_mgr.lock_or_recover().free(scratch);
-            return ApiResult::Normal(0);
-        };
+        // A chain gives the handle itself.
+        let handle = self.guest_read::<u32>(scratch).unwrap_or(0);
+        self.shared.mem_mgr.lock_or_recover().free(scratch);
+        let Some(loaded) = loaded else { return ApiResult::Normal(0) };
         match loaded {
-            ApiResult::Normal(rc) => {
-                let h = if rc == 0 { self.guest_read::<u32>(scratch).unwrap_or(0) } else { 0 };
-                self.shared.mem_mgr.lock_or_recover().free(scratch);
-                ApiResult::Normal(h)
-            }
+            ApiResult::Normal(rc) => ApiResult::Normal(if rc == 0 { handle } else { 0 }),
             ApiResult::CallChain(mut chain) => {
-                if let super::pm_hook::ChainThen::LoadModule { hmod, .. } = chain.then { chain.then = then(hmod); }
+                if let super::pm_hook::ChainThen::LoadModule { hmod, .. } = chain.then {
+                    chain.then = super::pm_hook::ChainThen::LoadLibrary { hmod };
+                }
                 ApiResult::CallChain(chain)
-            }
-            ApiResult::CallGuest { addr, hmod, .. } => {
-                let step = super::pm_hook::CallStep::hook(addr, vec![hmod, 0], false);
-                self.start_chain(super::pm_hook::CallChain::new(vcpu_id, vec![step], false, then(hmod)))
             }
             other => other,
         }
-    }
-
-    /// The end of WinLoadLibrary's `_DLL_InitTerm` chain: the handle, or 0.
-    pub(super) fn load_library_done(&self, hmod: u32, scratch: u32, chain: &super::pm_hook::CallChain) -> u32 {
-        let rc = self.dll_inits_done(hmod, super::guest_ptr::GuestPtr::narrow(scratch), chain);
-        self.shared.mem_mgr.lock_or_recover().free(scratch);
-        if rc == 0 { hmod } else { 0 }
-    }
-
-    /// The end of WinDeleteLibrary's `_DLL_InitTerm(hmod, 1)`: free the
-    /// module's pages.
-    pub(super) fn free_library_done(&self, hmod: u32) -> u32 {
-        let bases = self.shared.dll_mgr.lock_or_recover().pending_free.remove(&hmod).unwrap_or_default();
-        self.free_module_objects(bases);
-        1
     }
 
     /// The codepage of a string helper: `idcp`, or the thread's queue's
