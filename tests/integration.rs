@@ -5062,10 +5062,11 @@ fn gui_pm_metafile_test_matches_golden() {
 }
 
 /// fs_ops_test: DosMove refuses an existing target, a directory below
-/// itself and the current directory's ancestors; a case change renames.
+/// itself and the current directory's ancestors; a case change renames;
+/// the volume label; DosQueryFSAttach by name and by the lists' places.
 #[test]
 fn fs_ops_test_dos_move_refusals() {
-    assert_sample_checks_pass("samples/fs_ops_test/fs_ops_test.exe", "fs_ops_test", 6);
+    assert_sample_checks_pass("samples/fs_ops_test/fs_ops_test.exe", "fs_ops_test", 21);
 }
 
 /// pm_framectl_test: a standard frame's title bar, system menu and min /

@@ -1305,6 +1305,15 @@ pub const FSIL_ALLOC: u32 = 1;
 pub const FSIL_VOLSER: u32 = 2;
 /// `FSQBUFFER2.iType` of a local drive (`DosQueryFSAttach`).
 pub const FSAT_LOCALDRV: u16 = 3;
+/// `FSQBUFFER2.iType` of a character device.
+pub const FSAT_CHARDEV: u16 = 1;
+/// `DosQueryFSAttach` levels: the drive or device named, the
+/// `ulOrdinal`-th device, the `ulOrdinal`-th drive.
+pub const FSAIL_QUERYNAME: u32 = 1;
+pub const FSAIL_DEVNUMBER: u32 = 2;
+pub const FSAIL_DRVNUMBER: u32 = 3;
+/// An index past the end of a list (`DosQueryFSAttach`).
+pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const ERROR_PROC_NOT_FOUND: u32 = 127;
 /// A module that is no executable of the kind asked for: a damaged one,

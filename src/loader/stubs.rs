@@ -52,6 +52,14 @@ pub(crate) fn is_pm_codepage(cp: u32) -> bool {
     is_supported_codepage(cp) || cp == super::codepage::CP1004
 }
 
+/// Drive letters, A: to Z:.
+const DRIVE_LETTERS: u8 = 26;
+/// The folder of the character devices' names.
+const DEVICE_DIR: &str = "\\DEV\\";
+/// The character devices `DosOpen` opens, in `DosQueryFSAttach`'s order
+/// (Warpine's own, unverified).
+const ATTACHED_DEVICES: [&str; 4] = ["CON", "KBD$", "SCREEN$", "NUL"];
+
 impl super::Loader {
     // ── Step 1: Critical Init Stubs ──
 
@@ -1002,35 +1010,51 @@ impl super::Loader {
         }
     }
 
-    /// DosQueryFSAttach (ordinal 277): query filesystem type.
+    /// What `DosQueryFSAttach` is asked about: its `iType`, name and file
+    /// system driver. The lists count from 1; a drive's place in its list is
+    /// no drive number (the Control Program Reference: the mapping is
+    /// volatile), so an unattached letter takes none.
+    fn fs_attachment(&self, psz_dev: u32, ordinal: u32, level: u32) -> Result<(u16, String, String), u32> {
+        let nth = |ordinal: u32| (ordinal as usize).checked_sub(1).ok_or(ERROR_NO_MORE_ITEMS);
+        let device = |name: &str| (FSAT_CHARDEV, format!("{DEVICE_DIR}{name}"), String::new());
+        let drive = |d: u8| {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            dm.backend(d).ok().map(|b| (FSAT_LOCALDRV, format!("{}:", (b'A' + d) as char), b.fs_name().to_string()))
+        };
+        match level {
+            FSAIL_QUERYNAME => {
+                let name = if psz_dev != 0 { self.read_guest_string(psz_dev) } else { String::new() };
+                if let Some(dev) = name.get(..DEVICE_DIR.len()).filter(|p| p.eq_ignore_ascii_case(DEVICE_DIR)) {
+                    return ATTACHED_DEVICES.iter().find(|d| d.eq_ignore_ascii_case(&name[dev.len()..]))
+                        .map(|d| device(d)).ok_or(ERROR_INVALID_DRIVE);
+                }
+                // A letter, not "1:" (code review 2026-12-04: it underflowed).
+                match name.as_bytes() {
+                    [letter, b':', ..] if letter.is_ascii_alphabetic() =>
+                        drive(letter.to_ascii_uppercase() - b'A').ok_or(ERROR_INVALID_DRIVE),
+                    _ => Err(ERROR_INVALID_DRIVE),
+                }
+            }
+            FSAIL_DEVNUMBER => ATTACHED_DEVICES.get(nth(ordinal)?).map(|d| device(d)).ok_or(ERROR_NO_MORE_ITEMS),
+            FSAIL_DRVNUMBER => (0..DRIVE_LETTERS).filter_map(drive).nth(nth(ordinal)?).ok_or(ERROR_NO_MORE_ITEMS),
+            _ => Err(ERROR_INVALID_LEVEL),
+        }
+    }
+
+    /// DosQueryFSAttach (ordinal 277): what a drive or character device is
+    /// attached to, by name or by its place in the list of drives or devices.
     ///
     /// OS/2 signature: DosQueryFSAttach(pszDevName, ulOrdinal, ulFSAInfoLevel, pfsqb, pcbBuf)
     /// Returns FSQBUFFER2 (`os2/dos.h`): four USHORTs (iType, cbName,
     /// cbFSDName, cbFSAData), then szName, szFSDName and rgFSAData, each
     /// name with its NUL; not the 1.x FSQBUFFER, whose lengths come
     /// before each name.
-    pub fn dos_query_fs_attach(&self, psz_dev: u32, _ordinal: u32, level: u32, p_buf: u32, pcb_buf: u32) -> u32 {
-        let dev = if psz_dev != 0 { self.read_guest_string(psz_dev) } else { String::new() };
-        debug!("  DosQueryFSAttach('{}', level={})", dev, level);
-
-        // Determine which drive is being queried
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let drive_letter = if dev.len() >= 2 && dev.as_bytes()[1] == b':' {
-            dev.as_bytes()[0].to_ascii_uppercase()
-        } else {
-            b'A' + dm.current_disk()
+    pub fn dos_query_fs_attach(&self, psz_dev: u32, ordinal: u32, level: u32, p_buf: u32, pcb_buf: u32) -> u32 {
+        debug!("  DosQueryFSAttach({psz_dev:#x}, {ordinal}, level={level})");
+        let (kind, dev_name, fsd_name) = match self.fs_attachment(psz_dev, ordinal, level) {
+            Ok(a) => a,
+            Err(rc) => return rc,
         };
-        // A letter, not "1:" (code review 2026-12-04: it underflowed).
-        if !drive_letter.is_ascii_uppercase() { return ERROR_INVALID_DRIVE; }
-        let drive_idx = drive_letter - b'A';
-
-        // Get filesystem name from the backend
-        let fsd_name = match dm.backend(drive_idx) {
-            Ok(b) => b.fs_name(),
-            Err(_) => return ERROR_INVALID_DRIVE,
-        };
-
-        let dev_name = format!("{}:", drive_letter as char);
         let dev_name_bytes = dev_name.as_bytes();
         let fsd_name_bytes = fsd_name.as_bytes();
 
@@ -1051,10 +1075,10 @@ impl super::Loader {
         if pcb_buf != 0 { self.write_out::<u32>(pcb_buf, total_size as u32); }
 
         if p_buf != 0 {
-            // FSQBUFFER2: iType FSAT_LOCALDRV, cbName, cbFSDName,
+            // FSQBUFFER2: iType, cbName, cbFSDName,
             // cbFSAData 0, then szName and szFSDName with their NULs.
             let mut out = Vec::with_capacity(total_size);
-            for v in [FSAT_LOCALDRV, dev_name_bytes.len() as u16, fsd_name_bytes.len() as u16, 0] {
+            for v in [kind, dev_name_bytes.len() as u16, fsd_name_bytes.len() as u16, 0] {
                 out.extend(v.to_le_bytes());
             }
             out.extend_from_slice(dev_name_bytes);
@@ -2025,6 +2049,51 @@ mod tests {
         assert_eq!(loader.dos_query_fs_info(27, 1, buf, 64), ERROR_INVALID_DRIVE);
         loader.guest_write_bytes(buf.wrapping_add(0x100), b"1:\0").unwrap();
         assert_eq!(loader.dos_query_fs_attach(buf + 0x100, 0, 1, buf, buf + 0x200), ERROR_INVALID_DRIVE);
+    }
+
+    /// `DosQueryFSAttach`'s three levels: by name (the ordinal ignored), the
+    /// n-th device and the n-th attached drive (the name ignored); past a
+    /// list's end `ERROR_NO_MORE_ITEMS`.
+    #[test]
+    fn query_fs_attach_follows_its_levels() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        for d in [2, 25] { // C: and Z:
+            let backend = crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+            loader.shared.drive_mgr.lock_or_recover().mount(d, Box::new(backend));
+        }
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        let ask = |name: &str, ordinal: u32, level: u32| {
+            loader.guest_write_bytes(buf, format!("{name}\0").as_bytes()).unwrap();
+            loader.guest_write::<u32>(buf + 0x100, 256).unwrap();
+            let rc = loader.dos_query_fs_attach(buf, ordinal, level, buf + 0x200, buf + 0x100);
+            if rc != NO_ERROR { return Err(rc); }
+            let field = |k: u32| loader.guest_read::<u16>(buf + 0x200 + 2 * k).unwrap();
+            let name = loader.read_guest_string(buf + 0x208);
+            let fsd = loader.read_guest_string(buf + 0x208 + u32::from(field(1)) + 1);
+            assert_eq!((usize::from(field(1)), usize::from(field(2)), field(3)), (name.len(), fsd.len(), 0));
+            Ok((field(0), name, fsd))
+        };
+        let (kind, name, fsd) = ask("z:", 99, FSAIL_QUERYNAME).expect("a drive by its name");
+        assert_eq!((kind, name.as_str(), fsd.is_empty()), (FSAT_LOCALDRV, "Z:", false));
+        assert_eq!(ask("Y:", 1, FSAIL_QUERYNAME), Err(ERROR_INVALID_DRIVE), "not attached");
+        assert_eq!(ask("", 1, FSAIL_QUERYNAME), Err(ERROR_INVALID_DRIVE), "no name");
+        assert_eq!(ask("\\dev\\nul", 9, FSAIL_QUERYNAME), Ok((FSAT_CHARDEV, "\\DEV\\NUL".into(), String::new())));
+        assert_eq!(ask("\\DEV\\NONE", 1, FSAIL_QUERYNAME), Err(ERROR_INVALID_DRIVE));
+        // Drives: the attached ones, in letter order; the name is not read.
+        assert_eq!(ask("Y:", 1, FSAIL_DRVNUMBER).unwrap().1, "C:");
+        assert_eq!(ask("Y:", 2, FSAIL_DRVNUMBER).unwrap().1, "Z:");
+        for past in [0, 3, u32::MAX] { assert_eq!(ask("C:", past, FSAIL_DRVNUMBER), Err(ERROR_NO_MORE_ITEMS), "{past}"); }
+        // Devices: each is found again by its name.
+        let mut n = 0;
+        while let Ok(d) = ask("C:", n + 1, FSAIL_DEVNUMBER) {
+            assert_eq!(ask(&d.1, 0, FSAIL_QUERYNAME), Ok(d));
+            n += 1;
+        }
+        assert_eq!(n as usize, super::ATTACHED_DEVICES.len());
+        assert_eq!(ask("C:", n + 1, FSAIL_DEVNUMBER), Err(ERROR_NO_MORE_ITEMS));
+        for level in [0, 4] { assert_eq!(ask("C:", 1, level), Err(ERROR_INVALID_LEVEL)); }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define INCL_DOS
+#define INCL_DOSERRORS
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
@@ -99,6 +100,40 @@ static void label_checks(void)
     check("the old label back", rc, 0);
 }
 
+/* The FSQBUFFER2 DosQueryFSAttach fills: its type, 0 when the call fails. */
+static ULONG attached(const char *name, ULONG ordinal, ULONG level, char *found)
+{
+    static ULONG buf[128];
+    PFSQBUFFER2  q = (PFSQBUFFER2)buf;
+    ULONG        cb = sizeof(buf);
+    APIRET       rc = DosQueryFSAttach((PSZ)name, ordinal, level, q, &cb);
+    found[0] = '\0';
+    if (rc != 0) return 0x10000 + rc;
+    strcpy(found, (char *)q->szName);
+    return q->iType;
+}
+
+/* DosQueryFSAttach's levels: by name, the n-th drive, the n-th device. */
+static void attach_checks(void)
+{
+    char  found[260], again[260];
+    ULONG n, r, c_drives = 0, bad = 0;
+    check("DosQueryFSAttach by name, its ordinal ignored", attached("C:", 99, FSAIL_QUERYNAME, found), FSAT_LOCALDRV);
+    check("... names the drive", strcmp(found, "C:"), 0);
+    for (n = 1; (r = attached("", n, FSAIL_DRVNUMBER, found)) == FSAT_LOCALDRV; n++) {
+        if (strcmp(found, "C:") == 0) c_drives++;
+        if (attached(found, 0, FSAIL_QUERYNAME, again) != FSAT_LOCALDRV || strcmp(found, again) != 0) bad++;
+    }
+    check("the drives by their places end with ERROR_NO_MORE_ITEMS", r, 0x10000 + ERROR_NO_MORE_ITEMS);
+    check("... C: is there once", c_drives, 1);
+    check("... each is found again by its name", bad, 0);
+    for (n = 1, bad = 0; (r = attached("", n, FSAIL_DEVNUMBER, found)) == FSAT_CHARDEV; n++)
+        if (attached(found, 0, FSAIL_QUERYNAME, again) != FSAT_CHARDEV || strcmp(found, again) != 0) bad++;
+    check("the devices by their places end with ERROR_NO_MORE_ITEMS", r, 0x10000 + ERROR_NO_MORE_ITEMS);
+    check("... there are some, each found again by its name", n > 1 && bad == 0, 1);
+    check("... a level that is none", attached("C:", 1, 4, found), 0x10000 + ERROR_INVALID_LEVEL);
+}
+
 int main(void) {
     APIRET rc;
     HFILE hf;
@@ -133,6 +168,7 @@ int main(void) {
 
     move_checks();
     label_checks();
+    attach_checks();
     printf("fs_ops_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }

@@ -317,8 +317,9 @@ APIRET APIENTRY DosFSCtl(PVOID pData, ULONG cbDataLenMax, PULONG pcbDataLen, PVO
 #define SEARCH_ENVIRONMENT     0x0002
 #define SEARCH_IGNORENETERRS   0x0004
 
-/* DosQueryFSAttach levels: the attachment by name, by device or drive
- * number. */
+/* DosQueryFSAttach levels: what pszDeviceName names, or the ulOrdinal-th
+ * character device or drive of the system's list, counted from 1 (its place
+ * is no drive number). */
 #define FSAIL_QUERYNAME 1
 #define FSAIL_DEVNUMBER 2
 #define FSAIL_DRVNUMBER 3
