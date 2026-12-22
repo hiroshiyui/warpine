@@ -383,10 +383,12 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         return( 0 );
     }
     case WM_BUTTON1DOWN:
-        /* The grip: the bar follows the pointer until the button is let go. */
+        /* The grip: the bar follows the pointer until the button is let go.
+         * From the message's own position, not the pointer's now: a press
+         * handled late (a busy machine) left the bar short of the pointer. */
         if( button_at( SHORT1FROMMP( mp1 ) ) == NO_BUTTON && WinSetCapture( HWND_DESKTOP, hwnd ) ) {
             dragged = hwnd;
-            WinQueryPointerPos( HWND_DESKTOP, &drag_from );
+            WinQueryMsgPos( WinQueryAnchorBlock( hwnd ), &drag_from );
             WinQueryWindowPos( WinQueryWindow( hwnd, QW_PARENT ), &drag_start );
             return( (MRESULT)TRUE );
         }
@@ -394,7 +396,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_MOUSEMOVE:
         if( dragged == hwnd ) {
             POINTL p;
-            WinQueryPointerPos( HWND_DESKTOP, &p );
+            WinQueryMsgPos( WinQueryAnchorBlock( hwnd ), &p );
             WinSetWindowPos( WinQueryWindow( hwnd, QW_PARENT ), NULLHANDLE, drag_start.x + p.x - drag_from.x,
                              drag_start.y + p.y - drag_from.y, 0, 0, SWP_MOVE );
         }

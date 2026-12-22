@@ -126,6 +126,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package without a network grant sees no hardware address** (ADR-0165 addendum): for a package with `network = "none"` and the processes it starts, `os2_ioctl`'s interface statistics and ARP table give zeros in place of Ethernet addresses.
 
 ### Fixed
+- **Drags and menus of the Workplace Shell start where the user pressed**: the LaunchPad dragged by its grip, a colour or font dragged from a palette and a folder's context menu took the pointer's position when they came to handle the message, so on a busy machine the bar stopped short of the pointer and another colour could be dragged. They take the message's position.
 - **Integration tests no longer stall on a full pipe**: the helpers read a program's output only after it ended, so a text-mode sample waited for ever when the pipe was small, as it is when a user has many open (two test suites at once). They read it while the program runs.
 - **A subclassed container or value set takes drops** (round thirty-seven): a drag over a control whose window procedure the program replaced asked its owner nothing, so nothing could be dropped there; at both widths.
 - **`SOMLoadModule` in a WE program** (round thirty-seven): the handle it fills had room for 4 of its 8 bytes; the rest ran over the class's name beside it, and `SOMDeleteModule` got another handle than the program had given.

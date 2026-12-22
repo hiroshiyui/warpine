@@ -1062,7 +1062,8 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             PMINIRECORDCORE rec = (PMINIRECORDCORE)mp2;
             WPObject       *obj = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : (WPObject *)folder;
             POINTL          at;
-            WinQueryPointerPos( HWND_DESKTOP, &at );
+            /* Where it was asked for, not where the pointer is by now. */
+            WinQueryMsgPos( WinQueryAnchorBlock( hwnd ), &at );
             WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
             /* Its serial, not the pointer: an object made later at the
              * address of one freed meanwhile is not it. */

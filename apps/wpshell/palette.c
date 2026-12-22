@@ -619,13 +619,11 @@ static MRESULT EXPENTRY pal_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_BUTTON1DBLCLK:
         apply_to( p );
         return( (MRESULT)TRUE );
-    case WM_BEGINDRAG: {
-        POINTL pt;
-        WinQueryPointerPos( HWND_DESKTOP, &pt );
-        WinMapWindowPoints( HWND_DESKTOP, hwnd, &pt, 1 );
-        begin_drag( p, item_at( p, pt.x, pt.y ) );
+    case WM_BEGINDRAG:
+        /* The cell the drag began on (mp1), not the one the pointer is over
+         * by now; from the keyboard (mp2 FALSE), the selected one. */
+        begin_drag( p, SHORT1FROMMP( mp2 ) ? item_at( p, (SHORT)SHORT1FROMMP( mp1 ), (SHORT)SHORT2FROMMP( mp1 ) ) : (LONG)p->sel );
         return( (MRESULT)TRUE );
-    }
     case WM_CHAR: {
         USHORT fs = SHORT1FROMMP( mp1 ), vk = SHORT2FROMMP( mp2 );
         LONG   at = (LONG)p->sel;
