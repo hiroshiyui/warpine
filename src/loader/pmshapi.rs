@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::guest_ptr::GuestPtr;
 use super::profile::{self, Profile, StoreError, MAX_PROFILE_VALUE};
 use super::vfs::DriveManager;
 use super::pm_switch::PROG_PM;
@@ -464,7 +465,7 @@ impl super::Loader {
                     bytes.truncate(cch as usize - 1);
                     bytes.push(0);
                 }
-                self.prf_put(psz, &bytes)?;
+                self.prf_put(GuestPtr::narrow(psz), &bytes)?;
             }
             if fits { Ok(1) } else { Err(PMERR_BUFFER_TOO_SMALL) }
         })();
@@ -490,12 +491,12 @@ impl super::Loader {
     /// `PMERR_BUFFER_TOO_SMALL`). A WE program's buffer is its own,
     /// wherever it has it (`we_sized::REGISTRY_WHOLE`), written at its
     /// width (round nine follow-ups).
-    fn program_list_out(&self, p: super::guest_ptr::GuestPtr, cb: u32, image: impl FnOnce(u64) -> Vec<u8>, size: usize) -> PrfResult<u32> {
+    fn program_list_out(&self, p: GuestPtr, cb: u32, image: impl FnOnce(u64) -> Vec<u8>, size: usize) -> PrfResult<u32> {
         let size32 = u32::try_from(size).map_err(|_| PMERR_INVALID_PARM)?;
         if p.is_null() || cb == 0 { return Ok(size32); }
         if cb < size32 { return Err(PMERR_BUFFER_TOO_SMALL); }
         // The image's pointers name the program's buffer.
-        let base = match p { super::guest_ptr::GuestPtr::Narrow(low) => u64::from(low), super::guest_ptr::GuestPtr::Wide(va) => va };
+        let base = match p { GuestPtr::Narrow(low) => u64::from(low), GuestPtr::Wide(va) => va };
         let bytes = image(base);
         if !bytes.is_empty() { self.write_bytes_at(p, &bytes).ok_or(PMERR_INVALID_PARM)?; }
         Ok(size32)
@@ -506,7 +507,7 @@ impl super::Loader {
     /// fixed part, the program type, then the title, executable,
     /// parameters and start-up directory as strings after it (no icon or
     /// environment, an initial `SWP` of zeros, `fbVisible` `SHE_VISIBLE`).
-    pub(crate) fn prf_query_definition(&self, tid: u32, hini: u32, hprog: u32, p: super::guest_ptr::GuestPtr, cb: u32) -> u32 {
+    pub(crate) fn prf_query_definition(&self, tid: u32, hini: u32, hprog: u32, p: GuestPtr, cb: u32) -> u32 {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let f = self.workplace().program_fields(hprog).ok_or(PMERR_INVALID_PROGRAM_HANDLE)?;
@@ -526,7 +527,7 @@ impl super::Loader {
     /// package's process, its own program objects on the desktop for
     /// `SGH_ROOT`, from the Shell, and none for another group
     /// (TODO(unverified): ADR-0170 addendum 2026-12-18).
-    pub(crate) fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: super::guest_ptr::GuestPtr, cb: u32, p_count: u32) -> u32 {
+    pub(crate) fn prf_query_program_titles(&self, tid: u32, hini: u32, group: u32, p: GuestPtr, cb: u32, p_count: u32) -> u32 {
         let r = (|| {
             Self::program_list_profile(hini)?;
             let wp = self.workplace();
@@ -710,14 +711,14 @@ impl super::Loader {
     }
 
     /// Write `data` to the guest at `ptr`.
-    fn prf_put(&self, ptr: u32, data: &[u8]) -> PrfResult<()> {
+    fn prf_put(&self, p: GuestPtr, data: &[u8]) -> PrfResult<()> {
         if data.is_empty() {
             return Ok(());
         }
-        if ptr == 0 {
+        if p.is_null() {
             return Err(PMERR_INVALID_PARM);
         }
-        self.guest_write_bytes(ptr, data).ok_or(PMERR_INVALID_PARM)
+        self.write_bytes_at(p, data).ok_or(PMERR_INVALID_PARM)
     }
 
     /// PrfOpenProfile(hab, pszFileName) → HINI.
@@ -742,8 +743,8 @@ impl super::Loader {
     /// PrfQueryProfileString(hini, pszApp, pszKey, pszDefault, pBuffer,
     /// ulBufferMax) → bytes returned.
     #[allow(clippy::too_many_arguments)] // the API's six arguments
-    pub fn prf_query_profile_string(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
-                                    psz_default: u32, p_buf: u32, max: u32) -> u32 {
+    pub(crate) fn prf_query_profile_string(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
+                                    psz_default: u32, p_buf: GuestPtr, max: u32) -> u32 {
         let r = (|| {
             let app = self.prf_string(psz_app)?;
             let key = match app { Some(_) => self.prf_string(psz_key)?, None => None };
@@ -832,8 +833,8 @@ impl super::Loader {
 
     /// PrfQueryProfileData(hini, pszApp, pszKey, pBuffer, pulBufferMax) →
     /// BOOL; `*pulBufferMax` becomes the bytes written.
-    pub fn prf_query_profile_data(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
-                                  p_buf: u32, pul_max: u32) -> u32 {
+    pub(crate) fn prf_query_profile_data(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
+                                  p_buf: GuestPtr, pul_max: u32) -> u32 {
         let r = (|| {
             let max = self.guest_read::<u32>(pul_max).filter(|_| pul_max != 0)
                 .ok_or(PMERR_INVALID_PARM)?;
@@ -868,16 +869,16 @@ impl super::Loader {
 
     /// PrfWriteProfileData(hini, pszApp, pszKey, pData, ulDataLen) → BOOL.
     /// NULL data deletes the key, a NULL key the application.
-    pub fn prf_write_profile_data(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
-                                  p_data: u32, len: u32) -> u32 {
+    pub(crate) fn prf_write_profile_data(&self, tid: u32, hini: u32, psz_app: u32, psz_key: u32,
+                                  p_data: GuestPtr, len: u32) -> u32 {
         let r = (|| {
             let app = self.prf_string(psz_app)?.ok_or(PMERR_INVALID_PARM)?;
             let key = self.prf_string(psz_key)?;
-            let data = if p_data == 0 {
+            let data = if p_data.is_null() {
                 None
             } else {
                 if len as usize > MAX_PROFILE_VALUE { return Err(PMERR_INVALID_PARM); }
-                Some(self.guest_read_bytes(p_data, len as usize).ok_or(PMERR_INVALID_PARM)?)
+                Some(self.read_bytes_at(p_data, len as usize).ok_or(PMERR_INVALID_PARM)?)
             };
             self.prf_write(hini, &app, key.as_deref(), data.as_deref())
         })();
@@ -1096,7 +1097,7 @@ mod tests {
                     default: Option<&[u8]>, max: u32) -> (u32, Vec<u8>) {
         l.guest_write_bytes(BUF, &[0xAA; 64]).unwrap();
         let n = l.prf_query_profile_string(TID, hini, app.map_or(0, |a| put(l, STR_A, a)),
-            key.map_or(0, |k| put(l, STR_B, k)), default.map_or(0, |d| put(l, STR_C, d)), BUF, max);
+            key.map_or(0, |k| put(l, STR_B, k)), default.map_or(0, |d| put(l, STR_C, d)), GuestPtr::narrow(BUF), max);
         (n, read(l, BUF, n))
     }
 
@@ -1236,11 +1237,11 @@ mod tests {
         let blob = [0u8, 1, 2, 0xFF, b'"', 0];
         l.guest_write_bytes(STR_C, &blob).unwrap();
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            put(&l, STR_B, b"Blob"), STR_C, blob.len() as u32), 1);
+                                            put(&l, STR_B, b"Blob"), GuestPtr::narrow(STR_C), blob.len() as u32), 1);
         let query = |max: u32| {
             l.guest_write::<u32>(PUL, max).unwrap();
             let ok = l.prf_query_profile_data(TID, HINI_PROFILE, put(&l, STR_A, b"App"),
-                                              put(&l, STR_B, b"Blob"), BUF, PUL);
+                                              put(&l, STR_B, b"Blob"), GuestPtr::narrow(BUF), PUL);
             let n = l.guest_read::<u32>(PUL).unwrap();
             (ok, read(&l, BUF, n))
         };
@@ -1248,22 +1249,22 @@ mod tests {
         assert_eq!(query(3), (1, blob[..3].to_vec()));
         // An empty value is a value.
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            put(&l, STR_B, b"Empty"), STR_C, 0), 1);
+                                            put(&l, STR_B, b"Empty"), GuestPtr::narrow(STR_C), 0), 1);
         assert_eq!(l.prf_query_profile_size(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
                                             put(&l, STR_B, b"Empty"), PUL), 1);
         assert_eq!(l.guest_read::<u32>(PUL), Some(0));
         // Too long, or out of guest memory.
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            put(&l, STR_B, b"Big"), STR_C,
+                                            put(&l, STR_B, b"Big"), GuestPtr::narrow(STR_C),
                                             MAX_PROFILE_VALUE as u32 + 1), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_PARM);
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            put(&l, STR_B, b"Big"), 0xFFFF_FF00, 0x200), 0);
+                                            put(&l, STR_B, b"Big"), GuestPtr::narrow(0xFFFF_FF00), 0x200), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_PARM);
         // The output buffer out of guest memory.
         l.guest_write::<u32>(PUL, 64).unwrap();
         assert_eq!(l.prf_query_profile_data(TID, HINI_PROFILE, put(&l, STR_A, b"App"),
-                                            put(&l, STR_B, b"Blob"), 0xFFFF_FFF0, PUL), 0);
+                                            put(&l, STR_B, b"Blob"), GuestPtr::narrow(0xFFFF_FFF0), PUL), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_PARM);
     }
 
@@ -1277,11 +1278,11 @@ mod tests {
         assert_eq!(query_string(&l, HINI_USERPROFILE, Some(b"App"), Some(b"K1"), None, 64).0, 0);
         assert_eq!(query_string(&l, HINI_USERPROFILE, Some(b"App"), Some(b"K2"), None, 64).0, 2);
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            0, 0, 0), 1);
+                                            0, GuestPtr::narrow(0), 0), 1);
         assert_eq!(query_string(&l, HINI_USERPROFILE, None, None, None, 64), (0, vec![]));
         // Deleting what is not there succeeds.
         assert_eq!(l.prf_write_profile_data(TID, HINI_USERPROFILE, put(&l, STR_A, b"App"),
-                                            0, 0, 0), 1);
+                                            0, GuestPtr::narrow(0), 0), 1);
         // A NULL application cannot be written.
         assert_eq!(l.prf_write_profile_string(TID, HINI_USERPROFILE, 0, 0, 0), 0);
         assert_eq!(last_error(&l), PMERR_INVALID_PARM);

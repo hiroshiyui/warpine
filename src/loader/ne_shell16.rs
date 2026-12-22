@@ -22,6 +22,7 @@
 //! points are not served.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::ne_file16::{NeArgs, SCRATCH_BYTES, S_BUF, S_OUT1};
 use super::pm_switch::{SwControl, SWCNTRL_SIZE};
 
@@ -112,9 +113,10 @@ impl super::Loader {
     pub(crate) fn ne_shell_call(&self, vcpu_id: u32, ord: u32, a: &NeArgs) -> Option<u32> {
         let tid = super::threads::tid_of_vcpu(vcpu_id);
         let user = HINI_USERPROFILE;
+        let narrow = GuestPtr::narrow;
         let rc = match ord {
             2 => self.prf_query_profile_int(tid, user, a.far(6), a.far(2), a.w(0) as i16 as i32 as u32) & 0xFFFF,
-            3 => self.prf_query_profile_string(tid, user, a.far(14), a.far(10), a.far(6), a.far(2), u32::from(a.w(0))),
+            3 => self.prf_query_profile_string(tid, user, a.far(14), a.far(10), a.far(6), narrow(a.far(2)), u32::from(a.w(0))),
             4 => self.prf_write_profile_string(tid, user, a.far(8), a.far(4), a.far(0)),
             5 | 6 => {
                 let (p_cb, buf, key, app) = if ord == 5 { (a.far(0), 0, a.far(4), a.far(8)) } else { (a.far(0), a.far(4), a.far(8), a.far(12)) };
@@ -123,19 +125,19 @@ impl super::Loader {
                     let ok = if ord == 5 {
                         self.prf_query_profile_size(tid, user, app, key, s + S_OUT1)
                     } else {
-                        self.prf_query_profile_data(tid, user, app, key, buf, s + S_OUT1)
+                        self.prf_query_profile_data(tid, user, app, key, narrow(buf), s + S_OUT1)
                     };
                     self.narrow16(s + S_OUT1, p_cb);
                     ok
                 })?
             }
-            7 => self.prf_write_profile_data(tid, user, a.far(10), a.far(6), a.far(2), u32::from(a.w(0))),
+            7 => self.prf_write_profile_data(tid, user, a.far(10), a.far(6), narrow(a.far(2)), u32::from(a.w(0))),
             32 => self.prf_query_profile_int(tid, a.d(10), a.far(6), a.far(2), a.w(0) as i16 as i32 as u32) & 0xFFFF,
-            33 => self.prf_query_profile_string(tid, a.d(20), a.far(16), a.far(12), a.far(8), a.far(4), a.d(0)),
+            33 => self.prf_query_profile_string(tid, a.d(20), a.far(16), a.far(12), a.far(8), narrow(a.far(4)), a.d(0)),
             34 => self.prf_write_profile_string(tid, a.d(12), a.far(8), a.far(4), a.far(0)),
             35 => self.prf_query_profile_size(tid, a.d(12), a.far(8), a.far(4), a.far(0)),
-            36 => self.prf_query_profile_data(tid, a.d(16), a.far(12), a.far(8), a.far(4), a.far(0)),
-            37 => self.prf_write_profile_data(tid, a.d(16), a.far(12), a.far(8), a.far(4), a.d(0)),
+            36 => self.prf_query_profile_data(tid, a.d(16), a.far(12), a.far(8), narrow(a.far(4)), a.far(0)),
+            37 => self.prf_write_profile_data(tid, a.d(16), a.far(12), a.far(8), narrow(a.far(4)), a.d(0)),
             38 => self.prf_open_profile(tid, a.d(4), a.far(0)),
             39 => self.prf_close_profile(tid, a.d(0)),
             // PrfReset / PrfQueryProfile(HAB, PPRFPROFILE)

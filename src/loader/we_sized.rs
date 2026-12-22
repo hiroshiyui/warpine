@@ -14,7 +14,7 @@
 //! Arguments are numbered as the rows number them, from 0, in the
 //! documented order.
 
-use super::guest_ptr::{GuestPtr, Span};
+use super::guest_ptr::{GuestPtr, Span, THROUGH_LOW_MAX};
 use super::we_exec::WeCall;
 
 /// How long the memory at a pointer is.
@@ -34,9 +34,11 @@ pub(crate) enum Extent {
     /// `unit` bytes for each of the count in the `LONG` argument `arg`
     /// (none for a negative one).
     Count { arg: usize, unit: u32 },
-    /// `unit` bytes for each of the count in the `ULONG` at the pointer
-    /// argument `arg`.
-    CountAt { arg: usize, unit: u32 },
+    /// Room for an answer of so many bytes, the `ULONG` argument `arg`: as
+    /// much of it as a copy holds, and the handler is told so
+    /// ([`super::Loader::we_told_rooms`]). For an answer that is never
+    /// longer, a name or a list the call says is cut short.
+    Room { arg: usize },
     /// Its own first `ULONG` counts its bytes, `min` at least and `max`
     /// at most.
     Own { min: u32, max: u32 },
@@ -64,7 +66,7 @@ pub(crate) struct Sized {
 
 const fn r(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: false } }
 const fn w(arg: usize, extent: Extent) -> Sized { Sized { arg, extent, written: true } }
-use Extent::{Bytes, Count, CountAt, CountMax, Own, Str, Strz, UCount, Unused, Warpines, With};
+use Extent::{Bytes, Count, CountMax, Own, Room, Str, Strz, UCount, Unused, Warpines, With};
 
 const POINTL: u32 = 8;
 const RECTL: u32 = 16;
@@ -299,12 +301,12 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMSHAPI", "PrfQueryProfileSize", &[r(1, Strz), r(2, Strz), w(3, Bytes(LONG))]),
     ("PMSHAPI", "PrfOpenProfile", &[r(1, Strz)]),
     ("PMSHAPI", "PrfQueryProfileInt", &[r(1, Strz), r(2, Strz)]),
-    // (hini, pszApp, pszKey, pszDefault, pBuffer, cchBufferMax)
-    ("PMSHAPI", "PrfQueryProfileString", &[r(1, Strz), r(2, Strz), r(3, Strz), w(4, Count { arg: 5, unit: 1 })]),
+    // (hini, pszApp, pszKey, pszDefault, pBuffer, cchBufferMax): the
+    // buffers of these three are taken where they are (`REGISTRY_WHOLE`).
+    ("PMSHAPI", "PrfQueryProfileString", &[r(1, Strz), r(2, Strz), r(3, Strz)]),
     ("PMSHAPI", "PrfWriteProfileString", &[r(1, Strz), r(2, Strz), r(3, Strz)]),
-    // (hini, pszApp, pszKey, pBuffer, pulBuffLen): as long as *pulBuffLen.
-    ("PMSHAPI", "PrfQueryProfileData", &[r(1, Strz), r(2, Strz), w(3, CountAt { arg: 4, unit: 1 }), w(4, Bytes(LONG))]),
-    ("PMSHAPI", "PrfWriteProfileData", &[r(1, Strz), r(2, Strz), r(3, Count { arg: 4, unit: 1 })]),
+    ("PMSHAPI", "PrfQueryProfileData", &[r(1, Strz), r(2, Strz), w(4, Bytes(LONG))]),
+    ("PMSHAPI", "PrfWriteProfileData", &[r(1, Strz), r(2, Strz)]),
     ("PMSHAPI", "PrfQueryProgramTitles", &[w(4, Bytes(LONG))]),
     // (hwndNotify, pDetails, pszParams, Reserved, fbOptions)
     ("PMSHAPI", "WinStartApp", &[r(2, Strz), r(3, Warpines)]),
@@ -312,9 +314,9 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMSHAPI", "WinCreateSwitchEntry", &[r(1, Bytes(SWCNTRL))]),
     ("PMSHAPI", "WinChangeSwitchEntry", &[r(1, Bytes(SWCNTRL))]),
     ("PMSHAPI", "WinQuerySwitchEntry", &[w(1, Bytes(SWCNTRL))]),
-    ("PMSHAPI", "WinQuerySwitchList", &[w(1, Count { arg: 2, unit: 1 })]),
-    ("PMSHAPI", "WinQuerySessionTitle", &[w(2, Count { arg: 3, unit: 1 })]),
-    ("PMSHAPI", "WinQueryTaskTitle", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("PMSHAPI", "WinQuerySwitchList", &[w(1, Room { arg: 2 })]),
+    ("PMSHAPI", "WinQuerySessionTitle", &[w(2, Room { arg: 3 })]),
+    ("PMSHAPI", "WinQueryTaskTitle", &[w(1, Room { arg: 2 })]),
     ("PMSHAPI", "WinQueryTaskSizePos", &[w(2, Bytes(SWP))]),
     // ── PMSPL ───────────────────────────────────────────────────────────
     ("PMSPL", "SplQmOpen", &[r(0, Str)]),
@@ -334,7 +336,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // (pszComputerName, uLevel, flType, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved)
     ("PMSPL", "SplEnumPrinter", &[r(0, Bytes(1)), w(3, Unused), w(5, Bytes(LONG)), w(6, Bytes(LONG)), w(7, Bytes(LONG)), r(8, Unused)]),
     ("PMSPL", "SplQmStartDoc", &[r(1, Str)]),
-    ("PMSPL", "SplQmWrite", &[r(2, Count { arg: 1, unit: 1 })]),
+    // No spooler handle is valid: its data is never read.
+    ("PMSPL", "SplQmWrite", &[r(2, Unused)]),
     // ── PMDRAG ──────────────────────────────────────────────────────────
     // A DRAGINFO is shared memory Warpine gave (DrgAllocDraginfo), never
     // in the area, and a DRAGITEM is told by its address in one.
@@ -352,10 +355,10 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMDRAG", "DrgQueryDragitem", &[r(0, Warpines), w(2, CountMax { arg: 1, unit: 1, max: DRAGITEM })]),
     ("PMDRAG", "DrgQueryDragitemCount", &[r(0, Warpines)]),
     ("PMDRAG", "DrgQueryDragitemPtr", &[r(0, Warpines)]),
-    ("PMDRAG", "DrgQueryNativeRMF", &[r(0, Warpines), w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryNativeRMF", &[r(0, Warpines), w(2, Room { arg: 1 })]),
     ("PMDRAG", "DrgQueryNativeRMFLen", &[r(0, Warpines)]),
-    ("PMDRAG", "DrgQueryStrName", &[w(2, Count { arg: 1, unit: 1 })]),
-    ("PMDRAG", "DrgQueryTrueType", &[r(0, Warpines), w(2, Count { arg: 1, unit: 1 })]),
+    ("PMDRAG", "DrgQueryStrName", &[w(2, Room { arg: 1 })]),
+    ("PMDRAG", "DrgQueryTrueType", &[r(0, Warpines), w(2, Room { arg: 1 })]),
     ("PMDRAG", "DrgQueryTrueTypeLen", &[r(0, Warpines)]),
     ("PMDRAG", "DrgSetDragPointer", &[r(0, Warpines)]),
     // (pdinfo, pdimg, cdimg, pRsvd)
@@ -366,7 +369,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMDRAG", "DrgVerifyTrueType", &[r(0, Warpines), r(1, Str)]),
     ("PMDRAG", "DrgVerifyType", &[r(0, Warpines), r(1, Str)]),
     // (pditem, pszType, cbMatch, pszMatch)
-    ("PMDRAG", "DrgVerifyTypeSet", &[r(0, Warpines), r(1, Str), w(3, Count { arg: 2, unit: 1 })]),
+    ("PMDRAG", "DrgVerifyTypeSet", &[r(0, Warpines), r(1, Str), w(3, Room { arg: 2 })]),
     ("PMDRAG", "DrgAcceptDroppedFiles", &[r(1, Str), r(2, Str)]),
     ("PMDRAG", "DrgLazyDrop", &[r(2, Bytes(POINTL))]),
     ("PMDRAG", "DrgQueryDraginfoPtr", &[r(0, Warpines)]),
@@ -383,7 +386,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMWP", "WinReplaceObjectClass", &[r(0, Str), r(1, Str)]),
     ("PMWP", "WinSetObjectData", &[r(1, Str)]),
     ("PMWP", "WinQueryObject", &[r(0, Str)]),
-    ("PMWP", "WinQueryObjectPath", &[w(1, Count { arg: 2, unit: 1 })]),
+    ("PMWP", "WinQueryObjectPath", &[w(1, Room { arg: 2 })]),
     ("PMWP", "WinCreateObject", &[r(0, Str), r(1, Str), r(2, Str), r(3, Str)]),
     // WARPINE's own calls (round twenty-six); a string is `Strz` where
     // its handler fails one without its NUL (`guest_cstr`). The bus calls take their
@@ -398,14 +401,14 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpLoadPackageIcon", &[r(0, Strz)]),
     ("WARPINE", "WrpLoadModuleIcon", &[r(0, Str)]),
     ("WARPINE", "WrpQueryPackageInfo", &[r(0, Strz), w(1, Bytes(WRPPACKAGEINFO))]),
-    ("WARPINE", "WrpQueryPackageSigner", &[r(0, Strz), w(1, UCount { arg: 2, unit: 1 })]),
-    ("WARPINE", "WrpQueryPackageGrants", &[r(0, Strz), w(1, UCount { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpQueryPackageSigner", &[r(0, Strz), w(1, Room { arg: 2 })]),
+    ("WARPINE", "WrpQueryPackageGrants", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
     ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Strz), r(1, Strz), r(3, With(string_list::<3>))]),
     ("WARPINE", "WrpWpsReserveHandle", &[r(0, Strz), w(1, Bytes(LONG))]),
-    ("WARPINE", "WrpQueryPipeClient", &[w(1, UCount { arg: 2, unit: 1 })]),
+    ("WARPINE", "WrpQueryPipeClient", &[w(1, Room { arg: 2 })]),
     // The requests are read at the call; a request's own buffer is an
     // address in it, which the workers reach where it is.
     ("WARPINE", "WrpIoOpenQueue", &[w(0, Bytes(LONG))]),
@@ -421,11 +424,15 @@ const ENUM: &[Sized] = &[r(0, Bytes(1)), w(2, Unused), w(4, Bytes(LONG)), w(5, B
 /// The registry's calls whose handlers take a pointer where it is
 /// (`we_exec::pointer`), as `WHOLE`'s: a place written after the call
 /// returned (the unwinder's, by the run loop), a buffer written with
-/// pointers into itself (the program list's queries).
+/// pointers into itself (the program list's queries), a profile's data
+/// and lists of names (round forty-two).
 pub(crate) const REGISTRY_WHOLE: &[(&str, &str, u16)] = &[
     ("WARPINE", "WrpQueryCallbackCaller", 0b110),
     ("PMSHAPI", "PrfQueryDefinition", 0b100),
     ("PMSHAPI", "PrfQueryProgramTitles", 0b100),
+    ("PMSHAPI", "PrfQueryProfileString", 0b1_0000),
+    ("PMSHAPI", "PrfQueryProfileData", 0b1000),
+    ("PMSHAPI", "PrfWriteProfileData", 0b1000),
 ];
 
 /// The pointers of `module`'s registry call `name` its handler takes
@@ -471,13 +478,23 @@ impl super::Loader {
             Strz => self.whole_string_len(GuestPtr::wide(arg(s.arg)?))?,
             Count { arg: k, unit } => long(raw, k)?.checked_mul(unit)?,
             UCount { arg: k, unit } => (*raw.get(k)? as u32).checked_mul(unit)?,
+            Room { arg: k } => (*raw.get(k)? as u32).min(THROUGH_LOW_MAX),
             CountMax { arg: k, unit, max } => long(raw, k)?.checked_mul(unit)?.min(max),
-            CountAt { arg: k, unit } => self.read_at::<u32>(GuestPtr::wide(arg(k)?))?.checked_mul(unit)?,
             Own { min, max } => self.read_at::<u32>(GuestPtr::wide(arg(s.arg)?))?.clamp(min, max),
             With(f) => f(self, raw)?,
             Warpines | Unused => return None,
         };
         Some(Span::Bytes { len, written: s.written })
+    }
+
+    /// The arguments `raw` with the rooms of the pointers `sized` lists as
+    /// their copies are long ([`Extent::Room`]), for the handler.
+    pub(crate) fn we_told_rooms<'a>(&self, sized: impl Iterator<Item = &'a Sized>, raw: &mut [u64]) {
+        for s in sized {
+            if let Room { arg } = s.extent && let Some(cb) = raw.get_mut(arg) {
+                *cb = u64::from((*cb as u32).min(THROUGH_LOW_MAX));
+            }
+        }
     }
 
     /// The length with its NUL of the string at `p`, when it ends within
@@ -526,8 +543,7 @@ mod tests {
                 assert_eq!(seen & (1 << s.arg), 0, "{name}: argument {} twice", s.arg);
                 seen |= 1 << s.arg;
                 match s.extent {
-                    Count { arg, .. } | CountMax { arg, .. } | UCount { arg, .. } => assert!(arg < usize::from(row.args) && row.pointers & (1 << arg) == 0, "{name}"),
-                    CountAt { arg, .. } => assert!(row.pointers & (1 << arg) != 0 && arg != s.arg, "{name}"),
+                    Count { arg, .. } | CountMax { arg, .. } | UCount { arg, .. } | Room { arg } => assert!(arg < usize::from(row.args) && row.pointers & (1 << arg) == 0, "{name}"),
                     Own { min, max } => assert!(min <= max, "{name}"),
                     _ => {}
                 }
@@ -576,6 +592,15 @@ mod tests {
         assert_eq!(len(w(1, Count { arg: 0, unit: POINTL }), &[0xFFFF_FFFF, at]), Some(0), "a negative count");
         assert_eq!(len(w(1, Count { arg: 0, unit: POINTL }), &[0x4000_0000, at]), None, "past 32 bits");
         assert_eq!(len(w(1, CountMax { arg: 0, unit: 1, max: FONTMETRICS }), &[4096, at]), Some(FONTMETRICS));
+        // Room for an answer: as much as a copy holds, the handler told
+        // so; no other argument changes.
+        let title = w(1, Room { arg: 2 });
+        for (cb, told) in [(16u64, 16u64), (0, 0), (0x20_0000, 0x10_0000), (0xFFFF_FFFF, 0x10_0000)] {
+            let mut raw = [0x20_0000, at, cb];
+            assert_eq!(len(title, &raw), Some(told as u32));
+            l.we_told_rooms([title, r(0, Str)].iter(), &mut raw);
+            assert_eq!(raw, [0x20_0000, at, told]);
+        }
         // A string across the pages' end, and one that runs out of memory.
         l.write_bytes_at(GuestPtr::wide(at + 0xFFC), b"across\0").expect("the area");
         assert_eq!(len(r(0, Strz), &[at + 0xFFC]), Some(7));

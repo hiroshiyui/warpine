@@ -290,6 +290,44 @@ static void buffers_file(void)
     DosFreeMem(room);
 }
 
+/* Rooms of 2 MB for answers that are far shorter: a program may state as
+ * much room as it has. */
+static void buffers_rooms(void)
+{
+    char *room = area(2 * MB), *data = area(2 * MB);
+    FILEFINDBUF3 *found = (FILEFINDBUF3 *)room;
+    FILESTATUS3 *info = (FILESTATUS3 *)room;
+    HDIR hdir = HDIR_CREATE;
+    HFILE hf = scratch();
+    ULONG n = 1, got = 0;
+    APIRET rc;
+    if (!room || !data || !hf) { check("rooms for answers", 0); return; }
+    DosWrite(hf, data, 10, &got);
+    DosClose(hf);
+    rc = DosFindFirst("C:\\WEBUF.DAT", &hdir, FILE_NORMAL, found, 2 * MB, &n, FIL_STANDARD);
+    check("DosFindFirst into a room of 2 MB", rc == NO_ERROR && n == 1 && found->cbFile == 10 && strcmp(found->achName, "WEBUF.DAT") == 0);
+    n = 1;
+    check("DosFindNext into it: no more files", DosFindNext(hdir, found, 2 * MB, &n) == ERROR_NO_MORE_FILES);
+    DosFindClose(hdir);
+    memset(room, 0, 256);
+    rc = DosQueryPathInfo("C:\\WEBUF.DAT", FIL_STANDARD, info, 2 * MB);
+    check("DosQueryPathInfo into it", rc == NO_ERROR && info->cbFile == 10);
+    rc = DosSearchPath(0, "C:\\", "WEBUF.DAT", (PBYTE)room, 2 * MB);
+    check("DosSearchPath into it", rc == NO_ERROR && strcmp(room, "C:\\WEBUF.DAT") == 0);
+    DosDelete("C:\\WEBUF.DAT");
+    fill(data, 60000, 9);
+    check("PrfWriteProfileData of 60000 bytes", PrfWriteProfileData(HINI_USERPROFILE, "WeBig", "Data", data, 60000));
+    check("... of more than a profile holds: refused", !PrfWriteProfileData(HINI_USERPROFILE, "WeBig", "Long", data, 2 * MB));
+    n = 2 * MB;
+    memset(room, 0, 60000);
+    check("PrfQueryProfileData into a room of 2 MB", PrfQueryProfileData(HINI_USERPROFILE, "WeBig", "Data", room, &n) && n == 60000 && filled(room, 60000, 9));
+    n = PrfQueryProfileString(HINI_USERPROFILE, "WeBig", "None", "the default", room, 2 * MB);
+    check("PrfQueryProfileString into it", n == 12 && strcmp(room, "the default") == 0);
+    PrfWriteProfileData(HINI_USERPROFILE, "WeBig", NULL, NULL, 0);
+    DosFreeMem(room);
+    DosFreeMem(data);
+}
+
 static int run_buffers(void)
 {
     char *probe = area(PAGE);
@@ -297,6 +335,7 @@ static int run_buffers(void)
     DosFreeMem(probe);
     buffers_pipe();
     buffers_file();
+    buffers_rooms();
     say(passed == total ? "we_big_test: buffers, all ok\n" : "we_big_test: buffers, some failed\n");
     return passed == total ? 0 : 1;
 }

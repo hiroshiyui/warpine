@@ -693,13 +693,12 @@ impl super::Loader {
         -> Option<(Vec<u64>, AreaSpans)> {
         let sized = super::we_sized::sized(call.module, call.name);
         if sized.is_empty() { return None; }
-        let raw = (0..usize::from(call.args))
+        let mut raw = (0..usize::from(call.args))
             .map(|k| registers.get(k).copied().or_else(|| stack(k - REGISTER_ARGS)))
             .collect::<Option<Vec<u64>>>()?;
-        let spans: Vec<(usize, Option<Span>)> = sized.iter()
-            .filter(|s| self.ext_offset(raw[s.arg]).is_some())
-            .map(|s| (s.arg, self.we_sized_span(s, &raw)))
-            .collect();
+        let far: Vec<_> = sized.iter().filter(|s| self.ext_offset(raw[s.arg]).is_some()).collect();
+        let spans: Vec<(usize, Option<Span>)> = far.iter().map(|s| (s.arg, self.we_sized_span(s, &raw))).collect();
+        self.we_told_rooms(far.into_iter(), &mut raw);
         if spans.is_empty() { None } else { Some((raw, spans)) }
     }
 
