@@ -96,11 +96,19 @@ pub fn hold(dir: &Path) {
     });
     // Until one listens (it binds within a moment); started again while
     // an ending one still holds the lock.
-    let conn = connect().or_else(|| (0..START_POLLS).find_map(|i| {
-        if i % POLLS_A_SPAWN == 0 { spawn_helper(dir); }
-        std::thread::sleep(START_POLL);
-        connect()
-    }));
+    let conn = connect().or_else(|| {
+        let begun = Instant::now();
+        let mut spawns = 0;
+        while begun.elapsed() < START_WAIT {
+            if begun.elapsed() >= SPAWN_AGAIN * spawns {
+                spawn_helper(dir);
+                spawns += 1;
+            }
+            std::thread::sleep(START_POLL);
+            if let Some(c) = connect() { return Some(c); }
+        }
+        None
+    });
     if conn.is_none() { log::warn!("[package starter] no helper: packages started by programs run without namespaces"); }
     *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = conn.map(|c| (c, dir.to_path_buf()));
 }
@@ -109,12 +117,12 @@ pub fn hold(dir: &Path) {
 static HELD: Mutex<Option<(Conn, std::path::PathBuf)>> = Mutex::new(None);
 /// The pause between two looks for a helper that is starting: every
 /// session's first program waits for it (it listens after about 15 ms), so
-/// as short as the desktop server's and the broker's (ADR-0222).
+/// as short as the desktop server's and the broker's.
 const START_POLL: Duration = Duration::from_millis(10);
-/// The looks before the helper is given up (2 s), and between two starts
-/// of one (0.5 s).
-const START_POLLS: u32 = 200;
-const POLLS_A_SPAWN: u32 = 50;
+/// How long the helper is waited for before it is given up, and how long
+/// before another is started.
+const START_WAIT: Duration = Duration::from_secs(2);
+const SPAWN_AGAIN: Duration = Duration::from_millis(500);
 /// How long a holder waits for the helper's answer.
 const HOLD_WAIT: Duration = Duration::from_secs(2);
 

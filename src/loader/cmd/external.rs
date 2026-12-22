@@ -10,7 +10,7 @@ use super::*;
 const PACKAGE_EXTENSION: &str = "WAP";
 
 /// How often a detached program is checked for its end.
-const DETACHED_POLL: Duration = Duration::from_millis(200);
+const DETACHED_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The return code of a program that ended without an exit code (killed by
 /// a signal, or after a trap): Warpine's choice, unverified (ADR-0077).
@@ -537,6 +537,7 @@ impl CmdShell {
     /// [`Self::wait_child`]'s wait: how the child ended.
     fn wait_child_status(&self, child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
         let mut asked: Option<std::time::Instant> = None;
+        let since = std::time::Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Some(status),
@@ -557,7 +558,7 @@ impl CmdShell {
                 let _ = child.kill();
                 return child.wait().ok();
             }
-            std::thread::sleep(CHILD_POLL);
+            std::thread::sleep(crate::loader::interrupt::pause_between_looks(since));
         }
     }
 }

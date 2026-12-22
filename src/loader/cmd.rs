@@ -37,11 +37,7 @@ use std::io::Read;
 use std::io::Write as IoWrite;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 use log::debug;
-
-/// How often the shell looks whether the program it waits for ended.
-const CHILD_POLL: Duration = Duration::from_millis(10);
 
 /// The most output of one command the shell holds for a pipe (the commands
 /// of a pipeline run one after another); more is read and dropped, so a

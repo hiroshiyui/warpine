@@ -24,8 +24,10 @@ fn is_builtin_shell(prog_name: &str) -> bool {
     base.eq_ignore_ascii_case("CMD.EXE") || base.eq_ignore_ascii_case("OS2SHELL.EXE")
 }
 
-/// How often a waiting DosWaitChild looks at its children.
-const CHILD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// The longest pause of a `DCWA_PROCESSTREE` wait: a descendant is found
+/// while its parent still runs, so one that starts a program and ends
+/// between two looks would hide it.
+const TREE_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 /// Most processes a `DCWA_PROCESSTREE` wait follows (ADR-0090 addendum).
 const MAX_TREE: usize = 4096;
 
@@ -506,6 +508,7 @@ impl super::Loader {
             return ERROR_INVALID_DATA;
         }
         let mut tree = ProcessTree::default();
+        let since = std::time::Instant::now();
         loop {
             // The named child's tree, followed while the wait goes on.
             let tree_wait = action == DCWA_PROCESSTREE && pid != 0;
@@ -561,7 +564,8 @@ impl super::Loader {
             // A signal for this process interrupts the wait.
             if self.interrupted() { return ERROR_INTERRUPT; }
             if self.shutting_down() { return ERROR_INVALID_FUNCTION; }
-            std::thread::sleep(CHILD_WAIT_POLL);
+            let pause = super::interrupt::pause_between_looks(since);
+            std::thread::sleep(if tree_wait { pause.min(TREE_LOOK) } else { pause });
         }
     }
 

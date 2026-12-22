@@ -5273,7 +5273,8 @@ fn the_idle_shell_uses_almost_no_cpu() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let (home, shell_dir) = install_the_shell(dir.path());
-    let mut shell = Command::new(warpine()).arg(shell_dir.join("WPSHELL.EXE")).arg("/DESKTOP")
+    // Its end by `timeout` ends the read below too.
+    let mut shell = Command::new("timeout").arg("90").arg(warpine()).arg(shell_dir.join("WPSHELL.EXE")).arg("/DESKTOP")
         .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
         .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
         .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")

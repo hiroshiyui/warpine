@@ -38,6 +38,7 @@ impl CmdShell {
             // A parent's window's keys, as records with their scan codes
             // (ADR-0014 addendum), or standard input as characters; its end
             // ends the shell.
+            let since = std::time::Instant::now();
             loop {
                 if self.shared.exit_requested.load(Ordering::Relaxed) {
                     return None;
@@ -48,7 +49,8 @@ impl CmdShell {
                 let key = self.shared.console_mgr.lock_or_recover().read_key();
                 match key {
                     crate::loader::console::KeyInput::Key(k) => return Some(KbdKeyInfo { ch: k.ch, scan: k.scan, state: k.state }),
-                    crate::loader::console::KeyInput::Empty => {}
+                    crate::loader::console::KeyInput::Empty =>
+                        std::thread::sleep(crate::loader::interrupt::pause_between_looks(since)),
                     crate::loader::console::KeyInput::End => return None,
                 }
             }

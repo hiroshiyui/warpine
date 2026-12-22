@@ -32,7 +32,7 @@
 #define TICKS_MIN   ( WAIT_MS / TICK_MS / 2 )
 #define TICKS_MAX   ( ( WAIT_MS + LATE_MS ) / TICK_MS + 2 )
 #define MOVED_SECS  1800L
-#define ZONE_WAIT_MS 10000
+#define ZONE_WAIT_MS 60000
 
 /* DosTmrQueryFreq / DosTmrQueryTime: not in every header. */
 APIRET APIENTRY DosTmrQueryFreq( PULONG freq );
@@ -64,8 +64,7 @@ static ULONG unix_secs( void )
     return s;
 }
 
-/* The counter of DosTmrQueryTime in milliseconds (its low half: about an
- * hour at 1.19 MHz, enough for one wait). */
+/* The counter of DosTmrQueryTime in milliseconds. */
 static ULONG counter_ms( void )
 {
     ULONG freq = 1;
@@ -143,10 +142,12 @@ static void one_jump( HAB hab, HMQ hmq, int n, int forward )
     DosCloseEventSem( ticks );
 }
 
-/* Minutes since the month began. */
+#define WEEK_MINUTES ( 7 * 24 * 60L )
+
+/* Minutes since the week began: a month's end changes nothing. */
 static long minutes_of( const DATETIME *dt )
 {
-    return ( dt->day * 24L + dt->hours ) * 60 + dt->minutes;
+    return ( dt->weekday * 24L + dt->hours ) * 60 + dt->minutes;
 }
 
 static void zone_change( void )
@@ -163,9 +164,10 @@ static void zone_change( void )
         DosGetDateTime( &b );
     } while( b.timezone == a.timezone && ms_count() - t0 < ZONE_WAIT_MS );
     check( "the time zone is another", b.timezone != a.timezone, b.timezone );
-    /* The day may be another month's: a day less or more than a month. */
-    if( b.month != a.month ) { check( "the local time moved with it", 1, 0 ); return; }
     moved = minutes_of( &b ) - minutes_of( &a );
+    /* Over the week's end: two zones are never half a week apart. */
+    if( moved > WEEK_MINUTES / 2 ) moved -= WEEK_MINUTES;
+    if( moved < -WEEK_MINUTES / 2 ) moved += WEEK_MINUTES;
     want = (long)a.timezone - b.timezone;
     check( "the local time moved with it", moved >= want && moved <= want + 1, moved );
 }

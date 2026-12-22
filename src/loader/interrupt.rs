@@ -32,9 +32,24 @@
 
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use super::mutex_ext::MutexExt;
 use super::threads::MAIN_TID;
+
+/// The shortest and the longest pause of [`pause_between_looks`].
+const FIRST_PAUSE: Duration = Duration::from_millis(10);
+const LONGEST_PAUSE: Duration = Duration::from_millis(100);
+/// A wait's pause is this part of the time it has lasted.
+const PAUSE_PART: u32 = 10;
+
+/// How long a wait that can only look (at a child process, at a stream of
+/// keys) pauses before its next look, having waited since `since`: a tenth
+/// of that time, so what it waits for is seen soon after it happens and a
+/// wait of hours wakes ten times a second, as every other one (ADR-0222).
+pub fn pause_between_looks(since: Instant) -> Duration {
+    (since.elapsed() / PAUSE_PART).clamp(FIRST_PAUSE, LONGEST_PAUSE)
+}
 
 /// The API call the calling host thread is in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -141,6 +156,18 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// A wait looks every 10 ms at first and every 100 ms in the end.
+    #[test]
+    fn a_long_wait_looks_less_often() {
+        use super::{pause_between_looks, FIRST_PAUSE, LONGEST_PAUSE};
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert_eq!(pause_between_looks(now), FIRST_PAUSE);
+        let half_a_second = pause_between_looks(now - Duration::from_millis(500));
+        assert!((50..LONGEST_PAUSE.as_millis()).contains(&half_a_second.as_millis()), "{half_a_second:?}");
+        assert_eq!(pause_between_looks(now - Duration::from_secs(60)), LONGEST_PAUSE);
+    }
+
     use super::*;
     use super::super::Loader;
     use super::super::constants::*;

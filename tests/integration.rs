@@ -259,17 +259,20 @@ struct IdleUse {
     threads: usize,
     cpu_ms: f64,
     wakes: f64,
+    /// Those of the thread that woke most.
+    busiest: f64,
 }
 
 /// What each warpine process of the session in `home` (its
 /// `XDG_RUNTIME_DIR`) used while the test watched it for `watched`.
 fn idle_use(home: &Path, watched: Duration) -> Vec<IdleUse> {
     let mark = format!("XDG_RUNTIME_DIR={}", home.display()).into_bytes();
-    let pids: Vec<u32> = std::fs::read_dir("/proc").expect("/proc").flatten()
+    let processes = || -> Vec<u32> { std::fs::read_dir("/proc").expect("/proc").flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
         .filter(|p| std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark))
             && std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "warpine"))
-        .collect();
+        .collect() };
+    let pids = processes();
     // Each thread's nanoseconds on a CPU and its waits so far.
     let threads = |pid: u32| -> std::collections::HashMap<String, (u64, u64)> {
         std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten().filter_map(|t| {
@@ -282,32 +285,37 @@ fn idle_use(home: &Path, watched: Duration) -> Vec<IdleUse> {
     let started = std::time::Instant::now();
     let before: Vec<_> = pids.iter().map(|&p| threads(p)).collect();
     std::thread::sleep(watched);
+    // One that ends and is started again would not be counted.
+    let new: Vec<u32> = processes().into_iter().filter(|p| !pids.contains(p)).collect();
+    assert!(new.is_empty(), "processes {new:?} were started in an idle session");
     pids.iter().zip(before).filter_map(|(&pid, before)| {
         let after = threads(pid);
         if after.is_empty() { return None; }
         let secs = started.elapsed().as_secs_f64();
-        let (ns, waits) = after.iter().fold((0, 0), |(ns, waits), (t, now)| {
+        let (ns, waits, most) = after.iter().fold((0, 0, 0), |(ns, waits, most), (t, now)| {
             let was = before.get(t).copied().unwrap_or_default();
-            (ns + (now.0 - was.0), waits + (now.1 - was.1))
+            (ns + (now.0 - was.0), waits + (now.1 - was.1), most.max(now.1 - was.1))
         });
         let command = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
         Some(IdleUse { command: command.split('\0').nth(1)?.to_string(), threads: after.len(),
-                       cpu_ms: ns as f64 / 1e6 / secs, wakes: waits as f64 / secs })
+                       cpu_ms: ns as f64 / 1e6 / secs, wakes: waits as f64 / secs, busiest: most as f64 / secs })
     }).collect()
 }
 
 /// ADR-0222's budgets for a process that only waits. CPU: 5 % of one, some
 /// eight times what a debug build uses, so a loaded machine passes; a loop
 /// that never waits uses all of one. Wake-ups: what `threads` waits that
-/// look about them every 100 ms make, twice over; a wait that polls every
-/// 10 ms alone makes 100.
+/// look about them every 100 ms make, twice over, and for one thread four
+/// times over: a single wait that polls every 10 ms makes up to 100.
 fn assert_idle(use_of: &IdleUse, waiting_threads: usize) {
     const CPU_MS_A_SECOND: f64 = 50.0;
     const WAKES_A_THREAD: f64 = 20.0;
     // The threads every process has beside: input, services, the display.
     const OTHER_WAKES: f64 = 30.0;
-    let IdleUse { command, threads, cpu_ms, wakes } = use_of;
-    println!("{command}: {cpu_ms:.2} ms and {wakes:.0} wake-ups a second, {threads} threads");
+    const WAKES_OF_ONE: f64 = 40.0;
+    let IdleUse { command, threads, cpu_ms, wakes, busiest } = use_of;
+    println!("{command}: {cpu_ms:.2} ms and {wakes:.0} wake-ups a second (one thread {busiest:.0}), {threads} threads");
+    assert!(*busiest <= WAKES_OF_ONE, "a thread of {command} wakes {busiest:.0} times a second while it waits");
     assert!(*cpu_ms <= CPU_MS_A_SECOND, "{command} uses {cpu_ms:.1} ms of CPU a second while it waits");
     let budget = WAKES_A_THREAD * waiting_threads as f64 + OTHER_WAKES;
     assert!(*wakes <= budget, "{command} wakes {wakes:.0} times a second while it waits (at most {budget})");
@@ -327,7 +335,8 @@ fn end_session(home: &Path) {
 
 /// A program that waits costs the host next to nothing (ADR-0222): one
 /// with a thread in each kind of wait (idle_test), a VIO window at its
-/// prompt and a PM window, and the desktop server that shows each.
+/// prompt and a PM window, and the desktop server that shows each; and
+/// CMD.EXE at a prompt on streams, and waiting for the program it runs.
 /// `ci/measure_processes.py` prints the figures. The Shell's desktop:
 /// `own_builds::the_idle_shell_uses_almost_no_cpu`.
 #[test]
@@ -336,34 +345,50 @@ fn idle_programs_use_almost_no_cpu() {
     const PM: &str = "samples/pm_shapes_test/pm_shapes_test.exe";
     if !can_run(WAITS) || !can_run(PM) { return; }
     let (waits, pm) = (sample_path(WAITS), sample_path(PM));
-    // (the program, the threads of it that wait)
-    let watch = |program: &str, waiting: usize| {
+    // (the program and its arguments, the threads of it that wait)
+    let watch = |line: &[&str], waiting: usize, headless: bool| {
+        let program = line[0];
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("log");
-        let mut child = Command::new(warpine()).arg(program)
+        let drive_c = dir.path().join("warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        std::fs::copy(&waits, drive_c.join("IDLE.EXE")).unwrap();
+        let mut command = Command::new(warpine());
+        if headless { command.env("WARPINE_HEADLESS", "1"); } else { command.env("WARPINE_VIO", "window"); }
+        let mut child = command.args(line)
             .envs(PINNED_ENV.iter().copied()).env_remove("WARPINE_DESKTOP").env_remove("WARPINE_SESSION")
-            .env("RUST_LOG", "error").env("WARPINE_VIO", "window")
+            .env("RUST_LOG", "error")
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
             // Open and silent for as long as the test holds it.
             .stdin(Stdio::piped()).stdout(std::fs::File::create(&log).unwrap()).stderr(Stdio::null())
             .spawn().expect("start warpine");
+        let text = || std::fs::read_to_string(&log).unwrap_or_default();
+        let says = line.iter().any(|a| a.to_lowercase().contains("idle"));
+        for _ in 0..300 {
+            if !says || text().contains("threads wait") { break; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         std::thread::sleep(Duration::from_secs(4));
         let used = idle_use(dir.path(), Duration::from_secs(5));
         let running = child.try_wait().unwrap().is_none();
         end_session(dir.path());
         let _ = child.wait();
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        assert!(running, "{program} ended:\n{text}");
-        assert!(program != waits || (text.contains("idle_test: 10 threads wait") && !text.contains("FAIL")), "{text}");
+        let text = text();
+        assert!(running, "{line:?} ended:\n{text}");
+        assert!(!says || (text.contains("idle_test: 11 threads wait") && !text.contains("FAIL")), "{text}");
         assert!(used.iter().any(|u| u.command == program), "{program} was measured");
-        assert!(used.iter().any(|u| u.command == "--desktop-server"), "{program}'s desktop server was measured");
+        assert!(headless || used.iter().any(|u| u.command == "--desktop-server"), "{program}'s desktop server was measured");
         for u in &used {
-            assert_idle(u, if u.command == program { waiting } else { 1 });
+            let waiting = if u.command.to_lowercase().contains("idle") { 11 } else { waiting };
+            assert_idle(u, if u.command.starts_with("--") { 1 } else { waiting });
         }
     };
+    let programs = [(vec![waits.as_str()], 11, false), (vec!["CMD.EXE"], 1, false), (vec![pm.as_str()], 1, false),
+                    (vec!["CMD.EXE"], 1, true), (vec!["CMD.EXE", "/C", "C:\\IDLE.EXE"], 1, true)];
     std::thread::scope(|s| {
-        for (program, waiting) in [(waits.as_str(), 10), ("CMD.EXE", 1), (pm.as_str(), 1)] {
-            s.spawn(move || watch(program, waiting));
+        let watch = &watch;
+        for (line, waiting, headless) in &programs {
+            s.spawn(move || watch(line, *waiting, *headless));
         }
     });
 }
@@ -401,10 +426,19 @@ fn a_program_starts_within_its_budgets() {
             let mut status = 0;
             // SAFETY: rusage is plain integers, for which zero is a value.
             let mut used: libc::rusage = unsafe { std::mem::zeroed() };
-            // SAFETY: waits for this test's own child, into two live locals;
-            // the `Child` is not waited for again.
-            let ended = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut used) };
-            assert_eq!(ended, child.id() as i32, "{program}");
+            let started = std::time::Instant::now();
+            loop {
+                // SAFETY: looks at this test's own child, into two live
+                // locals; the `Child` is not waited for again.
+                let ended = unsafe { libc::wait4(child.id() as i32, &mut status, libc::WNOHANG, &mut used) };
+                if ended == child.id() as i32 { break; }
+                assert_eq!(ended, 0, "{program}");
+                if started.elapsed() > Duration::from_secs(60) {
+                    end_session(dir.path());
+                    panic!("{program} does not end");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "{program}: status {status:#x}");
             let ms = |t: libc::timeval| t.tv_sec * 1000 + t.tv_usec / 1000;
             (ms(used.ru_utime) + ms(used.ru_stime), used.ru_maxrss / 1024)
@@ -430,24 +464,26 @@ fn a_running_program_follows_the_hosts_time_zone() {
     const ZONES: [&str; 2] = ["/usr/share/zoneinfo/Asia/Tokyo", "/usr/share/zoneinfo/America/New_York"];
     // Exit 90: the mounts cannot be made here.
     const SCRIPT: &str = r#"
-        zone=$(readlink -f /etc/localtime) && mount --bind "$1" "$zone" || exit 90
+        # Copies: the zone mounted over may be one of the two.
+        cp "$1" "$6/from" && cp "$2" "$6/to" || exit 1
+        zone=$(readlink -f /etc/localtime) && mount --bind "$6/from" "$zone" || exit 90
         "$3" "$4" zone > "$5" &
         i=0
         until grep -q "ready 1" "$5" || [ $i -ge 600 ]; do sleep 0.1; i=$((i + 1)); done
-        mount --bind "$2" "$zone" || exit 90
+        mount --bind "$6/to" "$zone" || exit 90
         wait $!
     "#;
     let dir = tempfile::tempdir().expect("tempdir");
     let log = dir.path().join("log");
     let out = Command::new("timeout").args(["100", "unshare", "--user", "--map-root-user", "--mount", "sh", "-c", SCRIPT, "sh"])
-        .args(ZONES).arg(warpine()).arg(sample_path(CLOCK_CHANGE_TEST)).arg(&log)
+        .args(ZONES).arg(warpine()).arg(sample_path(CLOCK_CHANGE_TEST)).arg(&log).arg(dir.path())
         .envs(PINNED_ENV.iter().copied()).env_remove("TZ")
         .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .stdin(Stdio::null()).output().expect("run unshare");
     let err = String::from_utf8_lossy(&out.stderr);
     let text = std::fs::read_to_string(&log).unwrap_or_default();
-    if text.is_empty() && !out.status.success() {
+    if out.status.code() == Some(90) || err.contains("unshare:") {
         assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no other time zone could be mounted here:\n{err}");
         eprintln!("skipping: no other time zone can be mounted here: {err}");
         return;

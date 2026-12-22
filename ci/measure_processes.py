@@ -43,7 +43,8 @@ def environment(home, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith("WARPINE_")}
     env.update(XDG_DATA_HOME=home, XDG_STATE_HOME=home, XDG_RUNTIME_DIR=home, SDL_VIDEODRIVER="dummy",
                SDL_AUDIODRIVER="dummy", RUST_LOG="error", WARPINE_COUNTRY="1", WARPINE_CODEPAGE="437",
-               WARPINE_NOTIFICATIONS="desktop", **extra)
+               WARPINE_NOTIFICATIONS="desktop", WARPINE_HOST_FONTS="off", WARPINE_SCALE="1", WARPINE_TEXT_SCALE="1",
+               WARPINE_SETTINGS_FILE="/nonexistent/warpine-settings.toml", **extra)
     return env
 
 
@@ -76,7 +77,7 @@ def start(binary, runs):
                 continue
             wall, cpu, peak = zip(*taken)
             print(f"{name:24}{statistics.median(wall):8.0f} ≤{max(wall):6.0f}{statistics.median(cpu):8.0f} ≤{max(cpu):6.0f}"
-                  f"{max(peak):10.0f}")
+                  f"{max(peak):10.0f}" + (f"  ({runs - len(taken)} of them failed)" if len(taken) < runs else ""))
 
 
 def session_processes(home):
@@ -118,28 +119,31 @@ def watch(binary, seconds, title, args):
         # A pipe that stays open: standard input that never has a key.
         child = subprocess.Popen([binary, *args], env=environment(home), stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(SETTLE_S)
-        pids = session_processes(home)
-        before = {pid: threads(pid) for pid in pids}
-        time.sleep(seconds)
-        lines = [title]
-        for pid in pids:
-            after = threads(pid)
-            if not after:
-                continue
-            spent = [sum(now[i] - before[pid].get(t, (0, 0))[i] for t, now in after.items()) for i in (0, 1)]
-            command = pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
-            rss = re.search(r"^VmRSS:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text(), re.M)
-            lines.append(f"  {command.rsplit('/', 1)[-1]:42}{spent[0] / 1e6 / seconds:10.2f}{spent[1] / seconds:10.0f}"
-                         f"{len(after):9}{int(rss[1]) // 1024:6}")
-        # The whole session: the Shell runs in a process its services start.
-        for pid in session_processes(home):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        child.wait()
-        return lines
+        try:
+            time.sleep(SETTLE_S)
+            pids = session_processes(home)
+            before = {pid: threads(pid) for pid in pids}
+            time.sleep(seconds)
+            lines = [title]
+            for pid in pids:
+                after = threads(pid)
+                try:
+                    command = pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
+                    rss = re.search(r"^VmRSS:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text(), re.M)[1]
+                except (OSError, IndexError, TypeError):
+                    continue  # it ended meanwhile
+                spent = [sum(now[i] - before[pid].get(t, (0, 0))[i] for t, now in after.items()) for i in (0, 1)]
+                lines.append(f"  {command.rsplit('/', 1)[-1]:42}{spent[0] / 1e6 / seconds:10.2f}{spent[1] / seconds:10.0f}"
+                             f"{len(after):9}{int(rss) // 1024:6}")
+            return lines
+        finally:
+            # The whole session: the Shell runs in a process its services start.
+            for pid in session_processes(home):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            child.wait()
 
 
 def idle(binary, seconds):
@@ -158,6 +162,8 @@ def main():
     parser.add_argument("--idle", type=float, default=10, metavar="SECONDS", help="how long to watch idle programs (0: not)")
     parser.add_argument("--runs", type=int, default=15, metavar="N", help="starts to measure (0: none)")
     options = parser.parse_args()
+    if "WARPINE_BIN" in os.environ:
+        os.environ["WARPINE_BIN"] = str(pathlib.Path(os.environ["WARPINE_BIN"]).resolve())
     os.chdir(ROOT)
     candidates = [os.environ["WARPINE_BIN"]] if "WARPINE_BIN" in os.environ else ["target/release/warpine", "target/debug/warpine"]
     binary = next((shutil.which(str(pathlib.Path(c).resolve())) for c in candidates if pathlib.Path(c).exists()), None)

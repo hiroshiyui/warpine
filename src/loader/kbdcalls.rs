@@ -176,6 +176,7 @@ impl super::Loader {
     /// `KbdCharIn` from the host's standard input (`read` gives a key or
     /// says why it has none).
     fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, mut read: impl FnMut() -> KeyInput) -> u32 {
+        let since = std::time::Instant::now();
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
 
@@ -199,7 +200,7 @@ impl super::Loader {
                 return NO_ERROR;
             }
 
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(super::interrupt::pause_between_looks(since));
         }
     }
 
@@ -563,6 +564,7 @@ impl super::Loader {
                 self.shared.console_mgr.lock_or_recover().echo_typed(bytes, cp);
             }
         };
+        let mut last_key = std::time::Instant::now();
         loop {
             if self.shutting_down() || line.full() { break; }
             // A signal: with nothing typed yet the call is made again after
@@ -571,7 +573,9 @@ impl super::Loader {
                 if line.line.is_empty() { self.interrupt_restart(); }
                 break;
             }
-            match next() {
+            let key = next();
+            if !matches!(key, KeyIn::Empty) { last_key = std::time::Instant::now(); }
+            match key {
                 KeyIn::Byte(b) if self.keyboard_signal(b) => {}
                 KeyIn::Byte(b) if binary => { line.line.push(b); }
                 KeyIn::Ext(lead, scan) if binary => {
@@ -586,7 +590,7 @@ impl super::Loader {
                 KeyIn::End if !line.line.is_empty() || wait == IO_NOWAIT => break,
                 KeyIn::End => return self.kbd_end_of_input(),
                 KeyIn::Empty if wait == IO_NOWAIT => break,
-                KeyIn::Empty => std::thread::sleep(std::time::Duration::from_millis(10)),
+                KeyIn::Empty => std::thread::sleep(super::interrupt::pause_between_looks(last_key)),
             }
         }
         // Checked by kbd_string_in before any key was read.
