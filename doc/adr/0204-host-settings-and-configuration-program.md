@@ -129,3 +129,7 @@ A seventh page, Pointer (`/PAGE POINTER`): the double-click time (100 to 5000 ms
 - **Not reached:** programs already running keep their values until restarted; a package's process reads its own profile (ADR-0165) and keeps the defaults. Both are in `doc/TODOs.md`.
 
 Warpine's own (unverified): the record and when it is read. `/LIST` prints both values.
+
+## Addendum 2026-12-22: the high-memory frames
+
+The same table gains `frames = "NG"` (1 to 48): how much memory may lie behind that area (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-frames NG|default`, overridden by `WARPINE_HIGH_MEMORY_FRAMES`, and lowered to what the session's memory limit leaves one program.
