@@ -2120,7 +2120,7 @@ src/
     we_places.rs       Test code: writes samples/we_places/calls.inc, the three-place test's calls, from WE_CALLS and its hints
     we_pm.rs           The PMWIN calls whose handlers take pointers at the program's width (PM_WHOLE, ADR-0213 stage 5a)
     we_sized.rs        How far PMGPI's and the registry PM modules' calls reach through each pointer: the lengths of their copies (ADR-0213 stage 5c)
-    we_alias.rs        32-bit stand-ins for a WE program's pointers into the reservation area that Warpine keeps as words (ADR-0213 stage 5b), released with the area memory they name (round twenty-nine) or with their keeper (`Keeper`, round thirty-six), and that SOM's kernel and the bus calls take for them (stage 5d)
+    we_alias.rs        32-bit stand-ins for a WE program's pointers into the reservation area that Warpine keeps as words (ADR-0213 stage 5b), released with the area memory they name (round twenty-nine) or with their keeper (`Keeper`, round thirty-six), and that SOM's kernel and the bus calls take for them (stage 5d); a SOM or bus call's go with the call (`CallStandIns`, round forty-six)
     we_structs.rs      The structures a WE call converts: their layouts, narrow and widen_back, without the loader (fuzzed as we_structs)
     we_convert.rs      Which WE call converts which structure (STRUCT_CALLS), what its pointers name (POINTEES), the 32-bit copies and their way back (ADR-0213 stage 6)
     we_exec.rs         The WE call boundary: each call's route and reach, its path to its handler and its result back
@@ -2802,7 +2802,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4122 unit tests (3917 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 491 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4126 unit tests (3921 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 491 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

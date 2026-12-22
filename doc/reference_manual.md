@@ -1769,7 +1769,9 @@ A pointer may name memory in any of the three places, and the call answers the s
 - **A copied buffer is checked for its whole stated size** before the call, or as much of it as the call can use: an output buffer must be writable to its end, and a string given with a count readable to it, where below 4 GB only what is used must be.
 - **Pointers Warpine keeps** (a container's title, a help table, a standard dialog's structure, a SOM object) are held as stand-ins, 65536 at a time in a process; past them a further one is refused.
   - A stand-in is released when what keeps it goes: the window a message gave it to is destroyed (a container, a notebook, an MLE; a help instance for its tables), the SOM object is freed; and in any case when the program frees the object of the area its address lies in (`DosFreeMem`).
-  - One with no keeper known (SOM's and the bus calls' arguments, the standard dialogs' structures) lives until then.
+  - One made for a SOM or bus call goes when the call returns, unless SOM keeps the address: an object placed there, a class's `ClassData`, the interface repository, the class manager, a `somVaBuf`'s header.
+  - One with no keeper known (the standard dialogs' structures) lives until its memory is freed.
+  - SOM forgets an object whose memory in the area is freed without `somFree`: `somIsObj` answers 0 for it.
   - A word still holding a released one names no memory (once the table has been used up and its steps are given out again, it may name other memory of the program's own, as a dangling pointer does).
   - A container's record texts are read where they lie and take no stand-in.
 - **The area is never shared memory.** A sub-allocator pool there (`DosSubSetMem`) is the process's own, and below 4 GB in size.

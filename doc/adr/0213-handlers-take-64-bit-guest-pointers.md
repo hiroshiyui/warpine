@@ -862,3 +862,18 @@ A copy below 4 GB is bounded at 1 MB, so a call given more data in the reservati
 - **A stream's write held all of its data on the host.** The round's first form gave a pipe, a device or the console the whole buffer at once, up to 4 GB of host memory for as long as the reader kept it waiting. It goes by the megabyte again, and an interruption between two pieces ends it short. The console's text and `DosMapCase`'s are cut at whole characters of the codepage (`codepage::whole_characters`).
 - **A room was cut to 1 MB wherever it lay**, so `DosFindFirst` with a larger buffer below 4 GB or in the window gave fewer entries than it had room for. Only a room in the area is.
 - Not taken: a read of nothing into a bad buffer from a named pipe answers `NO_ERROR`, where it was `ERROR_INVALID_PARAMETER`; nothing is written there.
+
+## Addendum 2026-12-22: stand-ins that SOM and the bus keep (round forty-six)
+
+A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so), and lived until its memory was freed. A program that passed 65536 addresses inside one block it kept had used the table up: every later call with such a pointer was refused.
+
+**The survey.** The bus calls keep nothing: names and `any` values are copied or encoded before the call returns. Of SOM's tables, these can hold a word the program gave: the live objects (`somRenew`), a class's `ClassData`, the `ClassData` of a class being built, the interface repository, the class manager, and the header of a `somVaBuf` the program placed. Names, ids, method tables and TypeCodes are SOM's own copies in `SOMMalloc` memory, and procedures are code below 4 GB.
+
+**Decision.**
+- **The call keeps its stand-ins** (`we_alias::CallStandIns`), and so does each chain of calls into the program that follows from it, until the last one ends or is left by an exception. Then a run stays only if `SomRuntime::keeps` finds its word in one of the tables above (`Keeper::Som`), and goes when that table lets go of it.
+- **Nothing stale is left in the tables.** Steps are given out again much sooner now, so a word left behind could name another address. When area memory is freed, SOM forgets what it held there (`forget_words`: an object in freed memory is no object). An object placed again where a shorter one was has one word, the new one.
+- **A run a call under way keeps is not given away**, also when a method the call made frees the object or its memory: lookups no longer find it, and it goes with the call.
+
+**Left:** the standard dialogs' structures have no keeper and stay until their memory is freed.
+
+**Checked by** `c_som_test` (79 checks, both widths; a WE program passes 70000 addresses of one block to `somCompareIds` and to `WrpBusReplyError`, and the objects placed in the area before are what they were), and unit tests of the tables, of a chain and of a freed run.
