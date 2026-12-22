@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use tracing::{debug, warn};
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
 
@@ -186,17 +187,20 @@ impl super::Loader {
         self.guest_read::<u64>(self.we_chain_head_at(vcpu_id)?)
     }
 
-    /// A record's address as Warpine reaches it: below 4 GB, 16 bytes there.
-    fn we_record(&self, rec: u64) -> Option<u32> {
-        let at = self.we_lower(rec)?;
-        self.guest_read_bytes(at, XREG_SIZE as usize).map(|_| at)
+    /// The record at `rec`, wherever the program has it (its stack, or
+    /// any of its memory: round forty-one): its `prev` and its handler.
+    fn we_record(&self, rec: u64) -> Option<(u64, u64)> {
+        if rec == 0 { return None; }
+        let b = self.read_bytes_at(GuestPtr::wide(rec), XREG_SIZE as usize)?;
+        let word = |off: u64| u64::from_le_bytes(b[off as usize..off as usize + 8].try_into().expect("8 bytes"));
+        Some((word(XREG_PREV), word(XREG_HANDLER)))
     }
 
     /// DosSetExceptionHandler for a WE thread: `rec` becomes the chain's head.
     pub(crate) fn we_set_exception_handler(&self, vcpu_id: u32, rec: u64) -> u32 {
-        let (Some(at), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
+        let (Some(_), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
         let head = self.guest_read::<u64>(head_at).unwrap_or(0);
-        if self.guest_write::<u64>(at + XREG_PREV as u32, head).is_none() || self.guest_write::<u64>(head_at, rec).is_none() {
+        if self.write_at::<u64>(GuestPtr::wide(rec + XREG_PREV), head).is_none() || self.guest_write::<u64>(head_at, rec).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
@@ -205,8 +209,7 @@ impl super::Loader {
     /// DosUnsetExceptionHandler for a WE thread: the head becomes `rec`'s
     /// previous record, as for 32-bit programs.
     pub(crate) fn we_unset_exception_handler(&self, vcpu_id: u32, rec: u64) -> u32 {
-        let (Some(at), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
-        let Some(prev) = self.guest_read::<u64>(at + XREG_PREV as u32) else { return ERROR_INVALID_PARAMETER };
+        let (Some((prev, _)), Some(head_at)) = (self.we_record(rec), self.we_chain_head_at(vcpu_id)) else { return ERROR_INVALID_PARAMETER };
         if self.guest_write::<u64>(head_at, prev).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
@@ -218,8 +221,8 @@ impl super::Loader {
         for _ in 0..MAX_CHAIN {
             if rec == target { return true; }
             if chain_end(rec) { return false; }
-            let Some(at) = self.we_record(rec) else { return false };
-            rec = self.guest_read::<u64>(at + XREG_PREV as u32).unwrap_or(0);
+            let Some((prev, _)) = self.we_record(rec) else { return false };
+            rec = prev;
         }
         false
     }
@@ -302,8 +305,7 @@ impl super::Loader {
 
     /// Call `d`'s record's handler on its records, at ring 3.
     fn we_call_handler(&self, vcpu: &mut dyn VcpuBackend, d: &Dispatch) -> bool {
-        let Some(at) = self.we_record(d.record) else { return false };
-        let Some(handler) = self.guest_read::<u64>(at + XREG_HANDLER as u32) else { return false };
+        let Some((_, handler)) = self.we_record(d.record) else { return false };
         if handler == 0 || u32::try_from(handler).is_err() { return false; }
         let Some(slot) = self.we_lower(d.ret_slot) else { return false };
         if self.guest_write::<u64>(slot, u64::from(XCPT_RET_TRAP)).is_none() { return false; }
@@ -356,7 +358,7 @@ impl super::Loader {
         };
         let unhandled = Returned::Unhandled { tc: d.tc };
         let answer = vcpu.get_regs().map_or(XCPT_CONTINUE_SEARCH, |r| r.rax as u32);
-        let prev = self.we_record(d.record).and_then(|at| self.guest_read::<u64>(at + XREG_PREV as u32)).unwrap_or(0);
+        let prev = self.we_record(d.record).map_or(0, |(prev, _)| prev);
         let resume = |l: &Self, vcpu: &mut dyn VcpuBackend, d: &Dispatch| {
             let mut fpu = d.fpu.clone();
             if d.fp_controls && let Ok(now) = vcpu.save_fpu_state() && now.len() == fpu.len() {
@@ -427,7 +429,7 @@ impl super::Loader {
     pub(crate) fn we_raise_exception(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, p_report: u64) -> Option<Option<u32>> {
         // The report where the program has it (ADR-0213 stage 3b): it is
         // read once, and the handlers get Warpine's copy on the stack.
-        let Some(b) = self.read_bytes_at(super::guest_ptr::GuestPtr::wide(p_report), report::SIZE as usize) else {
+        let Some(b) = self.read_bytes_at(GuestPtr::wide(p_report), report::SIZE as usize) else {
             return Some(Some(ERROR_INVALID_PARAMETER));
         };
         let u32_at = |o: u32| u32::from_le_bytes(b[o as usize..o as usize + 4].try_into().expect("4 bytes"));
@@ -461,7 +463,7 @@ impl super::Loader {
             if let Some(head_at) = self.we_chain_head_at(vcpu_id) { self.write_out::<u64>(head_at, target); }
             return if self.we_resume_context(vcpu, &ctx, &[]) { None } else { Some(ERROR_INVALID_PARAMETER) };
         }
-        let report_at = super::guest_ptr::GuestPtr::wide(p_report);
+        let report_at = GuestPtr::wide(p_report);
         let (num, params) = match report_at.checked_add(u64::from(report::NUM)).filter(|_| p_report != 0)
             .and_then(|at| self.read_at::<u32>(at)) {
             Some(num) => (num, Vec::new()),
@@ -579,6 +581,43 @@ mod tests {
         // A loop: a's prev is a. The walk ends.
         l.guest_write::<u64>(a as u32, a).unwrap();
         assert!(!l.we_chain_holds(0, 0x0002_0200));
+    }
+
+    /// A record in the reservation area links, is called and leaves the
+    /// chain as one on the stack does; one that is no memory, or that the
+    /// program may not write, is refused with the chain as it was.
+    #[test]
+    fn a_record_in_the_reservation_area_is_one_like_any_other() {
+        let l = we_loader();
+        assert!(l.enable_we_pool());
+        let mut at = 0u64;
+        assert_eq!(l.ext_alloc_mem(0x2000, PAG_COMMIT | PAG_READ | PAG_WRITE, |v| { at = v; true }), NO_ERROR);
+        // Across two pages: a record is read whole, wherever it lies.
+        let (low, far) = (0x0002_0000u64, at + 0xFF8);
+        l.write_at::<u64>(GuestPtr::wide(far + XREG_HANDLER), 0x0001_5000).unwrap();
+        l.guest_write::<u64>(low as u32 + XREG_HANDLER as u32, 0x0001_6000).unwrap();
+        assert_eq!((l.we_set_exception_handler(0, low), l.we_set_exception_handler(0, far)), (NO_ERROR, NO_ERROR));
+        assert_eq!((l.we_chain_head(0), l.we_record(far)), (Some(far), Some((low, 0x0001_5000))));
+        assert!(l.we_chain_holds(0, low));
+        let mut vcpu = MockVcpu::new();
+        let frame = [14, 6, 0x0001_1000, 0x0B, 0x246, STACK_TOP - 0x100, 0x13];
+        assert!(l.we_fault_to_handlers(&mut vcpu, 0, frame, super::super::we_thread::WeFault::Other));
+        let mut r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rsi), (0x0001_5000, far));
+        // It searches on: the record below it is asked next.
+        r.rax = u64::from(XCPT_CONTINUE_SEARCH);
+        vcpu.set_regs(&r).unwrap();
+        assert_eq!(l.we_handler_returned(&mut vcpu, 0), Returned::Running);
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rsi), (0x0001_6000, low));
+        assert_eq!(l.we_unset_exception_handler(0, far), NO_ERROR);
+        assert_eq!(l.we_chain_head(0), Some(low));
+        for (rec, why) in [(at + 0x2000, "past the block"), (at + 0x1FF8, "half in it"), (u64::MAX - 8, "no address"), (0, "NULL")] {
+            assert_eq!(l.we_set_exception_handler(0, rec), ERROR_INVALID_PARAMETER, "{why}");
+        }
+        assert_eq!(l.ext_set_mem(l.ext_offset(at).unwrap(), 0x1000, PAG_READ), NO_ERROR);
+        assert_eq!(l.we_set_exception_handler(0, at), ERROR_INVALID_PARAMETER, "read-only");
+        assert_eq!(l.we_chain_head(0), Some(low));
     }
 
     /// A fault goes to the head's handler, at ring 3 with System V

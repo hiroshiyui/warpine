@@ -95,9 +95,12 @@ static ULONG APIENTRY inner(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECO
     return XCPT_CONTINUE_SEARCH;
 }
 
+static PEXCEPTIONREGISTRATIONRECORD outer_reg;
+
 static ULONG APIENTRY outer(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
 {
-    (void)reg; (void)c; (void)d;
+    (void)c; (void)d;
+    outer_reg = reg;
     if (r->ExceptionNum == XCPT_BREAKPOINT) { outer_calls++; return XCPT_CONTINUE_EXECUTION; }
     return XCPT_CONTINUE_SEARCH;
 }
@@ -185,6 +188,30 @@ int main(int argc, char **argv)
     check("a breakpoint passes the inner handler to the outer one", inner_calls == 1 && outer_calls == 1);
     check("DosUnwindException unwinds the inner handler", DosUnwindException(&out, 0, 0) == NO_ERROR && unwound == 1);
     check("DosUnsetExceptionHandler of the outer one", DosUnsetExceptionHandler(&out) == NO_ERROR);
+
+    /* Records off the stack, in the reservation area where there is one
+     * (round forty-one), the inner one across two pages. */
+    {
+        PVOID mem = 0;
+        PEXCEPTIONREGISTRATIONRECORD far_out, far_in;
+        void *before = chain_head();
+        if (DosAllocMem(&mem, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR)
+            DosAllocMem(&mem, 8192, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+        far_out = (PEXCEPTIONREGISTRATIONRECORD)mem;
+        far_in = (PEXCEPTIONREGISTRATIONRECORD)((char *)mem + 4096 - 8);
+        far_out->ExceptionHandler = outer;
+        far_in->ExceptionHandler = inner;
+        inner_calls = outer_calls = unwound = 0;
+        check("DosSetExceptionHandler of records past 4 GB",
+              DosSetExceptionHandler(far_out) == NO_ERROR && DosSetExceptionHandler(far_in) == NO_ERROR && chain_head() == far_in);
+        __asm__ volatile("int3");
+        check("their handlers are called, with the record", inner_calls == 1 && outer_calls == 1 && outer_reg == far_out);
+        check("DosUnwindException to one of them", DosUnwindException(far_out, 0, 0) == NO_ERROR && unwound == 1 && chain_head() == far_out);
+        check("DosUnsetExceptionHandler of it", DosUnsetExceptionHandler(far_out) == NO_ERROR && chain_head() == before);
+        DosFreeMem(mem);
+        check("a record in freed memory is refused",
+              DosSetExceptionHandler(far_out) == ERROR_INVALID_PARAMETER && chain_head() == before);
+    }
 
     {
         EXCEPTIONREGISTRATIONRECORD jump = { 0, jumper };
