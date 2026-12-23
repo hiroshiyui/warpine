@@ -33,8 +33,9 @@
 /// ADR-0212 step 4; 34 `ClipboardSerials` / `ClipboardEmpty`, the session
 /// clipboard's changes counted, round ten K2; 35 `Rejoin` and
 /// `KeptClipboard`, programs coming back to a new server, ADR-0224; 36
-/// `Item::effect`, the window effects, ADR-0216).
-pub const PROTOCOL_VERSION: u32 = 36;
+/// `Item::effect`, the window effects, ADR-0216; 37 `EFFECT_ICON` and
+/// `EFFECT_MAXIMIZED`, a window minimized, restored and maximized).
+pub const PROTOCOL_VERSION: u32 = 37;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,6 +85,13 @@ pub const EFFECT_NONE: u8 = 0;
 /// and out when no update has it any more or its program is gone. The
 /// server does both on its own clock.
 pub const EFFECT_ZOOM: u8 = 1;
+/// `Item::effect`: the frame is minimized, and this its icon. The picture
+/// of a frame that becomes one shrinks into its Task Bar button (the icon
+/// without a Task Bar), and grows out of it when it is a frame again.
+pub const EFFECT_ICON: u8 = 2;
+/// `Item::effect`: as `EFFECT_ZOOM`, of a maximized frame. A frame that
+/// goes from one to the other is drawn from its old rectangle to its new.
+pub const EFFECT_MAXIMIZED: u8 = 3;
 /// How far a shadow reaches past its moved box, in pels (ADR-0195).
 pub const SHADOW_SIZE: i32 = 18;
 /// How far a shadow is moved right.
@@ -195,7 +203,7 @@ pub struct Item {
     pub parts: Vec<Area>,
     /// The shadow the compositor draws under it (`SHADOW_*`, ADR-0195).
     pub shadow: u8,
-    /// How it opens and closes (`EFFECT_*`, ADR-0216).
+    /// How it opens, closes and changes its size (`EFFECT_*`, ADR-0216).
     pub effect: u8,
 }
 
@@ -892,7 +900,7 @@ impl<'a> Reader<'a> {
         let shadow = self.u8()?;
         if shadow > SHADOW_MENU { return Err(DecodeError::BadValue); }
         let effect = self.u8()?;
-        if effect > EFFECT_ZOOM { return Err(DecodeError::BadValue); }
+        if effect > EFFECT_MAXIMIZED { return Err(DecodeError::BadValue); }
         Ok(Item { frame, pixmap, x, y, parts, shadow, effect })
     }
     fn activation(&mut self) -> Result<Activation, DecodeError> {
@@ -1623,7 +1631,7 @@ mod tests {
         let u = ClientMsg::Update(Update { items: vec![item], ..Update::default() });
         assert_eq!(ClientMsg::decode(&u.encode()), Err(DecodeError::BadValue));
         // An effect there is not.
-        let item = Item { effect: EFFECT_ZOOM + 1, ..Item::default() };
+        let item = Item { effect: EFFECT_MAXIMIZED + 1, ..Item::default() };
         let u = ClientMsg::Update(Update { items: vec![item], ..Update::default() });
         assert_eq!(ClientMsg::decode(&u.encode()), Err(DecodeError::BadValue));
         // A window word of an odd size, an unknown call, an overlong class name.

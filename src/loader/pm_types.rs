@@ -928,6 +928,12 @@ pub struct WindowManager {
     /// API threads draw into it directly; the compositor reads it. See
     /// `gui::surface` for the locking rule.
     pub surfaces: HashMap<u32, SharedSurface>,
+    /// Whether the surface of a frame being minimized is kept as it was
+    /// until the next composite, for its effect (ADR-0216): an in-process
+    /// desktop's renderer asks for it.
+    pub keep_minimized: bool,
+    /// Those kept, by frame.
+    pub minimized_surfaces: HashMap<u32, SharedSurface>,
     /// `WM_SETFOCUS` notes owed to windows with a procedure, by the thread
     /// whose API call changed the focus: sent when that call returns
     /// (`Loader::send_deferred_focus`, round five P1), not posted.
@@ -1225,6 +1231,8 @@ impl WindowManager {
             text_caret: None,
             dirty: HashSet::new(),
             surfaces: HashMap::new(),
+            keep_minimized: false,
+            minimized_surfaces: HashMap::new(),
             deferred_focus: HashMap::new(),
             bitmaps: HashMap::new(),
             bitmap_pels: 0,
@@ -2804,6 +2812,7 @@ impl WindowManager {
             self.windows.remove(&h);
             self.frame_to_client.remove(&h);
             self.surfaces.remove(&h);
+            self.minimized_surfaces.remove(&h);
             self.window_accel.remove(&h);
             self.dirty.remove(&h);
             self.destroying.remove(&h);
@@ -3296,7 +3305,7 @@ mod tests {
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
@@ -3307,7 +3316,7 @@ mod tests {
             classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,
             clipboard_info: _, clipboard_changed: _, error_infos: _, user_msgs: _, user_datatypes: _,
             clipboard_open: _, clipboard_opener: _, clipboard_text: _, clipboard_serials: _, clipboard_given: _, accel_tables: _, accel_codepages: _,
-            next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
+            keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,

@@ -459,6 +459,7 @@ impl DrawOp {
 }
 
 /// The pixels of one frame window's client area (0x00RRGGBB, top row first).
+#[derive(Clone)]
 pub struct Surface {
     pub buffer: Vec<u32>,
     pub width:  u32,
@@ -498,6 +499,7 @@ pub struct Surface {
 /// scale (crisp, one-pel lines `round(dp)` host pixels at the start of
 /// their cells); every other operation, and every pel written past the
 /// drawing operations, is enlarged from the pels it changed.
+#[derive(Clone)]
 pub struct HiRes {
     pub surface: Surface,
     dp: f64,

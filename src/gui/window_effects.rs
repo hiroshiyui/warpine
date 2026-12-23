@@ -20,21 +20,65 @@ pub const MAX_CLOSING: usize = 16;
 /// together: their pictures are all held at once.
 pub const MAX_AREA_DESKTOPS: i64 = 6;
 
+/// How large a frame is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Normal,
+    Maximized,
+    /// Minimized: the frame is its icon.
+    Icon,
+}
+
 /// A frame window as a composite shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub hwnd: u32,
     pub frame: Rect,
     pub shadow: bool,
-    /// Whether it may be animated: of a kind that is, all of it painted and
-    /// no menu of it open, so that one picture shows it.
+    pub state: State,
+    /// Whether it may be animated: of a kind that is (an icon is not), all
+    /// of it painted and no menu of it open, so that one picture shows it.
     pub animated: bool,
 }
 
-/// A closed window fading out. It is only a picture: its window and its
-/// place in the Z-order are gone.
+/// What became of a window of the last composite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Shown,
+    /// Destroyed or hidden.
+    Gone,
+    /// Shown as its icon; the picture of the window goes to this place.
+    Icon(Rect),
+}
+
+/// Where minimized windows go to and come from, in desktop pels: the
+/// session's Task Bar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Homes {
+    /// The Task Bar's window (empty: there is none).
+    pub bar: Rect,
+}
+
+impl Homes {
+    /// Window `hwnd`'s place on a desktop of size `(dw, dh)`: the middle of
+    /// the Task Bar, a square of its thickness. `None`
+    /// without a Task Bar there: the window's icon is its home.
+    pub fn of(&self, _hwnd: u32, (dw, dh): (i32, i32)) -> Option<Rect> {
+        let desk = Rect::at(0, 0, dw, dh);
+        let bar = self.bar.intersect(&desk);
+        if bar.is_empty() { return None; }
+        let side = bar.width().min(bar.height());
+        Some(Rect::at(bar.x0 + (bar.width() - side) / 2, bar.y0 + (bar.height() - side) / 2, side, side))
+    }
+}
+
+/// A closed window fading out, or a minimized one on its way to its home.
+/// It is only a picture: its window has no place in the Z-order, or is its
+/// icon.
 pub struct Closing<P> {
     hwnd: u32,
+    /// Its window is minimized, not gone.
+    minimized: bool,
     /// Its own number, never used again.
     pub id: u64,
     effect: Effect,
@@ -59,9 +103,9 @@ pub struct WindowEffects<P> {
     /// Where a closed window's picture was or is, to be drawn again.
     damage: Vec<Rect>,
     opening: HashMap<u32, Effect>,
-    /// The windows the last composite drew in an effect, and with them
-    /// those of the one before.
-    posed: HashSet<u32>,
+    /// The windows the last composite drew in an effect, each with what it
+    /// painted, and with them those of the one before.
+    posed: HashMap<u32, Rect>,
     moved: HashSet<u32>,
     /// The clock at the last composite, and the desktop's size then.
     drawn_at: Duration,
@@ -86,7 +130,7 @@ impl<P> WindowEffects<P> {
     /// `stepped`: the clock moves by a GUI script's `effects` lines alone.
     pub fn new(stepped: bool) -> WindowEffects<P> {
         WindowEffects { clock: Clock::new(stepped), shown: Vec::new(), closing: Vec::new(), closed: 0, damage: Vec::new(),
-                        opening: HashMap::new(), posed: HashSet::new(), moved: HashSet::new(), drawn_at: Duration::ZERO, desktop: (0, 0) }
+                        opening: HashMap::new(), posed: HashMap::new(), moved: HashSet::new(), drawn_at: Duration::ZERO, desktop: (0, 0) }
     }
 
     /// Whether an effect's next picture is due.
@@ -100,27 +144,32 @@ impl<P> WindowEffects<P> {
     /// (that of a server that died): it does not open.
     pub fn settle(&mut self, hwnd: u32) {
         if !self.shown.iter().any(|w| w.hwnd == hwnd) {
-            self.shown.push(Window { hwnd, frame: Rect::EMPTY, shadow: false, animated: false });
+            self.shown.push(Window { hwnd, frame: Rect::EMPTY, shadow: false, state: State::Normal, animated: false });
         }
     }
 
-    /// Each window of the last composite that `is_shown` no more, destroyed
-    /// or hidden, starts to fade out from what `picture` gives for it (if
-    /// anything).
-    pub fn close_gone(&mut self, is_shown: &dyn Fn(u32) -> bool, picture: &mut dyn FnMut(u32) -> Option<P>) {
+    /// Each window of the last composite that is not shown any more by its
+    /// `fate`, or only as its icon, starts to go from what `picture` gives
+    /// for it (if anything).
+    pub fn leave(&mut self, fate: &dyn Fn(u32) -> Fate, picture: &mut dyn FnMut(u32) -> Option<P>) {
         let now = self.clock.now();
         let mut held: i64 = self.closing.iter().map(|c| area(c.frame)).sum();
         for (i, w) in self.shown.iter().enumerate() {
-            if is_shown(w.hwnd) || !w.animated || !w.fits(self.desktop) || self.closing.len() >= MAX_CLOSING
+            let fate = fate(w.hwnd);
+            if fate == Fate::Shown || !w.animated || !w.fits(self.desktop) || self.closing.len() >= MAX_CLOSING
                 || held + area(w.frame) > most_area(self.desktop) { continue; }
             let Some(picture) = picture(w.hwnd) else { continue };
             held += area(w.frame);
             let from = self.opening.get(&w.hwnd).and_then(|e| e.pose(now)).unwrap_or(Pose::WHOLE);
             // Below those that closed before it and lay above it.
             let at = self.closing.iter().position(|c| c.beneath.contains(&w.hwnd)).unwrap_or(self.closing.len());
+            let effect = match fate {
+                Fate::Icon(home) => Effect::minimize(now, from, w.frame, home),
+                _ => Effect::close(now, from),
+            };
             self.closed += 1;
             self.closing.insert(at, Closing {
-                hwnd: w.hwnd, id: self.closed, effect: Effect::close(now, from), pose: from, picture, frame: w.frame, shadow: w.shadow,
+                hwnd: w.hwnd, minimized: matches!(fate, Fate::Icon(_)), id: self.closed, effect, pose: from, picture, frame: w.frame, shadow: w.shadow,
                 beneath: self.shown[..i].iter().rev().map(|b| b.hwnd).collect(),
             });
         }
@@ -136,44 +185,55 @@ impl<P> WindowEffects<P> {
         }).collect()
     }
 
-    /// What the closed windows' pictures leave and take since last asked.
+    /// What the windows in effects, open or closed, leave and take since
+    /// last asked.
     pub fn take_damage(&mut self) -> Vec<Rect> { std::mem::take(&mut self.damage) }
 
     /// This composite shows `windows`, back to front: one that was not
-    /// there opens. The poses of those in an effect. The closed windows
-    /// move on, too.
-    pub fn update(&mut self, windows: Vec<Window>, desktop: (i32, i32)) -> HashMap<u32, Pose> {
+    /// there opens, one that was an icon comes from its home (by `homes`,
+    /// else from the icon), one maximized or no longer so goes to its new
+    /// rectangle. The poses of those in an effect. The closed windows move
+    /// on, too.
+    pub fn update(&mut self, windows: Vec<Window>, desktop: (i32, i32), homes: &Homes) -> HashMap<u32, Pose> {
         let now = self.clock.now();
         self.drawn_at = now;
         self.desktop = desktop;
         // A window shown again takes over from its closing picture.
-        let mut back = HashMap::new();
+        let mut back: HashMap<u32, (Pose, Rect, bool)> = HashMap::new();
         let mut damage = std::mem::take(&mut self.damage);
         self.closing.retain_mut(|c| {
             damage.push(posed_extent(c.frame, &c.pose, c.shadow));
             let Some(pose) = c.effect.pose(now) else { return false };
-            if windows.iter().any(|w| w.hwnd == c.hwnd) {
-                back.insert(c.hwnd, pose);
+            if windows.iter().any(|w| w.hwnd == c.hwnd && !(c.minimized && w.state == State::Icon)) {
+                back.insert(c.hwnd, (pose, c.frame, c.minimized));
                 return false;
             }
             c.pose = pose;
             damage.push(posed_extent(c.frame, &pose, c.shadow));
             true
         });
-        self.damage = damage;
         let mut poses = HashMap::new();
         let mut held = 0;
         let mut opening = HashMap::new();
-        let known: HashSet<u32> = self.shown.iter().map(|s| s.hwnd).collect();
+        let known: HashMap<u32, &Window> = self.shown.iter().map(|s| (s.hwnd, s)).collect();
         for w in &windows {
-            let effect = match self.opening.get(&w.hwnd) {
-                Some(e) => *e,
-                None if !known.contains(&w.hwnd) => match back.get(&w.hwnd) {
-                    Some(pose) => Effect::reopen(now, *pose),
-                    None => Effect::open(now),
-                },
-                None => continue,
+            let running = self.opening.get(&w.hwnd);
+            let effect = match (back.get(&w.hwnd), known.get(&w.hwnd)) {
+                (Some(&(pose, was, minimized)), _) => {
+                    let from = pose.carried(was, w.frame);
+                    Some(if minimized { Effect::restore(now, from) } else { Effect::reopen(now, from) })
+                }
+                (None, None) => Some(Effect::open(now)),
+                // A window settled has not been seen anywhere yet.
+                (None, Some(was)) if was.state == w.state || was.frame.is_empty() => running.copied(),
+                (None, Some(was)) if was.state == State::Icon =>
+                    Some(Effect::restore(now, Pose::unseen_at(homes.of(w.hwnd, desktop).unwrap_or(was.frame), w.frame))),
+                (None, Some(was)) => {
+                    let from = running.and_then(|e| e.pose(now)).unwrap_or(Pose::WHOLE);
+                    Some(Effect::morph(now, from.carried(was.frame, w.frame)))
+                }
             };
+            let Some(effect) = effect else { continue };
             // One that cannot be posed is shown whole, from now on.
             if w.animated && w.fits(desktop) && held + area(w.frame) <= most_area(desktop)
                 && let Some(pose) = effect.pose(now) {
@@ -183,9 +243,12 @@ impl<P> WindowEffects<P> {
             }
         }
         self.opening = opening;
+        let posed: HashMap<u32, Rect> = windows.iter()
+            .filter_map(|w| Some((w.hwnd, posed_extent(w.frame, poses.get(&w.hwnd)?, w.shadow)))).collect();
+        damage.extend(self.posed.values().chain(posed.values()));
+        self.damage = damage;
         self.shown = windows;
-        let posed: HashSet<u32> = poses.keys().copied().collect();
-        self.moved = self.posed.union(&posed).copied().collect();
+        self.moved = self.posed.keys().chain(posed.keys()).copied().collect();
         self.posed = posed;
         poses
     }

@@ -13,7 +13,7 @@ use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
 use crate::gui::effects::{Picture, Pose};
 use crate::gui::surface::SharedSurface;
-use crate::gui::window_effects::{Window, WindowEffects};
+use crate::gui::window_effects::{Fate, Homes, State, Window, WindowEffects};
 use crate::loader::MutexExt;
 
 /// A frame as the last composite showed it.
@@ -23,24 +23,33 @@ pub(super) struct Shown {
     pub shadow: bool,
     /// Whether it may be animated.
     pub animated: bool,
+    pub state: State,
     pub cursor: Option<CursorMark>,
+}
+
+/// What a frame minimized since the last composite was shown from: its
+/// surface as it was then, and its title and menu bars.
+pub(super) struct Before {
+    pub surface: SharedSurface,
+    pub chrome: ChromeCache,
 }
 
 impl Shown {
     fn window(&self) -> Window {
         let p = &self.placement;
-        Window { hwnd: p.hwnd, frame: p.frame, shadow: self.shadow, animated: self.animated && p.opaque && p.pulldown.is_empty() }
+        Window { hwnd: p.hwnd, frame: p.frame, shadow: self.shadow, state: self.state, animated: self.animated && p.opaque && p.pulldown.is_empty() }
     }
 
-    /// Its picture at `dp`; `None` when its surface was made smaller since.
-    fn picture(&self, chrome: &ChromeCache, dp: f64) -> Option<Picture> {
+    /// Its picture at `dp` from `surface`; `None` when that was made smaller
+    /// since.
+    fn picture(&self, surface: &SharedSurface, chrome: &ChromeCache, dp: f64) -> Option<Picture> {
         let p = &self.placement;
         let whole = {
-            let fb = self.surface.lock_or_recover();
+            let fb = surface.lock_or_recover();
             fb.width as i32 >= p.client.width() && fb.height as i32 >= p.client.height()
         };
-        whole.then(|| SceneFrame { placement: p, surface: &self.surface, chrome, cursor: self.cursor, shadow: self.shadow,
-                                   animated: true, pose: None }.picture(dp))
+        whole.then(|| SceneFrame { placement: p, surface, chrome, cursor: self.cursor, shadow: self.shadow,
+                                   animated: true, state: self.state, pose: None }.picture(dp))
     }
 }
 
@@ -62,13 +71,18 @@ impl FrameEffects {
 
     pub fn step(&mut self, by: Duration) { self.windows.step(by); }
 
-    /// Each frame of the last composite that `is_shown` no more, destroyed or
-    /// hidden, starts to fade out from a picture of it at `dp`, made here,
-    /// so its surface is let go at once.
-    pub fn close_gone(&mut self, is_shown: &dyn Fn(u32) -> bool, chrome: &HashMap<u32, ChromeCache>, dp: f64) {
+    /// Each frame of the last composite not shown any more by its `fate`,
+    /// destroyed or hidden, or only as its icon, starts to go from a picture
+    /// of it at `dp`, made here, so its surface is let go at once. That of
+    /// a `minimized` one is made of what it was.
+    pub fn leave(&mut self, fate: &dyn Fn(u32) -> Fate, minimized: &HashMap<u32, Before>, chrome: &HashMap<u32, ChromeCache>, dp: f64) {
         let shown = &self.shown;
-        self.windows.close_gone(is_shown, &mut |hwnd| {
-            shown.iter().find(|s| s.placement.hwnd == hwnd)?.picture(chrome.get(&hwnd)?, dp)
+        self.windows.leave(fate, &mut |hwnd| {
+            let s = shown.iter().find(|s| s.placement.hwnd == hwnd)?;
+            match minimized.get(&hwnd) {
+                Some(b) => s.picture(&b.surface, &b.chrome, dp),
+                None => s.picture(&s.surface, chrome.get(&hwnd)?, dp),
+            }
         });
     }
 
@@ -81,14 +95,15 @@ impl FrameEffects {
         }).collect()
     }
 
-    /// What the closed windows' pictures leave and take since last asked.
+    /// What the windows in effects leave and take since last asked.
     pub fn take_damage(&mut self) -> Vec<Rect> { self.windows.take_damage() }
 
     /// This composite shows `shown`, back to front, on a desktop of size
-    /// `desktop`; the poses of those in an effect.
-    pub fn update(&mut self, shown: Vec<Shown>, desktop: (i32, i32)) -> HashMap<u32, Pose> {
+    /// `desktop`, minimized ones coming from `homes`; the poses of those in
+    /// an effect.
+    pub fn update(&mut self, shown: Vec<Shown>, desktop: (i32, i32), homes: &Homes) -> HashMap<u32, Pose> {
         self.shown = shown;
-        self.windows.update(self.shown.iter().map(Shown::window).collect(), desktop)
+        self.windows.update(self.shown.iter().map(Shown::window).collect(), desktop, homes)
     }
 
     /// Whether `hwnd` must be drawn again although nothing else about it
@@ -116,7 +131,7 @@ mod tests {
     /// the poses it draws.
     fn composite(e: &mut FrameEffects, frames: &[(&FramePlacement, bool)]) -> HashMap<u32, Pose> {
         let shown = frames.iter().map(|&(p, animated)| Shown {
-            placement: p.clone(), shadow: true, animated, cursor: None,
+            placement: p.clone(), shadow: true, animated, state: State::Normal, cursor: None,
             surface: Arc::new(Mutex::new(Surface::new(p.client.width() as u32, p.client.height() as u32))),
         }).collect();
         composite_of(e, shown)
@@ -124,8 +139,13 @@ mod tests {
 
     fn composite_of(e: &mut FrameEffects, shown: Vec<Shown>) -> HashMap<u32, Pose> {
         let chrome: HashMap<_, _> = e.shown.iter().map(|s| (s.placement.hwnd, ChromeCache::new())).collect();
-        e.close_gone(&|h| shown.iter().any(|s| s.placement.hwnd == h), &chrome, 1.0);
-        e.update(shown, DESKTOP)
+        let fate = |h| match shown.iter().find(|s| s.placement.hwnd == h) {
+            None => Fate::Gone,
+            Some(s) if s.state == State::Icon => Fate::Icon(s.placement.frame),
+            Some(_) => Fate::Shown,
+        };
+        e.leave(&fate, &HashMap::new(), &chrome, 1.0);
+        e.update(shown, DESKTOP, &Homes::default())
     }
 
     /// A new frame opens, once; when its effect is over it is drawn once
@@ -187,7 +207,7 @@ mod tests {
         let surface: SharedSurface = Arc::new(Mutex::new(Surface::new(100, 100)));
         surface.lock().unwrap().buffer.fill(0x12_3456);
         let mut e = FrameEffects::new(true);
-        let of = |p: &FramePlacement, s: &SharedSurface| Shown { placement: p.clone(), surface: s.clone(), shadow: true, animated: true, cursor: None };
+        let of = |p: &FramePlacement, s: &SharedSurface| Shown { placement: p.clone(), surface: s.clone(), shadow: true, animated: true, state: State::Normal, cursor: None };
         let other = || Arc::new(Mutex::new(Surface::new(300, 300)));
         composite_of(&mut e, vec![of(&a, &other()), of(&b, &other()), of(&c, &surface), of(&d, &other())]);
         e.step(ms(200));
@@ -237,6 +257,49 @@ mod tests {
         let back = composite(&mut e, &[(&a, true)]);
         assert_eq!(back[&1], closing);
         assert!(e.closing(&[]).is_empty());
+    }
+
+    /// Minimized while it opens, restored on its way to its icon, and
+    /// maximized on its way back: each effect goes on from where the last
+    /// was, and an icon closed goes at once.
+    #[test]
+    fn a_frame_minimized_and_restored_does_not_jump() {
+        let as_state = |p: &FramePlacement, state| Shown {
+            placement: p.clone(), shadow: true, animated: state != State::Icon, state, cursor: None,
+            surface: Arc::new(Mutex::new(Surface::new(p.client.width() as u32, p.client.height() as u32))),
+        };
+        let (a, icon, max) = (frame(1, 200, 100), frame(1, 96, 57), frame(1, 640, 480));
+        let mut e = FrameEffects::new(true);
+        composite_of(&mut e, vec![as_state(&a, State::Normal)]);
+        e.step(ms(40));
+        let opening = composite_of(&mut e, vec![as_state(&a, State::Normal)])[&1];
+        assert!(composite_of(&mut e, vec![as_state(&icon, State::Icon)]).is_empty(), "the icon is shown at once");
+        assert_eq!(e.closing(&[])[0].posed.pose, opening);
+        e.step(ms(60));
+        composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
+        let away = e.closing(&[])[0].posed.pose;
+        assert!(away.rect(a.frame).width() < opening.rect(a.frame).width() && away.opacity() < opening.opacity());
+        let back = composite_of(&mut e, vec![as_state(&a, State::Normal)]);
+        assert_eq!(back[&1], away);
+        assert!(e.closing(&[]).is_empty());
+        e.step(ms(100));
+        let back = composite_of(&mut e, vec![as_state(&a, State::Normal)])[&1].rect(a.frame);
+        let larger = composite_of(&mut e, vec![as_state(&max, State::Maximized)])[&1];
+        assert_eq!(larger.rect(max.frame), back);
+        e.step(ms(500));
+        assert!(composite_of(&mut e, vec![as_state(&max, State::Maximized)]).is_empty());
+        // From the icon's own place without a Task Bar.
+        composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
+        e.step(ms(500));
+        composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
+        assert!(!e.due() || e.closing(&[]).is_empty());
+        let out = composite_of(&mut e, vec![as_state(&a, State::Normal)])[&1];
+        assert_eq!((out.rect(a.frame), out.opacity()), (icon.frame, 0));
+        composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
+        e.step(ms(500));
+        composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
+        composite_of(&mut e, vec![]);
+        assert!(e.closing(&[]).is_empty(), "an icon closes at once");
     }
 
     /// A dialog closed first and its owner a moment later: the dialog's

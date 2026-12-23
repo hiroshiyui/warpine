@@ -1626,7 +1626,11 @@ impl Server {
         let list = self.model.draw_list();
         if let Some(e) = &mut self.effects {
             let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
-            for r in e.update(&list, &pixmap, (w as i32, h as i32)) { damage.add(r); }
+            let bar = self.model.session_taskbar();
+            let bar = list.iter().find(|(_, it)| bar != 0 && it.frame == bar)
+                .and_then(|(_, it)| crate::desktop::model::item_extent(it).first().copied()).unwrap_or_default();
+            let homes = super::window_effects::Homes { bar: Rect::at(bar.x, bar.y, bar.w, bar.h) };
+            for r in e.update(&list, &pixmap, (w as i32, h as i32), &homes) { damage.add(r); }
         }
         if damage.is_empty() {
             // An effect seen nowhere is paced all the same.

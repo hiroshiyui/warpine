@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Window effects (ADR-0216): what a window looks like at one moment of
-//! its opening or closing. Everything here is a pure function of the clock it is
+//! its opening, closing, minimizing, restoring or maximizing. Everything here is a pure function of the clock it is
 //! given, so tests step it; the compositors draw what it says.
 //!
 //! Only the picture moves. The program, the hit tests and the messages
@@ -21,6 +21,12 @@ pub const ANIMATIONS_ENV: &str = "WARPINE_ANIMATIONS";
 pub const OPEN: Duration = Duration::from_millis(180);
 /// How long a closed window's picture takes to go.
 pub const CLOSE: Duration = Duration::from_millis(150);
+/// How long a window takes to shrink into its Task Bar button or icon, and
+/// to grow out of it again.
+pub const MINIMIZE: Duration = Duration::from_millis(200);
+/// How long a window's rectangle takes to become its maximized one, and
+/// back.
+pub const MORPH: Duration = Duration::from_millis(180);
 /// The size a window opens from and closes to, of its own.
 const SMALL: f64 = 0.9;
 /// A window drawn as without effects.
@@ -35,25 +41,48 @@ pub fn enabled(value: Option<&str>) -> bool {
 /// How a window's picture is drawn at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
-    /// Its size, of the window's own, about the window's centre.
-    scale: f64,
+    /// How far each edge (left, top, right, bottom) lies inside the
+    /// window's own, of the window's width or height; negative outside.
+    inset: [f64; 4],
     /// 0 (not seen) to 1.
     opacity: f64,
 }
 
 impl Pose {
-    /// Where an opening starts and a closing ends.
-    const AWAY: Pose = Pose { scale: SMALL, opacity: 0.0 };
+    /// Where an opening starts and a closing ends: smaller, about the
+    /// window's centre.
+    const AWAY: Pose = Pose { inset: [(1.0 - SMALL) / 2.0; 4], opacity: 0.0 };
     /// The window itself.
-    pub const WHOLE: Pose = Pose { scale: 1.0, opacity: 1.0 };
+    pub const WHOLE: Pose = Pose { inset: [0.0; 4], opacity: 1.0 };
+
+    /// The picture of the window at `frame` drawn into `place`.
+    fn at(place: Rect, frame: Rect, opacity: f64) -> Pose {
+        let part = |pels: i64, side: i32| pels as f64 / f64::from(side.max(1));
+        let gap = |a: i32, b: i32| i64::from(a) - i64::from(b);
+        let (w, h) = (frame.width(), frame.height());
+        Pose { inset: [part(gap(place.x0, frame.x0), w), part(gap(place.y0, frame.y0), h),
+                       part(gap(frame.x1, place.x1), w), part(gap(frame.y1, place.y1), h)], opacity }
+    }
+
+    /// The picture of the window at `frame` unseen at `home`: where a
+    /// minimized window goes and comes from.
+    pub fn unseen_at(home: Rect, frame: Rect) -> Pose { Pose::at(home, frame, 0.0) }
+
+    /// This pose of a window that was at `old` and is at `new`: drawn where
+    /// it is.
+    pub fn carried(self, old: Rect, new: Rect) -> Pose {
+        if old == new { self } else { Pose::at(self.rect(old), new, self.opacity) }
+    }
 
     /// The rectangle the picture of the window at `frame` is drawn into:
-    /// whole pels, the same number off opposite edges, so the centre
-    /// stands still.
+    /// whole pels; about the window's centre, the same number off opposite
+    /// edges, so that it stands still.
     pub fn rect(&self, frame: Rect) -> Rect {
-        let off = |side: i32| (f64::from(side) * (1.0 - self.scale) / 2.0).round() as i32;
-        let (dx, dy) = (off(frame.width()), off(frame.height()));
-        Rect::new(frame.x0 + dx, frame.y0 + dy, frame.x1 - dx, frame.y1 - dy)
+        let off = |part: f64, side: i32| (f64::from(side) * part).round() as i32;
+        let [l, t, r, b] = self.inset;
+        let (w, h) = (frame.width(), frame.height());
+        Rect::new(frame.x0.saturating_add(off(l, w)), frame.y0.saturating_add(off(t, h)),
+                  frame.x1.saturating_sub(off(r, w)), frame.y1.saturating_sub(off(b, h)))
     }
 
     /// Its opacity, 0 to [`OPAQUE`].
@@ -64,7 +93,7 @@ impl Pose {
     /// The pose `part` (0 to 1) of the way to `to`.
     fn towards(self, to: Pose, part: f64) -> Pose {
         let mix = |a: f64, b: f64| a + (b - a) * part;
-        Pose { scale: mix(self.scale, to.scale), opacity: mix(self.opacity, to.opacity) }
+        Pose { inset: std::array::from_fn(|i| mix(self.inset[i], to.inset[i])), opacity: mix(self.opacity, to.opacity) }
     }
 }
 
@@ -73,58 +102,53 @@ fn eased(part: f64) -> f64 {
     1.0 - (1.0 - part).powi(3)
 }
 
-/// What a window is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// It appears: zooming in and fading in.
-    Open,
-    /// It has gone: its last picture zooms out and fades out.
-    Close,
-}
-
-impl Kind {
-    fn duration(self) -> Duration {
-        match self { Kind::Open => OPEN, Kind::Close => CLOSE }
-    }
-
-    /// Where it ends.
-    fn end(self) -> Pose {
-        match self { Kind::Open => Pose::WHOLE, Kind::Close => Pose::AWAY }
-    }
-}
-
 /// One window's effect, on the clock of [`Clock::now`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Effect {
-    kind: Kind,
     start: Duration,
+    lasts: Duration,
     from: Pose,
+    to: Pose,
 }
 
 impl Effect {
-    /// A window opening from `start` on.
-    pub fn open(start: Duration) -> Effect {
-        Effect { kind: Kind::Open, start, from: Pose::AWAY }
-    }
+    /// A window opening from `start` on: zooming and fading in.
+    pub fn open(start: Duration) -> Effect { Effect::reopen(start, Pose::AWAY) }
 
     /// A window that closed at `start` and is opened again, its picture
     /// still in pose `from`.
     pub fn reopen(start: Duration, from: Pose) -> Effect {
-        Effect { kind: Kind::Open, start, from }
+        Effect { start, lasts: OPEN, from, to: Pose::WHOLE }
     }
 
     /// A window closing from `start` on, from pose `from` (one that was
-    /// still opening is not whole).
+    /// still opening is not whole): its last picture zooms and fades out.
     pub fn close(start: Duration, from: Pose) -> Effect {
-        Effect { kind: Kind::Close, start, from }
+        Effect { start, lasts: CLOSE, from, to: Pose::AWAY }
+    }
+
+    /// The window at `frame` minimized at `start`, in pose `from`: its last
+    /// picture shrinks and fades into `home`.
+    pub fn minimize(start: Duration, from: Pose, frame: Rect, home: Rect) -> Effect {
+        Effect { start, lasts: MINIMIZE, from, to: Pose::unseen_at(home, frame) }
+    }
+
+    /// A minimized window restored at `start`: it grows out of pose `from`.
+    pub fn restore(start: Duration, from: Pose) -> Effect {
+        Effect { start, lasts: MINIMIZE, from, to: Pose::WHOLE }
+    }
+
+    /// A window maximized, or made its own size again, at `start`: its
+    /// rectangle goes from where pose `from` has it to its new one.
+    pub fn morph(start: Duration, from: Pose) -> Effect {
+        Effect { start, lasts: MORPH, from, to: Pose::WHOLE }
     }
 
     /// The pose at `now`; `None` once the effect is over, when the window
     /// is drawn as without one (or no more).
     pub fn pose(&self, now: Duration) -> Option<Pose> {
         let run = now.saturating_sub(self.start);
-        let whole = self.kind.duration();
-        (run < whole).then(|| self.from.towards(self.kind.end(), eased(run.as_secs_f64() / whole.as_secs_f64())))
+        (run < self.lasts).then(|| self.from.towards(self.to, eased(run.as_secs_f64() / self.lasts.as_secs_f64())))
     }
 }
 
@@ -249,6 +273,35 @@ mod tests {
         let back = Effect::reopen(ms(40), half);
         assert_eq!(back.pose(ms(40)), Some(half));
         assert!(back.pose(ms(60)).unwrap().opacity() > half.opacity());
+    }
+
+    /// A minimized window's picture shrinks and fades into its home and
+    /// grows out of it again; a maximized one's rectangle goes from the old
+    /// to the new, opaque all the way.
+    #[test]
+    fn a_window_goes_to_its_home_and_to_its_new_size() {
+        let home = Rect::at(700, 0, 90, 28);
+        let away = Effect::minimize(ms(0), Pose::WHOLE, FRAME, home);
+        assert_eq!(away.pose(ms(0)), Some(Pose::WHOLE));
+        // An eighth of the way is left at half the time.
+        let half = away.pose(ms(100)).unwrap();
+        assert_eq!((half.rect(FRAME), half.opacity()), (Rect::new(625, 6, 764, 56), 32));
+        let last = away.pose(Duration::from_micros(199_999)).unwrap();
+        assert_eq!((last.rect(FRAME), last.opacity()), (home, 0));
+        assert_eq!(away.pose(ms(200)), None);
+        let back = Effect::restore(ms(0), Pose::unseen_at(home, FRAME));
+        let first = back.pose(ms(0)).unwrap();
+        assert_eq!((first.rect(FRAME), first.opacity()), (home, 0));
+        let max = Rect::new(-2, -2, 1026, 770);
+        let morph = Effect::morph(ms(0), Pose::WHOLE.carried(FRAME, max));
+        let first = morph.pose(ms(0)).unwrap();
+        assert_eq!((first.rect(max), first.opacity()), (FRAME, OPAQUE));
+        let half = morph.pose(ms(90)).unwrap();
+        assert_eq!((half.rect(max), half.opacity()), (Rect::new(11, 5, 970, 705), OPAQUE));
+        assert_eq!(morph.pose(ms(180)), None);
+        assert_eq!(half.carried(max, max), half, "the same place: the same pose");
+        // Of no window, and as far off as a rectangle goes: no panic.
+        Pose::unseen_at(Rect::new(i32::MIN / 2, 0, i32::MAX / 2, 1), Rect::EMPTY).rect(Rect::new(-9, -9, 1 << 24, 1 << 24));
     }
 
     /// The end pose is the window's own rectangle, opaque.

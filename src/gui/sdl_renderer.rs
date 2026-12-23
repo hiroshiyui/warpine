@@ -26,6 +26,7 @@ use crate::loader::constants::{
     MIA_CHECKED, MIA_DISABLED, MIS_SEPARATOR, MIS_SYSCOMMAND, MIS_HELP, SC_MOVE, SC_SIZE, WM_COMMAND, WM_HELP};
 #[cfg(test)]
 use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
+use super::window_effects::{Fate, State};
 use super::frame_track::{KeyTrack, TrackKey, TrackOutcome};
 use super::system_menu::{can_track, frame_system_menu_items, menu_popup_items};
 use crate::loader::pm_minmax::WinRect;
@@ -1330,6 +1331,13 @@ struct Snap {
     shadow: bool,
     /// Whether it may be animated (ADR-0216).
     animated: bool,
+}
+
+impl Snap {
+    /// How large the effects see it.
+    fn shown_as(&self) -> State {
+        if self.state & WS_MINIMIZED != 0 { State::Icon } else if self.state & WS_MAXIMIZED != 0 { State::Maximized } else { State::Normal }
+    }
 }
 
 /// What an open pop-up menu belongs to: where its choice goes.
@@ -2667,6 +2675,8 @@ impl SdlRenderer {
         let mut chrome_changed: HashSet<u32> = HashSet::new();
         let mut cursor_marks: HashMap<u32, CursorMark> = HashMap::new();
         let (active, raised, lowered, desktop, taskbar, taskbar_strip): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>, u32, u32, u32);
+        let mut minimized: HashMap<u32, frame_effects::Before> = HashMap::new();
+        let homes;
         let snaps: Vec<Snap> = {
             let mut wm = shared.window_mgr.lock_or_recover();
             let tracked = self.tracked_frame();
@@ -2714,6 +2724,9 @@ impl SdlRenderer {
                 };
                 popup.set_colors(colors);
             }
+            homes = wm.minimized_homes(dh);
+            wm.keep_minimized = self.effects.is_some();
+            let mut before = std::mem::take(&mut wm.minimized_surfaces);
             let chrome = &mut self.chrome;
             wm.z_order.iter().filter_map(|&hwnd| {
                 let w = wm.get_window(hwnd)?;
@@ -2734,6 +2747,11 @@ impl SdlRenderer {
                 let bar_w = w.cx - 2 * frame_border_px(frame_flags);
                 // Title and menu text follow the frame's queue codepage.
                 let cjk = wm.queue_codepage(hwnd).map_or(CjkRegion::Auto, CjkRegion::from_codepage);
+                // Minimized since the last composite: its picture is made of
+                // what it was (ADR-0216).
+                if state & WS_MINIMIZED != 0 && let Some(surface) = before.remove(&hwnd) && let Some(chrome) = chrome.remove(&hwnd) {
+                    minimized.insert(hwnd, frame_effects::Before { surface, chrome });
+                }
                 let cache = chrome.entry(hwnd).or_insert_with(ChromeCache::new);
                 // The system colours, under the frame's presentation parameters.
                 let colors = title_colors.with_pres(&wm.chrome_pres_colors(hwnd));
@@ -2755,10 +2773,17 @@ impl SdlRenderer {
                             surface, shadow, animated })
             }).collect()
         };
-        // A frame that has gone fades out (ADR-0216), from a picture made
-        // while its chrome is still there.
+        // A frame that has gone fades out, and one minimized goes to its
+        // home (ADR-0216), from a picture made while its chrome is still
+        // there.
         if let Some(e) = &mut self.effects {
-            e.close_gone(&|h| snaps.iter().any(|s| s.hwnd == h), &self.chrome, f64::from(super::scale::active_dp()));
+            let fate = |h| match snaps.iter().find(|s| s.hwnd == h) {
+                None => Fate::Gone,
+                Some(s) if s.shown_as() == State::Icon =>
+                    Fate::Icon(homes.of(h, (dw, dh)).unwrap_or(Rect::at(s.x, dh - s.y - s.cy, s.cx, s.cy))),
+                Some(_) => Fate::Shown,
+            };
+            e.leave(&fate, &minimized, &self.chrome, f64::from(super::scale::active_dp()));
         }
         self.chrome.retain(|h, _| snaps.iter().any(|s| s.hwnd == *h));
         for c in self.chrome.values_mut() {
@@ -2770,8 +2795,8 @@ impl SdlRenderer {
             Some(e) => {
                 e.update(placements.iter().zip(&snaps).map(|(p, s)| frame_effects::Shown {
                     placement: p.clone(), surface: s.surface.clone(), shadow: s.shadow, animated: s.animated,
-                    cursor: cursor_marks.get(&p.hwnd).copied(),
-                }).collect(), (dw, dh))
+                    state: s.shown_as(), cursor: cursor_marks.get(&p.hwnd).copied(),
+                }).collect(), (dw, dh), &homes)
             }
             None => HashMap::new(),
         };
@@ -2808,7 +2833,7 @@ impl SdlRenderer {
 
         let frames = placements.iter().zip(&snaps).map(|(p, s)| SceneFrame {
             placement: p, surface: &s.surface, chrome: &self.chrome[&p.hwnd],
-            cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow, animated: s.animated,
+            cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow, animated: s.animated, state: s.shown_as(),
             pose: poses.get(&p.hwnd).copied(),
         }).collect();
         let dp = f64::from(super::scale::active_dp());
@@ -5867,7 +5892,7 @@ mod compositor_tests {
                     draw_placed_frame_at_scale(&mut plain, w, dp, (0, 0), &p, &mut fb, &chrome, None, clip, false);
                 }
                 let surface: SharedSurface = Arc::new(std::sync::Mutex::new(fb));
-                let picture = compositor::SceneFrame { placement: &p, surface: &surface, chrome: &chrome, cursor: None, shadow: false, animated: true, pose: None }
+                let picture = compositor::SceneFrame { placement: &p, surface: &surface, chrome: &chrome, cursor: None, shadow: false, animated: true, state: State::Normal, pose: None }
                     .picture(dp);
                 compositor::Posed { picture: &picture, frame: p.frame, pose: Pose::WHOLE, shadow: false }.draw(&mut posed, w, dp, clip);
                 assert!(plain == posed, "at {x}, scale {dp}");

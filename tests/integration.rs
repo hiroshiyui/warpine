@@ -6524,43 +6524,82 @@ const EFFECT_SHOTS: &str = "1300 effects 30\n1400 dump {dump0}\n1450 effects 100
     2200 dump {dump1}\n2250 effects 1000\n2300 key esc\n2900 effects 40\n3000 dump {dump2}\n\
     3050 effects 110\n3150 dump {dump3}\n3200 quit\n";
 
-/// The pictures of [`EFFECT_SHOTS`] on the compositor `env` names, with
-/// the effects `on` or `off`.
-fn effect_shots(env: &[(&str, &str)], scale: &str, effects: &str) -> Vec<Vec<u8>> {
+/// The steps of a window maximized, made its own size again, minimized into
+/// its icon and restored from it, a picture in each effect, then one at
+/// rest.
+const SIZE_EFFECT_SHOTS: &str = "1400 effects 1000\n1700 key alt+f10\n2400 effects 40\n2500 dump {dump0}\n2600 effects 1000\n\
+    2900 key alt+f5\n3600 effects 40\n3700 dump {dump1}\n3800 effects 1000\n\
+    4100 key alt+f9\n4800 effects 40\n4900 dump {dump2}\n5000 effects 1000\n\
+    5300 dblclick 80 752\n6000 effects 40\n6100 dump {dump3}\n6200 effects 1000\n6500 dump {dump4}\n6600 quit\n";
+
+/// A session under a stepped clock: its sample, steps, number of pictures,
+/// the last one at rest, and the whole scales it is compared at. (Not the
+/// maximized window at scale 2: a debug build's CPU path takes longer to
+/// draw one than the script waits on a busy machine.)
+type EffectSession = (&'static str, &'static str, usize, &'static [&'static str]);
+const EFFECT_SESSIONS: [EffectSession; 2] = [("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &["1", "2"]),
+                                             ("samples/pm_minmax_test/pm_minmax_test.exe", SIZE_EFFECT_SHOTS, 5, &["1"])];
+
+/// The pictures of `session` on the compositor `env` names, with the
+/// effects `on` or `off`.
+fn effect_shots((sample, steps, count, _): EffectSession, env: &[(&str, &str)], scale: &str, effects: &str) -> Vec<Vec<u8>> {
     let mut env = env.to_vec();
     env.extend([("WARPINE_SCALE", scale), ("WARPINE_ANIMATIONS", effects)]);
-    run_gui_sample_dumps_env("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &env)
-        .into_iter().map(|d| d.2).collect()
+    run_gui_sample_dumps_env(sample, steps, count, &env).into_iter().map(|d| d.2).collect()
 }
 
 /// A texture path's picture of an effect is the software compositor's, up
 /// to the renderer's rounding. SDL's software renderer, which the tests
 /// run on, scales with coarse weights: a few values in a thousand are two
-/// or three levels off, all others at most one.
+/// or three levels off, some at the sharp edges of a stretched picture up
+/// to five, all others at most one.
 fn assert_same_effect(textures: &[u8], cpu: &[u8], what: &str) {
     assert_eq!(textures.len(), cpu.len());
     let apart = |levels: u8| textures.iter().zip(cpu).filter(|(a, b)| a.abs_diff(**b) > levels).count();
-    assert_eq!(apart(3), 0, "{what}: more than three levels apart");
+    assert_eq!(apart(5), 0, "{what}: more than five levels apart");
     assert!(apart(1) * 200 < cpu.len(), "{what}: {} of {} values more than one level apart", apart(1), cpu.len());
 }
 
 /// The compositor `env` names draws the effects as the software compositor
 /// in-process does, by `same`, and what is at rest as without them.
 fn check_effects_against_software(env: &[(&str, &str)], same: fn(&[u8], &[u8], &str)) {
-    if !can_run("samples/pm_dialog_test/pm_dialog_test.exe") { return; }
-    for scale in ["1", "2"] {
-        let (cpu, on, off) = (effect_shots(EFFECTS_ON, scale, "on"), effect_shots(env, scale, "on"), effect_shots(env, scale, "off"));
-        for i in 0..3 {
-            let what = format!("picture {i} at scale {scale}");
+    // The sessions side by side: each waits for its script most of the time.
+    std::thread::scope(|threads| {
+        for session in EFFECT_SESSIONS.into_iter().filter(|s| can_run(s.0)) {
+            threads.spawn(move || check_effect_session(session, env, same));
+        }
+    });
+}
+
+fn check_effect_session(session: EffectSession, env: &[(&str, &str)], same: fn(&[u8], &[u8], &str)) {
+    let (sample, _, count, scales) = session;
+    let rest = count - 1;
+    for &scale in scales {
+        let (cpu, on, off) = (effect_shots(session, EFFECTS_ON, scale, "on"), effect_shots(session, env, scale, "on"),
+                              effect_shots(session, env, scale, "off"));
+        for i in 0..rest {
+            let what = format!("{sample}: picture {i} at scale {scale}");
             assert!(on[i] != off[i], "{what}: in no effect");
             same(&on[i], &cpu[i], &what);
         }
-        assert!(on[3] == off[3], "at rest, at scale {scale}");
+        assert!(on[rest] == off[rest], "{sample}: at rest, at scale {scale}");
     }
     // At a fractional scale the paths differ by their grids: seen in the
     // effects, and nothing of them stays.
-    let (on, off) = (effect_shots(env, "1.5", "on"), effect_shots(env, "1.5", "off"));
-    assert!((0..3).all(|i| on[i] != off[i]) && on[3] == off[3], "at scale 1.5");
+    let (on, off) = (effect_shots(session, env, "1.5", "on"), effect_shots(session, env, "1.5", "off"));
+    assert!((0..rest).all(|i| on[i] != off[i]) && on[rest] == off[rest], "{sample}: at scale 1.5");
+}
+
+/// A window maximized, made its own size again, minimized into its icon
+/// and restored from it, in the middle of each effect (ADR-0216, stage 3).
+#[test]
+fn gui_a_window_grows_shrinks_and_comes_back() {
+    let session = EFFECT_SESSIONS[1];
+    if !can_run(session.0) { return; }
+    let shots = run_gui_sample_dumps_env(session.0, session.1, session.2, EFFECTS_ON);
+    for ((w, h, rgb), name) in shots.iter().zip(["maximize", "unmaximize", "minimize", "restore"]) {
+        assert_matches_golden(&format!("effect_{name}"), *w, *h, rgb, true);
+    }
 }
 
 /// The layered compositor draws the effects from its textures (ADR-0216,

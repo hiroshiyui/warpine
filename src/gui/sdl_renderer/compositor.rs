@@ -36,7 +36,7 @@ use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
 use crate::gui::effects::{self, Picture, Pose};
-use crate::gui::window_effects::posed_extent;
+use crate::gui::window_effects::{posed_extent, State};
 use super::{ChromeCache, FramePlacement, desktop_bg, draw_placed_frame};
 
 mod remote;
@@ -71,6 +71,8 @@ pub(super) struct SceneFrame<'a> {
     /// Whether the desktop server may animate it as it opens and closes
     /// (ADR-0216); an in-process desktop decides by `pose`.
     pub animated: bool,
+    /// Whether it is maximized or an icon, for the server's effects.
+    pub state: State,
     /// How it is drawn in a window effect (ADR-0216); `None` outside one.
     /// Only for a compositor that `draws_effects`.
     pub pose: Option<Pose>,

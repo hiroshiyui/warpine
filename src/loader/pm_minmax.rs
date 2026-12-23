@@ -299,6 +299,11 @@ impl WindowManager {
         w.style = (w.style & !(WS_MINIMIZED | WS_MAXIMIZED)) | state_style(op);
         (w.x, w.y, w.cx, w.cy) = (target.x, target.y, target.cx, target.cy);
         let surface = self.layout_frame(frame);
+        if op == SWP_MINIMIZE && self.keep_minimized && self.get_window(frame).is_some_and(|w| w.visible)
+            && let Some(s) = self.surfaces.get(&frame) {
+            let whole = s.lock_or_recover().clone();
+            self.minimized_surfaces.insert(frame, std::sync::Arc::new(std::sync::Mutex::new(whole)));
+        }
         self.resize_surface(frame, surface.0, surface.1);
         // The client's size: the surface less any frame scroll bars.
         let new = self.get_window(client).map_or(surface, |w| (w.cx, w.cy));
@@ -449,6 +454,15 @@ impl WindowManager {
             Some((x, y, w, h)) => (x, dh - y - h as i32, w as i32, h as i32),
             None => (0, 0, dw, dh),
         }
+    }
+
+    /// Where minimized windows' pictures go to and come from (ADR-0216): the
+    /// Task Bar's window, from the top left of a desktop `dh` pels high.
+    pub fn minimized_homes(&self, dh: i32) -> crate::gui::window_effects::Homes {
+        use crate::gui::damage::Rect;
+        let shown = self.get_window(self.taskbar_frame).filter(|w| self.taskbar_frame != 0 && w.visible);
+        let bar = shown.map_or(Rect::EMPTY, |w| Rect::at(w.x, dh - w.y - w.cy, w.cx, w.cy));
+        crate::gui::window_effects::Homes { bar }
     }
 
     /// The window a frame's messages are delivered to: a standard frame's

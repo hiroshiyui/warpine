@@ -20,9 +20,10 @@ use log::warn;
 
 use crate::desktop::client::DesktopLink;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
-use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, EFFECT_NONE, EFFECT_ZOOM, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
+use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_NONE, EFFECT_ZOOM, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
 use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
+use crate::gui::window_effects::State;
 use crate::loader::MutexExt;
 
 use super::{copy_rect, cursor_clip, painted_parts, partial_upload, Scene, SceneFrame};
@@ -250,7 +251,12 @@ impl RemoteDesktop {
         items.push(Item { frame: p.hwnd, pixmap: layer.pixmap.id, x: p.frame.x0, y: p.frame.y0,
                           parts: layer.parts.iter().map(|r| area(*r)).collect(),
                           shadow: if f.shadow { SHADOW_WHOLE } else { SHADOW_NONE },
-                          effect: if f.animated { EFFECT_ZOOM } else { EFFECT_NONE } });
+                          effect: match f.state {
+                              State::Icon => EFFECT_ICON,
+                              _ if !f.animated => EFFECT_NONE,
+                              State::Maximized => EFFECT_MAXIMIZED,
+                              State::Normal => EFFECT_ZOOM,
+                          } });
 
         // The open pull-down and its cascade follow the chrome.
         let menu = f.chrome.menu.as_ref();

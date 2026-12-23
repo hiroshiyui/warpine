@@ -2,20 +2,21 @@
 
 //! The desktop server's side of the window effects (ADR-0216): the
 //! programs' frames as `gui::window_effects` sees them, and the pixmap of
-//! one that has gone, kept until its effect ends. The programs send
-//! nothing for an effect but that a frame may have one: a frame that is
-//! not in the draw list any more, its program gone or not, fades out.
+//! one that has gone or was minimized, kept until its effect ends. The
+//! programs send nothing for an effect but that a frame may have one, and
+//! whether it is maximized or an icon: a frame that is not in the draw list
+//! any more, its program gone or not, fades out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::desktop::model::ClientId;
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::proto::{Area, Item, EFFECT_ZOOM, SHADOW_NONE, SHADOW_WHOLE};
+use crate::desktop::proto::{Area, Item, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_ZOOM, SHADOW_NONE, SHADOW_WHOLE};
 use crate::gui::damage::Rect;
 use crate::gui::effects::Pose;
 use crate::gui::sdl_renderer::compositor::{pixmap_pels, Placed, CLOSED_SLOT};
-use crate::gui::window_effects::{Window, WindowEffects};
+use crate::gui::window_effects::{Fate, Homes, State, Window, WindowEffects};
 
 /// A closed frame's picture: its pixmap, held here alone once the program
 /// dropped it, and the one part of it that is painted: all.
@@ -48,10 +49,15 @@ fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Opti
         }
         let whole = pixmap(*slot, it.pixmap).filter(|p| {
             let (w, h) = pixmap_pels(p);
-            it.effect == EFFECT_ZOOM && it.parts == [Area::new(0, 0, w, h)]
+            matches!(it.effect, EFFECT_ZOOM | EFFECT_MAXIMIZED) && it.parts == [Area::new(0, 0, w, h)]
         });
         let frame = it.parts.first().map_or(Rect::EMPTY, |a| Rect::at(a.x, a.y, a.w, a.h).offset(it.x, it.y));
-        let mut w = Window { hwnd: it.frame, frame, shadow: it.shadow == SHADOW_WHOLE, animated: false };
+        let state = match it.effect {
+            EFFECT_ICON => State::Icon,
+            EFFECT_MAXIMIZED => State::Maximized,
+            _ => State::Normal,
+        };
+        let mut w = Window { hwnd: it.frame, frame, shadow: it.shadow == SHADOW_WHOLE, state, animated: false };
         if let Some(p) = whole.filter(|_| w.fits(desktop)) {
             w.animated = true;
             pixmaps.insert(it.frame, p);
@@ -77,31 +83,36 @@ impl ServerEffects {
     pub fn settle(&mut self, hwnd: u32) { self.windows.settle(hwnd); }
 
     /// A composite of `list` (back to front) on a desktop of size `desktop`
-    /// is to be made, the clients' pixmaps by `pixmap`; the areas the
-    /// effects change.
+    /// is to be made, the clients' pixmaps by `pixmap`, minimized frames
+    /// going to and coming from `homes`; the areas the effects change.
     pub fn update(&mut self, list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>,
-                  desktop: (i32, i32)) -> Vec<Rect> {
+                  desktop: (i32, i32), homes: &Homes) -> Vec<Rect> {
         let (windows, pixmaps) = windows_of(list, pixmap, desktop);
         self.order = windows.iter().map(|w| w.hwnd).collect();
-        let shown: HashSet<u32> = self.order.iter().copied().collect();
+        let shown: HashMap<u32, &Window> = windows.iter().map(|w| (w.hwnd, w)).collect();
+        let fate = |h| match shown.get(&h) {
+            None => Fate::Gone,
+            Some(w) if w.state == State::Icon => Fate::Icon(homes.of(h, desktop).unwrap_or(w.frame)),
+            Some(_) => Fate::Shown,
+        };
         let before = &self.pixmaps;
-        self.windows.close_gone(&|h| shown.contains(&h), &mut |h| {
+        self.windows.leave(&fate, &mut |h| {
             let pixmap = before.get(&h)?.clone();
             let (w, h) = pixmap_pels(&pixmap);
             Some(Kept { pixmap, part: [Area::new(0, 0, w, h)] })
         });
         let extents: Vec<(u32, Rect)> = windows.iter()
             .map(|w| (w.hwnd, if w.shadow { crate::gui::shadow::grown(w.frame) } else { w.frame })).collect();
-        self.poses = self.windows.update(windows, desktop);
+        self.poses = self.windows.update(windows, desktop, homes);
         self.pixmaps = pixmaps;
         let mut damage = self.windows.take_damage();
-        // An opening frame stays within its own extent.
+        // One whose effect is over is drawn whole once more.
         damage.extend(extents.into_iter().filter(|(h, _)| self.windows.moved(*h)).map(|(_, r)| r));
         damage
     }
 
     /// Put the effects into `items`, the draw list last given to
-    /// [`Self::update`] with its pixmaps: the poses of the frames opening,
+    /// [`Self::update`] with its pixmaps: the poses of the frames in one,
     /// and the closed frames in their places.
     pub fn place<'a>(&'a self, items: Vec<Placed<'a>>) -> Vec<Placed<'a>> {
         let closing = self.windows.closing(&self.order);
@@ -133,7 +144,7 @@ impl ServerEffects {
 mod tests {
     use super::*;
     use crate::desktop::proto::{EFFECT_NONE, SHADOW_MENU};
-    use crate::gui::effects::{CLOSE, OPEN};
+    use crate::gui::effects::{CLOSE, MINIMIZE, MORPH, OPEN};
     use std::time::Duration;
 
     const DESKTOP: (i32, i32) = (640, 480);
@@ -151,12 +162,13 @@ mod tests {
     struct Desk {
         effects: ServerEffects,
         held: HashMap<u32, Arc<SharedPixmap>>,
+        homes: Homes,
     }
 
     impl Desk {
         fn new() -> Desk {
             let held = (1..=9).map(|id| (id, Arc::new(SharedPixmap::create(100, 100).unwrap()))).collect();
-            Desk { effects: ServerEffects::new(true), held }
+            Desk { effects: ServerEffects::new(true), held, homes: Homes::default() }
         }
 
         /// A composite of `items`: the areas the effects change, and what
@@ -164,7 +176,7 @@ mod tests {
         fn composite(&mut self, items: &[Item]) -> (Vec<Rect>, Vec<Drawn>) {
             let list: Vec<(ClientId, &Item)> = items.iter().map(|it| (0, it)).collect();
             let held = &self.held;
-            let damage = self.effects.update(&list, &|_, id| held.get(&id).cloned(), DESKTOP);
+            let damage = self.effects.update(&list, &|_, id| held.get(&id).cloned(), DESKTOP, &self.homes);
             let placed = items.iter().filter_map(|it| Some(Placed {
                 key: (0, it.pixmap), pixmap: held.get(&it.pixmap)?, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow,
                 frame: it.frame, pose: None,
@@ -210,6 +222,52 @@ mod tests {
         assert!(pixmap.upgrade().is_none() && top.upgrade().is_none(), "let go");
         d.effects.step(CLOSE);
         assert!(!d.effects.due());
+    }
+
+    /// A frame minimized leaves the picture it had, which shrinks into the
+    /// Task Bar above its icon, and is let go; restored, the frame grows
+    /// out of there; maximized, it comes from its old rectangle. All that
+    /// it paints on its way is drawn again.
+    #[test]
+    fn a_frame_goes_to_the_task_bar_and_comes_back() {
+        let mut d = Desk::new();
+        d.homes = Homes { bar: Rect::at(0, 0, 640, 28) };
+        let home = Rect::at(306, 0, 28, 28);
+        let whole = item(1, 200);
+        let icon = Item { pixmap: 2, x: 4, y: 420, parts: vec![Area::new(0, 0, 96, 57)], shadow: SHADOW_NONE, effect: EFFECT_ICON, ..whole.clone() };
+        d.held.insert(2, Arc::new(SharedPixmap::create(96, 57).unwrap()));
+        d.composite(std::slice::from_ref(&whole));
+        d.effects.step(OPEN);
+        d.composite(std::slice::from_ref(&whole));
+        let pixmap = Arc::downgrade(&d.held.remove(&1).unwrap());
+        assert_eq!(d.composite(std::slice::from_ref(&icon)).1, [(CLOSED_SLOT, 200, Some(255)), (0, 4, None)]);
+        d.effects.step(MINIMIZE - Duration::from_micros(1));
+        let (damage, drawn) = d.composite(std::slice::from_ref(&icon));
+        assert_eq!(drawn, [(CLOSED_SLOT, 200, Some(0)), (0, 4, None)]);
+        assert!(damage.contains(&crate::gui::shadow::grown(home)), "at the Task Bar: {damage:?}");
+        d.effects.step(MINIMIZE);
+        assert_eq!(d.composite(std::slice::from_ref(&icon)).1, [(0, 4, None)]);
+        assert!(pixmap.upgrade().is_none(), "let go");
+        // Restored, from the same place.
+        d.held.insert(1, Arc::new(SharedPixmap::create(100, 100).unwrap()));
+        let (damage, drawn) = d.composite(std::slice::from_ref(&whole));
+        assert_eq!(drawn, [(0, 200, Some(0))]);
+        assert!(damage.contains(&crate::gui::shadow::grown(home)));
+        d.effects.step(MINIMIZE);
+        assert_eq!(d.composite(std::slice::from_ref(&whole)).1, [(0, 200, None)]);
+        // Maximized: opaque all the way, first where it was.
+        let max = Item { pixmap: 3, x: 0, y: 28, parts: vec![Area::new(0, 0, 640, 452)], effect: EFFECT_MAXIMIZED, ..whole.clone() };
+        d.held.insert(3, Arc::new(SharedPixmap::create(640, 452).unwrap()));
+        let (damage, drawn) = d.composite(std::slice::from_ref(&max));
+        assert_eq!(drawn, [(0, 0, Some(255))]);
+        assert!(damage.contains(&crate::gui::shadow::grown(Rect::at(200, 200, 100, 100))));
+        d.effects.step(MORPH);
+        assert_eq!(d.composite(&[max]).1, [(0, 0, None)]);
+        // A new server is told of it as it is: no way to show from nowhere.
+        let mut d = Desk::new();
+        d.effects.settle(1);
+        let max = Item { effect: EFFECT_MAXIMIZED, ..whole };
+        assert_eq!(d.composite(&[max]).1, [(0, 200, None)]);
     }
 
     /// The last program of the session gone with its frames: they fade out

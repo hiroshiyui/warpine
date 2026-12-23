@@ -102,7 +102,7 @@ pub const MAX_DAMAGE_RECTS: usize = 8;
 /// Rectangles are clipped to the desktop; overlapping or touching ones are
 /// merged, and past [`MAX_DAMAGE_RECTS`] everything collapses into one
 /// bounding box.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Damage {
     bounds: Rect,
     rects: Vec<Rect>,
