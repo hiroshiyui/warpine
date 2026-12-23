@@ -57,6 +57,8 @@ pub(in crate::gui::sdl_renderer) struct RemoteDesktop {
     dp: f64,
     size: (u32, u32),
     next_id: u32,
+    /// The server the pictures were sent to (`DesktopLink::generation`).
+    generation: u32,
     frames: HashMap<u32, FrameLayer>,
     overlay: Option<(Shared, u64)>,
     scratch: Vec<u32>,
@@ -71,8 +73,22 @@ impl RemoteDesktop {
     pub fn new(link: Arc<DesktopLink>) -> RemoteDesktop {
         let size = link.size;
         let dp = f64::from(link.scale.dp);
-        RemoteDesktop { link, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(),
+        let generation = link.generation();
+        RemoteDesktop { link, generation, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(),
                         last: None, clipboard: String::new() }
+    }
+
+    /// Whether the link is with another server than the pictures: then
+    /// they are forgotten, and the next `compose` sends all of them
+    /// (ADR-0224).
+    pub fn on_a_new_server(&mut self) -> bool {
+        let now = self.link.generation();
+        if now == self.generation { return false; }
+        self.generation = now;
+        self.frames.clear();
+        self.overlay = None;
+        self.last = None;
+        true
     }
 
     pub fn link(&self) -> &Arc<DesktopLink> { &self.link }
@@ -89,12 +105,12 @@ impl RemoteDesktop {
             .map_err(|e| warn!("[GUI] no {hw}x{hh} shared pixmap: {e}")).ok()?;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.link.send(&ClientMsg::NewPixmap { id, width: hw as u32, height: hh as u32 }, pix.fd());
+        self.link.send_to(self.generation, &ClientMsg::NewPixmap { id, width: hw as u32, height: hh as u32 }, pix.fd());
         Some(Shared { id, pix })
     }
 
     fn drop_pixmap(&self, s: Shared) {
-        self.link.send(&ClientMsg::DropPixmap { id: s.id }, None);
+        self.link.send_to(self.generation, &ClientMsg::DropPixmap { id: s.id }, None);
     }
 
     /// Bring the pictures up to date with `scene` and tell the server.
@@ -126,7 +142,7 @@ impl RemoteDesktop {
         let unchanged = update.damage.is_empty() && update.raised.is_empty() && update.lowered.is_empty()
             && self.last.as_ref().is_some_and(|l| *l == update);
         if !unchanged {
-            self.link.send(&ClientMsg::Update(update.clone()), None);
+            self.link.send_to(self.generation, &ClientMsg::Update(update.clone()), None);
             self.last = Some(Update { damage: Vec::new(), raised: Vec::new(), lowered: Vec::new(), ..update });
         }
     }

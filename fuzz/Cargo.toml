@@ -324,6 +324,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "desktop_state"
+path = "fuzz_targets/desktop_state.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "gpi_region"
 path = "fuzz_targets/gpi_region.rs"
 test = false

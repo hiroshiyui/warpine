@@ -104,6 +104,9 @@ pub struct DesktopModel {
     /// Frames a client raised in a `Report` before any update showed them
     /// (ADR-0108): they hold their place in the stack until they are drawn.
     announced: std::collections::HashSet<(ClientId, u32)>,
+    /// Clients of the server before this one that have not shown their
+    /// frames yet (ADR-0224): the places they hold are the record's.
+    returning: std::collections::HashSet<ClientId>,
     /// Client holding the pointer: buttons held, or a capture.
     held_by: Option<ClientId>,
     buttons: u32,
@@ -160,6 +163,23 @@ impl DesktopModel {
         DesktopModel::default()
     }
 
+    /// Take the stacking (`frames`, bottom first) and the active frame from
+    /// a server that died (ADR-0224): each frame holds its place until its
+    /// client shows what it has now.
+    pub fn restore(&mut self, frames: &[u32], active: u32) {
+        use crate::loader::pm_types::handle_slot;
+        for &frame in frames {
+            let Some(client) = handle_slot(frame) else { continue };
+            self.stack.push(Stacked { client, frame });
+            self.announced.insert((client, frame));
+            self.returning.insert(client);
+        }
+        if let Some(c) = handle_slot(active) {
+            self.active = Some((c, active));
+            self.last_active = Some(c);
+        }
+    }
+
     /// The pictures to draw, back to front, with their clients: each
     /// frame's items in its client's order, then the pop-up menu.
     pub fn draw_list(&self) -> Vec<(ClientId, &Item)> {
@@ -203,6 +223,7 @@ impl DesktopModel {
         // Frames gone; new frames on top. A frame a report announced keeps
         // the place it took then, drawn or not yet.
         for &f in &order { self.announced.remove(&(c, f)); }
+        if self.returning.remove(&c) { self.announced.retain(|&(ac, _)| ac != c); }
         let announced = &self.announced;
         self.stack.retain(|s| s.client != c || order.contains(&s.frame) || announced.contains(&(c, s.frame)));
         for &f in &order {
@@ -379,7 +400,10 @@ impl DesktopModel {
         if self.reported.get(&c).is_some_and(|prev| !active.is_newer_than(prev)) {
             return fx;
         }
-        self.reported.insert(c, active);
+        let first = self.reported.insert(c, active).is_none();
+        // Active with the server before this one already (ADR-0224): no
+        // change, so its place in the stack stays too.
+        if first && active.frame != 0 && self.active == Some((c, active.frame)) { return fx; }
         // The first report of an active frame uses up the start's grant.
         let starting = active.frame != 0 && self.starting.remove(&c)
             .is_some_and(|until| std::time::Instant::now() < until);
@@ -437,6 +461,7 @@ impl DesktopModel {
         if self.held_by == Some(c) { self.held_by = None; self.buttons = 0; }
         if self.capture == Some(c) { self.capture = None; }
         self.confined.remove(&c);
+        self.returning.remove(&c);
         self.asked.remove(&c);
         self.starting.remove(&c);
         if self.input_owner == Some(c) { self.input_owner = None; }
@@ -713,6 +738,37 @@ mod tests {
     const A1: u32 = 1 << 20 | 1;
     const A2: u32 = 1 << 20 | 2;
     const B1: u32 = 2 << 20 | 1;
+
+    /// The frames of a server that died take their places again whichever
+    /// client comes back first, and the active one stays active (ADR-0224).
+    #[test]
+    fn a_restored_stack_holds_each_frames_place() {
+        // As the server knows a frame's client (`handle_slot`).
+        let slot = |c: ClientId| move |f: u32| f >> 20 == c + 1;
+        let mut m = DesktopModel::new();
+        m.confine(0);
+        m.restore(&[A1, B1, A2], A2);
+        assert_eq!((order(&m), m.active()), (vec![], Some((0, A2))), "nothing drawn yet");
+        m.update(1, &upd_n(act(0, 40), &[], vec![item(B1, 20)]), slot(1));
+        assert_eq!(m.active(), Some((0, A2)));
+        // A2 went while no server ran; the package's active frame counts.
+        let u = upd_n(act(A1, 7), &[], vec![item(A1, 0)]);
+        m.update(0, &u, slot(0));
+        assert_eq!((order(&m), m.stacking().len(), m.active()), (vec![B1, A1], 2, Some((0, A1))), "newly active: on top");
+        let mut m = DesktopModel::new();
+        m.restore(&[A1, B1, A2], A2);
+        m.update(0, &upd(A2, &[], vec![item(A1, 0), item(A2, 0)]), slot(0));
+        m.update(1, &upd_n(act(0, 1), &[], vec![item(B1, 0)]), slot(1));
+        assert_eq!(order(&m), vec![A1, B1, A2]);
+        // Active, but not on top: it does not jump up as its client returns.
+        let mut m = DesktopModel::new();
+        m.restore(&[A1, B1], A1);
+        m.update(1, &upd_n(act(0, 1), &[], vec![item(B1, 0)]), slot(1));
+        m.update(0, &upd(A1, &[], vec![item(A1, 0)]), slot(0));
+        assert_eq!((order(&m), m.active()), (vec![A1, B1], Some((0, A1))));
+        m.remove_client(0);
+        assert_eq!(m.stacking(), vec![B1]);
+    }
 
     #[test]
     fn frames_of_clients_interleave_and_raised_frames_go_on_top() {

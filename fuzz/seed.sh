@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -163,6 +163,8 @@ printf '10.Helv.Underscore\0' > corpus/pm_records/font
 # A session-restore record (ADR-0199).
 printf 'PROGRAM=C:\\APPS\\EDIT.EXE\nPARAMETERS=notes.txt\nSTARTUPDIR=C:\\WORK\nPOS=40,50,400,300,2\n\0' > corpus/pm_records/session
 printf '3;0,10,20,300,200;Title' > corpus/pm_records/start
+# desktop_state seed: the record of state.rs's test, every table filled.
+base64 -d <<< 'AVdEUwIAAACIEwAAAAAAACgjAAAAAAAAoA8AAAAAAADcBQAA6AMAAFEAAAABAAAAAAEAAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAACQAAAAoAAAALAAAADAAAAA0AAAAOAAAADwAAABAAAAARAAAAEgAAABMAAAAUAAAAFQAAABYAAAAXAAAAGAAAABkAAAAaAAAAGwAAABwAAAAdAAAAHgAAAB8AAAAgAAAAIQAAACIAAAAjAAAAJAAAACUAAAAmAAAAJwAAACgAAAAHAAAAAgAAAAMAAAAAAAAAZAAAAE0AAAAAAAAAAAEEAAAAAAAAAAEAAAAAAAAAAwAAAGUAAABOAAAAAAAAAAEBBAAAAAAAAAAJAAAAAAAAAAUAAABmAAAATwAAAAAAAAABAAMAAAAAEEAAABAQAAUQEAAFEBAACQABAAEAAAAAAAAAAQEAAQAAEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYAAADml6XmnKwCAAAAAMAAAAIAAAADAAAAT25lBcAAAAEAAAADAAAAVHdvCQAAAAEAAAAEAAAAAQAAAAoAAABEUk1fT0JKRUNUAgAAAAEEAAAAAAAAAAkAAAAAAAAAAAXAAAABAAAAAAUAAAABBAAAAAEAAAA=' > corpus/desktop_state/seed
 # session_records seeds: a queue request and a thread record.
 printf '\001\001\000\000\000\004\000\000\000\000\000\000\000\001\000\000\000\011\000\\QUEUES\\A' > corpus/session_records/queue
 printf '42 1234 3 7\n' > corpus/session_records/thread

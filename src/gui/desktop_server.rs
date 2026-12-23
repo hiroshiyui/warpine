@@ -61,7 +61,7 @@
 //! `desktop::shutdown`), when no client connects within
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::cell::RefCell;
@@ -73,14 +73,16 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use sdl3::event::{Event, WindowEvent};
 
-use crate::desktop::calls::{server_answer, CallRouter, Refusal, Route};
+use crate::desktop::calls::{random_start, server_answer, CallRouter, Refusal, Route};
 use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::proto::{Area, ClientMsg, Input, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
+use crate::desktop::state::{Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
+use crate::loader::session_threads::{proc_start_time, Identity};
 use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
@@ -146,11 +148,68 @@ const MAX_MESSAGES_PER_PASS: usize = 512;
 /// desktop is redrawn instead.
 const MAX_PENDING_DAMAGE: usize = 256;
 
+/// How often the server's record may be written (ADR-0224): a change is in
+/// it this soon after, a client's coming or going at once.
+const STATE_PERIOD: Duration = Duration::from_millis(20);
+/// The most of its time a server spends on its record: one part in this.
+const STATE_SHARE: u32 = 20;
+/// A record that took no longer to write is written before a handle is
+/// given out; a larger one keeps to its pace.
+const STATE_QUICK: Duration = Duration::from_millis(1);
+/// How often a server looks whether the programs it waits for still run.
+const RETURNING_PERIOD: Duration = Duration::from_secs(1);
+
+/// The clock of the server's record: milliseconds since 1970, the host's
+/// (one that is set meanwhile only makes a death count or not).
+fn state_clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The slots in use, and those that wait for the programs of a server that
+/// died (ADR-0224).
+#[derive(Debug, Default)]
+struct Slots {
+    used: std::collections::BTreeSet<u32>,
+    returning: HashMap<u32, Known>,
+}
+
+impl Slots {
+    /// The slot of a client that says `Hello`: the lowest free one, or for
+    /// a program that comes back its own, if it is the process that had it.
+    fn give(&mut self, rejoin: Option<u32>, who: Option<Identity>) -> Option<(u32, Option<Known>)> {
+        let known = match rejoin {
+            Some(slot) => {
+                let k = *self.returning.get(&slot)?;
+                if who != Some(Identity { pid: k.pid, start: k.start }) { return None; }
+                self.returning.remove(&slot)
+            }
+            None => None,
+        };
+        let slot = match known {
+            Some(k) => k.slot,
+            None => (0..MAX_HANDLE_SLOTS).find(|s| !self.used.contains(s) && !self.returning.contains_key(s))?,
+        };
+        self.used.insert(slot);
+        Some((slot, known))
+    }
+}
+
+/// Who a client is, as its handshake told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Peer {
+    slot: u32,
+    /// Its mount namespace, when it sent a descriptor of it.
+    namespace: Option<Namespace>,
+    /// Its process.
+    process: Option<Identity>,
+    /// What the record knew of it, when it came back.
+    known: Option<Known>,
+}
+
 /// What the connection threads tell the main thread.
 enum Incoming {
-    /// A client said `Hello`, from mount namespace `namespace` when it sent
-    /// a descriptor of it.
-    Connected { slot: u32, conn: Arc<Conn>, namespace: Option<Namespace> },
+    /// A client said `Hello`.
+    Connected { peer: Peer, conn: Arc<Conn> },
     /// A message; `credit` goes back to the reader once it is handled.
     Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd>, credit: Arc<Credit> },
     /// The reader ended. Its slot is free again only after this, so a new
@@ -287,6 +346,8 @@ struct Client {
     conn: Arc<Conn>,
     /// Its mount namespace, when it sent one.
     namespace: Option<Namespace>,
+    /// Its process, for the record (ADR-0224).
+    process: Option<Identity>,
     /// A package's process (module comment).
     confined: bool,
     pixmaps: HashMap<u32, SharedPixmap>,
@@ -307,8 +368,8 @@ struct Outbox {
 }
 
 impl Client {
-    fn new(conn: Arc<Conn>, namespace: Option<Namespace>, confined: bool) -> Client {
-        Client { conn, namespace, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
+    fn new(conn: Arc<Conn>, peer: Peer, confined: bool) -> Client {
+        Client { conn, namespace: peer.namespace, process: peer.process, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
                  text_kind: Default::default() }
     }
 
@@ -488,6 +549,18 @@ struct Server {
     started: Instant,
     ever_connected: bool,
     last_gone: Option<Instant>,
+    slots: Arc<Mutex<Slots>>,
+    /// When the record is looked at again, and as it was last written
+    /// (`None`: there is none).
+    state_due: Instant,
+    /// How long that took last.
+    state_took: Duration,
+    state: Option<Vec<u8>>,
+    /// The deaths it remembers, and when the GUI script began.
+    deaths: Vec<u64>,
+    script_began: u64,
+    /// When to look again whether the programs waited for still run.
+    returning_due: Instant,
 }
 
 impl Server {
@@ -509,6 +582,11 @@ impl Server {
     }
 
     fn start(dir: &Path) -> std::io::Result<Server> {
+        // A server that died left what its programs need (ADR-0224). This one
+        // is started under the desktop lock, so no other writes it.
+        let clock = state_clock();
+        let left = SessionState::left_in(dir, clock);
+        if left.is_none() { SessionState::remove_from(dir); }
         let listener = Arc::new(Listener::bind(dir)?);
         crate::desktop::shutdown::own_socket(&dir.join(SOCKET_NAME));
         // The end signals are Warpine's (`desktop::shutdown`): SDL's handlers
@@ -531,7 +609,9 @@ impl Server {
         // The session's scales (ADR-0159), from the display the server starts
         // on, fixed before its window is made at that scale.
         let content = video.get_primary_display().and_then(|d| d.get_content_scale()).ok();
-        let scale = crate::gui::scale::SessionScale::from_env(content);
+        // (a dead server's: the programs' pictures are drawn at it).
+        let scale = left.as_ref().and_then(|s| crate::gui::scale::SessionScale::from_milli(s.scale.0, s.scale.1))
+            .unwrap_or_else(|| crate::gui::scale::SessionScale::from_env(content));
         crate::gui::scale::set_active(scale);
         let (dp, sp) = scale.to_milli();
         SCALE_MILLI.store(dp, Ordering::Relaxed);
@@ -557,13 +637,19 @@ impl Server {
         info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let slots = Arc::new(Mutex::new(BTreeSet::new()));
+        let slots = Arc::new(Mutex::new(Slots::default()));
+        if let Some(s) = &left {
+            slots.lock_or_recover().returning = s.clients.iter().map(|k| (k.slot, *k)).collect();
+        }
         // Known before any client is (module comment).
         if own_namespace().is_none() {
             warn!("[desktop] this process's mount namespace cannot be read: packages are known only by `Confine`");
         }
-        spawn_acceptor(listener.clone(), tx.clone(), slots, wake.clone())?;
-        let script = GuiScript::from_env();
+        let mut script = GuiScript::from_env();
+        let script_began = left.as_ref().map_or(0, |s| s.script_began);
+        if let Some(s) = script.as_mut().filter(|_| script_began != 0) {
+            s.go_on(Duration::from_millis(clock.saturating_sub(script_began)));
+        }
         if script.is_some() {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
         }
@@ -572,17 +658,113 @@ impl Server {
         stats.set_refresh_rate(refresh);
         let mut model = DesktopModel::new();
         model.set_screen(w, h);
-        Ok(Server {
+        let mut services = Services::new();
+        let mut serials = ClipboardSerials::default();
+        if let Some(s) = &left {
+            warn!("[desktop] the last server died: its {} programs may come back", s.clients.len());
+            model.restore(&s.stacking, s.active);
+            for k in s.clients.iter().filter(|k| k.confined) { model.confine(k.slot); }
+            let own = own_namespace();
+            services = Services::restored(&s.tables, s.clients.iter().filter(|k| k.confined)
+                .map(|k| (k.slot, k.namespace.filter(|_| peer_confined(own, k.namespace)))));
+            // What was on the clipboard went with it: every reader looks
+            // again.
+            serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
+        }
+        spawn_acceptor(listener.clone(), tx.clone(), slots.clone(), wake.clone())?;
+        let mut server = Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0, text_kind: Default::default(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
-            next_token: 1, damage: Vec::new(), full: true, backlog: false,
+            next_token: random_start(), damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: ClipboardSerials::default(), clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: None, settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: left.as_ref().and_then(|s| s.country), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
-        })
+            slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
+            script_began, returning_due: now,
+        };
+        match left {
+            Some(s) => if let Some(colors) = s.colors { server.set_colors(&colors); },
+            None => server.take_starting_colors(),
+        }
+        Ok(server)
+    }
+
+    /// The session's system colours at the start.
+    fn set_colors(&mut self, colors: &[u32]) {
+        self.sys_colors.set_all(colors);
+        let background = self.sys_colors.get(crate::loader::constants::SYSCLR_BACKGROUND);
+        if background.is_some_and(super::sdl_renderer::set_desktop_bg) { self.full = true; }
+    }
+
+    /// What the next server needs, should this one die (ADR-0224).
+    fn session_state(&self) -> SessionState {
+        // The programs that have not come back yet are still its clients.
+        let mut clients: Vec<Known> = self.slots.lock_or_recover().returning.values().copied().collect();
+        clients.extend(self.clients.iter().filter_map(|(&slot, c)| {
+            c.process.map(|p| Known { slot, pid: p.pid, start: p.start, confined: c.confined, namespace: c.namespace })
+        }));
+        clients.sort_unstable_by_key(|k| k.slot);
+        let known = |slot: u32| clients.binary_search_by_key(&slot, |k| k.slot).is_ok();
+        let framed = |f: &u32| crate::loader::pm_types::handle_slot(*f).is_some_and(known);
+        let mut tables = self.services.tables();
+        tables.switches.retain(|(owner, ..)| known(*owner));
+        let mut stacking = self.model.stacking();
+        stacking.reverse();
+        stacking.retain(framed);
+        SessionState {
+            deaths: self.deaths.clone(), script_began: self.script_began,
+            scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
+            country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
+            clipboard: (self.clipboard_serials.text, self.clipboard_serials.metafile),
+            stacking, active: self.model.active().map(|(_, f)| f).filter(framed).unwrap_or(0),
+            tables, clients,
+        }
+    }
+
+    /// Bring the record up to date, when it is time to (ADR-0224). A server
+    /// that is ending on purpose has none.
+    fn keep_state(&mut self) {
+        let began = Instant::now();
+        if self.quitting.is_some() || began < self.state_due { return; }
+        if self.script_began == 0 && let Some(e) = self.script.as_ref().and_then(GuiScript::elapsed) {
+            self.script_began = state_clock().saturating_sub(e.as_millis() as u64);
+        }
+        let bytes = self.session_state().encode();
+        if self.state.as_ref() != Some(&bytes) {
+            let kept = bytes.len() <= crate::desktop::state::MAX_STATE
+                && SessionState::keep_in(&self.dir, &bytes).inspect_err(|e| warn!("[desktop] cannot keep its record: {e}")).is_ok();
+            // An old record would bring back what is no more.
+            if !kept { SessionState::remove_from(&self.dir); }
+            self.state = Some(bytes);
+        }
+        let now = Instant::now();
+        self.state_took = now - began;
+        self.state_due = now + STATE_PERIOD.max(self.state_took * STATE_SHARE);
+    }
+
+    /// The record with what a program is about to be told, so that no
+    /// server's death in between makes a handle another's.
+    fn keep_before_answer(&mut self) {
+        if self.state_took > STATE_QUICK { return; }
+        self.state_due = Instant::now();
+        self.keep_state();
+    }
+
+    /// The programs waited for that ended meanwhile are gone as any that
+    /// leaves (ADR-0224).
+    fn look_after_returning(&mut self) {
+        if Instant::now() < self.returning_due { return; }
+        self.returning_due = Instant::now() + RETURNING_PERIOD;
+        let ended: Vec<u32> = {
+            let mut slots = self.slots.lock_or_recover();
+            let ended: Vec<u32> = slots.returning.values().filter(|k| proc_start_time(k.pid) != Some(k.start)).map(|k| k.slot).collect();
+            for s in &ended { slots.returning.remove(s); }
+            ended
+        };
+        for slot in ended { self.forget_program(slot); }
     }
 
     /// The colours its starter passed (`DESKTOP_COLORS_ENV`: the user
@@ -593,14 +775,11 @@ impl Server {
             .and_then(|t| crate::loader::pm_syscolor::colors_from_text(&t));
         if let Some(colors) = given {
             info!("desktop server: the session's system colours from its starter (the user profile's saved ones)");
-            self.sys_colors.set_all(&colors);
-            let background = self.sys_colors.get(crate::loader::constants::SYSCLR_BACKGROUND);
-            if background.is_some_and(super::sdl_renderer::set_desktop_bg) { self.full = true; }
+            self.set_colors(&colors);
         }
     }
 
     fn run(&mut self) -> i32 {
-        self.take_starting_colors();
         self.sync_clipboard();
         loop {
             self.wait();
@@ -629,6 +808,8 @@ impl Server {
             self.run_script();
             self.dispatch_input();
             self.check_stall();
+            self.look_after_returning();
+            self.keep_state();
             self.advance_dump();
             if Instant::now() >= self.next_frame {
                 self.compose();
@@ -851,22 +1032,28 @@ impl Server {
 
     fn on_incoming(&mut self, m: Incoming) {
         match m {
-            Incoming::Connected { slot, conn, namespace } => {
-                let confined = peer_confined(own_namespace(), namespace);
+            Incoming::Connected { peer, conn } => {
+                let Peer { slot, namespace, known, .. } = peer;
+                // One marked by `Confine` stays so.
+                let confined = peer_confined(own_namespace(), namespace) || known.is_some_and(|k| k.confined);
                 if confined {
                     self.services.confine(slot, namespace);
                     self.model.confine(slot);
                 }
-                let c = Client::new(conn, namespace, confined);
+                let c = Client::new(conn, peer, confined);
                 // A confined client gets the clipboard once it is active.
-                if !confined { c.send(&ServerMsg::Clipboard(self.clipboard.clone())); }
+                // One that came back keeps the text it has while the
+                // server has none.
+                if !confined && (known.is_none() || !self.clipboard.is_empty()) {
+                    c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+                }
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
                 if let Some(country) = self.country { c.send(&ServerMsg::Country { country }); }
                 // The desktop window may have been resized since Welcome.
                 let (w, h) = self.comp.size();
-                if (w, h) != crate::loader::constants::desktop_size() {
+                if (w, h) != crate::loader::constants::desktop_size() || known.is_some() {
                     c.send(&ServerMsg::Resized { width: w, height: h });
                 }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
@@ -875,8 +1062,9 @@ impl Server {
                 }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
                 // Its first window may become active as it starts.
-                self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION);
+                if known.is_none() { self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION); }
                 self.clients.insert(slot, c);
+                self.state_due = Instant::now();
                 self.ever_connected = true;
                 self.last_gone = None;
             }
@@ -922,7 +1110,7 @@ impl Server {
     fn on_message(&mut self, slot: u32, msg: ClientMsg, fd: Option<OwnedFd>) -> Result<(), String> {
         let owns = |f: u32| handle_in_slot(f, slot);
         match msg {
-            ClientMsg::Hello { .. } => return Err("a second Hello".into()),
+            ClientMsg::Hello { .. } | ClientMsg::Rejoin { .. } => return Err("a second Hello".into()),
             ClientMsg::NewPixmap { id, width, height } => {
                 let fd = fd.ok_or("a pixmap without its memfd")?;
                 let pix = SharedPixmap::open(fd, width, height).map_err(|e| format!("bad pixmap: {e}"))?;
@@ -962,6 +1150,11 @@ impl Server {
                 let fx = self.model.acknowledged(slot, active, owns);
                 self.apply(fx);
             }
+            // The first program with a text to give back, and only for a
+            // server that found none on the host (ADR-0224).
+            ClientMsg::KeptClipboard(text) => {
+                if self.clipboard.is_empty() && !text.is_empty() && !self.is_confined(slot) { self.take_clipboard(slot, text); }
+            }
             // A confined client sets it only while it is active.
             ClientMsg::Clipboard(_) if self.is_confined(slot) && !self.is_active(slot) => {}
             ClientMsg::Clipboard(text) => self.take_clipboard(slot, text),
@@ -989,6 +1182,7 @@ impl Server {
                 for (s, c) in &self.clients {
                     if *s != slot { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
                 }
+                self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COLORS_CHANGED);
             }
             // A package keeps the session's country too.
@@ -999,6 +1193,7 @@ impl Server {
                 for (s, c) in &self.clients {
                     if *s != slot { c.send(&ServerMsg::Country { country }); }
                 }
+                self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COUNTRY_CHANGED);
             }
             ClientMsg::Capture(on) => {
@@ -1111,6 +1306,8 @@ impl Server {
                     _ => {
                         let switch_gen = self.services.switch_generation();
                         let reply = self.services.answer(slot, &call);
+                        // In the record before the program has the handle.
+                        if crate::desktop::services::changes_tables(&call) { self.keep_before_answer(); }
                         if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
                         reply
                     }
@@ -1300,12 +1497,7 @@ impl Server {
         // A capture it held ends with it (code review 2026-12-03: the host
         // pointer stayed captured).
         if self.model.capture() == Some(slot) { self.mouse.capture(false); }
-        let fx = self.model.remove_client(slot);
-        self.apply(fx);
-        self.announce_work_area();
-        let switch_gen = self.services.switch_generation();
-        self.services.client_gone(slot);
-        if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
+        self.forget_program(slot);
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
         self.in_flight.gone(slot);
@@ -1315,6 +1507,17 @@ impl Server {
         if self.clients.is_empty() {
             self.last_gone = Some(Instant::now());
         }
+    }
+
+    /// Nothing of the program in `slot` is left in the session's tables.
+    fn forget_program(&mut self, slot: u32) {
+        let fx = self.model.remove_client(slot);
+        self.apply(fx);
+        self.announce_work_area();
+        let switch_gen = self.services.switch_generation();
+        self.services.client_gone(slot);
+        if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
+        self.state_due = Instant::now();
     }
 
     /// Tell every client the session's work area when it changed (a Task
@@ -1338,6 +1541,8 @@ impl Server {
     fn begin_quit(&mut self) {
         if self.quitting.is_none() {
             self.quitting = Some(Instant::now());
+            // On purpose: its programs end, none comes back (ADR-0224).
+            SessionState::remove_from(&self.dir);
             self.broadcast(&ServerMsg::Quit);
         }
     }
@@ -1385,6 +1590,8 @@ impl Server {
         if let Some(q) = self.quitting {
             return self.clients.is_empty() || q.elapsed() >= QUIT_TIMEOUT;
         }
+        // Programs that still run may come back.
+        if !self.slots.lock_or_recover().returning.is_empty() { return false; }
         if !self.ever_connected {
             return self.started.elapsed() >= FIRST_CLIENT_TIMEOUT;
         }
@@ -1404,6 +1611,7 @@ impl Server {
             return false;
         }
         self.listener.shutdown();
+        SessionState::remove_from(&self.dir);
         let _ = std::fs::remove_file(self.dir.join(SOCKET_NAME));
         let _ = std::fs::remove_file(self.dir.join(crate::desktop::client::LOCK_NAME));
         drop(lock);
@@ -1416,7 +1624,7 @@ impl Server {
 /// Accept connections; each gets a thread of its own that checks the peer,
 /// does the handshake (at most `HANDSHAKE_TIMEOUT`) and reads the client's
 /// messages. The acceptor itself never waits for a client (ADR-0156).
-fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mutex<BTreeSet<u32>>>,
+fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mutex<Slots>>,
                   wake: Arc<GuiWake>) -> std::io::Result<()> {
     std::thread::Builder::new().name("desktop-accept".into()).spawn(move || {
         let me = own_uid();
@@ -1462,19 +1670,20 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
 /// any `Connected` of a client that takes the slot again, and the main
 /// thread never frees slots itself (code review 2026-12-04: it freed them
 /// a second time, taking one from the client that had it next).
-fn client_thread(conn: Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration, tx: &Sender<Incoming>,
+fn client_thread(conn: Conn, slots: &Mutex<Slots>, timeout: Duration, tx: &Sender<Incoming>,
                  wake: &GuiWake, handshake_done: impl FnOnce()) {
     let said = handshake(&conn, slots, timeout);
     handshake_done();
-    let Some((slot, namespace)) = said else { return };
-    serve_client(Arc::new(conn), slot, namespace, tx, wake);
-    slots.lock_or_recover().remove(&slot);
+    let Some(peer) = said else { return };
+    serve_client(Arc::new(conn), peer, tx, wake);
+    slots.lock_or_recover().used.remove(&peer.slot);
 }
 
 /// Read client `slot`'s messages until its connection ends, then report
 /// `Gone`. Stops reading while `MAX_QUEUED_MESSAGES` of them wait.
-fn serve_client(conn: Arc<Conn>, slot: u32, namespace: Option<Namespace>, tx: &Sender<Incoming>, wake: &GuiWake) {
-    let _ = tx.send(Incoming::Connected { slot, conn: conn.clone(), namespace });
+fn serve_client(conn: Arc<Conn>, peer: Peer, tx: &Sender<Incoming>, wake: &GuiWake) {
+    let slot = peer.slot;
+    let _ = tx.send(Incoming::Connected { peer, conn: conn.clone() });
     wake.wake();
     let credit = Arc::new(Credit::default());
     loop {
@@ -1528,14 +1737,19 @@ fn peer_confined(own: Option<Namespace>, peer: Option<Namespace>) -> bool {
     own.is_some() && peer != own
 }
 
-/// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
+/// Read `Hello` (waiting at most `timeout`), give a slot ([`Slots::give`];
+/// a program that asks for one not its own gets none) and
 /// send `Welcome`: the slot and the mount namespace of the descriptor the
 /// `Hello` carried (ADR-0169 step 2's way).
-fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<(u32, Option<Namespace>)> {
+fn handshake(conn: &Conn, slots: &Mutex<Slots>, timeout: Duration) -> Option<Peer> {
     conn.set_recv_timeout(Some(timeout)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
     conn.set_recv_timeout(None).ok()?;
-    let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
+    let (version, rejoin) = match ClientMsg::decode(&packet).ok()? {
+        ClientMsg::Hello { version } => (version, None),
+        ClientMsg::Rejoin { version, slot } => (version, Some(slot)),
+        _ => return None,
+    };
     let namespace = fd.as_ref().and_then(crate::bus::server::namespace_of_fd);
     let frame_ns = FRAME_NS.load(Ordering::Relaxed);
     let (scale, text_scale) = (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed));
@@ -1544,17 +1758,16 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
         let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h, frame_ns, scale, text_scale }.encode());
         return None;
     }
-    let slot = {
-        let mut used = slots.lock_or_recover();
-        let slot = (0..MAX_HANDLE_SLOTS).find(|s| !used.contains(s))?;
-        used.insert(slot);
-        slot
-    };
+    // The process at the other end, as the kernel knows it.
+    let process = conn.peer_pid().ok().and_then(|pid| proc_start_time(pid).map(|start| Identity { pid, start }));
+    let (slot, known) = slots.lock_or_recover().give(rejoin, process)?;
     if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns, scale, text_scale }.encode()), Ok(true)) {
-        slots.lock_or_recover().remove(&slot);
+        let mut s = slots.lock_or_recover();
+        s.used.remove(&slot);
+        if let Some(k) = known { s.returning.insert(slot, k); }
         return None;
     }
-    Some((slot, namespace))
+    Some(Peer { slot, namespace, process, known })
 }
 
 /// Whether `input` can move where later input goes (another active frame,
@@ -1894,22 +2107,47 @@ mod tests {
         assert!(moves_input(&Input::Drop { x: 0, y: 0, paths: vec![] }));
     }
 
+    /// A program comes back to its own slot, no process to another's; the
+    /// slots waited for are given to nobody else (ADR-0224).
+    #[test]
+    fn a_slot_goes_back_only_to_the_process_that_had_it() {
+        let me = |c: &Conn| { let pid = c.peer_pid().unwrap(); (pid, proc_start_time(pid).unwrap()) };
+        let (server, client) = Conn::pair().unwrap();
+        let (pid, start) = me(&server);
+        let known = |slot, pid, start| (slot, Known { slot, pid, start, confined: true, namespace: None });
+        let slots = Mutex::new(Slots { returning: [known(0, pid, start + 1), known(1, pid, start)].into(), ..Slots::default() });
+        let ask = |server: &Conn, client: &Conn, rejoin| {
+            let hello = match rejoin {
+                None => ClientMsg::Hello { version: PROTOCOL_VERSION },
+                Some(slot) => ClientMsg::Rejoin { version: PROTOCOL_VERSION, slot },
+            };
+            client.send(&hello.encode(), None).unwrap();
+            handshake(server, &slots, Duration::from_secs(5)).map(|p| (p.slot, p.known.is_some()))
+        };
+        assert_eq!(ask(&server, &client, Some(0)), None, "an earlier process of the same ID");
+        assert_eq!(ask(&server, &client, Some(7)), None, "a slot nobody had");
+        assert_eq!(ask(&server, &client, None), Some((2, false)), "a new program: past those waited for");
+        assert_eq!(ask(&server, &client, Some(1)), Some((1, true)));
+        assert_eq!(ask(&server, &client, Some(1)), None, "once");
+        assert_eq!(slots.lock_or_recover().returning.len(), 1, "the other still waited for");
+    }
+
     #[test]
     fn a_silent_connection_times_out_in_its_handshake() {
         let (server, _client) = Conn::pair().unwrap();
-        let slots = Mutex::new(BTreeSet::new());
+        let slots = Mutex::new(Slots::default());
         let t = Instant::now();
         assert_eq!(handshake(&server, &slots, Duration::from_millis(100)), None);
         assert!(t.elapsed() < Duration::from_secs(5), "gave up");
-        assert!(slots.lock_or_recover().is_empty(), "no slot taken");
+        assert!(slots.lock_or_recover().used.is_empty(), "no slot taken");
     }
 
     #[test]
     fn a_hello_gets_the_lowest_free_slot() {
         let (server, client) = Conn::pair().unwrap();
-        let slots = Mutex::new(BTreeSet::from([0]));
+        let slots = Mutex::new(Slots { used: [0].into(), ..Slots::default() });
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((1, None)));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)).map(|p| (p.slot, p.namespace)), Some((1, None)));
         let (p, _) = client.recv().unwrap().unwrap();
         let Ok(ServerMsg::Welcome { slot: 1, frame_ns, .. }) = ServerMsg::decode(&p) else { panic!("no Welcome") };
         assert_eq!(frame_ns, FRAME_NS.load(Ordering::Relaxed), "the desktop's frame period");
@@ -2077,7 +2315,7 @@ mod tests {
     #[test]
     fn a_client_that_stops_reading_is_disconnected_not_waited_for() {
         let (server, client) = Conn::pair().unwrap();
-        let c = Client::new(Arc::new(server), None, false);
+        let c = Client::new(Arc::new(server), Peer { slot: 0, namespace: None, process: None, known: None }, false);
         let msg = ServerMsg::Clipboard("x".repeat(60_000));
         let t = Instant::now();
         let mut sent = 0;
@@ -2097,7 +2335,7 @@ mod tests {
     #[test]
     fn a_client_slow_to_read_gets_its_messages_in_order() {
         let (server, client) = Conn::pair().unwrap();
-        let c = Client::new(Arc::new(server), None, false);
+        let c = Client::new(Arc::new(server), Peer { slot: 0, namespace: None, process: None, known: None }, false);
         let count = 200u32;
         for i in 0..count { c.send(&ServerMsg::Clipboard(format!("{i:05}{}", "y".repeat(20_000)))); }
         assert!(!c.outbox.borrow().dead);
@@ -2115,23 +2353,23 @@ mod tests {
 
     #[test]
     fn a_slot_is_freed_once_after_its_reader_reports_gone() {
-        let slots = Arc::new(Mutex::new(BTreeSet::new()));
+        let slots = Arc::new(Mutex::new(Slots::default()));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = GuiWake::default();
         let (server, client) = Conn::pair().unwrap();
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
         let s2 = slots.clone();
         let t = std::thread::spawn(move || client_thread(server, &s2, Duration::from_secs(5), &tx, &wake, || {}));
-        assert!(matches!(rx.recv().unwrap(), Incoming::Connected { slot: 0, .. }));
-        assert!(slots.lock_or_recover().contains(&0), "held while connected");
+        assert!(matches!(rx.recv().unwrap(), Incoming::Connected { peer: Peer { slot: 0, .. }, .. }));
+        assert!(slots.lock_or_recover().used.contains(&0), "held while connected");
         drop(client);
         assert!(matches!(rx.recv().unwrap(), Incoming::Gone { slot: 0 }));
         t.join().unwrap();
-        assert!(slots.lock_or_recover().is_empty(), "the reader freed it");
+        assert!(slots.lock_or_recover().used.is_empty(), "the reader freed it");
         // A new client now takes slot 0; nothing else frees it again.
         let (server, client) = Conn::pair().unwrap();
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((0, None)));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)).map(|p| (p.slot, p.namespace)), Some((0, None)));
     }
 
     /// Code review 2026-12-08: the server knows a package's process by
@@ -2142,15 +2380,15 @@ mod tests {
     fn a_hello_tells_the_clients_mount_namespace() {
         let own = crate::bus::server::namespace_of(std::process::id());
         let (server, client) = Conn::pair().unwrap();
-        let slots = Mutex::new(BTreeSet::new());
+        let slots = Mutex::new(Slots::default());
         let ns = std::fs::File::open("/proc/self/ns/mnt").unwrap();
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), Some(std::os::fd::AsFd::as_fd(&ns))).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((0, own)));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)).map(|p| (p.slot, p.namespace)), Some((0, own)));
         // A descriptor of something else names no namespace.
         let (server, client) = Conn::pair().unwrap();
         let file = std::fs::File::open("/proc/self/stat").unwrap();
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), Some(std::os::fd::AsFd::as_fd(&file))).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((1, None)));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)).map(|p| (p.slot, p.namespace)), Some((1, None)));
         let (a, b) = ((1, 2), (1, 3));
         assert!(!peer_confined(Some(a), Some(a)), "the server's own");
         assert!(peer_confined(Some(a), Some(b)), "another namespace");

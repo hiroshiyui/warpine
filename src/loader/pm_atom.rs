@@ -202,6 +202,29 @@ impl AtomTable {
         self.atoms.get(&atom).map(|a| a.usage).ok_or(PMERR_INVALID_ATOM)
     }
 
+    /// Every string atom with its usage and name, by number (a desktop
+    /// server's record, ADR-0224).
+    pub fn all(&self) -> Vec<(u32, u32, Vec<u8>)> {
+        let mut v: Vec<_> = self.atoms.iter().map(|(&h, a)| (h, a.usage, a.name.clone())).collect();
+        v.sort_unstable_by_key(|a| a.0);
+        v
+    }
+
+    /// The table [`Self::all`] told of (each number and name once, in
+    /// range): the numbers between its atoms are free.
+    pub fn restored(atoms: &[(u32, u32, Vec<u8>)]) -> AtomTable {
+        let mut t = AtomTable::default();
+        for (h, usage, name) in atoms {
+            t.atoms.insert(*h, Atom { name: name.clone(), usage: *usage });
+            t.by_name.insert(fold(name), *h);
+        }
+        if let Some(last) = t.atoms.keys().max().copied() {
+            t.freed = (FIRST_STRING_ATOM..last).filter(|h| !t.atoms.contains_key(h)).collect();
+            t.top = if last == LAST_STRING_ATOM { 0 } else { last + 1 };
+        }
+        t
+    }
+
     /// Number of string atoms.
     pub fn len(&self) -> usize { self.atoms.len() }
 

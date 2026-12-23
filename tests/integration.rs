@@ -6906,37 +6906,148 @@ fn gui_a_desktop_server_told_to_end_ends_its_programs() {
     assert!(forced, "a second signal ends the server at once");
 }
 
-/// A desktop server that dies (ADR-0151 addendum) ends the session's PM
-/// programs: pm_bitmap_test runs until closed; its server is killed; the
-/// program ends within seconds with exit code 1 and says why on stderr.
+/// Kill desktop server `pid` as a crash does, and wait until it is gone.
+fn kill_server(pid: i32) {
+    // SAFETY: kill(2) on a server a program of this test started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert!(process_ends_within(pid, Duration::from_secs(5)), "the server is gone");
+}
+
+/// The program on `sample` in a session of its own at `dir`.
+fn spawn_in_session(sample: &str, dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
+    Command::new(warpine()).arg(sample_path(sample))
+        .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
+        .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir).env("XDG_RUNTIME_DIR", dir)
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("run warpine")
+}
+
+/// The file at `path` once it is there and its size stands still, or
+/// nothing after 30 s.
+fn picture_at(path: &std::path::Path) -> Vec<u8> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut last = 0;
+    while std::time::Instant::now() < deadline {
+        let n = std::fs::metadata(path).map_or(0, |m| m.len());
+        if n > 0 && n == last { return std::fs::read(path).unwrap(); }
+        last = n;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Vec::new()
+}
+
+/// `program`'s window, in a session of its own at `dir`, is on the desktop
+/// server after a killed one as it was before, the same picture to the pel.
+fn comes_back(program: &str, dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
+    let (before, after) = (dir.join("before.ppm"), dir.join("after.ppm"));
+    let script = dir.join("s.script");
+    std::fs::write(&script, format!("3000 dump {}\n9000 dump {}\n", before.display(), after.display())).unwrap();
+    let mut env = env.to_vec();
+    env.push(("WARPINE_GUI_SCRIPT", script.to_str().unwrap()));
+    let mut child = spawn_in_session(program, dir, &env);
+    let old = picture_at(&before);
+    let first = session_server_pid(dir);
+    if !old.is_empty() { kill_server(first); }
+    let new = picture_at(&after);
+    let alive = child.try_wait().expect("try_wait").is_none();
+    if !alive || old.is_empty() || old != new {
+        let _ = child.kill();
+        let out = child.wait_with_output().unwrap();
+        panic!("alive {alive}, pictures {} and {} bytes; stderr:\n{}", old.len(), new.len(), String::from_utf8_lossy(&out.stderr));
+    }
+    assert_ne!(first, session_server_pid(dir));
+    let (w, h, rgb) = parse_ppm(&new);
+    assert!((0..w * h).any(|i| rgb[i * 3..i * 3 + 3] != rgb[..3]), "a window shows");
+    child
+}
+
+/// A desktop server that dies is followed by another (ADR-0224):
+/// pm_bitmap_test's window comes back; the third death within a minute
+/// ends the program with exit code 1 and the reason on stderr.
 #[test]
-fn gui_a_killed_desktop_server_ends_its_programs() {
+fn gui_a_killed_desktop_server_comes_back_with_its_programs() {
     let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut child = Command::new(warpine()).arg(sample_path(sample))
-        .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
-        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
-        .envs(PINNED_ENV.iter().copied())
-        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().expect("run warpine");
-    let server = session_server_pid(dir.path());
-    std::thread::sleep(Duration::from_secs(2));
-    // SAFETY: kill(2) on the server this test's program started.
-    assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);
-    let killed = std::time::Instant::now();
-    while child.try_wait().expect("try_wait").is_none() {
-        if killed.elapsed() > Duration::from_secs(10) {
-            let _ = child.kill();
-            panic!("the program outlived its desktop server");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut child = comes_back(sample, dir.path(), &[]);
+    kill_server(session_server_pid(dir.path()));
+    kill_server(session_server_pid(dir.path()));
+    let ended = process_ends_within(child.id() as i32, Duration::from_secs(20));
+    if !ended { let _ = child.kill(); }
     let out = child.wait_with_output().expect("output");
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(ended, "a third death ends it; stderr:\n{err}");
     assert_eq!(out.status.code(), Some(1), "stderr:\n{err}");
     assert!(err.contains("the desktop server has ended"), "stderr:\n{err}");
+}
+
+/// The same for a package's program, the only one of its session, in its
+/// namespaces and without them: it may start no server itself.
+#[test]
+fn gui_a_package_s_program_comes_back_on_a_new_desktop_server() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    std::thread::scope(|s| for namespaces in ["on", "off"] { s.spawn(move || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(sample_path(sample), pkg.join("PM.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.back\"\nname = \"Back\"\nversion = \"1\"\n\
+            program = \"PM.EXE\"\n").unwrap();
+        let wap = dir.path().join("BACK.WAP");
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+        if namespaces == "on" {
+            let probe = Command::new("unshare").args(["-Ur", "true"]).status();
+            if !probe.is_ok_and(|s| s.success()) && std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none() {
+                eprintln!("skipping: no namespaces here");
+                return;
+            }
+        }
+        let mut child = comes_back(wap.to_str().unwrap(), dir.path(), &[("WARPINE_NAMESPACES", namespaces)]);
+        // Ended with its desktop, as the user closing it.
+        // SAFETY: kill(2) on the server this session started.
+        unsafe { libc::kill(session_server_pid(dir.path()), libc::SIGTERM); }
+        let ended = process_ends_within(child.id() as i32, Duration::from_secs(20));
+        if !ended { let _ = child.kill(); }
+        let _ = child.wait();
+        assert!(ended, "namespaces {namespaces}: a server ended on purpose ends it");
+    }); });
+}
+
+/// Two programs on a new desktop server (ADR-0224): pm_recover_test says
+/// when to kill it; the handles it holds, the atom, the switch list, the
+/// colours and the clipboard are as before, for a program started after
+/// too, messages pass between the programs and keys arrive.
+#[test]
+fn gui_two_programs_keep_what_they_had_on_a_new_desktop_server() {
+    use std::io::{BufRead, BufReader};
+    let sample = "samples/pm_recover_test/pm_recover_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("s.script");
+    let keys: String = (3..90).map(|s| format!("{s}000 text k\n")).collect();
+    std::fs::write(&script, keys + "100000 quit\n").unwrap();
+    let mut child = spawn_in_session(sample, dir.path(), &[("WARPINE_GUI_SCRIPT", script.to_str().unwrap())]);
+    let mut out = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap_or_default();
+        out += &line;
+        out.push('\n');
+        if line.contains("kill the desktop server") {
+            kill_server(session_server_pid(dir.path()));
+            std::fs::write(dir.path().join("warpine/drive_c/KILLED"), "").unwrap();
+        }
+        if line.contains(": done ") { break; }
+    }
+    let ended = process_ends_within(child.id() as i32, Duration::from_secs(20));
+    if !ended { let _ = child.kill(); }
+    let left = child.wait_with_output().unwrap();
+    assert!(ended && !out.contains("FAIL") && out.contains("done 11/11"),
+            "ended {ended}; {out}\nstderr:\n{}", String::from_utf8_lossy(&left.stderr));
 }
 
 /// pm_syscolor_test (ADR-0149 addendum): after WinSetSysColors the built-in

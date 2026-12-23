@@ -59,6 +59,8 @@ fn remove_own_socket() {
     if let Some((path, dev, ino)) = owned
         && std::fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == dev && m.ino() == ino) {
         let _ = std::fs::remove_file(&path);
+        // Ended on purpose: nothing to recover (ADR-0224).
+        if let Some(dir) = path.parent() { super::state::SessionState::remove_from(dir); }
     }
 }
 

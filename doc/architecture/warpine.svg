@@ -658,22 +658,22 @@
 <!-- deskserver -->
 <g id="node24" class="node">
 <title>deskserver</title>
-<path fill="#e0e0e0" stroke="black" d="M2313.55,-805.12C2313.55,-805.12 2116.45,-805.12 2116.45,-805.12 2110.45,-805.12 2104.45,-799.12 2104.45,-793.12 2104.45,-793.12 2104.45,-723.6 2104.45,-723.6 2104.45,-717.6 2110.45,-711.6 2116.45,-711.6 2116.45,-711.6 2313.55,-711.6 2313.55,-711.6 2319.55,-711.6 2325.55,-717.6 2325.55,-723.6 2325.55,-723.6 2325.55,-793.12 2325.55,-793.12 2325.55,-799.12 2319.55,-805.12 2313.55,-805.12"/>
-<text xml:space="preserve" text-anchor="start" x="2116.75" y="-789.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop server: one SDL desktop per</text>
-<text xml:space="preserve" text-anchor="start" x="2124.62" y="-778.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">session, stacking, activation, input</text>
-<text xml:space="preserve" text-anchor="start" x="2139.25" y="-767.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in order, window calls across</text>
-<text xml:space="preserve" text-anchor="start" x="2138.5" y="-756.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">programs, the session&#39;s shell</text>
-<text xml:space="preserve" text-anchor="start" x="2148.62" y="-745.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">services and drag strings</text>
-<text xml:space="preserve" text-anchor="start" x="2170" y="-734.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0052–0057)</text>
-<text xml:space="preserve" text-anchor="start" x="2115.25" y="-726.76" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server.rs, desktop/model.rs, desktop/calls.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2142.25" y="-718.76" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/services.rs, desktop/shutdown.rs</text>
+<path fill="#e0e0e0" stroke="black" d="M2319.93,-805.12C2319.93,-805.12 2116.07,-805.12 2116.07,-805.12 2110.07,-805.12 2104.07,-799.12 2104.07,-793.12 2104.07,-793.12 2104.07,-723.6 2104.07,-723.6 2104.07,-717.6 2110.07,-711.6 2116.07,-711.6 2116.07,-711.6 2319.93,-711.6 2319.93,-711.6 2325.93,-711.6 2331.93,-717.6 2331.93,-723.6 2331.93,-723.6 2331.93,-793.12 2331.93,-793.12 2331.93,-799.12 2325.93,-805.12 2319.93,-805.12"/>
+<text xml:space="preserve" text-anchor="start" x="2119.75" y="-789.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop server: one SDL desktop per</text>
+<text xml:space="preserve" text-anchor="start" x="2127.62" y="-778.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">session, stacking, activation, input</text>
+<text xml:space="preserve" text-anchor="start" x="2142.25" y="-767.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in order, window calls across</text>
+<text xml:space="preserve" text-anchor="start" x="2141.5" y="-756.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">programs, the session&#39;s shell</text>
+<text xml:space="preserve" text-anchor="start" x="2151.62" y="-745.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">services and drag strings</text>
+<text xml:space="preserve" text-anchor="start" x="2173" y="-734.91" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0052–0057)</text>
+<text xml:space="preserve" text-anchor="start" x="2118.25" y="-726.76" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server.rs, desktop/model.rs, desktop/calls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2114.88" y="-718.76" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/services.rs, desktop/shutdown.rs, desktop/state.rs</text>
 </g>
 <!-- desklink&#45;&gt;deskserver -->
 <g id="edge38" class="edge">
 <title>desklink&#45;&gt;deskserver</title>
-<path fill="none" stroke="#455a64" d="M1582.13,-896.69C1739.14,-887.89 2002.47,-868.89 2094,-836.87 2111.72,-830.67 2129.47,-821.42 2145.71,-811.45"/>
-<polygon fill="#455a64" stroke="#455a64" points="2147.23,-814.63 2153.8,-806.32 2143.48,-808.72 2147.23,-814.63"/>
-<text xml:space="preserve" text-anchor="middle" x="2127.29" y="-846.82" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
+<path fill="none" stroke="#455a64" d="M1582.07,-896.54C1739.03,-887.57 2002.3,-868.38 2094,-836.87 2112.06,-830.66 2130.22,-821.41 2146.85,-811.44"/>
+<polygon fill="#455a64" stroke="#455a64" points="2148.51,-814.53 2155.17,-806.29 2144.82,-808.58 2148.51,-814.53"/>
+<text xml:space="preserve" text-anchor="middle" x="2127.25" y="-846.82" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
 </g>
 <!-- textdisplay&#45;&gt;sdl -->
 <g id="edge34" class="edge">
@@ -733,21 +733,21 @@
 <!-- deskserver&#45;&gt;hostbus -->
 <g id="edge48" class="edge">
 <title>deskserver&#45;&gt;hostbus</title>
-<path fill="none" stroke="#455a64" d="M2175.06,-711.11C2171.3,-702.11 2169.9,-692.53 2173,-683.1 2185.56,-644.9 2212.31,-608.48 2236.04,-581.5"/>
+<path fill="none" stroke="#455a64" d="M2175.48,-711.39C2171.43,-702.35 2169.85,-692.7 2173,-683.1 2185.56,-644.9 2212.31,-608.48 2236.04,-581.5"/>
 <polygon fill="#455a64" stroke="#455a64" points="2238.52,-583.98 2242.61,-574.21 2233.32,-579.3 2238.52,-583.98"/>
 <text xml:space="preserve" text-anchor="middle" x="2288.5" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">HostNotify, shown on a worker thread (ADR&#45;0171 step 2)</text>
 </g>
 <!-- deskserver&#45;&gt;busbroker -->
 <g id="edge47" class="edge">
 <title>deskserver&#45;&gt;busbroker</title>
-<path fill="none" stroke="#455a64" d="M2325.96,-722.25C2353.52,-713.21 2382.92,-703.29 2410,-693.6 2421.91,-689.34 2478.8,-667.16 2527.91,-647.94"/>
-<polygon fill="#455a64" stroke="#455a64" points="2529.14,-651.22 2537.17,-644.31 2526.58,-644.7 2529.14,-651.22"/>
-<text xml:space="preserve" text-anchor="middle" x="2531.63" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">org.warpine.Settings signals (ADR&#45;0166 step 4)</text>
+<path fill="none" stroke="#455a64" d="M2332.29,-720.46C2357.94,-711.89 2384.97,-702.62 2410,-693.6 2421.88,-689.32 2478.6,-667.21 2527.66,-648.01"/>
+<polygon fill="#455a64" stroke="#455a64" points="2528.87,-651.3 2536.91,-644.4 2526.32,-644.78 2528.87,-651.3"/>
+<text xml:space="preserve" text-anchor="middle" x="2531.62" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">org.warpine.Settings signals (ADR&#45;0166 step 4)</text>
 </g>
 <!-- deskserver&#45;&gt;sdl -->
 <g id="edge39" class="edge">
 <title>deskserver&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M2163.87,-711.15C2141.83,-686.16 2121,-653.24 2121,-618.09 2121,-618.09 2121,-618.09 2121,-287.53 2121,-231.29 2124.59,-165.72 2126.96,-128.53"/>
+<path fill="none" stroke="#455a64" d="M2164.96,-711.14C2142.31,-686.26 2121,-653.45 2121,-618.09 2121,-618.09 2121,-618.09 2121,-287.53 2121,-231.29 2124.59,-165.72 2126.96,-128.53"/>
 <polygon fill="#455a64" stroke="#455a64" points="2130.42,-129.22 2127.58,-119.01 2123.44,-128.76 2130.42,-129.22"/>
 <text xml:space="preserve" text-anchor="middle" x="2201.62" y="-415.5" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the session&#39;s desktop window and input</text>
 </g>

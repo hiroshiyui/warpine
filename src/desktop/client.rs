@@ -8,8 +8,16 @@
 //! start one server. After the handshake (`Hello` / `Welcome`: the slot that
 //! prefixes this process's window handles, the desktop size) a reader
 //! thread decodes the server's messages into an inbox and wakes the GUI
-//! loop; any malformed message or the end of the connection marks the link
-//! lost, and the process then ends its PM program.
+//! loop. When the server ends the session (`Quit`) the process ends its PM
+//! program.
+//!
+//! When the connection ends otherwise, the server died (ADR-0224): the
+//! reader thread goes back to a new one, which the first program to notice
+//! starts, and takes this process's slot again. The link stays the same
+//! object; meanwhile what is sent is dropped, but for the few messages in
+//! [`kept_while_down`], and waiting calls end. [`DesktopLink::generation`]
+//! counts the servers, so that the renderer knows to send its pictures
+//! again. Only when that fails is the link lost and the program ended.
 //!
 //! Calls on other programs' windows (phase B) go through the link too: an
 //! API thread's [`DesktopLink::call`] waits for its answer at most
@@ -130,9 +138,36 @@ pub fn server_wanted() -> bool {
 
 type Waker = Box<dyn Fn() + Send + Sync>;
 
+/// How long a program tries to reach a new server after its own died
+/// (Warpine's own).
+const REJOIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// A connection the new server closes on this program's `Hello` is tried
+/// again so often: the first may have been to a server just dying.
+const REJOIN_REFUSALS: usize = 2;
+/// The most messages kept for the next server.
+const MAX_HELD: usize = 256;
+
+/// Whether `msg` waits for the next server while there is none: what the
+/// session would not learn otherwise and nobody waits for the answer to.
+fn kept_while_down(msg: &ClientMsg) -> bool {
+    matches!(msg, ClientMsg::Call { id: 0, .. } | ClientMsg::SysColors { .. } | ClientMsg::Country { .. })
+}
+
+/// The connection of the moment.
+struct Wire {
+    conn: Arc<Conn>,
+    /// Counts the servers this link had, from 1.
+    generation: u32,
+    /// The connection is thought to stand.
+    up: bool,
+    held: Vec<ClientMsg>,
+}
+
 /// The connection to the desktop server.
 pub struct DesktopLink {
-    conn: Arc<Conn>,
+    wire: Arc<Mutex<Wire>>,
+    /// The link's end was asked for ([`Drop`]).
+    closed: Arc<AtomicBool>,
     /// This process's slot: the prefix of its window handles.
     pub slot: u32,
     /// Desktop size announced in `Welcome`.
@@ -149,7 +184,7 @@ pub struct DesktopLink {
     responder: Arc<Mutex<Option<Arc<dyn Responder>>>>,
     /// A package's process, or one it started (ADR-0165 addendum): its
     /// messages reach no other program's windows.
-    confined: AtomicBool,
+    confined: Arc<AtomicBool>,
     /// A confined program's own system atoms and drag string handles, with
     /// how often it added each: the only ones it may delete (code review
     /// 2026-12-06).
@@ -248,7 +283,7 @@ impl DesktopLink {
         let _lock = match DesktopLock::take(dir) {
             Ok(lock) => lock,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) =>
-                return Self::handshake(Conn::connect(dir)?),
+                return Self::handshake_in(Conn::connect(dir)?, Some(dir)),
             Err(e) => return Err(e),
         };
         let conn = {
@@ -267,40 +302,97 @@ impl DesktopLink {
                 }
             }
         };
-        Self::handshake(conn)
+        Self::handshake_in(conn, Some(dir))
     }
 
-    /// Say hello on `conn` and start reading.
+    /// Say hello on `conn` and start reading; a link that ends with its
+    /// connection.
     pub fn handshake(conn: Conn) -> std::io::Result<Arc<DesktopLink>> {
+        Self::handshake_in(conn, None)
+    }
+
+    /// Say hello on `conn`, for slot `rejoin` again if given: the server's
+    /// `Welcome`.
+    fn hello(conn: &Conn, rejoin: Option<u32>) -> std::io::Result<ServerMsg> {
         // With a descriptor of this process's mount namespace: the server
         // knows a package's processes by it (ADR-0169 step 2, as the bus
         // does; code review 2026-12-08).
         let namespace = std::fs::File::open("/proc/self/ns/mnt").ok();
-        conn.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(),
+        let hello = match rejoin {
+            None => ClientMsg::Hello { version: PROTOCOL_VERSION },
+            Some(slot) => ClientMsg::Rejoin { version: PROTOCOL_VERSION, slot },
+        };
+        conn.send(&hello.encode(),
                   namespace.as_ref().map(std::os::fd::AsFd::as_fd))?;
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
         // A server of protocol 17 or older drops a Hello that carries a
         // descriptor before it reads the version (code review of
         // c390ac8f): the closed connection then says that much.
         let (packet, _) = conn.recv().ok().flatten().ok_or_else(|| bad(CLOSED_IN_HANDSHAKE))?;
-        let ServerMsg::Welcome { version, slot, width, height, frame_ns, scale, text_scale } =
-            ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
-            else { return Err(bad("no Welcome from the desktop server")) };
-        if version != PROTOCOL_VERSION {
-            return Err(bad(&version_mismatch(version)));
+        let welcome = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?;
+        match welcome {
+            ServerMsg::Welcome { version, .. } if version != PROTOCOL_VERSION => Err(bad(&version_mismatch(version))),
+            ServerMsg::Welcome { .. } => Ok(welcome),
+            _ => Err(bad("no Welcome from the desktop server")),
         }
+    }
+
+    /// A connection to the server after the one that died, this process in
+    /// slot `slot` again (ADR-0224): the first program to come starts it, if
+    /// the last left its record. `None`: the session's desktop is over.
+    fn rejoin(dir: &Path, slot: u32) -> Option<Conn> {
+        let deadline = Instant::now() + REJOIN_TIMEOUT;
+        // As in `open_with_colors`: held through the handshake; a package's
+        // process has none, and waits for the server another starts.
+        let lock = DesktopLock::take(dir).ok();
+        let mut started = lock.is_none();
+        let mut refused = 0;
+        while Instant::now() < deadline {
+            let Ok(conn) = Conn::connect(dir) else {
+                if !started {
+                    if !dir.join(super::state::STATE_NAME).exists() { return None; }
+                    start_server(dir, None).ok()?;
+                    started = true;
+                }
+                std::thread::sleep(START_POLL);
+                continue;
+            };
+            conn.set_recv_timeout(Some(deadline.saturating_duration_since(Instant::now()).max(START_POLL))).ok()?;
+            match Self::hello(&conn, Some(slot)) {
+                Ok(ServerMsg::Welcome { slot: given, .. }) if given == slot => {
+                    conn.set_recv_timeout(None).ok()?;
+                    return Some(conn);
+                }
+                _ => refused += 1,
+            }
+            if refused >= REJOIN_REFUSALS { return None; }
+            std::thread::sleep(START_POLL);
+        }
+        None
+    }
+
+    fn handshake_in(conn: Conn, dir: Option<&Path>) -> std::io::Result<Arc<DesktopLink>> {
+        let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+        let ServerMsg::Welcome { slot, width, height, frame_ns, scale, text_scale, .. } = Self::hello(&conn, None)?
+            else { return Err(bad("no Welcome from the desktop server")) };
         let scale = crate::gui::scale::SessionScale::from_milli(scale, text_scale)
             .ok_or_else(|| bad("the desktop server's scale is out of bounds"))?;
+        let home = dir.map(Path::to_path_buf);
         let link = Arc::new(DesktopLink {
-            conn: Arc::new(conn), slot, size: (width, height),
+            wire: Arc::new(Mutex::new(Wire { conn: Arc::new(conn), generation: 1, up: true, held: Vec::new() })),
+            closed: Arc::default(), slot, size: (width, height),
             frame_period: crate::gui::pacing::period_from_ns(frame_ns), scale,
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
-            calls: Arc::default(), responder: Arc::default(), confined: AtomicBool::new(false),
+            calls: Arc::default(), responder: Arc::default(), confined: Arc::default(),
             own_names: Mutex::default(),
         });
-        let (conn, inbox, lost, waker) = (link.conn.clone(), link.inbox.clone(), link.lost.clone(), link.waker.clone());
+        let (wire, closed, confined) = (link.wire.clone(), link.closed.clone(), link.confined.clone());
+        let (inbox, lost, waker) = (link.inbox.clone(), link.lost.clone(), link.waker.clone());
         let (calls, responder) = (link.calls.clone(), link.responder.clone());
         std::thread::Builder::new().name("desktop-link".into()).spawn(move || {
+            let dir = home;
+            let mut conn = wire.lock_or_recover().conn.clone();
+            let mut told_to_end = false;
             loop {
                 let msg = match conn.recv() {
                     Ok(Some((packet, None))) => ServerMsg::decode(&packet).ok(),
@@ -336,17 +428,44 @@ impl DesktopLink {
                             inbox.lock_or_recover().push_back(m);
                         }
                     }
-                    Some(m) => inbox.lock_or_recover().push_back(m),
+                    Some(m) => {
+                        told_to_end |= m == ServerMsg::Quit;
+                        inbox.lock_or_recover().push_back(m);
+                    }
                     None => {
-                        lost.store(true, Ordering::Release);
-                        // Callers waiting for answers give up.
+                        // Nothing goes to this server any more.
+                        wire.lock_or_recover().up = false;
+                        conn.shutdown();
+                        let over = told_to_end || closed.load(Ordering::Acquire);
+                        // Callers waiting for answers give up: a new server
+                        // knows nothing of their calls, and nothing is sent
+                        // twice (ADR-0223).
                         let (lock, cond) = &*calls;
-                        let wakes: Vec<CallWaker> = lock.lock_or_recover().waiting.values()
-                            .filter_map(|w| w.wake.clone()).collect();
+                        let wakes: Vec<CallWaker> = {
+                            let mut c = lock.lock_or_recover();
+                            let wakes = c.waiting.values().filter_map(|w| w.wake.clone()).collect();
+                            c.waiting.retain(|_, w| w.reply.is_some());
+                            wakes
+                        };
                         cond.notify_all();
                         for w in wakes { w(); }
-                        if let Some(w) = waker.lock_or_recover().as_ref() { w(); }
-                        return;
+                        let next = dir.as_deref().filter(|_| !over).and_then(|d| Self::rejoin(d, slot));
+                        match next {
+                            Some(c) => {
+                                log::warn!("the desktop server died; this program is on a new one");
+                                conn = Arc::new(c);
+                                let mut w = wire.lock_or_recover();
+                                // The rules first, then what was kept.
+                                if confined.load(Ordering::Acquire) { let _ = conn.send(&ClientMsg::Confine.encode(), None); }
+                                for m in std::mem::take(&mut w.held) { let _ = conn.send(&m.encode(), None); }
+                                (w.conn, w.generation, w.up) = (conn.clone(), w.generation.wrapping_add(1), true);
+                            }
+                            None => {
+                                lost.store(true, Ordering::Release);
+                                if let Some(w) = waker.lock_or_recover().as_ref() { w(); }
+                                return;
+                            }
+                        }
                     }
                 }
                 if let Some(w) = waker.lock_or_recover().as_ref() { w(); }
@@ -360,14 +479,43 @@ impl DesktopLink {
         *self.waker.lock_or_recover() = Some(wake);
     }
 
-    /// Send `msg`, with descriptor `fd` if given. A failure marks the link
-    /// lost.
+    /// Send `msg`, with descriptor `fd` if given: whether it went out. It
+    /// does not while the server is gone; a few messages then wait for the
+    /// next one ([`kept_while_down`]) and count as sent.
     pub fn send(&self, msg: &ClientMsg, fd: Option<BorrowedFd<'_>>) -> bool {
-        let ok = self.conn.send(&msg.encode(), fd).is_ok();
-        if !ok {
-            self.lost.store(true, Ordering::Release);
+        self.send_if(None, msg, fd)
+    }
+
+    /// [`Self::send`], but only to the server of `generation`: a picture's
+    /// messages, which mean nothing to another.
+    pub fn send_to(&self, generation: u32, msg: &ClientMsg, fd: Option<BorrowedFd<'_>>) -> bool {
+        self.send_if(Some(generation), msg, fd)
+    }
+
+    fn send_if(&self, generation: Option<u32>, msg: &ClientMsg, fd: Option<BorrowedFd<'_>>) -> bool {
+        // Sent without the lock: a server slow to read holds up this
+        // message only.
+        let conn = {
+            let w = self.wire.lock_or_recover();
+            if generation.is_some_and(|g| g != w.generation) { return false; }
+            w.up.then(|| w.conn.clone())
+        };
+        if let Some(conn) = conn {
+            if conn.send(&msg.encode(), fd).is_ok() { return true; }
+            // The reader sees the end and looks for a new server.
+            conn.shutdown();
         }
-        ok
+        if !kept_while_down(msg) || self.lost.load(Ordering::Acquire) { return false; }
+        let mut w = self.wire.lock_or_recover();
+        if w.held.len() >= MAX_HELD { return false; }
+        w.held.push(msg.clone());
+        true
+    }
+
+    /// Which server this link is with, counted from 1: another number than
+    /// before, and the program's pictures are to be sent again (ADR-0224).
+    pub fn generation(&self) -> u32 {
+        self.wire.lock_or_recover().generation
     }
 
     /// The messages received since the last call.
@@ -521,7 +669,8 @@ impl DesktopLink {
 
 impl Drop for DesktopLink {
     fn drop(&mut self) {
-        self.conn.shutdown();
+        self.closed.store(true, Ordering::Release);
+        self.wire.lock_or_recover().conn.shutdown();
     }
 }
 

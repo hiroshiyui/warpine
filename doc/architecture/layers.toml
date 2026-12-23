@@ -245,7 +245,7 @@ id = "deskserver"
 zone = "server"
 label = "Desktop server: one SDL desktop per session, stacking, activation, input in order, window calls across programs, the session's shell services and drag strings (ADR-0052–0057)"
 modules = ["gui/desktop_server.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs",
-           "desktop/shutdown.rs"]
+           "desktop/shutdown.rs", "desktop/state.rs"]
 
 [[layer]]
 id = "buslink"

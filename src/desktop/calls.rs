@@ -74,9 +74,18 @@ pub struct CallRouter {
     next: u64,
 }
 
+/// A number to count up from that no earlier server counted near, with room
+/// for 2^63 more (the standard library's per-process random keys).
+pub fn random_start() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish() >> 1
+}
+
 impl CallRouter {
+    /// Its calls are numbered from a random one: an answer to a call of the
+    /// server before this one, which died, names none here (ADR-0224).
     pub fn new() -> CallRouter {
-        CallRouter::default()
+        CallRouter { next: random_start(), ..CallRouter::default() }
     }
 
     /// Client `caller` makes call `id` on window `hwnd`; `connected` tells

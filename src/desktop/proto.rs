@@ -31,8 +31,9 @@
 /// for its running programs, round nine S6; 33 `ClipboardSetMetafile` /
 /// `ClipboardGetMetafile`, a metafile on the clipboard between programs,
 /// ADR-0212 step 4; 34 `ClipboardSerials` / `ClipboardEmpty`, the session
-/// clipboard's changes counted, round ten K2).
-pub const PROTOCOL_VERSION: u32 = 34;
+/// clipboard's changes counted, round ten K2; 35 `Rejoin` and
+/// `KeptClipboard`, programs coming back to a new server, ADR-0224).
+pub const PROTOCOL_VERSION: u32 = 35;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -491,6 +492,12 @@ pub enum WinReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
     Hello { version: u32 },
+    /// In place of `Hello`: this program had slot `slot` with the server
+    /// before this one, which died (ADR-0224).
+    Rejoin { version: u32, slot: u32 },
+    /// The clipboard's text as a program that came back last had it
+    /// (ADR-0224): the session's when the server has none.
+    KeptClipboard(String),
     /// A new pixmap; the packet carries its memfd. Its size is in host
     /// pixels at the session's dp (protocol 19, ADR-0159 step 2b part 3);
     /// the areas and parts of updates stay pels.
@@ -643,7 +650,7 @@ impl std::error::Error for DecodeError {}
 
 // ── encoding ────────────────────────────────────────────────────────────────
 
-struct Writer(Vec<u8>);
+pub(super) struct Writer(pub(super) Vec<u8>);
 
 impl Writer {
     fn new(tag: u16) -> Writer {
@@ -653,10 +660,10 @@ impl Writer {
     }
     fn u8(&mut self, v: u8) { self.0.push(v); }
     fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
-    fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    pub(super) fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
     fn i32(&mut self, v: i32) { self.0.extend_from_slice(&v.to_le_bytes()); }
-    fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
-    fn bool(&mut self, v: bool) { self.u8(v as u8); }
+    pub(super) fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    pub(super) fn bool(&mut self, v: bool) { self.u8(v as u8); }
     /// Text cut to `MAX_TEXT` bytes at a character boundary.
     fn text(&mut self, s: &str) {
         self.text_max(s, MAX_TEXT);
@@ -669,7 +676,7 @@ impl Writer {
     }
     /// Bytes, none of them when there are more than `max`: a part of
     /// them would be no data of its kind.
-    fn bytes_max(&mut self, b: &[u8], max: usize) {
+    pub(super) fn bytes_max(&mut self, b: &[u8], max: usize) {
         let b = if b.len() > max { &[][..] } else { b };
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
@@ -691,7 +698,7 @@ impl Writer {
     fn handles(&mut self, hs: &[u32]) {
         self.handles_max(hs, MAX_RAISED);
     }
-    fn switch_entry(&mut self, e: &SwitchEntry) {
+    pub(super) fn switch_entry(&mut self, e: &SwitchEntry) {
         for v in [e.handle, e.hwnd, e.hwnd_icon, e.hprog, e.process, e.session, e.visibility, e.jump, e.prog_type] {
             self.u32(v);
         }
@@ -807,9 +814,9 @@ impl Writer {
     }
 }
 
-struct Reader<'a> {
-    buf: &'a [u8],
-    pos: usize,
+pub(super) struct Reader<'a> {
+    pub(super) buf: &'a [u8],
+    pub(super) pos: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -823,16 +830,16 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Result<u16, DecodeError> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes")))
     }
-    fn u32(&mut self) -> Result<u32, DecodeError> {
+    pub(super) fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
     }
     fn i32(&mut self) -> Result<i32, DecodeError> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
     }
-    fn u64(&mut self) -> Result<u64, DecodeError> {
+    pub(super) fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
     }
-    fn bool(&mut self) -> Result<bool, DecodeError> {
+    pub(super) fn bool(&mut self) -> Result<bool, DecodeError> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -847,7 +854,7 @@ impl<'a> Reader<'a> {
         if n > max { return Err(DecodeError::TooLarge); }
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| DecodeError::BadText)
     }
-    fn bytes_max(&mut self, max: usize) -> Result<Vec<u8>, DecodeError> {
+    pub(super) fn bytes_max(&mut self, max: usize) -> Result<Vec<u8>, DecodeError> {
         let n = self.u32()? as usize;
         if n > max { return Err(DecodeError::TooLarge); }
         Ok(self.take(n)?.to_vec())
@@ -882,7 +889,7 @@ impl<'a> Reader<'a> {
     fn handles(&mut self) -> Result<Vec<u32>, DecodeError> {
         self.handles_max(MAX_RAISED)
     }
-    fn switch_entry(&mut self) -> Result<SwitchEntry, DecodeError> {
+    pub(super) fn switch_entry(&mut self) -> Result<SwitchEntry, DecodeError> {
         Ok(SwitchEntry {
             handle: self.u32()?, hwnd: self.u32()?, hwnd_icon: self.u32()?, hprog: self.u32()?,
             process: self.u32()?, session: self.u32()?, visibility: self.u32()?, jump: self.u32()?,
@@ -1034,6 +1041,8 @@ mod tag {
     pub const CONFINE: u16 = 15;
     pub const SYSTEM_MODAL: u16 = 16;
     pub const TEXT_KIND: u16 = 17;
+    pub const KEPT_CLIPBOARD: u16 = 19;
+    pub const REJOIN: u16 = 20;
     pub const COUNTRY: u16 = 18;
 
     pub const WELCOME: u16 = 100;
@@ -1127,6 +1136,8 @@ impl ClientMsg {
         let mut w;
         match self {
             ClientMsg::Hello { version } => { w = Writer::new(tag::HELLO); w.u32(*version); }
+            ClientMsg::Rejoin { version, slot } => { w = Writer::new(tag::REJOIN); w.u32(*version); w.u32(*slot); }
+            ClientMsg::KeptClipboard(text) => { w = Writer::new(tag::KEPT_CLIPBOARD); w.text(text); }
             ClientMsg::NewPixmap { id, width, height } => {
                 w = Writer::new(tag::NEW_PIXMAP); w.u32(*id); w.u32(*width); w.u32(*height);
             }
@@ -1190,6 +1201,8 @@ impl ClientMsg {
         let (t, mut r) = open(buf)?;
         let m = match t {
             tag::HELLO => ClientMsg::Hello { version: r.u32()? },
+            tag::REJOIN => ClientMsg::Rejoin { version: r.u32()?, slot: r.u32()? },
+            tag::KEPT_CLIPBOARD => ClientMsg::KeptClipboard(r.text()?),
             tag::NEW_PIXMAP => ClientMsg::NewPixmap { id: r.u32()?, width: r.u32()?, height: r.u32()? },
             tag::DROP_PIXMAP => ClientMsg::DropPixmap { id: r.u32()? },
             tag::UPDATE => {
@@ -1395,6 +1408,8 @@ mod tests {
         let item = Item { shadow: 0, frame: 0x10_1000, pixmap: 3, x: -5, y: 40, parts: vec![Area::new(0, 0, 10, 20)] };
         vec![
             ClientMsg::Hello { version: PROTOCOL_VERSION },
+            ClientMsg::Rejoin { version: PROTOCOL_VERSION, slot: 3 },
+            ClientMsg::KeptClipboard("Text — 日本".into()),
             ClientMsg::NewPixmap { id: 7, width: 640, height: 480 },
             ClientMsg::DropPixmap { id: 7 },
             ClientMsg::Update(Update {

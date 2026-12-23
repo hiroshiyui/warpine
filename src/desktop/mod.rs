@@ -10,6 +10,7 @@
 //! - [`client`]: a Warpine process's connection (start the server if
 //!   needed, handshake, reader thread);
 //! - [`shutdown`]: the server ending on SIGTERM / SIGINT / SIGHUP;
+//! - [`state`]: what a server leaves for the next one if it dies (ADR-0224);
 //! - the server itself (SDL window, compositing) is `gui::desktop_server`.
 
 pub mod pixmap;
@@ -20,3 +21,4 @@ pub mod calls;
 pub mod services;
 pub mod client;
 pub mod shutdown;
+pub mod state;

@@ -5281,7 +5281,9 @@ fn gui_the_desktop_archives_and_restores_its_profile() {
 /// ADR-0190: when the session's desktop closes (its window, here the GUI
 /// script's quit), the shell showing its desktop and another program on
 /// it both end by themselves, as asked (XCPT_SIGNAL_KILLPROC). Recorded
-/// open when the desktop was added; it ends now (2026-12-11).
+/// open when the desktop was added; it ends now (2026-12-11). Before
+/// that the desktop server is killed: both go on, on the next one
+/// (ADR-0224), with the picture they had.
 #[test]
 fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     const PM: &str = "samples/pm_font_test/pm_font_test.exe";
@@ -5289,7 +5291,8 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (home, shell_dir) = install_the_shell(dir.path());
     let script = dir.path().join("quit.script");
-    std::fs::write(&script, "6000 quit\n").unwrap();
+    let (before, after) = (dir.path().join("before.ppm"), dir.path().join("after.ppm"));
+    std::fs::write(&script, format!("8000 dump {}\n14000 dump {}\n15000 quit\n", before.display(), after.display())).unwrap();
     let start = |program: &std::path::Path, arg: Option<&str>, scripted: bool| {
         let mut c = Command::new(warpine());
         c.arg(program).args(arg)
@@ -5309,6 +5312,9 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     let mut program = start(std::path::Path::new(&sample_path(PM)), None, false).stdout(Stdio::null())
         .spawn().expect("start the program");
     let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
+    let old = picture_at(&before);
+    if !old.is_empty() { kill_server(session_server_pid(&home)); }
+    let new = picture_at(&after);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let (mut shell_end, mut program_end) = (None, None);
     while (shell_end.is_none() || program_end.is_none()) && std::time::Instant::now() < deadline {
@@ -5324,6 +5330,10 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     let rest = rest.join().unwrap_or_default();
     assert!(program_end.is_some(), "the program did not end with the session's desktop");
     assert!(shell_end.is_some(), "the shell did not end with the session's desktop: {rest:?}");
+    // The same but for the Task Bar's clock.
+    let ((w, h, old), (.., new)) = (parse_ppm(&old), parse_ppm(&new));
+    let other = old.chunks(3).zip(new.chunks(3)).filter(|(a, b)| a != b).count();
+    assert!(old.len() == new.len() && other < w * h / 100, "{other} of {} pels differ on the new server", w * h);
 }
 
 /// The Workplace Shell killed while programs call it (ADR-0223), at both

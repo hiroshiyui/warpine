@@ -1482,6 +1482,11 @@ pub struct SdlRenderer {
     /// What the host's input method was last told the focused control
     /// takes (ADR-0197 addendum 2026-12-16).
     ime_kind: crate::desktop::proto::TextKind,
+    /// The buttons the desktop server says are held (a bit each) and where
+    /// the last changed, and the pointer it was last given: for the server
+    /// after it, should it die (ADR-0224).
+    remote_buttons: (u8, (i32, i32)),
+    remote_shape: Option<Option<super::pointer::PointerShape>>,
 }
 
 /// Where an [`SdlRenderer`] shows the desktop.
@@ -2222,6 +2227,8 @@ impl SdlRenderer {
             swallow_release: false,
             ime_area: None,
             ime_kind: Default::default(),
+            remote_buttons: (0, (0, 0)),
+            remote_shape: None,
         };
         if !renderer.scripted {
             renderer.caret_next = Some(now + CARET_BLINK);
@@ -2295,6 +2302,40 @@ impl SdlRenderer {
         }
     }
 
+    /// The desktop server died and this program is on the next one, which
+    /// knows only what the last left it (ADR-0224): tell it the rest. The
+    /// pictures follow with the next composite.
+    fn send_again(&mut self, shared: &Arc<SharedState>) {
+        use crate::desktop::proto::ClientMsg;
+        self.force_full = true;
+        self.next_frame = Instant::now();
+        // A release the last server saw never comes: the buttons are up.
+        let (x, y) = self.remote_buttons.1;
+        for button in 1..=u8::BITS as u8 {
+            if self.remote_buttons.0 & 1 << (button - 1) == 0 { continue; }
+            let up = crate::desktop::proto::Input::Button { down: false, button, clicks: 1, x, y };
+            if let Some(event) = super::desktop_events::to_event(&up) {
+                let event = self.pm_mouse(shared, event, true);
+                self.handle_sdl_event(event, shared);
+            }
+        }
+        self.remote_buttons.0 = 0;
+        self.ime_area = None;
+        let (captured, modal) = {
+            let wm = shared.window_mgr.lock_or_recover();
+            (wm.capture_hwnd != 0, wm.system_modal_dialog)
+        };
+        let Host::Remote(r) = &self.host else { return };
+        let link = r.link();
+        if !crate::loader::inherit::guest_read_only() && !r.clipboard.is_empty() {
+            link.send(&ClientMsg::KeptClipboard(r.clipboard.clone()), None);
+        }
+        if let Some(shape) = &self.remote_shape { link.send(&ClientMsg::Pointer(remote_pointer(shape.clone())), None); }
+        link.send(&ClientMsg::TextKind(self.ime_kind), None);
+        if captured { link.send(&ClientMsg::Capture(true), None); }
+        if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
+    }
+
     /// Handle what the desktop server sent (ADR-0052). Input is handled like
     /// this window's own; the server hears that an event was taken once the
     /// program reads what it queued (`pm_input.rs`), or at once if nothing
@@ -2302,11 +2343,18 @@ impl SdlRenderer {
     /// server is gone).
     fn pump_remote(&mut self, shared: &Arc<SharedState>) -> bool {
         use crate::desktop::proto::{ClientMsg, ServerMsg};
-        let Host::Remote(r) = &self.host else { return true };
+        let Host::Remote(r) = &mut self.host else { return true };
         let link = r.link().clone();
+        if r.on_a_new_server() { self.send_again(shared); }
         for msg in link.take() {
             match msg {
                 ServerMsg::Input { token, input } => {
+                    if let crate::desktop::proto::Input::Button { down, button, x, y, .. } = input
+                        && (1..=u8::BITS as u8).contains(&button) {
+                        let bit = 1 << (button - 1);
+                        self.remote_buttons.0 = if down { self.remote_buttons.0 | bit } else { self.remote_buttons.0 & !bit };
+                        self.remote_buttons.1 = (x, y);
+                    }
                     {
                         let mut wm = shared.window_mgr.lock_or_recover();
                         wm.input_tag = Some(token);
@@ -2382,8 +2430,8 @@ impl SdlRenderer {
             }
         }
         if link.lost() {
-            // The server crashed or was killed: the program's windows are
-            // gone with it, so the program ends (exit code 1), saying why
+            // The server crashed or was killed and none came after it
+            // (ADR-0224): the program's windows are gone, so it ends (exit code 1), saying why
             // (ADR-0151 addendum).
             eprintln!("{DESKTOP_LOST_NOTICE}");
             return false;
@@ -3422,6 +3470,7 @@ impl PmRenderer for SdlRenderer {
             GUIMessage::SetPointer(shape) => match &mut self.host {
                 Host::Local(l) => l.pointer.apply(shape),
                 Host::Remote(r) => {
+                    self.remote_shape = Some(shape.clone());
                     r.link().send(&crate::desktop::proto::ClientMsg::Pointer(remote_pointer(shape)), None);
                 }
             },

@@ -663,6 +663,19 @@ impl GuiScript {
         }
     }
 
+    /// How long the script has run (`None`: not begun).
+    pub fn elapsed(&self) -> Option<std::time::Duration> {
+        self.started.map(|s| s.elapsed())
+    }
+
+    /// Go on with a script another server began `elapsed` ago and died
+    /// (ADR-0224): what was due by now is over, but for its end.
+    pub fn go_on(&mut self, elapsed: std::time::Duration) {
+        self.started = Instant::now().checked_sub(elapsed);
+        let ms = elapsed.as_millis() as u64;
+        self.pending.retain(|(at, input)| *at > ms || matches!(input, Input::Quit));
+    }
+
     /// Events that have become due, in order, up to the next dump; a dump
     /// comes alone. What is left is due at once ([`next_due`](Self::next_due)
     /// is past), for the loop's next pass. So a loop that came late, a dump

@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::model::ClientId;
+use super::state::{Held, HeldBy, Tables};
 use super::proto::{SwitchEntry, WinCall, WinReply, MAX_SWITCHES};
 use crate::loader::pm_atom::{AtomName, AtomTable, MAX_INTEGER_ATOM, PMERR_INVALID_ATOM};
 use crate::loader::pm_drag::StrHandles;
@@ -93,6 +94,13 @@ pub struct Services {
     switch_gen: u64,
 }
 
+/// Whether `call` may change the tables, and so what a program holds.
+pub fn changes_tables(call: &WinCall) -> bool {
+    matches!(call, WinCall::SwitchAdd { .. } | WinCall::SwitchChange { .. } | WinCall::SwitchRemove { .. }
+        | WinCall::SwitchForget { .. } | WinCall::SwitchRetitle { .. } | WinCall::AtomAdd { .. }
+        | WinCall::AtomDelete { .. } | WinCall::StrAdd { .. } | WinCall::StrDelete { .. })
+}
+
 impl Default for Services {
     fn default() -> Self {
         Services { switches: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, atoms: AtomTable::default(),
@@ -103,6 +111,37 @@ impl Default for Services {
 impl Services {
     pub fn new() -> Services {
         Services::default()
+    }
+
+    /// The tables, for the server's record (ADR-0224).
+    pub fn tables(&self) -> Tables {
+        let (next_string, strings) = self.strings.all();
+        let mut held: Vec<Held> = self.held.iter().flat_map(|(holder, names)| {
+            let by = match *holder { Holder::Package(ns) => HeldBy::Package(ns), Holder::Client(c) => HeldBy::Client(c) };
+            // A name gone, or another's by now, is held by nobody.
+            names.iter().filter(|((string, h), (_, text))| {
+                let now = if *string { self.strings.get(*h).map(<[u8]>::to_vec) } else { self.atoms.name(*h).ok() };
+                now.as_ref() == Some(text)
+            }).map(move |(&(string, handle), &(count, _))| Held { by, string, handle, count })
+        }).collect();
+        held.sort_unstable_by_key(|h| (h.string, h.handle));
+        Tables { next_switch: self.next, switches: self.switches.values().map(|o| (o.owner, o.auto, o.entry.clone())).collect(),
+                 atoms: self.atoms.all(), next_string, strings, held }
+    }
+
+    /// The tables a record told of, with the package's processes among its
+    /// clients (`confined`).
+    pub fn restored(t: &Tables, confined: impl Iterator<Item = (ClientId, Option<Namespace>)>) -> Services {
+        let mut s = Services { next: t.next_switch, atoms: AtomTable::restored(&t.atoms),
+                               strings: StrHandles::restored(t.next_string, &t.strings), ..Services::default() };
+        s.switches = t.switches.iter().map(|(owner, auto, e)| (e.handle, Owned { owner: *owner, auto: *auto, entry: e.clone() })).collect();
+        for (c, ns) in confined { s.confine(c, ns); }
+        for h in &t.held {
+            let text = if h.string { s.strings.get(h.handle).map(<[u8]>::to_vec) } else { s.atoms.name(h.handle).ok() };
+            let holder = match h.by { HeldBy::Package(ns) => Holder::Package(ns), HeldBy::Client(c) => Holder::Client(c) };
+            s.held.entry(holder).or_default().insert((h.string, h.handle), (h.count, text.unwrap_or_default()));
+        }
+        s
     }
 
     /// Client `c` is confined from now on, a process of the package of
@@ -318,6 +357,37 @@ mod tests {
             WinReply::Value(h) => h,
             other => panic!("a value, got {other:?}"),
         }
+    }
+
+    /// A server's tables come back from its record (ADR-0224): the handles
+    /// name what they named, a new one is new, a package's names still go
+    /// with it, and nobody else's do.
+    #[test]
+    fn the_tables_come_back_from_a_record() {
+        let mut s = Services::new();
+        let pack = Some((4, 9));
+        s.confine(3, pack);
+        let a = handle(s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "A"), auto: true }));
+        let kept = handle(s.answer(1, &WinCall::AtomAdd { name: "Kept".into() }));
+        let gone = handle(s.answer(1, &WinCall::AtomAdd { name: "Gone".into() }));
+        let packs = handle(s.answer(3, &WinCall::AtomAdd { name: "Pack".into() }));
+        handle(s.answer(3, &WinCall::AtomAdd { name: "kept".into() }));
+        handle(s.answer(1, &WinCall::AtomDelete { atom: gone }));
+        let text = handle(s.answer(3, &WinCall::StrAdd { text: "DRM_OS2FILE".into() }));
+        let t = s.tables();
+        let mut n = Services::restored(&t, [(3, pack)].into_iter());
+        assert_eq!(n.tables(), t, "nothing lost");
+        assert_eq!(handle(n.answer(2, &WinCall::AtomFind { name: "KEPT".into() })), kept);
+        assert_eq!(n.answer(2, &WinCall::AtomUsage { atom: kept }), WinReply::Value(2));
+        assert_eq!(n.answer(2, &WinCall::StrName { handle: text }), WinReply::Text("DRM_OS2FILE".into()));
+        assert_eq!(handle(n.answer(2, &WinCall::AtomAdd { name: "New".into() })), gone, "the free number");
+        assert_ne!(handle(n.answer(2, &WinCall::SwitchAdd { entry: entry(0x30_1000, 8, "B"), auto: false })), a);
+        n.client_gone(3);
+        assert_eq!(n.answer(2, &WinCall::AtomUsage { atom: kept }), WinReply::Value(1), "the package's use gone");
+        assert!(matches!(n.answer(2, &WinCall::AtomName { atom: packs }), WinReply::Error(_)));
+        assert_eq!(n.answer(2, &WinCall::StrName { handle: text }), WinReply::Failed);
+        assert_eq!(n.answer(3, &WinCall::SwitchRemove { handle: a }), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE));
+        assert_eq!(n.answer(1, &WinCall::SwitchRemove { handle: a }), WinReply::Value(0), "still its owner's");
     }
 
     #[test]

@@ -285,6 +285,20 @@ impl StrHandles {
         true
     }
 
+    /// The number given out last, and every handle with its count and text
+    /// (a desktop server's record, ADR-0224).
+    pub fn all(&self) -> (u32, Vec<(u32, u32, Vec<u8>)>) {
+        let mut v: Vec<_> = self.strings.iter().map(|(&h, (t, n))| (h, *n, t.clone())).collect();
+        v.sort_unstable_by_key(|s| s.0);
+        (self.next, v)
+    }
+
+    /// The table [`Self::all`] told of.
+    pub fn restored(next: u32, strings: &[(u32, u32, Vec<u8>)]) -> StrHandles {
+        StrHandles { next, strings: strings.iter().map(|(h, n, t)| (*h, (t.clone(), *n))).collect(),
+                     by_text: strings.iter().map(|(h, _, t)| (t.clone(), *h)).collect() }
+    }
+
     pub fn len(&self) -> usize { self.strings.len() }
     pub fn is_empty(&self) -> bool { self.strings.is_empty() }
 }
