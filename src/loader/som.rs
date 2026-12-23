@@ -2134,9 +2134,18 @@ impl Loader {
         rt.by_name.get(&name).copied().filter(|c| rt.classes.get(c).is_some_and(|c| c.ready))
     }
 
+    /// The instance data size the static class information at `sci` gives;
+    /// `None` past [`MAX_INSTANCE_DATA`], which `somInitClass` refuses too.
+    /// A WE program's word is read whole: its low half is another size.
+    fn sci_data_size(&self, sci: u32) -> Option<u32> {
+        let at = self.som_off(sci, SCI_INSTANCE_DATA_SIZE * self.som_w())?;
+        let size = if self.is_we() { self.read_at::<u64>(at)? } else { u64::from(self.read_at::<u32>(at)?) };
+        u32::try_from(size).ok().filter(|&n| n <= MAX_INSTANCE_DATA)
+    }
+
     /// The fields of the `somStaticClassInfo` at `sci` this runtime uses,
-    /// read and bounded (`None`: unreadable, an unknown layout version or
-    /// no `ClassData`).
+    /// read and bounded (`None`: unreadable, an unknown layout version, no
+    /// `ClassData` or more instance data than a class may have).
     fn som_read_sci(&self, sci: u32) -> Option<SciInfo> {
         let word = |i: u32| self.som_word_at(sci, i);
         let layout = word(SCI_LAYOUT_VERSION)?;
@@ -2149,7 +2158,7 @@ impl Loader {
             num_non_internal_data: count(SCI_NUM_NON_INTERNAL_DATA, MAX_METHODS)?,
             num_proc_methods: count(SCI_NUM_PROC_METHODS, MAX_METHODS)?,
             num_varargs_funcs: count(SCI_NUM_VARARGS_FUNCS, MAX_METHODS)?,
-            instance_data_size: word(SCI_INSTANCE_DATA_SIZE)?.min(MAX_INSTANCE_DATA),
+            instance_data_size: self.sci_data_size(sci)?,
             num_parents: count(SCI_NUM_PARENTS, MAX_PARENTS)?,
             class_id: word(SCI_CLASS_ID)?,
             explicit_meta_id: word(SCI_EXPLICIT_META_ID)?,
@@ -3606,6 +3615,13 @@ mod tests {
         l.som_class_ready(cls);
         let k = l.shared.som.lock_or_recover().classes.get(&cls).cloned().unwrap();
         assert_eq!((k.offset_of(cls), k.instance_size), (Some(8), 16));
+        // A static class information's data size: the whole word, not its
+        // low half (4 bytes here).
+        let size_at = 0x3300 + SCI_INSTANCE_DATA_SIZE * 8;
+        for (size, want) in [(4u64, Some(4)), (0x1_0000_0004, None), (u64::from(MAX_INSTANCE_DATA) + 1, None)] {
+            l.guest_write::<u64>(size_at, size).unwrap();
+            assert_eq!(l.sci_data_size(0x3300), want, "{size:#x}");
+        }
         // An Environment's exception: _major, the name, the value, words.
         let ev = 0x3100;
         l.som_set_exception(ev, 1, 0x3200, 0);
@@ -5297,6 +5313,12 @@ mod tests {
         l.guest_write::<u32>(0x4000, 99).unwrap();
         assert!(matches!(call(&l, SOM_BUILD_CLASS, &[0, 0x4000, 0, 0]), ApiResult::ExitProcess(SOMERROR_BAD_ARGUMENT)));
         assert!(matches!(call(&l, SOM_BUILD_CLASS, &[0, 0, 0, 0]), ApiResult::ExitProcess(SOMERROR_BAD_ARGUMENT)));
+        // More instance data than somInitClass takes; the most it takes.
+        let sci = put_sci(&l, 0x4000, id, &[], 0x5900, MAX_INSTANCE_DATA + 1, 0x5000, 0, none, 0, 0, 0);
+        assert!(matches!(call(&l, SOM_BUILD_CLASS, &[0, sci, 0, 0]), ApiResult::ExitProcess(SOMERROR_BAD_ARGUMENT)));
+        assert_eq!(l.guest_read::<u32>(0x5000), Some(0), "no class made");
+        put_sci(&l, 0x4000, id, &[], 0x5900, MAX_INSTANCE_DATA, 0x5000, 0, none, 0, 0, 0);
+        assert_eq!(l.sci_data_size(0x4000), Some(MAX_INSTANCE_DATA));
         // Huge counts are capped, not trusted: no read past the tables.
         let sci = put_sci(&l, 0x4000, id, &[], 0x5900, 0, 0x5000, 0, [(0x0FFF_FFF0, u32::MAX); 6], 0, 0, 0);
         let r = call(&l, SOM_BUILD_CLASS, &[0, sci, 0, 0]);

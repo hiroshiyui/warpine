@@ -309,6 +309,28 @@ static void size_checks( void )
     } else {
         check( "... which asks the program's own SOMMalloc for no less (WE only)", 1 );
     }
+    {
+        /* Round fifty-two: somBuildClass took both sizes for another. */
+        static somStaticClassInfo sci;
+        static struct { SOMClass *classObject; } data;
+        static char  *names[2] = { "TooBig", "SOMObject" };
+        static somId  ids[2];
+        int           before = other_errors;
+        SOMClass     *over, *low;
+        ids[0] = (somId)&names[0];
+        ids[1] = (somId)&names[1];
+        sci.layoutVersion = 1;
+        sci.numParents = 1;
+        sci.classId = ids[0];
+        sci.parents = &ids[1];
+        sci.cds = (void *)&data;
+        sci.instanceDataSize = ( 16UL << 20 ) + 1;
+        over = somBuildClass( -1, &sci, 1, 0 );
+        sci.instanceDataSize = (unsigned long)past;
+        low = somBuildClass( -1, &sci, 1, 0 );
+        check( "somBuildClass: over 16 MB of data, and a size whose low half would fit, refused",
+               over == 0 && low == 0 && data.classObject == 0 && other_errors == before + 2 );
+    }
     SOMError = old_error;
     SOMFree( block );
     {
