@@ -89,6 +89,11 @@
 //!   not part of the desktop): its current shape, an animated pointer's
 //!   current frame, at the scripted pointer's last place. Animated
 //!   screenshots are a series of them (`snap.sh --animate`).
+//! * `effects MS` — move the clock of the window effects (ADR-0216) on by
+//!   `MS` milliseconds. In a script with such a line that clock stands
+//!   still but for them, from the start, so a `dump` shows a chosen moment
+//!   of an effect (with `WARPINE_ANIMATIONS=on`; so far only the
+//!   in-process software compositor has effects).
 //! * `quit` — end the session as if the desktop window had been closed.
 //!
 //! Steps never interleave: a step whose time falls inside a preceding `drag`
@@ -282,6 +287,8 @@ pub enum Action {
     Compose(String),
     /// `dump PATH` (`false`), or `pdump PATH` (`true`: the pointer drawn in).
     Dump(PathBuf, bool),
+    /// The effects' clock moved on by so many milliseconds (`effects MS`).
+    Effects(u64),
     Quit,
 }
 
@@ -313,6 +320,8 @@ pub enum Input {
     /// Write the desktop to the path; with `Some((x, y))` the pointer is
     /// drawn in at the scripted pointer's place (`pdump`).
     Dump(PathBuf, Option<(i32, i32)>),
+    /// Move the window effects' clock on by so many milliseconds.
+    Effects(u64),
     Quit,
 }
 
@@ -464,6 +473,7 @@ impl Action {
             Action::Compose(text) => out.push((at, Input::TextEditing(text.clone()))),
             // pdump's place is filled in from the moves before it (GuiScript::new).
             Action::Dump(path, pointer) => out.push((at, Input::Dump(path.clone(), pointer.then_some((-1, -1))))),
+            &Action::Effects(ms) => out.push((at, Input::Effects(ms))),
             Action::Quit => out.push((at, Input::Quit)),
         }
         out
@@ -591,10 +601,12 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "dump" | "pdump" if args.is_empty() => return Err(err("dump needs a file path")),
             "dump" => Action::Dump(PathBuf::from(args), false),
             "pdump" => Action::Dump(PathBuf::from(args), true),
+            "effects" => Action::Effects(args.parse().ok().filter(|ms| (1..=MAX_GLIDE_MS).contains(ms))
+                .ok_or_else(|| err("effects needs MS from 1 to 60000"))?),
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
-                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, compose, dump or quit)")),
+                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, compose, dump, effects or quit)")),
         };
         steps.push(Step { at_ms, action });
     }
@@ -661,6 +673,11 @@ impl GuiScript {
                 std::process::exit(2);
             }
         }
+    }
+
+    /// Whether it moves the window effects' clock itself.
+    pub fn steps_effects(&self) -> bool {
+        self.pending.iter().any(|(_, input)| matches!(input, Input::Effects(_)))
     }
 
     /// How long the script has run (`None`: not begun).
@@ -751,6 +768,19 @@ pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `effects MS` moves the effects' clock, which stands in a script with
+    /// such a line.
+    #[test]
+    fn a_script_steps_the_effects_clock() {
+        let mut s = GuiScript::new(parse("5 effects 90\n9 quit\n").unwrap());
+        assert!(s.steps_effects());
+        assert_eq!(s.due_at(5), [Input::Effects(90)]);
+        assert!(!s.steps_effects());
+        for bad in ["1 effects", "1 effects 0", "1 effects -5", "1 effects 60001", "1 effects 5 5"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 
     /// A loop that comes late finds input, a dump and the `quit` due
     /// together: the dump comes in a pass of its own, after the input

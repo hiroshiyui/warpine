@@ -12,6 +12,7 @@ pub mod sfnt_names;
 pub mod glyph_transform;
 pub mod damage;
 pub mod shadow;
+pub mod effects;
 pub mod contrast;
 pub mod region;
 pub mod frame_stats;

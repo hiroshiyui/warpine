@@ -33,6 +33,9 @@ const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPA
                                        // ADR-0205: never the fonts of whoever runs
                                        // the tests.
                                        ("WARPINE_HOST_FONTS", "off"),
+                                       // ADR-0216: golden pictures are of windows at
+                                       // rest.
+                                       ("WARPINE_ANIMATIONS", "off"),
                                        // ADR-0159: tests are drawn at scale 1.
                                        ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1"),
                                        // Never the display or the sound of whoever runs
@@ -6455,6 +6458,30 @@ fn gui_pm_shapes_test_matches_golden() {
 fn gui_pm_shapes_test_at_scale_two_matches_the_golden() {
     check_gui_golden_scaled("pm_shapes_test_scale2", "samples/pm_shapes_test/pm_shapes_test.exe",
         "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
+}
+
+/// The settings of a run with window effects (ADR-0216), in the one
+/// compositor that has them so far.
+const EFFECTS_ON: &[(&str, &str)] = &[("WARPINE_ANIMATIONS", "on"), ("WARPINE_DESKTOP", "local"),
+                                      ("WARPINE_COMPOSITOR", "software")];
+
+/// An opening window under a stepped clock (ADR-0216): not seen at first,
+/// smaller and translucent half-way (a golden picture, looked at), then pel
+/// for pel the window of a run without effects; so it is with the clock
+/// running, too.
+#[test]
+fn gui_an_opening_window_zooms_and_fades_in() {
+    let sample = "samples/pm_shapes_test/pm_shapes_test.exe";
+    if !can_run(sample) { return; }
+    let shots = run_gui_sample_dumps_env(sample,
+        "1800 dump {dump0}\n1900 effects 30\n2000 dump {dump1}\n2100 effects 150\n2200 dump {dump2}\n2300 quit\n",
+        3, EFFECTS_ON);
+    let one = |env: &[(&str, &str)]| run_gui_sample_dumps_env(sample, "2200 dump {dump}\n2300 quit\n", 1, env).remove(0).2;
+    let still = one(&[("WARPINE_DESKTOP", "local"), ("WARPINE_COMPOSITOR", "software")]);
+    assert!(shots[0].2.chunks(3).all(|p| p == &shots[0].2[..3]), "the desktop alone at the start");
+    assert_matches_golden("window_opening", shots[1].0, shots[1].1, &shots[1].2, true);
+    assert!(shots[2].2 == still, "the last picture is the window's own");
+    assert!(one(EFFECTS_ON) == still, "at rest under the running clock");
 }
 
 /// pm_figures_test: a pie filled through an area, an arch filled and

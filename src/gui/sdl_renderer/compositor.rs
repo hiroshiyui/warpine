@@ -35,6 +35,8 @@ use sdl3::render::ScaleMode;
 use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
+use crate::gui::effects::{self, Picture, Pose};
+use super::window_effects::posed_extent;
 use super::{ChromeCache, FramePlacement, desktop_bg, draw_placed_frame};
 
 mod remote;
@@ -66,6 +68,62 @@ pub(super) struct SceneFrame<'a> {
     pub cursor: Option<CursorMark>,
     /// Whether the frame casts a shadow (ADR-0195); its open menus always do.
     pub shadow: bool,
+    /// How it is drawn in a window effect (ADR-0216); `None` outside one.
+    /// Only for a compositor that `draws_effects`.
+    pub pose: Option<Pose>,
+}
+
+impl SceneFrame<'_> {
+    /// Everything it paints or shades.
+    fn extent(&self) -> Rect {
+        match &self.pose {
+            Some(pose) => posed_extent(self.placement.frame, pose, self.shadow),
+            None => shadowed_extent(self.placement, self.shadow),
+        }
+    }
+
+    /// Whether it hides all of `r`.
+    fn hides(&self, r: &Rect) -> bool {
+        self.pose.is_none() && self.placement.opaque && self.placement.frame.contains(r)
+    }
+
+    /// Its whole picture at `dp`, as it is drawn outside an effect, for
+    /// [`Posed`].
+    fn picture(&self, dp: f64) -> Picture {
+        let p = self.placement.at_origin();
+        let (w, h) = (grid(p.frame.x1, dp).max(0) as usize, grid(p.frame.y1, dp).max(0) as usize);
+        let mut pixels = vec![0u32; w * h];
+        let mut fb = self.surface.lock_or_recover();
+        if dp == 1.0 {
+            draw_placed_frame(&mut pixels, w, &p, &fb, self.chrome, p.frame, false);
+            if let Some(c) = &self.cursor {
+                c.apply(&mut pixels, w, (p.client.x0, p.client.y0), fb.height, cursor_clip(&p));
+            }
+        } else {
+            super::draw_placed_frame_at_scale(&mut pixels, w, dp, (0, 0), &p, &mut fb, self.chrome,
+                                              self.cursor.as_ref(), p.frame, false);
+        }
+        Picture { w, h, pixels }
+    }
+}
+
+/// A window in an effect (ADR-0216), drawn from its picture.
+struct Posed<'a> {
+    picture: &'a Picture,
+    /// Where the window itself is.
+    frame: Rect,
+    pose: Pose,
+    shadow: bool,
+}
+
+impl Posed<'_> {
+    /// Draw it, with its shadow, inside pel rectangle `clip` of a desktop
+    /// in host pixels at `dp`.
+    fn draw(&self, buf: &mut [u32], buf_w: usize, dp: f64, clip: Rect) {
+        let (at, opacity) = (self.pose.rect(self.frame), self.pose.opacity());
+        if self.shadow { crate::gui::shadow::draw_faded(buf, buf_w, dp, (0, 0), &[at], clip, opacity); }
+        effects::blend(buf, buf_w, self.picture, grid_rect(at, dp), grid_rect(clip, dp), opacity);
+    }
 }
 
 /// Everything frame `p` paints or shades (ADR-0195): the frame, with its
@@ -188,6 +246,13 @@ pub(super) struct Scene<'a> {
     pub overlay: Option<Overlay<'a>>,
 }
 
+impl Scene<'_> {
+    /// The pictures of the frames in an effect, by their index.
+    fn pictures(&self, dp: f64) -> Vec<Option<Picture>> {
+        self.frames.iter().map(|f| f.pose.map(|_| f.picture(dp))).collect()
+    }
+}
+
 /// Puts a [`Scene`] on the desktop window.
 pub(super) trait Compositor {
     /// Backend and SDL renderer, for logs.
@@ -210,6 +275,9 @@ pub(super) trait Compositor {
     /// copies of them). When it does not, the renderer takes them and
     /// damages only them on a frame that stayed in place.
     fn takes_surface_changes(&self) -> bool { false }
+    /// Whether it draws window effects (ADR-0216): the software one, so
+    /// far.
+    fn draws_effects(&self) -> bool { false }
 }
 
 /// Which [`Compositor`] to create.
@@ -481,6 +549,8 @@ impl Compositor for SoftwareCompositor {
         format!("software (SDL renderer '{}')", self.canvas.renderer_name)
     }
 
+    fn draws_effects(&self) -> bool { true }
+
     fn window(&self) -> &Window { self.canvas.window() }
 
     fn to_pels(&self, e: &mut sdl3::event::Event) { event_to_pels(&self.canvas, e) }
@@ -506,14 +576,17 @@ impl Compositor for SoftwareCompositor {
     fn compose(&mut self, scene: &Scene) -> Duration {
         if self.host.is_some() { return self.compose_host(scene); }
         let dw = self.width as usize;
+        let pictures = scene.pictures(1.0);
         for &r in scene.damage.rects() {
             fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
                 let p = f.placement;
-                let visible = shadowed_extent(p, f.shadow).intersect(&r);
-                if visible.is_empty()
-                    || scene.frames[i + 1..].iter()
-                        .any(|q| q.placement.opaque && q.placement.frame.contains(&visible)) {
+                let visible = f.extent().intersect(&r);
+                if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
+                    continue;
+                }
+                if let (Some(pose), Some(picture)) = (f.pose, &pictures[i]) {
+                    Posed { picture, frame: p.frame, pose, shadow: f.shadow }.draw(&mut self.buffer, dw, 1.0, r);
                     continue;
                 }
                 if f.shadow { crate::gui::shadow::draw(&mut self.buffer, dw, 1.0, (0, 0), p.frame, r); }
@@ -564,16 +637,19 @@ impl SoftwareCompositor {
         let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
         let dw = d.w as usize;
         let mut presented = Vec::new();
+        let pictures = scene.pictures(d.dp);
         for &r in scene.damage.rects() {
             let hr = grid_rect(r, d.dp).intersect(&host_screen);
             presented.push(hr);
             fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
                 let p = f.placement;
-                let visible = shadowed_extent(p, f.shadow).intersect(&r);
-                if visible.is_empty()
-                    || scene.frames[i + 1..].iter()
-                        .any(|q| q.placement.opaque && q.placement.frame.contains(&visible)) {
+                let visible = f.extent().intersect(&r);
+                if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
+                    continue;
+                }
+                if let (Some(pose), Some(picture)) = (f.pose, &pictures[i]) {
+                    Posed { picture, frame: p.frame, pose, shadow: f.shadow }.draw(&mut d.buffer, dw, d.dp, r);
                     continue;
                 }
                 if f.shadow { crate::gui::shadow::draw(&mut d.buffer, dw, d.dp, (0, 0), p.frame, r); }

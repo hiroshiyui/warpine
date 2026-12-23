@@ -313,6 +313,18 @@ mod tests {
         assert!(from_file(&s, &|_| Some("1".into())).is_empty());
     }
 
+    /// ADR-0216's off switches: the variable (or option) before the file.
+    #[test]
+    fn the_effects_are_switched_by_the_variable_then_the_file() {
+        use crate::gui::effects::{ANIMATIONS_ENV, enabled};
+        let s = super::super::file::parse("[desktop]\nanimations = false\n").unwrap();
+        assert_eq!(from_file(&s, &|_| None), [(ANIMATIONS_ENV, Some("off".into()))]);
+        assert!(from_file(&s, &|_| Some("on".into())).is_empty(), "the variable stands");
+        let given = from_options(&parse(&words("--animations off a.exe")).unwrap().given);
+        assert_eq!(given, [(ANIMATIONS_ENV, Some("off".into()))]);
+        assert!(!enabled(given[0].1.as_deref().and_then(OsStr::to_str)));
+    }
+
     #[test]
     fn an_option_wins_over_the_file_and_the_variable() {
         let s = super::super::file::parse("[sound]\nenabled = false\n[locale]\ncountry = 49\n").unwrap();

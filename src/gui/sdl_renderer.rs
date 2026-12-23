@@ -40,9 +40,11 @@ use super::canvas::Canvas;
 use super::damage::{Damage, Rect, blit_clipped};
 use super::cursor::CursorMark;
 
+mod window_effects;
 pub(crate) mod compositor;
 use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
+use super::effects::Pose;
 use super::message::{GUIMessage, GuiWake};
 use super::renderer::PmRenderer;
 use super::font::{self, CjkRegion, FontSpec};
@@ -969,6 +971,17 @@ impl FramePlacement {
     fn extent(&self) -> Rect {
         self.cascades.iter().fold(self.frame.union(&self.pulldown), |r, c| r.union(c))
     }
+
+    /// The frame alone, its open menus left out, moved to the origin: how
+    /// its picture for an effect is painted (ADR-0216).
+    fn at_origin(&self) -> FramePlacement {
+        let to = |r: &Rect| if r.is_empty() { Rect::EMPTY } else { r.offset(-self.frame.x0, -self.frame.y0) };
+        FramePlacement {
+            hwnd: self.hwnd, frame_flags: self.frame_flags, opaque: self.opaque, frame: to(&self.frame),
+            title: to(&self.title), menu_bar: to(&self.menu_bar), client: to(&self.client),
+            pulldown: Rect::EMPTY, cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH],
+        }
+    }
 }
 
 /// Lay out a frame at OS/2 position `(x, y)` (bottom-left origin) with size
@@ -1315,6 +1328,8 @@ struct Snap {
     surface: SharedSurface,
     /// Whether it casts a shadow (ADR-0195).
     shadow: bool,
+    /// Whether it may be animated (ADR-0216).
+    animated: bool,
 }
 
 /// What an open pop-up menu belongs to: where its choice goes.
@@ -1368,6 +1383,9 @@ pub struct SdlRenderer {
     /// Frame → desktop area it covered at the last composite; what must be
     /// redrawn when it moves, changes or disappears.
     placed: HashMap<u32, Rect>,
+    /// The windows' effects (ADR-0216); `None` when they are off or the
+    /// compositor has none.
+    effects: Option<window_effects::WindowEffects>,
     /// Redraw and upload the whole desktop at the next composite (start-up,
     /// host window resized or exposed).
     force_full: bool,
@@ -2174,10 +2192,14 @@ impl SdlRenderer {
                  native_wait: bool, script: Option<GuiScript>, scripted: bool) -> Self {
         let now = Instant::now();
         let wake_slot: Arc<std::sync::OnceLock<Arc<GuiWake>>> = Arc::default();
+        let animated = matches!(&host, Host::Local(l) if l.desktop.draws_effects())
+            && super::effects::enabled(std::env::var(super::effects::ANIMATIONS_ENV).ok().as_deref());
+        let stepped = script.as_ref().is_some_and(GuiScript::steps_effects);
         let mut renderer = SdlRenderer {
             host,
             chrome: HashMap::new(),
             placed: HashMap::new(),
+            effects: animated.then(|| window_effects::WindowEffects::new(stepped)),
             force_full: true,
             cached_clipboard: String::new(),
             clipboard_synced: false,
@@ -2562,6 +2584,11 @@ impl SdlRenderer {
         self.paint_gate.holds(&painting, &all, Instant::now())
     }
 
+    /// Whether a window effect's next picture is due (ADR-0216).
+    fn effects_due(&self) -> bool {
+        self.effects.as_ref().is_some_and(window_effects::WindowEffects::due)
+    }
+
     /// Where each snapshot frame goes on the desktop (`dh` its height).
     fn place_snaps(&self, snaps: &[Snap], dh: i32) -> Vec<FramePlacement> {
         snaps.iter().map(|s| {
@@ -2585,9 +2612,10 @@ impl SdlRenderer {
     /// renderer takes the surface's changes (the software compositor;
     /// the layered one takes them itself for its textures). Records where
     /// each frame is now; whether the whole desktop is redrawn.
+    #[allow(clippy::too_many_arguments)]
     fn frame_damage(&mut self, damage: &mut Damage, placements: &[FramePlacement], snaps: &[Snap],
                     cursor_marks: &HashMap<u32, CursorMark>, dirty_frames: &HashSet<u32>,
-                    chrome_changed: &HashSet<u32>) -> bool {
+                    chrome_changed: &HashSet<u32>, poses: &HashMap<u32, Pose>) -> bool {
         let full = std::mem::take(&mut self.force_full);
         if full {
             damage.add_all();
@@ -2596,15 +2624,20 @@ impl SdlRenderer {
         let mut placed = HashMap::with_capacity(placements.len());
         for (p, s) in placements.iter().zip(snaps) {
             // With its shadows (ADR-0195), so a moved frame's old one goes.
-            let now = compositor::shadowed_extent(p, s.shadow);
+            let pose = poses.get(&p.hwnd);
+            let now = match pose {
+                Some(pose) => window_effects::posed_extent(p.frame, pose, s.shadow),
+                None => compositor::shadowed_extent(p, s.shadow),
+            };
+            let moved = self.effects.as_ref().is_some_and(|e| e.moved(p.hwnd, pose));
             let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
-            if now == before && partial && !full && !chrome_changed.contains(&p.hwnd) {
+            if now == before && !moved && partial && !full && !chrome_changed.contains(&p.hwnd) {
                 let mut fb = s.surface.lock_or_recover();
                 let cursors = [self.cursor_marks.get(&p.hwnd), cursor_marks.get(&p.hwnd)];
                 for r in changed_on_desktop(p, fb.take_changes(), cursors, fb.height) {
                     damage.add(r);
                 }
-            } else if dirty_frames.contains(&p.hwnd) || now != before {
+            } else if dirty_frames.contains(&p.hwnd) || now != before || moved {
                 damage.add(before);
                 damage.add(now);
             }
@@ -2616,6 +2649,7 @@ impl SdlRenderer {
             }
         }
         self.placed = placed;
+        if let Some(e) = &mut self.effects { e.drawn(poses); }
         full
     }
 
@@ -2642,7 +2676,7 @@ impl SdlRenderer {
                 self.track_outline = wm.desktop_outline.as_deref().and_then(|s| outline_overlay(s, dw, dh));
                 self.overlay_changed = true;
             }
-            if wm.dirty.is_empty() && !self.force_full && !self.overlay_changed && tracked == self.cursor_hidden_for {
+            if wm.dirty.is_empty() && !self.force_full && !self.overlay_changed && !self.effects_due() && tracked == self.cursor_hidden_for {
                 return;
             }
             self.cursor_hidden_for = tracked;
@@ -2714,9 +2748,12 @@ impl SdlRenderer {
                     chrome_changed.insert(hwnd);
                 }
                 let shadow = casts_shadow(hwnd, state, wm.desktop_frame);
+                // The desktop and the Task Bar never move, nor does a
+                // minimized frame's icon.
+                let animated = hwnd != wm.desktop_frame && hwnd != wm.taskbar_frame && state & WS_MINIMIZED == 0;
                 Some(Snap { hwnd, x: w.x, y: w.y, cx: w.cx, cy: w.cy,
                             frame_flags, state, has_menu: menu.is_some(), title_h: cache.title_h(), menu_h: cache.menu_h(),
-                            surface, shadow })
+                            surface, shadow, animated })
             }).collect()
         };
         self.chrome.retain(|h, _| snaps.iter().any(|s| s.hwnd == *h));
@@ -2725,7 +2762,14 @@ impl SdlRenderer {
         }
 
         let placements = self.place_snaps(&snaps, dh);
-        let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed);
+        let poses = match &mut self.effects {
+            Some(e) => {
+                let frames: Vec<_> = placements.iter().zip(&snaps).map(|(p, s)| (p, s.animated)).collect();
+                e.update(&frames, (dw, dh))
+            }
+            None => HashMap::new(),
+        };
+        let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed, &poses);
         // The composition (ADR-0197) when no pop-up menu is open: given up
         // when the focus moved, drawn at the focused control's caret.
         if self.popup.is_none() {
@@ -2751,6 +2795,7 @@ impl SdlRenderer {
         let frames = placements.iter().zip(&snaps).map(|(p, s)| SceneFrame {
             placement: p, surface: &s.surface, chrome: &self.chrome[&p.hwnd],
             cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow,
+            pose: poses.get(&p.hwnd).copied(),
         }).collect();
         let dp = f64::from(super::scale::active_dp());
         let overlay = match (self.popup.as_mut(), &self.track_outline, &self.preedit_picture) {
@@ -3593,6 +3638,17 @@ impl PmRenderer for SdlRenderer {
                         eprintln!("warpine: cannot write {}: {e}", path.display());
                     }
                 }
+                gui_script::Input::Effects(ms) => {
+                    for event in events.drain(..) {
+                        if !self.handle_sdl_event(event, shared) {
+                            return false;
+                        }
+                    }
+                    // A window that appeared before this line starts its
+                    // effect before the clock moves.
+                    self.composite_and_present(shared);
+                    if let Some(e) = &mut self.effects { e.step(Duration::from_millis(ms)); }
+                }
                 gui_script::Input::Drop { x, y, path } => {
                     // Input scripted before the drop comes first.
                     for event in events.drain(..) {
@@ -3737,7 +3793,7 @@ impl PmRenderer for SdlRenderer {
         // A resize waiting for its repaint is not owed a composite yet: the
         // loop looks again shortly (the program's drawing also wakes it).
         let resize_wait = self.resize_sync.is_some() || self.paint_gate.waiting();
-        let busy = !resize_wait && (self.force_full || self.overlay_changed
+        let busy = !resize_wait && (self.force_full || self.overlay_changed || self.effects_due()
             || !shared.window_mgr.lock_or_recover().dirty.is_empty());
         let script_next = self.script.as_ref().and_then(GuiScript::next_due);
         // The animated wait pointer's next frame (on a local desktop; the
@@ -4609,7 +4665,7 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
             mouse_x: *x as f32, mouse_y: *y as f32, integer_x: *h_steps, integer_y: *steps,
         },
         Input::Quit => Event::Quit { timestamp },
-        Input::Dump(..) => return None,
+        Input::Dump(..) | Input::Effects(_) => return None,
     })
 }
 

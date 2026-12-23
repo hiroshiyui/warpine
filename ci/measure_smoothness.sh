@@ -74,7 +74,7 @@ for name in "${SCENARIOS[@]}"; do
     printf '%s\n' "$steps" | tr ';' '\n' | sed '/^$/d' > "$OUT/$name.script"
     echo "7600 quit" >> "$OUT/$name.script"
     XDG_DATA_HOME="$home" XDG_RUNTIME_DIR="$home" XDG_STATE_HOME="$home" \
-    RUST_LOG="warpine::gui=debug,info" WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 \
+    RUST_LOG="warpine::gui=debug,info" WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_ANIMATIONS=off \
     WARPINE_GUI_SCRIPT="$OUT/$name.script" WARPINE_DESKTOP_LOG="$OUT/$name.server.log" \
         timeout 60 "$BIN" "$sample" > "$OUT/$name.out" 2> "$OUT/$name.log"
     # The desktop server is its own process; its log is a file of its own.

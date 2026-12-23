@@ -154,6 +154,12 @@ pub fn draw(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), b: Rect,
 
 /// [`draw`] for a group of boxes shading as one ([`group_alpha_at`]).
 pub fn draw_group(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), boxes: &[Rect], clip: Rect) {
+    draw_faded(buf, buf_w, dp, origin, boxes, clip, super::effects::OPAQUE);
+}
+
+/// [`draw_group`] for a window of `opacity` (of 255; ADR-0216): its shadow
+/// is as much lighter.
+pub fn draw_faded(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), boxes: &[Rect], clip: Rect, opacity: u32) {
     let area = group_extent(boxes).intersect(&clip);
     if area.is_empty() || buf_w == 0 { return; }
     let rows = buf.len() / buf_w;
@@ -165,7 +171,7 @@ pub fn draw_group(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), bo
         let y = f64::from(origin.1) + (hy as f64 + 0.5) / dp;
         for hx in hx0..hx1 {
             let x = f64::from(origin.0) + (hx as f64 + 0.5) / dp;
-            let a = group_alpha_at(boxes, x, y);
+            let a = (group_alpha_at(boxes, x, y) * opacity + 127) / 255;
             if a > 0 {
                 let i = hy * buf_w + hx;
                 buf[i] = darken(buf[i], a);
