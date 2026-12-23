@@ -38,7 +38,12 @@
  * "bus_test relaunch", with LATE.WAP installed (its program this one as
  * LATESVC.EXE, providing org.example.late): the provider's first start
  * ends at once, and the broker has it started again for the waiting
- * call. */
+ * call.
+ *
+ * "bus_test broken" (ADR-0223), told by lines of its standard input when
+ * the test has killed the session's broker, then the new one's launcher:
+ * what waited for the bus ends with an error, a new WrpBusOpen gives a
+ * working bus, and a call starts a provider without the launcher. */
 #define INCL_DOS
 #include <os2.h>
 #include <som.h>
@@ -270,6 +275,106 @@ static int relaunch( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* What a thread waiting for calls and signals got, and when. */
+static volatile APIRET receive_rc;
+static volatile ULONG  receive_ended;
+static HBUS            broken_bus;
+
+static ULONG ms_now( void )
+{
+    ULONG ms;
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &ms, sizeof( ms ) );
+    return ms;
+}
+
+static VOID APIENTRY receiver( ULONG_PTR unused )
+{
+    WRPBUSMSG msg;
+    (void)unused;
+    receive_rc = WrpBusReceive( broken_bus, &msg, NULL, SEM_INDEFINITE_WAIT );
+    receive_ended = ms_now();
+}
+
+/* Say what the test is to kill, and wait until it did (a line). */
+static void killed( const char *what )
+{
+    char line[ 16 ];
+    printf( "bus_test: kill %s\n", what );
+    fflush( stdout );
+    if( !fgets( line, sizeof( line ), stdin ) ) printf( "bus_test: no answer: FAIL\n" );
+}
+
+/* Start "bus_test serve" and call it until it owns its name. */
+static APIRET serve_and_call( const char *self )
+{
+    static char cmd[ 300 ];
+    char        failed[ 64 ];
+    RESULTCODES child;
+    any         args, result;
+    long        n = 21;
+    APIRET      rc;
+    int         i;
+    size_t      len = strlen( self );
+    memset( cmd, 0, sizeof( cmd ) );
+    if( len > sizeof( cmd ) - 16 ) return 1;
+    memcpy( cmd, self, len );
+    strcpy( cmd + len + 1, "serve" );
+    rc = DosExecPgm( failed, sizeof( failed ), EXEC_ASYNC, cmd, NULL, &child, self );
+    if( rc != NO_ERROR ) return rc;
+    args._type = TC_long;
+    args._value = &n;
+    for( i = 0; i < 200; i++ ) {
+        rc = WrpBusCall( broken_bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 );
+        if( rc != ERROR_FILE_NOT_FOUND ) break;
+        DosSleep( 50 );
+    }
+    if( rc == NO_ERROR ) {
+        if( *( long * )result._value != 42 ) rc = ERROR_INVALID_DATA;
+        WrpBusFreeAny( &result );
+    }
+    return rc;
+}
+
+static int broken( const char *self )
+{
+    TID    tid;
+    APIRET rc;
+    ULONG  ended;
+    any    args, result;
+    long   n = 21;
+
+    check( "the bus opens", WrpBusOpen( &broken_bus ) == NO_ERROR );
+    check( "its service answers", serve_and_call( self ) == NO_ERROR );
+    DosCreateThread( &tid, receiver, 0, 0, 65536 );
+    printf( "bus_test: kill the broker in a call\n" );
+    fflush( stdout );
+    /* Slow is never answered: only the bus's end ends the call. */
+    rc = WrpBusCall( broken_bus, NAME, PATH, IFACE, "Slow", NULL, NULL, 60000, NULL, 0 );
+    ended = ms_now();
+    check( "a call that waits when the broker dies: ERROR_BROKEN_PIPE", rc == ERROR_BROKEN_PIPE );
+    DosWaitThread( &tid, DCWW_WAIT );
+    check( "and a thread that waits for calls", receive_rc == ERROR_BROKEN_PIPE );
+    check( "both at once", ( ended > receive_ended ? ended - receive_ended : receive_ended - ended ) < 2000 );
+    check( "the link stays broken", WrpBusRequestName( broken_bus, "org.example.again" ) == ERROR_BROKEN_PIPE
+           && WrpBusEmit( broken_bus, PATH, EVENTS, "Bye", NULL ) == ERROR_BROKEN_PIPE );
+    check( "WrpBusOpen gives a new one", WrpBusOpen( &broken_bus ) == NO_ERROR );
+    check( "which takes the name", WrpBusRequestName( broken_bus, "org.example.again" ) == NO_ERROR );
+    check( "a service on the new bus answers", serve_and_call( self ) == NO_ERROR );
+    check( "and ends", WrpBusCall( broken_bus, NAME, PATH, IFACE, "Quit", NULL, NULL, 0, NULL, 0 ) == NO_ERROR );
+    killed( "the launcher" );
+    args._type = TC_long;
+    args._value = &n;
+    rc = WrpBusCall( broken_bus, LATE, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 );
+    check( "without its launcher, a call starts the package that provides the name", rc == NO_ERROR && *( long * )result._value == 42 );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    check( "it ends too", WrpBusCall( broken_bus, LATE, PATH, IFACE, "Quit", NULL, NULL, 0, NULL, 0 ) == NO_ERROR );
+    check( "a name nobody provides is not found",
+           WrpBusCall( broken_bus, "org.example.nobody", PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == ERROR_FILE_NOT_FOUND );
+    WrpBusClose( broken_bus );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 static int ends_with( const char *s, const char *tail )
 {
     size_t n = strlen( s ), t = strlen( tail );
@@ -308,6 +413,7 @@ int main( int argc, char *argv[] )
     if( argc > 1 && strcmp( argv[ 1 ], "settings" ) == 0 ) return settings();
     if( argc > 1 && strcmp( argv[ 1 ], "activate" ) == 0 ) return activate();
     if( argc > 1 && strcmp( argv[ 1 ], "pkgcall" ) == 0 ) return package_call();
+    if( argc > 1 && strcmp( argv[ 1 ], "broken" ) == 0 ) return broken( argv[ 0 ] );
 
     check( "WrpBusOpen opens the session's bus", WrpBusOpen( &bus ) == NO_ERROR );
     check( "a second open gives the same handle", ( { HBUS b2 = 0; WrpBusOpen( &b2 ) == NO_ERROR && b2 == bus; } ) );

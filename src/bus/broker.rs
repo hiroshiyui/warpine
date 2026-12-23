@@ -139,6 +139,8 @@ pub struct Broker {
     next_call: u32,
     /// Whether a launcher starts providers (ADR-0167 step 2).
     activates: bool,
+    /// Whether it had one that is gone (ADR-0223).
+    launcher_gone: bool,
     /// Calls held while their destination's provider starts.
     held: Vec<Held>,
     /// The names the launcher was asked to start and has not answered.
@@ -175,14 +177,22 @@ impl Broker {
     /// Whether the broker starts providers.
     pub fn activates(&self) -> bool { self.activates }
 
-    /// The launcher is gone: the calls held answer "no such name", and no
-    /// call is held again.
+    /// Number clients and calls from `seed` on (ADR-0223): a call taken
+    /// from an earlier broker, or a unique name it gave, names nothing here.
+    pub fn number_from(&mut self, seed: u64) {
+        self.next_unique = seed >> 32;
+        self.next_call = seed as u32;
+    }
+
+    /// The launcher is gone: the calls held, and every later one to a name
+    /// nobody owns, answer so (`DONE_NO_LAUNCHER`); none is held again.
     pub fn launcher_lost(&mut self) -> Effects {
         self.activates = false;
+        self.launcher_gone = true;
         let mut fx = Effects::default();
         self.starting.clear();
         for h in std::mem::take(&mut self.held) {
-            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_SUCH_NAME }));
+            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_LAUNCHER }));
         }
         fx
     }
@@ -456,6 +466,7 @@ impl Broker {
                                     Some(proto::DONE_STARTING)
                                 }
                             }
+                            None if self.launcher_gone && self.may_ask(id, &destination) => Some(proto::DONE_NO_LAUNCHER),
                             None => Some(proto::DONE_NO_SUCH_NAME),
                             Some(c) if !self.may_call(id, c, &destination) => Some(proto::DONE_DENIED),
                             Some(_) if waiting >= MAX_PENDING => Some(proto::DONE_FULL),
@@ -907,8 +918,36 @@ mod tests {
         assert_eq!(code(&b.expire(Instant::now() + proto::ACTIVATION_HOLD)), proto::DONE_NO_SUCH_NAME, "held too long");
         // The launcher gone: nothing is held any more.
         assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_STARTING);
-        assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_SUCH_NAME);
-        assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_NO_SUCH_NAME);
+        assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_LAUNCHER);
+        assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_NO_LAUNCHER);
+        assert_eq!(code(&b.handle(3, call("org.example.other"))), proto::DONE_NO_SUCH_NAME, "not said of what it may not ask for");
+    }
+
+    /// A broker's calls and clients are numbered from its seed (ADR-0223):
+    /// the answer to a call an earlier broker delivered reaches nobody.
+    #[test]
+    fn an_earlier_brokers_call_is_not_answered() {
+        // One caller's call to a service, by a broker numbered from `seed`:
+        // the broker, and the call's number as the service sees it.
+        let called = |seed: u64| {
+            let mut b = Broker::new();
+            b.number_from(seed);
+            hello(&mut b, 1, None);
+            hello(&mut b, 2, None);
+            assert_eq!(code(&b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.example.calc".into() })), proto::DONE_OK);
+            let fx = b.handle(1, call("org.example.calc"));
+            let number = fx.send.iter().find_map(|(to, m)| match m {
+                ServerMsg::Deliver(d) if *to == 2 => Some(d.serial), _ => None }).expect("delivered");
+            (b, number)
+        };
+        let (_, old) = called(0x1111_2222_3333_4444);
+        let (mut b, new) = called(0x5555_6666_7777_8888);
+        assert_ne!(old, new);
+        let fx = b.handle(2, ClientMsg::Reply { call: old, args: long(1) });
+        assert!(!fx.send.iter().any(|(to, _)| *to == 1), "the caller is not given it: {fx:?}");
+        let fx = b.handle(2, ClientMsg::Reply { call: new, args: long(1) });
+        assert!(fx.send.iter().any(|(to, _)| *to == 1), "but its own answer: {fx:?}");
+        assert_eq!(b.clients[&1].unique, format!(":{}", 0x5555_6666u64 + 1));
     }
 
 }

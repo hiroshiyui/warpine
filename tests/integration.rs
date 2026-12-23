@@ -323,14 +323,40 @@ fn assert_idle(use_of: &IdleUse, waiting_threads: usize) {
 
 /// Kill the processes of the session in `home`, all started by this test.
 fn end_session(home: &Path) {
-    let mark = format!("XDG_RUNTIME_DIR={}", home.display()).into_bytes();
-    for pid in std::fs::read_dir("/proc").expect("/proc").flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
-        if std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark)) {
-            // SAFETY: a signal to a process with this test's own temporary
-            // directory in its environment.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+    for pid in session_processes(home, None) {
+        // SAFETY: a signal to a process with this test's own temporary
+        // directory in its environment.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
+}
+
+/// The processes with the runtime directory `home` in their environment
+/// (this test's own temporary one); with `switch`, those of Warpine started
+/// with it (`--bus-server`, ...).
+fn session_processes(home: &Path, switch: Option<&str>) -> Vec<i32> {
+
+    let mark = format!("XDG_RUNTIME_DIR={}", home.display()).into_bytes();
+    std::fs::read_dir("/proc").expect("/proc").flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|v| v == mark)))
+        .filter(|pid| switch.is_none_or(|s| std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|c| c.split('\0').nth(1) == Some(s))))
+        .collect()
+}
+
+/// Kill the one process of `home`'s session started with `switch`, waiting
+/// up to 15 s for it to be there, and see it end.
+fn kill_session_process(home: &Path, switch: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let pid = loop {
+        match session_processes(home, Some(switch)).as_slice() {
+            [pid] => break *pid,
+            other => assert!(std::time::Instant::now() < deadline, "{switch}: {other:?} run"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // SAFETY: a signal to a process of this test's own session.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert!(process_ends_within(pid, Duration::from_secs(5)), "{switch} (pid {pid}) killed");
 }
 
 /// A program that waits costs the host next to nothing (ADR-0222): one

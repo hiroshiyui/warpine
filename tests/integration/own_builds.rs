@@ -3115,6 +3115,65 @@ fn programs_talk_over_the_session_bus() {
     }
 }
 
+/// The bus killed while programs use it (ADR-0223), at both widths: with a
+/// call and a WrpBusReceive waiting, the broker is killed; both end with
+/// ERROR_BROKEN_PIPE, WrpBusOpen starts a new broker, and a service answers
+/// on it. Then the new broker's launcher is killed, and a call starts the
+/// installed package that provides the name by itself.
+#[test]
+fn a_killed_bus_gives_errors_and_starts_again() {
+    use std::io::{BufRead, Write};
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/bus_test", "all", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    std::thread::scope(|s| for exe in ["bus_test.exe", "bus_test_we.exe"] {
+        let dir = dir.path();
+        s.spawn(move || {
+            let home = dir.join(format!("{exe}.home"));
+            let (apps, svc) = (home.join("warpine/drive_c/WARPINE/APPS"), home.join("svc"));
+            for d in [&apps, &svc] { std::fs::create_dir_all(d).unwrap(); }
+            std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            std::fs::copy(dir.join(exe), svc.join("LATESVC.EXE")).unwrap();
+            std::fs::write(svc.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.late\"\nname = \"Late service\"\n\
+                version = \"1\"\nprogram = \"LATESVC.EXE\"\n[bus]\nprovides = [\"org.example.late\"]\n").unwrap();
+            let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&svc).arg("-o").arg(apps.join("LATE.WAP")).output().expect("wap build");
+            assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+            let mut child = Command::new("timeout").arg("100").arg(warpine()).arg(dir.join(exe)).arg("broken")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+                .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_BUS_LAUNCHER")
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn().expect("run warpine");
+            let mut told = child.stdin.take().unwrap();
+            let mut text = String::new();
+            for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+                match line.as_str() {
+                    "bus_test: kill the broker in a call" => {
+                        // The call is made right after the line.
+                        std::thread::sleep(Duration::from_secs(1));
+                        kill_session_process(&home, "--bus-server");
+                    }
+                    "bus_test: kill the launcher" => {
+                        kill_session_process(&home, "--bus-launcher");
+                        told.write_all(b"done\r\n").unwrap();
+                    }
+                    _ => {}
+                }
+                text += &line;
+                text.push('\n');
+            }
+            let status = child.wait().expect("bus_test");
+            end_session(&home);
+            assert!(!text.contains("FAIL") && text.contains("bus_test: done 13/13"), "{exe}:\n{text}");
+            assert!(status.success(), "{exe}:\n{text}");
+        });
+    });
+}
+
 /// bus_test with its session directory outside the runtime directory
 /// (`WARPINE_PIPE_DIR`): Landlock grants the session and services
 /// directories by name to a confined program and to the broker and the

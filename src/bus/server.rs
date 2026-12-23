@@ -191,8 +191,16 @@ pub fn namespace_of(pid: u32) -> Option<Namespace> {
     namespace_of_fd(&file.into())
 }
 
+/// A number no earlier broker of the session started from: the keys std
+/// draws from the host's random source for its hash tables.
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish()
+}
+
 fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync::atomic::AtomicU64, launcher: Option<&Conn>) {
     let mut broker = if launcher.is_some() { Broker::with_launcher() } else { Broker::new() };
+    broker.number_from(random_seed());
     if let Some(own) = namespace_of(std::process::id()) { broker.set_own_namespace(own); }
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
     let mut idle_since = Some(Instant::now());

@@ -191,6 +191,9 @@ pub const DONE_INVALID: u32 = 6;
 /// starting its provider; the call is held for at most
 /// [`ACTIVATION_HOLD`] and answered then (ADR-0167, decision 4).
 pub const DONE_STARTING: u32 = 7;
+/// No client owns the destination, and the broker lost its launcher
+/// (ADR-0223): a caller outside packages may start the provider itself.
+pub const DONE_NO_LAUNCHER: u32 = 8;
 
 /// How long the broker holds a call while its destination's provider
 /// starts.

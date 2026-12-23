@@ -159,7 +159,7 @@ fn done_error(code: u32) -> u32 {
         proto::DONE_OK => NO_ERROR,
         proto::DONE_NAME_TAKEN => ERROR_DUP_NAME,
         proto::DONE_NOT_OWNER => ERROR_NOT_OWNER,
-        proto::DONE_NO_SUCH_NAME => ERROR_FILE_NOT_FOUND,
+        proto::DONE_NO_SUCH_NAME | proto::DONE_NO_LAUNCHER => ERROR_FILE_NOT_FOUND,
         proto::DONE_DENIED => ERROR_ACCESS_DENIED,
         proto::DONE_FULL => ERROR_NOT_ENOUGH_MEMORY,
         _ => ERROR_INVALID_PARAMETER,
@@ -293,12 +293,13 @@ impl super::Loader {
         }, name)
     }
 
-    /// Start `program` for activation, unless the one started before
-    /// still runs; whether it runs.
+    /// Whether `program`, started for activation before, still runs.
+    fn bus_activated(&self, program: &str) -> bool {
+        self.shared.bus.lock_or_recover().activated.get(program).is_some_and(|a| a.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Start `program` for activation; whether it started.
     fn bus_activate(&self, program: &str) -> bool {
-        use std::sync::atomic::Ordering;
-        let running = self.shared.bus.lock_or_recover().activated.get(program).is_some_and(|a| a.load(Ordering::SeqCst));
-        if running { return true; }
         let Some(alive) = self.start_session_program(program) else { return false };
         log::debug!("[bus] started {program} for a call");
         self.shared.bus.lock_or_recover().activated.insert(program.to_string(), alive);
@@ -606,21 +607,31 @@ impl super::Loader {
         let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
         // Activation: only a program outside packages starts a provider.
         // With a launcher the broker does it (ADR-0167 step 2); this is the
-        // fallback.
-        let may_activate = !link.activates && !to.destination.starts_with(':') && self.shared.bus.lock_or_recover().policy.is_none()
+        // fallback, and what is left when the broker lost it (ADR-0223).
+        let may_activate = !to.destination.starts_with(':') && self.shared.bus.lock_or_recover().policy.is_none()
             && !super::inherit::guest_read_only();
-        let mut deadline = None;
+        // Its provider, until when it may take to own the name, and how
+        // often it may start still: one that ends at once starts again, as
+        // the launcher would have it.
+        let mut provider: Option<(String, std::time::Instant)> = None;
+        let mut starts_left = crate::bus::launcher::SESSION_STARTS;
         let outcome = loop {
             let o = link.call(&to, args.clone(), wait, &|| self.bus_stop());
-            if o != Outcome::Done(crate::bus::proto::DONE_NO_SUCH_NAME) || !may_activate { break o; }
-            let until = match deadline {
-                Some(d) => d,
-                None => match self.bus_provider(&to.destination) {
-                    Some(p) if self.bus_activate(&p) => *deadline.insert(std::time::Instant::now() + ACTIVATION_TIMEOUT),
-                    _ => break o,
-                },
+            let nobody = match o {
+                Outcome::Done(proto::DONE_NO_LAUNCHER) => true,
+                Outcome::Done(proto::DONE_NO_SUCH_NAME) => !link.activates,
+                _ => false,
             };
-            if std::time::Instant::now() >= until || self.bus_stop() { break o; }
+            if !nobody || !may_activate { break o; }
+            if provider.is_none() {
+                provider = self.bus_provider(&to.destination).map(|p| (p, std::time::Instant::now() + ACTIVATION_TIMEOUT));
+            }
+            let Some((program, until)) = &provider else { break o };
+            if !self.bus_activated(program) {
+                if starts_left == 0 || !self.bus_activate(program) { break o; }
+                starts_left -= 1;
+            }
+            if std::time::Instant::now() >= *until || self.bus_stop() { break o; }
             std::thread::sleep(ACTIVATION_POLL);
         };
         match outcome {
