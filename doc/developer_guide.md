@@ -120,14 +120,29 @@ loop {
 
 All addresses are guest physical addresses (GPA = GVA in Warpine's flat memory model):
 
-| Address Range | Purpose |
-|---|---|
-| `0x00010000` – `0x00FFFFFF` (`EXE_AREA_START` – `EXE_AREA_END`) | The program area: an EXE's objects |
-| `0x01000000` (`MAGIC_API_BASE`) | API thunk stubs (INT 3 instructions) |
-| `0x010003FE` (`CALLBACK_RET_TRAP`) | PM callback return trap |
-| `0x010003FF` (`EXIT_TRAP_ADDR`) | Thread exit trap |
-| `0x01800000` (`SYSTEM_AREA_BASE`, 256 KB) | The system area: `GDT_BASE`, `IDT_BASE` (+0xD000), `IDT_HANDLER_BASE` (+0xD800), `TIB_BASE` (+0x10000), `PIB_BASE` (+0x11000), `ENV_ADDR` (+0x12000), `TLM_PAGE` (+0x1F000), `GINFOSEG_ADDR` (+0x20000), `LINFOSEG_ADDR` (+0x30000) |
-| `0x02000000` (`DYNAMIC_ALLOC_BASE`) | Dynamic allocation pool (DosAllocMem, env block) |
+| Constant | Value | What it is |
+|---|---|---|
+| `EXE_AREA_START` – `_END` | `0x10000` – `0x01000000` | Program area (ADR-0094) |
+| `MAGIC_API_BASE` / `EXIT_TRAP_ADDR` | `0x01000000` / `0x010003FF` | API thunks / exit trap |
+| `PROCESS_TABLES` | `0x01200000` (2 MB) | Supervisor-only: the process's page tables (ADR-0114, 0131) |
+| `PAGING_EXTRA_BASE` – `_END` | `0x01400000` – `0x01800000` | Supervisor-only: 256 more paging blocks (ADR-0115) |
+| `SYSTEM_AREA_BASE` | `0x01800000` (256 KB) | GDT, LDT (16-bit tiles `((addr >> 16) << 3) \| 7`, ADR-0134), IDT, TIB, PIB, environment, info segments |
+| `TIB_BASE` / `PIB_BASE` | `0x01810000` / `0x01811000` | Thread 1's TIB, the PIB |
+| `TLM_PAGE` | `0x0181F000` | Thread-local page, mapped per 32-bit thread (ADR-0088) |
+| `FS_WINDOW` | `0x01840000` | Each thread's TIB; selector `0x18`'s base (ADR-0110) |
+| `RING0_WINDOW` | `0x01841000` | Each thread's TSS and ring-0 stack (ADR-0113) |
+| `PAGING_ARENA_BASE` – `_END` | `0x01842000` – `0x02000000` | Supervisor-only: 495 threads' paging blocks |
+| `DYNAMIC_ALLOC_BASE` | `0x02000000` | Allocations, up to `DYNAMIC_ALLOC_END` (`0x09800000`, 120 MB); `WARPINE_ASLR=1` (ADR-0125) |
+| `PAGING_HIGH_BASE` | `0x09800000` (56 MB) | Supervisor-only: 3584 more paging blocks |
+| `PDPT_AREA_BASE` | `0x0D000000` (16 MB) | Supervisor-only: each thread's PDPT in its own page |
+| `SHARED_ARENA_BASE` | `0x0E000000` | The session's shared arena (32 MB) |
+| `GUEST_MEM_SIZE` | 256 MB | Guest memory |
+| `WE_POOL_BASE` / `WE_HIGH_BASE` | `0x40000000` (2.75 GB of pool) / `0x1_00000000` | A WE process's pool (KVM slot 1), mapped only at `WE_HIGH_BASE` (ADR-0187) |
+| `WE_EXT_BASE` / `WE_EXT_AREA` | `0x1_00000000` guest-physical (the first 3 GB of frames) / `0x80_00000000` (default 64 GB, max 512 GB) | A WE process's reservation area (its own KVM slot, ADR-0210) |
+| `WE_EXT_MORE_BASE` | `0x4_00000000` guest-physical (12 regions of 4 GB) | More frames for it, a KVM slot each; guest-physical memory ends at 64 GB (36 address bits) |
+| `CALLBACK_RET_TRAP` | `0x010003FE` | PM callback return trap |
+
+The low 64 KB are not present (NULL traps). In the system area: `GDT_BASE`, `IDT_BASE` (+0xD000), `IDT_HANDLER_BASE` (+0xD800), `TIB_BASE` (+0x10000), `PIB_BASE` (+0x11000), `ENV_ADDR` (+0x12000), `TLM_PAGE` (+0x1F000), `GINFOSEG_ADDR` (+0x20000), `LINFOSEG_ADDR` (+0x30000).
 
 **The system area (ADR-0094).**
 - **Why here:** Warpine's own structures used to sit at `0x80000`–`0xBFFFF`, inside the data of any program whose objects reached that far. They now lie between the API thunks and the allocator; `const` assertions in `constants.rs` keep the areas apart.
@@ -2295,6 +2310,31 @@ Small tools for steps that come up in every change. Each prints a short summary 
 | `ci/gen.sh [check\|write\|render]` | The generators' checks, one line each (`gen_api check`, `validate-doc`, `check-headers`, `check-we-calls`, `check-rust-sys`; `gen_arch check`). `write` first regenerates `we_calls.rs` and the Rust bindings (after a header changes); `render` also renders the architecture diagram and the compatibility chart. |
 | `tools/test_counts.sh [--check\|--write]` | Lists the tests without running them and prints the counts. `--check` fails when `CLAUDE.md`'s line differs, `--write` rewrites it; both list the lines of `README.md` and `doc/*.md` that still name the old totals, to be corrected by hand. |
 | `python3 tools/patch.py SPEC.py [--dry-run]` | Applies the replacements a spec names (`sub(path, old, new, count=1)`, `insert_after`, `insert_before`), all of them or none: when one text is not found as often as expected, no file is written. |
+
+### Building guests: command lines
+
+What a program outside `sdk/os2.mk` needs; the SDK's make files do the same.
+
+- **Rust guests:** `crates/` (`warpine-os2-sys` / `-rt` / `warpine-os2`) are outside the workspace and pin `nightly-2026-11-15` for the build only; edition 2024 everywhere. Linker: `cargo build --bin lx_link && cp target/debug/lx_link ~/.cargo/bin/lx-link`. Build in `samples/rust_hello`: `cargo build -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec --target ../../targets/i686-warpine-os2.json` (WE: `x86_64-warpine-we.json`, `samples/rust_we_hello`). `warpine-os2-sys`'s bindings are generated for both widths (`gen_api gen-rust-sys`).
+- **C from GCC / clang** (ADR-0095): freestanding i386 ELF (`-m32 -ffreestanding -fno-pic`) linked by `lx-link`; it refuses PIC and undefined symbols.
+- **Tools:** `os2rc` (resources, byte-identical to `wrc -zm`, ADR-0099), `somidl` (SOM bindings, `-s h,ih | xh,xih | bus | ir`, ADR-0122; shares the preprocessor `src/cpp.rs` with `os2rc`), `os2msg` (Warpine's own `.msg` format, ADR-0105), `wap` (packages, ADR-0165; `src/wap/` shared with the fuzz targets via `#[path]`).
+- **DLLs:** `lx-link --dll --export A,B.2 [--initinstance --terminstance] $(OS2_DLL0) objs libos2c.a -o x.dll`. Other flags: `--utf8` (codepage 1208, ADR-0184), `--exepack 1|2` / `--repack` (ADR-0176), `--stack SIZE`.
+- **C++** (ADR-0103): `$(OS2_CXX) $(OS2_CXXFLAGS)`, `$(OS2_LIBCXX)` before `$(OS2_LIBC)` (WE: the `OS2_WE_` variables); `samples/cxx_test`. Exceptions pass between a program and its DLLs (ADR-0107) and through Warpine's calls into a program (ADR-0207, `samples/cxx_callback_test`): `callback_leave.rs`'s `leave_of` decides each kind of call, and a new chain ending does not compile until it is decided there. libc++ 19.1.7: `./vendor/setup_libcxx.sh`, `$(OS2_STDCXXFLAGS)`, `$(OS2_LIBSTDCXX)` before `$(OS2_LIBCXX)` (`samples/libcxx_test`).
+- **Debugging** (ADR-0102, 0104): `-g` objects make `lx-link` write `<output>.dbg`; `warpine --gdb unix:PATH prog.exe`, then GDB's `symbol-file prog.dbg` and `target remote PATH` (a TCP port only with `WARPINE_GDB_TCP=1`); `samples/c_gdb_test`. Works for WE too.
+- **WE programs:** `lx-link --we [--dll] [--cpu-level 1-4]` links x86-64 objects (`-m64 -fno-pic -mcmodel=small`): `$(CC) $(OS2_WE_CFLAGS)`, then `lx-link --we --gc-sections $(OS2_WE_CRT0) objs $(OS2_WE_LIBC) -o x.exe` (`make -C sdk we`; `samples/we_hello`). `ULONG` stays 32-bit, the `_PTR` types are pointer-sized (ADR-0214: `ULONG_PTR` is `ULONG`'s own type in i386 code; a thread's parameter and an item's handle are `ULONG_PTR`s). WE DLLs: `$(OS2_WE_DLL0)` (ADR-0198). No 32-bit DLLs in a WE process, no SO32DLL / TCP32DLL (TCPIP64 instead, ADR-0181).
+- **Other pinned inputs:** `./vendor/setup_ported.sh` (bitwiseworks' packages for `ported_libcn_tools_load`), `./vendor/setup_compilers.sh` (pinned GCC / clang: `CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc`).
+
+### WE: how each module takes its pointers
+
+The contract is the reference manual's *The WE Platform*; the decisions are ADR-0213, 0214 and 0210.
+
+- **The call boundary** is `loader/we_exec.rs`: System V arguments through the same thunks, in long mode (thread set-up, 64-bit TIB / PIB, exception frames: `we_thread.rs`), only the calls of the generated `WE_CALLS` (1003 rows). `route` gives each call its one route, `reach` how far it reaches past 4 GB (`REACH_COUNTS`, pinned by a test; `PARTLY` is empty; both change only by decision). Argument shaping is `we_args.rs`, structure layouts and conversion `we_structs.rs` (both fuzzed), which call converts what `we_convert.rs` (`STRUCT_CALLS`, `POINTEES`).
+- **Memory past 4 GB:** `DosAllocMem(OBJ_ANY)` gives the pool's window (2.75 GB at `WE_HIGH_BASE`, ADR-0187; `we_lower` / `we_raise`), and the reservation area when the pool has no room (`alloc_any`, ADR-0213 addendum 2026-12-22); `DosAllocMem(WRP_OBJ_AREA)`, Warpine's own flag, the area alone, at 512 GB (`we_ext.rs`, ADR-0210; frames on first touch, 3 GB of them or what the host's `[high-memory] frames` allows, to 48 GB, in 4 GB regions `frames_for` adds at a commit; a run of frames ends where a region starts, `starts_region`). One object of 4 GB or more: `WrpAllocMem` / `WrpSetMem` / `WrpQueryMem` (WARPINE.48–50, `samples/we_big_test`), in the area only.
+- **Handlers take pointers at the program's width** (ADR-0213): one handler for both widths takes `guest_ptr::GuestPtr`s, made only at the call boundary, and reaches memory through `read_at` / `write_bytes_at` / `string_cp_at` … or `through_low`. A pointer that is no memory is `guest_ptr::NO_MEMORY`, failed by the handler as one below 4 GB.
+  - By module: DOSCALLS, QUECALLS, NLS, MSG, UCONV natively (`we_native.rs`'s `WE_NATIVE`); TCPIP64; VIO / KBD / MOU through copies (`we_sub.rs`); PMWIN's calls (`we_pm.rs`'s `PM_WHOLE`, `we_exec::pointer`) and messages (`with_builtin_mparams` / `message_pointer`; structures read where the program has them); PMGPI, the registry's PM modules and WARPINE through copies by `we_sized.rs`'s lengths (a new call there needs its pointers' lengths); SOM and the bus calls through stand-ins (`we_exec::aliased`, `som_at` / `bus_at`).
+  - Values a control keeps for the program (a list box or menu item's handle, a notebook page's data; ADR-0214) are never followed: `with_builtin_message` asks `value_mparams` which parameter is one, the handler takes it with `we_exec::message_value` and gives it back with `note_whole_result`. A new such message joins `value_mparams`.
+  - Kept pointers are stand-ins (`we_alias.rs`; a window pointer is kept whole), released when their keeper goes (`Keeper`: the window a message went to, `with_builtin_message`; `we_exec::CALL_KEEPERS`; a freed SOM object; a SOM or bus call's own, `CallStandIns`, but what `SomRuntime::keeps` finds: a new SOM table keeping a program's pointer joins it and `forget_words`) or the area memory they name is freed; a pointer only followed takes none (`ptr_at`). Limits left on area memory (the manual's *Where a call's memory may lie*): 65536 stand-ins, those with no keeper known (the standard dialogs' structures) kept until their memory is freed; copies of at most 1 MB a buffer, which data and rooms for answers no longer meet (round forty-two; `we_native::room`, `we_sized.rs`'s `Room`), PMGPI's arrays do; two answers into one place refused.
+- **Its tests:** `samples/we_places` makes each converted call at three places (below 4 GB, the window, the area) and compares; its `calls.inc` is written by `loader/we_places.rs` (`WARPINE_UPDATE_PLACES=1 cargo test --bin warpine we_places`). `we_samples_with_memory_from_the_area_first` runs the WE samples with `WARPINE_HIGH_MEMORY=area` and holds failing checks to `tests/we_area_gaps.txt` (empty: a line there is a regression). A new call with pointers joins the tables and the three-place list (SOM's calls are made by `c_som_test`).
 
 ### GDB Remote Stub
 
