@@ -68,6 +68,9 @@ pub(super) struct SceneFrame<'a> {
     pub cursor: Option<CursorMark>,
     /// Whether the frame casts a shadow (ADR-0195); its open menus always do.
     pub shadow: bool,
+    /// Whether the desktop server may animate it as it opens and closes
+    /// (ADR-0216); an in-process desktop decides by `pose`.
+    pub animated: bool,
     /// How it is drawn in a window effect (ADR-0216); `None` outside one.
     /// Only for a compositor that `draws_effects`.
     pub pose: Option<Pose>,
@@ -775,13 +778,45 @@ pub(crate) struct Placed<'a> {
     pub shadow: u8,
     /// Its frame (a pull-down's: its frame's).
     pub frame: u32,
+    /// How it is drawn in a window effect (ADR-0216); `None` outside one.
+    /// Only an item of one part has one.
+    pub pose: Option<Pose>,
 }
 
+/// The slot in the `PixmapKey` of a closed window fading out: no client's
+/// (`MAX_HANDLE_SLOTS`), its pixmap being none of a client's any more.
+pub(crate) const CLOSED_SLOT: u32 = u32::MAX;
+
 impl Placed<'_> {
-    /// The desktop boxes casting this item's shadow (ADR-0195).
+    /// In an effect: where it is, its pose and whether it casts a shadow.
+    fn posed(&self) -> Option<PosedTexture> {
+        let (pose, part) = (self.pose?, self.parts.first()?);
+        Some(PosedTexture { frame: Rect::at(part.x, part.y, part.w, part.h).offset(self.x, self.y), pose,
+                            shadow: self.shadow == crate::desktop::proto::SHADOW_WHOLE })
+    }
+
+    /// The picture of its first part at `dp`, as the CPU path draws it
+    /// outside an effect: on the desktop's grid, from the pixmap's.
+    fn picture(&self, dp: f64) -> Picture {
+        let Some(part) = self.parts.first() else { return Picture { w: 0, h: 0, pixels: Vec::new() } };
+        let r = grid_rect(Rect::at(part.x, part.y, part.w, part.h).offset(self.x, self.y), dp);
+        let (sx, sy) = (i64::from(grid(part.x, dp)), i64::from(grid(part.y, dp)));
+        let (w, h) = (r.width().max(0) as usize, r.height().max(0) as usize);
+        let mut pixels = vec![desktop_bg(); w * h];
+        // The two grids may round apart by a pixel.
+        let n = (w as i64).min(i64::from(self.pixmap.width()) - sx).max(0) as usize;
+        if n > 0 {
+            for (row, y) in pixels.chunks_mut(w).zip(sy..) { self.pixmap.read_row(sx, y, &mut row[..n]); }
+        }
+        Picture { w, h, pixels }
+    }
+
+    /// The desktop boxes casting this item's shadow (ADR-0195), but in an
+    /// effect, where [`Posed`] draws it.
     fn shadow_boxes(&self) -> Vec<Rect> {
         use crate::desktop::proto::{SHADOW_PARTS, SHADOW_WHOLE};
         use crate::gui::shadow::Cast;
+        if self.pose.is_some() { return Vec::new(); }
         let cast = match self.shadow {
             SHADOW_WHOLE => Cast::Whole, SHADOW_PARTS => Cast::Parts,
             crate::desktop::proto::SHADOW_MENU => Cast::Menu, _ => Cast::None,
@@ -944,6 +979,8 @@ impl CpuPixmapCompositor {
         let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
         let dw = d.w as usize;
         let mut row = Vec::new();
+        // The pictures of the items in an effect, each made when first seen.
+        let mut pictures: HashMap<usize, Picture> = HashMap::new();
         let mut presented = Vec::new();
         for &r in damage.rects() {
             let hr = grid_rect(r, d.dp).intersect(&host_screen);
@@ -956,6 +993,11 @@ impl CpuPixmapCompositor {
                     continue;
                 }
                 let it = &items[i];
+                if let Some(p) = it.posed() {
+                    let picture = &*pictures.entry(i).or_insert_with(|| it.picture(d.dp));
+                    Posed { picture, frame: p.frame, pose: p.pose, shadow: p.shadow }.draw(&mut d.buffer, dw, d.dp, dst);
+                    continue;
+                }
                 let hd = grid_rect(dst, d.dp).intersect(&host_screen);
                 // Where the part starts in the pixmap, on its own grid.
                 let (sx, sy) = (grid(dst.x0 - it.x, d.dp), grid(dst.y0 - it.y, d.dp));
@@ -981,6 +1023,7 @@ impl CpuPixmapCompositor {
         let dw = sw.width as usize;
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
         let mut row = Vec::new();
+        let mut pictures: HashMap<usize, Picture> = HashMap::new();
         for &r in damage.rects() {
             let (covered, blits, shadows) = visible_parts(items, r, screen);
             if !covered { fill_clipped(&mut sw.buffer, dw, r, r, desktop_bg()); }
@@ -990,6 +1033,11 @@ impl CpuPixmapCompositor {
                     continue;
                 }
                 let it = &items[i];
+                if let Some(p) = it.posed() {
+                    let picture = &*pictures.entry(i).or_insert_with(|| it.picture(1.0));
+                    Posed { picture, frame: p.frame, pose: p.pose, shadow: p.shadow }.draw(&mut sw.buffer, dw, 1.0, dst);
+                    continue;
+                }
                 let n = dst.width() as usize;
                 row.resize(n, 0);
                 for y in dst.y0..dst.y1 {
@@ -1054,7 +1102,7 @@ fn grid_rect(r: Rect, dp: f64) -> Rect {
 
 /// A client's pixmap's size in pels: pixmaps hold host pixels at the
 /// session's dp, and round(round(n·dp) / dp) = n for dp ≥ 1.
-fn pixmap_pels(p: &crate::desktop::pixmap::SharedPixmap) -> (i32, i32) {
+pub(crate) fn pixmap_pels(p: &crate::desktop::pixmap::SharedPixmap) -> (i32, i32) {
     let dp = f64::from(scale::active_dp());
     ((f64::from(p.width()) / dp).round() as i32, (f64::from(p.height()) / dp).round() as i32)
 }
@@ -1066,7 +1114,8 @@ fn pixmap_pels(p: &crate::desktop::pixmap::SharedPixmap) -> (i32, i32) {
 /// one part covers all of `r`, so the background need not be drawn.
 ///
 /// Shadows (ADR-0195) come just before their item, numbered from
-/// `items.len()` into the boxes returned third; they cover nothing.
+/// `items.len()` into the boxes returned third; they cover nothing, nor
+/// does an item in an effect, one part with its shadow (ADR-0216).
 fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, Rect)>, Vec<Vec<Rect>>) {
     let mut all: Vec<(usize, Rect)> = Vec::new();
     let mut shadows = Vec::new();
@@ -1079,6 +1128,11 @@ fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, 
                 shadows.push(boxes);
             }
         }
+        if let Some(p) = it.posed() {
+            let dst = posed_extent(p.frame, &p.pose, p.shadow).intersect(&r).intersect(&screen);
+            if !dst.is_empty() { all.push((i, dst)); }
+            continue;
+        }
         let (pw, ph) = pixmap_pels(it.pixmap);
         let bounds = Rect::at(0, 0, pw, ph);
         for part in it.parts {
@@ -1087,7 +1141,7 @@ fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, 
             if !dst.is_empty() { all.push((i, dst)); }
         }
     }
-    let (covered, out) = parts_left_visible(all, r, |i| i >= items.len());
+    let (covered, out) = parts_left_visible(all, r, |i| items.get(i).is_none_or(|it| it.pose.is_some()));
     (covered, out, shadows)
 }
 
@@ -1746,6 +1800,8 @@ struct DrawnItem {
     parts: Vec<Rect>,
     /// The shadow groups drawn just before it (ADR-0195).
     shadows: Vec<Vec<Rect>>,
+    /// How it is drawn in a window effect (ADR-0216).
+    posed: Option<PosedTexture>,
 }
 
 /// The desktop server's GPU path (ADR-0161): one texture per pixmap, kept
@@ -1824,6 +1880,7 @@ impl TextureCompositor {
             for (row, y) in self.scratch.chunks_mut(n).zip(a.y0..a.y1) {
                 it.pixmap.read_row(i64::from(a.x0), i64::from(y), row);
             }
+            make_opaque(&mut self.scratch);
             if let Err(e) = upload(&mut t.texture, (a.x0, a.y0), &self.scratch, n, Rect::at(0, 0, a.width(), a.height())) {
                 warn!("[desktop] pixmap texture upload failed: {e}");
             }
@@ -1839,8 +1896,13 @@ impl TextureCompositor {
         let dp = f64::from(scale::active_dp());
         self.shades.begin(self.creator, dp, (self.width, self.height));
         for item in &self.drawn {
-            let Some(t) = self.textures.get(&item.key) else { continue };
+            let Some(t) = self.textures.get_mut(&item.key) else { continue };
             for group in &item.shadows { self.shades.draw(&mut self.canvas, self.creator, group); }
+            if let Some(posed) = &item.posed {
+                let part = item.parts.first().copied().unwrap_or(Rect::EMPTY);
+                posed.draw(&mut self.canvas, self.creator, &mut self.shades, &mut t.texture, grid_rect(part, dp));
+                continue;
+            }
             for &part in &item.parts {
                 // The part's host pixels into its pels on the logical canvas.
                 if let Err(e) = self.canvas.copy(&t.texture, frect(grid_rect(part, dp)), frect(part.offset(item.x, item.y))) {
@@ -1862,12 +1924,14 @@ impl TextureCompositor {
             while let Some((_, boxes)) = groups.next_if(|(at, _)| *at == i) { shadows.push(boxes); }
             if self.refresh(it) {
                 let parts = it.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h)).collect();
-                drawn.push(DrawnItem { key: it.key, x: it.x, y: it.y, parts, shadows });
+                drawn.push(DrawnItem { key: it.key, x: it.x, y: it.y, parts, shadows, posed: it.posed() });
             }
         }
         self.drawn = drawn;
         self.draw();
         present(&mut self.canvas);
+        // A closed window's texture goes with its effect: no client drops it.
+        self.textures.retain(|k, t| k.0 != CLOSED_SLOT || t.drawn == self.frame);
         let sizes: Vec<(PixmapKey, u64, u64)> = self.textures.iter()
             .map(|(k, t)| (*k, u64::from(t.size.0) * u64::from(t.size.1) * 4, t.drawn)).collect();
         for k in over_budget(&sizes, self.frame, texture_budget(self.width, self.height)) {
@@ -1923,6 +1987,33 @@ mod tests {
         assert_eq!(s, Stale::All);
         s.add(Rect::at(0, 0, 1, 1));
         assert_eq!(s, Stale::All, "stays whole");
+    }
+
+    /// An item in an effect covers nothing, is drawn with its shadow as one
+    /// part, and its whole picture is what is drawn outside an effect.
+    #[test]
+    fn an_item_in_an_effect_covers_nothing() {
+        use crate::desktop::proto::{Area, SHADOW_WHOLE};
+        let pix = crate::desktop::pixmap::SharedPixmap::create(50, 40).unwrap();
+        for y in 0..40 { pix.write_row(0, y, &(0..50).map(|x| y as u32 * 0x100 + x).collect::<Vec<_>>()); }
+        let part = [Area::new(0, 0, 50, 40)];
+        let of = |x: i32, pose| Placed { key: (0, 1), pixmap: &pix, x, y: 30, parts: &part, shadow: SHADOW_WHOLE, frame: 1, pose };
+        let (r, screen) = (Rect::at(30, 30, 50, 40), Rect::at(0, 0, 200, 100));
+        let (covered, parts, _) = visible_parts(&[of(30, None), of(30, None)], r, screen);
+        assert!(covered && parts == [(1, r)], "at rest it covers what is behind");
+        let (covered, parts, shadows) = visible_parts(&[of(30, None), of(30, Some(Pose::WHOLE))], screen, screen);
+        assert!(!covered && shadows.len() == 1, "the shadow of the one at rest alone");
+        assert_eq!(parts.last(), Some(&(1, posed_extent(r, &Pose::WHOLE, true).intersect(&screen))));
+        assert!(parts.contains(&(0, r)), "what is behind is drawn");
+        let p = of(30, Some(Pose::WHOLE)).picture(1.0);
+        assert_eq!((p.w, p.h, p.pixels[0], p.pixels[39 * 50 + 49]), (50, 40, 0, 39 * 0x100 + 49));
+        // A part of a pixmap, one reaching past it, and none at all.
+        let (inner, past) = ([Area::new(2, 3, 5, 4)], [Area::new(48, 38, 5, 4)]);
+        let p = Placed { parts: &inner, ..of(0, Some(Pose::WHOLE)) }.picture(1.0);
+        assert_eq!((p.w, p.h, p.pixels[0]), (5, 4, 3 * 0x100 + 2));
+        let p = Placed { parts: &past, ..of(0, Some(Pose::WHOLE)) }.picture(1.0);
+        assert_eq!((p.pixels.len(), p.pixels[1], p.pixels[2]), (20, 38 * 0x100 + 49, desktop_bg()));
+        assert!(Placed { parts: &[], ..of(0, Some(Pose::WHOLE)) }.posed().is_none());
     }
 
     /// Only the overlay's parts (a pop-up menu and its cascades) are drawn,

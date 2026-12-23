@@ -6566,6 +6566,19 @@ fn gui_layered_compositor_draws_the_effects() {
     check_effects_against_software(LAYERED, assert_same_effect);
 }
 
+/// The desktop server draws the effects of its programs' windows from
+/// their pixmaps: on the CPU pel for pel as the software compositor does
+/// in-process, from textures up to the renderer's rounding.
+#[test]
+fn gui_the_desktop_server_draws_the_effects() {
+    check_effects_against_software(&[("WARPINE_COMPOSITOR", "software")], |server, cpu, what| assert!(server == cpu, "{what}"));
+}
+
+#[test]
+fn gui_server_textures_draw_the_effects() {
+    check_effects_against_software(SERVER_TEXTURES, assert_same_effect);
+}
+
 /// pm_figures_test: a pie filled through an area, an arch filled and
 /// outlined through paths with an arc, a dashed circle and XOR rubber
 /// bands (one drawn twice, leaving nothing), checked with GpiQueryPel at 1×
@@ -7149,7 +7162,9 @@ fn picture_at(path: &std::path::Path) -> Vec<u8> {
 fn comes_back(program: &str, dir: &std::path::Path, as_it_starts: bool, env: &[(&str, &str)]) -> std::process::Child {
     let (before, after) = (dir.join("before.ppm"), dir.join("after.ppm"));
     let script = dir.join("s.script");
-    std::fs::write(&script, format!("3000 dump {}\n9000 dump {}\n14000 dump {}\n", before.display(), after.display(), dir.join("third.ppm").display())).unwrap();
+    // The effects' clock stands on each server but for these lines: a window
+    // that opened again would not be seen in the later pictures.
+    std::fs::write(&script, format!("2500 effects 1000\n3000 dump {}\n9000 dump {}\n14000 dump {}\n20000 effects 1\n", before.display(), after.display(), dir.join("third.ppm").display())).unwrap();
     let mut env = env.to_vec();
     env.push(("WARPINE_GUI_SCRIPT", script.to_str().unwrap()));
     let mut child = spawn_in_session(program, &[], dir, &env);
@@ -7243,6 +7258,44 @@ fn gui_a_killed_desktop_server_comes_back_with_its_programs() {
     assert!(ended, "a third death ends it; stderr:\n{err}");
     assert_eq!(out.status.code(), Some(1), "stderr:\n{err}");
     assert!(err.contains("the desktop server has ended"), "stderr:\n{err}");
+}
+
+/// With the window effects on, a window that is back on the next server is
+/// there at once: it does not open again (ADR-0216, stage 2).
+#[test]
+fn gui_a_window_back_on_a_new_desktop_server_does_not_open_again() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = comes_back(sample, dir.path(), false, &[("WARPINE_ANIMATIONS", "on")]);
+    let server = session_server_pid(dir.path());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(process_ends_within(server, Duration::from_secs(20)));
+}
+
+/// A program that is killed can say nothing to the desktop server, which
+/// lets its window fade out all the same (ADR-0216, stage 2), and leaves
+/// the bare desktop.
+#[test]
+fn gui_a_killed_program_s_window_fades_out() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dumps: Vec<_> = (0..3).map(|i| dir.path().join(format!("{i}.ppm"))).collect();
+    let script = dir.path().join("s.script");
+    std::fs::write(&script, format!("2000 effects 1000\n2100 dump {}\n3400 effects 40\n3450 dump {}\n3500 effects 1000\n3550 dump {}\n3600 quit\n",
+                                    dumps[0].display(), dumps[1].display(), dumps[2].display())).unwrap();
+    let env = [("WARPINE_ANIMATIONS", "on"), ("WARPINE_GUI_SCRIPT", script.to_str().unwrap())];
+    let mut child = spawn_in_session(sample, &[], dir.path(), &env);
+    let whole = picture_at(&dumps[0]);
+    let _ = child.kill();
+    let _ = child.wait();
+    let (half, gone) = (picture_at(&dumps[1]), picture_at(&dumps[2]));
+    let bare = |ppm: &[u8]| { let (_, _, rgb) = parse_ppm(ppm); rgb.chunks(3).all(|p| p == &rgb[..3]) };
+    assert!(!whole.is_empty() && !half.is_empty() && !gone.is_empty(), "three pictures");
+    assert!(!bare(&whole) && !bare(&half) && half != whole, "still seen, fading");
+    assert!(bare(&gone), "nothing of it stays");
 }
 
 /// A server that dies as it starts is followed by the next (review of round

@@ -40,7 +40,7 @@ impl Shown {
             fb.width as i32 >= p.client.width() && fb.height as i32 >= p.client.height()
         };
         whole.then(|| SceneFrame { placement: p, surface: &self.surface, chrome, cursor: self.cursor, shadow: self.shadow,
-                                   pose: None }.picture(dp))
+                                   animated: true, pose: None }.picture(dp))
     }
 }
 

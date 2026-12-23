@@ -180,6 +180,10 @@ impl DesktopModel {
         }
     }
 
+    /// Whether client `c` had frames with the server before this one and
+    /// has not shown them here yet.
+    pub fn is_returning(&self, c: ClientId) -> bool { self.returning.contains(&c) }
+
     /// The pictures to draw, back to front, with their clients: each
     /// frame's items in its client's order, then the pop-up menu.
     pub fn draw_list(&self) -> Vec<(ClientId, &Item)> {
@@ -710,7 +714,7 @@ mod tests {
     use super::*;
 
     fn item(frame: u32, x: i32) -> Item {
-        Item { shadow: 0, frame, pixmap: frame, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }
+        Item { effect: 0, shadow: 0, frame, pixmap: frame, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }
     }
 
     /// An update whose report of the active frame is the client's first.
@@ -1016,7 +1020,7 @@ mod tests {
         let mut m = DesktopModel::new();
         m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
         let mut u = upd(B1, &[], vec![item(B1, 50)]);
-        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts: vec![Area::new(0, 0, 10, 10)] });
+        u.overlay = Some(Item { effect: 0, shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts: vec![Area::new(0, 0, 10, 10)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(2));
         m.acknowledged(1, act(0, 2), owner(1));
@@ -1033,21 +1037,21 @@ mod tests {
         m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
         for parts in [vec![], vec![Area::new(0, 0, 0, 10)]] {
             let mut u = upd(B1, &[], vec![item(B1, 50)]);
-            u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts });
+            u.overlay = Some(Item { effect: 0, shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts });
             m.update(2, &u, owner(2));
             assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "no part to show");
         }
         let mut u = upd(B1, &[], vec![item(B1, 50)]);
-        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 5000, y: -5000, parts: vec![Area::new(0, 0, 10, 10)] });
+        u.overlay = Some(Item { effect: 0, shadow: 0, frame: 0, pixmap: 9, x: 5000, y: -5000, parts: vec![Area::new(0, 0, 10, 10)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "off the desktop");
-        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
+        u.overlay = Some(Item { effect: 0, shadow: 0, frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(2), "partly on the desktop");
     }
 
     fn popup(at: i32) -> Item {
-        Item { shadow: 0, frame: 0, pixmap: 9, x: at, y: at, parts: vec![Area::new(0, 0, 10, 10)] }
+        Item { effect: 0, shadow: 0, frame: 0, pixmap: 9, x: at, y: at, parts: vec![Area::new(0, 0, 10, 10)] }
     }
 
     /// Code review of c390ac8f: a confined client's report of an active

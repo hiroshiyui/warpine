@@ -2808,7 +2808,7 @@ impl SdlRenderer {
 
         let frames = placements.iter().zip(&snaps).map(|(p, s)| SceneFrame {
             placement: p, surface: &s.surface, chrome: &self.chrome[&p.hwnd],
-            cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow,
+            cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow, animated: s.animated,
             pose: poses.get(&p.hwnd).copied(),
         }).collect();
         let dp = f64::from(super::scale::active_dp());
@@ -5867,7 +5867,7 @@ mod compositor_tests {
                     draw_placed_frame_at_scale(&mut plain, w, dp, (0, 0), &p, &mut fb, &chrome, None, clip, false);
                 }
                 let surface: SharedSurface = Arc::new(std::sync::Mutex::new(fb));
-                let picture = compositor::SceneFrame { placement: &p, surface: &surface, chrome: &chrome, cursor: None, shadow: false, pose: None }
+                let picture = compositor::SceneFrame { placement: &p, surface: &surface, chrome: &chrome, cursor: None, shadow: false, animated: true, pose: None }
                     .picture(dp);
                 compositor::Posed { picture: &picture, frame: p.frame, pose: Pose::WHOLE, shadow: false }.draw(&mut posed, w, dp, clip);
                 assert!(plain == posed, "at {x}, scale {dp}");

@@ -61,6 +61,8 @@
 //! `desktop::shutdown`), when no client connects within
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
+mod effects;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -363,7 +365,8 @@ struct Client {
     returned: bool,
     /// A package's process (module comment).
     confined: bool,
-    pixmaps: HashMap<u32, SharedPixmap>,
+    /// Shared with the effects, which keep a closed frame's a while longer.
+    pixmaps: HashMap<u32, Arc<SharedPixmap>>,
     /// Did not read an input event within `INPUT_STALL`.
     unresponsive: bool,
     /// What its focused control takes (`ClientMsg::TextKind`).
@@ -513,6 +516,8 @@ struct Server {
     next_token: u64,
     damage: Vec<Area>,
     full: bool,
+    /// The windows' effects (ADR-0216); `None` when they are off.
+    effects: Option<effects::ServerEffects>,
     /// Client messages were left for the next pass.
     backlog: bool,
     /// When the next composite is due, and the display's frame period that
@@ -671,6 +676,8 @@ impl Server {
         if script.is_some() {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
         }
+        let animated = super::effects::enabled(std::env::var(super::effects::ANIMATIONS_ENV).ok().as_deref());
+        let stepped = script.as_ref().is_some_and(GuiScript::steps_effects);
         let now = Instant::now();
         let mut stats = crate::gui::frame_stats::FrameStats::new(now);
         stats.set_refresh_rate(refresh);
@@ -696,7 +703,7 @@ impl Server {
             video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
-            next_token: random_start(), damage: Vec::new(), full: true, backlog: false,
+            next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), backlog: false,
             next_frame: now, frame_period,
             clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: left.as_ref().and_then(|s| s.country), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
@@ -851,7 +858,7 @@ impl Server {
     fn wait(&mut self) {
         let now = Instant::now();
         let mut timeout = IDLE_WAIT;
-        if self.full || !self.damage.is_empty() {
+        if self.full || !self.damage.is_empty() || self.effects_due() {
             timeout = timeout.min(self.next_frame.saturating_duration_since(now));
         }
         if let Some(next) = self.script.as_ref().and_then(GuiScript::next_due) {
@@ -961,6 +968,12 @@ impl Server {
                     if let Some(input) = super::desktop_events::drop_input(x, y, vec![path]) {
                         self.queue_input(input);
                     }
+                }
+                gui_script::Input::Effects(ms) => {
+                    // A frame that appeared before this line starts its
+                    // effect before the clock moves.
+                    self.compose();
+                    if let Some(e) = &mut self.effects { e.step(Duration::from_millis(ms)); }
                 }
                 step => {
                     if let Some(e) = script_input_to_event(&step) {
@@ -1156,7 +1169,7 @@ impl Server {
                 if held + bytes(&pix) > MAX_CLIENT_PIXMAP_BYTES {
                     return Err("too many bytes of pixmaps".into());
                 }
-                c.pixmaps.insert(id, pix);
+                c.pixmaps.insert(id, Arc::new(pix));
                 // A new pixmap under an id: any texture of the old one goes.
                 self.comp.forget((slot, id));
                 return Ok(());
@@ -1172,6 +1185,11 @@ impl Server {
                 let held = &self.clients[&slot].pixmaps;
                 for &(id, area) in u.damage.iter().filter(|(id, _)| held.contains_key(id)) {
                     self.comp.changed((slot, id), area);
+                }
+                // What it showed with the server before this one is on the
+                // screen again, not opened.
+                if self.model.is_returning(slot) && let Some(e) = &mut self.effects {
+                    for it in u.items.iter().filter(|it| owns(it.frame)) { e.settle(it.frame); }
                 }
                 let fx = self.model.update(slot, &u, owns);
                 self.apply(fx);
@@ -1591,6 +1609,9 @@ impl Server {
         }
     }
 
+    /// Whether a window effect's next picture is due (ADR-0216).
+    fn effects_due(&self) -> bool { self.effects.as_ref().is_some_and(effects::ServerEffects::due) }
+
     fn compose(&mut self) {
         let (w, h) = self.comp.size();
         let mut damage = Damage::new(w as i32, h as i32);
@@ -1601,12 +1622,22 @@ impl Server {
         for a in self.damage.drain(..) {
             damage.add(Rect::at(a.x, a.y, a.w, a.h));
         }
-        if damage.is_empty() { return; }
+        if damage.is_empty() && !self.effects_due() { return; }
         let list = self.model.draw_list();
+        if let Some(e) = &mut self.effects {
+            let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
+            for r in e.update(&list, &pixmap, (w as i32, h as i32)) { damage.add(r); }
+        }
+        if damage.is_empty() {
+            // An effect seen nowhere is paced all the same.
+            self.next_frame = crate::gui::pacing::next_deadline(self.next_frame, Instant::now(), self.frame_period);
+            return;
+        }
         let items: Vec<Placed> = list.iter().filter_map(|(slot, it)| {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
-            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame })
+            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame, pose: None })
         }).collect();
+        let items = match &self.effects { Some(e) => e.place(items), None => items };
         let started = Instant::now();
         self.comp.compose(&items, &damage, full);
         let now = Instant::now();
@@ -2201,7 +2232,7 @@ mod tests {
         let frame = |c: u32| c << 20 | 1;
         let update = |c: u32, x: i32, active: u32| Update {
             active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0,
-            items: vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
+            items: vec![Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
         };
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, frame(1)), |f| f >> 20 == 1);
@@ -2251,9 +2282,9 @@ mod tests {
         let frame = |c: u32| c << 20 | 1;
         let boxed = |c: u32| c << 20 | 2;
         let update = |c: u32, x: i32, active: u32, with_box: bool| {
-            let mut items = vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
+            let mut items = vec![Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
             if with_box {
-                items.push(Item { shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
+                items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
             Update { active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None,
                      desktop: 0, taskbar: 0, taskbar_strip: 0, items }
@@ -2309,9 +2340,9 @@ mod tests {
         let frame = |c: u32| c << 20 | 1;
         let boxed = |c: u32| c << 20 | 2;
         let update = |c: u32, x: i32, with_box: bool| {
-            let mut items = vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
+            let mut items = vec![Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
             if with_box {
-                items.push(Item { shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
+                items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
             Update { active: Activation { frame: if c == 1 { frame(1) } else { 0 }, seq: 1 }, raised: vec![], lowered: vec![],
                      damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, items }
@@ -2453,7 +2484,7 @@ mod tests {
         m.set_screen(800, 600);
         let frame = |slot: u32| ((slot + 1) << crate::loader::pm_types::HWND_SLOT_SHIFT) | 1;
         for slot in [1u32, 2] {
-            let item = Item { shadow: 0, frame: frame(slot), pixmap: 1, x: 100 * slot as i32, y: 0, parts: vec![Area::new(0, 0, 50, 50)] };
+            let item = Item { effect: 0, shadow: 0, frame: frame(slot), pixmap: 1, x: 100 * slot as i32, y: 0, parts: vec![Area::new(0, 0, 50, 50)] };
             let u = Update { active: Activation { frame: frame(slot), seq: 1 }, items: vec![item], ..Default::default() };
             m.update(slot, &u, |f| handle_in_slot(f, slot));
         }

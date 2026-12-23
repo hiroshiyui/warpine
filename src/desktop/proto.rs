@@ -32,8 +32,9 @@
 /// `ClipboardGetMetafile`, a metafile on the clipboard between programs,
 /// ADR-0212 step 4; 34 `ClipboardSerials` / `ClipboardEmpty`, the session
 /// clipboard's changes counted, round ten K2; 35 `Rejoin` and
-/// `KeptClipboard`, programs coming back to a new server, ADR-0224).
-pub const PROTOCOL_VERSION: u32 = 35;
+/// `KeptClipboard`, programs coming back to a new server, ADR-0224; 36
+/// `Item::effect`, the window effects, ADR-0216).
+pub const PROTOCOL_VERSION: u32 = 36;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +78,12 @@ pub const SHADOW_PARTS: u8 = 2;
 /// `Item::shadow`: a frame's open menu, shading as one group with the
 /// frame's open menus right after it (its pull-down and cascades).
 pub const SHADOW_MENU: u8 = 3;
+/// `Item::effect`: shown and gone at once (ADR-0216).
+pub const EFFECT_NONE: u8 = 0;
+/// `Item::effect`: the frame zooms and fades in when it is first shown,
+/// and out when no update has it any more or its program is gone. The
+/// server does both on its own clock.
+pub const EFFECT_ZOOM: u8 = 1;
 /// How far a shadow reaches past its moved box, in pels (ADR-0195).
 pub const SHADOW_SIZE: i32 = 18;
 /// How far a shadow is moved right.
@@ -188,6 +195,8 @@ pub struct Item {
     pub parts: Vec<Area>,
     /// The shadow the compositor draws under it (`SHADOW_*`, ADR-0195).
     pub shadow: u8,
+    /// How it opens and closes (`EFFECT_*`, ADR-0216).
+    pub effect: u8,
 }
 
 /// A client's report of its active frame (ADR-0108): the frame (0 if
@@ -690,6 +699,7 @@ impl Writer {
         self.u16(parts.len() as u16);
         for p in parts { self.area(p); }
         self.u8(it.shadow);
+        self.u8(it.effect);
     }
     fn activation(&mut self, a: &Activation) {
         self.u32(a.frame);
@@ -881,7 +891,9 @@ impl<'a> Reader<'a> {
         let parts = (0..n).map(|_| self.area()).collect::<Result<_, _>>()?;
         let shadow = self.u8()?;
         if shadow > SHADOW_MENU { return Err(DecodeError::BadValue); }
-        Ok(Item { frame, pixmap, x, y, parts, shadow })
+        let effect = self.u8()?;
+        if effect > EFFECT_ZOOM { return Err(DecodeError::BadValue); }
+        Ok(Item { frame, pixmap, x, y, parts, shadow, effect })
     }
     fn activation(&mut self) -> Result<Activation, DecodeError> {
         Ok(Activation { frame: self.u32()?, seq: self.u32()? })
@@ -1405,7 +1417,7 @@ mod tests {
     }
 
     fn client_msgs() -> Vec<ClientMsg> {
-        let item = Item { shadow: 0, frame: 0x10_1000, pixmap: 3, x: -5, y: 40, parts: vec![Area::new(0, 0, 10, 20)] };
+        let item = Item { effect: EFFECT_ZOOM, shadow: 0, frame: 0x10_1000, pixmap: 3, x: -5, y: 40, parts: vec![Area::new(0, 0, 10, 20)] };
         vec![
             ClientMsg::Hello { version: PROTOCOL_VERSION },
             ClientMsg::Rejoin { version: PROTOCOL_VERSION, slot: 3 },
@@ -1607,7 +1619,11 @@ mod tests {
         // Coordinates out of range.
         let far = ClientMsg::WarpPointer { x: MAX_COORD + 1, y: 0 };
         assert_eq!(ClientMsg::decode(&far.encode()), Err(DecodeError::BadValue));
-        let item = Item { shadow: 0, frame: 1, pixmap: 1, x: i32::MIN, y: 0, parts: vec![] };
+        let item = Item { effect: 0, shadow: 0, frame: 1, pixmap: 1, x: i32::MIN, y: 0, parts: vec![] };
+        let u = ClientMsg::Update(Update { items: vec![item], ..Update::default() });
+        assert_eq!(ClientMsg::decode(&u.encode()), Err(DecodeError::BadValue));
+        // An effect there is not.
+        let item = Item { effect: EFFECT_ZOOM + 1, ..Item::default() };
         let u = ClientMsg::Update(Update { items: vec![item], ..Update::default() });
         assert_eq!(ClientMsg::decode(&u.encode()), Err(DecodeError::BadValue));
         // A window word of an odd size, an unknown call, an overlong class name.
@@ -1662,7 +1678,7 @@ mod tests {
 
     #[test]
     fn the_largest_update_fits_in_a_packet() {
-        let item = Item { shadow: 0, frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
+        let item = Item { effect: 0, shadow: 0, frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
         let u = Update { active: Activation { frame: 1, seq: 1 }, raised: vec![1; MAX_RAISED], lowered: vec![1; MAX_RAISED],
                          items: vec![item.clone(); MAX_ITEMS],
                          damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1, taskbar_strip: 1 };

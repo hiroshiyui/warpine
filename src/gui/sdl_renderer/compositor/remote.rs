@@ -20,7 +20,7 @@ use log::warn;
 
 use crate::desktop::client::DesktopLink;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
-use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
+use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, EFFECT_NONE, EFFECT_ZOOM, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
 use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
 use crate::loader::MutexExt;
@@ -125,13 +125,7 @@ impl RemoteDesktop {
         // Frames no longer shown.
         let shown: Vec<u32> = scene.frames.iter().map(|f| f.placement.hwnd).collect();
         let gone: Vec<u32> = self.frames.keys().copied().filter(|h| !shown.contains(h)).collect();
-        for h in gone {
-            if let Some(l) = self.frames.remove(&h) {
-                if let Some((pd, _)) = l.pulldown { self.drop_pixmap(pd); }
-                for (c, _) in l.cascade.into_iter().flatten() { self.drop_pixmap(c); }
-                self.drop_pixmap(l.pixmap);
-            }
-        }
+        let gone: Vec<FrameLayer> = gone.iter().filter_map(|h| self.frames.remove(h)).collect();
         let overlay = self.update_overlay(scene, &mut damage);
         // Too much damage: whole pictures instead.
         if damage.len() > MAX_DAMAGE {
@@ -144,6 +138,13 @@ impl RemoteDesktop {
         if !unchanged {
             self.link.send_to(self.generation, &ClientMsg::Update(update.clone()), None);
             self.last = Some(Update { damage: Vec::new(), raised: Vec::new(), lowered: Vec::new(), ..update });
+        }
+        // Their pixmaps go after the update without them: the server shows
+        // each to its end, and lets it fade out (ADR-0216).
+        for l in gone {
+            if let Some((pd, _)) = l.pulldown { self.drop_pixmap(pd); }
+            for (c, _) in l.cascade.into_iter().flatten() { self.drop_pixmap(c); }
+            self.drop_pixmap(l.pixmap);
         }
     }
 
@@ -227,7 +228,8 @@ impl RemoteDesktop {
         let layer = self.frames.get(&p.hwnd).expect("present");
         items.push(Item { frame: p.hwnd, pixmap: layer.pixmap.id, x: p.frame.x0, y: p.frame.y0,
                           parts: layer.parts.iter().map(|r| area(*r)).collect(),
-                          shadow: if f.shadow { SHADOW_WHOLE } else { SHADOW_NONE } });
+                          shadow: if f.shadow { SHADOW_WHOLE } else { SHADOW_NONE },
+                          effect: if f.animated { EFFECT_ZOOM } else { EFFECT_NONE } });
 
         // The open pull-down and its cascade follow the chrome.
         let menu = f.chrome.menu.as_ref();
@@ -283,7 +285,7 @@ impl RemoteDesktop {
         }
         if let Some((s, (w, h))) = slot.as_ref() && !rect.is_empty() {
             items.push(Item { frame: hwnd, pixmap: s.id, x: rect.x0, y: rect.y0,
-                              parts: vec![Area::new(0, 0, *w, *h)], shadow: SHADOW_MENU });
+                              parts: vec![Area::new(0, 0, *w, *h)], shadow: SHADOW_MENU, effect: EFFECT_NONE });
         }
     }
 
@@ -316,7 +318,7 @@ impl RemoteDesktop {
         }
         let (s, _) = self.overlay.as_ref()?;
         Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: o.parts.iter().map(|&p| area(p)).collect(),
-                    shadow: if o.shadow { SHADOW_PARTS } else { SHADOW_NONE } })
+                    shadow: if o.shadow { SHADOW_PARTS } else { SHADOW_NONE }, effect: EFFECT_NONE })
     }
 }
 

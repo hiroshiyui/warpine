@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The desktop server's side of the window effects (ADR-0216): the
+//! programs' frames as `gui::window_effects` sees them, and the pixmap of
+//! one that has gone, kept until its effect ends. The programs send
+//! nothing for an effect but that a frame may have one: a frame that is
+//! not in the draw list any more, its program gone or not, fades out.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::desktop::model::ClientId;
+use crate::desktop::pixmap::SharedPixmap;
+use crate::desktop::proto::{Area, Item, EFFECT_ZOOM, SHADOW_NONE, SHADOW_WHOLE};
+use crate::gui::damage::Rect;
+use crate::gui::effects::Pose;
+use crate::gui::sdl_renderer::compositor::{pixmap_pels, Placed, CLOSED_SLOT};
+use crate::gui::window_effects::{Window, WindowEffects};
+
+/// A closed frame's picture: its pixmap, held here alone once the program
+/// dropped it, and the one part of it that is painted: all.
+pub(super) struct Kept {
+    pixmap: Arc<SharedPixmap>,
+    part: [Area; 1],
+}
+
+pub(super) struct ServerEffects {
+    windows: WindowEffects<Kept>,
+    /// The frames of the last composite, back to front.
+    order: Vec<u32>,
+    /// The pixmaps of those that may be animated.
+    pixmaps: HashMap<u32, Arc<SharedPixmap>>,
+    poses: HashMap<u32, Pose>,
+}
+
+/// The frames of draw list `list`, back to front. One that a single whole
+/// pixmap does not show (a menu is open, a part unpainted) is not animated.
+fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>)
+              -> (Vec<Window>, HashMap<u32, Arc<SharedPixmap>>) {
+    let (mut windows, mut pixmaps): (Vec<Window>, HashMap<_, _>) = Default::default();
+    for (slot, it) in list.iter().filter(|(_, it)| it.frame != 0) {
+        if let Some(w) = windows.last_mut().filter(|w| w.hwnd == it.frame) {
+            w.animated = false;
+            continue;
+        }
+        let whole = pixmap(*slot, it.pixmap).filter(|p| {
+            let (w, h) = pixmap_pels(p);
+            it.effect == EFFECT_ZOOM && it.parts == [Area::new(0, 0, w, h)]
+        });
+        let frame = it.parts.first().map_or(Rect::EMPTY, |a| Rect::at(a.x, a.y, a.w, a.h).offset(it.x, it.y));
+        windows.push(Window { hwnd: it.frame, frame, shadow: it.shadow == SHADOW_WHOLE, animated: whole.is_some() });
+        if let Some(p) = whole { pixmaps.insert(it.frame, p); }
+    }
+    (windows, pixmaps)
+}
+
+impl ServerEffects {
+    /// `stepped`: the clock moves by a GUI script's `effects` lines alone.
+    pub fn new(stepped: bool) -> ServerEffects {
+        ServerEffects { windows: WindowEffects::new(stepped), order: Vec::new(), pixmaps: HashMap::new(), poses: HashMap::new() }
+    }
+
+    /// Whether an effect's next picture is due.
+    pub fn due(&self) -> bool { self.windows.due() }
+
+    pub fn step(&mut self, by: std::time::Duration) { self.windows.step(by); }
+
+    /// Frame `hwnd` was shown by the server before this one: it does not
+    /// open again.
+    pub fn settle(&mut self, hwnd: u32) { self.windows.settle(hwnd); }
+
+    /// A composite of `list` (back to front) on a desktop of size `desktop`
+    /// is to be made, the clients' pixmaps by `pixmap`; the areas the
+    /// effects change.
+    pub fn update(&mut self, list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>,
+                  desktop: (i32, i32)) -> Vec<Rect> {
+        let (windows, pixmaps) = windows_of(list, pixmap);
+        self.order = windows.iter().map(|w| w.hwnd).collect();
+        let shown: HashSet<u32> = self.order.iter().copied().collect();
+        let before = &self.pixmaps;
+        self.windows.close_gone(&|h| shown.contains(&h), &mut |h| {
+            let pixmap = before.get(&h)?.clone();
+            let (w, h) = pixmap_pels(&pixmap);
+            Some(Kept { pixmap, part: [Area::new(0, 0, w, h)] })
+        });
+        let extents: Vec<(u32, Rect)> = windows.iter()
+            .map(|w| (w.hwnd, if w.shadow { crate::gui::shadow::grown(w.frame) } else { w.frame })).collect();
+        self.poses = self.windows.update(windows, desktop);
+        self.pixmaps = pixmaps;
+        let mut damage = self.windows.take_damage();
+        // An opening frame stays within its own extent.
+        damage.extend(extents.into_iter().filter(|(h, _)| self.windows.moved(*h)).map(|(_, r)| r));
+        damage
+    }
+
+    /// Put the effects into `items`, the draw list last given to
+    /// [`Self::update`] with its pixmaps: the poses of the frames opening,
+    /// and the closed frames in their places.
+    pub fn place<'a>(&'a self, items: Vec<Placed<'a>>) -> Vec<Placed<'a>> {
+        let closing = self.windows.closing(&self.order);
+        let at: HashMap<u32, usize> = self.order.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+        let mut out = Vec::with_capacity(items.len() + closing.len());
+        let mut next = 0;
+        // Those right below the frames up to the `i`th.
+        let mut closed_below = |i: usize, out: &mut Vec<Placed<'a>>| {
+            let places = next..i + 1;
+            next = next.max(i + 1);
+            for c in places.flat_map(|at| closing.iter().filter(move |(below, _)| *below == at)).map(|(_, c)| c) {
+                let f = c.frame;
+                out.push(Placed { key: (CLOSED_SLOT, c.id as u32), pixmap: &c.picture.pixmap, x: f.x0, y: f.y0, parts: &c.picture.part,
+                                  shadow: if c.shadow { SHADOW_WHOLE } else { SHADOW_NONE }, frame: 0, pose: Some(c.pose) });
+            }
+        };
+        for mut it in items {
+            // A pop-up menu (no frame's) lies above them all.
+            closed_below(at.get(&it.frame).copied().unwrap_or(self.order.len()), &mut out);
+            it.pose = self.poses.get(&it.frame).copied();
+            out.push(it);
+        }
+        closed_below(self.order.len(), &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::proto::{EFFECT_NONE, SHADOW_MENU};
+    use crate::gui::effects::{CLOSE, OPEN};
+    use std::time::Duration;
+
+    const DESKTOP: (i32, i32) = (640, 480);
+
+    /// Frame `frame` at `(x, x)`, 100 pels a side, in pixmap `frame`.
+    fn item(frame: u32, x: i32) -> Item {
+        Item { frame, pixmap: frame, x, y: x, parts: vec![Area::new(0, 0, 100, 100)], shadow: SHADOW_WHOLE, effect: EFFECT_ZOOM }
+    }
+
+    /// What is drawn of a picture: its key's first half (0: the client's),
+    /// its place and its opacity (`None`: in no effect).
+    type Drawn = (u32, i32, Option<u32>);
+
+    /// A server's effects and the pixmaps its one client holds.
+    struct Desk {
+        effects: ServerEffects,
+        held: HashMap<u32, Arc<SharedPixmap>>,
+    }
+
+    impl Desk {
+        fn new() -> Desk {
+            let held = (1..=9).map(|id| (id, Arc::new(SharedPixmap::create(100, 100).unwrap()))).collect();
+            Desk { effects: ServerEffects::new(true), held }
+        }
+
+        /// A composite of `items`: the areas the effects change, and what
+        /// is drawn.
+        fn composite(&mut self, items: &[Item]) -> (Vec<Rect>, Vec<Drawn>) {
+            let list: Vec<(ClientId, &Item)> = items.iter().map(|it| (0, it)).collect();
+            let held = &self.held;
+            let damage = self.effects.update(&list, &|_, id| held.get(&id).cloned(), DESKTOP);
+            let placed = items.iter().filter_map(|it| Some(Placed {
+                key: (0, it.pixmap), pixmap: held.get(&it.pixmap)?, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow,
+                frame: it.frame, pose: None,
+            })).collect();
+            let drawn = self.effects.place(placed).iter().map(|p| (p.key.0, p.x, p.pose.map(|p| p.opacity()))).collect();
+            (damage, drawn)
+        }
+    }
+
+    /// A new frame opens and comes to rest; one that goes fades out in its
+    /// place, below a pop-up menu too, from a pixmap that is let go when
+    /// the effect ends, although its program dropped it at once.
+    #[test]
+    fn frames_open_and_closed_ones_are_kept_for_their_effect() {
+        let mut d = Desk::new();
+        let (a, b, c) = (item(1, 10), item(2, 20), item(3, 30));
+        let menu = Item { frame: 0, effect: EFFECT_NONE, ..item(4, 40) };
+        let all = [a.clone(), b.clone(), c.clone(), menu.clone()];
+        let (damage, drawn) = d.composite(&all);
+        assert_eq!(drawn, [(0, 10, Some(0)), (0, 20, Some(0)), (0, 30, Some(0)), (0, 40, None)]);
+        assert!(damage.contains(&crate::gui::shadow::grown(Rect::at(20, 20, 100, 100))));
+        assert!(!d.effects.due());
+        d.effects.step(OPEN);
+        assert!(d.effects.due());
+        assert_eq!(d.composite(&all).1, [(0, 10, None), (0, 20, None), (0, 30, None), (0, 40, None)]);
+        let pixmap = Arc::downgrade(&d.held.remove(&2).unwrap());
+        assert!(pixmap.upgrade().is_some(), "held since the last composite");
+        let top = d.held.remove(&3).map(|p| Arc::downgrade(&p)).unwrap();
+        let (_, drawn) = d.composite(&[a.clone(), menu.clone()]);
+        assert_eq!(drawn, [(0, 10, None), (CLOSED_SLOT, 20, Some(255)), (CLOSED_SLOT, 30, Some(255)), (0, 40, None)]);
+        d.effects.step(CLOSE / 2);
+        let (damage, drawn) = d.composite(&[a.clone(), menu.clone()]);
+        assert!(matches!(drawn[1], (CLOSED_SLOT, 20, Some(1..255))));
+        assert!(!damage.is_empty());
+        d.effects.step(CLOSE);
+        assert_eq!(d.composite(&[a, menu]).1, [(0, 10, None), (0, 40, None)]);
+        assert!(pixmap.upgrade().is_none() && top.upgrade().is_none(), "let go");
+        d.effects.step(CLOSE);
+        assert!(!d.effects.due());
+    }
+
+    /// The last program of the session gone with its frames: they fade out
+    /// over the bare desktop.
+    #[test]
+    fn a_program_that_ends_leaves_its_frames_to_fade_out() {
+        let mut d = Desk::new();
+        let two = [item(1, 10), item(2, 20)];
+        d.composite(&two);
+        d.effects.step(OPEN);
+        d.composite(&two);
+        d.held.clear();
+        assert_eq!(d.composite(&[]).1, [(CLOSED_SLOT, 10, Some(255)), (CLOSED_SLOT, 20, Some(255))]);
+    }
+
+    /// Shown and gone at once: a frame its program does not animate, one
+    /// with a menu open, one not all painted, one whose part is not its
+    /// pixmap's size, one whose pixmap there is not.
+    #[test]
+    fn some_frames_are_not_animated() {
+        let plain = Item { effect: EFFECT_NONE, ..item(1, 10) };
+        let open_menu = Item { frame: 2, shadow: SHADOW_MENU, effect: EFFECT_NONE, ..item(3, 15) };
+        let holes = Item { parts: vec![Area::new(0, 0, 100, 20), Area::new(0, 20, 50, 80)], ..item(4, 10) };
+        let small = Item { parts: vec![Area::new(0, 0, 100, 99)], ..item(5, 10) };
+        let none = Item { pixmap: 77, ..item(6, 10) };
+        let empty = Item { parts: vec![], ..item(7, 10) };
+        let mut d = Desk::new();
+        let (_, drawn) = d.composite(&[plain, item(2, 20), open_menu, holes, small, none, empty]);
+        assert_eq!(drawn.len(), 6);
+        assert!(drawn.iter().all(|(_, _, pose)| pose.is_none()));
+        assert_eq!(d.composite(&[]).1, []);
+    }
+
+    /// A frame the server before this one showed does not open again, but
+    /// fades out as any (ADR-0224).
+    #[test]
+    fn a_frame_that_came_back_does_not_open() {
+        let mut d = Desk::new();
+        d.effects.settle(1);
+        assert_eq!(d.composite(&[item(1, 10), item(2, 20)]).1, [(0, 10, None), (0, 20, Some(0))]);
+        d.effects.step(Duration::from_millis(1));
+        assert_eq!(d.composite(&[item(2, 20)]).1[0], (CLOSED_SLOT, 10, Some(255)));
+    }
+}

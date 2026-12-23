@@ -127,8 +127,10 @@ impl<P> WindowEffects<P> {
     /// The closed windows to draw among the windows `order` (back to
     /// front), each with the index of the one it goes right below.
     pub fn closing(&self, order: &[u32]) -> Vec<(usize, &Closing<P>)> {
+        if self.closing.is_empty() { return Vec::new(); }
+        let at: HashMap<u32, usize> = order.iter().enumerate().map(|(i, h)| (*h, i)).collect();
         self.closing.iter().map(|c| {
-            (c.beneath.iter().find_map(|h| order.iter().position(|o| o == h)).map_or(0, |i| i + 1), c)
+            (c.beneath.iter().find_map(|h| at.get(h)).map_or(0, |i| i + 1), c)
         }).collect()
     }
 
@@ -160,10 +162,11 @@ impl<P> WindowEffects<P> {
         let mut poses = HashMap::new();
         let mut held = 0;
         let mut opening = HashMap::new();
+        let known: HashSet<u32> = self.shown.iter().map(|s| s.hwnd).collect();
         for w in &windows {
             let effect = match self.opening.get(&w.hwnd) {
                 Some(e) => *e,
-                None if !self.shown.iter().any(|s| s.hwnd == w.hwnd) => match back.get(&w.hwnd) {
+                None if !known.contains(&w.hwnd) => match back.get(&w.hwnd) {
                     Some(pose) => Effect::reopen(now, *pose),
                     None => Effect::open(now),
                 },
