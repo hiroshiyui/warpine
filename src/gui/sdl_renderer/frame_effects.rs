@@ -73,6 +73,9 @@ impl FrameEffects {
 
     pub fn step(&mut self, by: Duration) { self.windows.step(by); }
 
+    /// Frame `hwnd` is on the desktop already: it does not open.
+    pub fn settle(&mut self, hwnd: u32) { self.windows.settle(hwnd); }
+
     /// Each frame of the last composite not shown any more by its `fate`,
     /// destroyed or hidden, or only as its icon, starts to go from a picture
     /// of it at `dp`, made here, so its surface is let go at once. That of

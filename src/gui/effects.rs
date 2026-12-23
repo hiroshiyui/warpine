@@ -40,9 +40,11 @@ const REACH: i32 = 1 << 26;
 pub const OPAQUE: u32 = 255;
 
 /// Whether windows are animated, by `value` of [`ANIMATIONS_ENV`]: unless
-/// it says `off`.
-pub fn enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| v.trim().eq_ignore_ascii_case("off"))
+/// it says `off`. `None` when it is not set, or empty: the host decides
+/// ([`super::motion::Motion`]).
+pub fn enabled(value: Option<&str>) -> Option<bool> {
+    let v = value?.trim();
+    (!v.is_empty()).then(|| !v.eq_ignore_ascii_case("off"))
 }
 
 /// How a window's picture is drawn at one moment.
@@ -313,8 +315,8 @@ mod tests {
     /// Only `off` switches the effects off.
     #[test]
     fn effects_are_on_unless_switched_off() {
-        assert!(enabled(None) && enabled(Some("on")) && enabled(Some("")));
-        assert!(!enabled(Some("off")) && !enabled(Some(" OFF ")));
+        assert_eq!([None, Some(""), Some(" ")].map(enabled), [None; 3], "not said");
+        assert_eq!(["on", "yes", "off", " OFF "].map(|v| enabled(Some(v))), [Some(true), Some(true), Some(false), Some(false)]);
     }
 
     /// An opening window starts unseen at 90 % about its centre and ends

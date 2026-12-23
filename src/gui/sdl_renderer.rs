@@ -47,6 +47,7 @@ use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
 use super::effects::{self, Pose};
 use super::menu_fade::Fade;
+use super::motion::Motion;
 use super::message::{GUIMessage, GuiWake};
 use super::renderer::PmRenderer;
 use super::font::{self, CjkRegion, FontSpec};
@@ -1404,6 +1405,8 @@ pub struct SdlRenderer {
     /// The windows' effects (ADR-0216); `None` when they are off or the
     /// compositor has none.
     effects: Option<frame_effects::FrameEffects>,
+    /// Whether they are to be on, while the host is asked.
+    motion: Motion,
     /// Redraw and upload the whole desktop at the next composite (start-up,
     /// host window resized or exposed).
     force_full: bool,
@@ -2210,14 +2213,18 @@ impl SdlRenderer {
                  native_wait: bool, script: Option<GuiScript>, scripted: bool) -> Self {
         let now = Instant::now();
         let wake_slot: Arc<std::sync::OnceLock<Arc<GuiWake>>> = Arc::default();
-        let animated = matches!(&host, Host::Local(l) if l.desktop.draws_effects())
-            && super::effects::enabled(std::env::var(super::effects::ANIMATIONS_ENV).ok().as_deref());
+        let mut motion = match &host {
+            Host::Local(l) if l.desktop.draws_effects() => Motion::from_env(),
+            _ => Motion::Told,
+        };
+        let animated = motion.decided() == Some(true);
         let stepped = script.as_ref().is_some_and(GuiScript::steps_effects);
         let mut renderer = SdlRenderer {
             host,
             chrome: HashMap::new(),
             placed: HashMap::new(),
             effects: animated.then(|| frame_effects::FrameEffects::new(stepped)),
+            motion,
             force_full: true,
             cached_clipboard: String::new(),
             clipboard_synced: false,
@@ -2675,6 +2682,14 @@ impl SdlRenderer {
             return;
         }
         let started = Instant::now();
+        // Switched on by the host's answer: what is on the desktop already
+        // does not open again.
+        if self.motion.decided() == Some(true) {
+            let stepped = self.script.as_ref().is_some_and(GuiScript::steps_effects);
+            let mut e = frame_effects::FrameEffects::new(stepped);
+            for hwnd in self.placed.keys() { e.settle(*hwnd); }
+            self.effects = Some(e);
+        }
         let (dw, dh) = self.desktop_size();
         let (dw, dh) = (dw as i32, dh as i32);
         let mut damage = Damage::new(dw, dh);

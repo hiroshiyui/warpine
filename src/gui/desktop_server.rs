@@ -518,6 +518,8 @@ struct Server {
     full: bool,
     /// The windows' effects (ADR-0216); `None` when they are off.
     effects: Option<effects::ServerEffects>,
+    /// Whether they are to be on, while the host is asked.
+    motion: super::motion::Motion,
     /// Client messages were left for the next pass.
     backlog: bool,
     /// When the next composite is due, and the display's frame period that
@@ -676,7 +678,8 @@ impl Server {
         if script.is_some() {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
         }
-        let animated = super::effects::enabled(std::env::var(super::effects::ANIMATIONS_ENV).ok().as_deref());
+        let mut motion = super::motion::Motion::from_env();
+        let animated = motion.decided() == Some(true);
         let stepped = script.as_ref().is_some_and(GuiScript::steps_effects);
         let now = Instant::now();
         let mut stats = crate::gui::frame_stats::FrameStats::new(now);
@@ -703,7 +706,7 @@ impl Server {
             video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
-            next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), backlog: false,
+            next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
             clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: left.as_ref().and_then(|s| s.country), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
@@ -1624,6 +1627,13 @@ impl Server {
         }
         if damage.is_empty() && !self.effects_due() { return; }
         let list = self.model.draw_list();
+        // Switched on by the host's answer: what is on the desktop already
+        // does not open again.
+        if self.motion.decided() == Some(true) {
+            let mut e = effects::ServerEffects::new(self.script.as_ref().is_some_and(GuiScript::steps_effects));
+            for (_, it) in list.iter().filter(|(_, it)| it.frame != 0) { e.settle(it.frame); }
+            self.effects = Some(e);
+        }
         if let Some(e) = &mut self.effects {
             let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
             let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);

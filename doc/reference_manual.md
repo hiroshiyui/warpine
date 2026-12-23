@@ -106,7 +106,7 @@ directories = ["/home/me/fonts"]
 | Host pixels for each pel (session) | `desktop.scale` | `--scale` | `WARPINE_SCALE` | a number from 1 to 4 | the display's |
 | The system font's further enlargement (session) | `desktop.text-scale` | `--text-scale` | `WARPINE_TEXT_SCALE` | a number from 1 to 4 | 1 |
 | How windows reach the screen: by the graphics card, or drawn by Warpine (session) | `desktop.compositor` | `--compositor` | `WARPINE_COMPOSITOR` | layered or software | layered on a display |
-| Windows open, close, minimize and maximize with motion (session) | `desktop.animations` | `--animations` | `WARPINE_ANIMATIONS`: `on`, `off` | on or off | on |
+| Windows and menus open, close, minimize and maximize with motion (session) | `desktop.animations` | `--animations` | `WARPINE_ANIMATIONS`: `on`, `off` | on or off | the host's, else on |
 | The desktop's window covers the whole screen (session) | `desktop.fullscreen` | `--fullscreen` | `WARPINE_DESKTOP_FULLSCREEN`: `1`, `0` | on or off | off |
 | PM programs share one desktop; off, each has its own | `desktop.shared` | `--shared-desktop` | `WARPINE_DESKTOP`: `shared`, `local` | on or off | on |
 | A text window's font at a display scale | `text.font` | `--text-font` | `WARPINE_VIO_FONT` | auto, plex or unifont | auto |

@@ -6635,6 +6635,41 @@ fn gui_menus_fade_in() {
     }
 }
 
+/// Without a setting of Warpine's own, the host's reduced-motion preference
+/// decides, asked of the Settings portal on the session bus (here a fake
+/// one): by the desktop server and by a program that draws its own desktop,
+/// each from its confinement. Warpine's own setting wins over it.
+#[test]
+fn gui_the_hosts_reduced_motion_preference_is_followed() {
+    let (sample, steps, count, _) = EFFECT_SESSIONS[0];
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let address = |name: &str, caps: &'static [&'static str]| {
+        let socket = dir.path().join(name);
+        own_builds::fake_host_bus(&socket, caps);
+        format!("unix:path={}", socket.display())
+    };
+    let (reduced, not) = (address("reduced", &["reduced-motion"]), address("not", &[]));
+    let shots = |desktop: Option<&str>, address: &str, setting: &str| {
+        let mut env = vec![("WARPINE_COMPOSITOR", "software"), ("DBUS_SESSION_BUS_ADDRESS", address), ("WARPINE_ANIMATIONS", setting)];
+        env.extend(desktop.map(|d| ("WARPINE_DESKTOP", d)));
+        run_gui_sample_dumps_env(sample, steps, count, &env).into_iter().map(|d| d.2).collect::<Vec<_>>()
+    };
+    std::thread::scope(|threads| {
+        for desktop in [None, Some("local")] {
+            let (shots, reduced, not) = (&shots, &reduced, &not);
+            threads.spawn(move || {
+                let still = shots(desktop, not, "off");
+                assert!(shots(desktop, reduced, "") == still, "{desktop:?}: nothing moves");
+                for (address, setting) in [(not, ""), (reduced, "on")] {
+                    let on = shots(desktop, address, setting);
+                    assert!(on[0] != still[0] && on[count - 1] == still[count - 1], "{desktop:?}: menus fade, set to {setting:?}");
+                }
+            });
+        }
+    });
+}
+
 /// The layered compositor draws the effects from its textures (ADR-0216,
 /// stage 2).
 #[test]

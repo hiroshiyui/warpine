@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The host's session bus (ADR-0171): a minimal D-Bus client, Warpine's
-// own, for the few calls Warpine makes to the host's desktop, starting
-// with notifications through the freedesktop Desktop Notifications
+// own, for the few calls Warpine makes to the host's desktop: its
+// reduced-motion preference (`appearance`), and notifications through the freedesktop Desktop Notifications
 // Specification (https://specifications.freedesktop.org/notification-spec/latest/).
 //
 // It connects to `DBUS_SESSION_BUS_ADDRESS` (`unix:path=` or
@@ -12,6 +12,7 @@
 // waits for their replies, skipping signals. Only host code uses it, never
 // on a guest's behalf without Warpine's own checks (ADR-0066).
 
+pub mod appearance;
 pub mod message;
 pub mod notifier;
 
@@ -418,6 +419,47 @@ mod tests {
             assert_eq!((n.body[3].as_str(), n.body[4].as_str()), (Some("Title"), Some("a &amp; b")));
             assert_eq!(n.body[7], Value::I32(8000));
         }
+    }
+
+    /// The host's reduced-motion preference (ADR-0216): the portal's own
+    /// key, else GNOME's, in either version of the Settings interface; an
+    /// answer of another type is none, and a bus that breaks is an error.
+    #[test]
+    fn the_reduced_motion_preference_is_read_from_the_portal() {
+        let value = |sig: &'static str, v: u32, nested: bool| move |serial: u32| {
+            let mut w = Writer::default();
+            let one = |w: &mut Writer| w.variant(sig, |w| w.u32(v));
+            if nested { w.variant("v", one) } else { one(&mut w) }
+            test_reply(message::METHOD_RETURN, 2, serial, None, "v", &w.buf)
+        };
+        let none = |serial: u32| test_reply(message::ERROR, 2, serial, Some("org.freedesktop.portal.Error.NotFound"), "s", &string_body("no such key"));
+        type One = (&'static str, Box<dyn Fn(u32) -> Vec<u8> + Send>);
+        let missing = || -> [One; 2] { [("ReadOne", Box::new(none)), ("Read", Box::new(none))] };
+        let ask = |answers: Vec<One>| {
+            let mut all: Answers = vec![("Hello", Box::new(|serial| test_reply(message::METHOD_RETURN, 1, serial, None, "s", &string_body(":1.42"))))];
+            all.extend(answers);
+            let (ours, server) = fake_bus(all, false);
+            let got = appearance::reduced_motion(&mut HostBus::open(ours).expect("open"));
+            (got, server.join().expect("server"))
+        };
+        for (v, reduced) in [(0, false), (1, true), (2, false)] {
+            let (got, calls) = ask(vec![("ReadOne", Box::new(value("u", v, false)))]);
+            assert_eq!(got.unwrap(), Some(reduced), "{v}");
+            assert_eq!(calls[1].destination.as_deref(), Some("org.freedesktop.portal.Desktop"));
+            assert_eq!(calls[1].body, ["org.freedesktop.appearance", "reduced-motion"].map(|s| Value::Str(s.into())));
+        }
+        // An older interface, then one that has GNOME's key alone.
+        let old = |v: u32| -> Vec<One> { vec![("ReadOne", Box::new(none)), ("Read", Box::new(value("u", v, true)))] };
+        assert_eq!(ask(old(1)).0.unwrap(), Some(true));
+        for (on, reduced) in [(1, false), (0, true)] {
+            let (got, calls) = ask(missing().into_iter().chain([("ReadOne", Box::new(value("b", on, false)) as _)]).collect());
+            assert_eq!(got.unwrap(), Some(reduced));
+            assert_eq!(calls[3].body, ["org.gnome.desktop.interface", "enable-animations"].map(|s| Value::Str(s.into())));
+        }
+        assert_eq!(ask(missing().into_iter().chain(missing()).collect()).0.unwrap(), None);
+        // Of another type: not said by this key.
+        assert_eq!(ask([("ReadOne", Box::new(value("i", 1, false)) as _)].into_iter().chain(missing()).collect()).0.unwrap(), None);
+        assert!(ask(vec![]).0.is_err(), "the bus went away");
     }
 
     /// A notification's image goes as the specification's `image-data`

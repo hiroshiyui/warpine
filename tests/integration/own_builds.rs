@@ -2664,13 +2664,15 @@ type HostNotification = (String, String, String, Option<(i32, i32, usize)>);
 
 /// A fake host session bus at `socket` (ADR-0171): every connection logs
 /// in with `EXTERNAL`, says `Hello`, asks `GetCapabilities` (answered with
-/// `caps`) and sends `Notify` calls, which are kept. A notification with
+/// `caps`), reads the Settings portal's `reduced-motion` (1 with
+/// `reduced-motion` in `caps`, ADR-0216) and sends `Notify` calls, which
+/// are kept. A notification with
 /// actions gets its first action chosen and then is dismissed: the
 /// signals `ActionInvoked` and `NotificationClosed` (reason 2) go to the
 /// connections that asked `GetNameOwner` after their `AddMatch` (ADR-0171
 /// addendum), from `:1.9`, the name given them. The D-Bus wire format
 /// written and read by hand, little-endian, as Warpine writes it.
-fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc<std::sync::Mutex<Vec<HostNotification>>> {
+pub fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc<std::sync::Mutex<Vec<HostNotification>>> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
@@ -2790,6 +2792,11 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
                 let mut body = (items.len() as u32).to_le_bytes().to_vec();
                 body.extend(items);
                 reply(serial, call, "as", &body)
+            } else if has("ReadOne") && m[body_at..].windows(14).any(|w| w == b"reduced-motion") {
+                // The Settings portal's variant of a `u` (ADR-0216).
+                let mut body = vec![1, b'u', 0, 0];
+                body.extend(u32::from(caps.contains(&"reduced-motion")).to_le_bytes());
+                reply(serial, call, "v", &body)
             } else if has("Notify") && has("org.freedesktop.Notifications") {
                 let mut at = body_at;
                 let app = get_str(&m, &mut at);

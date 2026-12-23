@@ -207,7 +207,7 @@ zone = "host"
 label = "PM desktop front end: surfaces, compositor, chrome, fonts, assets (ADR-0011, ADR-0012, ADR-0141)"
 modules = [
   "gui/mod.rs", "gui/renderer.rs", "gui/sdl_renderer.rs", "gui/sdl_renderer/compositor.rs",
-  "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/effects.rs", "gui/window_effects.rs", "gui/menu_fade.rs", "gui/sdl_renderer/frame_effects.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
+  "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/effects.rs", "gui/window_effects.rs", "gui/menu_fade.rs", "gui/motion.rs", "gui/sdl_renderer/frame_effects.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
   "gui/cursor.rs", "gui/popup_menu.rs", "gui/preedit.rs", "gui/face.rs", "gui/host_fonts.rs", "gui/fontconfig_conf.rs", "gui/sfnt_names.rs", "gui/system_menu.rs", "gui/frame_track.rs",
   "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/audio_record.rs", "gui/assets.rs", "gui/clicks.rs",
   "gui/sdl_renderer/compositor/remote.rs",
@@ -274,8 +274,8 @@ modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/r
 [[layer]]
 id = "hostbus"
 zone = "server"
-label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service and their limits (ADR-0171)"
-modules = ["hostbus/mod.rs", "hostbus/message.rs", "hostbus/notifier.rs"]
+label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service and their limits (ADR-0171), the reduced-motion preference (ADR-0216)"
+modules = ["hostbus/mod.rs", "hostbus/message.rs", "hostbus/notifier.rs", "hostbus/appearance.rs"]
 
 # ── Host system ─────────────────────────────────────────────────────────────
 
@@ -548,4 +548,4 @@ label = "HostNotify, shown on a worker thread (ADR-0171 step 2)"
 [[flow]]
 from = "hostbus"
 to = "hostdbus"
-label = "Notify, from the desktop server's confinement (ADR-0171)"
+label = "Notify, from the desktop server's confinement (ADR-0171); the Settings portal (ADR-0216)"

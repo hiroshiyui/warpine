@@ -322,7 +322,7 @@ mod tests {
         assert!(from_file(&s, &|_| Some("on".into())).is_empty(), "the variable stands");
         let given = from_options(&parse(&words("--animations off a.exe")).unwrap().given);
         assert_eq!(given, [(ANIMATIONS_ENV, Some("off".into()))]);
-        assert!(!enabled(given[0].1.as_deref().and_then(OsStr::to_str)));
+        assert_eq!(enabled(given[0].1.as_deref().and_then(OsStr::to_str)), Some(false));
     }
 
     #[test]
