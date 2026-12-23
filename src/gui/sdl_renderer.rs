@@ -40,7 +40,7 @@ use super::canvas::Canvas;
 use super::damage::{Damage, Rect, blit_clipped};
 use super::cursor::CursorMark;
 
-mod window_effects;
+mod frame_effects;
 pub(crate) mod compositor;
 use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
@@ -1385,7 +1385,7 @@ pub struct SdlRenderer {
     placed: HashMap<u32, Rect>,
     /// The windows' effects (ADR-0216); `None` when they are off or the
     /// compositor has none.
-    effects: Option<window_effects::WindowEffects>,
+    effects: Option<frame_effects::FrameEffects>,
     /// Redraw and upload the whole desktop at the next composite (start-up,
     /// host window resized or exposed).
     force_full: bool,
@@ -2199,7 +2199,7 @@ impl SdlRenderer {
             host,
             chrome: HashMap::new(),
             placed: HashMap::new(),
-            effects: animated.then(|| window_effects::WindowEffects::new(stepped)),
+            effects: animated.then(|| frame_effects::FrameEffects::new(stepped)),
             force_full: true,
             cached_clipboard: String::new(),
             clipboard_synced: false,
@@ -2586,7 +2586,7 @@ impl SdlRenderer {
 
     /// Whether a window effect's next picture is due (ADR-0216).
     fn effects_due(&self) -> bool {
-        self.effects.as_ref().is_some_and(window_effects::WindowEffects::due)
+        self.effects.as_ref().is_some_and(frame_effects::FrameEffects::due)
     }
 
     /// Where each snapshot frame goes on the desktop (`dh` its height).
@@ -2626,10 +2626,10 @@ impl SdlRenderer {
             // With its shadows (ADR-0195), so a moved frame's old one goes.
             let pose = poses.get(&p.hwnd);
             let now = match pose {
-                Some(pose) => window_effects::posed_extent(p.frame, pose, s.shadow),
+                Some(pose) => super::window_effects::posed_extent(p.frame, pose, s.shadow),
                 None => compositor::shadowed_extent(p, s.shadow),
             };
-            let moved = self.effects.as_ref().is_some_and(|e| e.moved(p.hwnd, pose));
+            let moved = self.effects.as_ref().is_some_and(|e| e.moved(p.hwnd));
             let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
             if now == before && !moved && partial && !full && !chrome_changed.contains(&p.hwnd) {
                 let mut fb = s.surface.lock_or_recover();
@@ -2649,7 +2649,6 @@ impl SdlRenderer {
             }
         }
         self.placed = placed;
-        if let Some(e) = &mut self.effects { e.drawn(poses); }
         full
     }
 
@@ -2769,18 +2768,16 @@ impl SdlRenderer {
         let placements = self.place_snaps(&snaps, dh);
         let poses = match &mut self.effects {
             Some(e) => {
-                let frames: Vec<_> = placements.iter().zip(&snaps).map(|(p, s)| (p, s.animated)).collect();
-                e.update(&frames, (dw, dh))
+                e.update(placements.iter().zip(&snaps).map(|(p, s)| frame_effects::Shown {
+                    placement: p.clone(), surface: s.surface.clone(), shadow: s.shadow, animated: s.animated,
+                    cursor: cursor_marks.get(&p.hwnd).copied(),
+                }).collect(), (dw, dh))
             }
             None => HashMap::new(),
         };
         let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed, &poses);
         if let Some(e) = &mut self.effects {
             for r in e.take_damage() { damage.add(r); }
-            e.remember(placements.iter().zip(&snaps).map(|(p, s)| window_effects::Shown {
-                placement: p.clone(), surface: s.surface.clone(), shadow: s.shadow, animated: s.animated,
-                cursor: cursor_marks.get(&p.hwnd).copied(),
-            }).collect());
         }
         // The composition (ADR-0197) when no pop-up menu is open: given up
         // when the focus moved, drawn at the focused control's caret.

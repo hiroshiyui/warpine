@@ -6518,6 +6518,54 @@ fn gui_a_closed_dialog_fades_out() {
     }
 }
 
+/// The steps of a window opening and a dialog closing under a stepped
+/// clock, with two pictures of each: in the effect and at rest.
+const EFFECT_SHOTS: &str = "1300 effects 30\n1400 dump {dump0}\n1450 effects 1000\n1500 key ctrl+d\n2100 effects 40\n\
+    2200 dump {dump1}\n2250 effects 1000\n2300 key esc\n2900 effects 40\n3000 dump {dump2}\n\
+    3050 effects 110\n3150 dump {dump3}\n3200 quit\n";
+
+/// The pictures of [`EFFECT_SHOTS`] on the compositor `env` names, with
+/// the effects `on` or `off`.
+fn effect_shots(env: &[(&str, &str)], scale: &str, effects: &str) -> Vec<Vec<u8>> {
+    let mut env = env.to_vec();
+    env.extend([("WARPINE_SCALE", scale), ("WARPINE_ANIMATIONS", effects)]);
+    run_gui_sample_dumps_env("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &env)
+        .into_iter().map(|d| d.2).collect()
+}
+
+/// A texture path's picture of an effect is the software compositor's, up
+/// to the renderer's rounding. SDL's software renderer, which the tests
+/// run on, scales with coarse weights: a few values in a thousand are two
+/// or three levels off, all others at most one.
+fn assert_same_effect(textures: &[u8], cpu: &[u8], what: &str) {
+    assert_eq!(textures.len(), cpu.len());
+    let apart = |levels: u8| textures.iter().zip(cpu).filter(|(a, b)| a.abs_diff(**b) > levels).count();
+    assert_eq!(apart(3), 0, "{what}: more than three levels apart");
+    assert!(apart(1) * 200 < cpu.len(), "{what}: {} of {} values more than one level apart", apart(1), cpu.len());
+}
+
+/// The compositor `env` names draws the effects as the software compositor
+/// in-process does, by `same`, and what is at rest as without them.
+fn check_effects_against_software(env: &[(&str, &str)], same: fn(&[u8], &[u8], &str)) {
+    if !can_run("samples/pm_dialog_test/pm_dialog_test.exe") { return; }
+    for scale in ["1", "2"] {
+        let (cpu, on, off) = (effect_shots(EFFECTS_ON, scale, "on"), effect_shots(env, scale, "on"), effect_shots(env, scale, "off"));
+        for i in 0..3 {
+            let what = format!("picture {i} at scale {scale}");
+            assert!(on[i] != off[i], "{what}: in no effect");
+            same(&on[i], &cpu[i], &what);
+        }
+        assert!(on[3] == off[3], "at rest, at scale {scale}");
+    }
+}
+
+/// The layered compositor draws the effects from its textures (ADR-0216,
+/// stage 2).
+#[test]
+fn gui_layered_compositor_draws_the_effects() {
+    check_effects_against_software(LAYERED, assert_same_effect);
+}
+
 /// pm_figures_test: a pie filled through an area, an arch filled and
 /// outlined through paths with an arc, a dashed circle and XOR rubber
 /// bands (one drawn twice, leaving nothing), checked with GpiQueryPel at 1×

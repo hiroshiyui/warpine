@@ -36,7 +36,7 @@ use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
 use crate::gui::effects::{self, Picture, Pose};
-use super::window_effects::posed_extent;
+use crate::gui::window_effects::posed_extent;
 use super::{ChromeCache, FramePlacement, desktop_bg, draw_placed_frame};
 
 mod remote;
@@ -130,6 +130,16 @@ impl Posed<'_> {
     }
 }
 
+/// A closed window fading out (ADR-0216).
+pub(super) struct Closed<'a> {
+    /// The index of the frame it is drawn right before (their number:
+    /// above all).
+    pub below: usize,
+    /// Its own number, by which its texture is kept.
+    pub id: u64,
+    pub posed: Posed<'a>,
+}
+
 /// Everything frame `p` paints or shades (ADR-0195): the frame, with its
 /// shadow when `shadow`, and its open pull-down and cascades with theirs.
 pub(super) fn shadowed_extent(p: &FramePlacement, shadow: bool) -> Rect {
@@ -183,13 +193,18 @@ impl Shades {
 
     /// Draw the shadow of `boxes`, shading as one group, on `canvas`.
     fn draw(&mut self, canvas: &mut Canvas<Window>, creator: &'static TextureCreator<WindowContext>, boxes: &[Rect]) {
+        self.draw_faded(canvas, creator, boxes, effects::OPAQUE);
+    }
+
+    /// [`Self::draw`], as dense as `opacity` (of 255) says.
+    fn draw_faded(&mut self, canvas: &mut Canvas<Window>, creator: &'static TextureCreator<WindowContext>, boxes: &[Rect], opacity: u32) {
         // A client's boxes may be any size: only their part within the
         // screen's reach is drawn (code review, round four).
         let boxes = crate::gui::shadow::clip_boxes(boxes, self.screen);
         let boxes = boxes.as_slice();
         match boxes {
             [] => {}
-            [b] if !crate::gui::shadow::slice_places(*b).is_empty() => if let Some(s) = &self.slices { s.draw(canvas, *b) },
+            [b] if !crate::gui::shadow::slice_places(*b).is_empty() => if let Some(s) = &mut self.slices { s.draw(canvas, *b, opacity) },
             _ => {
                 let ext = crate::gui::shadow::group_extent(boxes);
                 let key: Vec<Rect> = boxes.iter().map(|b| b.offset(-ext.x0, -ext.y0)).collect();
@@ -208,9 +223,11 @@ impl Shades {
                         Err(e) => { warn!("[GUI] no shadow picture for a menu: {e}"); return; }
                     }
                 }
-                if let Some(t) = self.groups.get(&key)
-                    && let Err(e) = canvas.copy(t, None::<FRect>, frect(ext)) {
-                    warn!("[GUI] drawing a menu's shadow failed: {e}");
+                if let Some(t) = self.groups.get_mut(&key) {
+                    t.set_alpha_mod(opacity as u8);
+                    if let Err(e) = canvas.copy(t, None::<FRect>, frect(ext)) {
+                        warn!("[GUI] drawing a menu's shadow failed: {e}");
+                    }
                 }
                 self.used.insert(key);
             }
@@ -239,9 +256,8 @@ pub(super) struct Overlay<'a> {
 /// What to show: the visible frames back to front, and what changed.
 pub(super) struct Scene<'a> {
     pub frames: Vec<SceneFrame<'a>>,
-    /// The closed windows still fading out (ADR-0216), each with the index
-    /// of the frame it is drawn right before (their number: above all).
-    pub closing: Vec<(usize, Posed<'a>)>,
+    /// The closed windows still fading out (ADR-0216).
+    pub closing: Vec<Closed<'a>>,
     /// Desktop areas whose pixels may differ from the last composite.
     pub damage: &'a Damage,
     /// Frames whose chrome (title, border, menu, pull-down) changed.
@@ -256,8 +272,8 @@ pub(super) struct Scene<'a> {
 impl Scene<'_> {
     /// Draw the closed windows that lie right below frame `i`.
     fn draw_closing(&self, i: usize, buf: &mut [u32], buf_w: usize, dp: f64, clip: Rect) {
-        for (_, c) in self.closing.iter().filter(|(at, _)| *at == i) {
-            c.draw(buf, buf_w, dp, clip);
+        for c in self.closing.iter().filter(|c| c.below == i) {
+            c.posed.draw(buf, buf_w, dp, clip);
         }
     }
 }
@@ -412,6 +428,47 @@ fn xrgb_texture(creator: &'static TextureCreator<WindowContext>, w: u32, h: u32)
     Ok(t)
 }
 
+/// Make `pixels` opaque: a texture drawn in a window effect is blended by
+/// its alpha, which Warpine's own `0x00RRGGBB` pixels leave 0.
+fn make_opaque(pixels: &mut [u32]) {
+    for p in pixels { *p |= 0xFF00_0000; }
+}
+
+/// A window in an effect as the texture paths draw it.
+#[derive(Debug, Clone, Copy)]
+struct PosedTexture {
+    /// Where the window itself is, or was.
+    frame: Rect,
+    pose: Pose,
+    shadow: bool,
+}
+
+impl PosedTexture {
+    /// Draw it on `canvas` from `src`, host pixels at `dp`, of `texture`,
+    /// whose pixels are opaque: scaled by the renderer's linear filter,
+    /// faded with its shadow. As [`Posed::draw`], within the renderer's
+    /// rounding.
+    fn draw(&self, canvas: &mut Canvas<Window>, creator: &'static TextureCreator<WindowContext>, shades: &mut Shades,
+            texture: &mut Texture, src: Rect) {
+        let (at, opacity, dp) = (self.pose.rect(self.frame), self.pose.opacity(), shades.dp);
+        if self.shadow { shades.draw_faded(canvas, creator, &[at], opacity); }
+        // The same host pixels as the CPU paths'.
+        let host = grid_rect(at, dp);
+        let to = |i: i32| (f64::from(i) / dp) as f32;
+        let dst = FRect::new(to(host.x0), to(host.y0), to(host.width()), to(host.height()));
+        let sharp = texture.scale_mode();
+        texture.set_scale_mode(ScaleMode::Linear);
+        texture.set_blend_mode(BlendMode::Blend);
+        texture.set_alpha_mod(opacity as u8);
+        if let Err(e) = canvas.copy(texture, frect(src), dst) {
+            warn!("[GUI] drawing a window in an effect failed: {e}");
+        }
+        texture.set_alpha_mod(effects::OPAQUE as u8);
+        texture.set_blend_mode(BlendMode::None);
+        texture.set_scale_mode(sharp);
+    }
+}
+
 /// Upload the `src` rectangle of `buf` (rows `buf_w` pixels apart) to the
 /// same-sized rectangle at `dst` of `texture`.
 ///
@@ -477,8 +534,10 @@ impl ShadowPicture {
         Some(ShadowPicture { texture, dp })
     }
 
-    /// Draw box `b`'s shadow on `canvas` (logical pels).
-    fn draw(&self, canvas: &mut Canvas<Window>, b: Rect) {
+    /// Draw box `b`'s shadow on `canvas` (logical pels), as dense as
+    /// `opacity` says.
+    fn draw(&mut self, canvas: &mut Canvas<Window>, b: Rect, opacity: u32) {
+        self.texture.set_alpha_mod(opacity as u8);
         for (src, dst) in crate::gui::shadow::slice_places(b) {
             if let Err(e) = canvas.copy(&self.texture, frect(grid_rect(src, self.dp)), frect(dst)) {
                 warn!("[GUI] drawing a shadow failed: {e}");
@@ -1169,6 +1228,16 @@ struct DrawItem {
     cascades: [Rect; super::menubar::MAX_CASCADE_DEPTH],
     /// The frame's box when it casts a shadow (ADR-0195).
     shadow: Option<Rect>,
+    /// How it is drawn in a window effect (ADR-0216).
+    posed: Option<PosedTexture>,
+}
+
+/// One closed window to draw: right before the frame at `below` in the
+/// draw list, from its own texture.
+struct DrawClosed {
+    below: usize,
+    id: u64,
+    posed: PosedTexture,
 }
 
 /// One texture per frame, drawn as quads by the SDL renderer.
@@ -1178,6 +1247,10 @@ pub(super) struct LayeredCompositor {
     layers:  HashMap<u32, Layer>,
     /// Back to front, from the last `compose`.
     draw_list: Vec<DrawItem>,
+    /// The closed windows fading out (ADR-0216), and their pictures'
+    /// textures with their sizes, by the windows' numbers.
+    closing: Vec<DrawClosed>,
+    closed: HashMap<u64, (Texture<'static>, Rect)>,
     /// Frame pixels being rendered, reused between frames.
     scratch: Vec<u32>,
     /// The overlay's texture, where it goes, its parts and the generation
@@ -1273,20 +1346,20 @@ impl LayeredCompositor {
         let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
-        LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(), shades: Shades::new(),
+        LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(), closing: Vec::new(), closed: HashMap::new(), shades: Shades::new(),
                             scratch: Vec::new(), overlay: None, width: w, height: h,
                             dp: f64::from(scale::active_dp()) }
     }
 
-    /// Bring `f`'s textures up to date; returns whether the frame can be
-    /// drawn.
-    fn update_layer(&mut self, f: &SceneFrame, full: bool, chrome_changed: bool) -> bool {
+    /// Bring `f`'s textures up to date. A frame that cannot have one has no
+    /// layer then, and is not drawn.
+    fn update_layer(&mut self, f: &SceneFrame, full: bool, chrome_changed: bool) {
         let p = f.placement;
         let limit = pels_within(MAX_LAYER_DIM, self.dp);
         let (w, h) = (p.frame.width().min(limit), p.frame.height().min(limit));
         if w == 0 || h == 0 {
             self.layers.remove(&p.hwnd);
-            return false;
+            return;
         }
         let mut fb = f.surface.lock_or_recover();
         // Same size and chrome: only the client's changed pels need copying.
@@ -1317,23 +1390,22 @@ impl LayeredCompositor {
                     self.scratch.resize(bw * hr.height().max(0) as usize, desktop_bg());
                     super::draw_placed_frame_at_scale(&mut self.scratch, bw, self.dp, (dst.x0, dst.y0), &local,
                                                       &mut fb, f.chrome, f.cursor.as_ref(), dst, false);
+                    make_opaque(&mut self.scratch);
                     if let Err(e) = upload(&mut layer.texture, (hr.x0, hr.y0), &self.scratch, bw,
                                            Rect::at(0, 0, hr.width(), hr.height())) {
                         warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
                     }
                     continue;
                 }
-                let result = match &f.cursor {
-                    // The pels under the cursor go up with it laid over them.
-                    Some(c) if !c.surface_rect(fb.height).intersect(&src).is_empty() => {
-                        copy_rect(&fb.buffer, fb.width as usize, src, &mut self.scratch);
-                        c.apply(&mut self.scratch, src.width() as usize, (-src.x0, -src.y0), fb.height,
-                                Rect::at(0, 0, src.width(), src.height()));
-                        upload(&mut layer.texture, (dst.x0, dst.y0), &self.scratch, src.width() as usize,
-                               Rect::at(0, 0, src.width(), src.height()))
-                    }
-                    _ => upload(&mut layer.texture, (dst.x0, dst.y0), &fb.buffer, fb.width as usize, src),
-                };
+                copy_rect(&fb.buffer, fb.width as usize, src, &mut self.scratch);
+                // The pels under the cursor go up with it laid over them.
+                if let Some(c) = f.cursor.as_ref().filter(|c| !c.surface_rect(fb.height).intersect(&src).is_empty()) {
+                    c.apply(&mut self.scratch, src.width() as usize, (-src.x0, -src.y0), fb.height,
+                            Rect::at(0, 0, src.width(), src.height()));
+                }
+                make_opaque(&mut self.scratch);
+                let result = upload(&mut layer.texture, (dst.x0, dst.y0), &self.scratch, src.width() as usize,
+                                    Rect::at(0, 0, src.width(), src.height()));
                 if let Err(e) = result {
                     warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
                 }
@@ -1370,9 +1442,10 @@ impl LayeredCompositor {
                 Ok(t) => t,
                 Err(e) => {
                     warn!("[GUI] no {tw}x{th} texture for frame {:#x}: {e}", p.hwnd);
-                    return false;
+                    return;
                 }
             };
+            make_opaque(&mut self.scratch);
             if let Err(e) = upload(&mut texture, (0, 0), &self.scratch, tw as usize, Rect::at(0, 0, tw, th)) {
                 warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
             }
@@ -1386,13 +1459,47 @@ impl LayeredCompositor {
         let pd = menu.and_then(|m| m.pulldown.as_ref());
         let cds: Vec<&super::Pulldown> = menu.map(|m| m.cascade_pd.iter().map(|(_, c)| c).collect()).unwrap_or_default();
         let (creator, dp) = (self.creator, self.dp);
-        let Some(layer) = self.layers.get_mut(&p.hwnd) else { return false };
+        let Some(layer) = self.layers.get_mut(&p.hwnd) else { return };
         menu_texture(creator, &mut layer.pulldown, f.chrome, pd, stale, dp);
         layer.cascades.resize_with(super::menubar::MAX_CASCADE_DEPTH, || None);
         for (k, slot) in layer.cascades.iter_mut().enumerate() {
             menu_texture(creator, slot, f.chrome, cds.get(k).copied(), stale, dp);
         }
-        true
+    }
+
+    /// Bring the closed windows' textures up to date: each picture is
+    /// uploaded once, and its texture let go with it.
+    fn update_closing(&mut self, closing: &[Closed]) {
+        self.closed.retain(|id, _| closing.iter().any(|c| c.id == *id));
+        self.closing.clear();
+        for c in closing {
+            let (p, w, h) = (&c.posed, c.posed.picture.w, c.posed.picture.h);
+            if w > MAX_LAYER_DIM as usize || h > MAX_LAYER_DIM as usize { continue; }
+            if !self.closed.contains_key(&c.id) {
+                let whole = Rect::at(0, 0, w as i32, h as i32);
+                self.scratch.clear();
+                self.scratch.extend_from_slice(&p.picture.pixels);
+                make_opaque(&mut self.scratch);
+                let made = xrgb_texture(self.creator, w as u32, h as u32)
+                    .and_then(|mut t| upload(&mut t, (0, 0), &self.scratch, w, whole).map(|()| t).map_err(|e| e.to_string()));
+                match made {
+                    Ok(t) => { self.closed.insert(c.id, (t, whole)); }
+                    Err(e) => { warn!("[GUI] no texture for a closed window: {e}"); continue; }
+                }
+            }
+            self.closing.push(DrawClosed { below: c.below, id: c.id,
+                                           posed: PosedTexture { frame: p.frame, pose: p.pose, shadow: p.shadow } });
+        }
+    }
+
+    /// Draw the closed windows that lie right below item `i` of the draw
+    /// list (its length: above all).
+    fn draw_closing(&mut self, i: usize) {
+        for c in self.closing.iter().filter(|c| c.below == i) {
+            if let Some((t, whole)) = self.closed.get_mut(&c.id) {
+                c.posed.draw(&mut self.canvas, self.creator, &mut self.shades, t, *whole);
+            }
+        }
     }
 
     /// Draw the desktop from the layers into the back buffer.
@@ -1400,8 +1507,16 @@ impl LayeredCompositor {
         self.canvas.set_draw_color(bg_color());
         self.canvas.clear();
         self.shades.begin(self.creator, self.dp, (self.width, self.height));
-        for item in &self.draw_list {
-            let Some(layer) = self.layers.get(&item.hwnd) else { continue };
+        for i in 0..self.draw_list.len() {
+            self.draw_closing(i);
+            let item = &self.draw_list[i];
+            let Some(layer) = self.layers.get_mut(&item.hwnd) else { continue };
+            // One larger than a texture can be is drawn as ever.
+            if let Some(posed) = item.posed.filter(|p| layer.size == (p.frame.width(), p.frame.height())) {
+                let whole = grid_rect(Rect::at(0, 0, layer.size.0, layer.size.1), self.dp);
+                posed.draw(&mut self.canvas, self.creator, &mut self.shades, &mut layer.texture, whole);
+                continue;
+            }
             if let Some(b) = item.shadow { self.shades.draw(&mut self.canvas, self.creator, &[b]); }
             for &part in &layer.parts {
                 let dst = part.offset(item.origin.0, item.origin.1);
@@ -1421,6 +1536,7 @@ impl LayeredCompositor {
                 }
             }
         }
+        self.draw_closing(self.draw_list.len());
         if let Some((t, rect, parts, _, shadow)) = &self.overlay {
             if *shadow {
                 let boxes: Vec<Rect> = parts.iter().map(|p| p.offset(rect.x0, rect.y0)).collect();
@@ -1462,6 +1578,8 @@ impl LayeredCompositor {
 impl Compositor for LayeredCompositor {
     fn takes_surface_changes(&self) -> bool { true }
 
+    fn draws_effects(&self) -> bool { true }
+
     fn describe(&self) -> String {
         format!("layered (SDL renderer '{}')", self.canvas.renderer_name)
     }
@@ -1486,19 +1604,23 @@ impl Compositor for LayeredCompositor {
         if scene.full {
             // Textures may have been lost with the render device.
             self.layers.clear();
+            self.closed.clear();
         }
         let mut draw_list = Vec::with_capacity(scene.frames.len());
         for f in &scene.frames {
             let p = f.placement;
-            if self.update_layer(f, scene.full, scene.chrome_changed.contains(&p.hwnd)) {
-                draw_list.push(DrawItem { hwnd: p.hwnd, origin: (p.frame.x0, p.frame.y0),
-                                          pulldown: p.pulldown, cascades: p.cascades,
-                                          shadow: f.shadow.then_some(p.frame) });
-            }
+            // One without a texture is left in the list, which the closed
+            // windows' places count by, and not drawn.
+            self.update_layer(f, scene.full, scene.chrome_changed.contains(&p.hwnd));
+            draw_list.push(DrawItem { hwnd: p.hwnd, origin: (p.frame.x0, p.frame.y0),
+                                      pulldown: p.pulldown, cascades: p.cascades,
+                                      shadow: f.shadow.then_some(p.frame),
+                                      posed: f.pose.map(|pose| PosedTexture { frame: p.frame, pose, shadow: f.shadow }) });
         }
         self.layers.retain(|h, _| scene.frames.iter().any(|f| f.placement.hwnd == *h));
         self.draw_list = draw_list;
         self.update_overlay(scene.overlay.as_ref(), scene.full);
+        self.update_closing(&scene.closing);
         let started = Instant::now();
         self.draw();
         present(&mut self.canvas);
