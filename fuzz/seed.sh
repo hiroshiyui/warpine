@@ -83,7 +83,7 @@ printf 'WRPMETA\032\001\000\003\000\002\000\000\000\001\000\000\000\000\000\000\
     > corpus/metafile/two-pels
 head -c 30 corpus/metafile/two-pels > corpus/metafile/cut
 # host_settings: a settings file of every table (ADR-0204).
-printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\n[sound]\nenabled = false\n[high-memory]\narea = "128G"\nframes = "8G"\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
+printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\nscale = 1.5\nshared = false\n[fonts]\ndirectories = ["/a", "/b"]\n[locale]\ncountry = 81\n[log]\nlevel = "warn,warpine::loader=debug"\n[sound]\nenabled = false\n[high-memory]\narea = "128G"\nframes = "8G"\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full
 # fontconfig_conf: a configuration with comments, prefixes and includes.
 printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig>\n<!-- c -->\n<dir>/usr/share/fonts</dir>\n<dir prefix="xdg">fonts</dir>\n<dir>~/.fonts</dir>\n<include ignore_missing="yes">conf.d</include>\n<include prefix="xdg">fontconfig/fonts.conf</include>\n<dir>/a&amp;b&#x41;</dir>\n</fontconfig>\n' > corpus/fontconfig_conf/fonts.conf

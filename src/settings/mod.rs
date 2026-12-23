@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Warpine's host settings (ADR-0204): drives D to Z, the desktop size and
-//! sound, in `$XDG_CONFIG_HOME/warpine/settings.toml`, read once by every
+//! Warpine's host settings (ADR-0204, 0225): drives D to Z, packages'
+//! overrides and every setting of the table (`table.rs`) that may be kept,
+//! in `$XDG_CONFIG_HOME/warpine/settings.toml`, read once by every
 //! Warpine process before it confines itself, written only by
 //! `warpine --settings` on the host. No guest reaches the file: it lies
 //! outside every drive and every sandbox policy.
@@ -8,26 +9,26 @@
 pub(crate) use crate::wap::manifest;
 
 pub mod file;
+pub mod start;
+pub mod table;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use file::{DriveSetting, Settings};
+use crate::wap::manifest::Value;
 
 /// The host command that shows and changes the settings.
 pub const SETTINGS_SWITCH: &str = "--settings";
 /// A settings file of its own for a run (tests, scripts), in place of
 /// `$XDG_CONFIG_HOME/warpine/settings.toml`.
 pub const SETTINGS_FILE_ENV: &str = "WARPINE_SETTINGS_FILE";
-/// The desktop size's variables, which override the file.
+/// The desktop size's variables.
 pub const DESKTOP_W_ENV: &str = "WARPINE_DESKTOP_W";
 pub const DESKTOP_H_ENV: &str = "WARPINE_DESKTOP_H";
 /// The reservation area of a WE program's memory past 4 GB, as `64G`
-/// (ADR-0210): overrides the file, and carries it into a package's
-/// namespaces.
+/// (ADR-0210), and the memory behind it, as `8G`.
 pub const HIGH_MEMORY_AREA_ENV: &str = "WARPINE_HIGH_MEMORY_AREA";
-/// The memory behind that area, as `8G` (ADR-0210 addendum 2026-12-22):
-/// likewise.
 pub const HIGH_MEMORY_FRAMES_ENV: &str = "WARPINE_HIGH_MEMORY_FRAMES";
 /// The drives a package's anchor passes its process inside (a settings
 /// file's text), read only there.
@@ -72,28 +73,26 @@ pub fn read(path: &Path) -> Result<Option<Settings>, String> {
 
 static CURRENT: OnceLock<Settings> = OnceLock::new();
 
-/// This process's settings, read at the first call (main's first step,
-/// before any confinement): a missing file gives the defaults, a bad one
-/// the defaults with a warning, so a broken file never keeps a program
-/// from starting.
+/// This process's settings, read at the first call (before any
+/// confinement): a missing file gives the defaults, a bad one the defaults
+/// with a warning, so a broken file never keeps a program from starting.
+/// Its `values` reach their readers as variables (`start.rs`); its drives
+/// and packages are taken from here.
 pub fn current() -> &'static Settings {
-    CURRENT.get_or_init(|| {
-        if crate::namespace::inside() {
-            let passed = std::env::var(PASSED_DRIVES_ENV).ok().and_then(|t| file::parse(&t).ok());
-            return passed.unwrap_or_default();
-        }
-        let Some(path) = file_path() else { return Settings::default() };
-        if out_of_reach(&path) && let Ok(passed) = std::env::var(PASSED_SETTINGS_ENV) {
-            return file::parse(&passed).unwrap_or_default();
-        }
-        match read(&path) {
-            Ok(s) => s.unwrap_or_default(),
-            Err(e) => {
-                log::warn!("[settings] {e}; using the defaults");
-                Settings::default()
-            }
-        }
-    })
+    CURRENT.get_or_init(|| find().unwrap_or_else(|e| {
+        log::warn!("[settings] {e}; using the defaults");
+        Settings::default()
+    }))
+}
+
+/// The settings that hold for this process: the file's, or what its
+/// parent passed it where the file is out of its reach.
+fn find() -> Result<Settings, String> {
+    let passed = |name: &str| std::env::var(name).ok().map(|t| file::parse(&t).unwrap_or_default());
+    if crate::namespace::inside() { return Ok(passed(PASSED_DRIVES_ENV).unwrap_or_default()); }
+    let Some(path) = file_path() else { return Ok(Settings::default()) };
+    if out_of_reach(&path) && let Some(settings) = passed(PASSED_SETTINGS_ENV) { return Ok(settings); }
+    Ok(read(&path)?.unwrap_or_default())
 }
 
 /// Whether this process may not open the file at `path` (a program a
@@ -111,21 +110,9 @@ pub fn pass_to_child(cmd: &mut std::process::Command) {
     if crate::namespace::inside() || text.len() > MAX_PASSED { cmd.env_remove(PASSED_SETTINGS_ENV); } else { cmd.env(PASSED_SETTINGS_ENV, text); }
 }
 
-/// Read the settings now, and keep this process and those it starts from
-/// sound when they say so. Main's first step.
-pub fn load() {
-    if current().sound == Some(false) { crate::loader::inherit::keep_from_sound(); }
-}
-
-/// The desktop size the file gives, unless `WARPINE_DESKTOP_W` / `_H` say
-/// otherwise (`constants::desktop_size` reads those first).
-pub fn desktop_size() -> Option<(u32, u32)> {
-    current().desktop_size
-}
-
 /// The reservation area of a WE program's memory past 4 GB, in bytes:
-/// `WARPINE_HIGH_MEMORY_AREA` (`value`), else the file's, else `default`;
-/// a value that is no size is told and left out.
+/// `WARPINE_HIGH_MEMORY_AREA` (`value`), else `default`; a value that is
+/// no size is told and left out.
 pub fn high_memory_area(value: Option<&str>, default: u64) -> u64 {
     let gb = match value {
         Some(v) => file::parse_area(v).or_else(|| {
@@ -133,13 +120,12 @@ pub fn high_memory_area(value: Option<&str>, default: u64) -> u64 {
             None
         }),
         None => None,
-    }.or(current().high_memory_area);
+    };
     gb.map_or(default, |gb| u64::from(gb) << 30)
 }
 
 /// How much memory may lie behind that area, in bytes:
-/// `WARPINE_HIGH_MEMORY_FRAMES` (`value`), else the file's, else
-/// `default`. More than the default only as far as `room` holds it, what
+/// `WARPINE_HIGH_MEMORY_FRAMES` (`value`), else `default`. More than the default only as far as `room` holds it, what
 /// the session's memory limit (ADR-0116), a tighter cgroup and the
 /// machine's memory leave one program (`cgroup::memory_bound`): a commit
 /// is a promise, and memory past those would end programs when touched.
@@ -150,7 +136,7 @@ pub fn high_memory_frames(value: Option<&str>, default: u64, room: Option<u64>) 
             None
         }),
         None => None,
-    }.or(current().high_memory_frames);
+    };
     let Some(want) = gb.map(|gb| u64::from(gb) << 30) else { return default };
     let most = room.map_or(u64::MAX, |room| room.max(default));
     if want > most {
@@ -161,30 +147,19 @@ pub fn high_memory_frames(value: Option<&str>, default: u64, room: Option<u64>) 
 }
 
 /// What a process run again inside a package's namespaces (ADR-0169)
-/// cannot read itself, the file being outside them: the desktop size and
-/// sound off, as variables, and the drives its grants lie on (`held`: the
-/// host paths it holds; code review 2026-12-17: a grant on D: gave it
-/// nothing), as a settings file's text.
+/// cannot read itself, the file being outside them: the drives its grants
+/// lie on (`held`: the host paths it holds; code review 2026-12-17: a
+/// grant on D: gave it nothing), as a settings file's text. The file's
+/// other settings are variables already (`start.rs`), which it inherits.
 pub fn pass_to(cmd: &mut std::process::Command, held: &[&Path]) {
     let s = current();
     cmd.env_remove(PASSED_DRIVES_ENV);
+    cmd.env_remove(PASSED_SETTINGS_ENV);
     let drives = drives_of(s, held);
     // The overrides too (ADR-0211 decision 4): the process inside narrows
     // its own grants by them, as this one did for its namespaces.
     if !drives.is_empty() || !s.packages.is_empty() {
         cmd.env(PASSED_DRIVES_ENV, file::render(&Settings { drives, packages: s.packages.clone(), ..Settings::default() }));
-    }
-    if let Some((w, h)) = s.desktop_size
-        && std::env::var_os(DESKTOP_W_ENV).is_none() && std::env::var_os(DESKTOP_H_ENV).is_none()
-    {
-        cmd.env(DESKTOP_W_ENV, w.to_string()).env(DESKTOP_H_ENV, h.to_string());
-    }
-    if s.sound == Some(false) { cmd.env(crate::loader::inherit::NO_SOUND_ENV, "1"); }
-    if let Some(gb) = s.high_memory_area && std::env::var_os(HIGH_MEMORY_AREA_ENV).is_none() {
-        cmd.env(HIGH_MEMORY_AREA_ENV, format!("{gb}G"));
-    }
-    if let Some(gb) = s.high_memory_frames && std::env::var_os(HIGH_MEMORY_FRAMES_ENV).is_none() {
-        cmd.env(HIGH_MEMORY_FRAMES_ENV, format!("{gb}G"));
     }
 }
 
@@ -267,10 +242,9 @@ pub fn write(path: &Path, settings: &Settings) -> Result<(), String> {
 pub enum Change {
     MapDrive { drive: u8, dir: PathBuf, label: Option<String>, read_only: bool },
     UnmapDrive(u8),
-    DesktopSize(Option<(u32, u32)>),
-    Sound(bool),
-    HighMemoryArea(Option<u32>),
-    HighMemoryFrames(Option<u32>),
+    /// A setting of the table, by its key.
+    Set(&'static str, Value),
+    Unset(&'static str),
     /// A package's override (ADR-0211 decision 4): `grant` denied or
     /// allowed to package `id`, or taken out of both lists (and, a file,
     /// out of what the user granted it through the file portal).
@@ -279,10 +253,24 @@ pub enum Change {
     ForgetGrant { id: String, grant: String },
 }
 
-const USAGE: &str = "usage: warpine --settings [map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
+const USAGE: &str = "usage: warpine --settings [set KEY VALUE | unset KEY | map-drive D: DIR [--read-only] [--label NAME] | unmap-drive D: \
                      | desktop-size WxH|default | sound on|off | high-memory-area NG|default | high-memory-frames NG|default \
                      | deny-grant ID GRANT | allow-grant ID GRANT | forget-grant ID GRANT]\n\
+                     a KEY: desktop.scale and the others `warpine --settings` lists\n\
                      a GRANT: sound, network[:loopback|client|server], or a place (documents, D:\\DATA, D:) with :ro or :rw";
+
+/// Commands of their own for some settings, and the keys they change.
+const WORDS: [(&str, &str); 4] = [("desktop-size", "desktop.size"), ("sound", "sound.enabled"),
+                                  ("high-memory-area", "high-memory.area"), ("high-memory-frames", "high-memory.frames")];
+
+/// The setting `key` names, if the file may keep it.
+fn setting(key: &str) -> Result<&'static table::Setting, String> {
+    match table::by_key(key).or_else(|| table::by_option(key)) {
+        Some(s) if s.kept() => Ok(s),
+        Some(s) => Err(format!("{}: set for one run only, with `warpine --{} {} PROGRAM`", s.option, s.option, s.kind.placeholder())),
+        None => Err(format!("{key}: no such setting (`warpine --settings` lists them)")),
+    }
+}
 
 /// Parse `warpine --settings`'s arguments (after the switch): `Ok(None)`
 /// shows the settings.
@@ -308,22 +296,16 @@ pub fn parse_command(args: &[String]) -> Result<Option<Change>, String> {
             Ok(Some(Change::MapDrive { drive, dir: PathBuf::from(dir), label, read_only }))
         }
         [cmd, d] if cmd == "unmap-drive" => Ok(Some(Change::UnmapDrive(drive(d)?))),
-        [cmd, s] if cmd == "desktop-size" && s == "default" => Ok(Some(Change::DesktopSize(None))),
-        [cmd, s] if cmd == "desktop-size" => match file::parse_size(s) {
-            Some(size) => Ok(Some(Change::DesktopSize(Some(size)))),
-            None => bad(&format!("{s}: not WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE)),
+        [cmd, key, value] if cmd == "set" => match (setting(key)?.kind.read(value), setting(key)?) {
+            (Some(value), s) => Ok(Some(Change::Set(s.key, value))),
+            (None, s) => bad(&format!("{value}: {} takes {}", s.key, s.kind.takes())),
         },
-        [cmd, s] if cmd == "sound" && (s == "on" || s == "off") => Ok(Some(Change::Sound(s == "on"))),
-        [cmd, s] if cmd == "high-memory-area" && s == "default" => Ok(Some(Change::HighMemoryArea(None))),
-        [cmd, s] if cmd == "high-memory-area" => match file::parse_area(s) {
-            Some(gb) => Ok(Some(Change::HighMemoryArea(Some(gb)))),
-            None => bad(&format!("{s}: not gigabytes as 64G, {} to {}", file::MIN_AREA_GB, file::MAX_AREA_GB)),
-        },
-        [cmd, s] if cmd == "high-memory-frames" && s == "default" => Ok(Some(Change::HighMemoryFrames(None))),
-        [cmd, s] if cmd == "high-memory-frames" => match file::parse_frames(s) {
-            Some(gb) => Ok(Some(Change::HighMemoryFrames(Some(gb)))),
-            None => bad(&format!("{s}: not gigabytes as 8G, {} to {}", file::MIN_FRAMES_GB, file::MAX_FRAMES_GB)),
-        },
+        [cmd, key] if cmd == "unset" => Ok(Some(Change::Unset(setting(key)?.key))),
+        // The words ADR-0204 and 0210 gave some of them first.
+        [cmd, value] if let Some((_, key)) = WORDS.iter().find(|(word, _)| cmd == word) => {
+            let args = if value == "default" { vec!["unset".into(), key.to_string()] } else { vec!["set".into(), key.to_string(), value.clone()] };
+            parse_command(&args)
+        }
         [cmd, id, grant] if matches!(cmd.as_str(), "deny-grant" | "allow-grant" | "forget-grant") => {
             if crate::wap::manifest::check_id(id).is_err() { return bad(&format!("{id}: not a package ID")); }
             let (id, grant) = (id.clone(), grant.clone());
@@ -366,29 +348,15 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             Some(_) => format!("drive {}: unmapped", file::letter(drive)),
             None => return Err(format!("drive {}: is not mapped", file::letter(drive))),
         },
-        Change::DesktopSize(size) => {
-            settings.desktop_size = size;
-            match size { Some((w, h)) => format!("the desktop is {w}x{h} from the next session"), None => "the desktop size is the default".into() }
+        Change::Set(key, value) => {
+            let said = format!("{key} is {} from the next {}", table::text(&value), starts(key));
+            settings.values.insert(key, value);
+            said
         }
-        Change::Sound(on) => {
-            settings.sound = (!on).then_some(false);
-            format!("sound is {}", if on { "on" } else { "off" })
-        }
-        Change::HighMemoryFrames(gb) => {
-            settings.high_memory_frames = gb;
-            match gb {
-                Some(gb) => format!("WE programs started from now on may commit up to {gb} GB of the area past 4 GB, \
-                                     within the session's memory limit ({}) and the machine's memory", crate::cgroup::MEMORY_MAX_ENV),
-                None => "the memory behind the area past 4 GB is the default".into(),
-            }
-        }
-        Change::HighMemoryArea(gb) => {
-            settings.high_memory_area = gb;
-            match gb {
-                Some(gb) => format!("WE programs started from now on reserve up to {gb} GB past 4 GB"),
-                None => "the area past 4 GB is the default size".into(),
-            }
-        }
+        Change::Unset(key) => match settings.values.remove(key) {
+            Some(_) => format!("{key} is the default again from the next {}", starts(key)),
+            None => format!("{key} was not set"),
+        },
         Change::DenyGrant { id, grant } | Change::AllowGrant { id, grant } if !settings.packages.contains_key(&id)
             && settings.packages.len() >= file::MAX_OVERRIDES => {
             return Err(format!("{id}: {grant} not added, the file overrides {} packages already", file::MAX_OVERRIDES));
@@ -427,6 +395,11 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
     })
 }
 
+/// What has to start for a change of setting `key` to be seen.
+fn starts(key: &str) -> &'static str {
+    if table::by_key(key).is_some_and(|s| s.scope == table::Scope::Session) { "session" } else { "program" }
+}
+
 /// Add `grant` to an override's list, once.
 fn add_entry(list: &mut Vec<String>, grant: &str) -> Result<(), String> {
     if list.iter().any(|e| e.eq_ignore_ascii_case(grant)) { return Ok(()); }
@@ -435,8 +408,9 @@ fn add_entry(list: &mut Vec<String>, grant: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The settings as `warpine --settings` shows them.
-pub fn describe(settings: &Settings, path: &Path) -> String {
+/// The settings as `warpine --settings` shows them: each with its value
+/// and where that comes from, the environment (`env`) before the file.
+pub fn describe(settings: &Settings, path: &Path, env: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = format!("settings file: {}\n", path.display());
     out.push_str("drive C: Warpine's own drive C\n");
     for (drive, d) in &settings.drives {
@@ -444,24 +418,25 @@ pub fn describe(settings: &Settings, path: &Path) -> String {
             d.label.as_ref().map(|l| format!(", label {l}")).unwrap_or_default(),
             if d.read_only { ", read-only" } else { "" }));
     }
-    match settings.desktop_size {
-        Some((w, h)) => out.push_str(&format!("desktop: {w}x{h}\n")),
-        None => out.push_str("desktop: the default size\n"),
-    }
-    out.push_str(&format!("sound: {}\n", if settings.sound == Some(false) { "off" } else { "on" }));
-    match settings.high_memory_area {
-        Some(gb) => out.push_str(&format!("high-memory area: {gb} GB\n")),
-        None => out.push_str("high-memory area: the default size\n"),
-    }
-    match settings.high_memory_frames {
-        Some(gb) => out.push_str(&format!("high-memory frames: {gb} GB\n")),
-        None => out.push_str("high-memory frames: the default\n"),
+    for s in table::SETTINGS.iter().filter(|s| s.kept()) {
+        let given: Vec<String> = s.variables().iter().filter_map(|v| env(v).map(|x| format!("{v}={x}"))).collect();
+        out.push_str(&match settings.values.get(s.key) {
+            _ if !given.is_empty() => format!("{} = {} (the environment)\n", s.key, given.join(" ")),
+            Some(v) => format!("{} = {} (the file)\n", s.key, table::text(v)),
+            None => format!("{}: {} (not set)\n", s.key, s.default),
+        });
     }
     for (id, o) in &settings.packages {
         for d in &o.deny { out.push_str(&format!("package {id}: deny {d}\n")); }
         for a in &o.allow { out.push_str(&format!("package {id}: allow {a}\n")); }
     }
     out
+}
+
+/// Whether the file at `path` has comments but for Warpine's own, which
+/// writing it leaves out.
+fn has_comments(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with('#') && l != file::HEADER))
 }
 
 /// `warpine --settings [...]`: the exit code.
@@ -480,11 +455,16 @@ pub fn run_command(args: &[String], drive_c: &Path) -> i32 {
         Err(e) => { eprintln!("warpine: {e}"); return 1; }
     };
     let Some(change) = change else {
-        print!("{}", describe(&settings, &path));
+        print!("{}", describe(&settings, &path, &|n| std::env::var(n).ok()));
         return 0;
     };
+    let comments = has_comments(&path);
     match apply(&mut settings, change, drive_c).and_then(|said| write(&path, &settings).map(|()| said)) {
-        Ok(said) => { println!("{said}"); 0 }
+        Ok(said) => {
+            println!("{said}");
+            if comments { println!("the file's comments are gone: Warpine writes it whole"); }
+            0
+        }
         Err(e) => { eprintln!("warpine: {e}"); 1 }
     }
 }
@@ -507,8 +487,10 @@ mod tests {
         assert!(read(&file).is_ok(), "at the bound");
     }
 
-    /// The area's size: the variable's value first, a bad one left out;
-    /// the change is kept in the settings and shown.
+    fn shown(s: &Settings) -> String { describe(s, Path::new("/x/settings.toml"), &|_| None) }
+
+    /// The area's size: the variable's value, a bad one left out; the
+    /// change is kept in the settings and shown.
     #[test]
     fn the_high_memory_area_comes_from_the_variable_or_the_default() {
         const DEFAULT: u64 = 64 << 30;
@@ -518,11 +500,10 @@ mod tests {
         assert_eq!(high_memory_area(Some("huge"), DEFAULT), DEFAULT);
         assert_eq!(high_memory_area(Some("4096G"), DEFAULT), DEFAULT);
         let mut s = Settings::default();
-        let said = apply(&mut s, Change::HighMemoryArea(Some(256)), Path::new("/nonexistent")).unwrap();
-        assert!(said.contains("256 GB") && s.high_memory_area == Some(256));
-        assert!(describe(&s, Path::new("/x")).contains("high-memory area: 256 GB"));
-        apply(&mut s, Change::HighMemoryArea(None), Path::new("/nonexistent")).unwrap();
-        assert!(s.high_memory_area.is_none() && describe(&s, Path::new("/x")).contains("high-memory area: the default size"));
+        let mut run = |c: &str| apply(&mut s, parse_command(&args(c)).unwrap().unwrap(), Path::new("/nonexistent")).map(|said| (said, shown(&s))).unwrap();
+        let (said, all) = run("high-memory-area 256G");
+        assert!(said.contains("256G from the next program") && all.contains("high-memory.area = 256G (the file)\n"), "{said}\n{all}");
+        assert!(run("high-memory-area default").1.contains("high-memory.area: 64G (not set)\n"));
     }
 
     /// The memory behind it: as the area's size, and no more than the
@@ -538,12 +519,6 @@ mod tests {
         assert_eq!(frames(Some("8G"), Some(GB)), 3 * GB);
         assert_eq!(frames(Some("1G"), Some(5 * GB)), GB, "less may be asked for");
         assert_eq!((frames(Some("49G"), None), frames(Some("much"), None)), (3 * GB, 3 * GB));
-        let mut s = Settings::default();
-        let said = apply(&mut s, Change::HighMemoryFrames(Some(16)), Path::new("/nonexistent")).unwrap();
-        assert!(said.contains("16 GB") && said.contains("WARPINE_SESSION_MEMORY_MAX") && s.high_memory_frames == Some(16));
-        assert!(describe(&s, Path::new("/x")).contains("high-memory frames: 16 GB"));
-        apply(&mut s, Change::HighMemoryFrames(None), Path::new("/nonexistent")).unwrap();
-        assert!(s.high_memory_frames.is_none() && describe(&s, Path::new("/x")).contains("high-memory frames: the default"));
     }
 
     #[test]
@@ -552,15 +527,27 @@ mod tests {
         assert_eq!(parse_command(&args("map-drive e: /srv --read-only --label DATA")).unwrap(),
                    Some(Change::MapDrive { drive: 4, dir: "/srv".into(), label: Some("DATA".into()), read_only: true }));
         assert_eq!(parse_command(&args("unmap-drive Z:")).unwrap(), Some(Change::UnmapDrive(25)));
-        assert_eq!(parse_command(&args("desktop-size 1280x800")).unwrap(), Some(Change::DesktopSize(Some((1280, 800)))));
-        assert_eq!(parse_command(&args("desktop-size default")).unwrap(), Some(Change::DesktopSize(None)));
-        assert_eq!(parse_command(&args("sound off")).unwrap(), Some(Change::Sound(false)));
-        assert_eq!(parse_command(&args("high-memory-area 128G")).unwrap(), Some(Change::HighMemoryArea(Some(128))));
-        assert_eq!(parse_command(&args("high-memory-area default")).unwrap(), Some(Change::HighMemoryArea(None)));
-        assert_eq!(parse_command(&args("high-memory-frames 16G")).unwrap(), Some(Change::HighMemoryFrames(Some(16))));
-        assert_eq!(parse_command(&args("high-memory-frames default")).unwrap(), Some(Change::HighMemoryFrames(None)));
+        let set = |key, v: Value| Some(Change::Set(key, v));
+        for (command, change) in [
+            ("desktop-size 1280x800", set("desktop.size", Value::Str("1280x800".into()))),
+            ("set desktop.size 1280x800", set("desktop.size", Value::Str("1280x800".into()))),
+            ("desktop-size default", Some(Change::Unset("desktop.size"))),
+            ("unset desktop.size", Some(Change::Unset("desktop.size"))),
+            ("sound off", set("sound.enabled", Value::Bool(false))),
+            ("high-memory-area 128G", set("high-memory.area", Value::Str("128G".into()))),
+            ("high-memory-frames default", Some(Change::Unset("high-memory.frames"))),
+            ("set desktop.scale 1.5", set("desktop.scale", Value::Num("1.5".into()))),
+            // An option's name will do too.
+            ("set country 81", set("locale.country", Value::Num("81".into()))),
+            ("set fonts.directories /a:/b", set("fonts.directories", Value::Array(vec!["/a".into(), "/b".into()]))),
+        ] {
+            assert_eq!(parse_command(&args(command)).unwrap(), change, "{command}");
+        }
+        let kept_out = parse_command(&args("set protection.sandbox off")).unwrap_err();
+        assert!(kept_out.contains("one run only, with `warpine --sandbox on|off PROGRAM`"), "{kept_out}");
         for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3",
-                    "high-memory-area 1024G", "high-memory-area 64", "high-memory-frames 49G", "high-memory-frames 8"] {
+                    "high-memory-area 1024G", "high-memory-area 64", "high-memory-frames 49G", "high-memory-frames 8",
+                    "set desktop.scale 9", "set desktop.colour red", "unset nx", "set sound.enabled"] {
             assert!(parse_command(&args(bad)).is_err(), "{bad}");
         }
     }
@@ -585,7 +572,7 @@ mod tests {
         }
         let o = &s.packages["org.example.app"];
         assert_eq!((o.deny.as_slice(), o.allow.as_slice()), (&["network".to_string(), "documents".into()][..], &["D:\\DATA:rw".to_string()][..]));
-        let shown = describe(&s, Path::new("/x/settings.toml"));
+        let shown = shown(&s);
         assert!(shown.contains("package org.example.app: deny documents\n") && shown.contains("package org.example.app: allow D:\\DATA:rw\n"), "{shown}");
         assert_eq!(file::parse(&file::render(&s)).unwrap(), s);
         for cmd in ["forget-grant org.example.app network", "forget-grant org.example.app documents", "forget-grant org.example.app D:\\DATA:rw"] {
@@ -593,6 +580,25 @@ mod tests {
         }
         assert!(s.packages.is_empty(), "an emptied override leaves no table");
         assert!(apply(&mut s, change("forget-grant org.example.app sound"), c).unwrap_err().contains("neither"));
+    }
+
+    /// Each setting is shown with where it comes from; comments the next
+    /// write drops are noticed, Warpine's own first line is none.
+    #[test]
+    fn a_setting_is_shown_with_its_source() {
+        let s = file::parse("[desktop]\nscale = 1.5\n[sound]\nenabled = false\n").unwrap();
+        let env = |n: &str| (n == "WARPINE_SCALE").then(|| "2".to_string());
+        let text = describe(&s, Path::new("/x"), &env);
+        for line in ["desktop.scale = WARPINE_SCALE=2 (the environment)\n", "sound.enabled = off (the file)\n", "desktop.size: 1024x768 (not set)\n"] {
+            assert!(text.contains(line), "{line}{text}");
+        }
+        assert!(!text.contains("sandbox"), "one run's own are no part of the file");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        write(&path, &s).unwrap();
+        assert!(!has_comments(&path));
+        std::fs::write(&path, "[desktop]\n# mine\nscale = 2\n").unwrap();
+        assert!(has_comments(&path));
     }
 
     #[test]
@@ -603,7 +609,7 @@ mod tests {
         let file = root.path().join("cfg/settings.toml");
         let mut s = Settings::default();
         apply(&mut s, Change::MapDrive { drive: 3, dir: d.clone(), label: None, read_only: true }, &c).unwrap();
-        apply(&mut s, Change::Sound(false), &c).unwrap();
+        apply(&mut s, Change::Set("sound.enabled", Value::Bool(false)), &c).unwrap();
         write(&file, &s).unwrap();
         assert_eq!(read(&file).unwrap(), Some(s.clone()));
         // A folder inside another drive's, or drive C's, is refused.

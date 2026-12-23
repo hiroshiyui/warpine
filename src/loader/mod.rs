@@ -138,7 +138,7 @@ pub mod pm_shapes;
 pub mod pm_xform;
 mod pm_coords;
 pub mod pm_psstate;
-mod stubs;
+pub(crate) mod stubs;
 pub mod clock;
 pub mod infoseg;
 pub mod shared_arena;

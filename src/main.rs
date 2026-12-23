@@ -37,6 +37,9 @@ use loader::MutexExt;
 /// | `json`         | JSON lines — one object per event/span for tooling      |
 ///
 /// `RUST_LOG` controls the level filter in all modes (default: `info`).
+/// How API calls are logged: `strace`, `json`, `off`.
+const TRACE_ENV: &str = "WARPINE_TRACE";
+
 fn init_logging() {
     use tracing_subscriber::{fmt, EnvFilter, prelude::*};
 
@@ -48,7 +51,7 @@ fn init_logging() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let trace_mode = std::env::var("WARPINE_TRACE").unwrap_or_default();
+    let trace_mode = std::env::var(TRACE_ENV).unwrap_or_default();
     match trace_mode.as_str() {
         "json" => {
             tracing_subscriber::registry()
@@ -59,7 +62,7 @@ fn init_logging() {
                     .with_span_events(fmt::format::FmtSpan::ENTER | fmt::format::FmtSpan::CLOSE))
                 .init();
         }
-        v if !v.is_empty() && v != "0" && v != "false" => {
+        v if !v.is_empty() && v != "0" && v != "false" && v != "off" => {
             // strace-like: compact format with span entry/exit events visible
             tracing_subscriber::registry()
                 .with(filter)
@@ -289,17 +292,17 @@ fn main() {
     // The very first: descriptors the package starter passed, placed while
     // no other descriptor or thread exists (ADR-0200 addendum 2026-12-17).
     package_starter::place_passed_fds();
-    // Before anything else (no thread yet): the GPU drivers' shader caches
-    // off, by running again with their switches when they are missing
-    // (ADR-0111 addendum).
-    sandbox::turn_off_shader_caches();
+    // Before anything else (no thread yet): the settings file's values as
+    // variables (ADR-0225), and the GPU drivers' shader caches off
+    // (ADR-0111 addendum), by running again with what is missing.
+    settings::start::take_settings();
     init_logging();
     end_on_panic();
     // The pipe a Warpine parent gave for this process's exit code (ADR-0090).
     loader::exit_report::adopt_from_env();
     // The host settings (ADR-0204), read before any confinement leaves
     // their file out.
-    settings::load();
+    settings::current();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);

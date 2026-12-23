@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The host settings file, `$XDG_CONFIG_HOME/warpine/settings.toml`
 //! (ADR-0204): its schema over the TOML subset of package manifests
-//! (`wap::manifest::parse_document`), and writing it back. Pure, so
+//! (`wap::manifest::parse_document`), and writing it back. Its drives and
+//! packages are read here, every other key by the table of settings
+//! (`table.rs`, ADR-0225). Pure, so
 //! `fuzz/fuzz_targets/host_settings.rs` reads it through `#[path]`.
 //!
 //! ```toml
@@ -29,6 +31,7 @@
 use std::collections::BTreeMap;
 
 use super::manifest::{self, Value};
+use super::table::{self, Setting};
 
 /// The settings file's format this Warpine reads and writes.
 pub const FORMAT: &str = "1";
@@ -59,20 +62,12 @@ pub struct DriveSetting {
 }
 
 /// The file's settings. Absent ones keep Warpine's defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
     /// By drive index, 3 (D) to 25 (Z).
     pub drives: BTreeMap<u8, DriveSetting>,
-    /// The desktop's width and height.
-    pub desktop_size: Option<(u32, u32)>,
-    /// Sound on or off; on when absent.
-    pub sound: Option<bool>,
-    /// The reservation area of a WE program's memory past 4 GB, in
-    /// gigabytes; None for Warpine's default.
-    pub high_memory_area: Option<u32>,
-    /// The memory behind that area, in gigabytes; None for Warpine's
-    /// default.
-    pub high_memory_frames: Option<u32>,
+    /// The other settings the file gives, by their key in the table.
+    pub values: BTreeMap<&'static str, Value>,
     /// The user's overrides of packages' grants, by package ID (ADR-0211
     /// decision 4).
     pub packages: BTreeMap<String, PackageOverride>,
@@ -286,37 +281,6 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             }
             let Some(path) = path else { return Err(format!("[{table}] has no path")) };
             settings.drives.insert(drive, DriveSetting { path, label, read_only });
-        } else if table == "desktop" {
-            for (key, (value, line)) in keys {
-                match (key.as_str(), value) {
-                    ("size", Value::Str(s)) => {
-                        settings.desktop_size = Some(parse_size(s).ok_or_else(|| format!(
-                            "line {line}: size {s:?} is not WxH, each side {MIN_DESKTOP_SIDE} to {MAX_DESKTOP_SIDE}"))?);
-                    }
-                    _ => return unknown(key, *line),
-                }
-            }
-        } else if table == "sound" {
-            for (key, (value, line)) in keys {
-                match (key.as_str(), value) {
-                    ("enabled", Value::Bool(b)) => settings.sound = Some(*b),
-                    _ => return unknown(key, *line),
-                }
-            }
-        } else if table == "high-memory" {
-            for (key, (value, line)) in keys {
-                match (key.as_str(), value) {
-                    ("area", Value::Str(s)) => {
-                        settings.high_memory_area = Some(parse_area(s).ok_or_else(|| format!(
-                            "line {line}: area {s:?} is not gigabytes as \"64G\", {MIN_AREA_GB} to {MAX_AREA_GB}"))?);
-                    }
-                    ("frames", Value::Str(s)) => {
-                        settings.high_memory_frames = Some(parse_frames(s).ok_or_else(|| format!(
-                            "line {line}: frames {s:?} is not gigabytes as \"8G\", {MIN_FRAMES_GB} to {MAX_FRAMES_GB}"))?);
-                    }
-                    _ => return unknown(key, *line),
-                }
-            }
         } else if package_table(table).is_some() {
             let mut id = None;
             let mut over = PackageOverride::default();
@@ -343,11 +307,35 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             // A table that changes nothing is not kept (nor written back).
             if over != PackageOverride::default() { settings.packages.insert(id, over); }
         } else {
-            let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
-            return Err(format!("line {line}: no table [{table}]"));
+            let own = |s: &&Setting| s.kept() && s.table_and_key().0 == table;
+            for (key, (value, line)) in keys {
+                let Some(setting) = table::SETTINGS.iter().filter(own).find(|s| s.table_and_key().1 == key) else {
+                    // A protection is not switched off for good (ADR-0225
+                    // decision 4): the option that does it for a run.
+                    if let Some(run) = table::SETTINGS.iter().find(|s| !s.kept() && (s.table_and_key().1 == key || s.option == key)) {
+                        return Err(format!("line {line}: {key} is set for one run only, with --{} {}", run.option, run.kind.placeholder()));
+                    }
+                    if table::SETTINGS.iter().any(|s| own(&s)) { return unknown(key, *line); }
+                    return Err(format!("line {line}: no table [{table}]"));
+                };
+                if !setting.kind.accepts(value) {
+                    return Err(format!("line {line}: [{table}] {key} is not {}", in_the_file(setting)));
+                }
+                settings.values.insert(setting.key, value.clone());
+            }
+            if keys.is_empty() && !table::SETTINGS.iter().any(|s| own(&s)) { return Err(format!("no table [{table}]")); }
         }
     }
     Ok(settings)
+}
+
+/// What a setting takes, as the file writes it.
+fn in_the_file(setting: &Setting) -> String {
+    match setting.kind {
+        table::Kind::Bool => "true or false".into(),
+        table::Kind::Directories => "an array of absolute directories without a `:`".into(),
+        kind => kind.takes(),
+    }
 }
 
 /// A reservation area's size in gigabytes, from `64G` (or `64g`): digits
@@ -363,7 +351,7 @@ pub fn parse_frames(s: &str) -> Option<u32> {
 }
 
 /// Gigabytes from `64G` or `64g` within `range`.
-fn gigabytes(s: &str, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
+pub fn gigabytes(s: &str, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
     let digits = s.strip_suffix(['G', 'g'])?;
     if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
     digits.parse().ok().filter(|n| range.contains(n))
@@ -386,23 +374,31 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// The first line of a file Warpine writes.
+pub const HEADER: &str = "# Warpine's host settings (ADR-0204), written by `warpine --settings`.";
+
 /// The file's text for `settings`, which [`parse`] reads back alike.
 pub fn render(settings: &Settings) -> String {
-    let mut out = String::from("# Warpine's host settings (ADR-0204), written by `warpine --settings`.\n");
+    let mut out = format!("{HEADER}\n");
     out.push_str(&format!("[settings]\nformat = \"{FORMAT}\"\n"));
     for (drive, d) in &settings.drives {
         out.push_str(&format!("\n[drive-{}]\npath = {}\n", letter(*drive), quoted(&d.path)));
         if let Some(l) = &d.label { out.push_str(&format!("label = {}\n", quoted(l))); }
         if d.read_only { out.push_str("read-only = true\n"); }
     }
-    if let Some((w, h)) = settings.desktop_size { out.push_str(&format!("\n[desktop]\nsize = \"{w}x{h}\"\n")); }
-    if let Some(on) = settings.sound { out.push_str(&format!("\n[sound]\nenabled = {on}\n")); }
-    if settings.high_memory_area.is_some() || settings.high_memory_frames.is_some() {
-        out.push_str("\n[high-memory]\n");
-        if let Some(gb) = settings.high_memory_area { out.push_str(&format!("area = \"{gb}G\"\n")); }
-        if let Some(gb) = settings.high_memory_frames { out.push_str(&format!("frames = \"{gb}G\"\n")); }
-    }
     let list = |entries: &[String]| entries.iter().map(|e| quoted(e)).collect::<Vec<_>>().join(", ");
+    let mut last = "";
+    for s in table::SETTINGS {
+        let Some(value) = settings.values.get(s.key) else { continue };
+        let (table, key) = s.table_and_key();
+        if table != last { out.push_str(&format!("\n[{table}]\n")); last = table; }
+        out.push_str(&match value {
+            Value::Str(v) => format!("{key} = {}\n", quoted(v)),
+            Value::Bool(b) => format!("{key} = {b}\n"),
+            Value::Num(n) => format!("{key} = {n}\n"),
+            Value::Array(a) => format!("{key} = [{}]\n", list(a)),
+        });
+    }
     for (n, (id, o)) in settings.packages.iter().filter(|(_, o)| **o != PackageOverride::default()).enumerate() {
         out.push_str(&format!("\n[package-{}]\nid = {}\n", n + 1, quoted(id)));
         if !o.deny.is_empty() { out.push_str(&format!("deny = [{}]\n", list(&o.deny))); }
@@ -421,12 +417,12 @@ mod tests {
                     [drive-z]\npath = '/tmp/z'\n[desktop]\nsize = \"1280x800\"\n[sound]\nenabled = false\n\
                     [high-memory]\narea = \"128G\"\nframes = \"8g\"\n";
         let s = parse(text).expect("parses");
-        assert_eq!((s.high_memory_area, s.high_memory_frames), (Some(128), Some(8)));
-        let alone = Settings { high_memory_frames: Some(48), ..Settings::default() };
+        assert_eq!((&s.values["high-memory.area"], &s.values["high-memory.frames"]), (&Value::Str("128G".into()), &Value::Str("8g".into())));
+        let alone = Settings { values: BTreeMap::from([("high-memory.frames", Value::Str("48G".into()))]), ..Settings::default() };
         assert_eq!(parse(&render(&alone)), Ok(alone), "one key without the other");
         assert_eq!(s.drives[&3], DriveSetting { path: "/srv/os2 data".into(), label: Some("DATA".into()), read_only: true });
         assert_eq!(s.drives[&25].path, "/tmp/z");
-        assert_eq!((s.desktop_size, s.sound), (Some((1280, 800)), Some(false)));
+        assert_eq!((&s.values["desktop.size"], &s.values["sound.enabled"]), (&Value::Str("1280x800".into()), &Value::Bool(false)));
         assert_eq!(parse(&render(&s)).expect("its rendering parses"), s);
         assert_eq!(parse("").expect("empty"), Settings::default());
     }
@@ -443,7 +439,19 @@ mod tests {
             ("[drive-D]\npath = \"/x\"\nlabel = \"A:B\"\n", "volume label"),
             ("[desktop]\nsize = \"100x100\"\n", "WxH"),
             ("[desktop]\nsize = \"wide\"\n", "WxH"),
-            ("[sound]\nenabled = \"no\"\n", "no key"),
+            ("[sound]\nenabled = \"no\"\n", "line 2: [sound] enabled is not true or false"),
+            ("[sound]\nvolume = 3\n", "no key"),
+            ("[desktop]\nscale = \"1.5\"\n", "a number from 1 to 4"),
+            ("[desktop]\nscale = 9\n", "a number from 1 to 4"),
+            ("[desktop]\nscale = 1.\n", "not a number"),
+            ("[desktop]\nscale = 01\n", "not a number"),
+            ("[locale]\ncountry = -1\n", "expected a string"),
+            ("[locale]\ncodepage = 851\n", "a code page"),
+            ("[fonts]\ndirectories = [\"/a:/b\"]\n", "without a `:`"),
+            // Protections, whatever table they are looked for in.
+            ("[protection]\nsandbox = false\n", "one run only, with --sandbox on|off"),
+            ("[session]\ncgroup = false\n", "one run only, with --cgroup on|off"),
+            ("[sandbox]\nnamespaces = false\n", "one run only"),
             ("[high-memory]\narea = \"0G\"\n", "gigabytes"),
             ("[high-memory]\narea = \"513G\"\n", "gigabytes"),
             ("[high-memory]\narea = \"64\"\n", "gigabytes"),
@@ -457,6 +465,20 @@ mod tests {
             let e = parse(text).expect_err(text);
             assert!(e.contains(what), "{text:?}: {e}");
         }
+    }
+
+    /// Every setting the table keeps is read from the file and written
+    /// back, and none it keeps out is.
+    #[test]
+    fn the_file_holds_what_the_table_keeps() {
+        let mut all = Settings::default();
+        for s in table::SETTINGS {
+            let value = s.kind.read(&table::example(s)).expect("its example");
+            if s.kept() { all.values.insert(s.key, value); continue; }
+            let one = Settings { values: BTreeMap::from([(s.key, value)]), ..Settings::default() };
+            assert!(parse(&render(&one)).is_err(), "{}: kept out of the file", s.key);
+        }
+        assert_eq!(parse(&render(&all)).as_ref(), Ok(&all), "{}", render(&all));
     }
 
     /// A reservation area's size: whole gigabytes with their letter, 1 to

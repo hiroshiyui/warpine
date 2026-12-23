@@ -11,19 +11,20 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applicati
 ## Table of Contents
 
 1. [Command-Line Interface](#command-line-interface)
-2. [Environment Variables](#environment-variables)
-3. [Execution Modes](#execution-modes)
-4. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
-5. [Virtual Filesystem](#virtual-filesystem)
-6. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
-7. [Logging and Tracing](#logging-and-tracing)
-8. [GDB Debugging](#gdb-debugging)
-9. [Crash Dumps](#crash-dumps)
-10. [API Compatibility Report](#api-compatibility-report)
-11. [Implemented APIs](#implemented-apis)
-12. [The WE Platform](#the-we-platform)
-13. [OS/2 Error Codes](#os2-error-codes)
-14. [Guest Memory Layout](#guest-memory-layout)
+2. [Settings](#settings)
+3. [Environment Variables](#environment-variables)
+4. [Execution Modes](#execution-modes)
+5. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
+6. [Virtual Filesystem](#virtual-filesystem)
+7. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
+8. [Logging and Tracing](#logging-and-tracing)
+9. [GDB Debugging](#gdb-debugging)
+10. [Crash Dumps](#crash-dumps)
+11. [API Compatibility Report](#api-compatibility-report)
+12. [Implemented APIs](#implemented-apis)
+13. [The WE Platform](#the-we-platform)
+14. [OS/2 Error Codes](#os2-error-codes)
+15. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -66,7 +67,78 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 
 ---
 
+## Settings
+
+A setting is taken from the first of these that gives it (ADR-0225):
+
+1. its **environment variable**;
+2. **`settings.toml`**, in `$XDG_CONFIG_HOME/warpine` (`~/.config/warpine` without it);
+3. `C:\CONFIG.SYS`, for the country, the code page and the thread limit;
+4. the host (its locale, its display), or Warpine's default.
+
+The file is TOML, each key in its table:
+
+```toml
+[desktop]
+size = "1280x800"
+scale = 1.5
+[locale]
+country = 81
+[fonts]
+directories = ["/home/me/fonts"]
+```
+
+`warpine --settings` shows every setting with where it comes from; `warpine --settings set desktop.scale 1.5` and `warpine --settings unset desktop.scale` change the file, which is written whole (comments in it are lost). An unknown key or a value out of bounds is reported with its line, and the whole file is then left out. No program running in Warpine can read or change the file.
+
+- A setting marked *(session)* is fixed by the first program of a session; change it when no Warpine program runs.
+- One marked *for one run only* is refused in the file: a protection switched off there would be forgotten.
+- A country, code page or thread limit in the file wins over `C:\CONFIG.SYS`, so over what System Setup saves.
+
+<!-- settings:begin (generated: WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table) -->
+| Setting | In `settings.toml` | Option | Variable | Takes | Without it |
+|---|---|---|---|---|---|
+| The PM desktop's width and height, in pels (session) | `desktop.size` | `--desktop-size` | `WARPINE_DESKTOP_W`, `WARPINE_DESKTOP_H` | WxH, each side 320 to 8192 | 1024x768 |
+| Host pixels for each pel (session) | `desktop.scale` | `--scale` | `WARPINE_SCALE` | a number from 1 to 4 | the display's |
+| The system font's further enlargement (session) | `desktop.text-scale` | `--text-scale` | `WARPINE_TEXT_SCALE` | a number from 1 to 4 | 1 |
+| How windows reach the screen: by the graphics card, or drawn by Warpine (session) | `desktop.compositor` | `--compositor` | `WARPINE_COMPOSITOR` | layered or software | layered on a display |
+| The desktop's window covers the whole screen (session) | `desktop.fullscreen` | `--fullscreen` | `WARPINE_DESKTOP_FULLSCREEN`: `1`, `0` | on or off | off |
+| PM programs share one desktop; off, each has its own | `desktop.shared` | `--shared-desktop` | `WARPINE_DESKTOP`: `shared`, `local` | on or off | on |
+| A text window's font at a display scale | `text.font` | `--text-font` | `WARPINE_VIO_FONT` | auto, plex or unifont | auto |
+| The host's fonts are offered to PM programs | `fonts.host` | `--host-fonts` | `WARPINE_HOST_FONTS`: `on`, `off` | on or off | on |
+| The directories the host's fonts come from | `fonts.directories` | `--font-directories` | `WARPINE_HOST_FONT_DIRS` | absolute directories | fontconfig's |
+| Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
+| The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
+| The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |
+| Where notifications show: the host's desktop or Warpine's | `notifications.show-on` | `--notifications` | `WARPINE_NOTIFICATIONS` | auto, host or desktop | auto |
+| The memory all programs of a session may use together (session) | `session.memory-max` | `--session-memory-max` | `WARPINE_SESSION_MEMORY_MAX` | an amount of memory as 512M or 8G | 8G |
+| The host tasks all programs of a session may have together (session) | `session.tasks-max` | `--session-tasks-max` | `WARPINE_SESSION_TASKS_MAX` | a whole number from 1 to 4194304 | 8192 |
+| The OS/2 threads all programs of a session may have together (session) | `session.threads` | `--threads` | `WARPINE_THREADS` | a whole number from 64 to 4095 | CONFIG.SYS's THREADS=, else 64 |
+| A session starts its services | `session.services` | `--session-services` | `WARPINE_SERVICES`: `on`, `off` | on or off | on |
+| A WE program's address space past 4 GB | `high-memory.area` | `--high-memory-area` | `WARPINE_HIGH_MEMORY_AREA` | gigabytes as 1G to 512G | 64G |
+| The memory that may lie behind it | `high-memory.frames` | `--high-memory-frames` | `WARPINE_HIGH_MEMORY_FRAMES` | gigabytes as 1G to 48G | 3G |
+| Each process's memory starts at a random place | `protection.aslr` | `--aslr` | `WARPINE_ASLR`: `1`, `0` | on or off | off |
+| A crashed PM program shows what happened | `crash.dialog` | `--crash-dialog` | `WARPINE_CRASH_DIALOG`: `on`, `off` | on or off | on |
+| What is logged: a level, or module=level,... | `log.level` | `--log-level` | `RUST_LOG` | off, error, warn, info, debug or trace, or module=level with commas between | info |
+| Each API call is logged, as text or as JSON | `log.trace` | `--trace` | `WARPINE_TRACE` | off, strace or json | off |
+| Landlock and the system-call filter confine every process | for one run only | `--sandbox` | `WARPINE_SANDBOX`: `on`, `off` | on or off | on |
+| Packages run in namespaces of their own | for one run only | `--namespaces` | `WARPINE_NAMESPACES`: `on`, `off` | on or off | on |
+| Only code runs; off, a program may run its data | for one run only | `--nx` | `WARPINE_NX`: `on`, `off` | on or off | on |
+| A session's memory and tasks are limited | for one run only | `--cgroup` | `WARPINE_CGROUP`: `on`, `off` | on or off | on |
+| Packages that confined programs start get namespaces too | for one run only | `--start-helper` | `WARPINE_PACKAGE_STARTER`: `on`, `off` | on or off | on |
+| A text program uses standard input and output, with no window | for one run only | `--headless` | `WARPINE_HEADLESS`: `1`, unset | on or off | off |
+| A text program opens its window even when its output is a file | for one run only | `--text-window` | `WARPINE_VIO`: `window`, unset | on or off | off |
+| Private: a session of this program's own | for one run only | `--session` | `WARPINE_SESSION` | shared or private | shared |
+| The date and time the session's clock starts at | for one run only | `--clock` | `WARPINE_CLOCK` | YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS | the host's |
+| How much memory past 4 GB a WE program gets | for one run only | `--high-memory` | `WARPINE_HIGH_MEMORY` | all, pool or off | all |
+| The file a desktop server started now writes its log to | for one run only | `--desktop-log` | `WARPINE_DESKTOP_LOG` | a path | none |
+| Another settings file | for one run only | `--settings-file` | `WARPINE_SETTINGS_FILE` | a path | $XDG_CONFIG_HOME/warpine/settings.toml |
+| A debugger may attach there | for one run only | `--gdb` | none | unix:PATH or a port | none |
+| --gdb may name a TCP port, which every local program can reach | for one run only | `--gdb-tcp` | `WARPINE_GDB_TCP`: `1`, unset | on or off | off |
+<!-- settings:end -->
+
 ## Environment Variables
+
+What the settings' variables do in detail, and the variables that are no settings.
 
 ### Warpine-Specific
 

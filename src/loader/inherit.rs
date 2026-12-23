@@ -92,7 +92,8 @@ pub const GUEST_WRITABLE_MARK: char = '+';
 /// not even read, but for the folders marked writable.
 pub const GUEST_HIDDEN_MARK: char = '!';
 /// Set (to `1`) for a package's process without the `sound` grant and
-/// every process it starts, and theirs (ADR-0165 addendum): no sound.
+/// every process it starts, and theirs (ADR-0165 addendum): no sound. `0`
+/// is sound on, as the settings' `sound.enabled` writes it (ADR-0225).
 pub const NO_SOUND_ENV: &str = "WARPINE_NO_SOUND";
 /// This process set `NO_SOUND_ENV` itself (a package's process): its
 /// children get it; one that inherited it passes it on by inheriting.
@@ -655,7 +656,7 @@ pub fn keep_from_sound() {
 /// Whether this process may play no sound: it was kept from it, or its
 /// parent was (`NO_SOUND_ENV`).
 pub fn sound_kept() -> bool {
-    NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some()
+    NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some_and(|v| v != "0")
 }
 
 /// A link to the bus for the child `cmd` starts, when this process is

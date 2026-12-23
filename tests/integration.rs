@@ -1962,6 +1962,36 @@ fn a_package_signals_only_processes_in_its_domain() {
 /// out through the process outside. Where namespaces cannot be made (a
 /// container), the package is refused (ADR-0169 addendum 2026-12-15), and
 /// the rest is skipped.
+/// The settings file's values reach a program as their variables would,
+/// and a variable wins over them (ADR-0225); a bad file is told, once, and
+/// left out.
+#[test]
+fn the_settings_file_s_values_reach_a_program() {
+    const SAMPLE: &str = "samples/nls_test/nls_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let settings = dir.path().join("settings.toml");
+    let run = |text: &str, vars: &[(&str, &str)]| {
+        std::fs::write(&settings, text).unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(sample_path(SAMPLE))
+            .env("XDG_DATA_HOME", dir.path()).envs(PINNED_ENV.iter().copied())
+            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE").env_remove("RUST_LOG")
+            .env("WARPINE_SETTINGS_FILE", &settings).envs(vars.iter().copied())
+            .stdin(Stdio::null()).output().expect("run warpine");
+        (String::from_utf8_lossy(&out.stdout).replace('\r', ""), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    const FILE: &str = "[locale]\ncountry = 49\ncodepage = 850\n[log]\nlevel = \"warn\"\n";
+    let (out, err) = run(FILE, &[]);
+    assert!(out.contains("country=49\n") && out.contains("codepage[0]=850\n"), "{out}\n{err}");
+    assert!(!err.contains(" INFO "), "log.level: {err}");
+    let (out, err) = run(FILE, &[("WARPINE_COUNTRY", "81")]);
+    assert!(out.contains("country=81\n") && out.contains("codepage[0]=850\n"), "{out}\n{err}");
+    // No protection is switched off there: the whole file is left out.
+    let (out, err) = run(&format!("{FILE}[protection]\nsandbox = false\n"), &[("WARPINE_COUNTRY", "81")]);
+    assert!(out.contains("country=81\n"), "a bad file keeps no program from starting: {out}\n{err}");
+    assert_eq!(err.matches("set for one run only, with --sandbox").count(), 1, "{err}");
+}
+
 /// A confined program's children cannot read the settings file: they get
 /// its drives from their parent (they had drive C alone, 2026-12-23).
 #[test]

@@ -145,24 +145,6 @@ pub fn missing_shader_switches(sandbox: Option<&std::ffi::OsStr>, get: &dyn Fn(&
     SHADER_CACHES_OFF.iter().copied().filter(|&(name, _)| !get(name)).collect()
 }
 
-/// Make sure the GPU drivers will find [`SHADER_CACHES_OFF`]: they read
-/// them when they load, and the process environment must not be changed
-/// while threads may read it (`std::env::set_var` is forbidden here), so a
-/// process that lacks them runs itself again with them added. Called first
-/// in `main`, before any thread starts; children inherit them. A failed
-/// `exec` leaves the process as it was (the drivers then try their caches
-/// and are refused).
-pub fn turn_off_shader_caches() {
-    use std::os::unix::process::CommandExt;
-    let missing = missing_shader_switches(std::env::var_os(SANDBOX_ENV).as_deref(), &|n| std::env::var_os(n).is_some());
-    if missing.is_empty() { return; }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let mut args = std::env::args_os();
-    let mut cmd = std::process::Command::new(exe);
-    if let Some(arg0) = args.next() { cmd.arg0(arg0); }
-    let _ = cmd.args(args).envs(missing).exec();
-}
-
 /// A drive's host directory, and whether the drive is read-only.
 pub type Drive = (PathBuf, bool);
 
@@ -213,7 +195,7 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     // A package's grants, as its process set them before it is confined:
     // sound unless kept from it, a display of its own with
     // `WARPINE_DESKTOP=local`.
-    let sound = !crate::loader::inherit::sound_kept() && env(crate::loader::inherit::NO_SOUND_ENV).is_none();
+    let sound = !crate::loader::inherit::sound_kept() && env(crate::loader::inherit::NO_SOUND_ENV).is_none_or(|v| v.as_os_str() == "0");
     let display = env(crate::desktop::client::DESKTOP_ENV).is_some_and(|v| v == Path::new("local"));
     if package {
         p.read_write.extend(PACKAGE_DEVICES.iter().map(PathBuf::from));
@@ -500,6 +482,9 @@ mod tests {
         for d in ["/dev/snd", "/dev/dri", "/dev/shm"] { assert!(!p.read_write.contains(&PathBuf::from(d)), "{d}"); }
         assert!(!p.read.contains(&PathBuf::from("/run")), "not /run");
         assert!(p.read.iter().all(|f| !f.starts_with("/home/u") || f == Path::new("/home/u/x.wap")), "no cookies: {:?}", p.read);
+        // `0`, as the settings write sound on, is no refusal (ADR-0225).
+        let on = |name: &str| if name == crate::loader::inherit::NO_SOUND_ENV { Some(PathBuf::from("0")) } else { base(name) };
+        assert_eq!(policy(&[], None, &on), policy(&[], None, &base));
         // With sound (no `WARPINE_NO_SOUND`): its devices and cookie.
         let p = policy(&[], package, &base);
         assert!(p.read_write.contains(&PathBuf::from("/dev/snd")) && p.read_write.contains(&PathBuf::from("/dev/shm")));

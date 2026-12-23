@@ -31,14 +31,15 @@ pub fn fullscreen() -> bool {
 /// The display's size in pels and its scale: its mode's pixels at the
 /// session's scale (the display's content scale unless `WARPINE_SCALE`
 /// gives one), or `None` without a display.
-fn display_pels() -> Option<((u32, u32), f32)> {
+fn display_pels(env: &dyn Fn(&str) -> Option<String>) -> Option<((u32, u32), f32)> {
     let sdl = sdl3::init().ok()?;
     let video = sdl.video().ok()?;
     let display = video.get_primary_display().ok()?;
     let mode = display.get_mode().ok()?;
     let density = if mode.pixel_density.is_finite() && mode.pixel_density > 0.0 { mode.pixel_density } else { 1.0 };
     let (w, h) = ((mode.w.max(1) as f32 * density) as u32, (mode.h.max(1) as f32 * density) as u32);
-    let dp = crate::gui::scale::SessionScale::from_env(display.get_content_scale().ok()).dp;
+    let dp = crate::gui::scale::SessionScale::choose(display.get_content_scale().ok(),
+        env(crate::gui::scale::SCALE_ENV).as_deref(), None).dp;
     Some((crate::gui::scale::to_pels(w, h, dp), dp))
 }
 
@@ -87,7 +88,11 @@ pub fn run(program: &[String]) -> i32 {
             }
         }
     } else { program.to_vec() };
-    let vars = session_env(display_pels(), &|n| std::env::var(n).ok());
+    // The settings file's scale counts here as the variable does; its
+    // desktop size does not, the display's being the session's.
+    let scale = crate::settings::current().values.get("desktop.scale").map(crate::settings::table::text);
+    let env = |n: &str| std::env::var(n).ok().or_else(|| scale.clone().filter(|_| n == crate::gui::scale::SCALE_ENV));
+    let vars = session_env(display_pels(&env), &env);
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let e = std::process::Command::new(exe).args(&command).envs(vars).exec();
     eprintln!("warpine {LOGIN_SESSION_SWITCH}: {}: {e}", PathBuf::from(&command[0]).display());

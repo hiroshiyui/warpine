@@ -74,6 +74,8 @@ pub const MAX_MANIFEST: usize = 64 * 1024;
 pub const MAX_ID: usize = 64;
 /// A string value's longest length.
 pub const MAX_STRING: usize = 1024;
+/// The longest number, in characters.
+const MAX_NUMBER: usize = 20;
 /// An array's most strings.
 pub const MAX_ARRAY: usize = 256;
 /// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
@@ -130,6 +132,9 @@ fn err<T>(line: usize, message: impl Into<String>) -> Result<T, ManifestError> {
 pub enum Value {
     Str(String),
     Bool(bool),
+    /// A decimal number as written, without sign or exponent (ADR-0225:
+    /// for the settings file; no manifest key takes one).
+    Num(String),
     Array(Vec<String>),
 }
 
@@ -396,6 +401,15 @@ fn is_bare_key(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// `s` as a number of the subset: digits without a needless leading zero,
+/// and a fraction if it has a point.
+pub fn number(s: &str) -> Option<String> {
+    let (whole, fraction) = match s.split_once('.') { Some((w, f)) => (w, Some(f)), None => (s, None) };
+    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+    (s.len() <= MAX_NUMBER && digits(whole) && fraction.is_none_or(digits) && (whole == "0" || !whole.starts_with('0')))
+        .then(|| s.to_string())
+}
+
 /// Only blanks and a comment may follow a value.
 fn end_of_line(rest: &str, line: usize) -> Result<(), ManifestError> {
     let rest = rest.trim_start_matches([' ', '\t']);
@@ -413,10 +427,17 @@ impl Cursor<'_> {
         self.text = self.text.trim_start_matches([' ', '\t']);
     }
 
-    /// A string or a boolean.
+    /// A string, a boolean or a number.
     fn scalar(&mut self) -> Result<Value, ManifestError> {
         if let Some(rest) = self.text.strip_prefix("true") { self.text = rest; return Ok(Value::Bool(true)); }
         if let Some(rest) = self.text.strip_prefix("false") { self.text = rest; return Ok(Value::Bool(false)); }
+        if self.text.starts_with(|c: char| c.is_ascii_digit()) {
+            let end = self.text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(self.text.len());
+            let (digits, rest) = self.text.split_at(end);
+            let Some(n) = number(digits) else { return err(self.line, format!("not a number: {digits}")) };
+            self.text = rest;
+            return Ok(Value::Num(n));
+        }
         Ok(Value::Str(self.string()?))
     }
 
@@ -426,7 +447,7 @@ impl Cursor<'_> {
         let mut chars = self.text.char_indices();
         let quote = match chars.next() {
             Some((_, q @ ('"' | '\''))) => q,
-            _ => return err(n, format!("expected a string, true or false, not {:?}", self.text)),
+            _ => return err(n, format!("expected a string, a number, true or false, not {:?}", self.text)),
         };
         if self.text[1..].starts_with(if quote == '"' { "\"\"" } else { "''" }) {
             return err(n, "multi-line strings are not supported");

@@ -15,6 +15,9 @@ mod manifest;
 #[path = "../../src/settings/file.rs"]
 #[allow(dead_code)]
 mod file;
+#[path = "../../src/settings/table.rs"]
+#[allow(dead_code)]
+mod table;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else { return };
@@ -36,6 +39,10 @@ fuzz_target!(|data: &[u8]| {
                     assert!(!p.read.iter().chain(&p.write).any(|g| file::within(g, &path) || file::within(&path, g)), "a denied place is held");
                 }
             }
+        }
+        // Only what the table keeps, with a value it takes (ADR-0225).
+        for (key, value) in &s.values {
+            assert!(table::by_key(key).is_some_and(|s| s.kept() && s.kind.accepts(value)));
         }
         assert_eq!(file::parse(&file::render(&s)).as_ref(), Ok(&s), "a rendering parses back alike");
     }

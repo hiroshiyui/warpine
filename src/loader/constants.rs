@@ -1811,16 +1811,15 @@ pub const FRAME_CASCADE_STEP: i32 = 24;
 pub const FRAME_CASCADE_SLOTS: i32 = 8;
 
 /// Size of the virtual PM desktop: `WARPINE_DESKTOP_W` / `WARPINE_DESKTOP_H`
-/// when set to a valid number, else the host settings' `[desktop] size`
-/// (ADR-0204), otherwise 1024×768. The renderer's desktop
+/// when set to a valid number (the host settings' `[desktop] size` sets
+/// them, ADR-0225), otherwise 1024×768. The renderer's desktop
 /// surface and the values the guest sees (`SV_CXSCREEN` / `SV_CYSCREEN`,
 /// default window placement) all come from here so they cannot disagree.
 pub fn desktop_size() -> (u32, u32) {
     let var = |name: &str, default: u32| {
         std::env::var(name).ok().and_then(|v| v.parse().ok()).filter(|&v| v > 0).unwrap_or(default)
     };
-    let (w, h) = crate::settings::desktop_size().unwrap_or((DESKTOP_DEFAULT_W, DESKTOP_DEFAULT_H));
-    (var(crate::settings::DESKTOP_W_ENV, w), var(crate::settings::DESKTOP_H_ENV, h))
+    (var(crate::settings::DESKTOP_W_ENV, DESKTOP_DEFAULT_W), var(crate::settings::DESKTOP_H_ENV, DESKTOP_DEFAULT_H))
 }
 
 /// Default bottom-left position (OS/2 desktop coordinates) of the `n`-th
