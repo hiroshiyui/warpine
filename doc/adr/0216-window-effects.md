@@ -125,10 +125,17 @@ Tests: `gui::effects`, `window_effects`, `a_whole_window_from_its_picture_is_the
 **What building it changed:**
 
 - **Decisions 3 and 6, no fade-out message.** An item says only that its frame may be animated (`Item::effect`, `EFFECT_ZOOM`). The server sees for itself that a frame is new, or that no update has it any more, from one composite to the next. So the windows of a program that ends or is killed, which can send nothing, fade out too. The rectangle an item comes from or goes to joins the protocol with stage 3, which needs it.
-- **A closed frame's picture in the server** is the pixmap it showed last. The server's mapping of it stays until the effect ends, although the program dropped it. A program drops it after the update without the frame, not before.
+- **A closed frame's picture in the server** is the pixmap it showed last. The server's mapping of it stays until the effect ends, although the program dropped it. A program drops a pixmap, a closed frame's or a replaced one, after the update without it, not before.
 - **A window back on a new server** (ADR-0224) does not open a second time.
 - **Decision 4's tolerance.** One level per channel does not hold everywhere on SDL's software renderer, which the tests run on: its linear filter has coarse weights. About one value in a thousand is two or three levels off. The tests allow three levels, and more than one for at most one value in two hundred. The place and size are the same. The desktop server's CPU path is pel for pel the in-process one, at whole scales, which the tests compare.
 - **The last frame** is the window without effects on all paths. The first frame of a closing on the texture paths is so at a whole scale; at a fractional one it may be a rounding of the grid off.
+
+**What the review found:**
+
+- A program's pop-up menu that named one of its own frames was drawn in that frame's effect. Its size was not checked, so a hostile program could have the server ask for more memory than there is, and end. A pop-up menu is no frame's now, and a picture is never larger than its pixmap.
+- A resized window's old pixmap was dropped before the update with the new one. The server, drawing every frame period during an effect, could show the desktop without the window for a frame.
+- The server held the pixmaps of frames off the desktop, which no effect needs, after their program's end.
+- Not taken: a program that starts in the slot of one just ended, with the same window handle, takes over that window's closing effect. Only the look of 150 ms is wrong.
 
 **Still open:** stages 3 and 4. No test has compared an actual graphics card's frames with the CPU's.
 

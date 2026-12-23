@@ -35,6 +35,12 @@ struct Shared {
     pix: SharedPixmap,
 }
 
+/// The most pixmaps, and bytes of them, that wait for the update without
+/// them; any more are dropped at once, so that the old and the new pictures
+/// stay within what the server lets a client hold.
+const MAX_LEAVING: usize = 256;
+const MAX_LEAVING_BYTES: u64 = 1 << 30;
+
 /// What a frame's picture holds, to tell what must be redrawn.
 struct FrameLayer {
     pixmap: Shared,
@@ -62,6 +68,9 @@ pub(in crate::gui::sdl_renderer) struct RemoteDesktop {
     frames: HashMap<u32, FrameLayer>,
     overlay: Option<(Shared, u64)>,
     scratch: Vec<u32>,
+    /// Pixmaps no picture is in any more, dropped after the next update:
+    /// until then the server shows them.
+    leaving: Vec<Shared>,
     /// The last update sent, without its damage, so an unchanged state is
     /// not sent again.
     last: Option<Update>,
@@ -74,7 +83,7 @@ impl RemoteDesktop {
         let size = link.size;
         let dp = f64::from(link.scale.dp);
         let generation = link.generation();
-        RemoteDesktop { link, generation, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(),
+        RemoteDesktop { link, generation, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(), leaving: Vec::new(),
                         last: None, clipboard: String::new() }
     }
 
@@ -87,6 +96,7 @@ impl RemoteDesktop {
         self.generation = now;
         self.frames.clear();
         self.overlay = None;
+        self.leaving.clear();
         self.last = None;
         true
     }
@@ -109,8 +119,17 @@ impl RemoteDesktop {
         Some(Shared { id, pix })
     }
 
-    fn drop_pixmap(&self, s: Shared) {
-        self.link.send_to(self.generation, &ClientMsg::DropPixmap { id: s.id }, None);
+    /// Let `s` go once the server was told what is shown without it.
+    fn drop_pixmap(&mut self, s: Shared) {
+        self.leaving.push(s);
+        let bytes: u64 = self.leaving.iter().map(|s| u64::from(s.pix.width()) * u64::from(s.pix.height()) * 4).sum();
+        if self.leaving.len() > MAX_LEAVING || bytes > MAX_LEAVING_BYTES { self.drop_leaving(); }
+    }
+
+    fn drop_leaving(&mut self) {
+        for s in std::mem::take(&mut self.leaving) {
+            self.link.send_to(self.generation, &ClientMsg::DropPixmap { id: s.id }, None);
+        }
     }
 
     /// Bring the pictures up to date with `scene` and tell the server.
@@ -125,7 +144,13 @@ impl RemoteDesktop {
         // Frames no longer shown.
         let shown: Vec<u32> = scene.frames.iter().map(|f| f.placement.hwnd).collect();
         let gone: Vec<u32> = self.frames.keys().copied().filter(|h| !shown.contains(h)).collect();
-        let gone: Vec<FrameLayer> = gone.iter().filter_map(|h| self.frames.remove(h)).collect();
+        for h in gone {
+            if let Some(l) = self.frames.remove(&h) {
+                if let Some((pd, _)) = l.pulldown { self.drop_pixmap(pd); }
+                for (c, _) in l.cascade.into_iter().flatten() { self.drop_pixmap(c); }
+                self.drop_pixmap(l.pixmap);
+            }
+        }
         let overlay = self.update_overlay(scene, &mut damage);
         // Too much damage: whole pictures instead.
         if damage.len() > MAX_DAMAGE {
@@ -139,13 +164,9 @@ impl RemoteDesktop {
             self.link.send_to(self.generation, &ClientMsg::Update(update.clone()), None);
             self.last = Some(Update { damage: Vec::new(), raised: Vec::new(), lowered: Vec::new(), ..update });
         }
-        // Their pixmaps go after the update without them: the server shows
-        // each to its end, and lets it fade out (ADR-0216).
-        for l in gone {
-            if let Some((pd, _)) = l.pulldown { self.drop_pixmap(pd); }
-            for (c, _) in l.cascade.into_iter().flatten() { self.drop_pixmap(c); }
-            self.drop_pixmap(l.pixmap);
-        }
+        // Only now: a composite of the server between a drop and the update
+        // found no picture for the item (review of round fifty-three c).
+        self.drop_leaving();
     }
 
     /// Bring frame `f`'s picture (and its pull-down's) up to date; add its
@@ -490,6 +511,40 @@ mod tests {
             assert_eq!(at(g(2, dp), g(2, dp)), 0x102030, "dp {dp}: the row below, the copy");
             assert_eq!(at(0, 0), 0, "dp {dp}: outside the part untouched");
         }
+    }
+
+    /// A picture replaced or gone is dropped only after the update without
+    /// it, so the server always has the pixmaps of what it shows.
+    #[test]
+    fn a_pixmap_is_dropped_after_the_update_without_it() {
+        use crate::desktop::proto::{ServerMsg, PROTOCOL_VERSION};
+        use crate::gui::damage::Damage;
+        let (client, server) = crate::desktop::transport::Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv().unwrap().unwrap();
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600, frame_ns: 16_666_667,
+                                              scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+            let mut told = Vec::new();
+            while told.len() < 7 {
+                let (p, _) = server.recv().unwrap().unwrap();
+                told.push(match ClientMsg::decode(&p).unwrap() {
+                    ClientMsg::NewPixmap { id, .. } => format!("new {id}"),
+                    ClientMsg::DropPixmap { id } => format!("drop {id}"),
+                    ClientMsg::Update(u) => format!("shows {:?}", u.overlay.map(|o| o.pixmap)),
+                    other => format!("{other:?}"),
+                });
+            }
+            told
+        });
+        let mut r = RemoteDesktop::new(DesktopLink::handshake(client).unwrap());
+        let (pixels, damage, none) = (vec![0u32; 12], Damage::new(800, 600), Default::default());
+        for generation in [Some(1), Some(2), None] {
+            let overlay = generation.map(|generation| super::super::Overlay {
+                rect: Rect::at(0, 0, 4, 3), parts: vec![Rect::at(0, 0, 4, 3)], pixels: &pixels, hires: None, generation, shadow: false });
+            let scene = Scene { frames: vec![], closing: vec![], damage: &damage, chrome_changed: &none, full: false, overlay };
+            r.compose(&scene, Activation::default(), vec![], vec![], 0, 0, 0);
+        }
+        assert_eq!(t.join().unwrap(), ["new 1", "shows Some(1)", "new 2", "shows Some(2)", "drop 1", "shows None", "drop 2"]);
     }
 
     #[test]

@@ -48,7 +48,7 @@ use std::collections::HashMap;
 /// frames of its updates (at most `MAX_ITEMS`) and those reports announce.
 pub const MAX_CLIENT_FRAMES: usize = 1024;
 
-use super::proto::{shadow_grown, Activation, Area, Item, Update, SHADOW_MENU, SHADOW_PARTS, SHADOW_WHOLE};
+use super::proto::{shadow_grown, Activation, Area, Item, Update, EFFECT_NONE, SHADOW_MENU, SHADOW_PARTS, SHADOW_WHOLE};
 
 /// How long after its `Hello` a confined client's first report of an
 /// active frame counts without the user's input (module comment).
@@ -286,7 +286,10 @@ impl DesktopModel {
         let entitled = self.may_take_pointer(c) || (self.active.is_none() && self.input_owner == Some(c));
         let overlay = u.overlay.as_ref().filter(|o| shows(o) && entitled);
         self.overlay = match (self.overlay.take(), overlay) {
-            (_, Some(o)) if owns(o.frame) || o.frame == 0 => Some((c, o.clone())),
+            // No frame's, whatever it says: one that named a frame of the
+            // client was drawn in that frame's effect (review of round
+            // fifty-three c).
+            (_, Some(o)) if owns(o.frame) || o.frame == 0 => Some((c, Item { frame: 0, effect: EFFECT_NONE, ..o.clone() })),
             (Some((oc, _)), _) if oc == c => None,
             (other, _) => other,
         };
@@ -1028,6 +1031,18 @@ mod tests {
         assert_eq!(order(&m).last(), Some(&0), "drawn last");
         m.update(2, &upd(B1, &[], vec![item(B1, 50)]), owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1));
+    }
+
+    #[test]
+    fn an_overlay_is_no_frame_s() {
+        use crate::desktop::proto::EFFECT_ZOOM;
+        let mut m = DesktopModel::new();
+        let mut u = upd(A1, &[], vec![item(A1, 0), item(A1 + 1, 10)]);
+        u.overlay = Some(Item { frame: A1, effect: EFFECT_ZOOM, ..popup(300) });
+        m.update(1, &u, owner(1));
+        let list = m.draw_list();
+        assert_eq!(list.last().map(|(_, it)| (it.pixmap, it.frame, it.effect)), Some((9, 0, EFFECT_NONE)));
+        assert_eq!(list.iter().filter(|(_, it)| it.frame == A1).count(), 1);
     }
 
     #[test]

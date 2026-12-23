@@ -788,19 +788,25 @@ pub(crate) struct Placed<'a> {
 pub(crate) const CLOSED_SLOT: u32 = u32::MAX;
 
 impl Placed<'_> {
+    /// Its first part, within its pixmap: a client may name any other.
+    fn painted(&self) -> Option<Rect> {
+        let (w, h) = pixmap_pels(self.pixmap);
+        self.parts.first().map(|a| Rect::at(a.x, a.y, a.w, a.h).intersect(&Rect::at(0, 0, w, h))).filter(|r| !r.is_empty())
+    }
+
     /// In an effect: where it is, its pose and whether it casts a shadow.
     fn posed(&self) -> Option<PosedTexture> {
-        let (pose, part) = (self.pose?, self.parts.first()?);
-        Some(PosedTexture { frame: Rect::at(part.x, part.y, part.w, part.h).offset(self.x, self.y), pose,
+        let (pose, part) = (self.pose?, self.painted()?);
+        Some(PosedTexture { frame: part.offset(self.x, self.y), pose,
                             shadow: self.shadow == crate::desktop::proto::SHADOW_WHOLE })
     }
 
     /// The picture of its first part at `dp`, as the CPU path draws it
     /// outside an effect: on the desktop's grid, from the pixmap's.
     fn picture(&self, dp: f64) -> Picture {
-        let Some(part) = self.parts.first() else { return Picture { w: 0, h: 0, pixels: Vec::new() } };
-        let r = grid_rect(Rect::at(part.x, part.y, part.w, part.h).offset(self.x, self.y), dp);
-        let (sx, sy) = (i64::from(grid(part.x, dp)), i64::from(grid(part.y, dp)));
+        let Some(part) = self.painted() else { return Picture { w: 0, h: 0, pixels: Vec::new() } };
+        let r = grid_rect(part.offset(self.x, self.y), dp);
+        let (sx, sy) = (i64::from(grid(part.x0, dp)), i64::from(grid(part.y0, dp)));
         let (w, h) = (r.width().max(0) as usize, r.height().max(0) as usize);
         let mut pixels = vec![desktop_bg(); w * h];
         // The two grids may round apart by a pixel.
@@ -1899,7 +1905,8 @@ impl TextureCompositor {
             let Some(t) = self.textures.get_mut(&item.key) else { continue };
             for group in &item.shadows { self.shades.draw(&mut self.canvas, self.creator, group); }
             if let Some(posed) = &item.posed {
-                let part = item.parts.first().copied().unwrap_or(Rect::EMPTY);
+                // As large as its picture: the part within the pixmap.
+                let part = posed.frame.offset(-item.x, -item.y);
                 posed.draw(&mut self.canvas, self.creator, &mut self.shades, &mut t.texture, grid_rect(part, dp));
                 continue;
             }
@@ -2008,11 +2015,12 @@ mod tests {
         let p = of(30, Some(Pose::WHOLE)).picture(1.0);
         assert_eq!((p.w, p.h, p.pixels[0], p.pixels[39 * 50 + 49]), (50, 40, 0, 39 * 0x100 + 49));
         // A part of a pixmap, one reaching past it, and none at all.
-        let (inner, past) = ([Area::new(2, 3, 5, 4)], [Area::new(48, 38, 5, 4)]);
+        let (inner, past) = ([Area::new(2, 3, 5, 4)], [Area::new(48, 38, 1 << 24, 1 << 24)]);
         let p = Placed { parts: &inner, ..of(0, Some(Pose::WHOLE)) }.picture(1.0);
         assert_eq!((p.w, p.h, p.pixels[0]), (5, 4, 3 * 0x100 + 2));
-        let p = Placed { parts: &past, ..of(0, Some(Pose::WHOLE)) }.picture(1.0);
-        assert_eq!((p.pixels.len(), p.pixels[1], p.pixels[2]), (20, 38 * 0x100 + 49, desktop_bg()));
+        let past = Placed { parts: &past, ..of(0, Some(Pose::WHOLE)) };
+        assert_eq!(past.picture(1.0).pixels, [38 * 0x100 + 48, 38 * 0x100 + 49, 39 * 0x100 + 48, 39 * 0x100 + 49], "what the pixmap has");
+        assert_eq!(past.posed().unwrap().frame, Rect::at(48, 68, 2, 2));
         assert!(Placed { parts: &[], ..of(0, Some(Pose::WHOLE)) }.posed().is_none());
     }
 

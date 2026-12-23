@@ -68,11 +68,13 @@ pub struct WindowEffects<P> {
     desktop: (i32, i32),
 }
 
-/// Whether window `w` is of a sane size for a desktop `dw` × `dh` and seen
-/// there.
-fn fits(w: &Window, (dw, dh): (i32, i32)) -> bool {
-    !w.frame.intersect(&Rect::at(0, 0, dw, dh)).is_empty()
-        && w.frame.width() <= dw.saturating_mul(MAX_DESKTOPS) && w.frame.height() <= dh.saturating_mul(MAX_DESKTOPS)
+impl Window {
+    /// Whether it is of a sane size for a desktop `dw` × `dh` and seen
+    /// there: no other is animated.
+    pub fn fits(&self, (dw, dh): (i32, i32)) -> bool {
+        !self.frame.intersect(&Rect::at(0, 0, dw, dh)).is_empty()
+            && self.frame.width() <= dw.saturating_mul(MAX_DESKTOPS) && self.frame.height() <= dh.saturating_mul(MAX_DESKTOPS)
+    }
 }
 
 fn area(r: Rect) -> i64 { i64::from(r.width()) * i64::from(r.height()) }
@@ -109,7 +111,7 @@ impl<P> WindowEffects<P> {
         let now = self.clock.now();
         let mut held: i64 = self.closing.iter().map(|c| area(c.frame)).sum();
         for (i, w) in self.shown.iter().enumerate() {
-            if is_shown(w.hwnd) || !w.animated || !fits(w, self.desktop) || self.closing.len() >= MAX_CLOSING
+            if is_shown(w.hwnd) || !w.animated || !w.fits(self.desktop) || self.closing.len() >= MAX_CLOSING
                 || held + area(w.frame) > most_area(self.desktop) { continue; }
             let Some(picture) = picture(w.hwnd) else { continue };
             held += area(w.frame);
@@ -173,7 +175,7 @@ impl<P> WindowEffects<P> {
                 None => continue,
             };
             // One that cannot be posed is shown whole, from now on.
-            if w.animated && fits(w, desktop) && held + area(w.frame) <= most_area(desktop)
+            if w.animated && w.fits(desktop) && held + area(w.frame) <= most_area(desktop)
                 && let Some(pose) = effect.pose(now) {
                 held += area(w.frame);
                 opening.insert(w.hwnd, effect);

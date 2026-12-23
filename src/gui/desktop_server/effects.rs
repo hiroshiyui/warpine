@@ -34,13 +34,16 @@ pub(super) struct ServerEffects {
 }
 
 /// The frames of draw list `list`, back to front. One that a single whole
-/// pixmap does not show (a menu is open, a part unpainted) is not animated.
-fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>)
+/// pixmap does not show (a menu is open, a part unpainted) is not animated,
+/// nor one off a desktop of size `desktop` or far larger; the pixmap of
+/// such a one is not held.
+fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>, desktop: (i32, i32))
               -> (Vec<Window>, HashMap<u32, Arc<SharedPixmap>>) {
     let (mut windows, mut pixmaps): (Vec<Window>, HashMap<_, _>) = Default::default();
     for (slot, it) in list.iter().filter(|(_, it)| it.frame != 0) {
         if let Some(w) = windows.last_mut().filter(|w| w.hwnd == it.frame) {
             w.animated = false;
+            pixmaps.remove(&it.frame);
             continue;
         }
         let whole = pixmap(*slot, it.pixmap).filter(|p| {
@@ -48,8 +51,12 @@ fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Opti
             it.effect == EFFECT_ZOOM && it.parts == [Area::new(0, 0, w, h)]
         });
         let frame = it.parts.first().map_or(Rect::EMPTY, |a| Rect::at(a.x, a.y, a.w, a.h).offset(it.x, it.y));
-        windows.push(Window { hwnd: it.frame, frame, shadow: it.shadow == SHADOW_WHOLE, animated: whole.is_some() });
-        if let Some(p) = whole { pixmaps.insert(it.frame, p); }
+        let mut w = Window { hwnd: it.frame, frame, shadow: it.shadow == SHADOW_WHOLE, animated: false };
+        if let Some(p) = whole.filter(|_| w.fits(desktop)) {
+            w.animated = true;
+            pixmaps.insert(it.frame, p);
+        }
+        windows.push(w);
     }
     (windows, pixmaps)
 }
@@ -74,7 +81,7 @@ impl ServerEffects {
     /// effects change.
     pub fn update(&mut self, list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Option<Arc<SharedPixmap>>,
                   desktop: (i32, i32)) -> Vec<Rect> {
-        let (windows, pixmaps) = windows_of(list, pixmap);
+        let (windows, pixmaps) = windows_of(list, pixmap, desktop);
         self.order = windows.iter().map(|w| w.hwnd).collect();
         let shown: HashSet<u32> = self.order.iter().copied().collect();
         let before = &self.pixmaps;
@@ -191,7 +198,13 @@ mod tests {
         d.effects.step(CLOSE / 2);
         let (damage, drawn) = d.composite(&[a.clone(), menu.clone()]);
         assert!(matches!(drawn[1], (CLOSED_SLOT, 20, Some(1..255))));
-        assert!(!damage.is_empty());
+        let half = crate::gui::effects::Effect::close(Duration::ZERO, Pose::WHOLE).pose(CLOSE / 2).unwrap();
+        for at in [20, 30] {
+            let place = Rect::at(at, at, 100, 100);
+            for pose in [Pose::WHOLE, half] {
+                assert!(damage.contains(&crate::gui::window_effects::posed_extent(place, &pose, true)), "where it was and is, {at}");
+            }
+        }
         d.effects.step(CLOSE);
         assert_eq!(d.composite(&[a, menu]).1, [(0, 10, None), (0, 40, None)]);
         assert!(pixmap.upgrade().is_none() && top.upgrade().is_none(), "let go");
@@ -228,6 +241,21 @@ mod tests {
         assert_eq!(drawn.len(), 6);
         assert!(drawn.iter().all(|(_, _, pose)| pose.is_none()));
         assert_eq!(d.composite(&[]).1, []);
+    }
+
+    /// The pixmap of a frame never animated is not held for it: one off the
+    /// desktop, far larger than it, or with a menu open (review of round
+    /// fifty-three c: a program's stayed after its end).
+    #[test]
+    fn only_pixmaps_an_effect_may_need_are_held() {
+        let mut d = Desk::new();
+        let away = item(1, 5000);
+        let menu = Item { frame: 2, shadow: SHADOW_MENU, effect: EFFECT_NONE, ..item(3, 15) };
+        d.held.insert(4, Arc::new(SharedPixmap::create(1300, 10).unwrap()));
+        let huge = Item { parts: vec![Area::new(0, 0, 1300, 10)], ..item(4, 0) };
+        d.composite(&[away, item(2, 20), menu, huge, item(5, 30)]);
+        let kept: Vec<u32> = (1..=5).filter(|id| Arc::strong_count(&d.held[id]) > 1).collect();
+        assert_eq!(kept, [5]);
     }
 
     /// A frame the server before this one showed does not open again, but

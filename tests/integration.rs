@@ -6557,6 +6557,10 @@ fn check_effects_against_software(env: &[(&str, &str)], same: fn(&[u8], &[u8], &
         }
         assert!(on[3] == off[3], "at rest, at scale {scale}");
     }
+    // At a fractional scale the paths differ by their grids: seen in the
+    // effects, and nothing of them stays.
+    let (on, off) = (effect_shots(env, "1.5", "on"), effect_shots(env, "1.5", "off"));
+    assert!((0..3).all(|i| on[i] != off[i]) && on[3] == off[3], "at scale 1.5");
 }
 
 /// The layered compositor draws the effects from its textures (ADR-0216,
