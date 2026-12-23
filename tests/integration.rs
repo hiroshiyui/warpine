@@ -4417,6 +4417,39 @@ fn a_killed_service_manager_s_services_are_taken_on() {
     end_session(&run);
 }
 
+/// A program started from outside with a session service's own command line
+/// is that service: the manager it starts does not start another (a login
+/// session starts the Workplace Shell's desktop, which has a service file;
+/// the second of two ends, and the login with it when that is the first).
+#[test]
+fn a_program_that_is_a_session_service_is_not_started_twice() {
+    const SAMPLE: &str = "samples/svc_test/svc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (run, state) = (dir.path().join("run"), dir.path().join("state"));
+    let drive_c = dir.path().join("warpine/drive_c");
+    let services = drive_c.join("WARPINE/SERVICES");
+    for d in [&services, &run, &state] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let program = drive_c.join("SVC.EXE");
+    std::fs::copy(sample_path(SAMPLE), &program).unwrap();
+    for name in ["ONCE", "OTHER"] {
+        std::fs::write(services.join(format!("{name}.SVC")),
+                       format!("[service]\nprogram = 'C:\\SVC.EXE'\narguments = \"{name} 0 3000\"\nstart = \"session\"\n")).unwrap();
+    }
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(&program).args(["ONCE", "0", "3000"])
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION")
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .env("SDL_VIDEODRIVER", "no-such-driver").env_remove("WARPINE_HEADLESS")
+        .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER").stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = std::fs::read_to_string(state.join("warpine/services.log")).unwrap_or_default();
+    end_session(&run);
+    assert!(log.contains("ONCE: not started") && !log.contains("ONCE: started"), "{log}");
+    assert!(log.contains("OTHER: started"), "{log}");
+}
+
 /// A package's services (ADR-0186 decision 5, manifest format 3): a
 /// `.WAP` in C:\WARPINE\APPS declaring a session service brings it; the
 /// session's first program starts the manager, which runs it as the

@@ -2074,12 +2074,15 @@ int main( int argc, char **argv )
     ULONG made, apps, packages, removed;
     const char *on_bus, *shown = "no desktop asked for", *restored = "no session restored", *archived = "no archives";
     BOOL desktop;
+    APIRET rc;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( argc > 2 && stricmp( argv[1], "/RESTORE" ) == 0 ) return( session_set_restore( argv[2] ) );
     desktop = argc > 1 && ( strcmp( argv[1], "/DESKTOP" ) == 0 || strcmp( argv[1], "/desktop" ) == 0 );
-    if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
-                        PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
-        printf( "wpshell: another Workplace Shell serves this session\n" );
+    rc = DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
+                         PIPE_BUFFER, PIPE_BUFFER, 0 );
+    if( rc ) {
+        if( rc == ERROR_PIPE_BUSY ) printf( "wpshell: another Workplace Shell serves this session\n" );
+        else printf( "wpshell: cannot serve %s (error %lu)\n", WPS_PIPE, (unsigned long)rc );
         return( 1 );
     }
     hab = WinInitialize( 0 );

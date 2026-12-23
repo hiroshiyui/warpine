@@ -40,6 +40,9 @@ use crate::bus::types::{decode_type, encode_type, CdrReader, CdrWriter, Type};
 pub const SERVICES_SWITCH: &str = "--services";
 /// Start one service (and what it needs) besides.
 pub const START_SWITCH: &str = "--start";
+/// The service a program started from outside runs as: not started with the
+/// session a second time.
+pub const RUNS_SWITCH: &str = "--runs";
 /// Print a service's state, as the running manager gives it.
 pub const STATUS_SWITCH: &str = "--status";
 /// The manager's bus name, object path and interface.
@@ -79,8 +82,8 @@ pub fn session_started(dir: &Path) -> bool {
 
 /// Start `warpine --services <dir>` for the session, in the session's
 /// environment without a parent's variables; reaped by a thread of ours
-/// while this process lives.
-pub fn spawn_manager(dir: &Path) {
+/// while this process lives. `runs`: the service this process itself is.
+pub fn spawn_manager(dir: &Path, runs: Option<&str>) {
     use std::process::Stdio;
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(session) = crate::loader::npipe::session_of_services_dir(dir) else { return };
@@ -91,6 +94,7 @@ pub fn spawn_manager(dir: &Path) {
     cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
     cmd.arg(SERVICES_SWITCH).arg(dir).env(crate::loader::npipe::PIPE_DIR_ENV, &session)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(name) = runs { cmd.arg(RUNS_SWITCH).arg(name); }
     match cmd.spawn() {
         Ok(mut child) => { let _ = std::thread::Builder::new().name("services-reaper".into()).spawn(move || { let _ = child.wait(); }); }
         Err(e) => log::warn!("[services] the service manager did not start: {e}"),
@@ -167,6 +171,15 @@ pub fn has_session_services(services: &[Service]) -> bool {
     services.iter().any(|s| s.start == Start::Session)
 }
 
+/// The session service that program `path` started with `args` is: its
+/// program and its arguments, letter case aside.
+pub fn service_run_as<'a>(services: &'a [Service], path: &str, args: &[&str]) -> Option<&'a str> {
+    let given = args.iter().flat_map(|a| a.split_whitespace());
+    services.iter().find(|s| s.start == Start::Session && s.package.is_none() && s.program.eq_ignore_ascii_case(path)
+                             && s.arguments.split_whitespace().map(str::to_ascii_uppercase).eq(given.clone().map(str::to_ascii_uppercase)))
+        .map(|s| s.name.as_str())
+}
+
 /// A service's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -220,7 +233,7 @@ enum Event {
 
 /// The manager of services directory `dir` (session directory `session`);
 /// the process's exit code. With `start`, that service too.
-pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
+pub fn run(dir: &Path, session: &Path, start: Option<&str>, runs: Option<&str>) -> i32 {
     // Made (private) when it is not there yet: a program starts the
     // manager without making it.
     if let Err(e) = crate::loader::npipe::ensure_services_dir(session) {
@@ -258,13 +271,15 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
     let mark = dir.join(STARTED_MARK);
     if !mark.exists() {
         let wanted: Vec<usize> = (0..m.units.len()).filter(|&i| m.units[i].svc.start == Start::Session).collect();
-        m.start_with_needs(&wanted);
+        let runs = runs.and_then(|name| m.index(name));
+        if let Some(i) = runs { m.log.line(&format!("{}: not started: a program started from outside is it", m.units[i].svc.name)); }
+        m.start_with_needs(&wanted, runs);
         let _ = std::fs::write(&mark, b"");
     }
     if let Some(name) = start {
         let name = name.to_ascii_uppercase();
         match m.index(&name) {
-            Some(i) => { m.start_with_needs(&[i]); }
+            Some(i) => { m.start_with_needs(&[i], None); }
             None => m.log.line(&format!("{name}: no such service")),
         }
     }
@@ -395,13 +410,14 @@ impl Manager {
         }
     }
 
-    /// Start the services `wanted` and those they need, in order.
-    fn start_with_needs(&mut self, wanted: &[usize]) -> bool {
+    /// Start the services `wanted` and those they need, in order, `but` one
+    /// that runs outside the manager.
+    fn start_with_needs(&mut self, wanted: &[usize], but: Option<usize>) -> bool {
         let all: Vec<Service> = self.units.iter().map(|u| u.svc.clone()).collect();
         match plan::start_order(&all, wanted) {
             Ok(order) => {
                 for i in order {
-                    if self.units[i].state != State::Running { self.start(i); }
+                    if but != Some(i) && self.units[i].state != State::Running { self.start(i); }
                 }
                 true
             }
@@ -531,7 +547,7 @@ impl Manager {
                 let Some(i) = self.index(&name) else { return unknown(&name) };
                 match d.member.as_str() {
                     "Start" => {
-                        let ok = self.units[i].state == State::Running || self.start_with_needs(&[i]);
+                        let ok = self.units[i].state == State::Running || self.start_with_needs(&[i], None);
                         reply(bool_value(ok && self.units[i].state == State::Running));
                     }
                     "Stop" => {
@@ -801,6 +817,22 @@ mod tests {
         m.restart_due();
         assert_eq!(states(&m)["FLAKY"], "failed");
         drop(rx);
+    }
+
+    /// A program with a session service's own command line is that service;
+    /// one with other arguments (`WPSHELL /Q`), or a service nothing starts
+    /// with the session, is not.
+    #[test]
+    fn a_program_from_outside_can_be_a_session_service() {
+        let shell = svc::parse("WPSHELL", include_str!("../../apps/wpshell/WPSHELL.SVC")).unwrap();
+        let demand = svc::parse("OTHER", "[service]\nprogram = 'C:\\F.EXE'\n").unwrap();
+        let all = [demand, shell];
+        let path = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
+        assert_eq!(service_run_as(&all, path, &["/DESKTOP"]), Some("WPSHELL"));
+        assert_eq!(service_run_as(&all, &path.to_lowercase(), &["/desktop"]), Some("WPSHELL"));
+        assert_eq!(service_run_as(&all, path, &[]), None);
+        assert_eq!(service_run_as(&all, path, &["/Q"]), None);
+        assert_eq!(service_run_as(&all, "C:\\F.EXE", &[]), None);
     }
 
     /// What a manager that died left is taken on (ADR-0223): a service that

@@ -422,7 +422,7 @@ fn main() {
         std::process::exit(package_starter::run_helper(std::path::Path::new(dir)));
     }
 
-    // `warpine --services <services dir> [--start NAME]`: the session's
+    // `warpine --services <services dir> [--start NAME | --runs NAME]`: the session's
     // service manager (ADR-0186), or a request to the one that runs.
     // Unconfined, as the launcher: what it starts confines itself.
     if args[1] == services::manager::SERVICES_SWITCH {
@@ -437,16 +437,17 @@ fn main() {
         if let (Some(flag), Some(name)) = (args.get(3), args.get(4)) && flag == services::manager::STATUS_SWITCH {
             std::process::exit(services::manager::print_status(&dir, name));
         }
-        let start = match (args.get(3), args.get(4)) {
-            (Some(flag), Some(name)) if flag == services::manager::START_SWITCH => Some(name.as_str()),
-            (None, _) => None,
+        let (start, runs) = match (args.get(3), args.get(4)) {
+            (Some(flag), Some(name)) if flag == services::manager::START_SWITCH => (Some(name.as_str()), None),
+            (Some(flag), Some(name)) if flag == services::manager::RUNS_SWITCH => (None, Some(name.as_str())),
+            (None, _) => (None, None),
             _ => {
                 eprintln!("usage: warpine {} DIR [{} NAME | {} NAME]", services::manager::SERVICES_SWITCH,
                           services::manager::START_SWITCH, services::manager::STATUS_SWITCH);
                 std::process::exit(1);
             }
         };
-        std::process::exit(services::manager::run(&dir, &session, start));
+        std::process::exit(services::manager::run(&dir, &session, start, runs));
     }
 
     // One notification on the host's desktop (ADR-0171), confined as the
@@ -617,12 +618,14 @@ fn main() {
             if text_screen::on_streams() {
                 let mut loader = loader::Loader::new();
                 join_thread_session(&loader);
+                start_session_services(&loader, None);
                 confine(&loader, None);
                 let args: Vec<&str> = host_args.iter().map(|s| s.as_str()).collect();
                 loader.run_builtin_cmd_main(&args);
             } else {
                 let loader = Arc::new(loader::Loader::new());
                 join_thread_session(&loader);
+                start_session_services(&loader, None);
                 confine(&loader, None);
                 let shared = loader.get_shared();
                 *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
@@ -711,15 +714,15 @@ fn program_permissions(file_path: &str) -> Option<wap::manifest::ProgramPermissi
 /// (`guest_read_only`), its sound and network as granted. It keeps the
 /// user's profile and has no data folder; it runs in no namespaces, so
 /// `loopback` narrows to no network.
-fn confine_program(loader: &loader::Loader, file_path: &str, permissions: Option<&wap::manifest::ProgramPermissions>) {
+fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], permissions: Option<&wap::manifest::ProgramPermissions>) {
     let program = std::path::Path::new(file_path);
+    start_session_services(loader, Some((program, args)));
     let Some(file) = permissions else { return confine(loader, Some(sandbox::Program::Exe(program))) };
     let fail = |message: String| -> ! {
         eprintln!("warpine: {file_path}: {message}");
         loader.shared.leave_thread_session();
         std::process::exit(1);
     };
-    start_session_services(loader);
     hold_package_starter(loader);
     let mut granted = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
@@ -772,7 +775,6 @@ fn nx_for(format: &ExeFormat) -> bool {
 /// session, the system's files and `program`'s directory, before any guest
 /// code runs.
 fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
-    start_session_services(loader);
     hold_package_starter(loader);
     let mut granted: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
@@ -847,8 +849,12 @@ fn hold_package_starter(loader: &loader::Loader) {
 /// Warpine (no parent's, no package's) starts the service manager, before
 /// it confines itself, when the session has services to start with it
 /// and none were started yet, or when the manager died with services to
-/// look after (ADR-0223) (`WARPINE_SERVICES=off`: never).
-fn start_session_services(loader: &loader::Loader) {
+/// look after (ADR-0223) (`WARPINE_SERVICES=off`: never). A `program` with
+/// a session service's own command line is that service: the manager does
+/// not start it a second time (the Workplace Shell's desktop, which a login
+/// session starts itself: one of two would find the other serving and end,
+/// and the login with it).
+fn start_session_services(loader: &loader::Loader, program: Option<(&std::path::Path, &[&str])>) {
     use services::manager;
     if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() { return; }
     if std::env::var_os(manager::SERVICES_ENV).is_some_and(|v| v == "off") { return; }
@@ -856,13 +862,15 @@ fn start_session_services(loader: &loader::Loader) {
     // manager starts (it makes the directory itself).
     let Some(session) = loader.shared.npipes.lock_or_recover().dir.path().cloned() else { return };
     let dir = loader::npipe::services_dir(&session);
-    if services::record::left_behind(&dir) { manager::spawn_manager(&dir); return; }
+    if services::record::left_behind(&dir) { manager::spawn_manager(&dir, None); return; }
     if manager::session_started(&dir) { return; }
-    let wanted = {
+    let (services, path) = {
         let mut dm = loader.shared.drive_mgr.lock_or_recover();
-        manager::has_session_services(&manager::load_services(&mut dm, &mut |m| log::warn!("[services] {m}")))
+        (manager::load_services(&mut dm, &mut |m| log::warn!("[services] {m}")),
+         program.and_then(|(p, _)| dm.host_to_os2_path(p)))
     };
-    if wanted { manager::spawn_manager(&dir); }
+    let runs = path.zip(program).and_then(|(path, (_, args))| manager::service_run_as(&services, &path, args));
+    if manager::has_session_services(&services) { manager::spawn_manager(&dir, runs); }
 }
 
 /// The session's directory and its services directory (ADR-0163, ADR-0167
@@ -1135,7 +1143,7 @@ fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args:
     // The debugger's socket before the process confines itself: a Unix
     // socket's file is made where Landlock would not allow it.
     let gdb = gdb_port.as_ref().and_then(bind_gdb);
-    confine_program(&loader, file_path, permissions);
+    confine_program(&loader, file_path, args, permissions);
     // Set first: the DLLs the program imports are looked for beside it.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb, args);
