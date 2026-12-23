@@ -203,6 +203,14 @@ ULONG wrp_wps_details_size( SOMClass *cls );
 #define WRP_WPS_PDF_QUEUE "PDF"
 void      wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop );
 BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title );
+/* The next printed line of `text` (`len` bytes, codepage `cp`), of at most
+ * `cols` columns: its bytes into `line` (512 of room), their number into
+ * *n, what ended it into *end; the bytes of the text it took. */
+#define WRP_WPS_LINE_LAST    0   /* the text's end */
+#define WRP_WPS_LINE_END     1   /* a new line */
+#define WRP_WPS_LINE_WRAPPED 2   /* the page's width */
+#define WRP_WPS_LINE_PAGE    3   /* a form feed */
+ULONG     wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char *line, LONG *n, ULONG *end );
 BOOL      wrp_wps_print_metafile( PPRINTDEST pd, const char *path, const char *title );
 
 /* The session's desktop folder's path; making a system folder (the

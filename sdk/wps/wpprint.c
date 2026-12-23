@@ -10,8 +10,8 @@
  *
  * The file's lines are drawn in the presentation space's default font,
  * MARGIN pels from each edge of the page, a tab moving to the next column
- * of TAB_WIDTH, a line longer than the page wrapped, a form feed starting
- * a new page; the document is named after the object's title. Without a
+ * of TAB_WIDTH, a line longer than the page wrapped between two
+ * characters, a form feed starting a new page; the document is named after the object's title. Without a
  * printer named by the program, the menu's Print uses Warpine's PDF
  * printer (queue "PDF", ADR-0202), whose jobs become PDF files in
  * C:\SPOOL. The layout is Warpine's own (unverified).
@@ -32,9 +32,13 @@
 /* Pels between the text and each edge of the page: half an inch at the
  * PDF printer's 96 dpi. */
 #define MARGIN     48
-/* A tab's columns, and the most characters a printed line holds. */
+/* A tab's columns, and the most columns a printed line holds: at most two
+ * bytes each, the 512 one GpiCharStringAt draws. */
 #define TAB_WIDTH  8
-#define LINE_MAX   512
+#define LINE_COLS  256
+#define LINE_MAX   ( 2 * LINE_COLS )
+/* The UTF-8 codepage (ADR-0184). */
+#define CP_UTF8    1208
 /* A font's sizes when it gives none. */
 #define LINE_PELS  16
 #define CHAR_PELS  8
@@ -105,16 +109,78 @@ static void put_line( struct page *p, const char *s, LONG n )
     if( ++p->row >= p->rows ) p->next_frame = TRUE;
 }
 
+/* The bytes of the character at `s`, of which `left` (1 or more) are the
+ * text's, and the columns it takes: a double-byte character two, as one of
+ * three or four bytes in UTF-8 (Warpine's own: a narrow one among those
+ * leaves a line shorter than it might be). `lead`: the codepage's
+ * lead-byte ranges, ended by two zeros. A character cut short is a byte. */
+static ULONG character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns )
+{
+    UCHAR b = (UCHAR)s[0];
+    ULONG n = 1, i;
+    *columns = 1;
+    if( cp == CP_UTF8 ) {
+        n = b >= 0xF0 && b < 0xF8 ? 4 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xC0 && b < 0xE0 ? 2 : 1;
+        if( n > left ) return( 1 );
+        for( i = 1; i < n; i++ ) if( ( (UCHAR)s[i] & 0xC0 ) != 0x80 ) return( 1 );
+        if( n > 2 ) *columns = 2;
+        return( n );
+    }
+    for( i = 0; lead[i] || lead[i + 1]; i += 2 ) {
+        if( b < lead[i] || b > lead[i + 1] ) continue;
+        /* No trail byte is a control character. */
+        if( left < 2 || (UCHAR)s[1] < ' ' ) break;
+        *columns = 2;
+        return( 2 );
+    }
+    return( 1 );
+}
+
+ULONG wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char *line, LONG *n, ULONG *end )
+{
+    COUNTRYCODE country = { 0, 0 };
+    UCHAR       lead[14];
+    ULONG       i = 0, k;
+    LONG        col = 0, w;
+    country.codepage = cp;
+    memset( lead, 0, sizeof( lead ) );
+    if( cp != CP_UTF8 && DosQueryDBCSEnv( sizeof( lead ) - 2, &country, (PCHAR)lead ) != NO_ERROR ) memset( lead, 0, sizeof( lead ) );
+    if( cols > LINE_COLS ) cols = LINE_COLS;
+    if( cols < 2 ) cols = 2;
+    *n = 0;
+    *end = WRP_WPS_LINE_LAST;
+    while( i < len ) {
+        char c = text[i];
+        if( c == '\r' ) { i++; continue; }
+        if( c == '\n' || c == '\f' ) {
+            *end = c == '\n' ? WRP_WPS_LINE_END : WRP_WPS_LINE_PAGE;
+            return( i + 1 );
+        }
+        k = character( text + i, len - i, cp, lead, &w );
+        /* A line wider than the page goes on in the next. */
+        if( col + w > cols ) { *end = WRP_WPS_LINE_WRAPPED; return( i ); }
+        if( c == '\t' ) {
+            do { line[( *n )++] = ' '; col++; } while( col % TAB_WIDTH && col < cols );
+        } else {
+            memcpy( line + *n, text + i, k );
+            *n += (LONG)k;
+            col += w;
+        }
+        i += k;
+    }
+    return( i );
+}
+
 BOOL wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title )
 {
     HAB         hab = WinQueryAnchorBlock( HWND_DESKTOP );
     SIZEL       sizl = { 0, 0 };
-    LONG        caps[2], cw, cols, out = 0, n = 0;
+    LONG        caps[2], cw, cols, out = 0, n;
     FONTMETRICS fm;
     struct page p;
     char        line[LINE_MAX];
     char       *text;
-    ULONG       len = 0, i;
+    ULONG       len = 0, i, cp, end;
     BOOL        ok;
     if( !pd || !path || pd->cb < sizeof( PRINTDEST ) || !printer_type( pd->lType )
         || !( text = read_file( path, &len ) ) ) return( FALSE );
@@ -132,33 +198,18 @@ BOOL wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title )
     p.line = fm.lMaxBaselineExt > 0 ? fm.lMaxBaselineExt : LINE_PELS;
     cw = fm.lAveCharWidth > 0 ? fm.lAveCharWidth : CHAR_PELS;
     cols = ( caps[0] - 2 * MARGIN ) / cw;
-    if( cols < 1 ) cols = 1;
-    if( cols > LINE_MAX ) cols = LINE_MAX;
+    cp = GpiQueryCp( p.hps );
     p.rows = ( caps[1] - 2 * MARGIN ) / p.line;
     if( p.rows < 1 ) p.rows = 1;
     p.top = caps[1] - MARGIN - ( fm.lMaxAscender > 0 ? fm.lMaxAscender : p.line );
     ok = DevEscape( p.hdc, DEVESC_STARTDOC, (LONG)strlen( title ? title : "" ), (PBYTE)( title ? title : "" ), NULL, NULL )
          == DEV_OK;
-    for( i = 0; ok && i < len; i++ ) {
-        char c = text[i];
-        if( c == '\r' ) continue;
-        if( c == '\n' ) { put_line( &p, line, n ); n = 0; continue; }
-        if( c == '\f' ) {
-            if( n ) put_line( &p, line, n );
-            n = 0;
-            p.next_frame = TRUE;
-            continue;
-        }
-        if( c == '\t' ) {
-            do line[n++] = ' ';
-            while( n % TAB_WIDTH && n < cols );
-        } else {
-            line[n++] = c;
-        }
-        /* A line wider than the page goes on in the next. */
-        if( n >= cols ) { put_line( &p, line, n ); n = 0; }
+    for( i = 0; ok && i < len; ) {
+        i += wrp_wps_print_line( text + i, len - i, cp, cols, line, &n, &end );
+        /* A page's end, or the text's, ends a line only when it has some. */
+        if( n || end == WRP_WPS_LINE_END || end == WRP_WPS_LINE_WRAPPED ) put_line( &p, line, n );
+        if( end == WRP_WPS_LINE_PAGE ) p.next_frame = TRUE;
     }
-    if( ok && n ) put_line( &p, line, n );
     if( ok ) ok = DevEscape( p.hdc, DEVESC_ENDDOC, 0, NULL, &out, NULL ) == DEV_OK;
     GpiAssociate( p.hps, NULLHANDLE );
     GpiDestroyPS( p.hps );

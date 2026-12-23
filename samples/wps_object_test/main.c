@@ -3242,6 +3242,41 @@ static void metafile_print_checks( PRINTDEST *pd )
     _wpDelete( other, 0 );
 }
 
+/* libwps's next printed line (its wpsint.h). */
+ULONG wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char *line, LONG *n, ULONG *end );
+
+/* Whether `text` in codepage `cp` prints as `want`, the lines of `cols`
+ * columns ended by '|', a page by '^'. */
+static BOOL prints_as( const char *text, ULONG cp, LONG cols, const char *want )
+{
+    char   got[256], line[512];
+    ULONG  len = (ULONG)strlen( text ), i = 0, end = 0, at = 0;
+    LONG   n;
+    while( i < len && at < 128 ) {
+        i += wrp_wps_print_line( text + i, len - i, cp, cols, line, &n, &end );
+        memcpy( got + at, line, n );
+        at += (ULONG)n;
+        got[at++] = end == 3 ? '^' : '|';
+    }
+    got[at] = '\0';
+    return( strcmp( got, want ) == 0 );
+}
+
+static void print_line_checks( void )
+{
+    /* Two letters of codepage 932, the second's trail byte a backslash's. */
+    check( "print: a line ends between double-byte characters",
+           prints_as( "\x83\x41\x83\x5C\x83\x41", 932, 5, "\x83\x41\x83\x5C|\x83\x41|" )
+           && prints_as( "a\x83\x41\x83\x5C", 932, 4, "a\x83\x41|\x83\x5C|" ) );
+    check( "print: ... and between UTF-8's",
+           prints_as( "\xE3\x82\xA2\xE3\x82\xBD\xC3\xA9x", 1208, 5, "\xE3\x82\xA2\xE3\x82\xBD\xC3\xA9|x|" ) );
+    check( "print: a character cut short is a byte, the line's end kept",
+           prints_as( "a\x83\nb", 932, 5, "a\x83|b|" ) && prints_as( "\xE3\x82", 1208, 5, "\xE3\x82|" )
+           && prints_as( "\x83\x41", 437, 1, "\x83\x41|" ) );
+    check( "print: tabs, pages, and a line as wide as the page",
+           prints_as( "a\tb\fc", 437, 20, "a       b^c|" ) && prints_as( "abcd\nef", 437, 4, "abcd|ef|" ) );
+}
+
 /* The pop-up menu's Print (round nine S4): a plain text file printed on
  * the PDF printer, a form feed starting its second page. */
 static void print_checks( void )
@@ -3259,6 +3294,7 @@ static void print_checks( void )
     pd.pszToken = "*";
     pd.lCount = 2;
     pd.pdopData = (PDEVOPENDATA)&dop;
+    print_line_checks();
     make_file( "PRINTME.TXT", "The first page\r\n\tindented\r\n\fThe second page\r\n" );
     make_file( "PRINTME.CBL", "x" );
     text = _wpclsQueryObjectFromPath( _WPFileSystem, "PRINTME.TXT" );
