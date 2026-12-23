@@ -69,3 +69,53 @@ interface Card : WPAbstract
     };
 #endif
 };
+
+interface M_Slip;
+
+// A child of Note with a details column of its own (round fifty-two).
+interface Slip : Note
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        functionprefix = slip_;
+        metaclass = M_Slip;
+    };
+#endif
+};
+
+interface M_Slip : M_Note
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        functionprefix = slipM_;
+        wpclsQueryDetailsInfo: override;
+    };
+#endif
+};
+
+interface M_Strip;
+
+// A child of Note with a details column of its own (round fifty-two).
+interface Strip : Note
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        functionprefix = strip_;
+        metaclass = M_Strip;
+    };
+#endif
+};
+
+interface M_Strip : M_Note
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        functionprefix = stripM_;
+        wpclsQueryDetailsInfo: override;
+    };
+#endif
+};

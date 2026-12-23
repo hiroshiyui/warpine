@@ -1128,12 +1128,10 @@ static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 /* The details columns: those of the folder's details class (its files',
  * WPFileSystem) and its parents (wpclsQueryDetailsInfo), copied into
  * copies and linked among themselves. libwps's own columns are each
- * thread's (round nine S2, wpsint.h's WrpThreadFields), so no other
- * thread relinks the chain this one walks, and no lock is held across a
- * program class's wpclsQueryDetailsInfo; a program's class that links its
- * own static columns, as IBM's sample does, shares them between threads
- * as its own code chooses (round eight R6 held a lock across the query,
- * which a class waiting on another thread's query deadlocked). Each
+ * thread's (round nine S2, wpsint.h's WrpThreadFields); a program's
+ * classes link static columns of their own, as IBM's sample does, so the
+ * classes are asked, and their columns copied, under
+ * wrp_wps_lock_details. Each
  * class's fields are placed after its parents' data in the records' details
  * data (after WRP_WPS_DETAILS_OFFSET), each column's offset there into
  * offsets. Their number, at most max (0: none, more data than a record
@@ -1156,6 +1154,7 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets
     SOMClass       *chain[MAX_CLASS_DEPTH], *c;
     ULONG           counts[MAX_CLASS_DEPTH], sizes[MAX_CLASS_DEPTH], total = 0, n, k;
     int             depth = 0, i;
+    BOOL            locked;
     if( max > MAX_DETAILS ) max = MAX_DETAILS;
     /* The classes from the details class up to WPObject; then, from
      * WPObject down, how many columns and bytes each brings the total to. */
@@ -1164,11 +1163,13 @@ static ULONG class_fields( SOMClass *cls, PCLASSFIELDINFO copies, PULONG offsets
         if( c == _WPObject ) break;
     }
     if( !depth || chain[depth - 1] != _WPObject ) return( 0 );
+    locked = wrp_wps_lock_details();
     for( i = depth - 1; i >= 0; i-- ) {
         sizes[i] = 0;
         counts[i] = _wpclsQueryDetailsInfo( (M_WPObject *)chain[i], NULL, &sizes[i] );
     }
     n = copy_fields( cls, copies, max, &total );
+    wrp_wps_unlock_details( locked );
     if( !n || total > WRP_WPS_DETAILS_MAX ) return( 0 );
     for( k = 0; k < n; k++ ) {
         /* The class this column is of: the first (from WPObject) whose
@@ -1381,10 +1382,9 @@ static int compare_typed( ULONG type, PBYTE x, PBYTE y )
  * WPObject's part in its records (wpobject.c's fill_details). */
 static BOOL object_details( WPObject *obj, PBYTE details )
 {
-    ULONG size = 0, cb = 0;
+    ULONG size = wrp_wps_details_size( _somGetClass( obj ) ), cb = 0;
     PVOID at = details;
     memset( details, 0, WRP_WPS_DETAILS_MAX );
-    _wpclsQueryDetailsInfo( (M_WPObject *)_somGetClass( obj ), NULL, &size );
     if( size > WRP_WPS_DETAILS_MAX ) return( FALSE );
     _wpQueryDetailsData( obj, &at, &cb );
     return( TRUE );
@@ -2637,7 +2637,7 @@ static BOOL meets_criteria( WPFolder *folder, WPObject *obj, const char *text )
     int       n = t ? parse_criteria( t, text, c, CRITERIA_MAX ) : 0, i;
     BOOL      result;
     if( n <= 0 ) return( TRUE );
-    _wpclsQueryDetailsInfo( _WPObject, NULL, &object_size );
+    object_size = wrp_wps_details_size( (SOMClass *)_WPObject );
     if( !object_details( obj, details ) ) return( FALSE );
     result = meets( t, obj, &c[0], details, object_size );
     for( i = 1; i < n; i++ ) {

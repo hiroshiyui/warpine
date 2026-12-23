@@ -228,6 +228,43 @@ SOM_Scope ULONG SOMLINK noteM_wpclsQueryDetailsInfo( M_Note *somSelf, PCLASSFIEL
     return( n + 1 );
 }
 
+/* Two children of Note, each with a static column linked behind Note's
+ * static one, as the Workplace Shell Programming Reference's sample class
+ * links its own: a thread asking for the one relinks what the other's
+ * is reading, which the sleep makes sure of. */
+static ULONG own_column( PCLASSFIELDINFO own, PSZ title, ULONG n, PCLASSFIELDINFO *chain, PULONG size )
+{
+    PCLASSFIELDINFO f;
+    int             hops = 0;
+    memset( own, 0, sizeof( *own ) );
+    own->cb = sizeof( *own );
+    own->flData = CFA_STRING;
+    own->flTitle = CFA_LEFT;
+    own->pTitleData = title;
+    own->ulLenFieldData = sizeof( PSZ );
+    if( chain && *chain ) {
+        for( f = *chain; f->pNextFieldInfo && hops < 64; f = f->pNextFieldInfo ) hops++;
+        f->pNextFieldInfo = own;
+        DosSleep( 1 );
+    }
+    if( size ) *size += sizeof( PSZ );
+    return( n + 1 );
+}
+
+static CLASSFIELDINFO slip_field, strip_field;
+
+SOM_Scope ULONG SOMLINK slipM_wpclsQueryDetailsInfo( M_Slip *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
+{
+    ULONG n = M_Slip_parent_M_Note_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
+    return( own_column( &slip_field, "Slip", n, ppClassFieldInfo, pSize ) );
+}
+
+SOM_Scope ULONG SOMLINK stripM_wpclsQueryDetailsInfo( M_Strip *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
+{
+    ULONG n = M_Strip_parent_M_Note_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
+    return( own_column( &strip_field, "Strip", n, ppClassFieldInfo, pSize ) );
+}
+
 SOM_Scope BOOL SOMLINK note_wpQueryDetailsData( Note *somSelf, PVOID *ppDetailsData, PULONG pcp )
 {
     NoteData *somThis = NoteGetData( somSelf );

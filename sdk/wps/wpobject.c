@@ -2687,6 +2687,43 @@ WrpThreadFields *wrp_wps_thread_fields( void )
     return( (WrpThreadFields *)*fields_slot );
 }
 
+/* The longest wait for another thread's question (Warpine's own). */
+#define DETAILS_WAIT_MS 500
+
+static HMTX          details_mutex;
+static volatile BOOL details_overdue;   /* its holder was given up on */
+
+BOOL wrp_wps_lock_details( void )
+{
+    if( !details_mutex ) {
+        HMTX made = NULLHANDLE;
+        if( DosCreateMutexSem( NULL, &made, 0, FALSE ) != NO_ERROR ) return( FALSE );
+        DosEnterCritSec();
+        if( !details_mutex ) { details_mutex = made; made = NULLHANDLE; }
+        DosExitCritSec();
+        if( made ) DosCloseMutexSem( made );
+    }
+    if( DosRequestMutexSem( details_mutex, details_overdue ? SEM_IMMEDIATE_RETURN : DETAILS_WAIT_MS ) == NO_ERROR ) return( TRUE );
+    details_overdue = TRUE;
+    return( FALSE );
+}
+
+void wrp_wps_unlock_details( BOOL locked )
+{
+    if( !locked ) return;
+    details_overdue = FALSE;
+    DosReleaseMutexSem( details_mutex );
+}
+
+ULONG wrp_wps_details_size( SOMClass *cls )
+{
+    ULONG size = 0;
+    BOOL  locked = wrp_wps_lock_details();
+    _wpclsQueryDetailsInfo( (M_WPObject *)cls, NULL, &size );
+    wrp_wps_unlock_details( locked );
+    return( size );
+}
+
 /* `first` .. `last` (a class's own columns) appended to the chain at
  * *chain, ending it there. */
 void wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last )
@@ -2753,15 +2790,14 @@ SOM_Scope BOOL SOMLINK wpobj_wpQueryDetailsData( WPObject *somSelf, PVOID *ppDet
 static void fill_details( WPObject *obj, PMINIRECORDCORE rec, HWND cnr )
 {
     PBYTE     base = (PBYTE)rec + WRP_WPS_DETAILS_OFFSET;
-    ULONG     size = 0, cb = 0, own = 0;
+    ULONG     size = wrp_wps_details_size( _somGetClass( obj ) ), cb = 0, own;
     PVOID     at = base;
     SOMClass *shown = wrp_wps_details_class_of( cnr );
-    _wpclsQueryDetailsInfo( (M_WPObject *)_somGetClass( obj ), NULL, &size );
     memset( base, 0, WRP_WPS_DETAILS_MAX );
     if( size > WRP_WPS_DETAILS_MAX ) return;
     _wpQueryDetailsData( obj, &at, &cb );
     if( shown && !_somIsA( obj, shown ) ) {
-        _wpclsQueryDetailsInfo( _WPObject, NULL, &own );
+        own = wrp_wps_details_size( (SOMClass *)_WPObject );
         if( own < WRP_WPS_DETAILS_MAX ) memset( base + own, 0, WRP_WPS_DETAILS_MAX - own );
     }
 }

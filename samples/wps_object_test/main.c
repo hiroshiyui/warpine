@@ -1193,6 +1193,15 @@ static void threads_checks( void )
  * checked libwps the lists are checked as they change. */
 static WPFolder *details_folder[2];
 static volatile LONG details_bad, details_opened;
+/* The title each folder's last column has, and the number of columns. */
+static const char *details_last[2] = { "Attributes", "Attributes" };
+static ULONG details_count = 9;
+
+static BOOL last_column_is( HWND cnr, const char *title )
+{
+    PFIELDINFO f = (PFIELDINFO)WinSendMsg( cnr, CM_QUERYDETAILFIELDINFO, 0, MPFROMSHORT( CMA_LAST ) );
+    return( f && f != (PFIELDINFO)-1 && f->pTitleData && strcmp( (const char *)f->pTitleData, title ) == 0 );
+}
 
 static void APIENTRY details_opener( ULONG_PTR which )
 {
@@ -1200,14 +1209,16 @@ static void APIENTRY details_opener( ULONG_PTR which )
     for( i = 0; i < 10; i++ ) {
         HWND    view = _wpViewObject( details_folder[which], NULLHANDLE, OPEN_DETAILS, 0 );
         CNRINFO ci;
+        BOOL    last = FALSE;
         memset( &ci, 0, sizeof( ci ) );
         if( view ) {
-            WinSendMsg( WinQueryWindow( WinWindowFromID( view, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
-                        MPFROMSHORT( sizeof( ci ) ) );
+            HWND cnr = WinQueryWindow( WinWindowFromID( view, FID_CLIENT ), QW_TOP );
+            WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMSHORT( sizeof( ci ) ) );
+            last = last_column_is( cnr, details_last[which] );
         }
         DosEnterCritSec();
         if( view ) details_opened++;
-        if( view && ci.cFields != 9 ) details_bad++;
+        if( view && ( ci.cFields != details_count || !last ) ) details_bad++;
         DosExitCritSec();
         _wpClose( details_folder[which] );
     }
@@ -1240,6 +1251,18 @@ static void details_thread_checks( void )
     for( k = 0; k < 2; k++ ) started += ( ok[k] = DosCreateThread( &t[k], details_on_a_thread, k, 0, 65536 ) == NO_ERROR );
     for( k = 0; k < 2; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
     check( "details thread: WPFileSystem's 9 columns in every view, two threads opening them at once",
+           started == 2 && details_opened == 20 && details_bad == 0 );
+    /* The columns of two of the program's classes, both children of Note,
+     * whose static column each links its own behind (round fifty-two). */
+    _wpSetFldrDetailsClass( details_folder[0], (M_WPObject *)SlipNewClass( 0, 0 ) );
+    _wpSetFldrDetailsClass( details_folder[1], (M_WPObject *)StripNewClass( 0, 0 ) );
+    details_last[0] = "Slip";
+    details_last[1] = "Strip";
+    details_count = 5;
+    details_bad = details_opened = started = 0;
+    for( k = 0; k < 2; k++ ) started += ( ok[k] = DosCreateThread( &t[k], details_on_a_thread, k, 0, 65536 ) == NO_ERROR );
+    for( k = 0; k < 2; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
+    check( "details thread: two sibling program classes' own columns, each in its own views",
            started == 2 && details_opened == 20 && details_bad == 0 );
 }
 

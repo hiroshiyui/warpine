@@ -180,15 +180,22 @@ void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, 
 /* libwps's own details columns, each thread's copy (round nine S2): a
  * class's wpclsQueryDetailsInfo links them anew, and a program's class
  * appends its own to the last, so a thread linking them never changes a
- * chain another thread walks; no lock is held across a program class's
- * code (round eight R6's lock was, which a class that waits on another
- * thread asking for columns turned into a deadlock). NULL when there is
- * no memory for them. */
+ * chain another thread walks. NULL when there is no memory for them. */
 typedef struct {
     CLASSFIELDINFO object[3];   /* WPObject's: Icon, Title, Class */
     CLASSFIELDINFO file[6];     /* WPFileSystem's: Name, Size, date, time, Type, Attributes */
 } WrpThreadFields;
 WrpThreadFields *wrp_wps_thread_fields( void );
+/* A program's classes link static columns of their own, which every thread
+ * asking for them shares: libwps asks, and copies what it was given, one
+ * thread at a time. A bounded wait (round fifty-two): a class that itself
+ * waits on another thread asking for columns held round eight's lock for
+ * ever, so a thread that waited DETAILS_WAIT_MS goes on without it, and
+ * so does every other until the holder is done. The lock's answer goes to
+ * the unlock. wrp_wps_details_size: a class's details data, in bytes. */
+BOOL  wrp_wps_lock_details( void );
+void  wrp_wps_unlock_details( BOOL locked );
+ULONG wrp_wps_details_size( SOMClass *cls );
 
 /* Printing a plain text file (wpprint.c, round nine S4): the PDF
  * printer's queue (ADR-0202) as a PRINTDEST, `dop` holding its open data;
