@@ -65,6 +65,11 @@ fuzz_target!(|data: &[u8]| {
             assert!(seen.insert(*f), "frame {f:#x} stacked twice: {stack:x?}");
         }
         let (bar, buttons) = model.minimized_homes();
-        assert!(buttons.len() <= proto::MAX_TASKBAR_BUTTONS && (bar.is_some() || model.session_taskbar() == 0));
+        assert!(buttons.len() <= proto::MAX_TASKBAR_BUTTONS);
+        // A Task Bar named but not drawn yet has no area.
+        assert!(bar.is_none_or(|a| !a.is_empty()), "an empty Task Bar as a place for windows");
+        if model.session_taskbar() == 0 {
+            assert!(bar.is_none() && buttons.is_empty(), "a place for windows without a Task Bar");
+        }
     }
 });

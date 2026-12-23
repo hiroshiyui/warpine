@@ -396,7 +396,8 @@ impl DesktopModel {
     }
 
     /// Where minimized windows go to and come from (ADR-0216): the area that
-    /// Task Bar is drawn in, and its client's buttons on it.
+    /// Task Bar is drawn in (`None` while nothing of it is), and its
+    /// client's buttons on it.
     pub fn minimized_homes(&self) -> (Option<Area>, &[(u32, Area)]) {
         let bar = self.session_taskbar();
         let Some(c) = self.taskbars.iter().filter(|(_, f)| bar != 0 && **f == bar).map(|(c, _)| *c).min() else { return (None, &[]) };
@@ -842,6 +843,13 @@ mod tests {
         assert!(bar.is_some());
         assert_eq!(buttons, [(B1, Area::new(5, 2, 9, 8))]);
         m.remove_client(2);
+        // One named but not drawn yet has no area to go to (found by the
+        // fuzz target, whose check took it for impossible).
+        let drawn = std::mem::take(&mut u.items);
+        m.update(1, &u, owner(1));
+        assert_eq!(m.session_taskbar(), A1);
+        assert_eq!(m.minimized_homes().0, None);
+        u.items = drawn;
         u.taskbar_strip = (1 << 16) | 30; // the bottom
         m.update(1, &u, owner(1));
         assert_eq!(m.work_area(), Some((0, 0, 640, 450)));
