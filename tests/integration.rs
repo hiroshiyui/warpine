@@ -8419,7 +8419,7 @@ fn gui_pm_subclass_test_paints_subclasses_and_formats() {
     }
     let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2500 drag 497 565 200 300 1500\n\
                          {keys}{} click 150 538\n{} key alt+o\n{} quit\n", at + 400, at + 800, at + 3000);
-    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 81, &steps);
+    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 89, &steps);
 }
 
 /// pm_subclass_test's picture: the frame with the subclass's "Tools" bar

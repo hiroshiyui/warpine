@@ -153,7 +153,11 @@ pub(crate) fn leave_of(kind: &FrameKind) -> Leave {
         FrameKind::DestroyWindows { .. }
         | FrameKind::DlgRunLoop { .. } | FrameKind::OwnerDraw { .. }
         | FrameKind::ExceptionHandler { .. } | FrameKind::UnwindHandler { .. } => Leave::Finish,
-        FrameKind::CallChain { chain, .. } => leave_of_chain(&chain.then),
+        // Left inside a modal loop: the dialog ends too.
+        FrameKind::CallChain { chain, .. } => match leave_of_chain(&chain.then) {
+            Leave::Nothing if chain.modal.is_some() => Leave::Finish,
+            other => other,
+        },
     }
 }
 
@@ -208,6 +212,7 @@ impl Loader {
                 self.end_chain_state(&chain);
                 self.we_release_kept(&chain.we_kept, false);
                 self.chain_left(&chain);
+                if let Some(modal) = chain.modal { self.dialog_left(modal.hwnd_dlg, false); }
             }
             FrameKind::PmCallback | FrameKind::WmCreate { .. } | FrameKind::MinMaxFrame { .. } => {}
         }

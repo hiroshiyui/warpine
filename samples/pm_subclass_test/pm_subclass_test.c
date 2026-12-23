@@ -31,6 +31,9 @@
  *   (its own text, a refused change), a built-in control answers them
  *   with its text, and a window of the program's class keeps none
  *   (WinDefWindowProc: FALSE, sizes of 0; ADR-0209);
+ *   the same changes made by messages posted to a modal dialog's controls,
+ *   which the loop of WinDlgBox dispatches, go through the subclasses too
+ *   (round fifty-one);
  *   the windows of a thread that ends without destroying them go with it.
  *
  * Then a dialog holds an entry field, a "Dial" control (this program's own
@@ -369,6 +372,55 @@ static MRESULT EXPENTRY OkProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return old_ok( hwnd, msg, mp1, mp2 );
 }
 
+/* A modal dialog's controls changed by posted messages: WinDlgBox's own
+ * loop gives them to the built-in controls, no call of the program's. */
+static HWND loop_ra, loop_rb, loop_sfield, loop_cfield;
+
+static MRESULT EXPENTRY LoopProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_INITDLG ) {
+        HWND spin = WinCreateWindow( hwnd, WC_SPINBUTTON, "", SPBS_MASTER | SPBS_NUMERICONLY | WS_VISIBLE,
+                                     120, 60, 80, 22, hwnd, HWND_TOP, 40, NULL, NULL );
+        HWND combo = WinCreateWindow( hwnd, WC_COMBOBOX, "", CBS_DROPDOWN | WS_VISIBLE,
+                                      10, 40, 100, 90, hwnd, HWND_TOP, 41, NULL, NULL );
+        loop_ra = WinCreateWindow( hwnd, WC_BUTTON, "A", BS_AUTORADIOBUTTON | WS_VISIBLE, 120, 5, 40, 20, hwnd, HWND_TOP, 21, NULL, NULL );
+        loop_rb = WinCreateWindow( hwnd, WC_BUTTON, "B", BS_AUTORADIOBUTTON | WS_VISIBLE, 120, 30, 40, 20, hwnd, HWND_TOP, 22, NULL, NULL );
+        WinSendMsg( loop_rb, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
+        WinSendMsg( spin, SPBM_SETLIMITS, MPFROMLONG( 20 ), MPFROMLONG( 0 ) );
+        WinSendMsg( spin, SPBM_SETCURRENTVALUE, MPFROMLONG( 5 ), 0 );
+        WinSendMsg( combo, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Apple" ) );
+        WinSendMsg( combo, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Pear" ) );
+        loop_sfield = WinQueryWindow( spin, QW_TOP );
+        loop_cfield = WinWindowFromID( combo, CBID_EDIT );
+        old_radio = WinSubclassWindow( loop_rb, RadioProc );
+        old_sfield = WinSubclassWindow( loop_sfield, SpinFieldProc );
+        old_cfield = WinSubclassWindow( loop_cfield, ComboFieldProc );
+        n_radio_setcheck = n_sfield_set = n_cfield_set = 0;
+        WinPostMsg( loop_ra, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+        WinPostMsg( spin, SPBM_SPINUP, MPFROMLONG( 1 ), 0 );
+        WinPostMsg( spin, SPBM_SPINUP, MPFROMLONG( 1 ), 0 );
+        WinPostMsg( combo, LM_SELECTITEM, MPFROMSHORT( 1 ), MPFROMSHORT( TRUE ) );
+        WinPostMsg( hwnd, WM_USER, 0, 0 );
+        return 0;
+    }
+    if( msg == WM_USER ) {
+        char buf[16];
+        check( "in a modal dialog's loop: a click on radio A clears B through its subclass",
+               n_radio_setcheck == 1 && last_radio_check == 0, TRUE );
+        check( "... and it is cleared", (LONG)WinSendMsg( loop_rb, BM_QUERYCHECK, 0, 0 ), 0 );
+        check( "... A checked", (LONG)WinSendMsg( loop_ra, BM_QUERYCHECK, 0, 0 ), 1 );
+        check( "... each value spun to reaches the subclassed field", n_sfield_set == 2 && strcmp( sfield_got, "7" ) == 0, TRUE );
+        WinQueryWindowText( loop_sfield, sizeof( buf ), buf );
+        check( "... which the field carried out", strcmp( buf, "7" ), 0 );
+        check( "... a combination box's selection its own", n_cfield_set == 1 && strcmp( cfield_got, "Pear" ) == 0, TRUE );
+        WinQueryWindowText( loop_cfield, sizeof( buf ), buf );
+        check( "... carried out too", strcmp( buf, "Pear" ), 0 );
+        WinDismissDlg( hwnd, 77 );
+        return 0;
+    }
+    return WinDefDlgProc( hwnd, msg, mp1, mp2 );
+}
+
 static void dialog_checks( HWND dlg )
 {
     check( "the Dial was asked one mnemonic", n_match, 1 );
@@ -613,6 +665,8 @@ static void run_checks( void )
         WinDestroyWindow( spin );
         WinDestroyWindow( combo );
     }
+    check( "... and the loop went on to its end",
+           (LONG)WinDlgBox( HWND_DESKTOP, frame, LoopProc, NULLHANDLE, ID_LOOP, NULL ), 77 );
 
     /* Another thread's WinSetWindowText / WinQueryWindowText reach the
        field's subclass as sends across threads (WinInSendMsg TRUE there).

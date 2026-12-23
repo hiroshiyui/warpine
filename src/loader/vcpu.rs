@@ -2603,22 +2603,24 @@ fn dispatch_dlg_message(
             // alone (its low half is no address): the handler takes it
             // there, or fails it as no memory (ADR-0213 stage 5b).
             let [w1, w2] = msg.wide.unwrap_or([u64::from(msg.mp1), u64::from(msg.mp2)]);
-            if loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2)).is_none() {
-                loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2);
-            }
+            // As in a call of this thread, so a change to a subclassed
+            // control goes through its subclass (round fifty-one; the
+            // changes were made directly, and a radio group's lost).
+            let owner = loader.shared.window_mgr.lock_or_recover().queue_thread(hmq);
+            if let Some(v) = owner { super::interrupt::begin_call(tid_of_vcpu(v), false); }
+            let result = loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2))
+                .unwrap_or_else(|| loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2));
+            super::interrupt::end_call();
             // A posted message's result goes nowhere.
             super::we_exec::drop_whole_result();
+            // Its calls into the program are made; then the loop goes on.
+            if let ApiResult::CallChain(mut chain) = result {
+                chain.modal = Some(super::pm_hook::ModalRef { dlg_proc, hwnd_dlg, hmq });
+                continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
+                return true;
+            }
         }
-        // Owner drawing the control queued runs now; the loop goes
-        // on when it is done (pm_owner.rs).
-        if loader.shared.window_mgr.lock_or_recover().begin_owner_chain(hmq) {
-            let chain = Box::new(super::pm_owner::OwnerChain {
-                hmq, then: super::pm_owner::OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq },
-            });
-            continue_owner_draw(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
-            return true;
-        }
-        return false;
+        return modal_owner_calls(vcpu, loader, callback_stack, (dlg_proc, hwnd_dlg, hmq), saved_rip, saved_rsp);
     }
 
     // At the nesting limit the procedure cannot be called; skipping it
@@ -2648,6 +2650,26 @@ fn dispatch_dlg_message(
     set_up_callback(vcpu, loader, &mut regs, callback_stack, top, wnd_proc, &[u64::from(msg.hwnd), u64::from(msg.msg), mp1, mp2]);
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
+    true
+}
+
+/// Owner drawing a built-in control queued while modal loop `modal`
+/// (`(dlg_proc, hwnd_dlg, hmq)`) had its message runs now; the loop goes on
+/// when it is done (`pm_owner.rs`). TRUE when it began.
+fn modal_owner_calls(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    (dlg_proc, hwnd_dlg, hmq): (u32, u32, u32),
+    saved_rip: u64,
+    saved_rsp: u64,
+) -> bool {
+    use super::mutex_ext::MutexExt;
+    if !loader.shared.window_mgr.lock_or_recover().begin_owner_chain(hmq) { return false; }
+    let chain = Box::new(super::pm_owner::OwnerChain {
+        hmq, then: super::pm_owner::OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq },
+    });
+    continue_owner_draw(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
     true
 }
 
@@ -3023,6 +3045,8 @@ fn continue_call_chain(
             {
                 return;
             }
+            // What the calls made a control ask of its owner.
+            if modal_owner_calls(vcpu, loader, callback_stack, (dlg_proc, hwnd_dlg, hmq), saved_rip, saved_rsp) { return; }
             setup_dlg_dispatch(vcpu, loader, callback_stack, dlg_proc, hwnd_dlg, hmq, saved_rip, saved_rsp);
             return;
         }

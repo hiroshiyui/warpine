@@ -3,3 +3,4 @@
 #define ID_DLG    100
 #define ID_NAME   101
 #define ID_DIAL   102
+#define ID_LOOP   110

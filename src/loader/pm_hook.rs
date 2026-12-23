@@ -728,6 +728,18 @@ pub(crate) struct CallChain {
     /// How many of its first calls are a load's `_DLL_InitTerm(hmod, 0)`s:
     /// one that returns FALSE ends the chain's calls (`module_load.rs`).
     pub inits: u32,
+    /// The chain is a built-in window's answer to a message a dialog's
+    /// modal loop dispatched: the loop goes on after it (round fifty-one).
+    pub modal: Option<ModalRef>,
+}
+
+/// The modal loop of dialog `hwnd_dlg` (procedure `dlg_proc`), taking
+/// queue `hmq`'s messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ModalRef {
+    pub dlg_proc: u32,
+    pub hwnd_dlg: u32,
+    pub hmq: u32,
 }
 
 /// [`CallChain::qmsg_whole`]'s address for the `QMSG` a step is given as
@@ -759,7 +771,7 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0 }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None, skips_recorded: false, we_kept: Vec::new(), qmsg_back: None, qmsg_whole: None, stand_ins: None, inits: 0, modal: None }
     }
 
     /// The chain with a result for every step, skipped ones too
@@ -817,6 +829,15 @@ impl Loader {
         // addendum, rule 5; debug builds).
         self.check_window_invariants("a call chain's end", 0);
         if let ChainEnd::Next(next) = &mut end && next.stand_ins.is_none() { next.stand_ins = chain.stand_ins.clone(); }
+        // A modal loop's: on with the loop, whatever the chain answers (a
+        // posted message's result goes nowhere).
+        if let Some(ModalRef { dlg_proc, hwnd_dlg, hmq }) = chain.modal {
+            match &mut end {
+                ChainEnd::Next(next) => next.modal = chain.modal,
+                ChainEnd::Return(_) | ChainEnd::Rerun(_) => end = ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
+                ChainEnd::ModalLoop { .. } | ChainEnd::Exit(_) => {}
+            }
+        }
         // A WE call's copies its end has read (round nine W3): back to the
         // program, or on with the chain that follows.
         if !chain.we_kept.is_empty() {
@@ -1331,6 +1352,19 @@ mod tests {
         assert_eq!(l.finish_chain(&CallChain::new(0, Vec::new(), false, modal)),
                    ChainEnd::ModalLoop { dlg_proc: 1, hwnd_dlg: GONE, hmq: 3, msg: None });
         assert_eq!(ChainThen::Return(7).holding_window(), None);
+    }
+
+    /// Round fifty-one: a chain a modal loop's message began goes back to
+    /// the loop whatever it would return, a following chain too.
+    #[test]
+    fn a_chain_of_a_modal_loop_goes_back_to_the_loop() {
+        let l = crate::loader::Loader::new_mock();
+        let modal = ModalRef { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 };
+        for then in [ChainThen::Return(7), ChainThen::Again { ordinal: 9 }] {
+            let mut chain = CallChain::new(0, Vec::new(), false, then);
+            chain.modal = Some(modal);
+            assert_eq!(l.finish_chain(&chain), ChainEnd::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3, msg: None });
+        }
     }
 
     /// ADR-0191 rule 3 (round three): a chain acting on a window that is
