@@ -16,6 +16,9 @@
  *     HK_CODEPAGECHANGED after WinSetCp has set the code page;
  *     HK_FINDWORD from WinDrawText(DT_WORDBREAK), which breaks the line
  *     where the hook says
+ *   - HK_CHECKMSGFILTER from a message call with a range; HK_MSGINPUT giving
+ *     input when nothing waits; HK_WINDOWDC from WinOpenWindowDC and the
+ *     window's destruction (round fifty-one)
  *   - WinBroadcastMsg(BMSG_FRAMEONLY) reaching a frame, not its client's
  *     procedure with the frame's handle
  *   - WinInSendMsg in a window procedure sent a message by this thread and

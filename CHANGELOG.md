@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **Changes in a modal dialog reach a control's subclass** (round fifty-one): a click that clears a subclassed radio button was lost in a dialog of `WinDlgBox`, leaving two buttons of the group checked, and a spin button's or combination box's field was set past its subclass.
+- **A dialog's items get `WM_CREATE` one by one** (round fifty-one), each before the next is made; they were all made first. A notebook page's items get it too; they got none.
 - **A login session does not end right after it starts** (round fifty, ADR-0223): the service manager started the Workplace Shell a second time, and now and then the login's own was the one to give way.
 - **A click in a text program's window no longer holds up the next program** (round fifty): the desktop waited up to 5 s for CMD.EXE and other text programs to read clicks and moves that they never read.
 - **A session goes on when one of its services dies** (round fifty, ADR-0223): the message bus, its launcher, the service manager or the Workplace Shell. A program waiting for one gets an error at once, and it starts again when it is next needed. The service manager and the Shell go back on a new bus by themselves; a new service manager takes on what the last one ran; an answer meant for a dead bus's call reaches nobody on the new one.
@@ -19,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
+- **Three more hooks are called** (round fifty-one, ADR-0026 addendum), at both widths: `HK_CHECKMSGFILTER`, `HK_MSGINPUT` and `HK_WINDOWDC`.
 - **Budgets for idle use, start and memory** (round forty-nine, ADR-0222), held by tests: a waiting text program, a VIO window, a PM window and the Shell's desktop, and the start of `hello.exe` and a PM program. `ci/measure_processes.py` prints the figures.
 
 ### Changed

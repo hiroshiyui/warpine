@@ -258,3 +258,6 @@ No defect of memory safety or isolation: the rewrite of a given `DDEINIT` touche
 
 Left as it is: a `STYLECHANGE` (the font dialog's) is not declared by the SDK's headers, so a program has no type to read it with, at either width.
 
+## Addendum 18 (2026-12-23): thirteen hook kinds, and a notebook page's items (round fifty-one)
+
+`WinSetHook` takes a WE program's procedure for `HK_CHECKMSGFILTER`, `HK_MSGINPUT` (each with the 40-byte `QMSG`) and `HK_WINDOWDC` too, now that they are called for any program (ADR-0026 addendum). Seven kinds stay refused. A notebook page's items of the program's class get `WM_CREATE` with the 68-byte `CREATESTRUCT`, the control data's address in mp1 whole. Each kind has its row in `loader/we_calls_in.rs`; the table in addendum 17's text counts the kinds as they stood then.

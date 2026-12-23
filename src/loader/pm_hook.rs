@@ -69,8 +69,11 @@
 //!
 //! Other hook types are accepted and kept for a 32-bit program, and
 //! refused to a WE program (`we_hook_kind`), but Warpine never calls them:
-//! `HK_LOADER`'s `LHK_*` contexts have no public values, and
-//! `HK_REGISTERUSERMSG`'s arguments are not clear from its page.
+//! `HK_LOADER`'s `LHK_*` contexts have no public values,
+//! `HK_REGISTERUSERMSG`'s arguments are not clear from its page,
+//! `HK_PLIST_ENTRY` / `HK_PLIST_EXIT`'s packets have no public layout, of
+//! `HK_CALLHOOK` only the number is public, and Warpine has no lock-up or
+//! keyboard restart to tell `HK_LOCKUP` / `HK_FLUSHBUF` of.
 //!
 //! While a thread runs hook procedures, no hook is called for what they do
 //! (a send hook that sends a message would otherwise call itself without
