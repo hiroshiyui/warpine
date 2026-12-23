@@ -16,6 +16,7 @@
 # away so the image shows the application's windows with a small margin.
 #
 # Environment: WARPINE_BIN overrides the binary (default target/debug/warpine).
+#   WARPINE_VIO=window  for a text-mode program, such as the built-in CMD.EXE.
 #   SNAP_ARGS     arguments for the program (e.g. "dragview").
 #   SNAP_DRIVE_C  a host folder whose files are copied onto drive C first
 #                 (e.g. a text file the program opens as C:\\UDHR.TXT).
@@ -35,7 +36,7 @@ out_dir=${4:-doc/screenshots}
 bin=${WARPINE_BIN:-target/debug/warpine}
 
 [ -x "$bin" ]    || { echo "snap: $bin not found; run cargo build first" >&2; exit 2; }
-[ -f "$sample" ] || { echo "snap: $sample not found; build the sample first (make -C $(dirname "$sample"))" >&2; exit 2; }
+[ -f "$sample" ] || [ "$sample" = CMD.EXE ] || { echo "snap: $sample not found; build the sample first (make -C $(dirname "$sample"))" >&2; exit 2; }
 [ -e /dev/kvm ]  || { echo "snap: /dev/kvm not available" >&2; exit 2; }
 command -v magick >/dev/null || command -v convert >/dev/null \
                  || { echo "snap: ImageMagick (magick/convert) not found" >&2; exit 2; }
