@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A dragged Workplace object is known by a record of its own** (round fifty-two, ADR-0191 addendum): an object made at a freed one's address during a drag could be taken for it, and `OBJECT_FROM_PREC` on an item's `ulItemID`, as IBM's guide has a drop handler use it, did not give the object.
+- **Two threads opening details views of a program's own classes** (round fifty-two) no longer mix up the columns of classes with a common parent.
+- **`somBuildClass` refuses more than 16 MB of instance data** (round fifty-two), as `somInitClass` does; it made the class with 16 MB, or in a WE program with a larger size's low half.
+- **A printed text file's long line ends between two characters** (round fifty-two), never inside a double-byte or UTF-8 one, and a line exactly as wide as the page is followed by no empty one.
 - **Changes in a modal dialog reach a control's subclass** (round fifty-one): a click that clears a subclassed radio button was lost in a dialog of `WinDlgBox`, leaving two buttons of the group checked, and a spin button's or combination box's field was set past its subclass.
 - **A dialog's items get `WM_CREATE` one by one** (round fifty-one), each before the next is made; they were all made first. A notebook page's items get it too; they got none.
 - **A login session does not end right after it starts** (round fifty, ADR-0223): the service manager started the Workplace Shell a second time, and now and then the login's own was the one to give way.
