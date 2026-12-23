@@ -337,6 +337,11 @@ impl WindowManager {
 
     /// [`Self::post_input`] for an event a journal-playback hook played.
     pub fn post_played_input(&mut self, ev: InputEvent) {
+        // A text program's window without a message queue in the process:
+        // nobody would ever read it, and a desktop server waiting for that
+        // held the next programs' clicks and keys for up to 5 s (its token,
+        // not taken, is acknowledged at once).
+        if self.vio_frame != 0 && self.msg_queues.is_empty() { return; }
         if self.input.len() >= MAX_INPUT_EVENTS {
             log::warn!("system input queue full: event dropped");
             return;
@@ -1005,6 +1010,19 @@ mod tests {
 
     fn take(wm: &mut WindowManager, hmq: u32) -> Option<(u32, u32, u32, u32)> {
         wm.next_input(hmq, true, |_| true).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2))
+    }
+
+    #[test]
+    fn input_nobody_can_read_is_not_kept() {
+        let mut wm = WindowManager::new();
+        wm.create_vio_frame("CMD.EXE", 80, 25);
+        wm.input_tag = Some(7);
+        wm.post_input(InputEvent::Pointer { msg: WM_BUTTON1DOWN, x: 40, y: 40, mp2: 0 });
+        assert_eq!((wm.pending_input(), wm.input_tag_used), (0, false), "acknowledged at once");
+        // A text program that makes a message queue reads it.
+        wm.create_mq(1);
+        wm.post_input(InputEvent::Key { mp1: 1, mp2: 2 });
+        assert_eq!((wm.pending_input(), wm.input_tag_used), (1, true));
     }
 
     #[test]
