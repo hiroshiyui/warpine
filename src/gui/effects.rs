@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Window effects (ADR-0216): what a window looks like at one moment of
-//! its opening, closing, minimizing, restoring or maximizing. Everything here is a pure function of the clock it is
+//! its opening, closing, minimizing, restoring or maximizing, and a menu
+//! while it fades in. Everything here is a pure function of the clock it is
 //! given, so tests step it; the compositors draw what it says.
 //!
 //! Only the picture moves. The program, the hit tests and the messages
@@ -27,6 +28,8 @@ pub const MINIMIZE: Duration = Duration::from_millis(200);
 /// How long a window's rectangle takes to become its maximized one, and
 /// back.
 pub const MORPH: Duration = Duration::from_millis(180);
+/// How long a menu takes to fade in.
+pub const MENU: Duration = Duration::from_millis(90);
 /// The size a window opens from and closes to, of its own.
 const SMALL: f64 = 0.9;
 /// The farthest an edge of a drawn picture lies from the desktop's corner,
@@ -149,6 +152,11 @@ impl Effect {
         Effect { start, lasts: MORPH, from, to: Pose::WHOLE }
     }
 
+    /// A menu opening from `start` on: it fades in where it is.
+    pub fn menu(start: Duration) -> Effect {
+        Effect { start, lasts: MENU, from: Pose { opacity: 0.0, ..Pose::WHOLE }, to: Pose::WHOLE }
+    }
+
     /// This effect of a window that was at `old` and is at `new`. One only
     /// moved takes its picture along; one of another size goes on from where
     /// its picture is at `now`, in the time that was left.
@@ -208,6 +216,36 @@ fn between(i: usize, to: usize, from: usize) -> (usize, usize, u32) {
     (first, (first + 1).min(last), ((at - at.floor()) * f64::from(STEPS)).round() as u32)
 }
 
+/// One channel `pel` over `under` with `opacity` (of [`OPAQUE`]).
+fn over(pel: u32, under: u32, opacity: u32) -> u32 {
+    (pel * opacity + under * (OPAQUE - opacity) + OPAQUE / 2) / OPAQUE
+}
+
+/// Blend the pixels `src` over `dst` with `opacity`, as many as both hold.
+pub fn fade_row(dst: &mut [u32], src: &[u32], opacity: u32) {
+    let opacity = opacity.min(OPAQUE);
+    for (d, &s) in dst.iter_mut().zip(src) {
+        let channel = |shift: u32| over((s >> shift) & 0xFF, (*d >> shift) & 0xFF, opacity) << shift;
+        *d = channel(16) | channel(8) | channel(0);
+    }
+}
+
+/// Blend the picture `src` (rows `src_w` long) at its own size over `dst`
+/// (rows `dst_w` long) with `opacity`, its corner at `(x, y)`, only inside
+/// `clip`.
+pub fn fade(dst: &mut [u32], dst_w: usize, src: &[u32], src_w: usize, (x, y): (i32, i32), clip: Rect, opacity: u32) {
+    if dst_w == 0 || src_w == 0 { return; }
+    let r = Rect::at(x, y, src_w as i32, (src.len() / src_w) as i32).intersect(&clip)
+        .intersect(&Rect::at(0, 0, dst_w as i32, (dst.len() / dst_w) as i32));
+    if r.is_empty() { return; }
+    let n = r.width() as usize;
+    for row in r.y0..r.y1 {
+        let s = (row - y) as usize * src_w + (r.x0 - x) as usize;
+        let d = row as usize * dst_w + r.x0 as usize;
+        fade_row(&mut dst[d..d + n], &src[s..s + n], opacity);
+    }
+}
+
 /// Draw `picture` into rectangle `at` of `dst` (rows `dst_w` long), scaled
 /// with a bilinear filter at each pixel's centre and blended with `opacity`
 /// (of [`OPAQUE`]), only inside `clip`. At its own size and opaque, it is
@@ -227,7 +265,7 @@ pub fn blend(dst: &mut [u32], dst_w: usize, picture: &Picture, at: Rect, clip: R
                 let c = |pel: u32| (pel >> shift) & 0xFF;
                 let row = |line: &[u32]| c(line[left]) * (STEPS - along) + c(line[right]) * along;
                 let pel = (row(top) * (STEPS - down) + row(bottom) * down + STEPS * STEPS / 2) / (STEPS * STEPS);
-                ((pel * opacity + c(*d) * (OPAQUE - opacity) + OPAQUE / 2) / OPAQUE) << shift
+                over(pel, c(*d), opacity) << shift
             };
             *d = channel(16) | channel(8) | channel(0);
         }
@@ -237,6 +275,26 @@ pub fn blend(dst: &mut [u32], dst_w: usize, picture: &Picture, at: Rect, clip: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture blended at its own size, inside the clip and the buffer
+    /// alone: whole it is copied, and as [`blend`] draws it.
+    #[test]
+    fn a_menus_picture_fades_in_where_it_is() {
+        let src: Vec<u32> = (0..12).map(|i| i * 0x0A_0B0C).collect();
+        let under = vec![0x80_4020u32; 8 * 6];
+        let clip = Rect::new(0, 0, 7, 5);
+        for at in [(2, 1), (-1, -1), (6, 4), (40, 40)] {
+            for opacity in [0, 77, OPAQUE] {
+                let (mut a, mut b) = (under.clone(), under.clone());
+                fade(&mut a, 8, &src, 4, at, clip, opacity);
+                blend(&mut b, 8, &Picture { w: 4, h: 3, pixels: src.clone() }, Rect::at(at.0, at.1, 4, 3), clip, opacity);
+                assert_eq!(a, b, "{at:?} at {opacity}");
+            }
+        }
+        let mut whole = under;
+        fade(&mut whole, 8, &src, 4, (0, 0), clip, OPAQUE);
+        assert_eq!(whole[8..12], src[4..8]);
+    }
 
     const FRAME: Rect = Rect { x0: 100, y0: 50, x1: 580, y1: 250 };
 

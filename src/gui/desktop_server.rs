@@ -1641,7 +1641,7 @@ impl Server {
         }
         let items: Vec<Placed> = list.iter().filter_map(|(slot, it)| {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
-            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame, pose: None })
+            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame, pose: None, opacity: super::effects::OPAQUE })
         }).collect();
         let items = match &self.effects { Some(e) => e.place(items), None => items };
         let started = Instant::now();

@@ -45,7 +45,8 @@ mod frame_effects;
 pub(crate) mod compositor;
 use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
-use super::effects::Pose;
+use super::effects::{self, Pose};
+use super::menu_fade::Fade;
 use super::message::{GUIMessage, GuiWake};
 use super::renderer::PmRenderer;
 use super::font::{self, CjkRegion, FontSpec};
@@ -959,6 +960,8 @@ struct FramePlacement {
     pulldown: Rect,
     /// The open cascades, level by level (empty when not open).
     cascades: [Rect; menubar::MAX_CASCADE_DEPTH],
+    /// How its open menus are drawn while they fade in (ADR-0216).
+    fade: Fade,
     /// Client area, where the frame buffer is drawn (clamped to its size).
     client: Rect,
     /// The frame buffer fills `client`, so every pixel of `frame` is painted
@@ -980,7 +983,7 @@ impl FramePlacement {
         FramePlacement {
             hwnd: self.hwnd, frame_flags: self.frame_flags, opaque: self.opaque, frame: to(&self.frame),
             title: to(&self.title), menu_bar: to(&self.menu_bar), client: to(&self.client),
-            pulldown: Rect::EMPTY, cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH],
+            pulldown: Rect::EMPTY, cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH], fade: Fade::OVER,
         }
     }
 }
@@ -1009,6 +1012,7 @@ fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, (frame_flags, state)
             .map(|(dx, w, h)| Rect::at(x + bw + dx, top + th + mh, w, h))
             .unwrap_or(Rect::EMPTY),
         cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH],
+        fade: Fade::OVER,
         client,
         opaque: fb.0 as i32 >= client.width() && fb.1 as i32 >= client.height(),
     }
@@ -1056,21 +1060,27 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     }, clip);
     if let Some(m) = &chrome.menu {
         blit(buf, &m.bar_px, m.bar_w, p.menu_bar);
-        if shadows { super::shadow::draw_group(buf, buf_w, 1.0, (0, 0), &open_menus(p, m), clip); }
-        if let Some(pd) = &m.pulldown {
-            blit(buf, &pd.pixels, pd.w, p.pulldown);
-        }
-        for ((_, c), r) in m.cascade_pd.iter().zip(&p.cascades) {
-            if !r.is_empty() { blit(buf, &c.pixels, c.w, *r); }
+        if shadows { super::shadow::draw_menus(buf, buf_w, 1.0, (0, 0), &open_menus(p, m), clip); }
+        for (pd, r, opacity) in menu_pictures(p, m) {
+            match opacity {
+                effects::OPAQUE => blit(buf, &pd.pixels, pd.w, r),
+                _ => effects::fade(buf, buf_w, &pd.pixels, pd.w.max(1) as usize, (r.x0, r.y0), clip.intersect(&r), opacity),
+            }
         }
     }
 }
 
-/// Frame `p`'s open pull-down and cascades with a picture in `m`, which
-/// shade as one group (ADR-0195).
-fn open_menus(p: &FramePlacement, m: &MenuChrome) -> Vec<Rect> {
-    m.pulldown.iter().map(|_| p.pulldown).chain(m.cascade_pd.iter().zip(p.cascades).map(|(_, r)| r))
-        .filter(|r| !r.is_empty()).collect()
+/// Frame `p`'s open pull-down and cascades with their pictures in `m`,
+/// where they go and how opaque they are (ADR-0216).
+fn menu_pictures<'a>(p: &'a FramePlacement, m: &'a MenuChrome) -> impl Iterator<Item = (&'a Pulldown, Rect, u32)> {
+    m.pulldown.iter().map(|pd| (0, pd, p.pulldown))
+        .chain(m.cascade_pd.iter().zip(p.cascades).enumerate().map(|(k, ((_, c), r))| (k + 1, c, r)))
+        .filter(|(_, _, r)| !r.is_empty()).map(|(level, pd, r)| (pd, r, p.fade.of(level)))
+}
+
+/// Their boxes and opacities, which shade as one group (ADR-0195).
+fn open_menus(p: &FramePlacement, m: &MenuChrome) -> Vec<(Rect, u32)> {
+    menu_pictures(p, m).map(|(_, r, opacity)| (r, opacity)).collect()
 }
 
 /// [`draw_placed_frame`] at the scale `dp` (HiDPI steps 2b and 4, ADR-0159):
@@ -1092,7 +1102,7 @@ fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32
     let clip = clip.intersect(&p.extent());
     if clip.is_empty() {
         if shadows && let Some(m) = &chrome.menu {
-            super::shadow::draw_group(host, hw, dp, origin, &open_menus(p, m), shade_clip);
+            super::shadow::draw_menus(host, hw, dp, origin, &open_menus(p, m), shade_clip);
         }
         return;
     }
@@ -1122,20 +1132,16 @@ fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32
             }
         }
     }
-    paint_part(host, hw, dp, origin, p.title, clip, |cv| chrome.paint_title(cv, p.title.x0, p.title.y0));
+    paint_part(host, hw, dp, origin, p.title, clip, effects::OPAQUE, |cv| chrome.paint_title(cv, p.title.x0, p.title.y0));
     draw_frame_border(&mut Canvas::at(host, hw, dp, origin), &FrameChrome { icon: None, colors: Default::default(),
         title_face: FontSpec::system_bold(), x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
         frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
     }, clip.intersect(&p.frame));
-    paint_part(host, hw, dp, origin, p.menu_bar, clip, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
+    paint_part(host, hw, dp, origin, p.menu_bar, clip, effects::OPAQUE, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
     if let Some(m) = &chrome.menu {
-        if shadows { super::shadow::draw_group(host, hw, dp, origin, &open_menus(p, m), shade_clip); }
-        let pds = m.pulldown.iter().map(|pd| (pd, p.pulldown))
-            .chain(m.cascade_pd.iter().map(|(_, c)| c).zip(p.cascades));
-        for (pd, r) in pds {
-            if !r.is_empty() {
-                paint_part(host, hw, dp, origin, r, clip, |cv| chrome.paint_pulldown_at(cv, pd, (r.x0, r.y0)));
-            }
+        if shadows { super::shadow::draw_menus(host, hw, dp, origin, &open_menus(p, m), shade_clip); }
+        for (pd, r, opacity) in menu_pictures(p, m) {
+            paint_part(host, hw, dp, origin, r, clip, opacity, |cv| chrome.paint_pulldown_at(cv, pd, (r.x0, r.y0)));
         }
     }
 }
@@ -1143,9 +1149,9 @@ fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32
 /// Paint pel rectangle `r` of a picture in host pixels at `dp` (`host`,
 /// rows `hw` long, its top-left at pel `origin`) with `paint`, given a
 /// canvas of `r`'s cells alone, so nothing passes its edges; only inside
-/// pel rectangle `clip`.
+/// pel rectangle `clip`, blended with `opacity`.
 #[allow(clippy::too_many_arguments)]
-fn paint_part(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), r: Rect, clip: Rect,
+fn paint_part(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), r: Rect, clip: Rect, opacity: u32,
               paint: impl FnOnce(&mut Canvas)) {
     let clip = clip.intersect(&r);
     let probe = Canvas::new(&mut [], 1, dp);
@@ -1154,7 +1160,11 @@ fn paint_part(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), r: Rect,
     let pw = hr.width() as usize;
     let mut part = vec![0u32; pw * hr.height() as usize];
     paint(&mut Canvas::at(&mut part, pw, dp, (r.x0, r.y0)));
-    Canvas::at(host, hw, dp, origin).host_pixels((r.x0, r.y0), &part, pw, (0, 0), clip);
+    let cv = &mut Canvas::at(host, hw, dp, origin);
+    match opacity {
+        effects::OPAQUE => cv.host_pixels((r.x0, r.y0), &part, pw, (0, 0), clip),
+        _ => cv.faded_pixels((r.x0, r.y0), &part, pw, clip, opacity),
+    }
 }
 
 /// Paint `pd` (an open pull-down or cascade of `chrome`) in host pixels
@@ -2790,7 +2800,7 @@ impl SdlRenderer {
             c.render();
         }
 
-        let placements = self.place_snaps(&snaps, dh);
+        let mut placements = self.place_snaps(&snaps, dh);
         let poses = match &mut self.effects {
             Some(e) => {
                 e.update(placements.iter().zip(&snaps).map(|(p, s)| frame_effects::Shown {
@@ -2801,7 +2811,9 @@ impl SdlRenderer {
             None => HashMap::new(),
         };
         let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed, &poses);
+        let mut popup_fade = Fade::OVER;
         if let Some(e) = &mut self.effects {
+            popup_fade = e.fade_menus(&mut placements, self.popup.as_ref());
             for r in e.take_damage() { damage.add(r); }
         }
         // The composition (ADR-0197) when no pop-up menu is open: given up
@@ -2841,15 +2853,15 @@ impl SdlRenderer {
             (Some(p), _, _) => {
                 let parts = p.parts();
                 let (pixels, hires) = p.pictures(dp);
-                Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true })
+                Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true, fade: popup_fade })
             }
             // The tracking outline: its strips only, without a shadow.
             (None, Some((r, parts, pixels)), _) => Some(Overlay {
-                rect: *r, parts: parts.clone(), pixels, hires: None, generation: self.overlay_generation, shadow: false,
+                rect: *r, parts: parts.clone(), pixels, hires: None, generation: self.overlay_generation, shadow: false, fade: Fade::OVER,
             }),
             (None, None, Some((r, pixels, hires))) => Some(Overlay {
                 rect: *r, parts: vec![Rect::at(0, 0, r.width(), r.height())], pixels, hires: hires.as_deref(),
-                generation: self.overlay_generation, shadow: false,
+                generation: self.overlay_generation, shadow: false, fade: Fade::OVER,
             }),
             (None, None, None) => None,
         };

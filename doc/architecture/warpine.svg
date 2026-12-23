@@ -26,8 +26,8 @@
 </g>
 <g id="clust4" class="cluster">
 <title>cluster_busserver</title>
-<path fill="#f5f5f5" stroke="#90a4ae" d="M2476,-582.83C2476,-582.83 2779,-582.83 2779,-582.83 2785,-582.83 2791,-588.83 2791,-594.83 2791,-594.83 2791,-663.1 2791,-663.1 2791,-669.1 2785,-675.1 2779,-675.1 2779,-675.1 2476,-675.1 2476,-675.1 2470,-675.1 2464,-669.1 2464,-663.1 2464,-663.1 2464,-594.83 2464,-594.83 2464,-588.83 2470,-582.83 2476,-582.83"/>
-<text xml:space="preserve" text-anchor="middle" x="2627.5" y="-657.8" font-family="Helvetica,sans-Serif" font-size="14.00">Message bus process (one per session, ADR&#45;0166)</text>
+<path fill="#f5f5f5" stroke="#90a4ae" d="M2499,-582.83C2499,-582.83 2802,-582.83 2802,-582.83 2808,-582.83 2814,-588.83 2814,-594.83 2814,-594.83 2814,-663.1 2814,-663.1 2814,-669.1 2808,-675.1 2802,-675.1 2802,-675.1 2499,-675.1 2499,-675.1 2493,-675.1 2487,-669.1 2487,-663.1 2487,-663.1 2487,-594.83 2487,-594.83 2487,-588.83 2493,-582.83 2499,-582.83"/>
+<text xml:space="preserve" text-anchor="middle" x="2650.5" y="-657.8" font-family="Helvetica,sans-Serif" font-size="14.00">Message bus process (one per session, ADR&#45;0166)</text>
 </g>
 <g id="clust5" class="cluster">
 <title>cluster_buslaunch</title>
@@ -41,13 +41,13 @@
 </g>
 <g id="clust7" class="cluster">
 <title>cluster_os</title>
-<path fill="#f5f5f5" stroke="#90a4ae" d="M1437,-63.75C1437,-63.75 3050,-63.75 3050,-63.75 3056,-63.75 3062,-69.75 3062,-75.75 3062,-75.75 3062,-143.52 3062,-143.52 3062,-149.52 3056,-155.52 3050,-155.52 3050,-155.52 1437,-155.52 1437,-155.52 1431,-155.52 1425,-149.52 1425,-143.52 1425,-143.52 1425,-75.75 1425,-75.75 1425,-69.75 1431,-63.75 1437,-63.75"/>
-<text xml:space="preserve" text-anchor="middle" x="2243.5" y="-138.22" font-family="Helvetica,sans-Serif" font-size="14.00">Host system</text>
+<path fill="#f5f5f5" stroke="#90a4ae" d="M1432,-63.75C1432,-63.75 3045,-63.75 3045,-63.75 3051,-63.75 3057,-69.75 3057,-75.75 3057,-75.75 3057,-143.52 3057,-143.52 3057,-149.52 3051,-155.52 3045,-155.52 3045,-155.52 1432,-155.52 1432,-155.52 1426,-155.52 1420,-149.52 1420,-143.52 1420,-143.52 1420,-75.75 1420,-75.75 1420,-69.75 1426,-63.75 1432,-63.75"/>
+<text xml:space="preserve" text-anchor="middle" x="2238.5" y="-138.22" font-family="Helvetica,sans-Serif" font-size="14.00">Host system</text>
 </g>
 <g id="clust8" class="cluster">
 <title>cluster_build</title>
-<path fill="#f1f8e9" stroke="#90a4ae" d="M3082,-8C3082,-8 3320,-8 3320,-8 3326,-8 3332,-14 3332,-20 3332,-20 3332,-199.27 3332,-199.27 3332,-205.27 3326,-211.27 3320,-211.27 3320,-211.27 3082,-211.27 3082,-211.27 3076,-211.27 3070,-205.27 3070,-199.27 3070,-199.27 3070,-20 3070,-20 3070,-14 3076,-8 3082,-8"/>
-<text xml:space="preserve" text-anchor="middle" x="3201" y="-193.97" font-family="Helvetica,sans-Serif" font-size="14.00">Build tools (separate programs)</text>
+<path fill="#f1f8e9" stroke="#90a4ae" d="M3077,-8C3077,-8 3315,-8 3315,-8 3321,-8 3327,-14 3327,-20 3327,-20 3327,-199.27 3327,-199.27 3327,-205.27 3321,-211.27 3315,-211.27 3315,-211.27 3077,-211.27 3077,-211.27 3071,-211.27 3065,-205.27 3065,-199.27 3065,-199.27 3065,-20 3065,-20 3065,-14 3071,-8 3077,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="3196" y="-193.97" font-family="Helvetica,sans-Serif" font-size="14.00">Build tools (separate programs)</text>
 </g>
 <!-- program -->
 <g id="node1" class="node">
@@ -76,26 +76,26 @@
 <!-- vcpu -->
 <g id="node6" class="node">
 <title>vcpu</title>
-<path fill="#bbdefb" stroke="black" d="M1592.3,-2223.05C1592.3,-2223.05 1369.7,-2223.05 1369.7,-2223.05 1363.7,-2223.05 1357.7,-2217.05 1357.7,-2211.05 1357.7,-2211.05 1357.7,-2118.53 1357.7,-2118.53 1357.7,-2112.53 1363.7,-2106.53 1369.7,-2106.53 1369.7,-2106.53 1592.3,-2106.53 1592.3,-2106.53 1598.3,-2106.53 1604.3,-2112.53 1604.3,-2118.53 1604.3,-2118.53 1604.3,-2211.05 1604.3,-2211.05 1604.3,-2217.05 1598.3,-2223.05 1592.3,-2223.05"/>
-<text xml:space="preserve" text-anchor="start" x="1386.88" y="-2207.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">vCPUs and threads: VM exits, kicks,</text>
-<text xml:space="preserve" text-anchor="start" x="1403.38" y="-2196.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">callbacks, exceptions, signals</text>
-<text xml:space="preserve" text-anchor="start" x="1422.12" y="-2185.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0007, ADR&#45;0023)</text>
-<text xml:space="preserve" text-anchor="start" x="1370.75" y="-2177.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vm_backend.rs, loader/kvm_backend.rs, loader/vcpu.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1370.38" y="-2169.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_exec.rs, loader/we_thread.rs, loader/we_convert.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1376" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_xcpt.rs, loader/we_calls.rs, loader/we_calls_in.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1373.38" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_native.rs, loader/we_args.rs, loader/we_structs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1383.5" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sub.rs, loader/we_pm.rs, loader/we_alias.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1377.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sized.rs, loader/we_places.rs, loader/threads.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1397.75" y="-2129.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/critsec.rs, loader/exitlist.rs, loader/seh.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1368.5" y="-2121.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/callback_leave.rs, loader/signals.rs, loader/host_signal.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1449.12" y="-2113.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/interrupt.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1591.3,-2223.05C1591.3,-2223.05 1368.7,-2223.05 1368.7,-2223.05 1362.7,-2223.05 1356.7,-2217.05 1356.7,-2211.05 1356.7,-2211.05 1356.7,-2118.53 1356.7,-2118.53 1356.7,-2112.53 1362.7,-2106.53 1368.7,-2106.53 1368.7,-2106.53 1591.3,-2106.53 1591.3,-2106.53 1597.3,-2106.53 1603.3,-2112.53 1603.3,-2118.53 1603.3,-2118.53 1603.3,-2211.05 1603.3,-2211.05 1603.3,-2217.05 1597.3,-2223.05 1591.3,-2223.05"/>
+<text xml:space="preserve" text-anchor="start" x="1385.88" y="-2207.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">vCPUs and threads: VM exits, kicks,</text>
+<text xml:space="preserve" text-anchor="start" x="1402.38" y="-2196.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">callbacks, exceptions, signals</text>
+<text xml:space="preserve" text-anchor="start" x="1421.12" y="-2185.84" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0007, ADR&#45;0023)</text>
+<text xml:space="preserve" text-anchor="start" x="1369.75" y="-2177.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vm_backend.rs, loader/kvm_backend.rs, loader/vcpu.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1369.38" y="-2169.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_exec.rs, loader/we_thread.rs, loader/we_convert.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1375" y="-2161.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_xcpt.rs, loader/we_calls.rs, loader/we_calls_in.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1372.38" y="-2153.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_native.rs, loader/we_args.rs, loader/we_structs.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1382.5" y="-2145.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sub.rs, loader/we_pm.rs, loader/we_alias.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1376.12" y="-2137.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/we_sized.rs, loader/we_places.rs, loader/threads.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1396.75" y="-2129.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/critsec.rs, loader/exitlist.rs, loader/seh.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1367.5" y="-2121.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/callback_leave.rs, loader/signals.rs, loader/host_signal.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1448.12" y="-2113.69" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/interrupt.rs</text>
 </g>
 <!-- thunks&#45;&gt;vcpu -->
 <g id="edge6" class="edge">
 <title>thunks&#45;&gt;vcpu</title>
-<path fill="none" stroke="#455a64" d="M522.79,-2278.03C598.76,-2271.17 701.51,-2261.49 792,-2251.55 984.78,-2230.38 1207.4,-2201.95 1346.19,-2183.74"/>
-<polygon fill="#455a64" stroke="#455a64" points="1346.32,-2187.25 1355.78,-2182.48 1345.41,-2180.31 1346.32,-2187.25"/>
-<text xml:space="preserve" text-anchor="middle" x="899.46" y="-2243" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">INT 3 → VM exit</text>
+<path fill="none" stroke="#455a64" d="M522.79,-2278.03C598.76,-2271.18 701.52,-2261.49 792,-2251.55 984.51,-2230.4 1206.79,-2201.96 1345.39,-2183.75"/>
+<polygon fill="#455a64" stroke="#455a64" points="1345.51,-2187.26 1354.96,-2182.49 1344.59,-2180.32 1345.51,-2187.26"/>
+<text xml:space="preserve" text-anchor="middle" x="899.35" y="-2243" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">INT 3 → VM exit</text>
 </g>
 <!-- entry -->
 <g id="node3" class="node">
@@ -154,18 +154,18 @@
 <!-- systemd -->
 <g id="node36" class="node">
 <title>systemd</title>
-<polygon fill="#ffffff" stroke="black" points="3053.68,-123.77 2842.32,-123.77 2842.32,-119.77 2838.32,-119.77 2838.32,-115.77 2842.32,-115.77 2842.32,-79.75 2838.32,-79.75 2838.32,-75.75 2842.32,-75.75 2842.32,-71.75 3053.68,-71.75 3053.68,-123.77"/>
-<polyline fill="none" stroke="black" points="2842.32,-119.77 2846.32,-119.77 2846.32,-115.77 2842.32,-115.77"/>
-<polyline fill="none" stroke="black" points="2842.32,-79.75 2846.32,-79.75 2846.32,-75.75 2842.32,-75.75"/>
-<text xml:space="preserve" text-anchor="middle" x="2948" y="-107.56" font-family="Helvetica,sans-Serif" font-size="11.00">systemd user manager (D&#45;Bus, through</text>
-<text xml:space="preserve" text-anchor="middle" x="2948" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">busctl): the session&#39;s scope</text>
-<text xml:space="preserve" text-anchor="middle" x="2948" y="-80.56" font-family="Helvetica,sans-Serif" font-size="11.00">(ADR&#45;0116)</text>
+<polygon fill="#ffffff" stroke="black" points="3048.68,-123.77 2837.32,-123.77 2837.32,-119.77 2833.32,-119.77 2833.32,-115.77 2837.32,-115.77 2837.32,-79.75 2833.32,-79.75 2833.32,-75.75 2837.32,-75.75 2837.32,-71.75 3048.68,-71.75 3048.68,-123.77"/>
+<polyline fill="none" stroke="black" points="2837.32,-119.77 2841.32,-119.77 2841.32,-115.77 2837.32,-115.77"/>
+<polyline fill="none" stroke="black" points="2837.32,-79.75 2841.32,-79.75 2841.32,-75.75 2837.32,-75.75"/>
+<text xml:space="preserve" text-anchor="middle" x="2943" y="-107.56" font-family="Helvetica,sans-Serif" font-size="11.00">systemd user manager (D&#45;Bus, through</text>
+<text xml:space="preserve" text-anchor="middle" x="2943" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">busctl): the session&#39;s scope</text>
+<text xml:space="preserve" text-anchor="middle" x="2943" y="-80.56" font-family="Helvetica,sans-Serif" font-size="11.00">(ADR&#45;0116)</text>
 </g>
 <!-- entry&#45;&gt;systemd -->
 <g id="edge1" class="edge">
 <title>entry&#45;&gt;systemd</title>
-<path fill="none" stroke="#455a64" d="M1223.93,-2565.79C1335.52,-2550.76 1495.45,-2530.64 1636,-2518.34 1732.55,-2509.89 3378,-2522 3378,-2425.08 3378,-2425.08 3378,-2425.08 3378,-287.53 3378,-258.67 3359.79,-252.73 3334,-239.77 3320.52,-233 3077.66,-217.66 3064,-211.27 3026.49,-193.72 2993.68,-159.01 2972.61,-132.76"/>
-<polygon fill="#455a64" stroke="#455a64" points="2975.51,-130.78 2966.59,-125.06 2969.99,-135.09 2975.51,-130.78"/>
+<path fill="none" stroke="#455a64" d="M1223.93,-2565.79C1335.52,-2550.76 1495.45,-2530.64 1636,-2518.34 1732.55,-2509.89 3378,-2522 3378,-2425.08 3378,-2425.08 3378,-2425.08 3378,-287.53 3378,-258.67 3359.8,-252.71 3334,-239.77 3327.13,-236.33 3065.96,-214.52 3059,-211.27 3021.48,-193.76 2988.66,-159.04 2967.6,-132.78"/>
+<polygon fill="#455a64" stroke="#455a64" points="2970.5,-130.8 2961.58,-125.07 2964.98,-135.11 2970.5,-130.8"/>
 <text xml:space="preserve" text-anchor="middle" x="3457.12" y="-1227.87" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">session scope: MemoryMax, TasksMax</text>
 </g>
 <!-- loading&#45;&gt;program -->
@@ -178,56 +178,56 @@
 <!-- vcpu&#45;&gt;program -->
 <g id="edge9" class="edge">
 <title>vcpu&#45;&gt;program</title>
-<path fill="none" stroke="#455a64" d="M1357.37,-2172.67C1140.28,-2185.44 676.57,-2215.72 287,-2261.55 268.97,-2263.67 249.9,-2266.28 231.33,-2269.02"/>
-<polygon fill="#455a64" stroke="#455a64" points="231.03,-2265.52 221.66,-2270.46 232.07,-2272.45 231.03,-2265.52"/>
-<text xml:space="preserve" text-anchor="middle" x="570.04" y="-2243" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">callbacks: window procedures, exception handlers, exit lists</text>
+<path fill="none" stroke="#455a64" d="M1356.48,-2172.68C1139.57,-2185.45 676.25,-2215.75 287,-2261.55 268.97,-2263.67 249.9,-2266.28 231.33,-2269.02"/>
+<polygon fill="#455a64" stroke="#455a64" points="231.03,-2265.52 221.66,-2270.47 232.07,-2272.45 231.03,-2265.52"/>
+<text xml:space="preserve" text-anchor="middle" x="569.9" y="-2243" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">callbacks: window procedures, exception handlers, exit lists</text>
 </g>
 <!-- dispatch -->
 <g id="node7" class="node">
 <title>dispatch</title>
-<path fill="#bbdefb" stroke="black" d="M1594.17,-2060.03C1594.17,-2060.03 1367.83,-2060.03 1367.83,-2060.03 1361.83,-2060.03 1355.83,-2054.03 1355.83,-2048.03 1355.83,-2048.03 1355.83,-2022.51 1355.83,-2022.51 1355.83,-2016.51 1361.83,-2010.51 1367.83,-2010.51 1367.83,-2010.51 1594.17,-2010.51 1594.17,-2010.51 1600.17,-2010.51 1606.17,-2016.51 1606.17,-2022.51 1606.17,-2022.51 1606.17,-2048.03 1606.17,-2048.03 1606.17,-2054.03 1600.17,-2060.03 1594.17,-2060.03"/>
-<text xml:space="preserve" text-anchor="start" x="1422.5" y="-2044.82" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">API dispatch: registry,</text>
-<text xml:space="preserve" text-anchor="start" x="1417.25" y="-2033.82" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sub&#45;dispatchers, tracing</text>
-<text xml:space="preserve" text-anchor="start" x="1366.62" y="-2025.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/api_registry.rs, loader/api_dispatch.rs, loader/api_trace.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1449.88" y="-2017.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/api_ring.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1593.17,-2060.03C1593.17,-2060.03 1366.83,-2060.03 1366.83,-2060.03 1360.83,-2060.03 1354.83,-2054.03 1354.83,-2048.03 1354.83,-2048.03 1354.83,-2022.51 1354.83,-2022.51 1354.83,-2016.51 1360.83,-2010.51 1366.83,-2010.51 1366.83,-2010.51 1593.17,-2010.51 1593.17,-2010.51 1599.17,-2010.51 1605.17,-2016.51 1605.17,-2022.51 1605.17,-2022.51 1605.17,-2048.03 1605.17,-2048.03 1605.17,-2054.03 1599.17,-2060.03 1593.17,-2060.03"/>
+<text xml:space="preserve" text-anchor="start" x="1421.5" y="-2044.82" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">API dispatch: registry,</text>
+<text xml:space="preserve" text-anchor="start" x="1416.25" y="-2033.82" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sub&#45;dispatchers, tracing</text>
+<text xml:space="preserve" text-anchor="start" x="1365.62" y="-2025.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/api_registry.rs, loader/api_dispatch.rs, loader/api_trace.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1448.88" y="-2017.67" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/api_ring.rs</text>
 </g>
 <!-- vcpu&#45;&gt;dispatch -->
 <g id="edge8" class="edge">
 <title>vcpu&#45;&gt;dispatch</title>
-<path fill="none" stroke="#455a64" d="M1481,-2106.37C1481,-2094.65 1481,-2082.64 1481,-2071.95"/>
-<polygon fill="#455a64" stroke="#455a64" points="1484.5,-2072.04 1481,-2062.04 1477.5,-2072.04 1484.5,-2072.04"/>
-<text xml:space="preserve" text-anchor="middle" x="1515.5" y="-2079.98" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">module + ordinal</text>
+<path fill="none" stroke="#455a64" d="M1480,-2106.37C1480,-2094.65 1480,-2082.64 1480,-2071.95"/>
+<polygon fill="#455a64" stroke="#455a64" points="1483.5,-2072.04 1480,-2062.04 1476.5,-2072.04 1483.5,-2072.04"/>
+<text xml:space="preserve" text-anchor="middle" x="1514.5" y="-2079.98" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">module + ordinal</text>
 </g>
 <!-- kvm -->
 <g id="node29" class="node">
 <title>kvm</title>
-<polygon fill="#ffffff" stroke="black" points="2817.68,-115.76 2690.32,-115.76 2690.32,-111.76 2686.32,-111.76 2686.32,-107.76 2690.32,-107.76 2690.32,-87.76 2686.32,-87.76 2686.32,-83.76 2690.32,-83.76 2690.32,-79.76 2817.68,-79.76 2817.68,-115.76"/>
-<polyline fill="none" stroke="black" points="2690.32,-111.76 2694.32,-111.76 2694.32,-107.76 2690.32,-107.76"/>
-<polyline fill="none" stroke="black" points="2690.32,-87.76 2694.32,-87.76 2694.32,-83.76 2690.32,-83.76"/>
-<text xml:space="preserve" text-anchor="middle" x="2754" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">Linux KVM (/dev/kvm)</text>
+<polygon fill="#ffffff" stroke="black" points="2812.68,-115.76 2685.32,-115.76 2685.32,-111.76 2681.32,-111.76 2681.32,-107.76 2685.32,-107.76 2685.32,-87.76 2681.32,-87.76 2681.32,-83.76 2685.32,-83.76 2685.32,-79.76 2812.68,-79.76 2812.68,-115.76"/>
+<polyline fill="none" stroke="black" points="2685.32,-111.76 2689.32,-111.76 2689.32,-107.76 2685.32,-107.76"/>
+<polyline fill="none" stroke="black" points="2685.32,-87.76 2689.32,-87.76 2689.32,-83.76 2685.32,-83.76"/>
+<text xml:space="preserve" text-anchor="middle" x="2749" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">Linux KVM (/dev/kvm)</text>
 </g>
 <!-- vcpu&#45;&gt;kvm -->
 <g id="edge7" class="edge">
 <title>vcpu&#45;&gt;kvm</title>
-<path fill="none" stroke="#455a64" d="M1604.54,-2142.05C2016.14,-2061.86 3315,-1743.01 3315,-912.63 3315,-912.63 3315,-912.63 3315,-287.53 3315,-261.98 3305.14,-252.52 3283,-239.77 3221.63,-204.44 3035.68,-223.64 2965,-219.27 2950,-218.34 2843.06,-218.71 2830,-211.27 2797.39,-192.68 2775.94,-153.68 2764.39,-126.86"/>
-<polygon fill="#455a64" stroke="#455a64" points="2767.63,-125.54 2760.61,-117.61 2761.15,-128.19 2767.63,-125.54"/>
+<path fill="none" stroke="#455a64" d="M1603.61,-2142.08C2015.43,-2061.96 3315,-1743.32 3315,-912.63 3315,-912.63 3315,-912.63 3315,-287.53 3315,-261.98 3305.14,-252.52 3283,-239.77 3221.44,-204.33 3034.9,-223.59 2964,-219.27 2948.56,-218.33 2838.45,-218.92 2825,-211.27 2792.37,-192.71 2770.93,-153.71 2759.38,-126.87"/>
+<polygon fill="#455a64" stroke="#455a64" points="2762.62,-125.55 2755.6,-117.61 2756.14,-128.19 2762.62,-125.55"/>
 <text xml:space="preserve" text-anchor="middle" x="3335.74" y="-961.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">KVM_RUN</text>
 </g>
 <!-- children -->
 <g id="node33" class="node">
 <title>children</title>
-<polygon fill="#ffffff" stroke="black" points="2665.68,-123.77 2448.32,-123.77 2448.32,-119.77 2444.32,-119.77 2444.32,-115.77 2448.32,-115.77 2448.32,-79.75 2444.32,-79.75 2444.32,-75.75 2448.32,-75.75 2448.32,-71.75 2665.68,-71.75 2665.68,-123.77"/>
-<polyline fill="none" stroke="black" points="2448.32,-119.77 2452.32,-119.77 2452.32,-115.77 2448.32,-115.77"/>
-<polyline fill="none" stroke="black" points="2448.32,-79.75 2452.32,-79.75 2452.32,-75.75 2448.32,-75.75"/>
-<text xml:space="preserve" text-anchor="middle" x="2557" y="-107.56" font-family="Helvetica,sans-Serif" font-size="11.00">Child Warpine processes (DosExecPgm,</text>
-<text xml:space="preserve" text-anchor="middle" x="2557" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">WinStartApp, pipes, signal</text>
-<text xml:space="preserve" text-anchor="middle" x="2557" y="-80.56" font-family="Helvetica,sans-Serif" font-size="11.00">exceptions)</text>
+<polygon fill="#ffffff" stroke="black" points="2660.68,-123.77 2443.32,-123.77 2443.32,-119.77 2439.32,-119.77 2439.32,-115.77 2443.32,-115.77 2443.32,-79.75 2439.32,-79.75 2439.32,-75.75 2443.32,-75.75 2443.32,-71.75 2660.68,-71.75 2660.68,-123.77"/>
+<polyline fill="none" stroke="black" points="2443.32,-119.77 2447.32,-119.77 2447.32,-115.77 2443.32,-115.77"/>
+<polyline fill="none" stroke="black" points="2443.32,-79.75 2447.32,-79.75 2447.32,-75.75 2443.32,-75.75"/>
+<text xml:space="preserve" text-anchor="middle" x="2552" y="-107.56" font-family="Helvetica,sans-Serif" font-size="11.00">Child Warpine processes (DosExecPgm,</text>
+<text xml:space="preserve" text-anchor="middle" x="2552" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">WinStartApp, pipes, signal</text>
+<text xml:space="preserve" text-anchor="middle" x="2552" y="-80.56" font-family="Helvetica,sans-Serif" font-size="11.00">exceptions)</text>
 </g>
 <!-- vcpu&#45;&gt;children -->
 <g id="edge19" class="edge">
 <title>vcpu&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M1604.75,-2164.36C1950.57,-2165.06 2909.72,-2160.4 3031,-2088.53 3054.43,-2074.65 3063,-2063.51 3063,-2036.27 3063,-2036.27 3063,-2036.27 3063,-1061.65 3063,-1016.42 3038.55,-998.57 3062,-959.89 3110.07,-880.58 3192.43,-938.35 3247,-863.37 3273.53,-826.92 3264,-808.45 3264,-763.36 3264,-763.36 3264,-763.36 3264,-287.53 3264,-190.08 3145.91,-257.04 3050,-239.77 2984.21,-227.92 2967.6,-225.03 2901,-219.27 2876.3,-217.13 2700.91,-220.75 2678,-211.27 2638.47,-194.91 2603.93,-159.42 2581.99,-132.65"/>
-<polygon fill="#455a64" stroke="#455a64" points="2584.95,-130.76 2575.98,-125.13 2579.48,-135.13 2584.95,-130.76"/>
+<path fill="none" stroke="#455a64" d="M1603.52,-2164.37C1949.29,-2165.08 2909.6,-2160.47 3031,-2088.53 3054.43,-2074.65 3063,-2063.51 3063,-2036.27 3063,-2036.27 3063,-2036.27 3063,-1061.65 3063,-1016.42 3038.55,-998.57 3062,-959.89 3110.07,-880.58 3192.43,-938.35 3247,-863.37 3273.53,-826.92 3264,-808.45 3264,-763.36 3264,-763.36 3264,-763.36 3264,-287.53 3264,-190.08 3145.92,-257 3050,-239.77 2983.77,-227.88 2967.04,-225.02 2900,-219.27 2874.85,-217.11 2696.32,-220.92 2673,-211.27 2633.47,-194.92 2598.93,-159.43 2576.98,-132.66"/>
+<polygon fill="#455a64" stroke="#455a64" points="2579.95,-130.77 2570.98,-125.14 2574.48,-135.13 2579.95,-130.77"/>
 <text xml:space="preserve" text-anchor="middle" x="3173" y="-961.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">signals and DosKillProcess as real&#45;time signals (pidfd)</text>
 </g>
 <!-- kernel -->
@@ -272,8 +272,8 @@
 <!-- dispatch&#45;&gt;kernel -->
 <g id="edge10" class="edge">
 <title>dispatch&#45;&gt;kernel</title>
-<path fill="none" stroke="#455a64" d="M1602.89,-2010.06C1640.78,-1999.39 1681.6,-1984.48 1716,-1964.01 1716.75,-1963.57 1717.49,-1963.12 1718.24,-1962.66"/>
-<polygon fill="#455a64" stroke="#455a64" points="1720.02,-1965.68 1726.58,-1957.37 1716.27,-1959.77 1720.02,-1965.68"/>
+<path fill="none" stroke="#455a64" d="M1602.71,-2010.05C1640.68,-1999.39 1681.55,-1984.49 1716,-1964.01 1716.75,-1963.57 1717.49,-1963.12 1718.24,-1962.67"/>
+<polygon fill="#455a64" stroke="#455a64" points="1720.01,-1965.68 1726.59,-1957.37 1716.27,-1959.77 1720.01,-1965.68"/>
 </g>
 <!-- net_mm -->
 <g id="node12" class="node">
@@ -291,7 +291,7 @@
 <!-- dispatch&#45;&gt;net_mm -->
 <g id="edge15" class="edge">
 <title>dispatch&#45;&gt;net_mm</title>
-<path fill="none" stroke="#455a64" d="M1606.53,-2027.09C1762,-2016.9 2009.92,-1995.86 2038,-1964.01 2061.7,-1937.13 2062.02,-1668.08 2038,-1641.49 2011.5,-1612.15 1887.91,-1652.45 1861,-1623.49 1806.89,-1565.26 1856,-1524.2 1856,-1444.71 1856,-1444.71 1856,-1444.71 1856,-417.8 1856,-387.46 1873.43,-359.69 1893.43,-337.81"/>
+<path fill="none" stroke="#455a64" d="M1605.42,-2027.13C1761.15,-2016.97 2009.84,-1995.93 2038,-1964.01 2061.7,-1937.13 2062.02,-1668.08 2038,-1641.49 2011.5,-1612.15 1887.91,-1652.45 1861,-1623.49 1806.89,-1565.26 1856,-1524.2 1856,-1444.71 1856,-1444.71 1856,-1444.71 1856,-417.8 1856,-387.46 1873.43,-359.69 1893.43,-337.81"/>
 <polygon fill="#455a64" stroke="#455a64" points="1895.75,-340.45 1900.14,-330.81 1890.69,-335.6 1895.75,-340.45"/>
 </g>
 <!-- textmode -->
@@ -310,8 +310,8 @@
 <!-- dispatch&#45;&gt;textmode -->
 <g id="edge11" class="edge">
 <title>dispatch&#45;&gt;textmode</title>
-<path fill="none" stroke="#455a64" d="M1492.14,-2010.04C1509.08,-1973.2 1541.67,-1902.33 1563.87,-1854.04"/>
-<polygon fill="#455a64" stroke="#455a64" points="1566.95,-1855.72 1567.95,-1845.17 1560.59,-1852.8 1566.95,-1855.72"/>
+<path fill="none" stroke="#455a64" d="M1491.25,-2010.04C1508.34,-1973.2 1541.24,-1902.33 1563.66,-1854.04"/>
+<polygon fill="#455a64" stroke="#455a64" points="1566.74,-1855.72 1567.77,-1845.17 1560.39,-1852.77 1566.74,-1855.72"/>
 </g>
 <!-- pmwin -->
 <g id="node14" class="node">
@@ -341,28 +341,28 @@
 <!-- dispatch&#45;&gt;pmwin -->
 <g id="edge12" class="edge">
 <title>dispatch&#45;&gt;pmwin</title>
-<path fill="none" stroke="#455a64" d="M1454.96,-2010.42C1448.95,-2004.68 1442.65,-1998.47 1437,-1992.51 1410.7,-1964.77 1383.29,-1933.59 1358.69,-1904.67"/>
-<polygon fill="#455a64" stroke="#455a64" points="1361.61,-1902.7 1352.48,-1897.34 1356.27,-1907.23 1361.61,-1902.7"/>
+<path fill="none" stroke="#455a64" d="M1454.59,-2010.37C1448.71,-2004.62 1442.55,-1998.43 1437,-1992.51 1410.99,-1964.77 1383.78,-1933.71 1359.28,-1904.92"/>
+<polygon fill="#455a64" stroke="#455a64" points="1362.22,-1902.99 1353.08,-1897.63 1356.88,-1907.51 1362.22,-1902.99"/>
 </g>
 <!-- gpi -->
 <g id="node16" class="node">
 <title>gpi</title>
-<path fill="#bbdefb" stroke="black" d="M1402.17,-1278.93C1402.17,-1278.93 1157.83,-1278.93 1157.83,-1278.93 1151.83,-1278.93 1145.83,-1272.93 1145.83,-1266.93 1145.83,-1266.93 1145.83,-1195.41 1145.83,-1195.41 1145.83,-1189.41 1151.83,-1183.41 1157.83,-1183.41 1157.83,-1183.41 1402.17,-1183.41 1402.17,-1183.41 1408.17,-1183.41 1414.17,-1189.41 1414.17,-1195.41 1414.17,-1195.41 1414.17,-1266.93 1414.17,-1266.93 1414.17,-1272.93 1408.17,-1278.93 1402.17,-1278.93"/>
-<text xml:space="preserve" text-anchor="start" x="1197.12" y="-1263.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">GPI: presentation spaces, state,</text>
-<text xml:space="preserve" text-anchor="start" x="1185.12" y="-1252.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">transforms, drawing, fonts, bitmaps,</text>
-<text xml:space="preserve" text-anchor="start" x="1187.38" y="-1241.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">regions, clipping, paths (ADR&#45;0024,</text>
-<text xml:space="preserve" text-anchor="start" x="1251.88" y="-1230.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0027)</text>
-<text xml:space="preserve" text-anchor="start" x="1167.12" y="-1222.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_gpi.rs, loader/pm_bitmap.rs, loader/bitmap_codec.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1161.88" y="-1214.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_shapes.rs, loader/pm_drawtext.rs, loader/pm_region.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1156.62" y="-1206.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_palette.rs, loader/pm_metafile.rs, loader/metafile_codec.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1171.25" y="-1198.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_segment.rs, loader/pm_area.rs, loader/pm_text.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1166.38" y="-1190.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_xform.rs, loader/pm_coords.rs, loader/pm_psstate.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1358.17,-1278.93C1358.17,-1278.93 1113.83,-1278.93 1113.83,-1278.93 1107.83,-1278.93 1101.83,-1272.93 1101.83,-1266.93 1101.83,-1266.93 1101.83,-1195.41 1101.83,-1195.41 1101.83,-1189.41 1107.83,-1183.41 1113.83,-1183.41 1113.83,-1183.41 1358.17,-1183.41 1358.17,-1183.41 1364.17,-1183.41 1370.17,-1189.41 1370.17,-1195.41 1370.17,-1195.41 1370.17,-1266.93 1370.17,-1266.93 1370.17,-1272.93 1364.17,-1278.93 1358.17,-1278.93"/>
+<text xml:space="preserve" text-anchor="start" x="1153.12" y="-1263.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">GPI: presentation spaces, state,</text>
+<text xml:space="preserve" text-anchor="start" x="1141.12" y="-1252.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">transforms, drawing, fonts, bitmaps,</text>
+<text xml:space="preserve" text-anchor="start" x="1143.38" y="-1241.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">regions, clipping, paths (ADR&#45;0024,</text>
+<text xml:space="preserve" text-anchor="start" x="1207.88" y="-1230.72" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0027)</text>
+<text xml:space="preserve" text-anchor="start" x="1123.12" y="-1222.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_gpi.rs, loader/pm_bitmap.rs, loader/bitmap_codec.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1117.88" y="-1214.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_shapes.rs, loader/pm_drawtext.rs, loader/pm_region.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1112.62" y="-1206.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_palette.rs, loader/pm_metafile.rs, loader/metafile_codec.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1127.25" y="-1198.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_segment.rs, loader/pm_area.rs, loader/pm_text.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1122.38" y="-1190.57" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_xform.rs, loader/pm_coords.rs, loader/pm_psstate.rs</text>
 </g>
 <!-- dispatch&#45;&gt;gpi -->
 <g id="edge13" class="edge">
 <title>dispatch&#45;&gt;gpi</title>
-<path fill="none" stroke="#455a64" d="M1470.96,-2010.03C1465.98,-1996.7 1460.51,-1979.73 1458,-1964.01 1446.71,-1893.23 1431.52,-1708.09 1458,-1641.49 1462.07,-1631.26 1470.93,-1633.72 1475,-1623.49 1488.55,-1589.41 1480.05,-1577.3 1475,-1540.97 1463.78,-1460.21 1463.27,-1436.45 1425,-1364.45 1409.12,-1334.57 1383.74,-1307.97 1358.63,-1286.6"/>
-<polygon fill="#455a64" stroke="#455a64" points="1360.87,-1283.92 1350.94,-1280.23 1356.41,-1289.31 1360.87,-1283.92"/>
+<path fill="none" stroke="#455a64" d="M1470.76,-2010.27C1466.04,-1996.87 1460.73,-1979.75 1458,-1964.01 1425.83,-1778.61 1468.66,-1727.1 1441,-1540.97 1429.08,-1460.78 1434.07,-1435.49 1395,-1364.45 1378.13,-1333.78 1351.05,-1307.29 1323.99,-1286.24"/>
+<polygon fill="#455a64" stroke="#455a64" points="1326.12,-1283.46 1316.03,-1280.22 1321.9,-1289.04 1326.12,-1283.46"/>
 </g>
 <!-- pmshell -->
 <g id="node17" class="node">
@@ -384,7 +384,7 @@
 <!-- dispatch&#45;&gt;pmshell -->
 <g id="edge14" class="edge">
 <title>dispatch&#45;&gt;pmshell</title>
-<path fill="none" stroke="#455a64" d="M1355.57,-2030.08C1198.09,-2023.15 938.13,-2005.65 852,-1964.01 809.89,-1943.65 772.49,-1907.45 744.56,-1874.6"/>
+<path fill="none" stroke="#455a64" d="M1354.43,-2030.05C1197.17,-2023.09 937.93,-2005.56 852,-1964.01 809.89,-1943.65 772.49,-1907.45 744.56,-1874.6"/>
 <polygon fill="#455a64" stroke="#455a64" points="747.36,-1872.49 738.27,-1867.05 741.98,-1876.97 747.36,-1872.49"/>
 </g>
 <!-- stddlg -->
@@ -402,8 +402,8 @@
 <!-- dispatch&#45;&gt;stddlg -->
 <g id="edge21" class="edge">
 <title>dispatch&#45;&gt;stddlg</title>
-<path fill="none" stroke="#455a64" d="M1355.73,-2030.24C1283.21,-2023.08 1192.6,-2005.57 1122,-1964.01 1076.96,-1937.5 1039.96,-1890.27 1016.15,-1853.93"/>
-<polygon fill="#455a64" stroke="#455a64" points="1019.25,-1852.28 1010.91,-1845.75 1013.36,-1856.05 1019.25,-1852.28"/>
+<path fill="none" stroke="#455a64" d="M1354.66,-2030.12C1282.41,-2022.92 1192.27,-2005.39 1122,-1964.01 1076.97,-1937.49 1039.96,-1890.26 1016.16,-1853.92"/>
+<polygon fill="#455a64" stroke="#455a64" points="1019.26,-1852.27 1010.91,-1845.74 1013.36,-1856.05 1019.26,-1852.27"/>
 </g>
 <!-- buslink -->
 <g id="node23" class="node">
@@ -420,7 +420,7 @@
 <!-- dispatch&#45;&gt;buslink -->
 <g id="edge40" class="edge">
 <title>dispatch&#45;&gt;buslink</title>
-<path fill="none" stroke="#455a64" d="M1606.67,-2028.81C1734.43,-2022.41 1923.33,-2010.34 1994,-1992.51 2024.58,-1984.79 2041.75,-1990.42 2059,-1964.01 2137.41,-1844.01 2126.84,-1767.76 2059,-1641.49 2057.32,-1638.36 2055.39,-1635.38 2053.26,-1632.52"/>
+<path fill="none" stroke="#455a64" d="M1605.62,-2028.84C1733.63,-2022.45 1923.14,-2010.39 1994,-1992.51 2024.59,-1984.79 2041.75,-1990.42 2059,-1964.01 2137.41,-1844.01 2126.84,-1767.76 2059,-1641.49 2057.32,-1638.36 2055.39,-1635.38 2053.26,-1632.52"/>
 <polygon fill="#455a64" stroke="#455a64" points="2055.98,-1630.32 2046.81,-1625.03 2050.68,-1634.89 2055.98,-1630.32"/>
 <text xml:space="preserve" text-anchor="middle" x="2068.43" y="-1983.96" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">WrpBus* calls</text>
 </g>
@@ -450,71 +450,71 @@
 <!-- vfs -->
 <g id="node11" class="node">
 <title>vfs</title>
-<path fill="#bbdefb" stroke="black" d="M1015.17,-1477.97C1015.17,-1477.97 812.83,-1477.97 812.83,-1477.97 806.83,-1477.97 800.83,-1471.97 800.83,-1465.97 800.83,-1465.97 800.83,-1421.45 800.83,-1421.45 800.83,-1415.45 806.83,-1409.45 812.83,-1409.45 812.83,-1409.45 1015.17,-1409.45 1015.17,-1409.45 1021.17,-1409.45 1027.17,-1415.45 1027.17,-1421.45 1027.17,-1421.45 1027.17,-1465.97 1027.17,-1465.97 1027.17,-1471.97 1021.17,-1477.97 1015.17,-1477.97"/>
-<text xml:space="preserve" text-anchor="start" x="826.25" y="-1462.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Virtual file system: drives on host</text>
-<text xml:space="preserve" text-anchor="start" x="824.38" y="-1451.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">directories, packages as read&#45;only</text>
-<text xml:space="preserve" text-anchor="start" x="835.25" y="-1440.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">folders (ADR&#45;0009, ADR&#45;0165)</text>
-<text xml:space="preserve" text-anchor="start" x="813.5" y="-1432.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs.rs, loader/vfs_hostdir.rs, loader/vfs_beneath.rs</text>
-<text xml:space="preserve" text-anchor="start" x="811.62" y="-1424.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs_package.rs, loader/portal.rs, loader/file_attrs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="885.88" y="-1416.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ea_list.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1007.17,-1477.97C1007.17,-1477.97 804.83,-1477.97 804.83,-1477.97 798.83,-1477.97 792.83,-1471.97 792.83,-1465.97 792.83,-1465.97 792.83,-1421.45 792.83,-1421.45 792.83,-1415.45 798.83,-1409.45 804.83,-1409.45 804.83,-1409.45 1007.17,-1409.45 1007.17,-1409.45 1013.17,-1409.45 1019.17,-1415.45 1019.17,-1421.45 1019.17,-1421.45 1019.17,-1465.97 1019.17,-1465.97 1019.17,-1471.97 1013.17,-1477.97 1007.17,-1477.97"/>
+<text xml:space="preserve" text-anchor="start" x="818.25" y="-1462.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Virtual file system: drives on host</text>
+<text xml:space="preserve" text-anchor="start" x="816.38" y="-1451.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">directories, packages as read&#45;only</text>
+<text xml:space="preserve" text-anchor="start" x="827.25" y="-1440.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">folders (ADR&#45;0009, ADR&#45;0165)</text>
+<text xml:space="preserve" text-anchor="start" x="805.5" y="-1432.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs.rs, loader/vfs_hostdir.rs, loader/vfs_beneath.rs</text>
+<text xml:space="preserve" text-anchor="start" x="803.62" y="-1424.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs_package.rs, loader/portal.rs, loader/file_attrs.rs</text>
+<text xml:space="preserve" text-anchor="start" x="877.88" y="-1416.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ea_list.rs</text>
 </g>
 <!-- kernel&#45;&gt;vfs -->
 <g id="edge16" class="edge">
 <title>kernel&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M1727.87,-1647.67C1723.96,-1645.48 1720,-1643.41 1716,-1641.49 1652.72,-1611.03 1628,-1636.61 1559,-1623.49 1419.78,-1597.01 1390.2,-1567.55 1251,-1540.97 1182.88,-1527.96 1163.01,-1540.86 1096,-1522.97 1059.87,-1513.32 1021.6,-1497.75 989.52,-1483.03"/>
-<polygon fill="#455a64" stroke="#455a64" points="991.25,-1479.98 980.71,-1478.93 988.29,-1486.32 991.25,-1479.98"/>
+<path fill="none" stroke="#455a64" d="M1727.87,-1647.67C1723.96,-1645.48 1720,-1643.41 1716,-1641.49 1652.72,-1611.03 1628.11,-1635.99 1559,-1623.49 1409.38,-1596.44 1376.69,-1567.61 1227,-1540.97 1154.37,-1528.04 1132.75,-1543.84 1062,-1522.97 1030.68,-1513.73 998.09,-1498.4 970.84,-1483.75"/>
+<polygon fill="#455a64" stroke="#455a64" points="972.83,-1480.85 962.38,-1479.12 969.47,-1486.99 972.83,-1480.85"/>
 </g>
 <!-- kernel&#45;&gt;children -->
 <g id="edge18" class="edge">
 <title>kernel&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M2026.22,-1781.04C2308.35,-1737.66 2892,-1626.02 2892,-1444.71 2892,-1444.71 2892,-1444.71 2892,-910.63 2892,-884.96 2886.69,-878.18 2891,-852.87 2920.3,-680.81 2981.92,-652.41 3021,-482.31 3032.35,-432.92 3031.11,-419.63 3034,-369.04 3036.91,-318.13 3043.33,-259.07 3024,-239.77 2996.7,-212.52 2713.29,-226.84 2678,-211.27 2639.1,-194.1 2604.68,-159.09 2582.59,-132.66"/>
-<polygon fill="#455a64" stroke="#455a64" points="2585.57,-130.77 2576.54,-125.23 2580.14,-135.19 2585.57,-130.77"/>
+<path fill="none" stroke="#455a64" d="M2026.22,-1781.04C2308.35,-1737.66 2892,-1626.02 2892,-1444.71 2892,-1444.71 2892,-1444.71 2892,-910.63 2892,-884.96 2886.57,-878.16 2891,-852.87 2921.23,-680.37 2987.96,-653.48 3025,-482.31 3035.68,-432.95 3032,-419.5 3034,-369.04 3036.04,-317.6 3038.15,-252.09 3026,-239.77 2998.36,-211.76 2709.01,-227.13 2673,-211.27 2634.08,-194.13 2599.66,-159.12 2577.58,-132.67"/>
+<polygon fill="#455a64" stroke="#455a64" points="2580.56,-130.79 2571.53,-125.25 2575.13,-135.21 2580.56,-130.79"/>
 <text xml:space="preserve" text-anchor="middle" x="3068" y="-854.82" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">DosExecPgm / WinStartApp (arguments, environment, inherited handles), named pipes</text>
 </g>
 <!-- hostfs -->
 <g id="node31" class="node">
 <title>hostfs</title>
-<polygon fill="#ffffff" stroke="black" points="1636.55,-117.02 1433.45,-117.02 1433.45,-113.02 1429.45,-113.02 1429.45,-109.02 1433.45,-109.02 1433.45,-86.5 1429.45,-86.5 1429.45,-82.5 1433.45,-82.5 1433.45,-78.5 1636.55,-78.5 1636.55,-117.02"/>
-<polyline fill="none" stroke="black" points="1433.45,-113.02 1437.45,-113.02 1437.45,-109.02 1433.45,-109.02"/>
-<polyline fill="none" stroke="black" points="1433.45,-86.5 1437.45,-86.5 1437.45,-82.5 1433.45,-82.5"/>
-<text xml:space="preserve" text-anchor="middle" x="1535" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">Host file system: drive C: in</text>
-<text xml:space="preserve" text-anchor="middle" x="1535" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">$XDG_DATA_HOME/warpine/drive_c</text>
+<polygon fill="#ffffff" stroke="black" points="1631.55,-117.02 1428.45,-117.02 1428.45,-113.02 1424.45,-113.02 1424.45,-109.02 1428.45,-109.02 1428.45,-86.5 1424.45,-86.5 1424.45,-82.5 1428.45,-82.5 1428.45,-78.5 1631.55,-78.5 1631.55,-117.02"/>
+<polyline fill="none" stroke="black" points="1428.45,-113.02 1432.45,-113.02 1432.45,-109.02 1428.45,-109.02"/>
+<polyline fill="none" stroke="black" points="1428.45,-86.5 1432.45,-86.5 1432.45,-82.5 1428.45,-82.5"/>
+<text xml:space="preserve" text-anchor="middle" x="1530" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">Host file system: drive C: in</text>
+<text xml:space="preserve" text-anchor="middle" x="1530" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">$XDG_DATA_HOME/warpine/drive_c</text>
 </g>
 <!-- vfs&#45;&gt;hostfs -->
 <g id="edge24" class="edge">
 <title>vfs&#45;&gt;hostfs</title>
-<path fill="none" stroke="#455a64" d="M930.72,-1408.99C949.38,-1368.17 977,-1296.84 977,-1232.17 977,-1232.17 977,-1232.17 977,-287.53 977,-194.49 1258.86,-138.35 1421.93,-113.65"/>
-<polygon fill="#455a64" stroke="#455a64" points="1422.11,-117.17 1431.48,-112.23 1421.07,-110.24 1422.11,-117.17"/>
+<path fill="none" stroke="#455a64" d="M919.14,-1409.02C933.95,-1367.92 956,-1296.04 956,-1232.17 956,-1232.17 956,-1232.17 956,-287.53 956,-191.52 1249.46,-136.3 1416.72,-112.62"/>
+<polygon fill="#455a64" stroke="#455a64" points="1417.12,-116.1 1426.54,-111.25 1416.15,-109.17 1417.12,-116.1"/>
 </g>
 <!-- sdl -->
 <g id="node30" class="node">
 <title>sdl</title>
-<polygon fill="#ffffff" stroke="black" points="2205.43,-117.02 2052.57,-117.02 2052.57,-113.02 2048.57,-113.02 2048.57,-109.02 2052.57,-109.02 2052.57,-86.5 2048.57,-86.5 2048.57,-82.5 2052.57,-82.5 2052.57,-78.5 2205.43,-78.5 2205.43,-117.02"/>
-<polyline fill="none" stroke="black" points="2052.57,-113.02 2056.57,-113.02 2056.57,-109.02 2052.57,-109.02"/>
-<polyline fill="none" stroke="black" points="2052.57,-86.5 2056.57,-86.5 2056.57,-82.5 2052.57,-82.5"/>
-<text xml:space="preserve" text-anchor="middle" x="2129" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">SDL3: display, input, audio,</text>
-<text xml:space="preserve" text-anchor="middle" x="2129" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">clipboard (ADR&#45;0010)</text>
+<polygon fill="#ffffff" stroke="black" points="2200.43,-117.02 2047.58,-117.02 2047.58,-113.02 2043.58,-113.02 2043.58,-109.02 2047.58,-109.02 2047.58,-86.5 2043.58,-86.5 2043.58,-82.5 2047.58,-82.5 2047.58,-78.5 2200.43,-78.5 2200.43,-117.02"/>
+<polyline fill="none" stroke="black" points="2047.58,-113.02 2051.57,-113.02 2051.57,-109.02 2047.58,-109.02"/>
+<polyline fill="none" stroke="black" points="2047.58,-86.5 2051.57,-86.5 2051.57,-82.5 2047.58,-82.5"/>
+<text xml:space="preserve" text-anchor="middle" x="2124" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">SDL3: display, input, audio,</text>
+<text xml:space="preserve" text-anchor="middle" x="2124" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">clipboard (ADR&#45;0010)</text>
 </g>
 <!-- net_mm&#45;&gt;sdl -->
 <g id="edge26" class="edge">
 <title>net_mm&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M2001.44,-247.53C2014.43,-236.27 2028.12,-223.69 2040,-211.27 2066.02,-184.06 2092.34,-149.75 2109.54,-126.22"/>
-<polygon fill="#455a64" stroke="#455a64" points="2112.19,-128.53 2115.22,-118.38 2106.52,-124.42 2112.19,-128.53"/>
-<text xml:space="preserve" text-anchor="middle" x="2042.76" y="-221.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">audio</text>
+<path fill="none" stroke="#455a64" d="M1998.04,-247.62C2010.42,-236.25 2023.55,-223.6 2035,-211.27 2060.47,-183.84 2086.71,-149.84 2104.04,-126.44"/>
+<polygon fill="#455a64" stroke="#455a64" points="2106.67,-128.76 2109.77,-118.63 2101.03,-124.62 2106.67,-128.76"/>
+<text xml:space="preserve" text-anchor="middle" x="2038.19" y="-221.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">audio</text>
 </g>
 <!-- network -->
 <g id="node32" class="node">
 <title>network</title>
-<polygon fill="#ffffff" stroke="black" points="2027.17,-115.76 1866.83,-115.76 1866.83,-111.76 1862.83,-111.76 1862.83,-107.76 1866.83,-107.76 1866.83,-87.76 1862.83,-87.76 1862.83,-83.76 1866.83,-83.76 1866.83,-79.76 2027.17,-79.76 2027.17,-115.76"/>
-<polyline fill="none" stroke="black" points="1866.83,-111.76 1870.83,-111.76 1870.83,-107.76 1866.83,-107.76"/>
-<polyline fill="none" stroke="black" points="1866.83,-87.76 1870.83,-87.76 1870.83,-83.76 1866.83,-83.76"/>
-<text xml:space="preserve" text-anchor="middle" x="1947" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">Host network (Linux sockets)</text>
+<polygon fill="#ffffff" stroke="black" points="2022.17,-115.76 1861.83,-115.76 1861.83,-111.76 1857.83,-111.76 1857.83,-107.76 1861.83,-107.76 1861.83,-87.76 1857.83,-87.76 1857.83,-83.76 1861.83,-83.76 1861.83,-79.76 2022.17,-79.76 2022.17,-115.76"/>
+<polyline fill="none" stroke="black" points="1861.83,-111.76 1865.83,-111.76 1865.83,-107.76 1861.83,-107.76"/>
+<polyline fill="none" stroke="black" points="1861.83,-87.76 1865.83,-87.76 1865.83,-83.76 1861.83,-83.76"/>
+<text xml:space="preserve" text-anchor="middle" x="1942" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">Host network (Linux sockets)</text>
 </g>
 <!-- net_mm&#45;&gt;network -->
 <g id="edge25" class="edge">
 <title>net_mm&#45;&gt;network</title>
-<path fill="none" stroke="#455a64" d="M1950.94,-247.5C1949.98,-211.41 1948.6,-159.25 1947.75,-127.26"/>
-<polygon fill="#455a64" stroke="#455a64" points="1951.26,-127.47 1947.5,-117.57 1944.26,-127.66 1951.26,-127.47"/>
+<path fill="none" stroke="#455a64" d="M1949.88,-247.5C1947.97,-211.41 1945.2,-159.25 1943.51,-127.26"/>
+<polygon fill="#455a64" stroke="#455a64" points="1947.02,-127.37 1943,-117.57 1940.03,-127.74 1947.02,-127.37"/>
 </g>
 <!-- textdisplay -->
 <g id="node21" class="node">
@@ -535,127 +535,127 @@
 <!-- controls -->
 <g id="node15" class="node">
 <title>controls</title>
-<path fill="#bbdefb" stroke="black" d="M1359.92,-1522.97C1359.92,-1522.97 1120.08,-1522.97 1120.08,-1522.97 1114.08,-1522.97 1108.08,-1516.97 1108.08,-1510.97 1108.08,-1510.97 1108.08,-1376.45 1108.08,-1376.45 1108.08,-1370.45 1114.08,-1364.45 1120.08,-1364.45 1120.08,-1364.45 1359.92,-1364.45 1359.92,-1364.45 1365.92,-1364.45 1371.92,-1370.45 1371.92,-1376.45 1371.92,-1376.45 1371.92,-1510.97 1371.92,-1510.97 1371.92,-1516.97 1365.92,-1522.97 1359.92,-1522.97"/>
-<text xml:space="preserve" text-anchor="start" x="1152.25" y="-1507.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Built&#45;in controls: statics, buttons,</text>
-<text xml:space="preserve" text-anchor="start" x="1156.38" y="-1496.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">entry fields, MLE, list box, scroll</text>
-<text xml:space="preserve" text-anchor="start" x="1147.75" y="-1485.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">bar, combo box, spin button, slider,</text>
-<text xml:space="preserve" text-anchor="start" x="1161.25" y="-1474.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">value set, notebook, container</text>
-<text xml:space="preserve" text-anchor="start" x="1141.75" y="-1463.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(records in guest memory, ADR&#45;0043;</text>
-<text xml:space="preserve" text-anchor="start" x="1160.12" y="-1452.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sorting by chained guest calls,</text>
-<text xml:space="preserve" text-anchor="start" x="1140.25" y="-1441.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0044), drag and drop (ADR&#45;0045;</text>
-<text xml:space="preserve" text-anchor="start" x="1141.38" y="-1430.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">between programs, ADR&#45;0057), owner</text>
-<text xml:space="preserve" text-anchor="start" x="1195.75" y="-1419.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">draw (ADR&#45;0025)</text>
-<text xml:space="preserve" text-anchor="start" x="1131.62" y="-1411.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_controls.rs, loader/pm_button.rs, loader/pm_list.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1133.88" y="-1403.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_edit.rs, loader/pm_mle.rs, loader/pm_scrollbar.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1131.25" y="-1395.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_combo.rs, loader/pm_spin.rs, loader/pm_owner.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1119.62" y="-1387.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_static.rs, loader/pm_notebook.rs, loader/pm_container.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1118.88" y="-1379.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_drag.rs, loader/pm_dragimage.rs, loader/pm_lazydrag.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1122.62" y="-1371.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_slider.rs, loader/pm_circslider.rs, loader/pm_valueset.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1325.92,-1522.97C1325.92,-1522.97 1086.08,-1522.97 1086.08,-1522.97 1080.08,-1522.97 1074.08,-1516.97 1074.08,-1510.97 1074.08,-1510.97 1074.08,-1376.45 1074.08,-1376.45 1074.08,-1370.45 1080.08,-1364.45 1086.08,-1364.45 1086.08,-1364.45 1325.92,-1364.45 1325.92,-1364.45 1331.92,-1364.45 1337.92,-1370.45 1337.92,-1376.45 1337.92,-1376.45 1337.92,-1510.97 1337.92,-1510.97 1337.92,-1516.97 1331.92,-1522.97 1325.92,-1522.97"/>
+<text xml:space="preserve" text-anchor="start" x="1118.25" y="-1507.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Built&#45;in controls: statics, buttons,</text>
+<text xml:space="preserve" text-anchor="start" x="1122.38" y="-1496.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">entry fields, MLE, list box, scroll</text>
+<text xml:space="preserve" text-anchor="start" x="1113.75" y="-1485.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">bar, combo box, spin button, slider,</text>
+<text xml:space="preserve" text-anchor="start" x="1127.25" y="-1474.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">value set, notebook, container</text>
+<text xml:space="preserve" text-anchor="start" x="1107.75" y="-1463.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(records in guest memory, ADR&#45;0043;</text>
+<text xml:space="preserve" text-anchor="start" x="1126.12" y="-1452.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sorting by chained guest calls,</text>
+<text xml:space="preserve" text-anchor="start" x="1106.25" y="-1441.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0044), drag and drop (ADR&#45;0045;</text>
+<text xml:space="preserve" text-anchor="start" x="1107.38" y="-1430.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">between programs, ADR&#45;0057), owner</text>
+<text xml:space="preserve" text-anchor="start" x="1161.75" y="-1419.76" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">draw (ADR&#45;0025)</text>
+<text xml:space="preserve" text-anchor="start" x="1097.62" y="-1411.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_controls.rs, loader/pm_button.rs, loader/pm_list.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1099.88" y="-1403.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_edit.rs, loader/pm_mle.rs, loader/pm_scrollbar.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1097.25" y="-1395.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_combo.rs, loader/pm_spin.rs, loader/pm_owner.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1085.62" y="-1387.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_static.rs, loader/pm_notebook.rs, loader/pm_container.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1084.88" y="-1379.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_drag.rs, loader/pm_dragimage.rs, loader/pm_lazydrag.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1088.62" y="-1371.61" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_slider.rs, loader/pm_circslider.rs, loader/pm_valueset.rs</text>
 </g>
 <!-- pmwin&#45;&gt;controls -->
 <g id="edge27" class="edge">
 <title>pmwin&#45;&gt;controls</title>
-<path fill="none" stroke="#455a64" d="M1266.68,-1709.34C1261.26,-1655.52 1254.44,-1587.97 1249.06,-1534.59"/>
-<polygon fill="#455a64" stroke="#455a64" points="1252.57,-1534.53 1248.09,-1524.93 1245.61,-1535.23 1252.57,-1534.53"/>
+<path fill="none" stroke="#455a64" d="M1257.88,-1709.34C1247.33,-1655.52 1234.09,-1587.97 1223.62,-1534.59"/>
+<polygon fill="#455a64" stroke="#455a64" points="1227.08,-1534.05 1221.72,-1524.91 1220.21,-1535.4 1227.08,-1534.05"/>
 </g>
 <!-- pmwin&#45;&gt;gpi -->
 <g id="edge28" class="edge">
 <title>pmwin&#45;&gt;gpi</title>
-<path fill="none" stroke="#455a64" d="M1329.55,-1709.04C1374.11,-1619.54 1424.28,-1480.85 1384,-1364.45 1374.26,-1336.3 1355.78,-1309.59 1337.07,-1287.64"/>
-<polygon fill="#455a64" stroke="#455a64" points="1339.85,-1285.5 1330.62,-1280.29 1334.59,-1290.12 1339.85,-1285.5"/>
-<text xml:space="preserve" text-anchor="middle" x="1408.88" y="-1440.41" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">paint</text>
+<path fill="none" stroke="#455a64" d="M1318.69,-1709.13C1354.12,-1618.79 1392.43,-1478.68 1350,-1364.45 1339.33,-1335.72 1319.31,-1309.06 1298.99,-1287.3"/>
+<polygon fill="#455a64" stroke="#455a64" points="1301.71,-1285.08 1292.26,-1280.3 1296.67,-1289.94 1301.71,-1285.08"/>
+<text xml:space="preserve" text-anchor="middle" x="1378.79" y="-1440.41" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">paint</text>
 </g>
 <!-- desklink -->
 <g id="node20" class="node">
 <title>desklink</title>
-<path fill="#bbdefb" stroke="black" d="M1577.8,-941.89C1577.8,-941.89 1358.2,-941.89 1358.2,-941.89 1352.2,-941.89 1346.2,-935.89 1346.2,-929.89 1346.2,-929.89 1346.2,-893.37 1346.2,-893.37 1346.2,-887.37 1352.2,-881.37 1358.2,-881.37 1358.2,-881.37 1577.8,-881.37 1577.8,-881.37 1583.8,-881.37 1589.8,-887.37 1589.8,-893.37 1589.8,-893.37 1589.8,-929.89 1589.8,-929.89 1589.8,-935.89 1583.8,-941.89 1577.8,-941.89"/>
-<text xml:space="preserve" text-anchor="start" x="1387.75" y="-926.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop link: frame pictures in</text>
-<text xml:space="preserve" text-anchor="start" x="1371.25" y="-915.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sealed memfds, the desktop protocol</text>
-<text xml:space="preserve" text-anchor="start" x="1408" y="-904.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">and socket (ADR&#45;0052)</text>
-<text xml:space="preserve" text-anchor="start" x="1378.75" y="-896.53" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/mod.rs, desktop/client.rs, desktop/proto.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1357" y="-888.53" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/transport.rs, desktop/pixmap.rs, gui/desktop_events.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1543.8,-941.89C1543.8,-941.89 1324.2,-941.89 1324.2,-941.89 1318.2,-941.89 1312.2,-935.89 1312.2,-929.89 1312.2,-929.89 1312.2,-893.37 1312.2,-893.37 1312.2,-887.37 1318.2,-881.37 1324.2,-881.37 1324.2,-881.37 1543.8,-881.37 1543.8,-881.37 1549.8,-881.37 1555.8,-887.37 1555.8,-893.37 1555.8,-893.37 1555.8,-929.89 1555.8,-929.89 1555.8,-935.89 1549.8,-941.89 1543.8,-941.89"/>
+<text xml:space="preserve" text-anchor="start" x="1353.75" y="-926.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop link: frame pictures in</text>
+<text xml:space="preserve" text-anchor="start" x="1337.25" y="-915.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">sealed memfds, the desktop protocol</text>
+<text xml:space="preserve" text-anchor="start" x="1374" y="-904.68" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">and socket (ADR&#45;0052)</text>
+<text xml:space="preserve" text-anchor="start" x="1344.75" y="-896.53" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/mod.rs, desktop/client.rs, desktop/proto.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1323" y="-888.53" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/transport.rs, desktop/pixmap.rs, gui/desktop_events.rs</text>
 </g>
 <!-- pmwin&#45;&gt;desklink -->
 <g id="edge37" class="edge">
 <title>pmwin&#45;&gt;desklink</title>
-<path fill="none" stroke="#455a64" d="M1358.26,-1709.32C1410.37,-1641.13 1468,-1543.42 1468,-1444.71 1468,-1444.71 1468,-1444.71 1468,-1061.65 1468,-1025.11 1468,-983.52 1468,-953.58"/>
-<polygon fill="#455a64" stroke="#455a64" points="1471.5,-953.83 1468,-943.83 1464.5,-953.83 1471.5,-953.83"/>
-<text xml:space="preserve" text-anchor="middle" x="1535.88" y="-1227.87" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">calls on other programs&#39; windows</text>
+<path fill="none" stroke="#455a64" d="M1342.32,-1709.3C1385.56,-1639.94 1434,-1540.79 1434,-1444.71 1434,-1444.71 1434,-1444.71 1434,-1061.65 1434,-1025.11 1434,-983.52 1434,-953.58"/>
+<polygon fill="#455a64" stroke="#455a64" points="1437.5,-953.83 1434,-943.83 1430.5,-953.83 1437.5,-953.83"/>
+<text xml:space="preserve" text-anchor="middle" x="1501.88" y="-1227.87" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">calls on other programs&#39; windows</text>
 </g>
 <!-- controls&#45;&gt;gpi -->
 <g id="edge29" class="edge">
 <title>controls&#45;&gt;gpi</title>
-<path fill="none" stroke="#455a64" d="M1254.95,-1364.01C1259.58,-1339.63 1264.6,-1313.22 1268.92,-1290.48"/>
-<polygon fill="#455a64" stroke="#455a64" points="1272.34,-1291.26 1270.76,-1280.79 1265.46,-1289.96 1272.34,-1291.26"/>
+<path fill="none" stroke="#455a64" d="M1217.21,-1364.01C1220.69,-1339.63 1224.45,-1313.22 1227.69,-1290.48"/>
+<polygon fill="#455a64" stroke="#455a64" points="1231.13,-1291.19 1229.07,-1280.8 1224.2,-1290.2 1231.13,-1291.19"/>
 </g>
 <!-- desktop -->
 <g id="node19" class="node">
 <title>desktop</title>
-<path fill="#bbdefb" stroke="black" d="M1382.3,-1136.91C1382.3,-1136.91 1135.7,-1136.91 1135.7,-1136.91 1129.7,-1136.91 1123.7,-1130.91 1123.7,-1124.91 1123.7,-1124.91 1123.7,-1000.39 1123.7,-1000.39 1123.7,-994.39 1129.7,-988.39 1135.7,-988.39 1135.7,-988.39 1382.3,-988.39 1382.3,-988.39 1388.3,-988.39 1394.3,-994.39 1394.3,-1000.39 1394.3,-1000.39 1394.3,-1124.91 1394.3,-1124.91 1394.3,-1130.91 1388.3,-1136.91 1382.3,-1136.91"/>
-<text xml:space="preserve" text-anchor="start" x="1175.38" y="-1121.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PM desktop front end: surfaces,</text>
-<text xml:space="preserve" text-anchor="start" x="1170.12" y="-1110.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">compositor, chrome, fonts, assets</text>
-<text xml:space="preserve" text-anchor="start" x="1171.25" y="-1099.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0011, ADR&#45;0012, ADR&#45;0141)</text>
-<text xml:space="preserve" text-anchor="start" x="1176.12" y="-1091.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/mod.rs, gui/renderer.rs, gui/sdl_renderer.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1153.25" y="-1083.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sdl_renderer/compositor.rs, gui/surface.rs, gui/canvas.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1182.5" y="-1075.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/region.rs, gui/damage.rs, gui/shadow.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1134.5" y="-1067.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/effects.rs, gui/window_effects.rs, gui/sdl_renderer/frame_effects.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1172" y="-1059.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/contrast.rs, gui/font.rs, gui/glyph_transform.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1182.88" y="-1051.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/message.rs, gui/pointer.rs, gui/cursor.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1178.38" y="-1043.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/popup_menu.rs, gui/preedit.rs, gui/face.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1155.88" y="-1035.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/host_fonts.rs, gui/fontconfig_conf.rs, gui/sfnt_names.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1154.75" y="-1027.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/system_menu.rs, gui/frame_track.rs, gui/frame_stats.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1181" y="-1019.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/pacing.rs, gui/scale.rs, gui/icon_library.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1179.5" y="-1011.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/gui_script.rs, gui/headless.rs, gui/audio.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1161.5" y="-1003.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/audio_capture.rs, gui/audio_record.rs, gui/assets.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1168.62" y="-995.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/clicks.rs, gui/sdl_renderer/compositor/remote.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1338.55,-1136.91C1338.55,-1136.91 1111.45,-1136.91 1111.45,-1136.91 1105.45,-1136.91 1099.45,-1130.91 1099.45,-1124.91 1099.45,-1124.91 1099.45,-1000.39 1099.45,-1000.39 1099.45,-994.39 1105.45,-988.39 1111.45,-988.39 1111.45,-988.39 1338.55,-988.39 1338.55,-988.39 1344.55,-988.39 1350.55,-994.39 1350.55,-1000.39 1350.55,-1000.39 1350.55,-1124.91 1350.55,-1124.91 1350.55,-1130.91 1344.55,-1136.91 1338.55,-1136.91"/>
+<text xml:space="preserve" text-anchor="start" x="1141.38" y="-1121.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PM desktop front end: surfaces,</text>
+<text xml:space="preserve" text-anchor="start" x="1136.12" y="-1110.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">compositor, chrome, fonts, assets</text>
+<text xml:space="preserve" text-anchor="start" x="1137.25" y="-1099.7" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0011, ADR&#45;0012, ADR&#45;0141)</text>
+<text xml:space="preserve" text-anchor="start" x="1142.12" y="-1091.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/mod.rs, gui/renderer.rs, gui/sdl_renderer.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1119.25" y="-1083.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sdl_renderer/compositor.rs, gui/surface.rs, gui/canvas.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1148.5" y="-1075.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/region.rs, gui/damage.rs, gui/shadow.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1128.62" y="-1067.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/effects.rs, gui/window_effects.rs, gui/menu_fade.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1118.5" y="-1059.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sdl_renderer/frame_effects.rs, gui/contrast.rs, gui/font.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1130.88" y="-1051.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/glyph_transform.rs, gui/message.rs, gui/pointer.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1141" y="-1043.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/cursor.rs, gui/popup_menu.rs, gui/preedit.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1135" y="-1035.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/face.rs, gui/host_fonts.rs, gui/fontconfig_conf.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1121.12" y="-1027.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sfnt_names.rs, gui/system_menu.rs, gui/frame_track.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1146.25" y="-1019.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/frame_stats.rs, gui/pacing.rs, gui/scale.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1135" y="-1011.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/icon_library.rs, gui/gui_script.rs, gui/headless.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1129" y="-1003.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/audio.rs, gui/audio_capture.rs, gui/audio_record.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1110.25" y="-995.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/assets.rs, gui/clicks.rs, gui/sdl_renderer/compositor/remote.rs</text>
 </g>
 <!-- gpi&#45;&gt;desktop -->
 <g id="edge30" class="edge">
 <title>gpi&#45;&gt;desktop</title>
-<path fill="none" stroke="#455a64" d="M1274.09,-1183.34C1272.71,-1172.37 1271.19,-1160.34 1269.67,-1148.28"/>
-<polygon fill="#455a64" stroke="#455a64" points="1273.19,-1148.2 1268.47,-1138.72 1266.25,-1149.08 1273.19,-1148.2"/>
-<text xml:space="preserve" text-anchor="middle" x="1321.26" y="-1156.86" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">draw into frame surfaces</text>
+<path fill="none" stroke="#455a64" d="M1232.91,-1183.34C1232.19,-1172.48 1231.4,-1160.59 1230.61,-1148.65"/>
+<polygon fill="#455a64" stroke="#455a64" points="1234.11,-1148.48 1229.96,-1138.73 1227.13,-1148.94 1234.11,-1148.48"/>
+<text xml:space="preserve" text-anchor="middle" x="1281.36" y="-1156.86" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">draw into frame surfaces</text>
 </g>
 <!-- pmshell&#45;&gt;vfs -->
 <g id="edge20" class="edge">
 <title>pmshell&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M731.5,-1739.56C776.1,-1667.49 848.44,-1550.63 887.29,-1487.85"/>
-<polygon fill="#455a64" stroke="#455a64" points="890.15,-1489.89 892.44,-1479.55 884.2,-1486.21 890.15,-1489.89"/>
-<text xml:space="preserve" text-anchor="middle" x="863.7" y="-1578.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">profiles</text>
+<path fill="none" stroke="#455a64" d="M730.1,-1739.56C773.09,-1667.49 842.81,-1550.63 880.26,-1487.85"/>
+<polygon fill="#455a64" stroke="#455a64" points="883.09,-1489.94 885.21,-1479.56 877.08,-1486.35 883.09,-1489.94"/>
+<text xml:space="preserve" text-anchor="middle" x="858.06" y="-1578.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">profiles</text>
 </g>
 <!-- stddlg&#45;&gt;vfs -->
 <g id="edge23" class="edge">
 <title>stddlg&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M960.28,-1761.3C938.96,-1726.44 910.77,-1673.91 899,-1623.49 888.51,-1578.55 895.19,-1525.74 902.68,-1489.22"/>
-<polygon fill="#455a64" stroke="#455a64" points="905.99,-1490.43 904.69,-1479.92 899.15,-1488.96 905.99,-1490.43"/>
+<path fill="none" stroke="#455a64" d="M960.28,-1761.3C938.96,-1726.44 910.77,-1673.91 899,-1623.49 888.55,-1578.73 892.52,-1525.97 897.73,-1489.43"/>
+<polygon fill="#455a64" stroke="#455a64" points="901.18,-1490.07 899.22,-1479.66 894.26,-1489.02 901.18,-1490.07"/>
 <text xml:space="preserve" text-anchor="middle" x="927.5" y="-1578.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">browse drives</text>
 </g>
 <!-- stddlg&#45;&gt;controls -->
 <g id="edge22" class="edge">
 <title>stddlg&#45;&gt;controls</title>
-<path fill="none" stroke="#455a64" d="M1006.58,-1761.2C1033.2,-1708.03 1084.04,-1613.04 1140.75,-1540.97 1143.16,-1537.91 1145.67,-1534.84 1148.24,-1531.79"/>
-<polygon fill="#455a64" stroke="#455a64" points="1150.76,-1534.23 1154.68,-1524.39 1145.48,-1529.64 1150.76,-1534.23"/>
-<text xml:space="preserve" text-anchor="middle" x="1192.88" y="-1578.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">dialogs of built&#45;in controls</text>
+<path fill="none" stroke="#455a64" d="M1002.83,-1761.36C1024.52,-1708.36 1066.59,-1613.57 1116.75,-1540.97 1118.73,-1538.11 1120.78,-1535.25 1122.91,-1532.4"/>
+<polygon fill="#455a64" stroke="#455a64" points="1125.64,-1534.59 1128.96,-1524.53 1120.09,-1530.32 1125.64,-1534.59"/>
+<text xml:space="preserve" text-anchor="middle" x="1168.88" y="-1578.93" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">dialogs of built&#45;in controls</text>
 </g>
 <!-- desktop&#45;&gt;pmwin -->
 <g id="edge31" class="edge">
 <title>desktop&#45;&gt;pmwin</title>
-<path fill="none" stroke="#455a64" d="M1167.54,-1137.21C1154.34,-1151.33 1142.15,-1166.91 1133,-1183.41 1059.4,-1316.18 1053.08,-1377.36 1096,-1522.97 1114.86,-1586.96 1153.49,-1650.1 1190.14,-1700.06"/>
-<polygon fill="#455a64" stroke="#455a64" points="1187.28,-1702.08 1196.05,-1708.02 1192.9,-1697.91 1187.28,-1702.08"/>
-<text xml:space="preserve" text-anchor="middle" x="1150.02" y="-1318.39" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">input events, GUIMessage replies</text>
+<path fill="none" stroke="#455a64" d="M1124.12,-1137.26C1110.49,-1151.19 1098.1,-1166.69 1089,-1183.41 1052.81,-1249.9 1024.7,-1457.1 1062,-1522.97 1069.66,-1536.5 1080.61,-1530.39 1092,-1540.97 1141.41,-1586.85 1185.41,-1648.03 1217.99,-1699.6"/>
+<polygon fill="#455a64" stroke="#455a64" points="1214.87,-1701.2 1223.14,-1707.83 1220.8,-1697.49 1214.87,-1701.2"/>
+<text xml:space="preserve" text-anchor="middle" x="1124.25" y="-1318.39" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">input events, GUIMessage replies</text>
 </g>
 <!-- desktop&#45;&gt;desklink -->
 <g id="edge36" class="edge">
 <title>desktop&#45;&gt;desklink</title>
-<path fill="none" stroke="#455a64" d="M1276.6,-988C1281.7,-977.51 1288.28,-967.66 1296.75,-959.89 1308,-949.57 1321.29,-941.48 1335.43,-935.13"/>
-<polygon fill="#455a64" stroke="#455a64" points="1336.56,-938.45 1344.46,-931.39 1333.88,-931.98 1336.56,-938.45"/>
-<text xml:space="preserve" text-anchor="middle" x="1378.88" y="-961.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">frame pictures, input acknowledgements</text>
+<path fill="none" stroke="#455a64" d="M1242.6,-988C1247.7,-977.51 1254.28,-967.66 1262.75,-959.89 1274,-949.57 1287.29,-941.48 1301.43,-935.13"/>
+<polygon fill="#455a64" stroke="#455a64" points="1302.56,-938.45 1310.46,-931.39 1299.88,-931.98 1302.56,-938.45"/>
+<text xml:space="preserve" text-anchor="middle" x="1344.88" y="-961.84" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">frame pictures, input acknowledgements</text>
 </g>
 <!-- desktop&#45;&gt;sdl -->
 <g id="edge33" class="edge">
 <title>desktop&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M1256.24,-988.14C1255.55,-964.08 1255,-937.22 1255,-912.63 1255,-912.63 1255,-912.63 1255,-287.53 1255,-156.9 1415.17,-254.16 1545,-239.77 1599.76,-233.7 1991.12,-236.69 2040,-211.27 2075.11,-193.01 2100.93,-154.07 2115.46,-127.16"/>
-<polygon fill="#455a64" stroke="#455a64" points="2118.45,-128.98 2119.95,-118.5 2112.24,-125.76 2118.45,-128.98"/>
+<path fill="none" stroke="#455a64" d="M1222.24,-988.14C1221.55,-964.08 1221,-937.22 1221,-912.63 1221,-912.63 1221,-912.63 1221,-287.53 1221,-141.97 1400.2,-254.62 1545,-239.77 1599.25,-234.2 1986.62,-236.45 2035,-211.27 2070.11,-193 2095.92,-154.06 2110.45,-127.15"/>
+<polygon fill="#455a64" stroke="#455a64" points="2113.45,-128.98 2114.94,-118.49 2107.23,-125.76 2113.45,-128.98"/>
 </g>
 <!-- deskserver -->
 <g id="node24" class="node">
@@ -674,15 +674,15 @@
 <!-- desklink&#45;&gt;deskserver -->
 <g id="edge38" class="edge">
 <title>desklink&#45;&gt;deskserver</title>
-<path fill="none" stroke="#455a64" d="M1589.99,-903.7C1744.93,-893.88 2003.09,-873.83 2094,-844.87 2114.06,-838.48 2134.45,-829.12 2153.36,-819"/>
-<polygon fill="#455a64" stroke="#455a64" points="2155,-822.09 2162.08,-814.21 2151.63,-815.96 2155,-822.09"/>
-<text xml:space="preserve" text-anchor="middle" x="2116.67" y="-854.82" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
+<path fill="none" stroke="#455a64" d="M1556,-904.47C1718.51,-895.24 1996.82,-875.54 2094,-844.87 2114.08,-838.53 2134.48,-829.2 2153.39,-819.08"/>
+<polygon fill="#455a64" stroke="#455a64" points="2155.02,-822.18 2162.1,-814.29 2151.65,-816.04 2155.02,-822.18"/>
+<text xml:space="preserve" text-anchor="middle" x="2114.58" y="-854.82" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
 </g>
 <!-- textdisplay&#45;&gt;sdl -->
 <g id="edge34" class="edge">
 <title>textdisplay&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M2008.84,-1296.52C2181.13,-1185.5 2887.12,-719.79 2983,-482.31 3023.36,-382.35 3056.65,-318.48 2983,-239.77 2936.13,-189.68 2743.54,-222.15 2675,-219.27 2649.63,-218.2 2240.76,-222.53 2218,-211.27 2182.53,-193.72 2156.8,-154.6 2142.39,-127.46"/>
-<polygon fill="#455a64" stroke="#455a64" points="2145.59,-126.04 2137.94,-118.71 2139.35,-129.21 2145.59,-126.04"/>
+<path fill="none" stroke="#455a64" d="M2009.15,-1296.6C2133.64,-1217.01 2536.3,-951.75 2820,-675.1 2895.33,-601.64 2887.03,-557.51 2968,-490.31 2973.81,-485.48 2979.11,-488.79 2983,-482.31 3038.46,-389.88 3056.65,-318.48 2983,-239.77 2936.13,-189.68 2743.54,-222.14 2675,-219.27 2649.35,-218.2 2236.01,-222.65 2213,-211.27 2177.53,-193.72 2151.8,-154.61 2137.39,-127.46"/>
+<polygon fill="#455a64" stroke="#455a64" points="2140.59,-126.04 2132.94,-118.71 2134.35,-129.21 2140.59,-126.04"/>
 </g>
 <!-- debug -->
 <g id="node22" class="node">
@@ -695,31 +695,31 @@
 <!-- gdb -->
 <g id="node34" class="node">
 <title>gdb</title>
-<polygon fill="#ffffff" stroke="black" points="1842.3,-115.76 1661.7,-115.76 1661.7,-111.76 1657.7,-111.76 1657.7,-107.76 1661.7,-107.76 1661.7,-87.76 1657.7,-87.76 1657.7,-83.76 1661.7,-83.76 1661.7,-79.76 1842.3,-79.76 1842.3,-115.76"/>
-<polyline fill="none" stroke="black" points="1661.7,-111.76 1665.7,-111.76 1665.7,-107.76 1661.7,-107.76"/>
-<polyline fill="none" stroke="black" points="1661.7,-87.76 1665.7,-87.76 1665.7,-83.76 1661.7,-83.76"/>
-<text xml:space="preserve" text-anchor="middle" x="1752" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">GDB (remote protocol over TCP)</text>
+<polygon fill="#ffffff" stroke="black" points="1837.3,-115.76 1656.7,-115.76 1656.7,-111.76 1652.7,-111.76 1652.7,-107.76 1656.7,-107.76 1656.7,-87.76 1652.7,-87.76 1652.7,-83.76 1656.7,-83.76 1656.7,-79.76 1837.3,-79.76 1837.3,-115.76"/>
+<polyline fill="none" stroke="black" points="1656.7,-111.76 1660.7,-111.76 1660.7,-107.76 1656.7,-107.76"/>
+<polyline fill="none" stroke="black" points="1656.7,-87.76 1660.7,-87.76 1660.7,-83.76 1656.7,-83.76"/>
+<text xml:space="preserve" text-anchor="middle" x="1747" y="-94.06" font-family="Helvetica,sans-Serif" font-size="11.00">GDB (remote protocol over TCP)</text>
 </g>
 <!-- debug&#45;&gt;gdb -->
 <g id="edge35" class="edge">
 <title>debug&#45;&gt;gdb</title>
-<path fill="none" stroke="#455a64" d="M1687.71,-267.33C1700.65,-233.39 1726.77,-164.9 1741.42,-126.49"/>
-<polygon fill="#455a64" stroke="#455a64" points="1744.57,-128.06 1744.86,-117.47 1738.03,-125.56 1744.57,-128.06"/>
+<path fill="none" stroke="#455a64" d="M1687.17,-267.33C1699.21,-233.39 1723.53,-164.9 1737.16,-126.49"/>
+<polygon fill="#455a64" stroke="#455a64" points="1740.31,-128.08 1740.36,-117.48 1733.71,-125.73 1740.31,-128.08"/>
 </g>
 <!-- busbroker -->
 <g id="node26" class="node">
 <title>busbroker</title>
-<path fill="#e0e0e0" stroke="black" d="M2700.3,-643.35C2700.3,-643.35 2507.7,-643.35 2507.7,-643.35 2501.7,-643.35 2495.7,-637.35 2495.7,-631.35 2495.7,-631.35 2495.7,-602.83 2495.7,-602.83 2495.7,-596.83 2501.7,-590.83 2507.7,-590.83 2507.7,-590.83 2700.3,-590.83 2700.3,-590.83 2706.3,-590.83 2712.3,-596.83 2712.3,-602.83 2712.3,-602.83 2712.3,-631.35 2712.3,-631.35 2712.3,-637.35 2706.3,-643.35 2700.3,-643.35"/>
-<text xml:space="preserve" text-anchor="start" x="2506.5" y="-628.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Bus broker: names, method calls and</text>
-<text xml:space="preserve" text-anchor="start" x="2521.88" y="-617.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">replies, signals, each package&#39;s</text>
-<text xml:space="preserve" text-anchor="start" x="2556.75" y="-606.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">policy (ADR&#45;0166)</text>
-<text xml:space="preserve" text-anchor="start" x="2555.62" y="-597.99" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bus/server.rs, bus/broker.rs</text>
+<path fill="#e0e0e0" stroke="black" d="M2723.3,-643.35C2723.3,-643.35 2530.7,-643.35 2530.7,-643.35 2524.7,-643.35 2518.7,-637.35 2518.7,-631.35 2518.7,-631.35 2518.7,-602.83 2518.7,-602.83 2518.7,-596.83 2524.7,-590.83 2530.7,-590.83 2530.7,-590.83 2723.3,-590.83 2723.3,-590.83 2729.3,-590.83 2735.3,-596.83 2735.3,-602.83 2735.3,-602.83 2735.3,-631.35 2735.3,-631.35 2735.3,-637.35 2729.3,-643.35 2723.3,-643.35"/>
+<text xml:space="preserve" text-anchor="start" x="2529.5" y="-628.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Bus broker: names, method calls and</text>
+<text xml:space="preserve" text-anchor="start" x="2544.88" y="-617.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">replies, signals, each package&#39;s</text>
+<text xml:space="preserve" text-anchor="start" x="2579.75" y="-606.14" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">policy (ADR&#45;0166)</text>
+<text xml:space="preserve" text-anchor="start" x="2578.62" y="-597.99" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bus/server.rs, bus/broker.rs</text>
 </g>
 <!-- buslink&#45;&gt;busbroker -->
 <g id="edge41" class="edge">
 <title>buslink&#45;&gt;busbroker</title>
-<path fill="none" stroke="#455a64" d="M2079.88,-1563.09C2271.98,-1527.97 2651,-1443.39 2651,-1322.69 2651,-1322.69 2651,-1322.69 2651,-761.36 2651,-723.29 2635.83,-682.24 2622.73,-653.88"/>
-<polygon fill="#455a64" stroke="#455a64" points="2625.97,-652.54 2618.5,-645.03 2619.66,-655.56 2625.97,-652.54"/>
+<path fill="none" stroke="#455a64" d="M2079.88,-1563.09C2271.98,-1527.97 2651,-1443.39 2651,-1322.69 2651,-1322.69 2651,-1322.69 2651,-761.36 2651,-724.79 2643.3,-683.67 2636.62,-654.9"/>
+<polygon fill="#455a64" stroke="#455a64" points="2640.04,-654.13 2634.3,-645.23 2633.23,-655.77 2640.04,-654.13"/>
 <text xml:space="preserve" text-anchor="middle" x="2752.25" y="-1059.35" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">calls, replies, signals at the bus&#39;s abstract address</text>
 </g>
 <!-- hostbus -->
@@ -736,38 +736,38 @@
 <!-- deskserver&#45;&gt;hostbus -->
 <g id="edge48" class="edge">
 <title>deskserver&#45;&gt;hostbus</title>
-<path fill="none" stroke="#455a64" d="M2181.93,-711.22C2177.59,-702.41 2175.92,-692.9 2179,-683.1 2190.85,-645.34 2216.25,-608.79 2238.74,-581.65"/>
-<polygon fill="#455a64" stroke="#455a64" points="2241.15,-584.22 2244.94,-574.33 2235.81,-579.7 2241.15,-584.22"/>
-<text xml:space="preserve" text-anchor="middle" x="2294.5" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">HostNotify, shown on a worker thread (ADR&#45;0171 step 2)</text>
+<path fill="none" stroke="#455a64" d="M2179.13,-711.5C2174.56,-702.66 2172.8,-693.06 2176,-683.1 2188.18,-645.19 2214.19,-608.77 2237.27,-581.72"/>
+<polygon fill="#455a64" stroke="#455a64" points="2239.71,-584.25 2243.65,-574.42 2234.43,-579.65 2239.71,-584.25"/>
+<text xml:space="preserve" text-anchor="middle" x="2291.5" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">HostNotify, shown on a worker thread (ADR&#45;0171 step 2)</text>
 </g>
 <!-- deskserver&#45;&gt;busbroker -->
 <g id="edge47" class="edge">
 <title>deskserver&#45;&gt;busbroker</title>
-<path fill="none" stroke="#455a64" d="M2366.48,-711.11C2390.17,-701.79 2414.71,-692.14 2437.75,-683.1 2467.04,-671.61 2499.25,-659 2527.45,-647.98"/>
-<polygon fill="#455a64" stroke="#455a64" points="2528.6,-651.29 2536.64,-644.39 2526.05,-644.77 2528.6,-651.29"/>
+<path fill="none" stroke="#455a64" d="M2365.22,-711.16C2395.13,-699.38 2422.7,-688.64 2437.75,-683.1 2470.7,-670.96 2507.13,-658.27 2539.16,-647.36"/>
+<polygon fill="#455a64" stroke="#455a64" points="2540.06,-650.75 2548.41,-644.22 2537.81,-644.12 2540.06,-650.75"/>
 <text xml:space="preserve" text-anchor="middle" x="2534.88" y="-685.05" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">org.warpine.Settings signals (ADR&#45;0166 step 4)</text>
 </g>
 <!-- deskserver&#45;&gt;sdl -->
 <g id="edge39" class="edge">
 <title>deskserver&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M2169.68,-711.28C2143.99,-686.68 2121,-654.5 2121,-618.09 2121,-618.09 2121,-618.09 2121,-287.53 2121,-231.29 2124.59,-165.72 2126.96,-128.53"/>
-<polygon fill="#455a64" stroke="#455a64" points="2130.42,-129.22 2127.58,-119.01 2123.44,-128.76 2130.42,-129.22"/>
+<path fill="none" stroke="#455a64" d="M2169.68,-711.28C2143.99,-686.68 2121,-654.5 2121,-618.09 2121,-618.09 2121,-618.09 2121,-287.53 2121,-231.34 2122.35,-165.74 2123.23,-128.55"/>
+<polygon fill="#455a64" stroke="#455a64" points="2126.72,-129.11 2123.47,-119.03 2119.72,-128.94 2126.72,-129.11"/>
 <text xml:space="preserve" text-anchor="middle" x="2201.62" y="-415.5" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the session&#39;s desktop window and input</text>
 </g>
 <!-- hostdbus -->
 <g id="node35" class="node">
 <title>hostdbus</title>
-<polygon fill="#ffffff" stroke="black" points="2423.3,-117.02 2230.7,-117.02 2230.7,-113.02 2226.7,-113.02 2226.7,-109.02 2230.7,-109.02 2230.7,-86.5 2226.7,-86.5 2226.7,-82.5 2230.7,-82.5 2230.7,-78.5 2423.3,-78.5 2423.3,-117.02"/>
-<polyline fill="none" stroke="black" points="2230.7,-113.02 2234.7,-113.02 2234.7,-109.02 2230.7,-109.02"/>
-<polyline fill="none" stroke="black" points="2230.7,-86.5 2234.7,-86.5 2234.7,-82.5 2230.7,-82.5"/>
-<text xml:space="preserve" text-anchor="middle" x="2327" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">The host&#39;s session bus (D&#45;Bus) and</text>
-<text xml:space="preserve" text-anchor="middle" x="2327" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">its notification service</text>
+<polygon fill="#ffffff" stroke="black" points="2418.3,-117.02 2225.7,-117.02 2225.7,-113.02 2221.7,-113.02 2221.7,-109.02 2225.7,-109.02 2225.7,-86.5 2221.7,-86.5 2221.7,-82.5 2225.7,-82.5 2225.7,-78.5 2418.3,-78.5 2418.3,-117.02"/>
+<polyline fill="none" stroke="black" points="2225.7,-113.02 2229.7,-113.02 2229.7,-109.02 2225.7,-109.02"/>
+<polyline fill="none" stroke="black" points="2225.7,-86.5 2229.7,-86.5 2229.7,-82.5 2225.7,-82.5"/>
+<text xml:space="preserve" text-anchor="middle" x="2322" y="-100.81" font-family="Helvetica,sans-Serif" font-size="11.00">The host&#39;s session bus (D&#45;Bus) and</text>
+<text xml:space="preserve" text-anchor="middle" x="2322" y="-87.31" font-family="Helvetica,sans-Serif" font-size="11.00">its notification service</text>
 </g>
 <!-- hostbus&#45;&gt;hostdbus -->
 <g id="edge49" class="edge">
 <title>hostbus&#45;&gt;hostdbus</title>
-<path fill="none" stroke="#455a64" d="M2295.83,-497.85C2307.29,-462.78 2316.85,-410.71 2288,-379.04 2271.88,-361.35 2196.87,-386.73 2180.75,-369.04 2177.61,-365.59 2179.76,-363.1 2180.75,-358.54 2201.09,-265.05 2268.31,-171.13 2304.1,-126.14"/>
-<polygon fill="#455a64" stroke="#455a64" points="2306.73,-128.46 2310.28,-118.48 2301.28,-124.06 2306.73,-128.46"/>
+<path fill="none" stroke="#455a64" d="M2295.83,-497.85C2307.29,-462.78 2316.85,-410.71 2288,-379.04 2271.88,-361.35 2196.87,-386.73 2180.75,-369.04 2177.61,-365.59 2179.76,-363.1 2180.75,-358.54 2200.92,-265.81 2265.61,-171.55 2300.01,-126.32"/>
+<polygon fill="#455a64" stroke="#455a64" points="2302.6,-128.68 2305.94,-118.63 2297.06,-124.41 2302.6,-128.68"/>
 <text xml:space="preserve" text-anchor="middle" x="2297.38" y="-360.49" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">Notify, from the desktop server&#39;s confinement (ADR&#45;0171)</text>
 </g>
 <!-- buslauncher -->
@@ -783,9 +783,9 @@
 <!-- busbroker&#45;&gt;buslauncher -->
 <g id="edge42" class="edge">
 <title>busbroker&#45;&gt;buslauncher</title>
-<path fill="none" stroke="#455a64" d="M2616.68,-590.43C2632.94,-557.52 2661.35,-500.04 2680.65,-460.97"/>
-<polygon fill="#455a64" stroke="#455a64" points="2683.63,-462.85 2684.92,-452.33 2677.36,-459.75 2683.63,-462.85"/>
-<text xml:space="preserve" text-anchor="middle" x="2754.79" y="-532.27" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">Start a provider, over their private socket pair</text>
+<path fill="none" stroke="#455a64" d="M2636.67,-590.43C2649,-557.73 2670.47,-500.77 2685.19,-461.72"/>
+<polygon fill="#455a64" stroke="#455a64" points="2688.46,-462.98 2688.71,-452.39 2681.91,-460.51 2688.46,-462.98"/>
+<text xml:space="preserve" text-anchor="middle" x="2763.55" y="-532.27" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">Start a provider, over their private socket pair</text>
 </g>
 <!-- servicemgr -->
 <g id="node28" class="node">
@@ -807,44 +807,44 @@
 <!-- buslauncher&#45;&gt;children -->
 <g id="edge43" class="edge">
 <title>buslauncher&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M2757.29,-386.83C2764.57,-378.82 2768.7,-369.36 2766,-358.54 2749.05,-290.53 2740.8,-269.59 2692,-219.27 2687.01,-214.13 2683.77,-215.52 2678,-211.27 2645.55,-187.4 2612.28,-155.86 2588.87,-132.25"/>
-<polygon fill="#455a64" stroke="#455a64" points="2591.58,-130.01 2582.07,-125.33 2586.59,-134.92 2591.58,-130.01"/>
-<text xml:space="preserve" text-anchor="middle" x="2883.41" y="-285.23" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the Workplace Shell or a package, as if opened by the user</text>
+<path fill="none" stroke="#455a64" d="M2757.38,-386.81C2764.65,-378.8 2768.76,-369.34 2766,-358.54 2748.57,-290.21 2741.33,-267.62 2690,-219.27 2683.92,-213.54 2679.92,-215.95 2673,-211.27 2639.2,-188.42 2605.61,-156.23 2582.43,-132.13"/>
+<polygon fill="#455a64" stroke="#455a64" points="2585.14,-129.91 2575.72,-125.07 2580.07,-134.73 2585.14,-129.91"/>
+<text xml:space="preserve" text-anchor="middle" x="2883.36" y="-285.23" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the Workplace Shell or a package, as if opened by the user</text>
 </g>
 <!-- servicemgr&#45;&gt;busbroker -->
 <g id="edge46" class="edge">
 <title>servicemgr&#45;&gt;busbroker</title>
-<path fill="none" stroke="#455a64" d="M2445.49,-318.97C2420.43,-358.93 2385.22,-431.2 2418.25,-482.31 2422.95,-489.58 2428.55,-485.91 2436,-490.31 2482.9,-517.98 2532.29,-556.21 2565.29,-583.24"/>
-<polygon fill="#455a64" stroke="#455a64" points="2563.04,-585.92 2572.98,-589.59 2567.49,-580.52 2563.04,-585.92"/>
+<path fill="none" stroke="#455a64" d="M2445.49,-318.97C2420.43,-358.93 2385.22,-431.2 2418.25,-482.31 2422.95,-489.58 2428.42,-486.14 2436,-490.31 2488.11,-518.98 2544.64,-557.16 2582.57,-583.91"/>
+<polygon fill="#455a64" stroke="#455a64" points="2580.38,-586.65 2590.56,-589.58 2584.43,-580.94 2580.38,-586.65"/>
 <text xml:space="preserve" text-anchor="middle" x="2496.62" y="-415.5" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">org.warpine.Services calls and signals</text>
 </g>
 <!-- servicemgr&#45;&gt;children -->
 <g id="edge45" class="edge">
 <title>servicemgr&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M2480.22,-258.03C2496.37,-224.53 2522.71,-169.88 2539.95,-134.12"/>
-<polygon fill="#455a64" stroke="#455a64" points="2542.93,-136.01 2544.12,-125.48 2536.62,-132.97 2542.93,-136.01"/>
-<text xml:space="preserve" text-anchor="middle" x="2591.78" y="-221.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the session&#39;s services, restarted by their policy</text>
+<path fill="none" stroke="#455a64" d="M2479.44,-258.03C2494.64,-224.67 2519.38,-170.35 2535.68,-134.58"/>
+<polygon fill="#455a64" stroke="#455a64" points="2538.86,-136.05 2539.82,-125.5 2532.49,-133.15 2538.86,-136.05"/>
+<text xml:space="preserve" text-anchor="middle" x="2590.02" y="-221.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the session&#39;s services, restarted by their policy</text>
 </g>
 <!-- tools -->
 <g id="node37" class="node">
 <title>tools</title>
-<path fill="#dcedc8" stroke="black" d="M3311.55,-179.52C3311.55,-179.52 3090.45,-179.52 3090.45,-179.52 3084.45,-179.52 3078.45,-173.52 3078.45,-167.52 3078.45,-167.52 3078.45,-28 3078.45,-28 3078.45,-22 3084.45,-16 3090.45,-16 3090.45,-16 3311.55,-16 3311.55,-16 3317.55,-16 3323.55,-22 3323.55,-28 3323.55,-28 3323.55,-167.52 3323.55,-167.52 3323.55,-173.52 3317.55,-179.52 3311.55,-179.52"/>
-<text xml:space="preserve" text-anchor="start" x="3110.62" y="-164.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Build tools: lx&#45;link, os2rc, os2msg,</text>
-<text xml:space="preserve" text-anchor="start" x="3134.25" y="-153.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">somidl (with the shared C</text>
-<text xml:space="preserve" text-anchor="start" x="3111" y="-142.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">preprocessor), wap (packages and</text>
-<text xml:space="preserve" text-anchor="start" x="3132.75" y="-131.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">their signatures), gen_api,</text>
-<text xml:space="preserve" text-anchor="start" x="3110.25" y="-120.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">gen_arch, gen_compat (ADR&#45;0006,</text>
-<text xml:space="preserve" text-anchor="start" x="3115.5" y="-109.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0015, ADR&#45;0021, ADR&#45;0033,</text>
-<text xml:space="preserve" text-anchor="start" x="3115.5" y="-98.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0099, ADR&#45;0105, ADR&#45;0122,</text>
-<text xml:space="preserve" text-anchor="start" x="3144" y="-87.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0145, ADR&#45;0165)</text>
-<text xml:space="preserve" text-anchor="start" x="3129.75" y="-79.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3138.75" y="-71.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3119.25" y="-63.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3113.25" y="-55.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, somidl/emit_c/bus.rs, somidl/ir.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3089.25" y="-47.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_api.rs, bin/gen_api/we_calls.rs, bin/gen_api/rust_sys.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3117.38" y="-39.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_arch.rs, bin/gen_compat.rs, bin/wap.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3129.38" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/mod.rs, wap/zip.rs, wap/manifest.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3154.5" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/imports.rs, wap/sig.rs</text>
+<path fill="#dcedc8" stroke="black" d="M3306.55,-179.52C3306.55,-179.52 3085.45,-179.52 3085.45,-179.52 3079.45,-179.52 3073.45,-173.52 3073.45,-167.52 3073.45,-167.52 3073.45,-28 3073.45,-28 3073.45,-22 3079.45,-16 3085.45,-16 3085.45,-16 3306.55,-16 3306.55,-16 3312.55,-16 3318.55,-22 3318.55,-28 3318.55,-28 3318.55,-167.52 3318.55,-167.52 3318.55,-173.52 3312.55,-179.52 3306.55,-179.52"/>
+<text xml:space="preserve" text-anchor="start" x="3105.62" y="-164.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Build tools: lx&#45;link, os2rc, os2msg,</text>
+<text xml:space="preserve" text-anchor="start" x="3129.25" y="-153.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">somidl (with the shared C</text>
+<text xml:space="preserve" text-anchor="start" x="3106" y="-142.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">preprocessor), wap (packages and</text>
+<text xml:space="preserve" text-anchor="start" x="3127.75" y="-131.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">their signatures), gen_api,</text>
+<text xml:space="preserve" text-anchor="start" x="3105.25" y="-120.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">gen_arch, gen_compat (ADR&#45;0006,</text>
+<text xml:space="preserve" text-anchor="start" x="3110.5" y="-109.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0015, ADR&#45;0021, ADR&#45;0033,</text>
+<text xml:space="preserve" text-anchor="start" x="3110.5" y="-98.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0099, ADR&#45;0105, ADR&#45;0122,</text>
+<text xml:space="preserve" text-anchor="start" x="3139" y="-87.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0145, ADR&#45;0165)</text>
+<text xml:space="preserve" text-anchor="start" x="3124.75" y="-79.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3133.75" y="-71.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3114.25" y="-63.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3108.25" y="-55.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, somidl/emit_c/bus.rs, somidl/ir.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3084.25" y="-47.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_api.rs, bin/gen_api/we_calls.rs, bin/gen_api/rust_sys.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3112.38" y="-39.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_arch.rs, bin/gen_compat.rs, bin/wap.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3124.38" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/mod.rs, wap/zip.rs, wap/manifest.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3149.5" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/imports.rs, wap/sig.rs</text>
 </g>
 </g>
 </svg>

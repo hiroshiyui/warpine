@@ -546,7 +546,7 @@ mod tests {
         let mut r = RemoteDesktop::new(DesktopLink::handshake(client).unwrap());
         let (pixels, damage, none) = (vec![0u32; 12], Damage::new(800, 600), Default::default());
         for generation in [Some(1), Some(2), None] {
-            let overlay = generation.map(|generation| super::super::Overlay {
+            let overlay = generation.map(|generation| super::super::Overlay { fade: crate::gui::menu_fade::Fade::OVER,
                 rect: Rect::at(0, 0, 4, 3), parts: vec![Rect::at(0, 0, 4, 3)], pixels: &pixels, hires: None, generation, shadow: false });
             let scene = Scene { frames: vec![], closing: vec![], damage: &damage, chrome_changed: &none, full: false, overlay };
             r.compose(&scene, Update::default());

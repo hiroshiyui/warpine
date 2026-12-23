@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use crate::desktop::model::ClientId;
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::proto::{Area, Item, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_ZOOM, SHADOW_NONE, SHADOW_WHOLE};
+use crate::desktop::proto::{Area, Item, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_ZOOM, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
 use crate::gui::damage::Rect;
-use crate::gui::effects::Pose;
+use crate::gui::effects::{Pose, OPAQUE};
+use crate::gui::menu_fade::POP_UP;
 use crate::gui::sdl_renderer::compositor::{pixmap_pels, Placed, CLOSED_SLOT};
 use crate::gui::window_effects::{Fate, Homes, State, Window, WindowEffects};
 
@@ -67,6 +68,29 @@ fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Opti
     (windows, pixmaps)
 }
 
+/// The open menus of draw list `list` by their frames, each level's box, the
+/// menu itself first: a frame's pull-down and cascades are items of their
+/// own, the pop-up menu's levels the parts of one.
+fn menus_of(list: &[(ClientId, &Item)]) -> Vec<(u32, Vec<Rect>)> {
+    let mut out: Vec<(u32, Vec<Rect>)> = Vec::new();
+    for (_, it) in list {
+        let mut parts = it.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h).offset(it.x, it.y));
+        match (it.frame, it.shadow) {
+            (POP_UP, SHADOW_PARTS) => out.push((POP_UP, parts.collect())),
+            (POP_UP, _) => {}
+            (frame, SHADOW_MENU) => {
+                let b = parts.next().map(|first| parts.fold(first, |a, b| a.union(&b))).unwrap_or(Rect::EMPTY);
+                match out.last_mut().filter(|(f, _)| *f == frame) {
+                    Some((_, boxes)) => boxes.push(b),
+                    None => out.push((frame, vec![b])),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl ServerEffects {
     /// `stepped`: the clock moves by a GUI script's `effects` lines alone.
     pub fn new(stepped: bool) -> ServerEffects {
@@ -105,6 +129,7 @@ impl ServerEffects {
             .map(|w| (w.hwnd, if w.shadow { crate::gui::shadow::grown(w.frame) } else { w.frame })).collect();
         self.poses = self.windows.update(windows, desktop, homes);
         self.pixmaps = pixmaps;
+        self.windows.update_menus(&menus_of(list));
         let mut damage = self.windows.take_damage();
         // One whose effect is over is drawn whole once more.
         damage.extend(extents.into_iter().filter(|(h, _)| self.windows.moved(*h)).map(|(_, r)| r));
@@ -113,7 +138,7 @@ impl ServerEffects {
 
     /// Put the effects into `items`, the draw list last given to
     /// [`Self::update`] with its pixmaps: the poses of the frames in one,
-    /// and the closed frames in their places.
+    /// the closed frames in their places, and the menus fading in.
     pub fn place<'a>(&'a self, items: Vec<Placed<'a>>) -> Vec<Placed<'a>> {
         let closing = self.windows.closing(&self.order);
         let at: HashMap<u32, usize> = self.order.iter().enumerate().map(|(i, h)| (*h, i)).collect();
@@ -126,10 +151,27 @@ impl ServerEffects {
             for c in places.flat_map(|at| closing.iter().filter(move |(below, _)| *below == at)).map(|(_, c)| c) {
                 let f = c.frame;
                 out.push(Placed { key: (CLOSED_SLOT, c.id as u32), pixmap: &c.picture.pixmap, x: f.x0, y: f.y0, parts: &c.picture.part,
-                                  shadow: if c.shadow { SHADOW_WHOLE } else { SHADOW_NONE }, frame: 0, pose: Some(c.pose) });
+                                  shadow: if c.shadow { SHADOW_WHOLE } else { SHADOW_NONE }, frame: 0, pose: Some(c.pose), opacity: OPAQUE });
             }
         };
+        // The level of the next menu of a frame.
+        let (mut frame, mut level) = (POP_UP, 0);
         for mut it in items {
+            if it.frame == POP_UP && it.shadow == SHADOW_PARTS && !self.windows.menu(POP_UP).is_over() {
+                // The pop-up menu's levels, each as opaque as it is, shading
+                // as a frame's menus do.
+                closed_below(self.order.len(), &mut out);
+                let fade = self.windows.menu(POP_UP);
+                for (i, part) in it.parts.chunks(1).enumerate() {
+                    out.push(Placed { parts: part, shadow: SHADOW_MENU, opacity: fade.of(i), ..it });
+                }
+                continue;
+            }
+            if it.frame != frame { (frame, level) = (it.frame, 0); }
+            if it.frame != POP_UP && it.shadow == SHADOW_MENU {
+                it.opacity = self.windows.menu(it.frame).of(level);
+                level += 1;
+            }
             // A pop-up menu (no frame's) lies above them all.
             closed_below(at.get(&it.frame).copied().unwrap_or(self.order.len()), &mut out);
             it.pose = self.poses.get(&it.frame).copied();
@@ -143,8 +185,8 @@ impl ServerEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::proto::{EFFECT_NONE, SHADOW_MENU};
-    use crate::gui::effects::{CLOSE, MINIMIZE, MORPH, OPEN};
+    use crate::desktop::proto::EFFECT_NONE;
+    use crate::gui::effects::{CLOSE, MENU, MINIMIZE, MORPH, OPEN};
     use std::time::Duration;
 
     const DESKTOP: (i32, i32) = (640, 480);
@@ -163,12 +205,14 @@ mod tests {
         effects: ServerEffects,
         held: HashMap<u32, Arc<SharedPixmap>>,
         homes: Homes,
+        /// The menu levels last drawn: where, and how opaque.
+        menus: Vec<(i32, u32)>,
     }
 
     impl Desk {
         fn new() -> Desk {
             let held = (1..=9).map(|id| (id, Arc::new(SharedPixmap::create(100, 100).unwrap()))).collect();
-            Desk { effects: ServerEffects::new(true), held, homes: Homes::default() }
+            Desk { effects: ServerEffects::new(true), held, homes: Homes::default(), menus: Vec::new() }
         }
 
         /// A composite of `items`: the areas the effects change, and what
@@ -179,9 +223,11 @@ mod tests {
             let damage = self.effects.update(&list, &|_, id| held.get(&id).cloned(), DESKTOP, &self.homes);
             let placed = items.iter().filter_map(|it| Some(Placed {
                 key: (0, it.pixmap), pixmap: held.get(&it.pixmap)?, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow,
-                frame: it.frame, pose: None,
+                frame: it.frame, pose: None, opacity: OPAQUE,
             })).collect();
-            let drawn = self.effects.place(placed).iter().map(|p| (p.key.0, p.x, p.pose.map(|p| p.opacity()))).collect();
+            let placed = self.effects.place(placed);
+            let drawn = placed.iter().map(|p| (p.key.0, p.x, p.pose.map(|p| p.opacity()))).collect();
+            self.menus = placed.iter().filter(|p| p.shadow == SHADOW_MENU).map(|p| (p.x + p.parts[0].x, p.opacity)).collect();
             (damage, drawn)
         }
     }
@@ -222,6 +268,35 @@ mod tests {
         assert!(pixmap.upgrade().is_none() && top.upgrade().is_none(), "let go");
         d.effects.step(CLOSE);
         assert!(!d.effects.due());
+    }
+
+    /// A frame's menus fade in, each level on its own, a pixmap of another
+    /// highlight not again; the pop-up menu's levels, parts of one item, are
+    /// drawn one by one while they do, and as one item at rest. A picture
+    /// over the frames that is no menu does not fade.
+    #[test]
+    fn menus_fade_in_level_by_level() {
+        let mut d = Desk::new();
+        let frame = Item { effect: EFFECT_NONE, ..item(1, 10) };
+        let level = |pixmap: u32, x: i32| Item { pixmap, x, shadow: SHADOW_MENU, ..frame.clone() };
+        let parts = vec![Area::new(0, 0, 20, 100), Area::new(20, 0, 30, 50)];
+        let popup = Item { parts, frame: 0, shadow: SHADOW_PARTS, ..item(6, 300) };
+        let part = |ms: u64| crate::gui::effects::Effect::menu(Duration::ZERO).pose(Duration::from_millis(ms)).unwrap().opacity();
+        d.composite(&[frame.clone(), level(2, 110)]);
+        assert_eq!(d.menus, [(110, 0)]);
+        d.effects.step(Duration::from_millis(30));
+        let damage = d.composite(&[frame.clone(), level(3, 110), level(4, 210), popup.clone()]).0;
+        assert_eq!(d.menus, [(110, part(30)), (210, 0), (300, 0), (320, 0)], "the first goes on under its new picture");
+        for x in [110, 210] { assert!(damage.contains(&crate::gui::shadow::grown(Rect::at(x, 10, 100, 100)))); }
+        d.effects.step(MENU);
+        assert!(d.effects.due());
+        let all = [frame.clone(), level(3, 110), level(4, 210), popup.clone()];
+        let (damage, drawn) = d.composite(&all);
+        assert_eq!((damage.len(), drawn.len(), &d.menus[..]), (4, 4, &[(110, OPAQUE), (210, OPAQUE)][..]));
+        d.effects.step(MENU);
+        assert!(!d.effects.due());
+        let outline = Item { shadow: SHADOW_NONE, ..popup };
+        assert!(d.composite(&[frame, outline]).0.is_empty() && !d.effects.due());
     }
 
     /// A hostile program's frame that shrinks to nothing and grows again in

@@ -169,6 +169,15 @@ impl Canvas<'_> {
             self.buf[d..d + n].copy_from_slice(&src[s..s + n]);
         }
     }
+
+    /// The host pixels `src` (rows `src_w` long) blended with `opacity`
+    /// over what is there, their corner at pel `(x, y)`'s, only inside pel
+    /// rectangle `clip` (a menu fading in, ADR-0216).
+    pub fn faded_pixels(&mut self, (x, y): (i32, i32), src: &[u32], src_w: usize, clip: Rect, opacity: u32) {
+        let at = (self.g(x) - self.origin.0, self.g(y) - self.origin.1);
+        let clip = self.host_rect(clip);
+        super::effects::fade(self.buf, self.w, src, src_w, at, clip, opacity);
+    }
 }
 
 impl Canvas<'_> {

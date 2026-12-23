@@ -6532,12 +6532,28 @@ const SIZE_EFFECT_SHOTS: &str = "1400 effects 1000\n1700 key alt+f10\n2400 effec
     4100 key alt+f9\n4800 effects 40\n4900 dump {dump2}\n5000 effects 1000\n\
     5300 dblclick 80 752\n6000 effects 40\n6100 dump {dump3}\n6200 effects 1000\n6500 dump {dump4}\n6600 quit\n";
 
+/// The steps of the View menu fading in, once more after its highlight has
+/// moved, which must not start it again, then of Zoom's cascade beside it;
+/// the last picture is at rest.
+const MENU_FADE_SHOTS: &str = "1400 effects 1000\n1500 key f10\n1700 key left\n1900 key down\n2300 effects 20\n2400 dump {dump0}\n\
+    2500 key down\n2800 effects 20\n2900 dump {dump1}\n2950 effects 1000\n3000 key right\n3400 effects 30\n3500 dump {dump2}\n\
+    3550 effects 1000\n3600 key down\n3900 dump {dump3}\n4000 quit\n";
+
+/// The steps of a pop-up menu fading in, then of its cascade, then of that
+/// one's, which opens while the first is still fading; the last picture is
+/// at rest.
+const POPUP_FADE_SHOTS: &str = "1400 effects 1000\n1500 text p\n1900 effects 20\n2000 dump {dump0}\n2050 effects 1000\n\
+    2100 key down\n2200 key right\n2600 effects 20\n2700 dump {dump1}\n2800 key down\n2900 key down\n3000 key right\n\
+    3400 effects 20\n3500 dump {dump2}\n3550 effects 1000\n3900 dump {dump3}\n4000 quit\n";
+
 /// A session under a stepped clock: its sample, steps, number of pictures,
 /// the last one at rest, and the whole scales it is compared at. (Not the
 /// maximized window at scale 2: a debug build's CPU path takes longer to
 /// draw one than the script waits on a busy machine.)
 type EffectSession = (&'static str, &'static str, usize, &'static [&'static str]);
-const EFFECT_SESSIONS: [EffectSession; 2] = [("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &["1", "2"]),
+const EFFECT_SESSIONS: [EffectSession; 4] = [("samples/pm_menukey_test/pm_menukey_test.exe", MENU_FADE_SHOTS, 4, &["1", "2"]),
+                                             ("samples/pm_popupcascade_test/pm_popupcascade_test.exe", POPUP_FADE_SHOTS, 4, &["1", "2"]),
+                                             ("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &["1", "2"]),
                                              ("samples/pm_minmax_test/pm_minmax_test.exe", SIZE_EFFECT_SHOTS, 5, &["1"])];
 
 /// The pictures of `session` on the compositor `env` names, with the
@@ -6594,11 +6610,28 @@ fn check_effect_session(session: EffectSession, env: &[(&str, &str)], same: fn(&
 /// and restored from it, in the middle of each effect (ADR-0216, stage 3).
 #[test]
 fn gui_a_window_grows_shrinks_and_comes_back() {
-    let session = EFFECT_SESSIONS[1];
+    let session = EFFECT_SESSIONS[3];
     if !can_run(session.0) { return; }
     let shots = run_gui_sample_dumps_env(session.0, session.1, session.2, EFFECTS_ON);
     for ((w, h, rgb), name) in shots.iter().zip(["maximize", "unmaximize", "minimize", "restore"]) {
         assert_matches_golden(&format!("effect_{name}"), *w, *h, rgb, true);
+    }
+}
+
+/// Menus fade in level by level (ADR-0216, stage 4; golden pictures,
+/// looked at): a pull-down that goes on fading as its highlight moves, a
+/// cascade beside its menu at rest, and two levels fading at once.
+#[test]
+fn gui_menus_fade_in() {
+    let shots = |session: EffectSession| run_gui_sample_dumps_env(session.0, session.1, session.2, EFFECTS_ON);
+    let [menu, popup, ..] = EFFECT_SESSIONS;
+    if !can_run(menu.0) || !can_run(popup.0) { return; }
+    let (menu, popup) = std::thread::scope(|t| {
+        let popup = t.spawn(|| shots(popup));
+        (shots(menu), popup.join().expect("the pop-up menu's session"))
+    });
+    for ((w, h, rgb), name) in [(&menu[1], "pulldown"), (&menu[2], "cascade"), (&popup[2], "popup")] {
+        assert_matches_golden(&format!("menu_fade_{name}"), *w, *h, rgb, true);
     }
 }
 

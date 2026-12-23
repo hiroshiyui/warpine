@@ -12,6 +12,8 @@ use super::{ChromeCache, FramePlacement};
 use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
 use crate::gui::effects::{Picture, Pose};
+use crate::gui::menu_fade::{Fade, POP_UP};
+use crate::gui::popup_menu::PopupMenu;
 use crate::gui::surface::SharedSurface;
 use crate::gui::window_effects::{Fate, Homes, State, Window, WindowEffects};
 use crate::loader::MutexExt;
@@ -104,6 +106,22 @@ impl FrameEffects {
     pub fn update(&mut self, shown: Vec<Shown>, desktop: (i32, i32), homes: &Homes) -> HashMap<u32, Pose> {
         self.shown = shown;
         self.windows.update(self.shown.iter().map(Shown::window).collect(), desktop, homes)
+    }
+
+    /// The menus of the frames at `placements`, those last given to
+    /// [`Self::update`], and the pop-up menu `popup` as they fade in: put
+    /// into `placements`, the pop-up menu's returned.
+    pub fn fade_menus(&mut self, placements: &mut [FramePlacement], popup: Option<&PopupMenu>) -> Fade {
+        let mut open: Vec<(u32, Vec<Rect>)> = placements.iter().map(|p| {
+            (p.hwnd, std::iter::once(p.pulldown).chain(p.cascades).take_while(|r| !r.is_empty()).collect())
+        }).collect();
+        if let Some(m) = popup {
+            let at = m.rect();
+            open.push((POP_UP, m.parts().iter().map(|r| r.offset(at.x0, at.y0)).collect()));
+        }
+        self.windows.update_menus(&open);
+        for p in placements { p.fade = self.windows.menu(p.hwnd); }
+        self.windows.menu(POP_UP)
     }
 
     /// Whether `hwnd` must be drawn again although nothing else about it

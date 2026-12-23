@@ -14,6 +14,7 @@ pub mod damage;
 pub mod shadow;
 pub mod effects;
 pub mod window_effects;
+pub mod menu_fade;
 pub mod contrast;
 pub mod region;
 pub mod frame_stats;

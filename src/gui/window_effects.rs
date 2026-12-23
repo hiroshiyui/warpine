@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::damage::Rect;
 use super::effects::{Clock, Effect, Pose};
+use super::menu_fade::{Fade, MenuFades};
 
 /// A window wider or higher than this many desktops is shown at once: its
 /// picture would cost more than its effect is worth.
@@ -99,6 +100,8 @@ pub struct Closing<P> {
 /// The effects of a desktop's windows.
 pub struct WindowEffects<P> {
     clock: Clock,
+    /// The menus fading in.
+    menus: MenuFades,
     /// The windows of the last composite, back to front.
     shown: Vec<Window>,
     /// The closed windows, back to front among those above one frame.
@@ -134,16 +137,26 @@ fn most_area((dw, dh): (i32, i32)) -> i64 { area(Rect::at(0, 0, dw, dh)).saturat
 impl<P> WindowEffects<P> {
     /// `stepped`: the clock moves by a GUI script's `effects` lines alone.
     pub fn new(stepped: bool) -> WindowEffects<P> {
-        WindowEffects { clock: Clock::new(stepped), shown: Vec::new(), closing: Vec::new(), closed: 0, damage: Vec::new(),
+        WindowEffects { clock: Clock::new(stepped), menus: MenuFades::default(), shown: Vec::new(), closing: Vec::new(), closed: 0, damage: Vec::new(),
                         opening: HashMap::new(), posed: HashMap::new(), moved: HashSet::new(), drawn_at: Duration::ZERO, desktop: (0, 0) }
     }
 
     /// Whether an effect's next picture is due.
     pub fn due(&self) -> bool {
-        !(self.opening.is_empty() && self.closing.is_empty()) && self.clock.now() != self.drawn_at
+        !(self.opening.is_empty() && self.closing.is_empty() && self.menus.at_rest()) && self.clock.now() != self.drawn_at
     }
 
     pub fn step(&mut self, by: Duration) { self.clock.step(by); }
+
+    /// The composite last given to [`Self::update`] shows exactly the menus
+    /// `open`, by their frames ([`MenuFades::update`]).
+    pub fn update_menus(&mut self, open: &[(u32, Vec<Rect>)]) {
+        self.damage.extend(self.menus.update(self.drawn_at, open));
+    }
+
+    /// How the menu of frame `hwnd` ([`super::menu_fade::POP_UP`]: the
+    /// pop-up menu) is drawn.
+    pub fn menu(&self, hwnd: u32) -> Fade { self.menus.of(hwnd) }
 
     /// Window `hwnd` was on the user's screen before the desktop knew it
     /// (that of a server that died): it does not open.

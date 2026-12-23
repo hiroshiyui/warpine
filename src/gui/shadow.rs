@@ -180,6 +180,24 @@ pub fn draw_faded(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), bo
     }
 }
 
+/// The shadow of an open menu's levels while they fade in (ADR-0216), as
+/// groups each to be drawn with an opacity: `levels` are their boxes and
+/// how opaque each is, the menu itself first. The shadow goes over from
+/// that of the levels at rest to that of them all, so nothing jumps as a
+/// level opens or comes to rest. At rest it is the one group. A level is
+/// never denser than the one it opened from.
+pub fn menu_groups(levels: &[(Rect, u32)]) -> Vec<(Vec<Rect>, u32)> {
+    let mut dense: Vec<u32> = levels.iter().scan(super::effects::OPAQUE, |least, l| { *least = l.1.min(*least); Some(*least) }).collect();
+    dense.push(0);
+    (0..levels.len()).filter(|&i| dense[i] > dense[i + 1])
+        .map(|i| (levels[..=i].iter().map(|l| l.0).collect(), dense[i] - dense[i + 1])).collect()
+}
+
+/// [`draw_faded`] for an open menu's `levels` ([`menu_groups`]).
+pub fn draw_menus(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), levels: &[(Rect, u32)], clip: Rect) {
+    for (boxes, opacity) in menu_groups(levels) { draw_faded(buf, buf_w, dp, origin, &boxes, clip, opacity); }
+}
+
 /// A group's shadow as one ARGB picture at `dp` (the texture paths' way
 /// for groups of several boxes): where it goes on the desktop (pels), its
 /// size in pixels and its pixels, each the darkness [`draw_group`] gives
