@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **PM programs outlive a crash of the desktop server** (round fifty-three, ADR-0224): every PM program of the login ended with it, unsaved work included. Now a new server starts by itself and the open windows are back on it, as they were stacked, with the switch list, the system atoms, the session's colours and the clipboard's text. Keys not read yet, a drag in progress and a metafile on the clipboard are lost. Closing the desktop still ends the programs, and so does a third crash within a minute.
 - **A dragged Workplace object is known by a record of its own** (round fifty-two, ADR-0191 addendum): an object made at a freed one's address during a drag could be taken for it, and `OBJECT_FROM_PREC` on an item's `ulItemID`, as IBM's guide has a drop handler use it, did not give the object.
 - **Two threads opening details views of a program's own classes** (round fifty-two) no longer mix up the columns of classes with a common parent.
 - **`somBuildClass` refuses more than 16 MB of instance data** (round fifty-two), as `somInitClass` does; it made the class with 16 MB, or in a WE program with a larger size's low half.

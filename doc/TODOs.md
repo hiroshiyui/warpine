@@ -210,7 +210,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **A Warpine login session, level 2** (first step done: one session directory per login, ADR-0163)
   - [ ] Log out, restart and shut down through logind; a screen lock.
   - [ ] Display, audio and network settings in the configuration program.
-  - [ ] A desktop server that restarts and recovers instead of ending the session.
 
 ## Console and multimedia
 
