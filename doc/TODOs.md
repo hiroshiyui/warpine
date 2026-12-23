@@ -43,7 +43,11 @@ Every item below serves these goals, in this order:
   - [ ] The loader under a fuzzer, what is left: the initialisation calls themselves (they run guest code) and resource objects' allocation. Everything before a module's first instruction is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13), and the module tables at run time (handles, counts, pending initialisations, resources, module names) as `loader_runtime` since round eleven (addendum 2026-12-19).
 
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
-- [ ] **Trusting and updating packages** (ADR first; 2026-12-21): `.WAP` packages may be signed (ADR-0165), but there is no trust store: which keys are trusted and how a key is revoked (ADR-0226, proposed: OpenPGP signatures, trust for a key and an ID together); and, not designed yet, how a newer version of a package replaces an installed one, its data kept.
+- [ ] **OpenPGP signatures for packages** (ADR-0226, accepted 2026-12-24; own design, unverified), in three stages:
+  - [ ] The checker, shared by `wap` and Warpine (`pgp`, rPGP), `wap sign` through the publisher's `gpg`, `wap verify`, a fuzz target, a test for each rule.
+  - [ ] Keys and trust: the primary key recorded for each ID, trust for a key and an ID together, certificates kept and extended, the move from `WAP.SIG`, the commands, the question on a terminal.
+  - [ ] The desktop: the question in a box no package can reach or imitate, the warnings, the Shell's Package page.
+- [ ] **Updating packages** (ADR first; 2026-12-21): how a newer version of a package replaces an installed one, its data kept.
 - [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back. A test that kills the GPU process joins ADR-0217 once that is built.
 
 ## SOM / Workplace Shell

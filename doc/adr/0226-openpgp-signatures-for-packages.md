@@ -1,8 +1,8 @@
 # ADR-0226: OpenPGP signatures for packages, and whom the user trusts
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-24); not built yet
 - **Date:** 2026-12-24
-- **Deciders:** the maintainer (OpenPGP as the default trust framework; an expired key warns and does not refuse; no signing with a key that never expires), with Claude (the rest, proposed).
+- **Deciders:** the maintainer (OpenPGP as the default trust framework; an expired key warns and does not refuse; no signing with a key that never expires), with Claude (the rest).
 - **Amends:** ADR-0165 (item 8 and step 7: `WAP.SIG`, `wap keygen`, an ID keeps its key)
 - **Sources:**
   - [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580.html) (OpenPGP);
@@ -83,7 +83,7 @@ It says who published a package, not that the package is safe. Unsigned packages
 
 `pgp` (rPGP), pinned exactly, without default features. Checked on 2026-12-24 with version 0.23.1 and Warpine's own `deny.toml`: licences, sources and advisories pass. It is MIT or Apache-2.0, forbids `unsafe` in its own code, and was audited in 2019 and 2024; the second audit's two findings, panics and memory use on malformed input, are fixed.
 
-Its costs, to be weighed when this record is accepted:
+Its costs, accepted with this record:
 
 - **Size:** its dependency tree has 144 packages, 109 of them new to Warpine, which has 128 now. Most are ciphers that checking a signature never uses. Three are pre-releases.
 - **Meaning is ours:** the library gives packets and signature arithmetic and says plainly that expiry, revocation and key flags are the application's work. Item 3 is code of Warpine's own, where a mistake is a security hole.
