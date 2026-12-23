@@ -1,0 +1,108 @@
+# The default tech demo: about a minute and a half. SKILL.md says what each key means.
+title = "Warpine"
+subtitle = "An OS/2-style platform for Linux, on KVM"
+end_title = "Free Software, GPL-3.0-or-later"
+end = ["github.com/hiroshiyui/warpine"]
+
+[[scene]]
+chapter = "The Workplace Shell"
+program = "SHELL"
+record = [3.0, 18.0]
+steps = """
+2000 move 900 420
+4500 glide 900 420 647 686 900
+5700 click 647 686
+7300 glide 647 686 138 178 900
+8500 dblclick 138 178
+10500 glide 138 178 420 146 700
+11500 drag 420 146 760 190 1200
+13500 glide 760 190 40 14 1000
+14800 click 40 14
+"""
+captions = [
+  { at = 0.7, for = 5.0, text = "The desktop is an OS/2 program: SOM objects, run natively in KVM" },
+  { at = 6.5, for = 5.5, text = "Drive C is a folder of the Linux host" },
+]
+
+[[scene]]
+chapter = "An application"
+program = "SHELL"
+record = [3.0, 17.0]
+steps = """
+2000 move 700 420
+3800 glide 700 420 603 686 800
+4900 click 603 686
+6900 glide 603 686 520 480 600
+7500 type Warpine runs 32-bit OS/2 programs on Linux.
+10100 key enter
+10300 type No emulated PC, and no copy of OS/2 needed.
+12900 key enter
+13500 glide 520 480 400 266 600
+14300 drag 400 266 700 180 1200
+"""
+captions = [
+  { at = 0.7, for = 4.0, text = "The Text Editor, started from the LaunchPad" },
+  { at = 9.0, for = 4.0, text = "Its own window, menus and controls: Presentation Manager" },
+]
+
+[[scene]]
+chapter = "Presentation Manager"
+program = "SHELL"
+record = [4.5, 17.0]
+start = [
+  { at = 3.0, program = "samples/pm_font_test/pm_font_test.exe" },
+  { at = 7.5, program = "samples/pm_slider_valueset_test/pm_slider_valueset_test.exe" },
+]
+steps = """
+2000 move 300 500
+5000 glide 300 500 300 70 500
+5700 drag 300 70 860 130 1300
+9000 glide 860 130 104 151 800
+10000 drag 104 151 250 151 1200
+11800 glide 250 151 206 397 600
+12600 click 206 397
+13400 glide 206 397 146 445 500
+14100 click 146 445
+"""
+captions = [
+  { at = 0.7, for = 4.0, text = "Fonts and text in Japanese, Chinese and Korean code pages" },
+  { at = 6.0, for = 5.0, text = "Sliders and value sets, as OS/2 programs know them" },
+]
+
+[[scene]]
+chapter = "The command line"
+program = "SHELL"
+record = [4.5, 18.5]
+start = [{ at = 3.0, program = "CMD.EXE" }]
+files = { "README.TXT" = "README.md" }
+steps = """
+2000 move 900 500
+4600 glide 900 500 400 43 600
+5400 drag 400 43 620 150 1000
+7000 type ver
+7400 key enter
+8400 type dir
+8800 key enter
+9900 type mkdir PROJECTS
+10900 key enter
+11500 type echo Hello, OS/2! > PROJECTS\\HELLO.TXT
+13800 key enter
+14300 type type PROJECTS\\HELLO.TXT
+15800 key enter
+"""
+captions = [
+  { at = 0.7, for = 4.0, text = "CMD.EXE is built in, and runs in a window" },
+]
+
+[[scene]]
+chapter = "64-bit programs"
+program = "SHELL"
+record = [4.5, 15.5]
+start = [{ at = 3.0, program = "apps/textedit/textedit_we.exe" }]
+steps = """
+2000 move 900 500
+7000 type The same source, built as a 64-bit WE program.
+"""
+captions = [
+  { at = 0.7, for = 4.5, text = "WE: Warpine's own 64-bit format, with an OS/2-style API" },
+]
