@@ -128,7 +128,9 @@ def watch(binary, seconds, title, args):
             for pid in pids:
                 after = threads(pid)
                 try:
-                    command = pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
+                    words = pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")
+                    # `--` ends Warpine's own options (ADR-0225).
+                    command = [w for w in words[1:] if w != "--"][0]
                     rss = re.search(r"^VmRSS:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text(), re.M)[1]
                 except (OSError, IndexError, TypeError):
                     continue  # it ended meanwhile

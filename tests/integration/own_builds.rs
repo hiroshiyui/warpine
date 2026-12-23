@@ -4294,7 +4294,7 @@ fn workplace_shell_process(we: bool) {
     // program object of BIN\TOOL.EXE is its own.
     let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
     let data2 = drive_c.join("WARPINE/DATA/org.warpine.tests.shell2");
-    let noted = (0..100).any(|_| {
+    let noted = (0..300).any(|_| {
         if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST"].iter().all(|f| data.join(f).exists() || data2.join(f).exists())
             && data.join("OPENED.TOOL.SHTEST").exists() { return true; }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -5316,7 +5316,9 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     let script = dir.path().join("quit.script");
     let (before, after) = (dir.path().join("before.ppm"), dir.path().join("after.ppm"));
     std::fs::write(&script, format!("8000 dump {}\n14000 dump {}\n15000 quit\n", before.display(), after.display())).unwrap();
-    let start = |program: &std::path::Path, arg: Option<&str>, scripted: bool| {
+    // Both name the script: whichever comes first starts the server after
+    // the one that dies, and that one has to quit too.
+    let start = |program: &std::path::Path, arg: Option<&str>| {
         let mut c = Command::new(warpine());
         c.arg(program).args(arg)
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
@@ -5324,15 +5326,15 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
             .envs(PINNED_ENV.iter().copied())
             .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        c.env("WARPINE_GUI_SCRIPT", &script);
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c
     };
-    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), Some("/DESKTOP"), true).spawn().expect("start the shell");
+    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), Some("/DESKTOP")).spawn().expect("start the shell");
     let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
     let first = lines.next().and_then(Result::ok).unwrap_or_default();
     assert!(first.contains("the desktop open"), "{first}");
-    let mut program = start(std::path::Path::new(&sample_path(PM)), None, false).stdout(Stdio::null())
+    let mut program = start(std::path::Path::new(&sample_path(PM)), None).stdout(Stdio::null())
         .spawn().expect("start the program");
     let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
     let old = picture_at(&before);

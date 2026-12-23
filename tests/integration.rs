@@ -297,7 +297,7 @@ fn idle_use(home: &Path, watched: Duration) -> Vec<IdleUse> {
             (ns + (now.0 - was.0), waits + (now.1 - was.1), most.max(now.1 - was.1))
         });
         let command = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
-        Some(IdleUse { command: command.split('\0').nth(1)?.to_string(), threads: after.len(),
+        Some(IdleUse { command: command.split('\0').skip(1).find(|a| *a != "--")?.to_string(), threads: after.len(),
                        cpu_ms: ns as f64 / 1e6 / secs, wakes: waits as f64 / secs, busiest: most as f64 / secs })
     }).collect()
 }
