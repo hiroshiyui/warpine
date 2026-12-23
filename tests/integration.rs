@@ -6477,9 +6477,19 @@ fn gui_an_opening_window_zooms_and_fades_in() {
         "1800 dump {dump0}\n1900 effects 30\n2000 dump {dump1}\n2100 effects 150\n2200 dump {dump2}\n2300 quit\n",
         3, EFFECTS_ON);
     let one = |env: &[(&str, &str)]| run_gui_sample_dumps_env(sample, "2200 dump {dump}\n2300 quit\n", 1, env).remove(0).2;
+    // Moved while it opens it leaves nothing where it was.
+    let moved = |effects: &str| {
+        let mut env = EFFECTS_ON.to_vec();
+        env.push(("WARPINE_ANIMATIONS", effects));
+        run_gui_sample_dumps_env(sample, "1800 effects 60\n1900 drag 300 42 420 160\n2200 effects 1000\n2300 dump {dump}\n2400 quit\n",
+                                 1, &env).remove(0).2
+    };
+    let (on, off) = (moved("on"), moved("off"));
+    assert!(on == off, "moved during its effect");
     let still = one(&[("WARPINE_DESKTOP", "local"), ("WARPINE_COMPOSITOR", "software")]);
     assert!(shots[0].2.chunks(3).all(|p| p == &shots[0].2[..3]), "the desktop alone at the start");
     assert_matches_golden("window_opening", shots[1].0, shots[1].1, &shots[1].2, true);
+    assert!(off != still, "the drag moved it");
     assert!(shots[2].2 == still, "the last picture is the window's own");
     assert!(one(EFFECTS_ON) == still, "at rest under the running clock");
 }

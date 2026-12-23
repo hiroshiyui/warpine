@@ -100,14 +100,16 @@ As with the shadows, four compositor paths must agree: the in-process software a
 
 - **Decision 1:** the module has the kinds that are drawn, open and close; the others come with their stages. The drawn rectangle is in whole pels, the same number off opposite edges, so the centre stands still and the shadow fits it.
 - **Decision 3:** the picture of a closed window is made at the first composite without it, and its surface is let go then, not kept until the effect ends. A hidden window fades out as a destroyed one does, and in again when it is shown.
-- A closed window's picture lies right above the nearest frame that was beneath it, wherever that frame goes. At most 16 are kept; any more just go.
+- A closed window's picture lies right above the nearest frame that was beneath it, wherever that frame goes. At most 16 are kept; any more just go. The windows opening have at most six desktops' area together, and so have those closing: their pictures are held at once.
 - An effect cut short goes on from where it is: a window closed while it opens, or shown again while it closes, does not jump.
-- **Shown at once, without an effect:** the desktop, the Task Bar, a minimized frame, a frame with an open menu, one whose client area is not all painted, and one wider or higher than two desktops.
+- **Shown at once, without an effect:** the desktop, the Task Bar, a minimized frame, a frame with an open menu, one whose client area is not all painted, one wider or higher than two desktops, and one that lies off the desktop.
 - **Decision 7:** the setting is a row of ADR-0225's table: `desktop.animations`, `--animations`, `WARPINE_ANIMATIONS`. As the third of [the twelve factors](https://12factor.net/config) asks, the code reads the variable alone, which the option and the file fill. It is one of the session's settings, since the desktop server will hold it from stage 2 on.
 - **The script's clock:** in a GUI script with an `effects MS` line the effects' clock stands still from the start but for those lines. The desktop server takes the line and does nothing with it yet.
 
+**What the review found:** an effect off the desktop kept the GUI loop busy until it ended; a dialog closed just before its owner was covered by the owner's picture; at a fractional scale a closing window's first picture was not exact, as it was painted on a grid of its own.
+
 **Still open:** stages 2 to 4. A window restored from minimized is not animated, nor is one that changes its size.
 
-**Warpine's own (unverified):** the bounds above (16 pictures, two desktops), and where a closed window's picture lies.
+**Warpine's own (unverified):** the bounds above (16 pictures, two desktops' sides, six desktops' area), and where a closed window's picture lies.
 
-Tests: `gui::effects`, `window_effects`, `settings::start::the_effects_are_switched_by_the_variable_then_the_file` (unit); `gui_an_opening_window_zooms_and_fades_in`, `gui_a_closed_dialog_fades_out` (a middle frame of each as a golden picture; the ends pel for pel a run without effects, the closing at scale 2 too).
+Tests: `gui::effects`, `window_effects`, `a_whole_window_from_its_picture_is_the_window`, `settings::start::the_effects_are_switched_by_the_variable_then_the_file` (unit); `gui_an_opening_window_zooms_and_fades_in`, `gui_a_closed_dialog_fades_out` (a middle frame of each as a golden picture; the ends pel for pel a run without effects, the closing at scale 2 too).

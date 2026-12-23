@@ -19,6 +19,9 @@ use crate::loader::MutexExt;
 const MAX_DESKTOPS: i32 = 2;
 /// The most closed windows fading out at once; any more just go.
 const MAX_CLOSING: usize = 16;
+/// The most desktops' area the windows opening, and those closing, may have
+/// together: their pictures are all held at once.
+const MAX_AREA_DESKTOPS: i64 = 6;
 
 /// A frame as the last composite showed it.
 pub(super) struct Shown {
@@ -62,11 +65,17 @@ pub(super) struct WindowEffects {
 }
 
 /// Whether frame `p` can be drawn from a picture of itself: all of it
-/// painted, no menu open, of a sane size for a desktop `dw` × `dh`.
+/// painted, no menu open, of a sane size for a desktop `dw` × `dh` and seen
+/// there.
 fn can_pose(p: &FramePlacement, (dw, dh): (i32, i32)) -> bool {
-    p.opaque && !p.frame.is_empty() && p.pulldown.is_empty()
+    p.opaque && p.pulldown.is_empty() && !p.frame.intersect(&Rect::at(0, 0, dw, dh)).is_empty()
         && p.frame.width() <= dw.saturating_mul(MAX_DESKTOPS) && p.frame.height() <= dh.saturating_mul(MAX_DESKTOPS)
 }
+
+fn area(r: Rect) -> i64 { i64::from(r.width()) * i64::from(r.height()) }
+
+/// The area the pictures of one kind of effect may have together.
+fn most_area((dw, dh): (i32, i32)) -> i64 { area(Rect::at(0, 0, dw, dh)).saturating_mul(MAX_AREA_DESKTOPS) }
 
 impl WindowEffects {
     /// `stepped`: the clock moves by a GUI script's `effects` lines alone.
@@ -87,6 +96,7 @@ impl WindowEffects {
     /// so its surface is let go at once.
     pub fn close_gone(&mut self, is_shown: &dyn Fn(u32) -> bool, chrome: &HashMap<u32, ChromeCache>, dp: f64) {
         let now = self.clock.now();
+        let mut held: i64 = self.closing.iter().map(|c| area(c.frame)).sum();
         for (i, s) in self.shown.iter().enumerate() {
             let (p, hwnd) = (&s.placement, s.placement.hwnd);
             if is_shown(hwnd) || !s.animated || !can_pose(p, self.desktop) || self.closing.len() >= MAX_CLOSING { continue; }
@@ -96,11 +106,14 @@ impl WindowEffects {
                 let fb = s.surface.lock_or_recover();
                 fb.width as i32 >= p.client.width() && fb.height as i32 >= p.client.height()
             };
-            if !whole { continue; }
+            if !whole || held + area(p.frame) > most_area(self.desktop) { continue; }
+            held += area(p.frame);
             let from = self.opening.get(&hwnd).and_then(|e| e.pose(now)).unwrap_or(Pose::WHOLE);
             let picture = SceneFrame { placement: p, surface: &s.surface, chrome, cursor: s.cursor, shadow: s.shadow, pose: None }
                 .picture(dp);
-            self.closing.push(Closing {
+            // Below those that closed before it and lay above it.
+            let at = self.closing.iter().position(|c| c.beneath.contains(&hwnd)).unwrap_or(self.closing.len());
+            self.closing.insert(at, Closing {
                 hwnd, effect: Effect::close(now, from), pose: from, picture, frame: p.frame, shadow: s.shadow,
                 beneath: self.shown[..i].iter().rev().map(|b| b.placement.hwnd).collect(),
             });
@@ -145,6 +158,7 @@ impl WindowEffects {
         });
         self.damage = damage;
         let mut poses = HashMap::new();
+        let mut held = 0;
         let mut opening = HashMap::new();
         for &(p, animated) in frames {
             let effect = match self.opening.get(&p.hwnd) {
@@ -156,7 +170,9 @@ impl WindowEffects {
                 None => continue,
             };
             // One that cannot be posed is shown whole, from now on.
-            if animated && can_pose(p, desktop) && let Some(pose) = effect.pose(now) {
+            if animated && can_pose(p, desktop) && held + area(p.frame) <= most_area(desktop)
+                && let Some(pose) = effect.pose(now) {
+                held += area(p.frame);
                 opening.insert(p.hwnd, effect);
                 poses.insert(p.hwnd, pose);
             }
@@ -243,8 +259,8 @@ mod tests {
 
     /// The desktop, the Task Bar and minimized frames (not animated), a
     /// frame with an open menu, one not all painted and one far larger
-    /// than the desktop are shown at once, and stay so; none of them fades
-    /// out either.
+    /// than the desktop or off it are shown at once, and stay so; none of
+    /// them fades out either.
     #[test]
     fn some_frames_are_shown_at_once() {
         let mut open_menu = frame(2, 200, 100);
@@ -254,8 +270,10 @@ mod tests {
         let huge = frame(4, 1281, 100);
         let plain = frame(5, 1280, 100);
         let desk = frame(1, 200, 100);
+        let mut away = frame(6, 200, 100);
+        away.frame = away.frame.offset(5000, 0);
         let mut e = WindowEffects::new(true);
-        let now = [(&desk, false), (&open_menu, true), (&holes, true), (&huge, true), (&plain, true)];
+        let now = [(&desk, false), (&open_menu, true), (&holes, true), (&huge, true), (&away, true), (&plain, true)];
         assert_eq!(composite(&mut e, &now).keys().collect::<Vec<_>>(), [&5]);
         composite(&mut e, &[(&plain, true)]);
         assert!(e.closing.is_empty());
@@ -324,6 +342,33 @@ mod tests {
         let back = composite(&mut e, &[(&a, true)]);
         assert_eq!(back[&1], closing);
         assert!(e.closing.is_empty());
+    }
+
+    /// A dialog closed first and its owner a moment later: the dialog's
+    /// picture stays above the owner's (review of round fifty-three b).
+    #[test]
+    fn windows_closed_one_after_another_keep_their_order() {
+        let (base, owner, dialog) = (frame(1, 300, 300), frame(2, 200, 200), frame(3, 100, 100));
+        let mut e = WindowEffects::new(true);
+        composite(&mut e, &[(&base, true), (&owner, true), (&dialog, true)]);
+        e.step(ms(200));
+        composite(&mut e, &[(&base, true), (&owner, true), (&dialog, true)]);
+        composite(&mut e, &[(&base, true), (&owner, true)]);
+        e.step(ms(20));
+        composite(&mut e, &[(&base, true)]);
+        let drawn = e.closing(std::slice::from_ref(&base));
+        assert_eq!(drawn.iter().map(|(at, p)| (*at, p.frame)).collect::<Vec<_>>(), [(1, owner.frame), (1, dialog.frame)]);
+    }
+
+    /// However large the windows, their pictures have a bounded area.
+    #[test]
+    fn the_pictures_area_is_bounded() {
+        let many: Vec<_> = (1..=9).map(|h| frame(h, DESKTOP.0, DESKTOP.1)).collect();
+        let shown: Vec<_> = many.iter().map(|p| (p, true)).collect();
+        let mut e = WindowEffects::new(true);
+        assert_eq!(composite(&mut e, &shown).len(), MAX_AREA_DESKTOPS as usize);
+        composite(&mut e, &[]);
+        assert_eq!(e.closing.len(), MAX_AREA_DESKTOPS as usize);
     }
 
     /// However many windows go at once, only so many pictures are kept.

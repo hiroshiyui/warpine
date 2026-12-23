@@ -90,17 +90,21 @@ impl SceneFrame<'_> {
     /// Its whole picture at `dp`, as it is drawn outside an effect, for
     /// [`Posed`].
     pub fn picture(&self, dp: f64) -> Picture {
-        let p = self.placement.at_origin();
-        let (w, h) = (grid(p.frame.x1, dp).max(0) as usize, grid(p.frame.y1, dp).max(0) as usize);
+        // On the desktop's own grid: at a fractional scale the pels' cells
+        // differ in size with their place.
+        let (at, r) = ((self.placement.frame.x0, self.placement.frame.y0), grid_rect(self.placement.frame, dp));
+        let (w, h) = (r.width() as usize, r.height() as usize);
         let mut pixels = vec![0u32; w * h];
         let mut fb = self.surface.lock_or_recover();
         if dp == 1.0 {
+            let p = self.placement.alone((-at.0, -at.1));
             draw_placed_frame(&mut pixels, w, &p, &fb, self.chrome, p.frame, false);
             if let Some(c) = &self.cursor {
                 c.apply(&mut pixels, w, (p.client.x0, p.client.y0), fb.height, cursor_clip(&p));
             }
         } else {
-            super::draw_placed_frame_at_scale(&mut pixels, w, dp, (0, 0), &p, &mut fb, self.chrome,
+            let p = self.placement.alone((0, 0));
+            super::draw_placed_frame_at_scale(&mut pixels, w, dp, at, &p, &mut fb, self.chrome,
                                               self.cursor.as_ref(), p.frame, false);
         }
         Picture { w, h, pixels }
@@ -119,7 +123,7 @@ pub(super) struct Posed<'a> {
 impl Posed<'_> {
     /// Draw it, with its shadow, inside pel rectangle `clip` of a desktop
     /// in host pixels at `dp`.
-    fn draw(&self, buf: &mut [u32], buf_w: usize, dp: f64, clip: Rect) {
+    pub fn draw(&self, buf: &mut [u32], buf_w: usize, dp: f64, clip: Rect) {
         let (at, opacity) = (self.pose.rect(self.frame), self.pose.opacity());
         if self.shadow { crate::gui::shadow::draw_faded(buf, buf_w, dp, (0, 0), &[at], clip, opacity); }
         effects::blend(buf, buf_w, self.picture, grid_rect(at, dp), grid_rect(clip, dp), opacity);
@@ -255,11 +259,6 @@ impl Scene<'_> {
         for (_, c) in self.closing.iter().filter(|(at, _)| *at == i) {
             c.draw(buf, buf_w, dp, clip);
         }
-    }
-
-    /// The pictures of the frames in an effect, by their index.
-    fn pictures(&self, dp: f64) -> Vec<Option<Picture>> {
-        self.frames.iter().map(|f| f.pose.map(|_| f.picture(dp))).collect()
     }
 }
 
@@ -586,7 +585,8 @@ impl Compositor for SoftwareCompositor {
     fn compose(&mut self, scene: &Scene) -> Duration {
         if self.host.is_some() { return self.compose_host(scene); }
         let dw = self.width as usize;
-        let pictures = scene.pictures(1.0);
+        // The pictures of the frames in an effect, each made when first seen.
+        let mut pictures: HashMap<usize, Picture> = HashMap::new();
         for &r in scene.damage.rects() {
             fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
@@ -596,7 +596,8 @@ impl Compositor for SoftwareCompositor {
                 if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
                     continue;
                 }
-                if let (Some(pose), Some(picture)) = (f.pose, &pictures[i]) {
+                if let Some(pose) = f.pose {
+                    let picture = &*pictures.entry(i).or_insert_with(|| f.picture(1.0));
                     Posed { picture, frame: p.frame, pose, shadow: f.shadow }.draw(&mut self.buffer, dw, 1.0, r);
                     continue;
                 }
@@ -649,7 +650,7 @@ impl SoftwareCompositor {
         let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
         let dw = d.w as usize;
         let mut presented = Vec::new();
-        let pictures = scene.pictures(d.dp);
+        let mut pictures: HashMap<usize, Picture> = HashMap::new();
         for &r in scene.damage.rects() {
             let hr = grid_rect(r, d.dp).intersect(&host_screen);
             presented.push(hr);
@@ -661,7 +662,8 @@ impl SoftwareCompositor {
                 if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
                     continue;
                 }
-                if let (Some(pose), Some(picture)) = (f.pose, &pictures[i]) {
+                if let Some(pose) = f.pose {
+                    let picture = &*pictures.entry(i).or_insert_with(|| f.picture(d.dp));
                     Posed { picture, frame: p.frame, pose, shadow: f.shadow }.draw(&mut d.buffer, dw, d.dp, r);
                     continue;
                 }

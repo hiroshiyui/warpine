@@ -972,10 +972,10 @@ impl FramePlacement {
         self.cascades.iter().fold(self.frame.union(&self.pulldown), |r, c| r.union(c))
     }
 
-    /// The frame alone, its open menus left out, moved to the origin: how
+    /// The frame alone, its open menus left out, moved by `(dx, dy)`: how
     /// its picture for an effect is painted (ADR-0216).
-    fn at_origin(&self) -> FramePlacement {
-        let to = |r: &Rect| if r.is_empty() { Rect::EMPTY } else { r.offset(-self.frame.x0, -self.frame.y0) };
+    fn alone(&self, (dx, dy): (i32, i32)) -> FramePlacement {
+        let to = |r: &Rect| if r.is_empty() { Rect::EMPTY } else { r.offset(dx, dy) };
         FramePlacement {
             hwnd: self.hwnd, frame_flags: self.frame_flags, opaque: self.opaque, frame: to(&self.frame),
             title: to(&self.title), menu_bar: to(&self.menu_bar), client: to(&self.client),
@@ -2801,6 +2801,11 @@ impl SdlRenderer {
         }
         self.overlay_placed = super::shadow::grown(overlay_rect);
         if damage.is_empty() {
+            // An effect seen nowhere is still paced: its next picture is
+            // due in a frame's time, not at once.
+            if self.effects.is_some() {
+                self.next_frame = super::pacing::next_deadline(self.next_frame, Instant::now(), self.frame_period);
+            }
             return;
         }
 
@@ -5838,6 +5843,41 @@ mod compositor_tests {
     use crate::loader::constants::MENU_DROPDOWN_W;
     /// What closes a pull-down below its rows: the pad and the bottom edge.
     const PULLDOWN_CLOSE: i32 = crate::gui::popup_menu::MENU_BOTTOM_PAD + 1;
+
+    /// A window's picture, whole, is what is drawn without an effect, pel
+    /// for pel, wherever the frame lies on the grid of a fractional scale
+    /// (review of round fifty-three b).
+    #[test]
+    fn a_whole_window_from_its_picture_is_the_window() {
+        use crate::gui::effects::Pose;
+        let flags = FCF_TITLEBAR | crate::loader::constants::FCF_SIZEBORDER;
+        let title_h = crate::loader::constants::chrome_title_height();
+        for dp in [1.0, 1.25, 1.5, 2.0] {
+            for x in 0..4 {
+                let (cx, cy) = (61 + x, 52);
+                let p = place_frame(1, x + 3, x, cx, cy, (flags, 0), (title_h, None), None, (64, 64), 70);
+                let mut fb = Surface::new(p.client.width() as u32, p.client.height() as u32);
+                for (i, pel) in fb.buffer.iter_mut().enumerate() { *pel = (i as u32).wrapping_mul(0x9E_3779) & 0xFF_FFFF; }
+                let mut chrome = ChromeCache::new();
+                chrome.sync("Title", cx, flags, 0, true, None, cx);
+                chrome.render();
+                let (w, h) = ((80.0 * dp) as usize, (70.0 * dp) as usize);
+                let (mut plain, mut posed) = (vec![0x55_5555u32; w * h], vec![0x55_5555u32; w * h]);
+                let clip = Rect::at(0, 0, 80, 70);
+                if dp == 1.0 {
+                    draw_placed_frame(&mut plain, w, &p, &fb, &chrome, clip, false);
+                } else {
+                    draw_placed_frame_at_scale(&mut plain, w, dp, (0, 0), &p, &mut fb, &chrome, None, clip, false);
+                }
+                let surface: SharedSurface = Arc::new(std::sync::Mutex::new(fb));
+                let picture = compositor::SceneFrame { placement: &p, surface: &surface, chrome: &chrome, cursor: None, shadow: false, pose: None }
+                    .picture(dp);
+                compositor::Posed { picture: &picture, frame: p.frame, pose: Pose::WHOLE, shadow: false }.draw(&mut posed, w, dp, clip);
+                assert!(plain == posed, "at {x}, scale {dp}");
+                assert!(plain.iter().any(|&v| v != 0x55_5555));
+            }
+        }
+    }
 
     #[test]
     fn a_frame_in_place_damages_only_its_changes_and_cursor() {
