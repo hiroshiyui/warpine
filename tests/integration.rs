@@ -1962,6 +1962,32 @@ fn a_package_signals_only_processes_in_its_domain() {
 /// out through the process outside. Where namespaces cannot be made (a
 /// container), the package is refused (ADR-0169 addendum 2026-12-15), and
 /// the rest is skipped.
+/// A confined program's children cannot read the settings file: they get
+/// its drives from their parent (they had drive C alone, 2026-12-23).
+#[test]
+fn a_child_program_keeps_the_settings_drives() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, run) = (dir.path().join("home"), dir.path().join("run"));
+    let (drive_c, drive_d) = (home.join("warpine/drive_c"), dir.path().join("drive_d"));
+    for d in [&drive_c, &drive_d, &run] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(drive_d.join("D.TXT"), "d").unwrap();
+    std::fs::copy(sample_path(SAMPLE), drive_c.join("PROC.EXE")).unwrap();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\n", drive_d.display())).unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine())
+        .args(["CMD.EXE", "/C", "C:\\PROC.EXE child pathinfo D:\\D.TXT"])
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "warn")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let (said, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("proc_test: pathinfo D:\\D.TXT 0"), "{said}\n{err}");
+    assert!(!err.contains("using the defaults"), "{err}");
+}
+
 #[test]
 fn a_package_in_its_namespaces_sees_only_its_grants() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";

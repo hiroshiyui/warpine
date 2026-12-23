@@ -32,6 +32,12 @@ pub const HIGH_MEMORY_FRAMES_ENV: &str = "WARPINE_HIGH_MEMORY_FRAMES";
 /// The drives a package's anchor passes its process inside (a settings
 /// file's text), read only there.
 const PASSED_DRIVES_ENV: &str = "WARPINE_PACKAGE_DRIVES";
+/// The settings a confined process passes the programs it starts (a
+/// settings file's text): Landlock keeps the file from them as from it.
+/// Read only when the file itself is out of reach.
+const PASSED_SETTINGS_ENV: &str = "WARPINE_PASSED_SETTINGS";
+/// The longest text passed: Linux takes 128 KB for one variable.
+const MAX_PASSED: usize = 96 * 1024;
 /// The largest settings file read, in bytes.
 const MAX_FILE: u64 = 64 * 1024;
 
@@ -77,6 +83,9 @@ pub fn current() -> &'static Settings {
             return passed.unwrap_or_default();
         }
         let Some(path) = file_path() else { return Settings::default() };
+        if out_of_reach(&path) && let Ok(passed) = std::env::var(PASSED_SETTINGS_ENV) {
+            return file::parse(&passed).unwrap_or_default();
+        }
         match read(&path) {
             Ok(s) => s.unwrap_or_default(),
             Err(e) => {
@@ -85,6 +94,21 @@ pub fn current() -> &'static Settings {
             }
         }
     })
+}
+
+/// Whether this process may not open the file at `path` (a program a
+/// confined one started).
+fn out_of_reach(path: &Path) -> bool {
+    std::fs::File::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Pass this process's settings to the program `cmd` starts, which may not
+/// read the file: without them it had no drive but C (found 2026-12-23).
+/// A package's process inside its namespaces passes on by inheriting what
+/// its anchor gave it.
+pub fn pass_to_child(cmd: &mut std::process::Command) {
+    let text = file::render(current());
+    if crate::namespace::inside() || text.len() > MAX_PASSED { cmd.env_remove(PASSED_SETTINGS_ENV); } else { cmd.env(PASSED_SETTINGS_ENV, text); }
 }
 
 /// Read the settings now, and keep this process and those it starts from

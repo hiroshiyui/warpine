@@ -336,6 +336,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     })?;
     cmd.env(PID_ENV, pid.to_string());
     cmd.env(PPID_ENV, shared.process_id().to_string());
+    crate::settings::pass_to_child(cmd);
     // Set again by `ProgramFile::command` for a program of a package.
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
     cmd.env_remove(PACKAGE_IDENTITY_ENV);
