@@ -23,6 +23,8 @@ pub const STATE_NAME: &str = "desktop.state";
 /// (Warpine's own).
 pub const TOO_MANY_DEATHS: usize = 3;
 pub const DEATHS_WITHIN_MS: u64 = 60_000;
+/// The longest side of a desktop a record may name, in pels.
+const MAX_SIDE: u32 = 16_384;
 /// `O_NOFOLLOW | O_NONBLOCK` (Linux, x86-64): the file itself, and no
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
@@ -92,13 +94,16 @@ pub struct Tables {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionState {
     /// When servers of this session died, in milliseconds since the host
-    /// started, oldest first.
+    /// started (time asleep counted), oldest first.
     pub deaths: Vec<u64>,
     /// When the server's GUI script began, on the same clock (0: none).
     pub script_began: u64,
     /// The dp and sp scales in thousandths (ADR-0159): the programs drew
     /// their pictures at them.
     pub scale: (u32, u32),
+    /// The desktop's size (0, 0: the default one): its window may have been
+    /// resized, and the programs' windows are where it had room.
+    pub size: (u32, u32),
     pub country: Option<u32>,
     /// The system colours, when not the default ones.
     pub colors: Option<Vec<u32>>,
@@ -115,8 +120,9 @@ pub struct SessionState {
 impl SessionState {
     /// The record the last server left in `dir`, that server having died by
     /// `now` (the clock of `deaths`): `None` when it ended on purpose, what
-    /// it left cannot be read, or servers die too often.
-    pub fn left_in(dir: &Path, now: u64) -> Option<SessionState> {
+    /// it left cannot be read, servers die too often, or none of its
+    /// programs still `runs` (their session is over).
+    pub fn left_in(dir: &Path, now: u64, runs: impl Fn(&Known) -> bool) -> Option<SessionState> {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
         let f = std::fs::OpenOptions::new().read(true).custom_flags(NO_FOLLOW).open(dir.join(STATE_NAME)).ok()?;
@@ -124,6 +130,7 @@ impl SessionState {
         let mut bytes = Vec::new();
         f.take(MAX_STATE as u64 + 1).read_to_end(&mut bytes).ok()?;
         let mut s = SessionState::decode(&bytes).ok()?;
+        if !s.clients.iter().any(runs) { return None; }
         s.deaths.retain(|d| *d <= now && now - d < DEATHS_WITHIN_MS);
         s.deaths.push(now);
         (s.deaths.len() < TOO_MANY_DEATHS).then_some(s)
@@ -154,6 +161,8 @@ impl SessionState {
         w.u64(self.script_began);
         w.u32(self.scale.0);
         w.u32(self.scale.1);
+        w.u32(self.size.0);
+        w.u32(self.size.1);
         w.u32(self.country.unwrap_or(0));
         w.bool(self.colors.is_some());
         for c in self.colors.iter().flatten() { w.u32(*c); }
@@ -207,6 +216,8 @@ impl SessionState {
         for _ in 0..count(&mut r, MAX_DEATHS)? { s.deaths.push(r.u64()?); }
         s.script_began = r.u64()?;
         s.scale = (r.u32()?, r.u32()?);
+        s.size = (r.u32()?, r.u32()?);
+        if s.size != (0, 0) && !(1..=MAX_SIDE).contains(&s.size.0.min(s.size.1)) || s.size.0.max(s.size.1) > MAX_SIDE { return Err(bad); }
         s.country = Some(r.u32()?).filter(|c| *c != 0);
         if r.bool()? {
             s.colors = Some((0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?);
@@ -276,7 +287,7 @@ mod tests {
     pub fn sample() -> SessionState {
         let frame = |slot: u32, n: u32| super::super::proto::slot_address(slot) | n;
         SessionState {
-            deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), country: Some(81),
+            deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), size: (1280, 900), country: Some(81),
             colors: Some((0..SYS_COLORS as u32).collect()), clipboard: (7, 2),
             clients: vec![Known { slot: 0, pid: 100, start: 77, confined: false, namespace: Some((4, 1)) },
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },
@@ -322,6 +333,8 @@ mod tests {
         wrong("a string without a count", &|s| s.tables.strings[0].1 = 0);
         wrong("a name held that is not there", &|s| s.tables.held[0].handle = 0xC001);
         wrong("a holder outside packages", &|s| s.tables.held[1].by = HeldBy::Client(0));
+        wrong("a desktop without height", &|s| s.size.1 = 0);
+        wrong("a desktop too wide", &|s| s.size.0 = MAX_SIDE + 1);
         wrong("too many deaths", &|s| s.deaths = vec![1; MAX_DEATHS + 1]);
     }
 
@@ -332,22 +345,24 @@ mod tests {
         assert_eq!(NO_FOLLOW, libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        assert_eq!(SessionState::left_in(d, 1), None, "none left");
+        assert_eq!(SessionState::left_in(d, 1, |_| true), None, "none left");
         let mut s = SessionState { deaths: Vec::new(), ..sample() };
         SessionState::keep_in(d, &s.encode()).unwrap();
         SessionState::keep_in(d, &s.encode()).expect("in place of the last");
         for now in [100_000, 101_000] {
-            s = SessionState::left_in(d, now).expect("recovered from");
+            s = SessionState::left_in(d, now, |_| true).expect("recovered from");
             assert_eq!(s.deaths.last(), Some(&now));
             SessionState::keep_in(d, &s.encode()).unwrap();
         }
-        assert_eq!(SessionState::left_in(d, 159_999), None, "a third death within a minute");
-        assert_eq!(SessionState::left_in(d, 160_000).map(|s| s.deaths), Some(vec![101_000, 160_000]), "the first is a minute ago");
+        assert_eq!(SessionState::left_in(d, 159_999, |_| true), None, "a third death within a minute");
+        assert_eq!(SessionState::left_in(d, 160_000, |_| true).map(|s| s.deaths), Some(vec![101_000, 160_000]), "the first is a minute ago");
+        assert_eq!(SessionState::left_in(d, 160_000, |_| false), None, "its programs all ended");
+        assert!(SessionState::left_in(d, 160_000, |k| k.pid == 102).is_some(), "one still runs");
         SessionState::remove_from(d);
-        assert_eq!(SessionState::left_in(d, 200_000), None);
+        assert_eq!(SessionState::left_in(d, 200_000, |_| true), None);
         std::fs::write(d.join("real"), s.encode()).unwrap();
         std::os::unix::fs::symlink(d.join("real"), d.join(STATE_NAME)).unwrap();
-        assert_eq!(SessionState::left_in(d, 200_000), None, "not through a link");
+        assert_eq!(SessionState::left_in(d, 200_000, |_| true), None, "not through a link");
     }
 
     #[test]

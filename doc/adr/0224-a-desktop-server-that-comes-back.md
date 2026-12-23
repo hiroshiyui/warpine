@@ -37,7 +37,9 @@ What only the server holds:
    confinement; the switch list, atoms and strings with their owners and
    counts; colours; country; the clipboard's serials. **Not the clipboard's
    text or metafile** (may be private): the new server reads the host's text,
-   and a program that set the metafile still has it.
+   and a program that set the metafile still has it. It also holds the scale and
+   the size of the desktop. A record none of whose programs still runs is of
+   a session that is over, and is not taken up.
 4. **A program takes back only its own slot.** `Rejoin`, in place of `Hello`,
    names the slot it had; the server gives it only when the record's process
    id and start time are those of the connection's peer (SO_PEERCRED), and
@@ -48,10 +50,10 @@ What only the server holds:
 5. **The link lives on.** `DesktopLink` keeps its identity and changes its
    connection inside, so its ~50 users need no change. Calls waiting when the
    server died fail as with any lost program; none is sent again (ADR-0223's
-   rule 1). Input sent and not read is dropped; buttons the program thinks are held
-   are let go. What it sends while no server runs is dropped, but for
-   messages nobody awaits an answer to (posts, the colours, the country; at
-   most 256), which the next server gets. Input tokens and call numbers
+   rule 1). Input sent and not read is dropped; keys and buttons the program thinks are
+   held are let go, a button where the pointer was last. What it sends while no server runs is dropped, but for
+   the notes to the server nobody awaits an answer to (switch list entries,
+   the colours, the country; at most 256), which the next server gets. Input tokens and call numbers
    start at random, so that a late answer to the old server names nothing.
 6. **The program sends everything again:** its pixmaps (the memfds are its
    own), its whole `Update`, pointer, text kind, text area, capture, system-modal box, and the
@@ -60,7 +62,8 @@ What only the server holds:
    package's process inside its sandbox starts none; it waits for the one
    another program, or its own anchor outside, starts. After 15 s without
    one the program ends as before.
-8. **No loop:** a third death within a minute ends the programs with today's
+8. **No loop:** the next server writes the death down before anything else,
+   and one that dies as it starts is followed by the next. A third death within a minute ends the programs with today's
    notice, as a picture that kills the server would kill the next one too.
 
 ## Consequences
@@ -71,7 +74,8 @@ What only the server holds:
 - A GUI script (tests) goes on where it was; what was due meanwhile is over.
 - The record is an input of the server: strictly decoded, at most 8 MB, not
   followed through a link, fuzzed (`desktop_state`). A larger session has no
-  record, and its programs end as before.
+  record, and its programs end as before; so that no package can bring that
+  about alone, one holds at most 1 MB of atom and string names.
 - Protocol 35. Programs and server of different versions do not mix, as
   before.
 - The numbers (three deaths, a minute, 15 s, 20 ms, 256) are Warpine's own

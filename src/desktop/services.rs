@@ -51,6 +51,9 @@ pub const MAX_SWITCHES_PER_CLIENT: usize = 64;
 pub const MAX_CONFINED_ATOMS: usize = 1024;
 /// Most drag string handles one package may hold (of the table's 65536).
 pub const MAX_CONFINED_STRINGS: usize = 8192;
+/// The most bytes of names a package may hold: one alone must not make the
+/// session's record (ADR-0224) too long to be kept.
+const MAX_CONFINED_NAME_BYTES: usize = 1024 * 1024;
 
 /// A mount namespace: its device and inode (as the bus knows it).
 pub type Namespace = crate::bus::broker::Namespace;
@@ -184,13 +187,14 @@ impl Services {
         if !kind && h <= MAX_INTEGER_ATOM { return reply; }
         let names = self.held.entry(holder).or_default();
         let distinct = names.keys().filter(|(k, _)| *k == kind).count();
-        if !names.contains_key(&(kind, h)) && distinct >= limit {
+        let text = if kind { self.strings.get(h).map(<[u8]>::to_vec) } else { self.atoms.name(h).ok() }.unwrap_or_default();
+        let bytes = names.values().map(|(_, t)| t.len()).sum::<usize>() + text.len();
+        if !names.contains_key(&(kind, h)) && (distinct >= limit || bytes > MAX_CONFINED_NAME_BYTES) {
             // Over its bound: the use just added is taken back.
             if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
             return if kind { WinReply::Error(PMERR_INSUFFICIENT_MEMORY) } else { WinReply::Error(PMERR_HEAP_OUT_OF_MEMORY) };
         }
-        let text = if kind { self.strings.get(h).map(<[u8]>::to_vec) } else { self.atoms.name(h).ok() };
-        names.entry((kind, h)).or_insert_with(|| (0, text.unwrap_or_default())).0 += 1;
+        names.entry((kind, h)).or_insert((0, text)).0 += 1;
         reply
     }
 
@@ -534,6 +538,22 @@ mod tests {
     /// Code review of c390ac8f: a package's integer atoms are anyone's to
     /// delete; when it leaves, it deletes at most each name's current
     /// usage, and only while the handle still names what it added.
+    /// Review of round fifty-three: a package's long strings took the
+    /// session's record past what is kept, for every program.
+    #[test]
+    fn a_package_holds_only_so_many_bytes_of_names() {
+        let mut s = Services::new();
+        s.confine(1, Some((1, 2)));
+        let long = |i: usize| WinCall::StrAdd { text: format!("{i:05}{}", "x".repeat(2043)) };
+        let most = MAX_CONFINED_NAME_BYTES / 2048;
+        let first = handle(s.answer(1, &long(0)));
+        for i in 1..most { handle(s.answer(1, &long(i))); }
+        assert_eq!(s.answer(1, &long(most)), WinReply::Error(PMERR_INSUFFICIENT_MEMORY));
+        assert_eq!(handle(s.answer(1, &long(0))), first, "one it has, again");
+        handle(s.answer(9, &long(most)));
+        assert_eq!(s.strings.len(), most + 1, "the refused one is not kept");
+    }
+
     #[test]
     fn a_leaving_package_deletes_only_what_is_still_its_own() {
         let mut s = Services::new();

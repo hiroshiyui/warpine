@@ -503,6 +503,10 @@ use crate::loader::pm_types::{pulldown_text, pulldown_w, PULLDOWN_ACCEL_GAP, PUL
 /// its host pixels there (PPM) with each dump (HiDPI, ADR-0159).
 pub const HOST_DUMP_ENV: &str = "WARPINE_HOST_DUMP";
 
+/// The most keys held at once that a program lets go when its desktop
+/// server died (ADR-0224).
+const MAX_HELD_KEYS: usize = 32;
+
 /// What a PM program says on stderr when its desktop server is gone.
 pub const DESKTOP_LOST_NOTICE: &str =
     "warpine: the desktop server has ended; this program's windows are gone, so it ends too";
@@ -1483,9 +1487,10 @@ pub struct SdlRenderer {
     /// takes (ADR-0197 addendum 2026-12-16).
     ime_kind: crate::desktop::proto::TextKind,
     /// The buttons the desktop server says are held (a bit each) and where
-    /// the last changed, and the pointer it was last given: for the server
-    /// after it, should it die (ADR-0224).
+    /// the pointer is, the keys held (scan and key code), and the pointer's
+    /// shape it was last given: for when it dies (ADR-0224).
     remote_buttons: (u8, (i32, i32)),
+    remote_keys: Vec<(i32, u32)>,
     remote_shape: Option<Option<super::pointer::PointerShape>>,
 }
 
@@ -2228,6 +2233,7 @@ impl SdlRenderer {
             ime_area: None,
             ime_kind: Default::default(),
             remote_buttons: (0, (0, 0)),
+            remote_keys: Vec::new(),
             remote_shape: None,
         };
         if !renderer.scripted {
@@ -2302,6 +2308,25 @@ impl SdlRenderer {
         }
     }
 
+    /// What `input` of the desktop server's leaves held, and where the
+    /// pointer is.
+    fn note_held(&mut self, input: &crate::desktop::proto::Input) {
+        use crate::desktop::proto::Input;
+        match *input {
+            Input::Motion { x, y, .. } => self.remote_buttons.1 = (x, y),
+            Input::Button { down, button, x, y, .. } if (1..=u8::BITS as u8).contains(&button) => {
+                let bit = 1 << (button - 1);
+                self.remote_buttons.0 = if down { self.remote_buttons.0 | bit } else { self.remote_buttons.0 & !bit };
+                self.remote_buttons.1 = (x, y);
+            }
+            Input::Key { down, scancode, keycode, .. } => {
+                self.remote_keys.retain(|k| k.0 != scancode);
+                if down && self.remote_keys.len() < MAX_HELD_KEYS { self.remote_keys.push((scancode, keycode)); }
+            }
+            _ => {}
+        }
+    }
+
     /// The desktop server died and this program is on the next one, which
     /// knows only what the last left it (ADR-0224): tell it the rest. The
     /// pictures follow with the next composite.
@@ -2309,7 +2334,11 @@ impl SdlRenderer {
         use crate::desktop::proto::ClientMsg;
         self.force_full = true;
         self.next_frame = Instant::now();
-        // A release the last server saw never comes: the buttons are up.
+        // A release the last server saw never comes: keys and buttons are up.
+        for (scancode, keycode) in std::mem::take(&mut self.remote_keys) {
+            let up = crate::desktop::proto::Input::Key { down: false, scancode, keycode, mods: 0, repeat: false };
+            if let Some(event) = super::desktop_events::to_event(&up) { self.handle_sdl_event(event, shared); }
+        }
         let (x, y) = self.remote_buttons.1;
         for button in 1..=u8::BITS as u8 {
             if self.remote_buttons.0 & 1 << (button - 1) == 0 { continue; }
@@ -2321,14 +2350,15 @@ impl SdlRenderer {
         }
         self.remote_buttons.0 = 0;
         self.ime_area = None;
-        let (captured, modal) = {
+        // The text as this program has it now: one emptied is not back.
+        let (captured, modal, text) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.capture_hwnd != 0, wm.system_modal_dialog)
+            (wm.capture_hwnd != 0, wm.system_modal_dialog, wm.clipboard_text.clone())
         };
         let Host::Remote(r) = &self.host else { return };
         let link = r.link();
-        if !crate::loader::inherit::guest_read_only() && !r.clipboard.is_empty() {
-            link.send(&ClientMsg::KeptClipboard(r.clipboard.clone()), None);
+        if !crate::loader::inherit::guest_read_only() && !text.is_empty() {
+            link.send(&ClientMsg::KeptClipboard(text), None);
         }
         if let Some(shape) = &self.remote_shape { link.send(&ClientMsg::Pointer(remote_pointer(shape.clone())), None); }
         link.send(&ClientMsg::TextKind(self.ime_kind), None);
@@ -2349,12 +2379,7 @@ impl SdlRenderer {
         for msg in link.take() {
             match msg {
                 ServerMsg::Input { token, input } => {
-                    if let crate::desktop::proto::Input::Button { down, button, x, y, .. } = input
-                        && (1..=u8::BITS as u8).contains(&button) {
-                        let bit = 1 << (button - 1);
-                        self.remote_buttons.0 = if down { self.remote_buttons.0 | bit } else { self.remote_buttons.0 & !bit };
-                        self.remote_buttons.1 = (x, y);
-                    }
+                    self.note_held(&input);
                     {
                         let mut wm = shared.window_mgr.lock_or_recover();
                         wm.input_tag = Some(token);

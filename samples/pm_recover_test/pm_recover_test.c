@@ -14,7 +14,8 @@
  * again (a send fails while there is no server), checks that every handle
  * names what it named, that a program started now ("late") gets the
  * session's colour and clipboard, and that keys arrive (the test's script
- * types them all the time). Each check is written to stdout as
+ * types them all the time). With the argument "empty" it empties the
+ * clipboard after setting it, and nothing of it may be back. Each check is written to stdout as
  * "pm_recover_test: <name>: ok" or ": FAIL", then "done <passed>/<total>".
  */
 #define INCL_WIN
@@ -39,6 +40,7 @@
 #define PEER_TICKS  900
 
 static int     n_checks, n_passed, ticks, keys;
+static int     emptied;    /* the argument "empty" */
 static enum { START, WAIT_PEER, WAIT_KILL, WAIT_BACK, WAIT_KEY, DONE } stage = START;
 static HAB     hab;
 static HWND    frame, client, peer, peer_frame;
@@ -107,7 +109,7 @@ static int clipboard_is_kept( void )
     text = (PSZ)WinQueryClipbrdData( hab, CF_TEXT );
     if( text ) ok = strcmp( text, KEPT_TEXT ) == 0;
     WinCloseClipbrd( hab );
-    return ok;
+    return emptied ? text == NULL : ok;
 }
 
 static int set_clipboard( void )
@@ -119,6 +121,7 @@ static int set_clipboard( void )
     if( WinOpenClipbrd( hab ) ) {
         WinEmptyClipbrd( hab );
         ok = WinSetClipbrdData( hab, (ULONG)p, CF_TEXT, CFI_POINTER );
+        if( emptied ) WinEmptyClipbrd( hab );
         WinCloseClipbrd( hab );
     }
     return ok;
@@ -161,7 +164,7 @@ static void check_kept( void )
            && entry.hwnd == peer_frame );
     check( "the active window is still active", WinQueryActiveWindow( HWND_DESKTOP ) == frame );
     check( "the clipboard's text", clipboard_is_kept() );
-    check( "a program started now has the session's colour and clipboard", again( "late", EXEC_SYNC ) );
+    check( "a program started now has the session's colour and clipboard", again( emptied ? "late empty" : "late", EXEC_SYNC ) );
     check( "... and took no window's handle: the peer answers again",
            (ULONG)WinSendMsg( peer, WM_ASK, MPFROMLONG( 6 ), 0 ) == 7 );
 }
@@ -260,6 +263,7 @@ int main( void )
     HMQ         hmq;
     QMSG        qmsg;
     int         rc = 0;
+    emptied = strstr( args, "empty" ) != NULL;
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
     if( strstr( args, "late" ) ) {

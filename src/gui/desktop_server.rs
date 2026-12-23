@@ -79,7 +79,7 @@ use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::proto::{Area, ClientMsg, Input, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
-use crate::desktop::state::{Known, SessionState};
+use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
 use crate::loader::session_threads::{proc_start_time, Identity};
@@ -148,10 +148,13 @@ const MAX_MESSAGES_PER_PASS: usize = 512;
 /// desktop is redrawn instead.
 const MAX_PENDING_DAMAGE: usize = 256;
 
-/// How often the server's record may be written (ADR-0224): a change is in
-/// it this soon after, a client's coming or going at once.
+/// How often the server's record may be written (ADR-0224), but for a
+/// client's coming or going and a new handle, which are in it at once. A
+/// change made just after a write waits for the next pass of the loop, at
+/// most `IDLE_WAIT`.
 const STATE_PERIOD: Duration = Duration::from_millis(20);
-/// The most of its time a server spends on its record: one part in this.
+/// The most of its time a server spends on its record, but for quick ones
+/// (`STATE_QUICK`): one part in this.
 const STATE_SHARE: u32 = 20;
 /// A record that took no longer to write is written before a handle is
 /// given out; a larger one keeps to its pace.
@@ -159,10 +162,12 @@ const STATE_QUICK: Duration = Duration::from_millis(1);
 /// How often a server looks whether the programs it waits for still run.
 const RETURNING_PERIOD: Duration = Duration::from_secs(1);
 
-/// The clock of the server's record: milliseconds since 1970, the host's
-/// (one that is set meanwhile only makes a death count or not).
+/// The clock of the server's record: milliseconds since the host started,
+/// time asleep counted (`/proc/uptime`), which nobody sets.
 fn state_clock() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    std::fs::read_to_string("/proc/uptime").ok()
+        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
+        .map_or(0, |s| (s * 1000.0) as u64)
 }
 
 /// The slots in use, and those that wait for the programs of a server that
@@ -171,6 +176,8 @@ fn state_clock() -> u64 {
 struct Slots {
     used: std::collections::BTreeSet<u32>,
     returning: HashMap<u32, Known>,
+    /// Back, but not among the server's clients yet: in its record still.
+    arriving: HashMap<u32, Known>,
 }
 
 impl Slots {
@@ -181,7 +188,9 @@ impl Slots {
             Some(slot) => {
                 let k = *self.returning.get(&slot)?;
                 if who != Some(Identity { pid: k.pid, start: k.start }) { return None; }
-                self.returning.remove(&slot)
+                self.returning.remove(&slot);
+                self.arriving.insert(slot, k);
+                Some(k)
             }
             None => None,
         };
@@ -348,6 +357,10 @@ struct Client {
     namespace: Option<Namespace>,
     /// Its process, for the record (ADR-0224).
     process: Option<Identity>,
+    /// Came back from a server that died (ADR-0224): it was sent that
+    /// one's colours and country, so it is told its own change of them too,
+    /// which may have been made before.
+    returned: bool,
     /// A package's process (module comment).
     confined: bool,
     pixmaps: HashMap<u32, SharedPixmap>,
@@ -369,7 +382,7 @@ struct Outbox {
 
 impl Client {
     fn new(conn: Arc<Conn>, peer: Peer, confined: bool) -> Client {
-        Client { conn, namespace: peer.namespace, process: peer.process, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
+        Client { conn, namespace: peer.namespace, process: peer.process, returned: peer.known.is_some(), confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
                  text_kind: Default::default() }
     }
 
@@ -585,8 +598,12 @@ impl Server {
         // A server that died left what its programs need (ADR-0224). This one
         // is started under the desktop lock, so no other writes it.
         let clock = state_clock();
-        let left = SessionState::left_in(dir, clock);
-        if left.is_none() { SessionState::remove_from(dir); }
+        let left = SessionState::left_in(dir, clock, |k| proc_start_time(k.pid) == Some(k.start));
+        // That death is written down before anything can end this server
+        // too, else servers that die as they start are never counted.
+        if !left.as_ref().is_some_and(|s| SessionState::keep_in(dir, &s.encode()).is_ok()) {
+            SessionState::remove_from(dir);
+        }
         let listener = Arc::new(Listener::bind(dir)?);
         crate::desktop::shutdown::own_socket(&dir.join(SOCKET_NAME));
         // The end signals are Warpine's (`desktop::shutdown`): SDL's handlers
@@ -597,7 +614,8 @@ impl Server {
         info!("desktop server: SDL video driver {}", video.current_video_driver());
         let event = sdl.event().map_err(std::io::Error::other)?;
         let pump = sdl.event_pump().map_err(std::io::Error::other)?;
-        let (w, h) = crate::loader::constants::desktop_size();
+        let (w, h) = left.as_ref().map(|s| s.size).filter(|s| *s != (0, 0))
+            .unwrap_or_else(crate::loader::constants::desktop_size);
         // On a real display, the pixmaps' textures drawn on the GPU
         // (ADR-0161), presents synchronised with it; on the headless
         // drivers, or with WARPINE_COMPOSITOR=software, the CPU path
@@ -702,7 +720,10 @@ impl Server {
     /// What the next server needs, should this one die (ADR-0224).
     fn session_state(&self) -> SessionState {
         // The programs that have not come back yet are still its clients.
-        let mut clients: Vec<Known> = self.slots.lock_or_recover().returning.values().copied().collect();
+        let mut clients: Vec<Known> = {
+            let slots = self.slots.lock_or_recover();
+            slots.returning.values().chain(slots.arriving.values()).filter(|k| !self.clients.contains_key(&k.slot)).copied().collect()
+        };
         clients.extend(self.clients.iter().filter_map(|(&slot, c)| {
             c.process.map(|p| Known { slot, pid: p.pid, start: p.start, confined: c.confined, namespace: c.namespace })
         }));
@@ -711,13 +732,17 @@ impl Server {
         let framed = |f: &u32| crate::loader::pm_types::handle_slot(*f).is_some_and(known);
         let mut tables = self.services.tables();
         tables.switches.retain(|(owner, ..)| known(*owner));
+        tables.held.retain(|h| clients.iter().any(|c| c.confined && match h.by {
+            HeldBy::Package(ns) => c.namespace == Some(ns),
+            HeldBy::Client(slot) => c.slot == slot,
+        }));
         let mut stacking = self.model.stacking();
         stacking.reverse();
         stacking.retain(framed);
         SessionState {
             deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
-            country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
+            size: self.comp.size(), country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
             clipboard: (self.clipboard_serials.text, self.clipboard_serials.metafile),
             stacking, active: self.model.active().map(|(_, f)| f).filter(framed).unwrap_or(0),
             tables, clients,
@@ -738,7 +763,8 @@ impl Server {
                 && SessionState::keep_in(&self.dir, &bytes).inspect_err(|e| warn!("[desktop] cannot keep its record: {e}")).is_ok();
             // An old record would bring back what is no more.
             if !kept { SessionState::remove_from(&self.dir); }
-            self.state = Some(bytes);
+            // One that failed is tried again.
+            self.state = (kept || bytes.len() > crate::desktop::state::MAX_STATE).then_some(bytes);
         }
         let now = Instant::now();
         self.state_took = now - began;
@@ -1033,7 +1059,12 @@ impl Server {
     fn on_incoming(&mut self, m: Incoming) {
         match m {
             Incoming::Connected { peer, conn } => {
-                let Peer { slot, namespace, known, .. } = peer;
+                let Peer { slot, known, .. } = peer;
+                self.slots.lock_or_recover().arriving.remove(&slot);
+                // One that came back is of the package it was of, whether
+                // it said so again or not.
+                let namespace = peer.namespace.or(known.and_then(|k| k.namespace));
+                let peer = Peer { namespace, ..peer };
                 // One marked by `Confine` stays so.
                 let confined = peer_confined(own_namespace(), namespace) || known.is_some_and(|k| k.confined);
                 if confined {
@@ -1060,6 +1091,8 @@ impl Server {
                 if let Some(((x, y, width, height), taskbar)) = self.work_area {
                     c.send(&ServerMsg::WorkArea { x, y, width, height, taskbar });
                 }
+                // Its switch list may be of before the last server's end.
+                if known.is_some() { c.send(&ServerMsg::SwitchChanged); }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
                 // Its first window may become active as it starts.
                 if known.is_none() { self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION); }
@@ -1180,7 +1213,7 @@ impl Server {
                 }
                 let colors = self.sys_colors.snapshot();
                 for (s, c) in &self.clients {
-                    if *s != slot { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
+                    if *s != slot || c.returned { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
                 }
                 self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COLORS_CHANGED);
@@ -1191,7 +1224,7 @@ impl Server {
                 if country == 0 || country > MAX_COUNTRY { return Err("a country code out of range".into()); }
                 self.country = Some(country);
                 for (s, c) in &self.clients {
-                    if *s != slot { c.send(&ServerMsg::Country { country }); }
+                    if *s != slot || c.returned { c.send(&ServerMsg::Country { country }); }
                 }
                 self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COUNTRY_CHANGED);
@@ -1351,6 +1384,7 @@ impl Server {
                 // server's own (a package run without namespaces).
                 let namespace = c.namespace.filter(|_| peer_confined(own, c.namespace));
                 self.services.confine(slot, namespace);
+                self.state_due = Instant::now();
             }
             // MB_SYSTEMMODAL (round six): the session's input to this
             // program only while its box is drawn; a package's process is
@@ -1591,7 +1625,10 @@ impl Server {
             return self.clients.is_empty() || q.elapsed() >= QUIT_TIMEOUT;
         }
         // Programs that still run may come back.
-        if !self.slots.lock_or_recover().returning.is_empty() { return false; }
+        {
+            let slots = self.slots.lock_or_recover();
+            if !slots.returning.is_empty() || !slots.arriving.is_empty() { return false; }
+        }
         if !self.ever_connected {
             return self.started.elapsed() >= FIRST_CLIENT_TIMEOUT;
         }
@@ -1764,7 +1801,7 @@ fn handshake(conn: &Conn, slots: &Mutex<Slots>, timeout: Duration) -> Option<Pee
     if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns, scale, text_scale }.encode()), Ok(true)) {
         let mut s = slots.lock_or_recover();
         s.used.remove(&slot);
-        if let Some(k) = known { s.returning.insert(slot, k); }
+        if let Some(k) = s.arriving.remove(&slot) { s.returning.insert(slot, k); }
         return None;
     }
     Some(Peer { slot, namespace, process, known })
@@ -2130,6 +2167,7 @@ mod tests {
         assert_eq!(ask(&server, &client, Some(1)), Some((1, true)));
         assert_eq!(ask(&server, &client, Some(1)), None, "once");
         assert_eq!(slots.lock_or_recover().returning.len(), 1, "the other still waited for");
+        assert!(slots.lock_or_recover().arriving.contains_key(&1), "in the record until the server has it as a client");
     }
 
     #[test]

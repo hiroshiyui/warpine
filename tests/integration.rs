@@ -6801,7 +6801,7 @@ fn session_server_pid(dir: &std::path::Path) -> i32 {
         });
         if let Some(pid) = found { return pid; }
         assert!(std::time::Instant::now() < deadline, "no desktop server started");
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -6914,8 +6914,8 @@ fn kill_server(pid: i32) {
 }
 
 /// The program on `sample` in a session of its own at `dir`.
-fn spawn_in_session(sample: &str, dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
-    Command::new(warpine()).arg(sample_path(sample))
+fn spawn_in_session(sample: &str, args: &[&str], dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
+    Command::new(warpine()).arg(sample_path(sample)).args(args)
         .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
         .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir).env("XDG_RUNTIME_DIR", dir)
         .envs(PINNED_ENV.iter().copied())
@@ -6941,16 +6941,39 @@ fn picture_at(path: &std::path::Path) -> Vec<u8> {
 
 /// `program`'s window, in a session of its own at `dir`, is on the desktop
 /// server after a killed one as it was before, the same picture to the pel.
-fn comes_back(program: &str, dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
+/// `as_it_starts`: the next one, which the program starts, cannot start.
+fn comes_back(program: &str, dir: &std::path::Path, as_it_starts: bool, env: &[(&str, &str)]) -> std::process::Child {
     let (before, after) = (dir.join("before.ppm"), dir.join("after.ppm"));
     let script = dir.join("s.script");
-    std::fs::write(&script, format!("3000 dump {}\n9000 dump {}\n", before.display(), after.display())).unwrap();
+    std::fs::write(&script, format!("3000 dump {}\n9000 dump {}\n14000 dump {}\n", before.display(), after.display(), dir.join("third.ppm").display())).unwrap();
     let mut env = env.to_vec();
     env.push(("WARPINE_GUI_SCRIPT", script.to_str().unwrap()));
-    let mut child = spawn_in_session(program, dir, &env);
+    let mut child = spawn_in_session(program, &[], dir, &env);
     let old = picture_at(&before);
     let first = session_server_pid(dir);
-    if !old.is_empty() { kill_server(first); }
+    if !old.is_empty() {
+        if as_it_starts {
+            let services = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path())
+                .find(|p| p.join("desktop.sock").exists()).expect("the services directory");
+            let record = || std::fs::metadata(services.join("desktop.state")).and_then(|m| m.modified()).ok();
+            // A folder in the socket's place: the next server cannot start.
+            let socket = services.join("desktop.sock");
+            std::fs::remove_file(&socket).unwrap();
+            std::fs::create_dir(&socket).unwrap();
+            let was = record();
+            // Not waited for: three failed starts are over in a moment.
+            // SAFETY: kill(2) on the server this session started.
+            unsafe { libc::kill(first, libc::SIGKILL); }
+            // It wrote the death down, so it is ending (or a second went by).
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while record() == was && std::time::Instant::now() < deadline {}
+            // Its bind comes right after; the next start no sooner than 10 ms.
+            std::thread::sleep(Duration::from_millis(5));
+            let _ = std::fs::remove_dir(&socket);
+        } else {
+            kill_server(first);
+        }
+    }
     let new = picture_at(&after);
     let alive = child.try_wait().expect("try_wait").is_none();
     if !alive || old.is_empty() || old != new {
@@ -6966,22 +6989,39 @@ fn comes_back(program: &str, dir: &std::path::Path, env: &[(&str, &str)]) -> std
 
 /// A desktop server that dies is followed by another (ADR-0224):
 /// pm_bitmap_test's window comes back; the third death within a minute
-/// ends the program with exit code 1 and the reason on stderr.
+/// ends the program, soon and not by a time-out, with exit code 1 and the
+/// reason on stderr.
 #[test]
 fn gui_a_killed_desktop_server_comes_back_with_its_programs() {
     let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut child = comes_back(sample, dir.path(), &[]);
+    let mut child = comes_back(sample, dir.path(), false, &[]);
     kill_server(session_server_pid(dir.path()));
+    // On the third server too, before that dies.
+    let (third, after) = (picture_at(&dir.path().join("third.ppm")), std::fs::read(dir.path().join("after.ppm")).unwrap());
+    assert!(child.try_wait().unwrap().is_none() && third == after, "back after a second death");
     kill_server(session_server_pid(dir.path()));
-    let ended = process_ends_within(child.id() as i32, Duration::from_secs(20));
+    let ended = process_ends_within(child.id() as i32, Duration::from_secs(8));
     if !ended { let _ = child.kill(); }
     let out = child.wait_with_output().expect("output");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(ended, "a third death ends it; stderr:\n{err}");
     assert_eq!(out.status.code(), Some(1), "stderr:\n{err}");
     assert!(err.contains("the desktop server has ended"), "stderr:\n{err}");
+}
+
+/// A server that dies as it starts is followed by the next (review of round
+/// fifty-three: the program that had started it waited for it, and every
+/// program ended).
+#[test]
+fn gui_a_program_outlives_a_desktop_server_that_dies_as_it_starts() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = comes_back(sample, dir.path(), true, &[]);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The same for a package's program, the only one of its session, in its
@@ -7007,7 +7047,7 @@ fn gui_a_package_s_program_comes_back_on_a_new_desktop_server() {
                 return;
             }
         }
-        let mut child = comes_back(wap.to_str().unwrap(), dir.path(), &[("WARPINE_NAMESPACES", namespaces)]);
+        let mut child = comes_back(wap.to_str().unwrap(), dir.path(), false, &[("WARPINE_NAMESPACES", namespaces)]);
         // Ended with its desktop, as the user closing it.
         // SAFETY: kill(2) on the server this session started.
         unsafe { libc::kill(session_server_pid(dir.path()), libc::SIGTERM); }
@@ -7021,17 +7061,20 @@ fn gui_a_package_s_program_comes_back_on_a_new_desktop_server() {
 /// Two programs on a new desktop server (ADR-0224): pm_recover_test says
 /// when to kill it; the handles it holds, the atom, the switch list, the
 /// colours and the clipboard are as before, for a program started after
-/// too, messages pass between the programs and keys arrive.
+/// too, messages pass between the programs and keys arrive. Run a second
+/// time, it empties the clipboard before the server dies, which stays empty
+/// (review of round fifty-three).
 #[test]
 fn gui_two_programs_keep_what_they_had_on_a_new_desktop_server() {
     use std::io::{BufRead, BufReader};
     let sample = "samples/pm_recover_test/pm_recover_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
+    std::thread::scope(|s| for args in [&[][..], &["empty"]] { s.spawn(move || {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = dir.path().join("s.script");
     let keys: String = (3..90).map(|s| format!("{s}000 text k\n")).collect();
     std::fs::write(&script, keys + "100000 quit\n").unwrap();
-    let mut child = spawn_in_session(sample, dir.path(), &[("WARPINE_GUI_SCRIPT", script.to_str().unwrap())]);
+    let mut child = spawn_in_session(sample, args, dir.path(), &[("WARPINE_GUI_SCRIPT", script.to_str().unwrap())]);
     let mut out = String::new();
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let line = line.unwrap_or_default();
@@ -7048,6 +7091,7 @@ fn gui_two_programs_keep_what_they_had_on_a_new_desktop_server() {
     let left = child.wait_with_output().unwrap();
     assert!(ended && !out.contains("FAIL") && out.contains("done 11/11"),
             "ended {ended}; {out}\nstderr:\n{}", String::from_utf8_lossy(&left.stderr));
+    }); });
 }
 
 /// pm_syscolor_test (ADR-0149 addendum): after WinSetSysColors the built-in

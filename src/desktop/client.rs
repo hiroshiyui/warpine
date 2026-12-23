@@ -148,7 +148,8 @@ const REJOIN_REFUSALS: usize = 2;
 const MAX_HELD: usize = 256;
 
 /// Whether `msg` waits for the next server while there is none: what the
-/// session would not learn otherwise and nobody waits for the answer to.
+/// session would not learn otherwise and nobody waits for the answer to
+/// (a call without a number is a note to the server itself).
 fn kept_while_down(msg: &ClientMsg) -> bool {
     matches!(msg, ClientMsg::Call { id: 0, .. } | ClientMsg::SysColors { .. } | ClientMsg::Country { .. })
 }
@@ -341,18 +342,21 @@ impl DesktopLink {
     /// slot `slot` again (ADR-0224): the first program to come starts it, if
     /// the last left its record. `None`: the session's desktop is over.
     fn rejoin(dir: &Path, slot: u32) -> Option<Conn> {
-        let deadline = Instant::now() + REJOIN_TIMEOUT;
         // As in `open_with_colors`: held through the handshake; a package's
         // process has none, and waits for the server another starts.
         let lock = DesktopLock::take(dir).ok();
-        let mut started = lock.is_none();
+        // From here on: others had the lock while they started one.
+        let deadline = Instant::now() + REJOIN_TIMEOUT;
+        // The server started here, true once it ended too: then the next
+        // is started, as long as a record is left (a server that finds too
+        // many deaths leaves none).
+        let mut started: Option<Arc<AtomicBool>> = None;
         let mut refused = 0;
         while Instant::now() < deadline {
             let Ok(conn) = Conn::connect(dir) else {
-                if !started {
+                if lock.is_some() && started.as_ref().is_none_or(|ended| ended.load(Ordering::Acquire)) {
                     if !dir.join(super::state::STATE_NAME).exists() { return None; }
-                    start_server(dir, None).ok()?;
-                    started = true;
+                    started = Some(start_server(dir, None).ok()?);
                 }
                 std::thread::sleep(START_POLL);
                 continue;
@@ -454,11 +458,17 @@ impl DesktopLink {
                             Some(c) => {
                                 log::warn!("the desktop server died; this program is on a new one");
                                 conn = Arc::new(c);
+                                // Input of the old server's: a release it
+                                // sent is made up for (`send_again`), and a
+                                // press must not come after that.
+                                inbox.lock_or_recover().retain(|m| !matches!(m, ServerMsg::Input { .. }));
                                 let mut w = wire.lock_or_recover();
                                 // The rules first, then what was kept.
                                 if confined.load(Ordering::Acquire) { let _ = conn.send(&ClientMsg::Confine.encode(), None); }
                                 for m in std::mem::take(&mut w.held) { let _ = conn.send(&m.encode(), None); }
                                 (w.conn, w.generation, w.up) = (conn.clone(), w.generation.wrapping_add(1), true);
+                                // The link was dropped meanwhile.
+                                if closed.load(Ordering::Acquire) { conn.shutdown(); }
                             }
                             None => {
                                 lost.store(true, Ordering::Release);
@@ -493,23 +503,29 @@ impl DesktopLink {
     }
 
     fn send_if(&self, generation: Option<u32>, msg: &ClientMsg, fd: Option<BorrowedFd<'_>>) -> bool {
-        // Sent without the lock: a server slow to read holds up this
-        // message only.
-        let conn = {
-            let w = self.wire.lock_or_recover();
-            if generation.is_some_and(|g| g != w.generation) { return false; }
-            w.up.then(|| w.conn.clone())
-        };
-        if let Some(conn) = conn {
+        loop {
+            // Sent without the lock: a server slow to read holds up this
+            // message only.
+            let (conn, sent_to) = {
+                let mut w = self.wire.lock_or_recover();
+                if generation.is_some_and(|g| g != w.generation) { return false; }
+                if !w.up {
+                    // Kept under the lock that found no server: the next
+                    // one is given what is kept under it too.
+                    if !kept_while_down(msg) || self.lost.load(Ordering::Acquire) || w.held.len() >= MAX_HELD { return false; }
+                    w.held.push(msg.clone());
+                    return true;
+                }
+                (w.conn.clone(), w.generation)
+            };
             if conn.send(&msg.encode(), fd).is_ok() { return true; }
             // The reader sees the end and looks for a new server.
             conn.shutdown();
+            if !kept_while_down(msg) { return false; }
+            // Kept, or sent to the next server if it is there already.
+            let mut w = self.wire.lock_or_recover();
+            if w.generation == sent_to { w.up = false; }
         }
-        if !kept_while_down(msg) || self.lost.load(Ordering::Acquire) { return false; }
-        let mut w = self.wire.lock_or_recover();
-        if w.held.len() >= MAX_HELD { return false; }
-        w.held.push(msg.clone());
-        true
     }
 
     /// Which server this link is with, counted from 1: another number than
@@ -682,7 +698,9 @@ pub const DESKTOP_COLORS_ENV: &str = "WARPINE_DESKTOP_COLORS";
 /// environment (display, scripts, desktop size), without this process's
 /// standard handles; its log goes to `WARPINE_DESKTOP_LOG` if set. It
 /// starts with `colors` as the session's system colours, if given.
-fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<()> {
+///
+/// What is returned becomes true when that process has ended.
+fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<AtomicBool>> {
     use std::process::{Command, Stdio};
     let exe = std::env::current_exe()?;
     let log = match std::env::var_os(DESKTOP_LOG_ENV) {
@@ -696,9 +714,13 @@ fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<()> {
         None => command.env_remove(DESKTOP_COLORS_ENV),
     };
     let mut child = command.spawn()?;
+    let ended = Arc::new(AtomicBool::new(false));
     // Reap it whenever it ends, so it never lingers as a zombie of ours.
-    std::thread::Builder::new().name("desktop-reaper".into()).spawn(move || { let _ = child.wait(); })?;
-    Ok(())
+    std::thread::Builder::new().name("desktop-reaper".into()).spawn({
+        let ended = ended.clone();
+        move || { let _ = child.wait(); ended.store(true, Ordering::Release); }
+    })?;
+    Ok(ended)
 }
 
 #[cfg(test)]
