@@ -1848,7 +1848,7 @@ static void drag_checks( void )
     }
     memset( &it, 0, sizeof( it ) );
     it.hwndItem = cnra;
-    check( "wpFormatDragItem: a file", _wpFormatDragItem( file, &it ) && it.ulItemID == (ULONG)(ULONG_PTR)file
+    check( "wpFormatDragItem: a file", _wpFormatDragItem( file, &it ) && it.ulItemID && OBJECT_FROM_PREC( (ULONG_PTR)it.ulItemID ) == file
            && ( it.fsSupportedOps & ( DO_MOVEABLE | DO_COPYABLE ) ) == ( DO_MOVEABLE | DO_COPYABLE ) );
     DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
     check( "... as an object and as a file", DrgVerifyRMF( DrgQueryDragitemPtr( pdi, 0 ), "DRM_OBJECT", "DRF_OBJECT" )
@@ -1878,6 +1878,33 @@ static void drag_checks( void )
     check( "wpDrop: an object onto itself", (LONG)LONGFROMMR( _wpDrop( file, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) ) == RC_DROP_ERROR );
     DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
+
+    /* An item outlives its object: another object made at the same address
+     * is not taken for it (round fifty-two). */
+    pdi = DrgAllocDraginfo( 1 );
+    {
+        WPObject *was = _wpclsNew( _WPTransient, "Dragged", "", NULL, FALSE ), *now[16];
+        int       k = 0, i;
+        BOOL      taken = FALSE, formatted;
+        memset( &it, 0, sizeof( it ) );
+        it.hwndItem = cnra;
+        formatted = pdi && was && _wpFormatDragItem( was, &it );
+        if( formatted ) {
+            DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+            pdi->hwndSource = cnra;
+            pdi->usOperation = DO_LINK;
+            taken = SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_DROP;
+        }
+        check( "drag: an object that is no file is taken", taken );
+        if( was ) _wpFree( was );
+        do now[k] = _wpclsNew( _WPTransient, "Another", "", NULL, FALSE );
+        while( now[k++] != was && k < 16 );
+        check( "drag: its item is refused once it went, another object at its address",
+               formatted && now[k - 1] == was && SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_NEVERDROP );
+        for( i = 0; i < k; i++ ) if( now[i] ) _wpFree( now[i] );
+        if( formatted ) DrgDeleteDraginfoStrHandles( pdi );
+        if( pdi ) DrgFreeDraginfo( pdi );
+    }
 
     /* Through the views: two.txt from A's view dropped in B's. */
     two = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSDRAG\\A\\two.txt" );
@@ -1945,12 +1972,12 @@ static void drag_checks( void )
             WinSendMsg( cnrb, CM_SETRECORDEMPHASIS, MPFROMP( r2 ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
             sel = wrp_wps_view_draginfo( cnrb, r2 );
             check( "a drag of a selected record: the selection", sel && DrgQueryDragitemCount( sel ) == 2
-                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r1 + 1 )
-                   && DrgQueryDragitemPtr( sel, 1 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r2 + 1 ) );
+                   && OBJECT_FROM_PREC( (ULONG_PTR)DrgQueryDragitemPtr( sel, 0 )->ulItemID ) == *(PVOID *)( r1 + 1 )
+                   && OBJECT_FROM_PREC( (ULONG_PTR)DrgQueryDragitemPtr( sel, 1 )->ulItemID ) == *(PVOID *)( r2 + 1 ) );
             if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
             sel = wrp_wps_view_draginfo( cnrb, r3 );
             check( "... of another record: that one", sel && DrgQueryDragitemCount( sel ) == 1
-                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)(ULONG_PTR)*(WPObject **)( r3 + 1 ) );
+                   && OBJECT_FROM_PREC( (ULONG_PTR)DrgQueryDragitemPtr( sel, 0 )->ulItemID ) == *(PVOID *)( r3 + 1 ) );
             if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
         } else {
             check( "drag: three records in B's view", FALSE );

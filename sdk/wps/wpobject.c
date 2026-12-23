@@ -999,6 +999,18 @@ SOM_Scope HOBJECT SOMLINK wpobj_wpQueryHandle( WPObject *somSelf )
  * lists hold only objects with a handle or a file, so a transient object,
  * or an abstract one not saved yet, was refused (code review 2026-12-12). */
 
+/* The record a dragged object's DRAGITEM names as its ulItemID: laid out
+ * as a container's (OBJECT_FROM_PREC: the object right behind, unaligned
+ * in a WE program), one an object, never freed. */
+#pragma pack( push, 1 )
+typedef struct WrpDragRecord {
+    MINIRECORDCORE        rec;
+    WPObject             *obj;   /* NULL once the object went */
+    struct WrpDragRecord *next;  /* among the retired */
+} WrpDragRecord;
+#pragma pack( pop )
+_Static_assert( offsetof( WrpDragRecord, obj ) == sizeof( MINIRECORDCORE ), "OBJECT_FROM_PREC finds the object" );
+
 typedef struct WrpWpLive {
     struct WrpWpLive *next;
     WPObject         *obj;
@@ -1007,10 +1019,19 @@ typedef struct WrpWpLive {
      * serial kept across a call cannot name the new object (code review
      * 2026-12-12). */
     ULONG             serial;
+    /* What its drag items name (made at the first), or NULL. */
+    WrpDragRecord    *drag;
 } WrpWpLive;
 
 static WrpWpLive *live;
 static ULONG      next_serial;
+
+/* The drag records of objects that went, the oldest first: used again
+ * only when more than DRAG_RECORDS_KEPT wait, so that an item still in a
+ * drag does not name an object made since (Warpine's own bound). */
+#define DRAG_RECORDS_KEPT 1024
+static WrpDragRecord *retired, *last_retired;
+static ULONG          retired_count;
 
 /* Whether `obj` is live; the caller is in the critical section. */
 static BOOL live_locked( WPObject *obj );
@@ -1031,6 +1052,7 @@ static void live_add( WPObject *obj )
     WrpWpLive *l = (WrpWpLive *)SOMMalloc( sizeof( *l ) );
     if( !l ) return;
     l->obj = obj;
+    l->drag = NULL;
     DosEnterCritSec();
     if( live_locked( obj ) ) {
         DosExitCritSec();
@@ -1052,11 +1074,70 @@ static void live_remove( WPObject *obj )
         if( ( *link )->obj == obj ) {
             gone = *link;
             *link = gone->next;
+            if( gone->drag ) {
+                gone->drag->obj = NULL;
+                gone->drag->next = NULL;
+                if( retired ) last_retired->next = gone->drag;
+                else retired = gone->drag;
+                last_retired = gone->drag;
+                retired_count++;
+            }
             break;
         }
     }
     DosExitCritSec();
     if( gone ) SOMFree( gone );
+}
+
+/* Live object `obj`'s drag record as an item's ulItemID; 0 for an object
+ * not live, or without memory. */
+static ULONG drag_record_of( WPObject *obj )
+{
+    WrpWpLive     *l;
+    WrpDragRecord *made = NULL, *r = NULL;
+    BOOL           found;
+    for( ;; ) {
+        DosEnterCritSec();
+        for( l = live; l && l->obj != obj; ) l = l->next;
+        found = l != NULL;
+        if( found && !l->drag ) {
+            if( !made && retired_count > DRAG_RECORDS_KEPT ) {
+                made = retired;
+                retired = made->next;
+                retired_count--;
+            }
+            if( made ) {
+                memset( made, 0, sizeof( *made ) );
+                made->rec.cb = sizeof( made->rec );
+                made->obj = obj;
+                l->drag = made;
+                made = NULL;
+            }
+        }
+        r = found ? l->drag : NULL;
+        DosExitCritSec();
+        if( r || !found || !( made = (WrpDragRecord *)SOMMalloc( sizeof( *made ) ) ) ) break;
+    }
+    /* Another thread made it meanwhile, or the object went. */
+    if( made ) SOMFree( made );
+    return( (ULONG)(ULONG_PTR)r );
+}
+
+/* The awake object whose drag record is `id`, locked, or NULL; `id` is
+ * compared, never followed. */
+static WPObject *lock_drag_record( ULONG id )
+{
+    WrpWpLive *l;
+    WPObject  *obj = NULL;
+    if( !id ) return( NULL );
+    DosEnterCritSec();
+    for( l = live; l && (ULONG)(ULONG_PTR)l->drag != id; ) l = l->next;
+    if( l && !WPObjectGetData( l->obj )->dying ) {
+        obj = l->obj;
+        hold_locked( obj );
+    }
+    DosExitCritSec();
+    return( obj );
 }
 
 ULONG wrp_wps_serial( WPObject *obj )
@@ -1867,15 +1948,17 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
 /* The DRAGITEM type of an object (the Reference's DRT_UNKNOWN). */
 static const char drag_type_unknown[] = "Unknown";
 
-/* The object as a dragged item: itself as ulItemID (the drag stays in this
- * process: see wrp_wps_drag_object), rendered as <DRM_OBJECT,DRF_OBJECT>,
+/* The object as a dragged item: ulItemID its drag record, from which
+ * OBJECT_FROM_PREC gives the object (the Workplace Shell Programming
+ * Guide's "Direct Manipulation"; good in this process only, see
+ * wrp_wps_drag_object), rendered as <DRM_OBJECT,DRF_OBJECT>,
  * titled by its title; movable and copyable as its style allows. */
 SOM_Scope BOOL SOMLINK wpobj_wpFormatDragItem( WPObject *somSelf, PDRAGITEM pdrgItem )
 {
     ULONG style = _wpQueryStyle( somSelf );
     if( !pdrgItem ) return( FALSE );
-    /* The object itself: in the SOM heap, below 4 GB in a WE program too. */
-    pdrgItem->ulItemID = (ULONG)(ULONG_PTR)somSelf;
+    /* In the SOM heap: below 4 GB in a WE program too. */
+    if( !( pdrgItem->ulItemID = drag_record_of( somSelf ) ) ) return( FALSE );
     pdrgItem->hstrType = DrgAddStrHandle( (PSZ)drag_type_unknown );
     pdrgItem->hstrRMF = DrgAddStrHandle( "<DRM_OBJECT,DRF_OBJECT>" );
     pdrgItem->hstrContainerName = NULLHANDLE;
@@ -1968,11 +2051,12 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
     } else if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
                && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
         mine = ppib->pib_ulpid;
-        /* The item names an object by pointer: used only while it is still
-         * an awake object, and locked for the caller (ADR-0191 rule 8). */
+        /* The item names an object by its drag record: used only while
+         * that object is awake, and locked for the caller (ADR-0191 rule
+         * 8). An object made since at its address has another record. */
         if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) {
-            WPObject *obj = (WPObject *)(ULONG_PTR)pdrgItem->ulItemID;
-            if( !wrp_wps_lock_if_awake( obj ) ) return( NULL );
+            WPObject *obj = lock_drag_record( pdrgItem->ulItemID );
+            if( !obj ) return( NULL );
             *awoken = TRUE;
             return( obj );
         }
