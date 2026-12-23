@@ -1,6 +1,6 @@
 # ADR-0216: Window effects
 
-- **Status:** Accepted (2026-12-23); stages 1 and 2 built 2026-12-23 (addenda)
+- **Status:** Accepted (2026-12-23); stages 1 to 3 built 2026-12-23 (addenda)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
@@ -142,3 +142,24 @@ Tests: `gui::effects`, `window_effects`, `a_whole_window_from_its_picture_is_the
 **Warpine's own (unverified):** the tolerance above; a killed program's windows fading out as closed ones do.
 
 Tests: `desktop_server::effects` and `an_item_in_an_effect_covers_nothing` (unit); `gui_layered_compositor_draws_the_effects`, `gui_the_desktop_server_draws_the_effects`, `gui_server_textures_draw_the_effects` (each at scales 1 and 2 against the in-process software compositor), `gui_a_killed_program_s_window_fades_out`, `gui_a_window_back_on_a_new_desktop_server_does_not_open_again`.
+
+## Addendum 2026-12-23: stage 3, minimize, restore and maximize (round fifty-three d)
+
+**Built:** a window minimized shrinks and fades into its Task Bar button and grows out of it again; a window maximized or restored goes from its old rectangle to its new one; on every compositor path. Desktop protocol 37.
+
+**What building it changed or settled:**
+
+- **One mechanism.** A pose is a place relative to the window's own rectangle, with an opacity. Opening, closing, minimizing, restoring and the morph are each two poses and a duration, so any of them cut short goes on from where it is.
+- **States, not messages** (decision 6). An item says what its frame is: an icon (`EFFECT_ICON`), maximized (`EFFECT_MAXIMIZED`) or neither (`EFFECT_ZOOM`). The server sees a change from one composite to the next, as it sees a frame come and go. No rectangle to come from or go to is sent with an item.
+- **Only a change of state is animated.** A program that moves or sizes its window does so at once.
+- **The minimized window's picture** is its last one, kept apart: in-process the surface is resized in place for the icon, so a copy is taken before. The icon itself is shown at once, below the picture.
+- **Where it goes** (decision 5): its button, as far as the Task Bar shows it; without one the middle of the bar, a square of the bar's thickness, not the whole bar; without a Task Bar its icon.
+- **`WrpSetTaskbarButtonRect(hwndFrame, prcl)`** (WARPINE.52) takes the rectangle in the coordinates of the Task Bar's frame; NULL forgets it. Only the installed Shell with a Task Bar may call it, for at most 128 frames. The frames are other programs', so a handle is compared and never followed. The rectangles travel in each update, so a new desktop server (ADR-0224) has them without a word more. They count only from the client whose Task Bar is the session's.
+- **A program not on the switch list** has no button: its windows go to the middle of the bar.
+- **Decision 4's tolerance** is five levels on the texture paths, not three, for a few values at the sharp edges of a stretched picture. Not compared at scale 2: the maximized window, which a debug build's CPU path draws too slowly for a script's fixed times.
+
+**Still open:** stage 4 (menu fades, the reduced-motion preference). No test has compared an actual graphics card's frames with the CPU's.
+
+**Warpine's own (unverified):** the square in the middle of the bar; the bounds of `WrpSetTaskbarButtonRect`; that only a change of state is animated.
+
+Tests: `gui::effects`, `window_effects`, `frame_effects`, `desktop_server::effects`, `only_the_shell_places_task_bar_buttons`, `the_work_area_leaves_the_taskbar_strip_free` (unit); `gui_a_window_grows_shrinks_and_comes_back` (golden pictures), the three comparisons of the paths, `gui_a_minimized_window_goes_to_its_task_bar_button` (with the Shell).

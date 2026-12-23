@@ -2027,9 +2027,11 @@ src/
                        fallback chain Latin → CJK (by codepage) → GNU Unifont
     gui_script.rs      Scripted GUI sessions (WARPINE_GUI_SCRIPT): step parser, timed inputs,
                        PPM dump — SDL-free; used by the gui_* integration tests
-    effects.rs         Window effects (ADR-0216): a window's scale and opacity at a time of its
-                       opening or closing, the effects' clock, the bilinear filter
-    window_effects.rs  Which windows are in an effect, and the closed ones still drawn: for the
+    effects.rs         Window effects (ADR-0216): a window's place and opacity at a time of its
+                       opening, closing, minimizing, restoring or maximizing, the
+                       effects' clock, the bilinear filter
+    window_effects.rs  Which windows are in an effect, and the closed and minimized ones still
+                       drawn, and where those go (their Task Bar buttons): for the
                        in-process renderer (sdl_renderer/frame_effects.rs) and the desktop
                        server (desktop_server/effects.rs) alike
     damage.rs          Rect, damage list, clipped row-wise blit/fill for the compositor
@@ -2733,7 +2735,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4132 unit tests (3927 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 510 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4140 unit tests (3935 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 512 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

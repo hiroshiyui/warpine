@@ -97,13 +97,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 ## Presentation Manager
 
 
-**Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: four stages, the first two built: opening and closing, on every compositor path)
-- [ ] Animated window operations, drawn alike by every compositor path (the in-process software and layered compositors, the desktop server's CPU and GPU paths), as the shadows are (ADR-0195):
-  - minimizing: the window shrinks and fades into its Task Bar button (its minimized icon without a Task Bar); restoring grows it back from there;
-  - maximizing and restoring: the window's rectangle morphs between its two sizes;
-  - pull-down and pop-up menus only fade in, quickly; the desktop and the Task Bar never animate;
-  - off by itself under a host reduced-motion preference where one can be read;
-  - the desktop server's protocol tells it of each operation (a new version).
+**Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: four stages, all but the last built)
+- [ ] Stage 4: pull-down and pop-up menus fade in, quickly; the effects off by themselves under a host reduced-motion preference, its keys checked against their published documentation first.
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).
 
 **Controls**

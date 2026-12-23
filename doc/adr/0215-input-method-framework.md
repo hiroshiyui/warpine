@@ -128,4 +128,6 @@ Each is usable and tested on its own; each gets its addendum.
 
 The maintainer chose a code lookup engine as the first real engine, in the place this record had given to Hangul; decision 8 and stage 3 above say so now. No Hangul engine is planned.
 
+The reason: the maintainer does not read Hangul and so could not judge such an engine's output, while a code has one right character that anyone can look up. The same holds for later engines: one is taken on when someone who reads its language can check it, which speaks for a Chinese one as the first with a dictionary.
+
 What it proves less of: its candidate list never holds more than one character, and it converts no running text. The test engine covers a long candidate list and a composition of several segments until the first dictionary engine (stage 6).

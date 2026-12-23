@@ -116,7 +116,7 @@ pub const SETTINGS: &[Setting] = {
         row("desktop.compositor", "compositor", Same("WARPINE_COMPOSITOR"), Choice(&["layered", "software"]), Session,
             "layered on a display", "how windows reach the screen: by the graphics card, or drawn by Warpine"),
         row("desktop.animations", "animations", Flag("WARPINE_ANIMATIONS", Some("on"), Some("off")), Bool, Session, "on",
-            "windows zoom and fade as they open and close"),
+            "windows open, close, minimize and maximize with motion"),
         row("desktop.fullscreen", "fullscreen", Flag("WARPINE_DESKTOP_FULLSCREEN", Some("1"), Some("0")), Bool, Session, "off",
             "the desktop's window covers the whole screen"),
         row("desktop.shared", "shared-desktop", Flag("WARPINE_DESKTOP", Some("shared"), Some("local")), Bool, Kept, "on",
