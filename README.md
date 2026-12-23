@@ -20,7 +20,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 ![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders opened, the Text Editor started and typed into, the Warpine menu opened](doc/screenshots/wps_task_bar_launchpad.webp)
 
-*The built-in `CMD.EXE`, and the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), animated.*
+*The Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), animated.*
 
 <!-- screenshots:begin -->
 ## Screenshots
