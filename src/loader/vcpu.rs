@@ -2485,6 +2485,13 @@ fn setup_dlg_dispatch(
             return true;
         }
 
+        // Then the message-input hooks' simulated input (pm_msginput.rs).
+        if msg_opt.is_none()
+            && let Some(ApiResult::CallChain(chain)) = loader.modal_message_input_chain(owner.unwrap_or(0), dlg_proc, hwnd_dlg, hmq) {
+            continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
+            return true;
+        }
+
         if let Some(msg) = msg_opt {
             // WM_QUIT terminates the dialog loop with DID_CANCEL.
             if msg.msg == WM_QUIT {

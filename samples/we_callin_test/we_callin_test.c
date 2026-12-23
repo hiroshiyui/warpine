@@ -13,7 +13,7 @@
  *     (seven arguments: the seventh on the stack, a class name and a
  *     place for its answer), a message dispatched by interest
  *     (SMI_AUTODISPATCH), the journal-playback hook filling a 64-bit QMSG,
- *     and the nine hook kinds Warpine calls for no program, refused;
+ *     and the seven hook kinds Warpine calls for no program, refused;
  *   - WM_DDE_INITIATE and WM_DDE_INITIATEACK with a DDEINIT at 64 bits
  *     (the names' pointers of 8 bytes, the conversation context);
  *   - a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY, and a
@@ -275,9 +275,41 @@ static BOOL EXPENTRY filter_hook(HAB h, PQMSG pq, ULONG first, ULONG last, ULONG
     return TRUE;
 }
 
+/* The message-input hook gives one key; the flag's place is written too. */
+static int input_calls, input_ok;
+
+static BOOL EXPENTRY msginput_hook(HAB h, PQMSG pq, BOOL skip, PBOOL no_record)
+{
+    (void)h;
+    if (skip) return FALSE;
+    if (input_calls++) return FALSE;
+    input_ok = pq != NULL && no_record != NULL && *no_record == FALSE;
+    memset(pq, 0, sizeof *pq);
+    pq->msg = WM_CHAR;
+    pq->mp1 = MPFROMSH2CH(KC_CHAR, 1, 0);
+    pq->mp2 = MPFROM2SHORT('z', 0);
+    *no_record = TRUE;
+    return TRUE;
+}
+
+/* The device-context hook: one made, one freed. */
+static int dc_made, dc_freed;
+static HDC dc_seen;
+static HWND dc_window;
+
+static BOOL EXPENTRY dc_hook(HAB h, HDC hdc, HWND hwnd, BOOL associate)
+{
+    (void)h;
+    if (associate) { dc_made++; dc_seen = hdc; dc_window = hwnd; }
+    else if (hdc == dc_seen && hwnd == dc_window) dc_freed++;
+    return TRUE;
+}
+
 static void hook_checks(HMQ hmq)
 {
     QMSG q;
+    HWND dc_owner;
+    HDC hdc;
     check("WinSetHook HK_HELP with a 64-bit procedure", WinSetHook(hab, hmq, HK_HELP, HOOK(help_hook), NULLHANDLE));
     WinSendMsg(frame, WM_HELP, 0, MPFROM2SHORT(CMDSRC_OTHER, FALSE));
     check("... called with its five arguments, the window's RECTL the fifth", help_calls == 1 && help_ok);
@@ -287,12 +319,12 @@ static void hook_checks(HMQ hmq)
        stay silent. */
     {
         static const LONG never[] = { HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK,
-                                      HK_WINDOWDC, HK_MSGINPUT, HK_LOCKUP, HK_FLUSHBUF };
+                                      HK_LOCKUP, HK_FLUSHBUF };
         unsigned i, refused = 0;
         for (i = 0; i < sizeof never / sizeof never[0]; i++)
             if (!WinSetHook(hab, hmq, never[i], HOOK(help_hook), NULLHANDLE)
                 && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS) refused++;
-        check("the nine hook kinds Warpine calls for no program are refused by name", refused == 9);
+        check("the seven hook kinds Warpine calls for no program are refused by name", refused == 7);
     }
 
     WinSetHook(hab, hmq, HK_CHECKMSGFILTER, HOOK(filter_hook), NULLHANDLE);
@@ -323,6 +355,19 @@ static void hook_checks(HMQ hmq)
     WinReleaseHook(hab, NULLHANDLE, HK_JOURNALPLAYBACK, HOOK(playback_hook), NULLHANDLE);
     check("... the message it wrote into its 64-bit QMSG is played to the focus window",
           play_asked >= 1 && play_qmsg_ok && q.msg == WM_CHAR && SHORT1FROMMP(q.mp2) == 'k' && typed == 1);
+
+    WinSetHook(hab, hmq, HK_MSGINPUT, HOOK(msginput_hook), NULLHANDLE);
+    check("WinSetHook HK_MSGINPUT: the key it writes into its 64-bit QMSG is input",
+          WinGetMsg(hab, &q, client, WM_CHAR, WM_CHAR) && input_ok && q.msg == WM_CHAR && SHORT1FROMMP(q.mp2) == 'z');
+    WinReleaseHook(hab, hmq, HK_MSGINPUT, HOOK(msginput_hook), NULLHANDLE);
+
+    WinSetHook(hab, hmq, HK_WINDOWDC, HOOK(dc_hook), NULLHANDLE);
+    dc_owner = WinCreateWindow(client, WC_STATIC, (PCSZ)"", 0, 0, 0, 10, 10, client, HWND_TOP, 77, NULL, NULL);
+    hdc = WinOpenWindowDC(dc_owner);
+    WinDestroyWindow(dc_owner);
+    check("WinSetHook HK_WINDOWDC: a window's device context made and freed",
+          hdc != NULLHANDLE && dc_made == 1 && dc_seen == hdc && dc_window == dc_owner && dc_freed == 1);
+    WinReleaseHook(hab, hmq, HK_WINDOWDC, HOOK(dc_hook), NULLHANDLE);
 }
 
 static void dde_checks(void)

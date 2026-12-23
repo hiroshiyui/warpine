@@ -94,6 +94,9 @@ pub struct PM_MsgQueue {
     /// last (`WinQueryMsgTime` / `WinQueryMsgPos`).
     pub last_msg_time: u32,
     pub last_msg_pos: (i32, i32),
+    /// The message taken last is simulated input kept from the
+    /// journal-record hooks (`pm_msginput.rs`).
+    pub last_no_record: bool,
     /// Messages other programs sent to windows of this queue, for its
     /// thread to run when it next reads or waits for messages
     /// (`pm_remote.rs`).
@@ -856,6 +859,8 @@ pub struct WindowManager {
     pub find_word: HashMap<u32, Option<usize>>,
     /// The process's journal playback (`pm_journal.rs`).
     pub playback: super::pm_journal::Playback,
+    /// The message-input hooks' simulated input (`pm_msginput.rs`).
+    pub message_input: super::pm_msginput::MessageInput,
     /// Text-format clipboard content, kept in sync with the host SDL clipboard.
     pub clipboard_text: String,
     /// The session clipboard's serials, text and metafile, as this
@@ -1193,6 +1198,7 @@ impl WindowManager {
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
             msg_interest: Default::default(),
+            message_input: Default::default(),
             filter_checks: Default::default(),
             interest_asked: HashMap::new(),
             find_word: HashMap::new(),
@@ -1459,6 +1465,7 @@ impl WindowManager {
             codepage,
             last_msg_time: 0,
             last_msg_pos: (0, 0),
+            last_no_record: false,
             sent: VecDeque::new(),
             status_seen: Default::default(),
         })));
@@ -1503,6 +1510,7 @@ impl WindowManager {
             self.clipboard_opener = 0;
         }
         self.filter_checks.remove(&vcpu);
+        self.message_input.forget_thread(vcpu);
         self.drag.forget_thread(vcpu)
     }
 
@@ -3296,7 +3304,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,

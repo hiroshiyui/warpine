@@ -297,6 +297,8 @@ impl WindowManager {
         -> Option<OS2Message>
     {
         let mq_arc = self.get_mq(hmq)?;
+        // Set again below for simulated input that says so.
+        if remove { mq_arc.lock_or_recover().last_no_record = false; }
         // A click at the head of the input queue takes effect first: the
         // activation messages it posts are read before it.
         self.take_up_input(hmq);
@@ -494,6 +496,9 @@ impl WindowManager {
                         return None;
                     }
                     if remove {
+                        if self.input.front().is_some_and(|q| q.no_record) && let Some(mq) = self.get_mq(hmq) {
+                            mq.lock_or_recover().last_no_record = true;
+                        }
                         self.pop_input();
                         // WinGetKeyState answers as of the input read last.
                         self.key_state.read_input(hmq, &msg);
@@ -977,11 +982,14 @@ pub struct QueuedInput {
     pub asked: u32,
     /// Its serial number (`WinQueryQueueStatus` tells events apart by it).
     pub seq: u64,
+    /// Simulated input the journal-record hooks do not see
+    /// (`pm_msginput.rs`).
+    pub no_record: bool,
 }
 
 impl Default for QueuedInput {
     fn default() -> Self {
-        QueuedInput { ev: InputEvent::Char('\0'), time: 0, pos: (0, 0), token: None, skip: Vec::new(), asked: 0, seq: 0 }
+        QueuedInput { ev: InputEvent::Char('\0'), time: 0, pos: (0, 0), token: None, skip: Vec::new(), asked: 0, seq: 0, no_record: false }
     }
 }
 

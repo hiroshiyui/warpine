@@ -113,6 +113,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::WindowParams { .. } | ChainThen::DialogStarted { .. } | ChainThen::DialogItemCreated { .. }
         | ChainThen::ModalLoop { .. } | ChainThen::StdDialog { .. } | ChainThen::ContainerSort { .. }
         | ChainThen::ContainerFilter { .. } | ChainThen::TrackFilter { .. } | ChainThen::TrackFrameInfo { .. } | ChainThen::FilterChecked { .. }
+        | ChainThen::MessageInput { .. }
         | ChainThen::LoadModule { .. } | ChainThen::SomFree { .. } | ChainThen::SomConstructed { .. }
         | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. }
         | ChainThen::SomModuleLoaded { .. } | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
@@ -248,6 +249,12 @@ impl Loader {
             ChainThen::Playback { buf, modal, .. } => {
                 free(buf);
                 self.shared.window_mgr.lock_or_recover().playback.playing = None;
+                if let Some([_, hwnd_dlg, _]) = modal { self.dialog_left(hwnd_dlg, false); }
+            }
+            // No input; the hooks may be asked again.
+            ChainThen::MessageInput { buf, modal, .. } => {
+                free(buf);
+                self.shared.window_mgr.lock_or_recover().message_input.forget_thread(tid);
                 if let Some([_, hwnd_dlg, _]) = modal { self.dialog_left(hwnd_dlg, false); }
             }
             // Its buffer freed and its calls' tags forgotten.
@@ -411,7 +418,8 @@ mod tests {
                      ChainThen::HitTest { hwnd: 1, after: modal }, ChainThen::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3, pqmsg: 0 },
                      ChainThen::MsgInterest { buf: 0 }, ChainThen::FindWord { ordinal: 1, buf: 0, len: 0 },
                      ChainThen::ContainerSort { hwnd: 1, job: 1, ret: 1, keep: false }, ChainThen::SomConstructed { cds: 1 },
-                     ChainThen::TrackFilter { ordinal: 1 }, ChainThen::FilterChecked { ordinal: 1 }, ChainThen::MultMinMax] {
+                     ChainThen::TrackFilter { ordinal: 1 }, ChainThen::FilterChecked { ordinal: 1 },
+                     ChainThen::MessageInput { ordinal: 1, buf: 0, modal: None }, ChainThen::MultMinMax] {
             assert_eq!(leave_of(&chain_frame(0, then).kind), Leave::Finish, "{then:?}");
         }
         assert_eq!(leave_of(&chain_frame(0, ChainThen::SendAgain).kind), Leave::Nothing);

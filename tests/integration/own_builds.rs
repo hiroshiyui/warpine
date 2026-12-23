@@ -848,8 +848,8 @@ fn we_programs_pass_whole_mparams_to_each_other() {
 /// WM_QUERYFRAMECTLCOUNT / WM_FORMATFRAME, WM_PRESPARAMCHANGED,
 /// WinSendDlgItemMsg, the help hook, the message-control hook's seven
 /// arguments, a message dispatched by interest, the journal-playback
-/// hook's QMSG, the check-filter hook's, the nine hook kinds Warpine
-/// calls for no program refused,
+/// hook's QMSG, the check-filter and message-input hooks', the
+/// device-context hook, the seven hook kinds Warpine calls for no program refused,
 /// WM_DDE_INITIATE / WM_DDE_INITIATEACK with a DDEINIT at 64
 /// bits (it was the 32-bit one), a notebook's BKN_PAGESELECTED and a user
 /// button's BN_PAINT. GCC and clang.
@@ -867,7 +867,7 @@ fn we_program_is_called_with_its_structures_at_64_bits() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_callin_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 26/26"), "{compiler} (exit {code:?}):\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 28/28"), "{compiler} (exit {code:?}):\n{out}");
     }
 }
 

@@ -52,6 +52,10 @@
 //!   `WinGetMsg` and `WinPeekMsg` with nothing to read, within the process
 //!   (`pm_journal.rs`); `HK_MSGCONTROL` — by `WinSetMsgInterest` /
 //!   `WinSetClassMsgInterest` (`pm_interest.rs`).
+//! * `HK_CHECKMSGFILTER` — by a message call with a range
+//!   (`pm_checkfilter.rs`); `HK_MSGINPUT` — by one that finds no message
+//!   (`pm_msginput.rs`); `HK_WINDOWDC` — by `WinOpenWindowDC` and the
+//!   destruction of its window.
 //! * `HK_DESTROYWINDOW` — `BOOL DestroyWindowHook(HAB, HWND, ULONG)`: by a
 //!   window destruction for each window sent `WM_DESTROY`, after the last
 //!   `WM_DESTROY` and before the windows go (`pm_destroy.rs`; its result
@@ -159,7 +163,8 @@ pub const MSGF_TRACK: u32 = 8;
 /// calls for none; `we_calls_in.rs` holds both to this rule by name.
 pub(crate) fn we_hook_kind(kind: i32) -> bool {
     matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL
-        | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK | HK_CHECKMSGFILTER)
+        | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK | HK_CHECKMSGFILTER
+        | HK_MSGINPUT | HK_WINDOWDC)
 }
 
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
@@ -474,6 +479,9 @@ pub(crate) enum ChainThen {
     /// (`WinGetMsg`) runs again, or with `modal` (`[dlg_proc, hwnd_dlg,
     /// hmq]`) the modal loop of that dialog goes on (round nine P1).
     Playback { ordinal: u32, buf: u32, modal: Option<[u32; 3]> },
+    /// The message-input hooks (`pm_msginput.rs`) were asked for the next
+    /// simulated input in the block at `buf`; then as `Playback`.
+    MessageInput { ordinal: u32, buf: u32, modal: Option<[u32; 3]> },
     /// Return the result of the last call made.
     ReturnLast,
     /// A window's parameters sent through its procedure (ADR-0209):
@@ -854,6 +862,7 @@ impl Loader {
                 ChainEnd::Rerun(ordinal)
             }
             ChainThen::Playback { ordinal, buf, modal } => self.playback_done(chain, ordinal, buf, modal),
+            ChainThen::MessageInput { ordinal, buf, modal } => self.message_input_done(chain, ordinal, buf, modal),
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 // The innermost call's: a client asked may make the call
@@ -1125,6 +1134,7 @@ impl Loader {
             // A new playback hook starts at its first message (code
             // review: it was skipped past, an advance owed to the last).
             if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
+            if kind == HK_MSGINPUT { wm.message_input.hook_changed(pfn); }
         }
         ApiResult::Normal(1)
     }
@@ -1143,8 +1153,22 @@ impl Loader {
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             }
             if kind == HK_JOURNALPLAYBACK { wm.playback.advance = false; }
+            if kind == HK_MSGINPUT { wm.message_input.hook_changed(pfn); }
         }
         ApiResult::Normal(1)
+    }
+
+    /// `WinOpenWindowDC` made device context `hdc` for window `hwnd`: the
+    /// device-context hooks (`BOOL WindowDCHook(HAB, HDC, HWND, BOOL
+    /// flAssociate)`) hear of it, then the call returns it. The destruction
+    /// of the window, which frees it, calls them with FALSE
+    /// (`pm_destroy.rs`). What they return changes nothing (unverified).
+    pub(super) fn window_dc_opened(&self, tid: u32, hwnd: u32, hdc: u32) -> ApiResult {
+        let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid);
+        let procs = hmq.map(|q| self.hooks_to_call(tid, q, HK_WINDOWDC)).unwrap_or_default();
+        if procs.is_empty() { return ApiResult::Normal(hdc); }
+        let steps = procs.into_iter().map(|p| CallStep::hook(p, vec![MOCK_HAB, hdc, hwnd, 1], false)).collect();
+        self.start_chain(CallChain::new(tid, steps, true, ChainThen::Return(hdc)))
     }
 
     /// `WinCallMsgFilter(hab, pqmsg, msgf)` (905): call the message-filter
@@ -1242,11 +1266,11 @@ mod tests {
         use super::*;
         for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(we_hook_kind(k), "{k}"); }
         // Round nine W3: given their QMSG / SMHSTRUCT at 64 bits.
-        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER] {
+        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER, HK_MSGINPUT, HK_WINDOWDC] {
             assert!(we_hook_kind(k), "{k}: its structure at 64 bits");
         }
         // Kinds Warpine calls for no program: refused, not left unchecked. `we_calls_in.rs` fails when one comes to be called.
-        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF, HK_MSGINPUT] {
+        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_LOCKUP, HK_FLUSHBUF] {
             assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
     }

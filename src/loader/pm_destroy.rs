@@ -61,13 +61,26 @@ pub(crate) struct DestroyChain {
     removals: Vec<u32>,
     /// The windows this chain sent `WM_DESTROY`, in that order.
     sent: Vec<u32>,
-    /// The destroy-window hooks still to call, (window, hook procedure),
-    /// once every `WM_DESTROY` has returned (round eight P2); `None` before.
-    hooks: Option<VecDeque<(u32, u32)>>,
+    /// The hooks still to call once every `WM_DESTROY` has returned (round
+    /// eight P2); `None` before.
+    hooks: Option<VecDeque<DestroyHook>>,
+    /// The window device context the hook called now is about: 0 for a
+    /// destroy-window hook.
+    freed_dc: u32,
     /// The thread marked as running hooks while the destroy-window hooks
     /// run, so that what they do calls no hooks again (code review
     /// 2026-12-16).
     hook_tid: Option<u32>,
+}
+
+/// A hook call of a destruction, for window `hwnd`: the device-context
+/// hook `proc` for its device context `hdc`, a destroy-window hook when
+/// that is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DestroyHook {
+    hwnd: u32,
+    proc: u32,
+    hdc: u32,
 }
 
 impl DestroyChain {
@@ -80,16 +93,20 @@ impl DestroyChain {
             removals: vec![root],
             sent: Vec::new(),
             hooks: None,
+            freed_dc: 0,
             hook_tid: None,
         }
     }
 
     /// The arguments of the call of `proc_addr` for `hwnd` that the chain
-    /// makes next: a destroy-window hook's `(hab, hwnd, ulReserved)` once
-    /// the hooks are being called, else `WM_DESTROY` to the window
+    /// makes next: once the hooks are being called, a destroy-window hook's
+    /// `(hab, hwnd, ulReserved)` or a device-context hook's `(hab, hdc,
+    /// hwnd, FALSE)`, else `WM_DESTROY` to the window
     /// procedure.
     pub(crate) fn call_args(&self, hwnd: u32) -> Vec<u32> {
-        if self.hooks.is_some() {
+        if self.freed_dc != 0 {
+            vec![super::constants::MOCK_HAB, self.freed_dc, hwnd, 0]
+        } else if self.hooks.is_some() {
             vec![super::constants::MOCK_HAB, hwnd, 0]
         } else {
             vec![hwnd, super::constants::WM_DESTROY, 0, 0]
@@ -250,8 +267,10 @@ impl WindowManager {
     /// The destroy-window hooks (`HK_DESTROYWINDOW`) for the windows
     /// `chain` sent `WM_DESTROY`, in that order, each its queue's hooks
     /// (round eight P2: "sent after the WM_DESTROY message has been sent and
-    /// just before the window becomes invalid", the PM Reference).
-    fn destroy_hooks(&mut self, chain: &mut DestroyChain) -> VecDeque<(u32, u32)> {
+    /// just before the window becomes invalid", the PM Reference), then the
+    /// device-context hooks for the window device contexts that go with
+    /// them.
+    fn destroy_hooks(&mut self, chain: &mut DestroyChain) -> VecDeque<DestroyHook> {
         let mut calls = VecDeque::new();
         // The windows' thread: none while it already runs hooks.
         let hmq = chain.sent.iter().find_map(|&h| self.get_window(h).map(|w| w.hmq));
@@ -260,7 +279,13 @@ impl WindowManager {
         for &h in &chain.sent {
             let Some(w) = self.get_window(h) else { continue };
             for p in self.hooks.procs(w.hmq, super::pm_hook::HK_DESTROYWINDOW) {
-                calls.push_back((h, p));
+                calls.push_back(DestroyHook { hwnd: h, proc: p, hdc: 0 });
+            }
+        }
+        for &h in &chain.sent {
+            let (Some(w), Some(hdc)) = (self.get_window(h), self.window_dc(h)) else { continue };
+            for p in self.hooks.procs(w.hmq, super::pm_hook::HK_WINDOWDC) {
+                calls.push_back(DestroyHook { hwnd: h, proc: p, hdc });
             }
         }
         if let Some(t) = tid && !calls.is_empty() {
@@ -270,16 +295,25 @@ impl WindowManager {
         calls
     }
 
-    /// The next destroy-window hook of `chain` still registered (one a
+    /// The device context `WinOpenWindowDC` made for window `hwnd`.
+    pub(super) fn window_dc(&self, hwnd: u32) -> Option<u32> {
+        self.dcs.iter().find(|&(_, &dc)| dc == super::pm_types::DeviceContext::Window(hwnd)).map(|(&h, _)| h)
+    }
+
+    /// The next hook of `chain` still registered (one a
     /// hook released before its turn is not called); the thread's hook
     /// mark taken off when none is left.
     fn next_destroy_hook(&mut self, chain: &mut DestroyChain) -> Option<(u32, u32)> {
-        while let Some((hwnd, hook)) = chain.hooks.as_mut().and_then(VecDeque::pop_front) {
+        while let Some(DestroyHook { hwnd, proc, hdc }) = chain.hooks.as_mut().and_then(VecDeque::pop_front) {
+            let kind = if hdc != 0 { super::pm_hook::HK_WINDOWDC } else { super::pm_hook::HK_DESTROYWINDOW };
+            if hdc != 0 && !self.dcs.contains_key(&hdc) { continue; }
             let hmq = self.get_window(hwnd).map(|w| w.hmq);
-            if hmq.is_some_and(|q| self.hooks.procs(q, super::pm_hook::HK_DESTROYWINDOW).contains(&hook)) {
-                return Some((hwnd, hook));
+            if hmq.is_some_and(|q| self.hooks.procs(q, kind).contains(&proc)) {
+                chain.freed_dc = hdc;
+                return Some((hwnd, proc));
             }
         }
+        chain.freed_dc = 0;
         if let Some(t) = chain.hook_tid.take() { self.hooks.leave_hook(t); }
         None
     }
@@ -411,7 +445,7 @@ impl Loader {
         }
         let next = self.shared.window_mgr.lock_or_recover().next_destroy_hook(chain);
         if let Some((hwnd, hook)) = next {
-            log::debug!("HK_DESTROYWINDOW hwnd={hwnd:#x} → 0x{hook:08X}");
+            log::debug!("destruction hook hwnd={hwnd:#x} → 0x{hook:08X}");
             return Some((hwnd, hook));
         }
         let bare = self.shared.window_mgr.lock_or_recover().destroy_finish(chain);
@@ -564,6 +598,50 @@ mod tests {
         assert_eq!(hooks, [client, a, button, b], "a hook per window sent WM_DESTROY, in that order");
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert!(wm.is_window(frame) && !wm.is_window(client) && !wm.is_window(button));
+    }
+
+    /// `HK_WINDOWDC`: TRUE when `WinOpenWindowDC` makes a window's device
+    /// context, once, and FALSE when the window's destruction frees it,
+    /// after the destroy-window hooks, while both still exist.
+    #[test]
+    fn device_context_hooks_hear_of_a_window_dc_made_and_freed() {
+        use crate::loader::pm_hook::{CallStep, HK_DESTROYWINDOW, HK_WINDOWDC};
+        use crate::loader::vm_backend::mock::MockVcpu;
+        const HOOK: u32 = 0x7700;
+        const DC_HOOK: u32 = 0x7800;
+        let l = Loader::new_mock();
+        let (_, client, a, _, _) = tree(&l);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            assert!(wm.hooks.set(0, HK_DESTROYWINDOW, HOOK) && wm.hooks.set(0, HK_WINDOWDC, DC_HOOK));
+        }
+        let open = || {
+            let mut vcpu = MockVcpu::new();
+            vcpu.regs.rsp = 0x1000;
+            l.guest_write::<u32>(0x1004, a).unwrap();
+            l.handle_pmwin_call(&mut vcpu, 0, 794)
+        };
+        let ApiResult::CallChain(mut c) = open() else { panic!("the hook is called") };
+        let Some(CallStep::Guest { proc_addr: DC_HOOK, args, .. }) = c.steps.pop_front() else { panic!("{c:?}") };
+        let hdc = args[1];
+        assert_eq!(args, [MOCK_HAB, hdc, a, 1]);
+        assert!(hdc != 0 && l.shared.window_mgr.lock_or_recover().window_dc(a) == Some(hdc));
+        c.returned(0, false);
+        assert_eq!(l.finish_chain(&c), crate::loader::pm_hook::ChainEnd::Return(hdc), "whatever the hook answers");
+        assert!(matches!(open(), ApiResult::Normal(h) if h == hdc), "made once");
+        let mut seen = Vec::new();
+        let mut r = l.win_destroy_window(0, client);
+        while let ApiResult::DestroyWindows { mut chain, hwnd, wnd_proc } = r {
+            if wnd_proc == HOOK || wnd_proc == DC_HOOK { seen.push((wnd_proc, chain.call_args(hwnd))); }
+            if wnd_proc == DC_HOOK { assert_eq!(l.shared.window_mgr.lock_or_recover().window_dc(a), Some(hdc)); }
+            r = match l.advance_destroy(&mut chain) {
+                Some((hwnd, wnd_proc)) => ApiResult::DestroyWindows { chain, hwnd, wnd_proc },
+                None => ApiResult::Normal(chain.result),
+            };
+        }
+        assert_eq!(seen.iter().filter(|(p, _)| *p == DC_HOOK).count(), 1);
+        assert_eq!(seen.last(), Some(&(DC_HOOK, vec![MOCK_HAB, hdc, a, 0])));
+        assert!(!l.shared.window_mgr.lock_or_recover().dcs.contains_key(&hdc));
     }
 
     #[test]

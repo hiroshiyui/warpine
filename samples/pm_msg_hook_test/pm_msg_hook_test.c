@@ -278,6 +278,51 @@ static VOID APIENTRY second_thread( ULONG arg )
     DosPostEventSem( thr_done );
 }
 
+/* The message-input hook types "ab", then has no more; 'b' is not to be
+   recorded. */
+static LONG  mih_next, mih_skips;
+
+static BOOL EXPENTRY MsgInputHook( HAB h, PQMSG pq, BOOL fSkip, PBOOL pfNoRecord )
+{
+    h = h;
+    if( fSkip ) {
+        mih_skips++;
+        mih_next++;
+        return FALSE;
+    }
+    if( mih_next >= 2 ) return FALSE;
+    memset( pq, 0, sizeof( QMSG ) );
+    pq->msg = WM_CHAR;
+    pq->mp1 = MPFROMSH2CH( KC_CHAR, 1, 0 );
+    pq->mp2 = MPFROM2SHORT( "ab"[mih_next], 0 );
+    *pfNoRecord = mih_next == 1;
+    return TRUE;
+}
+
+static LONG rec_calls;
+static CHAR rec_char;
+
+static VOID EXPENTRY RecordHook( HAB h, PQMSG pq )
+{
+    h = h;
+    rec_calls++;
+    rec_char = (CHAR)SHORT1FROMMP( pq->mp2 );
+}
+
+/* The device-context hook. */
+static LONG dc_made, dc_freed;
+static HDC  dc_hdc;
+static HWND dc_hwnd;
+
+static BOOL EXPENTRY WindowDCHook( HAB h, HDC hdc, HWND hwnd, BOOL flAssociate )
+{
+    h = h;
+    if( flAssociate ) dc_made++; else dc_freed++;
+    dc_hdc = hdc;
+    dc_hwnd = hwnd;
+    return TRUE;
+}
+
 int main( void )
 {
     ULONG   flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
@@ -456,6 +501,41 @@ int main( void )
         WinReleaseHook( hab, HMQ_CURRENT, HK_CODEPAGECHANGED, (PFN)CodePageHook, NULLHANDLE );
         WinSetCp( hmq, before );
         check( "-> not called once released", cp_calls, 1 );
+    }
+
+    /* ---- the message-input hook ---- */
+    while( WinPeekMsg( hab, &qmsg, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &qmsg );
+    WinSetFocus( HWND_DESKTOP, client );
+    WinSetHook( hab, HMQ_CURRENT, HK_JOURNALRECORD, (PFN)RecordHook, NULLHANDLE );
+    check( "WinSetHook(HK_MSGINPUT)", WinSetHook( hab, HMQ_CURRENT, HK_MSGINPUT, (PFN)MsgInputHook, NULLHANDLE ), TRUE );
+    check( "WinGetMsg gets its key", WinGetMsg( hab, &qmsg, NULLHANDLE, WM_CHAR, WM_CHAR ), TRUE );
+    check( "-> the first", SHORT1FROMMP( qmsg.mp2 ), 'a' );
+    check( "-> for the focus window", qmsg.hwnd, client );
+    check( "-> recorded", rec_calls == 1 && rec_char == 'a', TRUE );
+    check( "-> not told to advance yet", mih_skips, 0 );
+    check( "WinPeekMsg gets the next", WinPeekMsg( hab, &qmsg, NULLHANDLE, WM_CHAR, WM_CHAR, PM_REMOVE ), TRUE );
+    check( "-> the second", SHORT1FROMMP( qmsg.mp2 ), 'b' );
+    check( "-> the hook advanced once", mih_skips, 1 );
+    check( "-> not recorded, as it asked", rec_calls, 1 );
+    check( "WinPeekMsg when it has no more", WinPeekMsg( hab, &qmsg, NULLHANDLE, WM_CHAR, WM_CHAR, PM_REMOVE ), FALSE );
+    WinReleaseHook( hab, HMQ_CURRENT, HK_MSGINPUT, (PFN)MsgInputHook, NULLHANDLE );
+    WinReleaseHook( hab, HMQ_CURRENT, HK_JOURNALRECORD, (PFN)RecordHook, NULLHANDLE );
+
+    /* ---- the device-context hook ---- */
+    {
+        HWND child = WinCreateWindow( client, WC_STATIC, "", 0, 0, 0, 10, 10, client, HWND_TOP, 78, NULL, NULL );
+        HDC hdc;
+        check( "WinSetHook(HK_WINDOWDC)", WinSetHook( hab, HMQ_CURRENT, HK_WINDOWDC, (PFN)WindowDCHook, NULLHANDLE ), TRUE );
+        hdc = WinOpenWindowDC( child );
+        check( "WinOpenWindowDC calls the hook", dc_made, 1 );
+        check( "-> with the device context", dc_hdc, hdc );
+        check( "-> and the window", dc_hwnd, child );
+        check( "-> once a window", WinOpenWindowDC( child ) == hdc && dc_made == 1, TRUE );
+        dc_hdc = NULLHANDLE;
+        WinDestroyWindow( child );
+        check( "WinDestroyWindow frees it", dc_freed, 1 );
+        check( "-> the hook told which", dc_hdc == hdc && dc_hwnd == child, TRUE );
+        WinReleaseHook( hab, HMQ_CURRENT, HK_WINDOWDC, (PFN)WindowDCHook, NULLHANDLE );
     }
 
     /* ---- the find-word hook ---- */

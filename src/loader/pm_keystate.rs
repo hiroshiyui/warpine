@@ -249,14 +249,23 @@ impl super::Loader {
     /// thread moves the host pointer there.
     pub(super) fn win_set_pointer_pos(&self, tid: u32, hwnd: u32, x: i32, y: i32) -> ApiResult {
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
+        self.shared.window_mgr.lock_or_recover().move_pointer(x, y);
+        ApiResult::Normal(1)
+    }
+}
+
+impl super::pm_types::WindowManager {
+    /// Move the pointer to desktop point `(x, y)`, kept on the desktop, the
+    /// host's too: where it is now.
+    pub(super) fn move_pointer(&mut self, x: i32, y: i32) -> (i32, i32) {
         let (dw, dh) = desktop_size();
         let pos = (x.clamp(0, dw as i32 - 1), y.clamp(0, dh as i32 - 1));
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        wm.key_state.pointer = pos;
-        if let Some(tx) = &wm.gui_tx {
+        self.key_state.pointer = pos;
+        if let Some(tx) = &self.gui_tx {
+            // best effort: without a GUI thread there is no host pointer.
             let _ = tx.send(GUIMessage::SetPointerPos { x: pos.0, y: pos.1 });
         }
-        ApiResult::Normal(1)
+        pos
     }
 }
 

@@ -75,7 +75,7 @@ const fn refused_hook(name: &'static str) -> CallIn {
 }
 
 /// The sample check that shows the refusals.
-const REFUSED_CHECK: (&str, &str) = (CALLIN, "the nine hook kinds Warpine calls for no program are refused by name");
+const REFUSED_CHECK: (&str, &str) = (CALLIN, "the seven hook kinds Warpine calls for no program are refused by name");
 
 /// Why `WinSetHook` refuses a WE program the kinds Warpine calls for no
 /// program: a 32-bit program's is stored and never called, which a new
@@ -208,13 +208,15 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "WinSetMsgInterest asks it: seven arguments, the seventh the place of its answer"),
     made("HK_CHECKMSGFILTER", ("pm_checkfilter.rs", "fn check_filter_chain"), "hab, a 64-bit QMSG, msgFirst, msgLast, the flags",
          CALLIN, "WinSetHook HK_CHECKMSGFILTER: its 64-bit QMSG, the range and PM_REMOVE"),
+    made("HK_MSGINPUT", ("pm_msginput.rs", "fn message_input_chain_then"), "hab, a 64-bit QMSG to fill in, fSkip, the no-record flag's place",
+         CALLIN, "WinSetHook HK_MSGINPUT: the key it writes into its 64-bit QMSG is input"),
+    made("HK_WINDOWDC", ("pm_hook.rs", "fn window_dc_opened"), "hab, the device context, the window, TRUE or FALSE",
+         CALLIN, "WinSetHook HK_WINDOWDC: a window's device context made and freed"),
     refused_hook("HK_LOADER"),
     refused_hook("HK_REGISTERUSERMSG"),
     refused_hook("HK_PLIST_ENTRY"),
     refused_hook("HK_PLIST_EXIT"),
     refused_hook("HK_CALLHOOK"),
-    refused_hook("HK_WINDOWDC"),
-    refused_hook("HK_MSGINPUT"),
     refused_hook("HK_LOCKUP"),
     refused_hook("HK_FLUSHBUF"),
 
@@ -450,7 +452,7 @@ mod tests {
     fn a_refused_hook_kind_is_called_by_no_module() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader");
         let refused: Vec<&str> = CALLS_IN.iter().filter(|r| r.we == We::Refused(NEVER_CALLED)).map(|r| r.name).collect();
-        assert_eq!(refused.len(), 9);
+        assert_eq!(refused.len(), 7);
         let sample = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(REFUSED_CHECK.0)).unwrap();
         assert!(sample.contains(REFUSED_CHECK.1), "the refusals' check");
         for name in &refused { assert!(sample.contains(name), "{name}: not in the refusals' check"); }
@@ -547,9 +549,9 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 76);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 78);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
-        assert_eq!(count(|w| matches!(w, We::Refused(_))), 9);
+        assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);
     }
 }

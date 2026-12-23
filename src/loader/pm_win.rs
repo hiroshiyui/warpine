@@ -544,8 +544,12 @@ impl super::Loader {
                 // A journal-playback hook plays the next input when nothing
                 // is there to read (pm_journal.rs).
                 let playing = self.shared.window_mgr.lock_or_recover().hooks.playback().is_some();
+                // A message-input hook is asked for simulated input then too
+                // (pm_msginput.rs); once it has no more, the call waits.
+                let simulating = self.asks_message_input(vcpu_id, read_stack(16), read_stack(20));
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
-                                              read_stack(20), PM_REMOVE, !playing, hooks.is_empty() && recorders.is_empty());
+                                              read_stack(20), PM_REMOVE, !playing && !simulating, hooks.is_empty() && recorders.is_empty());
+                if found.is_none() && simulating { return self.message_input_chain(vcpu_id, ordinal); }
                 if found.is_none() && playing && super::pm_hook::filter_admits_input(read_stack(16), read_stack(20))
                     && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
                     return chain;
@@ -558,7 +562,7 @@ impl super::Loader {
                 }
                 // The journal-record hooks see an input message as it is
                 // taken (pm_hook.rs).
-                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
+                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) && !self.read_no_record(vcpu_id) { recorders } else { Vec::new() };
                 match found {
                     // A message from another program runs first (pm_remote.rs).
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal)),
@@ -584,8 +588,10 @@ impl super::Loader {
                 if !self.qmsg_out_ok(pqmsg) { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
                 let recorders = if fl & PM_REMOVE != 0 { self.journal_record_hooks(vcpu_id, pqmsg) } else { Vec::new() };
+                let simulating = self.asks_message_input(vcpu_id, read_stack(16), read_stack(20));
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
                                               read_stack(20), fl, false, hooks.is_empty() && recorders.is_empty());
+                if found.is_none() && simulating { return self.message_input_chain(vcpu_id, ordinal); }
                 // A journal-playback hook plays once a call (pm_journal.rs):
                 // not again when this call is the one made after it.
                 let played = {
@@ -598,7 +604,7 @@ impl super::Loader {
                     && let Some(chain) = self.playback_chain(vcpu_id, ordinal) {
                     return chain;
                 }
-                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) { recorders } else { Vec::new() };
+                let recorders = if matches!(found, Some(Got::Message(m)) if super::pm_hook::is_input_msg(m)) && !self.read_no_record(vcpu_id) { recorders } else { Vec::new() };
                 if let Some(Got::Sent(s)) = found {
                     return self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal));
                 }
@@ -880,18 +886,16 @@ impl super::Loader {
                 // Checked and acted on under one lock (ADR-0191 rule 2).
                 let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0); };
                 if wm.get_window(hwnd).is_none() { return ApiResult::Normal(0); }
-                let existing = wm.dcs.iter()
-                    .find(|&(_, &dc)| dc == DeviceContext::Window(hwnd)).map(|(&h, _)| h);
-                let hdc = existing.unwrap_or_else(|| wm.open_dc(DeviceContext::Window(hwnd)));
-                ApiResult::Normal(hdc)
+                if let Some(hdc) = wm.window_dc(hwnd) { return ApiResult::Normal(hdc); }
+                let hdc = wm.open_dc(DeviceContext::Window(hwnd));
+                drop(wm);
+                self.window_dc_opened(vcpu_id, hwnd, hdc)
             }
             835 => {
                 // WinQueryWindowDC(HWND hwnd) → HDC (0 if none was opened)
                 let hwnd = read_stack(4);
                 let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
-                let hdc = wm.dcs.iter()
-                    .find(|&(_, &dc)| dc == DeviceContext::Window(hwnd)).map_or(0, |(&h, _)| h);
-                ApiResult::Normal(hdc)
+                ApiResult::Normal(wm.window_dc(hwnd).unwrap_or(0))
             }
             730 => {
                 // WinDrawBitmap(HPS hpsDst, HBITMAP hbm, PRECTL pwrcSrc, PPOINTL pptlDst,
