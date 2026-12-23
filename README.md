@@ -176,14 +176,14 @@ cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 
 - **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List. **Shut down** is in the desktop's pop-up menu.
 - **As a login session:** with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen ([ADR-0206](doc/adr/0206-login-session-level-one.md)).
-- **Settings:** `warpine --settings` maps host folders as drives, sets the desktop's size and a package's permissions (ADR-0204).
+- **Settings:** in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the country, a package's permissions, ...), as environment variables, or as options for one run: `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
 
 Other toolchains, debugging, tracing and the environment variables are in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
 
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4093 unit tests and 499 integration tests (these need /dev/kvm)
+cargo test                                  # 4106 unit tests and 503 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

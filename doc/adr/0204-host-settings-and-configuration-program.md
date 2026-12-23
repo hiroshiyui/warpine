@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-16
-- **Amended by ADR-0225** (not built yet): more settings in the file, and the file above `CONFIG.SYS`
+- **Amended by ADR-0225**: more settings in the file, and the file above `CONFIG.SYS`
 
 ## Context
 

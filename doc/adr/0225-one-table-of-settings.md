@@ -1,6 +1,6 @@
 # ADR-0225: One table of settings, for the file, the command line and the environment
 
-- **Status:** Accepted (by the maintainer, 2026-12-23); not built yet
+- **Status:** Accepted (by the maintainer, 2026-12-23); built in round fifty-three a
 - **Date:** 2026-12-23
 - **Deciders:** the maintainer (a settings file and command-line options beside the variables; protections switched off for one run only), with Claude (the rest).
 - **Amends:** ADR-0204 (decision 2: the file's schema; decision 4: the order of the country's and code page's sources)
@@ -131,3 +131,28 @@ The scale, the compositor, the desktop's size and full screen, and the session's
 1. The table with today's variables, the test that holds the source to it, numbers in the subset, the file's new tables, and the manual's generated table.
 2. The options, `--help`, and `--` before a guest's program.
 3. `--settings` with the sources, `set` and `unset`; the note of a session's setting; System Setup's Country page.
+
+## Addendum 2026-12-23: built (round fifty-three a)
+
+The three steps are built: `src/settings/table.rs` (the rows), `start.rs` (the options and the file, taken before anything else), `file.rs` (the reader and writer over the rows).
+
+**The twelve factors.** The maintainer asked during the round that technical decisions follow [the twelve factors](https://12factor.net/). The third, [config](https://12factor.net/config), stores configuration in the environment, and asks for settings that stand each on its own rather than in named groups. So this is a rule here, not a detail of how it was built:
+
+- **The environment is the one interface.** The options and the file only fill variables, at the start. No code reads a value of the file any other way, but for the drives and packages' overrides, which are lists of host folders and grants and no single values.
+- A variable wins over the file, so a run is described wholly by its environment, as CI and the tests need it.
+- The log stays a stream on stderr ([logs](https://12factor.net/logs)). There is no setting for a log file; `--desktop-log` is only for the desktop server, which has no stderr of anyone's.
+
+**What building it changed:**
+
+- **Decision 5:** the package starter's option is `--start-helper`, as `--package-starter` is a command of Warpine's own. A test keeps options and commands apart. An option for a file (`--settings-file`, `--desktop-log`) takes a path from the current folder and passes it on whole; a settings file named so has to exist and be good.
+- **Decision 6:** `--gdb` has no variable, and is the one option left as an argument: a child must not open the debugger's socket again. If the second run cannot be made, Warpine ends when options were given, and goes on without the file's settings, saying so, when none were.
+- **Decision 7:** only `[desktop]`'s size, scales, compositor and full screen are a session's. The limits are not: each program started from the host makes its own scope (ADR-0116) and holds itself to its own `THREADS=`. The note is given when the session's desktop server answers, whatever the program is.
+- **`WARPINE_NO_SOUND=0`** now means sound on. It was off by any value; without a word for on, `--sound on` could not win over the file.
+- **System Setup** asks `WrpQueryHostLocale` (WARPINE.51) and says on its Country page when the host decides.
+- **A login session** (ADR-0206) takes the file's scale, but the display's size, not the file's.
+
+**A fault found on the way:** a program started by a confined program could not read `settings.toml`, which Landlock leaves out, and fell back to the defaults: no drive but C, sound on. Its values are now in the variables it inherits, and its parent passes it the drives and overrides (`WARPINE_PASSED_SETTINGS`).
+
+**Warpine's own (unverified):** as decided above, and `WrpQueryHostLocale`.
+
+Tests: `settings::table`, `settings::start`, `settings::file` (unit); `the_settings_file_s_values_reach_a_program`, `options_come_before_the_program_s_name`, `a_child_program_keeps_the_settings_drives`, `gui_an_option_too_late_for_the_session_s_desktop_is_told`, `system_setup_built_by_gcc_and_clang_shows_and_saves_settings`; the fuzz targets `host_settings` and `wap_manifest`.

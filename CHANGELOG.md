@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A program started by another keeps the host's settings** (round fifty-three a): its drives D: to Z:, the desktop size and sound off came from a file the sandbox keeps from it, so it had drive C alone and the defaults.
 - **PM programs outlive a crash of the desktop server** (round fifty-three, ADR-0224): every PM program of the login ended with it, unsaved work included. Now a new server starts by itself and the open windows are back on it, as they were stacked, with the switch list, the system atoms, the session's colours and the clipboard's text. Keys not read yet, a drag in progress and a metafile on the clipboard are lost. Closing the desktop still ends the programs, and so does a third crash within a minute.
 - **A dragged Workplace object is known by a record of its own** (round fifty-two, ADR-0191 addendum): an object made at a freed one's address during a drag could be taken for it, and `OBJECT_FROM_PREC` on an item's `ulItemID`, as IBM's guide has a drop handler use it, did not give the object.
 - **Two threads opening details views of a program's own classes** (round fifty-two) no longer mix up the columns of classes with a common parent.
@@ -27,10 +28,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
+- **Settings in the file and on the command line** (round fifty-three a, ADR-0225). `settings.toml` keeps the scale, the compositor, fonts, country and code page, notifications, limits, logging and more, each until now an environment variable alone. Every one is an option too, before the program's name: `warpine --scale 1.5 --country=81 prog.exe`. An option wins over its variable, and that over the file. `warpine --help` lists the options; `warpine --settings` shows each setting with where it comes from, and changes it with `set KEY VALUE` and `unset KEY`. Protections (`--sandbox off` and its like) can be switched off for one run only, never in the file.
+- **`WrpQueryHostLocale`** (WARPINE.51): whether the host's settings give the country and code page; System Setup's Country page says so.
 - **Three more hooks are called** (round fifty-one, ADR-0026 addendum), at both widths: `HK_CHECKMSGFILTER`, `HK_MSGINPUT` and `HK_WINDOWDC`.
 - **Budgets for idle use, start and memory** (round forty-nine, ADR-0222), held by tests: a waiting text program, a VIO window, a PM window and the Shell's desktop, and the start of `hello.exe` and a PM program. `ci/measure_processes.py` prints the figures.
 
 ### Changed
+- **An unknown word starting with `--` before the program's name** (round fifty-three a) ends Warpine with a message; it was taken for the program. `--` ends the options. `WARPINE_NO_SOUND=0` is sound on.
 - **Rust 1.100.1** builds Warpine (`rust-toolchain.toml`), in CI's image too; it was 1.100.0.
 - **CMD.EXE waiting for the program it runs, `DosWaitChild` and a keyboard read of a pipe** (round forty-nine) wake ten times a second when they wait long, not up to a hundred.
 - **A session's first program starts about 45 ms sooner** (round forty-nine): it looks for the starting package helper every 10 ms, not after 50.
