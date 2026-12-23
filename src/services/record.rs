@@ -104,6 +104,11 @@ mod tests {
         let r = Record::parse("manager 1 2\nrun x 2 A\nrun 3 4 \nrun 99999999999 1 B\nagain \nnoise\nagain DB\nrun 3 4 WEB\nru").unwrap();
         assert_eq!(r.services, [Entry { name: "DB".into(), process: None, last: false },
                                 Entry { name: "WEB".into(), process: Some(Identity { pid: 3, start: 4 }), last: false }]);
+        // A name ending in CR at the end of the text, which a line's end
+        // would take: such a record did not read back as itself (fuzzer).
+        let r = Record::parse("manager 1 2\nagain DB\nagain W\u{1}B\nrun 3 4 WEB\r").unwrap();
+        assert_eq!(Record::parse(&r.text()), Some(r.clone()));
+        assert_eq!(r.services.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["DB"]);
         let many = "manager 1 2\n".to_string() + &"again A\n".repeat(MAX_SERVICE_ENTRIES + 9);
         assert_eq!(Record::parse(&many).unwrap().services.len(), MAX_SERVICE_ENTRIES);
     }

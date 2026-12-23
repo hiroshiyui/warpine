@@ -666,7 +666,9 @@ impl ServiceRecord {
                 ("again", name) => (name, None, false),
                 _ => return None,
             };
-            (!name.is_empty()).then(|| ServiceEntry { name: name.to_string(), process, last })
+            // No service's name has a control character; one ending in CR
+            // would not read back as itself.
+            (!name.is_empty() && !name.contains(char::is_control)).then(|| ServiceEntry { name: name.to_string(), process, last })
         }).take(MAX_SERVICE_ENTRIES).collect();
         Some(ServiceRecord { manager, services })
     }

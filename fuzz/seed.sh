@@ -165,9 +165,11 @@ printf 'PROGRAM=C:\\APPS\\EDIT.EXE\nPARAMETERS=notes.txt\nSTARTUPDIR=C:\\WORK\nP
 printf '3;0,10,20,300,200;Title' > corpus/pm_records/start
 # desktop_state seed: the record of state.rs's test, every table filled.
 base64 -d <<< 'AVdEUwIAAACIEwAAAAAAACgjAAAAAAAAoA8AAAAAAADcBQAA6AMAAAAFAACEAwAAUQAAAAEAAAAAAQAAAAIAAAADAAAABAAAAAUAAAAGAAAABwAAAAgAAAAJAAAACgAAAAsAAAAMAAAADQAAAA4AAAAPAAAAEAAAABEAAAASAAAAEwAAABQAAAAVAAAAFgAAABcAAAAYAAAAGQAAABoAAAAbAAAAHAAAAB0AAAAeAAAAHwAAACAAAAAhAAAAIgAAACMAAAAkAAAAJQAAACYAAAAnAAAAKAAAAAcAAAACAAAAAwAAAAAAAABkAAAATQAAAAAAAAAAAQQAAAAAAAAAAQAAAAAAAAADAAAAZQAAAE4AAAAAAAAAAQEEAAAAAAAAAAkAAAAAAAAABQAAAGYAAABPAAAAAAAAAAEAAwAAAAAQQAAAEBAABRAQAAUQEAAJAAEAAQAAAAAAAAABAQABAAAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABgAAAOaXpeacrAIAAAAAwAAAAgAAAAMAAABPbmUFwAAAAQAAAAMAAABUd28JAAAAAQAAAAQAAAABAAAACgAAAERSTV9PQkpFQ1QCAAAAAQQAAAAAAAAACQAAAAAAAAAABcAAAAEAAAAABQAAAAEEAAAAAQAAAA==' > corpus/desktop_state/seed
-# session_records seeds: a queue request and a thread record.
+# session_records seeds: a queue request, a thread record and a service
+# manager's record.
 printf '\001\001\000\000\000\004\000\000\000\000\000\000\000\001\000\000\000\011\000\\QUEUES\\A' > corpus/session_records/queue
 printf '42 1234 3 7\n' > corpus/session_records/thread
+printf 'manager 930 4\nrun 3 4 WEB\nagain DB\nlast 5 6 X\r' > corpus/session_records/service
 # pm_structs seed: an SWCNTRL with a title (96 bytes).
 { head -c 28 /dev/zero; printf 'Title'; head -c 63 /dev/zero; } > corpus/pm_structs/swcntrl
 # resolver: a DNS answer with a compression pointer (kind 0), hosts,
