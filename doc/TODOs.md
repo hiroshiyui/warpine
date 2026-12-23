@@ -89,6 +89,10 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere, and DIVE's 19): EDM/2's pages, looked up again 2026-12-16, give no version (doc/compat/SOURCES.md, group `addons`).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
   - [ ] Chart Open32 (PMWINX): no public export list at hand (OpenGL, DIVE, MMIO, MCIAPI and LIBUNI are charted since round eight K5, from Open Watcom's import libraries; TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
+- [ ] **File names at the long end** (the user, 2026-12-23). Drives keep HPFS's long names; no 8.3 names or `~1` aliases, but perhaps a drive option (reports FAT, takes only 8.3 names) if a real program needs it. To test, and to answer with the documented error:
+  - [ ] A name over 254 characters: the manual gives that limit, but nothing in the loader enforces it or returns `ERROR_FILENAME_EXCED_RANGE` (206); the host counts 255 bytes of UTF-8, about 85 CJK characters.
+  - [ ] A path over `CCHMAXPATH` (260 bytes): host folders nest deeper than a program's buffers hold.
+  - [ ] A host file whose name the program's codepage cannot write (a Chinese name in codepage 437): every file a program is shown must be one it can open.
 
 ## Presentation Manager
 
