@@ -30,7 +30,7 @@ dist/session/install.sh [PREFIX]           # a Warpine login session (ADR-0206)
 ```
 
 - **Helper scripts** (developer guide, *Helper scripts*): `samples/build_we.sh` (every WE sample and the WE apps, failures only), `tools/quiet.sh CMD` (a build's errors and warnings only), `tools/run_sample.sh PROGRAM` (ok / FAIL / skip summary, exit code, processes left), `ci/measure_processes.py` (start, memory and idle use of a process, ADR-0222), `tools/layout.sh TYPE` (a structure's offsets at both widths), `ci/gen.sh [check|write]` (the generators below in one go), `tools/test_counts.sh --check`, `tools/patch.py SPEC.py` (replacements, all or none).
-- **Prerequisites:** Linux with `/dev/kvm` on x86_64; Rust 1.100.0 (`rust-toolchain.toml`); `libsdl3-dev`.
+- **Prerequisites:** Linux with `/dev/kvm` on x86_64; Rust 1.100.1 (`rust-toolchain.toml`); `libsdl3-dev`.
 - **Integration tests** skip when KVM or a sample is missing: guard with `can_run(sample)`; name samples via `sample_path` / `sample_exists`. GUI tests run on SDL's `dummy` driver under scripts (`WARPINE_GUI_SCRIPT`, `src/gui/gui_script.rs`) and compare dumps with `tests/golden/*.sig`.
 - **Open Watcom samples:** `./vendor/setup_watcom.sh` (pinned snapshot, SHA-256, ADR-0066), then `make -C samples/<name>` or `make -C samples`. VIO / KBD / MOU samples generate a 32-bit `bsesub.h` (`samples/bsesub32.mk`).
 - **Every C sample from GCC / clang** (ADR-0101): `samples/build_sdk.sh gcc|clang [sample...]` → `samples/build/<cc>/`; `WARPINE_SAMPLES=gcc cargo test --test integration` tests them.

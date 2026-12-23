@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Budgets for idle use, start and memory** (round forty-nine, ADR-0222), held by tests: a waiting text program, a VIO window, a PM window and the Shell's desktop, and the start of `hello.exe` and a PM program. `ci/measure_processes.py` prints the figures.
 
 ### Changed
+- **Rust 1.100.1** builds Warpine (`rust-toolchain.toml`), in CI's image too; it was 1.100.0.
 - **CMD.EXE waiting for the program it runs, `DosWaitChild` and a keyboard read of a pipe** (round forty-nine) wake ten times a second when they wait long, not up to a hundred.
 - **A session's first program starts about 45 ms sooner** (round forty-nine): it looks for the starting package helper every 10 ms, not after 50.
 - **Text programs run in PM windows only** (round forty-eight b, ADR-0221). A window opens by default, also without a terminal, so the host menu's "OS/2 Command Prompt" entry works. `START /FS`, `PROG_FULLSCREEN` and programs marked incompatible with PM windowing open it too. A program runs on plain standard input and output when standard output is a pipe or a file, when its parent gave it streams, or with `WARPINE_HEADLESS`; there `DosWrite` and `VioWrtTTY` write what the program wrote, and the host edits a line typed at a terminal, where Ctrl+C drops CMD's line or ends its script.

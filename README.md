@@ -155,7 +155,7 @@ The [reference manual](doc/reference_manual.md) describes what each API does.
 
 ## Getting started
 
-Needs x86_64 Linux with `/dev/kvm`, Rust 1.100.0 (pinned in `rust-toolchain.toml`) and `libsdl3-dev`.
+Needs x86_64 Linux with `/dev/kvm`, Rust 1.100.1 (pinned in `rust-toolchain.toml`) and `libsdl3-dev`.
 
 ```bash
 cargo build
