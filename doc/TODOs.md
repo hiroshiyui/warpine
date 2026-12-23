@@ -55,6 +55,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
+- [ ] **Texts cut inside a character** (review of round fifty-two): the Text Editor's printed lines (`fit_chars`), and what the Shell and libwps shorten for display (program titles in the Menu page's list, a chooser's caption, notifications), are cut by bytes; and a path's last `\` is looked for by bytes, where codepages 932, 936 and 950 have it as a trail byte.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
   - [ ] Pop-up menus: Print for objects other than plain text files (a folder's contents, a program's details), and a choice of printer (no printer objects: Print uses the PDF printer); a plain text file's long lines are wrapped by bytes, so a DBCS character at the edge can be split between two lines.
   - [ ] `WPDataFile`'s own methods left: the Settings notebook's Type and Become pages (`wpAddFileTypePage`, `wpAddBecomePage`), and printing other than plain text and Warpine's metafiles (`wpPrintPifFile`, `wpPrintPrinterSpecificFile`, `wpPrintUnknownFile`); `wpRenderFromClipboard` writes text formats only.

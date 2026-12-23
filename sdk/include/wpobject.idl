@@ -261,7 +261,8 @@ interface WPObject : SOMObject
 
     // Direct manipulation (drag and drop).
     BOOL wpFormatDragItem(in PDRAGITEM pdrgItem);
-    // pdrgItem describes the object being dragged: ulItemID the object,
+    // pdrgItem describes the object being dragged: OBJECT_FROM_PREC of
+    // ulItemID is the object (NULL once it went; in this process only),
     // <DRM_OBJECT,DRF_OBJECT> its rendering, its title the source name.
     MRESULT wpDragOver(in HWND hwndCnr, in PDRAGINFO pdrgInfo);
     // DM_DRAGOVER's answer for the objects dragged over this one:

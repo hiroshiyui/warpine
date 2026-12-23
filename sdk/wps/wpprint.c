@@ -11,8 +11,8 @@
  * The file's lines are drawn in the presentation space's default font,
  * MARGIN pels from each edge of the page, a tab moving to the next column
  * of TAB_WIDTH, a line longer than the page wrapped between two
- * characters, a form feed starting a new page; the document is named after the object's title. Without a
- * printer named by the program, the menu's Print uses Warpine's PDF
+ * characters, a form feed starting a new page; the document is named after
+ * the object's title. Without a printer named by the program, the menu's Print uses Warpine's PDF
  * printer (queue "PDF", ADR-0202), whose jobs become PDF files in
  * C:\SPOOL. The layout is Warpine's own (unverified).
  *
@@ -113,8 +113,8 @@ static void put_line( struct page *p, const char *s, LONG n )
  * text's, and the columns it takes: a double-byte character two, as one of
  * three or four bytes in UTF-8 (Warpine's own: a narrow one among those
  * leaves a line shorter than it might be). `lead`: the codepage's
- * lead-byte ranges, ended by two zeros. A character cut short is a byte. */
-static ULONG character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns )
+ * lead-byte ranges (wrp_wps_lead_bytes). A character cut short is a byte. */
+ULONG wrp_wps_character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns )
 {
     UCHAR b = (UCHAR)s[0];
     ULONG n = 1, i;
@@ -136,15 +136,21 @@ static ULONG character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, 
     return( 1 );
 }
 
-ULONG wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char *line, LONG *n, ULONG *end )
+void wrp_wps_lead_bytes( ULONG cp, UCHAR *lead )
 {
     COUNTRYCODE country = { 0, 0 };
-    UCHAR       lead[14];
-    ULONG       i = 0, k;
-    LONG        col = 0, w;
     country.codepage = cp;
-    memset( lead, 0, sizeof( lead ) );
-    if( cp != CP_UTF8 && DosQueryDBCSEnv( sizeof( lead ) - 2, &country, (PCHAR)lead ) != NO_ERROR ) memset( lead, 0, sizeof( lead ) );
+    memset( lead, 0, WRP_WPS_LEAD_BYTES );
+    if( cp != CP_UTF8 && DosQueryDBCSEnv( WRP_WPS_LEAD_BYTES - 2, &country, (PCHAR)lead ) != NO_ERROR )
+        memset( lead, 0, WRP_WPS_LEAD_BYTES );
+}
+
+ULONG wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char *line, LONG *n, ULONG *end )
+{
+    UCHAR lead[WRP_WPS_LEAD_BYTES];
+    ULONG i = 0, k;
+    LONG  col = 0, w;
+    wrp_wps_lead_bytes( cp, lead );
     if( cols > LINE_COLS ) cols = LINE_COLS;
     if( cols < 2 ) cols = 2;
     *n = 0;
@@ -156,7 +162,7 @@ ULONG wrp_wps_print_line( const char *text, ULONG len, ULONG cp, LONG cols, char
             *end = c == '\n' ? WRP_WPS_LINE_END : WRP_WPS_LINE_PAGE;
             return( i + 1 );
         }
-        k = character( text + i, len - i, cp, lead, &w );
+        k = wrp_wps_character( text + i, len - i, cp, lead, &w );
         /* A line wider than the page goes on in the next. */
         if( col + w > cols ) { *end = WRP_WPS_LINE_WRAPPED; return( i ); }
         if( c == '\t' ) {

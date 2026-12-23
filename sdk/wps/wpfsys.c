@@ -498,19 +498,38 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetType( WPFileSystem *somSelf, PSZ pszTypes, PFEA
     return( ok );
 }
 
+/* A character at a time: the trail byte of a double-byte one may be a
+ * backslash's or a bar's. */
+void wrp_wps_usable_name( char *name, ULONG cp )
+{
+    UCHAR lead[WRP_WPS_LEAD_BYTES];
+    ULONG i, k, n = (ULONG)strlen( name );
+    LONG  columns;
+    wrp_wps_lead_bytes( cp, lead );
+    for( i = 0; i < n; i += k ) {
+        k = wrp_wps_character( name + i, n - i, cp, lead, &columns );
+        if( k == 1 && ( (UCHAR)name[i] < ' ' || strchr( "\\/:*?\"<>|", name[i] ) ) ) name[i] = '_';
+    }
+}
+
+/* The process's codepage, which its file names are in. */
+static ULONG process_cp( void )
+{
+    ULONG cp[1] = { 0 }, got = 0;
+    /* More may be prepared than fit: the first is the current one. */
+    DosQueryCp( sizeof( cp ), cp, &got );
+    return( cp[0] );
+}
+
 /* The file renamed to the title (unusable characters as '_'), then the
  * title set (saved: .LONGNAME when it differs from the name). */
 SOM_Scope BOOL SOMLINK wpfs_wpSetTitleAndRenameFile( WPFileSystem *somSelf, PSZ pszNewTitle, ULONG fConfirmations )
 {
-    char   name[WP_MAX_TITLE];
-    size_t i, n;
+    char name[WP_MAX_TITLE];
     (void)fConfirmations;
-    if( !pszNewTitle || !*pszNewTitle || ( n = strlen( pszNewTitle ) ) >= WP_MAX_TITLE ) return( FALSE );
-    for( i = 0; i < n; i++ ) {
-        char c = pszNewTitle[i];
-        name[i] = ( c < ' ' || strchr( "\\/:*?\"<>|", c ) ) ? '_' : c;
-    }
-    name[n] = '\0';
+    if( !pszNewTitle || !*pszNewTitle || strlen( pszNewTitle ) >= WP_MAX_TITLE ) return( FALSE );
+    strcpy( name, pszNewTitle );
+    wrp_wps_usable_name( name, process_cp() );
     if( !_wpSetRealName( somSelf, name ) ) return( FALSE );
     return( WPFileSystem_parent_WPObject_wpSetTitle( somSelf, pszNewTitle ) );
 }
@@ -857,14 +876,12 @@ static BOOL free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL san
     for( n = 1; n <= MAX_NUMBERED; n++ ) {
         char        file[MAX_PATH];
         FILESTATUS3 st;
-        size_t      i;
         if( n == 1 ) {
             if( strlen( name ) >= MAX_PATH ) return( FALSE );
             strcpy( chosen, name );
         } else if( !numbered_name( name, n, dir, chosen, MAX_PATH ) ) return( FALSE );
         strcpy( file, chosen );
-        for( i = 0; sanitize && file[i]; i++ )
-            if( file[i] < ' ' || strchr( "\\/:*?\"<>|", file[i] ) ) file[i] = '_';
+        if( sanitize ) wrp_wps_usable_name( file, process_cp() );
         if( !path_in( Folder, file, path ) ) return( FALSE );
         if( !query_status( path, &st ) ) return( TRUE );
     }

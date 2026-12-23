@@ -79,7 +79,7 @@ TID       wrp_wps_this_thread( void );
 void      wrp_wps_unregister( WPObject *obj );
 /* Lock `obj` if it is still a live object (wpInitData to somDestruct,
  * any class, with a handle or not): TRUE and locked, else FALSE. For a pointer kept
- * across a call (a pop-up menu's object, a drag item), checked and locked
+ * across a call, checked and locked
  * in one critical-section step (ADR-0191 rule 8). */
 BOOL      wrp_wps_lock_if_awake( WPObject *obj );
 /* Give back a lock taken with wrp_wps_lock_if_awake, if the object is
@@ -191,8 +191,8 @@ WrpThreadFields *wrp_wps_thread_fields( void );
  * thread at a time. A bounded wait (round fifty-two): a class that itself
  * waits on another thread asking for columns held round eight's lock for
  * ever, so a thread that waited DETAILS_WAIT_MS goes on without it, and
- * so does every other until the holder is done. The lock's answer goes to
- * the unlock. wrp_wps_details_size: a class's details data, in bytes. */
+ * after a few such waits the process waits no more. The lock's answer goes
+ * to the unlock. wrp_wps_details_size: a class's details data, in bytes. */
 BOOL  wrp_wps_lock_details( void );
 void  wrp_wps_unlock_details( BOOL locked );
 ULONG wrp_wps_details_size( SOMClass *cls );
@@ -203,6 +203,13 @@ ULONG wrp_wps_details_size( SOMClass *cls );
 #define WRP_WPS_PDF_QUEUE "PDF"
 void      wrp_wps_default_printer( PRINTDEST *pd, DEVOPENSTRUC *dop );
 BOOL      wrp_wps_print_text( PPRINTDEST pd, const char *path, const char *title );
+/* Codepage `cp`'s lead-byte ranges, ended by two zeros (none for UTF-8);
+ * the bytes and columns of the character at `s` (wpprint.c); a title's
+ * characters no file name can have made '_' (wpfsys.c). */
+#define WRP_WPS_LEAD_BYTES 14
+void      wrp_wps_lead_bytes( ULONG cp, UCHAR *lead );
+ULONG     wrp_wps_character( const char *s, ULONG left, ULONG cp, const UCHAR *lead, LONG *columns );
+void      wrp_wps_usable_name( char *name, ULONG cp );
 /* The next printed line of `text` (`len` bytes, codepage `cp`), of at most
  * `cols` columns: its bytes into `line` (512 of room), their number into
  * *n, what ended it into *end; the bytes of the text it took. */

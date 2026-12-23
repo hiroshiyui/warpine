@@ -1266,6 +1266,78 @@ static void details_thread_checks( void )
            started == 2 && details_opened == 20 && details_bad == 0 );
 }
 
+/* libwps's lock over a class's question for its columns (wpsint.h). */
+BOOL wrp_wps_lock_details( void );
+void wrp_wps_unlock_details( BOOL locked );
+
+static volatile BOOL details_got;
+
+static void APIENTRY details_dying_thread( ULONG_PTR unused )
+{
+    (void)unused;
+    wrp_wps_lock_details();
+}
+
+static void APIENTRY details_asking_thread( ULONG_PTR unused )
+{
+    (void)unused;
+    details_got = wrp_wps_lock_details();
+    wrp_wps_unlock_details( details_got );
+}
+
+/* Run `f` on a thread to its end. */
+static void on_a_thread( PFNTHREAD f )
+{
+    TID t;
+    if( DosCreateThread( &t, f, 0, 0, 65536 ) == NO_ERROR ) DosWaitThread( &t, DCWW_WAIT );
+}
+
+static void details_lock_checks( void )
+{
+    ULONG from, to;
+    int   i;
+    BOOL  mine;
+    on_a_thread( details_dying_thread );
+    mine = wrp_wps_lock_details();
+    wrp_wps_unlock_details( mine );
+    on_a_thread( details_asking_thread );
+    check( "details lock: a holder that ended leaves it to the next, who gives it back", mine && details_got );
+    /* A class whose every question waits on another thread's: the waits in
+     * vain are bounded in all, not each time. */
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &from, sizeof( from ) );
+    for( i = 0; i < 12; i++ ) {
+        mine = wrp_wps_lock_details();
+        on_a_thread( details_asking_thread );
+        wrp_wps_unlock_details( mine );
+    }
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &to, sizeof( to ) );
+    check( "details lock: waited for in vain a few times, not at every question", mine && !details_got && to - from < 4500 );
+}
+
+/* A title's characters above 7 bits stay in the file's name. */
+void wrp_wps_usable_name( char *name, ULONG cp );
+
+static void usable_name_checks( void )
+{
+    char      sbcs[] = "Caf\x82: a|b\x01", dbcs[] = "\x83\x5C\x83\x7C|\\", utf8[] = "\xE3\x82\xBD?";
+    WPFolder *dir;
+    WPObject *file;
+    wrp_wps_usable_name( sbcs, 437 );
+    wrp_wps_usable_name( dbcs, 932 );
+    wrp_wps_usable_name( utf8, 1208 );
+    check( "file names: only what no name can have becomes '_', whole characters kept",
+           strcmp( sbcs, "Caf\x82_ a_b_" ) == 0 && strcmp( dbcs, "\x83\x5C\x83\x7C__" ) == 0
+           && strcmp( utf8, "\xE3\x82\xBD_" ) == 0 );
+    DosCreateDir( "WPSNAME", NULL );
+    dir = _wpclsQueryFolder( _WPObject, "WPSNAME", FALSE );
+    file = dir ? _wpclsNew( _WPDataFile, "Caf\x82", "", dir, TRUE ) : NULL;
+    check( "file names: a new file named by an accented title", file && exists( "WPSNAME\\Caf\x82" ) );
+    check( "... and one renamed to it",
+           file && _wpSetTitle( file, "\x82t\x82" ) && exists( "WPSNAME\\\x82t\x82" ) && !exists( "WPSNAME\\Caf\x82" ) );
+    if( file ) { _wpUnlockObject( file ); _wpDelete( file, 0 ); }
+    DosDeleteDir( "WPSNAME" );
+}
+
 /* wpFree waits for the locks other threads hold (ADR-0191 addendum
  * 2026-12-13): refused while another thread holds one past the wait, done
  * once it is given back; the caller's own lock does not keep it. */
@@ -5045,6 +5117,8 @@ static void settings_checks( void )
     folder_look_checks( hab );
     background_rle_checks( hab );
     desktop_wallpaper_checks();
+    usable_name_checks();
+    details_lock_checks();
     archive_checks( hab );
     foreign_drag_checks( hab );
     folder_menu_checks( hab );

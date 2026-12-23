@@ -994,8 +994,8 @@ SOM_Scope HOBJECT SOMLINK wpobj_wpQueryHandle( WPObject *somSelf )
 
 /* ---- Every live object of the process ----
  * Each object from its wpInitData to the start of its somDestruct, in a
- * critical section: a pointer kept across a call (a pop-up menu's object,
- * a drag item) is checked against it (wrp_wps_lock_if_awake). The awake
+ * critical section: a pointer, a serial or a drag item's record kept across
+ * a call is checked against it (wrp_wps_lock_if_awake). The awake
  * lists hold only objects with a handle or a file, so a transient object,
  * or an abstract one not saved yet, was refused (code review 2026-12-12). */
 
@@ -2026,7 +2026,7 @@ BOOL wrp_wps_drag_is_foreign( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
 }
 
 /* The object a dragged item stands for: a <DRM_OBJECT,DRF_OBJECT> item
- * whose drag started in this process (its ulItemID is an object here), or
+ * whose drag started in this process (its ulItemID an object's drag record here), or
  * from another process an abstract object's, by the handle it names
  * (round eight S8), or a <DRM_OS2FILE,...> item from anywhere (the file
  * system object of its container and source names); awakened: *awoken
@@ -2687,14 +2687,18 @@ WrpThreadFields *wrp_wps_thread_fields( void )
     return( (WrpThreadFields *)*fields_slot );
 }
 
-/* The longest wait for another thread's question (Warpine's own). */
-#define DETAILS_WAIT_MS 500
+/* The longest wait for another thread's question, and how many such waits
+ * in vain a process makes: a class that always waits on another thread
+ * asking too is asked for every record's data (Warpine's own). */
+#define DETAILS_WAIT_MS  500
+#define DETAILS_WAITS    4
 
 static HMTX          details_mutex;
-static volatile BOOL details_overdue;   /* its holder was given up on */
+static volatile LONG details_waits;   /* waits in vain so far */
 
 BOOL wrp_wps_lock_details( void )
 {
+    APIRET rc;
     if( !details_mutex ) {
         HMTX made = NULLHANDLE;
         if( DosCreateMutexSem( NULL, &made, 0, FALSE ) != NO_ERROR ) return( FALSE );
@@ -2703,16 +2707,18 @@ BOOL wrp_wps_lock_details( void )
         DosExitCritSec();
         if( made ) DosCloseMutexSem( made );
     }
-    if( DosRequestMutexSem( details_mutex, details_overdue ? SEM_IMMEDIATE_RETURN : DETAILS_WAIT_MS ) == NO_ERROR ) return( TRUE );
-    details_overdue = TRUE;
+    rc = DosRequestMutexSem( details_mutex, details_waits < DETAILS_WAITS ? DETAILS_WAIT_MS : SEM_IMMEDIATE_RETURN );
+    /* A holder that ended while it asked leaves the mutex to this thread. */
+    if( rc == NO_ERROR || rc == ERROR_SEM_OWNER_DIED ) return( TRUE );
+    DosEnterCritSec();
+    if( details_waits < DETAILS_WAITS ) details_waits++;
+    DosExitCritSec();
     return( FALSE );
 }
 
 void wrp_wps_unlock_details( BOOL locked )
 {
-    if( !locked ) return;
-    details_overdue = FALSE;
-    DosReleaseMutexSem( details_mutex );
+    if( locked ) DosReleaseMutexSem( details_mutex );
 }
 
 ULONG wrp_wps_details_size( SOMClass *cls )
