@@ -5325,6 +5325,70 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     assert!(shell_end.is_some(), "the shell did not end with the session's desktop: {rest:?}");
 }
 
+/// The Workplace Shell killed while programs call it (ADR-0223), at both
+/// widths: a request it has taken from its pipe and a call over the bus end
+/// with an error at once, and a call waiting for its turn at the pipe starts
+/// a new Shell, which carries it out. Then the bus's broker is killed: the
+/// same Shell goes back on a new one.
+#[test]
+fn a_killed_shell_gives_errors_and_starts_again() {
+    use std::io::{BufRead, Write};
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    std::thread::scope(|s| for we in [false, true] { s.spawn(move || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, _) = install_the_shell_at(dir.path(), we);
+        let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/wps_shell_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let mut child = Command::new("timeout").arg("100").arg(warpine()).arg(dir.path().join("wps_shell_test.exe")).arg("dies")
+            .env("WARPINE_HEADLESS", "1").env("WARPINE_DESKTOP", "local")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_BUS_LAUNCHER")
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().expect("run warpine");
+        let mut told = child.stdin.take().unwrap();
+        // The one process running WPSHELL.EXE.
+        let shell = || {
+            let of = session_processes(&home, None).into_iter().filter(|p| std::fs::read_to_string(format!("/proc/{p}/cmdline"))
+                .is_ok_and(|c| c.contains("WPSHELL.EXE"))).collect::<Vec<_>>();
+            assert_eq!(of.len(), 1, "one Shell: {of:?}");
+            of[0]
+        };
+        let (mut text, mut second) = (String::new(), 0);
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            match line.as_str() {
+                "wps_shell_test: stop the shell" => {
+                    // SAFETY: a signal to a process of this test's session.
+                    assert_eq!(unsafe { libc::kill(shell(), libc::SIGSTOP) }, 0);
+                    told.write_all(b"done\r\n").unwrap();
+                }
+                "wps_shell_test: kill the shell in three calls" => {
+                    // The calls are made right after the line.
+                    std::thread::sleep(Duration::from_secs(1));
+                    // SAFETY: as above.
+                    assert_eq!(unsafe { libc::kill(shell(), libc::SIGKILL) }, 0);
+                }
+                "wps_shell_test: kill the bus" => {
+                    second = shell();
+                    kill_session_process(&home, "--bus-server");
+                    told.write_all(b"done\r\n").unwrap();
+                }
+                _ => {}
+            }
+            text += &line;
+            text.push('\n');
+        }
+        let status = child.wait().expect("wps_shell_test");
+        let last = session_processes(&home, None).contains(&second);
+        end_session(&home);
+        assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 9/9"), "we {we}:\n{text}");
+        assert!(status.success() && last, "we {we}: the same Shell to the end: {last}\n{text}");
+    }); });
+}
+
 /// The Workplace Shell's desktop with nobody at it keeps to the budgets of
 /// a waiting process (ADR-0222), as do the session's services.
 #[test]

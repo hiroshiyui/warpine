@@ -91,6 +91,8 @@
 #define SHELL_CLASS     "WrpWorkplaceShell"
 #define NOTE_CLASS      "WrpNotification"
 #define NOTE_TIMER      1
+/* The hidden window's: the next try to go back on the bus. */
+#define BUS_TIMER       2
 #define NOTE_SHOWN_MS   8000
 #define NOTE_MAX        8          /* notifications shown at once */
 #define NOTE_CX         320
@@ -1622,15 +1624,74 @@ static void note_event( ULONG id, USHORT kind, USHORT value )
     fflush( stdout );
 }
 
+/* When the shell went on the bus, and how long it waits (ms) before it goes
+ * back on one that does not last (ADR-0223). */
+#define BUS_SHORT_LINK 10000
+#define BUS_FIRST_WAIT 1000
+#define BUS_MAX_WAIT   60000
+static ULONG bus_joined;
+static ULONG bus_wait;
+
+static ULONG ms_count( void )
+{
+    ULONG ms;
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &ms, sizeof( ms ) );
+    return( ms );
+}
+
+/* On the bus and owning the shell's names there; NULL, or why not. */
+static const char *take_names( void )
+{
+    if( WrpBusOpen( &bus ) ) return( "no bus" );
+    if( WrpBusRequestName( bus, "org.warpine.Shell" ) || WrpBusRequestName( bus, "org.warpine.Notifications" ) )
+        return( "its names taken" );
+    WrpBusSetWindow( bus, hwnd_shell );
+    bus_joined = ms_count();
+    return( NULL );
+}
+
+/* The next try later: after a second, then twice as long each time. */
+static void rejoin_later( void )
+{
+    bus_wait = bus_wait == 0 ? BUS_FIRST_WAIT : bus_wait * 2 > BUS_MAX_WAIT ? BUS_MAX_WAIT : bus_wait * 2;
+    WinStartTimer( WinQueryAnchorBlock( hwnd_shell ), hwnd_shell, BUS_TIMER, bus_wait );
+}
+
+static void rejoin( void )
+{
+    const char *why = take_names();
+    printf( "wpshell: back on the bus: %s\n", why ? why : "yes" );
+    fflush( stdout );
+    /* What came before the window was named is served with it. */
+    if( why ) rejoin_later(); else WinPostMsg( hwnd_shell, WM_WRPBUS, 0, 0 );
+}
+
+/* The bus is gone (its broker died): back on a new one, at once unless two
+ * in a row did not last. */
+static void bus_lost( void )
+{
+    static ULONG lost;     /* bus_joined of the link found lost */
+    static BOOL  was_short;
+    BOOL         again;
+    if( lost == bus_joined ) return;
+    lost = bus_joined;
+    again = was_short;
+    was_short = ms_count() - bus_joined < BUS_SHORT_LINK;
+    if( was_short && again ) { rejoin_later(); return; }
+    if( !was_short ) bus_wait = 0;
+    rejoin();
+}
+
 /* Every call and signal waiting on the bus, carried out. */
 static void serve_bus( void )
 {
+    APIRET    rc;
     WRPBUSMSG m;
     any       args;
     /* A call may be carried out inside another's (ChooseFile's dialog
      * dispatches messages): the outer one is the call again after it. */
     const WRPBUSMSG *outer = bus_msg;
-    while( WrpBusReceive( bus, &m, &args, 0 ) == NO_ERROR ) {
+    while( ( rc = WrpBusReceive( bus, &m, &args, 0 ) ) == NO_ERROR ) {
         bus_msg = &m;
         if( !org_warpine_Shell_BusDispatch( bus, &m, &args, shell_service )
             && !org_warpine_Notifications_BusDispatch( bus, &m, &args, note_service ) ) {
@@ -1639,18 +1700,18 @@ static void serve_bus( void )
         }
         bus_msg = outer;
     }
+    if( rc == ERROR_BROKEN_PIPE ) bus_lost();
 }
 
 /* On the bus as org.warpine.Shell and org.warpine.Notifications. */
 static const char *join_bus( void )
 {
-    if( WrpBusOpen( &bus ) ) return( "no bus" );
+    const char *why;
     shell_service = org_warpine_ShellNew();
     note_service = org_warpine_NotificationsNew();
     if( !shell_service || !note_service ) return( "no services" );
-    if( WrpBusRequestName( bus, "org.warpine.Shell" ) || WrpBusRequestName( bus, "org.warpine.Notifications" ) )
-        return( "its names taken" );
-    WrpBusSetWindow( bus, hwnd_shell );
+    why = take_names();
+    if( why ) { rejoin_later(); return( why ); }
     serve_bus();
     return( "on the bus" );
 }
@@ -1664,6 +1725,12 @@ static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     if( msg == WM_WRPBUS ) {
         /* Only reads what the bus holds: a posted one does nothing else. */
         serve_bus();
+        return( 0 );
+    }
+    if( msg == WM_TIMER && SHORT1FROMMP( mp1 ) == BUS_TIMER ) {
+        /* One another program posts only tries earlier, on a lost bus. */
+        WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, BUS_TIMER );
+        if( bus_wait ) rejoin();
         return( 0 );
     }
     if( msg == WM_WRPHOSTNOTE ) {

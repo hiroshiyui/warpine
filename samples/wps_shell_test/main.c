@@ -381,6 +381,96 @@ static void action_checks( HBUS bus )
            org_warpine_Notifications_BusCall_NotifyEx( bus, NOTE_NAME, NOTE_PATH, 0, "Bad", "x", seq, &bad_key ) == NO_ERROR && bad_key == 0 );
 }
 
+/* "dies" (ADR-0223): the test stops the shell, then kills it while a call
+ * through its pipe and one over the bus wait for it; later it kills the
+ * bus's broker. It is told by lines of output, and answers with a line. */
+static volatile ULONG over_bus_rc, over_bus_ms, taken_rc, taken_ms;
+static HPIPE          taken_pipe;
+static char           over_bus_error[64];
+static HBUS           dying_bus;
+
+static VOID APIENTRY call_over_bus( ULONG_PTR unused )
+{
+    any    args, result;
+    ULONG  t = ms_now();
+    APIRET rc;
+    org_warpine_Shell_OpenObject_BusArgs in;
+    (void)unused;
+    in.id = "<WRP_NO_SUCH_OBJECT>";
+    args._type = org_warpine_Shell_OpenObject_BusArgsTC();
+    args._value = &in;
+    rc = WrpBusCall( dying_bus, SHELL_NAME, SHELL_PATH, org_warpine_Shell_BUS_INTERFACE, "OpenObject", &args, &result, 60000,
+                     over_bus_error, sizeof( over_bus_error ) );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    over_bus_rc = rc;
+    over_bus_ms = ms_now() - t;
+}
+
+/* A request on the pipe the shell has taken already, as WinOpenObject's is
+ * once the shell carries it out. */
+static VOID APIENTRY call_taken( ULONG_PTR unused )
+{
+    static const unsigned char msg[20] = { 99 };
+    ULONG answer, got, t = ms_now();
+    (void)unused;
+    taken_rc = DosTransactNPipe( taken_pipe, (PVOID)msg, sizeof( msg ), &answer, sizeof( answer ), &got );
+    if( taken_rc == NO_ERROR && got == 0 ) taken_rc = ERROR_BROKEN_PIPE;   /* its end, read as no data */
+    taken_ms = ms_now() - t;
+}
+
+static void ask_test( const char *what )
+{
+    char line[16];
+    printf( "wps_shell_test: %s\n", what );
+    fflush( stdout );
+    if( !fgets( line, sizeof( line ), stdin ) ) check( "the test answers", 0 );
+}
+
+static int dies( void )
+{
+    HOBJECT h;
+    TID     tid, tid2;
+    ULONG   t, action;
+    BOOL    opened;
+    boolean ok = TRUE;
+    h = WinCreateObject( "WPProgram", "Kept", "EXENAME=C:\\KEPT.EXE;OBJECTID=<WRP_KEPT_PROGRAM>", "<WP_DESKTOP>", CO_REPLACEIFEXISTS );
+    check( "dies: WinOpenObject starts the shell", h && WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
+    check( "dies: the shell answers over the bus", WrpBusOpen( &dying_bus ) == NO_ERROR
+           && org_warpine_Shell_BusCall_OpenObject( dying_bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &ok ) == NO_ERROR && !ok );
+    check( "dies: its pipe opens", DosOpen( "\\PIPE\\WARPINE\\WPS", &taken_pipe, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS,
+                                           OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR
+           && DosSetNPHState( taken_pipe, NP_WAIT | NP_READMODE_MESSAGE ) == NO_ERROR );
+    ask_test( "stop the shell" );
+    DosCreateThread( &tid, call_over_bus, 0, 0, 65536 );
+    DosCreateThread( &tid2, call_taken, 0, 0, 65536 );
+    printf( "wps_shell_test: kill the shell in three calls\n" );
+    fflush( stdout );
+    t = ms_now();
+    opened = WinOpenObject( h, OPEN_SETTINGS, FALSE );
+    t = ms_now() - t;
+    check( "dies: a call waiting for its turn starts the shell again", opened && t > 500 );
+    if( !opened || t <= 500 ) printf( "wps_shell_test: %lu after %lu ms\n", (ULONG)opened, t );
+    DosWaitThread( &tid, DCWW_WAIT );
+    DosWaitThread( &tid2, DCWW_WAIT );
+    check( "dies: one the shell had taken ends with an error", taken_rc != NO_ERROR && taken_ms < 4000 );
+    if( taken_rc == NO_ERROR || taken_ms >= 4000 ) printf( "wps_shell_test: %lu after %lu ms\n", taken_rc, taken_ms );
+    DosClose( taken_pipe );
+    check( "dies: a call over the bus ends with an error, NoReply", over_bus_rc == ERROR_GEN_FAILURE
+           && strcmp( over_bus_error, "org.warpine.Error.NoReply" ) == 0 && over_bus_ms < 4000 );
+    if( over_bus_rc != ERROR_GEN_FAILURE ) printf( "wps_shell_test: %lu %s after %lu ms\n", over_bus_rc, over_bus_error, over_bus_ms );
+    ok = TRUE;
+    check( "dies: the new shell answers over the bus",
+           org_warpine_Shell_BusCall_OpenObject( dying_bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &ok ) == NO_ERROR && !ok );
+    ask_test( "kill the bus" );
+    check( "dies: the bus is gone", WrpBusRequestName( dying_bus, "org.example.any" ) == ERROR_BROKEN_PIPE );
+    ok = TRUE;
+    check( "dies: the shell answers on a new one", WrpBusOpen( &dying_bus ) == NO_ERROR
+           && org_warpine_Shell_BusCall_OpenObject( dying_bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &ok ) == NO_ERROR && !ok );
+    WrpBusClose( dying_bus );
+    printf( "wps_shell_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 static int bus_checks( int package )
 {
     HBUS    bus;
@@ -745,6 +835,7 @@ int main( int argc, char **argv )
         }
         return( heard ? 1 : 0 );
     }
+    if( argc > 1 && strcmp( argv[1], "dies" ) == 0 ) return( dies() );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );
     if( argc > 1 && strcmp( argv[1], "noserve" ) == 0 ) {
         ULONG t;

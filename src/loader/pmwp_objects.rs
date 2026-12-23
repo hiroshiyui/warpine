@@ -75,6 +75,9 @@ pub const SHELL_FOLDER: &str = "C:\\WARPINE\\SHELL";
 /// (TODO(unverified): Warpine's bound; starting a PM program and making the
 /// recorded objects takes longer than answering one request).
 const SHELL_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long the end of a shell that stopped serving its pipe may take to be
+/// seen (TODO(unverified): Warpine's bound).
+const SHELL_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// The shell this process started last, if any; held while a start is
 /// made, so one start at a time in a process (a second thread asking waits).
 static SHELL_STARTED: std::sync::Mutex<Option<StartedShell>> = std::sync::Mutex::new(None);
@@ -85,9 +88,8 @@ struct StartedShell {
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Until when it may take to serve its pipe.
     deadline: std::time::Instant,
-    /// The pipe's socket before it started (one a shell that ended left
-    /// behind), by device and inode.
-    left_behind: Option<(u64, u64)>,
+    /// Whether it has answered a call.
+    served: bool,
 }
 
 /// What a call needing a shell does when none serves.
@@ -960,31 +962,39 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// then [`SHELL_PROGRAM`] starts — unless the one this process started
     /// before still runs: then no other starts, and the call waits for that
     /// one until its deadline, so a shell that never serves is not started
-    /// again and again — and once it serves its pipe (a new socket, not one
-    /// a shell that ended left behind) `call` is made. `None` when the shell
+    /// again and again — and `call` is tried until it serves its pipe (at a
+    /// socket a shell that ended left behind, nobody answers: ADR-0223, it
+    /// was told apart by its inode, which the new one may get again). `None`
+    /// when the shell
     /// is not installed, does not start, or does not serve within
     /// [`SHELL_START_TIMEOUT`] of its start.
     fn with_started_shell(&self, call: impl Fn() -> Option<u32>) -> Option<u32> {
-        use std::os::unix::fs::MetadataExt;
         let mut started = SHELL_STARTED.lock_or_recover();
         if let Some(r) = call() { return Some(r); }
-        let path = self.shared.npipes.lock_or_recover().socket_path(WPS_PIPE).ok()?;
-        let socket = || std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
-        let alive = started.as_ref().map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst));
-        if shell_start(alive) == ShellStart::Start {
-            let left_behind = socket();
-            let alive = (self.start)(SHELL_PROGRAM)?;
-            *started = Some(StartedShell { alive, deadline: std::time::Instant::now() + SHELL_START_TIMEOUT, left_behind });
+        let alive = |s: &Option<StartedShell>| s.as_ref().map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst));
+        // One that served its pipe and no longer does is ending, though its
+        // reaper may not have said so yet (ADR-0223): not to be waited for.
+        let reaped = std::time::Instant::now() + SHELL_REAP_TIMEOUT;
+        while started.as_ref().is_some_and(|s| s.served) && alive(&started) == Some(true)
+            && std::time::Instant::now() < reaped && !self.stopping() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let (deadline, left_behind) = started.as_ref().map(|s| (s.deadline, s.left_behind))?;
-        while socket().is_none() || socket() == left_behind {
-            if std::time::Instant::now() >= deadline || self.stopping() {
+        if shell_start(alive(&started)) == ShellStart::Start {
+            let alive = (self.start)(SHELL_PROGRAM)?;
+            *started = Some(StartedShell { alive, deadline: std::time::Instant::now() + SHELL_START_TIMEOUT, served: false });
+        }
+        let started = started.as_mut()?;
+        loop {
+            if let Some(r) = call() {
+                started.served = true;
+                return Some(r);
+            }
+            if std::time::Instant::now() >= started.deadline || self.stopping() {
                 log::warn!("the Workplace Shell did not serve {WPS_PIPE} in time");
                 return None;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        call()
     }
 
     /// A new object of the class, made when a process first asks for it

@@ -115,11 +115,13 @@ impl Starts {
 
 /// When to go back on the bus after it was lost (ADR-0223): at once, but
 /// after [`FIRST_BACKOFF`], doubled up to [`MAX_BACKOFF`], when it could not
-/// be opened or was lost again within [`SHORT_LINK`], so a broker that cannot
-/// live is not started in a loop.
+/// be opened or was lost within [`SHORT_LINK`] twice in a row, so a broker
+/// that cannot live is not started in a loop.
 #[derive(Debug, Default)]
 pub struct Rejoin {
     joined: Option<Instant>,
+    /// The link before the last was a short one.
+    short: bool,
     backoff: Option<Duration>,
     next: Option<Instant>,
 }
@@ -131,7 +133,9 @@ impl Rejoin {
     /// Off the bus at `now`: whether to try now.
     pub fn due(&mut self, now: Instant) -> bool {
         if let Some(joined) = self.joined.take() {
-            if now.duration_since(joined) >= SHORT_LINK { self.backoff = None; } else { self.wait(now); }
+            let short = now.duration_since(joined) < SHORT_LINK;
+            if !short { self.backoff = None; } else if self.short { self.wait(now); }
+            self.short = short;
         }
         self.next.is_none_or(|t| t <= now)
     }
@@ -182,8 +186,10 @@ mod tests {
         assert!(r.due(t), "never on it");
         r.joined(t);
         assert!(r.due(t + SHORT_LINK), "lost after a while: at once");
+        r.joined(t + s(19));
+        assert!(r.due(t + s(20)), "lost soon, once");
         r.joined(t + s(20));
-        assert!(!r.due(t + s(21)), "lost again soon");
+        assert!(!r.due(t + s(21)), "and again");
         assert!(r.due(t + s(22)));
         // It cannot be opened: 2 s, 4 s, ... and never more than a minute.
         r.wait(t + s(22));
