@@ -89,7 +89,9 @@ It is one more choice in the list of input methods, *the host's*, offered only w
 Warpine ships engines as packages, each a decision on its own source: written for Warpine, or a library ported to WE whose licence passes ADR-0175, with a dictionary whose licence does too, all pinned.
 
 - **A test engine** first, converting fixed strings, for the tests.
-- **Hangul** next: composing it is an algorithm over the Unicode standard's jamo, with no dictionary, so it proves the whole path with a real language.
+- **A code lookup engine** next (內碼輸入, as the Chinese systems of the 1990s had): the user types a character's code in hexadecimal and gets the character. It has two modes, the Unicode code point (`4E2D`) and the UTF-8 bytes (`E4B8AD`), both giving 中.
+  - The digits typed are the composition, the character they name is the candidate, and a key commits it. Digits that name no character (a surrogate, a code past `10FFFF`, a broken UTF-8 sequence) give no candidate and commit nothing.
+  - It needs no dictionary and serves every script, so it proves the whole path and stays useful beside any later engine: it types what the others do not have.
 - **Those with a dictionary** then, one by one: Chinese by Bopomofo and by Pinyin, Japanese by kana-to-kanji conversion. The order is the maintainer's.
 - **Compose and dead keys** for Latin scripts come from the keyboard tables and need no engine.
 
@@ -99,7 +101,7 @@ Each is usable and tested on its own; each gets its addendum.
 
 1. **The service and its protocol**, the test engine, keys and commits through it, PM windows; what happens when an engine or the service hangs or dies.
 2. **The candidate list and the mode indicator**; VIO windows; the input types; the bridge as a choice.
-3. **The engine interface in the SDK** (Rust, then C), the manifest's declaration, the engine sandbox; the Hangul engine as the first package.
+3. **The engine interface in the SDK** (Rust, then C), the manifest's declaration, the engine sandbox; the code lookup engine as the first package.
 4. **The calls for programs** and the text context.
 5. **System Setup's page:** engines, their order, the key that switches them.
 6. **The first dictionary engine**, with the user's own dictionary.
@@ -121,3 +123,9 @@ Each is usable and tested on its own; each gets its addendum.
 - **New to maintain:** a service with its seccomp role, a protocol (fuzzed, as an engine is not trusted), a permission kind in the manifest, dictionaries.
 - **Warpine's own (unverified):** the service, the protocol, the calls and their message, the input types, the panel (`doc/unverified.md`).
 - **Tests:** the test engine drives every stage from GUI scripts with golden pictures; an engine that hangs, one that dies, one that answers nonsense; a password field's keys never reaching an engine; an engine refused the network and other programs' files.
+
+## Addendum (2026-12-23): a code lookup engine instead of Hangul
+
+The maintainer chose a code lookup engine as the first real engine, in the place this record had given to Hangul; decision 8 and stage 3 above say so now. No Hangul engine is planned.
+
+What it proves less of: its candidate list never holds more than one character, and it converts no running text. The test engine covers a long candidate list and a composition of several segments until the first dictionary engine (stage 6).

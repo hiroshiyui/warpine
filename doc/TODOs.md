@@ -182,7 +182,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 **Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; today the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge)
 - [ ] **Stage 1:** the input service and its protocol, a test engine, keys and commits in PM windows; an engine or the service that hangs or dies; the latency budget.
 - [ ] **Stage 2:** the candidate list and the mode indicator, drawn by the desktop and placed on the right monitor; VIO windows; input types (the input method on in text controls, off for passwords and programs reading raw keys); the host's input method as a choice.
-- [ ] **Stage 3:** the engine interface in the SDK (Rust, then C), engines as packages in their own sandbox, a Hangul engine as the first.
+- [ ] **Stage 3:** the engine interface in the SDK (Rust, then C), engines as packages in their own sandbox, a code lookup engine (內碼輸入: a character by its Unicode code point or UTF-8 bytes in hexadecimal) as the first.
 - [ ] **Stage 4:** calls for programs in `WARPINE.DLL` (query, switch, input type, change message) and the text context; public documentation of the DBCS editions' calls is followed if it is found.
 - [ ] **Stage 5:** System Setup's page for engines.
 - [ ] **Stage 6:** engines with a dictionary (Bopomofo, Pinyin, Japanese; sources and licences decided one by one, ADR-0175).
