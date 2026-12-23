@@ -1,6 +1,6 @@
 # ADR-0216: Window effects
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Accepted (2026-12-23); stage 1 built 2026-12-23 (addendum)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
@@ -89,3 +89,25 @@ As with the shadows, four compositor paths must agree: the in-process software a
 
   The existing golden pictures stay unchanged, since tests run with effects off.
 - **Warpine's own (unverified):** every duration, the easing and the 90 % scale; the bilinear filter and the one-level tolerance; the fade-out keeping of a destroyed window; `WrpSetTaskbarButtonRect`; the switches' order (`doc/unverified.md`).
+
+## Addendum 2026-12-23: stage 1, opening and closing in the in-process software compositor (round fifty-three b)
+
+**Built:** `src/gui/effects.rs` (a window's pose at a time, the clock, the filter), `src/gui/sdl_renderer/window_effects.rs` (which windows of a composite are in an effect), the drawing in the software compositor at every scale, and the off switch.
+
+**No other path has effects yet.** On a real display PM programs share the desktop server's desktop, so users see none before stage 2; the layered compositor draws windows as before.
+
+**What building it changed or settled:**
+
+- **Decision 1:** the module has the kinds that are drawn, open and close; the others come with their stages. The drawn rectangle is in whole pels, the same number off opposite edges, so the centre stands still and the shadow fits it.
+- **Decision 3:** the picture of a closed window is made at the first composite without it, and its surface is let go then, not kept until the effect ends. A hidden window fades out as a destroyed one does, and in again when it is shown.
+- A closed window's picture lies right above the nearest frame that was beneath it, wherever that frame goes. At most 16 are kept; any more just go.
+- An effect cut short goes on from where it is: a window closed while it opens, or shown again while it closes, does not jump.
+- **Shown at once, without an effect:** the desktop, the Task Bar, a minimized frame, a frame with an open menu, one whose client area is not all painted, and one wider or higher than two desktops.
+- **Decision 7:** the setting is a row of ADR-0225's table: `desktop.animations`, `--animations`, `WARPINE_ANIMATIONS`. As the third of [the twelve factors](https://12factor.net/config) asks, the code reads the variable alone, which the option and the file fill. It is one of the session's settings, since the desktop server will hold it from stage 2 on.
+- **The script's clock:** in a GUI script with an `effects MS` line the effects' clock stands still from the start but for those lines. The desktop server takes the line and does nothing with it yet.
+
+**Still open:** stages 2 to 4. A window restored from minimized is not animated, nor is one that changes its size.
+
+**Warpine's own (unverified):** the bounds above (16 pictures, two desktops), and where a closed window's picture lies.
+
+Tests: `gui::effects`, `window_effects`, `settings::start::the_effects_are_switched_by_the_variable_then_the_file` (unit); `gui_an_opening_window_zooms_and_fades_in`, `gui_a_closed_dialog_fades_out` (a middle frame of each as a golden picture; the ends pel for pel a run without effects, the closing at scale 2 too).
