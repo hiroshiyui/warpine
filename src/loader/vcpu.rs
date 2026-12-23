@@ -1558,11 +1558,9 @@ impl super::Loader {
                                     // Owner drawing the call queued runs before
                                     // its result reaches the program
                                     // (pm_owner.rs, ADR-0188).
-                                    if let Some(hmq) = self.begin_owner_chain_for_thread(vcpu_id) {
+                                    if let Some(mut chain) = self.owner_chain_for_thread(vcpu_id, 0) {
                                         let regs = vcpu.get_regs().unwrap();
-                                        let chain = Box::new(super::pm_owner::OwnerChain {
-                                            hmq, then: super::pm_owner::OwnerThen::Return(regs.rax as u32),
-                                        });
+                                        chain.then = super::pm_owner::OwnerThen::Return(regs.rax as u32);
                                         continue_owner_draw(&mut *vcpu, self, callback_stack, chain, regs.rip, regs.rsp);
                                     }
                                     continue;
@@ -1645,10 +1643,7 @@ impl super::Loader {
                                 vcpu.set_regs(&regs).unwrap();
                                 // Owner drawing queued by the call runs before
                                 // its result reaches the caller (pm_owner.rs).
-                                if let Some(hmq) = self.begin_owner_chain_for_thread(vcpu_id) {
-                                    let chain = Box::new(super::pm_owner::OwnerChain {
-                                        hmq, then: super::pm_owner::OwnerThen::Return(res),
-                                    });
+                                if let Some(chain) = self.owner_chain_for_thread(vcpu_id, res) {
                                     continue_owner_draw(&mut *vcpu, self, callback_stack,
                                                         chain, regs.rip, regs.rsp);
                                 }
@@ -2449,6 +2444,7 @@ fn setup_dlg_dispatch(
         // the dialog as DID_CANCEL; the thread then ends at its next pass.
         let killed = owner.is_some_and(|v| loader.shared.threads.table.lock_or_recover().is_killed(tid_of_vcpu(v)));
         if ended || killed || loader.shutting_down() {
+            if let Some(v) = owner { loader.shared.window_mgr.lock_or_recover().message_input.ask_again(v); }
             return finish(vcpu, callback_stack);
         }
         // A signal for thread 1, or a request to end the process, is taken
@@ -2493,6 +2489,7 @@ fn setup_dlg_dispatch(
         }
 
         if let Some(msg) = msg_opt {
+            if let Some(v) = owner { loader.shared.window_mgr.lock_or_recover().message_input.ask_again(v); }
             // WM_QUIT terminates the dialog loop with DID_CANCEL.
             if msg.msg == WM_QUIT {
                 return finish(vcpu, callback_stack);
@@ -2610,6 +2607,8 @@ fn dispatch_dlg_message(
             if let Some(v) = owner { super::interrupt::begin_call(tid_of_vcpu(v), false); }
             let result = loader.with_builtin_message(msg.hwnd, msg.msg, w1, w2, |mp1, mp2| loader.dispatch_builtin_control(msg.hwnd, msg.msg, mp1, mp2))
                 .unwrap_or_else(|| loader.dispatch_builtin_control(msg.hwnd, msg.msg, msg.mp1, msg.mp2));
+            // The WM_SETFOCUS its focus changes owe, sent as at a call's end.
+            let result = match owner { Some(v) => loader.send_deferred_focus(v, result), None => result };
             super::interrupt::end_call();
             // A posted message's result goes nowhere.
             super::we_exec::drop_whole_result();
@@ -2665,10 +2664,8 @@ fn modal_owner_calls(
     saved_rsp: u64,
 ) -> bool {
     use super::mutex_ext::MutexExt;
-    if !loader.shared.window_mgr.lock_or_recover().begin_owner_chain(hmq) { return false; }
-    let chain = Box::new(super::pm_owner::OwnerChain {
-        hmq, then: super::pm_owner::OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq },
-    });
+    let then = super::pm_owner::OwnerThen::DlgLoop { dlg_proc, hwnd_dlg, hmq };
+    let Some(chain) = loader.shared.window_mgr.lock_or_recover().owner_chain(hmq, then) else { return false };
     continue_owner_draw(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
     true
 }
@@ -2780,9 +2777,9 @@ fn continue_owner_draw(
 ) {
     use super::pm_owner::{OwnerCallKind, OwnerSetup, OwnerThen, MAX_OWNER_BLOCK_BYTES, OWNER_BLOCK_BYTES};
     loop {
-        let next = loader.shared.window_mgr.lock_or_recover().next_owner_call(chain.hmq);
+        let next = loader.shared.window_mgr.lock_or_recover().next_call_of(&chain);
         let Some(call) = next else {
-            loader.shared.window_mgr.lock_or_recover().end_owner_chain(chain.hmq);
+            loader.shared.window_mgr.lock_or_recover().owner_chain_ended(&chain);
             match chain.then {
                 OwnerThen::Return(result) => {
                     let mut regs = vcpu.get_regs().unwrap();
@@ -3634,7 +3631,7 @@ pub(super) mod tests {
         let mut vcpu = MockVcpu::new();
         let saved_rsp: u64 = 0x8_0000;
         let mut stack = Vec::new();
-        let chain = Box::new(OwnerChain { hmq, then: OwnerThen::Return(77) });
+        let chain = Box::new(OwnerChain { hmq, then: OwnerThen::Return(77), items_only: false });
         continue_owner_draw(&mut vcpu, &loader, &mut stack, chain, 0x4000, saved_rsp);
         for &button in &buttons {
             let regs = vcpu.get_regs().unwrap();

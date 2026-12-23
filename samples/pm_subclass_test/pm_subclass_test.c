@@ -216,8 +216,11 @@ static void params_text( MPARAM mp1, char *got, int n )
     got[len] = '\0';
 }
 
+static int n_sfield_lost;
+
 static MRESULT EXPENTRY SpinFieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_SETFOCUS && !SHORT1FROMMP( mp2 ) ) n_sfield_lost++;
     if( msg == WM_SETWINDOWPARAMS ) {
         n_sfield_set++;
         params_text( mp1, sfield_got, sizeof( sfield_got ) );
@@ -376,6 +379,7 @@ static MRESULT EXPENTRY OkProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
  * loop gives them to the built-in controls, no call of the program's. */
 static HWND loop_ra, loop_rb, loop_sfield, loop_cfield;
 
+
 static MRESULT EXPENTRY LoopProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_INITDLG ) {
@@ -400,11 +404,17 @@ static MRESULT EXPENTRY LoopProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         WinPostMsg( spin, SPBM_SPINUP, MPFROMLONG( 1 ), 0 );
         WinPostMsg( spin, SPBM_SPINUP, MPFROMLONG( 1 ), 0 );
         WinPostMsg( combo, LM_SELECTITEM, MPFROMSHORT( 1 ), MPFROMSHORT( TRUE ) );
+        WinSetFocus( HWND_DESKTOP, loop_sfield );
+        n_sfield_lost = 0;
+        WinPostMsg( loop_ra, WM_BUTTON1DOWN, MPFROM2SHORT( 5, 5 ), 0 );
         WinPostMsg( hwnd, WM_USER, 0, 0 );
-        return 0;
+        WinPostMsg( loop_ra, WM_BUTTON1UP, MPFROM2SHORT( 5, 5 ), 0 );
+        return (MRESULT)TRUE;
     }
     if( msg == WM_USER ) {
         char buf[16];
+        int  lost = n_sfield_lost;   /* before any PM call */
+        check( "in a modal dialog's loop: a click takes the focus, and the loser is told at once", lost, 1 );
         check( "in a modal dialog's loop: a click on radio A clears B through its subclass",
                n_radio_setcheck == 1 && last_radio_check == 0, TRUE );
         check( "... and it is cleared", (LONG)WinSendMsg( loop_rb, BM_QUERYCHECK, 0, 0 ), 0 );

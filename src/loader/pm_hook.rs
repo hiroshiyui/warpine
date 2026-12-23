@@ -835,6 +835,12 @@ impl Loader {
         // A modal loop's: on with the loop, whatever the chain answers (a
         // posted message's result goes nowhere).
         if let Some(ModalRef { dlg_proc, hwnd_dlg, hmq }) = chain.modal {
+            // The call to be made again has no caller here: a frame's
+            // tracking it would have gone on with ends.
+            if matches!(end, ChainEnd::Rerun(_)) {
+                let track = self.shared.window_mgr.lock_or_recover().tracks.get(&chain.tid).copied();
+                if let Some(s) = track { self.finish_track(chain.tid, &s); }
+            }
             match &mut end {
                 ChainEnd::Next(next) => next.modal = chain.modal,
                 ChainEnd::Return(_) | ChainEnd::Rerun(_) => end = ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },

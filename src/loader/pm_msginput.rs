@@ -59,6 +59,10 @@ impl MessageInput {
         if self.advance == Some(pfn) { self.advance = None; }
     }
 
+    /// A modal loop of thread `tid` took a message, or ended: whoever finds
+    /// no message next asks the hooks.
+    pub fn ask_again(&mut self, tid: u32) { self.asked.remove(&tid); }
+
     /// The asking of thread `tid` was left, or the thread ended.
     pub fn forget_thread(&mut self, tid: u32) {
         if self.asking.as_ref().is_some_and(|a| a.0 == tid) { self.asking = None; }
@@ -83,9 +87,8 @@ impl WindowManager {
             }
             ev => ev,
         };
-        let before = self.input_seq;
-        self.post_input(ev);
-        if self.input_seq != before && let Some(q) = self.input.back_mut() { q.no_record = no_record; }
+        // A playback hook set meanwhile disables the input.
+        if self.hooks.playback().is_none() { self.queue_input(ev, no_record); }
     }
 }
 
@@ -114,9 +117,10 @@ impl super::Loader {
     }
 
     /// The same for the modal loop of dialog `hwnd_dlg`, which goes on
-    /// after it; `None` when there is nobody to ask, or it just did.
+    /// after it; `None` when there is nobody to ask, or they said there is
+    /// no more and no message came since (as `WinGetMsg` then waits).
     pub(crate) fn modal_message_input_chain(&self, tid: u32, dlg_proc: u32, hwnd_dlg: u32, hmq: u32) -> Option<ApiResult> {
-        if !self.asks_message_input(tid, 0, 0) { return None; }
+        if self.shared.window_mgr.lock_or_recover().message_input.asked.contains(&tid) || !self.asks_message_input(tid, 0, 0) { return None; }
         self.message_input_chain_then(tid, 0, Some([dlg_proc, hwnd_dlg, hmq]))
     }
 
@@ -250,6 +254,32 @@ mod tests {
         assert!(!l.read_no_record(0));
     }
 
+    /// A modal loop told there is no more asks again after its next
+    /// message only, and leaves no mark for the calls after it.
+    #[test]
+    fn a_modal_loop_asks_again_after_a_message() {
+        let (l, hmq) = queue(&[HOOK]);
+        let ask = || l.modal_message_input_chain(0, 1, 2, hmq);
+        let Some(ApiResult::CallChain(mut c)) = ask() else { panic!("a chain") };
+        c.steps.clear();
+        assert_eq!(l.finish_chain(&c), ChainEnd::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq, msg: None });
+        assert!(ask().is_none() && ask().is_none(), "no more: not asked while idle");
+        l.shared.window_mgr.lock_or_recover().message_input.ask_again(0);
+        assert!(l.asks_message_input(0, 0, 0));
+    }
+
+    /// A given move and a real one stay two events, each with its own mark.
+    #[test]
+    fn a_silent_move_does_not_take_a_real_ones_place() {
+        let (l, _) = queue(&[HOOK]);
+        let mv = |x| InputEvent::Pointer { msg: WM_MOUSEMOVE, x, y: 5, mp2: 0 };
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.post_input(mv(1));
+        wm.post_simulated_input(mv(2), true);
+        wm.post_input(mv(3));
+        assert_eq!(wm.input.iter().map(|q| q.no_record).collect::<Vec<_>>(), [false, true, false]);
+    }
+
     #[test]
     fn told_there_is_no_more_the_call_waits_and_real_input_goes_on() {
         let (l, _) = queue(&[HOOK]);
@@ -326,6 +356,7 @@ mod tests {
         c.returned(0, true);
         assert_eq!(l.finish_chain(&c), ChainEnd::ModalLoop { dlg_proc: 0x5000, hwnd_dlg: 9, hmq, msg: None });
         assert!(l.modal_message_input_chain(0, 0x5000, 9, hmq).is_none(), "the loop waits first");
-        assert!(l.modal_message_input_chain(0, 0x5000, 9, hmq).is_some());
+        l.shared.window_mgr.lock_or_recover().message_input.ask_again(0);
+        assert!(l.modal_message_input_chain(0, 0x5000, 9, hmq).is_some(), "after a message");
     }
 }

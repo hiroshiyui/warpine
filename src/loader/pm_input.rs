@@ -351,7 +351,10 @@ impl WindowManager {
     }
 
     /// [`Self::post_input`] for an event a journal-playback hook played.
-    pub fn post_played_input(&mut self, ev: InputEvent) {
+    pub fn post_played_input(&mut self, ev: InputEvent) { self.queue_input(ev, false); }
+
+    /// Queue `ev`; `no_record` keeps it from the journal-record hooks.
+    pub(super) fn queue_input(&mut self, ev: InputEvent, no_record: bool) {
         // A text program's window without a message queue in the process:
         // nobody would ever read it, and a desktop server waiting for that
         // held the next programs' clicks and keys for up to 5 s (its token,
@@ -374,16 +377,17 @@ impl WindowManager {
         if let InputEvent::Pointer { msg: WM_MOUSEMOVE, mp2, .. } = ev
             && (self.input.len() > 1 || self.hit_ask.is_none())
             && let Some(last) = self.input.back_mut()
+            && last.no_record == no_record
             && matches!(last.ev, InputEvent::Pointer { msg: WM_MOUSEMOVE, mp2: m, .. } if m == mp2)
         {
-            let old = std::mem::replace(last, QueuedInput { ev, time, pos, token, seq, ..QueuedInput::default() });
+            let old = std::mem::replace(last, QueuedInput { ev, time, pos, token, seq, no_record, ..QueuedInput::default() });
             if let Some(t) = old.token && Some(t) != token && !self.input.iter().any(|q| q.token == Some(t)) {
                 self.ack_input(t);
             }
             self.wake_input_reader();
             return;
         }
-        self.input.push_back(QueuedInput { ev, time, pos, token, seq, ..QueuedInput::default() });
+        self.input.push_back(QueuedInput { ev, time, pos, token, seq, no_record, ..QueuedInput::default() });
         self.wake_input_reader();
     }
 

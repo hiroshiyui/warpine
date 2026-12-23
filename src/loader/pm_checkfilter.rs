@@ -46,7 +46,7 @@ pub struct FilterCheck {
     filter: MsgFilter,
     /// The message the hooks are being asked about.
     asking: Option<OS2Message>,
-    answers: std::collections::VecDeque<(OS2Message, bool)>,
+    answers: std::collections::HashMap<OS2Message, bool>,
 }
 
 impl FilterCheck {
@@ -58,7 +58,7 @@ impl FilterCheck {
 
     /// Whether the hooks accepted `m`; `None` when they were not asked.
     pub fn answer(&self, m: &OS2Message) -> Option<bool> {
-        self.answers.iter().find(|(a, _)| a == m).map(|&(_, accepted)| accepted)
+        self.answers.get(m).copied()
     }
 
     /// `m` goes to the hooks next.
@@ -67,8 +67,9 @@ impl FilterCheck {
     /// The hooks answered about the message asked about.
     pub fn answered(&mut self, accepted: bool) {
         if let Some(m) = self.asking.take() {
-            if self.answers.len() >= MAX_ANSWERS { self.answers.pop_front(); }
-            self.answers.push_back((m, accepted));
+            // Those of messages long gone: what is still queued is asked about again.
+            if self.answers.len() >= MAX_ANSWERS { self.answers.clear(); }
+            self.answers.insert(m, accepted);
         }
     }
 }
@@ -76,10 +77,18 @@ impl FilterCheck {
 impl Loader {
     /// Whether thread `tid`'s message call with `filter` asks check-filter
     /// hooks: it names a range, and its queue `hmq` has some. The answers
-    /// noted for another filter are dropped.
+    /// noted for another filter are dropped. A call whose last hook
+    /// released itself while it answered still goes by the answers it has.
     pub(super) fn checks_filter(&self, tid: u32, hmq: u32, filter: MsgFilter) -> bool {
-        if (filter.first, filter.last) == (0, 0) || self.hooks_to_call(tid, hmq, HK_CHECKMSGFILTER).is_empty() { return false; }
+        if (filter.first, filter.last) == (0, 0) { return false; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        // What a hook does asks no hooks, and leaves its caller's answers.
+        if wm.hooks.in_hook(tid) { return false; }
+        if wm.hooks.procs(hmq, HK_CHECKMSGFILTER).is_empty() {
+            let going_on = wm.filter_checks.get(&tid).is_some_and(|c| c.filter() == filter && !c.answers.is_empty());
+            if !going_on { wm.filter_checks.remove(&tid); }
+            return going_on;
+        }
         let check = wm.filter_checks.entry(tid).or_default();
         if check.filter() != filter { *check = FilterCheck::new(filter); }
         true
@@ -168,6 +177,20 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_that_releases_itself_is_still_heard_and_leaves_nothing() {
+        let (l, hmq) = queue();
+        post(&l, hmq, 0x1001, 5);
+        assert_eq!(get(&l, 0x1100, 0x1200), Some(Got::CheckFilter));
+        let ApiResult::CallChain(mut c) = l.check_filter_chain(0, GET) else { panic!("a chain") };
+        c.steps.clear();
+        assert!(l.shared.window_mgr.lock_or_recover().hooks.release(hmq, HK_CHECKMSGFILTER, HOOK));
+        c.returned(1, true);
+        l.finish_chain(&c);
+        assert_eq!(get(&l, 0x1100, 0x1200), Some(Got::Message(0x1001)), "accepted");
+        assert!(l.shared.window_mgr.lock_or_recover().filter_checks.is_empty());
+    }
+
+    #[test]
     fn a_message_no_hook_accepts_is_filtered_by_the_range() {
         let (l, hmq) = queue();
         post(&l, hmq, 0x1001, 1);
@@ -233,9 +256,9 @@ mod tests {
         let mut c = FilterCheck::new(MsgFilter { first: 1, last: 2, fl: 0 });
         let m = |mp1| OS2Message { hwnd: 0, msg: 9, mp1, mp2: 0, time: 0, x: 0, y: 0, wide: None };
         for i in 0..=MAX_ANSWERS as u32 { c.ask(m(i)); c.answered(i % 2 == 0); }
-        assert_eq!(c.answers.len(), MAX_ANSWERS);
-        assert_eq!((c.answer(&m(0)), c.answer(&m(1)), c.answer(&m(2))), (None, Some(false), Some(true)));
+        let last = MAX_ANSWERS as u32;
+        assert_eq!((c.answers.len(), c.answer(&m(0)), c.answer(&m(last))), (1, None, Some(last.is_multiple_of(2))), "started anew at the bound");
         c.answered(true);
-        assert_eq!(c.answers.len(), MAX_ANSWERS, "nothing was asked");
+        assert_eq!(c.answers.len(), 1, "nothing was asked");
     }
 }

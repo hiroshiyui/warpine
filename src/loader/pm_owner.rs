@@ -233,6 +233,9 @@ pub(crate) enum OwnerThen {
 pub(crate) struct OwnerChain {
     pub hmq: u32,
     pub then: OwnerThen,
+    /// Made inside a call of another owner chain of the thread: only the
+    /// items of a page dialog are asked, the rest stays for that chain.
+    pub items_only: bool,
 }
 
 impl WindowManager {
@@ -243,6 +246,15 @@ impl WindowManager {
             return false;
         }
         self.owner_calls.push(call);
+        true
+    }
+
+    /// Queue a page dialog's next item before every other call, so the page
+    /// is whole when its notebook's owner hears of it.
+    pub(crate) fn queue_dialog_item(&mut self, dialog: u32) -> bool {
+        let call = OwnerCall { control: dialog, kind: OwnerCallKind::DialogItem };
+        if self.owner_calls.contains(&call) || self.owner_calls.len() >= MAX_OWNER_CALLS { return false; }
+        self.owner_calls.insert(0, call);
         true
     }
 
@@ -260,6 +272,33 @@ impl WindowManager {
         self.owner_calls = calls;
         let at = self.owner_calls.iter().position(|c| self.owner_queue(c.control) == Some(hmq))?;
         Some(self.owner_calls.remove(at))
+    }
+
+    /// The next call of owner chain `chain`.
+    pub(crate) fn next_call_of(&mut self, chain: &OwnerChain) -> Option<OwnerCall> {
+        if !chain.items_only { return self.next_owner_call(chain.hmq); }
+        let at = self.dialog_item_waiting(chain.hmq)?;
+        Some(self.owner_calls.remove(at))
+    }
+
+    fn dialog_item_waiting(&self, hmq: u32) -> Option<usize> {
+        self.owner_calls.iter().position(|c| c.kind == OwnerCallKind::DialogItem && self.is_window(c.control)
+                                             && self.owner_queue(c.control) == Some(hmq))
+    }
+
+    /// Start an owner chain for queue `hmq` that ends with `then`, if calls
+    /// wait for it. While one runs there (the program is in its call) only
+    /// for a page dialog's items: the program may load a page in that call
+    /// and use its controls at once.
+    pub(crate) fn owner_chain(&mut self, hmq: u32, then: OwnerThen) -> Option<Box<OwnerChain>> {
+        let items_only = !self.begin_owner_chain(hmq);
+        if items_only && (!self.owner_drawing.contains(&hmq) || self.dialog_item_waiting(hmq).is_none()) { return None; }
+        Some(Box::new(OwnerChain { hmq, then, items_only }))
+    }
+
+    /// Owner chain `chain` has ended.
+    pub(crate) fn owner_chain_ended(&mut self, chain: &OwnerChain) {
+        if !chain.items_only { self.end_owner_chain(chain.hmq); }
     }
 
     fn windows_contain(&self, hwnd: u32) -> bool {
@@ -284,12 +323,12 @@ impl WindowManager {
 }
 
 impl Loader {
-    /// Start an owner-draw chain for the thread `vcpu_id` (its message
-    /// queue). Returns the queue when one started.
-    pub(crate) fn begin_owner_chain_for_thread(&self, vcpu_id: u32) -> Option<u32> {
+    /// Start an owner chain for the thread `vcpu_id` (its message queue),
+    /// after which its API call returns `result`.
+    pub(crate) fn owner_chain_for_thread(&self, vcpu_id: u32, result: u32) -> Option<Box<OwnerChain>> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = wm.thread_queue(vcpu_id)?;
-        wm.begin_owner_chain(hmq).then_some(hmq)
+        wm.owner_chain(hmq, OwnerThen::Return(result))
     }
 
     /// Queue a `WM_DRAWITEM` for each item of list box `hwnd` in `items`,
@@ -675,7 +714,7 @@ impl Loader {
         // third field set: an owner that threw allowed nothing.
         let block: &[u32] = if matches!(call.kind, OwnerCallKind::NotebookPending { .. }) { &[0, 0, 0] } else { &[] };
         self.owner_call_finish(call, hps, 0, block);
-        self.shared.window_mgr.lock_or_recover().end_owner_chain(chain.hmq);
+        self.shared.window_mgr.lock_or_recover().owner_chain_ended(chain);
         if let OwnerThen::DlgLoop { hwnd_dlg, .. } = chain.then { self.dialog_left(hwnd_dlg, false); }
     }
 
@@ -1035,6 +1074,16 @@ mod tests {
         assert_eq!(wm.next_owner_call(fx.hmq + 1), None);
         assert!(wm.begin_owner_chain(fx.hmq));
         assert!(!wm.begin_owner_chain(fx.hmq), "already running");
+        // Inside its calls only a page dialog's items are asked.
+        let then = || OwnerThen::Return(0);
+        assert!(wm.owner_chain(fx.hmq, then()).is_none());
+        let page = wm.create_window("Own".into(), fx.client, fx.hmq);
+        assert!(wm.queue_dialog_item(page) && !wm.queue_dialog_item(page));
+        let nested = wm.owner_chain(fx.hmq, then()).expect("a chain for the item");
+        assert_eq!(wm.next_call_of(&nested), Some(OwnerCall { control: page, kind: OwnerCallKind::DialogItem }));
+        assert_eq!(wm.next_call_of(&nested), None, "the rest stays");
+        wm.owner_chain_ended(&nested);
+        assert!(!wm.begin_owner_chain(fx.hmq), "the outer chain still runs");
         wm.end_owner_chain(fx.hmq);
         // The same call is queued once; the queue is bounded.
         let call = OwnerCall { control: button, kind: OwnerCallKind::UserButton };

@@ -746,7 +746,12 @@ impl Loader {
     /// Load page dialog `d` with notebook `hwnd` as parent and owner; its
     /// window (0 when the template cannot be read).
     fn notebook_load_dialog(&self, hwnd: u32, d: PageDialog) -> u32 {
-        let vcpu = super::interrupt::current_vcpu().unwrap_or(0);
+        // The notebook's thread: a page turned to after its owner answered
+        // is loaded outside any call.
+        let vcpu = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(hwnd).and_then(|w| wm.queue_thread(w.hmq)).unwrap_or(0)
+        };
         match d.source {
             DialogSource::Resource { hmod, id } => self.load_dialog(vcpu, hwnd, hwnd, d.proc_addr, hmod, id, self.we_raise(d.params)),
             DialogSource::Template(addr) => self.load_dialog_template(vcpu, hwnd, hwnd, d.proc_addr, addr, self.we_raise(d.params)),

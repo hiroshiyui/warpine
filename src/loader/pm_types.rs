@@ -40,7 +40,7 @@ impl TimerStop {
 pub type TimerMap = HashMap<(u32, u32), (Arc<TimerStop>, Option<thread::JoinHandle<()>>)>;
 
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OS2Message {
     pub hwnd: u32,
     pub msg: u32,

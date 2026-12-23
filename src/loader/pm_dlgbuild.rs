@@ -30,7 +30,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_dialog::DlgTemplate;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
-use super::pm_owner::{OwnerCall, OwnerCallKind, OwnerSetup};
+use super::pm_owner::OwnerSetup;
 use super::pm_structs::CreateStruct;
 use super::res_templates::DlgItem;
 use super::pm_types::{OS2Message, WindowManager};
@@ -186,7 +186,9 @@ impl WindowManager {
         // to the window underneath when it is dismissed.
         self.focused_hwnd = dialog;
         let preferred = build.focus.map(|i| build.controls[i]).filter(|&h| self.is_window(h));
-        let focus = self.initial_dialog_focus(dialog, preferred).unwrap_or(0);
+        // An item that took the focus in its WM_CREATE keeps it.
+        let taken = Some(self.focus_hwnd).filter(|&h| h != dialog && self.is_same_or_descendant(h, dialog) && self.can_take_focus(h));
+        let focus = taken.or_else(|| self.initial_dialog_focus(dialog, preferred)).unwrap_or(0);
         if focus != 0 { self.focus_hwnd = focus; }
         // The compositor reads position and size from the window; the
         // surface is allocated on the first draw (sized from cx × cy).
@@ -237,8 +239,7 @@ impl Loader {
         loop {
             match self.next_dialog_step(dialog) {
                 DialogStep::Ask(_) => {
-                    let call = OwnerCall { control: dialog, kind: OwnerCallKind::DialogItem };
-                    if self.shared.window_mgr.lock_or_recover().queue_owner_call(call) { return; }
+                    if self.shared.window_mgr.lock_or_recover().queue_dialog_item(dialog) { return; }
                     warn!("notebook page {dialog:#x}: too many calls wait, an item gets no WM_CREATE");
                     self.dialog_item_answered(dialog, 0);
                 }
@@ -550,6 +551,7 @@ impl Loader {
 mod tests {
     use super::*;
     use super::super::pm_dialog::tests::ABOUT_DIALOG;
+    use super::super::pm_owner::{OwnerCall, OwnerCallKind};
 
     const TEMPLATE: u32 = 0x0009_0000;
     const KEEPS: u32 = 0x7000;
@@ -597,6 +599,16 @@ mod tests {
         l.dialog_item_answered(dlg, 1);
         assert_eq!(l.next_dialog_step(dlg), DialogStep::Done { focus: 0 });
         assert_eq!(children(&l, dlg), 0);
+    }
+
+    #[test]
+    fn an_item_that_took_the_focus_keeps_it() {
+        let (l, dlg) = made(|t| t.items[0].class_name = "Own".into());
+        let DialogStep::Ask(item) = l.next_dialog_step(dlg) else { panic!("asked") };
+        l.shared.window_mgr.lock_or_recover().set_focus(item.hwnd);
+        l.dialog_item_answered(dlg, 0);
+        assert_eq!(l.next_dialog_step(dlg), DialogStep::Done { focus: item.hwnd });
+        assert_eq!(l.shared.window_mgr.lock_or_recover().focus_hwnd, item.hwnd);
     }
 
     #[test]

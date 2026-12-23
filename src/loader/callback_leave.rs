@@ -506,7 +506,7 @@ mod tests {
         let hps = l.owner_ps(owner);
         assert!(l.shared.window_mgr.lock_or_recover().owner_drawing.insert(hmq));
         let kind = FrameKind::OwnerDraw {
-            chain: Box::new(OwnerChain { hmq, then: OwnerThen::DlgLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq } }),
+            chain: Box::new(OwnerChain { hmq, then: OwnerThen::DlgLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq }, items_only: false }),
             call: OwnerCall { control: owner, kind: OwnerCallKind::UserButton }, hps, block_at: 0, block_len: 0,
         };
         assert_eq!(leave_of(&kind), Leave::Finish);

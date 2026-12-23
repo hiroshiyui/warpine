@@ -213,6 +213,56 @@ static void page_checks( HAB hab )
     WinDestroyWindow( book );
 }
 
+/* The owner of a notebook, told a page was turned to: the page is whole,
+   and so is another one loaded there (review of round fifty-one). */
+static HWND  owned_book;
+static ULONG owned_page[3];
+static int   n_selected = 0, selected_whole = 0, loaded_whole = 0;
+
+static void page_info( BOOKPAGEINFO *bpi, BOOL load )
+{
+    memset( bpi, 0, sizeof( *bpi ) );
+    bpi->cb = sizeof( *bpi );
+    bpi->fl = BFA_PAGEFROMDLGRES;
+    bpi->bLoadDlg = load;
+    bpi->pfnPageDlgProc = (PFN)PageProc;
+    bpi->idPageDlg = ID_PAGE;
+}
+
+static MRESULT EXPENTRY BookOwnerProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_CONTROL && SHORT2FROMMP( mp1 ) == BKN_PAGESELECTED
+        && ( (PPAGESELECTNOTIFY)mp2 )->ulPageIdNew == owned_page[1] ) {
+        BOOKPAGEINFO bpi;
+        n_selected++;
+        selected_whole = later( (HWND)WinSendMsg( owned_book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( owned_page[1] ), 0 ), ID_PITEM, ID_PLAST );
+        page_info( &bpi, TRUE );
+        WinSendMsg( owned_book, BKM_SETPAGEINFO, MPFROMLONG( owned_page[2] ), MPFROMP( &bpi ) );
+        loaded_whole = later( (HWND)WinSendMsg( owned_book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( owned_page[2] ), 0 ), ID_PITEM, ID_PLAST );
+        return 0;
+    }
+    return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+}
+
+static void owned_page_checks( HAB hab )
+{
+    BOOKPAGEINFO bpi;
+    HWND owner;
+    int  i;
+    WinRegisterClass( hab, "BookOwner", BookOwnerProc, 0, 0 );
+    owner = WinCreateWindow( HWND_DESKTOP, "BookOwner", "", 0, 0, 0, 300, 200, NULLHANDLE, HWND_TOP, 8, NULL, NULL );
+    owned_book = WinCreateWindow( owner, WC_NOTEBOOK, "", 0, 0, 0, 300, 200, owner, HWND_TOP, 9, NULL, NULL );
+    for( i = 0; i < 3; i++ )
+        owned_page[i] = (ULONG)WinSendMsg( owned_book, BKM_INSERTPAGE, 0, MPFROM2SHORT( BKA_MAJOR, BKA_LAST ) );
+    page_info( &bpi, FALSE );
+    WinSendMsg( owned_book, BKM_SETPAGEINFO, MPFROMLONG( owned_page[1] ), MPFROMP( &bpi ) );
+    WinSendMsg( owned_book, BKM_TURNTOPAGE, MPFROMLONG( owned_page[1] ), 0 );
+    check( "a page turned to: its notebook's owner is told", n_selected, 1 );
+    check( "... when all its items are made", selected_whole, 2 );
+    check( "a page loaded in that notification is whole at once", loaded_whole, 2 );
+    WinDestroyWindow( owner );
+}
+
 int main( void )
 {
     HAB   hab = WinInitialize( 0 );
@@ -268,6 +318,7 @@ int main( void )
     WinDlgBox( HWND_DESKTOP, HWND_DESKTOP, DlgProc, NULLHANDLE, ID_DLG, NULL );
     check( "the dialog ran", n_initdlg_before_items, 2 );
     page_checks( hab );
+    owned_page_checks( hab );
 
     append_str( append_long( append_str( append_long( append_str( line, "pm_create_test: done " ),
                 n_passed ), "/" ), n_checks ), "\r\n" );
