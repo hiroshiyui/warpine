@@ -1,6 +1,6 @@
 # ADR-0216: Window effects
 
-- **Status:** Accepted (2026-12-23); stage 1 built 2026-12-23 (addendum)
+- **Status:** Accepted (2026-12-23); stages 1 and 2 built 2026-12-23 (addenda)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
@@ -113,3 +113,25 @@ As with the shadows, four compositor paths must agree: the in-process software a
 **Warpine's own (unverified):** the bounds above (16 pictures, two desktops' sides, six desktops' area), and where a closed window's picture lies.
 
 Tests: `gui::effects`, `window_effects`, `a_whole_window_from_its_picture_is_the_window`, `settings::start::the_effects_are_switched_by_the_variable_then_the_file` (unit); `gui_an_opening_window_zooms_and_fades_in`, `gui_a_closed_dialog_fades_out` (a middle frame of each as a golden picture; the ends pel for pel a run without effects, the closing at scale 2 too).
+
+## Addendum 2026-12-23: stage 2, the layered compositor and the desktop server (round fifty-three c)
+
+**Built:** opening and closing on every compositor path, so users see them on a real display. Desktop protocol 36.
+
+- **One set of rules.** `src/gui/window_effects.rs` decides which windows open, close and are shown at once, for the in-process renderer (`sdl_renderer/frame_effects.rs`) and the desktop server (`desktop_server/effects.rs`) alike.
+- **The server's clock is its own.** A program sends no frames for an effect, and does not know when one runs.
+- **`WARPINE_ANIMATIONS` is read by the process that draws the desktop:** the server for a shared one. What a program started later is given changes nothing, as with the session's other settings.
+
+**What building it changed:**
+
+- **Decisions 3 and 6, no fade-out message.** An item says only that its frame may be animated (`Item::effect`, `EFFECT_ZOOM`). The server sees for itself that a frame is new, or that no update has it any more, from one composite to the next. So the windows of a program that ends or is killed, which can send nothing, fade out too. The rectangle an item comes from or goes to joins the protocol with stage 3, which needs it.
+- **A closed frame's picture in the server** is the pixmap it showed last. The server's mapping of it stays until the effect ends, although the program dropped it. A program drops it after the update without the frame, not before.
+- **A window back on a new server** (ADR-0224) does not open a second time.
+- **Decision 4's tolerance.** One level per channel does not hold everywhere on SDL's software renderer, which the tests run on: its linear filter has coarse weights. About one value in a thousand is two or three levels off. The tests allow three levels, and more than one for at most one value in two hundred. The place and size are the same. The desktop server's CPU path is pel for pel the in-process one, at whole scales, which the tests compare.
+- **The last frame** is the window without effects on all paths. The first frame of a closing on the texture paths is so at a whole scale; at a fractional one it may be a rounding of the grid off.
+
+**Still open:** stages 3 and 4. No test has compared an actual graphics card's frames with the CPU's.
+
+**Warpine's own (unverified):** the tolerance above; a killed program's windows fading out as closed ones do.
+
+Tests: `desktop_server::effects` and `an_item_in_an_effect_covers_nothing` (unit); `gui_layered_compositor_draws_the_effects`, `gui_the_desktop_server_draws_the_effects`, `gui_server_textures_draw_the_effects` (each at scales 1 and 2 against the in-process software compositor), `gui_a_killed_program_s_window_fades_out`, `gui_a_window_back_on_a_new_desktop_server_does_not_open_again`.

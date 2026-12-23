@@ -2029,6 +2029,9 @@ src/
                        PPM dump — SDL-free; used by the gui_* integration tests
     effects.rs         Window effects (ADR-0216): a window's scale and opacity at a time of its
                        opening or closing, the effects' clock, the bilinear filter
+    window_effects.rs  Which windows are in an effect, and the closed ones still drawn: for the
+                       in-process renderer (sdl_renderer/frame_effects.rs) and the desktop
+                       server (desktop_server/effects.rs) alike
     damage.rs          Rect, damage list, clipped row-wise blit/fill for the compositor
     frame_stats.rs     GUI loop / composite timing statistics (debug log every 5 s)
     renderer.rs        PmRenderer trait + run_pm_loop() (PM/GUI SDL event loop)
@@ -2610,7 +2613,7 @@ Coordinates are desktop pixels with the origin at the top-left.
 | `glide X1 Y1 X2 Y2 MS` | The pointer moves over `MS` ms, no button held. |
 | `step MS` | Later timed drags and glides move every `MS` ms (1–1000) instead of 20: mouse-rate input for `ci/measure_smoothness.sh`. |
 | `pdump PATH` | The same with the pointer drawn in: the host pointer's current image (an animated pointer's current frame), its hot spot at the scripted pointer's last place (`draw_pointer_into`). `snap.sh`'s `SNAP_ANIMATE` takes a series of them for animated screenshots. Dumps keep their own time, falling among a drag's or glide's moves (other steps wait for a running one); before any scripted pointer event, no pointer is drawn. |
-| `effects MS` | Move the window effects' clock (ADR-0216) on by `MS` ms (1–60000). In a script with such a line that clock stands still but for them, so a `dump` shows a chosen moment of an effect. The run needs `WARPINE_ANIMATIONS=on` (the tests' `PINNED_ENV` says `off`) and, until the other compositors have effects, `WARPINE_DESKTOP=local` with the software compositor. |
+| `effects MS` | Move the window effects' clock (ADR-0216) on by `MS` ms (1–60000). In a script with such a line that clock stands still but for them, so a `dump` shows a chosen moment of an effect. The run needs `WARPINE_ANIMATIONS=on` (the tests' `PINNED_ENV` says `off`). It works on the shared desktop and on a program's own alike. |
 | `quit` | End the session as if the desktop window had been closed. |
 
 Steps run in time order and never interleave: a step scheduled inside a
@@ -2730,7 +2733,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4127 unit tests (3922 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 505 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4132 unit tests (3927 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 510 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
