@@ -44,7 +44,7 @@ Every item below serves these goals, in this order:
 
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
 - [ ] **Trusting and updating packages** (ADR first; 2026-12-21): `.WAP` packages may be signed (ADR-0165), but there is no trust store: which keys are trusted, how a key is revoked, and how a newer version of a package replaces an installed one, its data kept.
-- [ ] **A session service that dies** (2026-12-21): a test kills the desktop server, the message bus, the service manager (and the GPU process of ADR-0217, once built) in the middle of a call, and checks that programs get errors rather than hang, and that the service starts again.
+- [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back. A test that kills the GPU process joins ADR-0217 once that is built.
 
 ## SOM / Workplace Shell
 

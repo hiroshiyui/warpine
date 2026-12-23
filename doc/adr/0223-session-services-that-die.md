@@ -14,6 +14,7 @@ A session's services are ordinary host processes: the bus's broker and its launc
 - A new broker counted its calls and clients from 1 again. A program that took a call from the old broker and answered it over a new link could answer another caller's call. For the Shell's file dialog that is one package's file given to another.
 - After the **launcher** died, no call started a provider while its broker lived.
 - After the **Shell** died, a program that had started it could wait 15 s and fail, although the next one served: it told the new pipe from the old by its inode, which file systems give out again. A call made before the Shell's end was seen failed too.
+- A session begun by the Shell itself, as a login session is (ADR-0206), started **two Shells**: that program and the service manager's, from `WPSHELL.SVC`. Whichever came second to the pipe ended; when that was the first program, the login ended with it (8 of 240 fresh sessions here).
 - After the **service manager** died, its services went on without it. The next manager knew nothing of them: it said "stopped" of a running service, and started a second copy when asked. Nothing started a manager again but a call to it.
 
 ## Decision
@@ -26,6 +27,7 @@ A session's services are ordinary host processes: the bus's broker and its launc
 6. **The service manager keeps a record** of what it runs (`services.running` in the services directory: each process and when it started) for as long as there is something to run. A new manager takes those services on. One that ended meanwhile, or ends later, gives no exit code to a process that is not its parent: it counts as failed, so `on-failure` starts it again.
 7. **A session whose manager died gets a new one** when the next program starts from outside Warpine, or at the next call to `org.warpine.Services` or to a name one of its services provides.
 8. **The Shell starts again at the next call that needs it,** as it does when none runs (ADR-0162).
+9. **A program started from outside with a session service's own command line is that service.** The manager it starts is told so (`--services DIR --runs NAME`) and starts the others only. It does not look after that program: it knows it as stopped, and does not start it again when it fails.
 
 ## Alternatives
 

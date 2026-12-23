@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A login session does not end right after it starts** (round fifty, ADR-0223): the service manager started the Workplace Shell a second time, and now and then the login's own was the one to give way.
+- **A session goes on when one of its services dies** (round fifty, ADR-0223): the message bus, its launcher, the service manager or the Workplace Shell. A program waiting for one gets an error at once, and it starts again when it is next needed. The service manager and the Shell go back on a new bus by themselves; a new service manager takes on what the last one ran; an answer meant for a dead bus's call reaches nobody on the new one.
 - **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
 - **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
 - **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.

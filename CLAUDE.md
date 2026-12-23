@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4053 unit tests (3848 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 492 integration tests
+cargo test                                 # 4059 unit tests (3854 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 496 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -134,7 +134,7 @@ The low 64 KB are not present (NULL traps). PIB: `pib_ulpid` `+0x00`, `ulppid` `
 - **Landlock** (`src/sandbox.rs`, ADR-0111): every process confines itself; a new host path goes into `sandbox::policy`; `WARPINE_SANDBOX=off` disables it and the seccomp filter. Crash dumps go to `$XDG_STATE_HOME/warpine` (`WARPINE_CRASH_DIALOG=off`). `ci/check_desktop.sh` compares confined and open runs on a real desktop (`CHECK_SHOTS=1` also compares screenshots).
 - **seccomp** (`src/syscall_filter.rs`, ADR-0124): a deny list per role (`Guest`, `DesktopServer`, `BusServer`); a newly used system call that is denied there needs the ADR revisited; a new role gets its own list.
 - **Packages** run in namespaces of their own (ADR-0169, `src/namespace.rs`); where they cannot be made the package is refused, but a confined process hands the start to the session's package starter (ADR-0200). `WARPINE_NAMESPACES=off` runs them without.
-- **Session services:** the service manager `warpine --services` (ADR-0186, `WARPINE_SERVICES=off`); asynchronous I/O `WrpIo*` (ADR-0185, `loader/wrp_io.rs`, bounds-checked as any call's); the host's session bus only through Warpine's own client (`src/hostbus/`, ADR-0171; `WARPINE_NOTIFICATIONS=auto|host|desktop`, tests pin `desktop`).
+- **Session services:** the service manager `warpine --services` (ADR-0186, `WARPINE_SERVICES=off`); one that dies (ADR-0223: callers get an error, nothing is sent again, a new manager takes the services on by its record); asynchronous I/O `WrpIo*` (ADR-0185, `loader/wrp_io.rs`, bounds-checked as any call's); the host's session bus only through Warpine's own client (`src/hostbus/`, ADR-0171; `WARPINE_NOTIFICATIONS=auto|host|desktop`, tests pin `desktop`).
 - **Profile and Shell:** the user profile's writes hold a cross-process lock (`profile::lock`, `ProfileTable::with_lock`, `Workplace::with_store`); `libwps` takes object handles from `WrpWpsReserveHandle` (ADR-0130 addendum). The Shell's desktop is `WPSHELL /DESKTOP` (ADR-0190, 0192, 0199; `session_restore.rs`).
 - **Parsers of untrusted input are fuzzed** (`fuzz/`, ADR-0112: `fuzz/seed.sh`, `fuzz/run.sh <target> [seconds]`); a new parser of guest- or file-supplied data gets a target.
 - **Guests never reach** the host environment, host Unix sockets or host paths outside their drives (ADR-0066).
