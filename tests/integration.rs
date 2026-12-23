@@ -1992,6 +1992,42 @@ fn the_settings_file_s_values_reach_a_program() {
     assert_eq!(err.matches("set for one run only, with --sandbox").count(), 1, "{err}");
 }
 
+/// Options before the program's name (ADR-0225): they win over the
+/// variables and the file, the programs it starts have them too, and what
+/// follows the name is the program's; a mistyped one runs nothing.
+#[test]
+fn options_come_before_the_program_s_name() {
+    const NLS: &str = "samples/nls_test/nls_test.exe";
+    if !kvm_available() || !sample_exists(NLS) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(sample_path(NLS), drive_c.join("NLS.EXE")).unwrap();
+    let settings = dir.path().join("mine.toml");
+    std::fs::write(&settings, "[locale]\ncountry = 49\ncodepage = 850\n").unwrap();
+    let nls = std::fs::canonicalize(sample_path(NLS)).unwrap().display().to_string();
+    let run = |args: &[&str]| {
+        let out = Command::new("timeout").arg("30").arg(warpine()).args(args).current_dir(dir.path())
+            .env("XDG_DATA_HOME", dir.path()).envs(PINNED_ENV.iter().copied()).env_remove("WARPINE_CODEPAGE").env("RUST_LOG", "warn")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).replace('\r', ""), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    // PINNED_ENV names country 1.
+    let (_, out, err) = run(&["--country", "81", "--settings-file=mine.toml", &nls, "--country", "33"]);
+    assert!(out.contains("country=81\n") && out.contains("codepage[0]=850\n"), "{out}\n{err}");
+    // A program a program starts.
+    let (_, out, err) = run(&["--country=81", "--headless", "on", "CMD.EXE", "/C", "C:\\NLS.EXE"]);
+    assert!(out.contains("country=81\n"), "{out}\n{err}");
+    for (args, what) in [(&["--countri", "81", &nls][..], "--countri: no such option"), (&["--country", "0", &nls], "--country takes a whole number"),
+                         (&["--settings-file", "none.toml", &nls], "no such settings file"), (&["--country", "81"], "Usage:")] {
+        let (code, out, err) = run(args);
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?} runs nothing");
+        assert!(err.contains(what), "{args:?}: {err}");
+    }
+    let (code, out, _) = run(&["--help"]);
+    assert!(code == Some(0) && out.contains("--scale N") && out.contains("--sandbox on|off") && !out.contains("WARPINE_"), "{out}");
+}
+
 /// A confined program's children cannot read the settings file: they get
 /// its drives from their parent (they had drive C alone, 2026-12-23).
 #[test]
@@ -7041,6 +7077,36 @@ fn comes_back(program: &str, dir: &std::path::Path, as_it_starts: bool, env: &[(
     let (w, h, rgb) = parse_ppm(&new);
     assert!((0..w * h).any(|i| rgb[i * 3..i * 3 + 3] != rgb[..3]), "a window shows");
     child
+}
+
+/// A session's desktop has the scale it started with: a program too late
+/// to give one is told, and runs (ADR-0225 decision 7); one with a desktop
+/// or a session of its own is not.
+#[test]
+fn gui_an_option_too_late_for_the_session_s_desktop_is_told() {
+    let (sample, other) = ("samples/pm_bitmap_test/pm_bitmap_test.exe", "samples/hello/hello.exe");
+    if !kvm_available() || !sample_exists(sample) || !sample_exists(other) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = |options: &[&str]| {
+        let out = Command::new("timeout").arg("30").arg(warpine()).args(options).arg(sample_path(other))
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "warn").stdin(Stdio::null()).output().expect("run warpine");
+        assert!(out.status.success(), "{options:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    const TOLD: &str = "without effect, the session's desktop runs already";
+    assert!(!run(&["--scale", "2"]).contains(TOLD), "no desktop yet");
+    let mut child = spawn_in_session(sample, &[], dir.path(), &[]);
+    let server = session_server_pid(dir.path());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let listens = || std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.path().join("desktop.sock").exists());
+    while !listens() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
+    let (late, own, quiet) = (run(&["--scale", "2", "--country", "81"]), run(&["--scale", "2", "--session", "private"]), run(&["--country", "81"]));
+    let _ = child.kill();
+    let _ = child.wait();
+    process_ends_within(server, Duration::from_secs(20));
+    assert!(late.contains("--scale: without effect") && !late.contains("--country"), "{late}");
+    assert!(!own.contains(TOLD) && !quiet.contains(TOLD), "{own}{quiet}");
 }
 
 /// A desktop server that dies is followed by another (ADR-0224):

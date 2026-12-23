@@ -708,7 +708,7 @@ pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: 
     // a package it starts may run without namespaces.
     cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
     let slot = super::inherit::admit_child(shared, &mut cmd).ok()?;
-    cmd.arg(&prog_path);
+    cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(&prog_path);
     startup(&mut cmd);
     cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -858,7 +858,7 @@ mod tests {
         // The child runs the package with the program named.
         let mut cmd = std::process::Command::new("true");
         ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into(), identity }.command_arg(&mut cmd);
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), vec![wap.as_os_str()]);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new("--"), wap.as_os_str()], "no option of Warpine's");
         let value = super::super::inherit::package_identity_value(identity);
         assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_IDENTITY_ENV && v == Some(std::ffi::OsStr::new(&value))),
                 "the child is told which file it may run");
@@ -1173,6 +1173,8 @@ impl ProgramFile {
     /// package's with the program named in the child's environment (it
     /// mounts the package and runs that program).
     pub(crate) fn command_arg(&self, cmd: &mut Command) {
+        // Never an option of Warpine's, whatever a guest names (ADR-0225).
+        cmd.arg(crate::settings::start::END_OF_OPTIONS);
         match self {
             ProgramFile::Host(p) => { cmd.arg(p); }
             ProgramFile::Packaged { package, program, .. } => {

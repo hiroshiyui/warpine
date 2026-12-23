@@ -33,7 +33,9 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applicati
 ### Usage
 
 ```
-warpine [--gdb <port>|unix:<path>] <os2_executable> [arguments...]
+warpine [options] [--] <os2_executable> [arguments...]
+warpine --help
+warpine --settings [set KEY VALUE | unset KEY | map-drive D: DIR | ...]
 warpine --compat
 warpine --licenses
 warpine --login-session [<os2_executable> [arguments...]]
@@ -71,10 +73,11 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 
 A setting is taken from the first of these that gives it (ADR-0225):
 
-1. its **environment variable**;
-2. **`settings.toml`**, in `$XDG_CONFIG_HOME/warpine` (`~/.config/warpine` without it);
-3. `C:\CONFIG.SYS`, for the country, the code page and the thread limit;
-4. the host (its locale, its display), or Warpine's default.
+1. its **option**, before the program's name: `warpine --scale 1.5 --country=81 prog.exe args`;
+2. its **environment variable**;
+3. **`settings.toml`**, in `$XDG_CONFIG_HOME/warpine` (`~/.config/warpine` without it);
+4. `C:\CONFIG.SYS`, for the country, the code page and the thread limit;
+5. the host (its locale, its display), or Warpine's default.
 
 The file is TOML, each key in its table:
 
@@ -90,7 +93,9 @@ directories = ["/home/me/fonts"]
 
 `warpine --settings` shows every setting with where it comes from; `warpine --settings set desktop.scale 1.5` and `warpine --settings unset desktop.scale` change the file, which is written whole (comments in it are lost). An unknown key or a value out of bounds is reported with its line, and the whole file is then left out. No program running in Warpine can read or change the file.
 
-- A setting marked *(session)* is fixed by the first program of a session; change it when no Warpine program runs.
+- Options end at the program's name, or at `--`: everything after it is the program's. An unknown option or a bad value ends Warpine with exit code 1 before anything runs. The programs it starts get its options too, as they get its variables; `--gdb` is for the program itself alone.
+- `warpine --help` lists the options.
+- A setting marked *(session)* is fixed when the session's desktop starts. As an option of a program that joins a running desktop it has no effect, and Warpine says so.
 - One marked *for one run only* is refused in the file: a protection switched off there would be forgotten.
 - A country, code page or thread limit in the file wins over `C:\CONFIG.SYS`, so over what System Setup saves.
 
@@ -110,9 +115,9 @@ directories = ["/home/me/fonts"]
 | The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
 | The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |
 | Where notifications show: the host's desktop or Warpine's | `notifications.show-on` | `--notifications` | `WARPINE_NOTIFICATIONS` | auto, host or desktop | auto |
-| The memory all programs of a session may use together (session) | `session.memory-max` | `--session-memory-max` | `WARPINE_SESSION_MEMORY_MAX` | an amount of memory as 512M or 8G | 8G |
-| The host tasks all programs of a session may have together (session) | `session.tasks-max` | `--session-tasks-max` | `WARPINE_SESSION_TASKS_MAX` | a whole number from 1 to 4194304 | 8192 |
-| The OS/2 threads all programs of a session may have together (session) | `session.threads` | `--threads` | `WARPINE_THREADS` | a whole number from 64 to 4095 | CONFIG.SYS's THREADS=, else 64 |
+| The memory a program and all it starts may use together | `session.memory-max` | `--session-memory-max` | `WARPINE_SESSION_MEMORY_MAX` | an amount of memory as 512M or 8G | 8G |
+| The host tasks a program and all it starts may have together | `session.tasks-max` | `--session-tasks-max` | `WARPINE_SESSION_TASKS_MAX` | a whole number from 1 to 4194304 | 8192 |
+| The OS/2 threads all programs of a session may have together | `session.threads` | `--threads` | `WARPINE_THREADS` | a whole number from 64 to 4095 | CONFIG.SYS's THREADS=, else 64 |
 | A session starts its services | `session.services` | `--session-services` | `WARPINE_SERVICES`: `on`, `off` | on or off | on |
 | A WE program's address space past 4 GB | `high-memory.area` | `--high-memory-area` | `WARPINE_HIGH_MEMORY_AREA` | gigabytes as 1G to 512G | 64G |
 | The memory that may lie behind it | `high-memory.frames` | `--high-memory-frames` | `WARPINE_HIGH_MEMORY_FRAMES` | gigabytes as 1G to 48G | 3G |

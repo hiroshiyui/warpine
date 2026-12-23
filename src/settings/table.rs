@@ -71,7 +71,7 @@ pub enum Variable {
 pub enum Scope {
     /// In the file, too.
     Kept,
-    /// Kept, and fixed by a session's first program (decision 7).
+    /// Kept, and fixed when the session's desktop starts (decision 7).
     Session,
     /// For one run only: an option or a variable, never the file.
     Run,
@@ -129,11 +129,11 @@ pub const SETTINGS: &[Setting] = {
             "the code page of programs; wins over System Setup's"),
         row("notifications.show-on", "notifications", Same("WARPINE_NOTIFICATIONS"), Choice(&["auto", "host", "desktop"]), Kept, "auto",
             "where notifications show: the host's desktop or Warpine's"),
-        row("session.memory-max", "session-memory-max", Same("WARPINE_SESSION_MEMORY_MAX"), Memory, Session, "8G",
-            "the memory all programs of a session may use together"),
-        row("session.tasks-max", "session-tasks-max", Same("WARPINE_SESSION_TASKS_MAX"), Integer { min: 1, max: 4_194_304 }, Session, "8192",
-            "the host tasks all programs of a session may have together"),
-        row("session.threads", "threads", Same("WARPINE_THREADS"), Integer { min: 64, max: 4095 }, Session, "CONFIG.SYS's THREADS=, else 64",
+        row("session.memory-max", "session-memory-max", Same("WARPINE_SESSION_MEMORY_MAX"), Memory, Kept, "8G",
+            "the memory a program and all it starts may use together"),
+        row("session.tasks-max", "session-tasks-max", Same("WARPINE_SESSION_TASKS_MAX"), Integer { min: 1, max: 4_194_304 }, Kept, "8192",
+            "the host tasks a program and all it starts may have together"),
+        row("session.threads", "threads", Same("WARPINE_THREADS"), Integer { min: 64, max: 4095 }, Kept, "CONFIG.SYS's THREADS=, else 64",
             "the OS/2 threads all programs of a session may have together"),
         row("session.services", "session-services", Flag("WARPINE_SERVICES", Some("on"), Some("off")), Bool, Kept, "on",
             "a session starts its services"),
@@ -179,6 +179,26 @@ pub const SETTINGS: &[Setting] = {
             "--gdb may name a TCP port, which every local program can reach"),
     ]
 };
+
+/// The options `--help` lists, grouped as the file's tables are.
+pub fn options_help() -> String {
+    let mut out = String::new();
+    let mut last = ("", true);
+    for s in SETTINGS {
+        let group = s.table_and_key().0;
+        if (group, s.kept()) != last {
+            out.push_str(&format!("\n{group}{}:\n", if s.kept() { "" } else { " (for one run only)" }));
+            last = (group, s.kept());
+        }
+        let limits = match s.kind {
+            Kind::Number { min, max } => format!(", {min} to {max}"),
+            Kind::Integer { min, max } => format!(", {min} to {max}"),
+            _ => String::new(),
+        };
+        out.push_str(&format!("  {:<42} {} (default: {}{limits})\n", format!("--{} {}", s.option, s.kind.placeholder()), s.help, s.default));
+    }
+    out
+}
 
 /// The other `WARPINE_*` variables, which are no settings: what Warpine
 /// passes the processes it starts, and what only tests and tools use.

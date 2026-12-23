@@ -487,7 +487,7 @@ fn start(dir: &Path, req: &request::Request, fds: Vec<(u32, OwnedFd)>, package: 
     cmd.env(crate::loader::inherit::PACKAGE_IDENTITY_ENV,
             crate::loader::inherit::package_identity_value((theirs.dev(), theirs.ino())));
     for (name, value) in session_vars { cmd.env(name, value); }
-    cmd.args(req.args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
+    cmd.arg(crate::settings::start::END_OF_OPTIONS).args(req.args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
     let raws: Vec<(libc::c_int, libc::c_int)> = placed.iter().map(|(t, fd)| (*t, fd.as_raw_fd())).collect();
     // Placed by the started process itself, first thing in its `main`:
     // here, before exec, a target could be the number of the pipe through

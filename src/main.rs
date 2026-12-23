@@ -127,12 +127,12 @@ fn is_package(path: &str) -> bool {
 }
 
 /// The switch that prints [`license_notices`].
-const LICENSES_SWITCH: &str = "--licenses";
+pub(crate) const LICENSES_SWITCH: &str = "--licenses";
 /// Write menu entries for drive C's packages, CMD.EXE and the Workplace
 /// Shell on the host's desktop (ADR-0196).
-const INSTALL_ENTRIES_SWITCH: &str = "--install-desktop-entries";
+pub(crate) const INSTALL_ENTRIES_SWITCH: &str = "--install-desktop-entries";
 /// Remove what `--install-desktop-entries` wrote.
-const REMOVE_ENTRIES_SWITCH: &str = "--remove-desktop-entries";
+pub(crate) const REMOVE_ENTRIES_SWITCH: &str = "--remove-desktop-entries";
 
 /// `--install-desktop-entries` / `--remove-desktop-entries`: the exit code.
 fn desktop_entries(install: bool) -> i32 {
@@ -154,7 +154,7 @@ fn desktop_entries(install: bool) -> i32 {
 }
 /// `warpine --inf-toc <file>`: an INF / HLP file's title and table of
 /// contents (ADR-0132), to check the reader against real files.
-const INF_TOC_SWITCH: &str = "--inf-toc";
+pub(crate) const INF_TOC_SWITCH: &str = "--inf-toc";
 
 /// Print the title and table of contents of the INF / HLP file at `path`,
 /// one entry a line, indented by its level, hidden ones marked; the exit
@@ -189,7 +189,7 @@ fn print_inf_toc(path: Option<&str>) -> i32 {
 /// panels whose title contains the text (case-insensitive), or of TOC
 /// entry `number`, in the file's codepage (its NLS table's, else 850)
 /// converted to UTF-8.
-const INF_PANEL_SWITCH: &str = "--inf-panel";
+pub(crate) const INF_PANEL_SWITCH: &str = "--inf-panel";
 
 fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
     use loader::ipf_file::{panel_lines, parse_dictionary, parse_header, parse_toc};
@@ -288,12 +288,25 @@ fn end_on_panic() {
     }));
 }
 
+/// How Warpine is called, in short.
+fn usage(warpine: &str) -> String {
+    format!("Usage: {warpine} [options] [--] <os2_executable> [arguments...]\n\
+             \x20      {warpine} --help            List the options\n\
+             \x20      {warpine} {} [...]  Show or change what is kept in the settings file\n\
+             \x20      {warpine} {} [<os2_executable> [arguments...]]  A Warpine login session\n\
+             \x20      {warpine} --compat          Print API compatibility report\n\
+             \x20      {warpine} {LICENSES_SWITCH}        Print the licences of Warpine, its built-in fonts and assets\n\
+             \x20      {warpine} {} <path>  Confine as a program would, then try to read <path>\n\
+             \x20      {warpine} {} guest|desktop-server|bus-server  Filter system calls as that role would, then report\n",
+            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH)
+}
+
 fn main() {
     // The very first: descriptors the package starter passed, placed while
     // no other descriptor or thread exists (ADR-0200 addendum 2026-12-17).
     package_starter::place_passed_fds();
-    // Before anything else (no thread yet): the settings file's values as
-    // variables (ADR-0225), and the GPU drivers' shader caches off
+    // Before anything else (no thread yet): the options before the
+    // program and the settings file's values as variables (ADR-0225), and the GPU drivers' shader caches off
     // (ADR-0111 addendum), by running again with what is missing.
     settings::start::take_settings();
     init_logging();
@@ -305,12 +318,14 @@ fn main() {
     settings::current();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);
-        eprintln!("       {} --compat         Print API compatibility report", args[0]);
-        eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine, its built-in fonts and assets", args[0]);
-        eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
-        eprintln!("       {} {} guest|desktop-server|bus-server  Filter system calls as that role would, then report", args[0], syscall_filter::CHECK_SWITCH);
+        eprint!("{}", usage(&args[0]));
         std::process::exit(1);
+    }
+
+    if args[1] == "--help" {
+        print!("{}\nOptions, before the program's name. Those not marked for one run only may be kept, as `warpine --settings set KEY VALUE`.\n{}",
+               usage(&args[0]), settings::table::options_help());
+        return;
     }
 
     // `warpine --settings [...]`: show or change the host settings
@@ -559,7 +574,8 @@ fn main() {
         std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
     }
 
-    // Parse the optional --gdb unix:PATH / <port> flag. Warpine's own options come
+    // Parse the optional --gdb unix:PATH / <port> flag, the one option
+    // left here (`settings/start.rs`). Warpine's own options come
     // before the program; everything from the program's path on is the
     // guest's (a guest argument "--gdb 4444", passed on by DosExecPgm or
     // CMD.EXE, must not open a debugger port; code review 2026-12-03).
@@ -569,6 +585,9 @@ fn main() {
     while i < args.len() {
         if !remaining_args.is_empty() {
             remaining_args.push(&args[i]);
+        } else if args[i] == settings::start::END_OF_OPTIONS {
+            remaining_args.extend(args[i + 1..].iter().map(String::as_str));
+            break;
         } else if args[i] == "--gdb" {
             i += 1;
             if i >= args.len() {
@@ -594,7 +613,7 @@ fn main() {
     }
 
     if remaining_args.is_empty() {
-        eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);
+        eprint!("{}", usage(&args[0]));
         std::process::exit(1);
     }
 
@@ -1229,10 +1248,10 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
 
 /// `warpine --allow-grants ID|FILE.WAP` (ADR-0211 decision 5): the user
 /// allows a package's dangerous grants, as its first start asks.
-const ALLOW_GRANTS_SWITCH: &str = "--allow-grants";
+pub(crate) const ALLOW_GRANTS_SWITCH: &str = "--allow-grants";
 /// `warpine --forget-grants ID|FILE.WAP` (round ten K1): the user takes
 /// back the dangerous grants allowed to a package.
-const FORGET_GRANTS_SWITCH: &str = "--forget-grants";
+pub(crate) const FORGET_GRANTS_SWITCH: &str = "--forget-grants";
 
 /// Whether a package's start asks the user about its dangerous grants:
 /// its first process does (`inside` false), but not one a program of the

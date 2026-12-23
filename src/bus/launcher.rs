@@ -245,7 +245,7 @@ fn launch_manager(name: &str, service: Option<String>, exe: &Path, session: &Pat
 /// turns false when it ends, and then `on_end` runs.
 fn start(exe: &Path, host: &PathBuf, os2: &str, session: &Path, on_end: impl FnOnce() + Send + 'static) -> Option<Arc<AtomicBool>> {
     let mut cmd = session_command(exe, session);
-    cmd.arg(host).env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(os2.as_bytes()));
+    cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(host).env(crate::loader::inherit::ARG0_ENV, crate::loader::inherit::escape(os2.as_bytes()));
     reaped(cmd, os2, on_end)
 }
 
