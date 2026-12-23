@@ -299,7 +299,9 @@ impl WindowManager {
         w.style = (w.style & !(WS_MINIMIZED | WS_MAXIMIZED)) | state_style(op);
         (w.x, w.y, w.cx, w.cy) = (target.x, target.y, target.cx, target.cy);
         let surface = self.layout_frame(frame);
-        if op == SWP_MINIMIZE && self.keep_minimized && self.get_window(frame).is_some_and(|w| w.visible)
+        // The picture the last composite showed, before the first change
+        // since: a later one finds the surface enlarged and not painted yet.
+        if self.keep_minimized && !self.minimized_surfaces.contains_key(&frame) && self.get_window(frame).is_some_and(|w| w.visible)
             && let Some(s) = self.surfaces.get(&frame) {
             let whole = s.lock_or_recover().clone();
             self.minimized_surfaces.insert(frame, std::sync::Arc::new(std::sync::Mutex::new(whole)));
@@ -679,6 +681,28 @@ mod tests {
         let mq = wm.get_mq(wm.find_hmq_for_hwnd(client).unwrap()).unwrap();
         let mut mq = mq.lock_or_recover();
         mq.messages.drain(..).filter(|m| m.hwnd == client).map(|m| (m.msg, m.mp1, m.mp2)).collect()
+    }
+
+    /// The picture kept for a window's way to its icon is the one the last
+    /// composite showed, whatever changed since: not a surface enlarged or
+    /// made again from the icon, which is blank (ADR-0216).
+    #[test]
+    fn the_picture_kept_of_a_minimized_window_is_the_last_one_shown() {
+        for ops in [&[SWP_MINIMIZE, SWP_RESTORE, SWP_MINIMIZE][..], &[SWP_MAXIMIZE, SWP_MINIMIZE]] {
+            let mut wm = WindowManager::new();
+            let f = wm.create_window("Frame".to_string(), 0, 0);
+            let c = wm.create_window("Client".to_string(), f, 0);
+            wm.frame_to_client.insert(f, c);
+            wm.get_window_mut(f).unwrap().visible = true;
+            wm.keep_minimized = true;
+            wm.surfaces.insert(f, std::sync::Arc::new(std::sync::Mutex::new(crate::gui::surface::Surface::new(200, 100))));
+            for &op in ops {
+                let (cx, cy) = match op { SWP_MINIMIZE => (96, 57), SWP_MAXIMIZE => (640, 480), _ => (200, 120) };
+                wm.finish_minmax(f, op, WinRect { x: 0, y: 0, cx, cy });
+            }
+            let kept = wm.minimized_surfaces.get(&f).expect("a picture").lock_or_recover();
+            assert_eq!((kept.width, kept.height), (200, 100), "{ops:x?}");
+        }
     }
 
     #[test]

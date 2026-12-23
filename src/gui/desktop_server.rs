@@ -1626,7 +1626,12 @@ impl Server {
         let list = self.model.draw_list();
         if let Some(e) = &mut self.effects {
             let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
-            let homes = self.model.minimized_homes();
+            let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);
+            let (bar, buttons) = self.model.minimized_homes();
+            let homes = super::window_effects::Homes {
+                bar: bar.as_ref().map(rect).unwrap_or_default(),
+                buttons: buttons.iter().map(|(f, a)| (*f, rect(a))).collect(),
+            };
             for r in e.update(&list, &pixmap, (w as i32, h as i32), &homes) { damage.add(r); }
         }
         if damage.is_empty() {

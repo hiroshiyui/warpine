@@ -64,5 +64,7 @@ fuzz_target!(|data: &[u8]| {
         for f in &stack {
             assert!(seen.insert(*f), "frame {f:#x} stacked twice: {stack:x?}");
         }
+        let (bar, buttons) = model.minimized_homes();
+        assert!(buttons.len() <= proto::MAX_TASKBAR_BUTTONS && (bar.is_some() || model.session_taskbar() == 0));
     }
 });

@@ -29,6 +29,10 @@ pub const MINIMIZE: Duration = Duration::from_millis(200);
 pub const MORPH: Duration = Duration::from_millis(180);
 /// The size a window opens from and closes to, of its own.
 const SMALL: f64 = 0.9;
+/// The farthest an edge of a drawn picture lies from the desktop's corner,
+/// in pels: past every coordinate a frame may have (`proto::MAX_COORD`), and
+/// near enough that a size or a shadow reckoned from it does not overflow.
+const REACH: i32 = 1 << 26;
 /// A window drawn as without effects.
 pub const OPAQUE: u32 = 255;
 
@@ -76,13 +80,14 @@ impl Pose {
 
     /// The rectangle the picture of the window at `frame` is drawn into:
     /// whole pels; about the window's centre, the same number off opposite
-    /// edges, so that it stands still.
+    /// edges, so that it stands still. No edge lies past [`REACH`].
     pub fn rect(&self, frame: Rect) -> Rect {
         let off = |part: f64, side: i32| (f64::from(side) * part).round() as i32;
         let [l, t, r, b] = self.inset;
         let (w, h) = (frame.width(), frame.height());
-        Rect::new(frame.x0.saturating_add(off(l, w)), frame.y0.saturating_add(off(t, h)),
-                  frame.x1.saturating_sub(off(r, w)), frame.y1.saturating_sub(off(b, h)))
+        let near = |v: i32| v.clamp(-REACH, REACH);
+        Rect::new(near(frame.x0.saturating_add(off(l, w))), near(frame.y0.saturating_add(off(t, h))),
+                  near(frame.x1.saturating_sub(off(r, w))), near(frame.y1.saturating_sub(off(b, h))))
     }
 
     /// Its opacity, 0 to [`OPAQUE`].
@@ -142,6 +147,15 @@ impl Effect {
     /// rectangle goes from where pose `from` has it to its new one.
     pub fn morph(start: Duration, from: Pose) -> Effect {
         Effect { start, lasts: MORPH, from, to: Pose::WHOLE }
+    }
+
+    /// This effect of a window that was at `old` and is at `new`. One only
+    /// moved takes its picture along; one of another size goes on from where
+    /// its picture is at `now`, in the time that was left.
+    pub fn carried(self, now: Duration, old: Rect, new: Rect) -> Effect {
+        if (old.width(), old.height()) == (new.width(), new.height()) { return self; }
+        let Some(pose) = self.pose(now) else { return self };
+        Effect { start: now, lasts: (self.start + self.lasts).saturating_sub(now), from: pose.carried(old, new), to: self.to }
     }
 
     /// The pose at `now`; `None` once the effect is over, when the window
@@ -227,6 +241,16 @@ mod tests {
     const FRAME: Rect = Rect { x0: 100, y0: 50, x1: 580, y1: 250 };
 
     fn ms(n: u64) -> Duration { Duration::from_millis(n) }
+
+    /// Fractions of a window a pel wide, taken of a large one, give a place
+    /// whose size and shadow can still be reckoned with.
+    #[test]
+    fn a_pose_stays_within_what_can_be_reckoned_with() {
+        let far = Rect::new(-(1 << 24), -(1 << 24), 1 << 24, 1 << 24);
+        let r = Pose::unseen_at(far, Rect::at(0, 0, 1, 1)).rect(Rect::at(0, 0, 4000, 4000));
+        assert!(r.width() > 0 && r.height() > 0);
+        assert!(crate::gui::shadow::grown(r).width() > r.width());
+    }
 
     /// Only `off` switches the effects off.
     #[test]

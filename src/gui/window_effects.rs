@@ -230,7 +230,7 @@ impl<P> WindowEffects<P> {
                 }
                 (None, None) => Some(Effect::open(now)),
                 // A window settled has not been seen anywhere yet.
-                (None, Some(was)) if was.state == w.state || was.frame.is_empty() => running.copied(),
+                (None, Some(was)) if was.state == w.state || was.frame.is_empty() => running.map(|e| e.carried(now, was.frame, w.frame)),
                 (None, Some(was)) if was.state == State::Icon =>
                     Some(Effect::restore(now, Pose::unseen_at(homes.of(w.hwnd, desktop).unwrap_or(was.frame), w.frame))),
                 (None, Some(was)) => {

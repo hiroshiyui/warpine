@@ -224,8 +224,24 @@ mod tests {
         assert!(!d.effects.due());
     }
 
+    /// A hostile program's frame that shrinks to nothing and grows again in
+    /// one effect: the fractions of the small frame, taken of the large one,
+    /// reached past every coordinate (review of round fifty-three d).
+    #[test]
+    fn a_frame_that_changes_its_size_in_an_effect_stays_in_bounds() {
+        let mut d = Desk::new();
+        let of = |pixmap: u32, w: i32, h: i32, effect: u8| Item { pixmap, x: 0, y: 0, parts: vec![Area::new(0, 0, w, h)], shadow: SHADOW_WHOLE, effect, ..item(1, 0) };
+        for (id, w, h) in [(7, 1, 1), (8, 900, 900)] { d.held.insert(id, Arc::new(SharedPixmap::create(w, h).unwrap())); }
+        d.composite(&[of(7, crate::desktop::proto::MAX_COORD, 10, EFFECT_MAXIMIZED)]);
+        d.composite(&[of(7, 1, 1, EFFECT_ZOOM)]);
+        d.effects.step(Duration::from_millis(10));
+        d.composite(&[of(8, 900, 900, EFFECT_ZOOM)]);
+        d.effects.step(MORPH);
+        assert_eq!(d.composite(&[of(8, 900, 900, EFFECT_ZOOM)]).1, [(0, 0, None)]);
+    }
+
     /// A frame minimized leaves the picture it had, which shrinks into the
-    /// Task Bar above its icon, and is let go; restored, the frame grows
+    /// Task Bar, below its icon, and is let go; restored, the frame grows
     /// out of there; maximized, it comes from its old rectangle. All that
     /// it paints on its way is drawn again.
     #[test]

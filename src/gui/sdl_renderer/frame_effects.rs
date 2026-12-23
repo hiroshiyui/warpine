@@ -259,6 +259,29 @@ mod tests {
         assert!(e.closing(&[]).is_empty());
     }
 
+    /// A window that is sized in the middle of an effect goes on from where
+    /// its picture is, and ends when it would have; one only moved takes
+    /// its picture along.
+    #[test]
+    fn a_frame_sized_in_an_effect_does_not_jump() {
+        let as_state = |p: &FramePlacement, state| Shown {
+            placement: p.clone(), shadow: true, animated: true, state, cursor: None,
+            surface: Arc::new(Mutex::new(Surface::new(p.client.width() as u32, p.client.height() as u32))),
+        };
+        let (max, own, sized) = (frame(1, 640, 480), frame(1, 200, 100), frame(1, 300, 60));
+        let mut e = FrameEffects::new(true);
+        composite_of(&mut e, vec![as_state(&max, State::Maximized)]);
+        e.step(ms(500));
+        composite_of(&mut e, vec![as_state(&max, State::Maximized)]);
+        composite_of(&mut e, vec![as_state(&own, State::Normal)]);
+        e.step(ms(40));
+        let was = composite_of(&mut e, vec![as_state(&own, State::Normal)])[&1].rect(own.frame);
+        let now = composite_of(&mut e, vec![as_state(&sized, State::Normal)])[&1].rect(sized.frame);
+        assert_eq!(now, was);
+        e.step(ms(140));
+        assert!(composite_of(&mut e, vec![as_state(&sized, State::Normal)]).is_empty(), "180 ms in all");
+    }
+
     /// Minimized while it opens, restored on its way to its icon, and
     /// maximized on its way back: each effect goes on from where the last
     /// was, and an icon closed goes at once.
@@ -292,7 +315,7 @@ mod tests {
         composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
         e.step(ms(500));
         composite_of(&mut e, vec![as_state(&icon, State::Icon)]);
-        assert!(!e.due() || e.closing(&[]).is_empty());
+        assert!(e.closing(&[]).is_empty(), "the picture is let go");
         let out = composite_of(&mut e, vec![as_state(&a, State::Normal)])[&1];
         assert_eq!((out.rect(a.frame), out.opacity()), (icon.frame, 0));
         composite_of(&mut e, vec![as_state(&icon, State::Icon)]);

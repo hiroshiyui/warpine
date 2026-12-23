@@ -151,8 +151,8 @@ Tests: `desktop_server::effects` and `an_item_in_an_effect_covers_nothing` (unit
 
 - **One mechanism.** A pose is a place relative to the window's own rectangle, with an opacity. Opening, closing, minimizing, restoring and the morph are each two poses and a duration, so any of them cut short goes on from where it is.
 - **States, not messages** (decision 6). An item says what its frame is: an icon (`EFFECT_ICON`), maximized (`EFFECT_MAXIMIZED`) or neither (`EFFECT_ZOOM`). The server sees a change from one composite to the next, as it sees a frame come and go. No rectangle to come from or go to is sent with an item.
-- **Only a change of state is animated.** A program that moves or sizes its window does so at once.
-- **The minimized window's picture** is its last one, kept apart: in-process the surface is resized in place for the icon, so a copy is taken before. The icon itself is shown at once, below the picture.
+- **Only a change of state is animated.** A program that moves or sizes its window does so at once. In the middle of an effect, a moved window takes its picture along, and one of another size goes on from where its picture is, in the time that was left.
+- **The minimized window's picture** is its last one, kept apart: in-process the surface is resized in place for the icon, so a copy is taken before the first change since the last composite. The icon itself is shown at once. The picture keeps the window's place in the stack, so the icon normally lies above it.
 - **Where it goes** (decision 5): its button, as far as the Task Bar shows it; without one the middle of the bar, a square of the bar's thickness, not the whole bar; without a Task Bar its icon.
 - **`WrpSetTaskbarButtonRect(hwndFrame, prcl)`** (WARPINE.52) takes the rectangle in the coordinates of the Task Bar's frame; NULL forgets it. Only the installed Shell with a Task Bar may call it, for at most 128 frames. The frames are other programs', so a handle is compared and never followed. The rectangles travel in each update, so a new desktop server (ADR-0224) has them without a word more. They count only from the client whose Task Bar is the session's.
 - **A program not on the switch list** has no button: its windows go to the middle of the bar.
@@ -162,4 +162,10 @@ Tests: `desktop_server::effects` and `an_item_in_an_effect_covers_nothing` (unit
 
 **Warpine's own (unverified):** the square in the middle of the bar; the bounds of `WrpSetTaskbarButtonRect`; that only a change of state is animated.
 
-Tests: `gui::effects`, `window_effects`, `frame_effects`, `desktop_server::effects`, `only_the_shell_places_task_bar_buttons`, `the_work_area_leaves_the_taskbar_strip_free` (unit); `gui_a_window_grows_shrinks_and_comes_back` (golden pictures), the three comparisons of the paths, `gui_a_minimized_window_goes_to_its_task_bar_button` (with the Shell).
+**What the review found:**
+
+- A place was kept as a fraction of the window without a bound. A hostile program's frame, a pel wide and then large in one effect, gave a rectangle past every coordinate, and the shared desktop server ended on the overflow. Edges are bounded now, and an effect is carried over to a new size.
+- A window minimized, restored and minimized again before a composite, or maximized just before it was minimized, left a blank picture.
+- The fuzz target `desktop_model` did not build any more.
+
+Tests: `gui::effects`, `window_effects`, `frame_effects`, `desktop_server::effects`, `the_picture_kept_of_a_minimized_window_is_the_last_one_shown`, `only_the_shell_places_task_bar_buttons`, `the_work_area_leaves_the_taskbar_strip_free` (unit); `gui_a_window_grows_shrinks_and_comes_back` (golden pictures), the three comparisons of the paths, `gui_a_minimized_window_goes_to_its_task_bar_button` (with the Shell).
