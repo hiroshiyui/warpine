@@ -89,7 +89,7 @@ It is one more choice in the list of input methods, *the host's*, offered only w
 Warpine ships engines as packages, each a decision on its own source: written for Warpine, or a library ported to WE whose licence passes ADR-0175, with a dictionary whose licence does too, all pinned.
 
 - **A test engine** first, converting fixed strings, for the tests.
-- **A code lookup engine** next (內碼輸入, as the Chinese systems of the 1990s had): the user types a character's code in hexadecimal and gets the character. It has two modes, the Unicode code point (`4E2D`) and the UTF-8 bytes (`E4B8AD`), both giving 中.
+- **A code lookup engine** next (internal codes direct input, as the Chinese systems of the 1990s had): the user types a character's code in hexadecimal and gets the character. It has two modes, the Unicode code point (`4E2D`) and the UTF-8 bytes (`E4B8AD`), both giving 中.
   - The digits typed are the composition, the character they name is the candidate, and a key commits it. Digits that name no character (a surrogate, a code past `10FFFF`, a broken UTF-8 sequence) give no candidate and commit nothing.
   - It needs no dictionary and serves every script, so it proves the whole path and stays useful beside any later engine: it types what the others do not have.
 - **Those with a dictionary** then, one by one: Chinese by Bopomofo and by Pinyin, Japanese by kana-to-kanji conversion. The order is the maintainer's.
