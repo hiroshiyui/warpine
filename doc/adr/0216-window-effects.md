@@ -1,6 +1,6 @@
 # ADR-0216: Window effects
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
