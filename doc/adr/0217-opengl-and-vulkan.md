@@ -1,6 +1,6 @@
 # ADR-0217: OpenGL and Vulkan through a GPU process
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-24); not built yet
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Extends:** ADR-0161 (the desktop server's GPU composition), ADR-0124 (seccomp roles), ADR-0111 (Landlock), ADR-0211 (application permissions), ADR-0123 (ordinals)

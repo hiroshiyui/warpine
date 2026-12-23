@@ -156,7 +156,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
-- [ ] 🚧 **OpenGL / PGL, and Vulkan** (ADR-0217, proposed: a GPU process per session; Vulkan for WE programs first; PGL waits for public documentation): GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
+- [ ] **OpenGL and Vulkan** (ADR-0217, accepted 2026-12-24: a GPU process per session, in five stages, each its own round; Vulkan for WE programs first; 🚧 PGL alone waits for public documentation): GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
@@ -316,8 +316,6 @@ Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-
 - **Exports:** Open32's (PMWINX) list, and the dates of the `unknown` ones.
 - **Formats:** `ERRINFO`; `os2rc`'s `ASSOCTABLE` and `FONTDIR`.
 - **Behaviour:** `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
-
-One 🚧 item waits for a proposed ADR instead: OpenGL and Vulkan (ADR-0217).
 
 ## Long-term: Warpine as a Wayland compositor
 
