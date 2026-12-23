@@ -448,8 +448,8 @@ static int dies( void )
     t = ms_now();
     opened = WinOpenObject( h, OPEN_SETTINGS, FALSE );
     t = ms_now() - t;
-    check( "dies: a call waiting for its turn starts the shell again", opened && t > 500 );
-    if( !opened || t <= 500 ) printf( "wps_shell_test: %lu after %lu ms\n", (ULONG)opened, t );
+    check( "dies: a call waiting for its turn starts the shell again", opened && t > 500 && t < 12000 );
+    if( !opened || t <= 500 || t >= 12000 ) printf( "wps_shell_test: %lu after %lu ms\n", (ULONG)opened, t );
     DosWaitThread( &tid, DCWW_WAIT );
     DosWaitThread( &tid2, DCWW_WAIT );
     check( "dies: one the shell had taken ends with an error", taken_rc != NO_ERROR && taken_ms < 4000 );

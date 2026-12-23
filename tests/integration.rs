@@ -4410,10 +4410,17 @@ fn a_killed_service_manager_s_services_are_taken_on() {
     let third = manager();
     kill_session_process(&run, "--bus-server");
     running("after the bus died");
-    assert_eq!(manager(), third, "the same manager");
+    // One the launcher started meanwhile finds the lock held, and ends.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while session_processes(&run, Some("--services")) != [third] {
+        assert!(std::time::Instant::now() < deadline, "the same manager: {}", log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // LONG ends: seen by a manager that is not its parent.
     signal(long, libc::SIGKILL);
-    logged("LONG: ended (how is not known); stopped", 1);
+    // Linux tells how since 6.15.
+    let text = logged("LONG: ended (", 1);
+    assert!(text.contains("LONG: ended (killed); stopped") || text.contains("LONG: ended (how is not known); stopped"), "{text}");
     end_session(&run);
 }
 
@@ -4433,9 +4440,10 @@ fn a_program_that_is_a_session_service_is_not_started_twice() {
     std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let program = drive_c.join("SVC.EXE");
     std::fs::copy(sample_path(SAMPLE), &program).unwrap();
-    for name in ["ONCE", "OTHER"] {
+    // OTHER needs ONCE, which would start it again when it fails.
+    for (name, more) in [("ONCE", "restart = \"always\""), ("OTHER", "after = [\"ONCE\"]")] {
         std::fs::write(services.join(format!("{name}.SVC")),
-                       format!("[service]\nprogram = 'C:\\SVC.EXE'\narguments = \"{name} 0 3000\"\nstart = \"session\"\n")).unwrap();
+                       format!("[service]\nprogram = 'C:\\SVC.EXE'\narguments = \"{name} 0 3000\"\nstart = \"session\"\n{more}\n")).unwrap();
     }
     let out = Command::new("timeout").arg("60").arg(warpine()).arg(&program).args(["ONCE", "0", "3000"])
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
@@ -4444,9 +4452,12 @@ fn a_program_that_is_a_session_service_is_not_started_twice() {
         .env("SDL_VIDEODRIVER", "no-such-driver").env_remove("WARPINE_HEADLESS")
         .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER").stdin(Stdio::null()).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Past the second a restart would wait.
+    std::thread::sleep(Duration::from_millis(2500));
     let log = std::fs::read_to_string(state.join("warpine/services.log")).unwrap_or_default();
     end_session(&run);
-    assert!(log.contains("ONCE: not started") && !log.contains("ONCE: started"), "{log}");
+    assert!(log.contains("ONCE: taken on") && !log.contains("ONCE: started"), "{log}");
+    assert!(log.lines().any(|l| l.contains("ONCE: ended") && l.ends_with("stopped")), "{log}");
     assert!(log.contains("OTHER: started"), "{log}");
 }
 

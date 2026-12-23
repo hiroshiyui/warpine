@@ -3,7 +3,7 @@
 //! other processes write: a named queue's request on the owner's socket, a
 //! thread directory's record, a `/proc/<pid>/stat` line, a shared
 //! semaphore's slot (round four), the shared-memory table, the queue table
-//! and the tree table (round seven K2). What parses must
+//! the tree table (round seven K2) and the service manager's record. What parses must
 //! encode back to bytes that parse to the same record, within its bounds.
 #![no_main]
 
@@ -32,6 +32,11 @@ fuzz_target!(|data: &[u8]| {
         assert!(r.pid != 0 && r.pid <= PID_MAX && r.threads <= MAX_THREADS && r.os2pid <= MAX_PROCESS_ID);
     }
     let _ = parse_stat(data);
+    // The service manager's record (ADR-0223).
+    if let Some(r) = std::str::from_utf8(data).ok().and_then(ServiceRecord::parse) {
+        assert_eq!(ServiceRecord::parse(&r.text()), Some(r.clone()), "round trip");
+        assert!(r.services.len() <= MAX_SERVICE_ENTRIES && r.services.iter().all(|s| !s.name.is_empty()));
+    }
     let _ = parse_stat_parent(data);
     // A slot: the segment's 4 KB, from whatever the input gives (zeros past it).
     let mut slot = [0u8; SLOT_BYTES];

@@ -422,7 +422,7 @@ fn main() {
         std::process::exit(package_starter::run_helper(std::path::Path::new(dir)));
     }
 
-    // `warpine --services <services dir> [--start NAME | --runs NAME]`: the session's
+    // `warpine --services <services dir> [--start NAME | --runs NAME PID]`: the session's
     // service manager (ADR-0186), or a request to the one that runs.
     // Unconfined, as the launcher: what it starts confines itself.
     if args[1] == services::manager::SERVICES_SWITCH {
@@ -439,11 +439,12 @@ fn main() {
         }
         let (start, runs) = match (args.get(3), args.get(4)) {
             (Some(flag), Some(name)) if flag == services::manager::START_SWITCH => (Some(name.as_str()), None),
-            (Some(flag), Some(name)) if flag == services::manager::RUNS_SWITCH => (None, Some(name.as_str())),
+            (Some(flag), Some(name)) if flag == services::manager::RUNS_SWITCH =>
+                (None, args.get(5).and_then(|p| p.parse().ok()).map(|pid| (name.as_str(), pid))),
             (None, _) => (None, None),
             _ => {
-                eprintln!("usage: warpine {} DIR [{} NAME | {} NAME]", services::manager::SERVICES_SWITCH,
-                          services::manager::START_SWITCH, services::manager::STATUS_SWITCH);
+                eprintln!("usage: warpine {} DIR [{} NAME | {} NAME | {} NAME PID]", services::manager::SERVICES_SWITCH,
+                          services::manager::START_SWITCH, services::manager::STATUS_SWITCH, services::manager::RUNS_SWITCH);
                 std::process::exit(1);
             }
         };
@@ -862,15 +863,15 @@ fn start_session_services(loader: &loader::Loader, program: Option<(&std::path::
     // manager starts (it makes the directory itself).
     let Some(session) = loader.shared.npipes.lock_or_recover().dir.path().cloned() else { return };
     let dir = loader::npipe::services_dir(&session);
-    if services::record::left_behind(&dir) { manager::spawn_manager(&dir, None); return; }
-    if manager::session_started(&dir) { return; }
+    let left = services::record::left_behind(&dir);
+    if !left && manager::session_started(&dir) { return; }
     let (services, path) = {
         let mut dm = loader.shared.drive_mgr.lock_or_recover();
         (manager::load_services(&mut dm, &mut |m| log::warn!("[services] {m}")),
          program.and_then(|(p, _)| dm.host_to_os2_path(p)))
     };
     let runs = path.zip(program).and_then(|(path, (_, args))| manager::service_run_as(&services, &path, args));
-    if manager::has_session_services(&services) { manager::spawn_manager(&dir, runs); }
+    if left || manager::has_session_services(&services) { manager::spawn_manager(&dir, runs); }
 }
 
 /// The session's directory and its services directory (ADR-0163, ADR-0167

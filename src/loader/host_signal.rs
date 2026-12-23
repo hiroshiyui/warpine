@@ -315,6 +315,20 @@ impl ProcessHandle {
         }
     }
 
+    /// How the process ended, once its parent has reaped it: also for one
+    /// that is no child of ours (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`,
+    /// Linux 6.15). `None` before that, and on an older kernel.
+    pub fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        // SAFETY: `pidfd_info` is plain integers, for which zero is a value.
+        let mut info: libc::pidfd_info = unsafe { std::mem::zeroed() };
+        info.mask = u64::from(libc::PIDFD_INFO_EXIT);
+        // SAFETY: the pidfd is open; `info` is a whole `pidfd_info`, whose
+        // size the request's number holds, valid for the call.
+        let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::PIDFD_GET_INFO, &mut info) };
+        (rc == 0 && info.mask & u64::from(libc::PIDFD_INFO_EXIT) != 0)
+            .then(|| std::os::unix::process::ExitStatusExt::from_raw(info.exit_code))
+    }
+
     /// Wait up to `timeout` for the process to end; true when it has.
     pub fn wait_exit(&self, timeout: Duration) -> bool {
         let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
@@ -566,6 +580,16 @@ mod tests {
         assert!(!send_to_process(std::process::id(), 2));
         assert!(ProcessHandle::open(0).is_none());
         assert!(ProcessHandle::open(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn a_pidfd_tells_how_its_process_ended() {
+        let mut child = std::process::Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
+        let h = ProcessHandle::open(child.id()).expect("pidfd_open (Linux 5.3+)");
+        child.wait().unwrap();
+        // `None`: a kernel before 6.15.
+        assert!(h.exit_status().is_none_or(|s| s.code() == Some(7)), "{:?}", h.exit_status());
+        assert!(ProcessHandle::open(std::process::id()).unwrap().exit_status().is_none(), "this one runs");
     }
 
     #[test]

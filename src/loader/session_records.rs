@@ -7,6 +7,8 @@
 //!   (`queue_remote.rs`, ADR-0172);
 //! - a thread directory's record (`p-<pid>` / `r-<pid>-<seq>`,
 //!   `session_threads.rs`) and the start time in a `/proc/<pid>/stat` line.
+//! - the service manager's record of what it runs (`services/record.rs`,
+//!   ADR-0223).
 //!
 //! Everything here comes from another process and is checked as hostile.
 
@@ -613,6 +615,60 @@ impl ArenaTable {
             b.encode(&mut out);
         }
         out.into_bytes()
+    }
+}
+
+/// The most services taken from the record.
+pub const MAX_SERVICE_ENTRIES: usize = 512;
+
+/// A service in the service manager's record (`services.running`,
+/// `services/record.rs`, ADR-0223).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceEntry {
+    pub name: String,
+    /// Its process; `None`: it waits to start again.
+    pub process: Option<Identity>,
+    /// It is not started again when it ends: its stop was asked for, or a
+    /// program started from outside is it.
+    pub last: bool,
+}
+
+/// The service manager's record: itself and what it looks after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRecord {
+    pub manager: Identity,
+    pub services: Vec<ServiceEntry>,
+}
+
+impl ServiceRecord {
+    pub fn text(&self) -> String {
+        let mut out = format!("manager {} {}\n", self.manager.pid, self.manager.start);
+        for e in &self.services {
+            out += &match e.process {
+                Some(p) => format!("{} {} {} {}\n", if e.last { "last" } else { "run" }, p.pid, p.start, e.name),
+                None => format!("again {}\n", e.name),
+            };
+        }
+        out
+    }
+
+    pub fn parse(text: &str) -> Option<ServiceRecord> {
+        fn process(rest: &str) -> Option<(Identity, &str)> {
+            let (pid, rest) = rest.split_once(' ')?;
+            let (start, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some((Identity { pid: pid.parse().ok()?, start: start.parse().ok()? }, rest))
+        }
+        let mut lines = text.lines();
+        let (manager, _) = process(lines.next()?.strip_prefix("manager ")?)?;
+        let services = lines.filter_map(|l| {
+            let (name, process, last) = match l.split_once(' ')? {
+                (word @ ("run" | "last"), rest) => process(rest).map(|(p, name)| (name, Some(p), word == "last"))?,
+                ("again", name) => (name, None, false),
+                _ => return None,
+            };
+            (!name.is_empty()).then(|| ServiceEntry { name: name.to_string(), process, last })
+        }).take(MAX_SERVICE_ENTRIES).collect();
+        Some(ServiceRecord { manager, services })
     }
 }
 

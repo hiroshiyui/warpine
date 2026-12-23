@@ -19,15 +19,15 @@ A session's services are ordinary host processes: the bus's broker and its launc
 
 ## Decision
 
-1. **A caller gets an error, at once.** A call that waits when the broker dies ends with `ERROR_BROKEN_PIPE`, as does `WrpBusReceive`; one whose callee dies ends with `ERROR_GEN_FAILURE` and the error `org.warpine.Error.NoReply`. A call the Shell was carrying out ends as the call does when it fails; one it had not taken yet is carried out by the next Shell. Warpine does not send a call again by itself: it may have been carried out.
+1. **A caller gets an error, at once.** A call that waits when the broker dies ends with `ERROR_BROKEN_PIPE`, as does `WrpBusReceive`; one whose callee dies ends with `ERROR_GEN_FAILURE` and the error `org.warpine.Error.NoReply`. A call the Shell was carrying out ends as the call does when it fails; one it had not taken yet is carried out by the next Shell. Warpine does not send a call again by itself, nor carry it out in the caller's process instead: it may have been carried out.
 2. **A program takes a lost bus up again itself:** `WrpBusOpen` gives a new link, starting a broker when none runs. Its names and subscriptions are asked for again by the program.
 3. **Warpine's own services do so by themselves.** The service manager and the Shell go back on the bus at once and own their names again. When two buses in a row last less than ten seconds, or one cannot be opened, they wait 1 s, doubled up to 60 s, so a broker that cannot live is not started in a loop.
 4. **A broker's numbers start at random:** its calls' and its clients' unique names. What was kept from an earlier broker then names nothing.
 5. **Without its launcher the broker says so** in its answer, and a program outside packages starts the provider itself, as it does with `WARPINE_BUS_LAUNCHER=off`. The broker cannot start a launcher: its system call filter refuses `exec`.
-6. **The service manager keeps a record** of what it runs (`services.running` in the services directory: each process and when it started) for as long as there is something to run. A new manager takes those services on. One that ended meanwhile, or ends later, gives no exit code to a process that is not its parent: it counts as failed, so `on-failure` starts it again.
+6. **The service manager keeps a record** of what it runs (`services.running` in the services directory: each process and when it started) for as long as there is something to run. A new manager takes those services on. The end of one of them is read from its pidfd (`PIDFD_GET_INFO`, Linux 6.15). One that ended meanwhile, or ends on an older kernel, gives no exit code to a process that is not its parent: it counts as failed, so `on-failure` starts it again. The record says which are not to be started again (`last`): those whose stop was asked for.
 7. **A session whose manager died gets a new one** when the next program starts from outside Warpine, or at the next call to `org.warpine.Services` or to a name one of its services provides.
 8. **The Shell starts again at the next call that needs it,** as it does when none runs (ADR-0162).
-9. **A program started from outside with a session service's own command line is that service.** The manager it starts is told so (`--services DIR --runs NAME`) and starts the others only. It does not look after that program: it knows it as stopped, and does not start it again when it fails.
+9. **A program started from outside with a session service's own command line is that service.** The manager it starts is told so (`--services DIR --runs NAME PID`) and takes it on: it is running, for `Status` and for the services that need it, and is not started again when it ends, as whoever started it sees that.
 
 ## Alternatives
 
@@ -39,6 +39,6 @@ A session's services are ordinary host processes: the bus's broker and its launc
 
 - **Packages:** a package's process cannot take a lost bus up again. Its sandbox may start no broker, and its namespace is registered with the old one. It gets errors until it is started again.
 - **While the broker has lost its launcher,** a package's call starts no provider, and nobody's call starts a service of `C:\WARPINE\SERVICES`: a program can start only the Shell and packages itself.
-- A service whose exit code nobody could read may be started once more than its `on-failure` asks for.
+- A service whose exit code nobody could read may be started once more than its `on-failure` asks for. On a kernel before 6.15 that includes the Shell: shut down after its manager had died, it comes back once.
 - **The Shell's desktop:** a Shell that dies takes its desktop window along, and the one started at the next call serves without it. In a login session (ADR-0206) the session ends. Bringing the desktop back is left open (`doc/TODOs.md`).
 - A service started in the instant before the manager dies, and not yet recorded, is not known to the next one.

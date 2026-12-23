@@ -820,6 +820,12 @@ impl<S: ShellStarter> Workplace<'_, S> {
                 log::info!("[wps] the Workplace Shell refused {member}: {}", d.error);
                 BusAnswer::Refused
             }
+            // Sent, and no answer: the Shell may have carried it out, so it
+            // is not carried out a second time here (ADR-0223).
+            lost @ (Outcome::Lost | Outcome::TimedOut | Outcome::Stopped) => {
+                log::info!("[wps] the Workplace Shell did not answer {member} ({lost:?})");
+                BusAnswer::Refused
+            }
             other => {
                 log::info!("[wps] the Workplace Shell's {member} not reached ({other:?}): carried out here");
                 BusAnswer::Unreachable
