@@ -89,7 +89,7 @@ impl SceneFrame<'_> {
 
     /// Its whole picture at `dp`, as it is drawn outside an effect, for
     /// [`Posed`].
-    fn picture(&self, dp: f64) -> Picture {
+    pub fn picture(&self, dp: f64) -> Picture {
         let p = self.placement.at_origin();
         let (w, h) = (grid(p.frame.x1, dp).max(0) as usize, grid(p.frame.y1, dp).max(0) as usize);
         let mut pixels = vec![0u32; w * h];
@@ -108,12 +108,12 @@ impl SceneFrame<'_> {
 }
 
 /// A window in an effect (ADR-0216), drawn from its picture.
-struct Posed<'a> {
-    picture: &'a Picture,
-    /// Where the window itself is.
-    frame: Rect,
-    pose: Pose,
-    shadow: bool,
+pub(super) struct Posed<'a> {
+    pub picture: &'a Picture,
+    /// Where the window itself is, or was.
+    pub frame: Rect,
+    pub pose: Pose,
+    pub shadow: bool,
 }
 
 impl Posed<'_> {
@@ -235,6 +235,9 @@ pub(super) struct Overlay<'a> {
 /// What to show: the visible frames back to front, and what changed.
 pub(super) struct Scene<'a> {
     pub frames: Vec<SceneFrame<'a>>,
+    /// The closed windows still fading out (ADR-0216), each with the index
+    /// of the frame it is drawn right before (their number: above all).
+    pub closing: Vec<(usize, Posed<'a>)>,
     /// Desktop areas whose pixels may differ from the last composite.
     pub damage: &'a Damage,
     /// Frames whose chrome (title, border, menu, pull-down) changed.
@@ -247,6 +250,13 @@ pub(super) struct Scene<'a> {
 }
 
 impl Scene<'_> {
+    /// Draw the closed windows that lie right below frame `i`.
+    fn draw_closing(&self, i: usize, buf: &mut [u32], buf_w: usize, dp: f64, clip: Rect) {
+        for (_, c) in self.closing.iter().filter(|(at, _)| *at == i) {
+            c.draw(buf, buf_w, dp, clip);
+        }
+    }
+
     /// The pictures of the frames in an effect, by their index.
     fn pictures(&self, dp: f64) -> Vec<Option<Picture>> {
         self.frames.iter().map(|f| f.pose.map(|_| f.picture(dp))).collect()
@@ -580,6 +590,7 @@ impl Compositor for SoftwareCompositor {
         for &r in scene.damage.rects() {
             fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
+                scene.draw_closing(i, &mut self.buffer, dw, 1.0, r);
                 let p = f.placement;
                 let visible = f.extent().intersect(&r);
                 if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
@@ -599,6 +610,7 @@ impl Compositor for SoftwareCompositor {
                             cursor_clip(p).intersect(&r));
                 }
             }
+            scene.draw_closing(scene.frames.len(), &mut self.buffer, dw, 1.0, r);
             if let Some(o) = &scene.overlay {
                 if o.shadow { shade_overlay(&mut self.buffer, dw, 1.0, (0, 0), o, r); }
                 draw_overlay(&mut self.buffer, dw, o, r);
@@ -643,6 +655,7 @@ impl SoftwareCompositor {
             presented.push(hr);
             fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
+                scene.draw_closing(i, &mut d.buffer, dw, d.dp, r);
                 let p = f.placement;
                 let visible = f.extent().intersect(&r);
                 if visible.is_empty() || scene.frames[i + 1..].iter().any(|q| q.hides(&visible)) {
@@ -657,6 +670,7 @@ impl SoftwareCompositor {
                 super::draw_placed_frame_at_scale(&mut d.buffer, dw, d.dp, (0, 0), p, &mut fb, f.chrome,
                                                   f.cursor.as_ref(), r, true);
             }
+            scene.draw_closing(scene.frames.len(), &mut d.buffer, dw, d.dp, r);
             if let Some(o) = &scene.overlay {
                 if o.shadow { shade_overlay(&mut d.buffer, dw, d.dp, (0, 0), o, r); }
                 draw_overlay_at_scale(&mut d.buffer, dw, d.dp, o, r);

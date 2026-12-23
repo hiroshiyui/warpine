@@ -6484,6 +6484,30 @@ fn gui_an_opening_window_zooms_and_fades_in() {
     assert!(one(EFFECTS_ON) == still, "at rest under the running clock");
 }
 
+/// A dismissed dialog fades out from its last picture, over the owner the
+/// program works on already (ADR-0216; a golden picture, looked at), and
+/// nothing of it stays: pel for pel the desktop of a run without effects,
+/// at a scale too.
+#[test]
+fn gui_a_closed_dialog_fades_out() {
+    let sample = "samples/pm_dialog_test/pm_dialog_test.exe";
+    if !can_run(sample) { return; }
+    let steps = "1300 effects 1000\n1500 key ctrl+d\n2100 effects 1000\n2200 dump {dump0}\n2300 key esc\n\
+                 2900 effects 40\n3000 dump {dump1}\n3100 effects 110\n3200 dump {dump2}\n3300 quit\n";
+    let run = |scale: &str, effects: &str| {
+        let mut env = EFFECTS_ON.to_vec();
+        env.extend([("WARPINE_SCALE", scale), ("WARPINE_ANIMATIONS", effects)]);
+        run_gui_sample_dumps_env(sample, steps, 3, &env)
+    };
+    for scale in ["1", "2"] {
+        let (on, off) = (run(scale, "on"), run(scale, "off"));
+        assert!(on[0].2 == off[0].2, "the dialog at rest, at scale {scale}");
+        assert!(off[1].2 == off[2].2 && on[1].2 != off[1].2, "it is still seen, at scale {scale}");
+        assert!(on[2].2 == off[2].2, "nothing of it stays, at scale {scale}");
+        if scale == "1" { assert_matches_golden("window_closing", on[1].0, on[1].1, &on[1].2, true); }
+    }
+}
+
 /// pm_figures_test: a pie filled through an area, an arch filled and
 /// outlined through paths with an arc, a dashed circle and XOR rubber
 /// bands (one drawn twice, leaving nothing), checked with GpiQueryPel at 1×

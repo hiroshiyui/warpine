@@ -944,7 +944,7 @@ impl ChromeCache {
 }
 
 /// Where the parts of one frame land on the desktop (screen coordinates).
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct FramePlacement {
     hwnd: u32,
     frame_flags: u32,
@@ -2756,6 +2756,11 @@ impl SdlRenderer {
                             surface, shadow, animated })
             }).collect()
         };
+        // A frame that has gone fades out (ADR-0216), from a picture made
+        // while its chrome is still there.
+        if let Some(e) = &mut self.effects {
+            e.close_gone(&|h| snaps.iter().any(|s| s.hwnd == h), &self.chrome, f64::from(super::scale::active_dp()));
+        }
         self.chrome.retain(|h, _| snaps.iter().any(|s| s.hwnd == *h));
         for c in self.chrome.values_mut() {
             c.render();
@@ -2770,6 +2775,13 @@ impl SdlRenderer {
             None => HashMap::new(),
         };
         let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed, &poses);
+        if let Some(e) = &mut self.effects {
+            for r in e.take_damage() { damage.add(r); }
+            e.remember(placements.iter().zip(&snaps).map(|(p, s)| window_effects::Shown {
+                placement: p.clone(), surface: s.surface.clone(), shadow: s.shadow, animated: s.animated,
+                cursor: cursor_marks.get(&p.hwnd).copied(),
+            }).collect());
+        }
         // The composition (ADR-0197) when no pop-up menu is open: given up
         // when the focus moved, drawn at the focused control's caret.
         if self.popup.is_none() {
@@ -2814,7 +2826,8 @@ impl SdlRenderer {
             }),
             (None, None, None) => None,
         };
-        let scene = Scene { frames, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
+        let closing = self.effects.as_ref().map(|e| e.closing(&placements)).unwrap_or_default();
+        let scene = Scene { frames, closing, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
         let present = match &mut self.host {
             Host::Local(l) => l.desktop.compose(&scene),
             Host::Remote(r) => {

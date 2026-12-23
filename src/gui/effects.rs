@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Window effects (ADR-0216): what a window looks like at one moment of
-//! its opening. Everything here is a pure function of the clock it is
+//! its opening or closing. Everything here is a pure function of the clock it is
 //! given, so tests step it; the compositors draw what it says.
 //!
 //! Only the picture moves. The program, the hit tests and the messages
@@ -19,7 +19,9 @@ use super::damage::Rect;
 pub const ANIMATIONS_ENV: &str = "WARPINE_ANIMATIONS";
 /// How long a window takes to open.
 pub const OPEN: Duration = Duration::from_millis(180);
-/// The size an opening window starts at, of its own.
+/// How long a closed window's picture takes to go.
+pub const CLOSE: Duration = Duration::from_millis(150);
+/// The size a window opens from and closes to, of its own.
 const SMALL: f64 = 0.9;
 /// A window drawn as without effects.
 pub const OPAQUE: u32 = 255;
@@ -40,10 +42,10 @@ pub struct Pose {
 }
 
 impl Pose {
-    /// Where an opening starts.
+    /// Where an opening starts and a closing ends.
     const AWAY: Pose = Pose { scale: SMALL, opacity: 0.0 };
     /// The window itself.
-    const WHOLE: Pose = Pose { scale: 1.0, opacity: 1.0 };
+    pub const WHOLE: Pose = Pose { scale: 1.0, opacity: 1.0 };
 
     /// The rectangle the picture of the window at `frame` is drawn into:
     /// whole pels, the same number off opposite edges, so the centre
@@ -76,16 +78,18 @@ fn eased(part: f64) -> f64 {
 pub enum Kind {
     /// It appears: zooming in and fading in.
     Open,
+    /// It has gone: its last picture zooms out and fades out.
+    Close,
 }
 
 impl Kind {
     fn duration(self) -> Duration {
-        match self { Kind::Open => OPEN }
+        match self { Kind::Open => OPEN, Kind::Close => CLOSE }
     }
 
     /// Where it ends.
     fn end(self) -> Pose {
-        match self { Kind::Open => Pose::WHOLE }
+        match self { Kind::Open => Pose::WHOLE, Kind::Close => Pose::AWAY }
     }
 }
 
@@ -103,8 +107,20 @@ impl Effect {
         Effect { kind: Kind::Open, start, from: Pose::AWAY }
     }
 
+    /// A window that closed at `start` and is opened again, its picture
+    /// still in pose `from`.
+    pub fn reopen(start: Duration, from: Pose) -> Effect {
+        Effect { kind: Kind::Open, start, from }
+    }
+
+    /// A window closing from `start` on, from pose `from` (one that was
+    /// still opening is not whole).
+    pub fn close(start: Duration, from: Pose) -> Effect {
+        Effect { kind: Kind::Close, start, from }
+    }
+
     /// The pose at `now`; `None` once the effect is over, when the window
-    /// is drawn as without one.
+    /// is drawn as without one (or no more).
     pub fn pose(&self, now: Duration) -> Option<Pose> {
         let run = now.saturating_sub(self.start);
         let whole = self.kind.duration();
@@ -215,6 +231,24 @@ mod tests {
             assert!(now.0 >= last.0 && now.1 >= last.1, "at {t}");
             last = now;
         }
+    }
+
+    /// A closing window goes from where it is, whole or not yet, to
+    /// unseen; one opened again comes back from there.
+    #[test]
+    fn a_closing_window_goes_from_where_it_is() {
+        let e = Effect::close(ms(10), Pose::WHOLE);
+        assert_eq!(e.pose(ms(10)), Some(Pose::WHOLE));
+        let last = e.pose(ms(159)).unwrap();
+        assert_eq!((last.rect(FRAME), last.opacity()), (Rect::new(124, 60, 556, 240), 0));
+        assert_eq!(e.pose(ms(160)), None);
+        let half = Effect::open(ms(0)).pose(ms(40)).unwrap();
+        let cut = Effect::close(ms(40), half);
+        assert_eq!(cut.pose(ms(40)), Some(half), "no jump");
+        assert!(cut.pose(ms(60)).unwrap().opacity() < half.opacity());
+        let back = Effect::reopen(ms(40), half);
+        assert_eq!(back.pose(ms(40)), Some(half));
+        assert!(back.pose(ms(60)).unwrap().opacity() > half.opacity());
     }
 
     /// The end pose is the window's own rectangle, opaque.
