@@ -191,6 +191,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Touch input** (an ADR first): fingers as pointers, gestures, targets large enough; the on-screen keyboard needs it on a device without a pointer.
 
 **Host and session**
+- [ ] **Settings in the file and on the command line** (ADR-0225, proposed: waits for acceptance): one table of all user settings, more of them in `settings.toml`, options before the program's name, `--help`, `--settings set` / `unset`; three steps
 - [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
   - [ ] The user's fonts on a page of their own.
   - [ ] The pointer settings for the programs already running, and for packages: a saved change reaches a program at its first message queue (`WrpPM:Pointer`), so running programs keep theirs until restarted, and a package's process reads its own profile and keeps the defaults.
