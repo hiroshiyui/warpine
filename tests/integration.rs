@@ -8039,7 +8039,7 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
 /// input: the script only ends a stuck run.
 #[test]
 fn gui_pm_xcountry_test_running_programs_follow_the_sessions_country() {
-    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 12, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 13, "20000 quit\n");
 }
 
 /// pm_password_test (ADR-0197 addendum 2026-12-16): the host's input

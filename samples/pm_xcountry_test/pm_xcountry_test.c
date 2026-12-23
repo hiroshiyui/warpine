@@ -34,6 +34,7 @@
 #define DMY           1           /* COUNTRYINFO's fsDateFmt: day-month-year */
 
 typedef APIRET (APIENTRY *SETCOUNTRY)( ULONG );
+typedef ULONG  (APIENTRY *HOSTLOCALE)( VOID );
 
 typedef struct {
     LONG child_ready;           /* a child's queue is up (1 first, 2 late) */
@@ -123,6 +124,7 @@ static void parent_poll( void )
 {
     HMODULE    hmod;
     SETCOUNTRY set_country = NULL;
+    HOSTLOCALE host_locale = NULL;
     char       fail[CCHMAXPATH];
     LONG       fmt = 0, sep = 0;
 
@@ -133,6 +135,8 @@ static void parent_poll( void )
                DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
                && DosQueryProcAddr( hmod, 0, "WrpSetSessionCountry", (PFN *)&set_country ) == NO_ERROR, TRUE );
         if( !set_country ) { finish(); return; }
+        check( "WrpQueryHostLocale names the country and code page alone",
+               DosQueryProcAddr( hmod, 0, "WrpQueryHostLocale", (PFN *)&host_locale ) == NO_ERROR && !( host_locale() & ~3UL ), TRUE );
         check( "a country of 0 is refused", set_country( 0 ), ERROR_INVALID_PARAMETER );
         check( "a country past 999 is refused", set_country( 1000 ), ERROR_INVALID_PARAMETER );
         check( "WrpSetSessionCountry(49)", set_country( GERMANY ), NO_ERROR );

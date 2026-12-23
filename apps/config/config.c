@@ -461,15 +461,32 @@ static void fill_drives( HWND page )
     }
 }
 
+/* What the host's settings keep C:\CONFIG.SYS from deciding (ADR-0225):
+ * what is saved here then waits until they no longer do. */
+static const char *host_decides( void )
+{
+    switch( WrpQueryHostLocale() & ( WRP_HOST_COUNTRY | WRP_HOST_CODEPAGE ) ) {
+    case WRP_HOST_COUNTRY:                     return( "country" );
+    case WRP_HOST_CODEPAGE:                    return( "code page" );
+    case WRP_HOST_COUNTRY | WRP_HOST_CODEPAGE: return( "country and code page" );
+    default:                                   return( NULL );
+    }
+}
+
 static void fill_country( HWND page )
 {
     ULONG country, codepage;
-    char  text[16];
+    char  text[64];
     country_now( &country, &codepage );
     snprintf( text, sizeof( text ), "%lu", (unsigned long)country );
     set_text( page, IDD_COUNTRY, text );
     snprintf( text, sizeof( text ), "%lu", (unsigned long)codepage );
     set_text( page, IDD_CODEPAGE, text );
+    if( host_decides() ) {
+        snprintf( text, sizeof( text ), "The host's settings decide the %s.", host_decides() );
+        set_text( page, IDD_COUNTRY_STATUS, text );
+        printf( "config: %s\n", text );
+    }
 }
 
 /* A row of the Keyboard page's list: a layout's name and its country or
@@ -672,7 +689,8 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
                 /* The running programs take the country now; the code
                  * page only those started afterwards (round nine S6). */
                 WrpSetSessionCountry( country );
-                snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
+                if( host_decides() ) snprintf( text, sizeof( text ), "Saved, but the host's settings decide the %s.", host_decides() );
+                else snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
                 set_text( page, IDD_COUNTRY_STATUS, text );
                 printf( "config: saved country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
             }

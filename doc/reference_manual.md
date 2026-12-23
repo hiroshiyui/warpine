@@ -1161,7 +1161,7 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 1001 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1002 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1428,6 +1428,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 48 | `WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag)` | `DosAllocMem` with a 64-bit size (ADR-0210 addendum 2026-12-20): `*pcb` bytes, the size given (whole pages) written back. The block lies where `DosAllocMem`'s flags put it; a size of 4 GB or more is given only in a WE program's reservation area (`WRP_OBJ_AREA` or `OBJ_ANY`), else `ERROR_NOT_ENOUGH_MEMORY` (a 32-bit program's always; a size larger than the area too). Freed with `DosFreeMem`. `ERROR_INVALID_PARAMETER` for a size of 0, a place that cannot be read or written, or one place for the size and the address |
 | 49 | `WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag)` | `DosSetMem` on `*pcb` bytes at `pb`. A range past its block's end, or a size past 4 GB on a block below it, is `ERROR_INVALID_ADDRESS`; a commit past the area's frames `ERROR_NOT_ENOUGH_MEMORY` |
 | 50 | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, `*pcb` the run of pages in one state, whole where `DosQueryMem` answers at most `0xFFFFF000`; free memory in the area up to the next block. `ERROR_INVALID_ADDRESS` for an address that is no memory |
+| 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), or both; `COUNTRY=` or `CODEPAGE=` in `C:\CONFIG.SYS` then has no effect. System Setup's Country page asks it, and says so when it saves |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1707,7 +1708,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 719 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 720 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1784,7 +1785,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1001 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1002 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 

@@ -1035,6 +1035,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_mem(a[0],a[1],a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 50, module: "WARPINE", name: "WrpQueryMem", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_mem(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: WARPINE_BASE + 51, module: "WARPINE", name: "WrpQueryHostLocale", argc: 0,
+               handler: |_l,_v,_i,_a| ApiResult::Normal(super::locale::host_given(&|n| std::env::var_os(n).is_some())) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

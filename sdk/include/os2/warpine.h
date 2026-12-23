@@ -406,6 +406,13 @@ APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
  * or past 999, ERROR_ACCESS_DENIED in a package's process. */
 APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 
+/* What the host's settings give of the country and code page (ADR-0225,
+ * Warpine's own call): WRP_HOST_COUNTRY and WRP_HOST_CODEPAGE, whose
+ * COUNTRY= and CODEPAGE= in C:\CONFIG.SYS then have no effect. */
+#define WRP_HOST_COUNTRY   0x00000001
+#define WRP_HOST_CODEPAGE  0x00000002
+ULONG  APIENTRY WrpQueryHostLocale(VOID);
+
 /* The file portal's grant (ADR-0211 decision 3, Warpine's own call): the
  * Workplace Shell records that the user picked file pszFile (fully
  * qualified) for package pszPackage, in the permission store outside

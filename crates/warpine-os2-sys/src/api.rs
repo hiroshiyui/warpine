@@ -10666,6 +10666,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpQueryHostLocale() -> ULONG;
+}
+
+unsafe extern "C" {
     pub fn WrpGrantFile(pszPackage: PCSZ, pszFile: PCSZ, fl: ULONG) -> APIRET;
 }
 
@@ -14204,6 +14208,8 @@ pub const MLM_WRPREDO: ULONG = 0xfb4;
 pub const MLM_WRPQUERYREDO: ULONG = 0xfb5;
 pub const XCPT_RET_TRAP: ULONG = 0x10003fd;
 pub const CALLBACK_RET_TRAP: ULONG = 0x10003fe;
+pub const WRP_HOST_COUNTRY: ULONG = 0x1;
+pub const WRP_HOST_CODEPAGE: ULONG = 0x2;
 pub const WRP_GRANT_WRITE: ULONG = 0x1;
 pub const WRP_GRANT_KEEP: ULONG = 0x2;
 pub const WRP_FDS_KEEPBOX: ULONG = 0x40000000;

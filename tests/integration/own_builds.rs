@@ -3344,6 +3344,14 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
         assert!(config_sys.contains("COUNTRY=049,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=850\r\n"), "{what}:\n{config_sys}");
         let list = run(&["/LIST"], None);
         assert!(list.contains("config: country 49 codepage 850"), "{what}: CONFIG.SYS's country for the next program:\n{list}");
+        // A country the settings file gives wins, and the page says so
+        // (ADR-0225).
+        let kept = std::fs::read_to_string(&settings).unwrap();
+        std::fs::write(&settings, format!("{kept}\n[locale]\ncountry = 81\n")).unwrap();
+        let out = run(&["/PAGE", "COUNTRY"], Some("2600 key alt+f4\n20000 quit\n"));
+        assert!(out.contains("config: The host's settings decide the country."), "{what}:\n{out}");
+        assert!(run(&["/LIST"], None).contains("config: country 81 codepage 850"), "{what}");
+        std::fs::write(&settings, kept).unwrap();
         // A CONFIG.SYS past what it reads whole (256 KB) is left as it is,
         // not written back as the two lines alone (code review 2026-12-16).
         let big = format!("REM {}\r\n", "x".repeat(300 * 1024));

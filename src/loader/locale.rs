@@ -9,6 +9,18 @@ use log::debug;
 pub const COUNTRY_VAR: &str = "WARPINE_COUNTRY";
 /// Environment variable that overrides the starting process codepage.
 pub const CODEPAGE_VAR: &str = "WARPINE_CODEPAGE";
+/// `WrpQueryHostLocale`'s answers (`warpine.h`): what the host gives, by a
+/// setting, a variable or an option (ADR-0225), all variables here.
+pub const WRP_HOST_COUNTRY: u32 = 0x0000_0001;
+pub const WRP_HOST_CODEPAGE: u32 = 0x0000_0002;
+
+/// `WrpQueryHostLocale(VOID)` (WARPINE.51): which of the two CONFIG.SYS
+/// does not decide, as `given` finds the variables (TODO(unverified):
+/// Warpine's own call).
+pub fn host_given(given: &dyn Fn(&str) -> bool) -> u32 {
+    [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE)].into_iter()
+        .filter(|(name, _)| given(name)).map(|(_, flag)| flag).sum()
+}
 /// The country and codepage of the C / POSIX locale (and of no locale).
 pub const DEFAULT_COUNTRY_CP: (u32, u32) = (1, 437);
 
@@ -416,6 +428,14 @@ struct HostLconv {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_host_s_country_and_code_page_are_told_apart() {
+        assert_eq!(super::host_given(&|_| false), 0);
+        assert_eq!(super::host_given(&|n| n == super::COUNTRY_VAR), super::WRP_HOST_COUNTRY);
+        assert_eq!(super::host_given(&|n| n == super::CODEPAGE_VAR), super::WRP_HOST_CODEPAGE);
+        assert_eq!(super::host_given(&|_| true), 3);
+    }
 
     #[test]
     fn a_changed_country_brings_its_formats_and_keeps_the_code_page() {
