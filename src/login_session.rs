@@ -94,7 +94,7 @@ pub fn run(program: &[String]) -> i32 {
     let env = |n: &str| std::env::var(n).ok().or_else(|| scale.clone().filter(|_| n == crate::gui::scale::SCALE_ENV));
     let vars = session_env(display_pels(&env), &env);
     let Ok(exe) = std::env::current_exe() else { return 1 };
-    let e = std::process::Command::new(exe).args(&command).envs(vars).exec();
+    let e = std::process::Command::new(exe).arg(crate::settings::start::END_OF_OPTIONS).args(&command).envs(vars).exec();
     eprintln!("warpine {LOGIN_SESSION_SWITCH}: {}: {e}", PathBuf::from(&command[0]).display());
     1
 }

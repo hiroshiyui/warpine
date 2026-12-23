@@ -27,6 +27,9 @@ type Changes = Vec<(&'static str, Option<OsString>)>;
 
 /// Ends the options: what follows is the program, whatever its name.
 pub const END_OF_OPTIONS: &str = "--";
+/// The variables of the protections an option switched for this run, `,`
+/// between them ([`without_run_only`]).
+const RUN_ONLY_ENV: &str = "WARPINE_RUN_ONLY";
 /// The option for a debugger, which `main` takes itself: it has no
 /// variable, so no child process gets it.
 const GDB: &str = "gdb";
@@ -92,11 +95,11 @@ fn word_of(option: &str) -> OsString {
 }
 
 /// The variables `settings` gives and the environment lacks: a variable
-/// that is set wins over the file.
+/// that is set wins over the file, an empty one does not.
 fn from_file(settings: &Settings, env: Env) -> Changes {
     table::SETTINGS.iter().filter_map(|s| Some((s, settings.values.get(s.key)?)))
         .flat_map(|(s, value)| s.to_variables(value))
-        .filter(|(name, value)| value.is_some() && env(name).is_none())
+        .filter(|(name, value)| value.is_some() && env(name).is_none_or(|v| v.is_empty()))
         .map(|(name, value)| (name, value.map(OsString::from))).collect()
 }
 
@@ -108,6 +111,33 @@ fn from_options(options: &[(&'static Setting, Value)]) -> Changes {
         out.push((name, value.map(OsString::from)));
     }
     out
+}
+
+/// The protections options switch, as [`RUN_ONLY_ENV`] names them: with
+/// those of the program that started this one (`before`).
+fn run_only(options: &[(&'static Setting, Value)], before: Option<OsString>) -> Option<OsString> {
+    let mut names: Vec<String> = before.and_then(|b| b.into_string().ok()).iter()
+        .flat_map(|b| b.split(',')).filter(|n| !n.is_empty()).map(str::to_string).collect();
+    for (s, _) in options.iter().filter(|(s, _)| s.is_run_protection()) { names.extend(s.variables().iter().map(|v| v.to_string())); }
+    names.sort();
+    names.dedup();
+    (!names.is_empty()).then(|| names.join(",").into())
+}
+
+/// Take the protections an option switched out of what `cmd`, a process
+/// that serves the whole session, inherits: it outlives this run, and
+/// starts programs for others (code review 2026-12-23). One the user
+/// exported as a variable stays: that is their environment, not one run.
+pub fn without_run_only(cmd: &mut std::process::Command) {
+    let named = std::env::var(RUN_ONLY_ENV).unwrap_or_default();
+    for name in run_only_names(&named) { cmd.env_remove(name); }
+    cmd.env_remove(RUN_ONLY_ENV);
+}
+
+/// The protections' variables that `text` ([`RUN_ONLY_ENV`]) names.
+fn run_only_names(text: &str) -> Vec<&'static str> {
+    table::SETTINGS.iter().filter(|s| s.is_run_protection()).flat_map(|s| s.variables())
+        .filter(|v| text.split(',').any(|n| n == *v)).collect()
 }
 
 /// Take the options and the file's settings: run this process again with
@@ -122,6 +152,9 @@ pub fn take_settings() {
     if options.args.get(1).is_some_and(|a| !is_command(a)) && !crate::namespace::inside() {
         options = parse(&options.args).unwrap_or_else(|why| end(why));
         changes = from_options(&options.given);
+        if options.given.iter().any(|(s, _)| s.is_run_protection()) {
+            changes.push((RUN_ONLY_ENV, run_only(&options.given, std::env::var_os(RUN_ONLY_ENV))));
+        }
         let own = changes.clone();
         let env = |n: &str| match own.iter().find(|(name, _)| *name == n) {
             Some((_, value)) => value.clone(),
@@ -252,12 +285,32 @@ mod tests {
         let main = include_str!("../main.rs");
         for line in main.lines().filter(|l| l.trim_start().starts_with("if args[1] ==")) {
             for word in line.split("args[1] == ").skip(1) {
-                let name = word.split([' ', ')', '{']).next().unwrap_or("").trim_matches('"');
-                let last = name.rsplit("::").next().unwrap_or(name);
-                assert!(include_str!("start.rs").split("fn is_command").next().unwrap().contains(last), "{name} is not in COMMANDS");
+                let name = word.split([' ', ')', '{']).next().unwrap_or("");
+                // `bus::client::SERVER_SWITCH` stands there from `crate::`.
+                let listed = [format!("{name},"), format!("crate::{name},"), format!("super::{},", name.trim_start_matches("settings::"))];
+                let commands = include_str!("start.rs").split("const COMMANDS").nth(1).unwrap().split("];").next().unwrap();
+                assert!(commands.split_whitespace().any(|w| listed.iter().any(|l| l == w)), "{name} is not in COMMANDS");
             }
         }
         assert!(is_command(OsStr::new("--settings")) && !is_command(OsStr::new("--")) && !is_command(OsStr::new("--gdb")));
+    }
+
+    /// Code review 2026-12-23: what serves the session outlives the run.
+    #[test]
+    fn a_protection_switched_for_a_run_is_named() {
+        let given = |line: &str| parse(&words(line)).unwrap().given;
+        assert_eq!(run_only(&given("--sound off --headless on a.exe"), None), None);
+        let named = run_only(&given("--sandbox off --nx off a.exe"), Some("WARPINE_CGROUP".into())).unwrap();
+        assert_eq!(named, "WARPINE_CGROUP,WARPINE_NX,WARPINE_SANDBOX");
+        assert_eq!(run_only_names(named.to_str().unwrap()), ["WARPINE_SANDBOX", "WARPINE_NX", "WARPINE_CGROUP"]);
+        assert!(run_only_names("HOME,WARPINE_SCALE,").is_empty(), "nothing but a protection");
+    }
+
+    #[test]
+    fn an_empty_variable_leaves_the_file_its_value() {
+        let s = super::super::file::parse("[locale]\ncountry = 49\n").unwrap();
+        assert_eq!(from_file(&s, &|_| Some("".into())), [("WARPINE_COUNTRY", Some("49".into()))]);
+        assert!(from_file(&s, &|_| Some("1".into())).is_empty());
     }
 
     #[test]

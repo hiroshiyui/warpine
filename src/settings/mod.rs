@@ -88,7 +88,10 @@ pub fn current() -> &'static Settings {
 /// The settings that hold for this process: the file's, or what its
 /// parent passed it where the file is out of its reach.
 fn find() -> Result<Settings, String> {
-    let passed = |name: &str| std::env::var(name).ok().map(|t| file::parse(&t).unwrap_or_default());
+    let passed = |name: &str| std::env::var(name).ok().map(|t| file::parse(&t).unwrap_or_else(|e| {
+        log::warn!("[settings] {name}: {e}; using the defaults");
+        Settings::default()
+    }));
     if crate::namespace::inside() { return Ok(passed(PASSED_DRIVES_ENV).unwrap_or_default()); }
     let Some(path) = file_path() else { return Ok(Settings::default()) };
     if out_of_reach(&path) && let Some(settings) = passed(PASSED_SETTINGS_ENV) { return Ok(settings); }
@@ -107,6 +110,7 @@ fn out_of_reach(path: &Path) -> bool {
 /// its anchor gave it.
 pub fn pass_to_child(cmd: &mut std::process::Command) {
     let text = file::render(current());
+    if text.len() > MAX_PASSED { log::warn!("[settings] {} bytes are too many to pass on: a program started from here has the defaults", text.len()); }
     if crate::namespace::inside() || text.len() > MAX_PASSED { cmd.env_remove(PASSED_SETTINGS_ENV); } else { cmd.env(PASSED_SETTINGS_ENV, text); }
 }
 
@@ -226,11 +230,20 @@ fn kept_from_guests() -> Vec<PathBuf> {
 }
 
 /// Write `settings` to `path` whole: a temporary file beside it, renamed.
+/// Nothing is written that [`read`] would refuse (a string the reader finds
+/// too long, say): every setting would be lost at the next start.
 pub fn write(path: &Path, settings: &Settings) -> Result<(), String> {
+    let text = file::render(settings);
+    if text.len() as u64 > MAX_FILE { return Err(format!("{}: not written, larger than {MAX_FILE} bytes", path.display())); }
+    match file::parse(&text) {
+        Ok(back) if back == *settings => {}
+        Ok(_) => return Err(format!("{}: not written, it would read back otherwise", path.display())),
+        Err(why) => return Err(format!("{}: not written: {why}", path.display())),
+    }
     let dir = path.parent().ok_or("the settings file has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = path.with_extension(format!("toml.{}", std::process::id()));
-    std::fs::write(&tmp, file::render(settings)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
@@ -349,12 +362,12 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             None => return Err(format!("drive {}: is not mapped", file::letter(drive))),
         },
         Change::Set(key, value) => {
-            let said = format!("{key} is {} from the next {}", table::text(&value), starts(key));
+            let said = format!("{key} is {} from the next {} started on the host", table::text(&value), starts(key));
             settings.values.insert(key, value);
             said
         }
         Change::Unset(key) => match settings.values.remove(key) {
-            Some(_) => format!("{key} is the default again from the next {}", starts(key)),
+            Some(_) => format!("{key} is the default again from the next {} started on the host", starts(key)),
             None => format!("{key} was not set"),
         },
         Change::DenyGrant { id, grant } | Change::AllowGrant { id, grant } if !settings.packages.contains_key(&id)
@@ -436,7 +449,22 @@ pub fn describe(settings: &Settings, path: &Path, env: &dyn Fn(&str) -> Option<S
 /// Whether the file at `path` has comments but for Warpine's own, which
 /// writing it leaves out.
 fn has_comments(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with('#') && l != file::HEADER))
+    // A `#` outside a string, `"` or `'` around it.
+    let commented = |line: &str| {
+        let (mut quote, mut escaped) = (None, false);
+        for c in line.chars() {
+            match (quote, c) {
+                _ if escaped => escaped = false,
+                (Some('"'), '\\') => escaped = true,
+                (Some(q), c) if c == q => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    std::fs::read_to_string(path).is_ok_and(|t| t.lines().any(|l| l != file::HEADER && commented(l)))
 }
 
 /// `warpine --settings [...]`: the exit code.
@@ -599,6 +627,23 @@ mod tests {
         assert!(!has_comments(&path));
         std::fs::write(&path, "[desktop]\n# mine\nscale = 2\n").unwrap();
         assert!(has_comments(&path));
+        std::fs::write(&path, "[desktop]\nscale = 2  # for the laptop\n").unwrap();
+        assert!(has_comments(&path));
+        std::fs::write(&path, "[drive-D]\npath = \"/a \\\"# b\"\nlabel = 'c # d'\n").unwrap();
+        assert!(!has_comments(&path), "within a string");
+    }
+
+    /// Code review 2026-12-23: a value the reader refuses would lose every
+    /// setting at the next start.
+    #[test]
+    fn a_file_that_would_not_be_read_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut s = file::parse("[sound]\nenabled = false\n").unwrap();
+        write(&path, &s).unwrap();
+        s.values.insert("log.level", Value::Str(vec!["warpine::loader=debug"; 60].join(",")));
+        assert!(write(&path, &s).unwrap_err().contains("not written"));
+        assert_eq!(read(&path).unwrap().unwrap().values.len(), 1, "the old one stands");
     }
 
     #[test]

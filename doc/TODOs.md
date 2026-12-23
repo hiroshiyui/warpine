@@ -197,6 +197,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
   - [ ] A code page change for the programs already running: since round nine S6 a country change reaches them (`WrpSetSessionCountry`), but their strings stay in the code page they started with.
   - [ ] A drive's read-only state on the Drives page (its file system is shown since 2026-12-21): no call the Control Program Reference documents reports it (`DosQueryFSAttach`'s `FSQBUFFER2` and `DosQueryFSInfo` carry none), so it needs a Warpine call of its own or a setting read from the host.
+- [ ] **Options for a package that a program starts** (ADR-0225 addendum): it gets the country, the code page and how it is shown; its other options are those of the session's first program.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts** (ADR-0205, round eight D2; fontconfig's `<dir>` / `<include>` and a listing per face since round nine D1): fontconfig's aliases, substitutions and `<selectfont>` rejections; non-ASCII family names; hinting host faces; `GpiLoadFonts`' private fonts.

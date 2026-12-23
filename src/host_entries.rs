@@ -154,7 +154,7 @@ pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> 
                  exec: in_a_window(&exe, "CMD.EXE".into()), icon: Some(format!("{PREFIX}cmd")), terminal: false,
                  mime: Vec::new() }, library("utilities-terminal")),
         (Entry { id: "package".into(), name: "Warpine Package".into(), comment: "Run an OS/2 application package".into(),
-                 exec: vec!["env".into(), WINDOW_SETTING.into(), exe.clone()], icon: Some(format!("{PREFIX}package")), terminal: false,
+                 exec: vec!["env".into(), WINDOW_SETTING.into(), exe.clone(), crate::settings::start::END_OF_OPTIONS.into()], icon: Some(format!("{PREFIX}package")), terminal: false,
                  mime: vec![PACKAGE_MIME.into()] }, library("package-x-generic")),
     ];
     let shell = drive_c.join("WARPINE/SHELL/WPSHELL.EXE");

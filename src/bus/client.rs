@@ -436,6 +436,10 @@ fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
         // Started by a Warpine process, whose seccomp filter the launcher
         // and what it starts inherit (ADR-0169 addendum).
         cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
+        // The launcher and its services cannot read the settings file when
+        // this process, confined, starts it (code review 2026-12-23).
+        crate::settings::pass_to_child(&mut cmd);
+        crate::settings::start::without_run_only(&mut cmd);
         if let Some(fd) = end { pass_fd(&mut cmd, fd.as_raw_fd()); }
         cmd
     };

@@ -52,10 +52,10 @@ const NO_NAMESPACES: &str = "no namespaces can be made here";
 /// How long a relay waits for the helper's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
-/// How the relay's program shows itself, passed on from the relay so that a
+/// How the relay's program shows itself, and its country, passed on from the relay so that a
 /// package gets its starter's, not those of the program that happened to
 /// start the helper (code review 2026-12-17). They name no host path.
-const SHOWN_ENV: [&str; 3] = ["WARPINE_HEADLESS", crate::desktop::client::DESKTOP_ENV,
+const SHOWN_ENV: [&str; 5] = ["WARPINE_HEADLESS", crate::loader::locale::COUNTRY_VAR, crate::loader::locale::CODEPAGE_VAR, crate::desktop::client::DESKTOP_ENV,
                               crate::gui::vio_window::SESSION_TITLE_ENV];
 /// Test aids of the program that started the helper, never a package's:
 /// each names a host file its policy would grant.
@@ -150,6 +150,7 @@ fn spawn_helper(dir: &Path) {
     let mut cmd = std::process::Command::new(exe);
     for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
     cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
+    crate::settings::start::without_run_only(&mut cmd);
     cmd.arg(STARTER_SWITCH).arg(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
     // It outlives this program: a pipe kept open would hold up whoever
     // reads it to its end, `$(warpine a.exe 2>&1)` (code review 2026-12-17).

@@ -1955,13 +1955,6 @@ fn a_package_signals_only_processes_in_its_domain() {
     }
 }
 
-/// proc_test as a package in namespaces of its own (ADR-0169, step 1;
-/// the default, asked for here by `WARPINE_NAMESPACES=on`): its read grant C:\\DOCS is there, a folder of
-/// drive C beside it is not (ERROR_FILE_NOT_FOUND, where without
-/// namespaces Landlock still lets it be seen), and its exit code passes
-/// out through the process outside. Where namespaces cannot be made (a
-/// container), the package is refused (ADR-0169 addendum 2026-12-15), and
-/// the rest is skipped.
 /// The settings file's values reach a program as their variables would,
 /// and a variable wins over them (ADR-0225); a bad file is told, once, and
 /// left out.
@@ -2054,6 +2047,13 @@ fn a_child_program_keeps_the_settings_drives() {
     assert!(!err.contains("using the defaults"), "{err}");
 }
 
+/// proc_test as a package in namespaces of its own (ADR-0169, step 1;
+/// the default, asked for here by `WARPINE_NAMESPACES=on`): its read grant C:\\DOCS is there, a folder of
+/// drive C beside it is not (ERROR_FILE_NOT_FOUND, where without
+/// namespaces Landlock still lets it be seen), and its exit code passes
+/// out through the process outside. Where namespaces cannot be made (a
+/// container), the package is refused (ADR-0169 addendum 2026-12-15), and
+/// the rest is skipped.
 #[test]
 fn a_package_in_its_namespaces_sees_only_its_grants() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";
@@ -3990,7 +3990,10 @@ fn gdb_listens_on_a_unix_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(sample_path(sample))
+        // `--gdb=` as it stands, where nothing makes Warpine run itself
+        // again (code review 2026-12-23).
+        .arg(format!("--gdb=unix:{}", sock.display())).arg(sample_path(sample))
+        .env("WARPINE_SANDBOX", "off")
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())

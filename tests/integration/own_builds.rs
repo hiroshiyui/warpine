@@ -2942,7 +2942,9 @@ fn programs_talk_over_the_session_bus() {
         let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe"))
+        let settings = dir.path().join("settings.toml");
+        std::fs::write(&settings, "[sound]\nenabled = false\n").unwrap();
+        let out = Command::new("timeout").arg("60").arg(warpine()).args(["--cgroup", "off"]).arg(dir.path().join("bus_test.exe"))
             .env("WARPINE_HEADLESS", "1")
             // bus_test imports PMWIN (its `settings` mode), so it is a PM
             // program with a desktop server: never the user's display.
@@ -2951,6 +2953,7 @@ fn programs_talk_over_the_session_bus() {
             .env("XDG_STATE_HOME", dir.path())
             .env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
+            .env("WARPINE_SETTINGS_FILE", &settings).env("WARPINE_NAMESPACES", "on")
             .env("RUST_LOG", "error")
             .stdin(Stdio::null())
             .output().expect("run warpine");
@@ -2958,6 +2961,18 @@ fn programs_talk_over_the_session_bus() {
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
         assert!(text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        // The launcher the confined program started has the settings it
+        // cannot read, and the user's variables, but not the protection
+        // switched off for that run (ADR-0225; code review 2026-12-23).
+        let marker = dir.path().display().to_string();
+        let environment = std::fs::read_dir("/proc").expect("/proc").flatten().find_map(|e| {
+            let cmd = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).into_owned();
+            (cmd.contains("--bus-launcher") && cmd.contains(&marker)).then(|| std::fs::read(e.path().join("environ")).expect("its environment"))
+        }).expect("the launcher runs on for a while");
+        let environment = String::from_utf8_lossy(&environment).replace('\0', "\n");
+        assert!(environment.contains("WARPINE_PASSED_SETTINGS=") && environment.contains("[sound]\nenabled = false\n")
+                && environment.contains("WARPINE_NAMESPACES=on\n"), "{compiler}:\n{environment}");
+        assert!(!environment.contains("WARPINE_CGROUP=") && !environment.contains("WARPINE_RUN_ONLY="), "{compiler}:\n{environment}");
         // The broker ends on its own within its idle grace; its address
         // file is in the session's services directory
         // (ADR-0167 amendment), `warpine-pipes-<uid>-services`, and goes

@@ -52,6 +52,10 @@ const LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 /// The most directories a setting names, and the longest text of one.
 const MAX_DIRECTORIES: usize = 64;
 const MAX_TEXT: usize = 4096;
+/// The least a session's limit may be, in bytes and in tasks: with less no
+/// program starts, and `8` is meant as `8G`.
+const MIN_MEMORY: u64 = 256 << 20;
+const MIN_TASKS: u64 = 64;
 
 /// How a value is written into the environment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,7 +135,7 @@ pub const SETTINGS: &[Setting] = {
             "where notifications show: the host's desktop or Warpine's"),
         row("session.memory-max", "session-memory-max", Same("WARPINE_SESSION_MEMORY_MAX"), Memory, Kept, "8G",
             "the memory a program and all it starts may use together"),
-        row("session.tasks-max", "session-tasks-max", Same("WARPINE_SESSION_TASKS_MAX"), Integer { min: 1, max: 4_194_304 }, Kept, "8192",
+        row("session.tasks-max", "session-tasks-max", Same("WARPINE_SESSION_TASKS_MAX"), Integer { min: MIN_TASKS, max: 4_194_304 }, Kept, "8192",
             "the host tasks a program and all it starts may have together"),
         row("session.threads", "threads", Same("WARPINE_THREADS"), Integer { min: 64, max: 4095 }, Kept, "CONFIG.SYS's THREADS=, else 64",
             "the OS/2 threads all programs of a session may have together"),
@@ -208,7 +212,7 @@ pub const NOT_SETTINGS: &[&str] = &[
     "WARPINE_CLOCK_OFFSET", "WARPINE_DEPTH", "WARPINE_DESKTOP_COLORS", "WARPINE_DETACHED", "WARPINE_ENDLIBPATH", "WARPINE_EXIT_FD",
     "WARPINE_GUEST_READ_ONLY", "WARPINE_HANDLES", "WARPINE_IN_NAMESPACE", "WARPINE_KBD_LAYOUT", "WARPINE_KBD_RELAY",
     "WARPINE_KBD_RELAY_NOECHO", "WARPINE_KEPT_GRANTS", "WARPINE_NO_NETWORK", "WARPINE_OS2ARG0", "WARPINE_OS2ARGS", "WARPINE_OS2CWD",
-    "WARPINE_OS2ENV", "WARPINE_PACKAGE_DRIVES", "WARPINE_PACKAGE_IDENTITY", "WARPINE_PACKAGE_PROGRAM", "WARPINE_PASSED_SETTINGS",
+    "WARPINE_OS2ENV", "WARPINE_PACKAGE_DRIVES", "WARPINE_PACKAGE_IDENTITY", "WARPINE_PACKAGE_PROGRAM", "WARPINE_PASSED_SETTINGS", "WARPINE_RUN_ONLY",
     "WARPINE_PID", "WARPINE_PIPE_DIR", "WARPINE_PLACE_FDS", "WARPINE_PORTAL_FD", "WARPINE_PPID", "WARPINE_SEM_FD",
     "WARPINE_SESSION_TITLE", "WARPINE_STARTAPP", "WARPINE_STARTED_CONFINED", "WARPINE_STREAMS", "WARPINE_THREAD_DIR",
     "WARPINE_THREAD_SLOT",
@@ -254,6 +258,11 @@ impl Setting {
             Variable::Sides(w, h) => vec![w, h],
             Variable::None => Vec::new(),
         }
+    }
+
+    /// Whether it is a protection, switched for one run only.
+    pub fn is_run_protection(&self) -> bool {
+        self.scope == Scope::Run && self.key.starts_with("protection.")
     }
 
     /// `value` as its variables hold it; `None` for one to take away.
@@ -303,7 +312,7 @@ impl Kind {
             Kind::Codepage => format!("a code page: {}", CODEPAGES.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),
             Kind::Size => format!("WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE),
             Kind::Gigabytes { min, max } => format!("gigabytes as {min}G to {max}G"),
-            Kind::Memory => "an amount of memory as 512M or 8G".into(),
+            Kind::Memory => "an amount of memory as 512M or 8G, at least 256M".into(),
             Kind::LogFilter => "off, error, warn, info, debug or trace, or module=level with commas between".into(),
             Kind::Directories => "absolute directories".into(),
             Kind::Clock => "YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS".into(),
@@ -341,7 +350,8 @@ impl Kind {
             (Kind::Gigabytes { min, max }, Value::Str(s)) => file::gigabytes(s, *min..=*max).is_some(),
             (Kind::Memory, Value::Str(s)) => {
                 let digits = s.strip_suffix(['K', 'M', 'G', 'T', 'k', 'm', 'g', 't']).unwrap_or(s);
-                whole(digits).is_some_and(|n| n > 0)
+                let shift = match s.bytes().last().map(|b| b.to_ascii_uppercase()) { Some(b'K') => 10, Some(b'M') => 20, Some(b'G') => 30, Some(b'T') => 40, _ => 0 };
+                whole(digits).and_then(|n| n.checked_mul(1 << shift)).is_some_and(|n| n >= MIN_MEMORY)
             }
             (Kind::LogFilter, Value::Str(s)) => s.len() <= MAX_TEXT && s.split(',').all(is_log_part),
             (Kind::Directories, Value::Array(dirs)) => dirs.len() <= MAX_DIRECTORIES
@@ -450,7 +460,7 @@ mod tests {
                 for (at, _) in text.match_indices("\"WARPINE_") {
                     let name = text[at + 1..].split('"').next().unwrap_or("");
                     let before = text[..at].trim_end();
-                    if (before.ends_with('=') || before.ends_with("var_os(") || before.ends_with("var("))
+                    if (before.ends_with('=') || before.ends_with('(') && !before.ends_with("insert("))
                         && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
                         found.insert(name.to_string());
                     }
@@ -459,8 +469,8 @@ mod tests {
         }
         let mut found = std::collections::BTreeSet::new();
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
-        // A test's own.
-        found.remove("WARPINE_TEST_NO_SUCH_VARIABLE");
+        // A test's own, and a constant's name a generator reads.
+        for name in ["WARPINE_TEST_NO_SUCH_VARIABLE", "WARPINE_BASE"] { found.remove(name); }
         let settings: Vec<&str> = SETTINGS.iter().flat_map(|s| s.variables()).filter(|v| v.starts_with("WARPINE_")).collect();
         for name in &found {
             assert!(settings.contains(&name.as_str()) != NOT_SETTINGS.contains(&name.as_str()), "{name}: a setting, or none? (settings/table.rs)");
@@ -478,8 +488,8 @@ mod tests {
             let known = cp == crate::loader::codepage::CP_UTF8 || crate::loader::stubs::is_supported_codepage(cp);
             assert_eq!(CODEPAGES.contains(&cp), known, "code page {cp}");
         }
-        for m in ["8G", "512M", "1", "9k", "0", "0G", "G", "-1", "8 G", "1.5G"] {
-            assert_eq!(Kind::Memory.read(m).is_some(), crate::cgroup::parse_size(m).is_some(), "{m}");
+        for m in ["8G", "512M", "1", "9k", "0", "0G", "G", "-1", "8 G", "1.5G", "8", "255M", "256M", "268435456", "9999999999T"] {
+            assert_eq!(Kind::Memory.read(m).is_some(), crate::cgroup::parse_size(m).is_some_and(|n| n >= MIN_MEMORY), "{m}");
         }
         use crate::loader::config_sys::{MAX_THREADS, MIN_THREADS};
         assert_eq!(by_key("session.threads").unwrap().kind, Kind::Integer { min: MIN_THREADS.into(), max: MAX_THREADS.into() });

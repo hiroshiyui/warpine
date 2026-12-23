@@ -26,6 +26,9 @@ use std::sync::Arc;
 use log::{info, debug};
 use loader::MutexExt;
 
+/// How API calls are logged: `strace`, `json`, `off`.
+const TRACE_ENV: &str = "WARPINE_TRACE";
+
 /// Initialise the tracing/logging stack.
 ///
 /// `WARPINE_TRACE` controls the output format:
@@ -37,9 +40,6 @@ use loader::MutexExt;
 /// | `json`         | JSON lines — one object per event/span for tooling      |
 ///
 /// `RUST_LOG` controls the level filter in all modes (default: `info`).
-/// How API calls are logged: `strace`, `json`, `off`.
-const TRACE_ENV: &str = "WARPINE_TRACE";
-
 fn init_logging() {
     use tracing_subscriber::{fmt, EnvFilter, prelude::*};
 
@@ -570,7 +570,8 @@ fn main() {
     let depth = loader::inherit::own_depth();
     if !loader::inherit::depth_allowed(depth) {
         eprintln!("warpine: process nesting limit ({}) exceeded; not starting {}",
-                  loader::inherit::MAX_PROCESS_DEPTH, args[1]);
+                  loader::inherit::MAX_PROCESS_DEPTH,
+                  args[1..].iter().find(|a| *a != settings::start::END_OF_OPTIONS).map_or("it", String::as_str));
         std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
     }
 
@@ -588,14 +589,15 @@ fn main() {
         } else if args[i] == settings::start::END_OF_OPTIONS {
             remaining_args.extend(args[i + 1..].iter().map(String::as_str));
             break;
-        } else if args[i] == "--gdb" {
-            i += 1;
-            if i >= args.len() {
+        } else if args[i] == "--gdb" || args[i].starts_with("--gdb=") {
+            let inline = args[i].strip_prefix("--gdb=");
+            if inline.is_none() { i += 1; }
+            let Some(text) = inline.or(args.get(i).map(String::as_str)) else {
                 eprintln!("--gdb requires unix:PATH or a port number");
                 std::process::exit(1);
-            }
-            let addr = loader::gdb_stub::GdbAddress::parse(&args[i]).unwrap_or_else(|| {
-                eprintln!("Invalid GDB port or socket (a port, or unix:PATH): {}", args[i]);
+            };
+            let addr = loader::gdb_stub::GdbAddress::parse(text).unwrap_or_else(|| {
+                eprintln!("Invalid GDB port or socket (a port, or unix:PATH): {text}");
                 std::process::exit(1);
             });
             // A TCP port only when the user asks for it (ADR-0102 addendum

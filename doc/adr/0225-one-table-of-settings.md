@@ -138,7 +138,7 @@ The three steps are built: `src/settings/table.rs` (the rows), `start.rs` (the o
 
 **The twelve factors.** The maintainer asked during the round that technical decisions follow [the twelve factors](https://12factor.net/). The third, [config](https://12factor.net/config), stores configuration in the environment, and asks for settings that stand each on its own rather than in named groups. So this is a rule here, not a detail of how it was built:
 
-- **The environment is the one interface.** The options and the file only fill variables, at the start. No code reads a value of the file any other way, but for the drives and packages' overrides, which are lists of host folders and grants and no single values.
+- **The environment is the one interface.** The options and the file only fill variables, at the start. No code reads a value of the file any other way, but for the drives and packages' overrides, which are lists of host folders and grants and no single values, and the scale in a login session, which works out the desktop's size before it runs the program.
 - A variable wins over the file, so a run is described wholly by its environment, as CI and the tests need it.
 - The log stays a stream on stderr ([logs](https://12factor.net/logs)). There is no setting for a log file; `--desktop-log` is only for the desktop server, which has no stderr of anyone's.
 
@@ -152,6 +152,14 @@ The three steps are built: `src/settings/table.rs` (the rows), `start.rs` (the o
 - **A login session** (ADR-0206) takes the file's scale, but the display's size, not the file's.
 
 **A fault found on the way:** a program started by a confined program could not read `settings.toml`, which Landlock leaves out, and fell back to the defaults: no drive but C, sound on. Its values are now in the variables it inherits, and its parent passes it the drives and overrides (`WARPINE_PASSED_SETTINGS`).
+
+**What the review found:**
+
+- **One run means one run.** A protection switched off by an option (decision 4) was inherited by the session's bus, services, desktop server and package starter, which outlive the run and start programs for others. They are started without it now (`WARPINE_RUN_ONLY` names what the options switched). An exported variable still reaches them: it is the user's environment.
+- **The bus's launcher and the service manager**, started by a confined program, could not read the file either, so services had the defaults, and a package run in place was not held to the user's `deny-grant`. They are passed the settings as child programs are.
+- **`--settings` writes only what it can read back.** A log filter over 1024 bytes was written, and the whole file refused at the next start.
+- A session's limits have a floor (256M, 64 tasks): `8` for `8G` would have kept every program from starting.
+- **Left open:** a package that a program starts gets its country, code page and how it is shown, not its other options.
 
 **Warpine's own (unverified):** as decided above, and `WrpQueryHostLocale`.
 

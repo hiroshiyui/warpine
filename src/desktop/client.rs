@@ -709,6 +709,7 @@ fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<Ato
     };
     let mut command = Command::new(exe);
     command.arg(SERVER_SWITCH).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    crate::settings::start::without_run_only(&mut command);
     match colors {
         Some(c) => command.env(DESKTOP_COLORS_ENV, crate::loader::pm_syscolor::colors_to_text(&c)),
         None => command.env_remove(DESKTOP_COLORS_ENV),

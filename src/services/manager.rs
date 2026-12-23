@@ -92,6 +92,8 @@ pub fn spawn_manager(dir: &Path, runs: Option<&str>) {
     // Started by a Warpine process, whose seccomp filter, if it has one, the
     // manager and its services inherit (ADR-0169 addendum).
     cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
+    crate::settings::pass_to_child(&mut cmd);
+    crate::settings::start::without_run_only(&mut cmd);
     cmd.arg(SERVICES_SWITCH).arg(dir).env(crate::loader::npipe::PIPE_DIR_ENV, &session)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if let Some(name) = runs { cmd.arg(RUNS_SWITCH).arg(name).arg(std::process::id().to_string()); }
@@ -465,7 +467,7 @@ impl Manager {
             return;
         };
         let mut cmd = std::process::Command::new(&self.exe);
-        cmd.arg(&host);
+        cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(&host);
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
         // A service has no screen: a text program opens no window.
         crate::text_screen::streams_for(&mut cmd);
