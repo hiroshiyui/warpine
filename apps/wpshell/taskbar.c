@@ -43,6 +43,7 @@
 #define CLOCK_CX      64
 #define BUTTON_MAX_CX 180
 #define GAP           4
+#define BUTTONS_X     ( GAP + MENU_CX + GAP + LIST_CX + GAP )  /* the first program button */
 #define MAX_ENTRIES   64
 #define TID_CLOCK     1
 #define CLOCK_MS      30000
@@ -112,6 +113,49 @@ static LONG button_cx( LONG width )
     LONG room = width - MENU_CX - LIST_CX - CLOCK_CX - 4 * GAP;
     LONG cx = n_entries ? room / (LONG)n_entries : BUTTON_MAX_CX;
     return( cx > BUTTON_MAX_CX ? BUTTON_MAX_CX : cx < 24 ? 24 : cx );
+}
+
+/* Program button `i` of a bar client `width` by `height` pels. */
+static void button_rect( ULONG i, LONG width, LONG height, RECTL *r )
+{
+    LONG cx = button_cx( width );
+    r->xLeft = BUTTONS_X + (LONG)i * cx;
+    r->xRight = r->xLeft + cx - 2;
+    r->yBottom = 2;
+    r->yTop = height - 2;
+}
+
+/* Tell Warpine where the program buttons are, so that a window minimized
+ * shrinks into its own (ADR-0216): what changed since the last time, and
+ * the frames that have none any more. */
+static void place_buttons( HWND hwnd )
+{
+    static HWND  placed[MAX_ENTRIES];
+    static RECTL places[MAX_ENTRIES];
+    static ULONG n_placed;
+    HWND  frames[MAX_ENTRIES];
+    RECTL rects[MAX_ENTRIES], r;
+    ULONG i, j, n = 0;
+    WinQueryWindowRect( hwnd, &r );
+    for( i = 0; i < n_entries; i++ ) {
+        frames[n] = entries[i].swctl.hwnd;
+        button_rect( i, r.xRight, r.yTop, &rects[n] );
+        WinMapWindowPoints( hwnd, bar_frame, (PPOINTL)&rects[n], 2 );
+        for( j = 0; j < n && frames[j] != frames[n]; j++ );
+        if( j == n ) n++;               /* a frame's first button counts */
+    }
+    for( i = 0; i < n_placed; i++ ) {
+        for( j = 0; j < n && frames[j] != placed[i]; j++ );
+        if( j == n ) WrpSetTaskbarButtonRect( placed[i], NULL );
+    }
+    for( i = 0; i < n; i++ ) {
+        for( j = 0; j < n_placed && placed[j] != frames[i]; j++ );
+        if( j == n_placed || memcmp( &places[j], &rects[i], sizeof( RECTL ) ) )
+            WrpSetTaskbarButtonRect( frames[i], &rects[i] );
+    }
+    memcpy( placed, frames, n * sizeof( HWND ) );
+    memcpy( places, rects, n * sizeof( RECTL ) );
+    n_placed = n;
 }
 
 /* A raised (or pressed) button face with its text. */
@@ -194,11 +238,13 @@ static void draw_button( HPS hps, RECTL *r, const char *text, BOOL pressed )
 static void paint( HWND hwnd )
 {
     RECTL r, b;
-    HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
-    LONG  x, cx, i;
+    HPS   hps;
+    ULONG i;
     HWND  active = WinQueryActiveWindow( HWND_DESKTOP );
     DATETIME dt;
     char  clock[8];
+    place_buttons( hwnd );
+    hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
     WinQueryWindowRect( hwnd, &r );
     WinFillRect( hps, &r, SYSCLR_DIALOGBACKGROUND );
     b.yBottom = 2;
@@ -209,11 +255,8 @@ static void paint( HWND hwnd )
     b.xLeft = b.xRight + GAP;
     b.xRight = b.xLeft + LIST_CX;
     draw_button( hps, &b, "Window List", FALSE );
-    x = b.xRight + GAP;
-    cx = button_cx( r.xRight );
-    for( i = 0; i < (LONG)n_entries; i++ ) {
-        b.xLeft = x + i * cx;
-        b.xRight = b.xLeft + cx - 2;
+    for( i = 0; i < n_entries; i++ ) {
+        button_rect( i, r.xRight, r.yTop, &b );
         draw_button( hps, &b, entries[i].swctl.szSwtitle, entries[i].swctl.hwnd == active );
     }
     DosGetDateTime( &dt );
@@ -474,7 +517,7 @@ static void window_list_window( void )
 static LONG entry_at( HWND hwnd, LONG x )
 {
     RECTL r;
-    LONG  left = GAP + MENU_CX + GAP + LIST_CX + GAP, cx;
+    LONG  left = BUTTONS_X, cx;
     WinQueryWindowRect( hwnd, &r );
     cx = button_cx( r.xRight );
     if( x < left ) return( -1 );

@@ -126,6 +126,9 @@ pub const WRP_EDGE_TOP: u32 = 0;
 pub const WRP_EDGE_LAST: u32 = 3;
 /// The thickest strip a Task Bar may hold, in pels (Warpine's bound).
 pub const MAX_TASKBAR_THICKNESS: u32 = 256;
+/// The largest coordinate of a Task Bar button (`WrpSetTaskbarButtonRect`).
+const MAX_BUTTON_COORD: i32 = 0x7FFF;
+use crate::desktop::proto::MAX_TASKBAR_BUTTONS;
 
 /// `WinCreateObject`'s flags (Warpine's values: the Reference names them
 /// without values).
@@ -542,12 +545,6 @@ impl Loader {
         }
     }
 
-    /// `WrpSetDesktopWindow(hwndFrame)` (WARPINE.37, ADR-0190): the
-    /// Workplace Shell names its desktop view's frame, which then stays
-    /// below every other frame of the session (0 gives the place up).
-    /// Only the installed shell may (`SHELL_PROGRAM`, as for its pipe):
-    /// `ERROR_ACCESS_DENIED` for any other program; a window that is not
-    /// one of the process's frames is `ERROR_INVALID_HANDLE`.
     /// `WrpSetTaskbarWindow(hwndFrame, edge, thickness)` (WARPINE.39,
     /// ADR-0192): the Workplace Shell names its Task Bar's frame, which
     /// then stays above every other frame of the session; `edge` and
@@ -568,6 +565,46 @@ impl Loader {
         NO_ERROR
     }
 
+    /// `WrpSetTaskbarButtonRect(hwndFrame, prcl)` (WARPINE.52, ADR-0216):
+    /// where the Task Bar shows `hwndFrame`'s button, in the coordinates of
+    /// the frame given to `WrpSetTaskbarWindow`: a window minimized shrinks
+    /// into it. NULL forgets the button. The frame is mostly another
+    /// program's, so its handle is only compared, never followed. Only the
+    /// installed shell with a Task Bar may.
+    pub(crate) fn wrp_set_taskbar_button_rect(&self, hwnd: u32, prcl: u32) -> u32 {
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, NO_ERROR};
+        if !self.os2_exe_path().eq_ignore_ascii_case(SHELL_PROGRAM) {
+            tracing::warn!("{} may not place Task Bar buttons: only {SHELL_PROGRAM} does", self.os2_exe_path());
+            return ERROR_ACCESS_DENIED;
+        }
+        if hwnd == 0 { return ERROR_INVALID_HANDLE; }
+        let on_a_bar = |low: i32, high: i32| 0 <= low && low < high && high <= MAX_BUTTON_COORD;
+        let rect = match prcl {
+            0 => None,
+            p => match self.read_rectl(p) {
+                Some(r) if on_a_bar(r.x_left, r.x_right) && on_a_bar(r.y_bottom, r.y_top) => Some(r),
+                _ => return ERROR_INVALID_PARAMETER,
+            },
+        };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if wm.taskbar_frame == 0 { return ERROR_ACCESS_DENIED; }
+        let at = wm.taskbar_buttons.iter().position(|(h, _)| *h == hwnd);
+        match (at, rect) {
+            (Some(i), Some(r)) => wm.taskbar_buttons[i].1 = r,
+            (Some(i), None) => { wm.taskbar_buttons.swap_remove(i); }
+            (None, Some(_)) if wm.taskbar_buttons.len() >= MAX_TASKBAR_BUTTONS => return ERROR_NOT_ENOUGH_MEMORY,
+            (None, Some(r)) => wm.taskbar_buttons.push((hwnd, r)),
+            (None, None) => {}
+        }
+        NO_ERROR
+    }
+
+    /// `WrpSetDesktopWindow(hwndFrame)` (WARPINE.37, ADR-0190): the
+    /// Workplace Shell names its desktop view's frame, which then stays
+    /// below every other frame of the session (0 gives the place up).
+    /// Only the installed shell may (`SHELL_PROGRAM`, as for its pipe):
+    /// `ERROR_ACCESS_DENIED` for any other program; a window that is not
+    /// one of the process's frames is `ERROR_INVALID_HANDLE`.
     pub(crate) fn wrp_set_desktop_window(&self, hwnd: u32) -> u32 {
         use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};
         if !self.os2_exe_path().eq_ignore_ascii_case(SHELL_PROGRAM) {
@@ -1380,6 +1417,56 @@ mod tests {
         wm.z_push_top(other);
         assert_eq!(wm.z_order, vec![bar, other], "given up: an ordinary frame");
         assert_eq!(wm.taskbar_strip, None);
+    }
+
+    /// WrpSetTaskbarButtonRect (ADR-0216): only the shell with a Task Bar
+    /// places buttons; each frame has one, NULL forgets it, their number is
+    /// bounded, and they go with the bar.
+    #[test]
+    fn only_the_shell_places_task_bar_buttons() {
+        use super::super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, NO_ERROR};
+        use crate::gui::damage::Rect;
+        let (l, tmp) = loader();
+        let bar = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let f = wm.create_window("Frame".to_string(), 0, 0);
+            let c = wm.create_window("Client".to_string(), f, 0);
+            wm.frame_to_client.insert(f, c);
+            let w = wm.get_window_mut(f).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (0, 740, 1024, 28, true);
+            f
+        };
+        let rect = |r: [i32; 4]| {
+            for (i, v) in r.iter().enumerate() { l.guest_write::<i32>(0x3000 + 4 * i as u32, *v).unwrap(); }
+            0x3000
+        };
+        const OTHER: u32 = 0x0020_1000;
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, rect([200, 2, 380, 26])), ERROR_ACCESS_DENIED, "not the shell");
+        let shell = tmp.path().join("WARPINE/SHELL/WPSHELL.EXE");
+        std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        std::fs::write(&shell, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = shell.to_string_lossy().into_owned();
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, 0x3000), ERROR_ACCESS_DENIED, "no Task Bar");
+        assert_eq!(l.wrp_set_taskbar_window(bar, WRP_EDGE_TOP, 28), NO_ERROR);
+        assert_eq!(l.wrp_set_taskbar_button_rect(0, 0x3000), ERROR_INVALID_HANDLE);
+        for bad in [[380, 2, 200, 26], [200, 26, 380, 2], [-1, 2, 380, 26], [200, 2, 200, 26], [0, 0, i32::MAX, 26]] {
+            assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, rect(bad)), ERROR_INVALID_PARAMETER, "{bad:?}");
+        }
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, 0xFFFF_FFF0), ERROR_INVALID_PARAMETER, "no memory");
+        let homes = || l.shared.window_mgr.lock_or_recover().minimized_homes(768);
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, rect([200, 2, 380, 26])), NO_ERROR);
+        // From the top left: the bar's top edge is the screen's.
+        assert_eq!(homes().buttons, [(OTHER, Rect::at(200, 2, 180, 24))]);
+        assert_eq!(homes().of(OTHER, (1024, 768)), Some(Rect::at(200, 2, 180, 24)));
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, rect([100, 2, 280, 26])), NO_ERROR);
+        assert_eq!(homes().buttons, [(OTHER, Rect::at(100, 2, 180, 24))], "moved, not added");
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, 0), NO_ERROR);
+        assert_eq!(l.wrp_set_taskbar_button_rect(OTHER, 0), NO_ERROR, "forgotten already");
+        assert!(homes().buttons.is_empty());
+        for i in 0..MAX_TASKBAR_BUTTONS as u32 { assert_eq!(l.wrp_set_taskbar_button_rect(OTHER + i, 0x3000), NO_ERROR); }
+        assert_eq!(l.wrp_set_taskbar_button_rect(1, 0x3000), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(l.wrp_set_taskbar_window(0, 0, 0), NO_ERROR);
+        assert!(l.shared.window_mgr.lock_or_recover().taskbar_buttons.is_empty(), "gone with the bar");
     }
 
     #[test]

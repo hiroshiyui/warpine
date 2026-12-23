@@ -2858,7 +2858,11 @@ impl SdlRenderer {
         let present = match &mut self.host {
             Host::Local(l) => l.desktop.compose(&scene),
             Host::Remote(r) => {
-                r.compose(&scene, active, raised, lowered, desktop, taskbar, taskbar_strip);
+                use crate::desktop::proto::{Area, Update};
+                let desk = Rect::at(0, 0, dw, dh);
+                let taskbar_buttons = homes.buttons.iter().map(|(f, b)| (*f, b.intersect(&desk))).filter(|(_, b)| !b.is_empty())
+                    .map(|(f, b)| (f, Area::new(b.x0, b.y0, b.width(), b.height()))).collect();
+                r.compose(&scene, Update { active, raised, lowered, desktop, taskbar, taskbar_strip, taskbar_buttons, ..Update::default() });
                 Duration::ZERO
             }
         };

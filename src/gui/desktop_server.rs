@@ -1626,10 +1626,7 @@ impl Server {
         let list = self.model.draw_list();
         if let Some(e) = &mut self.effects {
             let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
-            let bar = self.model.session_taskbar();
-            let bar = list.iter().find(|(_, it)| bar != 0 && it.frame == bar)
-                .and_then(|(_, it)| crate::desktop::model::item_extent(it).first().copied()).unwrap_or_default();
-            let homes = super::window_effects::Homes { bar: Rect::at(bar.x, bar.y, bar.w, bar.h) };
+            let homes = self.model.minimized_homes();
             for r in e.update(&list, &pixmap, (w as i32, h as i32), &homes) { damage.add(r); }
         }
         if damage.is_empty() {
@@ -2235,7 +2232,7 @@ mod tests {
         use crate::desktop::proto::{Activation, Area, Item, Update};
         let frame = |c: u32| c << 20 | 1;
         let update = |c: u32, x: i32, active: u32| Update {
-            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0,
+            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![],
             items: vec![Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
         };
         let mut model = DesktopModel::new();
@@ -2291,7 +2288,7 @@ mod tests {
                 items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
             Update { active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None,
-                     desktop: 0, taskbar: 0, taskbar_strip: 0, items }
+                     desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items }
         };
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, frame(1), false), |f| f >> 20 == 1);
@@ -2349,7 +2346,7 @@ mod tests {
                 items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
             Update { active: Activation { frame: if c == 1 { frame(1) } else { 0 }, seq: 1 }, raised: vec![], lowered: vec![],
-                     damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, items }
+                     damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items }
         };
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, false), |f| f >> 20 == 1);

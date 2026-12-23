@@ -130,6 +130,8 @@ pub struct DesktopModel {
     taskbars: HashMap<ClientId, u32>,
     /// Each client's Task Bar strip (`Update::taskbar_strip`).
     strips: HashMap<ClientId, u32>,
+    /// The buttons on it (`Update::taskbar_buttons`).
+    buttons_on_bar: HashMap<ClientId, Vec<(u32, Area)>>,
     /// A program's system-modal message box (`MB_SYSTEMMODAL`, round six):
     /// while its frame is drawn, the session's input goes to that program
     /// only ([`Self::system_modal`]). Never a confined client's.
@@ -265,9 +267,11 @@ impl DesktopModel {
         if u.taskbar != 0 && owns(u.taskbar) && !self.confined.contains(&c) {
             self.taskbars.insert(c, u.taskbar);
             self.strips.insert(c, u.taskbar_strip);
+            self.buttons_on_bar.insert(c, u.taskbar_buttons.clone());
         } else {
             self.taskbars.remove(&c);
             self.strips.remove(&c);
+            self.buttons_on_bar.remove(&c);
         }
         let mut fx = self.report_active(c, u.active, &owns);
         self.settle_desktops();
@@ -391,6 +395,19 @@ impl DesktopModel {
             .and_then(|(c, _)| self.taskbars.get(c)).copied().unwrap_or(0)
     }
 
+    /// Where minimized windows go to and come from (ADR-0216): that Task
+    /// Bar as it is drawn, and its client's buttons on it.
+    pub fn minimized_homes(&self) -> crate::gui::window_effects::Homes {
+        let rect = |a: &Area| crate::gui::damage::Rect::at(a.x, a.y, a.w, a.h);
+        let bar = self.session_taskbar();
+        let Some(c) = self.taskbars.iter().filter(|(_, f)| bar != 0 && **f == bar).map(|(c, _)| *c).min() else { return Default::default() };
+        let drawn = self.items.get(&c).and_then(|items| items.iter().find(|it| it.frame == bar)).and_then(|it| item_extent(it).first().copied());
+        crate::gui::window_effects::Homes {
+            bar: drawn.as_ref().map(rect).unwrap_or_default(),
+            buttons: self.buttons_on_bar.get(&c).map(|b| b.iter().map(|(f, a)| (*f, rect(a))).collect()).unwrap_or_default(),
+        }
+    }
+
     /// Task Bar frames to the top of the stack, in the order they had,
     /// the other frames below them in theirs (ADR-0192).
     fn settle_taskbars(&mut self) {
@@ -459,6 +476,7 @@ impl DesktopModel {
         self.desktops.remove(&c);
         self.taskbars.remove(&c);
         self.strips.remove(&c);
+        self.buttons_on_bar.remove(&c);
         self.items.remove(&c);
         self.reported.remove(&c);
         self.announced.retain(|&(ac, _)| ac != c);
@@ -543,6 +561,7 @@ impl DesktopModel {
         if self.system_modal.is_some_and(|(m, _)| m == c) { self.system_modal = None; }
         // A desktop or Task Bar it named before is no longer its (code
         // review 2026-12-12); the stack and work area follow at once.
+        self.buttons_on_bar.remove(&c);
         let had = self.desktops.remove(&c).is_some() | self.taskbars.remove(&c).is_some() | self.strips.remove(&c).is_some();
         if had { self.settle_desktops(); self.settle_taskbars(); }
     }
@@ -726,7 +745,7 @@ mod tests {
     }
 
     fn upd_n(active: Activation, raised: &[u32], items: Vec<Item>) -> Update {
-        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0 }
+        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![] }
     }
 
     fn act(frame: u32, seq: u32) -> Activation {
@@ -816,12 +835,24 @@ mod tests {
         m.update(1, &u, owner(1));
         assert_eq!(m.work_area(), Some((0, 24, 640, 456)));
         assert_eq!(m.session_taskbar(), A1, "Ctrl+Esc's window list goes to it");
+        // Minimized windows go to its buttons (ADR-0216); a client without
+        // a Task Bar places none.
+        u.taskbar_buttons = vec![(B1, Area::new(5, 2, 9, 8))];
+        m.update(1, &u, owner(1));
+        let mut other = upd(B1, &[], vec![item(B1, 0)]);
+        other.taskbar_buttons = vec![(B1, Area::new(50, 2, 9, 8))];
+        m.update(2, &other, owner(2));
+        let homes = m.minimized_homes();
+        assert!(!homes.bar.is_empty());
+        assert_eq!(homes.buttons, [(B1, crate::gui::damage::Rect::at(5, 2, 9, 8))]);
+        m.remove_client(2);
         u.taskbar_strip = (1 << 16) | 30; // the bottom
         m.update(1, &u, owner(1));
         assert_eq!(m.work_area(), Some((0, 0, 640, 450)));
         m.remove_client(1);
         assert_eq!(m.work_area(), Some((0, 0, 640, 480)));
         assert_eq!(m.session_taskbar(), 0, "no bar, no window list there");
+        assert_eq!(m.minimized_homes(), Default::default());
     }
 
     /// A client's Task Bar frame (ADR-0192) stays above every client's
@@ -855,6 +886,7 @@ mod tests {
         d.confine(1);
         assert_eq!(d.work_area(), Some((0, 0, 640, 480)), "no strip once confined");
         assert_eq!(d.session_taskbar(), 0);
+        assert_eq!(d.minimized_homes(), Default::default(), "nor a place for windows");
     }
 
     #[test]

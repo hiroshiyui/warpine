@@ -10650,6 +10650,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpSetTaskbarButtonRect(hwndFrame: HWND, prcl: PRECTL) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpLoadModuleIcon(pszModule: PCSZ, idIcon: ULONG) -> HPOINTER;
 }
 

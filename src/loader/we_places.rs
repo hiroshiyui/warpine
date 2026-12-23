@@ -555,6 +555,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpShowHostNotification", strings: &[(0, ""), (1, "body")], ..H },
     Hint { name: "WrpShowHostNotificationIcon", strings: &[(0, ""), (1, "body")], ..H },
     Hint { name: "WrpShowHostNotificationEx", strings: &[(0, ""), (1, "body"), (3, "")], ..H },
+    // Refused: the program is not the Shell.
+    Hint { name: "WrpSetTaskbarButtonRect", values: &[(0, Lit(1))], sizes: &[(1, 16)], ..H },
     Hint { name: "WrpWpsReserveHandle", strings: &[(0, "WPObject")], sizes: &[(1, 4)], volatile: &[1], ..H },
     Hint { name: "WrpQueryPipeClient", values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpIoOpenQueue", values: &[(1, Lit(4))], sizes: &[(0, 4)], volatile: &[0], ..H },

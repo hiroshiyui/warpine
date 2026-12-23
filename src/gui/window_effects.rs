@@ -57,16 +57,21 @@ pub enum Fate {
 pub struct Homes {
     /// The Task Bar's window (empty: there is none).
     pub bar: Rect,
+    /// The frames' buttons on it (`WrpSetTaskbarButtonRect`).
+    pub buttons: Vec<(u32, Rect)>,
 }
 
 impl Homes {
-    /// Window `hwnd`'s place on a desktop of size `(dw, dh)`: the middle of
-    /// the Task Bar, a square of its thickness. `None`
-    /// without a Task Bar there: the window's icon is its home.
-    pub fn of(&self, _hwnd: u32, (dw, dh): (i32, i32)) -> Option<Rect> {
+    /// Window `hwnd`'s place on a desktop of size `(dw, dh)`: what the Task
+    /// Bar shows of its button, else the middle of the bar, a square of its
+    /// thickness. `None` without a Task Bar there: the window's icon is its
+    /// home.
+    pub fn of(&self, hwnd: u32, (dw, dh): (i32, i32)) -> Option<Rect> {
         let desk = Rect::at(0, 0, dw, dh);
         let bar = self.bar.intersect(&desk);
         if bar.is_empty() { return None; }
+        let button = self.buttons.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| r.intersect(&bar));
+        if let Some(r) = button.filter(|r| !r.is_empty()) { return Some(r); }
         let side = bar.width().min(bar.height());
         Some(Rect::at(bar.x0 + (bar.width() - side) / 2, bar.y0 + (bar.height() - side) / 2, side, side))
     }
@@ -262,4 +267,25 @@ impl<P> WindowEffects<P> {
 pub fn posed_extent(frame: Rect, pose: &Pose, shadow: bool) -> Rect {
     let r = pose.rect(frame);
     if shadow { super::shadow::grown(r) } else { r }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame's button is its home as far as the bar shows it; a button
+    /// off the bar, or none, gives the bar's middle.
+    #[test]
+    fn a_windows_home_is_its_button_on_the_bar() {
+        const DESK: (i32, i32) = (640, 480);
+        let button = Rect::at(200, 2, 100, 24);
+        let homes = Homes { bar: Rect::at(0, 0, 640, 28),
+                            buttons: vec![(1, button), (2, Rect::at(600, 2, 100, 24)), (3, Rect::at(200, 300, 100, 24))] };
+        let middle = Rect::at(306, 0, 28, 28);
+        assert_eq!(homes.of(1, DESK), Some(button));
+        assert_eq!(homes.of(2, DESK), Some(Rect::at(600, 2, 40, 24)), "what shows of it");
+        assert_eq!(homes.of(3, DESK), Some(middle), "off the bar");
+        assert_eq!(homes.of(4, DESK), Some(middle), "no button");
+        assert_eq!(Homes { bar: Rect::EMPTY, ..homes }.of(1, DESK), None, "no bar");
+    }
 }

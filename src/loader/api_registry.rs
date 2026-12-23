@@ -1038,6 +1038,10 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: WARPINE_BASE + 51, module: "WARPINE", name: "WrpQueryHostLocale", argc: 0,
                handler: |_l,_v,_i,_a| ApiResult::Normal(super::locale::host_given(&|n| std::env::var_os(n).is_some())) },
 
+    // Where the Shell's Task Bar shows a frame's button (ADR-0216).
+    ApiEntry { ordinal: WARPINE_BASE + 52, module: "WARPINE", name: "WrpSetTaskbarButtonRect", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_taskbar_button_rect(a[0], a[1])) },
+
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,
                handler: |l,_v,i,a| l.drg_access_draginfo(i,a[0]) },

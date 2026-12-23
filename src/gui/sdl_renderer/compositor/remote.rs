@@ -20,7 +20,7 @@ use log::warn;
 
 use crate::desktop::client::DesktopLink;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
-use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_NONE, EFFECT_ZOOM, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
+use crate::desktop::proto::{Area, ClientMsg, Item, Update, EFFECT_ICON, EFFECT_MAXIMIZED, EFFECT_NONE, EFFECT_ZOOM, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
 use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
 use crate::gui::window_effects::State;
@@ -133,9 +133,10 @@ impl RemoteDesktop {
         }
     }
 
-    /// Bring the pictures up to date with `scene` and tell the server.
-    #[allow(clippy::too_many_arguments)]
-    pub fn compose(&mut self, scene: &Scene, active: Activation, raised: Vec<u32>, lowered: Vec<u32>, desktop: u32, taskbar: u32, taskbar_strip: u32) {
+    /// Bring the pictures up to date with `scene` and tell the server, with
+    /// `session`: an update's activation, order, desktop and Task Bar, its
+    /// pictures still to be filled in.
+    pub fn compose(&mut self, scene: &Scene, session: Update) {
         let mut items = Vec::new();
         let mut damage = Vec::new();
         for f in &scene.frames {
@@ -158,7 +159,7 @@ impl RemoteDesktop {
             damage = items.iter().map(|it: &Item| (it.pixmap, whole(&it.parts))).take(MAX_DAMAGE).collect();
         }
         items.truncate(MAX_ITEMS);
-        let update = Update { active, raised, lowered, items, damage, overlay, desktop, taskbar, taskbar_strip };
+        let update = Update { items, damage, overlay, ..session };
         let unchanged = update.damage.is_empty() && update.raised.is_empty() && update.lowered.is_empty()
             && self.last.as_ref().is_some_and(|l| *l == update);
         if !unchanged {
@@ -548,7 +549,7 @@ mod tests {
             let overlay = generation.map(|generation| super::super::Overlay {
                 rect: Rect::at(0, 0, 4, 3), parts: vec![Rect::at(0, 0, 4, 3)], pixels: &pixels, hires: None, generation, shadow: false });
             let scene = Scene { frames: vec![], closing: vec![], damage: &damage, chrome_changed: &none, full: false, overlay };
-            r.compose(&scene, Activation::default(), vec![], vec![], 0, 0, 0);
+            r.compose(&scene, Update::default());
         }
         assert_eq!(t.join().unwrap(), ["new 1", "shows Some(1)", "new 2", "shows Some(2)", "drop 1", "shows None", "drop 2"]);
     }

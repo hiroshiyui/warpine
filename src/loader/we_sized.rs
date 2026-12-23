@@ -407,6 +407,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationEx", &[r(0, Strz), r(1, Strz), r(3, With(string_list::<3>))]),
+    ("WARPINE", "WrpSetTaskbarButtonRect", &[r(1, Bytes(RECTL))]),
     ("WARPINE", "WrpWpsReserveHandle", &[r(0, Strz), w(1, Bytes(LONG))]),
     ("WARPINE", "WrpQueryPipeClient", &[w(1, Room { arg: 2 })]),
     // The requests are read at the call; a request's own buffer is an

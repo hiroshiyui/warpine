@@ -5713,6 +5713,70 @@ fn gui_the_shell_restores_the_programs_of_the_last_session() {
     assert!(text.contains(r#""Restore" = "always\0""#), "{text}");
 }
 
+/// `program` in the session of the Shell installed at `home`, in a process
+/// group of its own (for `killpg`); the one that starts the desktop server
+/// is given the GUI `script`.
+fn on_the_shells_drive(home: &Path, program: &Path, args: &[&str], script: Option<&Path>) -> Command {
+    let mut c = Command::new(warpine());
+    c.arg(program).args(args)
+        .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    match script {
+        Some(script) => c.env("WARPINE_GUI_SCRIPT", script),
+        None => c.env_remove("WARPINE_GUI_SCRIPT"),
+    };
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c
+}
+
+/// A window minimized shrinks towards its own button on the Shell's Task
+/// Bar (`WrpSetTaskbarButtonRect`, ADR-0216), not the middle of the bar.
+#[test]
+fn gui_a_minimized_window_goes_to_its_task_bar_button() {
+    const PM: &str = "samples/pm_font_test/pm_font_test.exe";
+    if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell_at(dir.path(), false);
+    let (away, after) = (home.join("away.ppm"), home.join("after.ppm"));
+    let script = dir.path().join("session.script");
+    // 60 ms into the 200: 66 % of the way (ease-out cubic), a third opaque.
+    std::fs::write(&script, format!("5000 effects 1000\n5500 key alt+f9\n6500 effects 60\n6700 dump {}\n\
+                                     7000 effects 1000\n7500 dump {}\n8000 quit\n", away.display(), after.display())).unwrap();
+    let start = |program: &Path, args: &[&str], script: Option<&Path>| {
+        let mut c = on_the_shells_drive(&home, program, args, script);
+        c.env("WARPINE_ANIMATIONS", "on").stdout(Stdio::null()).spawn().expect("start a program")
+    };
+    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script));
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut program = start(Path::new(&sample_path(PM)), &[], None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && shell.try_wait().unwrap().is_none() { std::thread::sleep(Duration::from_millis(100)); }
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made.
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = (shell.wait(), program.wait());
+    if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+        let _ = std::fs::copy(&away, Path::new(&keep).join("wps_minimize.ppm"));
+    }
+    let (w, h, away) = parse_ppm(&std::fs::read(&away).expect("the dump in the effect"));
+    let (_, _, after) = parse_ppm(&std::fs::read(&after).expect("the dump after it"));
+    // The picture on its way: the columns that differ, below the bar.
+    const BAR_CY: usize = 28;
+    let differs = |x: usize| (BAR_CY..h).filter(|y| { let i = (y * w + x) * 3; away[i..i + 3] != after[i..i + 3] }).count() > 40;
+    let columns: Vec<usize> = (0..w).filter(|&x| differs(x)).collect();
+    let (left, right) = (*columns.first().expect("a picture on its way") as f64, *columns.last().unwrap() as f64);
+    // The program's frame, 640 pels wide at 32, and the Task Bar's first
+    // button (BUTTONS_X and BUTTON_MAX_CX of taskbar.c), 66 % along.
+    let along = |from: f64, to: f64| from + (to - from) * (1.0 - 0.7f64.powi(3));
+    let (l, r) = (along(32.0, 212.0), along(672.0, 212.0 + 178.0));
+    // A shadow reaches out to the right, less than 18 pels.
+    assert!((left - l).abs() <= 18.0 && (right - r).abs() <= 18.0, "columns {left}..{right}, not about {l}..{r}");
+}
+
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a
 /// bar across the top of the screen, above the desktop and a program's
 /// frame, shows the Warpine menu, the Window List button, a button for the
@@ -5770,19 +5834,7 @@ fn shells_task_bar(we: bool) {
                                      8200 key ctrl+esc\n8800 click 442 478\n\
                                      9600 rclick 1000 740\n10200 text h\n11200 key enter\n",
                                     list.display(), dump.display(), tiled.display())).unwrap();
-    let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
-        let mut c = Command::new(warpine());
-        c.arg(program).args(args)
-            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
-            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
-        // A group of its own, ended whole below.
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        c
-    };
+    let start = |program: &Path, args: &[&str], scripted: bool| on_the_shells_drive(&home, program, args, scripted.then_some(&*script));
     let shell_exe = shell_dir.join("WPSHELL.EXE");
     let mut shell = start(&shell_exe, &["/DESKTOP"], true).spawn().expect("start the shell");
     // Its first line once its desktop is open, the desktop server (with

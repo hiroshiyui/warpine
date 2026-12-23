@@ -342,6 +342,15 @@ APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
 #define WRP_EDGE_LEFT   2
 #define WRP_EDGE_RIGHT  3
 APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness);
+/* Where that Task Bar shows the button of frame hwndFrame, any program's
+ * (ADR-0216): *prcl in the coordinates of the Task Bar's frame window. A
+ * minimized window shrinks into it and grows out of it again. A frame has one
+ * button; NULL forgets it; all go with the Task Bar. Only the installed shell
+ * may, once it has a Task Bar: ERROR_ACCESS_DENIED otherwise,
+ * ERROR_INVALID_HANDLE for frame 0, ERROR_INVALID_PARAMETER for an empty
+ * rectangle or a coordinate below 0 or past 32767, ERROR_NOT_ENOUGH_MEMORY
+ * past 128 buttons. */
+APIRET APIENTRY WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl);
 /* Icon resource idIcon of module pszModule (a module name, searched for as
  * DosLoadModule searches, or a path, inside a .WAP too) as a new pointer,
  * read from the module's file without loading it; idIcon 0: its first icon

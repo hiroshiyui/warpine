@@ -457,12 +457,17 @@ impl WindowManager {
     }
 
     /// Where minimized windows' pictures go to and come from (ADR-0216): the
-    /// Task Bar's window, from the top left of a desktop `dh` pels high.
+    /// Task Bar's window and the buttons on it, from the top left of a
+    /// desktop `dh` pels high.
     pub fn minimized_homes(&self, dh: i32) -> crate::gui::window_effects::Homes {
         use crate::gui::damage::Rect;
         let shown = self.get_window(self.taskbar_frame).filter(|w| self.taskbar_frame != 0 && w.visible);
-        let bar = shown.map_or(Rect::EMPTY, |w| Rect::at(w.x, dh - w.y - w.cy, w.cx, w.cy));
-        crate::gui::window_effects::Homes { bar }
+        let Some(w) = shown else { return Default::default() };
+        let bar = Rect::at(w.x, dh - w.y - w.cy, w.cx, w.cy);
+        let buttons = self.taskbar_buttons.iter().map(|&(h, r)| {
+            (h, Rect::at(w.x.saturating_add(r.x_left), bar.y1.saturating_sub(r.y_top), r.x_right - r.x_left, r.y_top - r.y_bottom))
+        }).collect();
+        crate::gui::window_effects::Homes { bar, buttons }
     }
 
     /// The window a frame's messages are delivered to: a standard frame's

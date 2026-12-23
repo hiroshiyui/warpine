@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn a_frame_goes_to_the_task_bar_and_comes_back() {
         let mut d = Desk::new();
-        d.homes = Homes { bar: Rect::at(0, 0, 640, 28) };
+        d.homes = Homes { bar: Rect::at(0, 0, 640, 28), buttons: vec![] };
         let home = Rect::at(306, 0, 28, 28);
         let whole = item(1, 200);
         let icon = Item { pixmap: 2, x: 4, y: 420, parts: vec![Area::new(0, 0, 96, 57)], shadow: SHADOW_NONE, effect: EFFECT_ICON, ..whole.clone() };

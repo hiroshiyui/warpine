@@ -981,6 +981,10 @@ pub struct WindowManager {
     /// The strip of the screen the Task Bar holds: its edge
     /// (`WRP_EDGE_*`) and thickness in pels (ADR-0192).
     pub taskbar_strip: Option<(u32, u32)>,
+    /// The frames' buttons on the Task Bar, in its frame's coordinates
+    /// (`WrpSetTaskbarButtonRect`, ADR-0216), at most
+    /// `MAX_TASKBAR_BUTTONS`. Mostly other programs' frames.
+    pub taskbar_buttons: Vec<(u32, super::pm_rect::Rectl)>,
     /// The session's work area as the desktop server last gave it
     /// (`ServerMsg::WorkArea`, desktop coordinates, top-left origin).
     pub session_work_area: Option<(i32, i32, u32, u32)>,
@@ -1251,6 +1255,7 @@ impl WindowManager {
             raised_frames: Vec::new(),
             taskbar_frame: 0,
             taskbar_strip: None,
+            taskbar_buttons: Vec::new(),
             session_work_area: None,
             session_taskbar: 0,
             desktop_frame: 0,
@@ -2883,7 +2888,11 @@ impl WindowManager {
         self.frame_to_client.retain(|_, c| !gone(c));
         // The Task Bar's strip goes with it (code review 2026-12-12: an
         // in-process desktop kept the work area inset).
-        if gone(&self.taskbar_frame) { self.taskbar_strip = None; }
+        if gone(&self.taskbar_frame) {
+            self.taskbar_strip = None;
+            self.taskbar_buttons.clear();
+        }
+        self.taskbar_buttons.retain(|(h, _)| !gone(h));
         for slot in [&mut self.clipboard_owner, &mut self.clipboard_viewer, &mut self.update_locked, &mut self.taskbar_frame,
                      &mut self.session_taskbar] {
             if gone(slot) { *slot = 0; }
@@ -3168,6 +3177,7 @@ impl WindowManager {
     /// ADR-0192): on top of the Z-order from now on, and above every other
     /// program's frames on the desktop server. 0 clears it.
     pub fn set_taskbar_frame(&mut self, frame: u32) {
+        if frame != self.taskbar_frame { self.taskbar_buttons.clear(); }
         self.taskbar_frame = frame;
         if frame != 0 { self.z_push_top(frame); }
     }
@@ -3306,7 +3316,7 @@ mod tests {
             capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
-            raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
+            raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
             help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _,

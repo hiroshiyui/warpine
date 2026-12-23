@@ -644,6 +644,7 @@ int main( int argc, char **argv )
         check( "pose: the shell's folder kept from the program", rc == ERROR_ACCESS_DENIED );
         check( "pose: nor made by it", DosCreateDir( "C:\\warpine\\shell\\sub", NULL ) == ERROR_ACCESS_DENIED );
         check( "pose: the desktop window is the shell's to name", WrpSetDesktopWindow( NULLHANDLE ) == ERROR_ACCESS_DENIED );
+        check( "pose: so are the Task Bar's buttons", WrpSetTaskbarButtonRect( 1, NULL ) == ERROR_ACCESS_DENIED );
         printf( "wps_shell_test: done %d/%d\n", passed, total );
         return( passed == total ? 0 : 1 );
     }
