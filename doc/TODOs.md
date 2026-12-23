@@ -101,9 +101,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 ## Presentation Manager
 
 
-**Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: four stages, all but the last built)
-- [ ] Stage 4: pull-down and pop-up menus fade in, quickly; the effects off by themselves under a host reduced-motion preference, its keys checked against their published documentation first.
+**Window effects** (the maintainer's request, 2026-12-19; ADR-0216, accepted 2026-12-23: built in four stages by 2026-12-24)
 - [ ] The effects' frames on an actual graphics card compared with the CPU's (the tests run on SDL's software renderer).
+- [ ] The host's reduced-motion preference changed while a desktop runs (the portal's `SettingChanged`): today it counts from the next desktop.
 
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)

@@ -1,6 +1,6 @@
 # ADR-0216: Window effects
 
-- **Status:** Accepted (2026-12-23); stages 1 to 3 built 2026-12-23 (addenda)
+- **Status:** Accepted (2026-12-23); built in four stages, the last 2026-12-24 (addenda)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0157 (one look, no themes): the one look gains motion; still one look, with an off switch
@@ -169,3 +169,27 @@ Tests: `desktop_server::effects` and `an_item_in_an_effect_covers_nothing` (unit
 - The fuzz target `desktop_model` did not build any more.
 
 Tests: `gui::effects`, `window_effects`, `frame_effects`, `desktop_server::effects`, `the_picture_kept_of_a_minimized_window_is_the_last_one_shown`, `only_the_shell_places_task_bar_buttons`, `the_work_area_leaves_the_taskbar_strip_free` (unit); `gui_a_window_grows_shrinks_and_comes_back` (golden pictures), the three comparisons of the paths, `gui_a_minimized_window_goes_to_its_task_bar_button` (with the Shell).
+
+## Addendum 2026-12-24: stage 4, menus and the host's preference (round fifty-three e)
+
+**Built:** pull-downs, cascades and pop-up menus fade in over 90 ms on every compositor path; the host's reduced-motion preference is the third switch of decision 7. All four stages are done.
+
+**What building it settled:**
+
+- **Each level of a menu fades on its own,** as it opens. One that takes the place of an open one between two composites (the next pull-down of the menu bar, a neighbour's cascade) is there at once, and moving the highlight, which makes a new picture, starts nothing again.
+- **The shadow is still one group's.** While a level fades, the shadow goes over from that of the levels at rest to that of them all, so nothing jumps as it opens or comes to rest.
+- **No new message.** The server knows a frame's menus and the pop-up menu by the shadow their items cast (`SHADOW_MENU`, `SHADOW_PARTS`). Desktop protocol 37 stays.
+- **The host is asked on a thread,** and nothing moves until it has answered: someone who asked for less motion sees none, and nothing waits for the host. What is on the desktop by then does not open again. Without a bus, a portal or an answer the effects are on.
+- **The keys** (checked 2026-12-24): the [Settings portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html)'s `org.freedesktop.appearance` / `reduced-motion`, a `u`: 1 is reduced motion, every other value no preference. A portal without it is asked for `org.gnome.desktop.interface` / `enable-animations`, a boolean, which the GTK backend serves. `ReadOne` came with the interface's version 2; `Read` serves an older portal.
+- **Twelve factors:** [config](https://12factor.net/config) as before, the code reads one variable, and the host only answers where it is not set. The host's portal is a [backing service](https://12factor.net/backing-services) whose absence is no error.
+
+**Still open:** a preference changed while a desktop runs counts from the next one (the portal's `SettingChanged` is not heard). No test has compared an actual graphics card's frames with the CPU's.
+
+**Warpine's own (unverified):** which menus fade; the way the shadow goes over; no motion until the host has answered.
+
+**What the review found:**
+
+- What fades hides nothing behind it, so a hostile program's thousands of screen-sized "menus" would all have been drawn for one picture, and held up the shared desktop. A menu of more than four levels does not fade now, nor do menus past the area that bounds the windows' effects (six desktops).
+- The first window shown after a late answer of the host was taken for one already there, and a menu open by then faded in a second time.
+
+Tests: `gui::menu_fade`, `gui::motion`, `a_menu_fading_in_covers_nothing`, `menus_fade_in_level_by_level`, `the_reduced_motion_preference_is_read_from_the_portal` (unit); `gui_menus_fade_in` (golden pictures), the three comparisons of the paths with two sessions of menus, `gui_the_hosts_reduced_motion_preference_is_followed` and `gui_a_late_answer_of_the_host_starts_the_effects` (a fake bus).
