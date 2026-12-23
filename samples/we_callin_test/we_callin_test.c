@@ -383,6 +383,65 @@ static void dde_checks(void)
     check("... WinDdeRespond's WM_DDE_INITIATEACK with one too", ack_ok);
 }
 
+/* A notebook page's dialog from a template in memory (past 4 GB where the
+   host gives the area), its one item of the program's class. */
+static int page_calls, page_ok;
+static HWND page_kid;
+
+static MRESULT EXPENTRY page_kid_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_CREATE) {
+        PCREATESTRUCT cs = (PCREATESTRUCT)PVOIDFROMMP(mp2);
+        PUSHORT data = (PUSHORT)PVOIDFROMMP(mp1);
+        page_calls++;
+        page_kid = hwnd;
+        page_ok = cs != NULL && data != NULL && cs->pCtlData == (PVOID)data && data[2] == 0x5A5A && cs->id == ID_BUTTON
+                  && cs->pszText != NULL && strcmp((const char *)cs->pszText, "Kid") == 0
+                  && cs->pszClass != NULL && strcmp((const char *)cs->pszClass, "PageKid") == 0
+                  && cs->hwndParent == WinQueryWindow(hwnd, QW_PARENT);
+        return 0;
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static MRESULT EXPENTRY page_dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    return WinDefDlgProc(hwnd, msg, mp1, mp2);
+}
+
+static void page_item_checks(ULONG page)
+{
+    /* DLGTEMPLATE (14 bytes), two DLGTITEMs (30 each), then the parts. */
+    static const USHORT head[37] = {
+        98, 0, 0, 14, 1, 0xFFFF, 0xFFFF,
+        0, 1, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 100, 60, 1, 0xFFFF, 0xFFFF,
+        0, 0, 7, 74, 3, 82, 0, 0x8000, 4, 4, 60, 12, ID_BUTTON, 0xFFFF, 86
+    };
+    static const USHORT data[4] = { 8, 0, 0x5A5A, 0x1234 };
+    BOOKPAGEINFO bpi;
+    PVOID mem = NULL;
+    PBYTE t;
+    if (DosAllocMem(&mem, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | WRP_OBJ_AREA) != NO_ERROR)
+        DosAllocMem(&mem, 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY);
+    t = (PBYTE)mem;
+    memcpy(t, head, sizeof head);
+    memcpy(t + 74, "PageKid", 8);
+    memcpy(t + 82, "Kid", 4);
+    memcpy(t + 86, data, sizeof data);
+    WinRegisterClass(hab, (PCSZ)"PageKid", page_kid_proc, 0, 0);
+    memset(&bpi, 0, sizeof bpi);
+    bpi.cb = sizeof bpi;
+    bpi.fl = BFA_PAGEFROMDLGTEMPLATE;
+    bpi.bLoadDlg = TRUE;
+    bpi.pfnPageDlgProc = (PFN)page_dlg_proc;
+    bpi.pdlgtPage = (PDLGTEMPLATE)t;
+    WinSendMsg(book, BKM_SETPAGEINFO, MPFROMLONG(page), MPFROMP(&bpi));
+    check("a notebook page's item gets WM_CREATE: its 64-bit CREATESTRUCT and control data",
+          page_calls == 1 && page_ok && WinIsWindow(hab, page_kid)
+          && WinQueryWindow(page_kid, QW_PARENT) == HWNDFROMMR(WinSendMsg(book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG(page), 0)));
+    DosFreeMem(mem);
+}
+
 static void control_checks(void)
 {
     ULONG first, second;
@@ -394,6 +453,7 @@ static void control_checks(void)
     check("a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY",
           book != NULLHANDLE && first != 0 && second != 0 && select_calls == 1 && select_ok && page_new == second
           && page_cur == first);
+    page_item_checks(second);
     {
         /* The page's data: a pointer into the reservation area where the
          * host gives one, else a value of 64 bits that is no address. */

@@ -17,3 +17,15 @@ BEGIN
         PUSHBUTTON "OK", ID_OK, 8, 8, 50, 14
     END
 END
+
+/* A notebook's page: its first item keeps its creation, the second refuses. */
+DLGTEMPLATE ID_PAGE LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "", ID_PAGE, 0, 0, 100, 60, 0
+    BEGIN
+        CONTROL "PageItem", ID_PITEM, 4, 40, 60, 12, "CreateCls", WS_VISIBLE
+                CTLDATA 8, 0, 0x6B6B, 0x1234
+        CONTROL "PageVeto", ID_PVETO, 4, 20, 60, 12, "VetoCls", WS_VISIBLE
+        PUSHBUTTON "Last", ID_PLAST, 4, 4, 40, 12
+    END
+END

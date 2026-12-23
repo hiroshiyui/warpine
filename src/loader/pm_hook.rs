@@ -496,16 +496,16 @@ pub(crate) enum ChainThen {
     /// message in the `QMSG` at `pqmsg`.
     Message { ordinal: u32, pqmsg: u32, remove: bool, peek: bool },
     /// `WinDlgBox` / `WinLoadDlg` / `WinCreateDlg` sent dialog `hwnd_dlg`
-    /// WM_INITDLG (`pm_win.rs`, round eight R3): paint it, notify the
+    /// WM_INITDLG (`pm_dlgbuild.rs`, round eight R3): paint it, notify the
     /// focus `focus` unless the answer was TRUE, then run its modal loop
     /// (`modal`, procedure `dlg_proc`, `owner` the frame it disabled) or
     /// return its handle.
     DialogStarted { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, owner: u32 },
-    /// Item `index` of dialog `hwnd_dlg`'s items of the program's own
-    /// classes was sent WM_CREATE (round twelve P1): discard it if it
-    /// answered TRUE, then the next item still there, then WM_INITDLG as
-    /// [`Self::DialogStarted`] does (`params` its mp2).
-    DialogItemCreated { hwnd_dlg: u32, hmq: u32, focus: u32, dlg_proc: u32, modal: bool, params: u64, index: u32 },
+    /// An item of dialog `hwnd_dlg`, of the program's own class, was sent
+    /// WM_CREATE as it was made (round twelve P1, `pm_dlgbuild.rs`): it is
+    /// discarded if it answered TRUE, then the next items are made, then
+    /// WM_INITDLG as for [`Self::DialogStarted`] (`params` its mp2).
+    DialogItemCreated { hwnd_dlg: u32, hmq: u32, dlg_proc: u32, modal: bool, params: u64 },
     /// The message-filter hooks of a modal loop saw the message in the
     /// `QMSG` at `pqmsg`: dispatch it (unless swallowed) and go on with
     /// the loop.
@@ -897,8 +897,8 @@ impl Loader {
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::DialogStarted { hwnd_dlg, hmq, focus, dlg_proc, modal, owner } =>
                 self.dialog_started(hwnd_dlg, hmq, focus, dlg_proc, modal, owner, chain.last),
-            ChainThen::DialogItemCreated { hwnd_dlg, hmq, focus, dlg_proc, modal, params, index } =>
-                self.dialog_item_created(chain.tid, (hwnd_dlg, hmq, focus), dlg_proc, params, modal, (index, chain.last)),
+            ChainThen::DialogItemCreated { hwnd_dlg, hmq, dlg_proc, modal, params } =>
+                self.dialog_item_created(chain.tid, (hwnd_dlg, hmq), dlg_proc, params, modal, chain.last),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::TrackFrameInfo { ordinal } => {
                 self.track_frame_info_done(chain.tid, chain.last);

@@ -163,6 +163,9 @@ pub enum OwnerCallKind {
     /// `WM_CONTROLPOINTER` with the pointer `hptr` the control shows; the
     /// pointer the owner returns is shown instead (`pm_pointer.rs`).
     ControlPointer { hptr: u32 },
+    /// `WM_CREATE` to the item a notebook's page dialog `control` just made
+    /// (`pm_dlgbuild.rs`); then the page's next items.
+    DialogItem,
 }
 
 /// The words of an `OWNERITEM` before `hItem`: `hwnd`, `hps`, the four
@@ -381,6 +384,7 @@ impl Loader {
             OwnerCallKind::FrameFormat { count } => return self.frame_format_setup(call.control, count),
             OwnerCallKind::ContainerBackground => return self.container_background_setup(call.control),
             OwnerCallKind::FontPreview => return self.font_preview_setup(call.control),
+            OwnerCallKind::DialogItem => return self.dialog_item_setup(call.control),
             _ => {}
         }
         let (owner, wnd_proc, id, style, item) = {
@@ -544,7 +548,7 @@ impl Loader {
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::ShowPopup | OwnerCallKind::RefreshPopup
             | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. }
-            | OwnerCallKind::ContainerBackground | OwnerCallKind::FontPreview => OwnerSetup::Skip,
+            | OwnerCallKind::ContainerBackground | OwnerCallKind::FontPreview | OwnerCallKind::DialogItem => OwnerSetup::Skip,
         }
     }
 
@@ -691,6 +695,7 @@ impl Loader {
                 return self.erase_background_finish(call.control, hps, result, block);
             }
             OwnerCallKind::SyncPaint => return,
+            OwnerCallKind::DialogItem => return self.page_item_answered(call.control, result),
             OwnerCallKind::ControlPointer { hptr } => return self.control_pointer_answered(hptr, result),
             OwnerCallKind::FrameFormat { count } => return self.frame_format_finish(call.control, count, result, block),
             // The owner's answer decides whether the page turns.
@@ -776,7 +781,7 @@ impl Loader {
             | OwnerCallKind::ContainerNotify { .. } | OwnerCallKind::ContainerValue { .. }
             | OwnerCallKind::MleOverflow { .. } | OwnerCallKind::FontPreview
             | OwnerCallKind::InitDrag { .. } | OwnerCallKind::ContainerEdit { .. }
-            | OwnerCallKind::FrameFormat { .. } | OwnerCallKind::ControlPointer { .. } => {}
+            | OwnerCallKind::FrameFormat { .. } | OwnerCallKind::ControlPointer { .. } | OwnerCallKind::DialogItem => {}
         }
     }
 }

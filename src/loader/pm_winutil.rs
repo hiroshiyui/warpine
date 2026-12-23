@@ -161,11 +161,10 @@ impl super::Loader {
                 let pdlgt = read_stack(16);
                 if pdlgt == 0 { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 let pfn_dlg_proc = read_stack(12);
-                let (hwnd_dlg, hmq, focus) = self.make_dialog_template(vcpu_id, read_stack(4), read_stack(8),
-                                                                       pfn_dlg_proc, pdlgt);
-                if hwnd_dlg == 0 { return Some(ApiResult::Normal(0)); }
+                let made = self.make_dialog_template(vcpu_id, read_stack(4), read_stack(8), pfn_dlg_proc, pdlgt);
+                if made.0 == 0 { return Some(ApiResult::Normal(0)); }
                 // WM_INITDLG sent before WinCreateDlg returns (round eight R3).
-                self.start_dialog(vcpu_id, (hwnd_dlg, hmq, focus), pfn_dlg_proc, self.mparam_of(ptr(4)), false)
+                self.start_dialog(vcpu_id, made, pfn_dlg_proc, self.mparam_of(ptr(4)), false)
             }
             787 => {
                 // WinMapDlgPoints(HWND hwndDlg, PPOINTL prgwptl, ULONG cwpt, BOOL fCalcWindowCoords)

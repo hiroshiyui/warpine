@@ -748,7 +748,7 @@ impl Loader {
     fn notebook_load_dialog(&self, hwnd: u32, d: PageDialog) -> u32 {
         let vcpu = super::interrupt::current_vcpu().unwrap_or(0);
         match d.source {
-            DialogSource::Resource { hmod, id } => self.load_dialog(vcpu, hwnd, hwnd, d.proc_addr, hmod, id, self.we_raise(d.params)).0,
+            DialogSource::Resource { hmod, id } => self.load_dialog(vcpu, hwnd, hwnd, d.proc_addr, hmod, id, self.we_raise(d.params)),
             DialogSource::Template(addr) => self.load_dialog_template(vcpu, hwnd, hwnd, d.proc_addr, addr, self.we_raise(d.params)),
         }
     }

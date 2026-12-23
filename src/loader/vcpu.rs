@@ -2799,6 +2799,9 @@ fn continue_owner_draw(
                     OwnerCallKind::ContainerBackground => block_at,
                     _ => mp1,
                 };
+                // An item's WM_CREATE: its control data's address whole.
+                let mp1 = if matches!(call.kind, OwnerCallKind::DialogItem) && loader.is_we() { loader.dialog_item_ctl_data(call.control) }
+                          else { u64::from(mp1) };
                 // A container's OWNERITEM: hItem → the CNRDRAWITEMINFO
                 // after it, an address below 4 GB (a WE program's hItem
                 // is 8 bytes, its high half already 0; ADR-0214).
@@ -2814,7 +2817,7 @@ fn continue_owner_draw(
                     kind: FrameKind::OwnerDraw { chain, call, hps, block_at, block_len },
                 });
                 let mut regs = vcpu.get_regs().unwrap();
-                set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), wnd_proc, &[owner, msg, mp1, mp2]);
+                set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), wnd_proc, &[u64::from(owner), u64::from(msg), mp1, u64::from(mp2)]);
                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
                 return;

@@ -39,7 +39,10 @@ static int n_passed = 0;
 /* What each window's WM_CREATE saw: its mp1, its mp2 copied, how many
    messages it had before (the dialog's WM_INITDLG counts those). */
 typedef struct { int seen; MPARAM mp1; int has_cs; CREATESTRUCT cs; } SEEN;
-static SEEN made, client_ok, client_veto, item, veto_item;
+static SEEN made, client_ok, client_veto, item, veto_item, page_item, page_veto;
+/* The later items an item found in its dialog, while it was made. */
+static int later_items = 0, page_later_items = 0, page_initdlg_after = -1;
+static ULONG page_word = 0;
 static int n_initdlg_before_items = 0, n_creates = 0;
 static int item_order = 0, veto_order = 0;
 static ULONG item_word = 0;
@@ -101,14 +104,23 @@ static void record( SEEN *s, MPARAM mp1, MPARAM mp2 )
     n_creates++;
 }
 
+/* How many of the two items are in the dialog. */
+static int later( HWND dlg, USHORT a, USHORT b )
+{
+    return ( WinWindowFromID( dlg, a ) != NULLHANDLE ) + ( WinWindowFromID( dlg, b ) != NULLHANDLE );
+}
+
 /* Keeps its creation; it records by the id it was made with. */
 static MRESULT EXPENTRY CreateProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_CREATE ) {
         USHORT id = mp2 != NULL ? (USHORT)( (PCREATESTRUCT)mp2 )->id : 0;
-        SEEN  *s = id == ID_MADE ? &made : id == ID_ITEM ? &item : &client_ok;
+        SEEN  *s = id == ID_MADE ? &made : id == ID_ITEM ? &item : id == ID_PITEM ? &page_item : &client_ok;
         record( s, mp1, mp2 );
         if( s == &item && mp1 != NULL ) item_word = ( (USHORT *)mp1 )[2];
+        if( s == &item ) later_items = later( s->cs.hwndParent, ID_VETO, ID_OK );
+        if( s == &page_item && mp1 != NULL ) page_word = ( (USHORT *)mp1 )[2];
+        if( s == &page_item ) page_later_items = later( s->cs.hwndParent, ID_PVETO, ID_PLAST );
         return (MRESULT)FALSE;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
@@ -119,7 +131,7 @@ static MRESULT EXPENTRY VetoProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_CREATE ) {
         USHORT id = mp2 != NULL ? (USHORT)( (PCREATESTRUCT)mp2 )->id : 0;
-        record( id == ID_VETO ? &veto_item : &client_veto, mp1, mp2 );
+        record( id == ID_VETO ? &veto_item : id == ID_PVETO ? &page_veto : &client_veto, mp1, mp2 );
         return (MRESULT)TRUE;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
@@ -139,6 +151,7 @@ static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         check( "... its class", same( item.cs.pszClass, "CreateCls" ), TRUE );
         check( "... its style", ( item.cs.flStyle & WS_VISIBLE ) != 0, TRUE );
         check( "... the item is in the dialog", WinWindowFromID( hwnd, ID_ITEM ) != NULLHANDLE, TRUE );
+        check( "... each as it was made: the later items were not there yet", later_items, 0 );
         check( "... in template order", item_order != 0 && item_order < veto_order, TRUE );
         check( "... the refusing item was asked", veto_item.seen, 1 );
         check( "... with its own CREATESTRUCT", veto_item.has_cs && veto_item.cs.id == ID_VETO, TRUE );
@@ -162,6 +175,42 @@ static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         return 0;
     }
     return WinDefDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+static MRESULT EXPENTRY PageProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_INITDLG ) page_initdlg_after = page_item.seen + page_veto.seen;
+    return WinDefDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+/* A notebook's page dialog: its items as a dialog's. */
+static void page_checks( HAB hab )
+{
+    BOOKPAGEINFO bpi;
+    QMSG  q;
+    ULONG page;
+    HWND  dlg, book = WinCreateWindow( HWND_DESKTOP, WC_NOTEBOOK, "", 0, 0, 0, 300, 200,
+                                       NULLHANDLE, HWND_TOP, 9, NULL, NULL );
+    page = (ULONG)WinSendMsg( book, BKM_INSERTPAGE, 0, MPFROM2SHORT( BKA_MAJOR, BKA_LAST ) );
+    memset( &bpi, 0, sizeof( bpi ) );
+    bpi.cb = sizeof( bpi );
+    bpi.fl = BFA_PAGEFROMDLGRES;
+    bpi.bLoadDlg = TRUE;
+    bpi.pfnPageDlgProc = (PFN)PageProc;
+    bpi.idPageDlg = ID_PAGE;
+    check( "a notebook page's dialog", (LONG)WinSendMsg( book, BKM_SETPAGEINFO, MPFROMLONG( page ), MPFROMP( &bpi ) ), TRUE );
+    dlg = (HWND)WinSendMsg( book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( page ), 0 );
+    check( "... its item got WM_CREATE", page_item.seen, 1 );
+    check( "... with its control data", page_word, 0x6B6B );
+    check( "... its text", same( page_item.cs.pszText, "PageItem" ), TRUE );
+    check( "... its parent the page", page_item.cs.hwndParent == dlg && dlg != NULLHANDLE, TRUE );
+    check( "... the later items were not there yet", page_later_items, 0 );
+    check( "... the refusing item was asked", page_veto.seen, 1 );
+    check( "... and is left out of the page", WinWindowFromID( dlg, ID_PVETO ) == NULLHANDLE, TRUE );
+    check( "... the others are there", later( dlg, ID_PITEM, ID_PLAST ), 2 );
+    while( page_initdlg_after < 0 && WinPeekMsg( hab, &q, NULLHANDLE, WM_INITDLG, WM_INITDLG, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+    check( "... WM_INITDLG came after them", page_initdlg_after, 2 );
+    WinDestroyWindow( book );
 }
 
 int main( void )
@@ -218,6 +267,7 @@ int main( void )
     /* A dialog's items of the program's classes. */
     WinDlgBox( HWND_DESKTOP, HWND_DESKTOP, DlgProc, NULLHANDLE, ID_DLG, NULL );
     check( "the dialog ran", n_initdlg_before_items, 2 );
+    page_checks( hab );
 
     append_str( append_long( append_str( append_long( append_str( line, "pm_create_test: done " ),
                 n_passed ), "/" ), n_checks ), "\r\n" );

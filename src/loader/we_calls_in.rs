@@ -138,8 +138,10 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
          CALLIN, "a message of SMI_AUTODISPATCH goes to the procedure, the loop gets the next"),
     made("WM_CREATE", ("vcpu.rs", "create.words_we("), "mp1 the control data, mp2 a 64-bit CREATESTRUCT below the caller's stack",
          PM, "... with a 64-bit CREATESTRUCT in mp2"),
-    made("WM_CREATE for a dialog template's window of the program's class", ("pm_win.rs", "fn dialog_item_chain"),
+    made("WM_CREATE for a dialog template's window of the program's class", ("pm_dlgbuild.rs", "fn dialog_item_chain"),
          "as WM_CREATE", INPUT, "WM_CREATE for a dialog item of the program's class, its 64-bit CREATESTRUCT"),
+    made("WM_CREATE for a notebook page dialog's item of the program's class", ("pm_dlgbuild.rs", "fn dialog_item_setup"),
+         "as WM_CREATE", CALLIN, "a notebook page's item gets WM_CREATE: its 64-bit CREATESTRUCT and control data"),
     made("WM_MINMAXFRAME", ("pm_win.rs", "fn send_minmax"), "mp1 an SWP below the caller's stack",
          CALLIN, "WinSetWindowPos(SWP_MAXIMIZE) asks the client: WM_MINMAXFRAME with its SWP"),
     made("WM_MINMAXFRAME from WinSetMultWindowPos", ("pm_frame.rs", "ChainThen::MultMinMax"), "as WM_MINMAXFRAME, in a chain",
@@ -147,7 +149,7 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("WM_DESTROY", ("pm_destroy.rs", "fn call_args"), "hwnd, WM_DESTROY, 0, 0", PM, "WinDestroyWindow calls WM_DESTROY"),
     made("dialog procedure in a modal loop", ("vcpu.rs", "fn dispatch_dlg_message"), "as a dispatched message",
          CONTROLS, "BM_CLICK, WM_COMMAND and WinDismissDlg's result from WinDlgBox"),
-    made("WM_INITDLG", ("pm_win.rs", "fn dialog_init_chain"), "mp1 the focus window, mp2 the creation parameters whole",
+    made("WM_INITDLG", ("pm_dlgbuild.rs", "fn dialog_init_chain"), "mp1 the focus window, mp2 the creation parameters whole",
          CONTROLS, "WM_INITDLG carries WinDlgBox's creation parameters above 4 GB"),
     made("standard dialog's procedure", ("pm_stddlg.rs", "fn std_dialog_start"), "WM_INITDLG with the program's own FILEDLG or FONTDLG",
          PM, "WinFileDlg with a 64-bit FILEDLG"),
@@ -357,6 +359,7 @@ pub(crate) fn owner_row(kind: &OwnerCallKind) -> &'static str {
         ContainerBackground => "a container's background",
         ContainerEdit { .. } => "a container's edit notifications",
         ContainerDrawItem { .. } => "a container's WM_DRAWITEM",
+        DialogItem => "WM_CREATE for a notebook page dialog's item of the program's class",
         FrameFormat { .. } => "WM_QUERYFRAMECTLCOUNT and WM_FORMATFRAME to a subclassed frame",
     }
 }
@@ -490,7 +493,7 @@ mod tests {
             ContainerNotify { code: 0, block: [0; 3] }, MleOverflow { block: [0; 4] }, FontPreview,
             DropHelp { code: 0, block: [0; 2] }, ContainerValue { code: 0, mp2: 0 }, InitDrag { code: 0, block: [0; 6] },
             ContainerEdit { code: 0, block: [0; 7] }, ContainerDrawItem { rec: 0, fi: 0, part: 0 }, ContainerBackground,
-            CircSliderBackground, FrameFormat { count: None }, ControlPointer { hptr: 0 },
+            CircSliderBackground, FrameFormat { count: None }, ControlPointer { hptr: 0 }, DialogItem,
         ];
         for k in &kinds {
             let name = owner_row(k);
@@ -549,7 +552,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 78);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 79);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

@@ -8890,7 +8890,7 @@ fn gui_pm_presparam_test_matches_golden() {
 /// classes getting WM_CREATE before WM_INITDLG, the refusing one left out.
 #[test]
 fn gui_pm_create_test_gives_createstruct_and_honours_a_refusal() {
-    assert_sample_checks_pass("samples/pm_create_test/pm_create_test.exe", "pm_create_test", 44);
+    assert_sample_checks_pass("samples/pm_create_test/pm_create_test.exe", "pm_create_test", 55);
 }
 
 /// pm_ctldata_test: a wrc dialog whose slider and value set take SLDCDATA /
