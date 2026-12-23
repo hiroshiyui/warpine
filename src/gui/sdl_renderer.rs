@@ -2687,7 +2687,16 @@ impl SdlRenderer {
         if self.motion.decided() == Some(true) {
             let stepped = self.script.as_ref().is_some_and(GuiScript::steps_effects);
             let mut e = frame_effects::FrameEffects::new(stepped);
-            for hwnd in self.placed.keys() { e.settle(*hwnd); }
+            for hwnd in self.placed.keys() {
+                e.settle(*hwnd);
+                // Its menus as last drawn.
+                if let Some(m) = self.chrome.get(hwnd).and_then(|c| c.menu.as_ref()).filter(|m| m.pulldown.is_some()) {
+                    e.settle_menu(*hwnd, 1 + m.cascade_pd.len());
+                }
+            }
+            if let Some(p) = self.popup.as_ref().filter(|_| !self.overlay_placed.is_empty()) {
+                e.settle_menu(super::menu_fade::POP_UP, 1 + p.cascades());
+            }
             self.effects = Some(e);
         }
         let (dw, dh) = self.desktop_size();

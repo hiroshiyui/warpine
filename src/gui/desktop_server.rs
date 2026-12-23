@@ -820,6 +820,8 @@ impl Server {
         loop {
             self.wait();
             self.wake.rearm();
+            // Before this pass's messages: what they show is animated.
+            self.hear_of_motion();
             // A signal asked the server to end: as when its window closes.
             if crate::desktop::shutdown::requested() { self.begin_quit(); }
             let events: Vec<Event> = self.pump.poll_iter().collect();
@@ -1612,6 +1614,15 @@ impl Server {
         }
     }
 
+    /// The effects are switched on by the host's answer (ADR-0216): what is
+    /// on the desktop already neither opens nor fades in again.
+    fn hear_of_motion(&mut self) {
+        if self.motion.decided() != Some(true) { return; }
+        let mut e = effects::ServerEffects::new(self.script.as_ref().is_some_and(GuiScript::steps_effects));
+        e.settle_all(&self.model.draw_list());
+        self.effects = Some(e);
+    }
+
     /// Whether a window effect's next picture is due (ADR-0216).
     fn effects_due(&self) -> bool { self.effects.as_ref().is_some_and(effects::ServerEffects::due) }
 
@@ -1627,13 +1638,6 @@ impl Server {
         }
         if damage.is_empty() && !self.effects_due() { return; }
         let list = self.model.draw_list();
-        // Switched on by the host's answer: what is on the desktop already
-        // does not open again.
-        if self.motion.decided() == Some(true) {
-            let mut e = effects::ServerEffects::new(self.script.as_ref().is_some_and(GuiScript::steps_effects));
-            for (_, it) in list.iter().filter(|(_, it)| it.frame != 0) { e.settle(it.frame); }
-            self.effects = Some(e);
-        }
         if let Some(e) = &mut self.effects {
             let pixmap = |slot: u32, id: u32| self.clients.get(&slot)?.pixmaps.get(&id).cloned();
             let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);

@@ -2665,7 +2665,7 @@ type HostNotification = (String, String, String, Option<(i32, i32, usize)>);
 /// A fake host session bus at `socket` (ADR-0171): every connection logs
 /// in with `EXTERNAL`, says `Hello`, asks `GetCapabilities` (answered with
 /// `caps`), reads the Settings portal's `reduced-motion` (1 with
-/// `reduced-motion` in `caps`, ADR-0216) and sends `Notify` calls, which
+/// `reduced-motion` in `caps`, after 2.4 s with `late`, ADR-0216) and sends `Notify` calls, which
 /// are kept. A notification with
 /// actions gets its first action chosen and then is dismissed: the
 /// signals `ActionInvoked` and `NotificationClosed` (reason 2) go to the
@@ -2794,6 +2794,7 @@ pub fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync:
                 reply(serial, call, "as", &body)
             } else if has("ReadOne") && m[body_at..].windows(14).any(|w| w == b"reduced-motion") {
                 // The Settings portal's variant of a `u` (ADR-0216).
+                if caps.contains(&"late") { std::thread::sleep(Duration::from_millis(2400)); }
                 let mut body = vec![1, b'u', 0, 0];
                 body.extend(u32::from(caps.contains(&"reduced-motion")).to_le_bytes());
                 reply(serial, call, "v", &body)

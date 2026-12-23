@@ -6670,6 +6670,36 @@ fn gui_the_hosts_reduced_motion_preference_is_followed() {
     });
 }
 
+/// The host answers late (here after 2.4 s): a menu open by then stays as
+/// it is, and the first window or menu after it is animated.
+#[test]
+fn gui_a_late_answer_of_the_host_starts_the_effects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("late");
+    own_builds::fake_host_bus(&socket, &["late"]);
+    let address = format!("unix:path={}", socket.display());
+    let menu = ("samples/pm_menukey_test/pm_menukey_test.exe",
+                "1200 key f10\n1400 key left\n1600 key down\n3400 key down\n3800 dump {dump0}\n3900 key esc\n4100 key esc\n\
+                 4300 key f10\n4500 key left\n4700 key down\n5100 effects 30\n5200 dump {dump1}\n5300 quit\n");
+    let dialog = ("samples/pm_dialog_test/pm_dialog_test.exe",
+                  "2000 dump {dump0}\n3600 key ctrl+d\n4200 effects 40\n4300 dump {dump1}\n4400 quit\n");
+    std::thread::scope(|threads| {
+        for (sample, steps) in [menu, dialog].into_iter().filter(|s| can_run(s.0)) {
+            for desktop in ["shared", "local"] {
+                let address = address.as_str();
+                threads.spawn(move || {
+                    let shots = |setting| run_gui_sample_dumps_env(sample, steps, 2, &[
+                        ("WARPINE_COMPOSITOR", "software"), ("WARPINE_DESKTOP", desktop),
+                        ("DBUS_SESSION_BUS_ADDRESS", address), ("WARPINE_ANIMATIONS", setting)]);
+                    let (late, off) = (shots(""), shots("off"));
+                    assert!(late[0].2 == off[0].2, "{sample}, {desktop}: what was there stays");
+                    assert!(late[1].2 != off[1].2, "{sample}, {desktop}: what comes is animated");
+                });
+            }
+        }
+    });
+}
+
 /// The layered compositor draws the effects from its textures (ADR-0216,
 /// stage 2).
 #[test]

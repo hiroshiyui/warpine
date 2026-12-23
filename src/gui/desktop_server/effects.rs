@@ -7,7 +7,7 @@
 //! whether it is maximized or an icon: a frame that is not in the draw list
 //! any more, its program gone or not, fades out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::desktop::model::ClientId;
@@ -70,16 +70,19 @@ fn windows_of(list: &[(ClientId, &Item)], pixmap: &dyn Fn(ClientId, u32) -> Opti
 
 /// The open menus of draw list `list` by their frames, each level's box, the
 /// menu itself first: a frame's pull-down and cascades are items of their
-/// own, the pop-up menu's levels the parts of one.
+/// own, the pop-up menu's levels the parts of one. Not the menus of a frame
+/// that names one of several parts, which Warpine's programs do not.
 fn menus_of(list: &[(ClientId, &Item)]) -> Vec<(u32, Vec<Rect>)> {
     let mut out: Vec<(u32, Vec<Rect>)> = Vec::new();
+    let mut odd = HashSet::new();
     for (_, it) in list {
         let mut parts = it.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h).offset(it.x, it.y));
         match (it.frame, it.shadow) {
             (POP_UP, SHADOW_PARTS) => out.push((POP_UP, parts.collect())),
             (POP_UP, _) => {}
             (frame, SHADOW_MENU) => {
-                let b = parts.next().map(|first| parts.fold(first, |a, b| a.union(&b))).unwrap_or(Rect::EMPTY);
+                let b = parts.next().unwrap_or(Rect::EMPTY);
+                if it.parts.len() != 1 { odd.insert(frame); }
                 match out.last_mut().filter(|(f, _)| *f == frame) {
                     Some((_, boxes)) => boxes.push(b),
                     None => out.push((frame, vec![b])),
@@ -88,6 +91,7 @@ fn menus_of(list: &[(ClientId, &Item)]) -> Vec<(u32, Vec<Rect>)> {
             _ => {}
         }
     }
+    out.retain(|(frame, _)| !odd.contains(frame));
     out
 }
 
@@ -105,6 +109,12 @@ impl ServerEffects {
     /// Frame `hwnd` was shown by the server before this one: it does not
     /// open again.
     pub fn settle(&mut self, hwnd: u32) { self.windows.settle(hwnd); }
+
+    /// All that `list` shows is on the desktop already, its menus too.
+    pub fn settle_all(&mut self, list: &[(ClientId, &Item)]) {
+        for (_, it) in list.iter().filter(|(_, it)| it.frame != POP_UP) { self.settle(it.frame); }
+        for (frame, levels) in menus_of(list) { self.windows.settle_menu(frame, levels.len()); }
+    }
 
     /// A composite of `list` (back to front) on a desktop of size `desktop`
     /// is to be made, the clients' pixmaps by `pixmap`, minimized frames
@@ -297,6 +307,36 @@ mod tests {
         assert!(!d.effects.due());
         let outline = Item { shadow: SHADOW_NONE, ..popup };
         assert!(d.composite(&[frame, outline]).0.is_empty() && !d.effects.due());
+    }
+
+    /// What the desktop shows when the effects are switched on stays as it
+    /// is; what comes after it is animated.
+    #[test]
+    fn what_is_on_the_desktop_already_does_not_open_again() {
+        let mut d = Desk::new();
+        let frame = item(1, 10);
+        let menu = Item { shadow: SHADOW_MENU, effect: EFFECT_NONE, ..item(2, 40) };
+        let menu = Item { frame: 1, ..menu };
+        let popup = Item { frame: 0, shadow: SHADOW_PARTS, effect: EFFECT_NONE, ..item(3, 70) };
+        let list = [frame.clone(), menu.clone(), popup.clone()];
+        d.effects.settle_all(&list.iter().map(|it| (0, it)).collect::<Vec<_>>());
+        let (_, drawn) = d.composite(&[frame, menu, item(4, 100), popup]);
+        assert_eq!(drawn, [(0, 10, None), (0, 40, None), (0, 100, Some(0)), (0, 70, None)]);
+        assert_eq!(d.menus, [(40, OPAQUE)], "and the pop-up menu is one item");
+    }
+
+    /// Thousands of screens that call themselves menus (review of round
+    /// fifty-three e): what fades hides nothing, so they are not to fade.
+    #[test]
+    fn a_hostile_programs_menus_do_not_fade() {
+        let mut d = Desk::new();
+        let part = Area::new(0, 0, 100, 100);
+        let of = |frame: u32, parts: usize| Item { frame, shadow: SHADOW_MENU, effect: EFFECT_NONE, parts: vec![part; parts], ..item(1, 0) };
+        let cases: [Vec<Item>; 2] = [vec![of(1, 1); crate::desktop::proto::MAX_ITEMS], vec![of(2, crate::desktop::proto::MAX_PARTS)]];
+        for items in cases {
+            d.composite(&items);
+            assert!(d.menus.iter().all(|(_, opacity)| *opacity == OPAQUE) && !d.menus.is_empty());
+        }
     }
 
     /// A hostile program's frame that shrinks to nothing and grows again in

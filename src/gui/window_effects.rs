@@ -151,8 +151,12 @@ impl<P> WindowEffects<P> {
     /// The composite last given to [`Self::update`] shows exactly the menus
     /// `open`, by their frames ([`MenuFades::update`]).
     pub fn update_menus(&mut self, open: &[(u32, Vec<Rect>)]) {
-        self.damage.extend(self.menus.update(self.drawn_at, open));
+        self.damage.extend(self.menus.update(self.drawn_at, open, most_area(self.desktop)));
     }
+
+    /// The menu of frame `hwnd` with `levels` levels is on the desktop
+    /// already: it does not fade in.
+    pub fn settle_menu(&mut self, hwnd: u32, levels: usize) { self.menus.settle(hwnd, levels); }
 
     /// How the menu of frame `hwnd` ([`super::menu_fade::POP_UP`]: the
     /// pop-up menu) is drawn.
