@@ -844,6 +844,9 @@ pub struct WindowManager {
     /// What `WinSetMsgInterest` / `WinSetClassMsgInterest` set
     /// (`pm_interest.rs`).
     pub msg_interest: super::pm_interest::InterestTable,
+    /// What each thread's message call heard from its check-filter hooks
+    /// (`pm_checkfilter.rs`).
+    pub filter_checks: HashMap<u32, super::pm_checkfilter::FilterCheck>,
     /// The interest change a thread's message-control hooks are asked
     /// about: target, message class, control.
     pub interest_asked: HashMap<u32, (super::pm_interest::InterestTarget, u32, u32)>,
@@ -1190,6 +1193,7 @@ impl WindowManager {
             track_held: HashMap::new(),
             mult_minmax: HashMap::new(),
             msg_interest: Default::default(),
+            filter_checks: Default::default(),
             interest_asked: HashMap::new(),
             find_word: HashMap::new(),
             playback: Default::default(),
@@ -1498,6 +1502,7 @@ impl WindowManager {
             self.clipboard_open = false;
             self.clipboard_opener = 0;
         }
+        self.filter_checks.remove(&vcpu);
         self.drag.forget_thread(vcpu)
     }
 
@@ -3291,7 +3296,7 @@ mod tests {
         let WindowManager {
             // Window handles: cleared at a window's destruction.
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
-            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
+            capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,

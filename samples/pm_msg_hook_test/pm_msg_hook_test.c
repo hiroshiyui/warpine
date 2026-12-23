@@ -151,6 +151,23 @@ static void check( const char *what, LONG got, LONG want )
 
 /* ---------- hooks ---------- */
 
+/* The check-filter hook: takes MSG_NEXT whatever the range, leaves the
+   rest to it. */
+static LONG  cmf_calls;
+static ULONG cmf_first, cmf_last, cmf_fl, cmf_msg;
+
+static BOOL EXPENTRY CheckFilterHook( HAB h, PQMSG pq, ULONG usFirst, ULONG usLast, ULONG fl )
+{
+    h = h;
+    if( pq->msg < WM_USER ) return FALSE;       /* a WM_PAINT that waits */
+    cmf_calls++;
+    cmf_msg = pq->msg;
+    cmf_first = usFirst;
+    cmf_last = usLast;
+    cmf_fl = fl;
+    return pq->msg == MSG_NEXT;
+}
+
 static BOOL EXPENTRY InputHook( HAB h, PQMSG pq, ULONG fs )
 {
     (void)h;
@@ -308,6 +325,26 @@ int main( void )
     WinPostMsg( client, MSG_PLAIN, 0, 0 );
     WinGetMsg( hab, &qmsg, NULLHANDLE, FIRST_TEST, LAST_TEST );
     check( "a released hook is not called", input_calls, 0 );
+
+    /* ---- the check-message-filter hook ---- */
+    check( "WinSetHook(HK_CHECKMSGFILTER)", WinSetHook( hab, HMQ_CURRENT, HK_CHECKMSGFILTER, (PFN)CheckFilterHook, NULLHANDLE ), TRUE );
+    WinPostMsg( client, MSG_PLAIN, 0, 0 );
+    check( "WinPeekMsg, a message it leaves to the range", WinPeekMsg( hab, &qmsg, client, MSG_FILTER, MSG_FILTER, PM_NOREMOVE ), FALSE );
+    check( "-> the hook was asked once", cmf_calls, 1 );
+    check( "-> about the message", cmf_msg, MSG_PLAIN );
+    check( "-> with msgFirst", cmf_first, MSG_FILTER );
+    check( "-> with msgLast", cmf_last, MSG_FILTER );
+    check( "-> with PM_NOREMOVE", cmf_fl, PM_NOREMOVE );
+    WinPostMsg( client, MSG_NEXT, 0, 0 );
+    check( "WinWaitMsg, a message it takes", WinWaitMsg( hab, MSG_FILTER, MSG_FILTER ), TRUE );
+    check( "WinGetMsg, a message it takes", WinGetMsg( hab, &qmsg, client, MSG_FILTER, MSG_FILTER ), TRUE );
+    check( "-> out of the range", qmsg.msg, MSG_NEXT );
+    check( "-> with PM_REMOVE", cmf_fl, PM_REMOVE );
+    cmf_calls = 0;
+    check( "WinPeekMsg without a range", WinPeekMsg( hab, &qmsg, client, 0, 0, PM_REMOVE ), TRUE );
+    check( "-> the message left in the queue", qmsg.msg, MSG_PLAIN );
+    check( "-> the hook was not asked", cmf_calls, 0 );
+    WinReleaseHook( hab, HMQ_CURRENT, HK_CHECKMSGFILTER, (PFN)CheckFilterHook, NULLHANDLE );
 
     /* ---- the send hook ---- */
     check( "WinSetHook(HK_SENDMSG)", WinSetHook( hab, HMQ_CURRENT, HK_SENDMSG, (PFN)SendHook, NULLHANDLE ), TRUE );

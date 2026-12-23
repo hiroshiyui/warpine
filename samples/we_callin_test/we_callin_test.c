@@ -13,7 +13,7 @@
  *     (seven arguments: the seventh on the stack, a class name and a
  *     place for its answer), a message dispatched by interest
  *     (SMI_AUTODISPATCH), the journal-playback hook filling a 64-bit QMSG,
- *     and the ten hook kinds Warpine calls for no program, refused;
+ *     and the nine hook kinds Warpine calls for no program, refused;
  *   - WM_DDE_INITIATE and WM_DDE_INITIATEACK with a DDEINIT at 64 bits
  *     (the names' pointers of 8 bytes, the conversation context);
  *   - a notebook's BKN_PAGESELECTED with its PAGESELECTNOTIFY, and a
@@ -261,6 +261,20 @@ static void window_checks(void)
     check("WinSendDlgItemMsg: MPARAMs of 64 bits in, the MRESULT whole back", dlg_item_ok && r == (MRESULT)0x1234567890ULL);
 }
 
+/* The check-filter hook: asked about each message a range leaves out or
+   lets in, TRUE takes it. */
+static int filter_calls, filter_ok;
+
+static BOOL EXPENTRY filter_hook(HAB h, PQMSG pq, ULONG first, ULONG last, ULONG fl)
+{
+    (void)h;
+    if (pq->msg != WM_NORMAL) return FALSE;     /* a WM_PAINT that waits */
+    filter_calls++;
+    filter_ok = pq->hwnd == client && (ULONG_PTR)pq->mp1 == (ULONG_PTR)0x123456789ULL
+        && (ULONG_PTR)pq->mp2 == 7 && first == WM_AUTO + 0x100 && last == WM_AUTO + 0x101 && fl == PM_REMOVE;
+    return TRUE;
+}
+
 static void hook_checks(HMQ hmq)
 {
     QMSG q;
@@ -273,13 +287,21 @@ static void hook_checks(HMQ hmq)
        stay silent. */
     {
         static const LONG never[] = { HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK,
-                                      HK_WINDOWDC, HK_CHECKMSGFILTER, HK_MSGINPUT, HK_LOCKUP, HK_FLUSHBUF };
+                                      HK_WINDOWDC, HK_MSGINPUT, HK_LOCKUP, HK_FLUSHBUF };
         unsigned i, refused = 0;
         for (i = 0; i < sizeof never / sizeof never[0]; i++)
             if (!WinSetHook(hab, hmq, never[i], HOOK(help_hook), NULLHANDLE)
                 && ERRORIDERROR(WinGetLastError(hab)) == PMERR_INVALID_PARAMETERS) refused++;
-        check("the ten hook kinds Warpine calls for no program are refused by name", refused == 10);
+        check("the nine hook kinds Warpine calls for no program are refused by name", refused == 9);
     }
+
+    WinSetHook(hab, hmq, HK_CHECKMSGFILTER, HOOK(filter_hook), NULLHANDLE);
+    WinPostMsg(client, WM_NORMAL, (MPARAM)(ULONG_PTR)0x123456789ULL, (MPARAM)7);
+    check("WinSetHook HK_CHECKMSGFILTER: its 64-bit QMSG, the range and PM_REMOVE",
+          WinPeekMsg(hab, &q, client, WM_AUTO + 0x100, WM_AUTO + 0x101, PM_REMOVE) && filter_calls == 1 && filter_ok);
+    check("... TRUE takes a message out of the range, its parameters whole",
+          q.msg == WM_NORMAL && (ULONG_PTR)q.mp1 == (ULONG_PTR)0x123456789ULL);
+    WinReleaseHook(hab, hmq, HK_CHECKMSGFILTER, HOOK(filter_hook), NULLHANDLE);
 
     check("WinSetHook HK_MSGCONTROL", WinSetHook(hab, hmq, HK_MSGCONTROL, HOOK(control_hook), NULLHANDLE));
     check("WinSetMsgInterest asks it: seven arguments, the seventh the place of its answer",

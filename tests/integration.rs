@@ -8698,7 +8698,7 @@ fn gui_pm_combo_spin_test_drops_picks_spins_and_owner_draws() {
 /// WinWaitMsg, WinWaitEventSem and WinRequestMutexSem.
 #[test]
 fn gui_pm_msg_hook_test_calls_hooks_and_broadcasts() {
-    assert_sample_checks_pass("samples/pm_msg_hook_test/pm_msg_hook_test.exe", "pm_msg_hook_test", 94);
+    assert_sample_checks_pass("samples/pm_msg_hook_test/pm_msg_hook_test.exe", "pm_msg_hook_test", 108);
 }
 
 /// pm_combo_spin_test after the session: "Green" picked and the list

@@ -273,6 +273,7 @@ impl Loader {
             // Taken out to be sent (code review: it was lost), then the
             // wait goes on.
             Some(super::pm_win::Got::AutoDispatch(m, wide)) => self.auto_dispatch(tid, m, wide, super::pm_remote::ORD_WAIT_MSG),
+            Some(super::pm_win::Got::CheckFilter) => self.check_filter_chain(tid, super::pm_remote::ORD_WAIT_MSG),
             found => ApiResult::Normal(found.is_some() as u32),
         }
     }

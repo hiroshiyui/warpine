@@ -282,6 +282,20 @@ impl WindowManager {
     pub fn next_queued(&mut self, hmq: u32, remove: bool, pass: impl Fn(&WindowManager, &OS2Message) -> bool)
         -> Option<OS2Message>
     {
+        let found = self.find_queued(hmq, remove, pass)?;
+        let mq = self.get_mq(hmq)?;
+        Some(self.note_read(&mq, found))
+    }
+
+    /// The message [`Self::next_queued`] would find, left in the queue and
+    /// not noted as read (`pm_checkfilter.rs`).
+    pub fn peek_queued(&mut self, hmq: u32, pass: impl Fn(&WindowManager, &OS2Message) -> bool) -> Option<OS2Message> {
+        self.find_queued(hmq, false, pass)
+    }
+
+    fn find_queued(&mut self, hmq: u32, remove: bool, pass: impl Fn(&WindowManager, &OS2Message) -> bool)
+        -> Option<OS2Message>
+    {
         let mq_arc = self.get_mq(hmq)?;
         // A click at the head of the input queue takes effect first: the
         // activation messages it posts are read before it.
@@ -294,7 +308,7 @@ impl WindowManager {
             let i = mq.messages.iter().position(|m| Rank::of(m.msg) == rank && pass(wm, m))?;
             if remove { mq.messages.remove(i) } else { mq.messages.get(i).cloned() }
         };
-        let found = take(self, Rank::Posted).or_else(|| {
+        take(self, Rank::Posted).or_else(|| {
             // Input waits for its WM_HITTEST answer; so do paint and timers.
             if asking { return None; }
             match self.next_input(hmq, false, |_| true) {
@@ -302,8 +316,7 @@ impl WindowManager {
                     if remove { self.next_input(hmq, true, |_| true) } else { Some(probe) },
                 _ => take(self, Rank::Paint).or_else(|| take(self, Rank::Timer)),
             }
-        });
-        found.map(|m| self.note_read(&mq_arc, m))
+        })
     }
 
     /// A message the thread of queue `mq` reads: stamped with the time and

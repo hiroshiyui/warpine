@@ -432,7 +432,7 @@ impl super::Loader {
             let filtered = held.is_some();
             let taken = match held {
                 Some(m) => Some(Taken::Message(m)),
-                None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false),
+                None => self.take_message(vcpu, 0, TRACK_FIRST, TRACK_LAST, PM_REMOVE, true, false, false),
             };
             let Some(mut s) = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied() else {
                 return ApiResult::Normal(0);
@@ -450,6 +450,8 @@ impl super::Loader {
                 Some(Taken::Sent(m)) => { resume(&mut s); return self.run_sent(vcpu, m, AfterSent::Rerun(ordinal)); }
                 Some(Taken::HitTest(a)) => { resume(&mut s); return self.hit_test_chain(vcpu, a, AfterSent::Rerun(ordinal)); }
                 Some(Taken::AutoDispatch(m, wide)) => { resume(&mut s); return self.auto_dispatch(vcpu, m, wide, ordinal); }
+                // Not asked for: the tracking names its own range.
+                Some(Taken::CheckFilter) => { resume(&mut s); return self.check_filter_chain(vcpu, ordinal); }
                 // Interrupted (the call is made again) or the process ends.
                 None => { resume(&mut s); return ApiResult::Normal(0); }
                 Some(Taken::Message(m)) => {

@@ -70,6 +70,8 @@ pub(super) enum Taken {
     HitTest(super::pm_input::HitAsk),
     /// As [`Got::AutoDispatch`]: taken out of the queue, to be sent.
     AutoDispatch([u32; 4], Option<[u64; 2]>),
+    /// As [`Got::CheckFilter`].
+    CheckFilter,
 }
 
 /// What [`super::Loader::next_message`] found.
@@ -86,6 +88,10 @@ pub(super) enum Got {
     /// (`SMI_AUTODISPATCH`, `pm_interest.rs`): `[hwnd, msg, mp1, mp2]`,
     /// taken from the queue; the thread sends it, then reads again.
     AutoDispatch([u32; 4], Option<[u64; 2]>),
+    /// A message the check-filter hooks are to be asked about
+    /// (`pm_checkfilter.rs`), left in the queue: the thread asks, then
+    /// reads again.
+    CheckFilter,
 }
 
 /// Whether queued message `m` is `read`, the copy a peek returned: the
@@ -558,6 +564,7 @@ impl super::Loader {
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, AfterSent::Rerun(ordinal)),
                     Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, AfterSent::Rerun(ordinal)),
+                    Some(Got::CheckFilter) => self.check_filter_chain(vcpu_id, ordinal),
                     Some(_) if !hooks.is_empty() || !recorders.is_empty() =>
                         self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, PM_REMOVE, false),
                     Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
@@ -601,6 +608,7 @@ impl super::Loader {
                 if let Some(Got::AutoDispatch(m, wide)) = found {
                     return self.auto_dispatch(vcpu_id, m, wide, ordinal);
                 }
+                if matches!(found, Some(Got::CheckFilter)) { return self.check_filter_chain(vcpu_id, ordinal); }
                 if found.is_some() && (!hooks.is_empty() || !recorders.is_empty()) {
                     return self.input_hook_chain(vcpu_id, recorders, hooks, ordinal, pqmsg, fl, true);
                 }
@@ -2623,7 +2631,7 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn next_message(&self, vcpu_id: u32, pqmsg: u32, hwnd_filter: u32, first: u32, last: u32,
                     fl: u32, wait: bool, translate: bool) -> Option<Got> {
-        let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)?;
+        let taken = self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate, true)?;
         Some(match taken {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
@@ -2641,6 +2649,7 @@ impl super::Loader {
             Taken::Sent(s) => Got::Sent(s),
             Taken::HitTest(a) => Got::HitTest(a),
             Taken::AutoDispatch(m, wide) => Got::AutoDispatch(m, wide),
+            Taken::CheckFilter => Got::CheckFilter,
         })
     }
 
@@ -2685,9 +2694,11 @@ impl super::Loader {
 
     /// [`Self::next_message`]'s work: the message itself rather than a
     /// `QMSG` in guest memory (`WinTrackRect`'s loop reads its input so).
+    /// With `check` a message in a range is put to the check-filter hooks
+    /// first (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`; `pm_checkfilter.rs`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn take_message(&self, vcpu_id: u32, hwnd_filter: u32, first: u32, last: u32,
-                    fl: u32, wait: bool, translate: bool) -> Option<Taken> {
+                    fl: u32, wait: bool, translate: bool, check: bool) -> Option<Taken> {
         let (hmq, mq_arc) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
@@ -2698,16 +2709,23 @@ impl super::Loader {
             (Arc::clone(&mq.cond), Arc::clone(&mq.lock))
         };
         let remove = fl & PM_REMOVE != 0;
+        let checking = check && self.checks_filter(vcpu_id, hmq, super::pm_checkfilter::MsgFilter { first, last, fl });
+        // The answers are this call's: they go with what it returns.
+        let done = || if checking { self.shared.window_mgr.lock_or_recover().filter_checks.remove(&vcpu_id); };
         loop {
             if self.stop_or_restart() { return None; }
             if let Some(s) = self.take_sent(hmq) {
                 return Some(Taken::Sent(s));
             }
+            if checking && self.ask_about_next(vcpu_id, hmq, hwnd_filter) { return Some(Taken::CheckFilter); }
             // Window-manager lock before the queue lock, as everywhere else.
             let found = self.shared.window_mgr.lock_or_recover().next_queued(hmq, remove, |wm, m| {
                 // WM_QUIT passes every filter, so a filtered loop still ends.
-                m.msg == WM_QUIT || (msg_in_range(m.msg, first, last)
-                    && (hwnd_filter == 0 || wm.is_same_or_descendant(m.hwnd, hwnd_filter)))
+                m.msg == WM_QUIT || ((hwnd_filter == 0 || wm.is_same_or_descendant(m.hwnd, hwnd_filter))
+                    && if checking {
+                        // One that came since is asked about next time round.
+                        wm.filter_checks.get(&vcpu_id).and_then(|c| c.answer(m)).is_some_and(|yes| yes || msg_in_range(m.msg, first, last))
+                    } else { msg_in_range(m.msg, first, last) })
             });
             if let Some(raw) = found {
                 // Keystrokes that are accelerators arrive as the command
@@ -2729,17 +2747,36 @@ impl super::Loader {
                     }
                     continue;
                 }
+                done();
                 return Some(Taken::Message(msg));
             }
             // A pointer event waits for its window's WM_HITTEST answer.
             if let Some(a) = self.shared.window_mgr.lock_or_recover().take_hit_ask(hmq) {
                 return Some(Taken::HitTest(a));
             }
-            if !wait { return None; }
+            if !wait { done(); return None; }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
             drop(cond.wait_timeout(guard, std::time::Duration::from_millis(100)).unwrap_or_else(std::sync::PoisonError::into_inner));
         }
+    }
+
+    /// Note the first message of queue `hmq` that passes the window filter
+    /// and thread `tid`'s check-filter hooks have not judged, for them to
+    /// be asked about; whether there is one. A message they or the range
+    /// let through before it is read first.
+    fn ask_about_next(&self, tid: u32, hmq: u32, hwnd_filter: u32) -> bool {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(f) = wm.filter_checks.get(&tid).map(|c| c.filter()) else { return false };
+        let next = wm.peek_queued(hmq, |wm, m| {
+            m.msg == WM_QUIT || ((hwnd_filter == 0 || wm.is_same_or_descendant(m.hwnd, hwnd_filter))
+                && wm.filter_checks.get(&tid).and_then(|c| c.answer(m)).is_none_or(|yes| yes || msg_in_range(m.msg, f.first, f.last)))
+        });
+        let Some(m) = next.filter(|m| m.msg != WM_QUIT) else { return false };
+        let Some(c) = wm.filter_checks.get_mut(&tid) else { return false };
+        if c.answer(&m).is_some() { return false; }
+        c.ask(m);
+        true
     }
 
     /// Load accelerator table `id` (RT_ACCELTABLE) of module `hmod` and

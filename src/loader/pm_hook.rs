@@ -159,7 +159,7 @@ pub const MSGF_TRACK: u32 = 8;
 /// calls for none; `we_calls_in.rs` holds both to this rule by name.
 pub(crate) fn we_hook_kind(kind: i32) -> bool {
     matches!(kind, HK_HELP | HK_FINDWORD | HK_CODEPAGECHANGED | HK_DESTROYWINDOW | HK_MSGCONTROL
-        | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK)
+        | HK_INPUT | HK_MSGFILTER | HK_SENDMSG | HK_JOURNALRECORD | HK_JOURNALPLAYBACK | HK_CHECKMSGFILTER)
 }
 
 /// `hmq` of `WinSetHook` / `WinReleaseHook`: the calling thread's queue.
@@ -521,6 +521,10 @@ pub(crate) enum ChainThen {
     /// (`MSGF_TRACK`, `pm_track.rs`): drop it when one returned TRUE, then
     /// make PMWIN call `ordinal` again, which resumes the tracking.
     TrackFilter { ordinal: u32 },
+    /// The check-filter hooks were asked about a message (`pm_checkfilter.rs`):
+    /// whether one accepted it is noted, then PMWIN call `ordinal` is made
+    /// again.
+    FilterChecked { ordinal: u32 },
     /// A frame answered `WM_QUERYTRACKINFO` (ADR-0089 phase 2): its answer
     /// noted, the `WM_TRACKFRAME` call made again to start the tracking.
     TrackFrameInfo { ordinal: u32 },
@@ -897,6 +901,7 @@ impl Loader {
                 }
                 ChainEnd::Rerun(ordinal)
             }
+            ChainThen::FilterChecked { ordinal } => self.filter_checked(chain.tid, chain.stopped, ordinal),
             ChainThen::Drag => self.drag_chain_done(chain.last),
             ChainThen::LoadModule { hmod, phmod } => self.load_module_done(hmod, phmod, chain),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),
@@ -1237,14 +1242,11 @@ mod tests {
         use super::*;
         for k in [HK_HELP, HK_FINDWORD, HK_CODEPAGECHANGED, HK_DESTROYWINDOW, HK_MSGCONTROL] { assert!(we_hook_kind(k), "{k}"); }
         // Round nine W3: given their QMSG / SMHSTRUCT at 64 bits.
-        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK] {
+        for k in [HK_SENDMSG, HK_INPUT, HK_MSGFILTER, HK_JOURNALRECORD, HK_JOURNALPLAYBACK, HK_CHECKMSGFILTER] {
             assert!(we_hook_kind(k), "{k}: its structure at 64 bits");
         }
-        // Kinds Warpine calls for no program (round thirty: the two
-        // message-filter kinds are among them): refused, not left
-        // unchecked. `we_calls_in.rs` fails when one comes to be called.
-        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF,
-                  HK_CHECKMSGFILTER, HK_MSGINPUT] {
+        // Kinds Warpine calls for no program: refused, not left unchecked. `we_calls_in.rs` fails when one comes to be called.
+        for k in [HK_LOADER, HK_REGISTERUSERMSG, HK_PLIST_ENTRY, HK_PLIST_EXIT, HK_CALLHOOK, HK_WINDOWDC, HK_LOCKUP, HK_FLUSHBUF, HK_MSGINPUT] {
             assert!(!we_hook_kind(k), "{k}: not called, its arguments unchecked");
         }
     }

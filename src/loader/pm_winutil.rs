@@ -223,6 +223,8 @@ impl super::Loader {
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, super::pm_remote::AfterSent::Rerun(ordinal)),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, super::pm_remote::AfterSent::Rerun(ordinal)),
                     Some(Got::AutoDispatch(m, wide)) => self.auto_dispatch(vcpu_id, m, wide, ordinal),
+                    // No range, so never asked for; handled all the same.
+                    Some(Got::CheckFilter) => self.check_filter_chain(vcpu_id, ordinal),
                     Some(Got::Message(msg)) => ApiResult::Normal((msg != WM_QUIT) as u32),
                     None => ApiResult::Normal(0),
                 }
