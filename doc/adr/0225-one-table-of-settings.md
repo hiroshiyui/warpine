@@ -1,9 +1,9 @@
 # ADR-0225: One table of settings, for the file, the command line and the environment
 
-- **Status:** Proposed
+- **Status:** Accepted (by the maintainer, 2026-12-23); not built yet
 - **Date:** 2026-12-23
 - **Deciders:** the maintainer (a settings file and command-line options beside the variables; protections switched off for one run only), with Claude (the rest).
-- **Amends, once accepted:** ADR-0204 (decision 2: the file's schema; decision 4: the order of the country's and code page's sources)
+- **Amends:** ADR-0204 (decision 2: the file's schema; decision 4: the order of the country's and code page's sources)
 - **Sources:** none: Warpine's own host side, unverified.
 
 ## Context
