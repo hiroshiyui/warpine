@@ -48,7 +48,7 @@ digraph warpine {
   }
   subgraph cluster_services {
     label="Service manager process (one per session, unconfined, ADR-0186)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
-    servicemgr [label=<<B>Service manager: .SVC files and RUN=<BR/>lines, start order, restarts,<BR/>org.warpine.Services (ADR-0186)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/mod.rs, services/svc.rs, services/plan.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/manager.rs</FONT>>, fillcolor="#e0e0e0"];
+    servicemgr [label=<<B>Service manager: .SVC files and RUN=<BR/>lines, start order, restarts,<BR/>org.warpine.Services (ADR-0186)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/mod.rs, services/svc.rs, services/plan.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/record.rs, services/manager.rs</FONT>>, fillcolor="#e0e0e0"];
   }
   subgraph cluster_os {
     label="Host system"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";

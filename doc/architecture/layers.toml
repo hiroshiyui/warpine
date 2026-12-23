@@ -269,7 +269,7 @@ modules = ["bus/launcher.rs"]
 id = "servicemgr"
 zone = "services"
 label = "Service manager: .SVC files and RUN= lines, start order, restarts, org.warpine.Services (ADR-0186)"
-modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/manager.rs"]
+modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/record.rs", "services/manager.rs"]
 
 [[layer]]
 id = "hostbus"

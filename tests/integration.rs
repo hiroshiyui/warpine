@@ -4300,6 +4300,123 @@ fn the_service_manager_starts_orders_and_restarts_services() {
     assert!(!warpine_cmd(&["--services", sd, "--status", "NOSUCH"]).status.success());
 }
 
+/// A service manager that dies (ADR-0223): its services go on, and the
+/// manager the session's next program starts takes them on — LONG, still
+/// running, is not started twice; AGAIN, killed while there was no manager,
+/// is started again (`on-failure`). A call that waits when the manager dies
+/// gets an error at once, and the next one starts a manager. When the bus
+/// dies, the manager goes back on it.
+#[test]
+fn a_killed_service_manager_s_services_are_taken_on() {
+    const SAMPLE: &str = "samples/svc_test/svc_test.exe";
+    const HELLO: &str = "samples/hello/hello.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) || !sample_exists(HELLO) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (run, state) = (dir.path().join("run"), dir.path().join("state"));
+    let drive_c = dir.path().join("warpine/drive_c");
+    let services = drive_c.join("WARPINE/SERVICES");
+    for d in [&services, &run, &state] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(sample_path(SAMPLE), drive_c.join("SVC.EXE")).unwrap();
+    for (name, policy) in [("LONG", "no"), ("AGAIN", "on-failure")] {
+        std::fs::write(services.join(format!("{name}.SVC")), format!("[service]\nprogram = 'C:\\SVC.EXE'\n\
+            arguments = \"{name} 0 120000\"\nstart = \"session\"\nrestart = \"{policy}\"\n")).unwrap();
+    }
+    let warpine_cmd = |args: &[&str]| {
+        let mut cmd = Command::new("timeout");
+        cmd.arg("60").arg(warpine()).args(args)
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION")
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+            .env("SDL_VIDEODRIVER", "no-such-driver").env_remove("WARPINE_HEADLESS")
+            .env_remove("WARPINE_SERVICES").env_remove("WARPINE_BUS_LAUNCHER")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd
+    };
+    let log = || std::fs::read_to_string(state.join("warpine/services.log")).unwrap_or_default();
+    // The log once `done` says it has what is waited for.
+    let logged = |what: &str, times: usize| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while log().matches(what).count() < times {
+            assert!(std::time::Instant::now() < deadline, "{what:?} not logged {times} times:\n{}", log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        log()
+    };
+    // The process id in the log's last line that has `what`.
+    let pid_in = |what: &str| -> i32 {
+        log().lines().rfind(|l| l.contains(what)).and_then(|l| l.rsplit_once("(pid ")?.1.trim_end_matches(')').parse().ok())
+            .unwrap_or_else(|| panic!("no pid of {what:?}:\n{}", log()))
+    };
+    // SAFETY (each use): a signal to a process of this test's own session.
+    let signal = |pid: i32, sig: i32| assert_eq!(unsafe { libc::kill(pid, sig) }, 0, "signal {sig} to {pid}");
+    let manager = || {
+        let of = session_processes(&run, Some("--services")).into_iter()
+            .filter(|p| std::fs::read_to_string(format!("/proc/{p}/cmdline")).is_ok_and(|c| !c.contains("--status"))).collect::<Vec<_>>();
+        assert_eq!(of.len(), 1, "one manager: {of:?}\n{}", log());
+        of[0]
+    };
+    let hello = sample_path(HELLO);
+    assert!(warpine_cmd(&[hello.as_str()]).output().unwrap().status.success());
+    logged("LONG: started", 1);
+    logged("AGAIN: started", 1);
+    let (long, again) = (pid_in("LONG: started"), pid_in("AGAIN: started"));
+
+    // The manager dies, then one of its services.
+    let first = manager();
+    signal(first, libc::SIGKILL);
+    assert!(process_ends_within(first, Duration::from_secs(5)));
+    signal(again, libc::SIGKILL);
+    assert!(process_ends_within(again, Duration::from_secs(5)));
+    assert!(!process_ends_within(long, Duration::from_millis(300)), "LONG goes on without a manager");
+    assert!(warpine_cmd(&[hello.as_str()]).output().unwrap().status.success());
+    logged("LONG: taken on", 1);
+    assert_eq!(pid_in("LONG: taken on"), long);
+    logged("AGAIN: ended (how is not known); restarting", 1);
+    logged("AGAIN: started", 2);
+    // SAFETY: getuid has no preconditions.
+    let services_dir = run.join(format!("warpine-pipes-{}-services", unsafe { libc::getuid() }));
+    let status = ["--services", services_dir.to_str().unwrap(), "--status", "LONG"];
+    let running = |when: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let out = warpine_cmd(&status).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if said == "LONG: running" { return; }
+            assert!(std::time::Instant::now() < deadline, "{when}: {said} {}\n{}", String::from_utf8_lossy(&out.stderr), log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    running("the second manager");
+
+    // It dies in the middle of a call: stopped, so that the call waits.
+    let second = manager();
+    signal(second, libc::SIGSTOP);
+    let mut call = warpine_cmd(&status).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(call.try_wait().unwrap().is_none(), "the call waits");
+    signal(second, libc::SIGKILL);
+    let died = std::time::Instant::now();
+    let out = call.wait_with_output().unwrap();
+    assert!(died.elapsed() < Duration::from_secs(5), "an error at once: {:?}", died.elapsed());
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("NoReply"), "{}", String::from_utf8_lossy(&out.stderr));
+    // The next call starts the third, which takes both on.
+    running("the third manager");
+    let text = logged("AGAIN: taken on", 1);
+    assert_eq!((text.matches("LONG: taken on").count(), text.matches("LONG: started").count(), text.matches("AGAIN: started").count()), (2, 1, 2), "{text}");
+
+    // The bus dies: the same manager goes back on a new one.
+    let third = manager();
+    kill_session_process(&run, "--bus-server");
+    running("after the bus died");
+    assert_eq!(manager(), third, "the same manager");
+    // LONG ends: seen by a manager that is not its parent.
+    signal(long, libc::SIGKILL);
+    logged("LONG: ended (how is not known); stopped", 1);
+    end_session(&run);
+}
+
 /// A package's services (ADR-0186 decision 5, manifest format 3): a
 /// `.WAP` in C:\WARPINE\APPS declaring a session service brings it; the
 /// session's first program starts the manager, which runs it as the

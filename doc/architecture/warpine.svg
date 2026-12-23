@@ -791,7 +791,7 @@
 <text xml:space="preserve" text-anchor="start" x="2398.5" y="-292.58" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">lines, start order, restarts,</text>
 <text xml:space="preserve" text-anchor="start" x="2379.38" y="-281.58" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">org.warpine.Services (ADR&#45;0186)</text>
 <text xml:space="preserve" text-anchor="start" x="2380.88" y="-273.43" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">services/mod.rs, services/svc.rs, services/plan.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2430.38" y="-265.43" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">services/manager.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2396.62" y="-265.43" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">services/record.rs, services/manager.rs</text>
 </g>
 <!-- buslauncher&#45;&gt;servicemgr -->
 <g id="edge44" class="edge">

@@ -60,6 +60,10 @@ pub enum Ended {
     Code(u32),
     /// A signal (a crash, or killed).
     Killed,
+    /// Nobody knows: a service taken on from a manager that died, whose
+    /// exit code only its parent could read (ADR-0223). It counts as
+    /// failed: a service is there to run.
+    Unknown,
 }
 
 impl Ended {
@@ -109,6 +113,41 @@ impl Starts {
     }
 }
 
+/// When to go back on the bus after it was lost (ADR-0223): at once, but
+/// after [`FIRST_BACKOFF`], doubled up to [`MAX_BACKOFF`], when it could not
+/// be opened or was lost again within [`SHORT_LINK`], so a broker that cannot
+/// live is not started in a loop.
+#[derive(Debug, Default)]
+pub struct Rejoin {
+    joined: Option<Instant>,
+    backoff: Option<Duration>,
+    next: Option<Instant>,
+}
+
+/// A link that lasted at least this long is tried again at once.
+pub const SHORT_LINK: Duration = Duration::from_secs(10);
+
+impl Rejoin {
+    /// Off the bus at `now`: whether to try now.
+    pub fn due(&mut self, now: Instant) -> bool {
+        if let Some(joined) = self.joined.take() {
+            if now.duration_since(joined) >= SHORT_LINK { self.backoff = None; } else { self.wait(now); }
+        }
+        self.next.is_none_or(|t| t <= now)
+    }
+
+    /// The bus was opened at `now`.
+    pub fn joined(&mut self, now: Instant) {
+        (self.joined, self.next) = (Some(now), None);
+    }
+
+    /// It could not be opened, or did not last: the wait before the next try.
+    pub fn wait(&mut self, now: Instant) {
+        let wait = self.backoff.map_or(FIRST_BACKOFF, |d| (d * 2).min(MAX_BACKOFF));
+        (self.backoff, self.next) = (Some(wait), Some(now + wait));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +176,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_bus_is_taken_up_at_once_but_not_in_a_loop() {
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let mut r = Rejoin::default();
+        assert!(r.due(t), "never on it");
+        r.joined(t);
+        assert!(r.due(t + SHORT_LINK), "lost after a while: at once");
+        r.joined(t + s(20));
+        assert!(!r.due(t + s(21)), "lost again soon");
+        assert!(r.due(t + s(22)));
+        // It cannot be opened: 2 s, 4 s, ... and never more than a minute.
+        r.wait(t + s(22));
+        assert!(!r.due(t + s(23)) && r.due(t + s(24)));
+        for _ in 0..9 { r.wait(t + s(24)); }
+        assert!(!r.due(t + s(24) + MAX_BACKOFF - s(1)) && r.due(t + s(24) + MAX_BACKOFF));
+        // A link that lasted starts the waits over.
+        r.joined(t + s(200));
+        assert!(r.due(t + s(300)));
+        r.wait(t + s(300));
+        assert!(r.due(t + s(301)));
+    }
+
+    #[test]
     fn restarts_follow_the_policy_with_backoff_and_a_limit() {
         let t = Instant::now();
         let mut s = svc("X", &[]);
@@ -145,6 +206,7 @@ mod tests {
         assert_eq!(starts.next(&s, Ended::Killed, Duration::ZERO, t), Next::Stay);
         s.restart = Restart::OnFailure;
         assert_eq!(starts.next(&s, Ended::Code(0), Duration::ZERO, t), Next::Stay, "a clean exit");
+        assert_eq!(Starts::default().next(&s, Ended::Unknown, Duration::ZERO, t), Next::RestartAfter(FIRST_BACKOFF), "nobody knows how");
         s.restart_limit = 3;
         let short = Duration::from_millis(10);
         starts.started(t);

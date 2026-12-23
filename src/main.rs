@@ -846,7 +846,8 @@ fn hold_package_starter(loader: &loader::Loader) {
 /// The session's services (ADR-0186): a program started from outside
 /// Warpine (no parent's, no package's) starts the service manager, before
 /// it confines itself, when the session has services to start with it
-/// and none were started yet (`WARPINE_SERVICES=off`: never).
+/// and none were started yet, or when the manager died with services to
+/// look after (ADR-0223) (`WARPINE_SERVICES=off`: never).
 fn start_session_services(loader: &loader::Loader) {
     use services::manager;
     if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() { return; }
@@ -855,6 +856,7 @@ fn start_session_services(loader: &loader::Loader) {
     // manager starts (it makes the directory itself).
     let Some(session) = loader.shared.npipes.lock_or_recover().dir.path().cloned() else { return };
     let dir = loader::npipe::services_dir(&session);
+    if services::record::left_behind(&dir) { manager::spawn_manager(&dir); return; }
     if manager::session_started(&dir) { return; }
     let wanted = {
         let mut dm = loader.shared.drive_mgr.lock_or_recover();

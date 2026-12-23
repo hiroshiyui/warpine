@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * svc_test.c - a service for the service manager's test (ADR-0186):
- *     svc_test NAME CODE
- * appends NAME and a line end to C:\SVCLOG.TXT, waits a little and ends
- * with exit code CODE.
+ *     svc_test NAME CODE [MS]
+ * appends NAME and a line end to C:\SVCLOG.TXT, waits MS
+ * milliseconds (300) and ends with exit code CODE.
  */
 #define INCL_DOS
 #include <os2.h>
@@ -32,6 +32,6 @@ int main( int argc, char **argv )
         DosWrite( hf, "\r\n", 2, &n );
         DosClose( hf );
     }
-    DosSleep( 300 );
+    DosSleep( argc > 3 ? atoi( argv[3] ) : 300 );
     return code;
 }

@@ -15,6 +15,9 @@
 // - **On the bus** it is `org.warpine.Services` (`sdk/include/wrpsvc.idl`):
 //   `Start`, `Stop`, `Status`, `List`, and the signals `Started` and
 //   `Stopped`. A second `--start NAME` while it runs asks it over the bus.
+// - **Its record** (`record.rs`, ADR-0223): what runs, kept for the next
+//   manager should this one die. That one takes the services on, waiting
+//   for their ends by pidfd, as it is not their parent.
 // - **It ends** when no service runs or waits to restart and nothing asked
 //   it anything for `IDLE_EXIT`.
 // - **Confinement:** none of its own, as the bus launcher: what it starts
@@ -24,9 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::plan::{self, Ended, Next, Starts};
+use super::plan::{self, Ended, Next, Rejoin, Starts};
+use super::record::{self, Entry, Record};
 use super::svc::{self, Service, Start};
 use crate::bus::client::{BusLink, Outcome, Target};
+use crate::loader::host_signal::ProcessHandle;
+use crate::loader::session_threads::Identity;
 use crate::bus::proto::{self, Args, ClientMsg, Delivery, Kind};
 use crate::bus::types::{decode_type, encode_type, CdrReader, CdrWriter, Type};
 
@@ -181,10 +187,11 @@ impl State {
 struct Unit {
     svc: Service,
     state: State,
-    pid: Option<u32>,
     /// The running program, by pidfd: a stop reaches it, never a process
     /// that reused its pid after it ended (code review 2026-12-11).
-    process: Option<crate::loader::host_signal::ProcessHandle>,
+    process: Option<ProcessHandle>,
+    /// The same, for the record.
+    identity: Option<Identity>,
     /// Bumped at each start, so a late end of an earlier run is told apart.
     generation: u64,
     started_at: Option<Instant>,
@@ -194,10 +201,21 @@ struct Unit {
     stopping: bool,
 }
 
+impl Unit {
+    fn new(svc: Service) -> Unit {
+        Unit { svc, state: State::Stopped, process: None, identity: None, generation: 0, started_at: None,
+               starts: Starts::default(), restart_at: None, stopping: false }
+    }
+}
+
 /// What the manager's loop is told.
 enum Event {
     Ended { index: usize, generation: u64, how: Ended },
-    Call(Delivery),
+    /// A call, and the link it came by: its answer goes there, never to
+    /// a later broker.
+    Call(std::sync::Arc<BusLink>, Delivery),
+    /// The bus is gone.
+    BusLost,
 }
 
 /// The manager of services directory `dir` (session directory `session`);
@@ -217,7 +235,9 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
     let _lock = loop {
         if let Some(lock) = take_lock(dir) { break lock; }
         let Some(name) = start else { return 0 };
-        if let Some(d) = ask(dir, "Start", name) {
+        // One that dies while it is asked answers nothing: this one may
+        // take its place.
+        if let Some(d) = ask(dir, "Start", name).filter(|d| d.error != crate::bus::broker::ERROR_NO_REPLY) {
             return if d.kind == Kind::Reply && d.args.body == [1] { 0 } else { 1 };
         }
         tries += 1;
@@ -230,11 +250,11 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let (tx, rx) = mpsc::channel();
     let mut m = Manager {
-        units: services.into_iter().map(|svc| Unit { svc, state: State::Stopped, pid: None, process: None, generation: 0, started_at: None,
-                                                      starts: Starts::default(), restart_at: None, stopping: false }).collect(),
-        drives, exe, session: session.to_path_buf(), tx: tx.clone(), log, link: None,
+        units: services.into_iter().map(Unit::new).collect(),
+        drives, exe, session: session.to_path_buf(), tx, log, link: None, rejoin: Rejoin::default(), kept: None,
     };
-    m.link = m.join_bus(tx);
+    m.keep_on_bus();
+    if let Some(left) = Record::load(dir) { m.take_on(&left); }
     let mark = dir.join(STARTED_MARK);
     if !mark.exists() {
         let wanted: Vec<usize> = (0..m.units.len()).filter(|&i| m.units[i].svc.start == Start::Session).collect();
@@ -255,13 +275,16 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>) -> i32 {
                 m.ended(index, generation, how);
                 last_activity = Instant::now();
             }
-            Ok(Event::Call(d)) => {
-                m.answer(&d);
+            Ok(Event::Call(link, d)) => {
+                m.answer(&link, &d);
                 last_activity = Instant::now();
             }
+            Ok(Event::BusLost) => m.log.line("the bus is gone"),
             Err(_) => {}
         }
+        m.keep_on_bus();
         m.restart_due();
+        m.record();
         let busy = m.units.iter().any(|u| matches!(u.state, State::Running | State::Restarting));
         if !busy && last_activity.elapsed() >= IDLE_EXIT { return 0; }
     }
@@ -275,6 +298,9 @@ struct Manager {
     tx: mpsc::Sender<Event>,
     log: Log,
     link: Option<std::sync::Arc<BusLink>>,
+    rejoin: Rejoin,
+    /// The services of the record as it was kept last.
+    kept: Option<Vec<Entry>>,
 }
 
 impl Manager {
@@ -282,8 +308,18 @@ impl Manager {
         self.units.iter().position(|u| u.svc.name.eq_ignore_ascii_case(name))
     }
 
+    /// Be on the bus: go back on it when it was lost (ADR-0223).
+    fn keep_on_bus(&mut self) {
+        if self.link.as_ref().is_some_and(|l| !l.lost()) { return; }
+        self.link = None;
+        if !self.rejoin.due(Instant::now()) { return; }
+        self.link = self.join_bus();
+        let now = Instant::now();
+        if self.link.is_some() { self.rejoin.joined(now) } else { self.rejoin.wait(now) }
+    }
+
     /// Own `org.warpine.Services` and hand the calls delivered to the loop.
-    fn join_bus(&mut self, tx: mpsc::Sender<Event>) -> Option<std::sync::Arc<BusLink>> {
+    fn join_bus(&mut self) -> Option<std::sync::Arc<BusLink>> {
         let dir = crate::loader::npipe::services_dir(&self.session);
         let link = match BusLink::open(&dir, None) {
             Ok(l) => l,
@@ -293,14 +329,70 @@ impl Manager {
             self.log.line("the bus name org.warpine.Services is taken");
             return None;
         }
-        let reader = std::sync::Arc::clone(&link);
+        let (reader, tx) = (std::sync::Arc::clone(&link), self.tx.clone());
         let spawned = std::thread::Builder::new().name("services-bus".into()).spawn(move || {
             while !reader.lost() {
                 if let Some(d) = reader.receive(TICK, &crate::bus::client::never)
-                    && d.kind == Kind::Call && tx.send(Event::Call(d)).is_err() { return; }
+                    && d.kind == Kind::Call && tx.send(Event::Call(std::sync::Arc::clone(&reader), d)).is_err() { return; }
             }
+            let _ = tx.send(Event::BusLost);
         });
         spawned.ok().map(|_| link)
+    }
+
+    /// Keep the record of what runs and what waits to start again, when it
+    /// changed.
+    fn record(&mut self) {
+        let services: Vec<Entry> = self.units.iter().filter_map(|u| match u.state {
+            State::Running => u.identity.map(|p| Entry { name: u.svc.name.clone(), process: Some(p) }),
+            State::Restarting => Some(Entry { name: u.svc.name.clone(), process: None }),
+            State::Stopped | State::Failed => None,
+        }).collect();
+        if self.kept.as_ref() == Some(&services) { return; }
+        let Some(manager) = record::identity_of(std::process::id()) else { return };
+        let record = Record { manager, services };
+        match record.save(&crate::loader::npipe::services_dir(&self.session)) {
+            Ok(()) => self.kept = Some(record.services),
+            Err(e) => log::warn!("[services] what runs is not recorded: {e}"),
+        }
+    }
+
+    /// Take on what a manager that died left: the services that run, and
+    /// what their policy says of those that do not any more.
+    fn take_on(&mut self, left: &Record) {
+        let now = Instant::now();
+        for e in &left.services {
+            let Some(i) = self.index(&e.name) else {
+                self.log.line(&format!("{}: left by the manager before, and no service any more", e.name));
+                continue;
+            };
+            let unit = &mut self.units[i];
+            if unit.state != State::Stopped { continue; }
+            let Some(p) = e.process else {
+                (unit.state, unit.restart_at) = (State::Restarting, Some(now));
+                continue;
+            };
+            unit.generation += 1;
+            (unit.state, unit.started_at) = (State::Running, Some(now));
+            // Opened first, then looked at: the pidfd is that process's
+            // when it is the one recorded still.
+            let handles = ProcessHandle::open(p.pid).zip(ProcessHandle::open(p.pid)).filter(|_| record::runs(p));
+            let Some((process, watched)) = handles else {
+                let generation = unit.generation;
+                self.ended(i, generation, Ended::Unknown);
+                continue;
+            };
+            (unit.process, unit.identity) = (Some(process), Some(p));
+            let (tx, generation) = (self.tx.clone(), unit.generation);
+            let waiter = std::thread::Builder::new().name("services-waiter".into()).spawn(move || {
+                // Whole hours, as `wait_exit` takes a bound; a signal
+                // number 0 asks whether it is there.
+                while !watched.wait_exit(Duration::from_secs(3600)) && watched.send(0) {}
+                let _ = tx.send(Event::Ended { index: i, generation, how: Ended::Unknown });
+            });
+            if waiter.is_err() { self.log.line(&format!("{}: no thread to wait for it", e.name)); }
+            self.log.line(&format!("{}: taken on from the manager before (pid {})", e.name, p.pid));
+        }
     }
 
     /// Start the services `wanted` and those they need, in order.
@@ -352,9 +444,10 @@ impl Manager {
         match cmd.spawn() {
             Ok(mut child) => {
                 unit.state = State::Running;
-                unit.pid = Some(child.id());
+                let pid = child.id();
                 // Taken before the reaper may reap it, so the pid is its.
-                unit.process = crate::loader::host_signal::ProcessHandle::open(child.id());
+                unit.process = ProcessHandle::open(pid);
+                unit.identity = record::identity_of(pid);
                 unit.started_at = Some(now);
                 let (tx, generation) = (self.tx.clone(), unit.generation);
                 let reaper = std::thread::Builder::new().name("services-reaper".into()).spawn(move || {
@@ -365,7 +458,8 @@ impl Manager {
                     let _ = tx.send(Event::Ended { index: i, generation, how });
                 });
                 if reaper.is_err() { self.log.line(&format!("{}: no thread to wait for it", svc.name)); }
-                self.log.line(&format!("{}: started {} (pid {})", svc.name, svc.program, self.units[i].pid.unwrap_or(0)));
+                self.log.line(&format!("{}: started {} (pid {})", svc.name, svc.program, pid));
+                self.record();
                 self.signal("Started", &svc.name, None);
             }
             Err(e) => {
@@ -380,10 +474,10 @@ impl Manager {
         let now = Instant::now();
         let Some(unit) = self.units.get_mut(i) else { return };
         if unit.generation != generation || unit.state != State::Running { return; }
-        unit.pid = None;
         unit.process = None;
+        unit.identity = None;
         let ran = unit.started_at.map_or(Duration::ZERO, |t| now.duration_since(t));
-        let code = match how { Ended::Code(c) => c, Ended::Killed => u32::MAX };
+        let code = match how { Ended::Code(c) => c, Ended::Killed | Ended::Unknown => u32::MAX };
         let name = unit.svc.name.clone();
         let next = if unit.stopping { Next::Stay } else { unit.starts.next(&unit.svc, how, ran, now) };
         unit.state = match next {
@@ -396,7 +490,7 @@ impl Manager {
             Next::Stay => "stopped".into(),
             Next::GiveUp => format!("failed: started {} times within a minute", unit.svc.restart_limit),
         };
-        let how_text = match how { Ended::Code(c) => format!("exit code {c}"), Ended::Killed => "killed".into() };
+        let how_text = match how { Ended::Code(c) => format!("exit code {c}"), Ended::Killed => "killed".into(), Ended::Unknown => "how is not known".into() };
         self.log.line(&format!("{name}: ended ({how_text}); {what}"));
         self.signal("Stopped", &name, Some(code));
     }
@@ -411,8 +505,7 @@ impl Manager {
     }
 
     /// Answer a call of `org.warpine.Services`.
-    fn answer(&mut self, d: &Delivery) {
-        let Some(link) = self.link.clone() else { return };
+    fn answer(&mut self, link: &BusLink, d: &Delivery) {
         let reply = |args: Args| { link.send(&ClientMsg::Reply { call: d.serial, args }); };
         let unknown = |name: &str| {
             link.send(&ClientMsg::Error { call: d.serial, name: UNKNOWN_ERROR.into(), text: format!("no service {name}") });
@@ -694,10 +787,9 @@ mod tests {
         let mut svc = svc::parse("FLAKY", "[service]\nprogram = 'C:\\F.EXE'\nrestart = \"on-failure\"\nrestart-limit = \"2\"\n").unwrap();
         svc.start = Start::Session;
         let mut m = Manager {
-            units: vec![Unit { svc, state: State::Running, pid: None, process: None, generation: 1, started_at: Some(Instant::now()),
-                               starts: Starts::default(), restart_at: None, stopping: false }],
+            units: vec![Unit { state: State::Running, generation: 1, started_at: Some(Instant::now()), ..Unit::new(svc) }],
             drives: crate::loader::vfs::DriveManager::with_drive_c(PathBuf::from("/nonexistent")),
-            exe: PathBuf::from("/nonexistent"), session: PathBuf::from("/nonexistent"), tx, log: Log { file: None }, link: None,
+            exe: PathBuf::from("/nonexistent"), session: PathBuf::from("/nonexistent"), tx, log: Log { file: None }, link: None, rejoin: Rejoin::default(), kept: None,
         };
         m.units[0].starts.started(Instant::now());
         m.ended(0, 1, Ended::Code(3));
@@ -709,5 +801,35 @@ mod tests {
         m.restart_due();
         assert_eq!(states(&m)["FLAKY"], "failed");
         drop(rx);
+    }
+
+    /// What a manager that died left is taken on (ADR-0223): a service that
+    /// runs, known when it ends; one that ended meanwhile and one that
+    /// waited, started again as their policy says; one with another start
+    /// time than the process of its PID is not that process.
+    #[test]
+    fn the_next_manager_takes_the_services_on() {
+        let (tx, rx) = mpsc::channel();
+        let unit = |name: &str, restart: &str| Unit::new(svc::parse(name, &format!("[service]\nprogram = 'C:\\F.EXE'\nrestart = \"{restart}\"\n")).unwrap());
+        let mut m = Manager {
+            units: vec![unit("RUNS", "no"), unit("ENDED", "on-failure"), unit("OTHER", "no"), unit("WAITED", "on-failure"), unit("IDLE", "always")],
+            drives: crate::loader::vfs::DriveManager::with_drive_c(PathBuf::from("/nonexistent")),
+            exe: PathBuf::from("/nonexistent"), session: PathBuf::from("/nonexistent"), tx, log: Log { file: None }, link: None,
+            rejoin: Rejoin::default(), kept: None,
+        };
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let runs = record::identity_of(child.id()).unwrap();
+        let entry = |name: &str, process| Entry { name: name.into(), process };
+        m.take_on(&Record { manager: Identity { pid: 1, start: 0 }, services: vec![
+            entry("RUNS", Some(runs)), entry("ENDED", Some(Identity { pid: u32::MAX, start: 5 })),
+            entry("OTHER", Some(Identity { pid: runs.pid, start: runs.start + 1 })), entry("WAITED", None), entry("GONE", Some(runs)),
+        ] });
+        let s = states(&m);
+        assert_eq!((s["RUNS"], s["ENDED"], s["OTHER"], s["WAITED"], s["IDLE"]), ("running", "restarting", "stopped", "restarting", "stopped"));
+        assert!(m.units[0].process.as_ref().is_some_and(|p| p.send(libc::SIGKILL)), "a stop reaches it");
+        child.wait().unwrap();
+        let Ok(Event::Ended { index: 0, generation, how }) = rx.recv_timeout(Duration::from_secs(10)) else { panic!("its end was not told") };
+        m.ended(0, generation, how);
+        assert_eq!((states(&m)["RUNS"], how), ("stopped", Ended::Unknown));
     }
 }
