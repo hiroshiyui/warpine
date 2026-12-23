@@ -433,12 +433,12 @@ static void page_item_checks(ULONG page)
     bpi.cb = sizeof bpi;
     bpi.fl = BFA_PAGEFROMDLGTEMPLATE;
     bpi.bLoadDlg = TRUE;
-    bpi.pfnPageDlgProc = (PFN)page_dlg_proc;
+    bpi.pfnPageDlgProc = (PFN)(PVOID)page_dlg_proc;
     bpi.pdlgtPage = (PDLGTEMPLATE)t;
     WinSendMsg(book, BKM_SETPAGEINFO, MPFROMLONG(page), MPFROMP(&bpi));
     check("a notebook page's item gets WM_CREATE: its 64-bit CREATESTRUCT and control data",
           page_calls == 1 && page_ok && WinIsWindow(hab, page_kid)
-          && WinQueryWindow(page_kid, QW_PARENT) == HWNDFROMMR(WinSendMsg(book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG(page), 0)));
+          && WinQueryWindow(page_kid, QW_PARENT) == (HWND)LONGFROMMR(WinSendMsg(book, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG(page), 0)));
     DosFreeMem(mem);
 }
 
