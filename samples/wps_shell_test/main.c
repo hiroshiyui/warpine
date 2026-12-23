@@ -431,6 +431,7 @@ static int dies( void )
     HOBJECT h;
     TID     tid, tid2;
     ULONG   t, action;
+    APIRET  rc;
     BOOL    opened;
     boolean ok = TRUE;
     h = WinCreateObject( "WPProgram", "Kept", "EXENAME=C:\\KEPT.EXE;OBJECTID=<WRP_KEPT_PROGRAM>", "<WP_DESKTOP>", CO_REPLACEIFEXISTS );
@@ -464,8 +465,12 @@ static int dies( void )
     ask_test( "kill the bus" );
     check( "dies: the bus is gone", WrpBusRequestName( dying_bus, "org.example.any" ) == ERROR_BROKEN_PIPE );
     ok = TRUE;
-    check( "dies: the shell answers on a new one", WrpBusOpen( &dying_bus ) == NO_ERROR
-           && org_warpine_Shell_BusCall_OpenObject( dying_bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &ok ) == NO_ERROR && !ok );
+    t = ms_now();
+    rc = WrpBusOpen( &dying_bus );
+    if( rc == NO_ERROR ) rc = org_warpine_Shell_BusCall_OpenObject( dying_bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &ok );
+    t = ms_now() - t;
+    check( "dies: the shell answers on a new one", rc == NO_ERROR && !ok );
+    if( rc != NO_ERROR || ok ) printf( "wps_shell_test: %lu, %u after %lu ms\n", (ULONG)rc, ok, t );
     WrpBusClose( dying_bus );
     printf( "wps_shell_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

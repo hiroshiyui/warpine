@@ -4242,7 +4242,7 @@ fn workplace_shell_process(we: bool) {
     // Another program may not pose as the shell, nor change its folder.
     let out = run("wps_shell_test.exe", Some("pose")).output().expect("run pose");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "pose:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "pose:\n{text}");
     // The shell, stopped whatever happens.
     struct Stop(std::process::Child);
     impl Drop for Stop { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
@@ -5740,19 +5740,37 @@ fn gui_a_minimized_window_goes_to_its_task_bar_button() {
     if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let (home, shell_dir) = install_the_shell_at(dir.path(), false);
+    // The script's times are fixed, and a busy machine may not show the
+    // program's window by then: a second try gives it far longer.
+    let seen = minimized_window_columns(&home, &shell_dir, PM, 5000)
+        .or_else(|| { end_session(&home); minimized_window_columns(&home, &shell_dir, PM, 25000) });
+    end_session(&home);
+    let (left, right) = seen.expect("a picture on its way");
+    // The program's frame, 640 pels wide at 32, and the Task Bar's first
+    // button (BUTTONS_X and BUTTON_MAX_CX of taskbar.c), 66 % along.
+    let along = |from: f64, to: f64| from + (to - from) * (1.0 - 0.7f64.powi(3));
+    let (l, r) = (along(32.0, 212.0), along(672.0, 212.0 + 178.0));
+    // A shadow reaches out to the right, less than 18 pels.
+    assert!((left - l).abs() <= 18.0 && (right - r).abs() <= 18.0, "columns {left}..{right}, not about {l}..{r}");
+}
+
+/// The first and last column of the picture of `program`'s window, on its
+/// way to the Shell's Task Bar, minimized `at` ms after the Shell's start;
+/// none when no window was there to minimize.
+fn minimized_window_columns(home: &Path, shell_dir: &Path, program: &str, at: u64) -> Option<(f64, f64)> {
     let (away, after) = (home.join("away.ppm"), home.join("after.ppm"));
-    let script = dir.path().join("session.script");
+    let script = home.join("session.script");
     // 60 ms into the 200: 66 % of the way (ease-out cubic), a third opaque.
-    std::fs::write(&script, format!("5000 effects 1000\n5500 key alt+f9\n6500 effects 60\n6700 dump {}\n\
-                                     7000 effects 1000\n7500 dump {}\n8000 quit\n", away.display(), after.display())).unwrap();
+    std::fs::write(&script, format!("{at} effects 1000\n{} key alt+f9\n{} effects 60\n{} dump {}\n{} effects 1000\n{} dump {}\n{} quit\n",
+                                    at + 500, at + 1500, at + 1700, away.display(), at + 2000, at + 2500, after.display(), at + 3000)).unwrap();
     let start = |program: &Path, args: &[&str], script: Option<&Path>| {
-        let mut c = on_the_shells_drive(&home, program, args, script);
+        let mut c = on_the_shells_drive(home, program, args, script);
         c.env("WARPINE_ANIMATIONS", "on").stdout(Stdio::null()).spawn().expect("start a program")
     };
     let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script));
     std::thread::sleep(Duration::from_millis(1500));
-    let mut program = start(Path::new(&sample_path(PM)), &[], None);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut program = start(Path::new(&sample_path(program)), &[], None);
+    let deadline = std::time::Instant::now() + Duration::from_millis(at + 25000);
     while std::time::Instant::now() < deadline && shell.try_wait().unwrap().is_none() { std::thread::sleep(Duration::from_millis(100)); }
     for p in [&shell, &program] {
         // SAFETY: killpg(2) on a process group this test made.
@@ -5768,13 +5786,7 @@ fn gui_a_minimized_window_goes_to_its_task_bar_button() {
     const BAR_CY: usize = 28;
     let differs = |x: usize| (BAR_CY..h).filter(|y| { let i = (y * w + x) * 3; away[i..i + 3] != after[i..i + 3] }).count() > 40;
     let columns: Vec<usize> = (0..w).filter(|&x| differs(x)).collect();
-    let (left, right) = (*columns.first().expect("a picture on its way") as f64, *columns.last().unwrap() as f64);
-    // The program's frame, 640 pels wide at 32, and the Task Bar's first
-    // button (BUTTONS_X and BUTTON_MAX_CX of taskbar.c), 66 % along.
-    let along = |from: f64, to: f64| from + (to - from) * (1.0 - 0.7f64.powi(3));
-    let (l, r) = (along(32.0, 212.0), along(672.0, 212.0 + 178.0));
-    // A shadow reaches out to the right, less than 18 pels.
-    assert!((left - l).abs() <= 18.0 && (right - r).abs() <= 18.0, "columns {left}..{right}, not about {l}..{r}");
+    Some((*columns.first()? as f64, *columns.last()? as f64))
 }
 
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a
