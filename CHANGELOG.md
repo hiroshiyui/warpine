@@ -25,11 +25,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.
 - **A child's accented and CJK text** (round forty-eight b) reaches its parent's screen, a redirected file and a pipe whole. It was written there as UTF-8 and read as the program's codepage.
 - **The VIO window draws its cells at its border** (round forty-eight b), not two pels inside: no white strip at the left, no last column cut, the pointer on the cell it shows.
+- **An input method's composition in a window that draws its own text** (round fifty-five) shows at its text cursor (`WinCreateCursor`), the host's too; it was not shown.
+- **A click on another program while an input method composes** (round fifty-five) reaches it; it was lost, as beside an open menu.
 - **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
-- **An input service** (round fifty-four, ADR-0215): the first part of Warpine's own input methods. It asks an engine, a program of its own, what each key means, and goes on without one that hangs or crashes. `warpine --try-engine ENGINE.EXE` tries an engine from a script. Windows do not use it yet; typing works as before.
+- **Keys in PM windows go through the input service** (round fifty-five, ADR-0215, which ends its stage 1; desktop protocol 38): with `WARPINE_INPUT_ENGINE` naming an engine, what it composes shows at the caret of an entry field, an MLE or a window with a text cursor, and the program gets what it commits. A password's keys never reach it, and whatever hangs or ends, the keys arrive as typed. Without the variable typing works as before; no engine to use every day exists yet.
+- **An input service** (round fifty-four, ADR-0215): the first part of Warpine's own input methods. It asks an engine, a program of its own, what each key means, and goes on without one that hangs or crashes. `warpine --try-engine ENGINE.EXE` tries an engine from a script.
 - **Menus fade in** (round fifty-three e, ADR-0216): pull-downs, cascades and pop-up menus, in 90 ms. A menu takes input at once, and moving from one open menu to the next does not fade.
 - **The host's reduced-motion preference is followed** (round fifty-three e, ADR-0216): where Warpine's own setting says nothing, no window or menu moves on a desktop set to reduced motion (KDE Plasma: animation speed at instant). `--animations on` overrides it.
 - **Windows move as they are minimized, restored and maximized** (round fifty-three d, ADR-0216): a window shrinks into its Task Bar button and grows out of it again, and a maximized one goes from its old place to its new. `WrpSetTaskbarButtonRect` (WARPINE.52) is how the Workplace Shell's Task Bar says where the buttons are.

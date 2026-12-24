@@ -161,3 +161,31 @@ What it proves less of: its candidate list never holds more than one character, 
 **Warpine's own (unverified):** the messages and their bounds, the times above.
 
 Tests: `input::` (unit: the messages, the rules, the service with a fake engine, the launcher with a fake program), the fuzz target `input_engine`, `an_input_method_engine_is_asked_through_the_service`, `a_killed_input_service_starts_again_and_all_end_with_the_desktop`, `the_input_service_reaches_no_file`, `the_syscall_filter_is_installed_per_role`; the sample `we_test_engine`.
+
+## Addendum 2026-12-24: stage 1 ends, keys in PM windows (round fifty-five)
+
+**Built:** a desktop started with `WARPINE_INPUT_ENGINE` naming an engine's host file sends the keys typed into a PM text field through the input service, shows the composition at the caret (ADR-0197) and gives the program what the engine commits.
+
+**What building it settled:**
+
+- **The program is asked before the engine.** What a program reports by itself about its focus comes when it comes: after Tab or a click into a password field, the first key could reach the engine. So the desktop asks for each key (`FieldAsk`, protocol 38), and the program's process answers with its focused window and what it takes once the program has come back for more input, having handled all that was before the key.
+- **Order is kept by waiting.** One key is asked about at a time, and everything typed or clicked after it waits behind it. What an answer gives (the text, the key, the composition) goes to the head of the queue, and a text meant for a program that is no longer typed into goes nowhere.
+- **Three limits, so that nothing holds the keyboard:** a second for an engine (the service's), a second for a busy program, one and a half for the service itself. A program or a service that let one pass is not asked again until it answers. Input that has waited one and a half seconds without a pause goes on as typed, all that is queued with it, so an engine or a program slow with each key adds up to no more.
+- **What counts as text now:** an entry field or an MLE that can be written in, and a window that shows a text cursor (`WinCreateCursor`, not a `CURSOR_FRAME` one, which marks a selection), whose composition is shown at that cursor. A password's window, a menu, a list box and a VIO window get their keys as they are, and the engine is told of none of them. Neither a modifier alone nor the desktop's own Ctrl+Esc and Ctrl+Alt+Esc is asked about.
+- **A composition is no menu.** It is drawn as the desktop's overlay, which took all input until now: a click on another program while composing was lost (the review of this round). It takes none now, and is given up when its program is no longer the active one or a menu opens.
+- **SDL's text input stays on, against decision 7:** the characters of the keyboard's layout and its dead keys come with it, and the way around it gives only ASCII. Instead the host is told of a password field while an engine is there, for which an input method composes nothing.
+- **The launcher starts before the desktop server confines itself,** as what is confined starts no program. It is still inside what confines the program that started the server, so the named engine's directory is added to that, to be read; a package's process never gets it.
+- **No setting yet, on purpose.** An engine sees all that is typed, and one named by the variable has a program's sandbox only. A setting comes with engines as packages (stage 3).
+- **The time:** half of the keys take about 1 ms from the desktop to the program, the engine and back, and a test holds that to 10 ms. Most of it is the program's window thread looking twice, so that a menu the program has just opened counts.
+- **Twelve factors:** the engine is named by the environment ([config](https://12factor.net/config)), and a desktop with none behaves as before; the service is attached and may go at any moment ([disposability](https://12factor.net/disposability)).
+
+**Still open:**
+
+- An in-process desktop (`WARPINE_DESKTOP=local`) has no input methods, though decision 1 names it: it serves tests and one program, and a package with a display of its own starts no process.
+- When the launcher itself ends, there are none until the next desktop starts.
+- A program that moves its focus by itself while a key is being asked about gets the text in the new window. So does one that sets the focus from another thread because of a message its window thread posted there: only a thread's own queue counts as input under way, so a password's first key could reach the engine then.
+- A character the program's codepage does not have is dropped, as from the host's input method; the candidate list is to show it as unavailable (stage 2).
+
+**Warpine's own (unverified):** the question to the program, the limits, a text cursor as the sign of a text window.
+
+Tests: `gui::desktop_server::typing::` (order, limits, failures), `a_program_is_done_with_its_input_when_it_comes_back_for_more`, `a_window_with_a_cursor_takes_text_at_it`, `gui_pm_ime_test_types_through_the_input_service` (golden pictures, the engine's own count of its keys, the time), `gui_pm_ime_test_keys_arrive_whatever_fails`, `gui_pm_ime_test_a_click_on_another_program_ends_the_composition`; the sample `pm_ime_test`.
