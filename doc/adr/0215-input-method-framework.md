@@ -131,3 +131,33 @@ The maintainer chose a code lookup engine as the first real engine, in the place
 The reason: the maintainer does not read Hangul and so could not judge such an engine's output, while a code has one right character that anyone can look up. The same holds for later engines: one is taken on when someone who reads its language can check it, which speaks for a Chinese one as the first with a dictionary.
 
 What it proves less of: its candidate list never holds more than one character, and it converts no running text. The test engine covers a long candidate list and a composition of several segments until the first dictionary engine (stage 6).
+
+## Addendum 2026-12-24: stage 1, the service and an engine's channel (round fifty-four)
+
+**Built:** the input service, its launcher, the messages, and a test engine that proves them, `src/input/`. Nothing of it is used by the desktop yet: keys in windows go through it with the next round, which ends stage 1.
+
+**What building it settled:**
+
+- **Two processes, not one.** The service may start nothing, and an engine must not inherit its confinement: it needs `/dev/kvm`, and later a package's own namespaces. So the service has a launcher (`warpine --input-launcher`), as the bus has one (ADR-0167). The launcher starts both, starts either again when it ends (at once, then after a wait that grows from 1 s to 60 s), and reads nothing that is typed.
+- **The service holds only the links it is given,** over socket pairs without a name that another program could find or take. Landlock grants it no path at all, and its system call filter refuses it sockets and programs besides what every server is refused.
+- **An engine is asked over its standard streams:** requests on handle 0, answers on handle 1, each message behind its length. That needs no new call at either width, and an engine in any language can speak it; the SDK's interface (stage 3) wraps it.
+- **One question, one answer.** An engine says nothing unasked, and an answer tells the whole state after it: whether the key was taken, the text to commit, the composition with its segments and cursor, the candidates, the mode. So the order of keys is plain, and an engine cannot fall out of step. A candidate that comes later than its key's answer would need an addendum.
+- **A change of the focus ends the composition:** nothing is committed into the next field.
+- **An engine never learns that a password field has the focus,** only that no text field has.
+- **No key waits longer than a second,** counted from when it was typed, so an engine that is slow every time is as late as one that hangs; it has twenty to start. One that is late, ends, or sends something else is given up: the keys that wait go to the program as typed, and another is started.
+- **An engine starts no program** (it runs at the last level of process nesting, ADR-0028) and is killed when its launcher ends, however that comes, so nothing of it is left behind.
+- **Its error output goes nowhere,** as it may be what was typed; `--try-engine` shows it.
+- **The budget:** half of the keys are answered within 10 ms, which a test holds; here it is 0.2 ms from the desktop's side of the link and back.
+- **`warpine --try-engine ENGINE.EXE`** plays the desktop from a script, for the tests and for whoever writes an engine.
+- **Twelve factors:** the service is a process of its own that shares nothing and keeps nothing on disk ([processes](https://12factor.net/processes)), it can be killed at any moment and is there again ([disposability](https://12factor.net/disposability)), and an engine is a program that reads and writes its streams.
+
+**Still open:**
+
+- An engine is any program named on the command line, with a program's sandbox. The strict one, and the check that it is a WE program, come with its package (stage 3); until then no setting names an engine.
+- An engine that crashes leaves a crash report in the user's state directory as every program does, and its stack may hold what was typed; to be settled with the engines' own sandbox.
+- A new service waits up to two seconds for the engine of the one before, which may still be writing its dictionary; keys go on as typed meanwhile.
+- The user's dictionary: an engine has two seconds to end by itself when the desktop goes.
+
+**Warpine's own (unverified):** the messages and their bounds, the times above.
+
+Tests: `input::` (unit: the messages, the rules, the service with a fake engine, the launcher with a fake program), the fuzz target `input_engine`, `an_input_method_engine_is_asked_through_the_service`, `a_killed_input_service_starts_again_and_all_end_with_the_desktop`, `the_input_service_reaches_no_file`, `the_syscall_filter_is_installed_per_role`; the sample `we_test_engine`.

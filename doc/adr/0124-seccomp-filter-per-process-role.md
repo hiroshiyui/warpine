@@ -29,7 +29,7 @@ Warpine has two kinds of process: guest processes (LX and NE programs, CMD.EXE),
 4. **Refused calls fail with `EPERM`**, so a library that tries one gets an error it can handle.
 5. **The program is written by hand** as classic BPF (a few instructions per denied call), in safe Rust; `seccompiler` installs it with `TSYNC` on every thread, so a thread started before the filter is covered too. The filter is inherited by the processes a filtered one starts.
 6. **When:** right after Landlock, in `sandbox::confine_process`, before any guest code, in every role. `WARPINE_SANDBOX=off` leaves both out; a failure to install it is a warning. Non-x86-64 hosts get no filter (Warpine needs x86-64 KVM anyway).
-7. **`warpine --syscall-check guest|desktop-server`** installs a role's filter and reports the kernel's seccomp state, whether a thread starts and whether a process starts.
+7. **`warpine --syscall-check guest|desktop-server|bus-server|input-service`** installs a role's filter and reports the kernel's seccomp state, whether a thread starts and whether a process starts.
 
 ## Warpine's choices (unverified)
 
