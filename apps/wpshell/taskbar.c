@@ -14,6 +14,8 @@
  * - a button for each program in the switch list (the active one shown
  *   pressed): a click switches to it, or minimizes it when it is active;
  *   button 2 offers Restore, Minimize and Close;
+ * - a place for the input method's mode (ADR-0215), which the desktop draws
+ *   there while there is one;
  * - the clock.
  *
  * It reads the switch list again when the session's list changes
@@ -41,6 +43,7 @@
 #define MENU_CX       96
 #define LIST_CX       104
 #define CLOCK_CX      64
+#define MODE_CX       28
 #define BUTTON_MAX_CX 180
 #define GAP           4
 #define BUTTONS_X     ( GAP + MENU_CX + GAP + LIST_CX + GAP )  /* the first program button */
@@ -110,7 +113,7 @@ static void read_entries( void )
 /* The program buttons' width, sharing what is left after the fixed parts. */
 static LONG button_cx( LONG width )
 {
-    LONG room = width - MENU_CX - LIST_CX - CLOCK_CX - 4 * GAP;
+    LONG room = width - MENU_CX - LIST_CX - CLOCK_CX - MODE_CX - 5 * GAP;
     LONG cx = n_entries ? room / (LONG)n_entries : BUTTON_MAX_CX;
     return( cx > BUTTON_MAX_CX ? BUTTON_MAX_CX : cx < 24 ? 24 : cx );
 }
@@ -130,11 +133,11 @@ static void button_rect( ULONG i, LONG width, LONG height, RECTL *r )
  * the frames that have none any more. */
 static void place_buttons( HWND hwnd )
 {
-    static HWND  placed[MAX_ENTRIES];
-    static RECTL places[MAX_ENTRIES];
+    static HWND  placed[MAX_ENTRIES + 1];
+    static RECTL places[MAX_ENTRIES + 1];
     static ULONG n_placed;
-    HWND  frames[MAX_ENTRIES];
-    RECTL rects[MAX_ENTRIES], r;
+    HWND  frames[MAX_ENTRIES + 1];
+    RECTL rects[MAX_ENTRIES + 1], r;
     ULONG i, j, n = 0;
     WinQueryWindowRect( hwnd, &r );
     for( i = 0; i < n_entries; i++ ) {
@@ -144,6 +147,14 @@ static void place_buttons( HWND hwnd )
         for( j = 0; j < n && frames[j] != frames[n]; j++ );
         if( j == n ) n++;               /* a frame's first button counts */
     }
+    /* The bar's own is the place for the input method's mode. */
+    frames[n] = bar_frame;
+    rects[n].xRight = r.xRight - GAP - CLOCK_CX;
+    rects[n].xLeft = rects[n].xRight - MODE_CX;
+    rects[n].yBottom = 2;
+    rects[n].yTop = r.yTop - 2;
+    WinMapWindowPoints( hwnd, bar_frame, (PPOINTL)&rects[n], 2 );
+    n++;
     for( i = 0; i < n_placed; i++ ) {
         for( j = 0; j < n && frames[j] != placed[i]; j++ );
         if( j == n ) WrpSetTaskbarButtonRect( placed[i], NULL );

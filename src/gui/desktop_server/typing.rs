@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use sdl3::keyboard::Scancode;
 
+use super::overlays::{OFF, UNNAMED};
 use crate::desktop::proto::{Input, InputType};
 use crate::gui::damage::Rect;
 use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request};
@@ -109,6 +110,9 @@ enum What {
     Key(Input, Option<String>),
     /// The candidate the user pointed at.
     Choose(u16),
+    /// Nothing: the user pointed at the mode indicator, which does as
+    /// Ctrl+Space does.
+    Switch,
 }
 
 #[derive(Debug)]
@@ -141,10 +145,16 @@ pub struct Typing {
     shown: Option<u32>,
     shown_text: String,
     /// The candidates for it, where they are listed, and the mouse button
-    /// that went down on the list, whose release is no program's.
+    /// that went down on the list or the mode indicator, whose release is
+    /// no program's.
     offer: Option<Offer>,
     place: Option<Place>,
     pressed: Option<u8>,
+    /// The engine's name of its mode, where the indicator is, and whether
+    /// the window typed into last reads keys as they are.
+    mode: String,
+    indicator: Option<Rect>,
+    plain: bool,
     /// The user switched the engine off for text windows, and on for these
     /// that read single keys: program, window.
     off: bool,
@@ -174,6 +184,19 @@ impl Typing {
     /// They are listed at `place`, or nowhere.
     pub fn placed(&mut self, place: Option<Place>) { self.place = place; }
 
+    /// What the mode indicator shows; `None` without an engine. It is where
+    /// the engine is off (`OFF`) or has not said (`UNNAMED`).
+    pub fn mode(&self) -> Option<&str> {
+        if !self.engine || self.silent { return None; }
+        Some(if self.off || self.plain { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
+    }
+
+    /// The indicator is at `area`, or nowhere.
+    pub fn indicated(&mut self, area: Option<Rect>) { self.indicator = area; }
+
+    /// Another window has become active.
+    pub fn moved(&mut self) { self.plain = false; }
+
     /// Whether a key waits for its answer.
     pub fn waits(&self) -> bool { self.asked.is_some() }
 
@@ -201,18 +224,22 @@ impl Typing {
     }
 
     /// Take the pointer's input at the head of `queue` if it is on the list
-    /// of candidates, which lies over every window; not while a button
-    /// pressed elsewhere is `held`. The left button chooses.
-    pub fn on_list(&mut self, queue: &mut VecDeque<Input>, held: bool, now: Instant) -> Option<Input> {
+    /// of candidates or the mode indicator, which lie over every window; not
+    /// while a button pressed elsewhere is `held`. The left button chooses,
+    /// or switches the engine for `target`, the program typed into.
+    pub fn on_overlay(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, held: bool, now: Instant) -> Option<Input> {
         if self.asked.is_some() || !self.judged.is_empty() { return None; }
         let place = self.place.as_ref().filter(|_| self.offer.is_some() && !held);
-        let on = |x: i32, y: i32| place.is_some_and(|p| p.area.contains(&Rect::at(x, y, 1, 1)));
-        let mut chosen = None;
+        let on_list = |x: i32, y: i32| place.is_some_and(|p| p.area.contains(&Rect::at(x, y, 1, 1)));
+        let indicator = self.indicator.filter(|_| self.engine && !held);
+        let on = |x: i32, y: i32| on_list(x, y) || indicator.is_some_and(|r| r.contains(&Rect::at(x, y, 1, 1)));
+        let (mut chosen, mut switched) = (None, false);
         match *queue.front()? {
             Input::Button { down: false, button, .. } if self.pressed == Some(button) => self.pressed = None,
             Input::Button { down: true, button, x, y, .. } if on(x, y) => {
                 self.pressed = Some(button);
                 if button == LEFT_BUTTON {
+                    switched = !on_list(x, y);
                     chosen = place.and_then(|p| p.rows.iter().find(|(r, _)| r.contains(&Rect::at(x, y, 1, 1)))).map(|&(_, i)| i);
                 }
             }
@@ -222,6 +249,12 @@ impl Typing {
         if let (Some(index), Some(slot)) = (chosen, self.offer.as_ref().map(|o| o.slot))
             && self.engine && !self.silent && !self.hurried && !self.late.contains_key(&slot) {
             self.ask(slot, What::Choose(index), now);
+        }
+        if switched {
+            match target {
+                Some(slot) if !self.late.contains_key(&slot) => self.ask(slot, What::Switch, now),
+                _ => self.off = !self.off,
+            }
         }
         queue.pop_front()
     }
@@ -297,12 +330,19 @@ impl Typing {
         if self.shown.is_none() && said.composing { (self.shown, self.shown_text) = (Some(slot), String::new()); }
         let at = (slot, said.window);
         asked.codepage = said.codepage;
-        if let What::Key(key @ Input::Key { scancode, .. }, _) = &asked.what
-            && is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) {
-            self.switch(at, said.takes == Some(InputType::Raw), queue);
-            hold(&mut self.taken, *scancode);
-            return;
+        let raw = said.takes == Some(InputType::Raw);
+        match &asked.what {
+            What::Key(key @ Input::Key { scancode, .. }, _) if is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) => {
+                self.switch(at, raw, queue);
+                hold(&mut self.taken, *scancode);
+                return;
+            }
+            // The indicator is no window's, so it switches whatever has the
+            // focus.
+            What::Switch => return self.switch(at, raw, queue),
+            _ => {}
         }
+        self.plain = raw && !self.by_hand.contains(&at);
         let on = match said.takes {
             Some(InputType::Text) => !self.off,
             Some(InputType::Raw) => self.by_hand.contains(&at),
@@ -322,6 +362,7 @@ impl Typing {
                 }
                 return;
             }
+            What::Switch => return,
         };
         let clear = self.shown.is_some() && (self.field.is_none() || self.field != Some((slot, said.window)));
         let Some(key) = key else {
@@ -350,6 +391,7 @@ impl Typing {
             self.took.push_back(now.saturating_duration_since(asked.began));
         }
         let slot = asked.slot;
+        if !answer.mode.is_empty() { self.mode.clone_from(&answer.mode); }
         // They belong to what is composed.
         self.offer = (!answer.composition.text.is_empty() && !answer.candidates.is_empty()).then_some(Offer {
             slot, number: seq, candidates: answer.candidates, selected: answer.selected.into(), codepage: asked.codepage });
@@ -382,6 +424,7 @@ impl Typing {
         // A new engine knows of no field, one that is gone needs no word.
         self.field = None;
         self.offer = None;
+        self.mode.clear();
         match self.asked.take() {
             // The field's answer is for whichever engine is there then.
             Some(a) if ready && matches!(a.stage, Stage::Field(_)) => {
@@ -404,6 +447,7 @@ impl Typing {
             Stage::Engine(_) => self.silent = true,
         }
         self.leave_field();
+        if matches!(asked.what, What::Switch) { self.off = !self.off; }
         self.pass(asked, true, queue);
     }
 
@@ -425,6 +469,7 @@ impl Typing {
             if self.by_hand.len() >= MAX_BY_HAND { self.by_hand.clear(); }
             self.by_hand.insert(at);
         }
+        self.plain = raw && !self.by_hand.contains(&at);
         let text = std::mem::take(&mut self.shown_text);
         if self.shown == Some(at.0) && !text.is_empty() {
             self.shown = None;
@@ -442,7 +487,7 @@ impl Typing {
 
     /// The inputs of a key as it was typed.
     fn as_typed(&mut self, asked: Asked) -> impl Iterator<Item = (Input, Option<u32>)> + use<> {
-        let (key, text) = match asked.what { What::Key(key, text) => (Some(key), text), What::Choose(_) => (None, None) };
+        let (key, text) = match asked.what { What::Key(key, text) => (Some(key), text), What::Choose(_) | What::Switch => (None, None) };
         if let Some(Input::Key { scancode, .. }) = key { hold(&mut self.passed, scancode); }
         key.map(|k| (k, None)).into_iter().chain(text.map(|t| (Input::Text(t), None)))
     }
@@ -752,7 +797,7 @@ mod tests {
     fn on_list(d: &mut Desk, held: bool, inputs: &[Input]) -> Vec<bool> {
         inputs.iter().map(|i| {
             d.q.push_back(i.clone());
-            let took = d.t.on_list(&mut d.q, held, d.now).is_some();
+            let took = d.t.on_overlay(&mut d.q, d.target, held, d.now).is_some();
             d.q.clear();
             took
         }).collect()
@@ -782,6 +827,56 @@ mod tests {
         assert!(!d.t.waits(), "nothing chosen");
         assert_eq!(on_list(&mut d, false, &[motion(120), motion(300), button(true, 1, 300, 125), button(false, 1, 300, 125)]), [true, false, false, false]);
         assert_eq!(on_list(&mut d, true, &[motion(120), button(false, 1, 120, 125)]), [false, false], "a drag that began elsewhere");
+    }
+
+    /// The indicator shows the engine's mode, and a click on it switches the
+    /// engine as Ctrl+Space does, whatever the program takes or if it hangs.
+    #[test]
+    fn a_click_on_the_indicator_switches_the_engine() {
+        let mut d = Desk::new();
+        assert_eq!(d.t.mode(), Some(UNNAMED));
+        d.type_in(press('k'));
+        d.field(takes(Some(InputType::Text)));
+        d.answer(Answer { mode: "あ".into(), ..composes("k") });
+        assert_eq!(d.t.mode(), Some("あ"));
+        d.t.indicated(Some(Rect::at(500, 0, 20, 20)));
+        d.took();
+        let click = |d: &mut Desk| {
+            d.type_in([]);
+            assert_eq!(on_list(d, false, &[button(true, 1, 505, 5)]), [true]);
+        };
+        let release = |d: &mut Desk| assert_eq!(on_list(d, false, &[button(false, 1, 505, 5)]), [true]);
+        click(&mut d);
+        d.field(takes(Some(InputType::Text)));
+        assert_eq!(d.took(), [Input::Text("k".into())], "what was composed is typed");
+        assert_eq!(d.t.mode(), Some(OFF));
+        release(&mut d);
+        click(&mut d);
+        d.field(takes(None));
+        assert_eq!(d.t.mode(), Some("あ"), "with the focus in a list box");
+        release(&mut d);
+        click(&mut d);
+        d.now += FIELD_LIMIT;
+        d.t.tick(&mut d.q, d.now);
+        assert_eq!(d.t.mode(), Some(OFF), "the program is busy");
+        release(&mut d);
+        d.target = None;
+        click(&mut d);
+        assert!(!d.t.waits() && d.t.mode() == Some("あ"), "no program at all");
+        d.t.set_engine(false, &mut d.q);
+        assert_eq!(d.t.mode(), None);
+    }
+
+    /// A window that reads single keys shows the engine as off until it is
+    /// switched on there; another active window forgets that.
+    #[test]
+    fn the_indicator_follows_a_window_of_single_keys() {
+        let mut d = Desk::new();
+        d.type_in(press('k'));
+        d.field(takes(Some(InputType::Raw)));
+        assert_eq!(d.t.mode(), Some(OFF));
+        d.t.moved();
+        assert_eq!(d.t.mode(), Some(UNNAMED));
     }
 
     /// A choice made as the program gives the composition up is none.

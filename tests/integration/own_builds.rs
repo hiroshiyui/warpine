@@ -6199,6 +6199,58 @@ fn gui_pm_ime_test_lists_the_candidates() {
     }
 }
 
+/// The mode indicator (ADR-0215 stage 2) is in the place the Workplace
+/// Shell's Task Bar keeps for it beside the clock: it shows the engine's
+/// mode, and a click on it switches the engine off and on, the program typed
+/// into staying active.
+#[test]
+fn gui_the_task_bar_shows_the_input_methods_mode() {
+    const PM: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    if !sample_exists(PM) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let script = dir.path().join("session.script");
+    let dump = |i: usize| home.join(format!("mode{i}.ppm"));
+    // Composing (あ); the click types the letters and switches it off; the
+    // next passes them on; the second click switches it on again.
+    std::fs::write(&script, format!("4600 click 140 316\n5000 text ka\n5400 dump {}\n5500 click 942 14\n5900 dump {}\n6000 text ka\n6400 click 942 14\n6700 text ka\n\
+        7000 key space\n7200 key enter\n7600 dump {}\n7700 key alt+f4\n8500 quit\n", dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
+    let start = |program: &Path, args: &[&str], script: Option<&Path>| {
+        let mut c = on_the_shells_drive(&home, program, args, script);
+        c.env("WARPINE_INPUT_ENGINE", &engine).env("WARPINE_CODEPAGE", "1208");
+        c
+    };
+    let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).stdout(Stdio::null()).spawn().expect("start the shell");
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut program = start(Path::new(&sample_path(PM)), &[], None).spawn().expect("start the program");
+    let out = read_while_it_runs(program.stdout.take());
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while program.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made.
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = (shell.wait(), program.wait());
+    let out = out.join().unwrap();
+    let shots: Vec<_> = (0..3).map(|i| parse_ppm(&std::fs::read(dump(i)).unwrap_or_else(|e| panic!("no dump {i}: {e}\n{out}")))).collect();
+    if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+        for i in 0..3 { let _ = std::fs::copy(dump(i), Path::new(&keep).join(format!("task_bar_mode{i}.ppm"))); }
+    }
+    end_session(&home);
+    assert_eq!(holds(&out, "entry"), "kakaか", "{out}");
+    // Its place on the bar (GAP, CLOCK_CX and MODE_CX of taskbar.c).
+    let ink = |i: usize| {
+        let (w, _, rgb) = &shots[i];
+        (930..954).flat_map(|x| (4..24).map(move |y| (x, y))).filter(|(x, y)| rgb[(y * w + x) * 3] < 0x60).collect::<Vec<_>>()
+    };
+    let (composing, off, on) = (ink(0), ink(1), ink(2));
+    let rows = |ink: &[(usize, usize)]| ink.iter().map(|p| p.1).collect::<std::collections::BTreeSet<_>>().len();
+    assert!(rows(&composing) >= 8, "あ: {composing:?}");
+    assert!((1..=3).contains(&rows(&off)), "a dash: {off:?}");
+    assert!(rows(&on) >= 8 && on != composing, "A: {on:?}");
+}
+
 /// Ctrl+Space switches the engine off and on (ADR-0215 stage 2): what was
 /// being composed is typed, and the key itself reaches no text field.
 #[test]
