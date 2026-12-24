@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use sdl3::keyboard::Scancode;
 
 use crate::desktop::proto::{Input, InputType};
+use crate::gui::damage::Rect;
 use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request};
 
 /// How long a program has to say what its focused window takes: one that is
@@ -38,6 +39,8 @@ pub const WAIT_LIMIT: Duration = ANSWER_LIMIT;
 const MAX_HELD: usize = 64;
 /// The most windows that read single keys with the engine switched on.
 const MAX_BY_HAND: usize = 64;
+/// SDL's number of the left mouse button.
+const LEFT_BUTTON: u8 = 1;
 /// How many keys' times are kept.
 const MAX_TIMES: usize = 256;
 
@@ -59,6 +62,27 @@ pub struct FieldAnswer {
     pub takes: Option<InputType>,
     /// It still shows the composition.
     pub composing: bool,
+    /// The code page it gets text in.
+    pub codepage: u32,
+}
+
+/// The candidates an engine offers for what program `slot` composes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub slot: u32,
+    /// Another for each answer.
+    pub number: u32,
+    pub candidates: Vec<String>,
+    pub selected: usize,
+    pub codepage: u32,
+}
+
+/// Where the list of them is on the desktop: all of it, and the rows that
+/// can be chosen, each with its candidate's index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub area: Rect,
+    pub rows: Vec<(Rect, u16)>,
 }
 
 /// What the input at the head of the queue does.
@@ -78,12 +102,21 @@ enum Stage {
     Engine(u32),
 }
 
-/// The key asked about, with the text it types.
+/// What the engine is to be asked.
+#[derive(Debug)]
+enum What {
+    /// A key, with the text it types.
+    Key(Input, Option<String>),
+    /// The candidate the user pointed at.
+    Choose(u16),
+}
+
 #[derive(Debug)]
 struct Asked {
     slot: u32,
-    key: Input,
-    text: Option<String>,
+    what: What,
+    /// The program's (`FieldAnswer`), once it is known.
+    codepage: u32,
     stage: Stage,
     /// When this stage began, and when the first did.
     since: Instant,
@@ -107,6 +140,11 @@ pub struct Typing {
     /// The program that shows a composition, and its text.
     shown: Option<u32>,
     shown_text: String,
+    /// The candidates for it, where they are listed, and the mouse button
+    /// that went down on the list, whose release is no program's.
+    offer: Option<Offer>,
+    place: Option<Place>,
+    pressed: Option<u8>,
     /// The user switched the engine off for text windows, and on for these
     /// that read single keys: program, window.
     off: bool,
@@ -129,6 +167,12 @@ pub struct Typing {
 
 impl Typing {
     pub fn engine(&self) -> bool { self.engine }
+
+    /// The candidates to list.
+    pub fn offer(&self) -> Option<&Offer> { self.offer.as_ref() }
+
+    /// They are listed at `place`, or nowhere.
+    pub fn placed(&mut self, place: Option<Place>) { self.place = place; }
 
     /// Whether a key waits for its answer.
     pub fn waits(&self) -> bool { self.asked.is_some() }
@@ -154,6 +198,40 @@ impl Typing {
     /// No input is queued.
     pub fn idle(&mut self) {
         if self.asked.is_none() { (self.waiting, self.hurried) = (None, false); }
+    }
+
+    /// Take the pointer's input at the head of `queue` if it is on the list
+    /// of candidates, which lies over every window; not while a button
+    /// pressed elsewhere is `held`. The left button chooses.
+    pub fn on_list(&mut self, queue: &mut VecDeque<Input>, held: bool, now: Instant) -> Option<Input> {
+        if self.asked.is_some() || !self.judged.is_empty() { return None; }
+        let place = self.place.as_ref().filter(|_| self.offer.is_some() && !held);
+        let on = |x: i32, y: i32| place.is_some_and(|p| p.area.contains(&Rect::at(x, y, 1, 1)));
+        let mut chosen = None;
+        match *queue.front()? {
+            Input::Button { down: false, button, .. } if self.pressed == Some(button) => self.pressed = None,
+            Input::Button { down: true, button, x, y, .. } if on(x, y) => {
+                self.pressed = Some(button);
+                if button == LEFT_BUTTON {
+                    chosen = place.and_then(|p| p.rows.iter().find(|(r, _)| r.contains(&Rect::at(x, y, 1, 1)))).map(|&(_, i)| i);
+                }
+            }
+            Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if on(x, y) => {}
+            _ => return None,
+        }
+        if let (Some(index), Some(slot)) = (chosen, self.offer.as_ref().map(|o| o.slot))
+            && self.engine && !self.silent && !self.hurried && !self.late.contains_key(&slot) {
+            self.ask(slot, What::Choose(index), now);
+        }
+        queue.pop_front()
+    }
+
+    /// Ask the program first.
+    fn ask(&mut self, slot: u32, what: What, now: Instant) {
+        self.waiting.get_or_insert(now);
+        let id = self.number();
+        self.asks.push(Ask::Field { slot, id });
+        self.asked = Some(Asked { slot, what, codepage: 0, stage: Stage::Field(id), since: now, began: now });
     }
 
     /// The input at the head of `queue`, which `target` gets.
@@ -184,15 +262,12 @@ impl Typing {
                     hold(&mut self.passed, *scancode);
                     return Head::Goes;
                 };
-                self.waiting.get_or_insert(now);
-                let id = self.number();
-                self.asks.push(Ask::Field { slot, id });
                 let Some(key) = queue.pop_front() else { return Head::Waits };
                 let text = match queue.front() {
                     Some(Input::Text(_)) => queue.pop_front().and_then(|i| if let Input::Text(t) = i { Some(t) } else { None }),
                     _ => None,
                 };
-                self.asked = Some(Asked { slot, key, text, stage: Stage::Field(id), since: now, began: now });
+                self.ask(slot, What::Key(key, text), now);
                 Head::Waits
             }
             // Text of no key, such as the host's input method's: the program
@@ -221,9 +296,11 @@ impl Typing {
         // One forgotten here that is there still is to go.
         if self.shown.is_none() && said.composing { (self.shown, self.shown_text) = (Some(slot), String::new()); }
         let at = (slot, said.window);
-        if is_switch(&asked.key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) {
+        asked.codepage = said.codepage;
+        if let What::Key(key @ Input::Key { scancode, .. }, _) = &asked.what
+            && is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) {
             self.switch(at, said.takes == Some(InputType::Raw), queue);
-            if let Input::Key { scancode, .. } = asked.key { hold(&mut self.taken, scancode); }
+            hold(&mut self.taken, *scancode);
             return;
         }
         let on = match said.takes {
@@ -232,8 +309,20 @@ impl Typing {
             // The service is told of these as none, and no key.
             Some(InputType::Password | InputType::Digits) | None => false,
         };
-        let key = if on { question(&asked.key, asked.text.as_deref()) } else { None };
         if !on { self.leave_field(); }
+        let key = match &asked.what {
+            What::Key(key, text) => if on { question(key, text.as_deref()) } else { None },
+            What::Choose(index) => {
+                // Only for the composition it was offered for.
+                if self.field == Some(at) && self.shown == Some(slot) {
+                    let seq = self.number();
+                    self.asks.push(Ask::Service(Request::Choose { seq, index: *index }));
+                    (asked.stage, asked.since) = (Stage::Engine(seq), now);
+                    self.asked = Some(asked);
+                }
+                return;
+            }
+        };
         let clear = self.shown.is_some() && (self.field.is_none() || self.field != Some((slot, said.window)));
         let Some(key) = key else {
             self.pass(asked, clear, queue);
@@ -256,9 +345,14 @@ impl Typing {
         // It is there again; what it composes was given up here.
         if std::mem::take(&mut self.silent) { self.leave_field(); }
         let Some(asked) = self.asked.take_if(|a| a.stage == Stage::Engine(seq)) else { return };
-        if self.took.len() == MAX_TIMES { self.took.pop_front(); }
-        self.took.push_back(now.saturating_duration_since(asked.began));
+        if matches!(asked.what, What::Key(..)) {
+            if self.took.len() == MAX_TIMES { self.took.pop_front(); }
+            self.took.push_back(now.saturating_duration_since(asked.began));
+        }
         let slot = asked.slot;
+        // They belong to what is composed.
+        self.offer = (!answer.composition.text.is_empty() && !answer.candidates.is_empty()).then_some(Offer {
+            slot, number: seq, candidates: answer.candidates, selected: answer.selected.into(), codepage: asked.codepage });
         let mut out = Vec::new();
         // A text committed ends the program's composition by itself.
         if !answer.commit.is_empty() {
@@ -266,9 +360,9 @@ impl Typing {
             self.shown = None;
         }
         if answer.taken {
-            if let Input::Key { scancode, .. } = asked.key { hold(&mut self.taken, scancode); }
+            if let What::Key(Input::Key { scancode, .. }, _) = asked.what { hold(&mut self.taken, scancode); }
         } else {
-            if asked.text.is_some() { self.shown = None; }
+            if matches!(asked.what, What::Key(_, Some(_))) { self.shown = None; }
             out.extend(self.as_typed(asked));
         }
         if !answer.composition.text.is_empty() {
@@ -287,6 +381,7 @@ impl Typing {
         self.silent = false;
         // A new engine knows of no field, one that is gone needs no word.
         self.field = None;
+        self.offer = None;
         match self.asked.take() {
             // The field's answer is for whichever engine is there then.
             Some(a) if ready && matches!(a.stage, Stage::Field(_)) => {
@@ -347,12 +442,14 @@ impl Typing {
 
     /// The inputs of a key as it was typed.
     fn as_typed(&mut self, asked: Asked) -> impl Iterator<Item = (Input, Option<u32>)> + use<> {
-        if let Input::Key { scancode, .. } = asked.key { hold(&mut self.passed, scancode); }
-        std::iter::once((asked.key, None)).chain(asked.text.map(|t| (Input::Text(t), None)))
+        let (key, text) = match asked.what { What::Key(key, text) => (Some(key), text), What::Choose(_) => (None, None) };
+        if let Some(Input::Key { scancode, .. }) = key { hold(&mut self.passed, scancode); }
+        key.map(|k| (k, None)).into_iter().chain(text.map(|t| (Input::Text(t), None)))
     }
 
     /// Tell the engine that no text field has the focus, if it knows one.
     fn leave_field(&mut self) {
+        self.offer = None;
         if self.field.take().is_none() { return; }
         let seq = self.number();
         self.asks.push(Ask::Service(Request::Focus { seq, field: None }));
@@ -466,7 +563,7 @@ mod tests {
         [true, false].map(|down| Input::Key { down, scancode: scancode as i32, keycode: keycode as u32, mods: 0, repeat: false })
     }
     /// `composing` only while the program shows something (`Desk::field`).
-    fn takes(takes: Option<InputType>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, takes, composing: true } }
+    fn takes(takes: Option<InputType>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, takes, composing: true, codepage: 1208 } }
     fn composes(text: &str) -> Answer {
         Answer { taken: true, composition: Composition { text: text.into(), cursor: text.chars().count() as u16, segments: Vec::new() }, ..Default::default() }
     }
@@ -634,6 +731,74 @@ mod tests {
         d.took();
         d.type_in(press('k'));
         assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
+    }
+
+    /// A desktop whose engine offers three candidates, listed at (100, 100),
+    /// the second of which cannot be chosen.
+    fn offering() -> Desk {
+        let mut d = Desk::new();
+        d.type_in(press('k'));
+        d.field(takes(Some(InputType::Text)));
+        d.answer(Answer { candidates: ["a", "b", "c"].map(String::from).into(), selected: 1, ..composes("k") });
+        let o = d.t.offer().expect("they are listed");
+        assert_eq!((o.slot, o.selected, o.codepage, o.candidates.len()), (PROGRAM, 1, 1208, 3));
+        let row = |i: i32| (Rect::at(100, 100 + 10 * i, 50, 10), i as u16);
+        d.t.placed(Some(Place { area: Rect::at(99, 99, 52, 32), rows: vec![row(0), row(2)] }));
+        d.took();
+        d
+    }
+    fn button(down: bool, button: u8, x: i32, y: i32) -> Input { Input::Button { down, button, clicks: 1, x, y } }
+    /// What the list takes of `inputs`, one at a time.
+    fn on_list(d: &mut Desk, held: bool, inputs: &[Input]) -> Vec<bool> {
+        inputs.iter().map(|i| {
+            d.q.push_back(i.clone());
+            let took = d.t.on_list(&mut d.q, held, d.now).is_some();
+            d.q.clear();
+            took
+        }).collect()
+    }
+
+    #[test]
+    fn a_click_on_a_candidate_chooses_it() {
+        let mut d = offering();
+        assert_eq!(on_list(&mut d, false, &[button(true, 1, 120, 125)]), [true]);
+        assert!(d.t.waits());
+        assert_eq!(on_list(&mut d, false, &[button(false, 1, 120, 125)]), [false], "it waits behind the choice");
+        let asked = d.field(takes(Some(InputType::Text)));
+        assert!(matches!(asked[..], [Request::Choose { index: 2, .. }]), "{asked:?}");
+        d.answer(Answer { taken: true, commit: "c".into(), ..Default::default() });
+        assert_eq!(d.took(), [Input::Text("c".into())], "no click, no key");
+        assert_eq!(d.t.offer(), None);
+        assert_eq!(on_list(&mut d, false, &[button(false, 1, 300, 300)]), [true], "the release is the list's");
+        assert!(d.t.tally().is_some_and(|(n, ..)| n == 1), "a click is no key");
+    }
+
+    #[test]
+    fn the_list_takes_the_pointer_over_it_only() {
+        let mut d = offering();
+        let motion = |x| Input::Motion { x, y: 125, dx: 0, dy: 0, buttons: 0 };
+        let greyed = [button(true, 1, 120, 115), button(false, 1, 120, 115), button(true, 3, 120, 105), button(false, 3, 120, 105)];
+        assert_eq!(on_list(&mut d, false, &greyed), [true; 4]);
+        assert!(!d.t.waits(), "nothing chosen");
+        assert_eq!(on_list(&mut d, false, &[motion(120), motion(300), button(true, 1, 300, 125), button(false, 1, 300, 125)]), [true, false, false, false]);
+        assert_eq!(on_list(&mut d, true, &[motion(120), button(false, 1, 120, 125)]), [false, false], "a drag that began elsewhere");
+    }
+
+    /// A choice made as the program gives the composition up is none.
+    #[test]
+    fn a_choice_for_what_is_gone_is_dropped() {
+        let mut d = offering();
+        on_list(&mut d, false, &[button(true, 1, 120, 105)]);
+        let asked = d.field(FieldAnswer { composing: false, ..takes(Some(InputType::Text)) });
+        assert!(matches!(asked[..], [Request::Focus { field: None, .. }]), "{asked:?}");
+        assert!(!d.t.waits() && d.t.offer().is_none());
+        let mut d = offering();
+        on_list(&mut d, false, &[button(true, 1, 120, 105)]);
+        d.now += FIELD_LIMIT;
+        d.t.tick(&mut d.q, d.now);
+        d.run();
+        assert_eq!(d.took(), [nothing()], "a busy program: no key comes of it");
+        assert!(d.t.offer().is_none());
     }
 
     #[test]

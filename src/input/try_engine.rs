@@ -41,6 +41,7 @@ enum Step {
     Engine,
     Focus(Option<Field>),
     Key(Key),
+    Choose(u16),
     Text(String),
 }
 
@@ -54,6 +55,7 @@ fn step(line: &str) -> Option<Step> {
         ("focus", "password") => Step::Focus(Some(Field::Password)),
         ("focus", "none") => Step::Focus(None),
         ("key", name) => Step::Key(key(name)?),
+        ("choose", n) => Step::Choose(n.parse().ok()?),
         ("text", text) if !text.is_empty() => Step::Text(text.into()),
         _ => return None,
     })
@@ -184,6 +186,7 @@ impl<W: Write> Bench<W> {
                 }
                 Step::Focus(field) => self.ask(line.trim(), |seq| Request::Focus { seq, field })?,
                 Step::Key(key) => self.ask(line.trim(), |seq| Request::Key { seq, key })?,
+                Step::Choose(index) => self.ask(line.trim(), |seq| Request::Choose { seq, index })?,
                 Step::Text(text) => for c in text.chars() {
                     let key = Key { flags: KC_CHAR as u16, ch: c.into(), ..Key::default() };
                     self.ask(&format!("key {c}"), |seq| Request::Key { seq, key })?;
@@ -247,12 +250,13 @@ mod tests {
     fn steps_are_read() {
         assert_eq!(step(" # a remark"), Some(Step::Nothing));
         assert_eq!(step("focus password"), Some(Step::Focus(Some(Field::Password))));
+        assert_eq!(step("choose 2"), Some(Step::Choose(2)));
         assert_eq!(step("text a b"), Some(Step::Text("a b".into())));
         let flags = |f: u32| f as u16;
         assert_eq!(key("a"), Some(Key { flags: flags(KC_CHAR), vk: 0, scan: 0, ch: 97 }));
         assert_eq!(key("shift+ctrl+f4"), Some(Key { flags: flags(KC_SHIFT | KC_CTRL | KC_VIRTUALKEY), vk: VK_F4 as u16, scan: 0, ch: 0 }));
         assert_eq!(key("enter").map(|k| k.ch), Some(13));
-        for bad in ["key", "key ab", "key ctrl+", "focus", "type a", "engine now", "text"] { assert_eq!(step(bad), None, "{bad}"); }
+        for bad in ["key", "key ab", "key ctrl+", "focus", "type a", "engine now", "text", "choose", "choose -1"] { assert_eq!(step(bad), None, "{bad}"); }
     }
 
     #[test]

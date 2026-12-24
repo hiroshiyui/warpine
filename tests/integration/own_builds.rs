@@ -6175,6 +6175,30 @@ fn gui_pm_ime_test_types_through_the_input_service() {
     assert!(record.starts_with("password\n"), "the host's input method keeps out of the way: {record}");
 }
 
+/// The candidates of the test engine (ADR-0215 stage 2): listed at the caret
+/// in pages of nine (golden pictures), taken by a digit and by a click, which
+/// the field under the list does not get; gone with the composition when a
+/// click elsewhere gives it up.
+#[test]
+fn gui_pm_ime_test_lists_the_candidates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let dump = |n: &str| dir.path().join(format!("{n}.ppm"));
+    let spaces: String = (0..10).map(|i| format!("{} key space\n", 1600 + 50 * i)).collect();
+    // The third row, 木, over the password field; then 器 is the third of
+    // the second page.
+    let script = format!("1000 click 140 316\n1300 text ki\n{spaces}2500 dump {}\n2600 text 3\n2900 text ki\n3200 key space\n3600 dump {}\n3700 click 90 365\n\
+        4300 text ki\n4600 key space\n5000 click 140 463\n5400 dump {}\n5500 key alt+f4\n30000 quit\n",
+        dump("page2").display(), dump("page1").display(), dump("gone").display());
+    let out = type_with_the_engine(dir.path(), &engine, &script, || {});
+    assert_eq!(["entry", "password", "mle"].map(|f| holds(&out, f)), ["器木", "", ""], "{out}");
+    for n in ["page1", "page2", "gone"] {
+        let (w, h, rgb) = parse_ppm(&std::fs::read(dump(n)).unwrap());
+        assert_matches_golden(&format!("pm_ime_test_{n}"), w, h, &rgb, true);
+    }
+}
+
 /// Ctrl+Space switches the engine off and on (ADR-0215 stage 2): what was
 /// being composed is typed, and the key itself reaches no text field.
 #[test]

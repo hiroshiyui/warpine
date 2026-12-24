@@ -62,6 +62,7 @@
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
 mod effects;
+mod candidates;
 mod typing;
 pub(crate) use typing::FIELD_LIMIT;
 
@@ -518,6 +519,7 @@ struct Server {
     text_kind: crate::desktop::proto::TextKind,
     /// Keys through the input service, and the link to it (ADR-0215).
     typing: typing::Typing,
+    candidates: candidates::Candidates,
     input_service: Option<Arc<crate::input::client::Link>>,
     /// Until when a script waits for the first engine.
     engine_due: Option<Instant>,
@@ -722,7 +724,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing: Default::default(), candidates: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -1018,6 +1020,7 @@ impl Server {
     /// Hand out queued input, in order, as far as ADR-0160's rule lets it
     /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
+        self.list_candidates();
         while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight, &mut self.typing) {
             let pointer_input = matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. });
             let Some(slot) = target else {
@@ -1044,6 +1047,19 @@ impl Server {
         // holding one: it loses its capture and its overlay.
         let fx = self.model.revoke_confined();
         if fx.capture_lost || !fx.damage.is_empty() { self.apply(fx); }
+    }
+
+    /// List what the engine offers, beside the cursor of the program that
+    /// composes, while it is the one typed into (ADR-0215).
+    fn list_candidates(&mut self) {
+        let typed_into = self.model.system_modal().or_else(|| self.model.key_target());
+        let offer = self.typing.offer().filter(|o| typed_into == Some(o.slot));
+        let (w, h) = self.comp.size();
+        let colors = super::popup_menu::MenuColors::of(&self.sys_colors);
+        if let Some((damage, place)) = self.candidates.show(offer, &colors, (w as i32, h as i32)) {
+            self.damage.extend(damage);
+            self.typing.placed(place);
+        }
     }
 
     /// Send what a key's questions need (ADR-0215).
@@ -1286,8 +1302,8 @@ impl Server {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
                 if self.is_active(slot) { self.follow_text_kind(); }
             }
-            ClientMsg::Field { id, window, takes, composing } => {
-                self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing }, &mut self.queue, Instant::now());
+            ClientMsg::Field { id, window, takes, composing, codepage } => {
+                self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing, codepage }, &mut self.queue, Instant::now());
             }
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
@@ -1298,6 +1314,7 @@ impl Server {
                     return Err("a system colour index out of range".into());
                 }
                 if options & LCOL_RESET != 0 { self.sys_colors.reset(); }
+                self.damage.extend(self.candidates.redraw());
                 for (clr, rgb) in pairs {
                     self.sys_colors.set(clr, rgb);
                 }
@@ -1348,7 +1365,8 @@ impl Server {
                     self.mouse.warp_mouse_in_window(self.comp.window(), x as f32 * k, y as f32 * k);
                 }
             }
-            ClientMsg::TextArea { area, cursor } => {
+            ClientMsg::TextArea { area, cursor, composing } => {
+                self.candidates.cursor(slot, area, composing);
                 // The window's points (ADR-0159 addendum).
                 let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
                 let px = |v: i32| (v as f32 * k).round() as i32;
@@ -1628,6 +1646,7 @@ impl Server {
         self.refuse(refused);
         self.in_flight.gone(slot);
         self.typing.gone(slot, &mut self.queue);
+        self.candidates.gone(slot);
         if let Some(Dump { flush: Some((_, waiting)), .. }) = self.dump.as_mut() {
             waiting.remove(&slot);
         }
@@ -1727,7 +1746,8 @@ impl Server {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
             Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame, pose: None, opacity: super::effects::OPAQUE })
         }).collect();
-        let items = match &self.effects { Some(e) => e.place(items), None => items };
+        let mut items = match &self.effects { Some(e) => e.place(items), None => items };
+        items.extend(self.candidates.placed());
         let started = Instant::now();
         self.comp.compose(&items, &damage, full);
         let now = Instant::now();
@@ -1975,6 +1995,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     }
     if queue.is_empty() { typing.idle(); }
     if typing.waits() { return None; }
+    if let Some(input) = typing.on_list(queue, model.held_by().is_some(), Instant::now()) { return Some((input, None)); }
     let target = match (queue.front()?, modal) {
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
          | Input::Button { x, y, .. }, Some(m)) => model.modal_pointer_target(m, *x, *y),

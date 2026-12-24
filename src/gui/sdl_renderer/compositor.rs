@@ -818,6 +818,9 @@ pub(crate) struct Placed<'a> {
 /// The slot in the `PixmapKey` of a closed window fading out: no client's
 /// (`MAX_HANDLE_SLOTS`), its pixmap being none of a client's any more.
 pub(crate) const CLOSED_SLOT: u32 = u32::MAX;
+/// And of what the server itself shows over the windows (ADR-0215), a new
+/// pixmap for each picture.
+pub(crate) const OVERLAY_SLOT: u32 = CLOSED_SLOT - 1;
 
 impl Placed<'_> {
     /// Whether what is behind it shows through.
@@ -1997,8 +2000,9 @@ impl TextureCompositor {
         self.drawn = drawn;
         self.draw();
         present(&mut self.canvas);
-        // A closed window's texture goes with its effect: no client drops it.
-        self.textures.retain(|k, t| k.0 != CLOSED_SLOT || t.drawn == self.frame);
+        // A closed window's texture goes with its effect, and the server's
+        // own with its picture: no client drops them.
+        self.textures.retain(|k, t| k.0 < OVERLAY_SLOT || t.drawn == self.frame);
         let sizes: Vec<(PixmapKey, u64, u64)> = self.textures.iter()
             .map(|(k, t)| (*k, u64::from(t.size.0) * u64::from(t.size.1) * 4, t.drawn)).collect();
         for k in over_budget(&sizes, self.frame, texture_budget(self.width, self.height)) {

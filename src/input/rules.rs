@@ -54,6 +54,7 @@ struct Asked {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum What {
+    /// A key, or a candidate pointed at.
     Key,
     /// The desktop's change of the focus.
     Focus,
@@ -166,12 +167,12 @@ impl Core {
                         self.answer(Answer::default(), out);
                     }
                 }
-                Request::Key { seq, key } => {
-                    self.theirs = seq;
+                Request::Key { .. } | Request::Choose { .. } => {
+                    self.theirs = request.seq();
                     if ready && self.field == Some(Field::Text) {
                         self.seq = self.seq.wrapping_add(1);
                         self.asked = Some(Asked { seq: self.seq, until, what: What::Key });
-                        out.push(Do::Engine(Request::Key { seq: self.seq, key }));
+                        out.push(Do::Engine(request.numbered(self.seq)));
                     } else {
                         self.answer(Answer::default(), out);
                     }
@@ -204,9 +205,9 @@ impl Core {
         if let Some(asked) = self.asked.take() && asked.what != What::Catchup { self.answer(Answer::default(), out); }
         // Without an engine nothing is asked, so all of it goes.
         while let Some((_, request)) = self.waiting.pop_front() {
-            let (Request::Focus { seq, .. } | Request::Key { seq, .. }) = request else { continue };
+            if matches!(request, Request::Hello { .. }) { continue; }
             if let Request::Focus { field, .. } = request { self.field = field; }
-            self.theirs = seq;
+            self.theirs = request.seq();
             self.answer(Answer::default(), out);
         }
     }
@@ -269,6 +270,22 @@ mod tests {
         c.engine_started(now);
         assert_eq!(c.answered(hello(), now), [Do::Desktop(ServiceMsg::Engine { ready: true })]);
         assert_eq!(c.request(key(16), now), [passed(16)]);
+    }
+
+    /// A candidate pointed at waits its turn as a key does.
+    #[test]
+    fn a_choice_keeps_its_place_among_the_keys() {
+        let now = Instant::now();
+        let mut c = typing(now);
+        c.request(key(11), now);
+        assert_eq!(c.request(Request::Choose { seq: 12, index: 5 }, now), []);
+        let out = c.answered(EngineMsg::Answer { seq: 2, answer: Answer::default() }, now);
+        assert_eq!(out, [passed(11), Do::Engine(Request::Choose { seq: 3, index: 5 })]);
+        assert_eq!(c.answered(EngineMsg::Answer { seq: 3, answer: Answer::default() }, now), [passed(12)]);
+        // With no text field there is nothing to choose.
+        c.request(focus(13, None), now);
+        c.answered(EngineMsg::Answer { seq: 4, answer: Answer::default() }, now);
+        assert_eq!(c.request(Request::Choose { seq: 14, index: 0 }, now), [passed(14)]);
     }
 
     #[test]

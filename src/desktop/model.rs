@@ -149,7 +149,7 @@ pub fn item_extent(it: &Item) -> Vec<Area> {
 
 /// What a change of item `it` damages: its extent and, when it casts one,
 /// its shadow (ADR-0195). Not for hit tests: the shadow is no part of it.
-fn item_damage(it: &Item) -> Vec<Area> {
+pub fn item_damage(it: &Item) -> Vec<Area> {
     let parts = item_extent(it);
     match it.shadow {
         SHADOW_WHOLE | SHADOW_MENU => parts.iter().copied().reduce(|a, b| {

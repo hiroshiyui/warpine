@@ -19,7 +19,7 @@
 //! names no other module of Warpine, for that target's sake.
 
 /// The version of these messages.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The largest message, its length not counted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// The longest composition, in characters (as `gui::preedit`'s).
@@ -67,6 +67,9 @@ pub enum Request {
     /// is over.
     Focus { seq: u32, field: Option<Field> },
     Key { seq: u32, key: Key },
+    /// The user pointed at a candidate of the last answer. What that does
+    /// is the engine's choice, as with a key.
+    Choose { seq: u32, index: u16 },
 }
 
 /// How a part of a composition is shown.
@@ -169,8 +172,27 @@ const ENGINE: u8 = 5;
 const LAUNCH_DESKTOP: u8 = 6;
 const LAUNCH_ENGINE: u8 = 7;
 const LAUNCH_ENGINE_LOST: u8 = 8;
+const CHOOSE: u8 = 9;
 
 impl Request {
+    /// Its number; 0 for the greeting, which has none.
+    pub fn seq(&self) -> u32 {
+        match *self {
+            Request::Hello { .. } => 0,
+            Request::Focus { seq, .. } | Request::Key { seq, .. } | Request::Choose { seq, .. } => seq,
+        }
+    }
+
+    /// The same with the number `seq`.
+    pub fn numbered(self, seq: u32) -> Request {
+        match self {
+            Request::Hello { .. } => self,
+            Request::Focus { field, .. } => Request::Focus { seq, field },
+            Request::Key { key, .. } => Request::Key { seq, key },
+            Request::Choose { index, .. } => Request::Choose { seq, index },
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Request::Hello { version } => hello(*version),
@@ -189,6 +211,12 @@ impl Request {
                 m.extend(key.ch.to_le_bytes());
                 m
             }
+            Request::Choose { seq, index } => {
+                let mut m = vec![CHOOSE];
+                m.extend(seq.to_le_bytes());
+                m.extend(index.to_le_bytes());
+                m
+            }
         }
     }
 
@@ -203,6 +231,7 @@ impl Request {
                 _ => return Err(Bad::Value),
             } },
             KEY => Request::Key { seq: r.u32()?, key: Key { flags: r.u16()?, vk: r.u16()?, scan: r.u8()?, ch: r.u32()? } },
+            CHOOSE => Request::Choose { seq: r.u32()?, index: r.u16()? },
             _ => return Err(Bad::Tag),
         };
         r.end(m)
@@ -411,7 +440,7 @@ mod tests {
     fn messages_come_back_as_they_were() {
         let key = Key { flags: 0x47, vk: 0x10, scan: 0x39, ch: 0x20 };
         for m in [Request::Hello { version: 7 }, Request::Focus { seq: 1, field: None }, Request::Focus { seq: 2, field: Some(Field::Text) },
-                  Request::Focus { seq: 3, field: Some(Field::Password) }, Request::Key { seq: u32::MAX, key }] {
+                  Request::Focus { seq: 3, field: Some(Field::Password) }, Request::Key { seq: u32::MAX, key }, Request::Choose { seq: 4, index: 300 }] {
             assert_eq!(Request::decode(&m.encode()), Ok(m));
         }
         for answer in [Answer::default(), full()] {

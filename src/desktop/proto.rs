@@ -39,7 +39,7 @@
 /// takes once the program is done with the input before, and
 /// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
 /// stage 2).
-pub const PROTOCOL_VERSION: u32 = 39;
+pub const PROTOCOL_VERSION: u32 = 40;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -566,8 +566,9 @@ pub enum ClientMsg {
     Pointer(Pointer),
     WarpPointer { x: i32, y: i32 },
     /// Where the host input method's window goes: a desktop rectangle and
-    /// the caret offset in it.
-    TextArea { area: Area, cursor: i32 },
+    /// the caret offset in it; and whether the program shows a composition
+    /// there now, beside which the candidates are listed (ADR-0215).
+    TextArea { area: Area, cursor: i32, composing: bool },
     /// Everything up to `Flush { token }` is shown.
     FlushDone { token: u64 },
     /// Make `call` on window `hwnd` of another program; the answer comes
@@ -597,8 +598,9 @@ pub enum ClientMsg {
     TextKind(TextKind),
     /// The answer to `FieldAsk { id }` (ADR-0215): the focused window and
     /// what it takes, `None` for no text (a menu, a list box, a window that
-    /// shows no text cursor), and whether it still shows a composition.
-    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool },
+    /// shows no text cursor), whether it still shows a composition, and the
+    /// code page it gets text in.
+    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32 },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -1247,7 +1249,7 @@ impl ClientMsg {
                 }
             }
             ClientMsg::WarpPointer { x, y } => { w = Writer::new(tag::WARP); w.i32(*x); w.i32(*y); }
-            ClientMsg::TextArea { area, cursor } => { w = Writer::new(tag::TEXT_AREA); w.area(area); w.i32(*cursor); }
+            ClientMsg::TextArea { area, cursor, composing } => { w = Writer::new(tag::TEXT_AREA); w.area(area); w.i32(*cursor); w.bool(*composing); }
             ClientMsg::FlushDone { token } => { w = Writer::new(tag::FLUSH_DONE); w.u64(*token); }
             ClientMsg::Call { id, hwnd, call } => { w = Writer::new(tag::CALL); w.u32(*id); w.u32(*hwnd); w.call(call); }
             ClientMsg::Answer { id, reply } => { w = Writer::new(tag::ANSWER); w.u64(*id); w.reply(reply); }
@@ -1262,8 +1264,8 @@ impl ClientMsg {
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
-            ClientMsg::Field { id, window, takes, composing } => {
-                w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(takes.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing);
+            ClientMsg::Field { id, window, takes, composing, codepage } => {
+                w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(takes.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing); w.u32(*codepage);
             }
         }
         finish(w)
@@ -1317,7 +1319,7 @@ impl ClientMsg {
                 _ => return Err(DecodeError::BadValue),
             }),
             tag::WARP => ClientMsg::WarpPointer { x: r.coord()?, y: r.coord()? },
-            tag::TEXT_AREA => ClientMsg::TextArea { area: r.area()?, cursor: r.coord()? },
+            tag::TEXT_AREA => ClientMsg::TextArea { area: r.area()?, cursor: r.coord()?, composing: r.bool()? },
             tag::FLUSH_DONE => ClientMsg::FlushDone { token: r.u64()? },
             tag::CALL => ClientMsg::Call { id: r.u32()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWER => ClientMsg::Answer { id: r.u64()?, reply: r.reply()? },
@@ -1337,7 +1339,7 @@ impl ClientMsg {
                     NO_TEXT => None,
                     byte => Some(InputType::from_wire(byte).ok_or(DecodeError::BadValue)?),
                 },
-                composing: r.bool()?,
+                composing: r.bool()?, codepage: r.u32()?,
             },
             other => return Err(DecodeError::UnknownTag(other)),
         };
@@ -1510,15 +1512,15 @@ mod tests {
             ClientMsg::Pointer(Pointer::System(3)),
             ClientMsg::Pointer(Pointer::Image { width: 2, height: 1, hot_x: 0, hot_y: 0, rgba: vec![1; 8] }),
             ClientMsg::WarpPointer { x: 1, y: -1 },
-            ClientMsg::TextArea { area: Area::new(1, 2, 3, 4), cursor: 5 },
+            ClientMsg::TextArea { area: Area::new(1, 2, 3, 4), cursor: 5, composing: true },
             ClientMsg::FlushDone { token: 9 },
             ClientMsg::Confine,
             ClientMsg::SystemModal { frame: 0x10_2000 },
             ClientMsg::SystemModal { frame: 0 },
             ClientMsg::TextKind(TextKind::Password),
             ClientMsg::TextKind(TextKind::Text),
-            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true },
-            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false },
+            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932 },
+            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false, codepage: 0 },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },
@@ -1665,7 +1667,7 @@ mod tests {
         assert_eq!(ClientMsg::decode(&p), Err(DecodeError::TooLarge));
         // A boolean other than 0 / 1, a negative rectangle, an oversized pointer.
         assert_eq!(ClientMsg::decode(&[7, 0, 2]), Err(DecodeError::BadValue));
-        let mut p = ClientMsg::TextArea { area: Area::new(0, 0, 1, 1), cursor: 0 }.encode();
+        let mut p = ClientMsg::TextArea { area: Area::new(0, 0, 1, 1), cursor: 0, composing: false }.encode();
         p[10..14].copy_from_slice(&(-1i32).to_le_bytes());
         assert_eq!(ClientMsg::decode(&p), Err(DecodeError::BadValue));
         for (hx, hy) in [(2, 0), (0, 1), (-1, 0), (i32::MIN, i32::MAX)] {

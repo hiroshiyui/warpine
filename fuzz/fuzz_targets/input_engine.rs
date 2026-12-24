@@ -29,10 +29,10 @@ fuzz_target!(|data: &[u8]| {
     let mut data = data;
     while let Some((&op, rest)) = data.split_first() {
         data = rest;
-        let todo = match op % 9 {
+        let todo = match op % 10 {
             0 => {
                 seq += 1;
-                field = [None, Some(Field::Text), Some(Field::Password)][usize::from(op / 9) % 3];
+                field = [None, Some(Field::Text), Some(Field::Password)][usize::from(op / 10) % 3];
                 open.push_back((seq, now, None));
                 core.request(Request::Focus { seq, field }, now)
             }
@@ -45,6 +45,11 @@ fuzz_target!(|data: &[u8]| {
             3 => {
                 frames = Frames::default();
                 core.engine_started(now)
+            }
+            9 => {
+                seq += 1;
+                open.push_back((seq, now, Some(field)));
+                core.request(Request::Choose { seq, index: seq as u16 }, now)
             }
             4 => core.engine_failed("it ended"),
             5 => {
@@ -88,6 +93,10 @@ fuzz_target!(|data: &[u8]| {
                     last = seq;
                     // The first that is not answered, typed into a text field.
                     assert!(matches!(open.front(), Some(&(n, _, Some(Some(Field::Text)))) if n == key.ch));
+                }
+                Do::Engine(Request::Choose { seq, index }) => {
+                    last = seq;
+                    assert!(matches!(open.front(), Some(&(n, _, Some(Some(Field::Text)))) if n as u16 == index));
                 }
                 Do::Engine(Request::Focus { seq, field }) => {
                     last = seq;

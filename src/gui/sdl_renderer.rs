@@ -1530,6 +1530,8 @@ pub struct SdlRenderer {
     /// The host text-input area last given to SDL (`SDL_SetTextInputArea`):
     /// screen rectangle and caret offset.
     ime_area: Option<((i32, i32, i32, i32), i32)>,
+    /// Whether the server was told that a composition shows there.
+    ime_composing: bool,
     /// What the host's input method was last told the focused control
     /// takes (ADR-0197 addendum 2026-12-16).
     ime_kind: crate::desktop::proto::TextKind,
@@ -2290,6 +2292,7 @@ impl SdlRenderer {
             cursor_hidden_for: None,
             swallow_release: false,
             ime_area: None,
+            ime_composing: false,
             ime_kind: Default::default(),
             remote_buttons: (0, (0, 0)),
             remote_keys: Vec::new(),
@@ -2426,13 +2429,26 @@ impl SdlRenderer {
         if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
     }
 
+    /// Whether a menu or a drag takes the keys, which are no text then.
+    fn takes_keys_itself(&self, shared: &SharedState) -> bool {
+        self.popup.is_some() || self.frame_track.is_some() || shared.drag_channel.active()
+    }
+
+    /// The window a composition shows in now.
+    fn composes_in(&self, shared: &SharedState) -> u32 {
+        match &self.vio {
+            Some(v) if self.vio_active(shared) => v.frame(),
+            _ => shared.window_mgr.lock_or_recover().composing_window(),
+        }
+    }
+
     /// Answer the desktop server's question what the focused window takes
     /// (ADR-0215), once the program is done with the input before it. Right
     /// after the program's own requests were handled.
     fn answer_field(&mut self, shared: &Arc<SharedState>) {
         let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
         // The keys of a menu or a drag are no text.
-        let raw = self.popup.is_some() || self.frame_track.is_some() || shared.drag_channel.active();
+        let raw = self.takes_keys_itself(shared);
         let vio = if self.vio_active(shared) { self.vio.as_ref().map(|v| (v.frame(), v.mode() == super::vio_window::VioMode::Normal && !v.tracking())) } else { None };
         let (is_done, window, takes, composes) = match vio {
             _ if raw => (true, 0, None, vio.map_or_else(|| shared.window_mgr.lock_or_recover().composing_window(), |(frame, _)| frame)),
@@ -2454,9 +2470,11 @@ impl SdlRenderer {
             self.field_ask = Some((id, is_done, asked));
             return;
         }
+        let queue = if vio.is_some() { None } else { shared.window_mgr.lock_or_recover().queue_codepage(window) };
+        let codepage = queue.unwrap_or_else(|| shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
         // One hidden by a menu is there still.
         let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
-        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing }, None);
+        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage }, None);
         self.field_ask = None;
     }
 
@@ -3867,8 +3885,10 @@ impl PmRenderer for SdlRenderer {
             }
         }
         let area = self.ime_target(shared);
-        if area.is_some() && area != self.ime_area {
-            self.ime_area = area;
+        let area = area.or(self.ime_area);
+        let composing = self.composition.as_ref().is_some_and(|c| !self.takes_keys_itself(shared) && c.hwnd == self.composes_in(shared));
+        if area.is_some() && (area != self.ime_area || composing != self.ime_composing) {
+            (self.ime_area, self.ime_composing) = (area, composing);
             if let Some(((x, y, w, h), cursor)) = area {
                 match &self.host {
                     Host::Local(l) => {
@@ -3879,7 +3899,7 @@ impl PmRenderer for SdlRenderer {
                     }
                     Host::Remote(r) => {
                         let area = crate::desktop::proto::Area::new(x, y, w.max(1), h.max(1));
-                        r.link().send(&crate::desktop::proto::ClientMsg::TextArea { area, cursor }, None);
+                        r.link().send(&crate::desktop::proto::ClientMsg::TextArea { area, cursor, composing }, None);
                     }
                 }
             }

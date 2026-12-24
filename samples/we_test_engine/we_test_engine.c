@@ -4,7 +4,8 @@
  * handle 1, converting a few fixed words. It is no input method to use.
  *
  * Letters are composed; Space converts them and then chooses the next
- * candidate; Enter commits, Esc gives up, Backspace takes a letter back. A
+ * candidate; a digit takes one of the nine on the chosen one's page, as does
+ * a click on it, and commits; Enter commits, Esc gives up, Backspace takes a letter back. A
  * word it does not know stays as it was typed. For the tests:
  *   F1  commits how many keys it was asked about, so that a test can see
  *       which ones never reached it
@@ -20,16 +21,17 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4 };
-enum { VERSION = 1, FIELD_TEXT = 1 };
+enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4, CHOOSE = 9 };
+enum { VERSION = 2, FIELD_TEXT = 1 };
 enum { RAW = 0, CONVERTED = 1, SELECTED = 2 };
-enum { MAX_TYPED = 64, MAX_MESSAGE = 4096 };
+enum { MAX_TYPED = 64, MAX_MESSAGE = 4096, PAGE = 9 };
 
-struct word { const char *typed; int n; const char *candidates[4]; };
+struct word { const char *typed; int n; const char *candidates[12]; };
 static const struct word WORDS[] = {
     { "nihon", 3, { "日本", "二本", "にほん" } },
     { "kyou", 3, { "今日", "京", "きょう" } },
     { "ka", 2, { "か", "カ" } },
+    { "ki", 12, { "き", "キ", "木", "気", "機", "黄", "樹", "記", "季", "期", "帰", "器" } },
 };
 
 static char typed[MAX_TYPED + 1];
@@ -127,6 +129,13 @@ static void answer(ULONG seq, int taken, const char *commit)
     text(typed[0] ? "あ" : "A");
 }
 
+/* Take candidate `i`, and commit; nothing changes if there is none. */
+static void choose(ULONG seq, unsigned i)
+{
+    if (words && i < (unsigned)found[words - 1]->n) { chosen = i; answer(seq, 1, ""); }
+    else answer(seq, 1, NULL);
+}
+
 static const char *itself;
 
 static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
@@ -166,6 +175,8 @@ static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
         if (words) chosen = (chosen + 1) % found[words - 1]->n;
         else { chosen = 0; convert(); }
         answer(seq, 1, NULL);
+    } else if (words && ch >= '1' && ch <= '9') {
+        choose(seq, chosen / PAGE * PAGE + (ch - '1'));
     } else if (vk == VK_NEWLINE) {
         answer(seq, 1, "");
     } else if (vk == VK_ESC || vk == VK_BACKSPACE) {
@@ -201,6 +212,9 @@ int main(int argc, char **argv)
             ULONG ch;
             memcpy(&ch, in + 10, 4);
             if (!key(seq, in[5] | in[6] << 8, in[7] | in[8] << 8, ch)) return 1;
+        } else if (in[0] == CHOOSE && n == 7) {
+            choose(seq, in[5] | in[6] << 8);
+            if (!send(0)) return 1;
         } else {
             return 1;
         }
