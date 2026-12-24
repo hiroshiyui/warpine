@@ -6,40 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-### Fixed
-- **A package with a WE program opens its window as the session's first program** (review before the release), and it outlives a crash of the desktop server when it is alone; only packages of 32-bit programs did.
-- **The service manager's record is written past a link** put in its place: the manager is not confined.
-- **After a crash of the desktop server** (ADR-0224) a program no longer answers the dead one's question about the text field to the next one, and a second crash soon after keeps the input method in use.
-- **An input method's candidates are listed where its text begins** (round sixty-one c), and stay there as it grows; they were at the left end of the line, far from the text in a long one.
-- **A static text or button shows a text set on it** (`WinSetWindowText`) at once: a dialog's status line kept its first text until something uncovered it.
-- **CMD.EXE at a terminal:** a Ctrl+C typed the moment the prompt appeared was forgotten; it drops the line, as at any other time.
-- **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
-- **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
-- **The service manager's record** (ADR-0223) refuses names with control characters: one ending in a carriage return did not read back as itself (found by CI's fuzzer).
-- **A program started by another keeps the host's settings** (round fifty-three a): its drives D: to Z:, the desktop size and sound off came from a file the sandbox keeps from it, so it had drive C alone and the defaults. The session's services, started by the message bus, lost them the same way, and a package run without namespaces its denied grants.
-- **PM programs outlive a crash of the desktop server** (round fifty-three, ADR-0224): every PM program of the login ended with it, unsaved work included. Now a new server starts by itself and the open windows are back on it, as they were stacked, with the switch list, the system atoms, the session's colours and the clipboard's text. Keys not read yet, a drag in progress and a metafile on the clipboard are lost. Closing the desktop still ends the programs, and so does a third crash within a minute.
-- **A dragged Workplace object is known by a record of its own** (round fifty-two, ADR-0191 addendum): an object made at a freed one's address during a drag could be taken for it, and `OBJECT_FROM_PREC` on an item's `ulItemID`, as IBM's guide has a drop handler use it, did not give the object.
-- **Two threads opening details views of a program's own classes** (round fifty-two) no longer mix up the columns of classes with a common parent.
-- **`somBuildClass` refuses more than 16 MB of instance data** (round fifty-two), as `somInitClass` does; it made the class with 16 MB, or in a WE program with a larger size's low half.
-- **A file made or renamed by a title keeps its accented and CJK letters** (review of round fifty-two): the Workplace Shell's classes wrote each such byte as `_`, so "Café" became `Caf_`.
-- **A printed text file's long line ends between two characters** (round fifty-two), never inside a double-byte or UTF-8 one, and a line exactly as wide as the page is followed by no empty one.
-- **Changes in a modal dialog reach a control's subclass** (round fifty-one): a click that clears a subclassed radio button was lost in a dialog of `WinDlgBox`, leaving two buttons of the group checked, and a spin button's or combination box's field was set past its subclass.
-- **A dialog's items get `WM_CREATE` one by one** (round fifty-one), each before the next is made; they were all made first. A notebook page's items get it too; they got none.
-- **A login session does not end right after it starts** (round fifty, ADR-0223): the service manager started the Workplace Shell a second time, and now and then the login's own was the one to give way.
-- **A click in a text program's window no longer holds up the next program** (round fifty): the desktop waited up to 5 s for CMD.EXE and other text programs to read clicks and moves that they never read.
-- **A session goes on when one of its services dies** (round fifty, ADR-0223): the message bus, its launcher, the service manager or the Workplace Shell. A program waiting for one gets an error at once, and it starts again when it is next needed. The service manager and the Shell go back on a new bus by themselves; a new service manager takes on what the last one ran; an answer meant for a dead bus's call reaches nobody on the new one.
-- **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
-- **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
-- **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.
-- **A child's accented and CJK text** (round forty-eight b) reaches its parent's screen, a redirected file and a pipe whole. It was written there as UTF-8 and read as the program's codepage.
-- **The VIO window draws its cells at its border** (round forty-eight b), not two pels inside: no white strip at the left, no last column cut, the pointer on the cell it shows.
-- **An input method's composition in a window that draws its own text** (round fifty-five) shows at its text cursor (`WinCreateCursor`), the host's too; it was not shown.
-- **A click on another program while an input method composes** (round fifty-five) reaches it; it was lost, as beside an open menu.
-- **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
-- **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
+## [0.4.0] - 2026-12-25
 
-### Security
-- **A package, or a program with a permissions file, cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and both may write in it. Their reports then go to their error output alone. No drive can be mapped into that folder either.
+Warpine types Chinese by itself: input methods of its own, for its programs and its desktop, with no help from the host's. Pinyin, Bopomofo, Cangjie 3, Array (30 and 40 keys) and the lookup of any Unicode character are packages; each engine runs in a sandbox of its own, is granted nothing and sees no password. Windows and menus move and fade as they open and close, settings have a file and command line options, and text programs run in windows on the desktop only.
 
 ### Added
 - **Pinyin input** (round sixty-one c, ADR-0230): `apps/pinyin`, an engine of Warpine's own with the 65,105 words of Android's PinyinIME. It converts whole sentences, takes first letters for common words, and remembers what you picked. `make -C apps/pinyin install-package`, then System Setup's *Input* page.
@@ -78,6 +47,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Removed
 - **The full-screen text window**, `WARPINE_VIO=fullscreen` and Alt+Home, and **the Linux terminal as a screen**: its raw mode, and the decoding of its function and cursor keys (round forty-eight b, ADR-0221).
+
+### Fixed
+- **A package with a WE program opens its window as the session's first program** (review before the release), and it outlives a crash of the desktop server when it is alone; only packages of 32-bit programs did.
+- **The service manager's record is written past a link** put in its place: the manager is not confined.
+- **After a crash of the desktop server** (ADR-0224) a program no longer answers the dead one's question about the text field to the next one, and a second crash soon after keeps the input method in use.
+- **An input method's candidates are listed where its text begins** (round sixty-one c), and stay there as it grows; they were at the left end of the line, far from the text in a long one.
+- **A static text or button shows a text set on it** (`WinSetWindowText`) at once: a dialog's status line kept its first text until something uncovered it.
+- **CMD.EXE at a terminal:** a Ctrl+C typed the moment the prompt appeared was forgotten; it drops the line, as at any other time.
+- **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
+- **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
+- **The service manager's record** (ADR-0223) refuses names with control characters: one ending in a carriage return did not read back as itself (found by CI's fuzzer).
+- **A program started by another keeps the host's settings** (round fifty-three a): its drives D: to Z:, the desktop size and sound off came from a file the sandbox keeps from it, so it had drive C alone and the defaults. The session's services, started by the message bus, lost them the same way, and a package run without namespaces its denied grants.
+- **PM programs outlive a crash of the desktop server** (round fifty-three, ADR-0224): every PM program of the login ended with it, unsaved work included. Now a new server starts by itself and the open windows are back on it, as they were stacked, with the switch list, the system atoms, the session's colours and the clipboard's text. Keys not read yet, a drag in progress and a metafile on the clipboard are lost. Closing the desktop still ends the programs, and so does a third crash within a minute.
+- **A dragged Workplace object is known by a record of its own** (round fifty-two, ADR-0191 addendum): an object made at a freed one's address during a drag could be taken for it, and `OBJECT_FROM_PREC` on an item's `ulItemID`, as IBM's guide has a drop handler use it, did not give the object.
+- **Two threads opening details views of a program's own classes** (round fifty-two) no longer mix up the columns of classes with a common parent.
+- **`somBuildClass` refuses more than 16 MB of instance data** (round fifty-two), as `somInitClass` does; it made the class with 16 MB, or in a WE program with a larger size's low half.
+- **A file made or renamed by a title keeps its accented and CJK letters** (review of round fifty-two): the Workplace Shell's classes wrote each such byte as `_`, so "Café" became `Caf_`.
+- **A printed text file's long line ends between two characters** (round fifty-two), never inside a double-byte or UTF-8 one, and a line exactly as wide as the page is followed by no empty one.
+- **Changes in a modal dialog reach a control's subclass** (round fifty-one): a click that clears a subclassed radio button was lost in a dialog of `WinDlgBox`, leaving two buttons of the group checked, and a spin button's or combination box's field was set past its subclass.
+- **A dialog's items get `WM_CREATE` one by one** (round fifty-one), each before the next is made; they were all made first. A notebook page's items get it too; they got none.
+- **A login session does not end right after it starts** (round fifty, ADR-0223): the service manager started the Workplace Shell a second time, and now and then the login's own was the one to give way.
+- **A click in a text program's window no longer holds up the next program** (round fifty): the desktop waited up to 5 s for CMD.EXE and other text programs to read clicks and moves that they never read.
+- **A session goes on when one of its services dies** (round fifty, ADR-0223): the message bus, its launcher, the service manager or the Workplace Shell. A program waiting for one gets an error at once, and it starts again when it is next needed. The service manager and the Shell go back on a new bus by themselves; a new service manager takes on what the last one ran; an answer meant for a dead bus's call reaches nobody on the new one.
+- **A package's file portal holds up no other thread** (round forty-eight): a file the drives refuse a package is asked of the portal, which may take 5 s to answer; the process's other threads use their files meanwhile. A drive changed or handles used up by then fail the open.
+- **`DosQueryFSAttach`'s levels** (round forty-eight): `FSAIL_DEVNUMBER` answers for the `ulOrdinal`-th character device and `FSAIL_DRVNUMBER` for the `ulOrdinal`-th drive of the system's list, both counted from 1 and ended by `ERROR_NO_MORE_ITEMS`; before, every level read the drive's name. A device is found by its name too (`\DEV\NUL`), and an unknown level is refused. `fs_ops_test` (21 checks).
+- **`DosDupHandle` of a file onto a pipe's handle** (review of round forty-eight) takes the number in one step: a pipe made by another thread at that moment could get the same one.
+- **A child's accented and CJK text** (round forty-eight b) reaches its parent's screen, a redirected file and a pipe whole. It was written there as UTF-8 and read as the program's codepage.
+- **The VIO window draws its cells at its border** (round forty-eight b), not two pels inside: no white strip at the left, no last column cut, the pointer on the cell it shows.
+- **An input method's composition in a window that draws its own text** (round fifty-five) shows at its text cursor (`WinCreateCursor`), the host's too; it was not shown.
+- **A click on another program while an input method composes** (round fifty-five) reaches it; it was lost, as beside an open menu.
+- **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
+- **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
+
+### Security
+- **A package, or a program with a permissions file, cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and both may write in it. Their reports then go to their error output alone. No drive can be mapped into that folder either.
 
 ## [0.3.0] - 2026-12-23
 
