@@ -29,8 +29,9 @@ fn refuse(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
 }
 
-/// Engine `id`'s folder in `base`, made where missing, open to the user
-/// alone and without the temporary files of its last run. An error where a
+/// Engine `id`'s folder in `base`, made where missing and open to the user
+/// alone. Its folder of temporary files is in memory in the engine's
+/// namespace, mounted on the one here, which stays empty. An error where a
 /// drive (`drives`, their host folders) shows it to programs.
 pub fn prepare(base: &Path, id: &str, drives: &[PathBuf]) -> io::Result<PathBuf> {
     crate::wap::manifest::check_id(id).map_err(refuse)?;
@@ -48,11 +49,9 @@ pub fn prepare(base: &Path, id: &str, drives: &[PathBuf]) -> io::Result<PathBuf>
     }
     let own = real.join(id);
     make(&own)?;
-    for entry in std::fs::read_dir(&own)?.flatten() {
-        if entry.file_name().eq_ignore_ascii_case(crate::loader::vfs_package::PACKAGE_TEMP_FOLDER) && entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        }
-    }
+    // Anything else of that name would keep the engine from starting.
+    let temp = own.join(crate::loader::vfs_package::PACKAGE_TEMP_FOLDER);
+    if temp.symlink_metadata().is_ok_and(|m| !m.is_dir()) { std::fs::remove_file(&temp)?; }
     Ok(own)
 }
 
@@ -67,16 +66,18 @@ pub fn clear(base: &Path, id: &str) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e),
     };
-    // Those of a deletion that was cut short too.
+    let mut done = if there { delete(&aside) } else { Ok(()) };
+    // Those of a deletion that was cut short too, each whatever becomes of
+    // the others.
     let entries = match std::fs::read_dir(base) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return done.map(|()| there),
         entries => entries?,
     };
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().as_encoded_bytes().starts_with(CLEARED.as_bytes()) { delete(&entry.path())?; }
+        if entry.file_name().as_encoded_bytes().starts_with(CLEARED.as_bytes()) { done = done.and(delete(&entry.path())); }
     }
-    Ok(there)
+    done.map(|()| there)
 }
 
 fn delete(dir: &Path) -> io::Result<()> {
@@ -117,7 +118,7 @@ mod tests {
     const ID: &str = "org.example.engine";
 
     #[test]
-    fn what_an_engine_keeps_stays_but_for_its_temporary_files() {
+    fn what_an_engine_keeps_stays() {
         let t = tempfile::tempdir().unwrap();
         let base = dir_beside(&t.path().join("state/warpine")).unwrap();
         assert_eq!(base, t.path().join("state/warpine-engine-data"));
@@ -129,9 +130,13 @@ mod tests {
             assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700, "{}", dir.display());
         }
         std::fs::write(own.join("WORDS.DAT"), "w").unwrap();
-        std::fs::create_dir_all(own.join("tmp/A")).unwrap();
-        assert_eq!(prepare(&base, ID, &[drive]).unwrap(), own);
-        assert!(own.join("WORDS.DAT").exists() && !own.join("tmp").exists());
+        // In the place of its folder of temporary files, a file, then a link.
+        std::fs::write(own.join("TMP"), "").unwrap();
+        prepare(&base, ID, std::slice::from_ref(&drive)).unwrap();
+        assert!(!own.join("TMP").exists());
+        std::os::unix::fs::symlink(&drive, own.join("TMP")).unwrap();
+        assert_eq!(prepare(&base, ID, std::slice::from_ref(&drive)).unwrap(), own);
+        assert!(own.join("WORDS.DAT").exists() && own.join("TMP").symlink_metadata().is_err() && drive.exists());
         for bad in ["", "..", "engine", "../x.y", "org/example.x"] { assert!(prepare(&base, bad, &[]).is_err() && clear(&base, bad).is_err(), "{bad:?}"); }
     }
 
@@ -157,6 +162,10 @@ mod tests {
         let other = prepare(&base, "org.example.engine2", &[]).unwrap();
         std::fs::write(own.join("WORDS.DAT"), "w").unwrap();
         std::fs::create_dir(base.join(".cleared-1-org.example.old")).unwrap();
+        // One that cannot be deleted: not a folder.
+        std::fs::write(base.join(".cleared-0-org.example.odd"), "").unwrap();
+        assert!(clear(&base, "org.example.none").is_err() && !base.join(".cleared-1-org.example.old").exists());
+        std::fs::remove_file(base.join(".cleared-0-org.example.odd")).unwrap();
         // A running engine has the folder open.
         let held = std::fs::File::open(&own).unwrap();
         assert!(clear(&base, ID).unwrap());

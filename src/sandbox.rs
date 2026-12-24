@@ -180,8 +180,8 @@ fn aid_dir(path: &Path) -> Option<PathBuf> {
 
 /// Whether host folder `outer` holds `inner`, by any of their names. The
 /// crash reports' folder holds drive C with `XDG_STATE_HOME` and
-/// `XDG_DATA_HOME` set to one directory: a package that may write its
-/// reports there would reach the whole drive, so its reports then go to its
+/// `XDG_DATA_HOME` set to one directory: what may reach only its
+/// grants would then reach the whole drive by it, so its reports go to its
 /// error output alone.
 fn holds(outer: &Path, inner: &Path) -> bool {
     use crate::loader::vfs::canonical_as_far_as_exists as real;
@@ -224,7 +224,8 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
         p.read_write.push(PathBuf::from("/dev"));
     }
     let crash = crate::loader::crash_dump::crash_dir();
-    if !package || !holds(&crash, &crate::loader::vfs::DriveManager::default_drive_c_path()) { p.read_write.push(crash); }
+    // Nor for a program confined to its permissions file's grants.
+    if !matches!(program, Some(Program::Package(_) | Program::Confined(_))) || !holds(&crash, &crate::loader::vfs::DriveManager::default_drive_c_path()) { p.read_write.push(crash); }
     // The keys packages were first signed with (ADR-0165 addendum): a
     // package's process, and so everything it starts, can check one but
     // not change one; another process records the key of a package it

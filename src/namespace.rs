@@ -87,8 +87,9 @@ pub struct Plan {
     /// The host folder in whose place it has one of its own, mounted last
     /// ([`Plan::keep_to_itself`]).
     pub own: Option<PathBuf>,
-    /// The host folder shown there; without one it is an empty folder in
-    /// memory, gone with the namespace.
+    /// The host folder shown there, but for its folder of temporary files,
+    /// which is in memory, so each run has its own; without one all of it is
+    /// an empty folder in memory, gone with the namespace.
     pub own_from: Option<PathBuf>,
 }
 
@@ -362,10 +363,15 @@ pub fn prepare(plan: &Plan) -> Prepared {
     if let Some(own) = &plan.own {
         parents(own, &mut steps);
         steps.push(Step::Dir(c(own)));
-        steps.push(match &plan.own_from {
-            Some(from) => Step::Bind { from: old(from), to: c(own), read_only: false, nodev: true },
-            None => Step::Tmpfs(c(own)),
-        });
+        match &plan.own_from {
+            Some(from) => {
+                let temp = c(&own.join(crate::loader::vfs_package::PACKAGE_TEMP_FOLDER));
+                steps.push(Step::Bind { from: old(from), to: c(own), read_only: false, nodev: true });
+                steps.push(Step::Dir(temp.clone()));
+                steps.push(Step::Tmpfs(temp));
+            }
+            None => steps.push(Step::Tmpfs(c(own))),
+        }
     }
     // SAFETY: plain queries of the process's ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -509,7 +515,8 @@ mod tests {
         plan.keep_to_itself(Path::new("/d/DATA/a"), Some("/s/own".into()));
         assert!(!plan.binds.iter().any(|b| b.path.starts_with("/s")), "the folder itself is not shown by its own name");
         let steps = prepare(&plan).steps;
-        let Some(Step::Bind { from, to, read_only: false, nodev: true }) = steps.last() else { panic!("bound over all else") };
+        let [.., Step::Bind { from, to, read_only: false, nodev: true }, Step::Dir(_), Step::Tmpfs(temp)] = &steps[..] else { panic!("bound over all else") };
+        assert_eq!(temp.to_bytes(), b"/d/DATA/a/TMP");
         assert_eq!((from.to_bytes(), to.to_bytes()), (Path::new(OLD_ROOT).join("s/own").as_os_str().as_bytes(), b"/d/DATA/a".as_slice()));
     }
 

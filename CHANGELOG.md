@@ -33,7 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Security
-- **A package cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and every package may write in it. Its reports then go to its error output alone.
+- **A package, or a program with a permissions file, cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and both may write in it. Their reports then go to their error output alone. No drive can be mapped into that folder either.
 
 ### Added
 - **An input method engine keeps what it learned** (round fifty-nine, ADR-0227) in a folder of its own that no program and no other package can read, and finds it again after a restart. `warpine --clear-engine-data ID` deletes it. No drive can be mapped to it. Engines are never told about password fields, so nothing of those is learned.

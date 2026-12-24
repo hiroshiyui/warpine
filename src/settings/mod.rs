@@ -186,7 +186,6 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 /// hand-edited file cannot give one host folder two drives).
 pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, PathBuf, &'a DriveSetting)> {
     let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
-    let kept = kept_from_guests();
     let mut taken = vec![c];
     let mut out = Vec::new();
     for (&drive, d) in &settings.drives {
@@ -203,15 +202,8 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
             log::warn!("[settings] drive {letter}: {} overlaps another drive; not mounted", d.path);
             continue;
         }
-        if let Some(k) = kept.iter().find(|k| k.starts_with(&dir)) {
-            log::warn!("[settings] drive {letter}: {} holds Warpine's own {}; not mounted", d.path, k.display());
-            continue;
-        }
-        // Not a folder inside this one either: programs would read there
-        // what an engine learned from what was typed (ADR-0227).
-        if crate::input::learned::dir_beside(&crate::loader::crash_dump::crash_dir())
-            .is_some_and(|k| dir.starts_with(crate::loader::vfs::canonical_as_far_as_exists(&k))) {
-            log::warn!("[settings] drive {letter}: {} is where input method engines keep what they learned; not mounted", d.path);
+        if let Some(why) = warpines_own(&dir) {
+            log::warn!("[settings] drive {letter}: {} {why}; not mounted", d.path);
             continue;
         }
         taken.push(dir.clone());
@@ -220,8 +212,22 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
     out
 }
 
+/// Why no drive may be mapped to host folder `dir` (canonical), if so: it
+/// holds one of Warpine's own, or is inside one that programs must not
+/// share: the crash reports', which every package may write in, or the
+/// engines' words (ADR-0227).
+fn warpines_own(dir: &Path) -> Option<String> {
+    if let Some(k) = kept_from_guests().iter().find(|k| k.starts_with(dir)) {
+        return Some(format!("holds Warpine's own {}", k.display()));
+    }
+    let crash = crate::loader::crash_dump::crash_dir();
+    crate::input::learned::dir_beside(&crash).into_iter().chain([crash]).filter(|k| k.is_absolute())
+        .map(|k| crate::loader::vfs::canonical_as_far_as_exists(&k)).find(|k| dir.starts_with(k))
+        .map(|k| format!("is inside Warpine's own {}", k.display()))
+}
+
 /// Warpine's own host folders, which no drive may hold (a drive inside
-/// one gives its guests only that drive's folder; code
+/// one, where [`warpines_own`] allows it, gives its guests only that folder; code
 /// review 2026-12-16: a drive is granted read-write to its guests, which
 /// could then rewrite these settings, so map any host folder at the next
 /// start, or the package keys and the session's sockets): this file's
@@ -356,9 +362,7 @@ pub fn apply(settings: &mut Settings, change: Change, drive_c: &Path) -> Result<
             others.drives.remove(&drive);
             let c = drive_c.canonicalize().unwrap_or_else(|_| drive_c.to_path_buf());
             if overlaps(&dir, &c) { return Err(format!("{}: drive C's folder, or inside or around it", dir.display())); }
-            if let Some(k) = kept_from_guests().iter().find(|k| k.starts_with(&dir)) {
-                return Err(format!("{}: holds Warpine's own {}", dir.display(), k.display()));
-            }
+            if let Some(why) = warpines_own(&dir) { return Err(format!("{}: {why}", dir.display())); }
             if let Some((d, _)) = others.drives.iter().find(|(_, o)| overlaps(&dir, Path::new(&o.path))) {
                 return Err(format!("{}: drive {}:'s folder, or inside or around it", dir.display(), file::letter(*d)));
             }

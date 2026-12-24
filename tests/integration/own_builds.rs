@@ -1155,6 +1155,11 @@ fn what_an_input_method_engine_learns_is_kept_for_it_alone() {
                 .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).output().expect("run warpine");
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(said.contains("not mounted"), "{}: {said}", folder.display());
+            let out = Command::new(warpine()).args(["--settings", "map-drive", "D:"]).arg(&folder).envs(PINNED_ENV.iter().copied())
+                .env("WARPINE_SETTINGS_FILE", dir.path().join("mapped.toml")).env("XDG_RUNTIME_DIR", dir.path())
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).output().expect("run warpine");
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Warpine's own"),
+                    "{}: {}", folder.display(), String::from_utf8_lossy(&out.stderr));
         }
     }
 
@@ -2812,11 +2817,12 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 for f in ["WAP_HELLO.EXE", "LIB/WAPGREET.DLL"] {
                     std::fs::copy(dir.path().join("pkg").join(f), plain.join(std::path::Path::new(f).file_name().unwrap())).unwrap();
                 }
-                let run_plain = |mode: &str| Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("WAP_HELLO.EXE")).arg(mode)
+                let run_plain_in = |state: &Path, mode: &str| Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("WAP_HELLO.EXE")).arg(mode)
                     .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", state).env("XDG_RUNTIME_DIR", &runtime)
                     .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
                     .output().expect("run warpine");
+                let run_plain = |mode: &str| run_plain_in(&state, mode);
                 let permissions = plain.join("WAP_HELLO.PERMISSIONS");
                 std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\PermGrant:create\"]\nnetwork = \"none\"\n").unwrap();
                 let checked = Command::new(wap).arg("verify").arg(&permissions).output().expect("run wap");
@@ -2834,6 +2840,11 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 assert!(!text.contains("format 4") && !c.join("Documents/WapHello/MADE.TXT").exists()
                         && String::from_utf8_lossy(&out.stderr).contains("a program confined by a permissions file starts no package"),
                         "{compiler}: a program with a permissions file starts no package:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                // With the state directory in the data directory, as above.
+                let out = run_plain_in(dir.path(), "program");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
+                        "{compiler}: a program's permissions file, one directory for all:\n{text}{}", String::from_utf8_lossy(&out.stderr));
                 std::fs::remove_file(c.join("PermGrant/FOUR.WAP")).unwrap();
                 assert!(c.join("PermGrant/NEW.TXT").exists() && !c.join("NEWOUT.TXT").exists() && !c.join("OS2/PROGDIR").exists(),
                         "{compiler}: the file's reach on the host");
