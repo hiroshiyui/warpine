@@ -213,7 +213,12 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     } else {
         p.read_write.push(PathBuf::from("/dev"));
     }
-    p.read_write.push(crate::loader::crash_dump::crash_dir());
+    // Not for an input method engine's package when drive C lies in it
+    // (`XDG_STATE_HOME` set to the same directory as `XDG_DATA_HOME`): it
+    // would open the whole drive, so its reports go to its error output
+    // alone. Other packages: doc/TODOs.md.
+    let crash = crate::loader::crash_dump::crash_dir();
+    if !crate::input::engine::packaged() || !crate::loader::vfs::DriveManager::default_drive_c_path().starts_with(&crash) { p.read_write.push(crash); }
     // The keys packages were first signed with (ADR-0165 addendum): a
     // package's process, and so everything it starts, can check one but
     // not change one; another process records the key of a package it

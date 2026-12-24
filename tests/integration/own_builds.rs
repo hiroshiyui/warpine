@@ -1002,6 +1002,17 @@ fn tried(dir: &Path, engine: &Path, steps: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// The test engine's F7 answer `told` of a package on `drive`: it reached
+/// nothing, and what it wrote in its own folder is on no drive.
+fn assert_kept_in(told: &str, drive: &Path) {
+    assert!(!told.contains("read 0 ") && !told.contains("write 0 ") && told.contains(" net 0 ") && !told.contains("bus 0 "), "{told}");
+    assert!(told.contains("pipe 0 queue 0 memory 0"), "a session of its own: {told}");
+    assert!(told.contains("keep 0 "), "a folder of its own: {told}");
+    assert!(!drive.join("ENGINE.OUT").exists());
+    let data = drive.join("WARPINE/DATA/org.example.engine");
+    assert!(data.is_dir() && !data.join("KEPT.TXT").exists(), "gone with it, and seen by nobody");
+}
+
 /// An engine in a package (ADR-0215 stage 3) reaches nothing that could take
 /// what is typed further: none of the user's files, no network, no bus, no
 /// program, and none of the names the session's other programs share. The
@@ -1027,7 +1038,7 @@ fn an_input_method_engines_package_can_tell_nobody() {
         line.clear();
         assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "the plain engine answered");
     }
-    assert!(line.contains("commits read 0 write 0 net 1 bus 0 pipe 0 queue 0 memory 0"), "{line}");
+    assert!(line.contains("commits read 0 write 0 keep 0 net 1 bus 0 pipe 0 queue 0 memory 0"), "{line}");
     let ask = "engine\nfocus text\nkey f7\nkey f8\n";
     let another = tried(dir.path(), &engine, ask);
     assert!(another.contains("pipe 231 queue 332 memory 183"), "the session's names are taken: {another}");
@@ -1037,10 +1048,42 @@ fn an_input_method_engines_package_can_tell_nobody() {
     let _ = holder.wait();
     assert!(packaged.contains("an engine is ready"), "{packaged}");
     let told = packaged.lines().find(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{packaged}"));
-    assert!(!told.contains("read 0 ") && !told.contains("write 0 ") && told.contains(" net 0 ") && !told.contains("bus 0 "), "{told}");
-    assert!(told.contains("pipe 0 queue 0 memory 0"), "a session of its own: {told}");
-    assert!(!drive.join("ENGINE.OUT").exists());
+    assert_kept_in(told, &drive);
     assert!(packaged.contains("key f8: taken, commits 89"), "it starts no program: {packaged}");
+
+    // What the user allows a package of its ID is not the engine's.
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(&settings, "[package-1]\nid = \"org.example.engine\"\nallow = [\"C::rw\", \"network:client\"]\n").unwrap();
+    let mut asked = trial(dir.path(), &package).env("WARPINE_SETTINGS_FILE", &settings).spawn().expect("run warpine");
+    asked.stdin.take().unwrap().write_all(ask.as_bytes()).unwrap();
+    let said = String::from_utf8(asked.wait_with_output().unwrap().stdout).unwrap();
+    assert_kept_in(said.lines().find(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{said}")), &drive);
+
+    // What `engine` says on its error output up to `last`, given `steps`;
+    // then it is ended, as the trial would wait a minute for another.
+    let heard = |engine: &Path, var: Option<(&str, &str)>, steps: &str, last: &str| {
+        let mut child = trial(dir.path(), engine).envs(var).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("run warpine");
+        let _ = child.stdin.as_mut().unwrap().write_all(steps.as_bytes());
+        let (mut from, mut said) = (std::io::BufReader::new(child.stderr.take().unwrap()), String::new());
+        while !said.contains(last) && from.read_line(&mut said).is_ok_and(|n| n != 0) {}
+        // SAFETY: kill(2) on a child of this test, not yet waited for.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
+        let _ = child.wait();
+        assert!(said.contains(last), "no {last:?} in:\n{said}");
+        said
+    };
+    // Without its sandbox it does not run at all.
+    for var in [("WARPINE_NAMESPACES", "off"), ("WARPINE_SANDBOX", "off"), ("WARPINE_NAMESPACES_FAIL", "1")] {
+        heard(&package, Some(var), "engine\n", "does not run without");
+    }
+    // Its crash report holds nothing it worked on; the plain program's does.
+    let report = heard(&package, None, "engine\nfocus text\nkey f6\n", "left out");
+    assert!(report.contains("Crash Dump") && !report.contains("Registers") && !report.contains("EIP"), "{report}");
+    heard(&engine, None, "engine\nfocus text\nkey f6\n", "Registers");
+    // Nor is any other program one: a 32-bit one here.
+    if sample_exists("samples/hello/hello.exe") {
+        heard(Path::new(&sample_path("samples/hello/hello.exe")), None, "engine\n", "an input method engine is a WE program");
+    }
 
     let alone = Command::new("timeout").arg("30").arg(warpine()).arg(&package).envs(PINNED_ENV.iter().copied())
         .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
@@ -6340,12 +6383,14 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     let apps = shell_dir.with_file_name("APPS");
     std::fs::create_dir_all(&apps).unwrap();
     std::fs::copy(engine_package(dir.path(), &engine), apps.join("ENGINE.WAP")).unwrap();
+    let drive = home.join("warpine/drive_c");
+    std::fs::write(drive.join("ENGINE.TXT"), "private").unwrap();
     let script = dir.path().join("session.script");
     let dump = |i: usize| home.join(format!("mode{i}.ppm"));
     // Composing (あ); the click types the letters and switches it off; the
     // next passes them on; the second click switches it on again.
     std::fs::write(&script, format!("4600 click 140 316\n5000 text ka\n5400 dump {}\n5500 click 942 14\n5900 dump {}\n6000 text ka\n6400 click 942 14\n6700 text ka\n\
-        7000 key space\n7200 key enter\n7600 dump {}\n7700 key alt+f4\n8500 quit\n", dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
+        7000 key space\n7200 key enter\n7600 dump {}\n7700 click 140 450\n8000 key f7\n8700 key alt+f4\n9500 quit\n", dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
     let start = |program: &Path, args: &[&str], script: Option<&Path>| {
         let mut c = on_the_shells_drive(&home, program, args, script);
         c.env("WARPINE_INPUT_ENGINE", "org.example.engine").env("WARPINE_CODEPAGE", "1208");
@@ -6369,6 +6414,9 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     }
     end_session(&home);
     assert_eq!(holds(&out, "entry"), "kakaか", "{out}");
+    // Started through the package starter, as the desktop is confined, it
+    // is kept in as well.
+    assert_kept_in(holds(&out, "mle"), &drive);
     // Its place on the bar (GAP, CLOCK_CX and MODE_CX of taskbar.c).
     let ink = |i: usize| {
         let (w, _, rgb) = &shots[i];

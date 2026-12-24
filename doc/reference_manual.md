@@ -608,7 +608,7 @@ A manifest with `format = "5"` (ADR-0215) may have a table `[input-engine]`: the
 | `languages` | The languages it writes, as language tags (`["zh-Hant", "ja"]`), at most 64. Without it, every one. |
 | `modes` | The names its mode indicator shows (`["U+", "UTF-8"]`), at most 16 of 8 characters. |
 
-An engine reads what is typed, so it is granted nothing: a manifest with `[permissions]`, `[bus]`, `[file-types]` or a service beside this table is refused, and the user's own grants do not apply. It keeps files in its data folder only. It is in a session of its own, so no other program sees its pipes, queues or shared memory. It must be a WE program that uses neither PMWIN nor PMGPI, and it does not run where namespaces cannot be made.
+An engine reads what is typed, so it is granted nothing: a manifest with `[permissions]`, `[bus]`, `[file-types]` or a service beside this table is refused, and the user's own grants do not apply. It can write in the folder it starts in, but only it sees what is there, and it is gone when the engine ends. It is in a session of its own, so no other program sees its pipes, queues or shared memory. It must be a WE program that uses neither PMWIN nor PMGPI, and it does not run where namespaces cannot be made or are switched off.
 
 Install it as `C:\WARPINE\APPS\NAME.WAP`, then `warpine --settings set input.engine ID`; it is used from the next session on. Nothing else starts it. An engine is written with the SDK's `<wrpime.h>` or the Rust crate `warpine-os2`'s `ime`, and tried with `warpine --try-engine`. Warpine's own is the code lookup engine, `org.warpine.codeinput`: type a character's code in hexadecimal and press Space; Shift+Space changes between code points (`4E2D`) and UTF-8 bytes (`E4B8AD`).
 

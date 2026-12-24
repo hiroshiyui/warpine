@@ -1370,8 +1370,10 @@ fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap:
 /// manifest and signature.
 pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
     let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
-    std::fs::read_dir(apps).ok()?.flatten().map(|e| e.path()).filter(|p| is_package(p))
-        .take(MAX_APPS_SCANNED).filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s))).find(|(_, m, _)| m.id == id)
+    let mut files: Vec<_> = std::fs::read_dir(apps).ok()?.flatten().map(|e| e.path()).filter(|p| is_package(p)).take(MAX_APPS_SCANNED).collect();
+    // Of two with one ID always the same.
+    files.sort();
+    files.into_iter().filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s))).find(|(_, m, _)| m.id == id)
 }
 
 /// `warpine --forget-grants ARG`: the exit code. `ARG` is a package file,
@@ -1501,7 +1503,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // namespaces takes the list from its anchor.
     let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
     let asked_for = wap::manifest::dangerous(&package.manifest.permissions);
-    // An engine gets nothing beyond its data folder, whatever was granted.
+    // An engine gets nothing, whatever was granted.
     let (kept, _run_lock) = kept_grants(grants_dir.as_deref().filter(|_| !engine), &package.manifest.id, &package.signature);
     for (path, write) in kept {
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
@@ -1668,7 +1670,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let session = loader.shared.npipes.lock_or_recover().session_dir();
     if let Some(session) = &session {
         granted.push((session.clone(), false));
-        let _ = loader::npipe::ensure_services_dir(session);
+        // An engine has no services, and nobody would remove the folder.
+        if !engine { let _ = loader::npipe::ensure_services_dir(session); }
     }
     // Once confined, its scope keeps it from the broker's abstract address
     // (ADR-0167 amendment): its link is opened now, or never. Without the
@@ -1700,6 +1703,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // links, and runs it again inside, where only what its policy names is
     // mounted; where they cannot be made, the package is refused, unless a
     // confined Warpine process started it (ADR-0169 addendum 2026-12-15).
+    if engine && !namespace::inside() && !(namespace::wanted() && sandboxed && gdb_port.is_none()) {
+        fail(format!("{}: an input method engine reads what is typed, so it does not run without its sandbox ({}, {} and --gdb take it away)",
+                     package.manifest.id, namespace::NAMESPACES_ENV, sandbox::SANDBOX_ENV));
+    }
     if namespace::wanted() && sandboxed && gdb_port.is_none() {
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         // Its file by its absolute path: the namespace binds it there, and
@@ -1712,7 +1719,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         policy.read.extend(loader.shared.drive_mgr.lock_or_recover()
             .resolve_to_host_path(&format!("C:\\{}", loader::vfs_package::PACKAGES_FOLDER))
             .map(|folder| folder.join(&package.manifest.id)));
-        let services = loader.shared.npipes.lock_or_recover().services_dir();
+        let services = if engine { None } else { loader.shared.npipes.lock_or_recover().services_dir() };
         // The desktop's sockets by grant (step 4): sound's with `sound`, the
         // display's for a desktop of its own; an empty network namespace
         // for `network = "none"`, where the bus is reached only through a
@@ -1725,7 +1732,15 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         // its loopback interface for `network = "loopback"` (ADR-0211).
         let loopback = package.manifest.permissions.network == wap::manifest::Network::Loopback;
         let network = loopback || package.manifest.permissions.network == wap::manifest::Network::None;
-        let plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network, loopback);
+        let mut plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network, loopback);
+        // Drive C's folder of its data is open to every program outside
+        // packages, and to another package of its ID: an engine writes into
+        // one of its own, which goes with it.
+        if engine {
+            let own = loader.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&data)
+                .unwrap_or_else(|| fail(format!("{data}: no such folder")));
+            plan.keep_to_itself(&own);
+        }
         let link = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())
             .and_then(|l| l.new_link().map_err(|e| log::warn!("no bus link for the namespace: {e}")).ok());
         // Its namespace registered with the broker as the package's (step
@@ -1749,6 +1764,9 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let setup = |cmd: &mut std::process::Command| {
             let adm = loader::inherit::admit_self(&loader.shared, cmd)
                 .ok_or_else(|| std::io::Error::other("no thread slot for the process inside"))?;
+            // Its pipes are in this process's session, whatever session it
+            // was started in.
+            if let Some(session) = &session { cmd.env(loader::npipe::PIPE_DIR_ENV, session); }
             made.set(true);
             *admitted.borrow_mut() = Some(adm);
             Ok(())

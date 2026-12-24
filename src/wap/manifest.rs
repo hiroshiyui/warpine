@@ -793,8 +793,8 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     };
     let services = parse_services(&doc, &id)?;
     let engine = parse_engine(&doc)?;
-    if engine.is_some() && let Some(what) = [("[permissions]", permissions != Permissions::default()), ("[bus]", bus != BusGrants::default()),
-        ("[file-types]", !extensions.is_empty() || !types.is_empty()), ("a service", !services.is_empty())].iter().find(|(_, has)| *has) {
+    if engine.is_some() && let Some(what) = [("[permissions]", doc.contains_key("permissions")), ("[bus]", doc.contains_key("bus")),
+        ("[file-types]", doc.contains_key("file-types")), ("a service", !services.is_empty())].iter().find(|(_, has)| *has) {
         return err(0, format!("an input method engine sees what is typed, so its package may not have {}", what.0));
     }
     Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8, services, engine })
@@ -1215,7 +1215,7 @@ devices = ["sound"]
                             ("languages = [\"zh_TW\"]\n", "language tag"), ("languages = [\"zh-\"]\n", "language tag"),
                             ("modes = [\"ninechars\"]\n", "mode's name"), ("modes = [\" \"]\n", "mode's name"),
                             ("[permissions]\nfiles = [\"documents\"]\n", "may not have [permissions]"), ("[permissions]\nnetwork = \"client\"\n", "[permissions]"),
-                            ("[permissions]\ndevices = [\"sound\"]\n", "[permissions]"),
+                            ("[permissions]\ndevices = [\"sound\"]\n", "[permissions]"), ("[permissions]\n", "[permissions]"),
                             ("[bus]\ntalk = [\"org.warpine.Shell\"]\n", "[bus]"), ("[file-types]\nextensions = [\"TXT\"]\n", "[file-types]")] {
             let e = engine(rest).expect_err(rest);
             assert!(e.message.contains(why), "{rest:?}: {}", e.message);

@@ -6,7 +6,7 @@
 //!
 //! An engine reads what is typed, so its package gets nothing that could
 //! take it further: no grants, no bus, no windows, no programs of its own,
-//! and a session of its own, whose pipes, queues and shared memory no other
+//! no folder another program can read, and a session of its own, whose pipes, queues and shared memory no other
 //! program has. The mark comes from the launcher through the host's
 //! environment, which no guest writes, so nothing else starts an engine's
 //! package, and the launcher starts nothing else as one.
@@ -27,13 +27,16 @@ const MARK_PACKAGE: &str = "package";
 /// Whether this process is an engine.
 pub fn running() -> bool { std::env::var_os(MARK_ENV).is_some() }
 
+/// Whether this process is an engine's package.
+pub fn packaged() -> bool { std::env::var_os(MARK_ENV).is_some_and(|m| m == MARK_PACKAGE) }
+
 /// Whether this process takes a session of its own whatever session it was
 /// started in: an engine's package, but for the process inside its
 /// namespaces, which is in the session its anchor made. It was started in
 /// the desktop's, where the package starter is (ADR-0200): the desktop, and
 /// so the launcher, may be confined.
 pub fn own_session() -> bool {
-    std::env::var_os(MARK_ENV).is_some_and(|m| m == MARK_PACKAGE) && !crate::namespace::inside()
+    packaged() && !crate::namespace::inside()
 }
 
 /// Why an engine's process does not start `program`, if it does not: an

@@ -76,6 +76,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
   - [ ] Package DLLs for the GDB stub (it takes host files).
+  - [ ] **A package cannot start another one in the usual layout** (found in round fifty-seven): the other's mount folder, `C:\WARPINE\PACKAGES\<ID>`, cannot be made in the starter's namespaces (`mount_package`, error 5). `a_package_starts_an_unsigned_one_only_when_the_user_allowed_it` passes only because it sets `XDG_STATE_HOME` and `XDG_DATA_HOME` to one directory.
+  - [ ] **With those two set to one directory a package sees all of drive C** (found in round fifty-seven): the crash reports' folder, which every package may write in, then holds the drive. Closed for input method engines (`sandbox::policy`); for the others together with the item above.
+  - [ ] A private session's `-services` directory stays in the runtime directory with its lock files until logout (`npipe_dir::sweep` takes the session's directory only).
   - [ ] Asking the user on the desktop when a package starts an unsigned one of another ID: since round eight K3 the user allows it beforehand (`warpine --allow-package-start STARTER TARGET`), and the refusal names that command; a box shown at the start (Warpine's own, beyond a package's reach, as the crash box) would ask instead.
 
 ## Kernel and processes
