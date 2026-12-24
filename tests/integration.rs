@@ -68,7 +68,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "we_test_engine", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "rust_pm_more", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3548,6 +3548,22 @@ fn the_syscall_filter_is_installed_per_role() {
     assert_eq!(guest, format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: ok\n"));
     assert_eq!(check("desktop-server"),
                format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: EPERM\n"));
+    assert_eq!(check("input-service"), check("desktop-server"));
+}
+
+/// The input service (ADR-0215) reads everything typed into text fields: it
+/// reaches no file, not even those every program may read.
+#[test]
+fn the_input_service_reaches_no_file() {
+    let check = |path: &str, role: &[&str]| {
+        let out = Command::new(warpine()).args(["--sandbox-check", path]).args(role).env("RUST_LOG", "error")
+            .env_remove("WARPINE_SANDBOX").output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    if check("/usr", &[]) != "Ok(Confined { fully: true }): readable" { return; }
+    for path in ["/usr", "/etc/hostname", "/dev/null", "/tmp"] {
+        assert_eq!(check(path, &["input-service"]), "Ok(Confined { fully: true }): denied", "{path}");
+    }
 }
 
 /// A new session removes the thread-accounting directories that killed

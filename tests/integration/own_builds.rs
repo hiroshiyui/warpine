@@ -10,6 +10,9 @@
 // `tests_that_build_their_programs_are_in_own_builds` checks it.
 
 use super::*;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::Instant;
 
 /// rust_hello: Rust guest binary built with the warpine-os2 crate family,
 /// linked by this build's `lx-link` (with `--gc-sections`, as rustc asks).
@@ -868,6 +871,147 @@ fn we_program_is_called_with_its_structures_at_64_bits() {
         let exe = dir.path().join("we_callin_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
         assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
+    }
+}
+
+/// The test engine (ADR-0215), built in `dir`; `None` where it cannot be.
+fn test_engine(dir: &Path) -> Option<PathBuf> {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make || !compiler_available("gcc") { return None; }
+    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_test_engine", "CC=gcc"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Some(dir.join("we_test_engine.exe"))
+}
+
+/// `warpine --try-engine` of `engine` in a session of its own in `dir`.
+fn trial(dir: &Path, engine: &Path) -> Command {
+    let mut cmd = Command::new("timeout");
+    cmd.arg("60").arg(warpine()).arg("--try-engine").arg(engine).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .env("XDG_RUNTIME_DIR", dir).env("XDG_DATA_HOME", dir).stdin(Stdio::piped()).stdout(Stdio::piped());
+    cmd
+}
+
+/// What an engine is asked and answers, through the launcher and the input
+/// service (ADR-0215): words converted, a key passed on, a password's keys
+/// never told, and an engine that hangs, ends or talks nonsense given up,
+/// its keys passed on, and another started. The answers' times are held to
+/// the round's budget.
+#[test]
+fn an_input_method_engine_is_asked_through_the_service() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let run = |steps: &str| {
+        let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
+        child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{text}");
+        text
+    };
+    let text = run("engine\nfocus text\ntext nihonkyou\nkey space\nkey space\nkey enter\ntext ka\nkey left\nfocus password\ntext pw\n\
+                    focus text\nkey f1\nkey f12\nkey f9\nkey a\nengine\nkey a\nkey f10\nengine\nkey f11\nfocus none\nkey a\n");
+    let (lines, _) = text.trim_end().rsplit_once('\n').unwrap();
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(lines[2..], [
+        "key n: taken, composes n with the cursor at 1, mode あ",
+        "key i: taken, composes ni with the cursor at 2, mode あ",
+        "key h: taken, composes nih with the cursor at 3, mode あ",
+        "key o: taken, composes niho with the cursor at 4, mode あ",
+        "key n: taken, composes nihon with the cursor at 5, mode あ",
+        "key k: taken, composes nihonk with the cursor at 6, mode あ",
+        "key y: taken, composes nihonky with the cursor at 7, mode あ",
+        "key o: taken, composes nihonkyo with the cursor at 8, mode あ",
+        "key u: taken, composes nihonkyou with the cursor at 9, mode あ",
+        "key space: taken, composes (日本)[今日] with the cursor at 4, offers 今日 京 きょう and chose 今日, mode あ",
+        "key space: taken, composes (日本)[京] with the cursor at 3, offers 今日 京 きょう and chose 京, mode あ",
+        "key enter: taken, commits 日本京, mode A",
+        "key k: taken, composes k with the cursor at 1, mode あ",
+        "key a: taken, composes ka with the cursor at 2, mode あ",
+        "key left: passed on, commits ka, mode A",
+        "focus password: passed on, mode A",
+        "key p: passed on",
+        "key w: passed on",
+        "focus text: passed on, mode A",
+        // 16 keys were told to it: not the password's two.
+        "key f1: taken, commits 16, mode A",
+        "key f12: taken, commits two, mode A",
+        "the engine is gone",
+        "key f9: passed on",
+        "key a: passed on",
+        "an engine is ready",
+        "key a: taken, composes a with the cursor at 1, mode あ",
+        "the engine is gone",
+        "key f10: passed on",
+        "an engine is ready",
+        "the engine is gone",
+        "key f11: passed on",
+        "focus none: passed on",
+        "key a: passed on",
+    ], "{text}");
+    // The budget (ADR-0215 addendum): half of the keys within 10 ms.
+    let text = run(&format!("engine\nfocus text\n{}", "text kaka\nkey space\nkey enter\n".repeat(50)));
+    let last = text.trim_end().lines().last().unwrap();
+    let middle: u32 = last.strip_prefix("300 keys, answered in ").and_then(|l| l.split_once(' ')).and_then(|(n, _)| n.parse().ok()).expect(last);
+    assert!(middle < 10_000, "{last}");
+}
+
+/// The input service killed while it serves (ADR-0215): the launcher starts
+/// another, with an engine of its own; and nothing is left when the desktop
+/// goes, whatever the engine does.
+#[test]
+fn a_killed_input_service_starts_again_and_all_end_with_the_desktop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = test_engine(dir.path()) else { return };
+    // The processes of this session with `word` among their arguments.
+    let running = |word: &str| -> Vec<u32> {
+        let home = format!("XDG_RUNTIME_DIR={}", dir.path().display());
+        std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).filter(|pid| {
+            let has = |file: &str, what: &str| std::fs::read(format!("/proc/{pid}/{file}")).is_ok_and(|b| b.split(|&c| c == 0).any(|a| a == what.as_bytes()));
+            has("cmdline", word) && has("environ", &home) && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| e == Path::new(warpine()))
+        }).collect()
+    };
+    let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
+    let (mut steps, mut lines) = (child.stdin.take().unwrap(), std::io::BufReader::new(child.stdout.take().unwrap()).lines());
+    let mut ask = |step: &str| {
+        writeln!(steps, "{step}").unwrap();
+        lines.next().expect("an answer").unwrap()
+    };
+    assert_eq!(ask("engine"), "an engine is ready");
+    ask("focus text");
+    assert_eq!(ask("key a"), "key a: taken, composes a with the cursor at 1, mode あ");
+    let service = running("--input-service");
+    let own = engine.display().to_string();
+    let engines = || { let mut e = running(&own); e.retain(|p| !running("--try-engine").contains(p) && !running("--input-launcher").contains(p)); e };
+    let before = engines();
+    assert_eq!((service.len(), before.len()), (1, 1), "{service:?} {before:?}");
+    // It runs filtered.
+    let status = std::fs::read_to_string(format!("/proc/{}/status", service[0])).unwrap();
+    assert!(status.contains("Seccomp:\t2"), "{status}");
+    assert!(Command::new("kill").args(["-9", &service[0].to_string()]).status().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(20);
+    while engines().is_empty() || engines() == before || running("--input-service").is_empty() || running("--input-service") == service {
+        assert!(Instant::now() < until, "no other was started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(ask("engine"), "the service ended");
+    assert_eq!(ask("# until the next one"), "an engine is ready");
+    // The new service has not heard of the field yet.
+    assert_eq!(ask("focus text"), "focus text: passed on, mode A");
+    assert_eq!(ask("key b"), "key b: taken, composes b with the cursor at 1, mode あ");
+    let after = engines();
+    assert!(after.len() == 1 && after != before && running("--input-service") != service, "{before:?} {after:?}");
+    // The desktop ends while the engine hangs.
+    writeln!(steps, "key f9").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for pid in running("--try-engine") { let _ = Command::new("kill").args(["-9", &pid.to_string()]).status(); }
+    let until = Instant::now() + Duration::from_secs(20);
+    while !(running("--input-service").is_empty() && running("--input-launcher").is_empty() && engines().is_empty()) {
+        assert!(Instant::now() < until, "left running: {:?} {:?} {:?}", running("--input-launcher"), running("--input-service"), engines());
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
