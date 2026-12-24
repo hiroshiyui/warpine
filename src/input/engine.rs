@@ -62,7 +62,7 @@ pub fn refusal(we: bool, library: bool, windows: bool) -> Option<&'static str> {
 /// asks for one.
 pub fn package_refusal(declared: bool, marked: bool) -> Option<&'static str> {
     match (declared, marked) {
-        (true, false) => Some("an input method engine, which the desktop starts when it is chosen (warpine --settings set input.engine ID)"),
+        (true, false) => Some("an input method engine, which the desktop starts when it is chosen in System Setup (CONFIG /PAGE INPUT)"),
         (false, true) => Some("no input method engine"),
         _ => None,
     }

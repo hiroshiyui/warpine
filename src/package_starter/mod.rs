@@ -14,6 +14,8 @@
 //!   package: sends its command line, its passed-on variables, its
 //!   inherited descriptors and the package file's descriptor, passes on
 //!   the signals it gets and ends as the package ends.
+//! - [`start_input`]: the desktop server's input methods (ADR-0215) are
+//!   looked after outside its sandbox too.
 
 pub mod request;
 
@@ -111,6 +113,18 @@ pub fn hold(dir: &Path) {
     });
     if conn.is_none() { log::warn!("[package starter] no helper: packages started by programs run without namespaces"); }
     *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = conn.map(|c| (c, dir.to_path_buf()));
+}
+
+/// Ask the helper of the services directory `dir` to start the input
+/// methods' launcher (ADR-0215) with `link`, for engine `id` alone or, if
+/// that is empty, for those the user chose. False without a helper, or when
+/// it refuses.
+pub fn start_input(dir: &Path, id: &str, link: std::os::fd::BorrowedFd) -> bool {
+    if !wanted() { return false; }
+    let Ok(conn) = Conn::connect_named(dir, SOCKET_NAME) else { return false };
+    conn.send(&request::packet(request::INPUT, id.as_bytes()), Some(link)).is_ok()
+        && conn.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
+        && matches!(conn.recv(), Ok(Some((p, _))) if matches!(request::answer(&p), Some((request::STARTED, _))))
 }
 
 /// This process's hold on the helper.
@@ -321,6 +335,13 @@ fn serve(conn: &Conn, life: &Life, dir: &Path) {
             }
             return;
         }
+        if packet.first() == Some(&request::INPUT) && fds.is_empty() && package.is_none() {
+            match launch_input(conn, dir, &packet, fd) {
+                Ok(pid) => { let _ = conn.send(&request::packet(request::STARTED, &pid.to_le_bytes()), None); }
+                Err(why) => refuse(conn, &why),
+            }
+            return;
+        }
         match reader.push(&packet, fd.is_some()) {
             Ok(Step::More(None)) => {}
             Ok(Step::More(Some(u32::MAX))) => package = fd,
@@ -335,6 +356,49 @@ fn serve(conn: &Conn, life: &Life, dir: &Path) {
         Ok((child, handle, report)) => run(conn, child, handle, report),
         Err(why) => refuse(conn, &why),
     }
+}
+
+/// The most input launchers at once: a session's desktop has one, and the
+/// next may start before that has ended.
+const MAX_INPUT_LAUNCHERS: usize = 4;
+static INPUT_LAUNCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Start the input methods' launcher (ADR-0215 addendum 2026-12-25), which
+/// a desktop server inside a program's sandbox asks for: the launcher has to
+/// read the user's choice and the engines' packages, and to delete what an
+/// engine learned, which no program may. It gets the link and an engine's
+/// ID, no path and no variable, and starts installed engines only. It ends
+/// with the desktop server, whose link then ends. Its process ID.
+fn launch_input(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -> Result<u32, String> {
+    use crate::loader::session_threads;
+    let id = request::input_engine(packet).filter(|id| id.is_empty() || crate::wap::manifest::check_id(id).is_ok()).ok_or("no engine's ID")?;
+    let link = link.ok_or("no link for the input methods")?;
+    let pid = conn.peer_pid().map_err(|e| e.to_string())?;
+    let guarded = guarded_dirs(dir, &request::Request::default());
+    let package = |p: u32| guarded.iter().find_map(|g| session_threads::package_of(g, p, &session_threads::proc_start_time));
+    if ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) != Ancestry::Outside {
+        return Err("a package asks for the input methods".into());
+    }
+    let count = |n: usize| (n < MAX_INPUT_LAUNCHERS).then_some(n + 1);
+    if INPUT_LAUNCHERS.try_update(Ordering::AcqRel, Ordering::Acquire, count).is_err() { return Err("too many input launchers".into()); }
+    let over = || { INPUT_LAUNCHERS.fetch_sub(1, Ordering::AcqRel); };
+    let started = std::env::current_exe().and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
+        for var in NOT_PASSED_ENV { cmd.env_remove(var); }
+        cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
+        cmd.arg(crate::input::launcher::LAUNCHER_SWITCH).arg(dir).args((!id.is_empty()).then_some(id))
+            .stdin(link).stdout(std::process::Stdio::null());
+        cmd.spawn()
+    });
+    let mut child = started.map_err(|e| { over(); e.to_string() })?;
+    let pid = child.id();
+    // The helper may end before it: it is no package, and holds nothing.
+    let _ = std::thread::Builder::new().name("input-reaper".into()).spawn(move || {
+        let _ = child.wait();
+        INPUT_LAUNCHERS.fetch_sub(1, Ordering::AcqRel);
+    });
+    Ok(pid)
 }
 
 /// The restrictions a package's process passes to every process it starts

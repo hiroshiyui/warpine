@@ -4,7 +4,7 @@
 #
 #   make package           $(BUILD)/codeinput.wap
 #   make install-package   C:\WARPINE\APPS\CODEINP.WAP on drive C (DRIVE_C=...)
-#   warpine --settings set input.engine org.warpine.codeinput   # then use it
+# Then take it into use on System Setup's Input page (CONFIG /PAGE INPUT).
 #
 # Try it from a script with `warpine --try-engine codeinput.dll`.
 TOOL = codeinput

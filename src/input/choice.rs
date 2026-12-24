@@ -4,7 +4,7 @@
 //! their order, the host's input method among them if wanted, and the keys
 //! that go to the next. System Setup keeps it in the user profile, where
 //! settings of programs are (ADR-0204); the launcher reads it, outside
-//! every sandbox, so the profile is input no program is trusted with. A
+//! any program's sandbox, so the profile is input no program is trusted with. A
 //! package named there that is no engine or not installed is left out.
 //! `input.engine`, a host setting, stands above it.
 

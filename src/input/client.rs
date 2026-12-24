@@ -31,14 +31,32 @@ pub const ENGINE_ENV: &str = "WARPINE_INPUT_ENGINE";
 /// engine the host names, or what the user chose in System Setup. An engine
 /// named wrongly is none, and not the user's choice instead.
 pub fn from_env(services: &Path) -> Option<Launched> {
-    let engine = match std::env::var_os(ENGINE_ENV).filter(|e| !e.is_empty()) {
-        Some(name) => Some(super::engine::file_of(&name).inspect_err(|e| eprintln!("warpine: the input method engine: {e}")).ok()?),
+    let name = std::env::var_os(ENGINE_ENV).filter(|e| !e.is_empty());
+    let engine = match &name {
+        Some(name) => Some(super::engine::file_of(name).inspect_err(|e| eprintln!("warpine: the input method engine: {e}")).ok()?),
         None => None,
     };
+    // Installed engines are looked after outside this process's sandbox; a
+    // file only its writer names is started from here.
+    let id = name.as_ref().map_or(Some(""), |n| n.to_str().filter(|n| crate::wap::manifest::check_id(n).is_ok()));
+    if let Some(id) = id && let Some(launched) = Launched::outside(services, id, engine.as_deref()) { return Some(launched); }
     Launched::start(services, engine.as_deref(), false).inspect_err(|e| eprintln!("warpine: the input methods do not start: {e}")).ok()
 }
 
 impl Launched {
+    /// Have the session's package starter start the launcher, for engine
+    /// `id`, or if that is empty for the user's: this process may be in a
+    /// program's sandbox, out of which nothing it starts comes. `None`
+    /// without a starter.
+    fn outside(services: &Path, id: &str, engine: Option<&Path>) -> Option<Launched> {
+        use std::os::fd::AsFd;
+        let (ours, theirs) = Conn::pair().ok()?;
+        if !crate::package_starter::start_input(services, id, theirs.into_fd().as_fd()) { return None; }
+        // What this process can see of them; the launcher says it itself.
+        let methods = engine.map_or_else(Choice::load, Choice::only).methods(0);
+        Some(Launched { conn: Arc::new(ours), launcher: Mutex::new(None), methods })
+    }
+
     /// Start `warpine --input-launcher <services> [<engine>]`, which
     /// needs no thread here: the desktop has none yet at that point. What the
     /// engine writes on its error output is shown only with `engine_output`:

@@ -191,13 +191,18 @@ struct Asked {
 #[derive(Debug, Default)]
 pub struct Typing {
     engine: bool,
-    /// There is another input method to go to, and the keys that do.
+    /// There is another input method to go to, the one in use is the
+    /// host's, and the keys that go to the next.
     several: bool,
+    host: bool,
     next: NextKey,
     chord: Chord,
     /// The service left a question unanswered: it is asked no more until it
     /// answers.
     silent: bool,
+    /// The user went to the next: this one is asked no more, what it would
+    /// compose now being lost.
+    leaving: bool,
     /// The last number given to a question.
     last: u32,
     asked: Option<Asked>,
@@ -280,7 +285,10 @@ impl Typing {
     pub fn mode(&self) -> Option<&str> {
         // The host's input method shows its mode itself; this says whose
         // turn it is, and is where the pointer goes to the next.
-        if !self.engine { return self.several.then_some(HOST); }
+        if !self.engine {
+            // One that is starting has not said.
+            return self.several.then_some(if self.host { HOST } else { UNNAMED });
+        }
         if self.silent { return None; }
         let on = self.here.map_or(!self.off, |h| self.is_on(h));
         Some(if !on { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
@@ -328,14 +336,20 @@ impl Typing {
 
     /// The user's input methods.
     pub fn set_methods(&mut self, methods: &Methods) {
-        (self.several, self.next, self.chord) = (methods.list.len() > 1, methods.next, Chord::default());
+        // The keys held down stay so: Shift again with Ctrl held goes one
+        // further.
+        (self.several, self.host, self.next) = (methods.list.len() > 1, !methods.engine, methods.next);
     }
+
+    /// The host took the keyboard away, and lets go of every key before it
+    /// says so: that is no choice of the user's.
+    pub fn focus_lost(&mut self) { self.chord.whole = false; }
 
     /// `input` goes to its program: whether it is, or ends, Ctrl+Shift.
     pub fn saw(&mut self, input: &Input, queue: &mut VecDeque<Input>) {
         let c = &mut self.chord;
         match *input {
-            Input::Key { down, scancode, .. } => {
+            Input::Key { down, scancode, mods, .. } => {
                 let is = |keys: [Scancode; 2]| keys.iter().any(|&k| k as i32 == scancode);
                 let held = if is([Scancode::LCtrl, Scancode::RCtrl]) { &mut c.ctrl } else if is([Scancode::LShift, Scancode::RShift]) { &mut c.shift }
                     // A key let go was pressed before.
@@ -344,7 +358,7 @@ impl Typing {
                 if down && *held { return; }
                 *held = down;
                 let ended = !down && std::mem::take(&mut c.whole);
-                if down { c.whole = c.ctrl && c.shift; }
+                if down { c.whole = c.ctrl && c.shift && !with_others(mods); }
                 if ended && self.next == NextKey::CtrlShift { self.go_to_next(queue); }
             }
             Input::Button { .. } | Input::Wheel { .. } => c.whole = false,
@@ -357,6 +371,7 @@ impl Typing {
         if !self.several { return; }
         if let Some(slot) = self.shown { self.complete(slot, queue); }
         self.asks.push(Ask::Next);
+        self.leaving = self.engine;
     }
 
     /// The indicator is at `area`, or nowhere.
@@ -440,6 +455,7 @@ impl Typing {
                 chosen = match (button, over) {
                     (LEFT_BUTTON, Over::List(at)) => at.map(Chosen::Candidate),
                     (LEFT_BUTTON, Over::Indicator) if self.engine => Some(Chosen::Switch),
+                    (LEFT_BUTTON, Over::Indicator) if !self.host => None,
                     (LEFT_BUTTON | RIGHT_BUTTON, Over::Indicator) => Some(Chosen::Next),
                     _ => None,
                 };
@@ -507,7 +523,7 @@ impl Typing {
             Some(key @ Input::Key { down: true, scancode, .. }) => {
                 self.chord.whole &= !asked_about(key);
                 let on = !self.off || !self.by_hand.is_empty() || is_switch(key);
-                let Some(slot) = target.filter(|s| self.engine && (on || self.joined.contains(s)) && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
+                let Some(slot) = target.filter(|s| self.engine && !self.leaving && (on || self.joined.contains(s)) && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
                     hold(&mut self.passed, *scancode);
                     return Head::Goes;
                 };
@@ -643,7 +659,7 @@ impl Typing {
     /// An engine is there, or none is, or the service itself is gone.
     pub fn set_engine(&mut self, ready: bool, queue: &mut VecDeque<Input>) {
         self.engine = ready;
-        self.silent = false;
+        (self.silent, self.leaving) = (false, false);
         // A new engine knows of no field, one that is gone needs no word.
         self.field = None;
         self.offer = None;
@@ -817,6 +833,12 @@ fn asked_about(key: &Input) -> bool {
         && !super::is_window_list_key(*scancode, *mods) && !super::is_modal_escape(*scancode, *mods)
 }
 
+/// Whether Alt or the logo key is held: the keys are then another shortcut's.
+fn with_others(mods: u16) -> bool {
+    use sdl3::keyboard::Mod;
+    Mod::from_bits_truncate(mods).intersects(Mod::LALTMOD | Mod::RALTMOD | Mod::LGUIMOD | Mod::RGUIMOD)
+}
+
 /// Whether a key press is Ctrl+Space alone, which switches the input method.
 fn is_switch(key: &Input) -> bool {
     use sdl3::keyboard::Mod;
@@ -956,6 +978,15 @@ mod tests {
         assert_eq!(d.sees(chord.clone()), 1);
         assert_eq!(d.sees([held(RShift, true), held(RCtrl, true), held(RCtrl, true), held(RCtrl, false), held(RShift, false)]), 1, "either way round, and held a while");
         assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), held(LShift, false), held(LShift, true), held(LShift, false), held(LCtrl, false)]), 2, "Shift again with Ctrl held");
+        // The launcher's word of it comes between the two.
+        assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), held(LShift, false)]), 1);
+        d.t.set_methods(&methods(2, NextKey::CtrlShift));
+        assert_eq!(d.sees([held(LShift, true), held(LShift, false), held(LCtrl, false)]), 1, "and after the next is in use");
+        let alt = |s, down| Input::Key { down, scancode: s as i32, keycode: 0, mods: sdl3::keyboard::Mod::LALTMOD.bits(), repeat: false };
+        assert_eq!(d.sees([alt(LCtrl, true), alt(LShift, true), alt(LShift, false), alt(LCtrl, false)]), 0, "with Alt");
+        assert_eq!(d.sees([held(LCtrl, true), held(LShift, true)]), 0);
+        d.t.focus_lost();
+        assert_eq!(d.sees([held(LShift, false), held(LCtrl, false)]), 0, "the host let go of them");
         for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1 }] {
             assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), between, held(LShift, false), held(LCtrl, false)]), 0, "a shortcut");
         }
@@ -974,6 +1005,13 @@ mod tests {
         assert!(d.t.asks().contains(&Ask::Next));
         d.run();
         assert_eq!(d.took(), [Input::Text("か".into())]);
+        // The engine that is left composes nothing any more.
+        d.type_in(press('n'));
+        assert!(!d.t.asks().iter().any(|a| matches!(a, Ask::Field { .. } | Ask::Service(Request::Key { .. }))));
+        assert!(!d.took().is_empty(), "it is typed");
+        d.t.set_engine(true, &mut d.q);
+        d.type_in(press('n'));
+        assert!(matches!(d.t.asks()[..], [Ask::Field { .. }]), "the next one is asked");
     }
 
     #[test]
@@ -985,6 +1023,7 @@ mod tests {
         d.type_in([space(true, false), space(true, true), space(false, false)]);
         assert_eq!(d.t.asks(), [Ask::Next], "once, without asking the program");
         assert_eq!(d.took(), [], "and it is not the program's");
+        d.t.set_engine(true, &mut d.q);
         d.t.set_methods(&methods(2, NextKey::CtrlShift));
         d.type_in([space(true, false)]);
         assert!(matches!(d.t.asks()[..], [Ask::Field { .. }]), "a key like the others");
@@ -1005,6 +1044,9 @@ mod tests {
         assert!(click(&mut d, RIGHT_BUTTON) && !click(&mut d, LEFT_BUTTON));
         // The host's input method has nothing to switch here.
         d.t.set_engine(false, &mut d.q);
+        assert_eq!(d.t.mode(), Some(UNNAMED), "an engine that is starting");
+        assert!(!click(&mut d, LEFT_BUTTON) && click(&mut d, RIGHT_BUTTON), "a click does not pass it over");
+        d.t.set_methods(&Methods { engine: false, ..methods(2, NextKey::None) });
         assert_eq!(d.t.mode(), Some(HOST));
         assert!(click(&mut d, LEFT_BUTTON));
         d.t.set_methods(&methods(1, NextKey::None));

@@ -6,7 +6,7 @@
 #   make                   $(BUILD)/bopomofo.dll
 #   make package           $(BUILD)/bopomofo.wap, with the dictionary
 #   make install-package   C:\WARPINE\APPS\BOPOMOFO.WAP on drive C (DRIVE_C=...)
-#   warpine --settings set input.engine org.warpine.bopomofo   # then use it
+# Then take it into use on System Setup's Input page (CONFIG /PAGE INPUT).
 TOOL = bopomofo
 # What vendor/setup_chewing.sh leaves, its last file first.
 CHEWING := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../../vendor/chewing)

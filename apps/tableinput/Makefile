@@ -4,7 +4,7 @@
 #
 #   make package           $(BUILD)/cangjie3.wap and array30.wap
 #   make install-package   C:\WARPINE\APPS\CANGJIE3.WAP ... on drive C (DRIVE_C=...)
-#   warpine --settings set input.engine org.warpine.array30     # then use it
+# Then take it into use on System Setup's Input page (CONFIG /PAGE INPUT).
 #
 # A table of your own, a .cin file in UTF-8, makes a package as well:
 #

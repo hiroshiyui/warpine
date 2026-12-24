@@ -187,3 +187,9 @@ The helper refused peers in another mount namespace, but a package run without n
 Left open: a package started by a confined program without a starter cannot write its record (its process is confined already). Processes under it are not known this way, and keep only what they inherited.
 
 **Warpine's choices (unverified):** all of it.
+
+## Addendum 2026-12-25: the input methods' launcher (round sixty-one)
+
+The starter also starts the launcher of the input methods (ADR-0215, stage 5) for the desktop server, which is in the sandbox of the program that started it. The request is one packet of its own, `I` and an engine's package ID or nothing, with the descriptor of the launcher's link. No path and no variable can be given, so what it starts is the same whoever asks: the engines the user chose, or an installed one. A request from a package's process, or one started from a package, is refused, and no more than four launchers run at once. A program outside packages whose Warpine process was taken over could ask without being the desktop server. It could then have learned words deleted, which `WrpClearEngineData` offers it anyway, and question an engine that knows them. That is accepted: such a process may be the desktop server itself, which every key goes through.
+
+The launcher holds nothing of the starter's life; it ends with its link.

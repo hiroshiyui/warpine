@@ -314,7 +314,10 @@ Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL witho
 - A package cannot reach the user profile or make the calls below. A program outside a package could write the profile. That is accepted: it can replace a package on drive C as well. An engine still has no network and is told no password.
 - An ID that is no installed engine is left out. A profile that cannot be read is as one without a choice: the host's input method alone.
 
-**Who does it.** The launcher, which no sandbox confines, reads the profile and tells the desktop server the list. The server asks it for the next one, for one by its ID, or to read the choice again; it never names a file.
+**Who does it.** The launcher reads the profile and tells the desktop server the list. The server asks it for the next one, for one by its ID, or to read the choice again; it never names a file.
+
+- **It runs outside every program's sandbox.** The desktop server is started by the session's first program and has its sandbox, which reaches no engine's words (ADR-0227) and, for a program with a permissions file, not even the profile. So the server has the package starter (ADR-0200) start the launcher, with its link and an engine's ID or none: no path, no variable. A package's process is refused.
+- Without a package starter (`WARPINE_PACKAGE_STARTER=off`), and for an engine named by its path, the launcher has the server's sandbox. What an engine learned can then be deleted by `warpine --clear-engine-data` only.
 
 - **One engine runs at a time.** Going to another ends the first and starts the second, which takes as long as a program's start. In return one engine alone sees what is typed, and those not used cost nothing. An engine has two seconds to write its dictionary before it is ended.
 - While the host's method is in use no engine runs; without any engine chosen no input service either. The launcher itself is in every session.
@@ -322,9 +325,9 @@ Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL witho
 
 **Going to the next:**
 
-- **Ctrl+Shift, pressed together and let go,** or Ctrl+Shift+Space, or no key: the user's choice on the page. For Ctrl+Shift the keys reach the program, which has no use for them alone; any other key, button or turn of the wheel before they are let go makes them that shortcut's. Ctrl+Shift+Space is taken from the program.
+- **Ctrl+Shift, pressed together and let go,** or Ctrl+Shift+Space, or no key: the user's choice on the page. For Ctrl+Shift the keys reach the program, which has no use for them alone; any other key, Alt, a button or a turn of the wheel before they are let go makes them another shortcut's, and so does the desktop's window losing the keyboard. Ctrl+Shift+Space is taken from the program.
 - The right mouse button on the mode indicator. While the host's method is in use the indicator says `Host`, and either button goes on.
-- What is being composed is typed first, as by Ctrl+Space, which still switches an engine off and on.
+- What is being composed is typed first, as by Ctrl+Space, which still switches an engine off and on. Keys typed until the next engine is ready go to the program as typed.
 
 **What an engine learned** is deleted from the page, after a question. An engine that runs is ended first, since it holds the words in memory, and starts again with none.
 
@@ -341,4 +344,4 @@ Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL witho
 
 **Left:** `modes` of a manifest are still only shown by `wap verify`.
 
-Tests: `gui_system_setup_chooses_the_input_methods` (a running program, the change, the desktop server killed), `gui_system_setup_clears_what_an_engine_learned`, `wap_packages_built_by_gcc_and_clang_verify` (a package is refused), `input::choice::`, `typing::`; fuzz target `input_engine`.
+Tests: `gui_system_setup_chooses_the_input_methods` (a running program, the change, the desktop server killed, a session begun by a program with a permissions file), `gui_system_setup_clears_what_an_engine_learned`, `wap_packages_built_by_gcc_and_clang_verify` (a package is refused), `input::choice::`, `typing::`; fuzz target `input_engine`.

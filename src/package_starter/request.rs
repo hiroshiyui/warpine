@@ -16,6 +16,10 @@
 //! why not; the relay may send `K` + signal (i32) + value (i64) to pass on;
 //! at the end the helper sends `X` + the wait status (i32). A relay that
 //! opens with `H` only holds the helper alive while its connection lasts.
+//!
+//! `I` + a package's ID or nothing, with a descriptor, is a request of its
+//! own: the input methods' launcher (ADR-0215), the descriptor its link to
+//! the desktop server. The answer is `S` or `N`.
 
 /// The most arguments, variables and descriptors of one request.
 pub const MAX_ARGS: usize = 64;
@@ -40,6 +44,9 @@ pub const STARTED: u8 = b'S';
 pub const REFUSED: u8 = b'N';
 pub const SIGNAL: u8 = b'K';
 pub const EXITED: u8 = b'X';
+pub const INPUT: u8 = b'I';
+/// The longest package ID (`wap::manifest::MAX_ID`).
+const MAX_ID: usize = 64;
 
 /// A whole request, read.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -130,6 +137,15 @@ impl<'a> Reader<'a> {
             _ => Err("not a request's packet"),
         }
     }
+}
+
+/// The engine's ID an [`INPUT`] packet names, empty for the user's choice;
+/// `None` for one that is none.
+pub fn input_engine(packet: &[u8]) -> Option<&str> {
+    let (&kind, id) = packet.split_first()?;
+    let sound = kind == INPUT && id.len() <= MAX_ID && id.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && !id.starts_with(b"-");
+    std::str::from_utf8(id).ok().filter(|_| sound)
 }
 
 /// `kind` + `body`.
@@ -239,5 +255,13 @@ mod tests {
         body.extend_from_slice(&7i64.to_le_bytes());
         assert_eq!(signal(&packet(SIGNAL, &body)), Some((15, 7)));
         assert_eq!(signal(&packet(SIGNAL, b"short")), None);
+    }
+
+    #[test]
+    fn an_input_launchers_request_names_an_id_or_nothing() {
+        let of = |id: &[u8]| input_engine(&packet(INPUT, id)).map(String::from);
+        assert_eq!((of(b""), of(b"org.example.a-b")), (Some(String::new()), Some("org.example.a-b".into())));
+        for bad in [&b"/etc/x.dll"[..], b"--sandbox", b"a b", b"a\0b", b"\xFF", &[b'a'; 65]] { assert_eq!(of(bad), None); }
+        assert_eq!((input_engine(b""), input_engine(b"Horg")), (None, None));
     }
 }

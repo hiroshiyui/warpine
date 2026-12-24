@@ -968,6 +968,7 @@ impl Server {
                 }
                 WindowEvent::Exposed => self.full = true,
                 WindowEvent::FocusGained => self.sync_clipboard(),
+                WindowEvent::FocusLost => self.typing.focus_lost(),
                 _ => {}
             },
             Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => self.full = true,
@@ -1151,7 +1152,7 @@ impl Server {
     /// The user's input methods, or another of them in use (ADR-0215 stage
     /// 5): its engine starts now, if it has one.
     fn set_methods(&mut self, methods: Methods) {
-        if methods == self.methods { return; }
+        // As they were, the engine was started again.
         self.engine_due = methods.engine.then(|| Instant::now() + ENGINE_START);
         self.typing.set_methods(&methods);
         self.methods = methods;
@@ -1294,7 +1295,10 @@ impl Server {
                 self.set_methods(Default::default());
                 for call in self.input_calls.keys().copied().collect::<Vec<_>>() { self.input_done(call, false); }
             }
-            Incoming::InputLink(n, link) => self.input_service = Some((n, link)),
+            Incoming::InputLink(n, link) => {
+                // The end of the one before may be heard of only later.
+                if self.input_service.replace((n, link)).is_some() { self.set_engine(false); }
+            }
             Incoming::InputGone(n) => if self.input_service.take_if(|(m, _)| *m == n).is_some() { self.set_engine(false); },
             Incoming::InputChoice(ChoiceMsg::Methods(methods)) => self.set_methods(methods),
             Incoming::InputChoice(ChoiceMsg::Done { call, ok }) => self.input_done(call, ok),
@@ -1503,6 +1507,10 @@ impl Server {
                     }
                 } else if self.input_calls.values().filter(|(s, _)| *s == slot).count() >= MAX_INPUT_CALLS {
                     return Err("too many calls about input methods".into());
+                } else if !clear.is_empty() && crate::wap::manifest::check_id(&clear).is_err() {
+                    if let Some(c) = self.clients.get(&slot) {
+                        c.send(&ServerMsg::Answered { id, reply: WinReply::Value(crate::loader::constants::ERROR_INVALID_PARAMETER) });
+                    }
                 } else {
                     self.input_call(slot, id, clear);
                 }
@@ -1759,6 +1767,7 @@ impl Server {
         let Some(c) = self.clients.remove(&slot) else { return };
         self.owners.gone(slot);
         self.notifying.retain(|&(s, _)| s != slot);
+        self.input_calls.retain(|_, (s, _)| *s != slot);
         c.kill();
         self.comp.forget_client(slot);
         // A capture it held ends with it (code review 2026-12-03: the host

@@ -6731,33 +6731,57 @@ fn gui_system_setup_chooses_the_input_methods() {
     let (typed, said) = (typed.join().unwrap(), said.join().unwrap());
     assert!(said.contains("config: saved input methods org.warpine.cangjie3;host next CTRL+SHIFT") && said.contains("config: input methods applied 0"), "{said}");
     assert_eq!(holds(&typed, "entry"), "a日aa日", "{typed}");
+    // Started first by a program whose permissions file lets it see neither
+    // the profile nor the packages, a session has them too.
+    end_session(dir.path());
+    let (plain, session) = (dir.path().join("plain"), dir.path().join("second"));
+    for d in [&plain, &session] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&session, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let program = plain.join("TYPES.EXE");
+    std::fs::copy(sample_path(PM), &program).unwrap();
+    std::fs::write(plain.join("TYPES.PERMISSIONS"), "[permissions]\nnetwork = \"none\"\n").unwrap();
+    std::fs::write(&file, "3700 click 690 316\n4000 text a\n4200 key space\n4500 key enter\n5000 key alt+f4\n30000 quit\n").unwrap();
+    let child = spawn_in_session(program.to_str().unwrap(), &["x"], dir.path(), &[env[0], env[1], ("XDG_RUNTIME_DIR", session.to_str().unwrap())]);
+    let out = child.wait_with_output().unwrap();
+    end_session(&session);
+    let typed = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(holds(&typed, "entry"), "日", "{typed}{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// "Clear what it learned" deletes that engine's words and no other's, once
-/// the user has said yes, with System Setup as a WE program.
+/// the user has said yes, with System Setup as a WE program; the engine in
+/// use too, which goes on. The words lie where no program's sandbox lets it.
 #[test]
 fn gui_system_setup_clears_what_an_engine_learned() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(setup) = setup_with_cangjie(dir.path(), true) else { return };
-    let data = dir.path().join("warpine-engine-data");
+    let (state, session) = (dir.path().join("state"), dir.path().join("run"));
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::set_permissions(&session, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let data = state.join("warpine-engine-data");
     let words = ["org.warpine.cangjie3", "org.example.other"].map(|id| data.join(id).join("WORDS.DAT"));
-    for w in &words {
+    let learn = || for w in &words {
         std::fs::create_dir_all(w.parent().unwrap()).unwrap();
         std::fs::write(w, "learned").unwrap();
-    }
-    let run = |answer: &str| {
+    };
+    learn();
+    let run = |answer: &str, engine: &str| {
         let file = dir.path().join("session.script");
         std::fs::write(&file, format!("1500 click 400 430\n1800 key alt+c\n2500 key {answer}\n5000 key alt+f4\n30000 quit\n")).unwrap();
-        let child = spawn_in_session(setup.to_str().unwrap(), &["/PAGE", "INPUT"], dir.path(), &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap())]);
+        let child = spawn_in_session(setup.to_str().unwrap(), &["/PAGE", "INPUT"], dir.path(), &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap()),
+            ("XDG_STATE_HOME", state.to_str().unwrap()), ("XDG_RUNTIME_DIR", session.to_str().unwrap()), ("WARPINE_INPUT_ENGINE", engine)]);
         let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-        end_session(dir.path());
+        end_session(&session);
         out
     };
-    let out = run("esc");
+    let out = run("esc", "");
     assert!(!out.contains("cleared") && words.iter().all(|w| w.exists()), "{out}");
-    let out = run("tab\n2800 key enter");
-    assert!(out.contains("config: cleared org.warpine.cangjie3 0"), "{out}");
-    assert_eq!([&words[0], &words[1]].map(|w| w.exists()), [false, true]);
+    for engine in ["", "org.warpine.cangjie3"] {
+        learn();
+        let out = run("tab\n2800 key enter", engine);
+        assert!(out.contains("config: cleared org.warpine.cangjie3 0"), "{engine:?} in use: {out}");
+        assert_eq!([&words[0], &words[1]].map(|w| w.exists()), [false, true], "{engine:?}");
+    }
 }
 
 /// im_test at both widths, and the test engine, in `dir`.

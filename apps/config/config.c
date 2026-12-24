@@ -442,6 +442,8 @@ static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
 #define USER_INI "C:\\OS2\\OS2.INI"
 #define HOST_METHOD "The host's input method"
 #define MAX_METHODS (MAX_PACKAGES + 1)
+/* The most a session uses (input/proto.rs, MAX_ENTRIES). */
+#define MAX_USED 16
 /* As long a list as the profile may hold. */
 #define MAX_METHOD_LIST (MAX_METHODS * 80)
 
@@ -513,7 +515,7 @@ static void methods_now( HAB hab )
     }
     for( id = strtok( list, "; " ); id; id = strtok( NULL, "; " ) ) {
         ULONG m = method( id, id, "", FALSE );
-        if( m < MAX_METHODS && !is_used( m ) ) used_methods[used_count++] = m;
+        if( m < MAX_METHODS && used_count < MAX_USED && !is_used( m ) ) used_methods[used_count++] = m;
     }
     if( !used_count ) used_methods[used_count++] = 0;
     for( i = 0; i < IDD_INPUT_NEXTS; i++ ) if( !stricmp( key, next_keys[i] ) ) next_key = i;
@@ -783,7 +785,10 @@ static void change_methods( HWND page, ULONG command )
     if( selected_method >= method_count ) return;
     for( at = 0; at < used_count && used_methods[at] != selected_method; at++ ) {}
     if( command == IDD_INPUT_ADD ) {
-        if( at == used_count ) used_methods[used_count++] = selected_method;
+        if( at == used_count ) {
+            if( used_count == MAX_USED ) { set_text( page, IDD_INPUT_STATUS, "No more can be used at once: remove one first." ); return; }
+            used_methods[used_count++] = selected_method;
+        }
     } else if( at == used_count ) {
         return;
     } else if( command == IDD_INPUT_REMOVE ) {

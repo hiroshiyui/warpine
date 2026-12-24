@@ -129,7 +129,7 @@ pub const SETTINGS: &[Setting] = {
             "the host's fonts are offered to PM programs"),
         row("fonts.directories", "font-directories", Same("WARPINE_HOST_FONT_DIRS"), Directories, Kept, "fontconfig's",
             "the directories the host's fonts come from"),
-        row("input.engine", "input-engine", Same("WARPINE_INPUT_ENGINE"), PackageId, Session, "none: the host's input method",
+        row("input.engine", "input-engine", Same("WARPINE_INPUT_ENGINE"), PackageId, Session, "System Setup's, else the host's input method",
             "the package of the input method engine that is asked about typed text"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",
             "programs may play and record sound"),

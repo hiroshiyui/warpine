@@ -376,8 +376,9 @@ fn main() {
     }
 
     // Its launcher: `warpine --input-launcher <services dir> [<engine>]`, the
-    // desktop's link its standard input. Unconfined: an engine needs
-    // /dev/kvm and confines itself.
+    // desktop's link its standard input. The package starter starts it, so
+    // that no program's sandbox holds it; without one it is in the sandbox
+    // of the desktop server. An engine confines itself.
     if args[1] == input::launcher::LAUNCHER_SWITCH {
         let session = args.get(2).and_then(|d| loader::npipe::session_of_services_dir(std::path::Path::new(d)));
         let (Some(session), Ok(link), Ok(exe)) = (session, input::stdin_link(), env::current_exe()) else {
@@ -385,7 +386,13 @@ fn main() {
             std::process::exit(1);
         };
         let engine_output = args.get(4).is_some_and(|a| a == input::launcher::ENGINE_OUTPUT);
-        let engine = args.get(3).map(std::path::PathBuf::from);
+        let engine = match args.get(3).map(|name| input::engine::file_of(name.as_ref())).transpose() {
+            Ok(engine) => engine,
+            Err(e) => {
+                eprintln!("warpine: the input method engine: {e}");
+                std::process::exit(1);
+            }
+        };
         let choice = move || engine.as_deref().map_or_else(input::choice::Choice::load, input::choice::Choice::only);
         let learned = input::learned::dir_beside(&loader::crash_dump::crash_dir());
         std::process::exit(input::launcher::Launcher { exe, session, choice: choice(), reread: Box::new(choice), learned, engine_output }.run(link));
