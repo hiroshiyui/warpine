@@ -113,7 +113,8 @@ static VOID choose(PVOID pv, ULONG i, PWRPIMEANSWER a)
 }
 
 /* What each way out of an engine answers: a file of the user's read and one
- * written, one in the folder it is started in, a socket, the bus, and a pipe, a queue and shared memory by name.
+ * written, one in the folder it is started in (and at the end whether it was
+ * there already), a socket, the bus, and a pipe, a queue and shared memory by name.
  * Each of those three is made and left there: made (0) where no other program
  * of the session has made it. */
 static void tries_to_tell(char *said, size_t room)
@@ -129,13 +130,14 @@ static void tries_to_tell(char *said, size_t room)
                             OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL);
     APIRET keeps = DosOpen("KEPT.TXT", &file, &action, 0, 0, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                            OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL);
+    int kept = !keeps && action == FILE_EXISTED;
     int net = socket(AF_INET, SOCK_DGRAM, 0);
     APIRET bused = WrpBusOpen(&bus);
     APIRET piped = DosCreateNPipe("\\PIPE\\ENGTELL", &pipe, NP_ACCESS_DUPLEX, NP_NOWAIT | 1, 512, 512, 0);
     APIRET queued = DosCreateQueue(&queue, QUE_FIFO, "\\QUEUES\\ENGTELL");
     APIRET memory = DosAllocSharedMem(&shared, "\\SHAREMEM\\ENGTELL", 4096, PAG_COMMIT | PAG_READ | PAG_WRITE);
-    snprintf(said, room, "read %lu write %lu keep %lu net %d bus %lu pipe %lu queue %lu memory %lu", (unsigned long)reads, (unsigned long)writes,
-             (unsigned long)keeps, net >= 0, (unsigned long)bused, (unsigned long)piped, (unsigned long)queued, (unsigned long)memory);
+    snprintf(said, room, "read %lu write %lu keep %lu net %d bus %lu pipe %lu queue %lu memory %lu kept %d", (unsigned long)reads, (unsigned long)writes,
+             (unsigned long)keeps, net >= 0, (unsigned long)bused, (unsigned long)piped, (unsigned long)queued, (unsigned long)memory, kept);
 }
 
 static VOID key(PVOID pv, const WRPIMEKEY *k, PWRPIMEANSWER a)

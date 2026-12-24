@@ -1010,7 +1010,7 @@ fn assert_kept_in(told: &str, drive: &Path) {
     assert!(told.contains("keep 0 "), "a folder of its own: {told}");
     assert!(!drive.join("ENGINE.OUT").exists());
     let data = drive.join("WARPINE/DATA/org.example.engine");
-    assert!(data.is_dir() && !data.join("KEPT.TXT").exists(), "gone with it, and seen by nobody");
+    assert!(data.is_dir() && !data.join("KEPT.TXT").exists(), "seen by no other program");
 }
 
 /// An engine in a package (ADR-0215 stage 3) reaches nothing that could take
@@ -1089,6 +1089,84 @@ fn an_input_method_engines_package_can_tell_nobody() {
         .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
     assert_eq!(alone.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&alone.stderr).contains("which the desktop starts"), "{}", String::from_utf8_lossy(&alone.stderr));
+}
+
+/// What an engine's package learns (ADR-0227) is there after a restart, in
+/// a folder of the state directory and on no drive; the user clears it, an
+/// engine that is running keeping no way to write it again. No drive is mapped
+/// into it, and where drive C holds the state directory nothing is kept.
+#[test]
+fn what_an_input_method_engine_learns_is_kept_for_it_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let drive = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive).unwrap();
+    std::fs::write(drive.join("ENGINE.TXT"), "private").unwrap();
+    let package = engine_package(dir.path(), &engine);
+    let ask = "engine\nfocus text\nkey f7\n";
+    let told = |said: &str| said.lines().rfind(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{said}")).to_string();
+    let all = dir.path().join("state/warpine-engine-data");
+    let kept = all.join("org.example.engine/KEPT.TXT");
+    for before in ["kept 0", "kept 1"] {
+        let line = told(&tried(dir.path(), &package, ask));
+        assert_kept_in(&line, &drive);
+        assert!(line.contains(before) && kept.exists(), "{line}");
+    }
+    let clear = |args: &[&str]| {
+        let out = Command::new(warpine()).arg("--clear-engine-data").args(args).envs(PINNED_ENV.iter().copied())
+            .env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert_eq!(clear(&[]).0, Some(2));
+    assert_eq!(clear(&["../warpine"]).0, Some(1));
+
+    // Cleared under an engine that runs: it can keep nothing any more.
+    let mut child = trial(dir.path(), &package).spawn().expect("run warpine");
+    let mut steps = child.stdin.take().unwrap();
+    let mut said = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut answer = |keys: &[u8]| {
+        steps.write_all(keys).unwrap();
+        let mut line = String::new();
+        while !line.starts_with("key f7") {
+            line.clear();
+            assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "the engine answered");
+        }
+        line
+    };
+    let line = answer(ask.as_bytes());
+    assert!(line.contains("kept 1"), "{line}");
+    let (code, text) = clear(&["org.example.engine"]);
+    assert!(code == Some(0) && text.contains("is deleted"), "{text}");
+    let line = answer(b"key f7\n");
+    assert!(!line.contains("keep 0 "), "{line}");
+    drop(steps);
+    let _ = child.wait();
+    assert_eq!(std::fs::read_dir(&all).unwrap().count(), 0, "nothing is left of it");
+    assert!(clear(&["org.example.engine"]).1.contains("kept nothing"));
+
+    // A drive mapped to the engines' folder, or inside it, is refused.
+    if sample_exists("samples/hello/hello.exe") {
+        let settings = dir.path().join("settings.toml");
+        for folder in [all.clone(), all.join("org.example.other")] {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(&settings, format!("[settings]\nformat = \"1\"\n[drive-D]\npath = \"{}\"\n", folder.display())).unwrap();
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(sample_path("samples/hello/hello.exe")).envs(PINNED_ENV.iter().copied())
+                .env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "warn").env("XDG_RUNTIME_DIR", dir.path())
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).output().expect("run warpine");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("not mounted"), "{}: {said}", folder.display());
+        }
+    }
+
+    // The state directory on drive C.
+    let state = drive.join("STATE");
+    for _ in 0..2 {
+        let mut child = trial(dir.path(), &package).env("XDG_STATE_HOME", &state).spawn().expect("run warpine");
+        child.stdin.take().unwrap().write_all(ask.as_bytes()).unwrap();
+        let line = told(&String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap());
+        assert_kept_in(&line, &drive);
+        assert!(line.contains("kept 0") && !state.join("warpine-engine-data/org.example.engine").exists(), "{line}");
+    }
 }
 
 /// The code lookup engine asked through the service (ADR-0215, decision 8):

@@ -459,6 +459,15 @@ fn main() {
         };
         std::process::exit(forget_grants(arg));
     }
+    // `warpine --clear-engine-data ID`: the user deletes what an input
+    // method engine learned (ADR-0227).
+    if args[1] == input::learned::CLEAR_SWITCH {
+        let (Some(id), None) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: warpine {} ID", input::learned::CLEAR_SWITCH);
+            std::process::exit(2);
+        };
+        std::process::exit(input::learned::run_clear(id));
+    }
 
     // `warpine --allow-package-start STARTER TARGET` (or
     // `--forbid-package-start`): the user lets one package start another,
@@ -1734,12 +1743,19 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let network = loopback || package.manifest.permissions.network == wap::manifest::Network::None;
         let mut plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network, loopback);
         // Drive C's folder of its data is open to every program outside
-        // packages, and to another package of its ID: an engine writes into
-        // one of its own, which goes with it.
+        // packages, and to another package of its ID: in its place an
+        // engine has the one it keeps what it learned in, which nobody else
+        // reaches (ADR-0227), or else an empty one, which goes with it.
         if engine {
-            let own = loader.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&data)
-                .unwrap_or_else(|| fail(format!("{data}: no such folder")));
-            plan.keep_to_itself(&own);
+            let dm = loader.shared.drive_mgr.lock_or_recover();
+            let own = dm.resolve_to_host_path(&data).unwrap_or_else(|| fail(format!("{data}: no such folder")));
+            let drives: Vec<_> = ('A'..='Z').filter_map(|d| dm.resolve_to_host_path(&format!("{d}:\\"))).collect();
+            drop(dm);
+            let kept = input::learned::dir_beside(&loader::crash_dump::crash_dir())
+                .ok_or_else(|| std::io::Error::other("no state directory (set XDG_STATE_HOME or HOME)"))
+                .and_then(|base| input::learned::prepare(&base, &package.manifest.id, &drives))
+                .map_err(|e| log::warn!("{}: what it learns is not kept: {e}", package.manifest.id)).ok();
+            plan.keep_to_itself(&own, kept);
         }
         let link = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())
             .and_then(|l| l.new_link().map_err(|e| log::warn!("no bus link for the namespace: {e}")).ok());

@@ -232,3 +232,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0224](0224-a-desktop-server-that-comes-back.md) | A desktop server that comes back | Accepted | 2026-12-23 |
 | [0225](0225-one-table-of-settings.md) | One table of settings, for the file, the command line and the environment | Accepted | 2026-12-23 |
 | [0226](0226-openpgp-signatures-for-packages.md) | OpenPGP signatures for packages, and whom the user trusts | Accepted | 2026-12-24 |
+| [0227](0227-a-private-place-for-an-engines-words.md) | A private place for what an input method engine learns | Accepted | 2026-12-24 |

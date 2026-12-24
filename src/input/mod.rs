@@ -12,6 +12,7 @@
 //!   the engine and starts them again when they end, and nothing else;
 //! - [`client`]: the desktop's side;
 //! - [`engine`]: what an engine is, and how one is started;
+//! - [`learned`]: where an engine's package keeps what it learned;
 //! - [`try_engine`]: `warpine --try-engine`, an engine tried from a script.
 //!
 //! An engine is an OS/2-style program of its own. It reads its requests on
@@ -23,6 +24,7 @@ pub mod service;
 pub mod launcher;
 pub mod engine;
 pub mod client;
+pub mod learned;
 pub mod try_engine;
 #[cfg(test)]
 mod sdk_tests;

@@ -207,6 +207,13 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
             log::warn!("[settings] drive {letter}: {} holds Warpine's own {}; not mounted", d.path, k.display());
             continue;
         }
+        // Not a folder inside this one either: programs would read there
+        // what an engine learned from what was typed (ADR-0227).
+        if crate::input::learned::dir_beside(&crate::loader::crash_dump::crash_dir())
+            .is_some_and(|k| dir.starts_with(crate::loader::vfs::canonical_as_far_as_exists(&k))) {
+            log::warn!("[settings] drive {letter}: {} is where input method engines keep what they learned; not mounted", d.path);
+            continue;
+        }
         taken.push(dir.clone());
         out.push((drive, dir, d));
     }
@@ -218,13 +225,14 @@ pub fn usable_drives<'a>(settings: &'a Settings, drive_c: &Path) -> Vec<(u8, Pat
 /// review 2026-12-16: a drive is granted read-write to its guests, which
 /// could then rewrite these settings, so map any host folder at the next
 /// start, or the package keys and the session's sockets): this file's
-/// folder, the state folder (crash dumps) and the package keys beside it,
-/// and the session's runtime folder.
+/// folder, the state folder (crash dumps), the package keys and the
+/// engines' words beside it, and the session's runtime folder.
 fn kept_from_guests() -> Vec<PathBuf> {
     let mut kept: Vec<PathBuf> = Vec::new();
     if let Some(dir) = file_path().as_deref().and_then(Path::parent) { kept.push(dir.to_path_buf()); }
     kept.push(crate::loader::crash_dump::crash_dir());
     if let Some(keys) = crate::loader::vfs_package::package_keys_dir() { kept.push(keys); }
+    kept.extend(crate::input::learned::dir_beside(&crate::loader::crash_dump::crash_dir()));
     if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") { kept.push(PathBuf::from(run)); }
     kept.into_iter().filter(|p| p.is_absolute()).map(|p| crate::loader::vfs::canonical_as_far_as_exists(&p)).collect()
 }

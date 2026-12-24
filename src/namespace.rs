@@ -84,19 +84,23 @@ pub struct Plan {
     /// With `network`: the namespace's loopback interface brought up
     /// (`network = "loopback"`, ADR-0211), the only one it has.
     pub loopback: bool,
-    /// An empty folder of its own in the place of this host folder, gone
-    /// with the namespace ([`Plan::keep_to_itself`]).
-    pub empty: Option<PathBuf>,
+    /// The host folder in whose place it has one of its own, mounted last
+    /// ([`Plan::keep_to_itself`]).
+    pub own: Option<PathBuf>,
+    /// The host folder shown there; without one it is an empty folder in
+    /// memory, gone with the namespace.
+    pub own_from: Option<PathBuf>,
 }
 
 impl Plan {
-    /// Put an empty folder in the place of host folder `path`, whose
-    /// contents and any folder in it are not shown: what is written there no
-    /// other program can read.
-    pub fn keep_to_itself(&mut self, path: &Path) {
+    /// Put a folder of its own in the place of host folder `path`, whose
+    /// contents and any folder in it are not shown: `from`, which the caller
+    /// has made sure no other program can read, or an empty one in memory.
+    pub fn keep_to_itself(&mut self, path: &Path, from: Option<PathBuf>) {
         self.binds.retain(|b| !b.path.starts_with(path));
         self.runtime_binds.retain(|b| !b.path.starts_with(path));
-        self.empty = Some(path.to_path_buf());
+        self.own = Some(path.to_path_buf());
+        self.own_from = from;
     }
 }
 
@@ -144,7 +148,7 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
     }
     all.sort_by_key(|b| b.path.components().count());
     let (runtime_binds, binds) = all.into_iter().partition(|b| runtime.is_some_and(|r| b.path.starts_with(r) && b.path != r));
-    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network, loopback: network && loopback, empty: None }
+    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network, loopback: network && loopback, own: None, own_from: None }
 }
 
 /// Run this program again (its own arguments) in the namespaces `plan`
@@ -336,11 +340,12 @@ fn parents(path: &Path, steps: &mut Vec<Step>) {
 /// host, taken from the old root.
 pub fn prepare(plan: &Plan) -> Prepared {
     let mut steps = Vec::new();
+    let old = |path: &Path| c(&Path::new(OLD_ROOT).join(path.strip_prefix("/").unwrap_or(path)));
     let bind = |b: &Bind, steps: &mut Vec<Step>| {
         parents(&b.path, steps);
         steps.push(if b.path.is_dir() { Step::Dir(c(&b.path)) } else { Step::File(c(&b.path)) });
         steps.push(Step::Bind {
-            from: c(&Path::new(OLD_ROOT).join(b.path.strip_prefix("/").unwrap_or(&b.path))), to: c(&b.path),
+            from: old(&b.path), to: c(&b.path),
             read_only: !b.write, nodev: !b.path.starts_with("/dev"),
         });
     };
@@ -354,10 +359,13 @@ pub fn prepare(plan: &Plan) -> Prepared {
         steps.push(Step::Tmpfs(c(runtime)));
         for b in &plan.runtime_binds { bind(b, &mut steps); }
     }
-    if let Some(empty) = &plan.empty {
-        parents(empty, &mut steps);
-        steps.push(Step::Dir(c(empty)));
-        steps.push(Step::Tmpfs(c(empty)));
+    if let Some(own) = &plan.own {
+        parents(own, &mut steps);
+        steps.push(Step::Dir(c(own)));
+        steps.push(match &plan.own_from {
+            Some(from) => Step::Bind { from: old(from), to: c(own), read_only: false, nodev: true },
+            None => Step::Tmpfs(c(own)),
+        });
     }
     // SAFETY: plain queries of the process's ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -488,20 +496,25 @@ pub fn enter(p: &Prepared) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// A process holds a seccomp filter from its start only when a confined
-    /// Warpine process started it (ADR-0169 addendum 2026-12-15).
     /// A folder kept to itself hides the host's, and whatever would be bound
-    /// in it.
+    /// in it: an empty one, or the one given for it.
     #[test]
-    fn a_folder_kept_to_itself_is_empty() {
+    fn a_folder_kept_to_itself_hides_the_host_s() {
         let bind = |p: &str| Bind { path: p.into(), write: true };
         let mut plan = Plan { binds: vec![bind("/d"), bind("/d/DATA/a"), bind("/d/DATA/a/TMP"), bind("/d/DATA/ab")], ..Plan::default() };
-        plan.keep_to_itself(Path::new("/d/DATA/a"));
+        plan.keep_to_itself(Path::new("/d/DATA/a"), None);
         assert_eq!(plan.binds, [bind("/d"), bind("/d/DATA/ab")]);
         let steps = prepare(&plan).steps;
         assert!(matches!(steps.last(), Some(Step::Tmpfs(p)) if p.to_bytes() == b"/d/DATA/a"), "mounted over all else");
+        plan.keep_to_itself(Path::new("/d/DATA/a"), Some("/s/own".into()));
+        assert!(!plan.binds.iter().any(|b| b.path.starts_with("/s")), "the folder itself is not shown by its own name");
+        let steps = prepare(&plan).steps;
+        let Some(Step::Bind { from, to, read_only: false, nodev: true }) = steps.last() else { panic!("bound over all else") };
+        assert_eq!((from.to_bytes(), to.to_bytes()), (Path::new(OLD_ROOT).join("s/own").as_os_str().as_bytes(), b"/d/DATA/a".as_slice()));
     }
 
+    /// A process holds a seccomp filter from its start only when a confined
+    /// Warpine process started it (ADR-0169 addendum 2026-12-15).
     #[test]
     fn a_confined_start_is_told_by_its_seccomp_mode() {
         assert!(seccomp_filtered("Name:\twarpine\nSeccomp:\t2\nSeccomp_filters:\t1\n"));
