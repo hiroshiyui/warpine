@@ -2745,14 +2745,19 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 let built = Command::new(wap).arg("build").arg(&bare).arg("-o").arg(&bare_wap).output().expect("run wap");
                 assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
                 std::fs::write(c.join("OUTSIDE.TXT"), b"outside").unwrap();
-                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&bare_wap).arg("default")
-                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
-                    .output().expect("run warpine");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: default sandbox 10/10"),
-                        "{compiler}: the default sandbox:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+                // Also with the state directory in the data directory: the
+                // crash reports' folder then holds drive C, and a package may
+                // write reports, not reach the drive (round fifty-nine).
+                for state in [state.as_path(), dir.path()] {
+                    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&bare_wap).arg("default")
+                        .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", state).env("XDG_RUNTIME_DIR", &runtime)
+                        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                        .output().expect("run warpine");
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: default sandbox 10/10"),
+                            "{compiler}: the default sandbox, state in {}:\n{text}{}", state.display(), String::from_utf8_lossy(&out.stderr));
+                }
                 assert!(!c.join("MADE.TXT").exists() && !os2.join("MADE.TXT").exists(), "{compiler}: nothing made outside");
                 let data = c.join("WARPINE/DATA/org.warpine.tests.bare");
                 assert!(data.join("DEFAULT.TXT").exists() && data.join("TMP/T.TMP").exists(), "{compiler}: its data folder and TMP");

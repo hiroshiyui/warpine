@@ -1890,11 +1890,18 @@ fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
     }
     let env = |c: &mut Command| {
         c.env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
+            .env("WARPINE_NAMESPACES", "off")
             .env("RUST_LOG", "error")
             .stdin(Stdio::null());
     };
+    // Started by hand once, which makes its folders: another package can
+    // not, nor reach them in its namespaces (doc/TODOs.md).
+    let mut c = Command::new("timeout");
+    c.arg("60").arg(warpine()).arg(drive_c.join("OTHER/STARTED.WAP")).args(["child", "exit", "7"]);
+    env(&mut c);
+    assert_eq!(c.output().expect("run warpine").status.code(), Some(7));
     let run = || {
         let mut c = Command::new("timeout");
         c.arg("60").arg(warpine()).arg(drive_c.join("STARTER.WAP")).args(["child", "runwap", "C:\\OTHER\\STARTED.WAP"]);

@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The built-in CMD.EXE waits for its input** (round forty-eight b): with an open pipe that held nothing yet it ended at once.
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
+### Security
+- **A package cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and every package may write in it. Its reports then go to its error output alone.
+
 ### Added
 - **An input method engine keeps what it learned** (round fifty-nine, ADR-0227) in a folder of its own that no program and no other package can read, and finds it again after a restart. `warpine --clear-engine-data ID` deletes it. No drive can be mapped to it. Engines are never told about password fields, so nothing of those is learned.
 - **The input method calls of programs** (round fifty-eight, ADR-0215 stage 4), at both widths: the 32-bit calls of OS/2's DBCS editions, OS2IM, after IBM's published specification (`<os2im.h>`). A program can say where and in which font text is composed, show the text and the candidates itself, take the result, and switch the input method for its own windows. Nothing changes for a program that makes none of them. Desktop protocol 41.

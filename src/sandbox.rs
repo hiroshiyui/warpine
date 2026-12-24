@@ -178,6 +178,16 @@ fn aid_dir(path: &Path) -> Option<PathBuf> {
     path.parent().filter(|d| d.is_absolute() && d.parent().is_some()).map(Path::to_path_buf)
 }
 
+/// Whether host folder `outer` holds `inner`, by any of their names. The
+/// crash reports' folder holds drive C with `XDG_STATE_HOME` and
+/// `XDG_DATA_HOME` set to one directory: a package that may write its
+/// reports there would reach the whole drive, so its reports then go to its
+/// error output alone.
+fn holds(outer: &Path, inner: &Path) -> bool {
+    use crate::loader::vfs::canonical_as_far_as_exists as real;
+    inner.starts_with(outer) || real(inner).starts_with(real(outer))
+}
+
 pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
     let mut p = Policy::default();
     for (dir, read_only) in drives {
@@ -213,12 +223,8 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     } else {
         p.read_write.push(PathBuf::from("/dev"));
     }
-    // Not for an input method engine's package when drive C lies in it
-    // (`XDG_STATE_HOME` set to the same directory as `XDG_DATA_HOME`): it
-    // would open the whole drive, so its reports go to its error output
-    // alone. Other packages: doc/TODOs.md.
     let crash = crate::loader::crash_dump::crash_dir();
-    if !crate::input::engine::packaged() || !crate::loader::vfs::DriveManager::default_drive_c_path().starts_with(&crash) { p.read_write.push(crash); }
+    if !package || !holds(&crash, &crate::loader::vfs::DriveManager::default_drive_c_path()) { p.read_write.push(crash); }
     // The keys packages were first signed with (ADR-0165 addendum): a
     // package's process, and so everything it starts, can check one but
     // not change one; another process records the key of a package it
@@ -489,6 +495,18 @@ mod tests {
         let p = policy(&[(session.clone(), false)], Some(Program::Package(Path::new("/home/u/x.wap"))), &env);
         assert!(p.read_write.contains(&session));
         assert!(!p.read_write.iter().chain(&p.read).any(|d| d == Path::new("/run/user/1000")), "{:?}", p.read_write);
+    }
+
+    #[test]
+    fn a_folder_holds_what_is_in_it_by_any_name() {
+        let t = tempfile::tempdir().unwrap();
+        let (outer, inner) = (t.path().join("d/warpine"), t.path().join("d/warpine/drive_c"));
+        assert!(holds(&outer, &inner) && !holds(&inner, &outer), "neither exists yet");
+        assert!(!holds(&t.path().join("d/warp"), &inner));
+        std::fs::create_dir_all(&inner).unwrap();
+        std::os::unix::fs::symlink(t.path().join("d"), t.path().join("link")).unwrap();
+        assert!(holds(&t.path().join("link/warpine"), &inner) && holds(&outer, &t.path().join("link/warpine/drive_c/x")));
+        assert!(!holds(&t.path().join("state/warpine"), &inner));
     }
 
     /// A package's process gets only the devices it needs, no `/run`, and
