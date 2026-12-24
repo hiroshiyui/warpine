@@ -13,7 +13,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
   - ported software is a reference only when its licence fits GPL-3.0-or-later, judged file by file (ADR-0175);
   - the test oracle is the observable behaviour of Open Watcom-built programs.
 - **Ordinals** (ADR-0123): the public ones always; only where no public source gives them, Warpine's own (`# NOTE: Warpine's own ordinal` in the def).
-- **Docs:** [`doc/developer_guide.md`](doc/developer_guide.md) (how it is built: modules, SDK, tools), [`doc/reference_manual.md`](doc/reference_manual.md) (what the APIs do; architecture diagram; chapter *The WE Platform*), [`doc/adr/`](doc/adr/README.md) (why), [`doc/TODOs.md`](doc/TODOs.md), [`doc/glossary.md`](doc/glossary.md), [`CHANGELOG.md`](CHANGELOG.md), [`samples/README.md`](samples/README.md). Search them before the code; read sections, not whole files.
+- **Docs:** [`doc/developer_guide.md`](doc/developer_guide.md) (how it is built: modules, SDK, tools), [`doc/reference_manual.md`](doc/reference_manual.md) (what the APIs do; architecture diagram; chapter *The WE Platform*), [`doc/adr/`](doc/adr/README.md) (why), [`doc/TODOs.md`](doc/TODOs.md), [`doc/glossary.md`](doc/glossary.md), [`CHANGELOG.md`](CHANGELOG.md), [`samples/README.md`](samples/README.md). Search them before the code; read sections, never whole files (several are over 200 KB).
 
 ## Build & test
 
@@ -26,16 +26,16 @@ ci/run.sh push                             # the suite as the pre-push hook runs
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
 ```
 
-- **Helper scripts** (developer guide): `samples/build_we.sh` (every WE sample and app), `tools/quiet.sh CMD` (errors and warnings only), `tools/run_sample.sh PROGRAM` (ok / FAIL / skip summary, processes left), `ci/measure_processes.py`, `tools/layout.sh TYPE` (a structure's offsets at both widths), `ci/gen.sh [check|write]` (all generators), `tools/test_counts.sh --check|--write`, `tools/patch.py SPEC.py` (replacements, all or none).
+- **Helper scripts** (developer guide): `samples/build_we.sh` (every WE sample and app), `tools/quiet.sh CMD` (errors and warnings only), `tools/run_sample.sh PROGRAM` (summary, processes left), `tools/layout.sh TYPE` (offsets at both widths), `ci/gen.sh [check|write]`, `tools/test_counts.sh --check|--write`, `tools/patch.py SPEC.py` (replacements, all or none).
 - **Prerequisites:** Linux with `/dev/kvm` on x86_64; Rust 1.100.1 (`rust-toolchain.toml`); `libsdl3-dev`.
 - **Integration tests** skip when KVM or a sample is missing: guard with `can_run(sample)`; name samples via `sample_path` / `sample_exists`. GUI tests run on SDL's `dummy` driver under scripts (`WARPINE_GUI_SCRIPT`, `src/gui/gui_script.rs`) and compare dumps with `tests/golden/*.sig`. A test that builds its program itself (make, GCC, clang, Rust) goes into `tests/integration/own_builds.rs`.
-- **Samples:** Open Watcom: `./vendor/setup_watcom.sh` once, then `make -C samples/<name>`. GCC / clang (ADR-0101): `samples/build_sdk.sh gcc|clang [sample...]`, tested by `WARPINE_SAMPLES=gcc cargo test --test integration`. Freestanding i386 ELF linked by `lx-link` (ADR-0095).
+- **Samples:** Open Watcom: `./vendor/setup_watcom.sh` once, then `make -C samples/<name>`. GCC / clang (ADR-0101): `samples/build_sdk.sh gcc|clang [sample...]`, tested by `WARPINE_SAMPLES=gcc cargo test --test integration`.
 - **Rust guests:** `crates/` and `samples/rust_*`, outside the workspace, on `nightly-2026-11-15`; edition 2024 everywhere. Build command and linker: developer guide.
-- **The C SDK** (ADR-0096–0101): `make -C sdk`; a Makefile includes `sdk/os2.mk`. Every declared call is in `targets/os2api.def`; every integer `#define` equals Warpine's constant of that name; structure layouts match Open Watcom's (`tests/sdk_layout`: a new shared structure goes into `fields.inc`). Tools: `os2rc` (resources), `somidl` (SOM bindings), `os2msg` (messages), `wap` (packages), `lx-link`; the Workplace Shell classes are `sdk/wps/`, the Interface Repository's `sdk/somir/`.
+- **The C SDK** (ADR-0096–0101): `make -C sdk`; a Makefile includes `sdk/os2.mk`. Every declared call is in `targets/os2api.def`; every integer `#define` equals Warpine's constant of that name; structure layouts match Open Watcom's (`tests/sdk_layout`: a new shared structure goes into `fields.inc`). Tools: `lx-link`, `os2rc`, `somidl`, `os2msg`, `wap`; the Workplace Shell classes are `sdk/wps/`.
 - **C++** (ADR-0103, 0107, 0207): `$(OS2_CXX)`; libc++ by `./vendor/setup_libcxx.sh`. `callback_leave.rs`'s `leave_of` decides how an exception leaves each kind of call; a new chain ending does not compile until it is decided there.
 - **Packages** (ADR-0165, 0211): `warpine NAME.WAP`, confined to its manifest's grants. A new rule for packages goes where the others are, and gets a test with a package that tries it.
-- **Debugging** (ADR-0102, 0104): `warpine --gdb unix:PATH prog.exe`, symbols from `lx-link`'s `.dbg`; WE too.
-- **Warpine's own applications** (ADR-0148, 0150): `apps/` — `textedit`, `wpshell` (the Workplace Shell, also the file manager), `config` (System Setup), `codeinput` (an input method engine, installed as a package), command-line tools in Rust. `make -C apps [we|install|package]` after `cargo build --bin lx_link --bin os2rc`.
+- **Debugging** (ADR-0102): `warpine --gdb unix:PATH prog.exe`, symbols from `lx-link`'s `.dbg`; WE too.
+- **Warpine's own applications** (ADR-0148, 0150): `apps/` — `textedit`, `wpshell` (the Workplace Shell), `config` (System Setup), `codeinput` (an input method engine, a package), command-line tools. `make -C apps [we|install|package]` after `cargo build --bin lx_link --bin os2rc`.
 - **Host settings** (`src/settings/`, ADR-0225): a new user setting is a row of `table.rs` (then `WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table`), any other `WARPINE_*` variable goes into its `NOT_SETTINGS`; code reads the variable. What starts Warpine for a guest puts `--` (`END_OF_OPTIONS`) before the program; what starts a process serving the session calls `without_run_only`.
 - **CI** (ADR-0106): `ci/run.sh [watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang]` runs the workflow's matrix locally. A package-list change bumps `IMAGE_REVISION`; after a pin change, add the digest line to `ci/image.digest`. After pushing, check the Actions run; never release on a red CI.
 - **Generators** (`ci/gen.sh write` runs them; each has a test that fails when stale):
@@ -46,7 +46,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 
 ## WE (Warpine Executable)
 
-Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The contract is the reference manual's chapter *The WE Platform*; the call boundary, the pointer tables and what each stage left open are in ADR-0213 and its addenda.
+Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The contract is the reference manual's chapter *The WE Platform*; the call boundary: ADR-0213 and its addenda.
 
 - **Build:** `lx-link --we` links x86-64 objects (`$(OS2_WE_CFLAGS)`, `$(OS2_WE_CRT0)`, `$(OS2_WE_LIBC)`; `samples/we_hello`). `ULONG` stays 32-bit, the `_PTR` types are pointer-sized (ADR-0214). No 32-bit DLLs in a WE process.
 - **The call boundary** is `loader/we_exec.rs`: the generated `WE_CALLS`, each with one route (`route`) and reach (`reach`; `REACH_COUNTS`, `PARTLY` change only by decision). Arguments `we_args.rs`, structures `we_structs.rs` / `we_convert.rs`, threads `we_thread.rs`.
@@ -62,7 +62,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 769 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 1276 entry points (`--compat`).
 2. **Threads and memory:** one OS/2 thread = one host thread with its own vCPU, paged at ring 3 (ADR-0113, 0088; NX mandatory, ADR-0131).
    - Warpine never reads or writes its protected memory through a guest-given address: `guest_read*` / `guest_write*` refuse it (`guest_mem::protected`); only Warpine's own set-up uses `system_read` / `system_write*`, as must any new structure there. The host never walks guest page tables.
-   - The stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`). Page states: `vmem.rs`, `page_map.rs` (ADR-0114). The memory map is `constants.rs` (developer guide, *Guest memory layout*).
+   - The stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`). Page states: `vmem.rs`, `page_map.rs`; the memory map: `constants.rs`.
    - **Lock order** (`mutex_ext::Ordered`, `loader/mod.rs`'s `LOCK_LEVEL_*`, checked in debug builds, ADR-0191 / 0193): `module_loads` before every other; `handle_mgr` → `profiles` → `drive_mgr`; pointers → `window_mgr` → a surface. Never call the desktop link under the window manager's lock.
 3. **Guest calls from the host** run as call chains on the guest's thread (`pm_hook.rs`: `ApiResult::CallChain`, `ChainThen`, ADR-0026).
 4. **PM:** API threads rasterise into per-frame surfaces (`src/gui/surface.rs`); the GUI thread composites them (`sdl_renderer.rs`), alike on every compositor path (shadows ADR-0195; motion: `gui/effects.rs` how, `gui/window_effects.rs` which, ADR-0216; tests pin `WARPINE_ANIMATIONS=off`). Controls fill backgrounds through `Loader::fill_background` (ADR-0208). Input waits in one system queue (`pm_input.rs`, ADR-0051 / 0058). One desktop server process per session (`src/desktop/`, `gui/desktop_server.rs`; a protocol change bumps its version; `WARPINE_DESKTOP=local` keeps it in-process); its clients are not trusted, and session state it alone holds joins its record (`desktop/state.rs`, ADR-0224) or `SdlRenderer::send_again`.
@@ -76,7 +76,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 - **Priorities:** (1) safety and security — hypervisor-escape prevention, memory safety, guest isolation; (2) long-term readability; (3) validation that checks behaviour, not just that tests run.
 - **Technical decisions** follow the twelve factors (https://12factor.net/); the ADR names the factor.
-- **Code:** API emulation, loader logic and format parsing in their own modules; named constants, no magic numbers; clear stubs for unimplemented APIs; OS/2 error codes return in EAX.
+- **Code:** API emulation, loader logic and format parsing in their own modules; named constants, no magic numbers; clear stubs for unimplemented APIs.
 - **Overflow:** release builds check it too (ADR-0191); an intended wrap is `wrapping_*`, arithmetic on guest or client values `checked_*` / `saturating_*`, failing the call.
 - **Unsafe:** avoid `unsafe` as far as possible: a safe construct or crate API first; what is left is for KVM and guest memory, small, behind a safe function, with a safety comment; guest addresses and lengths bounded before use. `src/gui` and `mmpm.rs` are `#![forbid(unsafe_code)]`; `clippy.toml` forbids `std::env::set_var` / `remove_var`.
 - **Tests and samples:** every feature or fix comes with tests, and an Open Watcom sample in `samples/` (ok/FAIL lines, scripted where it needs input) with an integration test in `tests/integration.rs`. A fix's test is shown to fail on the old code.
@@ -91,8 +91,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 ### Commits and releases
 
-- Commit by topic, as Conventional Commits; never skip the hook (`--no-verify`).
-- Release: `CHANGELOG.md` entry (Keep a Changelog) → bump `Cargo.toml` `version` → commit → tag `vX.Y.Z` and push it → `gh release create`.
+- Commit by topic, as Conventional Commits (skill `commit-and-push`); never skip the hook (`--no-verify`). Release: skill `release-engineering`.
 
 ### Security rules
 
