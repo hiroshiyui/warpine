@@ -383,8 +383,14 @@ fn plain(attrs: &TextAttrs, increments: bool) -> bool {
 }
 
 /// Split `bytes` (codepage `cp`) into characters: DBCS lead bytes take the
-/// next byte with them.
+/// next byte with them, UTF-8's as many as they say.
 pub fn split_chars(bytes: &[u8], cp: u32) -> Vec<(char, u8)> {
+    if cp == super::codepage::CP_UTF8 {
+        return bytes.utf8_chunks().flat_map(|c| {
+            let bad = Some(('\u{FFFD}', c.invalid().len() as u8)).filter(|b| b.1 > 0);
+            c.valid().chars().map(|ch| (ch, ch.len_utf8() as u8)).chain(bad)
+        }).collect();
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -1014,6 +1020,9 @@ mod tests {
         assert_eq!(split_chars(&bytes, 932), [('日', 2), ('本', 2), ('A', 1)]);
         assert_eq!(split_chars(&[0x93], 932).len(), 1, "a lone lead byte is one character");
         assert_eq!(split_chars(&[0x82, 0x41], 850), [('é', 1), ('A', 1)]);
+        // (Round fifty-eight: UTF-8 was taken a byte at a time.)
+        assert_eq!(split_chars("é日A".as_bytes(), 1208), [('é', 2), ('日', 3), ('A', 1)]);
+        assert_eq!(split_chars(b"\xE6\x97A", 1208), [('\u{FFFD}', 2), ('A', 1)]);
         let u = [Unit { ch: '日', bytes: 2, advance: 0.0 }, Unit { ch: 'A', bytes: 1, advance: 0.0 }];
         assert_eq!(unit_increments(&u, &[10, 6, 9]), [16.0, 9.0]);
         assert_eq!(unit_increments(&u, &[10]), [10.0, 0.0], "a short array counts as 0");

@@ -817,12 +817,15 @@ impl super::Loader {
     }
 
     /// The character after the one at `p`: two bytes for a DBCS lead byte
-    /// with its trail byte, one otherwise; `p` itself at the null.
+    /// with its trail byte, a UTF-8 character's, one otherwise; `p` itself
+    /// at the null.
     fn next_char(&self, p: GuestPtr, cp: u32) -> GuestPtr {
         let byte = |q: GuestPtr| self.read_bytes_at(q, 1).map(|b| b[0]);
         let on = |n: u64| p.checked_add(n).unwrap_or(p);
         match byte(p) {
             Some(0) | None => p,
+            Some(b) if cp == super::codepage::CP_UTF8 && b >= 0xC0 =>
+                on((1..4).take_while(|&n| byte(on(n)).is_some_and(|t| t & 0xC0 == 0x80)).last().unwrap_or(0) + 1),
             Some(b) if super::locale::is_dbcs_lead_byte(b, cp) && byte(on(1)).is_some_and(|t| t != 0) => on(2),
             Some(_) => on(1),
         }
@@ -892,6 +895,21 @@ mod tests {
         assert_eq!(error_info_message((SEVERITY_SEVERE << 16) | 0xABCD), "WRPABCDS");
         assert_eq!(error_info_message((SEVERITY_UNRECOVERABLE << 16) | 1), "WRP0001U");
         assert_eq!(error_info_message(0x12345), "WRP2345E", "an unknown severity");
+    }
+
+    /// WinNextChar goes over a whole character, in UTF-8 too (round
+    /// fifty-eight: it stopped inside one).
+    #[test]
+    fn the_next_character_is_a_whole_one() {
+        let l = crate::loader::Loader::new_mock();
+        let next = |text: &[u8], cp| {
+            l.guest_write_bytes(0x3000, text).unwrap();
+            match l.next_char(GuestPtr::narrow(0x3000), cp) { GuestPtr::Narrow(at) => at - 0x3000, wide => panic!("{wide:?}") }
+        };
+        for (text, cp, n) in [("日a\0".as_bytes(), 1208, 3), ("é\0".as_bytes(), 1208, 2), (b"a\0", 1208, 1), (b"\0", 1208, 0), ("😀😀\0".as_bytes(), 1208, 4),
+                              (b"\xE6\x97\0", 1208, 2), (b"\xE6\0", 1208, 1), (b"\x97\x97\0", 1208, 1), (b"\x93\xFAa\0", 932, 2), (b"\x93\xFA\0", 850, 1)] {
+            assert_eq!(next(text, cp), n, "{text:?} in {cp}");
+        }
     }
 
     /// Code review 2026-12-12: the program could DosFreeMem the block, and
