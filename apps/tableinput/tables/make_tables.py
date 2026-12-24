@@ -15,7 +15,7 @@ import sys
 SOURCE = "https://github.com/openvanilla/openvanilla"
 COMMIT = "4a5ccb74df46db6872353456acd6dae8de73651b"
 GPL = "GNU General Public License, as its author states (README.md)"
-ARRAY = "free for every system by its inventor, Liao Ming-Te (README.md)"
+ARRAY = "Array Input Method Public License, by its inventor, Liao Ming-Te (README.md)"
 
 
 def cin(path):

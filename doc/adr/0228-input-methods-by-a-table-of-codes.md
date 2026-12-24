@@ -30,7 +30,7 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
    | Table | OpenVanilla's file | Licence |
    |---|---|---|
    | Cangjie 3 | `tcj.cin` (Chao Wei-Lun, 1999) | GPL, stated in the file without a version |
-   | Array 30 | `array30.cin`, `array-shortcode.cin` | the inventor's statement |
+   | Array 30 | `array30.cin`, `array-shortcode.cin` | the inventor's statement; since the addendum his public licence |
    | Cangjie 5 | `cj5.cin` | none stated, so it is not passed on; `make own-package` makes a user's own package of it |
 
    **The inventor's statement** ([kept in the wiki of the tables' editor](https://github.com/gontera/array30/wiki)) gives "the method itself and its code tables" for free to the makers of Chinese systems, for any of them, with no contract, fee or notice, and has him answer for the right to do so. OpenVanilla's `lookup-array30.cin`, an earlier release by the same editor, says it is as public as the originals, or under the GPL 2 or later. The present release states no licence itself; its head names the editor's site and wiki, where the statement is. That the statement covers the editor's tables, which are made from the inventor's, is Warpine's reading. It is what sets this table apart from `cj5.cin` and `array40.cin`, for which there is no statement at all.
@@ -58,3 +58,9 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
 **Warpine's own (unverified):** the selection keys in the engine's answer; that a composition shows a table's key names; that a code of no character is given up for Cangjie too; the mode's names.
 
 Tests: `input::sdk_tests::` (the format, Cangjie's table, OpenVanilla's way of writing the fifth generation's, Array 30 by its specification's own examples, a table whose digits are keys), `gui::desktop_server::overlays::`, `the_table_engine_types_by_the_table_of_its_package` (both packages installed, a user's own, a table without a code).
+
+## Addendum 2026-12-25: Array's public licence
+
+The maintainer pointed to the [Array Input Method Public License](https://array.com.tw/company/array_license.pdf) of the inventor (issued 2010-11-24, revised 2011-12-20 and 2013-07-05; read 2026-12-25). It covers "all mapping tables and related information for Array Input Method", with the right to make derivative works and to sublicense, and states that no patents exist or will be claimed. So it no longer rests on Warpine's reading of the earlier statement that Array 30's table may be passed on. Its condition (who offers a warranty holds the licensor harmless) is one GPL 3 allows (section 7f).
+
+It covers the tables of Array with 40 keys and the list of phrases by the same words, so a missing licence no longer stands against them. They stay out until the maintainer decides otherwise.
