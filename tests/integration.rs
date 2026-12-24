@@ -6535,10 +6535,12 @@ fn gui_a_closed_dialog_fades_out() {
 }
 
 /// The steps of a window opening and a dialog closing under a stepped
-/// clock, with two pictures of each: in the effect and at rest.
-const EFFECT_SHOTS: &str = "1300 effects 30\n1400 dump {dump0}\n1450 effects 1000\n1500 key ctrl+d\n2100 effects 40\n\
-    2200 dump {dump1}\n2250 effects 1000\n2300 key esc\n2900 effects 40\n3000 dump {dump2}\n\
-    3050 effects 110\n3150 dump {dump3}\n3200 quit\n";
+/// clock, with two pictures of each: in the effect and at rest. The clock
+/// stands while the program opens and draws the dialog, so it has time for
+/// that: 600 ms were too few on a busy machine at scale 2.
+const EFFECT_SHOTS: &str = "1800 effects 30\n1900 dump {dump0}\n1950 effects 1000\n2000 key ctrl+d\n4000 effects 40\n\
+    4150 dump {dump1}\n4200 effects 1000\n4250 key esc\n5750 effects 40\n5900 dump {dump2}\n\
+    5950 effects 110\n6050 dump {dump3}\n6100 quit\n";
 
 /// The steps of a window maximized, made its own size again, minimized into
 /// its icon and restored from it, a picture in each effect, then one at
