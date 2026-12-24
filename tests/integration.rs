@@ -1584,6 +1584,7 @@ fn a_childs_accented_text_reaches_screen_file_and_pipe_whole() {
 #[test]
 fn ctrl_c_at_a_terminal_leaves_the_shell_running() {
     const TOOL: &str = "samples/cmd_tool/cmd_tool.exe";
+    const CTRL_C_ROUNDS: usize = 50;
     let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
     if !can_run(TOOL) || !has_script { return; }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1627,6 +1628,12 @@ fn ctrl_c_at_a_terminal_leaves_the_shell_running() {
     let mut keys = child.stdin.take().unwrap();
     let mut send = |b: &[u8]| std::io::Write::write_all(&mut keys, b).unwrap();
     wait("[C:\\]");
+    // One typed the moment the prompt is there is for that prompt: the shell
+    // forgot it, as one for the command before (CI of round sixty a).
+    for _ in 0..CTRL_C_ROUNDS {
+        send(b"\x03");
+        wait("[C:\\]");
+    }
     send(b"echo dropped\x03");
     wait("[C:\\]");
     send(b"tool cat\nready\n");

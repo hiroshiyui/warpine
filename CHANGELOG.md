@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **CMD.EXE at a terminal:** a Ctrl+C typed the moment the prompt appeared was forgotten; it drops the line, as at any other time.
 - **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
 - **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
 - **The service manager's record** (ADR-0223) refuses names with control characters: one ending in a carriage return did not read back as itself (found by CI's fuzzer).

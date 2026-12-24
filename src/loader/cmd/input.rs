@@ -93,8 +93,6 @@ impl CmdShell {
         // A DBCS lead byte waiting for its trail byte (the keyboard sends a
         // double-byte character as two keys).
         let mut lead: Option<u8> = None;
-        // A Ctrl+C the last command's program took is not this line's.
-        let _ = crate::loader::host_signal::take_interrupt();
         self.interrupted.set(false);
         let mut hist_idx = self.history.len(); // past-end = "no history entry"
 

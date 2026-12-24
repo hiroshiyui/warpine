@@ -243,6 +243,9 @@ impl CmdShell {
             if self.shared.exit_requested.load(Ordering::Relaxed) {
                 return 0;
             }
+            // A Ctrl+C the last command's program took is not the next
+            // line's; one typed once the prompt shows is.
+            let _ = super::host_signal::take_interrupt();
             if self.echo_on.get() { self.write_prompt(); }
 
             match self.read_line() {
