@@ -235,3 +235,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0227](0227-a-private-place-for-an-engines-words.md) | A private place for what an input method engine learns | Accepted | 2026-12-24 |
 | [0228](0228-input-methods-by-a-table-of-codes.md) | Input methods by a table of codes, Cangjie and Array first | Accepted | 2026-12-24 |
 | [0229](0229-bopomofo-with-libchewing.md) | Bopomofo with libchewing | Accepted | 2026-12-24 |
+| [0230](0230-pinyin-by-androids-word-list.md) | Pinyin by the word list of Android's PinyinIME | Accepted | 2026-12-25 |

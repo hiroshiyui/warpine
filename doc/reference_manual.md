@@ -638,6 +638,13 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then take it into use in System Setup 
 - `` ` `` opens the menu of symbols. Shift+Space changes to full-width characters and back.
 - What you pick is remembered (ADR-0227); `warpine --clear-engine-data org.warpine.bopomofo` forgets it.
 
+**Pinyin** (拼音, Simplified Chinese; ADR-0230) is `org.warpine.pinyin`: `make -C apps/pinyin install-package`.
+- Type the sounds without tones (`womenxihuan`); the whole sentence is offered first, then the words it begins with. Space takes the chosen one, `1` to `9` one of the page; what a shorter word leaves waits for the next choice.
+- First letters are enough for a common word: `srf` is 输入法. `'` parts two syllables (`xi'an`), `v` is ü.
+- `-` and `=`, or PgUp and PgDn, turn the page. Backspace takes back the last choice, then letters. Enter types the letters as they are, Esc gives them up; a shortcut such as Ctrl+S goes to the program, and the letters wait on.
+- Punctuation is Chinese (`\` types 、), but for a full stop, comma or colon behind a digit. Shift+Space changes to full-width characters and back; Ctrl+Space switches the engine off.
+- A word you pick again comes first, and a phrase put together of several is remembered (ADR-0227); `warpine --clear-engine-data org.warpine.pinyin` forgets it.
+
 ### The file portal
 
 A package needs no grant for the files its user picks (ADR-0211 decision 3; Warpine's own design). Its `WinFileDlg` is shown by the Workplace Shell, outside the package, over all the drives; the file picked is granted to the package, to read and write, for this run. The dialog's check box "Keep for this program's next runs" keeps the grant.

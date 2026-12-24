@@ -1,0 +1,15 @@
+# The manifest of the Pinyin engine's package (ADR-0230). An engine is
+# granted nothing.
+
+[package]
+format = "5"
+id = "org.warpine.pinyin"
+name = "Pinyin"
+version = "1.0"
+program = "PINYIN.DLL"
+description = "Chinese by its sounds in Latin letters (Hanyu Pinyin)"
+icon = "input-keyboard"
+
+[input-engine]
+languages = ["zh-Hans"]
+modes = ["拼", "全拼"]

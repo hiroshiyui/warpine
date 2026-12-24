@@ -188,7 +188,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Composition along another angle than the x axis (`ImSetConversionAngle`).
   - [ ] Text programs: their editions' calls for VIO are not looked for.
 - [ ] **Stage 6:** engines with a dictionary (sources and licences looked up 2026-12-24; each checked file by file again before it is ported, ADR-0175).
-  - [ ] **Pinyin:** Android's [PinyinIME](https://android.googlesource.com/platform/packages/inputmethods/PinyinIME) (Apache 2.0; decoder about 9,400 lines of C++ on the C library alone, learning included; 65,105 words with readings and frequencies; no change since 2014), ported, or its word list under an own small engine. Mostly Simplified Chinese. The larger ones cost more: libpinyin (GPL 3) and librime (BSD) need big libraries, and the open-gram data many use is CC BY-SA 3.0, which GPL 3 does not take in, or gives no licence.
+  - [ ] **Pinyin's next steps** (ADR-0230): sounds that are mixed up (`z` for `zh`), double Pinyin (Shuangpin), a cursor within the letters.
   - [ ] **Japanese:** Mozc's conversion core, after a trial of its libraries as WE code and a licence check.
 - [ ] **Stage 7:** the on-screen keyboard.
 - [ ] **Until then, with the host's:** its candidate window's place on several monitors is seen by no GUI script, only by unit tests.

@@ -1290,6 +1290,43 @@ fn bopomofo(dir: &Path) -> Option<PathBuf> {
     Some(dir.join("bopomofo.wap"))
 }
 
+/// The Pinyin engine's package (ADR-0230), built in `dir`; `None` where it
+/// cannot be.
+fn pinyin(dir: &Path) -> Option<PathBuf> {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the Pinyin engine") { return None; }
+    install_rust_tool("pinyin", "package", dir, dir);
+    Some(dir.join("pinyin.wap"))
+}
+
+/// The Pinyin engine (ADR-0230) as its package: a sentence, a phrase put
+/// together of single words and kept, what goes to the program, and a
+/// damaged file of learned words is as none. The rest of its behaviour is
+/// tested on the host (`input::sdk_tests`).
+#[test]
+fn the_pinyin_engine_types_and_learns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(package) = pinyin(dir.path()) else { return };
+    let typed = |steps: &str, lines: &[&str]| {
+        let text = tried(dir.path(), &package, &format!("engine\nfocus text\n{steps}"));
+        for line in lines { assert!(text.lines().any(|l| l == *line), "no {line}\n{text}"); }
+    };
+    typed("text nihao\nkey space\nkey enter\nkey ctrl+c\ntext xi'an\nkey esc\n", &[
+        "key space: taken, commits 你好, mode 拼",
+        "key enter: passed on, mode 拼",
+        "key ctrl+c: passed on, mode 拼",
+        "key esc: taken, mode 拼",
+    ]);
+    typed("text zhangtaiji\nkey 3\nkey 1\n", &[]);
+    let learned = dir.path().join("state/warpine-engine-data/org.warpine.pinyin/LEARNED.DAT");
+    let file = std::fs::read_to_string(&learned).expect("the file of learned words");
+    let phrase = file.lines().find_map(|l| l.strip_prefix("zhang tai ji\t")).unwrap_or_else(|| panic!("{file}")).split('\t').next().unwrap();
+    let said = format!("key space: taken, commits {phrase}, mode 拼");
+    typed("text zhangtaiji\nkey space\n", &[&said]);
+    std::fs::write(&learned, &file[..file.len() - 4]).unwrap();
+    let text = tried(dir.path(), &package, "engine\nfocus text\ntext zhangtaiji\nkey space\n");
+    assert!(text.contains("key space: taken, commits ") && !text.lines().any(|l| l == said), "{text}");
+}
+
 /// The Bopomofo engine (ADR-0229): a sentence converted, a syllable begun
 /// within it, candidates by word and page, symbols, what goes to the
 /// program; the word that was picked comes first after a restart, and a
@@ -6530,6 +6567,28 @@ fn type_with_the_engine(dir: &Path, engine: &Path, script: &str, during: impl Fn
     let text = out.join().unwrap();
     assert!(text.contains("pm_ime_test: list ["), "it did not end by itself:\n{text}");
     text
+}
+
+/// Pinyin typed into an entry field (ADR-0230), as a user does: a sentence, a
+/// word picked twice from the list, which then comes first in the next
+/// session, and Chinese signs (golden picture of the list).
+#[test]
+fn gui_pm_ime_test_types_pinyin() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(package) = pinyin(dir.path()) else { return };
+    let typed = |dir: &Path, keys: &str| {
+        let out = type_with_the_engine(dir, &package, &format!("1000 click 140 316\n{keys}\n8000 key alt+f4\n30000 quit\n"), || {});
+        holds(&out, "entry").to_string()
+    };
+    let dump = dir.path().join("list.ppm");
+    assert_eq!(typed(dir.path(), &format!("3000 text womenxihuanshurufa\n4000 dump {}\n4200 key space\n4500 text ,\n4800 text shijie5\n5400 text shijie2", dump.display())), "我们喜欢输入法，视界视界");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).unwrap());
+    assert_matches_golden("pm_ime_test_pinyin", w, h, &rgb, true);
+    let next = tempfile::tempdir().expect("tempdir");
+    const LEARNED: &str = "warpine-engine-data";
+    std::fs::rename(dir.path().join(LEARNED), next.path().join(LEARNED)).expect("something was learned");
+    assert_eq!(typed(next.path(), "3000 text shijie\n3600 key space"), "视界");
 }
 
 /// Bopomofo typed into an entry field (ADR-0229), as a user does: a word, one

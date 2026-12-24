@@ -22,7 +22,7 @@ DRIVE_C       ?= $(XDG_DATA_HOME)/warpine/drive_c
 SYSROOT := $(shell env -u RUSTUP_TOOLCHAIN rustup run $(TOOLCHAIN) rustc --print sysroot 2>/dev/null)
 HAVE_RUST := $(and $(SYSROOT),$(wildcard $(SYSROOT)/lib/rustlib/src/rust/library/core))
 
-SOURCES := Cargo.toml $(wildcard src/*.rs) $(wildcard $(WARPINE_SDK)/../crates/*/src/*.rs)
+SOURCES := Cargo.toml $(wildcard src/*.rs) $(wildcard $(WARPINE_SDK)/../crates/*/src/*.rs) $(wildcard $(WARPINE_SDK)/../apps/common/*.rs)
 
 # cargo for target $(1), its program copied to $(2). The outer cargo's
 # variables (a test's) are not the guest build's.

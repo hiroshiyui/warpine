@@ -53,4 +53,5 @@ apps/host/rust-target-host/
 apps/codeinput/rust-target-codeinput/
 apps/tableinput/rust-target-tableinput/
 apps/bopomofo/rust-target-bopomofo/
+apps/pinyin/rust-target-pinyin/
 apps/hostname/rust-target-hostname/

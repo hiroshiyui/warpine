@@ -4,7 +4,7 @@
 //! SDK's `crates/warpine-os2/src/ime_wire.rs`, the code lookup engine's
 //! `apps/codeinput/src/lookup.rs` and the table engine's
 //! `apps/tableinput/src/` (`table.rs`, `compose.rs`), and the file of the Bopomofo engine's learned
-//! words, `apps/bopomofo/src/saved.rs`. All are pure code, tested here as the
+//! words, `apps/bopomofo/src/saved.rs`, and the Pinyin engine's `apps/pinyin/src/`. All are pure code, tested here as the
 //! guest crates have no test runner.
 
 #[path = "../../crates/warpine-os2/src/ime_wire.rs"]
@@ -21,6 +21,16 @@ mod table;
 mod compose;
 #[path = "../../apps/bopomofo/src/saved.rs"]
 mod saved;
+/// The Pinyin engine's.
+#[allow(dead_code)]
+#[path = "../../apps/pinyin/src"]
+mod pinyin {
+    use super::ime;
+    pub mod words;
+    pub mod convert;
+    pub mod learned;
+    pub mod compose;
+}
 
 use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_KEYS, MAX_MODE, MAX_SEGMENTS};
 use lookup::{character, Code, Lookup, VK_BACKSPACE, VK_ENTER, VK_ESC, VK_NEWLINE, VK_SPACE};
@@ -432,4 +442,208 @@ fn learned_words_are_read_whole_or_not_at_all() {
         assert_eq!(saved::unpack(&other), None, "bit {at}");
     }
     assert_eq!(saved::unpack(&[&file[..], b"x"].concat()), None, "longer");
+}
+
+use pinyin::{compose::{Composer as Pinyin, Keeper}, convert::Words, learned::Learned, words::{exp2, log2, Lexicon, Reading, BIT}};
+
+const PINYIN: &[u8] = include_bytes!("../../apps/pinyin/words/words.txt");
+
+/// What the engine kept last.
+#[derive(Clone, Default)]
+struct Kept(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+impl Keeper for Kept {
+    fn keep(&mut self, what: &[u8]) { *self.0.borrow_mut() = what.to_vec(); }
+}
+
+/// Type `keys`, `\n` for Enter, `<` for Backspace, `\x1b` for Esc and `>`
+/// for PgDn; what was typed by it, and the last answer.
+fn pinyin_types(p: &mut Pinyin<Kept>, keys: &str) -> (String, Answer) {
+    let (mut typed, mut last) = (String::new(), Answer::default());
+    for c in keys.chars() {
+        let vk = match c { '\n' => VK_NEWLINE, '<' => VK_BACKSPACE, '\x1b' => VK_ESC, ' ' => VK_SPACE, '>' => pinyin::compose::VK_PAGEDOWN, _ => 0 };
+        last = p.key(Key { vk, ch: (vk == 0 || vk == VK_SPACE).then_some(c), ..Key::default() });
+        typed += &last.commit;
+        if !last.taken && vk == 0 { typed.push(c); }
+    }
+    (typed, last)
+}
+
+#[test]
+fn pinyin_logarithms_are_right() {
+    assert_eq!([0, 1, 2, 3, 1024, u32::MAX].map(log2), [0, 0, BIT, 405, 10 * BIT, 32 * BIT - 1]);
+    for n in [1, 2, 3, 100, 344_000, 95_000_000, u32::MAX] {
+        let again = f64::from(exp2(log2(n))) / f64::from(n);
+        assert!((0.98..1.1).contains(&again), "{n}: {again}");
+    }
+    assert_eq!([exp2(0), exp2(u32::MAX)], [1, u32::MAX]);
+}
+
+#[test]
+fn pinyin_finds_words_and_sentences() {
+    let (syllables, list) = Lexicon::parse(PINYIN).unwrap();
+    let none = Lexicon::default();
+    let words = Words { syllables: &syllables, lexicons: [&list, &none] };
+    let first = |s: &str| words.offers(s.as_bytes()).iter().take(9).map(|o| o.text()).collect::<Vec<_>>();
+    for (letters, text) in [("nihao", "你好"), ("zhongguo", "中国"), ("zg", "这个"), ("zhongg", "中国"), ("zhonggu", "中国"), ("women", "我们"),
+        ("xian", "先"), ("xi'an", "西安"), ("lv", "率"), ("fangan", "方案"), ("srf", "输入法"), ("xiexienindebangzhu", "谢谢您的帮助"), ("qingwenxishoujianzainali", "请问洗手间在哪里"), ("lve", "略"), ("woshizhongguoren", "我是中国人"), ("shenme", "什么")] {
+        assert_eq!(first(letters)[0], text, "{letters}: {:?}", first(letters));
+    }
+    assert!(words.offers(b"nve").iter().any(|o| o.text() == "虐"));
+    // The other way to read `xian`, and shorter words behind the longer ones.
+    assert!(words.offers(b"xian").iter().any(|o| o.text() == "西安"));
+    let texts: Vec<_> = words.offers(b"nihao").iter().map(|o| (o.letters(), o.text())).collect();
+    assert!(texts.windows(2).all(|w| w[0].0 >= w[1].0) && texts.contains(&(2, "你".into())), "{texts:?}");
+    // Letters that are nothing stand for themselves, and none is lost.
+    for letters in ["i", "vvv", "uan", "'", "hmmm'", "q''i"] {
+        let all = words.offers(letters.as_bytes());
+        assert_eq!(all[0].letters(), letters.len(), "{letters}");
+    }
+    assert!(words.offers(b"").is_empty());
+}
+
+/// Letters that stand for very many readings are answered soon.
+#[test]
+fn pinyin_is_quick_with_short_forms() {
+    let (syllables, list) = Lexicon::parse(PINYIN).unwrap();
+    let words = Words { syllables: &syllables, lexicons: [&list, &list] };
+    let begun = std::time::Instant::now();
+    assert_eq!(words.offers(&"zhshzhchsjy".repeat(6).as_bytes()[..60])[0].letters(), 60);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(1), "an engine has no longer: {:?}", begun.elapsed());
+}
+
+#[test]
+fn pinyin_types_and_goes_back() {
+    let mut p = Pinyin::new(PINYIN, None, Kept::default()).unwrap();
+    assert_eq!(pinyin_types(&mut p, "nihao ").0, "你好");
+    let (typed, a) = pinyin_types(&mut p, "woaizhongguo");
+    assert_eq!((&*typed, &*a.composition, a.cursor, a.selected), ("", "wo ai zhong guo", 15, 0));
+    assert_eq!(a.segments, [(15, Kind::Raw)]);
+    // A shorter one is taken, and the rest waits; Backspace takes that back.
+    let at = a.candidates.iter().position(|c| c == "我").unwrap();
+    let a = p.choose(at);
+    assert_eq!((&*a.composition, &a.segments[..]), ("我ai zhong guo", &[(1, Kind::Converted), (12, Kind::Raw)][..]));
+    let (_, a) = pinyin_types(&mut p, "<");
+    assert_eq!(a.composition, "wo ai zhong guo");
+    let (_, a) = pinyin_types(&mut p, "<<<");
+    assert_eq!(a.composition, "wo ai zhong");
+    assert_eq!(pinyin_types(&mut p, "\n").0, "woaizhong");
+    let (typed, a) = pinyin_types(&mut p, "ni\x1b");
+    assert_eq!((&*typed, a.taken, &*a.composition), ("", true, ""));
+    // A page on, and a digit counts on that page.
+    let (_, a) = pinyin_types(&mut p, "shi>");
+    assert_eq!(a.selected, 9);
+    assert_eq!(pinyin_types(&mut p, "2").0, a.candidates[10]);
+    let at = |p: &mut Pinyin<Kept>, keys| pinyin_types(p, keys).1.selected;
+    assert_eq!([at(&mut p, "yi"), at(&mut p, "="), at(&mut p, "="), at(&mut p, "-"), at(&mut p, "--")], [0, 9, 18, 9, 0]);
+    let down = |p: &mut Pinyin<Kept>, vk| p.key(Key { vk, ..Key::default() });
+    assert_eq!((down(&mut p, pinyin::compose::VK_DOWN).selected, down(&mut p, pinyin::compose::VK_UP).selected), (1, 0));
+    // Past those Warpine is told of at once, and round the list.
+    let first = pinyin_types(&mut p, "").1.candidates;
+    let _ = first;
+    let far = pinyin_types(&mut p, &"=".repeat(28)).1;
+    assert_eq!((far.selected, far.candidates.is_empty()), (0, false), "the next ones");
+    assert!(down(&mut p, pinyin::compose::VK_UP).selected > 200);
+    assert_eq!(pinyin_types(&mut p, "\x1b").1.composition, "");
+    // With nothing composed these are the program's.
+    for keys in ["\n", "<", "\x1b", "A", "7"] { assert!(!pinyin_types(&mut p, keys).1.taken, "{keys:?}"); }
+    // No more letters than fit, and still an answer Warpine takes.
+    let long = Pinyin::new(PINYIN, None, Kept::default()).unwrap();
+    let requests: Vec<Request> = (0..200u32).map(|seq| Request::Key { seq, key: proto::Key { flags: 1, vk: 0, scan: 0, ch: if seq % 7 == 0 { '\'' } else { 'a' }.into() } }).collect();
+    let (said, end) = asked(&mut { long }, &framed(&requests), 4096);
+    assert_eq!((said.len(), end), (200, Ok(())));
+}
+
+#[test]
+fn pinyin_signs_are_chinese() {
+    let mut p = Pinyin::new(PINYIN, None, Kept::default()).unwrap();
+    assert_eq!(pinyin_types(&mut p, "nihao,\"shijie\"!").0, "你好，“世界”！");
+    assert_eq!(pinyin_types(&mut p, "3.14").0, "3.14");
+    assert_eq!(pinyin_types(&mut p, "a.").0, "啊。");
+    assert_eq!(pinyin_types(&mut p, "nihao/A").0, "你好/A");
+    // Behind a choice made, which stays through a shortcut; a capital is a slip.
+    let (_, a) = pinyin_types(&mut p, "nihaoA0");
+    assert_eq!(a.composition, "ni hao");
+    let at = a.candidates.iter().position(|c| c == "你").unwrap();
+    p.choose(at);
+    let a = p.key(Key { ch: Some('s'), flags: 0x11, ..Key::default() });
+    assert_eq!((a.taken, &*a.composition), (false, "你hao"));
+    assert_eq!(pinyin_types(&mut p, "?").0, "你好？");
+    pinyin_types(&mut p, "ni");
+    assert_eq!(p.focus(true).composition, "");
+    let wide = p.key(Key { vk: VK_SPACE, flags: 0x08, ..Key::default() });
+    if wide.mode == "全拼" { assert_eq!(pinyin_types(&mut p, "A1").0, "Ａ１"); } else { panic!("Shift+Space: {wide:?}"); }
+}
+
+/// A word taken twice although another came first is first, and a phrase
+/// put together is one from then on, after a restart too.
+#[test]
+fn pinyin_learns() {
+    let kept = Kept::default();
+    let mut p = Pinyin::new(PINYIN, None, kept.clone()).unwrap();
+    let take = |p: &mut Pinyin<Kept>, keys: &str, text: &str| {
+        let a = pinyin_types(p, keys).1;
+        let at = a.candidates.iter().position(|c| c == text).unwrap_or_else(|| panic!("{text}: {:?}", a.candidates));
+        (at, p.choose(at).commit)
+    };
+    assert_eq!(pinyin_types(&mut p, "nihao ").0, "你好");
+    assert!(kept.0.borrow().is_empty(), "what comes first teaches nothing");
+    let (at, _) = take(&mut p, "shijie", "视界");
+    assert!(at > 0);
+    assert_eq!(take(&mut p, "shijie", "视界"), (1, "视界".into()));
+    assert_eq!(take(&mut p, "shijie", "视界"), (0, "视界".into()));
+    // Taken letter by letter: a name.
+    let _ = take(&mut p, "youhuihong", "游");
+    let a = p.choose(0);
+    let rest = if a.commit.is_empty() { p.choose(0).commit } else { a.commit };
+    let name = rest;
+    assert!(name.starts_with('游'), "{name}");
+    let file = kept.0.borrow().clone();
+    let mut again = Pinyin::new(PINYIN, Some(&file), Kept::default()).unwrap();
+    assert_eq!(pinyin_types(&mut again, "youhuihong ").0, name);
+    assert_eq!(pinyin_types(&mut again, "shijie ").0, "视界");
+    // One that several shorter words came before, and one written short.
+    for (keys, text) in [("daode", "道德"), ("shiyou", "石油"), ("srf", "杀人犯")] {
+        for n in 0..2 { assert_ne!(take(&mut p, keys, text).0, 0, "{keys} {n}"); }
+        assert_eq!(take(&mut p, keys, text), (0, text.into()), "{keys}");
+    }
+    // Letters that spell a word keep it before one they only shorten.
+    for _ in 0..5 { assert_ne!(take(&mut p, "hen", "和你").0, 0); }
+    assert_eq!(pinyin_types(&mut p, "hen ").0, "很");
+    assert_eq!(pinyin_types(&mut p, "woheni ").0, "我和你");
+    // Two taken in turns: the last one taken twice is first, however often,
+    // and they do not take sentences apart.
+    for text in ["她", "他"].repeat(100) { take(&mut p, "ta", text); }
+    take(&mut p, "ta", "他");
+    assert_eq!(pinyin_types(&mut p, "ta ").0, "他");
+    take(&mut p, "ta", "她");
+    assert_eq!(pinyin_types(&mut p, "ta ").0, "她");
+    assert_eq!(pinyin_types(&mut p, "tamenzaixuexiao ").0.chars().skip(1).collect::<String>(), "们在学校");
+    // A file cut short is none.
+    let mut cut = Pinyin::new(PINYIN, Some(&file[..file.len() - 3]), Kept::default()).unwrap();
+    assert_eq!(pinyin_types(&mut cut, "shijie ").0, "世界");
+}
+
+#[test]
+fn pinyin_files_that_are_damaged_are_refused() {
+    let (syllables, list) = Lexicon::parse(b"# x\na\t\xE5\x95\x8A 5\na ba\t\xE9\x98\xBF\xE7\x88\xB8 3\n").unwrap();
+    assert_eq!(list.whole(), 0..2);
+    for bad in ["", "a", "a\t啊", "a\t啊 x", "a\t啊啊 5", "A\t啊 5", "b\t不 5\na\t啊 5", " \t啊 5", "a a a a a a a a a\t啊啊啊啊啊啊啊啊啊 1"] {
+        assert!(Lexicon::parse(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+    assert!(Lexicon::parse(&[0xFF]).is_err());
+    let reading = |s: &[&str]| Reading::new(&s.iter().map(|s| syllables.find(s).unwrap()).collect::<Vec<_>>()).unwrap();
+    let mut learned = Learned::default();
+    assert_eq!(Learned::unpack(&learned.pack(&syllables), &syllables), Some(Learned::default()));
+    learned.taken(reading(&["ba"]), "爸", 3, 10);
+    learned.phrase(reading(&["a", "ba"]), "阿爸", 5);
+    let file = learned.pack(&syllables);
+    assert_eq!(Learned::unpack(&file, &syllables).as_ref(), Some(&learned));
+    for n in 0..file.len() { assert_eq!(Learned::unpack(&file[..n], &syllables), None, "{n}"); }
+    // A word that is not as long as its reading would stop the list.
+    let odd = "WPY1\nba\t爸爸\t5\nxx\t爸\t5\nba\t爸\t5\nend 3\n";
+    let one = Learned::unpack(odd.as_bytes(), &syllables).unwrap();
+    assert_eq!(one.lexicon().whole(), 0..1);
+    // Only so many are kept.
+    for i in 0..5000u32 { learned.taken(reading(&["a"]), &char::from_u32(0x4E00 + i).unwrap().to_string(), 1, 1); }
+    assert_eq!(learned.pack(&syllables).iter().filter(|&&b| b == b'\n').count(), 4096 + 2);
 }

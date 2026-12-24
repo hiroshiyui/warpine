@@ -132,6 +132,7 @@ _Captured between 2026-12-13 and 2026-12-19._
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
+- **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array 30, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
 - **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
 - **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants.
@@ -167,6 +168,18 @@ cargo build --bin lx_link --bin os2rc
 make -C apps && cargo run -- apps/textedit/textedit.exe   # the Text Editor, built by GCC with the SDK
 ```
 
+### Input methods
+
+```bash
+cargo build --bins                                  # lx-link, os2rc and wap among them
+make -C apps/pinyin install-package                 # or apps/tableinput, apps/codeinput
+./vendor/setup_chewing.sh && make -C apps/bopomofo install-package
+make -C apps/config install                         # System Setup
+cargo run -- ~/.local/share/warpine/drive_c/WARPINE/APPS/CONFIG/CONFIG.EXE /PAGE INPUT
+```
+
+Choose them there, then **Save**. Ctrl+Space switches the input method off and on, Ctrl+Shift goes to the next one.
+
 ### The Workplace Shell
 
 ```bash
@@ -183,7 +196,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4284 unit tests and 538 integration tests (these need /dev/kvm)
+cargo test                                  # 4294 unit tests and 540 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
