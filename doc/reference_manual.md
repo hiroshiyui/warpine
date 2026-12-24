@@ -623,8 +623,8 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then take it into use in System Setup 
 - The choice is in the user profile, application `Warpine_Input`: `Engines` (package IDs, `;` between two, `host` for the host's), `NextKey` (`CTRL+SHIFT`, `CTRL+SHIFT+SPACE`, `NONE`) and `Bar` (`FLOATING`, `DOCKED`, `HIDDEN`).
 - `input.engine` in the host's settings names one engine for the whole session instead; the page then says so.
 
-**Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation) and `org.warpine.array30` (30 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
-- The characters of the code so far are listed while you type; a selection key (`1` to `9`; Array 30 `1` to `0`) takes one at once.
+**Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation), `org.warpine.array30` (30 keys) and `org.warpine.array40` (the older 40 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
+- The characters of the code so far are listed while you type; a selection key (`1` to `9`; Array 30 `1` to `0`; Array 40, whose digits are keys, `'` `[` `]` `-` `=` `"` `{` `}` `_`) takes one at once.
 - Space ends the code. A single character is typed; several are listed, and Space again takes the chosen one or turns the page; typing on takes it as well. PgUp, PgDn, Shift+Left and Shift+Right turn the page, Up and Down move the choice, Enter takes it, Backspace goes back a step, Esc gives up.
 - `?` stands for any one key and `*` for some; `*` first asks for the keys after it in any order (Array 30).
 - Array 30 has the inventor's short codes (`a` and a digit) and symbol pages (`w` or `hg` and a digit).

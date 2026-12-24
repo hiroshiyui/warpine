@@ -1247,6 +1247,7 @@ fn the_table_engine_types_by_the_table_of_its_package() {
     for (id, steps, said) in [
         ("array30", "text if\nkey space\nkey 3\n", ["key space: taken, composes [8⇡4-] with the cursor at 4, offers 針 羊 并 and chose 針, mode 行30, keys 1234567890",
                                                      "key 3: taken, commits 并, mode 行30"]),
+        ("array40", "text aadd\ntext [\n", ["key [: taken, commits 刓, mode 行40", "key a: taken, composes 1- with the cursor at 2, offers 一 and chose 一, mode 行40, keys '[]-=\"{}_"]),
         ("cangjie3", "text om\nkey space\nkey 2\n", ["key o: taken, composes 人 with the cursor at 1, offers 人 and chose 人, mode 倉3, keys 123456789",
                                                       "key 2: taken, commits 仜, mode 倉3"]),
         ("cangjie3", "text hqi\nkey enter\nkey shift+space\n", ["key enter: taken, commits 我, mode 倉3", "key shift+space: taken, mode 全倉3"]),

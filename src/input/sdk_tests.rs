@@ -416,6 +416,20 @@ fn array_is_typed_as_its_inventor_says() {
     assert_eq!(spelt(&mut a, "r?*"), spelt(&mut a, "r?"), "not both in one");
 }
 
+/// The older Array, whose digits are keys: signs choose (its table).
+#[test]
+fn array_with_40_keys_chooses_by_signs() {
+    let mut a = compose::Composer::new(table_of("array40.cin"));
+    // 一, 中文 and 你我, by their codes.
+    assert_eq!(["a_", ";d_", "yx_", "2jc_", "sf9_"].map(|k| spelt(&mut a, k)), ["一", "中", "文", "你", "我"]);
+    // Two of one code: the signs in their order.
+    assert_eq!((&*spelt(&mut a, "aadd'"), &*spelt(&mut a, "aadd[")), ("亓", "刓"));
+    // The pages of signs: a sign ends the code, the next takes one.
+    assert_eq!((&*spelt(&mut a, "h''"), &*spelt(&mut a, "h']"), &*spelt(&mut a, "8=[")), ("，", "。", "ㄆ"));
+    // A sign alone is the program's.
+    assert!(!a.key(typed('[')).taken && !a.key(typed('-')).taken);
+}
+
 /// A table whose digits are keys: signs choose and end a code.
 #[test]
 fn signs_choose_where_digits_are_keys() {

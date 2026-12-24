@@ -63,4 +63,10 @@ Tests: `input::sdk_tests::` (the format, Cangjie's table, OpenVanilla's way of w
 
 The maintainer pointed to the [Array Input Method Public License](https://array.com.tw/company/array_license.pdf) of the inventor (issued 2010-11-24, revised 2011-12-20 and 2013-07-05; read 2026-12-25). It covers "all mapping tables and related information for Array Input Method", with the right to make derivative works and to sublicense, and states that no patents exist or will be claimed. So it no longer rests on Warpine's reading of the earlier statement that Array 30's table may be passed on. Its condition (who offers a warranty holds the licensor harmless) is one GPL 3 allows (section 7f).
 
-It covers the tables of Array with 40 keys and the list of phrases by the same words, so a missing licence no longer stands against them. They stay out until the maintainer decides otherwise.
+It covers the table of Array with 40 keys by the same words, so the maintainer has it back (2026-12-25): people still type by it. `org.warpine.array40` is OpenVanilla's `array40.cin` (0.15, by the editor of the 30-key table, made from the inventor's own Windows release), the characters of Big-5. The digits are keys of its codes, so the signs `'` `[` `]` `-` `=` `"` `{` `}` `_` choose, and end the code of a page of signs, as its file says. The engine needed no change.
+
+The 30-key table's own home is [gontera/array30](https://github.com/gontera/array30), kept up to date by its long-term maintainer (老刀). OpenVanilla has its files: both were compared on 2026-12-25 and are the same, v2026-1.11. A later version may be taken from there.
+
+The list of 60,000 phrases stays out: its home gives it "for the development of Array input methods", which is narrower than the licence.
+
+Test: `input::sdk_tests::array_with_40_keys_chooses_by_signs`.

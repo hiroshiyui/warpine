@@ -144,7 +144,7 @@ _Captured between 2026-12-13 and 2026-12-25._
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
-- **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array 30, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
+- **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
 - **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
 - **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants.
@@ -208,7 +208,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4294 unit tests and 540 integration tests (these need /dev/kvm)
+cargo test                                  # 4295 unit tests and 540 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

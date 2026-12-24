@@ -42,7 +42,8 @@ def shown(entries):
 
 def notice(path):
     """The remarks at a file's head, as its author wrote them."""
-    lines = path.read_text(encoding="utf-8-sig").splitlines()[1:]
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    lines = lines[lines[0] == "%gen_inp":]
     return [line.rstrip() for line in lines[:next(i for i, line in enumerate(lines) if not line.startswith("#"))]]
 
 
@@ -72,6 +73,9 @@ def main(clone, out):
           ["ename Cangjie 3", "cname 倉頡三代", "prompt 倉3", "selkey 123456789"], cin(tables / "tcj.cin"), tables / "tcj.cin")
     write(out, "array30.cin", "Array with 30 keys, v2026-1.11, by gontera", "array30.cin and array-shortcode.cin", ARRAY,
           ["ename Array 30", "cname 行列30", "prompt 行30", "selkey 1234567890"], cin(tables / "array30.cin"), tables / "array30.cin", quick_pairs(tables / "array-shortcode.cin"))
+    # The signs behind its forty keys end a code and choose, as in its file.
+    write(out, "array40.cin", "Array with 40 keys, 0.15, by Yeh Kuang-Che (葉光哲): Big-5's characters", "array40.cin", ARRAY,
+          ["ename Array 40", "cname 行列40", "prompt 行40", "selkey '[]-=\"{}_", "endkey '[]-=\"{}_"], cin(tables / "array40.cin"), tables / "array40.cin")
 
 
 if __name__ == "__main__":

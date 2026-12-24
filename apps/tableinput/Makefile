@@ -19,13 +19,16 @@ include ../common/rust_engine.mk
 
 # A comma inside a function's argument.
 , := ,
-TABLES = cangjie3 array30
+TABLES = cangjie3 array30 array40
 NAME_cangjie3 = Cangjie 3
 NAME_array30  = Array 30
+NAME_array40  = Array 40
 WHAT_cangjie3 = Chinese by the Cangjie codes of the third generation
 WHAT_array30  = Chinese by the Array codes on 30 keys
+WHAT_array40  = Chinese by the older Array codes on 40 keys
 MODE_cangjie3 = 倉3
 MODE_array30  = 行30
+MODE_array40  = 行40
 
 PKG = $(BUILD)/wap-pkg
 LANGUAGES ?= zh-Hant zh-Hans
