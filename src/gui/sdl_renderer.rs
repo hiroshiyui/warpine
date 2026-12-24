@@ -2433,9 +2433,9 @@ impl SdlRenderer {
         let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
         // The keys of a menu, a text window or a drag are no text.
         let raw = self.takes_keys(shared) || shared.drag_channel.active();
-        let (is_done, window, kind, composes) = {
+        let (is_done, window, takes, composes) = {
             let wm = shared.window_mgr.lock_or_recover();
-            if raw { (true, 0, None, wm.composing_window()) } else { (wm.input_done(), wm.focus_hwnd, wm.field_kind(), wm.composing_window()) }
+            if raw { (true, 0, None, wm.composing_window()) } else { (wm.input_done(), wm.focus_hwnd, wm.input_type(), wm.composing_window()) }
         };
         if !(done && is_done) {
             self.field_ask = Some((id, is_done, asked));
@@ -2443,7 +2443,7 @@ impl SdlRenderer {
         }
         // One hidden by a menu is there still.
         let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
-        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, kind, composing }, None);
+        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing }, None);
         self.field_ask = None;
     }
 

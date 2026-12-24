@@ -37,8 +37,9 @@
 /// `EFFECT_MAXIMIZED`, a window minimized, restored and maximized, and
 /// `Update::taskbar_buttons`; 38 `FieldAsk` / `Field`, what the focused window
 /// takes once the program is done with the input before, and
-/// `Update::overlay_takes_input`, ADR-0215).
-pub const PROTOCOL_VERSION: u32 = 38;
+/// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
+/// stage 2).
+pub const PROTOCOL_VERSION: u32 = 39;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,7 +72,28 @@ impl TextKind {
     }
 }
 
-/// `ClientMsg::Field`'s kind for a window that takes no text.
+/// What the focused window takes, for Warpine's own input methods (ADR-0215
+/// stage 2): they are on for text, and off for the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InputType {
+    Text = 0,
+    /// Nothing of it reaches an engine, whatever the user switches.
+    Password = 1,
+    /// Only digits (a spin button's `SPBS_NUMERICONLY` field).
+    Digits = 2,
+    /// Single keys, read by a program in a text window: the user can switch
+    /// the input method on for it.
+    Raw = 3,
+}
+
+impl InputType {
+    fn from_wire(byte: u8) -> Option<InputType> {
+        [InputType::Text, InputType::Password, InputType::Digits, InputType::Raw].into_iter().find(|t| *t as u8 == byte)
+    }
+}
+
+/// `ClientMsg::Field`'s type for a window that takes no text.
 const NO_TEXT: u8 = 0xFF;
 
 /// `Item::shadow`: no shadow (ADR-0195).
@@ -576,7 +598,7 @@ pub enum ClientMsg {
     /// The answer to `FieldAsk { id }` (ADR-0215): the focused window and
     /// what it takes, `None` for no text (a menu, a list box, a window that
     /// shows no text cursor), and whether it still shows a composition.
-    Field { id: u32, window: u32, kind: Option<TextKind>, composing: bool },
+    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -1240,8 +1262,8 @@ impl ClientMsg {
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
-            ClientMsg::Field { id, window, kind, composing } => {
-                w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(kind.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing);
+            ClientMsg::Field { id, window, takes, composing } => {
+                w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(takes.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing);
             }
         }
         finish(w)
@@ -1311,9 +1333,9 @@ impl ClientMsg {
             tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
             tag::FIELD => ClientMsg::Field {
                 id: r.u32()?, window: r.u32()?,
-                kind: match r.u8()? {
+                takes: match r.u8()? {
                     NO_TEXT => None,
-                    byte => Some(TextKind::from_wire(byte).ok_or(DecodeError::BadValue)?),
+                    byte => Some(InputType::from_wire(byte).ok_or(DecodeError::BadValue)?),
                 },
                 composing: r.bool()?,
             },
@@ -1495,8 +1517,8 @@ mod tests {
             ClientMsg::SystemModal { frame: 0 },
             ClientMsg::TextKind(TextKind::Password),
             ClientMsg::TextKind(TextKind::Text),
-            ClientMsg::Field { id: 7, window: 0x8000_0010, kind: Some(TextKind::Password), composing: true },
-            ClientMsg::Field { id: u32::MAX, window: 0, kind: None, composing: false },
+            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true },
+            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },

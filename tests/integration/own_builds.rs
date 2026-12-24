@@ -6175,6 +6175,18 @@ fn gui_pm_ime_test_types_through_the_input_service() {
     assert!(record.starts_with("password\n"), "the host's input method keeps out of the way: {record}");
 }
 
+/// Ctrl+Space switches the engine off and on (ADR-0215 stage 2): what was
+/// being composed is typed, and the key itself reaches no text field.
+#[test]
+fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let out = type_with_the_engine(dir.path(), &engine, "1000 click 140 316\n1300 text ni\n1600 key ctrl+space\n1800 text ka\n2100 key ctrl+space\n\
+        2300 text ka\n2600 key space\n2800 key enter\n3100 key alt+f4\n30000 quit\n", || {});
+    assert_eq!(holds(&out, "entry"), "nikaか", "{out}");
+}
+
 /// A click on another program while composing goes there, and the
 /// composition is given up (review of round fifty-five: it took all input as
 /// a menu does, so the click was lost and the keys went on to the first).

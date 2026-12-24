@@ -1286,8 +1286,8 @@ impl Server {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
                 if self.is_active(slot) { self.follow_text_kind(); }
             }
-            ClientMsg::Field { id, window, kind, composing } => {
-                self.typing.field(slot, typing::FieldAnswer { id, window, kind, composing }, &mut self.queue, Instant::now());
+            ClientMsg::Field { id, window, takes, composing } => {
+                self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing }, &mut self.queue, Instant::now());
             }
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}

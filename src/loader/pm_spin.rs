@@ -679,6 +679,20 @@ mod tests {
     /// call chain returning the message's own result; the owner is told
     /// SPBN_CHANGE once the chain has ended, not before. Outside a call of
     /// the window's thread, and in a chain's built-in step, it is set at once.
+    /// ADR-0215 stage 2: an input method composes in a spin button's field,
+    /// not in one that takes digits only.
+    #[test]
+    fn a_numeric_field_takes_digits_for_the_input_method() {
+        use crate::desktop::proto::InputType;
+        for (style, takes) in [(SPBS_MASTER, InputType::Text), (SPBS_MASTER | SPBS_NUMERICONLY, InputType::Digits)] {
+            let fx = fixture();
+            let (_, field) = fx.spin(style, 1);
+            let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
+            wm.focus_hwnd = field;
+            assert_eq!(wm.input_type(), Some(takes));
+        }
+    }
+
     #[test]
     fn a_subclassed_field_gets_the_value_through_its_subclass() {
         use crate::loader::pm_hook::{CallStep, ChainThen, ParamsAsk};

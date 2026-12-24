@@ -3773,13 +3773,13 @@ bbbb");
         let takes = |hwnd| {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
             wm.focus_hwnd = hwnd;
-            wm.field_kind()
+            wm.input_type()
         };
-        use crate::desktop::proto::TextKind;
-        assert_eq!([entry, mle, fx.frame].map(takes), [Some(TextKind::Text), Some(TextKind::Text), None]);
+        use crate::desktop::proto::InputType;
+        assert_eq!([entry, mle, fx.frame].map(takes), [Some(InputType::Text), Some(InputType::Text), None]);
         fx.with(entry, |w| w.style |= ES_UNREADABLE);
         fx.with(mle, |w| w.style |= MLS_READONLY);
-        assert_eq!([entry, mle].map(takes), [Some(TextKind::Password), None]);
+        assert_eq!([entry, mle].map(takes), [Some(InputType::Password), None]);
         fx.with(entry, |w| w.style ^= ES_UNREADABLE | ES_READONLY);
         assert_eq!(takes(entry), None);
 

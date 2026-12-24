@@ -12,13 +12,17 @@
 //! keyboard: past a question's limit its key goes to the program as typed,
 //! and once keys have waited [`WAIT_LIMIT`] without a pause, so do all that
 //! are queued by then.
+//!
+//! Ctrl+Space (the user's choice, 2026-12-23) switches the engine off and on
+//! for all text windows, and on for one that reads single keys; in any other
+//! window it is a key like the others.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use sdl3::keyboard::Scancode;
 
-use crate::desktop::proto::{Input, TextKind};
+use crate::desktop::proto::{Input, InputType};
 use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request};
 
 /// How long a program has to say what its focused window takes: one that is
@@ -32,6 +36,8 @@ pub const ANSWER_LIMIT: Duration = Duration::from_millis(1500);
 pub const WAIT_LIMIT: Duration = ANSWER_LIMIT;
 /// The most keys held down at once that are told apart.
 const MAX_HELD: usize = 64;
+/// The most windows that read single keys with the engine switched on.
+const MAX_BY_HAND: usize = 64;
 /// How many keys' times are kept.
 const MAX_TIMES: usize = 256;
 
@@ -50,7 +56,7 @@ pub struct FieldAnswer {
     pub id: u32,
     pub window: u32,
     /// `None`: the focused window takes no text.
-    pub kind: Option<TextKind>,
+    pub takes: Option<InputType>,
     /// It still shows the composition.
     pub composing: bool,
 }
@@ -98,8 +104,13 @@ pub struct Typing {
     judged: VecDeque<Option<u32>>,
     /// The text field the engine knows to have the focus: program, window.
     field: Option<(u32, u32)>,
-    /// The program that shows a composition.
+    /// The program that shows a composition, and its text.
     shown: Option<u32>,
+    shown_text: String,
+    /// The user switched the engine off for text windows, and on for these
+    /// that read single keys: program, window.
+    off: bool,
+    by_hand: HashSet<(u32, u32)>,
     /// The keys held down whose press the program got, and those of which
     /// the engine took every press so far: their releases are not the
     /// program's either.
@@ -162,8 +173,14 @@ impl Typing {
                 queue.pop_front();
                 Head::Gone
             }
+            // The switch held down switches once.
+            Some(key @ Input::Key { repeat: true, scancode, .. }) if is_switch(key) && self.taken.contains(scancode) => {
+                queue.pop_front();
+                Head::Gone
+            }
             Some(key @ Input::Key { down: true, scancode, .. }) => {
-                let Some(slot) = target.filter(|s| self.engine && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
+                let on = !self.off || !self.by_hand.is_empty() || is_switch(key);
+                let Some(slot) = target.filter(|s| self.engine && on && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
                     hold(&mut self.passed, *scancode);
                     return Head::Goes;
                 };
@@ -202,13 +219,21 @@ impl Typing {
             self.leave_field();
         }
         // One forgotten here that is there still is to go.
-        if self.shown.is_none() && said.composing { self.shown = Some(slot); }
-        let key = match said.kind {
-            Some(TextKind::Text) => question(&asked.key, asked.text.as_deref()),
-            // The service is told a password's window as none, and no key.
-            Some(TextKind::Password) | None => None,
+        if self.shown.is_none() && said.composing { (self.shown, self.shown_text) = (Some(slot), String::new()); }
+        let at = (slot, said.window);
+        if is_switch(&asked.key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) {
+            self.switch(at, said.takes == Some(InputType::Raw), queue);
+            if let Input::Key { scancode, .. } = asked.key { hold(&mut self.taken, scancode); }
+            return;
+        }
+        let on = match said.takes {
+            Some(InputType::Text) => !self.off,
+            Some(InputType::Raw) => self.by_hand.contains(&at),
+            // The service is told of these as none, and no key.
+            Some(InputType::Password | InputType::Digits) | None => false,
         };
-        if said.kind != Some(TextKind::Text) { self.leave_field(); }
+        let key = if on { question(&asked.key, asked.text.as_deref()) } else { None };
+        if !on { self.leave_field(); }
         let clear = self.shown.is_some() && (self.field.is_none() || self.field != Some((slot, said.window)));
         let Some(key) = key else {
             self.pass(asked, clear, queue);
@@ -247,6 +272,7 @@ impl Typing {
             out.extend(self.as_typed(asked));
         }
         if !answer.composition.text.is_empty() {
+            self.shown_text.clone_from(&answer.composition.text);
             out.push((compose(answer.composition), Some(slot)));
             self.shown = Some(slot);
         } else if self.shown.take().is_some() {
@@ -289,9 +315,29 @@ impl Typing {
     /// Program `slot` ended.
     pub fn gone(&mut self, slot: u32, queue: &mut VecDeque<Input>) {
         self.late.remove(&slot);
+        self.by_hand.retain(|(s, _)| *s != slot);
         if self.shown == Some(slot) { self.shown = None; }
         if self.field.is_some_and(|(s, _)| s == slot) { self.leave_field(); }
         if let Some(asked) = self.asked.take_if(|a| a.slot == slot) { self.pass(asked, false, queue); }
+    }
+
+    /// The user switched the engine off or on for window `at`, one that
+    /// reads single keys if `raw`. What is being composed there is typed.
+    fn switch(&mut self, at: (u32, u32), raw: bool, queue: &mut VecDeque<Input>) {
+        if !raw {
+            self.off = !self.off;
+        } else if !self.by_hand.remove(&at) {
+            if self.by_hand.len() >= MAX_BY_HAND { self.by_hand.clear(); }
+            self.by_hand.insert(at);
+        }
+        let text = std::mem::take(&mut self.shown_text);
+        if self.shown == Some(at.0) && !text.is_empty() {
+            self.shown = None;
+            self.put(vec![(Input::Text(text), Some(at.0))], queue);
+        } else {
+            self.clear(queue);
+        }
+        self.leave_field();
     }
 
     fn number(&mut self) -> u32 {
@@ -371,6 +417,15 @@ fn asked_about(key: &Input) -> bool {
         && !super::is_window_list_key(*scancode, *mods) && !super::is_modal_escape(*scancode, *mods)
 }
 
+/// Whether a key press is Ctrl+Space alone, which switches the input method.
+fn is_switch(key: &Input) -> bool {
+    use sdl3::keyboard::Mod;
+    let Input::Key { down: true, scancode, mods, .. } = key else { return false };
+    let mods = Mod::from_bits_truncate(*mods);
+    *scancode == Scancode::Space as i32 && mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+        && !mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD | Mod::LALTMOD | Mod::RALTMOD)
+}
+
 /// The key as an engine is asked about it; `None` for one that types more
 /// than a character, as a failed dead key does.
 fn question(key: &Input, text: Option<&str>) -> Option<Key> {
@@ -411,7 +466,7 @@ mod tests {
         [true, false].map(|down| Input::Key { down, scancode: scancode as i32, keycode: keycode as u32, mods: 0, repeat: false })
     }
     /// `composing` only while the program shows something (`Desk::field`).
-    fn takes(kind: Option<TextKind>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, kind, composing: true } }
+    fn takes(takes: Option<InputType>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, takes, composing: true } }
     fn composes(text: &str) -> Answer {
         Answer { taken: true, composition: Composition { text: text.into(), cursor: text.chars().count() as u16, segments: Vec::new() }, ..Default::default() }
     }
@@ -462,7 +517,7 @@ mod tests {
         /// A key the engine composes.
         fn compose(&mut self, c: char, text: &str) {
             self.type_in(press(c));
-            self.field(takes(Some(TextKind::Text)));
+            self.field(takes(Some(InputType::Text)));
             self.answer(composes(text));
         }
         fn took(&mut self) -> Vec<Input> { std::mem::take(&mut self.got) }
@@ -473,18 +528,18 @@ mod tests {
         let mut d = Desk::new();
         d.type_in(press('k'));
         assert_eq!(d.took(), [], "all waits");
-        let asked = d.field(takes(Some(TextKind::Text)));
+        let asked = d.field(takes(Some(InputType::Text)));
         assert!(matches!(asked[..], [Request::Focus { field: Some(Field::Text), .. }, Request::Key { key: Key { ch: 0x6B, .. }, .. }]), "{asked:?}");
         d.answer(composes("k"));
         assert_eq!(d.took(), [shows("k")], "neither the key, its text nor its release");
         // The same field is not told again.
         d.type_in(press('a'));
-        assert!(matches!(d.field(takes(Some(TextKind::Text)))[..], [Request::Key { .. }]));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Key { .. }]));
         let parts = vec![Segment { chars: 1, kind: Kind::Converted }, Segment { chars: 2, kind: Kind::Selected }];
         d.answer(Answer { taken: true, composition: Composition { text: "かきく".into(), cursor: 3, segments: parts }, ..Default::default() });
         assert_eq!(d.took(), [Input::Compose { text: "かきく".into(), start: 1, length: 2 }]);
         d.type_in(named(Scancode::Return, sdl3::keyboard::Keycode::Return));
-        assert!(matches!(d.field(takes(Some(TextKind::Text)))[..], [Request::Key { key: Key { vk, .. }, .. }] if u32::from(vk) == VK_NEWLINE));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Key { key: Key { vk, .. }, .. }] if u32::from(vk) == VK_NEWLINE));
         d.answer(Answer { taken: true, commit: "か".into(), ..Default::default() });
         assert_eq!(d.took(), [Input::Text("か".into())], "a commit ends the composition by itself");
     }
@@ -496,7 +551,7 @@ mod tests {
         d.took();
         let click = Input::Button { down: true, button: 1, clicks: 1, x: 5, y: 6 };
         d.type_in(press('x').into_iter().chain([click.clone()]).chain(press('y')));
-        d.field(takes(Some(TextKind::Text)));
+        d.field(takes(Some(InputType::Text)));
         d.answer(Answer { commit: "か".into(), ..Default::default() });
         let [down, text, up] = press('x');
         assert_eq!(d.took(), [Input::Text("か".into()), down, text, up, click]);
@@ -505,7 +560,7 @@ mod tests {
 
     #[test]
     fn a_password_and_a_window_without_text_ask_no_engine() {
-        for kind in [Some(TextKind::Password), None] {
+        for kind in [Some(InputType::Password), None] {
             let mut d = Desk::new();
             d.type_in(press('p'));
             assert_eq!(d.field(takes(kind)), [], "{kind:?}");
@@ -517,9 +572,68 @@ mod tests {
         d.compose('k', "k");
         d.took();
         d.type_in(press('p'));
-        let asked = d.field(takes(Some(TextKind::Password)));
+        let asked = d.field(takes(Some(InputType::Password)));
         assert!(matches!(asked[..], [Request::Focus { field: None, .. }]), "{asked:?}");
         assert_eq!(d.took()[0], shows(""));
+    }
+
+    fn ctrl_space(repeat: bool) -> Input {
+        Input::Key { down: true, scancode: Scancode::Space as i32, keycode: sdl3::keyboard::Keycode::Space as u32,
+                     mods: sdl3::keyboard::Mod::LCTRLMOD.bits(), repeat }
+    }
+    fn space_up() -> Input {
+        Input::Key { down: false, scancode: Scancode::Space as i32, keycode: sdl3::keyboard::Keycode::Space as u32, mods: 0, repeat: false }
+    }
+
+    #[test]
+    fn ctrl_space_switches_the_engine_off_and_on() {
+        let mut d = Desk::new();
+        d.compose('k', "k");
+        d.took();
+        d.type_in([ctrl_space(false), ctrl_space(true), space_up()]);
+        let asked = d.field(takes(Some(InputType::Text)));
+        assert!(matches!(asked[..], [Request::Focus { field: None, .. }]), "{asked:?}");
+        assert_eq!(d.took(), [Input::Text("k".into())], "what was composed is typed; the switch reaches no program");
+        d.type_in(press('a'));
+        assert!(!d.t.waits(), "nobody is asked while it is off");
+        assert_eq!(d.took(), press('a'));
+        d.type_in([ctrl_space(false), space_up()]);
+        d.field(takes(Some(InputType::Text)));
+        d.type_in(press('k'));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
+    }
+
+    #[test]
+    fn ctrl_space_is_a_key_like_others_where_no_text_is_taken() {
+        for kind in [None, Some(InputType::Password), Some(InputType::Digits)] {
+            let mut d = Desk::new();
+            d.type_in([ctrl_space(false), space_up()]);
+            assert_eq!(d.field(takes(kind)), []);
+            assert_eq!(d.took(), [ctrl_space(false), space_up()], "{kind:?}");
+            d.type_in(press('k'));
+            assert!(d.t.waits(), "still on");
+        }
+    }
+
+    #[test]
+    fn a_window_that_reads_single_keys_is_switched_on_by_hand() {
+        let raw = takes(Some(InputType::Raw));
+        let mut d = Desk::new();
+        d.type_in(press('q'));
+        assert_eq!(d.field(raw), []);
+        assert_eq!(d.took(), press('q'));
+        d.type_in([ctrl_space(false), space_up()]);
+        d.field(raw);
+        d.type_in(press('k'));
+        assert!(matches!(d.field(raw)[..], [Request::Focus { .. }, Request::Key { .. }]));
+        d.answer(composes("k"));
+        d.took();
+        // That window alone, and text windows as before.
+        d.type_in(press('q'));
+        assert!(matches!(d.field(FieldAnswer { window: WINDOW + 1, ..raw })[..], [Request::Focus { field: None, .. }]));
+        d.took();
+        d.type_in(press('k'));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
     }
 
     #[test]
@@ -527,7 +641,7 @@ mod tests {
         let mut d = Desk::new();
         d.compose('k', "k");
         d.type_in(press('a'));
-        let asked = d.field(FieldAnswer { composing: false, ..takes(Some(TextKind::Text)) });
+        let asked = d.field(FieldAnswer { composing: false, ..takes(Some(InputType::Text)) });
         assert!(matches!(asked[..], [Request::Focus { field: None, .. }, Request::Focus { field: Some(Field::Text), .. }, Request::Key { .. }]), "{asked:?}");
         // So is one behind a text of no key.
         d.answer(composes("a"));
@@ -539,7 +653,7 @@ mod tests {
     fn an_answer_does_not_reach_another_program() {
         let mut d = Desk::new();
         d.type_in(press('k'));
-        d.field(takes(Some(TextKind::Text)));
+        d.field(takes(Some(InputType::Text)));
         d.target = Some(PROGRAM + 1);
         d.answer(Answer { commit: "か".into(), ..Default::default() });
         assert_eq!(d.took(), press('k'), "the key goes where it is typed now, the text nowhere");
@@ -576,7 +690,7 @@ mod tests {
         d.type_in("abcdefgh".chars().flat_map(press));
         let began = d.now;
         while !d.q.is_empty() || d.t.waits() {
-            d.field(takes(Some(TextKind::Text)));
+            d.field(takes(Some(InputType::Text)));
             d.now += Duration::from_millis(900);
             d.t.tick(&mut d.q, d.now);
             d.run();
@@ -596,7 +710,7 @@ mod tests {
             let mut d = Desk::new();
             for i in order {
                 d.type_in([down.clone()]);
-                d.field(takes(Some(TextKind::Text)));
+                d.field(takes(Some(InputType::Text)));
                 d.answer(answers[i].clone());
             }
             d.type_in([up.clone()]);
@@ -622,7 +736,7 @@ mod tests {
         d.compose('k', "k");
         d.took();
         d.type_in(press('a'));
-        d.field(takes(Some(TextKind::Text)));
+        d.field(takes(Some(InputType::Text)));
         let seq = d.t.last;
         d.now += ANSWER_LIMIT;
         d.t.tick(&mut d.q, d.now);
@@ -634,7 +748,7 @@ mod tests {
         d.run();
         assert_eq!(d.took(), [], "too late");
         d.type_in(press('c'));
-        assert!(matches!(d.field(takes(Some(TextKind::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
     }
 
     #[test]
@@ -643,7 +757,7 @@ mod tests {
         d.compose('k', "k");
         d.took();
         d.type_in(press('a'));
-        d.field(takes(Some(TextKind::Text)));
+        d.field(takes(Some(InputType::Text)));
         d.t.set_engine(false, &mut d.q);
         d.run();
         assert_eq!(d.took(), [&[shows("")][..], &press('a')].concat());
@@ -654,7 +768,7 @@ mod tests {
         d.t.set_engine(true, &mut d.q);
         d.type_in(press('c'));
         d.t.set_engine(true, &mut d.q);
-        assert!(matches!(d.field(takes(Some(TextKind::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
     }
 
     #[test]
@@ -678,14 +792,14 @@ mod tests {
         d.type_in(named(Scancode::LShift, Keycode::LShift).into_iter().chain([ctrl_esc]));
         assert_eq!(d.took().len(), 3);
         d.type_in(named(Scancode::F1, Keycode::F1));
-        assert!(matches!(d.field(takes(Some(TextKind::Text)))[..], [_, Request::Key { key: Key { vk, ch: 0, .. }, .. }] if u32::from(vk) == VK_F1));
+        assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [_, Request::Key { key: Key { vk, ch: 0, .. }, .. }] if u32::from(vk) == VK_F1));
         // Two characters at once are none an engine could be asked about.
         d.answer(Answer::default());
         d.took();
         let mut dead = press('e');
         dead[1] = Input::Text("´e".into());
         d.type_in(dead.clone());
-        assert_eq!(d.field(takes(Some(TextKind::Text))), []);
+        assert_eq!(d.field(takes(Some(InputType::Text))), []);
         assert_eq!(d.took(), dead);
     }
 }

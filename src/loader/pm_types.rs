@@ -2312,18 +2312,20 @@ impl WindowManager {
 
     /// What the focused window takes, for Warpine's own input methods
     /// (ADR-0215): text for an entry field or MLE that can be written in and
-    /// for a window that shows a text cursor, `None` for any other, which
-    /// reads raw keys.
-    pub fn field_kind(&self) -> Option<crate::desktop::proto::TextKind> {
-        use super::constants::{ES_READONLY, MLS_READONLY};
+    /// for a window that shows a text cursor, digits for a numeric spin
+    /// button's field, `None` for any other, which reads raw keys.
+    pub fn input_type(&self) -> Option<crate::desktop::proto::InputType> {
+        use super::constants::{ES_READONLY, MLS_READONLY, SPBS_NUMERICONLY};
         use super::pm_controls::{CLASS_ENTRYFIELD, CLASS_MLE};
-        use crate::desktop::proto::TextKind;
+        use crate::desktop::proto::InputType;
         let w = self.windows.get(&self.focus_hwnd)?;
+        let numeric = |hwnd| self.spin_of(hwnd).and_then(|s| self.windows.get(&s)).is_some_and(|s| s.style & SPBS_NUMERICONLY != 0);
         match w.class_name.as_str() {
-            _ if super::pm_controls::unreadable(w) => Some(TextKind::Password),
-            CLASS_ENTRYFIELD => (w.style & ES_READONLY == 0).then_some(TextKind::Text),
-            CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(TextKind::Text),
-            _ => self.text_cursor().map(|_| TextKind::Text),
+            _ if super::pm_controls::unreadable(w) => Some(InputType::Password),
+            CLASS_ENTRYFIELD if w.style & ES_READONLY != 0 => None,
+            CLASS_ENTRYFIELD => Some(if numeric(self.focus_hwnd) { InputType::Digits } else { InputType::Text }),
+            CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(InputType::Text),
+            _ => self.text_cursor().map(|_| InputType::Text),
         }
     }
 
