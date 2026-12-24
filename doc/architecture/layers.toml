@@ -272,6 +272,12 @@ label = "Service manager: .SVC files and RUN= lines, start order, restarts, org.
 modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/record.rs", "services/manager.rs"]
 
 [[layer]]
+id = "input"
+zone = "services"
+label = "Input methods: the service that holds what is being typed, its launcher, the desktop's link, an engine's messages (ADR-0215)"
+modules = ["input/mod.rs", "input/proto.rs", "input/rules.rs", "input/service.rs", "input/launcher.rs", "input/client.rs", "input/try_engine.rs"]
+
+[[layer]]
 id = "hostbus"
 zone = "server"
 label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service and their limits (ADR-0171), the reduced-motion preference (ADR-0216)"
@@ -529,6 +535,11 @@ label = "warpine --services, for org.warpine.Services or a name a service provid
 from = "servicemgr"
 to = "children"
 label = "the session's services, restarted by their policy"
+
+[[flow]]
+from = "input"
+to = "children"
+label = "the input method engine, asked over its handles 0 and 1 (ADR-0215)"
 
 [[flow]]
 from = "servicemgr"

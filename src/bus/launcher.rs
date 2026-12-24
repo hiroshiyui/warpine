@@ -258,7 +258,7 @@ fn spawn(exe: &Path, args: &[String], session: &Path, on_end: impl FnOnce() + Se
 
 /// `warpine` in the session's environment, without the variables a
 /// parent passes its child, its standard handles the null device.
-fn session_command(exe: &Path, session: &Path) -> std::process::Command {
+pub(crate) fn session_command(exe: &Path, session: &Path) -> std::process::Command {
     use std::process::Stdio;
     let mut cmd = std::process::Command::new(exe);
     for var in PROCESS_ENV { cmd.env_remove(var); }

@@ -6,6 +6,7 @@ pub mod gui;
 pub mod desktop;
 pub mod bus;
 pub mod hostbus;
+pub mod input;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
@@ -297,8 +298,10 @@ fn usage(warpine: &str) -> String {
              \x20      {warpine} --compat          Print API compatibility report\n\
              \x20      {warpine} {LICENSES_SWITCH}        Print the licences of Warpine, its built-in fonts and assets\n\
              \x20      {warpine} {} <path>  Confine as a program would, then try to read <path>\n\
-             \x20      {warpine} {} guest|desktop-server|bus-server  Filter system calls as that role would, then report\n",
-            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH)
+             \x20      {warpine} {} guest|desktop-server|bus-server|input-service  Filter system calls as that role would, then report\n\
+             \x20      {warpine} {} <engine>  Try an input method engine with the steps on standard input\n",
+            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
+            input::try_engine::TRY_SWITCH)
 }
 
 fn main() {
@@ -351,6 +354,48 @@ fn main() {
             eprintln!("warpine: desktop server cannot watch for signals: {e}");
         }
         std::process::exit(gui::desktop_server::run(std::path::Path::new(dir)));
+    }
+
+    // The input service (ADR-0215), started by its launcher with their link
+    // as its standard input. It reaches nothing but the links it is given.
+    if args[1] == input::service::SERVICE_SWITCH {
+        let link = input::stdin_link();
+        sandbox::confine_to_links(syscall_filter::Role::InputService);
+        let Ok(link) = link else {
+            eprintln!("{} is started by {}", input::service::SERVICE_SWITCH, input::launcher::LAUNCHER_SWITCH);
+            std::process::exit(1);
+        };
+        std::process::exit(input::service::run(link));
+    }
+
+    // Its launcher: `warpine --input-launcher <services dir> <engine>`, the
+    // desktop's link its standard input. Unconfined: an engine needs
+    // /dev/kvm and confines itself.
+    if args[1] == input::launcher::LAUNCHER_SWITCH {
+        let session = args.get(2).and_then(|d| loader::npipe::session_of_services_dir(std::path::Path::new(d)));
+        let (Some(session), Some(engine), Ok(link), Ok(exe)) = (session, args.get(3), input::stdin_link(), env::current_exe()) else {
+            eprintln!("{} needs a services directory, an engine and the desktop's link", input::launcher::LAUNCHER_SWITCH);
+            std::process::exit(1);
+        };
+        std::process::exit(input::launcher::Launcher { exe, session, engine: engine.into() }.run(link));
+    }
+
+    // `warpine --try-engine ENGINE.EXE`: an input method engine tried from
+    // a script on standard input.
+    if args[1] == input::try_engine::TRY_SWITCH {
+        let (Some(engine), None) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: warpine {} ENGINE.EXE < steps", input::try_engine::TRY_SWITCH);
+            std::process::exit(2);
+        };
+        let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
+        let Some(services) = session.services_dir() else {
+            eprintln!("no session directory");
+            std::process::exit(1);
+        };
+        let code = input::try_engine::run(&services, std::path::Path::new(engine));
+        // Removes the session's directory if it is the last here.
+        drop(session);
+        std::process::exit(code);
     }
 
     // The session's message bus (ADR-0166), started by its first client:
@@ -509,7 +554,9 @@ fn main() {
             println!("{:?}: {}", outcome, if made { "made" } else { "denied" });
             return;
         }
-        let outcome = sandbox::confine(&sandbox::policy(&[], None, &env));
+        // `input-service`: as that service, which is granted nothing.
+        let policy = if args.get(3).map(String::as_str) == Some("input-service") { sandbox::links_only() } else { sandbox::policy(&[], None, &env) };
+        let outcome = sandbox::confine(&policy);
         if let Some(pid) = path.strip_prefix("signal:") {
             println!("{:?}: {}", outcome, if may_signal(pid) { "made" } else { "denied" });
             return;
@@ -526,8 +573,9 @@ fn main() {
             Some("guest") => syscall_filter::Role::Guest,
             Some("desktop-server") => syscall_filter::Role::DesktopServer,
             Some("bus-server") => syscall_filter::Role::BusServer,
+            Some("input-service") => syscall_filter::Role::InputService,
             _ => {
-                eprintln!("{} needs a role: guest, desktop-server or bus-server", syscall_filter::CHECK_SWITCH);
+                eprintln!("{} needs a role: guest, desktop-server, bus-server or input-service", syscall_filter::CHECK_SWITCH);
                 std::process::exit(1);
             }
         };

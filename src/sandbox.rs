@@ -370,6 +370,23 @@ pub fn confine_process(drives: &[Drive], program: Option<Program>, role: crate::
     filter_syscalls(role);
 }
 
+/// The policy that grants nothing.
+pub fn links_only() -> Policy { Policy { scoped: true, ..Policy::default() } }
+
+/// Leave this process only the descriptors it holds, and filter its system
+/// calls as `role`, reporting as [`confine_process`] does: no file, no
+/// abstract socket and no other process is within its reach (the input
+/// service, ADR-0215).
+pub fn confine_to_links(role: crate::syscall_filter::Role) {
+    match confine(&links_only()) {
+        Ok(Outcome::Confined { .. }) => {}
+        Ok(Outcome::Disabled) => return,
+        Ok(Outcome::Unsupported) => log::warn!("sandbox: this kernel has no Landlock; the process runs unconfined"),
+        Err(e) => log::warn!("sandbox: Landlock failed ({e}); the process runs unconfined"),
+    }
+    filter_syscalls(role);
+}
+
 /// Narrow a package's network (ADR-0165, step 6) on top of the role's
 /// filter, unless `WARPINE_SANDBOX=off`; a failure is a warning.
 pub fn filter_network(network: crate::syscall_filter::Network) {

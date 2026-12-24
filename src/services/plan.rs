@@ -140,6 +140,9 @@ impl Rejoin {
         self.next.is_none_or(|t| t <= now)
     }
 
+    /// When the next try is due, if one waits.
+    pub fn next(&self) -> Option<Instant> { self.next }
+
     /// The bus was opened at `now`.
     pub fn joined(&mut self, now: Instant) {
         (self.joined, self.next) = (Some(now), None);

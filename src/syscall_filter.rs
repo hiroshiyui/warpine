@@ -44,6 +44,10 @@ pub enum Role {
     /// processes; no guest code, no children (and, by a second filter, no
     /// network).
     BusServer,
+    /// The input service (ADR-0215): reads what is typed and what an engine
+    /// answers; no guest code, no children, no files and no sockets of its
+    /// own.
+    InputService,
 }
 
 // ── seccomp and BPF constants (linux/seccomp.h, linux/filter.h, linux/audit.h)
@@ -101,7 +105,12 @@ const DENIED: &[i64] = &[
     libc::SYS_sethostname, libc::SYS_setdomainname, libc::SYS_open_by_handle_at,
 ];
 
-/// The system calls only the servers (the desktop's, the bus's) refuse.
+/// What the input service refuses besides: it is given its links, and makes
+/// and reaches none itself.
+const DENIED_INPUT_SERVICE: &[i64] = &[libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen];
+
+/// The system calls only the servers (the desktop's, the bus's, the input
+/// service) refuse.
 const DENIED_DESKTOP_SERVER: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
 
 fn stmt(code: u16, k: u32) -> sock_filter { sock_filter { code, jt: 0, jf: 0, k } }
@@ -122,11 +131,17 @@ pub fn program(role: Role) -> Vec<sock_filter> {
         jump(BPF_JMP_JGE_K, X32_SYSCALL_BIT, 0, 1),
         stmt(BPF_RET_K, RET_KILL_PROCESS),
     ];
-    let server = matches!(role, Role::DesktopServer | Role::BusServer);
+    let server = matches!(role, Role::DesktopServer | Role::BusServer | Role::InputService);
     let denied = DENIED.iter().chain(if server { DENIED_DESKTOP_SERVER } else { &[] });
     for &call in denied {
         p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
         p.push(stmt(BPF_RET_K, eperm));
+    }
+    if role == Role::InputService {
+        for &call in DENIED_INPUT_SERVICE {
+            p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
+            p.push(stmt(BPF_RET_K, eperm));
+        }
     }
     p.push(jump(BPF_JMP_JEQ_K, nr(libc::SYS_clone3), 0, 1));
     p.push(stmt(BPF_RET_K, enosys));
@@ -323,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_denied_calls_fail_with_eperm_in_every_role() {
-        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer, Role::InputService] {
             for &nr in DENIED {
                 assert_eq!(call(role, nr, [0; 6]), EPERM, "{role:?} {nr}");
             }
