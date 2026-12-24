@@ -1319,7 +1319,26 @@ fn the_bopomofo_engine_types_and_learns() {
     // A phrase of the user's own: the four characters before the cursor.
     typed("text hk4g4su3cl3\nkey ctrl+4\nkey enter\n", &["key ctrl+4: taken, composes (側室你好) with the cursor at 4, mode 注"]);
     typed("text hk4g4su3cl3\nkey enter\n", &["key 3: taken, composes (側室你好) with the cursor at 4, mode 注"]);
+    // The keypad's digits are digits; Ctrl gives a syllable no tone; what was
+    // offered in a field that was left moves no cursor in the next.
+    typed("key pad+5\ntext hk\nkey ctrl+4\nkey 4\ntext g4\nkey pad+5\nkey esc\ntext hk4g4\nkey down\nfocus none\nfocus text\ntext hk4g4hk4\nkey `\nkey 3\nkey 1\ntext s\n", &[
+        "key pad+5: passed on, mode 注",
+        "key ctrl+4: taken, composes ㄘㄜ with the cursor at 2, mode 注",
+        "key pad+5: taken, composes (側室)(5) with the cursor at 3, mode 注",
+        "key s: taken, composes (側室)(測)(，)ㄋ with the cursor at 5, mode 注",
+    ]);
+    // England's flag, of seven characters: more of them than an engine may
+    // compose are typed, and the engine goes on.
+    let flags = "key `\nkey pagedown\nkey pagedown\nkey 4\nkey pageup\nkey 8\n".repeat(40) + "key esc\ntext su3\nkey enter\n";
+    typed(&flags, &["key enter: taken, commits 你, mode 注"]);
     let learned = dir.path().join("state/warpine-engine-data/org.warpine.bopomofo/LEARNED.DAT");
+    // Ended while the new file was taking the old one's place.
+    let fresh = learned.with_extension("NEW");
+    std::fs::rename(&learned, &fresh).unwrap();
+    typed(again, &["key enter: taken, commits 側室, mode 注"]);
+    std::fs::rename(&learned, &fresh).unwrap();
+    typed("", &[]);
+    assert!(learned.is_file() && !fresh.exists(), "read, it is in its place before another is written");
     let mut file = std::fs::read(&learned).expect("the file of learned words");
     let last = file.len() - 1;
     file[last] ^= 1;

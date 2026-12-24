@@ -8,7 +8,7 @@
 //! - `engine`: wait until an engine is ready;
 //! - `focus text`, `focus password`, `focus none`;
 //! - `key NAME`: a key pressed, a character or a name of [`NAMED`], behind
-//!   `shift+`, `ctrl+` or `alt+`;
+//!   `shift+`, `ctrl+` or `alt+`, or `pad+` for one of the numeric keypad;
 //! - `text CHARACTERS`: a key for each;
 //! - `# …`: nothing.
 
@@ -61,7 +61,14 @@ fn step(line: &str) -> Option<Step> {
     })
 }
 
+/// The characters of the numeric keypad from scan code 47h on.
+const KEYPAD: &str = "789-456+1230.";
+const KEYPAD_SCAN: u8 = 0x47;
+
 fn key(name: &str) -> Option<Key> {
+    if let Some(c) = name.strip_prefix("pad+") {
+        return Some(Key { scan: KEYPAD_SCAN + KEYPAD.find(c).filter(|_| c.len() == 1)? as u8, ..key(c)? });
+    }
     let (mut name, mut flags) = (name, 0);
     loop {
         let (rest, held) = if let Some(rest) = name.strip_prefix("shift+") { (rest, KC_SHIFT) }

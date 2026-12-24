@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use chewing::dictionary::StringTable;
 use chewing::editor::{CharacterForm, Editor, EditorBuilder, EditorKeyBehavior, SymbolSelector, UserPhraseAddDirection};
 use chewing::input::keycode::{self, Keycode};
-use chewing::input::keymap::{QWERTY_MAP, map_ascii};
+use chewing::input::keymap::{KEYPAD_MAP, QWERTY_MAP, map_ascii};
 use chewing::input::keysym::{self, Keysym};
 use chewing::input::{KeyState, KeyboardEvent};
 use chewing::lm::{LoadMode, StaticDict, StaticLm};
@@ -77,11 +77,17 @@ fn typed(key: Key) -> Option<char> {
     if u32::from(key.vk) == sys::VK_SPACE { Some(' ') } else { key.ch }
 }
 
-/// `key` as libchewing takes it. The characters stand for the keys of a US
+/// Whether `key` is on the numeric keypad, by its scan code: `*`, and `7` to
+/// `.`. The keypad's `/` has the code of the other one.
+fn on_keypad(key: Key) -> bool { matches!(key.scan, 0x37 | 0x47..=0x53) }
+
+/// `key` as libchewing takes it. The keypad types digits, not Bopomofo; the
+/// other characters stand for the keys of a US
 /// keyboard, on which the Bopomofo keyboard (DaChen) is defined.
 fn event(key: Key) -> Option<KeyboardEvent> {
     let mut event = match (named(key.vk), typed(key)) {
         (Some((code, ksym)), _) => KeyboardEvent { code, ksym, state: 0 },
+        (None, Some(ch)) if on_keypad(key) => map_ascii(&KEYPAD_MAP, u8::try_from(ch).ok()?),
         (None, Some(ch)) => map_ascii(&QWERTY_MAP, u8::try_from(ch).ok()?),
         (None, None) => return None,
     };
@@ -96,7 +102,16 @@ impl<K: Keeper> Composer<K> {
     /// them is as nothing learned.
     pub fn new(data: Data, learned: Learned, keeper: K) -> Result<Composer<K>, &'static str> {
         let mut words = StringTable::from_reader(&data.words[..]).map_err(|_| "WORDS.BIN")?;
-        let history = UserHistory::from_reader(&learned.history[..], &mut words).unwrap_or_else(|_| UserHistory::new());
+        let history = match UserHistory::from_reader(&learned.history[..], &mut words) {
+            Ok(history) => history,
+            // Only one that was read knows the words that differ by the
+            // user's choice alone, such as 他 and 她.
+            Err(_) => {
+                let mut none = Vec::new();
+                let written = UserHistory::new().to_writer(&words, &mut none);
+                written.and_then(|()| UserHistory::from_reader(&none[..], &mut words)).unwrap_or_else(|_| UserHistory::new())
+            }
+        };
         let phrases = UserDict::from_reader(&learned.phrases[..], &mut words).unwrap_or_else(|_| UserDict::new());
         let mut editor = EditorBuilder::new()
             .static_dict(StaticDict::from_reader(&data.dict[..]).map_err(|_| "DICT.BIN")?)
@@ -108,8 +123,9 @@ impl<K: Keeper> Composer<K> {
             o.candidates_per_page = PAGE;
             o.auto_commit_threshold = MOST_COMPOSED;
             // The whole of what is composed goes with Esc; Space offers the
-            // candidates; those, and a phrase made by Ctrl and a digit, are of
-            // the characters before the cursor, where it is after typing.
+            // candidates of the words that end with the character at the
+            // cursor, or the last one behind the text; a phrase made by Ctrl
+            // and a digit is of the characters before the cursor.
             o.esc_clear_all_buffer = true;
             o.space_is_select_key = true;
             o.phrase_choice_rearward = true;
@@ -159,9 +175,15 @@ impl<K: Keeper> Composer<K> {
         (text, at + syllable.chars().count(), segments)
     }
 
-    fn answer(&self, taken: bool, commit: String) -> Answer {
-        let (composition, cursor, mut segments) = self.composition();
-        debug_assert!(composition.chars().count() <= MAX_COMPOSITION);
+    fn answer(&mut self, taken: bool, mut commit: String) -> Answer {
+        let (mut composition, mut cursor, mut segments) = self.composition();
+        // Symbols of several characters, such as flags: typed as they are.
+        if composition.chars().count() > MAX_COMPOSITION {
+            commit.push_str(&composition);
+            self.editor.clear();
+            self.editor.ack();
+            (composition, cursor, segments) = self.composition();
+        }
         if segments.len() > MAX_SEGMENTS { segments = Vec::from([(composition.chars().count(), Kind::Converted)]); }
         let page = self.editor.current_page_no().unwrap_or(0) * PAGE;
         let from = page / WINDOW * WINDOW;
@@ -222,13 +244,19 @@ impl<K: Keeper> Engine for Composer<K> {
         let digit = typed(key).is_some_and(|c| c.is_ascii_digit());
         let shortcut = key.shortcut() && (idle || key.flags & ALT != 0 || !digit);
         if key.released() || shortcut { return self.answer(false, String::new()); }
+        // No phrase of a syllable that is not whole yet, nor a tone for it.
+        if key.flags & CTRL != 0 && self.editor.entering_syllable() { return self.answer(true, String::new()); }
         let Some(event) = event(key) else {
             // A key that is none of Bopomofo's, such as F1 or é.
             return self.answer(false, String::new());
         };
         let said = self.editor.process_keyevent(event);
         let commit = self.committed();
-        self.learned |= key.flags & CTRL != 0 && said == EditorKeyBehavior::Absorb;
+        // A phrase of the user's own: Ctrl and a digit but those of the menu
+        // of symbols, or Enter for what Shift and the arrows marked.
+        let phrase = if key.flags & CTRL != 0 { !matches!(typed(key), Some('0' | '1')) }
+            else { matches!(u32::from(key.vk), sys::VK_NEWLINE | sys::VK_ENTER) && commit.is_empty() };
+        self.learned |= phrase && said == EditorKeyBehavior::Absorb;
         // A key that types what it would without an engine is the
         // program's: it may not be in a text field's text, as Space on a
         // button.
@@ -237,7 +265,7 @@ impl<K: Keeper> Engine for Composer<K> {
             return self.answer(false, String::new());
         }
         self.keep();
-        // While something is composed every key is for it: Left with
+        // While something is composed every key libchewing knows is for it: Left with
         // nothing before the cursor does not move the program's.
         let taken = said != EditorKeyBehavior::Ignore || !idle;
         self.answer(taken, commit)

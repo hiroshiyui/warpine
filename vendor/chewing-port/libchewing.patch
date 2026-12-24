@@ -5,6 +5,9 @@ src/user/migrate.rs and src/dictionary/trie.rs are removed:
   of the same data are kept (Editor no longer saves by itself), and the table
   of abbreviations is read from a reader;
 - Editor::user_history, so that a program can save it;
+- the word after a correction is among the words the history writes: one that
+  nothing else named any more made writing it panic;
+- a composition that is cleared forgets the cursors that were to come back;
 - the crate's root takes `std` from Warpine's crates/std-subset.
 
 Changed by the Warpine project, December 2026; under libchewing's own
@@ -142,6 +145,16 @@ licence, LGPL-2.1-or-later (src/editor/keybind.rs: GPL-3.0-or-later).
          let mut table = BTreeMap::new();
          for line in reader.lines() {
              let line = line?;
+--- a/src/editor/composition_editor.rs
++++ b/src/editor/composition_editor.rs
+@@ -113,6 +113,7 @@
+     pub(crate) fn clear(&mut self) {
+         self.inner.clear();
+         self.cursor = 0;
++        self.cursor_stack.clear();
+     }
+     pub(crate) fn remove_front(&mut self, n: usize) {
+         self.inner.remove_front(n);
 --- a/src/editor/mod.rs
 +++ b/src/editor/mod.rs
 @@ -4,12 +4,8 @@
@@ -610,6 +623,14 @@ licence, LGPL-2.1-or-later (src/editor/keybind.rs: GPL-3.0-or-later).
      /// Reads history dict from the IO stream.
      pub fn from_reader<R: BufRead>(
          reader: R,
+@@ -399,6 +375,7 @@
+             for rec in self.corrections.records() {
+                 push_word(&mut wid_file_map, &mut words, st, rec.wid);
+                 push_word(&mut wid_file_map, &mut words, st, rec.left);
++                push_word(&mut wid_file_map, &mut words, st, rec.right);
+             }
+ 
+             // Serialize the corrections block first: the header must announce it before
 --- a/src/user/mod.rs
 +++ b/src/user/mod.rs
 @@ -3,14 +3,9 @@

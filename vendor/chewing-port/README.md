@@ -2,7 +2,7 @@
 
 `vendor/setup_chewing.sh` fetches [libchewing](https://codeberg.org/chewing/libchewing) and its dictionary and applies what is here (ADR-0229):
 
-- `libchewing.patch`: no files; the root takes `std` from `crates/std-subset`.
+- `libchewing.patch`: no files; the root takes `std` from `crates/std-subset`; two faults mended.
 - `Cargo.toml`: its manifest as a library alone.
 - `scoped-error.patch`: the same root for the crate of its errors.
 

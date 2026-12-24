@@ -623,7 +623,8 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then `warpine --settings set input.eng
 
 **Bopomofo** (Zhuyin, 注音; ADR-0229) is `org.warpine.bopomofo`, with [libchewing](https://chewing.im/) (新酷音) and its dictionary: run `./vendor/setup_chewing.sh` once, then `make -C apps/bopomofo install-package`.
 - Type the sounds on the DaChen keyboard (`hk4g4` is ㄘㄜˋ ㄕˋ); the characters are chosen by the whole sentence as you go on. Enter types it, Esc gives it up.
-- Space or Down lists the other words that end at the cursor, `1` to `0` takes one; Left and Right move to an earlier word first. Ctrl and a digit from `2` on keeps the characters before the cursor as a phrase of your own.
+- Space or Down lists the other words that end with the character behind the cursor, or with the last one where the cursor is at the end; `1` to `0` takes one; Left and Right move to an earlier word first. Ctrl and a digit from `2` on keeps the characters before the cursor as a phrase of your own.
+- The numeric keypad types digits and `. + - *`; its `/` is the main one's and types ㄥ.
 - `` ` `` opens the menu of symbols. Shift+Space changes to full-width characters and back.
 - What you pick is remembered (ADR-0227); `warpine --clear-engine-data org.warpine.bopomofo` forgets it.
 

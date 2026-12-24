@@ -35,22 +35,32 @@ fn beside(name: &str) -> Result<Vec<u8>, String> {
 
 /// The learned words' file. The engine can be ended at any moment, so a new
 /// one is written whole before it takes the old one's place; between the
-/// two, the new one is what there is.
+/// two, the new one is what there is, and takes the place when it is read:
+/// the next one is written over it.
 struct Files;
 
 impl Files {
     fn read(&self) -> Learned {
-        [KEPT, FRESH].iter().find_map(|name| saved::unpack(&file::read_whole(name, MAX_FILE).ok()?)).unwrap_or_default()
+        let whole = |name| saved::unpack(&file::read_whole(name, MAX_FILE).ok()?);
+        whole(KEPT).or_else(|| {
+            let fresh = whole(FRESH)?;
+            Files::settle();
+            Some(fresh)
+        }).unwrap_or_default()
+    }
+
+    /// The new file takes the old one's place. A failure leaves the new one.
+    fn settle() {
+        if matches!(file::delete(KEPT), Ok(()) | Err(warpine_os2::sys::ERROR_FILE_NOT_FOUND)) {
+            let _ = file::rename(FRESH, KEPT);
+        }
     }
 }
 
 impl Keeper for Files {
     fn keep(&mut self, what: Learned) {
-        let written = saved::pack(&what).is_some_and(|whole| file::write_whole(FRESH, &whole).is_ok());
         // Without a place to keep it, typing goes on all the same.
-        if written && matches!(file::delete(KEPT), Ok(()) | Err(warpine_os2::sys::ERROR_FILE_NOT_FOUND)) {
-            let _ = file::rename(FRESH, KEPT);
-        }
+        if saved::pack(&what).is_some_and(|whole| file::write_whole(FRESH, &whole).is_ok()) { Files::settle(); }
     }
 }
 

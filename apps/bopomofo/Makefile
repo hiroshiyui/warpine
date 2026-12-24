@@ -26,7 +26,7 @@ else
 $(BUILD)/bopomofo.dll: $(CHEWING)/state
 
 package: $(BUILD)/bopomofo.wap
-$(BUILD)/bopomofo.wap: $(BUILD)/bopomofo.dll WAP.TOML LICENCES.md $(CHEWING)/state $(OS2_WAP)
+$(BUILD)/bopomofo.wap: $(BUILD)/bopomofo.dll WAP.TOML LICENCES.md NOTICES.txt $(CHEWING)/state $(OS2_WAP)
 	rm -rf $(PKG)
 	mkdir -p $(PKG)
 	cp WAP.TOML $(PKG)/WAP.TOML
@@ -36,6 +36,8 @@ $(BUILD)/bopomofo.wap: $(BUILD)/bopomofo.dll WAP.TOML LICENCES.md $(CHEWING)/sta
 	cp $(DATA)/lm.bin $(PKG)/LM.BIN
 	cp $(DATA)/symbols.dat $(PKG)/SYMBOLS.DAT
 	cp LICENCES.md $(PKG)/README.MD
+	cp NOTICES.txt $(PKG)/NOTICES.TXT
+	cp ../../LICENSE $(PKG)/GPL3.TXT
 	cp $(DATA)/LGPL-2.1.txt $(PKG)/LGPL21.TXT
 	cp $(DATA)/CC-BY-4.0.txt $(PKG)/CCBY40.TXT
 	$(OS2_WAP) build $(PKG) -o $@

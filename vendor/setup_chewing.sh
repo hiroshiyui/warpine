@@ -18,8 +18,9 @@
 # repository (CC BY-ND) is not used.
 #
 # Supply chain: two repositories at full commit SHAs, over HTTPS only, which
-# git checks what it fetched against; the language model (git LFS), the crate
-# and the four files built are refused unless their SHA-256 match. The tool's
+# git checks what it fetched against (symbols.dat is one of theirs); the
+# language model (git LFS), the crate and the three files built are refused
+# unless their SHA-256 match. The tool's
 # crates come by libchewing's own Cargo.lock. To move to a newer libchewing,
 # change the commits, then the digests the script names, and the patches.
 set -euo pipefail
@@ -72,6 +73,8 @@ checkout() {
         mkdir -p "$1"
         git -C "$1" init -q
     fi
+    # One that was interrupted leaves its locks, and nobody else works here.
+    rm -f -- "$1/.git/index.lock" "$1/.git/shallow.lock"
     if ! "${git[@]}" cat-file -e "$3^{commit}" 2>/dev/null; then
         for i in 1 2 3 4 5; do
             "${git[@]}" fetch -q --depth 1 "$SITE/$2" "$3" && break
@@ -106,7 +109,8 @@ rm -f -- "$DIR/scoped-error/Cargo.lock"
 apply scoped-error
 
 # The data, by libchewing's tool from its unchanged sources, built with
-# Warpine's own toolchain.
+# Warpine's own toolchain, which rustup takes by the folder.
+cd "$ROOT"
 say "building the dictionary"
 env -u CARGO_TARGET_DIR -u RUSTFLAGS -u CARGO_BUILD_TARGET \
     CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
