@@ -1551,6 +1551,9 @@ impl Server {
         let active = self.model.active().map_or(0, |(_, f)| f);
         if active != self.announced_active {
             self.announced_active = active;
+            // In the record at once: a package's word for it, which is all
+            // the next server could have otherwise, does not count.
+            self.state_due = Instant::now();
             self.broadcast(&ServerMsg::Active { frame: active });
             // A confined client gets the clipboard as it becomes active.
             if let Some((slot, _)) = self.model.active()
