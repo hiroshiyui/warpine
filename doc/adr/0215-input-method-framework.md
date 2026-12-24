@@ -215,3 +215,33 @@ Tests: `gui::desktop_server::typing::` (order, limits, failures), `a_program_is_
 **Warpine's own (unverified):** the types and how they are told, the way a program reads as a sign of what it takes, the list's look and paging, the indicator and its places.
 
 Tests: `gui::desktop_server::typing::`, `gui::desktop_server::overlays::`, `loader::kbd_reading::`, `a_numeric_field_takes_digits_for_the_input_method`, `gui_pm_ime_test_ctrl_space_switches_the_engine`, `gui_pm_ime_test_lists_the_candidates`, `gui_pm_ime_test_the_engine_stays_off_on_a_new_desktop_server`, `gui_vio_ime_test_types_through_the_input_service` (the program that opened the window, and a child), `gui_the_task_bar_shows_the_input_methods_mode`; the sample `vio_ime_test`.
+
+## Addendum 2026-12-24: stage 3, engines in the SDK and as packages (round fifty-seven)
+
+**Built:** an engine interface in Rust (`warpine_os2::ime`) and in C (`<wrpime.h>`), the code lookup engine (`apps/codeinput`), engines as packages in a sandbox of their own, and the setting `input.engine` that names one.
+
+**What building it settled:**
+
+- **The interface is three questions and one answer.** An engine says what follows from the focus, a key and a chosen candidate; each answer is the whole state after it, so nothing is left over from the one before. Both interfaces refuse an answer Warpine would give the engine up for, and name the rule it breaks. Both take any stream, so an engine is tested without Warpine.
+- **The manifest declares an engine** in format 5: a table `[input-engine]` with `languages` (BCP 47 tags; none stands for every one, as for the code lookup engine) and `modes`. The icon is the package's.
+- **Beside that table nothing may be asked for:** a manifest with `[permissions]`, `[bus]`, `[file-types]` or a service next to it is no manifest. What the user granted a package of that ID, or allows it in the settings, does not reach an engine either. It has its data folder, for its dictionaries and its user's.
+- **Files and the network were not the only way out.** Every program of a login shares named pipes, queues and shared memory, and any of them could carry what is typed to a program with a network. An engine's package has a session of its own, where those names are nobody else's. It gets no message bus, no file portal and no desktop, and starts no program.
+- **It never runs without namespaces.** Another package started by a confined program does when there is no package starter; an engine is refused.
+- **It is started in the desktop's session and leaves it.** The desktop, and so the launcher, runs inside what confines the program that started it, where no namespaces can be made; the package starter (ADR-0200) makes them, and is found through the desktop's session. The engine takes its own session after that.
+- **Only the launcher starts an engine.** It marks the process through the host's environment, which no guest writes. A package with the table is refused without the mark, and any other package with it.
+- **An engine has no windows,** so a program that imports PMWIN or PMGPI is refused, when the package is built and when it starts; so is a 32-bit one. The Workplace Shell and the host's menu show no object for it.
+- **The setting takes an ID only,** never a path: a plain program has a program's sandbox. `WARPINE_INPUT_ENGINE` and `--try-engine` still take a path, for whoever writes an engine. It must hold a `/` in the variable, so that a file in the folder the desktop is started from is never taken for an ID.
+- **A crash report of an engine** says what happened and where, and leaves out registers, stack and calls: they may hold what was typed.
+- **The code lookup engine** changes between code points and UTF-8 bytes by Shift+Space. Digits that name a control character or a noncharacter give no candidate, as a surrogate does.
+- **Twelve factors:** the engine is named by the configuration, not built in ([config](https://12factor.net/config)), and is a process that shares nothing with the others ([processes](https://12factor.net/processes)). One of them does not fit: an engine's output is not a log stream ([logs](https://12factor.net/logs)). It may be what was typed, so it is dropped but for `--try-engine`.
+
+**Still open:**
+
+- One engine at a time, chosen before the desktop starts; several, their order and a page of System Setup are stage 5. `languages` and `modes` are shown by `wap verify` and used by nothing else until then.
+- An engine could still tell another program something slowly, by when it answers or how much processor time it takes. The sandbox does not close such channels.
+- An engine cannot ship a dictionary for its user to add words to yet, beyond files in its data folder; what that needs is found with the first one (stage 6).
+- Signing (ADR-0226) will say who made an engine; until then `wap verify` shows its Ed25519 signer, and an ID keeps its key.
+
+**Warpine's own (unverified):** the interface's shape in both languages, the manifest's table, the sandbox's rules, Shift+Space.
+
+Tests: `input::sdk_tests::`, `input::engine::`, `format_5_declares_an_input_method_engine_that_is_granted_nothing`, `a_report_without_memory_shows_only_what_happened`, `an_input_method_engines_package_can_tell_nobody` (each way out tried, with the same engine as a plain program for the control), `the_code_lookup_engine_types_a_character_by_its_code`, `gui_the_task_bar_shows_the_input_methods_mode` (an installed package on the desktop); the sample `we_test_engine`, whose `/CHECK` tries the C interface.

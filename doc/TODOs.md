@@ -178,10 +178,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
 
 
-**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 and 2, the service, the candidate list, the mode indicator and text windows, are there since round fifty-six)
-- [ ] **Stage 3:** the engine interface in the SDK (Rust, then C), engines as packages in their own sandbox, a code lookup engine (internal codes direct input: a character by its Unicode code point or UTF-8 bytes in hexadecimal) as the first.
+**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 3, the service, the candidate list, the mode indicator, text windows, the engine interface and engines as packages, are there since round fifty-seven)
 - [ ] **Stage 4:** calls for programs in `WARPINE.DLL` (query, switch, input type, change message) and the text context; public documentation of the DBCS editions' calls is followed if it is found.
-- [ ] **Stage 5:** System Setup's page for engines; the host's input method as a choice while Warpine's are there.
+- [ ] **Stage 5:** System Setup's page for engines (their manifests' languages and modes, several of them, their order); the host's input method as a choice while Warpine's are there.
 - [ ] **Stage 6:** engines with a dictionary (Bopomofo, Pinyin, Japanese; sources and licences decided one by one, ADR-0175).
 - [ ] **Stage 7:** the on-screen keyboard.
 - [ ] **Until then, with the host's:** its candidate window's place on several monitors is seen by no GUI script, only by unit tests.

@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4215 unit tests (4010 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 29 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 526 integration tests
+cargo test                                 # 4229 unit tests (4023 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 30 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 528 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -35,7 +35,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 - **C++** (ADR-0103, 0107, 0207): `$(OS2_CXX)`; libc++ by `./vendor/setup_libcxx.sh`. `callback_leave.rs`'s `leave_of` decides how an exception leaves each kind of call; a new chain ending does not compile until it is decided there.
 - **Packages** (ADR-0165, 0211): `warpine NAME.WAP`, confined to its manifest's grants. A new rule for packages goes where the others are, and gets a test with a package that tries it.
 - **Debugging** (ADR-0102, 0104): `warpine --gdb unix:PATH prog.exe`, symbols from `lx-link`'s `.dbg`; WE too.
-- **Warpine's own applications** (ADR-0148, 0150): `apps/` — `textedit`, `wpshell` (the Workplace Shell, also the file manager), `config` (System Setup), command-line tools in Rust. `make -C apps [we|install|package]` after `cargo build --bin lx_link --bin os2rc`.
+- **Warpine's own applications** (ADR-0148, 0150): `apps/` — `textedit`, `wpshell` (the Workplace Shell, also the file manager), `config` (System Setup), `codeinput` (an input method engine, installed as a package), command-line tools in Rust. `make -C apps [we|install|package]` after `cargo build --bin lx_link --bin os2rc`.
 - **Host settings** (`src/settings/`, ADR-0225): a new user setting is a row of `table.rs` (then `WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table`), any other `WARPINE_*` variable goes into its `NOT_SETTINGS`; code reads the variable. What starts Warpine for a guest puts `--` (`END_OF_OPTIONS`) before the program; what starts a process serving the session calls `without_run_only`.
 - **CI** (ADR-0106): `ci/run.sh [watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang]` runs the workflow's matrix locally. A package-list change bumps `IMAGE_REVISION`; after a pin change, add the digest line to `ci/image.digest`. After pushing, check the Actions run; never release on a red CI.
 - **Generators** (`ci/gen.sh write` runs them; each has a test that fails when stale):
@@ -69,7 +69,8 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 5. **Processes:** each OS/2 process is a host process (ADR-0020) in the login's session (ADR-0163; `WARPINE_SESSION=private`), which shares memory, semaphores, queues and pipes (ADR-0049, 0050, 0022).
 6. **Files:** drives map to host directories via the VFS (`vfs*.rs`), always from the drive's root descriptor with `openat2(RESOLVE_BENEATH)` (ADR-0009). A file's I/O runs outside the drive manager's lock (`DriveManager::io_target`, ADR-0168; a backend never takes a `SharedState` lock).
 7. **Built-in modules** each have an ordinal base (`constants.rs`, `module_base`); PM sub-dispatcher arms must match `doc/os2_ordinals.md`.
-8. **Message bus** (ADR-0166, 0167): one broker per session (`src/bus/`, `loader/bus_api.rs`); services in `sdk/include/wrpsvc.idl`.
+8. **Input methods** (ADR-0215, `src/input/`): what is typed is never logged, and an engine's package may tell nobody. A change of the messages goes into `input/proto.rs`, `warpine-os2`'s `ime_wire.rs` and `sdk/libc/wrpime.c`.
+9. **Message bus** (ADR-0166, 0167): one broker per session (`src/bus/`, `loader/bus_api.rs`); services in `sdk/include/wrpsvc.idl`.
 
 ## Conventions
 

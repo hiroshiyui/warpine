@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
+- **An input method that types a character by its code** (round fifty-seven, ADR-0215 stage 3): `apps/codeinput`, for any script, by Unicode code point or UTF-8 bytes in hexadecimal. Install its package, then `warpine --settings set input.engine org.warpine.codeinput`.
+- **Input method engines as packages** (round fifty-seven): manifest format `"5"` has `[input-engine]`. An engine reads what is typed, so its package is granted nothing and is in a session of its own: no files but its data folder, no network, bus, windows or programs, and no pipe, queue or shared memory another program could read. Its crash report holds no memory.
+- **The engine interface in the SDK** (round fifty-seven): `warpine_os2::ime` in Rust and `<wrpime.h>` in C; `warpine --try-engine` takes a program, a package or an installed package's ID.
 - **Input methods list their candidates and show their mode** (round fifty-six, ADR-0215 stage 2; desktop protocol 40, engine protocol 2): the candidates are beside the text cursor, to take by key or by click, those the program's code page lacks greyed; the mode is beside the Task Bar's clock, or in the desktop's corner without one.
 - **Input methods in text windows** (round fifty-six): on where the program reads a line, as at CMD.EXE's prompt and in programs started from it, off for a line without echo and for single keys.
 - **Ctrl+Space switches the input method** (round fifty-six) off and on, as a click on its mode does. A list box and a password field keep the key.
