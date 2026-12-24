@@ -5941,9 +5941,10 @@ fn gui_a_minimized_window_goes_to_its_task_bar_button() {
 fn minimized_window_columns(home: &Path, shell_dir: &Path, program: &str, at: u64) -> Option<(f64, f64)> {
     let (away, after) = (home.join("away.ppm"), home.join("after.ppm"));
     let script = home.join("session.script");
+    // The click into it: a Shell slow to start may be active instead.
     // 60 ms into the 200: 66 % of the way (ease-out cubic), a third opaque.
-    std::fs::write(&script, format!("{at} effects 1000\n{} key alt+f9\n{} effects 60\n{} dump {}\n{} effects 1000\n{} dump {}\n{} quit\n",
-                                    at + 500, at + 1500, at + 1700, away.display(), at + 2000, at + 2500, after.display(), at + 3000)).unwrap();
+    std::fs::write(&script, format!("{at} effects 1000\n{} click 500 400\n{} key alt+f9\n{} effects 60\n{} dump {}\n{} effects 1000\n{} dump {}\n{} quit\n",
+                                    at + 200, at + 500, at + 1500, at + 1700, away.display(), at + 2000, at + 2500, after.display(), at + 3000)).unwrap();
     let start = |program: &Path, args: &[&str], script: Option<&Path>| {
         let mut c = on_the_shells_drive(home, program, args, script);
         c.env("WARPINE_ANIMATIONS", "on").stdout(Stdio::null()).spawn().expect("start a program")
