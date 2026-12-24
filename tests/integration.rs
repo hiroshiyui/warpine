@@ -6588,12 +6588,23 @@ const EFFECT_SESSIONS: [EffectSession; 4] = [("samples/pm_menukey_test/pm_menuke
                                              ("samples/pm_dialog_test/pm_dialog_test.exe", EFFECT_SHOTS, 4, &["1", "2"]),
                                              ("samples/pm_minmax_test/pm_minmax_test.exe", SIZE_EFFECT_SHOTS, 5, &["1"])];
 
+/// The steps `steps` with `factor` times as long between them. The effects
+/// go by the stepped clock, so the pictures are of the same moments.
+fn slower(steps: &str, factor: u64) -> String {
+    steps.lines().map(|line| {
+        let (at, what) = line.split_once(' ').expect("a time and a step");
+        format!("{} {what}\n", at.parse::<u64>().expect("a time") * factor)
+    }).collect()
+}
+
 /// The pictures of `session` on the compositor `env` names, with the
-/// effects `on` or `off`.
+/// effects `on` or `off`. Past scale 1 it has twice the time: a debug
+/// build draws a maximized window slowly, and CI's runner more so.
 fn effect_shots((sample, steps, count, _): EffectSession, env: &[(&str, &str)], scale: &str, effects: &str) -> Vec<Vec<u8>> {
     let mut env = env.to_vec();
     env.extend([("WARPINE_SCALE", scale), ("WARPINE_ANIMATIONS", effects)]);
-    run_gui_sample_dumps_env(sample, steps, count, &env).into_iter().map(|d| d.2).collect()
+    let steps = slower(steps, if scale == "1" { 1 } else { 2 });
+    run_gui_sample_dumps_env(sample, &steps, count, &env).into_iter().map(|d| d.2).collect()
 }
 
 /// A texture path's picture of an effect is the software compositor's, up
@@ -6639,7 +6650,8 @@ fn check_effect_session(session: EffectSession, env: &[(&str, &str)], same: fn(&
     // At a fractional scale the paths differ by their grids: seen in the
     // effects, and nothing of them stays.
     let (on, off) = (effect_shots(session, env, "1.5", "on"), effect_shots(session, env, "1.5", "off"));
-    assert!((0..rest).all(|i| on[i] != off[i]) && on[rest] == off[rest], "{sample}: at scale 1.5");
+    for i in 0..rest { assert!(on[i] != off[i], "{sample}: picture {i} at scale 1.5: in no effect"); }
+    assert!(on[rest] == off[rest], "{sample}: at rest, at scale 1.5");
 }
 
 /// A window maximized, made its own size again, minimized into its icon
