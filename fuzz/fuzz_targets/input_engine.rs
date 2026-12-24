@@ -16,10 +16,12 @@ mod proto;
 #[path = "../../src/input/rules.rs"]
 mod rules;
 
-use proto::{Answer, EngineMsg, Field, Frames, Key, Request, ServiceMsg};
+use proto::{Answer, ChoiceMsg, EngineMsg, Field, Frames, Key, Request, ServiceMsg};
 use rules::{Core, Do};
 
 fuzz_target!(|data: &[u8]| {
+    // What the launcher and the desktop say of the input methods.
+    if let Ok(m) = ChoiceMsg::decode(data) { assert_eq!(ChoiceMsg::decode(&m.encode()), Ok(m)); }
     let start = Instant::now();
     let mut now = start;
     let mut core = Core::default();

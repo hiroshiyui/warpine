@@ -109,3 +109,26 @@ BEGIN
         LTEXT         "", IDD_POINTER_STATUS, 8, 36, 244, 8
     END
 END
+
+DLGTEMPLATE ID_PAGE_INPUT
+BEGIN
+    DIALOG "", ID_PAGE_INPUT, 0, 0, 340, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    BEGIN
+        LTEXT           "Used, the first at once:", -1, 8, 136, 130, 8
+        LISTBOX         IDD_INPUT_USED, 8, 84, 130, 50, WS_TABSTOP
+        PUSHBUTTON      "~Add", IDD_INPUT_ADD, 143, 121, 44, 13, WS_TABSTOP
+        PUSHBUTTON      "~Remove", IDD_INPUT_REMOVE, 143, 107, 44, 13, WS_TABSTOP
+        PUSHBUTTON      "~Up", IDD_INPUT_UP, 143, 93, 44, 13, WS_TABSTOP
+        PUSHBUTTON      "~Down", IDD_INPUT_DOWN, 143, 79, 44, 13, WS_TABSTOP
+        LTEXT           "Others installed:", -1, 192, 136, 130, 8
+        LISTBOX         IDD_INPUT_OTHERS, 192, 84, 130, 50, WS_TABSTOP
+        LTEXT           "", IDD_INPUT_ABOUT, 8, 69, 314, 8
+        LTEXT           "To the next with:", -1, 8, 54, 70, 8
+        AUTORADIOBUTTON "Ctrl+Shift", IDD_INPUT_NEXT, 80, 53, 52, 10, WS_GROUP | WS_TABSTOP
+        AUTORADIOBUTTON "Ctrl+Shift+Space", 812, 134, 53, 86, 10
+        AUTORADIOBUTTON "No keys", 813, 226, 53, 46, 10
+        DEFPUSHBUTTON   "~Save", IDD_INPUT_SAVE, 8, 32, 50, 14, WS_GROUP | WS_TABSTOP
+        PUSHBUTTON      "~Clear what it learned...", IDD_INPUT_CLEAR, 66, 32, 110, 14, WS_TABSTOP
+        LTEXT           "", IDD_INPUT_STATUS, 8, 12, 314, 8
+    END
+END

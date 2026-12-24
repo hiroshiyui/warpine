@@ -375,17 +375,20 @@ fn main() {
         std::process::exit(input::service::run(link));
     }
 
-    // Its launcher: `warpine --input-launcher <services dir> <engine>`, the
+    // Its launcher: `warpine --input-launcher <services dir> [<engine>]`, the
     // desktop's link its standard input. Unconfined: an engine needs
     // /dev/kvm and confines itself.
     if args[1] == input::launcher::LAUNCHER_SWITCH {
         let session = args.get(2).and_then(|d| loader::npipe::session_of_services_dir(std::path::Path::new(d)));
-        let (Some(session), Some(engine), Ok(link), Ok(exe)) = (session, args.get(3), input::stdin_link(), env::current_exe()) else {
-            eprintln!("{} needs a services directory, an engine and the desktop's link", input::launcher::LAUNCHER_SWITCH);
+        let (Some(session), Ok(link), Ok(exe)) = (session, input::stdin_link(), env::current_exe()) else {
+            eprintln!("{} needs a services directory and the desktop's link", input::launcher::LAUNCHER_SWITCH);
             std::process::exit(1);
         };
         let engine_output = args.get(4).is_some_and(|a| a == input::launcher::ENGINE_OUTPUT);
-        std::process::exit(input::launcher::Launcher { exe, session, engine: engine.into(), engine_output }.run(link));
+        let engine = args.get(3).map(std::path::PathBuf::from);
+        let choice = move || engine.as_deref().map_or_else(input::choice::Choice::load, input::choice::Choice::only);
+        let learned = input::learned::dir_beside(&loader::crash_dump::crash_dir());
+        std::process::exit(input::launcher::Launcher { exe, session, choice: choice(), reread: Box::new(choice), learned, engine_output }.run(link));
     }
 
     // `warpine --try-engine ENGINE.DLL`: an input method engine tried from
@@ -1378,11 +1381,30 @@ fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap:
 /// The package in `C:\WARPINE\APPS` whose ID is `id`: its host file,
 /// manifest and signature.
 pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
+    installed_packages().find(|(_, m, _)| m.id == id)
+}
+
+/// The packages in `C:\WARPINE\APPS`; of two with one ID always the same
+/// comes first.
+fn installed_packages() -> impl Iterator<Item = (std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
     let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
-    let mut files: Vec<_> = std::fs::read_dir(apps).ok()?.flatten().map(|e| e.path()).filter(|p| is_package(p)).take(MAX_APPS_SCANNED).collect();
-    // Of two with one ID always the same.
+    let mut files: Vec<_> = std::fs::read_dir(apps).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_package(p)).take(MAX_APPS_SCANNED).collect();
     files.sort();
-    files.into_iter().filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s))).find(|(_, m, _)| m.id == id)
+    files.into_iter().filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s)))
+}
+
+/// Those of `ids` that are installed input method engines (ADR-0215), each
+/// once: the package's file, and what the user is told of it.
+pub(crate) fn installed_engines(ids: &[&str]) -> Vec<(std::path::PathBuf, input::proto::Named)> {
+    let mut left = ids.to_vec();
+    let mut found = Vec::new();
+    for (file, m, _) in installed_packages() {
+        let Some(at) = left.iter().position(|id| *id == m.id) else { continue };
+        left.swap_remove(at);
+        if m.engine.is_some() { found.push((file, input::proto::Named { id: m.id, name: m.name }.fit())); }
+        if left.is_empty() { break; }
+    }
+    found
 }
 
 /// `warpine --forget-grants ARG`: the exit code. `ARG` is a package file,

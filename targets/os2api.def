@@ -969,6 +969,9 @@ WARPINE.50    WrpQueryMem               # NOTE: Warpine extension: DosQueryMem w
 WARPINE.51    WrpQueryHostLocale        # NOTE: Warpine extension: whether the host's settings give the country and code page (ADR-0225)
 WARPINE.52    WrpSetTaskbarButtonRect   # NOTE: Warpine extension: where the Workplace Shell's Task Bar shows a frame's button (ADR-0216)
 WARPINE.53    WrpSetWindowInputType     # NOTE: Warpine extension: what a window takes of an input method (ADR-0215)
+WARPINE.54    WrpApplyInputMethods      # NOTE: Warpine extension: the session uses the input methods the user profile names now (ADR-0215 stage 5)
+WARPINE.55    WrpClearEngineData        # NOTE: Warpine extension: delete what an input method engine learned (ADR-0227)
+WARPINE.56    WrpQueryEngineLanguages   # NOTE: Warpine extension: the languages an engine's package types (ADR-0215 stage 5)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

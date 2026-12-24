@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A static text or button shows a text set on it** (`WinSetWindowText`) at once: a dialog's status line kept its first text until something uncovered it.
 - **CMD.EXE at a terminal:** a Ctrl+C typed the moment the prompt appeared was forgotten; it drops the line, as at any other time.
 - **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
 - **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
@@ -37,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package, or a program with a permissions file, cannot reach drive C through the crash reports' folder** (round fifty-nine): with `XDG_STATE_HOME` and `XDG_DATA_HOME` set to one directory that folder holds the drive, and both may write in it. Their reports then go to their error output alone. No drive can be mapped into that folder either.
 
 ### Added
+- **System Setup chooses the input methods** (round sixty-one, ADR-0215 stage 5; desktop protocol 43): several engines in the user's order, the host's input method among them, used at once in the programs that run. Ctrl+Shift, Ctrl+Shift+Space or the right mouse button on the mode shown goes to the next. The page also deletes what an engine learned.
 - **Cangjie and Array input methods** (round sixty a, ADR-0228): `apps/tableinput`, one engine that types by a table of codes, as the packages Cangjie 3 and Array 30, their tables from OpenVanilla; any other `.cin` table, such as OpenVanilla's Cangjie 5, becomes a package by `make own-package`. An engine names the keys that take its candidates, up to ten to a page (`pszKeys` in `<wrpime.h>`, `keys` in Rust).
 - **Bopomofo input** (round sixty, ADR-0229): `apps/bopomofo`, with libchewing and its dictionary. It converts whole sentences, offers the alternatives with Space or Down, and remembers what you picked. `./vendor/setup_chewing.sh` once, `make -C apps/bopomofo install-package`, then `warpine --settings set input.engine org.warpine.bopomofo`.
 - **An input method engine keeps what it learned** (round fifty-nine, ADR-0227) in a folder of its own that no program and no other package can read, and finds it again after a restart. `warpine --clear-engine-data ID` deletes it. No drive can be mapped to it. Engines are never told about password fields, so nothing of those is learned.

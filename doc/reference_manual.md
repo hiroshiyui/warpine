@@ -183,7 +183,7 @@ What the settings' variables do in detail, and the variables that are no setting
 | `WARPINE_PACKAGE_STARTER` | `off` | on | The package starter (ADR-0200): a program the host starts runs (or joins) an unconfined helper per login session before it confines itself, which starts in their namespaces the packages confined programs start (CMD.EXE, `DosExecPgm`, `WinStartApp`, the Workplace Shell), the confined child relaying their exit code, handles and signals; `off` starts and asks none, and such packages run without namespaces |
 | `WARPINE_COUNTRY` | OS/2 country code (`1`, `49`, `81`, …) | CONFIG.SYS's `COUNTRY=`, else from the host locale | Country reported by `DosQueryCtryInfo`. Without it, `COUNTRY=nnn,…` in `C:\CONFIG.SYS` (ADR-0204; System Setup writes it; `CODEPAGE=ppp[,sss]`'s first code page likewise stands in for `WARPINE_CODEPAGE`); without either, the host locale (`LC_ALL`, `LC_CTYPE`, `LANG`) chooses, like an OS/2 installation in that language: `ja_JP` → 81, `de_DE` → 49, `C` / unset → 1. A country it names also decides the formats (date order and separator, clock, currency) and, without `WARPINE_CODEPAGE`, the codepage, whatever the host locale |
 | `WARPINE_CODEPAGE` | A supported codepage (`437`, `850`, `852`, `866`, `932`, `936`, `942`, `943`, `949`, `950`, `1381`, `1386`, `1250`–`1258`), or `1208`: UTF-8, which opts the run in to it as a process codepage (ADR-0184; VIO, the keyboard and PM follow it). A program linked with `lx-link --utf8`, or a package whose manifest says `codepage = "utf-8"`, opts in by itself, whatever this says | from the host locale | The process codepage a program starts with (`DosQueryCp`; also the VIO screen's and new message queues' codepage). Without it the host locale chooses: Japanese → 932, Simplified / Traditional Chinese → 936 / 950, Korean → 949, Cyrillic → 866, Central European → 852, US English and `C` → 437, other languages → 850. `DosSetProcessCp` still changes it at run time; an unsupported value is ignored with a warning |
-| `WARPINE_INPUT_ENGINE` | an installed engine package's ID, or a host path with a `/` | the settings file's `[input] engine`, else none | The input method engine the desktop started now uses in PM text fields and text windows (ADR-0215), in place of the host's input method. Ctrl+Space, or a click on the mode shown in the Task Bar (the lower right corner without one), switches it off and on; in a text window whose program reads single keys it is off until switched on there. An engine sees all that is typed there but passwords. A package's can tell nobody; a plain `.DLL`, which only a path here names, has a program's sandbox only and is for trying one out. Not in an in-process desktop, nor from a package |
+| `WARPINE_INPUT_ENGINE` | an installed engine package's ID, or a host path with a `/` | the settings file's `[input] engine`, else those chosen in System Setup | The one input method engine the desktop started now uses in PM text fields and text windows (ADR-0215), in place of the host's input method. Ctrl+Space, or a click on the mode shown in the Task Bar (the lower right corner without one), switches it off and on; in a text window whose program reads single keys it is off until switched on there. An engine sees all that is typed there but passwords. A package's can tell nobody; a plain `.DLL`, which only a path here names, has a program's sandbox only and is for trying one out. Not in an in-process desktop, nor from a package |
 | `WARPINE_GUI_SCRIPT` | Path to a script file | _(unset)_ | Replay a scripted PM session (`click`, `move`, `rclick`, `drag`, `rdrag`, `wheel`, `drop`, `key`, `dragkey`, `text`, `dump`, `quit` steps) for testing; combine with `SDL_VIDEODRIVER=dummy` to run without a display. On a real display, host mouse and keyboard input is ignored while the script runs. See the developer guide, "GUI regression tests" |
 | `WARPINE_SESSION_TITLE` | text | _(unset)_ | Set by CMD's `START "title"` for the session it starts (round eight C1): the title of its VIO window, control characters dropped, at most 60 characters; not passed on to the session's own children |
 | `WARPINE_DEPTH` | `0` … `8` | _(unset)_ = 0 | Set by Warpine for the child processes it starts (`DosExecPgm`, `WinStartApp`, CMD.EXE): how deeply the process is nested. A process at depth 8 starts no children (`DosExecPgm` fails with `ERROR_NO_PROC_SLOTS`, `WinStartApp` with `PMERR_CANNOT_START`), and one started deeper or with a malformed value exits with code 89 at once. A process also keeps at most 16 children (asynchronous `DosExecPgm` children not yet waited for and `WinStartApp` applications) |
@@ -611,7 +611,16 @@ A manifest with `format = "5"` (ADR-0215) may have a table `[input-engine]`: the
 
 An engine reads what is typed, so it is granted nothing: a manifest with `[permissions]`, `[bus]`, `[file-types]` or a service beside this table is refused, and the user's own grants do not apply. It can write in the folder it starts in, and finds there after a restart what it kept, but for the folder `TMP` (ADR-0227). Only it sees what is there: the folder is `warpine-engine-data/<ID>` in `$XDG_STATE_HOME` (else `~/.local/state`), on no drive; where drive C holds that directory nothing is kept. An engine can be ended at any moment, so it should write a new file and rename it. **To delete what an engine learned:** `warpine --clear-engine-data ID`, whether or not its package is installed; one that is running forgets it when it ends. It is in a session of its own, so no other program sees its pipes, queues or shared memory. It must be a WE DLL that uses neither PMWIN nor PMGPI, and it does not run where namespaces cannot be made or are switched off.
 
-Install it as `C:\WARPINE\APPS\NAME.WAP`, then `warpine --settings set input.engine ID`; it is used from the next session on. Nothing else starts it. An engine is written with the SDK's `<wrpime.h>` or the Rust crate `warpine-os2`'s `ime`, and tried with `warpine --try-engine`. Warpine's own is the code lookup engine, `org.warpine.codeinput`: type a character's code in hexadecimal and press Space; Shift+Space changes between code points (`4E2D`) and UTF-8 bytes (`E4B8AD`).
+Install it as `C:\WARPINE\APPS\NAME.WAP`, then take it into use in System Setup (*Choosing input methods*, below). Nothing else starts it. An engine is written with the SDK's `<wrpime.h>` or the Rust crate `warpine-os2`'s `ime`, and tried with `warpine --try-engine`. Warpine's own is the code lookup engine, `org.warpine.codeinput`: type a character's code in hexadecimal and press Space; Shift+Space changes between code points (`4E2D`) and UTF-8 bytes (`E4B8AD`).
+
+**Choosing input methods** (ADR-0215): System Setup's *Input* page (`CONFIG /PAGE INPUT`).
+
+- *Used* lists the input methods in their order, the host's among them if wanted; *Others installed* the rest. **Save** uses them at once, the first to begin with.
+- **Ctrl+Shift**, pressed together and let go, goes to the next, as does the right mouse button on the mode shown in the Task Bar. The page offers Ctrl+Shift+Space or no keys instead. What is being composed is typed first.
+- **Ctrl+Space** switches the engine in use off and on. While the host's input method is in use the mode shown is `Host`.
+- **Clear what it learned** deletes the words an engine has learned, after a question.
+- The choice is in the user profile, application `Warpine_Input`: `Engines` (package IDs, `;` between two, `host` for the host's) and `NextKey` (`CTRL+SHIFT`, `CTRL+SHIFT+SPACE`, `NONE`).
+- `input.engine` in the host's settings names one engine for the whole session instead; the page then says so.
 
 **Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation) and `org.warpine.array30` (30 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
 - The characters of the code so far are listed while you type; a selection key (`1` to `9`; Array 30 `1` to `0`) takes one at once.
@@ -1195,7 +1204,7 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 
 ### OS2IM — the input method calls (47 APIs: 40 implemented, 7 stub; ADR-0215)
 
-What the DBCS editions of OS/2 give a program that takes part in how text is composed: `<os2im.h>`, after IBM's "OS/2 32 bit Input Method" specification, at both widths. Behind them is the input method the user has chosen (*Settings*, `input.engine`). A program that makes none of them gets `WM_CHAR` as ever.
+What the DBCS editions of OS/2 give a program that takes part in how text is composed: `<os2im.h>`, after IBM's "OS/2 32 bit Input Method" specification, at both widths. Behind them is the input method the user has chosen (*Choosing input methods*). A program that makes none of them gets `WM_CHAR` as ever.
 
 - **Who takes part:** a process, from its first such call. The first call waits up to half a second for the desktop to say whether there is an input method; one that is starting counts.
 - **Instances:** each window has the instance (`HIMI`) of its frame, or of its message queue after `ImSetMsgQueueProperty(MQP_INSTANCE_PERMQ)`. `ImCreateInstance` and `ImAssociateInstance` give a window its own; associated with `NULLHANDLE` it has no input method, and every key comes as it is; the host's input method is told it is a password field, for which it composes nothing.
@@ -1212,7 +1221,7 @@ What only says what a window takes needs none of this: `WrpSetWindowInputType` (
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 1050 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1053 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1479,9 +1488,12 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 48 | `WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag)` | `DosAllocMem` with a 64-bit size (ADR-0210 addendum 2026-12-20): `*pcb` bytes, the size given (whole pages) written back. The block lies where `DosAllocMem`'s flags put it; a size of 4 GB or more is given only in a WE program's reservation area (`WRP_OBJ_AREA` or `OBJ_ANY`), else `ERROR_NOT_ENOUGH_MEMORY` (a 32-bit program's always; a size larger than the area too). Freed with `DosFreeMem`. `ERROR_INVALID_PARAMETER` for a size of 0, a place that cannot be read or written, or one place for the size and the address |
 | 49 | `WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag)` | `DosSetMem` on `*pcb` bytes at `pb`. A range past its block's end, or a size past 4 GB on a block below it, is `ERROR_INVALID_ADDRESS`; a commit past the area's frames `ERROR_NOT_ENOUGH_MEMORY` |
 | 50 | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, `*pcb` the run of pages in one state, whole where `DosQueryMem` answers at most `0xFFFFF000`; free memory in the area up to the next block. `ERROR_INVALID_ADDRESS` for an address that is no memory |
-| 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), or both; `COUNTRY=` or `CODEPAGE=` in `C:\CONFIG.SYS` then has no effect. System Setup's Country page asks it, and says so when it saves |
+| 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), `WRP_HOST_ENGINE` (4), or several; `COUNTRY=` or `CODEPAGE=` in `C:\CONFIG.SYS`, or the input methods in the user profile, then have no effect. System Setup's Country page asks it, and says so when it saves |
 | 52 | `WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl)` | where the Workplace Shell's Task Bar shows the button of frame `hwndFrame`, any program's, in the coordinates of the Task Bar's frame: a minimized window shrinks into it (ADR-0216). For the Task Bar's own frame it is the place of the input method's mode indicator (ADR-0215). NULL forgets it. Only the installed Shell with a Task Bar may (else `ERROR_ACCESS_DENIED`); frame 0 `ERROR_INVALID_HANDLE`; an empty rectangle, or a coordinate below 0 or past 32767, `ERROR_INVALID_PARAMETER`; past 128 buttons `ERROR_NOT_ENOUGH_MEMORY` |
 | 53 | `WrpSetWindowInputType(HWND hwnd, ULONG ulType)` | what window `hwnd` of this process takes of the input method (ADR-0215): `WRP_INPUT_DEFAULT` (as Warpine sees it), `WRP_INPUT_NONE`, `WRP_INPUT_TEXT` (without a text cursor composed on the window's bottom line), `WRP_INPUT_PASSWORD` (reaches no engine; the host's input method is told), `WRP_INPUT_DIGITS`, `WRP_INPUT_KEYS` (off until the user switches it on there). An `ES_UNREADABLE` field stays a password field. `ERROR_INVALID_HANDLE`, `ERROR_INVALID_PARAMETER` |
+| 54 | `WrpApplyInputMethods(VOID)` | the session uses the input methods the user profile names now (*Choosing input methods*), the first at once; for System Setup. `ERROR_ACCESS_DENIED` in a package's process, `ERROR_NOT_SUPPORTED` without the shared desktop |
+| 55 | `WrpClearEngineData(PCSZ pszPackageID)` | deletes what input method engine `pszPackageID` learned (ADR-0227), installed or not; one that runs starts again with nothing. `ERROR_INVALID_PARAMETER` for what is no package ID; the rest as 54, and `ERROR_NOT_SUPPORTED` too when it could not be deleted |
+| 56 | `WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG cb)` | the languages the input method engine in package file `pszPackage` types, from its manifest, `, ` between two; empty when it names none. `ERROR_NOT_SUPPORTED` for a package that is no engine, `ERROR_BUFFER_OVERFLOW`, the rest as `WrpQueryPackageInfo` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1780,7 +1792,7 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no queues) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 53 | 0 | 53 |
+| WARPINE (Warpine's own extensions) | registry | 56 | 0 | 56 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1791,7 +1803,7 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
-| **Total** | | **1247** | **29** | **1276** |
+| **Total** | | **1250** | **29** | **1279** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -1841,7 +1853,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1050 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 
@@ -1854,7 +1866,7 @@ Only the 1050 calls of Warpine's table of WE calls (generated from the SDK heade
 | PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data and the program list's queries where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
 | OS2IM | 46 | in the area as copies for the call |
-| WARPINE | 48 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
+| WARPINE | 51 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
 ### Where a call's memory may lie
 

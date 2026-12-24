@@ -440,10 +440,34 @@ APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 
 /* What the host's settings give of the country and code page (ADR-0225,
  * Warpine's own call): WRP_HOST_COUNTRY and WRP_HOST_CODEPAGE, whose
- * COUNTRY= and CODEPAGE= in C:\CONFIG.SYS then have no effect. */
+ * COUNTRY= and CODEPAGE= in C:\CONFIG.SYS then have no effect; and
+ * WRP_HOST_ENGINE for the input method engine, which stands above those the
+ * user profile names. */
 #define WRP_HOST_COUNTRY   0x00000001
 #define WRP_HOST_CODEPAGE  0x00000002
+#define WRP_HOST_ENGINE    0x00000004
 ULONG  APIENTRY WrpQueryHostLocale(VOID);
+
+/* The user's input methods (ADR-0215 stage 5, Warpine's own calls). They
+ * are in the user profile, application WRP_INPUT_APP:
+ *   WRP_INPUT_ENGINES  the engines' package IDs in their order, ';' between
+ *                      two, WRP_INPUT_HOST for the host's input method;
+ *                      none is the host's alone;
+ *   WRP_INPUT_NEXTKEY  the keys that go to the next: "CTRL+SHIFT" (the
+ *                      usual), "CTRL+SHIFT+SPACE" or "NONE".
+ * WrpApplyInputMethods makes the session use what is there now, the first
+ * at once. WrpClearEngineData deletes what engine pszPackageID learned; one
+ * that runs starts again with nothing. Both are ERROR_ACCESS_DENIED in a
+ * package's process and ERROR_NOT_SUPPORTED without a shared desktop.
+ * WrpQueryEngineLanguages gives the languages of the engine in package file
+ * pszPackage, ", " between two; ERROR_NOT_SUPPORTED when it is no engine. */
+#define WRP_INPUT_APP      "Warpine_Input"
+#define WRP_INPUT_ENGINES  "Engines"
+#define WRP_INPUT_NEXTKEY  "NextKey"
+#define WRP_INPUT_HOST     "host"
+APIRET APIENTRY WrpApplyInputMethods(VOID);
+APIRET APIENTRY WrpClearEngineData(PCSZ pszPackageID);
+APIRET APIENTRY WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG cb);
 
 /* The file portal's grant (ADR-0211 decision 3, Warpine's own call): the
  * Workplace Shell records that the user picked file pszFile (fully

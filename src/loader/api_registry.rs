@@ -1044,6 +1044,13 @@ static REGISTRY: &[ApiEntry] = &[
     // What a window takes of an input method (ADR-0215 stage 4).
     ApiEntry { ordinal: WARPINE_BASE + 53, module: "WARPINE", name: "WrpSetWindowInputType", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_window_input_type(a[0], a[1])) },
+    // The user's input methods, for System Setup (ADR-0215 stage 5).
+    ApiEntry { ordinal: WARPINE_BASE + 54, module: "WARPINE", name: "WrpApplyInputMethods", argc: 0,
+               handler: |l,_v,_i,_a| ApiResult::Normal(l.wrp_apply_input_methods()) },
+    ApiEntry { ordinal: WARPINE_BASE + 55, module: "WARPINE", name: "WrpClearEngineData", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_clear_engine_data(a[0])) },
+    ApiEntry { ordinal: WARPINE_BASE + 56, module: "WARPINE", name: "WrpQueryEngineLanguages", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_engine_languages(a[0], a[1], a[2])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

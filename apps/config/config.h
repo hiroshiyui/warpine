@@ -13,6 +13,7 @@
 #define ID_PAGE_PACKAGES   500
 #define ID_PAGE_KEYBOARD   600
 #define ID_PAGE_POINTER    700
+#define ID_PAGE_INPUT      800
 
 #define IDD_DRIVE_LIST     101
 #define IDD_DRIVE_NOTE     102
@@ -53,5 +54,19 @@
 #define IDD_POINTER_SAVE    703
 #define IDD_POINTER_STATUS  704
 #define IDD_POINTER_LABEL   705
+
+#define IDD_INPUT_USED      801
+#define IDD_INPUT_OTHERS    802
+#define IDD_INPUT_ADD       803
+#define IDD_INPUT_REMOVE    804
+#define IDD_INPUT_UP        805
+#define IDD_INPUT_DOWN      806
+/* One button per way to go to the next, in their table's order. */
+#define IDD_INPUT_NEXT      811
+#define IDD_INPUT_NEXTS     3
+#define IDD_INPUT_SAVE      821
+#define IDD_INPUT_CLEAR     822
+#define IDD_INPUT_ABOUT     823
+#define IDD_INPUT_STATUS    824
 
 #endif

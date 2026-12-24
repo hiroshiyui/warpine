@@ -303,3 +303,42 @@ Tests: `loader::im32::`, `gui::desktop_server::typing::a_program_that_joined_say
 **Warpine's own (unverified):** the export and its name.
 
 Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL without the export and a 32-bit program are refused), `contents_are_checked`, `input::engine::`, and every test that types through an engine.
+
+## Addendum 2026-12-25: stage 5, the user's input methods (round sixty-one)
+
+**What the user has now:** System Setup's *Input* page lists the input methods used, in their order, and the others installed. The host's is one of them. Ctrl+Shift goes to the next.
+
+**Where the choice is kept.** In the user profile, `C:\OS2\OS2.INI`, application `Warpine_Input`: `Engines` (package IDs, `;` between two, `host` for the host's input method) and `NextKey`. It is a setting of the guest's, as System Setup's others (ADR-0204), and no file of the host's.
+
+- `input.engine`, a host setting (ADR-0225), stands above it: then that engine is the only one, and the page says so. `WrpQueryHostLocale` has a flag for it, `WRP_HOST_ENGINE`.
+- A package cannot reach the user profile or make the calls below. A program outside a package could write the profile. That is accepted: it can replace a package on drive C as well. An engine still has no network and is told no password.
+- An ID that is no installed engine is left out. A profile that cannot be read is as one without a choice: the host's input method alone.
+
+**Who does it.** The launcher, which no sandbox confines, reads the profile and tells the desktop server the list. The server asks it for the next one, for one by its ID, or to read the choice again; it never names a file.
+
+- **One engine runs at a time.** Going to another ends the first and starts the second, which takes as long as a program's start. In return one engine alone sees what is typed, and those not used cost nothing. An engine has two seconds to write its dictionary before it is ended.
+- While the host's method is in use no engine runs; without any engine chosen no input service either. The launcher itself is in every session.
+- A new desktop server after one that died goes on with the method that was in use (its record, ADR-0224).
+
+**Going to the next:**
+
+- **Ctrl+Shift, pressed together and let go,** or Ctrl+Shift+Space, or no key: the user's choice on the page. For Ctrl+Shift the keys reach the program, which has no use for them alone; any other key, button or turn of the wheel before they are let go makes them that shortcut's. Ctrl+Shift+Space is taken from the program.
+- The right mouse button on the mode indicator. While the host's method is in use the indicator says `Host`, and either button goes on.
+- What is being composed is typed first, as by Ctrl+Space, which still switches an engine off and on.
+
+**What an engine learned** is deleted from the page, after a question. An engine that runs is ended first, since it holds the words in memory, and starts again with none.
+
+**For programs** (WARPINE.54 to 56): `WrpApplyInputMethods`, `WrpClearEngineData` and `WrpQueryEngineLanguages`. The first two are answered when the launcher is done.
+
+**Not taken:**
+
+- *All chosen engines running at once*, for a quicker change: each would be a process with a virtual machine and its dictionary in memory, idle.
+- *The choice in the host's settings file:* a guest never writes that file, so System Setup could not.
+
+**Twelve factors:** the engines are processes that share nothing and may be ended at any moment ([disposability](https://12factor.net/disposability)); what differs from one user to another is in the profile, not in the engine ([config](https://12factor.net/config)).
+
+**Warpine's own (unverified):** all of it.
+
+**Left:** `modes` of a manifest are still only shown by `wap verify`.
+
+Tests: `gui_system_setup_chooses_the_input_methods` (a running program, the change, the desktop server killed), `gui_system_setup_clears_what_an_engine_learned`, `wap_packages_built_by_gcc_and_clang_verify` (a package is refused), `input::choice::`, `typing::`; fuzz target `input_engine`.

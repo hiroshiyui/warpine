@@ -891,3 +891,7 @@ A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so
 ## Addendum 2026-12-24: the input method calls (round fifty-eight)
 
 `REACH_COUNTS`: `Values` 341 (331), `Whole` 709 (672): the 47 calls of OS2IM and `WrpSetWindowInputType` (ADR-0215). Every pointer of theirs is taken where it lies, by `we_sized.rs`'s lengths, and the three-place test makes 35 of them more. `ImIsIMEMessage` joins `VALUE_MPARAM_CALLS`: the two messages it looks at carry flags.
+
+## Addendum 2026-12-25: the input methods' calls (round sixty-one)
+
+`REACH_COUNTS`: `Values` 342 (341), `Whole` 711 (709): `WrpApplyInputMethods`, `WrpClearEngineData` and `WrpQueryEngineLanguages` (ADR-0215), their pointers in `we_sized.rs`.

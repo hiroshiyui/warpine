@@ -586,6 +586,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpLoadModuleIcon", strings: &[(0, "NOBODY")], values: &[(1, Lit(1))], ..H },
     Hint { name: "WrpQueryPackageInfo", strings: &[(0, "org.warpine.nobody")], ..H },
     Hint { name: "WrpQueryPackageSigner", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpClearEngineData", strings: &[(0, "no ID")], ..H },
+    Hint { name: "WrpQueryEngineLanguages", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpQueryPackageGrants", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpGrantFile", strings: &[(0, "org.warpine.nobody"), (1, "C:\\NOBODY.TXT")], ..H },
     // No summary: refused before anything is shown.

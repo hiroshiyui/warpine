@@ -22,6 +22,8 @@ use crate::desktop::transport::Conn;
 pub const SERVICE_SWITCH: &str = "--input-service";
 /// How many messages wait for the main loop before their readers do.
 const EVENTS: usize = 64;
+/// Why an engine ends that did nothing wrong.
+const LET_GO: &str = "another follows";
 
 enum Event {
     Desktop(Request),
@@ -29,6 +31,8 @@ enum Event {
     Engine(u32, EngineMsg),
     EngineFailed(u32, &'static str),
     NewEngine(UnixStream),
+    /// The launcher lets it go.
+    DropEngine,
     /// The desktop's link or the launcher's ended, or broke its rules.
     Over,
 }
@@ -66,9 +70,13 @@ fn read_desktop(link: &Conn, tx: &SyncSender<Event>) {
 }
 
 fn read_launcher(link: &Conn, tx: &SyncSender<Event>) {
-    while let Ok(Some((packet, Some(fd)))) = link.recv() {
-        if LaunchMsg::decode(&packet) != Ok(LaunchMsg::Engine) { break; }
-        if tx.send(Event::NewEngine(fd.into())).is_err() { return; }
+    while let Ok(Some((packet, fd))) = link.recv() {
+        let event = match (LaunchMsg::decode(&packet), fd) {
+            (Ok(LaunchMsg::Engine), Some(fd)) => Event::NewEngine(fd.into()),
+            (Ok(LaunchMsg::Drop), None) => Event::DropEngine,
+            _ => break,
+        };
+        if tx.send(event).is_err() { return; }
     }
     let _ = tx.send(Event::Over);
 }
@@ -121,6 +129,7 @@ fn serve(desktop: &Conn, launcher: &Conn, engine: &mut Option<UnixStream>, tx: &
             Ok(Event::Engine(n, message)) if n == number => core.answered(message, now),
             Ok(Event::EngineFailed(n, why)) if n == number => core.engine_failed(why),
             Ok(Event::Engine(..) | Event::EngineFailed(..)) => Vec::new(),
+            Ok(Event::DropEngine) => core.engine_failed(LET_GO),
             Ok(Event::NewEngine(stream)) => {
                 number = number.wrapping_add(1);
                 let ours = stream.set_write_timeout(Some(ANSWER_LIMIT)).and_then(|()| stream.try_clone());
@@ -149,7 +158,7 @@ fn carry_out(core: &mut Core, todo: Vec<Do>, desktop: &Conn, launcher: &Conn, en
                 if !sent { todo.extend(core.engine_failed("it does not read")); }
             }
             Do::EngineLost(why) => {
-                log::warn!("[input] the engine is given up: {why}");
+                if why == LET_GO { log::info!("[input] the engine is given up: {why}"); } else { log::warn!("[input] the engine is given up: {why}"); }
                 // Its reader ends with it.
                 if let Some(stream) = engine.take() { let _ = stream.shutdown(Shutdown::Both); }
                 // The one that follows was started by the launcher already.
@@ -252,6 +261,21 @@ mod tests {
             assert_eq!(b.told(), passed(n));
             assert_eq!(b.launcher.recv().unwrap().unwrap().0, LaunchMsg::EngineLost.encode());
         }
+    }
+
+    /// The user goes to another engine: this one's stream ends, and the
+    /// launcher hears of it once, as of any that ends.
+    #[test]
+    fn an_engine_is_let_go() {
+        let b = bench();
+        let e = b.engine();
+        b.launcher.send(&LaunchMsg::Drop.encode(), None).unwrap();
+        assert_eq!(b.told(), ServiceMsg::Engine { ready: false });
+        assert_eq!((&e).read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(b.launcher.recv().unwrap().unwrap().0, LaunchMsg::EngineLost.encode());
+        // Without one there is nothing to say.
+        b.launcher.send(&LaunchMsg::Drop.encode(), None).unwrap();
+        b.engine();
     }
 
     #[test]

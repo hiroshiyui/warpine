@@ -2807,7 +2807,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
                 .unwrap_or(false);
             let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
-            let done = if landlock { "wap_hello: done 34/34" } else { "wap_hello: done 31/31" };
+            let done = if landlock { "wap_hello: done 36/36" } else { "wap_hello: done 33/33" };
             // The runtime and state directories (read-write for every
             // process) apart from drive C, so the grants alone decide.
             let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
@@ -3920,6 +3920,7 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
                     && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
         }
         assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
+        assert!(list.contains("config: input methods host next CTRL+SHIFT") && !list.contains("config: input engine"), "{what}:\n{list}");
         if package.exists() {
             assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
         }
@@ -6679,6 +6680,84 @@ fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
     let out = type_with_the_engine(dir.path(), &engine, "1000 click 140 316\n1300 text ni\n1600 key ctrl+space\n1800 text ka\n2100 key ctrl+space\n\
         2300 text ka\n2600 key space\n2800 key enter\n3100 key alt+f4\n30000 quit\n", || {});
     assert_eq!(holds(&out, "entry"), "nikaか", "{out}");
+}
+
+/// System Setup built at one width, and the Cangjie engine installed on a
+/// drive C of its own, in `dir`.
+fn setup_with_cangjie(dir: &Path, we: bool) -> Option<PathBuf> {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the table engine") { return None; }
+    let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
+    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "apps/config", "CC=gcc", target]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    install_rust_tool("tableinput", "package", dir, dir);
+    let apps = dir.join("warpine/drive_c/WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::copy(dir.join("cangjie3.wap"), apps.join("CANGJIE3.WAP")).unwrap();
+    Some(dir.join(program))
+}
+
+/// System Setup's Input page (ADR-0215 stage 5): an engine taken into use
+/// before the host's input method is there at once in a program that runs;
+/// Ctrl+Shift goes to the next, what was composed typed first, and the one in
+/// use is so after the desktop server died (ADR-0224).
+#[test]
+fn gui_system_setup_chooses_the_input_methods() {
+    const PM: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists(PM) { return; }
+    let Some(setup) = setup_with_cangjie(dir.path(), false) else { return };
+    let (up, host, file) = (dir.path().join("up.ppm"), dir.path().join("host.ppm"), dir.path().join("session.script"));
+    std::fs::write(&file, format!("1300 click 690 316\n1500 text a\n1700 dump {}\n\
+        5000 click 400 430\n5200 key alt+a\n5500 key alt+u\n5800 key alt+s\n\
+        8000 click 690 316\n8200 text a\n8400 key space\n8800 key ctrl+shift\n9000 text a\n9300 dump {}\n\
+        15000 text a\n15300 key ctrl+shift\n17500 text a\n17700 key space\n18000 key enter\n18500 key alt+f4\n19500 key alt+f4\n40000 quit\n",
+        up.display(), host.display())).unwrap();
+    let env = [("WARPINE_GUI_SCRIPT", file.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")];
+    let mut types = spawn_in_session(PM, &["x"], dir.path(), &env);
+    let typed = read_while_it_runs(types.stdout.take());
+    assert!(!picture_at(&up).is_empty());
+    let mut sets = spawn_in_session(setup.to_str().unwrap(), &["/PAGE", "INPUT"], dir.path(), &env);
+    let said = read_while_it_runs(sets.stdout.take());
+    assert!(!picture_at(&host).is_empty());
+    kill_server(session_server_pid(dir.path()));
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    for child in [&mut types, &mut sets] {
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let (typed, said) = (typed.join().unwrap(), said.join().unwrap());
+    assert!(said.contains("config: saved input methods org.warpine.cangjie3;host next CTRL+SHIFT") && said.contains("config: input methods applied 0"), "{said}");
+    assert_eq!(holds(&typed, "entry"), "a日aa日", "{typed}");
+}
+
+/// "Clear what it learned" deletes that engine's words and no other's, once
+/// the user has said yes, with System Setup as a WE program.
+#[test]
+fn gui_system_setup_clears_what_an_engine_learned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(setup) = setup_with_cangjie(dir.path(), true) else { return };
+    let data = dir.path().join("warpine-engine-data");
+    let words = ["org.warpine.cangjie3", "org.example.other"].map(|id| data.join(id).join("WORDS.DAT"));
+    for w in &words {
+        std::fs::create_dir_all(w.parent().unwrap()).unwrap();
+        std::fs::write(w, "learned").unwrap();
+    }
+    let run = |answer: &str| {
+        let file = dir.path().join("session.script");
+        std::fs::write(&file, format!("1500 click 400 430\n1800 key alt+c\n2500 key {answer}\n5000 key alt+f4\n30000 quit\n")).unwrap();
+        let child = spawn_in_session(setup.to_str().unwrap(), &["/PAGE", "INPUT"], dir.path(), &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap())]);
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        end_session(dir.path());
+        out
+    };
+    let out = run("esc");
+    assert!(!out.contains("cleared") && words.iter().all(|w| w.exists()), "{out}");
+    let out = run("tab\n2800 key enter");
+    assert!(out.contains("config: cleared org.warpine.cangjie3 0"), "{out}");
+    assert_eq!([&words[0], &words[1]].map(|w| w.exists()), [false, true]);
 }
 
 /// im_test at both widths, and the test engine, in `dir`.

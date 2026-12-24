@@ -61,6 +61,9 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// server's connection, the capabilities and the notification each wait
 /// up to `hostbus::REPLY_TIMEOUT` (TODO(unverified): Warpine's own).
 pub const HOST_NOTIFY_TIMEOUT: Duration = Duration::from_secs(16);
+/// How long another input method may take: the engine that runs has two
+/// seconds to end, and the packages are read.
+const INPUT_METHODS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a program that starts waits for the session's state
 /// ([`DesktopLink::await_greeting`]).
 const GREETING_TIMEOUT: Duration = Duration::from_secs(1);
@@ -218,6 +221,8 @@ pub fn call_allowed_when_confined(call: &WinCall) -> bool {
         // A package reaches the host's desktop only through the Workplace
         // Shell, which names it (ADR-0171).
         WinCall::HostNotify { .. } => false,
+        // The session's input methods are the user's.
+        WinCall::InputMethods { .. } => false,
         WinCall::SetPos { fl, .. } => fl & STATE == 0,
         _ => true,
     }
@@ -588,6 +593,16 @@ impl DesktopLink {
         }
     }
 
+    /// The user's input methods have changed, or what engine `clear` learned
+    /// is to go (ADR-0215 stage 5): the return code, `None` as for
+    /// [`Self::host_notify`].
+    pub fn input_methods(&self, clear: String) -> Option<u32> {
+        match self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::InputMethods { clear }, INPUT_METHODS_TIMEOUT)? {
+            WinReply::Value(rc) => Some(rc),
+            _ => None,
+        }
+    }
+
     /// Wait until what the server had to say to this program as it connected
     /// is there to [`Self::take`]: it answers in order. At most
     /// [`GREETING_TIMEOUT`], should the server be busy.
@@ -773,6 +788,7 @@ mod tests {
         assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children)
                 && call_allowed_when_confined(&WinCall::DragTarget { x: 0, y: 0 }));
         // A package reaches the host's desktop only through the Shell (ADR-0171).
+        assert!(!call_allowed_when_confined(&WinCall::InputMethods { clear: String::new() }));
         assert!(!call_allowed_when_confined(&WinCall::HostNotify { summary: "s".into(), body: String::new(), image: None, actions: Vec::new(), hwnd: 0, user: 0 }));
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {

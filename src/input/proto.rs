@@ -40,6 +40,10 @@ pub const MAX_KEYS: usize = 10;
 pub const USUAL_KEYS: &str = "123456789";
 /// The most bytes of a character in UTF-8.
 const MAX_UTF8: usize = 4;
+/// The most input methods the user has in use, and the longest ID and name.
+pub const MAX_ENTRIES: usize = 16;
+pub const MAX_ID: usize = 64;
+pub const MAX_NAME: usize = 80;
 
 /// What the field with the focus takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,8 +149,75 @@ pub enum LaunchMsg {
     Desktop,
     /// To the service, with a descriptor: a new engine's stream.
     Engine,
-    /// To the launcher: the engine ended, hangs or talks nonsense.
+    /// To the service: let the engine go, another follows.
+    Drop,
+    /// To the launcher: the engine ended, hangs or talks nonsense, or was
+    /// let go.
     EngineLost,
+}
+
+/// An input method as the user is told of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+impl Named {
+    /// Within the bounds of a message.
+    pub fn fit(self) -> Named {
+        let cut = |s: String, most: usize| s.chars().filter(|c| !c.is_control()).take(most).collect();
+        Named { id: cut(self.id, MAX_ID), name: cut(self.name, MAX_NAME) }
+    }
+}
+
+/// The keys that go to the next input method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum NextKey {
+    /// Pressed together and let go, with no other key between.
+    #[default]
+    CtrlShift = 0,
+    CtrlShiftSpace = 1,
+    None = 2,
+}
+
+impl NextKey {
+    /// By its name in the user profile; one that is no name is the usual.
+    pub fn named(name: &str) -> NextKey {
+        match name.trim() {
+            "CTRL+SHIFT+SPACE" => NextKey::CtrlShiftSpace,
+            "NONE" => NextKey::None,
+            _ => NextKey::default(),
+        }
+    }
+}
+
+/// The input methods of the session, in their order, and which is used.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Methods {
+    pub list: Vec<Named>,
+    pub current: usize,
+    /// The one used is an engine of Warpine's, not the host's.
+    pub engine: bool,
+    pub next: NextKey,
+}
+
+/// Between the desktop and the launcher, beside [`LaunchMsg::Desktop`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChoiceMsg {
+    /// To the desktop: at first, and when any of it has changed.
+    Methods(Methods),
+    /// To the desktop: `Apply` or `Clear` number `call` is done, or failed.
+    Done { call: u32, ok: bool },
+    /// To the launcher: use the one after this.
+    Next,
+    /// Use this one, if it is among them.
+    Use { id: String },
+    /// Read the user's choice again, and use the first.
+    Apply { call: u32 },
+    /// Delete what engine `id` learned; one that runs is started again.
+    Clear { call: u32, id: String },
 }
 
 /// Why a message is refused.
@@ -180,6 +251,13 @@ const LAUNCH_DESKTOP: u8 = 6;
 const LAUNCH_ENGINE: u8 = 7;
 const LAUNCH_ENGINE_LOST: u8 = 8;
 const CHOOSE: u8 = 9;
+const METHODS: u8 = 10;
+const DONE: u8 = 11;
+const NEXT: u8 = 12;
+const USE: u8 = 13;
+const APPLY: u8 = 14;
+const CLEAR: u8 = 15;
+const LAUNCH_DROP: u8 = 16;
 
 impl Request {
     /// Its number; 0 for the greeting, which has none.
@@ -288,6 +366,7 @@ impl LaunchMsg {
         [match self {
             LaunchMsg::Desktop => LAUNCH_DESKTOP,
             LaunchMsg::Engine => LAUNCH_ENGINE,
+            LaunchMsg::Drop => LAUNCH_DROP,
             LaunchMsg::EngineLost => LAUNCH_ENGINE_LOST,
         }]
     }
@@ -296,9 +375,55 @@ impl LaunchMsg {
         match packet {
             [LAUNCH_DESKTOP] => Ok(LaunchMsg::Desktop),
             [LAUNCH_ENGINE] => Ok(LaunchMsg::Engine),
+            [LAUNCH_DROP] => Ok(LaunchMsg::Drop),
             [LAUNCH_ENGINE_LOST] => Ok(LaunchMsg::EngineLost),
             _ => Err(Bad::Tag),
         }
+    }
+}
+
+impl ChoiceMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        let numbered = |tag: u8, call: u32| { let mut m = vec![tag]; m.extend(call.to_le_bytes()); m };
+        match self {
+            ChoiceMsg::Methods(all) => {
+                let mut m = vec![METHODS, all.current as u8, u8::from(all.engine), all.next as u8];
+                count(&mut m, all.list.len());
+                for n in &all.list { text(&mut m, &n.id); text(&mut m, &n.name); }
+                m
+            }
+            ChoiceMsg::Done { call, ok } => { let mut m = numbered(DONE, *call); m.push(u8::from(*ok)); m }
+            ChoiceMsg::Next => vec![NEXT],
+            ChoiceMsg::Use { id } => { let mut m = vec![USE]; text(&mut m, id); m }
+            ChoiceMsg::Apply { call } => numbered(APPLY, *call),
+            ChoiceMsg::Clear { call, id } => { let mut m = numbered(CLEAR, *call); text(&mut m, id); m }
+        }
+    }
+
+    pub fn decode(packet: &[u8]) -> Result<ChoiceMsg, Bad> {
+        let mut r = Reader(packet);
+        let m = match r.u8()? {
+            METHODS => {
+                let (current, engine) = (usize::from(r.u8()?), r.bool()?);
+                let next = match r.u8()? {
+                    0 => NextKey::CtrlShift,
+                    1 => NextKey::CtrlShiftSpace,
+                    2 => NextKey::None,
+                    _ => return Err(Bad::Value),
+                };
+                let n = r.count(MAX_ENTRIES)?;
+                if current >= n { return Err(Bad::Value); }
+                let list = (0..n).map(|_| Ok(Named { id: r.text(MAX_ID)?, name: r.text(MAX_NAME)? })).collect::<Result<_, Bad>>()?;
+                ChoiceMsg::Methods(Methods { list, current, engine, next })
+            }
+            DONE => ChoiceMsg::Done { call: r.u32()?, ok: r.bool()? },
+            NEXT => ChoiceMsg::Next,
+            USE => ChoiceMsg::Use { id: r.text(MAX_ID)? },
+            APPLY => ChoiceMsg::Apply { call: r.u32()? },
+            CLEAR => ChoiceMsg::Clear { call: r.u32()?, id: r.text(MAX_ID)? },
+            _ => return Err(Bad::Tag),
+        };
+        r.end(m)
     }
 }
 

@@ -491,6 +491,8 @@
     { "WrpSetMem", F(WrpSetMem), 3, 1, B_NONE, R_SAME, { DATA(4096, 0), DATA(8, 0), VALUE(0x3) }, 1, { { 1, 0, 0, 0x1000 } } },
     { "WrpQueryMem", F(WrpQueryMem), 3, 1, B_NONE, R_SAME, { DATA(4096, 0), DATA(8, 0), DATA(4, 0) }, 1, { { 1, 0, 0, 0x1000 } } },
     { "WrpSetTaskbarButtonRect", F(WrpSetTaskbarButtonRect), 2, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpClearEngineData", F(WrpClearEngineData), 1, 1, B_NONE, R_SAME, { STRING("no ID", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryEngineLanguages", F(WrpQueryEngineLanguages), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

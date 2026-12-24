@@ -105,6 +105,8 @@ fn has(codepage: u32, text: &str) -> bool {
 /// name its mode.
 pub const OFF: &str = "–";
 pub const UNNAMED: &str = "IM";
+/// It while the host's input method is used in turn with Warpine's.
+pub const HOST: &str = "Host";
 /// The indicator's size where no Task Bar has a place for it, its distance
 /// from the desktop's corner, and the most a Task Bar gives it.
 const INDICATOR: (i32, i32) = (28, 22);

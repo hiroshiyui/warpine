@@ -200,7 +200,7 @@ pub mod session_threads;
 pub mod moucalls;
 pub mod profile;
 pub mod profile_text;
-mod pmshapi;
+pub mod pmshapi;
 pub mod helpmgr;
 pub mod im32;
 pub mod help_table;

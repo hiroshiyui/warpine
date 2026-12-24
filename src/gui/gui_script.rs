@@ -67,7 +67,7 @@
 //!   Modifiers are `shift+`, `ctrl+` and `alt+`, e.g. `key alt+f4`,
 //!   and the lock states `caps+` and `num+` (Caps Lock / Num Lock on in
 //!   the host's modifier state of every event, no key pressed for them),
-//!   `key ctrl+shift+tab`. A character that needs Shift on a US keyboard
+//!   `key ctrl+shift+tab`; `key ctrl+shift` presses the two alone. A character that needs Shift on a US keyboard
 //!   (`key A`, `key ?`) implies `shift+`. Modifier keys are pressed before
 //!   and released after the key, as on a real keyboard.
 //! * `dragkey [MOD+]...NAME` — the same, at its own time even inside a
@@ -225,6 +225,8 @@ pub fn parse_key_spec(spec: &str) -> Option<(Key, Mods)> {
         }
         name = rest;
     }
+    // Ctrl+Shift alone, which goes to the next input method.
+    if name.eq_ignore_ascii_case("shift") && mods == (Mods { ctrl: true, ..Mods::default() }) { return Some((Key::Shift, mods)); }
     let (key, shifted) = key_from_name(name)?;
     mods.shift |= shifted;
     Some((key, mods))

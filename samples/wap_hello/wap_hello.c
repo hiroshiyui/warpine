@@ -20,6 +20,7 @@
  * reads drive C, writes nowhere but its data folder, and has no network.
  */
 #include <os2.h>
+#include <os2/warpine.h>
 #include <stdio.h>
 #include <string.h>
 #include <types.h>
@@ -169,6 +170,8 @@ static void check_warpine_folder( void )
                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL );
     if( rc == NO_ERROR ) DosClose( file );
     check( "and the Workplace Shell's pipe is closed to it", rc == ERROR_ACCESS_DENIED );
+    check( "the user's input methods are not its to change", WrpApplyInputMethods() == ERROR_ACCESS_DENIED );
+    check( "nor what an engine learned its to delete", WrpClearEngineData( "org.warpine.samples.hello" ) == ERROR_ACCESS_DENIED );
 }
 
 /* Start `program` of the package as `child <program>`: its result code. */

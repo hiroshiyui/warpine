@@ -91,6 +91,7 @@ use crate::loader::session_threads::{proc_start_time, Identity};
 use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
+use crate::input::proto::{ChoiceMsg, Methods};
 use super::desktop_events::{to_input, SYSTEM_POINTERS};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
@@ -113,6 +114,8 @@ pub const INPUT_STALL: Duration = Duration::from_secs(5);
 /// A client never found stalled keeps the strict order. Warpine's choice,
 /// unverified.
 pub const ORDER_HOLD: Duration = Duration::from_secs(1);
+/// The most calls about input methods one client may have unanswered.
+const MAX_INPUT_CALLS: usize = 4;
 /// Most input events one client may have unread before more for it wait
 /// (ADR-0160).
 const MAX_IN_FLIGHT: usize = 64;
@@ -240,9 +243,11 @@ enum Incoming {
     /// An event of a notification on the host (ADR-0171 addendum).
     HostEvent(crate::hostbus::NoteEvent),
     /// The link to the input service, a new one for each (ADR-0215).
-    InputLink(Arc<crate::input::client::Link>),
-    InputSays(crate::input::proto::ServiceMsg),
-    InputGone,
+    InputLink(u32, Arc<crate::input::client::Link>),
+    InputSays(u32, crate::input::proto::ServiceMsg),
+    InputGone(u32),
+    /// The launcher tells of the user's input methods (stage 5).
+    InputChoice(crate::input::proto::ChoiceMsg),
     /// Their launcher ended: none until the next desktop.
     InputOver,
 }
@@ -523,7 +528,13 @@ struct Server {
     /// Keys through the input service, and the link to it (ADR-0215).
     typing: typing::Typing,
     overlays: overlays::Overlays,
-    input_service: Option<Arc<crate::input::client::Link>>,
+    /// With its number: what an earlier one said still comes after it.
+    input_service: Option<(u32, Arc<crate::input::client::Link>)>,
+    /// The launcher, the user's input methods, and the programs' calls about
+    /// them that it has not answered: (slot, call id) by its number.
+    input_launcher: Option<crate::input::client::Asker>,
+    methods: crate::input::proto::Methods,
+    input_calls: HashMap<u32, (u32, u32)>,
     /// Until when the first engine may take to start: a script waits for it.
     engine_due: Option<Instant>,
     /// The work area last told the clients (ADR-0192).
@@ -729,7 +740,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, input_launcher: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -738,7 +749,16 @@ impl Server {
             slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
         };
-        if let Some(launched) = input { spawn_input_reader(launched, server.tx.clone(), server.wake.clone())?; }
+        if let Some(launched) = input {
+            server.set_methods(launched.methods().clone());
+            let asker = launched.asker();
+            // The one the last desktop server left in use (ADR-0224).
+            if let Some(id) = left.as_ref().map(|s| &s.input_method).filter(|id| !id.is_empty()) {
+                let _ = asker.ask(&ChoiceMsg::Use { id: id.clone() });
+            }
+            server.input_launcher = Some(asker);
+            spawn_input_reader(launched, server.tx.clone(), server.wake.clone())?;
+        }
         match left {
             Some(s) => if let Some(colors) = s.colors { server.set_colors(&colors); },
             None => server.take_starting_colors(),
@@ -778,6 +798,7 @@ impl Server {
         let (input_off, mut input_on) = self.typing.switches();
         input_on.retain(|(slot, _)| known(*slot));
         SessionState {
+            input_method: self.methods.list.get(self.methods.current).map(|m| m.id.clone()).unwrap_or_default(),
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
             size: self.comp.size(), country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
@@ -1091,7 +1112,8 @@ impl Server {
             match ask {
                 typing::Ask::Field { slot, id } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::FieldAsk { id }); },
                 // A service that just ended is told by its reader.
-                typing::Ask::Service(request) => if let Some(l) = &self.input_service { let _ = l.send(request); },
+                typing::Ask::Service(request) => if let Some((_, l)) = &self.input_service { let _ = l.send(request); },
+                typing::Ask::Next => if let Some(l) = &self.input_launcher { let _ = l.ask(&ChoiceMsg::Next); },
                 typing::Ask::Switch { slot, window, on } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::InputSwitch { window, on }); },
             }
         }
@@ -1124,6 +1146,35 @@ impl Server {
         self.typing.set_engine(ready, &mut self.queue);
         if ready { self.typing.moved(self.model.active().map(|(slot, _)| slot)); }
         self.follow_text_kind();
+    }
+
+    /// The user's input methods, or another of them in use (ADR-0215 stage
+    /// 5): its engine starts now, if it has one.
+    fn set_methods(&mut self, methods: Methods) {
+        if methods == self.methods { return; }
+        self.engine_due = methods.engine.then(|| Instant::now() + ENGINE_START);
+        self.typing.set_methods(&methods);
+        self.methods = methods;
+        self.state_due = Instant::now();
+    }
+
+    /// Ask the launcher for `what` on behalf of call `id` of program `slot`,
+    /// answered when it is done.
+    fn input_call(&mut self, slot: u32, id: u32, clear: String) {
+        // Few are open at once, so its lower half tells them apart.
+        let call = self.next_token as u32;
+        self.next_token += 1;
+        self.input_calls.insert(call, (slot, id));
+        let what = if clear.is_empty() { ChoiceMsg::Apply { call } } else { ChoiceMsg::Clear { call, id: clear } };
+        if self.input_launcher.as_ref().is_none_or(|l| l.ask(&what).is_err()) { self.input_done(call, false); }
+    }
+
+    fn input_done(&mut self, call: u32, ok: bool) {
+        use crate::loader::constants::{ERROR_NOT_SUPPORTED, NO_ERROR};
+        let Some((slot, id)) = self.input_calls.remove(&call) else { return };
+        if let Some(c) = self.clients.get(&slot) {
+            c.send(&ServerMsg::Answered { id, reply: WinReply::Value(if ok { NO_ERROR } else { ERROR_NOT_SUPPORTED }) });
+        }
     }
 
     fn check_stall(&mut self) {
@@ -1238,14 +1289,19 @@ impl Server {
             // The reader frees the slot itself, after sending this (code
             // review 2026-12-04: freeing it here again took it from a new
             // client that had got it meanwhile).
-            Incoming::InputOver => self.engine_due = None,
-            Incoming::InputLink(link) => self.input_service = Some(link),
-            Incoming::InputGone => {
-                self.input_service = None;
-                self.set_engine(false);
+            Incoming::InputOver => {
+                (self.engine_due, self.input_launcher) = (None, None);
+                self.set_methods(Default::default());
+                for call in self.input_calls.keys().copied().collect::<Vec<_>>() { self.input_done(call, false); }
             }
-            Incoming::InputSays(crate::input::proto::ServiceMsg::Engine { ready }) => self.set_engine(ready),
-            Incoming::InputSays(crate::input::proto::ServiceMsg::Answer { seq, answer }) => {
+            Incoming::InputLink(n, link) => self.input_service = Some((n, link)),
+            Incoming::InputGone(n) => if self.input_service.take_if(|(m, _)| *m == n).is_some() { self.set_engine(false); },
+            Incoming::InputChoice(ChoiceMsg::Methods(methods)) => self.set_methods(methods),
+            Incoming::InputChoice(ChoiceMsg::Done { call, ok }) => self.input_done(call, ok),
+            Incoming::InputChoice(_) => {}
+            Incoming::InputSays(n, _) if self.input_service.as_ref().is_none_or(|(m, _)| *m != n) => {}
+            Incoming::InputSays(_, crate::input::proto::ServiceMsg::Engine { ready }) => self.set_engine(ready),
+            Incoming::InputSays(_, crate::input::proto::ServiceMsg::Answer { seq, answer }) => {
                 self.typing.answer(seq, answer, &mut self.queue, Instant::now());
             }
             Incoming::Gone { slot } => {
@@ -1438,6 +1494,17 @@ impl Server {
                 if let Err(rc) = self.host_notify(slot, id, summary, body, image, actions, to, user)
                     && let Some(c) = self.clients.get(&slot) {
                     c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
+                }
+            }
+            ClientMsg::Call { id, hwnd, call: WinCall::InputMethods { clear } } if hwnd == SERVER_ADDRESS => {
+                if self.is_confined(slot) {
+                    if let Some(c) = self.clients.get(&slot) {
+                        c.send(&ServerMsg::Answered { id, reply: WinReply::Value(crate::loader::constants::ERROR_ACCESS_DENIED) });
+                    }
+                } else if self.input_calls.values().filter(|(s, _)| *s == slot).count() >= MAX_INPUT_CALLS {
+                    return Err("too many calls about input methods".into());
+                } else {
+                    self.input_call(slot, id, clear);
                 }
             }
             ClientMsg::Call { id, hwnd, call } if hwnd == SERVER_ADDRESS => {
@@ -1864,11 +1931,30 @@ fn spawn_input_reader(launched: crate::input::client::Launched, tx: Sender<Incom
             wake.wake();
             heard
         };
-        while let Ok(link) = launched.link() {
-            let link = Arc::new(link);
-            if !tell(Incoming::InputLink(link.clone())) { return; }
-            while let Ok(said) = link.receive() { if !tell(Incoming::InputSays(said)) { return; } }
-            if !tell(Incoming::InputGone) { return; }
+        let mut number = 0u32;
+        while let Ok(heard) = launched.hear() {
+            let link = match heard {
+                crate::input::client::Heard::Choice(said) => if tell(Incoming::InputChoice(said)) { continue } else { return },
+                crate::input::client::Heard::Link(link) => Arc::new(link),
+            };
+            number = number.wrapping_add(1);
+            let n = number;
+            if !tell(Incoming::InputLink(n, link.clone())) { return; }
+            // Each service's words by a thread that ends with it: the
+            // launcher has more to say meanwhile.
+            let (tx, wake) = (tx.clone(), wake.clone());
+            let reads = std::thread::Builder::new().name("input-link".into()).spawn(move || {
+                while let Ok(said) = link.receive() {
+                    if tx.send(Incoming::InputSays(n, said)).is_err() { return; }
+                    wake.wake();
+                }
+                let _ = tx.send(Incoming::InputGone(n));
+                wake.wake();
+            });
+            if let Err(e) = reads {
+                warn!("[desktop] nothing reads the input service: {e}");
+                if !tell(Incoming::InputGone(n)) { return; }
+            }
         }
         warn!("[desktop] the input methods' launcher ended: none until the next desktop");
         tell(Incoming::InputOver);
@@ -2083,6 +2169,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     }
     let input = queue.pop_front()?;
     typing.went();
+    typing.saw(&input, queue);
     match &input {
         Input::Button { down, button, x, y, .. } => {
             model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));

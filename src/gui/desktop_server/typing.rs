@@ -17,6 +17,12 @@
 //! for all text windows, and on for one that reads single keys; in any other
 //! window it is a key like the others.
 //!
+//! With several input methods in use (stage 5) the user goes to the next by
+//! [`NextKey`], Ctrl+Shift if nothing else was chosen, or by the right
+//! button on the mode indicator. The keys of Ctrl+Shift reach the program,
+//! which has no use for them alone; any key or button between makes it a
+//! shortcut like the others. What is being composed is typed first.
+//!
 //! A program that makes input method calls has joined (stage 4): it gets
 //! the parts and the candidates of what it composes, says when they are
 //! listed, may end the composition or choose, and may have set the engine
@@ -27,10 +33,10 @@ use std::time::{Duration, Instant};
 
 use sdl3::keyboard::Scancode;
 
-use super::overlays::{OFF, UNNAMED};
+use super::overlays::{HOST, OFF, UNNAMED};
 use crate::desktop::proto::{self as desktop, Area, ComposeDetail, Input, InputType, InputWant};
 use crate::gui::damage::Rect;
-use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request, USUAL_KEYS};
+use crate::input::proto::{Answer, Composition, Field, Key, Kind, Methods, NextKey, Request, USUAL_KEYS};
 
 // Programs refuse a page of more candidates than an engine has selection keys.
 const _: () = assert!(crate::input::proto::MAX_KEYS == desktop::MAX_PAGE as usize);
@@ -48,8 +54,9 @@ pub const WAIT_LIMIT: Duration = ANSWER_LIMIT;
 const MAX_HELD: usize = 64;
 /// The most windows that read single keys with the engine switched on.
 const MAX_BY_HAND: usize = crate::desktop::state::MAX_INPUT_ON;
-/// SDL's number of the left mouse button.
+/// SDL's numbers of the mouse buttons.
 const LEFT_BUTTON: u8 = 1;
+const RIGHT_BUTTON: u8 = 3;
 /// The most requests of programs that wait for a question's answer.
 const MAX_WANTS: usize = 32;
 /// How many keys' times are kept.
@@ -64,6 +71,8 @@ pub enum Ask {
     Service(Request),
     /// To a program: `ServerMsg::InputSwitch`.
     Switch { slot: u32, window: u32, on: bool },
+    /// To the launcher: the next input method.
+    Next,
 }
 
 /// A program's `ClientMsg::Field`.
@@ -159,6 +168,14 @@ enum Over {
     Indicator,
 }
 
+/// What a press there does.
+enum Chosen { Candidate(u16), Switch, Next }
+
+/// How far Ctrl+Shift has come: which of the two are down, and whether both
+/// were with nothing else pressed since.
+#[derive(Debug, Default)]
+struct Chord { ctrl: bool, shift: bool, whole: bool }
+
 #[derive(Debug)]
 struct Asked {
     slot: u32,
@@ -174,6 +191,10 @@ struct Asked {
 #[derive(Debug, Default)]
 pub struct Typing {
     engine: bool,
+    /// There is another input method to go to, and the keys that do.
+    several: bool,
+    next: NextKey,
+    chord: Chord,
     /// The service left a question unanswered: it is asked no more until it
     /// answers.
     silent: bool,
@@ -257,7 +278,10 @@ impl Typing {
     /// What the mode indicator shows; `None` without an engine. It is where
     /// the engine is off (`OFF`) or has not said (`UNNAMED`).
     pub fn mode(&self) -> Option<&str> {
-        if !self.engine || self.silent { return None; }
+        // The host's input method shows its mode itself; this says whose
+        // turn it is, and is where the pointer goes to the next.
+        if !self.engine { return self.several.then_some(HOST); }
+        if self.silent { return None; }
         let on = self.here.map_or(!self.off, |h| self.is_on(h));
         Some(if !on { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
     }
@@ -300,6 +324,39 @@ impl Typing {
                 InputWant::Join | InputWant::Look | InputWant::List { .. } => {}
             }
         }
+    }
+
+    /// The user's input methods.
+    pub fn set_methods(&mut self, methods: &Methods) {
+        (self.several, self.next, self.chord) = (methods.list.len() > 1, methods.next, Chord::default());
+    }
+
+    /// `input` goes to its program: whether it is, or ends, Ctrl+Shift.
+    pub fn saw(&mut self, input: &Input, queue: &mut VecDeque<Input>) {
+        let c = &mut self.chord;
+        match *input {
+            Input::Key { down, scancode, .. } => {
+                let is = |keys: [Scancode; 2]| keys.iter().any(|&k| k as i32 == scancode);
+                let held = if is([Scancode::LCtrl, Scancode::RCtrl]) { &mut c.ctrl } else if is([Scancode::LShift, Scancode::RShift]) { &mut c.shift }
+                    // A key let go was pressed before.
+                    else { c.whole &= !down; return };
+                // Held down it repeats, and that is no other key.
+                if down && *held { return; }
+                *held = down;
+                let ended = !down && std::mem::take(&mut c.whole);
+                if down { c.whole = c.ctrl && c.shift; }
+                if ended && self.next == NextKey::CtrlShift { self.go_to_next(queue); }
+            }
+            Input::Button { .. } | Input::Wheel { .. } => c.whole = false,
+            _ => {}
+        }
+    }
+
+    /// The user goes to the next input method. What is composed is typed.
+    fn go_to_next(&mut self, queue: &mut VecDeque<Input>) {
+        if !self.several { return; }
+        if let Some(slot) = self.shown { self.complete(slot, queue); }
+        self.asks.push(Ask::Next);
     }
 
     /// The indicator is at `area`, or nowhere.
@@ -354,7 +411,7 @@ impl Typing {
         if let Some(p) = self.place.as_ref().filter(|p| self.offer().is_some() && p.area.contains(&at)) {
             return Some(Over::List(p.rows.iter().find(|(r, _)| r.contains(&at)).map(|&(_, i)| i)));
         }
-        self.indicator.filter(|r| self.engine && r.contains(&at)).map(|_| Over::Indicator)
+        self.indicator.filter(|r| (self.engine || self.several) && r.contains(&at)).map(|_| Over::Indicator)
     }
 
     /// Whether `input` is a button pressed on the list or the indicator.
@@ -365,7 +422,8 @@ impl Typing {
     /// Take the pointer's input at the head of `queue` if it is on the list
     /// of candidates or the mode indicator, which lie over every window; not
     /// while a window has the pointer (`taken`). The left button chooses,
-    /// or switches the engine for `target`, the program typed into.
+    /// or switches the engine for `target`, the program typed into; the
+    /// right one on the indicator goes to the next input method.
     pub fn on_overlay(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, taken: bool, now: Instant) -> Option<Input> {
         if self.asked.is_some() || !self.judged.is_empty() { return None; }
         let bit = |button: u8| 1u32.checked_shl(button.into()).unwrap_or(0);
@@ -379,7 +437,12 @@ impl Typing {
                     return None;
                 };
                 self.pressed |= bit(button);
-                chosen = (button == LEFT_BUTTON).then_some(over);
+                chosen = match (button, over) {
+                    (LEFT_BUTTON, Over::List(at)) => at.map(Chosen::Candidate),
+                    (LEFT_BUTTON, Over::Indicator) if self.engine => Some(Chosen::Switch),
+                    (LEFT_BUTTON | RIGHT_BUTTON, Over::Indicator) => Some(Chosen::Next),
+                    _ => None,
+                };
             }
             Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if self.over(x, y, taken).is_some() => {}
             _ => return None,
@@ -387,12 +450,14 @@ impl Typing {
         // Pressed before the list was as it is now, it chose another.
         let seen = queue.len() <= self.newer;
         let input = queue.pop_front();
+        if chosen.is_some() { self.chord.whole = false; }
         match chosen {
-            Some(Over::List(Some(index))) if seen => if let Some(slot) = self.offer.as_ref().map(|o| o.slot)
+            Some(Chosen::Candidate(index)) if seen => if let Some(slot) = self.offer.as_ref().map(|o| o.slot)
                 && self.engine && !self.silent && !self.hurried && !self.late.contains_key(&slot) {
                 self.ask(slot, What::Choose(index), now);
             },
-            Some(Over::Indicator) => match target {
+            Some(Chosen::Next) => self.go_to_next(queue),
+            Some(Chosen::Switch) => match target {
                 Some(slot) if !self.late.contains_key(&slot) => self.ask(slot, What::Switch, now),
                 _ => self.switch_unasked(target, queue),
             },
@@ -431,7 +496,16 @@ impl Typing {
                 queue.pop_front();
                 Head::Gone
             }
+            // Whatever is typed into; held down it goes one further only.
+            Some(key @ Input::Key { repeat, scancode, .. }) if self.several && self.next == NextKey::CtrlShiftSpace && is_next(key) => {
+                let (repeat, scancode) = (*repeat, *scancode);
+                queue.pop_front();
+                hold(&mut self.taken, scancode);
+                if !repeat { self.go_to_next(queue); }
+                Head::Gone
+            }
             Some(key @ Input::Key { down: true, scancode, .. }) => {
+                self.chord.whole &= !asked_about(key);
                 let on = !self.off || !self.by_hand.is_empty() || is_switch(key);
                 let Some(slot) = target.filter(|s| self.engine && (on || self.joined.contains(s)) && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
                     hold(&mut self.passed, *scancode);
@@ -752,6 +826,15 @@ fn is_switch(key: &Input) -> bool {
         && !mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD | Mod::LALTMOD | Mod::RALTMOD)
 }
 
+/// Whether a key press is Ctrl+Shift+Space.
+fn is_next(key: &Input) -> bool {
+    use sdl3::keyboard::Mod;
+    let Input::Key { down: true, scancode, mods, .. } = key else { return false };
+    let mods = Mod::from_bits_truncate(*mods);
+    *scancode == Scancode::Space as i32 && mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) && mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
+        && !mods.intersects(Mod::LALTMOD | Mod::RALTMOD)
+}
+
 /// The key as an engine is asked about it; `None` for one that types more
 /// than a character, as a failed dead key does.
 fn question(key: &Input, text: Option<&str>) -> Option<Key> {
@@ -847,6 +930,85 @@ mod tests {
             self.answer(composes(text));
         }
         fn took(&mut self) -> Vec<Input> { std::mem::take(&mut self.got) }
+    }
+
+    /// The input methods of a user with `n` of them.
+    fn methods(n: usize, next: NextKey) -> Methods {
+        Methods { list: vec![Default::default(); n], current: 0, engine: true, next }
+    }
+    fn held(s: Scancode, down: bool) -> Input { Input::Key { down, scancode: s as i32, keycode: 0, mods: 0, repeat: false } }
+
+    impl Desk {
+        /// As the server does: what goes is seen.
+        fn sees(&mut self, inputs: impl IntoIterator<Item = Input>) -> usize {
+            for i in inputs { self.t.saw(&i, &mut self.q); }
+            self.t.asks().into_iter().filter(|a| *a == Ask::Next).count()
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_alone_goes_to_the_next_input_method() {
+        use Scancode::{A, LCtrl, LShift, RCtrl, RShift};
+        let chord = [held(LCtrl, true), held(LShift, true), held(LShift, false), held(LCtrl, false)];
+        let mut d = Desk::new();
+        assert_eq!(d.sees(chord.clone()), 0, "there is no other");
+        d.t.set_methods(&methods(2, NextKey::CtrlShift));
+        assert_eq!(d.sees(chord.clone()), 1);
+        assert_eq!(d.sees([held(RShift, true), held(RCtrl, true), held(RCtrl, true), held(RCtrl, false), held(RShift, false)]), 1, "either way round, and held a while");
+        assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), held(LShift, false), held(LShift, true), held(LShift, false), held(LCtrl, false)]), 2, "Shift again with Ctrl held");
+        for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1 }] {
+            assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), between, held(LShift, false), held(LCtrl, false)]), 0, "a shortcut");
+        }
+        assert_eq!(d.sees([held(LCtrl, true), held(LCtrl, false), held(LShift, true), held(LShift, false)]), 0, "one after the other");
+        d.t.set_methods(&methods(2, NextKey::None));
+        assert_eq!(d.sees(chord), 0);
+    }
+
+    #[test]
+    fn a_composition_is_typed_before_the_next_input_method() {
+        let mut d = Desk::new();
+        d.t.set_methods(&methods(2, NextKey::CtrlShift));
+        d.compose('k', "か");
+        d.took();
+        for (s, down) in [(Scancode::LCtrl, true), (Scancode::LShift, true), (Scancode::LShift, false)] { d.t.saw(&held(s, down), &mut d.q); }
+        assert!(d.t.asks().contains(&Ask::Next));
+        d.run();
+        assert_eq!(d.took(), [Input::Text("か".into())]);
+    }
+
+    #[test]
+    fn ctrl_shift_space_goes_to_the_next_when_chosen() {
+        let mods = (sdl3::keyboard::Mod::LCTRLMOD | sdl3::keyboard::Mod::LSHIFTMOD).bits();
+        let space = |down, repeat| Input::Key { down, scancode: Scancode::Space as i32, keycode: 32, mods, repeat };
+        let mut d = Desk::new();
+        d.t.set_methods(&methods(2, NextKey::CtrlShiftSpace));
+        d.type_in([space(true, false), space(true, true), space(false, false)]);
+        assert_eq!(d.t.asks(), [Ask::Next], "once, without asking the program");
+        assert_eq!(d.took(), [], "and it is not the program's");
+        d.t.set_methods(&methods(2, NextKey::CtrlShift));
+        d.type_in([space(true, false)]);
+        assert!(matches!(d.t.asks()[..], [Ask::Field { .. }]), "a key like the others");
+    }
+
+    #[test]
+    fn the_indicator_goes_to_the_next_by_the_right_button() {
+        let mut d = Desk::new();
+        d.t.indicated(Some(Rect::at(10, 10, 20, 20)));
+        let click = |d: &mut Desk, button| {
+            d.q.extend([true, false].map(|down| Input::Button { down, button, x: 12, y: 12, clicks: 1 }));
+            while d.t.on_overlay(&mut d.q, None, false, d.now).is_some() {}
+            assert!(d.q.is_empty());
+            d.t.asks().contains(&Ask::Next)
+        };
+        assert!(!click(&mut d, RIGHT_BUTTON), "there is no other");
+        d.t.set_methods(&methods(2, NextKey::None));
+        assert!(click(&mut d, RIGHT_BUTTON) && !click(&mut d, LEFT_BUTTON));
+        // The host's input method has nothing to switch here.
+        d.t.set_engine(false, &mut d.q);
+        assert_eq!(d.t.mode(), Some(HOST));
+        assert!(click(&mut d, LEFT_BUTTON));
+        d.t.set_methods(&methods(1, NextKey::None));
+        assert_eq!(d.t.mode(), None);
     }
 
     #[test]

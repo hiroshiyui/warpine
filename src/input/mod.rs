@@ -10,6 +10,7 @@
 //!   holds the state of what is being typed and trusts no engine;
 //! - [`launcher`]: `warpine --input-launcher`, which starts the service and
 //!   the engine and starts them again when they end, and nothing else;
+//! - [`choice`]: which engines the user chose, in which order;
 //! - [`client`]: the desktop's side;
 //! - [`engine`]: what an engine is, and how one is started;
 //! - [`learned`]: where an engine's package keeps what it learned;
@@ -23,6 +24,7 @@ pub mod rules;
 pub mod service;
 pub mod launcher;
 pub mod engine;
+pub mod choice;
 pub mod client;
 pub mod learned;
 pub mod try_engine;

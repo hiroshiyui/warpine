@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * apps/config/config.c - System Setup, Warpine's configuration program
- * (ADR-0204): a notebook of five pages.
+ * (ADR-0204): a notebook of eight pages.
  * - Drives: the session's drives, their labels and file systems; drives D: to Z: are
  *   mapped on the host (`warpine --settings map-drive`), never here.
  * - Country: the country code and code page, saved in C:\CONFIG.SYS as
@@ -12,8 +12,12 @@
  * - Screen: the desktop size, and how the host changes it and sound.
  * - Packages: each .WAP in C:\WARPINE\APPS, and its manifest's
  *   [permissions], read through the package's path.
+ * - Input: the input methods used, in their order, and the keys that go to
+ *   the next, saved in the user profile and applied to the session at once;
+ *   what an engine learned deleted (ADR-0215 stage 5).
  *
- * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD|POINTER opens on a page;
+ * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD|POINTER|INPUT
+ * opens on a page;
  * CONFIG /LIST prints what the pages show and ends; CONFIG /APPLY applies
  * the saved colours first (what the Workplace Shell's desktop does when a
  * session starts). */
@@ -63,6 +67,7 @@ static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
     { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
     { ID_PAGE_KEYBOARD, "Keyboard", "KEYBOARD" },
     { ID_PAGE_POINTER,  "Pointer",  "POINTER" },
+    { ID_PAGE_INPUT,    "Input",    "INPUT" },
 };
 
 /* The keyboard layouts Warpine has tables for, by the names DEVINFO and
@@ -430,6 +435,113 @@ static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
     return( found );
 }
 
+/* ---- the input methods (ADR-0215 stage 5) ---- */
+
+/* The file the session reads them from, whatever profile this program
+ * was given as its own (PrfReset). */
+#define USER_INI "C:\\OS2\\OS2.INI"
+#define HOST_METHOD "The host's input method"
+#define MAX_METHODS (MAX_PACKAGES + 1)
+/* As long a list as the profile may hold. */
+#define MAX_METHOD_LIST (MAX_METHODS * 80)
+
+/* The input methods there are: the host's, the installed engines, and any
+ * the profile names that are not installed. */
+static struct { char id[80]; char name[200]; char languages[200]; BOOL installed; } methods[MAX_METHODS];
+static ULONG method_count;
+/* Those used, in their order, by their index; and which of the keys. */
+static ULONG used_methods[MAX_METHODS];
+static ULONG used_count, next_key;
+
+static const char *const next_keys[IDD_INPUT_NEXTS] = { "CTRL+SHIFT", "CTRL+SHIFT+SPACE", "NONE" };
+
+/* The number of input method id, added if there is no such one yet;
+ * MAX_METHODS when there is no room. */
+static ULONG method( const char *id, const char *name, const char *languages, BOOL installed )
+{
+    ULONG i;
+    for( i = 0; i < method_count; i++ ) if( !strcmp( methods[i].id, id ) ) return( i );
+    if( i == MAX_METHODS || strlen( id ) >= sizeof( methods[i].id ) ) return( MAX_METHODS );
+    snprintf( methods[i].id, sizeof( methods[i].id ), "%s", id );
+    snprintf( methods[i].name, sizeof( methods[i].name ), "%s", name );
+    snprintf( methods[i].languages, sizeof( methods[i].languages ), "%s", languages );
+    methods[i].installed = installed;
+    return( method_count++ );
+}
+
+static BOOL is_used( ULONG m )
+{
+    ULONG i;
+    for( i = 0; i < used_count; i++ ) if( used_methods[i] == m ) return( TRUE );
+    return( FALSE );
+}
+
+/* USER_INI open; it is so already where it is the user profile. */
+static HINI open_user_ini( HAB hab )
+{
+    HINI ini = PrfOpenProfile( hab, (PCSZ)USER_INI );
+    if( !ini && ERRORIDERROR( WinGetLastError( hab ) ) == PMERR_INI_FILE_IS_SYS_OR_USER ) return( HINI_USERPROFILE );
+    return( ini );
+}
+
+static void close_user_ini( HINI ini )
+{
+    if( ini != HINI_USERPROFILE ) PrfCloseProfile( ini );
+}
+
+/* What is installed, and what the profile says. */
+static void methods_now( HAB hab )
+{
+    static char paths[MAX_PACKAGES][CCHMAXPATH], list[MAX_METHOD_LIST];
+    char  key[32] = "", *id;
+    ULONG i, n = find_packages( paths, MAX_PACKAGES );
+    HINI  ini = open_user_ini( hab );
+    method_count = used_count = next_key = 0;
+    method( WRP_INPUT_HOST, HOST_METHOD, "", TRUE );
+    for( i = 0; i < n; i++ ) {
+        WRPPACKAGEINFO info;
+        char languages[200];
+        if( WrpQueryEngineLanguages( (PCSZ)paths[i], (PSZ)languages, sizeof( languages ) ) == NO_ERROR
+            && WrpQueryPackageInfo( (PCSZ)paths[i], &info ) == NO_ERROR )
+            method( (const char *)info.szId, (const char *)info.szName, languages, TRUE );
+    }
+    list[0] = 0;
+    if( ini ) {
+        PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_ENGINES, (PCSZ)"", list, sizeof( list ) );
+        PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_NEXTKEY, (PCSZ)"", key, sizeof( key ) );
+        close_user_ini( ini );
+    }
+    for( id = strtok( list, "; " ); id; id = strtok( NULL, "; " ) ) {
+        ULONG m = method( id, id, "", FALSE );
+        if( m < MAX_METHODS && !is_used( m ) ) used_methods[used_count++] = m;
+    }
+    if( !used_count ) used_methods[used_count++] = 0;
+    for( i = 0; i < IDD_INPUT_NEXTS; i++ ) if( !stricmp( key, next_keys[i] ) ) next_key = i;
+}
+
+/* The IDs of those used, ';' between two. */
+static void used_list( char *buf, size_t cb )
+{
+    ULONG  i;
+    size_t at = 0;
+    buf[0] = 0;
+    for( i = 0; i < used_count && at < cb; i++ )
+        at += (size_t)snprintf( buf + at, cb - at, "%s%s", i ? ";" : "", methods[used_methods[i]].id );
+}
+
+static BOOL save_methods( HAB hab )
+{
+    static char list[MAX_METHOD_LIST];
+    HINI ini = open_user_ini( hab );
+    BOOL ok;
+    if( !ini ) return( FALSE );
+    used_list( list, sizeof( list ) );
+    ok = PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_ENGINES, (PCSZ)list )
+         && PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_NEXTKEY, (PCSZ)next_keys[next_key] );
+    close_user_ini( ini );
+    return( ok );
+}
+
 /* ---- the pages ---- */
 
 static void set_text( HWND page, ULONG id, const char *text )
@@ -603,6 +715,125 @@ static void fill_packages( HWND page )
     else WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
 }
 
+/* The method selected on the Input page: in the list last chosen from. */
+static ULONG selected_method = MAX_METHODS;
+
+/* Tell of the selected one below the lists. */
+static void about_method( HWND page )
+{
+    char text[480] = "";
+    if( selected_method < method_count ) {
+        if( !methods[selected_method].installed ) snprintf( text, sizeof( text ), "%s is not installed.", methods[selected_method].id );
+        else if( methods[selected_method].languages[0] )
+            snprintf( text, sizeof( text ), "%s types %s.", methods[selected_method].name, methods[selected_method].languages );
+        else snprintf( text, sizeof( text ), "%s", methods[selected_method].name );
+    }
+    set_text( page, IDD_INPUT_ABOUT, text );
+    WinEnableWindow( WinWindowFromID( page, IDD_INPUT_CLEAR ), selected_method && selected_method < method_count );
+}
+
+/* Both lists as the methods are, the selected one selected again. */
+static void show_methods( HWND page )
+{
+    HWND  used = WinWindowFromID( page, IDD_INPUT_USED ), others = WinWindowFromID( page, IDD_INPUT_OTHERS );
+    ULONG i, selected = selected_method;
+    WinSendMsg( used, LM_DELETEALL, 0, 0 );
+    WinSendMsg( others, LM_DELETEALL, 0, 0 );
+    for( i = 0; i < used_count + method_count; i++ ) {
+        ULONG m = i < used_count ? used_methods[i] : i - used_count;
+        HWND  list = i < used_count ? used : others;
+        SHORT at;
+        if( i >= used_count && ( is_used( m ) || !methods[m].installed ) ) continue;
+        at = SHORT1FROMMR( WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( methods[m].name ) ) );
+        WinSendMsg( list, LM_SETITEMHANDLE, MPFROMSHORT( at ), MPFROMLONG( m ) );
+        if( m == selected ) WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( at ), MPFROMSHORT( TRUE ) );
+    }
+    selected_method = selected;
+    about_method( page );
+}
+
+static void fill_input( HWND page )
+{
+    methods_now( WinQueryAnchorBlock( page ) );
+    selected_method = used_methods[0];
+    show_methods( page );
+    WinSendDlgItemMsg( page, IDD_INPUT_NEXT + next_key, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
+    if( WrpQueryHostLocale() & WRP_HOST_ENGINE ) {
+        set_text( page, IDD_INPUT_STATUS, "The host's settings name the engine of this session." );
+        printf( "config: the host names the engine\n" );
+    }
+}
+
+/* A selection in list id: the other list has none then. */
+static void method_selected( HWND page, ULONG id )
+{
+    HWND  list = WinWindowFromID( page, id );
+    SHORT at = SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+    if( at < 0 ) return;
+    selected_method = (ULONG)LONGFROMMR( WinSendMsg( list, LM_QUERYITEMHANDLE, MPFROMSHORT( at ), 0 ) );
+    WinSendDlgItemMsg( page, id == IDD_INPUT_USED ? IDD_INPUT_OTHERS : IDD_INPUT_USED, LM_SELECTITEM,
+                       MPFROMSHORT( LIT_NONE ), 0 );
+    about_method( page );
+}
+
+/* Add, Remove, Up or Down for the selected method. */
+static void change_methods( HWND page, ULONG command )
+{
+    ULONG at;
+    if( selected_method >= method_count ) return;
+    for( at = 0; at < used_count && used_methods[at] != selected_method; at++ ) {}
+    if( command == IDD_INPUT_ADD ) {
+        if( at == used_count ) used_methods[used_count++] = selected_method;
+    } else if( at == used_count ) {
+        return;
+    } else if( command == IDD_INPUT_REMOVE ) {
+        if( used_count == 1 ) { set_text( page, IDD_INPUT_STATUS, "One is always used: add another first." ); return; }
+        for( used_count--; at < used_count; at++ ) used_methods[at] = used_methods[at + 1];
+    } else {
+        ULONG to = command == IDD_INPUT_UP ? at - 1 : at + 1;
+        if( to >= used_count ) return;
+        used_methods[at] = used_methods[to];
+        used_methods[to] = selected_method;
+    }
+    set_text( page, IDD_INPUT_STATUS, "" );
+    show_methods( page );
+}
+
+static void save_input( HWND page )
+{
+    static char list[MAX_METHOD_LIST];
+    ULONG  i;
+    APIRET rc;
+    for( i = 0; i < IDD_INPUT_NEXTS; i++ )
+        if( LONGFROMMR( WinSendDlgItemMsg( page, IDD_INPUT_NEXT + i, BM_QUERYCHECK, 0, 0 ) ) ) next_key = i;
+    if( !save_methods( WinQueryAnchorBlock( page ) ) ) {
+        set_text( page, IDD_INPUT_STATUS, "The settings could not be saved." );
+        printf( "config: input methods not saved\n" );
+        return;
+    }
+    used_list( list, sizeof( list ) );
+    printf( "config: saved input methods %s next %s\n", list, next_keys[next_key] );
+    rc = WrpApplyInputMethods();
+    printf( "config: input methods applied %lu\n", (unsigned long)rc );
+    set_text( page, IDD_INPUT_STATUS, WrpQueryHostLocale() & WRP_HOST_ENGINE ? "Saved, but the host's settings name the engine of this session."
+              : rc ? "Saved, for the next session." : "Saved, and used from now on." );
+}
+
+static void clear_learned( HWND page )
+{
+    char   text[320];
+    APIRET rc;
+    if( !selected_method || selected_method >= method_count ) return;
+    snprintf( text, sizeof( text ), "Delete the words %s has learned from what you typed?", methods[selected_method].name );
+    if( WinMessageBox( HWND_DESKTOP, page, (PCSZ)text, (PCSZ)APP_TITLE, 0, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_MOVEABLE )
+        != MBID_YES ) return;
+    rc = WrpClearEngineData( (PCSZ)methods[selected_method].id );
+    if( rc ) snprintf( text, sizeof( text ), "They could not be deleted (error %lu).", (unsigned long)rc );
+    else snprintf( text, sizeof( text ), "What it learned is deleted." );
+    set_text( page, IDD_INPUT_STATUS, text );
+    printf( "config: cleared %s %lu\n", methods[selected_method].id, (unsigned long)rc );
+}
+
 /* Apply the Colours page's values to the session: FALSE when one is no
  * RRGGBB value (its row named in the status line). */
 static BOOL apply_colors( HWND page )
@@ -636,6 +867,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         case ID_PAGE_PACKAGES: fill_packages( page ); break;
         case ID_PAGE_KEYBOARD: fill_keyboard( page ); break;
         case ID_PAGE_POINTER:  fill_pointer( page ); break;
+        case ID_PAGE_INPUT:    fill_input( page ); break;
         }
         return( (MRESULT)FALSE );
     case WM_LAYOUT_PICKED:
@@ -661,6 +893,11 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             if( r && (LONG_PTR)r != -1 ) WinPostMsg( page, WM_LAYOUT_PICKED, MPFROMP( r->name ), 0 );
             return( 0 );
         }
+        if( ( SHORT1FROMMP( mp1 ) == IDD_INPUT_USED || SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) && SHORT2FROMMP( mp1 ) == LN_SELECT )
+            method_selected( page, SHORT1FROMMP( mp1 ) );
+        /* Enter or a double click takes one into use, or out of it. */
+        if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_USED ) change_methods( page, IDD_INPUT_REMOVE );
+        if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) change_methods( page, IDD_INPUT_ADD );
         if( SHORT1FROMMP( mp1 ) == IDD_PACKAGE_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
             SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
             static char perms[4096];
@@ -734,6 +971,15 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             }
             return( 0 );
         }
+        case IDD_INPUT_ADD: case IDD_INPUT_REMOVE: case IDD_INPUT_UP: case IDD_INPUT_DOWN:
+            change_methods( page, SHORT1FROMMP( mp1 ) );
+            return( 0 );
+        case IDD_INPUT_SAVE:
+            save_input( page );
+            return( 0 );
+        case IDD_INPUT_CLEAR:
+            clear_learned( page );
+            return( 0 );
         case IDD_COLOR_APPLY:
             if( apply_colors( page ) ) set_text( page, IDD_COLOR_STATUS, "Applied to this session." );
             return( 0 );
@@ -772,7 +1018,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
 
 /* ---- CONFIG /LIST ---- */
 
-static void list_facts( void )
+static void list_facts( HAB hab )
 {
     ULONG d, country, codepage, i;
     char  label[16], fs[16];
@@ -794,6 +1040,11 @@ static void list_facts( void )
     for( i = 0; i < IDD_COLOR_ROWS; i++ )
         printf( "config: colour %ld %06lX\n", (long)colors[i].index,
                 (unsigned long)( WinQuerySysColor( HWND_DESKTOP, colors[i].index, 0 ) & 0xFFFFFF ) );
+    methods_now( hab );
+    used_list( perms, sizeof( perms ) );
+    printf( "config: input methods %s next %s\n", perms, next_keys[next_key] );
+    for( i = 1; i < method_count; i++ )
+        printf( "config: input engine %s (%s) %s\n", methods[i].id, methods[i].languages, methods[i].installed ? "installed" : "not installed" );
     package_count = find_packages( package_paths, MAX_PACKAGES );
     for( i = 0; i < package_count; i++ ) {
         WRPPACKAGEINFO info;
@@ -827,7 +1078,7 @@ int main( int argc, char **argv )
         }
     }
     if( list ) {
-        list_facts();
+        list_facts( hab );
         WinDestroyMsgQueue( hmq );
         WinTerminate( hab );
         return( 0 );

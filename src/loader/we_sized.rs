@@ -463,6 +463,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpQueryPackageInfo", &[r(0, Strz), w(1, Bytes(WRPPACKAGEINFO))]),
     ("WARPINE", "WrpQueryPackageSigner", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryPackageGrants", &[r(0, Strz), w(1, Room { arg: 2 })]),
+    ("WARPINE", "WrpClearEngineData", &[r(0, Strz)]),
+    ("WARPINE", "WrpQueryEngineLanguages", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
     ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),

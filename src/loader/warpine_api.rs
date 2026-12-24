@@ -304,6 +304,57 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// `WrpApplyInputMethods(VOID)` (WARPINE.54, ADR-0215 stage 5): System
+    /// Setup has saved the user's input methods in the user profile; the
+    /// session uses them from now on, the first at once. A package's process
+    /// may not (`ERROR_ACCESS_DENIED`); `ERROR_NOT_SUPPORTED` without a
+    /// desktop server, or when `input.engine` names one that is none
+    /// (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_apply_input_methods(&self) -> u32 { self.input_methods(String::new()) }
+
+    /// `WrpClearEngineData(PCSZ pszPackageID)` (WARPINE.55, ADR-0227): what
+    /// input method engine `pszPackageID` learned is deleted, whether the
+    /// package is still installed or not; one that is running starts again
+    /// with nothing. `ERROR_INVALID_PARAMETER` for what is no package ID, the
+    /// rest as [`Self::wrp_apply_input_methods`], and `ERROR_NOT_SUPPORTED`
+    /// when it could not be deleted too (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_clear_engine_data(&self, psz: u32) -> u32 {
+        let id = self.guest_cstr(psz, crate::input::proto::MAX_ID).and_then(|b| String::from_utf8(b).ok())
+            .filter(|id| crate::wap::manifest::check_id(id).is_ok());
+        match id {
+            Some(id) => self.input_methods(id),
+            None => ERROR_INVALID_PARAMETER,
+        }
+    }
+
+    fn input_methods(&self, clear: String) -> u32 {
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let Some(link) = self.shared.desktop_link.get() else { return ERROR_NOT_SUPPORTED };
+        link.input_methods(clear).unwrap_or(ERROR_NOT_SUPPORTED)
+    }
+
+    /// `WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG cb)`
+    /// (WARPINE.56, ADR-0215 stage 5): the languages the input method engine
+    /// in package file `pszPackage` types, as its manifest names them, `, `
+    /// between two; an empty string when it names none. `ERROR_NOT_SUPPORTED`
+    /// for a package that is no engine, `ERROR_BUFFER_OVERFLOW` for a buffer
+    /// too small, the rest as `WrpQueryPackageInfo` (TODO(unverified):
+    /// Warpine's own call).
+    pub(crate) fn wrp_query_engine_languages(&self, psz: u32, p_buf: u32, cb: u32) -> u32 {
+        if p_buf == 0 { return ERROR_INVALID_PARAMETER; }
+        let data = match self.read_package(psz) {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let Ok((manifest, _)) = super::vfs_package::inspect(data) else { return ERROR_BAD_FORMAT };
+        let Some(engine) = manifest.engine else { return ERROR_NOT_SUPPORTED };
+        let mut text = engine.languages.join(", ").into_bytes();
+        text.push(0);
+        if text.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        if self.guest_write_bytes(p_buf, &text).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
     pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
         self.show_host_notification(psz_summary, psz_body, None, Vec::new(), 0, 0)
     }

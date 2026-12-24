@@ -13,12 +13,13 @@ pub const CODEPAGE_VAR: &str = "WARPINE_CODEPAGE";
 /// setting, a variable or an option (ADR-0225), all variables here.
 pub const WRP_HOST_COUNTRY: u32 = 0x0000_0001;
 pub const WRP_HOST_CODEPAGE: u32 = 0x0000_0002;
+pub const WRP_HOST_ENGINE: u32 = 0x0000_0004;
 
 /// `WrpQueryHostLocale(VOID)` (WARPINE.51): which of the two CONFIG.SYS
-/// does not decide, as `given` finds the variables (TODO(unverified):
+/// does not decide, and whether the user profile does not the engine, as `given` finds the variables (TODO(unverified):
 /// Warpine's own call).
 pub fn host_given(given: &dyn Fn(&str) -> bool) -> u32 {
-    [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE)].into_iter()
+    [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE), (crate::input::client::ENGINE_ENV, WRP_HOST_ENGINE)].into_iter()
         .filter(|(name, _)| given(name)).map(|(_, flag)| flag).sum()
 }
 /// The country and codepage of the C / POSIX locale (and of no locale).
@@ -434,7 +435,7 @@ mod tests {
         assert_eq!(super::host_given(&|_| false), 0);
         assert_eq!(super::host_given(&|n| n == super::COUNTRY_VAR), super::WRP_HOST_COUNTRY);
         assert_eq!(super::host_given(&|n| n == super::CODEPAGE_VAR), super::WRP_HOST_CODEPAGE);
-        assert_eq!(super::host_given(&|_| true), 3);
+        assert_eq!(super::host_given(&|_| true), 7);
     }
 
     #[test]

@@ -1,30 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The input methods' launcher (ADR-0215): `warpine --input-launcher
-//! <services dir> <engine>`, its standard input the desktop's link. It
-//! starts the input service and the engine, gives them their links, and
-//! starts either again when it ends, at once the first time and after a
+//! <services dir> [<engine>]`, its standard input the desktop's link. It
+//! starts the input service and the engine in use, gives them their links,
+//! and starts either again when it ends, at once the first time and after a
 //! growing wait when it does not last ([`Rejoin`]).
+//!
+//! It also knows which input methods the user chose ([`Choice`]), tells the
+//! desktop of them, and goes to another when asked: one engine runs at a
+//! time, so one alone is told what is typed. With the host's input method in
+//! use none runs, and without any engine chosen no service either.
 //!
 //! It is a process of its own because the service may start nothing, and
 //! an engine must not inherit the service's confinement: it needs
 //! `/dev/kvm` and confines itself. The launcher reads nothing that is typed.
+//! What the desktop asks of it names one of the user's engines or a
+//! package's ID, never a file.
 //! It ends, and both with it, when the desktop does.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::proto::LaunchMsg;
+use super::choice::Choice;
+use super::proto::{ChoiceMsg, LaunchMsg};
 use crate::desktop::transport::Conn;
 use crate::services::plan::Rejoin;
 
-/// `warpine --input-launcher <services dir> <engine>`.
+/// `warpine --input-launcher <services dir> [<engine> [engine-output]]`.
 pub const LAUNCHER_SWITCH: &str = "--input-launcher";
 /// Its last argument when the engine's error output is to be seen.
 pub const ENGINE_OUTPUT: &str = "engine-output";
@@ -34,6 +42,7 @@ const ENGINE_GRACE: Duration = Duration::from_secs(2);
 
 enum Event {
     DesktopGone,
+    Asked(ChoiceMsg),
     /// The `n`-th service says its engine is lost.
     EngineLost(u32),
     ServiceGone(u32),
@@ -43,8 +52,11 @@ enum Event {
 pub struct Launcher {
     pub exe: PathBuf,
     pub session: PathBuf,
-    /// The engine's host file, a program or a package.
-    pub engine: PathBuf,
+    /// The input methods, and where the user's choice is read again.
+    pub choice: Choice,
+    pub reread: Box<dyn Fn() -> Choice + Send>,
+    /// Where the engines' packages keep what they learned.
+    pub learned: Option<PathBuf>,
     /// Whether the engine's error output is this process's, else nowhere: it
     /// may be what was typed.
     pub engine_output: bool,
@@ -52,47 +64,116 @@ pub struct Launcher {
 
 struct Service { child: Child, link: Arc<Conn> }
 
+/// The engine's process.
+enum Engine {
+    None,
+    Runs(Child),
+    /// The user went to another: the service was told to let it go.
+    Leaves(Child),
+}
+
 impl Launcher {
     /// Until the desktop goes; the process's exit code.
-    pub fn run(&self, desktop: Conn) -> i32 {
+    pub fn run(mut self, desktop: Conn) -> i32 {
         let desktop = Arc::new(desktop);
         let (tx, rx) = channel();
-        let (link, gone) = (desktop.clone(), tx.clone());
-        // The desktop says nothing here: whatever comes is its end.
-        let reads = std::thread::Builder::new().name("input-desktop".into())
-            .spawn(move || { let _ = link.recv(); let _ = gone.send(Event::DesktopGone); });
+        let (link, asks) = (desktop.clone(), tx.clone());
+        let reads = std::thread::Builder::new().name("input-desktop".into()).spawn(move || {
+            while let Ok(Some((packet, None))) = link.recv() {
+                let Ok(asked) = ChoiceMsg::decode(&packet) else { break };
+                if asks.send(Event::Asked(asked)).is_err() { return; }
+            }
+            let _ = asks.send(Event::DesktopGone);
+        });
         if reads.is_err() { return 1; }
-        let (mut service, mut engine): (Option<Service>, Option<Child>) = (None, None);
+        let (mut service, mut engine): (Option<Service>, Engine) = (None, Engine::None);
         let (mut service_tries, mut engine_tries) = (Rejoin::default(), Rejoin::default());
+        let mut current = 0;
         let mut number = 0;
+        self.tell(&desktop, current);
         loop {
             let now = Instant::now();
-            if service.is_none() && service_tries.due(now) {
+            let file = self.choice.entries.get(current).and_then(|e| e.file.clone());
+            if service.is_none() && file.is_some() && service_tries.due(now) {
                 number += 1;
                 service = tried("service", self.start_service(number, &desktop, &tx), &mut service_tries, now);
             }
-            if let Some(s) = &service && engine.is_none() && engine_tries.due(now) {
-                engine = tried("engine", self.start_engine(&s.link), &mut engine_tries, now);
+            if let (Some(s), Engine::None, Some(file)) = (&service, &engine, &file) && engine_tries.due(now) {
+                engine = tried("engine", self.start_engine(file, &s.link), &mut engine_tries, now).map_or(Engine::None, Engine::Runs);
             }
-            let next = if service.is_none() { service_tries.next() } else if engine.is_none() { engine_tries.next() } else { None };
+            let next = match (&service, &engine) {
+                _ if file.is_none() => None,
+                (None, _) => service_tries.next(),
+                (_, Engine::None) => engine_tries.next(),
+                _ => None,
+            };
             let event = match next {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(t) => rx.recv_timeout(t.saturating_duration_since(now)),
             };
             match event {
                 Err(RecvTimeoutError::Timeout) => {}
-                Ok(Event::EngineLost(n)) if n == number => if let Some(e) = engine.take() { end(e, Duration::ZERO) },
+                Ok(Event::EngineLost(n)) if n == number => match std::mem::replace(&mut engine, Engine::None) {
+                    Engine::None => {}
+                    Engine::Runs(e) => end(e, Duration::ZERO),
+                    Engine::Leaves(e) => end(e, ENGINE_GRACE),
+                },
                 Ok(Event::ServiceGone(n)) if n == number => {
                     log::warn!("[input] the input service ended");
-                    stop(service.take(), engine.take());
+                    stop(service.take(), std::mem::replace(&mut engine, Engine::None));
                 }
+                // Of a service that is gone already.
                 Ok(Event::EngineLost(_) | Event::ServiceGone(_)) => {}
                 Ok(Event::DesktopGone) | Err(RecvTimeoutError::Disconnected) => {
-                    stop(service.take(), engine.take());
+                    stop(service.take(), engine);
                     return 0;
+                }
+                Ok(Event::Asked(asked)) => {
+                    let before = self.choice.entries.get(current).cloned();
+                    let mut again = false;
+                    let mut done = None;
+                    match asked {
+                        ChoiceMsg::Next => current = (current + 1) % self.choice.entries.len(),
+                        ChoiceMsg::Use { id } => if let Some(n) = self.choice.entries.iter().position(|e| e.named.id == id) { current = n; },
+                        ChoiceMsg::Apply { call } => {
+                            (self.choice, current) = ((self.reread)(), 0);
+                            // A package installed again under its name.
+                            again = true;
+                            done = Some((call, true));
+                        }
+                        ChoiceMsg::Clear { call, id } => {
+                            // One that runs holds the words in memory, and would write them again.
+                            again = before.as_ref().is_some_and(|b| b.named.id == id);
+                            if again && let (Engine::Runs(_), Some(s)) = (&engine, &service) {
+                                engine = leave(engine, s);
+                                if let Engine::Leaves(e) = &mut engine { wait(e, ENGINE_GRACE); }
+                            }
+                            done = Some((call, self.clear(&id)));
+                        }
+                        // The desktop's own to hear.
+                        ChoiceMsg::Methods(_) | ChoiceMsg::Done { .. } => {}
+                    }
+                    if again || self.choice.entries.get(current) != before.as_ref() {
+                        if let Some(s) = &service { engine = leave(engine, s); }
+                        engine_tries = Rejoin::default();
+                        self.tell(&desktop, current);
+                    }
+                    if let Some((call, ok)) = done { let _ = desktop.send(&ChoiceMsg::Done { call, ok }.encode(), None); }
                 }
             }
         }
+    }
+
+    /// Tell the desktop of the input methods. One that is gone is heard of
+    /// from its reader.
+    fn tell(&self, desktop: &Conn, current: usize) {
+        let _ = desktop.send(&ChoiceMsg::Methods(self.choice.methods(current)).encode(), None);
+    }
+
+    /// Delete what engine `id` learned; true when nothing is left of it.
+    fn clear(&self, id: &str) -> bool {
+        let Some(base) = &self.learned else { return false };
+        super::learned::clear(base, id).inspect_err(|e| log::warn!("[input] what {id} learned is not deleted: {e}")).is_ok()
     }
 
     /// Start the `number`-th service and give it and the desktop the ends
@@ -119,9 +200,9 @@ impl Launcher {
     /// program itself (it has the last level of `inherit::MAX_PROCESS_DEPTH`),
     /// so none is left behind, and it ends when this process does, however
     /// that comes.
-    fn start_engine(&self, service: &Conn) -> io::Result<Child> {
+    fn start_engine(&self, file: &Path, service: &Conn) -> io::Result<Child> {
         let (ours, theirs) = UnixStream::pair()?;
-        let mut cmd = super::engine::command(&self.exe, &self.session, &self.engine);
+        let mut cmd = super::engine::command(&self.exe, &self.session, file);
         cmd.stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs));
         if self.engine_output { cmd.stderr(Stdio::inherit()); }
         let child = crate::loader::pm_startapp::spawn_following(cmd)?;
@@ -154,20 +235,39 @@ fn read_service(number: u32, link: &Conn, tx: &Sender<Event>) {
     let _ = tx.send(Event::ServiceGone(number));
 }
 
-/// End the service, which closes the engine's stream, then the engine.
-fn stop(service: Option<Service>, engine: Option<Child>) {
-    if let Some(s) = service { end(s.child, Duration::ZERO); }
-    if let Some(e) = engine { end(e, ENGINE_GRACE); }
+/// The user goes to another engine: the service lets go of this one, whose
+/// stream ends with that, and says so.
+fn leave(engine: Engine, service: &Service) -> Engine {
+    match engine {
+        Engine::Runs(e) => {
+            // A service that is gone is heard of from its reader.
+            let _ = service.link.send(&LaunchMsg::Drop.encode(), None);
+            Engine::Leaves(e)
+        }
+        other => other,
+    }
 }
 
-/// Wait `grace` for `child` to end by itself, then kill it; reaped.
-fn end(mut child: Child, grace: Duration) {
+/// End both. The engine's stream ends with the service, and it with that.
+fn stop(service: Option<Service>, engine: Engine) {
+    if let Some(s) = service { end(s.child, Duration::ZERO); }
+    if let Engine::Runs(e) | Engine::Leaves(e) = engine { end(e, ENGINE_GRACE); }
+}
+
+/// Whether `child` ends within `grace`.
+fn wait(child: &mut Child, grace: Duration) -> bool {
     const STEP: Duration = Duration::from_millis(10);
     let until = Instant::now() + grace;
-    while Instant::now() < until {
-        if !matches!(child.try_wait(), Ok(None)) { return; }
+    loop {
+        if !matches!(child.try_wait(), Ok(None)) { return true; }
+        if Instant::now() >= until { return false; }
         std::thread::sleep(STEP);
     }
+}
+
+/// Wait for `child`, which is killed if it takes longer than `grace`.
+fn end(mut child: Child, grace: Duration) {
+    if wait(&mut child, grace) { return; }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -189,8 +289,10 @@ mod tests {
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (ours, theirs) = Conn::pair().unwrap();
-        let launcher = Launcher { exe, session: dir.path().into(), engine: "/engine.exe".into(), engine_output: false };
+        let launcher = Launcher { exe, session: dir.path().into(), choice: Choice::only(Path::new("/engine.exe")), reread: Box::new(Choice::default), learned: None, engine_output: false };
         let runs = std::thread::spawn(move || launcher.run(theirs));
+        let (first, _) = ours.recv().unwrap().unwrap();
+        assert!(matches!(ChoiceMsg::decode(&first), Ok(ChoiceMsg::Methods(m)) if m.engine && m.list.len() == 1), "at first the input methods");
         for _ in 0..2 {
             let (packet, fd) = ours.recv().unwrap().unwrap();
             assert_eq!((LaunchMsg::decode(&packet), fd.is_some()), (Ok(LaunchMsg::Desktop), true));

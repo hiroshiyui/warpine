@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5702;
+const MAGIC: u32 = 0x5344_5703;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -121,6 +121,8 @@ pub struct SessionState {
     /// windows of single keys it is on for: client's slot, window.
     pub input_off: bool,
     pub input_on: Vec<(u32, u32)>,
+    /// The ID of the input method in use, empty for the first.
+    pub input_method: String,
     pub tables: Tables,
 }
 
@@ -190,6 +192,7 @@ impl SessionState {
         w.bool(self.input_off);
         w.u32(self.input_on.len() as u32);
         for (slot, window) in &self.input_on { w.u32(*slot); w.u32(*window); }
+        w.text_max(&self.input_method, super::proto::MAX_PACKAGE_ID);
         let t = &self.tables;
         w.u32(t.next_switch);
         w.u32(t.switches.len() as u32);
@@ -256,6 +259,7 @@ impl SessionState {
             if !slots.contains(&on.0) || s.input_on.contains(&on) { return Err(bad); }
             s.input_on.push(on);
         }
+        s.input_method = r.text_max(super::proto::MAX_PACKAGE_ID)?;
         let t = &mut s.tables;
         t.next_switch = r.u32()?;
         let mut seen = HashSet::new();
@@ -309,7 +313,7 @@ mod tests {
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },
                           Known { slot: 5, pid: 102, start: 79, confined: true, namespace: None }],
             stacking: vec![frame(3, 0x1000), frame(0, 0x1000), frame(0, 0x1005)], active: frame(0, 0x1005),
-            input_off: true, input_on: vec![(0, frame(0, 0x1005)), (3, 7)],
+            input_off: true, input_on: vec![(0, frame(0, 0x1005)), (3, 7)], input_method: "org.example.engine".into(),
             tables: Tables {
                 next_switch: 0x10009,
                 switches: vec![(0, true, SwitchEntry { handle: 0x10001, hwnd: frame(0, 0x1000), title: "日本".into(), ..Default::default() })],

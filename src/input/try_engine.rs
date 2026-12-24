@@ -221,7 +221,7 @@ pub fn run(services: &Path, engine: &Path) -> i32 {
             return 1;
         }
     };
-    let launched = match Launched::start(services, &engine, true) {
+    let launched = match Launched::start(services, Some(&engine), true) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("the input service did not start: {e}");

@@ -40,8 +40,8 @@
 /// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
 /// stage 2; 41 `InputWant`, `InputMode`, `InputSwitch`, `ComposeDetail` and
 /// `Field::on`, the input method calls of programs, ADR-0215 stage 4; 42 `Candidates::page`, as many candidates as
-/// the engine has selection keys, ADR-0228).
-pub const PROTOCOL_VERSION: u32 = 42;
+/// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5).
+pub const PROTOCOL_VERSION: u32 = 43;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -454,7 +454,15 @@ pub enum WinCall {
     /// `HostNote` with `user` (ADR-0171 addendum).
     HostNotify { summary: String, body: String, image: Option<NoteImage>, actions: Vec<(String, String)>,
                  hwnd: u32, user: u32 },
+    // ── Input methods (ADR-0215 stage 5) ──
+    /// The user's choice of input methods has changed, or, with an ID in
+    /// `clear`, what that engine learned is to be deleted. At
+    /// [`SERVER_ADDRESS`], answered with `Value`, an OS/2 return code.
+    InputMethods { clear: String },
 }
+
+/// The longest package ID, as `wap::manifest` has it.
+pub(super) const MAX_PACKAGE_ID: usize = 64;
 
 /// A switch-list entry (`SWCNTRL`) as the session keeps it: the title as
 /// text, at most [`MAX_NAME`] bytes.
@@ -800,7 +808,7 @@ impl Writer {
         self.text_max(s, MAX_TEXT);
     }
     /// Text cut to `max` bytes at a character boundary.
-    fn text_max(&mut self, s: &str, max: usize) {
+    pub(super) fn text_max(&mut self, s: &str, max: usize) {
         let cut = cut_text(s, max);
         self.u32(cut.len() as u32);
         self.0.extend_from_slice(cut.as_bytes());
@@ -908,6 +916,7 @@ impl Writer {
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
             WinCall::StrName { handle } => { self.u8(tag::CALL_STR_NAME); self.u32(*handle); }
+            WinCall::InputMethods { clear } => { self.u8(tag::CALL_INPUT_METHODS); self.text_max(clear, MAX_PACKAGE_ID); }
             WinCall::HostNotify { summary, body, image, actions, hwnd, user } => {
                 self.u8(tag::CALL_HOST_NOTIFY);
                 self.text_max(summary, MAX_NOTIFICATION_TEXT);
@@ -995,7 +1004,7 @@ impl<'a> Reader<'a> {
     fn text(&mut self) -> Result<String, DecodeError> {
         self.text_max(MAX_TEXT)
     }
-    fn text_max(&mut self, max: usize) -> Result<String, DecodeError> {
+    pub(super) fn text_max(&mut self, max: usize) -> Result<String, DecodeError> {
         let n = self.u32()? as usize;
         if n > max { return Err(DecodeError::TooLarge); }
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| DecodeError::BadText)
@@ -1113,6 +1122,7 @@ impl<'a> Reader<'a> {
             tag::CALL_STR_ADD => WinCall::StrAdd { text: self.text_max(MAX_STR_TEXT)? },
             tag::CALL_STR_DELETE => WinCall::StrDelete { handle: self.u32()? },
             tag::CALL_STR_NAME => WinCall::StrName { handle: self.u32()? },
+            tag::CALL_INPUT_METHODS => WinCall::InputMethods { clear: self.text_max(MAX_PACKAGE_ID)? },
             tag::CALL_HOST_NOTIFY => WinCall::HostNotify {
                 summary: self.text_max(MAX_NOTIFICATION_TEXT)?,
                 body: self.text_max(MAX_NOTIFICATION_TEXT)?,
@@ -1271,6 +1281,7 @@ mod tag {
     pub const CALL_CLIPBOARD_GET_METAFILE: u8 = 50;
     pub const CALL_CLIPBOARD_SERIALS: u8 = 51;
     pub const CALL_CLIPBOARD_EMPTY: u8 = 52;
+    pub const CALL_INPUT_METHODS: u8 = 53;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1710,6 +1721,7 @@ mod tests {
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
             ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None,
                 actions: vec![("ok".into(), "OK".into()), ("later".into(), "Later".into())], hwnd: 0x8000_0001, user: 7 } },
+            ClientMsg::Call { id: 34, hwnd: SERVER_ADDRESS, call: WinCall::InputMethods { clear: "org.example.engine".into() } },
             ClientMsg::Call { id: 33, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
                 image: Some(NoteImage { width: 2, height: 3, rgba: (0..24).collect() }), actions: Vec::new(), hwnd: 0, user: 0 } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
