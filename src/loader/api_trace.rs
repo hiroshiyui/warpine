@@ -594,6 +594,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             50 => "WrpQueryMem",
             51 => "WrpQueryHostLocale",
             52 => "WrpSetTaskbarButtonRect",
+            53 => "WrpSetWindowInputType",
             _ => "?",
         },
 

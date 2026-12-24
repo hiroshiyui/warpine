@@ -352,6 +352,28 @@ APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness
  * rectangle or a coordinate below 0 or past 32767, ERROR_NOT_ENOUGH_MEMORY
  * past 128 buttons. */
 APIRET APIENTRY WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl);
+/* What window hwnd of this process takes of the user's input method
+ * (ADR-0215), whether or not it makes input method calls (<os2im.h>):
+ * WRP_INPUT_DEFAULT  as Warpine sees it: text for an entry field or MLE
+ *                    that can be written in and a window that shows a text
+ *                    cursor, nothing for any other
+ * WRP_INPUT_NONE     nothing: every key comes as it is
+ * WRP_INPUT_TEXT     text; without a text cursor it is composed on the
+ *                    window's bottom line
+ * WRP_INPUT_PASSWORD a password, which reaches no input method, the host's
+ *                    being told
+ * WRP_INPUT_DIGITS   digits only, which no input method is asked about
+ * WRP_INPUT_KEYS     single keys: the input method is off until the user
+ *                    switches it on for this window
+ * An ES_UNREADABLE entry field stays a password field.
+ * ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER. */
+#define WRP_INPUT_DEFAULT  0
+#define WRP_INPUT_NONE     1
+#define WRP_INPUT_TEXT     2
+#define WRP_INPUT_PASSWORD 3
+#define WRP_INPUT_DIGITS   4
+#define WRP_INPUT_KEYS     5
+APIRET APIENTRY WrpSetWindowInputType(HWND hwnd, ULONG ulType);
 /* Icon resource idIcon of module pszModule (a module name, searched for as
  * DosLoadModule searches, or a path, inside a .WAP too) as a new pointer,
  * read from the module's file without loading it; idIcon 0: its first icon

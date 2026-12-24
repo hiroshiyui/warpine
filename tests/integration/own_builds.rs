@@ -6526,6 +6526,25 @@ fn gui_im_test_without_an_input_method() {
     }
 }
 
+/// What a window says it takes (WrpSetWindowInputType) without any input
+/// method call: nothing, for one that shows a text cursor; text, for one
+/// that shows none; single keys, which the user switches the engine on for.
+#[test]
+fn gui_im_test_windows_say_what_they_take() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(programs) = im_test(dir.path()) else { return };
+    let engine = dir.path().join("we_test_engine.exe");
+    let script = "1500 click 240 208\n1900 text ka\n2200 click 240 328\n2600 text ka\n2900 key space\n3400 dump DUMPS/type.ppm\n3500 key enter\n\
+        3800 click 240 448\n4100 text ka\n4400 key ctrl+space\n4700 text ka\n5000 key space\n5300 key enter\n5700 key alt+f4\n30000 quit\n";
+    for program in &programs {
+        let (out, home) = run_im_test(program, script, &["/TYPE"], &[("WARPINE_INPUT_ENGINE", engine.to_str().unwrap())]);
+        assert!(out.contains("im_test: done 3/3"), "{out}");
+        assert_eq!(["placed", "own", "none", "told"].map(|w| told(&out, w)), ["ka", "か", "kaか", ""], "{out}");
+        let (w, h, rgb) = parse_ppm(&std::fs::read(home.path().join("type.ppm")).unwrap());
+        assert_matches_golden("im_test_type", w, h, &rgb, true);
+    }
+}
+
 /// Switched off stays off on the desktop server after one that died
 /// (ADR-0224; review of round fifty-six: the keys went to the engine again).
 #[test]

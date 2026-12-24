@@ -1041,6 +1041,9 @@ static REGISTRY: &[ApiEntry] = &[
     // Where the Shell's Task Bar shows a frame's button (ADR-0216).
     ApiEntry { ordinal: WARPINE_BASE + 52, module: "WARPINE", name: "WrpSetTaskbarButtonRect", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_taskbar_button_rect(a[0], a[1])) },
+    // What a window takes of an input method (ADR-0215 stage 4).
+    ApiEntry { ordinal: WARPINE_BASE + 53, module: "WARPINE", name: "WrpSetWindowInputType", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_window_input_type(a[0], a[1])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

@@ -11003,6 +11003,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpSetWindowInputType(hwnd: HWND, ulType: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpLoadModuleIcon(pszModule: PCSZ, idIcon: ULONG) -> HPOINTER;
 }
 
@@ -14735,6 +14739,12 @@ pub const WRP_EDGE_TOP: ULONG = 0;
 pub const WRP_EDGE_BOTTOM: ULONG = 1;
 pub const WRP_EDGE_LEFT: ULONG = 2;
 pub const WRP_EDGE_RIGHT: ULONG = 3;
+pub const WRP_INPUT_DEFAULT: ULONG = 0;
+pub const WRP_INPUT_NONE: ULONG = 1;
+pub const WRP_INPUT_TEXT: ULONG = 2;
+pub const WRP_INPUT_PASSWORD: ULONG = 3;
+pub const WRP_INPUT_DIGITS: ULONG = 4;
+pub const WRP_INPUT_KEYS: ULONG = 5;
 pub const WM_WRPSWITCHCHANGED: ULONG = 0xfb2;
 pub const WM_WRPWINDOWLIST: ULONG = 0xfb6;
 pub const MLM_WRPSETUNDOLEVELS: ULONG = 0xfb2;

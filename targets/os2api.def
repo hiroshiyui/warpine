@@ -968,6 +968,7 @@ WARPINE.49    WrpSetMem                 # NOTE: Warpine extension: DosSetMem wit
 WARPINE.50    WrpQueryMem               # NOTE: Warpine extension: DosQueryMem with 64-bit sizes (ADR-0210 addendum 2026-12-20)
 WARPINE.51    WrpQueryHostLocale        # NOTE: Warpine extension: whether the host's settings give the country and code page (ADR-0225)
 WARPINE.52    WrpSetTaskbarButtonRect   # NOTE: Warpine extension: where the Workplace Shell's Task Bar shows a frame's button (ADR-0216)
+WARPINE.53    WrpSetWindowInputType     # NOTE: Warpine extension: what a window takes of an input method (ADR-0215)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

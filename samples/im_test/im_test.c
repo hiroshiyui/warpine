@@ -15,6 +15,10 @@
  * (ImRequestIME), and of a word with three candidates the second is taken.
  * F2 there switches the input method of its instance (ImSetIMMode).
  *
+ * With the argument /TYPE none of these calls is made: the program only says
+ * what each window takes (WrpSetWindowInputType): `placed` nothing, `own`
+ * text, `none` single keys, for which the user switches the engine on.
+ *
  * When it closes it writes what each window got ("im_test: own [...]") and
  * what `own` was told, in order ("im_test: told [...]").
  *
@@ -210,6 +214,15 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
+/* What each window takes, without any input method call. */
+static void types(HWND frame)
+{
+    check(!WrpSetWindowInputType(win[PLACED], WRP_INPUT_NONE) && !WrpSetWindowInputType(win[OWN], WRP_INPUT_TEXT)
+          && !WrpSetWindowInputType(win[NONE], WRP_INPUT_KEYS), "WrpSetWindowInputType");
+    check(!WrpSetWindowInputType(frame, WRP_INPUT_PASSWORD) && !WrpSetWindowInputType(frame, WRP_INPUT_DEFAULT), "and back");
+    check(WrpSetWindowInputType(win[OWN], 77) == ERROR_INVALID_PARAMETER && WrpSetWindowInputType(0x7FFFFFF0, WRP_INPUT_TEXT) == ERROR_INVALID_HANDLE, "its errors");
+}
+
 /* The calls by themselves, `there` an input method to use. */
 static void calls(HMQ hmq, HWND frame, HWND client, int there)
 {
@@ -294,7 +307,7 @@ static void calls(HMQ hmq, HWND frame, HWND client, int there)
 int main(int argc, char *argv[])
 {
     static const char *const names[WINDOWS] = { "", "placed", "own", "none" };
-    int there = argc < 2 || strcmp(argv[1], "/NONE"), i;
+    int there = argc < 2 || strcmp(argv[1], "/NONE"), only_types = argc > 1 && !strcmp(argv[1], "/TYPE"), i;
     HMQ hmq;
     QMSG qmsg;
     HIMI himi, prev;
@@ -314,20 +327,23 @@ int main(int argc, char *argv[])
     WinSetWindowPos(frame, HWND_TOP, 40, 260, 400, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE);
     for (i = PLACED; i < WINDOWS; i++)
         win[i] = WinCreateWindow(client, (PCSZ)"ImText", (PCSZ)"", WS_VISIBLE, 20, 370 - 120 * i + (i == NONE ? 20 : 0), 360, i == NONE ? 60 : 100, client, HWND_TOP, i, NULL, NULL);
-    calls(hmq, frame, client, there);
-
-    /* Each window an instance of its own. */
-    ImCreateInstance(&himi);
-    ImSetConversionWindowPos(himi, &where);
-    ImSetCandidateWindowPos(himi, &beside);
-    ImQueryConversionFont(himi, &font);
-    strcpy(font.szFacename, "IBM Plex Mono");
-    font.lMaxBaselineExt = 24;
-    ImSetConversionFont(himi, &font);
-    ImAssociateInstance(win[PLACED], himi, &prev);
-    ImCreateInstance(&own_himi);
-    ImAssociateInstance(win[OWN], own_himi, &prev);
-    check(!ImAssociateInstance(win[NONE], NULLHANDLE, &prev) && prev && !ImGetInstance(win[NONE], &himi) && !himi, "a window without an input method");
+    if (only_types) {
+        types(frame);
+    } else {
+        calls(hmq, frame, client, there);
+        /* Each window an instance of its own. */
+        ImCreateInstance(&himi);
+        ImSetConversionWindowPos(himi, &where);
+        ImSetCandidateWindowPos(himi, &beside);
+        ImQueryConversionFont(himi, &font);
+        strcpy(font.szFacename, "IBM Plex Mono");
+        font.lMaxBaselineExt = 24;
+        ImSetConversionFont(himi, &font);
+        ImAssociateInstance(win[PLACED], himi, &prev);
+        ImCreateInstance(&own_himi);
+        ImAssociateInstance(win[OWN], own_himi, &prev);
+        check(!ImAssociateInstance(win[NONE], NULLHANDLE, &prev) && prev && !ImGetInstance(win[NONE], &himi) && !himi, "a window without an input method");
+    }
     printf("im_test: done %d/%d\n", good, good + bad);
 
     while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);

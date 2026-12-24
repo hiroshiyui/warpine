@@ -232,6 +232,9 @@ pub struct OS2Window {
     /// Height of a list box item in pels (`WM_MEASUREITEM` /
     /// `LM_SETITEMHEIGHT`); 0 = the system font's line height.
     pub item_height: i32,
+    /// What the program says it takes of an input method
+    /// (`WrpSetWindowInputType`), `Some(None)`: no text.
+    pub input_type: Option<Option<crate::desktop::proto::InputType>>,
     /// List box item handles (`LM_SETITEMHANDLE`), parallel to
     /// `listbox_items` (missing entries are 0): the program's own values,
     /// a WE program's pointer-sized (ADR-0214).
@@ -1367,6 +1370,7 @@ impl WindowManager {
             hilite: false,
             update: crate::gui::region::Region::empty(),
             item_height: 0,
+            input_type: None,
             item_handles: Vec::new(),
             text_limit: 0,
             mle: Default::default(),
@@ -2307,12 +2311,12 @@ impl WindowManager {
     }
 
     /// What the focused control takes, for the host's input method: a
-    /// password for an `ES_UNREADABLE` entry field, text otherwise (ADR-0197
-    /// addendum 2026-12-16).
+    /// password for an `ES_UNREADABLE` entry field and a window the program
+    /// says takes one, text otherwise (ADR-0197 addendum 2026-12-16).
     pub fn text_input_kind(&self) -> crate::desktop::proto::TextKind {
-        use crate::desktop::proto::TextKind;
+        use crate::desktop::proto::{InputType, TextKind};
         match self.windows.get(&self.focus_hwnd) {
-            Some(w) if super::pm_controls::unreadable(w) => TextKind::Password,
+            Some(w) if super::pm_controls::unreadable(w) || w.input_type == Some(Some(InputType::Password)) => TextKind::Password,
             _ => TextKind::Text,
         }
     }
@@ -2320,7 +2324,8 @@ impl WindowManager {
     /// What the focused window takes, for Warpine's own input methods
     /// (ADR-0215): text for an entry field or MLE that can be written in and
     /// for a window that shows a text cursor, digits for a numeric spin
-    /// button's field, `None` for any other, which reads raw keys.
+    /// button's field, `None` for any other, which reads raw keys; or what
+    /// the program says (`WrpSetWindowInputType`), a password field but.
     pub fn input_type(&self) -> Option<crate::desktop::proto::InputType> {
         use super::constants::{ES_READONLY, MLS_READONLY, SPBS_NUMERICONLY};
         use super::pm_controls::{CLASS_ENTRYFIELD, CLASS_MLE};
@@ -2332,6 +2337,7 @@ impl WindowManager {
         let numeric = |hwnd| self.spin_of(hwnd).and_then(|s| self.windows.get(&s)).is_some_and(|s| s.style & SPBS_NUMERICONLY != 0);
         match w.class_name.as_str() {
             _ if super::pm_controls::unreadable(w) => Some(InputType::Password),
+            _ if let Some(said) = w.input_type => said,
             CLASS_ENTRYFIELD if w.style & ES_READONLY != 0 => None,
             CLASS_ENTRYFIELD => Some(if numeric(self.focus_hwnd) { InputType::Digits } else { InputType::Text }),
             CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(InputType::Text),
@@ -2353,7 +2359,7 @@ impl WindowManager {
     /// MLE, or the focused window's text cursor (`WinCreateCursor`), on a
     /// desktop `desktop_h` pixels tall: `((left, top, width, height), caret
     /// offset from left)` in screen coordinates (origin top-left), or `None`
-    /// when the focused window shows neither.
+    /// when the focused window shows neither and does not say it takes text.
     pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
         let caret = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd && self.windows.contains_key(&c.hwnd));
         // Where the program wants it (`ImSetConversionWindowPos`).
@@ -2362,7 +2368,15 @@ impl WindowManager {
         if let Some((left, bottom, w, h)) = self.im_area(line, caret.is_some() || self.text_cursor().is_some()) {
             return Some(((left, desktop_h.saturating_sub(bottom).saturating_sub(h), w, h), 0));
         }
-        let Some(caret) = caret else { return self.cursor_input_area(desktop_h) };
+        let Some(caret) = caret else {
+            return self.cursor_input_area(desktop_h).or_else(|| {
+                // One that says it takes text and shows no cursor: its
+                // bottom line.
+                let w = self.windows.get(&self.focus_hwnd).filter(|w| w.input_type.flatten().is_some())?;
+                let (left, bottom) = self.window_origin(w.handle)?;
+                Some(((left, desktop_h.saturating_sub(bottom).saturating_sub(line), w.cx.max(1), line), 0))
+            });
+        };
         let frame = self.windows.get(&caret.frame)?;
         let border = super::constants::frame_border_width(frame.frame_flags);
         let (lx, ly, lw, lh) = caret.line;

@@ -26,7 +26,7 @@ use super::mutex_ext::MutexExt;
 use super::pm_input::{InputEvent, QueuedInput};
 use super::pm_remote::SentMessage;
 use super::pm_types::WindowManager;
-use crate::desktop::proto::{Candidates, ClientMsg, InputWant, PART_CONVERTED, PART_SELECTED};
+use crate::desktop::proto::{Candidates, ClientMsg, InputType, InputWant, PART_CONVERTED, PART_SELECTED};
 use crate::gui::preedit::Composition;
 
 pub const WM_IMECONTROL: u32 = 0x00C5;
@@ -138,6 +138,14 @@ const WARPINE_IME: u32 = 1;
 const IME_NAME: &str = "WARPINE";
 const IME_DESCRIPTION: &str = "Warpine input method";
 const IMENAMESIZE: usize = 32;
+
+/// `WrpSetWindowInputType`.
+const WRP_INPUT_DEFAULT: u32 = 0;
+const WRP_INPUT_NONE: u32 = 1;
+const WRP_INPUT_TEXT: u32 = 2;
+const WRP_INPUT_PASSWORD: u32 = 3;
+const WRP_INPUT_DIGITS: u32 = 4;
+const WRP_INPUT_KEYS: u32 = 5;
 
 /// `CONVERSIONPOS` and `CANDIDATEPOS` as words.
 const CONVERSIONPOS_WORDS: usize = 7;
@@ -712,6 +720,23 @@ impl super::Loader {
         if room != 0 && room as usize >= data.len() { self.im_put(buf, data)?; }
         self.im_put(len, &(data.len() as u32).to_le_bytes())?;
         if room != 0 && (room as usize) < data.len() { Err(ERROR_BUFFER_OVERFLOW) } else { Ok(()) }
+    }
+
+    /// `WrpSetWindowInputType(hwnd, type)` (WARPINE.53): what a window takes.
+    pub(super) fn wrp_set_window_input_type(&self, hwnd: u32, kind: u32) -> u32 {
+        let said = match kind {
+            WRP_INPUT_DEFAULT => None,
+            WRP_INPUT_NONE => Some(None),
+            WRP_INPUT_TEXT => Some(Some(InputType::Text)),
+            WRP_INPUT_PASSWORD => Some(Some(InputType::Password)),
+            WRP_INPUT_DIGITS => Some(Some(InputType::Digits)),
+            WRP_INPUT_KEYS => Some(Some(InputType::Raw)),
+            _ => return ERROR_INVALID_PARAMETER,
+        };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(w) = wm.get_window_mut(hwnd) else { return ERROR_INVALID_HANDLE };
+        if std::mem::replace(&mut w.input_type, said) != said { wm.im_look(); }
+        NO_ERROR
     }
 
     /// An input method call, but those of windows (`im_window_call`).
@@ -1368,6 +1393,38 @@ mod tests {
         assert_eq!(candidate_place([0, CPS_EXCLUDE, 0, 0, 1, 2, 11, 22], (100, 200)), Some((101, 202, 10, 20)));
         assert_eq!(candidate_place([0, CPS_CANDIDATEPOS, 3, 4, 0, 0, 0, 0], (100, 200)), Some((103, 204, 1, 0)));
         assert_eq!(set(143, &[0, 1]), ERROR_NOT_SUPPORTED);
+    }
+
+    /// What a window says it takes counts whether or not its program makes
+    /// input method calls; one shown as a password stays one.
+    #[test]
+    fn a_window_says_what_it_takes() {
+        use crate::desktop::proto::TextKind;
+        use crate::loader::constants::ES_UNREADABLE;
+        let (l, _, [frame, client, _]) = program();
+        l.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().cx = 300;
+        let takes = |kind| {
+            assert_eq!(l.wrp_set_window_input_type(client, kind), NO_ERROR);
+            let wm = l.shared.window_mgr.lock_or_recover();
+            (wm.input_type(), wm.text_input_kind(), wm.text_input_area(768).is_some())
+        };
+        assert_eq!(takes(WRP_INPUT_DEFAULT), (None, TextKind::Text, false));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().im32.take_wants(), [], "as it was");
+        assert_eq!(takes(WRP_INPUT_TEXT), (Some(InputType::Text), TextKind::Text, true));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().im32.take_wants(), [Want::Plain(InputWant::Look)]);
+        assert_eq!(takes(WRP_INPUT_PASSWORD), (Some(InputType::Password), TextKind::Password, true));
+        assert_eq!(takes(WRP_INPUT_DIGITS).0, Some(InputType::Digits));
+        assert_eq!(takes(WRP_INPUT_KEYS).0, Some(InputType::Raw));
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let entry = wm.get_window_mut(client).unwrap();
+            entry.class_name = "WC_ENTRYFIELD".into();
+        }
+        assert_eq!(takes(WRP_INPUT_NONE).0, None, "a field that is to get plain keys");
+        l.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().style |= ES_UNREADABLE;
+        assert_eq!(takes(WRP_INPUT_TEXT).0, Some(InputType::Password));
+        assert_eq!(l.wrp_set_window_input_type(client, 6), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_window_input_type(frame + 0x5000, WRP_INPUT_TEXT), ERROR_INVALID_HANDLE);
     }
 
     /// The window behind ImQueryDefaultIMWindow stands for the one with the
