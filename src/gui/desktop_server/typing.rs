@@ -8,10 +8,12 @@
 //! its focused window takes, which it says once it is done with all input
 //! before this key; only for a text field is the engine asked about the key.
 //! Meanwhile everything behind it waits, so input keeps its order. What
-//! comes of it goes to the head of the queue. Neither question can hold the
-//! keyboard: past its limit the key goes to the program as typed.
+//! comes of it goes to the head of the queue. The questions cannot hold the
+//! keyboard: past a question's limit its key goes to the program as typed,
+//! and once keys have waited [`WAIT_LIMIT`] without a pause, so do all that
+//! are queued by then.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use sdl3::keyboard::Scancode;
@@ -25,8 +27,11 @@ pub const FIELD_LIMIT: Duration = Duration::from_secs(1);
 /// How long the service has to answer. It passes a key on itself after a
 /// second, so this is for a service that hangs.
 pub const ANSWER_LIMIT: Duration = Duration::from_millis(1500);
-/// The most keys held down at once that the engine took.
-const MAX_TAKEN: usize = 64;
+/// How long input may wait in all behind one question after another: an
+/// engine or a program slow with each key adds up to no more.
+pub const WAIT_LIMIT: Duration = ANSWER_LIMIT;
+/// The most keys held down at once that are told apart.
+const MAX_HELD: usize = 64;
 /// How many keys' times are kept.
 const MAX_TIMES: usize = 256;
 
@@ -95,11 +100,17 @@ pub struct Typing {
     field: Option<(u32, u32)>,
     /// The program that shows a composition.
     shown: Option<u32>,
-    /// The keys held down that the engine took: their releases are not the
+    /// The keys held down whose press the program got, and those of which
+    /// the engine took every press so far: their releases are not the
     /// program's either.
+    passed: HashSet<i32>,
     taken: HashSet<i32>,
-    /// Programs that left a question unanswered.
-    late: HashSet<u32>,
+    /// Programs that left a question unanswered, and its number.
+    late: HashMap<u32, u32>,
+    /// Since when input has waited without a pause.
+    waiting: Option<Instant>,
+    /// It waited too long: what is queued goes as typed.
+    hurried: bool,
     asks: Vec<Ask>,
     /// How long the last keys took until the engine's answer.
     took: VecDeque<Duration>,
@@ -123,7 +134,16 @@ impl Typing {
     }
 
     /// When the question under way is given up.
-    pub fn deadline(&self) -> Option<Instant> { self.asked.as_ref().map(|a| a.since + a.limit()) }
+    pub fn deadline(&self) -> Option<Instant> {
+        let a = self.asked.as_ref()?;
+        let at = a.since + a.limit();
+        Some(self.waiting.map_or(at, |w| at.min(w + WAIT_LIMIT)))
+    }
+
+    /// No input is queued.
+    pub fn idle(&mut self) {
+        if self.asked.is_none() { (self.waiting, self.hurried) = (None, false); }
+    }
 
     /// The input at the head of `queue`, which `target` gets.
     pub fn head(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, now: Instant) -> Head {
@@ -136,15 +156,18 @@ impl Typing {
             return Head::Gone;
         }
         match queue.front() {
-            Some(Input::Key { down: false, scancode, .. }) if self.taken.remove(scancode) => {
+            Some(Input::Key { down: false, scancode, .. }) => {
+                let taken = self.taken.remove(scancode);
+                if self.passed.remove(scancode) || !taken { return Head::Goes; }
                 queue.pop_front();
                 Head::Gone
             }
             Some(key @ Input::Key { down: true, scancode, .. }) => {
-                let Some(slot) = target.filter(|s| self.engine && !self.silent && asked_about(key) && !self.late.contains(s)) else {
-                    self.taken.remove(scancode);
+                let Some(slot) = target.filter(|s| self.engine && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
+                    hold(&mut self.passed, *scancode);
                     return Head::Goes;
                 };
+                self.waiting.get_or_insert(now);
                 let id = self.number();
                 self.asks.push(Ask::Field { slot, id });
                 let Some(key) = queue.pop_front() else { return Head::Waits };
@@ -171,13 +194,15 @@ impl Typing {
 
     /// Program `slot` says what its focused window takes.
     pub fn field(&mut self, slot: u32, said: FieldAnswer, queue: &mut VecDeque<Input>, now: Instant) {
-        self.late.remove(&slot);
+        if self.late.get(&slot) == Some(&said.id) { self.late.remove(&slot); }
         let Some(mut asked) = self.asked.take_if(|a| a.slot == slot && a.stage == Stage::Field(said.id)) else { return };
         // Given up there, by a click or a move of the focus and back.
         if self.shown == Some(slot) && !said.composing {
             self.shown = None;
             self.leave_field();
         }
+        // One forgotten here that is there still is to go.
+        if self.shown.is_none() && said.composing { self.shown = Some(slot); }
         let key = match said.kind {
             Some(TextKind::Text) => question(&asked.key, asked.text.as_deref()),
             // The service is told a password's window as none, and no key.
@@ -216,10 +241,10 @@ impl Typing {
             self.shown = None;
         }
         if answer.taken {
-            if let Input::Key { scancode, .. } = asked.key && self.taken.len() < MAX_TAKEN { self.taken.insert(scancode); }
+            if let Input::Key { scancode, .. } = asked.key { hold(&mut self.taken, scancode); }
         } else {
             if asked.text.is_some() { self.shown = None; }
-            out.extend(as_typed(asked));
+            out.extend(self.as_typed(asked));
         }
         if !answer.composition.text.is_empty() {
             out.push((compose(answer.composition), Some(slot)));
@@ -249,9 +274,12 @@ impl Typing {
 
     /// Give up a question past its limit; the key goes as typed.
     pub fn tick(&mut self, queue: &mut VecDeque<Input>, now: Instant) {
-        let Some(asked) = self.asked.take_if(|a| now.saturating_duration_since(a.since) >= a.limit()) else { return };
+        if self.deadline().is_none_or(|at| now < at) { return; }
+        let Some(asked) = self.asked.take() else { return };
+        self.hurried = self.waiting.is_some_and(|w| now >= w + WAIT_LIMIT);
         match asked.stage {
-            Stage::Field(_) => { self.late.insert(asked.slot); }
+            Stage::Field(id) => { self.late.insert(asked.slot, id); }
+            // One that is only slow answers yet, and is asked again then.
             Stage::Engine(_) => self.silent = true,
         }
         self.leave_field();
@@ -271,6 +299,12 @@ impl Typing {
         self.last
     }
 
+    /// The inputs of a key as it was typed.
+    fn as_typed(&mut self, asked: Asked) -> impl Iterator<Item = (Input, Option<u32>)> + use<> {
+        if let Input::Key { scancode, .. } = asked.key { hold(&mut self.passed, scancode); }
+        std::iter::once((asked.key, None)).chain(asked.text.map(|t| (Input::Text(t), None)))
+    }
+
     /// Tell the engine that no text field has the focus, if it knows one.
     fn leave_field(&mut self) {
         if self.field.take().is_none() { return; }
@@ -281,10 +315,9 @@ impl Typing {
     /// The key goes on as typed; before it, with `clear`, the end of the
     /// composition.
     fn pass(&mut self, asked: Asked, clear: bool, queue: &mut VecDeque<Input>) {
-        if let Input::Key { scancode, .. } = asked.key { self.taken.remove(&scancode); }
         let mut out = Vec::new();
         if clear && let Some(slot) = self.shown.take() { out.push((nothing(), Some(slot))); }
-        out.extend(as_typed(asked));
+        out.extend(self.as_typed(asked));
         self.put(out, queue);
     }
 
@@ -310,9 +343,8 @@ impl Asked {
     }
 }
 
-/// The inputs of a key as it was typed.
-fn as_typed(asked: Asked) -> impl Iterator<Item = (Input, Option<u32>)> {
-    std::iter::once((asked.key, None)).chain(asked.text.map(|t| (Input::Text(t), None)))
+fn hold(keys: &mut HashSet<i32>, scancode: i32) {
+    if keys.len() < MAX_HELD { keys.insert(scancode); }
 }
 
 fn nothing() -> Input { Input::Compose { text: String::new(), start: 0, length: 0 } }
@@ -366,6 +398,8 @@ mod tests {
         got: Vec<Input>,
         target: Option<u32>,
         now: Instant,
+        /// The program shows a composition.
+        composing: bool,
     }
 
     fn press(c: char) -> [Input; 3] {
@@ -376,6 +410,7 @@ mod tests {
     fn named(scancode: Scancode, keycode: sdl3::keyboard::Keycode) -> [Input; 2] {
         [true, false].map(|down| Input::Key { down, scancode: scancode as i32, keycode: keycode as u32, mods: 0, repeat: false })
     }
+    /// `composing` only while the program shows something (`Desk::field`).
     fn takes(kind: Option<TextKind>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, kind, composing: true } }
     fn composes(text: &str) -> Answer {
         Answer { taken: true, composition: Composition { text: text.into(), cursor: text.chars().count() as u16, segments: Vec::new() }, ..Default::default() }
@@ -384,15 +419,22 @@ mod tests {
 
     impl Desk {
         fn new() -> Desk {
-            let mut d = Desk { t: Typing::default(), q: VecDeque::new(), got: Vec::new(), target: Some(PROGRAM), now: Instant::now() };
+            let mut d = Desk { t: Typing::default(), q: VecDeque::new(), got: Vec::new(), target: Some(PROGRAM), now: Instant::now(), composing: false };
             d.t.set_engine(true, &mut d.q);
             d
         }
         fn run(&mut self) {
             loop {
-                if self.q.is_empty() { return; }
+                if self.q.is_empty() {
+                    self.t.idle();
+                    return;
+                }
                 match self.t.head(&mut self.q, self.target, self.now) {
-                    Head::Goes => { self.got.extend(self.q.pop_front()); self.t.went(); }
+                    Head::Goes => {
+                        if let Some(Input::Compose { text, .. }) = self.q.front() { self.composing = !text.is_empty(); }
+                        self.got.extend(self.q.pop_front());
+                        self.t.went();
+                    }
                     Head::Waits => return,
                     Head::Gone => {}
                 }
@@ -405,7 +447,8 @@ mod tests {
                 [.., Ask::Field { slot: PROGRAM, id }] => *id,
                 other => panic!("the program is not asked: {other:?}"),
             };
-            self.t.field(PROGRAM, FieldAnswer { id, ..said }, &mut self.q, self.now);
+            let composing = said.composing && self.composing;
+            self.t.field(PROGRAM, FieldAnswer { id, composing, ..said }, &mut self.q, self.now);
             self.run();
             self.service()
         }
@@ -515,10 +558,62 @@ mod tests {
         assert_eq!(d.took(), [press('k'), press('l')].concat(), "the second key waits no second time");
         // Its answer, late, makes it a program like the others.
         let id = d.t.last;
-        d.t.field(PROGRAM, FieldAnswer { id, ..takes(None) }, &mut d.q, d.now);
         d.t.asks();
+        // An answer to nothing does not.
+        d.t.field(PROGRAM, FieldAnswer { id: id + 1, ..takes(None) }, &mut d.q, d.now);
+        d.type_in(press('m'));
+        assert!(!d.t.waits());
+        d.t.field(PROGRAM, FieldAnswer { id, ..takes(None) }, &mut d.q, d.now);
         d.type_in(press('m'));
         assert!(d.t.waits());
+    }
+
+    /// Slow each time, but within each limit: what was typed at once is not
+    /// held longer than one key may be.
+    #[test]
+    fn slow_answers_do_not_add_up() {
+        let mut d = Desk::new();
+        d.type_in("abcdefgh".chars().flat_map(press));
+        let began = d.now;
+        while !d.q.is_empty() || d.t.waits() {
+            d.field(takes(Some(TextKind::Text)));
+            d.now += Duration::from_millis(900);
+            d.t.tick(&mut d.q, d.now);
+            d.run();
+            if d.t.waits() { d.answer(Answer::default()); }
+        }
+        assert!(d.now - began <= WAIT_LIMIT + Duration::from_millis(900), "{:?}", d.now - began);
+        assert_eq!(d.took(), "abcdefgh".chars().flat_map(press).collect::<Vec<_>>());
+    }
+
+    /// A key held down whose repeats the engine takes in part: the program
+    /// gets a release if it got a press.
+    #[test]
+    fn a_release_comes_if_a_press_did() {
+        let [down, _, up] = press('b');
+        let answers = [Answer { taken: true, ..Default::default() }, Answer::default()];
+        for order in [[0, 1], [1, 0]] {
+            let mut d = Desk::new();
+            for i in order {
+                d.type_in([down.clone()]);
+                d.field(takes(Some(TextKind::Text)));
+                d.answer(answers[i].clone());
+            }
+            d.type_in([up.clone()]);
+            assert_eq!(d.took(), [down.clone(), up.clone()], "{order:?}");
+        }
+    }
+
+    /// A menu hid the composition, and the desktop counted it as over.
+    #[test]
+    fn a_composition_the_program_still_has_is_ended() {
+        let mut d = Desk::new();
+        d.compose('k', "k");
+        d.took();
+        d.t.shown = None;
+        d.type_in(press('x'));
+        d.field(takes(None));
+        assert_eq!(d.took(), [&[shows("")][..], &press('x')].concat());
     }
 
     #[test]

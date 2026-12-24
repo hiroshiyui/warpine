@@ -21,6 +21,7 @@
  * Desktop coordinates (top-left origin) of the middles, the frame at (40,
  * 100) 400 x 400 with a title bar: x 140; entry field 316, password 356,
  * read-only 396, MLE 463, own window 548, list box 623 (its first item 597).
+ * Started with an argument, the frame is at x 500 instead: x 600.
  */
 #define INCL_WIN
 #define INCL_GPI
@@ -135,19 +136,21 @@ static HWND control( PSZ class, PSZ text, ULONG style, SHORT y, SHORT cy, USHORT
     return WinCreateWindow( client, class, text, WS_VISIBLE | style, 20, y, 200, cy, client, HWND_TOP, id, NULL, NULL );
 }
 
-int main( void )
+int main( int argc, char *argv[] )
 {
     HMQ   hmq;
     QMSG  qmsg;
     ULONG flags = FCF_TITLEBAR | FCF_SYSMENU;
 
+    (void)argv;
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
     WinSetCp( hmq, CP_UTF8 );
     WinRegisterClass( hab, "ImeTest", ClientWndProc, CS_SIZEREDRAW, 0 );
     WinRegisterClass( hab, "ImeOwn", OwnWndProc, 0, 0 );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, "ImeTest", "Input methods", 0, NULLHANDLE, 0, &client );
-    WinSetWindowPos( frame, HWND_TOP, 40, 100, 400, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
+    /* With an argument it stands beside one without. */
+    WinSetWindowPos( frame, HWND_TOP, argc > 1 ? 500 : 40, 100, 400, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
     entry = control( WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL, 340, 24, ID_ENTRY );
     password = control( WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | ES_UNREADABLE, 300, 24, ID_PASSWORD );
     readonly = control( WC_ENTRYFIELD, "fixed", ES_MARGIN | ES_AUTOSCROLL | ES_READONLY, 260, 24, ID_READONLY );

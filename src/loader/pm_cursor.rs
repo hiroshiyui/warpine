@@ -322,6 +322,8 @@ mod tests {
         };
         assert_eq!(takes(), (None, None));
         create(&l, client, (10, 20, 2, 16), CURSOR_SOLID, 0);
+        assert_eq!(takes(), (None, None), "hidden as created");
+        call(&l, 0, ORD_WIN_SHOW_CURSOR, &[client, 1]);
         let (kind, area) = takes();
         let ((x, y, w, h), at) = area.unwrap();
         let (left, bottom) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
@@ -329,7 +331,12 @@ mod tests {
         assert!(w > 0);
         // An underline cursor: a line of text above it.
         create(&l, client, (10, 20, 8, 2), CURSOR_SOLID, 0);
+        call(&l, 0, ORD_WIN_SHOW_CURSOR, &[client, 1]);
         assert!(takes().1.unwrap().0.3 >= 10);
+        // A frame marks a selection.
+        create(&l, client, (10, 20, 40, 16), CURSOR_FRAME, 0);
+        call(&l, 0, ORD_WIN_SHOW_CURSOR, &[client, 1]);
+        assert_eq!(takes(), (None, None));
         assert_eq!(call(&l, 0, ORD_WIN_DESTROY_CURSOR, &[client]), 1);
         assert_eq!(takes(), (None, None));
     }

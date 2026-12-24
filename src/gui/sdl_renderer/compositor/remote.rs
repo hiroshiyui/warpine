@@ -154,12 +154,13 @@ impl RemoteDesktop {
             }
         }
         let overlay = self.update_overlay(scene, &mut damage);
+        let overlay_takes_input = scene.overlay.as_ref().is_some_and(|o| o.takes_input);
         // Too much damage: whole pictures instead.
         if damage.len() > MAX_DAMAGE {
             damage = items.iter().map(|it: &Item| (it.pixmap, whole(&it.parts))).take(MAX_DAMAGE).collect();
         }
         items.truncate(MAX_ITEMS);
-        let update = Update { items, damage, overlay, ..session };
+        let update = Update { items, damage, overlay, overlay_takes_input, ..session };
         let unchanged = update.damage.is_empty() && update.raised.is_empty() && update.lowered.is_empty()
             && self.last.as_ref().is_some_and(|l| *l == update);
         if !unchanged {
@@ -546,7 +547,7 @@ mod tests {
         let mut r = RemoteDesktop::new(DesktopLink::handshake(client).unwrap());
         let (pixels, damage, none) = (vec![0u32; 12], Damage::new(800, 600), Default::default());
         for generation in [Some(1), Some(2), None] {
-            let overlay = generation.map(|generation| super::super::Overlay { fade: crate::gui::menu_fade::Fade::OVER,
+            let overlay = generation.map(|generation| super::super::Overlay { takes_input: true, fade: crate::gui::menu_fade::Fade::OVER,
                 rect: Rect::at(0, 0, 4, 3), parts: vec![Rect::at(0, 0, 4, 3)], pixels: &pixels, hires: None, generation, shadow: false });
             let scene = Scene { frames: vec![], closing: vec![], damage: &damage, chrome_changed: &none, full: false, overlay };
             r.compose(&scene, Update::default());

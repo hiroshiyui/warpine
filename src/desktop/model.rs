@@ -92,6 +92,8 @@ pub struct DesktopModel {
     stack: Vec<Stacked>,
     items: HashMap<ClientId, Vec<Item>>,
     overlay: Option<(ClientId, Item)>,
+    /// Whether it takes all input (`Update::overlay_takes_input`).
+    overlay_takes_input: bool,
     /// The desktop's size, once the server set it: an overlay must show on
     /// it to take the session's input.
     screen: Option<(i32, i32)>,
@@ -276,7 +278,7 @@ impl DesktopModel {
         let mut fx = self.report_active(c, u.active, &owns);
         self.settle_desktops();
         self.settle_taskbars();
-        // An overlay takes all input, so it counts only while some of it
+        // A menu's overlay takes all input, so one counts only while some of it
         // shows on the desktop (code review 2026-12-03: an invisible one
         // took every key typed in the session), and, from a confined
         // client, only while it may take the pointer (code review of
@@ -289,6 +291,7 @@ impl DesktopModel {
         // too (round nine C4).
         let entitled = self.may_take_pointer(c) || (self.active.is_none() && self.input_owner == Some(c));
         let overlay = u.overlay.as_ref().filter(|o| shows(o) && entitled);
+        if overlay.is_some() { self.overlay_takes_input = u.overlay_takes_input; }
         self.overlay = match (self.overlay.take(), overlay) {
             // No frame's, whatever it says: one that named a frame of the
             // client was drawn in that frame's effect (review of round
@@ -534,7 +537,7 @@ impl DesktopModel {
     /// clicks too).
     pub fn modal_pointer_target(&self, m: ClientId, x: i32, y: i32) -> Option<ClientId> {
         let mine = |c: Option<ClientId>| c == Some(m);
-        let target = if mine(self.overlay.as_ref().map(|(c, _)| *c)) || mine(self.capture) || mine(self.held_by) {
+        let target = if mine(self.input_overlay()) || mine(self.capture) || mine(self.held_by) {
             Some(m)
         } else {
             self.client_at(x, y)
@@ -662,7 +665,7 @@ impl DesktopModel {
     /// the overlay's client, the capture, the client a held button belongs
     /// to, or the one under the pointer.
     pub fn pointer_target(&self, x: i32, y: i32) -> Option<ClientId> {
-        self.overlay.as_ref().map(|(c, _)| *c)
+        self.input_overlay()
             .or(self.capture)
             .or(self.held_by)
             .or_else(|| self.client_at(x, y))
@@ -670,7 +673,14 @@ impl DesktopModel {
 
     /// Where a key or typed text goes.
     pub fn key_target(&self) -> Option<ClientId> {
-        self.overlay.as_ref().map(|(c, _)| *c).or(self.active.map(|(c, _)| c))
+        self.input_overlay().or(self.active.map(|(c, _)| c))
+    }
+
+    /// The client whose overlay takes all input. What an input method
+    /// composes takes none (review of round fifty-five: a click on another
+    /// program while composing went to the composing one, and was lost).
+    fn input_overlay(&self) -> Option<ClientId> {
+        self.overlay.as_ref().filter(|_| self.overlay_takes_input).map(|(c, _)| *c)
     }
 
     /// Where Ctrl+Esc goes: the key target, else (no frame active, as when
@@ -742,7 +752,7 @@ mod tests {
     }
 
     fn upd_n(active: Activation, raised: &[u32], items: Vec<Item>) -> Update {
-        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![] }
+        Update { active, raised: raised.to_vec(), lowered: vec![], items, damage: vec![], overlay: None, overlay_takes_input: true, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![] }
     }
 
     fn act(frame: u32, seq: u32) -> Activation {
@@ -1067,6 +1077,19 @@ mod tests {
         assert_eq!(order(&m).last(), Some(&0), "drawn last");
         m.update(2, &upd(B1, &[], vec![item(B1, 50)]), owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1));
+    }
+
+    #[test]
+    fn a_composition_shows_on_top_and_takes_no_input() {
+        let mut m = DesktopModel::new();
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        let mut u = upd(B1, &[], vec![item(B1, 50)]);
+        u.overlay = Some(popup(300));
+        u.overlay_takes_input = false;
+        m.update(2, &u, owner(2));
+        m.acknowledged(1, act(A1, 2), owner(1));
+        assert_eq!((m.pointer_target(10, 10), m.key_target()), (Some(1), Some(1)), "the client under the pointer, the active one");
+        assert_eq!(order(&m).last(), Some(&0), "drawn last");
     }
 
     #[test]

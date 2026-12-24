@@ -312,8 +312,10 @@ impl WindowManager {
         };
         let posted = take(self, Rank::Posted);
         // It is done with the input it read before, and with what that
-        // posted to it.
-        if posted.is_none() { self.handling.remove(&hmq); }
+        // posted to it: a message its filter keeps back waits still.
+        if posted.is_none() && !mq_arc.lock_or_recover().messages.iter().any(|m| Rank::of(m.msg) == Rank::Posted) {
+            self.handling.remove(&hmq);
+        }
         posted.or_else(|| {
             // Input waits for its WM_HITTEST answer; so do paint and timers.
             if asking { return None; }
@@ -1556,6 +1558,8 @@ mod tests {
         assert!(wm.get_mq(q1).unwrap().lock_or_recover().post(posted));
         assert_eq!(next(&mut wm, q2), None);
         assert!(!wm.input_done(), "another thread's loop says nothing of this one's");
+        assert!(wm.next_queued(q1, false, |_, m| m.msg == WM_CHAR).is_none());
+        assert!(!wm.input_done(), "nor does a look for keys only");
         assert_eq!(next(&mut wm, q1), Some(WM_USER));
         assert!(!wm.input_done());
         assert_eq!(next(&mut wm, q1), None);

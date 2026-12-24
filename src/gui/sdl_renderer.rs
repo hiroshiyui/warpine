@@ -45,6 +45,7 @@ mod frame_effects;
 pub(crate) mod compositor;
 use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
+use super::desktop_server::FIELD_LIMIT;
 use super::effects::{self, Pose};
 use super::menu_fade::Fade;
 use super::motion::Motion;
@@ -57,6 +58,9 @@ use super::surface::{SharedSurface, Surface};
 /// How often the program is looked at while the desktop server waits to
 /// hear what its focused window takes (ADR-0215).
 const FIELD_POLL: Duration = Duration::from_millis(1);
+/// The same once the server has given the question up: the late answer only
+/// tells it that the program is there again.
+const FIELD_POLL_LATE: Duration = Duration::from_millis(50);
 
 // ── VDR-A: Single-surface desktop renderer ────────────────────────────────
 
@@ -1538,7 +1542,7 @@ pub struct SdlRenderer {
     /// The desktop server asks what the focused window takes (ADR-0215),
     /// and whether the program was done with its input in the last pass:
     /// what it asked of this loop until then, such as a menu, is done now.
-    field_ask: Option<(u32, bool)>,
+    field_ask: Option<(u32, bool, Instant)>,
 }
 
 /// Where an [`SdlRenderer`] shows the desktop.
@@ -1772,7 +1776,7 @@ impl SdlRenderer {
     fn refresh_preedit(&mut self, shared: &SharedState, dh: i32) {
         let (focus, area, style) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.focus_hwnd, wm.text_input_area(dh), wm.text_input_style())
+            (wm.composing_window(), wm.text_input_area(dh), wm.text_input_style())
         };
         // An active VIO window composes at its cursor cell (round six).
         let vio = if self.vio_active(shared) {
@@ -2426,17 +2430,19 @@ impl SdlRenderer {
     /// (ADR-0215), once the program is done with the input before it. Right
     /// after the program's own requests were handled.
     fn answer_field(&mut self, shared: &Arc<SharedState>) {
-        let (Some((id, done)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
+        let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
         // The keys of a menu, a text window or a drag are no text.
-        let (is_done, window, kind) = if self.takes_keys(shared) || shared.drag_channel.active() { (true, 0, None) } else {
+        let raw = self.takes_keys(shared) || shared.drag_channel.active();
+        let (is_done, window, kind, composes) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.input_done(), wm.focus_hwnd, wm.field_kind())
+            if raw { (true, 0, None, wm.composing_window()) } else { (wm.input_done(), wm.focus_hwnd, wm.field_kind(), wm.composing_window()) }
         };
         if !(done && is_done) {
-            self.field_ask = Some((id, is_done));
+            self.field_ask = Some((id, is_done, asked));
             return;
         }
-        let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == window);
+        // One hidden by a menu is there still.
+        let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
         r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, kind, composing }, None);
         self.field_ask = None;
     }
@@ -2498,7 +2504,7 @@ impl SdlRenderer {
                     self.composite_and_present(shared);
                     link.send(&ClientMsg::FlushDone { token }, None);
                 }
-                ServerMsg::FieldAsk { id } => self.field_ask = Some((id, false)),
+                ServerMsg::FieldAsk { id } => self.field_ask = Some((id, false, Instant::now())),
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
@@ -2906,15 +2912,15 @@ impl SdlRenderer {
             (Some(p), _, _) => {
                 let parts = p.parts();
                 let (pixels, hires) = p.pictures(dp);
-                Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true, fade: popup_fade })
+                Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true, fade: popup_fade, takes_input: true })
             }
             // The tracking outline: its strips only, without a shadow.
             (None, Some((r, parts, pixels)), _) => Some(Overlay {
-                rect: *r, parts: parts.clone(), pixels, hires: None, generation: self.overlay_generation, shadow: false, fade: Fade::OVER,
+                rect: *r, parts: parts.clone(), pixels, hires: None, generation: self.overlay_generation, shadow: false, fade: Fade::OVER, takes_input: true,
             }),
             (None, None, Some((r, pixels, hires))) => Some(Overlay {
                 rect: *r, parts: vec![Rect::at(0, 0, r.width(), r.height())], pixels, hires: hires.as_deref(),
-                generation: self.overlay_generation, shadow: false, fade: Fade::OVER,
+                generation: self.overlay_generation, shadow: false, fade: Fade::OVER, takes_input: false,
             }),
             (None, None, None) => None,
         };
@@ -3051,6 +3057,11 @@ impl SdlRenderer {
             Event::KeyDown { keycode: Some(kc), scancode: Some(sc), keymod, .. }
                 if self.takes_keys(shared) => {
                 return self.window_key(shared, kc, sc, keymod);
+            }
+            // A composition ends whatever has the keys: a menu hides one
+            // that is there again when it closes.
+            Event::TextEditing { text, .. } if text.is_empty() => {
+                if self.composition.take().is_some() { self.overlay_changed = true; }
             }
             // An input method composing for the active VIO window (round
             // six): shown at its cursor cell; with a pop-up menu or a
@@ -3710,7 +3721,7 @@ impl PmRenderer for SdlRenderer {
             return false;
         }
         // Asked just now: the first look, for the next pass.
-        if let Some((_, false)) = self.field_ask { self.answer_field(shared); }
+        if let Some((_, false, _)) = self.field_ask { self.answer_field(shared); }
         let scripted_session = self.script.is_some();
         let host_events: Vec<Event> = match &mut self.host {
             Host::Local(l) => l.event_pump.poll_iter().collect(),
@@ -3927,8 +3938,8 @@ impl PmRenderer for SdlRenderer {
             timeout = timeout.min(vio.poll_wait(Instant::now()));
         }
         match self.field_ask {
-            Some((_, true)) => return,
-            Some((_, false)) => timeout = timeout.min(FIELD_POLL),
+            Some((_, true, _)) => return,
+            Some((_, false, at)) => timeout = timeout.min(if at.elapsed() < FIELD_LIMIT { FIELD_POLL } else { FIELD_POLL_LATE }),
             None => {}
         }
         if timeout.is_zero() {

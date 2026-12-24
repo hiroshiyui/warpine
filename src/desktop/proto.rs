@@ -36,7 +36,8 @@
 /// `Item::effect`, the window effects, ADR-0216; 37 `EFFECT_ICON` and
 /// `EFFECT_MAXIMIZED`, a window minimized, restored and maximized, and
 /// `Update::taskbar_buttons`; 38 `FieldAsk` / `Field`, what the focused window
-/// takes once the program is done with the input before, ADR-0215).
+/// takes once the program is done with the input before, and
+/// `Update::overlay_takes_input`, ADR-0215).
 pub const PROTOCOL_VERSION: u32 = 38;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
@@ -245,9 +246,12 @@ pub struct Update {
     pub items: Vec<Item>,
     /// Pixmap areas whose pels changed since the last update.
     pub damage: Vec<(u32, Area)>,
-    /// An open pop-up menu, drawn over everything; while it is open the
-    /// client gets all input.
+    /// An open pop-up menu, or what an input method composes, drawn over
+    /// everything.
     pub overlay: Option<Item>,
+    /// While the overlay shows, the client gets all input: a menu's does, a
+    /// composition's does not.
+    pub overlay_takes_input: bool,
     /// Its desktop frame (`WrpSetDesktopWindow`, ADR-0190; 0: none): kept
     /// below every client's frames.
     pub desktop: u32,
@@ -1196,6 +1200,7 @@ impl ClientMsg {
                     None => w.bool(false),
                     Some(it) => { w.bool(true); w.item(it); }
                 }
+                w.bool(u.overlay_takes_input);
                 w.u32(u.desktop);
                 w.u32(u.taskbar);
                 w.u32(u.taskbar_strip);
@@ -1259,12 +1264,13 @@ impl ClientMsg {
                 let n = r.count(MAX_DAMAGE)?;
                 let damage = (0..n).map(|_| Ok((r.u32()?, r.area()?))).collect::<Result<_, _>>()?;
                 let overlay = if r.bool()? { Some(r.item()?) } else { None };
+                let overlay_takes_input = r.bool()?;
                 let desktop = r.u32()?;
                 let taskbar = r.u32()?;
                 let taskbar_strip = r.u32()?;
                 let n = r.count(MAX_TASKBAR_BUTTONS)?;
                 let taskbar_buttons = (0..n).map(|_| Ok((r.u32()?, r.area()?))).collect::<Result<_, _>>()?;
-                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, desktop, taskbar, taskbar_strip, taskbar_buttons })
+                ClientMsg::Update(Update { active, raised, lowered, items, damage, overlay, overlay_takes_input, desktop, taskbar, taskbar_strip, taskbar_buttons })
             }
             tag::ACK => ClientMsg::Ack { token: r.u64()?, active: r.activation()? },
             tag::CLIPBOARD => ClientMsg::Clipboard(r.text()?),
@@ -1471,7 +1477,7 @@ mod tests {
             ClientMsg::DropPixmap { id: 7 },
             ClientMsg::Update(Update {
                 active: Activation { frame: 0x10_1000, seq: 7 }, raised: vec![0x10_1000], lowered: vec![0x10_1001], items: vec![item.clone()],
-                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), desktop: 0x10_1001, taskbar: 0x10_1000, taskbar_strip: 24,
+                damage: vec![(3, Area::new(1, 2, 3, 4))], overlay: Some(item), overlay_takes_input: true, desktop: 0x10_1001, taskbar: 0x10_1000, taskbar_strip: 24,
                 taskbar_buttons: vec![(0x20_1000, Area::new(200, 2, 180, 24))],
             }),
             ClientMsg::Update(Update::default()),
@@ -1730,7 +1736,7 @@ mod tests {
         let item = Item { effect: 0, shadow: 0, frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
         let u = Update { active: Activation { frame: 1, seq: 1 }, raised: vec![1; MAX_RAISED], lowered: vec![1; MAX_RAISED],
                          items: vec![item.clone(); MAX_ITEMS],
-                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1, taskbar_strip: 1,
+                         damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), overlay_takes_input: true, desktop: 1, taskbar: 1, taskbar_strip: 1,
                          taskbar_buttons: vec![(1, Area::default()); MAX_TASKBAR_BUTTONS] };
         assert!(ClientMsg::Update(u).encode().len() <= MAX_MESSAGE);
         let p = ClientMsg::Pointer(Pointer::Image { width: MAX_POINTER_SIDE, height: MAX_POINTER_SIDE, hot_x: 0,

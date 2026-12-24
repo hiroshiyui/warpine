@@ -63,6 +63,7 @@
 
 mod effects;
 mod typing;
+pub(crate) use typing::FIELD_LIMIT;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
@@ -241,6 +242,8 @@ enum Incoming {
     InputLink(Arc<crate::input::client::Link>),
     InputSays(crate::input::proto::ServiceMsg),
     InputGone,
+    /// Their launcher ended: none until the next desktop.
+    InputOver,
 }
 
 /// Where a notification's events go: the client's slot, its window and
@@ -883,7 +886,8 @@ impl Server {
         if self.full || !self.damage.is_empty() || self.effects_due() {
             timeout = timeout.min(self.next_frame.saturating_duration_since(now));
         }
-        if let Some(next) = self.script.as_ref().and_then(GuiScript::next_due) {
+        // A script that waits for the engine has no step due.
+        if let Some(next) = self.engine_due.filter(|&at| at > now).or_else(|| self.script.as_ref().and_then(GuiScript::next_due)) {
             timeout = timeout.min(next.saturating_duration_since(now));
         }
         // The animated wait pointer's next frame.
@@ -1175,6 +1179,7 @@ impl Server {
             // The reader frees the slot itself, after sending this (code
             // review 2026-12-04: freeing it here again took it from a new
             // client that had got it meanwhile).
+            Incoming::InputOver => self.engine_due = None,
             Incoming::InputLink(link) => self.input_service = Some(link),
             Incoming::InputGone => {
                 self.input_service = None;
@@ -1790,6 +1795,7 @@ fn spawn_input_reader(launched: crate::input::client::Launched, tx: Sender<Incom
             if !tell(Incoming::InputGone) { return; }
         }
         warn!("[desktop] the input methods' launcher ended: none until the next desktop");
+        tell(Incoming::InputOver);
     })?;
     Ok(())
 }
@@ -1967,6 +1973,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         let input = queue.pop_front()?;
         return Some((input, None));
     }
+    if queue.is_empty() { typing.idle(); }
     if typing.waits() { return None; }
     let target = match (queue.front()?, modal) {
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
@@ -2344,7 +2351,7 @@ mod tests {
         use crate::desktop::proto::{Activation, Area, Item, Update};
         let frame = |c: u32| c << 20 | 1;
         let update = |c: u32, x: i32, active: u32| Update {
-            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![],
+            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, overlay_takes_input: false, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![],
             items: vec![Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
         };
         let mut model = DesktopModel::new();
@@ -2399,7 +2406,7 @@ mod tests {
             if with_box {
                 items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
-            Update { active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None,
+            Update { active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, overlay_takes_input: false,
                      desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items }
         };
         let mut model = DesktopModel::new();
@@ -2458,7 +2465,7 @@ mod tests {
                 items.push(Item { effect: 0, shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
             }
             Update { active: Activation { frame: if c == 1 { frame(1) } else { 0 }, seq: 1 }, raised: vec![], lowered: vec![],
-                     damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items }
+                     damage: vec![], overlay: None, overlay_takes_input: false, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items }
         };
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, false), |f| f >> 20 == 1);

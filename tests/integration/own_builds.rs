@@ -6175,6 +6175,32 @@ fn gui_pm_ime_test_types_through_the_input_service() {
     assert!(record.starts_with("password\n"), "the host's input method keeps out of the way: {record}");
 }
 
+/// A click on another program while composing goes there, and the
+/// composition is given up (review of round fifty-five: it took all input as
+/// a menu does, so the click was lost and the keys went on to the first).
+#[test]
+fn gui_pm_ime_test_a_click_on_another_program_ends_the_composition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let up = dir.path().join("up.ppm");
+    let script = format!("1000 click 140 316\n1200 dump {}\n8000 click 140 316\n8300 text ka\n8800 click 600 316\n9200 text x\n9400 key enter\n\
+        9700 click 140 316\n10300 key alt+f4\n11000 click 600 316\n11300 key alt+f4\n60000 quit\n", up.display());
+    let mut second = None;
+    let first = type_with_the_engine(dir.path(), &engine, &script, || {
+        assert!(!picture_at(&up).is_empty());
+        let mut child = spawn_in_session("samples/pm_ime_test/pm_ime_test.exe", &["beside"], dir.path(), &[("WARPINE_CODEPAGE", "1208")]);
+        second = Some((read_while_it_runs(child.stdout.take()), child));
+    });
+    let (out, mut child) = second.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    let _ = child.kill();
+    let _ = child.wait();
+    let second = out.join().unwrap();
+    assert_eq!((holds(&first, "entry"), holds(&second, "entry")), ("", "x"), "{first}{second}");
+}
+
 /// The time half of the keys may take from the desktop to the program, the
 /// engine and back (ADR-0215).
 const KEY_BUDGET_US: u64 = 10_000;

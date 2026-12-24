@@ -248,7 +248,7 @@ impl Shades {
     }
 }
 
-/// Something drawn over all frames: an open pop-up menu.
+/// Something drawn over all frames: an open pop-up menu, a composition.
 pub(super) struct Overlay<'a> {
     /// Where it goes on the desktop: the rectangle holding its parts.
     pub rect: Rect,
@@ -266,6 +266,9 @@ pub(super) struct Overlay<'a> {
     pub shadow: bool,
     /// How opaque its parts are: a pop-up menu fading in (ADR-0216).
     pub fade: Fade,
+    /// Whether its program gets all input while it shows: a menu's does, a
+    /// composition's does not.
+    pub takes_input: bool,
 }
 
 /// What to show: the visible frames back to front, and what changed.
@@ -2104,7 +2107,7 @@ mod tests {
     #[test]
     fn the_overlay_draws_only_its_parts() {
         let pixels = vec![7u32; 6 * 4];
-        let o = Overlay { hires: None, fade: Fade::OVER, rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
+        let o = Overlay { takes_input: true, hires: None, fade: Fade::OVER, rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
                           pixels: &pixels, generation: 1, shadow: true };
         let mut buf = vec![0u32; 10 * 6];
         draw_overlay(&mut buf, 10, &o, Rect::at(0, 0, 10, 6));

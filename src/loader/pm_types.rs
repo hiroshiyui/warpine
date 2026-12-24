@@ -2323,9 +2323,19 @@ impl WindowManager {
             _ if super::pm_controls::unreadable(w) => Some(TextKind::Password),
             CLASS_ENTRYFIELD => (w.style & ES_READONLY == 0).then_some(TextKind::Text),
             CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(TextKind::Text),
-            _ => self.cursors.values().any(|c| c.hwnd == self.focus_hwnd).then_some(TextKind::Text),
+            _ => self.text_cursor().map(|_| TextKind::Text),
         }
     }
+
+    /// The text cursor the focused window shows; one that is a frame
+    /// (`CURSOR_FRAME`) marks a selection.
+    fn text_cursor(&self) -> Option<&super::pm_cursor::PmCursor> {
+        self.cursors.values().find(|c| c.hwnd == self.focus_hwnd && c.hide_level == 0 && c.fs & super::constants::CURSOR_FRAME == 0)
+    }
+
+    /// The window an input method composes in: the focused one, none while
+    /// another program is active.
+    pub fn composing_window(&self) -> u32 { if self.focused_hwnd == 0 { 0 } else { self.focus_hwnd } }
 
     /// The host text-input area for the caret of the focused entry field /
     /// MLE, or the focused window's text cursor (`WinCreateCursor`), on a
@@ -2348,7 +2358,7 @@ impl WindowManager {
     /// it to the window's right edge, at least a line of the system font
     /// high (an underline cursor is lower).
     fn cursor_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
-        let c = self.cursors.values().find(|c| c.hwnd == self.focus_hwnd)?;
+        let c = self.text_cursor()?;
         let (w, (left, bottom)) = (self.windows.get(&c.hwnd)?, self.window_origin(c.hwnd)?);
         let height = c.cy.max(i32::from(crate::gui::font::FontSpec::system().px));
         let top = desktop_h.saturating_sub(bottom.saturating_add(c.y)).saturating_sub(height);
