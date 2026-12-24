@@ -26,6 +26,7 @@
 #   SOM       base 22528    (MAGIC_API_BASE + 22528 + ordinal) — the SOM kernel, Warpine's ordinals
 #   REXX      base 26624    (MAGIC_API_BASE + 26624 + ordinal)
 #   REXXAPI   base 27648    (MAGIC_API_BASE + 27648 + ordinal)
+#   OS2IM     base 31744    (MAGIC_API_BASE + 31744 + ordinal) — the DBCS editions' input method calls (ADR-0215)
 #   PMWP      base 28672    (MAGIC_API_BASE + 28672 + ordinal) — window positions and Workplace objects so far
 
 # ── DOSCALLS ─────────────────────────────────────────────────────────────────
@@ -1388,3 +1389,54 @@ TCPIP32.254  tcpip32_socketpair
 TCPIP32.255  tcpip32_sock_strerror
 TCPIP32.256  tcpip32_accept_and_recv
 TCPIP32.257  tcpip32_send_file
+
+# ── OS2IM (the input method calls of the DBCS editions; im32.rs, ADR-0215 stage 4) ──
+# Ordinals: Open Watcom's bseord.h. The calls input method editors make of the
+# system (501 on), and ImRegisterIME / ImDeregisterIME, are not there.
+OS2IM.101      ImAssociateInstance
+OS2IM.102      ImCreateInstance
+OS2IM.103      ImDestroyInstance
+OS2IM.104      ImGetInstance
+OS2IM.105      ImQueryDefaultIMWindow
+OS2IM.106      ImReleaseInstance
+OS2IM.107      ImEnumRegisterWord
+OS2IM.108      ImQueryRegisterWordType
+OS2IM.109      ImRegisterWord
+OS2IM.110      ImDeregisterWord
+OS2IM.111      ImShowIMEDlg
+OS2IM.112      ImEscape
+OS2IM.113      ImQueryCandidateList
+OS2IM.114      ImQueryCandidateWindowPos
+OS2IM.115      ImSetCandidateWindowPos
+OS2IM.116      ImQueryConversionFont
+OS2IM.117      ImSetConversionFont
+OS2IM.118      ImGetConversionString
+OS2IM.119      ImSetConversionString
+OS2IM.120      ImQueryConversionWindowPos
+OS2IM.121      ImSetConversionWindowPos
+OS2IM.122      ImGetResultString
+OS2IM.123      ImQueryInfoMsg
+OS2IM.124      ImQueryStatusWindowPos
+OS2IM.125      ImSetStatusWindowPos
+OS2IM.126      ImConvertString
+OS2IM.127      ImQueryIMMode
+OS2IM.128      ImSetIMMode
+OS2IM.129      ImQueryIMEInfo
+OS2IM.130      ImQueryIMEProperty
+OS2IM.131      ImRequestIME
+OS2IM.132      ImIsIMEMessage
+OS2IM.135      ImQueryIMEList
+OS2IM.136      ImQueryCurrentIME
+OS2IM.137      ImSetCurrentIME
+OS2IM.138      ImSetIMEListOrder
+OS2IM.139      ImQueryMsgQueueProperty
+OS2IM.140      ImSetMsgQueueProperty
+OS2IM.141      ImQueryConversionAngle
+OS2IM.142      ImQueryConversionFontSize
+OS2IM.143      ImSetConversionAngle
+OS2IM.144      ImSetConversionFontSize
+OS2IM.145      ImShowStatusWindow
+OS2IM.146      ImQueryIMEID
+OS2IM.147      ImQueryDefaultIME
+OS2IM.148      ImSetDefaultIME
+OS2IM.149      ImGetStatusString

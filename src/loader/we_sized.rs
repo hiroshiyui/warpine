@@ -101,6 +101,8 @@ const SWP: u32 = 36;
 const SWCNTRL: u32 = 96;
 const DRAGITEM: u32 = 36;
 const DRAGIMAGE: u32 = 24;
+const CONVERSIONPOS: u32 = 28;
+const CANDIDATEPOS: u32 = 32;
 
 /// A bundle of attributes, as long as its primitive type's (the `LONG`
 /// argument 1): `LINEBUNDLE`, `CHARBUNDLE`, `MARKERBUNDLE`, `AREABUNDLE`,
@@ -171,15 +173,65 @@ fn string_list<const K: usize>(l: &super::Loader, a: &[u64]) -> Option<u32> {
     None
 }
 
+/// A buffer whose length the `ULONG` at argument `K` holds, in units of
+/// `UNIT` bytes.
+fn room_at<const K: usize, const UNIT: u32>(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    l.read_at::<u32>(GuestPtr::wide(a.get(K).copied()?))?.checked_mul(UNIT)
+}
+
+/// `ImQueryCandidateList`'s list: none when it asks how many lists there
+/// are, which leaves the length alone.
+fn candidate_room(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    if a.get(1).copied()? as u32 == u32::MAX { return Some(0); }
+    room_at::<3, 1>(l, a)
+}
+
 /// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
 /// fillet two points.
 fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
 
 /// The modules whose calls the table sizes.
-const MODULES: &[&str] = &["PMGPI", "PMSHAPI", "PMSPL", "PMDRAG", "PMWP", "WARPINE"];
+const MODULES: &[&str] = &["PMGPI", "PMSHAPI", "PMSPL", "PMDRAG", "PMWP", "WARPINE", "OS2IM"];
 
 /// The calls' pointers: (module, call, its pointers).
 static SIZED: &[(&str, &str, &[Sized])] = &[
+    ("OS2IM", "ImAssociateInstance", &[w(2, Bytes(LONG))]),
+    ("OS2IM", "ImConvertString", &[r(1, Unused), w(2, Unused), w(3, Unused)]),
+    ("OS2IM", "ImCreateInstance", &[w(0, Bytes(LONG))]),
+    ("OS2IM", "ImDeregisterWord", &[r(1, Unused), r(3, Unused)]),
+    ("OS2IM", "ImEscape", &[w(2, Unused)]),
+    ("OS2IM", "ImGetConversionString", &[w(2, With(room_at::<3, 1>)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImGetInstance", &[w(1, Bytes(LONG))]),
+    ("OS2IM", "ImGetResultString", &[w(2, With(room_at::<3, 1>)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImGetStatusString", &[w(2, With(room_at::<3, 1>)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImIsIMEMessage", &[w(4, Bytes(LONG))]),
+    ("OS2IM", "ImQueryCandidateList", &[w(2, With(candidate_room)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImQueryCandidateWindowPos", &[w(1, Bytes(CANDIDATEPOS))]),
+    ("OS2IM", "ImQueryConversionAngle", &[w(1, Bytes(POINTL))]),
+    ("OS2IM", "ImQueryConversionFont", &[w(1, Bytes(FATTRS))]),
+    ("OS2IM", "ImQueryConversionFontSize", &[w(1, Bytes(SIZEL))]),
+    ("OS2IM", "ImQueryConversionWindowPos", &[w(1, Bytes(CONVERSIONPOS))]),
+    ("OS2IM", "ImQueryCurrentIME", &[w(1, Bytes(LONG))]),
+    ("OS2IM", "ImQueryDefaultIME", &[w(1, Bytes(LONG))]),
+    ("OS2IM", "ImQueryDefaultIMWindow", &[w(1, Bytes(LONG))]),
+    ("OS2IM", "ImQueryIMEID", &[r(0, Str), w(1, Bytes(LONG))]),
+    ("OS2IM", "ImQueryIMEInfo", &[w(1, With(room_at::<2, 1>)), w(2, Bytes(LONG))]),
+    ("OS2IM", "ImQueryIMEList", &[w(1, With(room_at::<2, LONG>)), w(2, Bytes(LONG))]),
+    ("OS2IM", "ImQueryIMEProperty", &[w(2, Bytes(LONG))]),
+    ("OS2IM", "ImQueryIMMode", &[w(1, Bytes(LONG)), w(2, Bytes(LONG))]),
+    ("OS2IM", "ImQueryInfoMsg", &[w(2, With(room_at::<3, 1>)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImQueryMsgQueueProperty", &[w(1, Bytes(LONG))]),
+    ("OS2IM", "ImQueryRegisterWordType", &[w(1, Bytes(LONG)), w(2, Unused)]),
+    ("OS2IM", "ImQueryStatusWindowPos", &[w(1, Bytes(POINTL)), w(2, Bytes(SIZEL))]),
+    ("OS2IM", "ImRegisterWord", &[r(1, Unused), r(3, Unused)]),
+    ("OS2IM", "ImSetCandidateWindowPos", &[r(1, Bytes(CANDIDATEPOS))]),
+    ("OS2IM", "ImSetConversionAngle", &[r(1, Bytes(POINTL))]),
+    ("OS2IM", "ImSetConversionFont", &[r(1, Bytes(FATTRS))]),
+    ("OS2IM", "ImSetConversionFontSize", &[r(1, Bytes(SIZEL))]),
+    ("OS2IM", "ImSetConversionString", &[r(2, Unused), r(4, Unused)]),
+    ("OS2IM", "ImSetConversionWindowPos", &[r(1, Bytes(CONVERSIONPOS))]),
+    ("OS2IM", "ImSetStatusWindowPos", &[r(1, Bytes(POINTL))]),
+    ("OS2IM", "ImShowIMEDlg", &[r(2, Unused)]),
     ("PMGPI", "GpiBitBlt", &[r(3, Count { arg: 2, unit: POINTL })]),
     ("PMGPI", "GpiBox", &[r(2, Bytes(POINTL))]),
     ("PMGPI", "GpiCharString", &[r(2, Count { arg: 1, unit: 1 })]),

@@ -1456,6 +1456,9 @@ pub struct SdlRenderer {
     /// The text an input method is composing (ADR-0197), shown at the
     /// focused control's caret when no pop-up menu is open.
     composition: Option<super::preedit::Composition>,
+    /// The rest of the composition being handled, for a program that makes
+    /// input method calls (im32.rs).
+    compose_detail: Box<crate::desktop::proto::ComposeDetail>,
     /// Its picture as last drawn: its place (desktop pels), its pels and,
     /// at a scale, its host pixels.
     preedit_picture: Option<(Rect, Vec<u32>, Option<Vec<u32>>)>,
@@ -1779,9 +1782,12 @@ impl SdlRenderer {
     /// system font fitted to the caret's line; none without a caret.
     fn refresh_preedit(&mut self, shared: &SharedState, dh: i32) {
         let (focus, area, style) = {
-            let wm = shared.window_mgr.lock_or_recover();
+            let mut wm = shared.window_mgr.lock_or_recover();
+            wm.im_follow_focus();
             (wm.composing_window(), wm.text_input_area(dh), wm.text_input_style())
         };
+        // One the program's input method calls keep (im32.rs).
+        let kept_there = shared.window_mgr.lock_or_recover().im_drawn();
         // An active VIO window composes at its cursor cell (round six).
         let vio = if self.vio_active(shared) {
             self.vio.as_ref().map(|v| (v.frame(), v.cursor_area(shared, dh)))
@@ -1801,7 +1807,7 @@ impl SdlRenderer {
         let fitted = |face: super::font::FontSpec, line_h: i32| {
             super::font::FontSpec { px: face.px.min(line_h.clamp(1, u16::MAX as i32) as u16), ..face }
         };
-        let picture = match (&self.composition, vio, area) {
+        let picture = match (self.composition.as_ref().or(kept_there.as_ref()), vio, area) {
             // In the VIO cell font (IBM Plex Mono a cell high), the default
             // cell colours.
             (Some(c), Some((_, Some((x, y, _, ch)))), _) => {
@@ -2298,6 +2304,7 @@ impl SdlRenderer {
             overlay_changed: false,
             overlay_generation: 0,
             composition: None,
+            compose_detail: Default::default(),
             preedit_picture: None,
             track_outline: None,
             cursor_marks: HashMap::new(),
@@ -2438,6 +2445,7 @@ impl SdlRenderer {
         }
         if let Some(shape) = &self.remote_shape { link.send(&ClientMsg::Pointer(remote_pointer(shape.clone())), None); }
         link.send(&ClientMsg::TextKind(self.ime_kind), None);
+        if self.im_joined(shared) { link.send(&ClientMsg::InputMethod(crate::desktop::proto::InputWant::Join), None); }
         if captured { link.send(&ClientMsg::Capture(true), None); }
         if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
     }
@@ -2459,6 +2467,7 @@ impl SdlRenderer {
     /// (ADR-0215), once the program is done with the input before it. Right
     /// after the program's own requests were handled.
     fn answer_field(&mut self, shared: &Arc<SharedState>) {
+        self.send_wants(shared);
         let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
         // The keys of a menu or a drag are no text.
         let raw = self.takes_keys_itself(shared);
@@ -2475,7 +2484,8 @@ impl SdlRenderer {
                 (how.is_some(), frame, takes, frame)
             }
             None => {
-                let wm = shared.window_mgr.lock_or_recover();
+                let mut wm = shared.window_mgr.lock_or_recover();
+                wm.im_follow_focus();
                 (wm.input_done(), wm.focus_hwnd, wm.input_type(), wm.composing_window())
             }
         };
@@ -2486,9 +2496,34 @@ impl SdlRenderer {
         let queue = if vio.is_some() { None } else { shared.window_mgr.lock_or_recover().queue_codepage(window) };
         let codepage = queue.unwrap_or_else(|| shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed));
         // One hidden by a menu is there still.
-        let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
-        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage }, None);
+        let (kept_there, on) = {
+            let wm = shared.window_mgr.lock_or_recover();
+            (vio.is_none() && wm.im_composing(), if vio.is_none() { wm.im_switched() } else { None })
+        };
+        let composing = kept_there || self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
+        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage, on }, None);
         self.field_ask = None;
+    }
+
+    /// Whether the program makes input method calls (im32.rs).
+    fn im_joined(&self, shared: &SharedState) -> bool { shared.window_mgr.lock_or_recover().im32.joined() }
+
+    /// Send the desktop server what the program's input method calls ask
+    /// for (im32.rs).
+    fn send_wants(&mut self, shared: &Arc<SharedState>) {
+        use crate::desktop::proto::{Area, ClientMsg, InputWant};
+        use crate::loader::im32::Want;
+        let wants = shared.window_mgr.lock_or_recover().im32.take_wants();
+        let Host::Remote(r) = &self.host else { return };
+        let dh = self.desktop_size().1 as i32;
+        for want in wants {
+            let want = match want {
+                Want::Plain(w) => w,
+                Want::List { number, show, near } => InputWant::List { number, show, near: near.map(|(x, y, w, h)|
+                    Area::new(x, dh.saturating_sub(y).saturating_sub(h), w, h)) },
+            };
+            r.link().send(&ClientMsg::InputMethod(want), None);
+        }
     }
 
     /// Handle what the desktop server sent (ADR-0052). Input is handled like
@@ -2503,8 +2538,9 @@ impl SdlRenderer {
         if r.on_a_new_server() { self.send_again(shared); }
         for msg in link.take() {
             match msg {
-                ServerMsg::Input { token, input } => {
+                ServerMsg::Input { token, mut input } => {
                     self.note_held(&input);
+                    if let crate::desktop::proto::Input::Compose { detail, .. } = &mut input { self.compose_detail = std::mem::take(detail); }
                     {
                         let mut wm = shared.window_mgr.lock_or_recover();
                         wm.input_tag = Some(token);
@@ -2548,6 +2584,8 @@ impl SdlRenderer {
                     self.composite_and_present(shared);
                     link.send(&ClientMsg::FlushDone { token }, None);
                 }
+                ServerMsg::InputMode { engine, on, mode } => shared.window_mgr.lock_or_recover().im_said(engine, on, mode),
+                ServerMsg::InputSwitch { window, on } => shared.window_mgr.lock_or_recover().im_switch(window, on),
                 ServerMsg::FieldAsk { id } => self.field_ask = Some((id, false, Instant::now())),
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
@@ -3101,6 +3139,19 @@ impl SdlRenderer {
             Event::KeyDown { keycode: Some(kc), scancode: Some(sc), keymod, .. }
                 if self.takes_keys(shared) => {
                 return self.window_key(shared, kc, sc, keymod);
+            }
+            // In a program that makes input method calls it goes through its
+            // queue (im32.rs); a menu or a move only lets one end.
+            Event::TextEditing { ref text, start, length, .. } if (text.is_empty() || !self.takes_keys(shared)) && self.im_joined(shared) => {
+                if self.composition.take().is_some() { self.overlay_changed = true; }
+                let detail = std::mem::take(&mut self.compose_detail);
+                let what = super::preedit::Composition::from_editing(0, text, start, length).map_or_else(Default::default, |c|
+                    crate::loader::im32::Composed { text: c.text, cursor: c.cursor, selected: c.selected, parts: detail.parts, candidates: detail.candidates });
+                shared.window_mgr.lock_or_recover().post_input(InputEvent::Compose { hwnd: 0, what: Box::new(what) });
+            }
+            Event::TextInput { ref text, .. } if !self.takes_keys(shared) && shared.window_mgr.lock_or_recover().im_ends_with_text() => {
+                if self.composition.take().is_some() { self.overlay_changed = true; }
+                shared.window_mgr.lock_or_recover().post_input(InputEvent::Result { hwnd: 0, text: text.clone() });
             }
             // A composition ends whatever has the keys: a menu hides one
             // that is there again when it closes.
@@ -3899,7 +3950,8 @@ impl PmRenderer for SdlRenderer {
         }
         let area = self.ime_target(shared);
         let area = area.or(self.ime_area);
-        let composing = self.composition.as_ref().is_some_and(|c| !self.takes_keys_itself(shared) && c.hwnd == self.composes_in(shared));
+        let composing = !self.takes_keys_itself(shared) && (self.composition.as_ref().is_some_and(|c| c.hwnd == self.composes_in(shared))
+            || !self.vio_active(shared) && shared.window_mgr.lock_or_recover().im_composing());
         if area.is_some() && (area != self.ime_area || composing != self.ime_composing) {
             (self.ime_area, self.ime_composing) = (area, composing);
             if let Some(((x, y, w, h), cursor)) = area {

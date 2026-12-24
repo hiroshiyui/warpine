@@ -1529,7 +1529,7 @@ fn we_calls_answer_alike_at_three_places() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_places.exe");
         // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 140)] {
+        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
             let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
             if out.contains("skip the three places") {
                 assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
@@ -6439,6 +6439,91 @@ fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
     let out = type_with_the_engine(dir.path(), &engine, "1000 click 140 316\n1300 text ni\n1600 key ctrl+space\n1800 text ka\n2100 key ctrl+space\n\
         2300 text ka\n2600 key space\n2800 key enter\n3100 key alt+f4\n30000 quit\n", || {});
     assert_eq!(holds(&out, "entry"), "nikaか", "{out}");
+}
+
+/// im_test at both widths, and the test engine, in `dir`.
+fn im_test(dir: &Path) -> Option<[PathBuf; 2]> {
+    test_engine(dir)?;
+    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/im_test", "CC=gcc"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Some(["im_test.exe", "im_test_we.exe"].map(|n| dir.join(n)))
+}
+
+/// `program`, an im_test, under `script` in a session of its own.
+fn run_im_test(program: &Path, script: &str, args: &[&str], env: &[(&str, &str)]) -> (String, tempfile::TempDir) {
+    let home = tempfile::tempdir().expect("tempdir");
+    let file = home.path().join("session.script");
+    std::fs::write(&file, script.replace("DUMPS", home.path().to_str().unwrap())).unwrap();
+    let mut vars = vec![("WARPINE_GUI_SCRIPT", file.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")];
+    vars.extend(env);
+    let mut child = spawn_in_session(program.to_str().unwrap(), args, home.path(), &vars);
+    let out = read_while_it_runs(child.stdout.take());
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = out.join().unwrap();
+    assert!(!text.contains("FAIL") && text.contains("im_test: told ["), "{}:\n{text}", program.display());
+    (text, home)
+}
+
+fn told<'a>(out: &'a str, what: &str) -> &'a str {
+    out.lines().find_map(|l| l.strip_prefix(&format!("im_test: {what} ["))?.strip_suffix(']')).unwrap_or_else(|| panic!("no {what}:\n{out}"))
+}
+
+/// The input method calls of programs (ADR-0215 stage 4), at both widths:
+/// the calls themselves; a window that says where the text is composed and
+/// listed, one that shows both itself, asks for a candidate, the end of a
+/// composition or giving it up, and switches the input method off and on;
+/// and one without any (golden pictures, alike at both widths).
+#[test]
+fn gui_im_test_takes_part_in_what_is_typed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(programs) = im_test(dir.path()) else { return };
+    let engine = dir.path().join("we_test_engine.exe");
+    let script = "1500 click 240 208\n1900 text nihon\n2300 key space\n2900 dump DUMPS/placed.ppm\n3000 key enter\n\
+        3400 click 240 328\n3800 text ka\n4100 key space\n4500 key enter\n4800 text ki\n5100 key space\n5600 dump DUMPS/own.ppm\n5700 text 3\n\
+        6000 text kyou\n6400 key space\n6900 text x\n7300 text z\n7700 key f2\n7900 text ka\n8200 key f2\n8400 text ka\n\
+        8800 click 240 448\n9200 text ka\n9600 click 240 208\n9800 text kyou\n10100 key space\n10500 key enter\n10900 key alt+f4\n30000 quit\n";
+    let run = |p: &Path, env: &[(&str, &str)]| {
+        let env: Vec<_> = [("WARPINE_INPUT_ENGINE", engine.to_str().unwrap())].into_iter().chain(env.iter().copied()).collect();
+        run_im_test(p, script, &[], &env)
+    };
+    let [narrow, we] = &programs;
+    let runs = std::thread::scope(|s| {
+        let area: &[_] = &[("WARPINE_HIGH_MEMORY", "area")];
+        [(narrow, &[][..]), (we, &[]), (we, area)].map(|(p, env)| s.spawn(|| run(p, env))).map(|t| t.join().unwrap())
+    });
+    for (out, home) in &runs {
+        assert!(out.contains("im_test: done 38/38"), "{out}");
+        assert_eq!(["placed", "own", "none"].map(|w| told(out, w)), ["日本今日", "か木京zka", "ka"], "{out}");
+        // Each step once and in order; the mode's name comes when the
+        // engine says it.
+        let steps: Vec<&str> = told(out, "told").split(' ').filter(|w| *w != "mode").collect();
+        assert_eq!(steps.join(" "), "active start k/1/1@1 ka/2/1@2 か/3/1@0 2:0 result /0/0@0 hide end \
+            start k/1/1@1 ki/2/1@2 き/3/1@0 12:0 result /0/0@0 hide end \
+            start k/1/1@1 ky/2/1@2 kyo/3/1@3 kyou/4/1@4 今日/6/1@0 3:0 result /0/0@0 hide end \
+            start x/1/1@1 /0/0@0 end start z/1/1@1 result /0/0@0 end start k/1/1@1 ka/2/1@2 /0/0@0 end inactive");
+        for n in ["placed", "own"] {
+            let (w, h, rgb) = parse_ppm(&std::fs::read(home.path().join(format!("{n}.ppm"))).unwrap());
+            assert_matches_golden(&format!("im_test_{n}"), w, h, &rgb, true);
+        }
+    }
+}
+
+/// The same calls where there is no input method: they say so, and what is
+/// typed comes as ever.
+#[test]
+fn gui_im_test_without_an_input_method() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(programs) = im_test(dir.path()) else { return };
+    for program in &programs {
+        let (out, _home) = run_im_test(program, "1500 click 240 328\n1900 text ka\n2300 key alt+f4\n30000 quit\n", &["/NONE"], &[]);
+        assert!(out.contains("im_test: done 35/35"), "{out}");
+        assert_eq!((told(&out, "own"), told(&out, "told")), ("ka", "active"), "{out}");
+    }
 }
 
 /// Switched off stays off on the desktop server after one that died

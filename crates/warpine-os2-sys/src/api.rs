@@ -10358,6 +10358,355 @@ unsafe extern "C" {
     pub fn UniUconvFromUcs(uobj: UconvObject, ucsbuf: *mut *mut UniChar, UniCharsleft: *mut usize, outbuf: *mut *mut core::ffi::c_void, outbytesleft: *mut usize, nonidentical: *mut usize) -> i32;
 }
 
+pub type HIMI = LHANDLE;
+
+pub type PHIMI = *mut LHANDLE;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _CANDIDATELISTHEADER {
+    pub ulSize: ULONG,
+    pub ulStyle: ULONG,
+    pub ulCount: ULONG,
+    pub ulSelection: ULONG,
+    pub ulPageStart: ULONG,
+    pub ulPageSize: ULONG,
+    pub ulTitleLen: ULONG,
+    pub ulTitleOffset: ULONG,
+    pub aulOffset: [ULONG; 1],
+}
+const _: () = {
+    assert!(size_of::<_CANDIDATELISTHEADER>() == 36);
+    assert!(align_of::<_CANDIDATELISTHEADER>() == 4);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulSize) == 0);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulStyle) == 4);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulCount) == 8);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulSelection) == 12);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulPageStart) == 16);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulPageSize) == 20);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulTitleLen) == 24);
+    assert!(offset_of!(_CANDIDATELISTHEADER, ulTitleOffset) == 28);
+    assert!(offset_of!(_CANDIDATELISTHEADER, aulOffset) == 32);
+};
+
+pub type CANDIDATELISTHEADER = _CANDIDATELISTHEADER;
+
+pub type PCANDIDATELISTHEADER = *mut _CANDIDATELISTHEADER;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _CANDIDATEPOS {
+    pub ulIndex: ULONG,
+    pub ulStyle: ULONG,
+    pub ptCurrentPos: POINTL,
+    pub rcArea: RECTL,
+}
+const _: () = {
+    assert!(size_of::<_CANDIDATEPOS>() == 32);
+    assert!(align_of::<_CANDIDATEPOS>() == 4);
+    assert!(offset_of!(_CANDIDATEPOS, ulIndex) == 0);
+    assert!(offset_of!(_CANDIDATEPOS, ulStyle) == 4);
+    assert!(offset_of!(_CANDIDATEPOS, ptCurrentPos) == 8);
+    assert!(offset_of!(_CANDIDATEPOS, rcArea) == 16);
+};
+
+pub type CANDIDATEPOS = _CANDIDATEPOS;
+
+pub type PCANDIDATEPOS = *mut _CANDIDATEPOS;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _CONVERSIONPOS {
+    pub ulStyle: ULONG,
+    pub ptCurrentPos: POINTL,
+    pub rcArea: RECTL,
+}
+const _: () = {
+    assert!(size_of::<_CONVERSIONPOS>() == 28);
+    assert!(align_of::<_CONVERSIONPOS>() == 4);
+    assert!(offset_of!(_CONVERSIONPOS, ulStyle) == 0);
+    assert!(offset_of!(_CONVERSIONPOS, ptCurrentPos) == 4);
+    assert!(offset_of!(_CONVERSIONPOS, rcArea) == 12);
+};
+
+pub type CONVERSIONPOS = _CONVERSIONPOS;
+
+pub type PCONVERSIONPOS = *mut _CONVERSIONPOS;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _IMMODE {
+    pub ulInputMode: ULONG,
+    pub ulConversionMode: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_IMMODE>() == 8);
+    assert!(align_of::<_IMMODE>() == 4);
+    assert!(offset_of!(_IMMODE, ulInputMode) == 0);
+    assert!(offset_of!(_IMMODE, ulConversionMode) == 4);
+};
+
+pub type IMMODE = _IMMODE;
+
+pub type PIMMODE = *mut _IMMODE;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _IMEINFOHEADER {
+    pub cbSize: ULONG,
+    pub szIMEName: [CHAR; 32],
+    pub ulCodePageCount: ULONG,
+    pub offsetCodePage: ULONG,
+    pub ulDescriptionLen: ULONG,
+    pub offsetDescription: ULONG,
+    pub ulFlag: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_IMEINFOHEADER>() == 56);
+    assert!(align_of::<_IMEINFOHEADER>() == 4);
+    assert!(offset_of!(_IMEINFOHEADER, cbSize) == 0);
+    assert!(offset_of!(_IMEINFOHEADER, szIMEName) == 4);
+    assert!(offset_of!(_IMEINFOHEADER, ulCodePageCount) == 36);
+    assert!(offset_of!(_IMEINFOHEADER, offsetCodePage) == 40);
+    assert!(offset_of!(_IMEINFOHEADER, ulDescriptionLen) == 44);
+    assert!(offset_of!(_IMEINFOHEADER, offsetDescription) == 48);
+    assert!(offset_of!(_IMEINFOHEADER, ulFlag) == 52);
+};
+
+pub type IMEINFOHEADER = _IMEINFOHEADER;
+
+pub type PIMEINFOHEADER = *mut _IMEINFOHEADER;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WORDTYPE {
+    pub ulType: ULONG,
+    pub szDescription: [CHAR; 32],
+}
+const _: () = {
+    assert!(size_of::<_WORDTYPE>() == 36);
+    assert!(align_of::<_WORDTYPE>() == 4);
+    assert!(offset_of!(_WORDTYPE, ulType) == 0);
+    assert!(offset_of!(_WORDTYPE, szDescription) == 4);
+};
+
+pub type WORDTYPE = _WORDTYPE;
+
+pub type PWORDTYPE = *mut _WORDTYPE;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _REGISTERWORDHEADER {
+    pub cbSize: ULONG,
+    pub ulLengthReading: ULONG,
+    pub ulOffsetReading: ULONG,
+    pub ulLengthWord: ULONG,
+    pub ulOffsetWord: ULONG,
+}
+const _: () = {
+    assert!(size_of::<_REGISTERWORDHEADER>() == 20);
+    assert!(align_of::<_REGISTERWORDHEADER>() == 4);
+    assert!(offset_of!(_REGISTERWORDHEADER, cbSize) == 0);
+    assert!(offset_of!(_REGISTERWORDHEADER, ulLengthReading) == 4);
+    assert!(offset_of!(_REGISTERWORDHEADER, ulOffsetReading) == 8);
+    assert!(offset_of!(_REGISTERWORDHEADER, ulLengthWord) == 12);
+    assert!(offset_of!(_REGISTERWORDHEADER, ulOffsetWord) == 16);
+};
+
+pub type REGISTERWORDHEADER = _REGISTERWORDHEADER;
+
+pub type PREGISTERWORDHEADER = *mut _REGISTERWORDHEADER;
+
+pub type PFNREGISTERWORDENUM = Option<unsafe extern "C" fn(PSZ, ULONG, PSZ, PVOID) -> ULONG>;
+
+unsafe extern "C" {
+    pub fn ImAssociateInstance(hwnd: HWND, himi: HIMI, phimiPrev: PHIMI) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImCreateInstance(phimi: PHIMI) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImDestroyInstance(himi: HIMI) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImGetInstance(hwnd: HWND, phimi: PHIMI) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImReleaseInstance(hwnd: HWND, himi: HIMI) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryDefaultIMWindow(hwnd: HWND, phwnd: PHWND) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryMsgQueueProperty(hmq: HMQ, pulFlag: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetMsgQueueProperty(hmq: HMQ, ulFlag: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImIsIMEMessage(hwndIm: HWND, msg: ULONG, mp1: MPARAM, mp2: MPARAM, pfResult: PBOOL) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryIMMode(himi: HIMI, pulInputMode: PULONG, pulConversionMode: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetIMMode(himi: HIMI, ulInputMode: ULONG, ulConversionMode: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryConversionWindowPos(himi: HIMI, pConvPos: PCONVERSIONPOS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetConversionWindowPos(himi: HIMI, pConvPos: PCONVERSIONPOS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryConversionFont(himi: HIMI, pFontAttrs: PFATTRS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetConversionFont(himi: HIMI, pFontAttrs: PFATTRS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryConversionFontSize(himi: HIMI, psizfxBox: PSIZEF) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetConversionFontSize(himi: HIMI, psizfxBox: PSIZEF) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryConversionAngle(himi: HIMI, pgradlAngle: PGRADIENTL) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetConversionAngle(himi: HIMI, pgradlAngle: PGRADIENTL) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryCandidateWindowPos(himi: HIMI, pCandidatePos: PCANDIDATEPOS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetCandidateWindowPos(himi: HIMI, pCandidatePos: PCANDIDATEPOS) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryStatusWindowPos(himi: HIMI, pptPos: PPOINTL, pszlSize: PSIZEL) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetStatusWindowPos(himi: HIMI, pptPos: PPOINTL) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImShowStatusWindow(himi: HIMI, fShow: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImGetConversionString(himi: HIMI, ulIndex: ULONG, pBuf: PVOID, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImGetResultString(himi: HIMI, ulIndex: ULONG, pBuf: PVOID, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImGetStatusString(himi: HIMI, ulIndex: ULONG, pBuf: PVOID, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryInfoMsg(himi: HIMI, ulIndex: ULONG, pBuf: PVOID, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryCandidateList(himi: HIMI, ulIndex: ULONG, pCandidateList: PCANDIDATELISTHEADER, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImRequestIME(himi: HIMI, ulAction: ULONG, ulIndex: ULONG, ulValue: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryIMEList(ulCodepage: ULONG, aImeId: PULONG, pulCount: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryIMEInfo(ImeId: ULONG, pImeInfoHeader: PIMEINFOHEADER, pulBufLen: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryIMEProperty(himi: HIMI, ulIndex: ULONG, pulProp: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryIMEID(pszIMEName: PSZ, pImeId: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryCurrentIME(himi: HIMI, pImeId: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetCurrentIME(himi: HIMI, ulAction: ULONG, ImeId: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryDefaultIME(ulCodepage: ULONG, pImeId: PULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetDefaultIME(ulCodepage: ULONG, ImeId: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetIMEListOrder(ulCodepage: ULONG, ulAction: ULONG, ImeIdTarget: ULONG, ImeIdIndex: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImSetConversionString(himi: HIMI, ulIndex: ULONG, pConv: PVOID, ulConvLen: ULONG, pReading: PVOID, ulReadingLen: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImConvertString(himi: HIMI, pSrc: PSZ, pDst: PCANDIDATELISTHEADER, pulBufLen: PULONG, ulFlag: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImEnumRegisterWord(himi: HIMI, pfnEnumProc: PFNREGISTERWORDENUM, pszReading: PSZ, ulType: ULONG, pszRegister: PSZ, pData: PVOID) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImQueryRegisterWordType(himi: HIMI, pulCount: PULONG, pWordType: PWORDTYPE) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImRegisterWord(himi: HIMI, pszReading: PSZ, ulType: ULONG, pszRegister: PSZ) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImDeregisterWord(himi: HIMI, pszReading: PSZ, ulType: ULONG, pszDeregister: PSZ) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImShowIMEDlg(himi: HIMI, ulDlgType: ULONG, pRegWord: PREGISTERWORDHEADER) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn ImEscape(himi: HIMI, ulEscape: ULONG, pData: PVOID) -> APIRET;
+}
+
 unsafe extern "C" {
     pub fn WrpRegisterUnwindTables(pBegin: PVOID) -> APIRET;
 }
@@ -14178,6 +14527,188 @@ pub const ULS_INVALID: ULONG = 0x2040e;
 pub const ULS_NOMEMORY: ULONG = 0x2040d;
 pub const ULS_BADOBJECT: ULONG = 0x2040f;
 pub const ULS_BUFFERFULL: ULONG = 0x20412;
+pub const WM_IMECONTROL: ULONG = 0xc5;
+pub const IMC_HIDESTATUSWINDOW: ULONG = 1;
+pub const IMC_QUERYCANDIDATEPOS: ULONG = 2;
+pub const IMC_QUERYCONVERSIONANGLE: ULONG = 3;
+pub const IMC_QUERYCONVERSIONFONT: ULONG = 4;
+pub const IMC_QUERYCONVERSIONFONTSIZE: ULONG = 5;
+pub const IMC_QUERYCONVERSIONWINDOWPOS: ULONG = 6;
+pub const IMC_QUERYIMMODE: ULONG = 7;
+pub const IMC_QUERYSTATUSWINDOWPOS: ULONG = 8;
+pub const IMC_QUERYSTATUSWINDOWSIZE: ULONG = 9;
+pub const IMC_SHOWSTATUSWINDOW: ULONG = 10;
+pub const IMC_SETCANDIDATEPOS: ULONG = 11;
+pub const IMC_SETCONVERSIONANGLE: ULONG = 12;
+pub const IMC_SETCONVERSIONFONT: ULONG = 13;
+pub const IMC_SETCONVERSIONFONTSIZE: ULONG = 14;
+pub const IMC_SETCONVERSIONWINDOWPOS: ULONG = 15;
+pub const IMC_SETIMMODE: ULONG = 16;
+pub const IMC_SETSTATUSWINDOWPOS: ULONG = 17;
+pub const WM_IMEREQUEST: ULONG = 0xc6;
+pub const IMR_INSTANCEACTIVATE: ULONG = 1;
+pub const IMR_IA_STATUS: ULONG = 0x1;
+pub const IMR_IA_CONVERSION: ULONG = 0x2;
+pub const IMR_IA_CANDIDATE: ULONG = 0x4;
+pub const IMR_IA_INFOMSG: ULONG = 0x8;
+pub const IMR_IA_REGWORD: ULONG = 0x10;
+pub const IMR_STATUS: ULONG = 2;
+pub const IMR_STATUS_SHOW: ULONG = 0x1;
+pub const IMR_STATUS_HIDE: ULONG = 0x2;
+pub const IMR_STATUS_INPUTMODE: ULONG = 0x4;
+pub const IMR_STATUS_CONVERSIONMODE: ULONG = 0x8;
+pub const IMR_STATUS_STATUSPOS: ULONG = 0x10;
+pub const IMR_STATUS_STRING: ULONG = 0x20;
+pub const IMR_STATUS_STRINGATTR: ULONG = 0x40;
+pub const IMR_STATUS_CURSORPOS: ULONG = 0x80;
+pub const IMR_STATUS_CURSORATTR: ULONG = 0x100;
+pub const IMR_CONVRESULT: ULONG = 3;
+pub const IMR_CONV_CONVERSIONSTRING: ULONG = 0x1;
+pub const IMR_CONV_CONVERSIONATTR: ULONG = 0x2;
+pub const IMR_CONV_CONVERSIONCLAUSE: ULONG = 0x4;
+pub const IMR_CONV_READINGSTRING: ULONG = 0x8;
+pub const IMR_CONV_READINGATTR: ULONG = 0x10;
+pub const IMR_CONV_READINGCLAUSE: ULONG = 0x20;
+pub const IMR_CONV_CURSORPOS: ULONG = 0x40;
+pub const IMR_CONV_CURSORATTR: ULONG = 0x80;
+pub const IMR_CONV_CHANGESTART: ULONG = 0x100;
+pub const IMR_CONV_INSERTCHAR: ULONG = 0x200;
+pub const IMR_CONV_NOMOVECARET: ULONG = 0x400;
+pub const IMR_CONV_CONVERSIONFONT: ULONG = 0x800;
+pub const IMR_CONV_CONVERSIONPOS: ULONG = 0x1000;
+pub const IMR_RESULT_RESULTSTRING: ULONG = 0x10000;
+pub const IMR_RESULT_RESULTATTR: ULONG = 0x20000;
+pub const IMR_RESULT_RESULTCLAUSE: ULONG = 0x40000;
+pub const IMR_RESULT_READINGSTRING: ULONG = 0x80000;
+pub const IMR_RESULT_READINGATTR: ULONG = 0x100000;
+pub const IMR_RESULT_READINGCLAUSE: ULONG = 0x200000;
+pub const IMR_CANDIDATE: ULONG = 4;
+pub const IMR_CANDIDATE_SHOW: ULONG = 0x1;
+pub const IMR_CANDIDATE_HIDE: ULONG = 0x2;
+pub const IMR_CANDIDATE_CHANGE: ULONG = 0x4;
+pub const IMR_CANDIDATE_CANDIDATEPOS: ULONG = 0x8;
+pub const IMR_CANDIDATE_SELECT: ULONG = 0x10;
+pub const IMR_INFOMSG: ULONG = 5;
+pub const IMR_INFOMSG_ERRLEVEL: ULONG = 0x1;
+pub const IMR_INFOMSG_ERRINDEX: ULONG = 0x2;
+pub const IMR_INFOMSG_ERRSTR: ULONG = 0x4;
+pub const IMR_INFOMSG_ERRTITLE: ULONG = 0x8;
+pub const IMR_INFOMSG_PRIVATE: ULONG = 0x10;
+pub const IMR_REGWORD: ULONG = 6;
+pub const IMR_IMECHANGE: ULONG = 7;
+pub const IMR_OTHERINFO: ULONG = 8;
+pub const IMR_CONFIG: ULONG = 9;
+pub const IMR_DICTIONARY: ULONG = 10;
+pub const WM_IMENOTIFY: ULONG = 0xc7;
+pub const IMN_STARTCONVERSION: ULONG = 1;
+pub const IMN_ENDCONVERSION: ULONG = 2;
+pub const IMN_CONVERSIONFULL: ULONG = 3;
+pub const IMN_IMECHANGED: ULONG = 4;
+pub const IMI_IM_NLS_ALPHANUMERIC: ULONG = 0x0;
+pub const IMI_IM_NLS_HIRAGANA: ULONG = 0x1;
+pub const IMI_IM_NLS_TAIWAN: ULONG = 0x1;
+pub const IMI_IM_NLS_PRC: ULONG = 0x1;
+pub const IMI_IM_NLS_HANGEUL: ULONG = 0x1;
+pub const IMI_IM_NLS_KATAKANA: ULONG = 0x3;
+pub const IMI_IM_NLS: ULONG = 0x1f;
+pub const IMI_IM_WIDTH_HALF: ULONG = 0x0;
+pub const IMI_IM_WIDTH_FULL: ULONG = 0x20;
+pub const IMI_IM_ROMAJI_OFF: ULONG = 0x0;
+pub const IMI_IM_ROMAJI_ON: ULONG = 0x40;
+pub const IMI_IM_SYSTEMROMAJI_ENABLE: ULONG = 0x0;
+pub const IMI_IM_SYSTEMROMAJI_DISABLE: ULONG = 0x80;
+pub const IMI_IM_IME_OFF: ULONG = 0x0;
+pub const IMI_IM_IME_ON: ULONG = 0x100;
+pub const IMI_IM_IME_ENABLE: ULONG = 0x0;
+pub const IMI_IM_IME_DISABLE: ULONG = 0x200;
+pub const IMI_IM_IME_SOFTKBD_OFF: ULONG = 0x0;
+pub const IMI_IM_IME_SOFTKBD_ON: ULONG = 0x400;
+pub const IMI_IM_IME_CSYMBOL_OFF: ULONG = 0x0;
+pub const IMI_IM_IME_CSYMBOL_ON: ULONG = 0x800;
+pub const IMI_IM_2NDCONV_OFF: ULONG = 0x0;
+pub const IMI_IM_2NDCONV: ULONG = 0x1000;
+pub const IMI_CM_NONE: ULONG = 0x0;
+pub const IMI_CM_PLURALCLAUSE: ULONG = 0x1;
+pub const IMI_CM_SINGLE: ULONG = 0x2;
+pub const IMI_CM_AUTOMATIC: ULONG = 0x4;
+pub const IMI_CM_PREDICT: ULONG = 0x8;
+pub const CP_ATTR_INPUT: ULONG = 0;
+pub const CP_ATTR_TARGET_CONVERTED: ULONG = 1;
+pub const CP_ATTR_CONVERTED: ULONG = 2;
+pub const CP_ATTR_TARGET_NOTCONVERTED: ULONG = 3;
+pub const CP_ATTR_INPUT_ERROR: ULONG = 4;
+pub const CP_CURSORATTR_INSERT: ULONG = 0x1;
+pub const CP_CURSORATTR_INVISIBLE: ULONG = 0x2;
+pub const CLS_UNKNOWN: ULONG = 0;
+pub const CLS_READING: ULONG = 1;
+pub const CLS_CODE: ULONG = 2;
+pub const CLS_MEANING: ULONG = 3;
+pub const CLS_RADICAL: ULONG = 4;
+pub const CLS_STROKES: ULONG = 5;
+pub const IM_CANDIDATELISTS: ULONG = 0xffffffff;
+pub const CPS_CANDIDATEPOS: ULONG = 1;
+pub const CPS_EXCLUDE: ULONG = 2;
+pub const CPS_DEFAULT: ULONG = 0x0;
+pub const CPS_FORCE: ULONG = 0x1;
+pub const CPS_POINT: ULONG = 0x2;
+pub const CPS_RECT: ULONG = 0x4;
+pub const IME_SCS_STRING: ULONG = 9;
+pub const IME_SCS_ATTRIBUTE: ULONG = 18;
+pub const IME_SCS_CLAUSEINFO: ULONG = 36;
+pub const CNV_NORMAL: ULONG = 1;
+pub const CNV_REVERSE: ULONG = 2;
+pub const CNV_READLEN: ULONG = 3;
+pub const REQ_CHANGECANDIDATELIST: ULONG = 1;
+pub const REQ_HIDECANDIDATE: ULONG = 2;
+pub const REQ_CONVERSIONSTRING: ULONG = 3;
+pub const REQ_SHOWCANDIDATE: ULONG = 4;
+pub const REQ_SELECTCANDIDATE: ULONG = 5;
+pub const REQ_SETCANDIDATEPAGESIZE: ULONG = 6;
+pub const REQ_SETCANDIDATEPAGESTART: ULONG = 7;
+pub const CNV_CANCEL: ULONG = 1;
+pub const CNV_COMPLETE: ULONG = 2;
+pub const CNV_CONVERT: ULONG = 3;
+pub const CNV_REVERT: ULONG = 4;
+pub const SSW_HIDE: ULONG = 0;
+pub const SSW_SHOW: ULONG = 1;
+pub const MQP_INSTANCE_PERFRAME: ULONG = 0x0;
+pub const MQP_INSTANCE_PERMQ: ULONG = 0x1;
+pub const QIP_PROPERTY: ULONG = 1;
+pub const QIP_INPUTMODE: ULONG = 2;
+pub const QIP_CONVERSIONMODE: ULONG = 3;
+pub const QIP_UI: ULONG = 4;
+pub const QIP_SETCONVSTR: ULONG = 5;
+pub const QIP_SELECT: ULONG = 6;
+pub const PRP_SPECIALUI: ULONG = 0x1;
+pub const PRP_UNICODE: ULONG = 0x2;
+pub const PRP_FORCEPOSITION: ULONG = 0x4;
+pub const UIC_270: ULONG = 1;
+pub const UIC_ANGLE90: ULONG = 2;
+pub const UIC_ANGLEANY: ULONG = 4;
+pub const SCSC_CONVSTR: ULONG = 0x1;
+pub const SCSC_MAKEREAD: ULONG = 0x2;
+pub const SLC_INPUTMODE: ULONG = 0x1;
+pub const SLC_CONVERSIONMODE: ULONG = 0x2;
+pub const SCI_NOIME: ULONG = 1;
+pub const SCI_NEXT: ULONG = 2;
+pub const SCI_PREVIOUS: ULONG = 3;
+pub const SCI_SETBYID: ULONG = 4;
+pub const SLO_TOP: ULONG = 1;
+pub const SLO_BOTTOM: ULONG = 2;
+pub const SLO_SETAFTER: ULONG = 3;
+pub const SLO_SETBEFORE: ULONG = 4;
+pub const SLO_ROTATE: ULONG = 5;
+pub const IME_DLG_CONFIG: ULONG = 1;
+pub const IME_DLG_REGWORD: ULONG = 2;
+pub const IME_DLG_DICTIONARY: ULONG = 3;
+pub const IME_DLG_VERSION: ULONG = 4;
+pub const IM_ERRLEVEL_NONE: ULONG = 0;
+pub const IM_ERRLEVEL_INFORMATION: ULONG = 1;
+pub const IM_ERRLEVEL_WARNING: ULONG = 2;
+pub const IM_ERRLEVEL_ERROR: ULONG = 3;
+pub const IM_ERRLEVEL_FATAL: ULONG = 4;
+pub const IM_ERRLEVEL_HELP: ULONG = 5;
+pub const IMENAMESIZE: ULONG = 32;
 pub const WRP_FAPPTYP_WE: ULONG = 0x10000;
 pub const WRP_OBJ_AREA: ULONG = 0x40000000;
 pub const WRP_RT_FLAGS: ULONG = 0x7ff0;

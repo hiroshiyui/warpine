@@ -68,7 +68,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "we_test_engine", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "c_hello", "c_sdk_test", "c_socket_test", "c_socket6_test", "we_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "wrp_aio_test", "we_xcpt_test", "we_struct_test", "we_vio_test", "we_pm_test", "we_callin_test", "we_input_test", "we_test_engine", "im_test", "dde_width_test", "we_pm_controls", "we_cnr_test", "we_xproc_test", "we_hello", "we_dll_test", "rust_we_hello", "rust_we_socket",
                                   "rust_hello", "rust_pm_hello", "rust_pm_controls", "rust_pm_more", "shapes", "som_test", "wcxx_throw_test", "socket44_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3935,7 +3935,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
 const WE_PLACES_DOS_CALLS: usize = 196;
-const WE_PLACES_PM_CALLS: usize = 230;
+const WE_PLACES_PM_CALLS: usize = 265;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
 /// flags and data.

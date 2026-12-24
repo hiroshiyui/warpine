@@ -83,7 +83,7 @@ use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::proto::{Area, ClientMsg, Input, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
+use crate::desktop::proto::{Area, ClientMsg, Input, InputWant, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
 use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
@@ -383,6 +383,9 @@ struct Client {
     unresponsive: bool,
     /// What its focused control takes (`ClientMsg::TextKind`).
     text_kind: crate::desktop::proto::TextKind,
+    /// It makes input method calls: what it was told last of the input
+    /// method (engine, on, mode), if anything.
+    input_mode: Option<Option<(bool, bool, String)>>,
     /// Messages the client's queue had no room for yet, oldest first.
     outbox: RefCell<Outbox>,
 }
@@ -398,7 +401,7 @@ struct Outbox {
 impl Client {
     fn new(conn: Arc<Conn>, peer: Peer, confined: bool) -> Client {
         Client { conn, namespace: peer.namespace, process: peer.process, returned: peer.known.is_some(), confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
-                 text_kind: Default::default() }
+                 text_kind: Default::default(), input_mode: None }
     }
 
     /// Send `m` without waiting (ADR-0156): what the client's queue has no
@@ -521,7 +524,7 @@ struct Server {
     typing: typing::Typing,
     overlays: overlays::Overlays,
     input_service: Option<Arc<crate::input::client::Link>>,
-    /// Until when a script waits for the first engine.
+    /// Until when the first engine may take to start: a script waits for it.
     engine_due: Option<Instant>,
     /// The work area last told the clients (ADR-0192).
     work_area: Option<((i32, i32, u32, u32), u32)>,
@@ -1048,6 +1051,7 @@ impl Server {
             }
         }
         self.ask_about_keys();
+        self.tell_input_mode();
         // A button released may leave a confined client neither active nor
         // holding one: it loses its capture and its overlay.
         let fx = self.model.revoke_confined();
@@ -1088,7 +1092,22 @@ impl Server {
                 typing::Ask::Field { slot, id } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::FieldAsk { id }); },
                 // A service that just ended is told by its reader.
                 typing::Ask::Service(request) => if let Some(l) = &self.input_service { let _ = l.send(request); },
+                typing::Ask::Switch { slot, window, on } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::InputSwitch { window, on }); },
             }
+        }
+    }
+
+    /// Tell the programs that make input method calls what has changed of the
+    /// input method (ADR-0215 stage 4).
+    fn tell_input_mode(&mut self) {
+        let (engine, on, mode) = self.typing.state();
+        // One that is starting counts: a program asks once, when it starts.
+        let engine = engine || self.engine_due.is_some_and(|at| Instant::now() < at);
+        for c in self.clients.values_mut() {
+            let Some(told) = &mut c.input_mode else { continue };
+            if told.as_ref().is_some_and(|(e, o, m)| (*e, *o, m.as_str()) == (engine, on, mode)) { continue; }
+            *told = Some((engine, on, mode.to_string()));
+            c.send(&ServerMsg::InputMode { engine, on, mode: mode.to_string() });
         }
     }
 
@@ -1322,8 +1341,17 @@ impl Server {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
                 if self.is_active(slot) { self.follow_text_kind(); }
             }
-            ClientMsg::Field { id, window, takes, composing, codepage } => {
-                self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing, codepage }, &mut self.queue, Instant::now());
+            ClientMsg::Field { id, window, takes, composing, codepage, on } => {
+                self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing, codepage, on }, &mut self.queue, Instant::now());
+            }
+            // Of what this program composes itself only (`typing.rs`).
+            ClientMsg::InputMethod(want) => {
+                match want {
+                    InputWant::Join => if let Some(c) = self.clients.get_mut(&slot) { c.input_mode.get_or_insert(None); },
+                    InputWant::Look if self.is_active(slot) => self.typing.moved(Some(slot)),
+                    _ => {}
+                }
+                self.typing.want(slot, want);
             }
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
@@ -2017,9 +2045,10 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         let input = queue.pop_front()?;
         return Some((input, None));
     }
+    let typed_into = modal.or_else(|| model.key_target());
+    typing.do_wants(queue, typed_into, Instant::now());
     if queue.is_empty() { typing.idle(); }
     if typing.waits() { return None; }
-    let typed_into = modal.or_else(|| model.key_target());
     let taken = model.pointer_taken();
     // A click on another window decides first which one is typed into.
     if queue.front().is_some_and(|i| typing.presses_overlay(i, taken)) && in_flight.may_move(typed_into, Instant::now()) { return None; }

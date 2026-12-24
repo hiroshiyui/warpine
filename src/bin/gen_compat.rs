@@ -102,6 +102,7 @@ const GROUPS: &[(&str, Rows)] = &[
     ("Standard dialogs (PMCTLS)", Rows::Modules(&["PMCTLS"])),
     ("Shell, profiles, help", Rows::Modules(&["PMSHAPI", "HELPMGR"])),
     ("Spooler (PMSPL)", Rows::Modules(&["PMSPL"])),
+    ("Input methods (OS2IM)", Rows::Modules(&["OS2IM"])),
     ("Drag and drop (PMDRAG)", Rows::Modules(&["PMDRAG"])),
     ("Workplace Shell (PMWP)", Rows::Modules(&["PMWP"])),
     ("SOM kernel", Rows::Modules(&["SOM"])),

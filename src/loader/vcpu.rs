@@ -2473,6 +2473,8 @@ fn setup_dlg_dispatch(
             continue_call_chain(vcpu, loader, callback_stack, chain, saved_rip, saved_rsp);
             return true;
         }
+        // Input became messages sent to a window (im32.rs).
+        if msg_opt.is_none() && loader.shared.window_mgr.lock_or_recover().has_sent(hmq) { continue; }
         // No message: a journal playback plays the next, as WinGetMsg's
         // does (round nine P1); the loop goes on after it.
         if msg_opt.is_none()

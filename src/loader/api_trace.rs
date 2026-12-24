@@ -898,8 +898,59 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             _ => "?",
         },
 
+        // ── OS2IM ──────────────────────────────────────────────
+        o if (OS2IM_BASE..STUB_AREA_SIZE).contains(&o) => match o - OS2IM_BASE {
+            101 => "ImAssociateInstance",
+            102 => "ImCreateInstance",
+            103 => "ImDestroyInstance",
+            104 => "ImGetInstance",
+            105 => "ImQueryDefaultIMWindow",
+            106 => "ImReleaseInstance",
+            107 => "ImEnumRegisterWord",
+            108 => "ImQueryRegisterWordType",
+            109 => "ImRegisterWord",
+            110 => "ImDeregisterWord",
+            111 => "ImShowIMEDlg",
+            112 => "ImEscape",
+            113 => "ImQueryCandidateList",
+            114 => "ImQueryCandidateWindowPos",
+            115 => "ImSetCandidateWindowPos",
+            116 => "ImQueryConversionFont",
+            117 => "ImSetConversionFont",
+            118 => "ImGetConversionString",
+            119 => "ImSetConversionString",
+            120 => "ImQueryConversionWindowPos",
+            121 => "ImSetConversionWindowPos",
+            122 => "ImGetResultString",
+            123 => "ImQueryInfoMsg",
+            124 => "ImQueryStatusWindowPos",
+            125 => "ImSetStatusWindowPos",
+            126 => "ImConvertString",
+            127 => "ImQueryIMMode",
+            128 => "ImSetIMMode",
+            129 => "ImQueryIMEInfo",
+            130 => "ImQueryIMEProperty",
+            131 => "ImRequestIME",
+            132 => "ImIsIMEMessage",
+            135 => "ImQueryIMEList",
+            136 => "ImQueryCurrentIME",
+            137 => "ImSetCurrentIME",
+            138 => "ImSetIMEListOrder",
+            139 => "ImQueryMsgQueueProperty",
+            140 => "ImSetMsgQueueProperty",
+            141 => "ImQueryConversionAngle",
+            142 => "ImQueryConversionFontSize",
+            143 => "ImSetConversionAngle",
+            144 => "ImSetConversionFontSize",
+            145 => "ImShowStatusWindow",
+            146 => "ImQueryIMEID",
+            147 => "ImQueryDefaultIME",
+            148 => "ImSetDefaultIME",
+            149 => "ImGetStatusString",
+            _ => "?",
+        },
         // ── TCPIP32 (TCP/IP 4.21's module; tcpip32.rs, ADR-0182) ─────────
-        o if (TCPIP32_BASE..STUB_AREA_SIZE).contains(&o) => match o - TCPIP32_BASE {
+        o if (TCPIP32_BASE..OS2IM_BASE).contains(&o) => match o - TCPIP32_BASE {
             1 => "tcpip32_accept",
             2 => "tcpip32_bind",
             3 => "tcpip32_connect",
@@ -1064,7 +1115,8 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < PMWP_BASE    { "REXXAPI" }   // 27648–28671
     else if ordinal < TCPIP64_BASE { "PMWP" }      // 28672–29695
     else if ordinal < TCPIP32_BASE { "TCPIP64" }   // 29696–30719
-    else if ordinal < STUB_AREA_SIZE { "TCPIP32" } // 30720–31743
+    else if ordinal < OS2IM_BASE   { "TCPIP32" }   // 30720–31743
+    else if ordinal < STUB_AREA_SIZE { "OS2IM" }   // 31744–32767
     else                            { "?" }
 }
 
@@ -1770,7 +1822,8 @@ mod tests {
         assert_eq!(module_for_ordinal(PMWP_BASE - 1),      "REXXAPI");
         assert_eq!(module_for_ordinal(TCPIP64_BASE - 1), "PMWP");
         assert_eq!(module_for_ordinal(TCPIP32_BASE - 1), "TCPIP64");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "TCPIP32");
+        assert_eq!(module_for_ordinal(OS2IM_BASE - 1), "TCPIP32");
+        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "OS2IM");
         assert_eq!(module_for_ordinal(STUB_AREA_SIZE),     "?");
     }
 

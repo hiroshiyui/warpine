@@ -202,6 +202,7 @@ pub mod profile;
 pub mod profile_text;
 mod pmshapi;
 pub mod helpmgr;
+pub mod im32;
 pub mod help_table;
 mod metafile_codec;
 mod pm_metafile;
@@ -1146,6 +1147,8 @@ impl Loader {
         mp1: u32,
         mp2: u32,
     ) -> ApiResult {
+        // The input method's messages (im32.rs).
+        if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }
         // Drop help asked over a built-in window (pm_drag.rs).
         if msg == pm_drag::DM_DROPHELP {
             return self.builtin_drop_help(hwnd, mp1);

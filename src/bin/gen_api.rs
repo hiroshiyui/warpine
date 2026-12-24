@@ -67,8 +67,9 @@ const MODULES: &[(&str, u32)] = &[
     ("PMWP",     28672),
     ("TCPIP64",  29696),
     ("TCPIP32",  30720),
+    ("OS2IM",    31744),
 ];
-const STUB_AREA_SIZE: u32 = 31744; // TCPIP32_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const STUB_AREA_SIZE: u32 = 32768; // OS2IM_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -100,6 +101,7 @@ fn base_const(module: &str) -> &'static str {
         "PMWP"     => "PMWP_BASE",
         "TCPIP64"  => "TCPIP64_BASE",
         "TCPIP32"  => "TCPIP32_BASE",
+        "OS2IM"    => "OS2IM_BASE",
         _          => "?",
     }
 }
@@ -132,7 +134,8 @@ fn upper_const(module: &str) -> &'static str {
         "REXXAPI"  => "PMWP_BASE",
         "PMWP"     => "TCPIP64_BASE",
         "TCPIP64"  => "TCPIP32_BASE",
-        "TCPIP32"  => "STUB_AREA_SIZE",
+        "TCPIP32"  => "OS2IM_BASE",
+        "OS2IM"    => "STUB_AREA_SIZE",
         _          => "?",
     }
 }
@@ -337,7 +340,8 @@ fn resolve_const(name: &str) -> u32 {
         "PMWP_BASE"     => 28672,
         "TCPIP64_BASE"  => 29696,
         "TCPIP32_BASE"  => 30720,
-        "STUB_AREA_SIZE"=> 31744,
+        "OS2IM_BASE"    => 31744,
+        "STUB_AREA_SIZE"=> 32768,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -445,7 +449,7 @@ fn cmd_check(entries: &[OrdEntry], trace_path: &Path) -> bool {
     // Excludes PMWIN, PMGPI, SESMGR which return "?" and use sub-dispatchers.
     let trace_covered_modules = [
         "DOSCALLS", "QUECALLS", "KBDCALLS", "VIOCALLS", "NLS", "MSG", "MDM", "UCONV",
-        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32",
+        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM",
     ];
     let def_in_trace: Vec<&OrdEntry> = entries
         .iter()
@@ -1080,7 +1084,8 @@ fn header_files(include_dir: &Path) -> Result<Vec<PathBuf>, String> {
             files.extend(read.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "h")));
         }
     }
-    files.sort_by_key(|p| (!p.ends_with("os2/os2def.h"), p.clone()));
+    // os2/im.h uses what os2/pm.h declares.
+    files.sort_by_key(|p| (!p.ends_with("os2/os2def.h"), p.ends_with("os2/im.h"), p.clone()));
     Ok(files)
 }
 
@@ -1245,7 +1250,7 @@ fn cmd_check_headers(entries: &[OrdEntry], include_dir: &Path, src_dir: &Path) -
     }
     let declared: std::collections::HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
     let covered_modules = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "PMWIN", "PMGPI",
-                           "PMSHAPI", "PMCTLS", "HELPMGR", "PMSPL", "PMDRAG"];
+                           "PMSHAPI", "PMCTLS", "HELPMGR", "PMSPL", "PMDRAG", "OS2IM"];
     let missing = entries.iter()
         .filter(|e| covered_modules.contains(&e.module.as_str()) && !declared.contains(e.name.as_str()))
         .count();
@@ -1537,7 +1542,8 @@ mod tests {
         assert_eq!(module_upper("REXXAPI"),   28672); // PMWP_BASE
         assert_eq!(module_upper("PMWP"),      29696);
         assert_eq!(module_upper("TCPIP64"),   30720); // TCPIP32_BASE
-        assert_eq!(module_upper("TCPIP32"),   STUB_AREA_SIZE);
+        assert_eq!(module_upper("TCPIP32"),   31744); // OS2IM_BASE
+        assert_eq!(module_upper("OS2IM"),     STUB_AREA_SIZE);
     }
 
     #[test]
@@ -1623,7 +1629,8 @@ mod tests {
         assert_eq!(base_const("PMWP"),       "PMWP_BASE");
         assert_eq!(upper_const("PMWP"),      "TCPIP64_BASE");
         assert_eq!(upper_const("TCPIP64"),   "TCPIP32_BASE");
-        assert_eq!(upper_const("TCPIP32"),   "STUB_AREA_SIZE");
+        assert_eq!(upper_const("TCPIP32"),   "OS2IM_BASE");
+        assert_eq!(upper_const("OS2IM"),     "STUB_AREA_SIZE");
     }
 
     #[test]
@@ -1651,7 +1658,7 @@ mod tests {
         assert_eq!(resolve_const("PMWP_BASE"),      28672);
         assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
         assert_eq!(resolve_const("TCPIP32_BASE"),   30720);
-        assert_eq!(resolve_const("STUB_AREA_SIZE"), 31744);
+        assert_eq!(resolve_const("STUB_AREA_SIZE"), 32768);
     }
 
     #[test]

@@ -43,7 +43,7 @@ pub fn to_input(event: &Event) -> Option<Input> {
         Event::TextInput { text, .. } => Input::Text(text.clone()),
         // A composition past the protocol's bound is cut at a character.
         Event::TextEditing { text, start, length, .. } => Input::Compose {
-            text: cut_text(text, crate::desktop::proto::MAX_COMPOSE_TEXT), start: *start, length: *length,
+            text: cut_text(text, crate::desktop::proto::MAX_COMPOSE_TEXT), start: *start, length: *length, detail: Box::default(),
         },
         Event::MouseWheel { x, y, integer_x, integer_y, direction, mouse_x, mouse_y, .. } => Input::Wheel {
             x: pel(*mouse_x), y: pel(*mouse_y), steps: wheel_steps(*y, *integer_y, *direction),
@@ -88,7 +88,7 @@ pub fn to_event(input: &Input) -> Option<Event> {
             }
         }
         Input::Text(text) => Event::TextInput { timestamp, window_id, text: text.clone() },
-        Input::Compose { text, start, length } => Event::TextEditing {
+        Input::Compose { text, start, length, .. } => Event::TextEditing {
             timestamp, window_id, text: text.clone(), start: *start, length: *length,
         },
         Input::Wheel { x, y, steps, h_steps } => Event::MouseWheel {
@@ -148,7 +148,7 @@ mod tests {
             Input::Key { down: false, scancode: Scancode::F10 as i32, keycode: Keycode::F10 as u32,
                          mods: 0, repeat: true },
             Input::Text("é日".into()),
-            Input::Compose { text: "かな".into(), start: 2, length: 0 },
+            Input::Compose { text: "かな".into(), start: 2, length: 0, detail: Box::default() },
             Input::Wheel { x: 5, y: 6, steps: -2, h_steps: 3 },
         ];
         for input in events {

@@ -1067,6 +1067,8 @@ pub struct WindowManager {
     /// Help Manager instances and the windows associated with them
     /// (`helpmgr.rs`).
     pub help: super::helpmgr::HelpRegistry,
+    /// The input method calls' state (im32.rs).
+    pub im32: super::im32::Im32,
     /// The help windows' viewers (`pm_helpview.rs`).
     pub help_views: super::pm_helpview::HelpViews,
     /// The frame the GUI thread is moving or sizing (by the pointer or the
@@ -1278,6 +1280,7 @@ impl WindowManager {
             input_tag_used: false,
             input_ack: None,
             handling: HashSet::new(),
+            im32: Default::default(),
             destroying: HashSet::new(),
             hidden_with_owner: HashMap::new(),
             vio_frame: 0,
@@ -1545,6 +1548,7 @@ impl WindowManager {
         self.hooks.drop_queue(hmq);
         self.owner_drawing.remove(&hmq);
         self.handling.remove(&hmq);
+        self.im32.drop_queue(hmq);
         // The queue's cursor goes with it.
         if let Some(c) = self.cursors.remove(&hmq) {
             self.mark_dirty(c.hwnd);
@@ -2295,8 +2299,11 @@ impl WindowManager {
     /// The face and colours of the focused text control's text, for the
     /// composition drawn at its caret (`None` without a caret).
     pub fn text_input_style(&self) -> Option<(crate::gui::font::FontSpec, u32, u32)> {
-        let caret = self.text_caret?;
-        (caret.hwnd == self.focus_hwnd).then_some((caret.face, caret.fg, caret.bg))
+        let style = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd).map(|c| (c.face, c.fg, c.bg));
+        // The program's own font for it (`ImSetConversionFont`).
+        let Some(face) = self.im_font() else { return style };
+        let (_, fg, bg) = style.unwrap_or((face, crate::gui::preedit::TEXT_COLOR, crate::gui::preedit::BACKGROUND_COLOR));
+        Some((face, fg, bg))
     }
 
     /// What the focused control takes, for the host's input method: a
@@ -2319,13 +2326,16 @@ impl WindowManager {
         use super::pm_controls::{CLASS_ENTRYFIELD, CLASS_MLE};
         use crate::desktop::proto::InputType;
         let w = self.windows.get(&self.focus_hwnd)?;
+        // As the program's input method calls say.
+        let own = self.im_takes_text();
+        if own == Some(false) { return None; }
         let numeric = |hwnd| self.spin_of(hwnd).and_then(|s| self.windows.get(&s)).is_some_and(|s| s.style & SPBS_NUMERICONLY != 0);
         match w.class_name.as_str() {
             _ if super::pm_controls::unreadable(w) => Some(InputType::Password),
             CLASS_ENTRYFIELD if w.style & ES_READONLY != 0 => None,
             CLASS_ENTRYFIELD => Some(if numeric(self.focus_hwnd) { InputType::Digits } else { InputType::Text }),
             CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(InputType::Text),
-            _ => self.text_cursor().map(|_| InputType::Text),
+            _ => (own.is_some() || self.text_cursor().is_some()).then_some(InputType::Text),
         }
     }
 
@@ -2345,9 +2355,14 @@ impl WindowManager {
     /// offset from left)` in screen coordinates (origin top-left), or `None`
     /// when the focused window shows neither.
     pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
-        let Some(caret) = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd && self.windows.contains_key(&c.hwnd)) else {
-            return self.cursor_input_area(desktop_h);
-        };
+        let caret = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd && self.windows.contains_key(&c.hwnd));
+        // Where the program wants it (`ImSetConversionWindowPos`).
+        let face = self.im_font().unwrap_or(crate::gui::font::FontSpec::system());
+        let line = crate::gui::font::metrics(face).line_height;
+        if let Some((left, bottom, w, h)) = self.im_area(line, caret.is_some() || self.text_cursor().is_some()) {
+            return Some(((left, desktop_h.saturating_sub(bottom).saturating_sub(h), w, h), 0));
+        }
+        let Some(caret) = caret else { return self.cursor_input_area(desktop_h) };
         let frame = self.windows.get(&caret.frame)?;
         let border = super::constants::frame_border_width(frame.frame_flags);
         let (lx, ly, lw, lh) = caret.line;
@@ -2730,7 +2745,7 @@ impl WindowManager {
     }
 
     /// Wake the GUI thread (no-op before the GUI channel exists).
-    fn wake_gui(&self) {
+    pub(super) fn wake_gui(&self) {
         if let Some(tx) = &self.gui_tx {
             tx.wake();
         }
@@ -2962,6 +2977,7 @@ impl WindowManager {
         if self.hit_ask.as_ref().is_some_and(|a| gone(&a.hwnd)) { self.hit_ask = None; }
         self.owner_calls.retain(|c| !gone(&c.control));
         self.frame_flash.forget_windows(doomed);
+        self.im32.forget_windows(doomed);
         self.enums.forget_windows(doomed);
         self.drag.forget_windows(doomed);
         self.apps.forget_windows(doomed);
@@ -3362,7 +3378,7 @@ mod tests {
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
-            enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
+            enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _, im32: _,
             help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _,
             update_disabled: _, std_dialogs: _, switch_list: _, apps: _,
             // No window handles: classes, queues and threads, other kinds

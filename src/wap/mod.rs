@@ -17,10 +17,10 @@ pub const SIGNATURE_NAME: &str = "WAP.SIG";
 /// The modules built into Warpine (`module_base` in
 /// `src/loader/constants.rs`; a test holds the two lists together): a
 /// package may import them without carrying them.
-pub const BUILTIN_MODULES: [&str; 26] = [
+pub const BUILTIN_MODULES: [&str; 27] = [
     "DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
     "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM",
-    "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32",
+    "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM",
 ];
 
 /// The built-in modules that make a program one with windows

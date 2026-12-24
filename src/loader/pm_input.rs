@@ -89,6 +89,12 @@ pub enum InputEvent {
     /// it, and the GUI thread hears the answer (`GUIMessage::ChromeAnswer`,
     /// `id` its press). It is never delivered as a message.
     Chrome { frame: u32, x: i32, y: i32, id: u32 },
+    /// What an input method composes, or its result, in a process that
+    /// makes input method calls (`im32.rs`): for window `hwnd`, or 0 for
+    /// the focus window when the event is read. Never delivered as it is:
+    /// it becomes messages sent to the window.
+    Compose { hwnd: u32, what: Box<super::im32::Composed> },
+    Result { hwnd: u32, text: String },
 }
 
 /// `WM_CONTEXTMENU` (Warp 4): mp1 = the pointer position in the window, mp2
@@ -301,8 +307,11 @@ impl WindowManager {
         if remove { mq_arc.lock_or_recover().last_no_record = false; }
         // A click at the head of the input queue takes effect first: the
         // activation messages it posts are read before it.
+        self.im_follow_focus();
         self.take_up_input(hmq);
-        let asking = self.hit_ask.is_some_and(|a| a.hmq == hmq);
+        // Or for messages sent to its windows, which the thread runs first.
+        let sent = self.has_sent(hmq);
+        let asking = sent || self.hit_ask.is_some_and(|a| a.hmq == hmq);
         // The queue's lock is held only while it is searched: reading input
         // may lock other queues.
         let take = |wm: &WindowManager, rank: Rank| {
@@ -313,7 +322,7 @@ impl WindowManager {
         let posted = take(self, Rank::Posted);
         // It is done with the input it read before, and with what that
         // posted to it: a message its filter keeps back waits still.
-        if posted.is_none() && !mq_arc.lock_or_recover().messages.iter().any(|m| Rank::of(m.msg) == Rank::Posted) {
+        if posted.is_none() && !sent && !mq_arc.lock_or_recover().messages.iter().any(|m| Rank::of(m.msg) == Rank::Posted) {
             self.handling.remove(&hmq);
         }
         posted.or_else(|| {
@@ -455,6 +464,9 @@ impl WindowManager {
             let ev = match queued.ev {
                 // Pointer events are hit-tested when read anyway.
                 InputEvent::Window { .. } | InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => queued.ev.clone(),
+                InputEvent::Compose { hwnd: 0, ref what } => InputEvent::Compose { hwnd: self.key_target(), what: what.clone() },
+                InputEvent::Result { hwnd: 0, ref text } => InputEvent::Result { hwnd: self.key_target(), text: text.clone() },
+                InputEvent::Compose { .. } | InputEvent::Result { .. } => queued.ev.clone(),
                 _ => match self.resolve_input(&queued) {
                     // A character of several UTF-8 bytes: each its message.
                     Head::Deliver { hmq, msg } if let Some(ch) = self.utf8_multibyte(&queued.ev, hmq) => {
@@ -472,7 +484,7 @@ impl WindowManager {
                     Head::Deliver { msg, .. } =>
                         InputEvent::Window { hwnd: msg.hwnd, msg: msg.msg, mp1: msg.mp1, mp2: msg.mp2 },
                     Head::Drop => continue,
-                    Head::TakeUp { .. } => unreachable!("only pointer events are taken up"),
+                    Head::TakeUp { .. } => unreachable!("only pointer events and compositions are taken up"),
                 },
             };
             self.input.push_back(QueuedInput { ev, ..queued });
@@ -502,6 +514,8 @@ impl WindowManager {
                     if matches!(self.input.front().map(|q| &q.ev), Some(InputEvent::Pointer { .. } | InputEvent::Chrome { .. })) {
                         return None;
                     }
+                    // What an input method did: its messages go first.
+                    if self.has_sent(hmq) { return None; }
                 }
                 Head::Deliver { hmq: target, msg } => {
                     if target != hmq {
@@ -540,6 +554,7 @@ impl WindowManager {
                 InputEvent::Key { .. } | InputEvent::Char(_) => QS_KEY,
                 InputEvent::Window { msg, .. } | InputEvent::Pointer { msg, .. } => status_flag(*msg),
                 InputEvent::Chrome { .. } => status_flag(WM_BUTTON1DOWN),
+                InputEvent::Compose { .. } | InputEvent::Result { .. } => QS_SENDMSG,
             };
             let reader = match self.resolve_input(q) {
                 Head::Deliver { hmq, .. } | Head::TakeUp { hmq } => Some(hmq),
@@ -567,6 +582,12 @@ impl WindowManager {
     /// client, as for every message the GUI thread sends.
     fn resolve_input(&self, queued: &QueuedInput) -> Head {
         let ev = &queued.ev;
+        if let InputEvent::Compose { hwnd, .. } | InputEvent::Result { hwnd, .. } = *ev {
+            return match self.input_queue_of(if hwnd != 0 { hwnd } else { self.key_target() }) {
+                Some(hmq) => Head::TakeUp { hmq },
+                None => Head::Drop,
+            };
+        }
         if let InputEvent::Chrome { frame, .. } = *ev {
             return match self.input_queue_of(frame) {
                 Some(hmq) => Head::TakeUp { hmq },
@@ -593,7 +614,7 @@ impl WindowManager {
             InputEvent::Key { mp1, mp2 } => (self.key_target(), WM_CHAR, mp1, mp2),
             InputEvent::Char(_) => (self.key_target(), WM_CHAR, 0, 0),
             InputEvent::Window { hwnd, msg, mp1, mp2 } => (hwnd, msg, mp1, mp2),
-            InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => unreachable!("resolved above"),
+            InputEvent::Pointer { .. } | InputEvent::Chrome { .. } | InputEvent::Compose { .. } | InputEvent::Result { .. } => unreachable!("resolved above"),
         };
         let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
         // The window may have been destroyed since the event arrived.
@@ -673,6 +694,28 @@ impl WindowManager {
     /// An event for another queue is left for that queue's thread.
     pub fn take_up_input(&mut self, hmq: u32) {
         while let Some(front) = self.input.front() {
+            // What an input method did becomes messages sent to the window.
+            if let InputEvent::Compose { hwnd, .. } | InputEvent::Result { hwnd, .. } = front.ev {
+                let hwnd = if hwnd != 0 { hwnd } else { self.key_target() };
+                match self.input_queue_of(hwnd) {
+                    None => { self.pop_input(); continue; }
+                    Some(q) if q != hmq => return,
+                    // One at a time: the window finds what its messages tell.
+                    Some(_) => if self.has_sent(hmq) { return; },
+                }
+                // Its messages are not done with the event's end.
+                self.handling.insert(hmq);
+                let ev = front.ev.clone();
+                self.pop_input();
+                let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
+                match ev {
+                    InputEvent::Compose { what, .. } => self.im_input(target, Ok(*what)),
+                    InputEvent::Result { text, .. } => self.im_input(target, Err(text)),
+                    _ => {}
+                }
+                if self.has_sent(hmq) { return; }
+                continue;
+            }
             // A chrome press: its frame's thread asks WM_HITTEST.
             if let InputEvent::Chrome { frame, x, y, .. } = front.ev {
                 match self.input_queue_of(frame) {

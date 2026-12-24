@@ -38,8 +38,9 @@
 /// `Update::taskbar_buttons`; 38 `FieldAsk` / `Field`, what the focused window
 /// takes once the program is done with the input before, and
 /// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
-/// stage 2).
-pub const PROTOCOL_VERSION: u32 = 40;
+/// stage 2; 41 `InputWant`, `InputMode`, `InputSwitch`, `ComposeDetail` and
+/// `Field::on`, the input method calls of programs, ADR-0215 stage 4).
+pub const PROTOCOL_VERSION: u32 = 41;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,6 +96,8 @@ impl InputType {
 
 /// `ClientMsg::Field`'s type for a window that takes no text.
 const NO_TEXT: u8 = 0xFF;
+/// `ClientMsg::Field::on`: as the user has it for the session.
+const AS_THE_SESSION: u8 = 0xFF;
 
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
@@ -599,8 +602,32 @@ pub enum ClientMsg {
     /// The answer to `FieldAsk { id }` (ADR-0215): the focused window and
     /// what it takes, `None` for no text (a menu, a list box, a window that
     /// shows no text cursor), whether it still shows a composition, and the
-    /// code page it gets text in.
-    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32 },
+    /// code page it gets text in; whether the program switched the input
+    /// method on or off for that window itself (`ImSetIMMode`; `None`: as
+    /// the user has it for the session).
+    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32, on: Option<bool> },
+    /// What this program's input method calls ask for (ADR-0215 stage 4).
+    InputMethod(InputWant),
+}
+
+/// What a program asks of the input method, for what it composes itself:
+/// never for another program's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputWant {
+    /// It makes input method calls: from now on it gets the parts and the
+    /// candidates of its compositions, and says when they are listed.
+    Join,
+    /// What its focused window takes has changed: ask again.
+    Look,
+    /// The text being composed is done as it is.
+    Complete,
+    /// It is given up.
+    Cancel,
+    /// This candidate is chosen.
+    Choose(u16),
+    /// List the candidates `number` ([`Candidates`]) at `near`, or else at the
+    /// text cursor; or do not.
+    List { number: u32, show: bool, near: Option<Area> },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -616,8 +643,9 @@ pub enum Input {
     Text(String),
     /// The text an input method is composing (SDL's text editing; empty:
     /// given up), its cursor `start` and selected `length` in characters
-    /// (ADR-0197, protocol 24); at most `MAX_COMPOSE_TEXT` bytes.
-    Compose { text: String, start: i32, length: i32 },
+    /// (ADR-0197, protocol 24); at most `MAX_COMPOSE_TEXT` bytes. `detail`
+    /// is for a program that makes input method calls, empty for others.
+    Compose { text: String, start: i32, length: i32, detail: Box<ComposeDetail> },
     /// The mouse wheel turned `steps` notches (up positive) and tilted
     /// `h_steps` (right positive) with the pointer at `(x, y)`; each at
     /// most `MAX_WHEEL_STEPS` either way.
@@ -627,6 +655,37 @@ pub enum Input {
     /// `MAX_DROP_PATH` bytes each (ADR-0068).
     Drop { x: i32, y: i32, paths: Vec<String> },
 }
+
+/// The rest of a composition by one of Warpine's engines (ADR-0215 stage
+/// 4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ComposeDetail {
+    /// Its parts: how many characters, and the kind (`PART_*`).
+    pub parts: Vec<(u16, u8)>,
+    pub candidates: Option<Candidates>,
+}
+
+/// The kinds of a part: as typed, converted, being converted.
+pub const PART_RAW: u8 = 0;
+pub const PART_CONVERTED: u8 = 1;
+pub const PART_SELECTED: u8 = 2;
+/// The most parts of a composition.
+pub const MAX_PARTS_COMPOSED: usize = 64;
+
+/// The candidates for what is composed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidates {
+    /// Another for each answer of the engine.
+    pub number: u32,
+    /// At most [`MAX_CANDIDATES`] of at most [`MAX_CANDIDATE_TEXT`] bytes.
+    pub texts: Vec<String>,
+    pub selected: u16,
+}
+
+pub const MAX_CANDIDATES: usize = 256;
+pub const MAX_CANDIDATE_TEXT: usize = 128;
+/// The longest name of an engine's mode, in bytes.
+pub const MAX_MODE_TEXT: usize = 32;
 
 /// The longest composition one `Input::Compose` carries, in bytes.
 pub const MAX_COMPOSE_TEXT: usize = 1024;
@@ -657,6 +716,12 @@ pub enum ServerMsg {
     /// Answer with `Field { id }` once the program is done with all input
     /// before this (ADR-0215).
     FieldAsk { id: u32 },
+    /// Whether there is an input method engine, whether the user has it on
+    /// for text windows, and its name for its mode (ADR-0215 stage 4).
+    InputMode { engine: bool, on: bool, mode: String },
+    /// The user switched the input method for `window`, whose program had
+    /// set it itself (`ClientMsg::Field::on`).
+    InputSwitch { window: u32, on: bool },
     /// Send what you show now, then `FlushDone { token }`.
     Flush { token: u64 },
     /// The desktop is closing: end.
@@ -742,6 +807,19 @@ impl Writer {
         let b = if b.len() > max { &[][..] } else { b };
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
+    }
+    fn compose_detail(&mut self, d: &ComposeDetail) {
+        let parts = &d.parts[..d.parts.len().min(MAX_PARTS_COMPOSED)];
+        self.u16(parts.len() as u16);
+        for (chars, kind) in parts { self.u16(*chars); self.u8(*kind); }
+        self.bool(d.candidates.is_some());
+        if let Some(c) = &d.candidates {
+            let texts = &c.texts[..c.texts.len().min(MAX_CANDIDATES)];
+            self.u32(c.number);
+            self.u16(texts.len() as u16);
+            for t in texts { self.text_max(t, MAX_CANDIDATE_TEXT); }
+            self.u16(c.selected);
+        }
     }
     fn area(&mut self, a: &Area) {
         self.i32(a.x); self.i32(a.y); self.i32(a.w); self.i32(a.h);
@@ -927,6 +1005,20 @@ impl<'a> Reader<'a> {
         if n > max { return Err(DecodeError::TooMany); }
         Ok(n)
     }
+    fn compose_detail(&mut self) -> Result<ComposeDetail, DecodeError> {
+        let mut parts = Vec::new();
+        for _ in 0..self.count(MAX_PARTS_COMPOSED)? {
+            let (chars, kind) = (self.u16()?, self.u8()?);
+            if kind > PART_SELECTED { return Err(DecodeError::BadValue); }
+            parts.push((chars, kind));
+        }
+        let candidates = if self.bool()? {
+            let number = self.u32()?;
+            let texts = (0..self.count(MAX_CANDIDATES)?).map(|_| self.text_max(MAX_CANDIDATE_TEXT)).collect::<Result<_, _>>()?;
+            Some(Candidates { number, texts, selected: self.u16()? })
+        } else { None };
+        Ok(ComposeDetail { parts, candidates })
+    }
     /// A coordinate within ±`MAX_COORD`.
     fn coord(&mut self) -> Result<i32, DecodeError> {
         let v = self.i32()?;
@@ -1110,6 +1202,7 @@ mod tag {
     pub const REJOIN: u16 = 20;
     pub const COUNTRY: u16 = 18;
     pub const FIELD: u16 = 21;
+    pub const INPUT_METHOD: u16 = 22;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1127,6 +1220,8 @@ mod tag {
     pub const SWITCH_CHANGED: u16 = 113;
     pub const S_COUNTRY: u16 = 114;
     pub const FIELD_ASK: u16 = 115;
+    pub const INPUT_MODE: u16 = 116;
+    pub const INPUT_SWITCH: u16 = 117;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1190,6 +1285,13 @@ mod tag {
     pub const IN_WHEEL: u8 = 5;
     pub const IN_DROP: u8 = 6;
     pub const IN_COMPOSE: u8 = 7;
+
+    pub const WANT_JOIN: u8 = 1;
+    pub const WANT_LOOK: u8 = 2;
+    pub const WANT_COMPLETE: u8 = 3;
+    pub const WANT_CANCEL: u8 = 4;
+    pub const WANT_CHOOSE: u8 = 5;
+    pub const WANT_LIST: u8 = 6;
 
     pub const PTR_HIDDEN: u8 = 0;
     pub const PTR_SYSTEM: u8 = 1;
@@ -1264,8 +1366,23 @@ impl ClientMsg {
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
-            ClientMsg::Field { id, window, takes, composing, codepage } => {
+            ClientMsg::InputMethod(want) => {
+                w = Writer::new(tag::INPUT_METHOD);
+                match want {
+                    InputWant::Join => w.u8(tag::WANT_JOIN),
+                    InputWant::Look => w.u8(tag::WANT_LOOK),
+                    InputWant::Complete => w.u8(tag::WANT_COMPLETE),
+                    InputWant::Cancel => w.u8(tag::WANT_CANCEL),
+                    InputWant::Choose(which) => { w.u8(tag::WANT_CHOOSE); w.u16(*which); }
+                    InputWant::List { number, show, near } => {
+                        w.u8(tag::WANT_LIST); w.u32(*number); w.bool(*show); w.bool(near.is_some());
+                        if let Some(a) = near { w.area(a); }
+                    }
+                }
+            }
+            ClientMsg::Field { id, window, takes, composing, codepage, on } => {
                 w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(takes.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing); w.u32(*codepage);
+                w.u8(on.map_or(AS_THE_SESSION, u8::from));
             }
         }
         finish(w)
@@ -1340,7 +1457,17 @@ impl ClientMsg {
                     byte => Some(InputType::from_wire(byte).ok_or(DecodeError::BadValue)?),
                 },
                 composing: r.bool()?, codepage: r.u32()?,
+                on: match r.u8()? { AS_THE_SESSION => None, 0 => Some(false), 1 => Some(true), _ => return Err(DecodeError::BadValue) },
             },
+            tag::INPUT_METHOD => ClientMsg::InputMethod(match r.u8()? {
+                tag::WANT_JOIN => InputWant::Join,
+                tag::WANT_LOOK => InputWant::Look,
+                tag::WANT_COMPLETE => InputWant::Complete,
+                tag::WANT_CANCEL => InputWant::Cancel,
+                tag::WANT_CHOOSE => InputWant::Choose(r.u16()?),
+                tag::WANT_LIST => InputWant::List { number: r.u32()?, show: r.bool()?, near: if r.bool()? { Some(r.area()?) } else { None } },
+                _ => return Err(DecodeError::BadValue),
+            }),
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1371,8 +1498,9 @@ impl ServerMsg {
                         w.bool(*repeat);
                     }
                     Input::Text(s) => { w.u8(tag::IN_TEXT); w.text(s); }
-                    Input::Compose { text, start, length } => {
+                    Input::Compose { text, start, length, detail } => {
                         w.u8(tag::IN_COMPOSE); w.text_max(text, MAX_COMPOSE_TEXT); w.i32(*start); w.i32(*length);
+                        w.compose_detail(detail);
                     }
                     Input::Wheel { x, y, steps, h_steps } => {
                         w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); w.i32(*h_steps);
@@ -1392,6 +1520,10 @@ impl ServerMsg {
             ServerMsg::Resized { width, height } => { w = Writer::new(tag::RESIZED); w.u32(*width); w.u32(*height); }
             ServerMsg::Clipboard(s) => { w = Writer::new(tag::S_CLIPBOARD); w.text(s); }
             ServerMsg::FieldAsk { id } => { w = Writer::new(tag::FIELD_ASK); w.u32(*id); }
+            ServerMsg::InputMode { engine, on, mode } => {
+                w = Writer::new(tag::INPUT_MODE); w.bool(*engine); w.bool(*on); w.text_max(mode, MAX_MODE_TEXT);
+            }
+            ServerMsg::InputSwitch { window, on } => { w = Writer::new(tag::INPUT_SWITCH); w.u32(*window); w.bool(*on); }
             ServerMsg::Flush { token } => { w = Writer::new(tag::FLUSH); w.u64(*token); }
             ServerMsg::Quit => w = Writer::new(tag::QUIT),
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
@@ -1437,7 +1569,8 @@ impl ServerMsg {
                     tag::IN_KEY => Input::Key { down: r.bool()?, scancode: r.i32()?, keycode: r.u32()?,
                                                 mods: r.u16()?, repeat: r.bool()? },
                     tag::IN_TEXT => Input::Text(r.text()?),
-                    tag::IN_COMPOSE => Input::Compose { text: r.text_max(MAX_COMPOSE_TEXT)?, start: r.i32()?, length: r.i32()? },
+                    tag::IN_COMPOSE => Input::Compose { text: r.text_max(MAX_COMPOSE_TEXT)?, start: r.i32()?, length: r.i32()?,
+                                                           detail: Box::new(r.compose_detail()?) },
                     tag::IN_WHEEL => {
                         let (x, y, steps, h_steps) = (r.coord()?, r.coord()?, r.i32()?, r.i32()?);
                         let within = |n: i32| (-MAX_WHEEL_STEPS..=MAX_WHEEL_STEPS).contains(&n);
@@ -1459,6 +1592,8 @@ impl ServerMsg {
             tag::RESIZED => ServerMsg::Resized { width: r.u32()?, height: r.u32()? },
             tag::S_CLIPBOARD => ServerMsg::Clipboard(r.text()?),
             tag::FIELD_ASK => ServerMsg::FieldAsk { id: r.u32()? },
+            tag::INPUT_MODE => ServerMsg::InputMode { engine: r.bool()?, on: r.bool()?, mode: r.text_max(MAX_MODE_TEXT)? },
+            tag::INPUT_SWITCH => ServerMsg::InputSwitch { window: r.u32()?, on: r.bool()? },
             tag::FLUSH => ServerMsg::Flush { token: r.u64()? },
             tag::QUIT => ServerMsg::Quit,
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
@@ -1513,14 +1648,21 @@ mod tests {
             ClientMsg::Pointer(Pointer::Image { width: 2, height: 1, hot_x: 0, hot_y: 0, rgba: vec![1; 8] }),
             ClientMsg::WarpPointer { x: 1, y: -1 },
             ClientMsg::TextArea { area: Area::new(1, 2, 3, 4), cursor: 5, composing: true },
+            ClientMsg::InputMethod(InputWant::Join),
+            ClientMsg::InputMethod(InputWant::Look),
+            ClientMsg::InputMethod(InputWant::Complete),
+            ClientMsg::InputMethod(InputWant::Cancel),
+            ClientMsg::InputMethod(InputWant::Choose(3)),
+            ClientMsg::InputMethod(InputWant::List { number: 7, show: true, near: Some(Area::new(1, 2, 3, 4)) }),
+            ClientMsg::InputMethod(InputWant::List { number: 7, show: false, near: None }),
             ClientMsg::FlushDone { token: 9 },
             ClientMsg::Confine,
             ClientMsg::SystemModal { frame: 0x10_2000 },
             ClientMsg::SystemModal { frame: 0 },
             ClientMsg::TextKind(TextKind::Password),
             ClientMsg::TextKind(TextKind::Text),
-            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932 },
-            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false, codepage: 0 },
+            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932, on: Some(true) },
+            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false, codepage: 0, on: None },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },
@@ -1599,7 +1741,12 @@ mod tests {
             ServerMsg::Input { token: 3, input: Input::Key { down: false, scancode: 4, keycode: 97, mods: 1,
                                                               repeat: true } },
             ServerMsg::Input { token: 4, input: Input::Text("é".into()) },
-            ServerMsg::Input { token: 4, input: Input::Compose { text: "にほ".into(), start: 1, length: 1 } },
+            ServerMsg::Input { token: 4, input: Input::Compose { text: "にほ".into(), start: 1, length: 1, detail: Box::default() } },
+            ServerMsg::Input { token: 5, input: Input::Compose { text: "木見".into(), start: 0, length: 1, detail: Box::new(ComposeDetail {
+                parts: vec![(1, PART_SELECTED), (1, PART_RAW)],
+                candidates: Some(Candidates { number: 9, texts: vec!["木".into(), "気".into()], selected: 1 }) }) } },
+            ServerMsg::InputMode { engine: true, on: false, mode: "あ".into() },
+            ServerMsg::InputSwitch { window: 0x30_0010, on: true },
             ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2 } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },

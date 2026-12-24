@@ -16,6 +16,11 @@
 //! Ctrl+Space (the user's choice, 2026-12-23) switches the engine off and on
 //! for all text windows, and on for one that reads single keys; in any other
 //! window it is a key like the others.
+//!
+//! A program that makes input method calls has joined (stage 4): it gets
+//! the parts and the candidates of what it composes, says when they are
+//! listed, may end the composition or choose, and may have set the engine
+//! on or off for a window itself, which Ctrl+Space is then told to it for.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -23,7 +28,7 @@ use std::time::{Duration, Instant};
 use sdl3::keyboard::Scancode;
 
 use super::overlays::{OFF, UNNAMED};
-use crate::desktop::proto::{Input, InputType};
+use crate::desktop::proto::{self as desktop, Area, ComposeDetail, Input, InputType, InputWant};
 use crate::gui::damage::Rect;
 use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request};
 
@@ -42,6 +47,8 @@ const MAX_HELD: usize = 64;
 const MAX_BY_HAND: usize = crate::desktop::state::MAX_INPUT_ON;
 /// SDL's number of the left mouse button.
 const LEFT_BUTTON: u8 = 1;
+/// The most requests of programs that wait for a question's answer.
+const MAX_WANTS: usize = 32;
 /// How many keys' times are kept.
 const MAX_TIMES: usize = 256;
 
@@ -52,6 +59,8 @@ pub enum Ask {
     Field { slot: u32, id: u32 },
     /// To the service.
     Service(Request),
+    /// To a program: `ServerMsg::InputSwitch`.
+    Switch { slot: u32, window: u32, on: bool },
 }
 
 /// A program's `ClientMsg::Field`.
@@ -65,6 +74,19 @@ pub struct FieldAnswer {
     pub composing: bool,
     /// The code page it gets text in.
     pub codepage: u32,
+    /// The program switched the engine on or off for the window itself.
+    pub on: Option<bool>,
+}
+
+/// The window typed into, as far as it is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Here {
+    /// Program, window.
+    at: (u32, u32),
+    /// It reads single keys.
+    raw: bool,
+    /// As `FieldAnswer::on`.
+    on: Option<bool>,
 }
 
 /// The candidates an engine offers for what program `slot` composes.
@@ -76,6 +98,10 @@ pub struct Offer {
     pub candidates: Vec<String>,
     pub selected: usize,
     pub codepage: u32,
+    /// It is listed: always, unless the program says when; and where, in
+    /// place of the program's text cursor.
+    pub shown: bool,
+    pub near: Option<Area>,
 }
 
 /// Where the list of them is on the desktop: all of it, and the rows that
@@ -162,11 +188,10 @@ pub struct Typing {
     /// it was meant for what the user saw then.
     newer: usize,
     /// The engine's name of its mode, where the indicator is, and the
-    /// window typed into as far as it is known: program, window, whether it
-    /// reads single keys.
+    /// window typed into.
     mode: String,
     indicator: Option<Rect>,
-    here: Option<((u32, u32), bool)>,
+    here: Option<Here>,
     /// The question that asks for no key, but for `here`.
     look: Option<(u32, u32)>,
     /// The user switched the engine off for text windows, and on for these
@@ -185,6 +210,10 @@ pub struct Typing {
     /// It waited too long: what is queued goes as typed.
     hurried: bool,
     asks: Vec<Ask>,
+    /// The programs that make input method calls, and what they asked for
+    /// that waits.
+    joined: HashSet<u32>,
+    wants: VecDeque<(u32, InputWant)>,
     /// How long the last keys took until the engine's answer.
     took: VecDeque<Duration>,
 }
@@ -193,7 +222,7 @@ impl Typing {
     pub fn engine(&self) -> bool { self.engine }
 
     /// The candidates to list.
-    pub fn offer(&self) -> Option<&Offer> { self.offer.as_ref() }
+    pub fn offer(&self) -> Option<&Offer> { self.offer.as_ref().filter(|o| o.shown) }
 
     /// They are listed at `place`, or nowhere.
     pub fn placed(&mut self, place: Option<Place>) { (self.place, self.newer) = (place, 0); }
@@ -219,8 +248,48 @@ impl Typing {
     /// the engine is off (`OFF`) or has not said (`UNNAMED`).
     pub fn mode(&self) -> Option<&str> {
         if !self.engine || self.silent { return None; }
-        let on = match self.here { Some((at, true)) => self.by_hand.contains(&at), _ => !self.off };
+        let on = self.here.map_or(!self.off, |h| self.is_on(h));
         Some(if !on { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
+    }
+
+    fn is_on(&self, h: Here) -> bool { h.on.unwrap_or_else(|| if h.raw { self.by_hand.contains(&h.at) } else { !self.off }) }
+
+    /// What the programs that joined are told: whether there is an engine,
+    /// whether it is on for text windows, its name for its mode.
+    pub fn state(&self) -> (bool, bool, &str) { (self.engine, !self.off, &self.mode) }
+
+    /// Program `slot` asks for something of what it composes. What the
+    /// question under way decides on waits for its answer.
+    pub fn want(&mut self, slot: u32, want: InputWant) {
+        match want {
+            InputWant::Join => { self.joined.insert(slot); }
+            InputWant::List { number, show, near } => if let Some(o) = self.offer.as_mut().filter(|o| o.slot == slot && o.number == number) {
+                (o.shown, o.near) = (show, near);
+            },
+            InputWant::Look => {}
+            _ if self.wants.len() < MAX_WANTS => self.wants.push_back((slot, want)),
+            _ => log::warn!("[desktop] client {slot} asks too much of the input method"),
+        }
+    }
+
+    /// Do what programs asked for, no question being under way. `target`:
+    /// the program typed into.
+    pub fn do_wants(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, now: Instant) {
+        while self.asked.is_none() && let Some((slot, want)) = self.wants.pop_front() {
+            if self.shown != Some(slot) { continue; }
+            match want {
+                InputWant::Complete => self.complete(slot, queue),
+                InputWant::Cancel => {
+                    self.clear(queue);
+                    self.leave_field();
+                }
+                InputWant::Choose(index) => if target == Some(slot) && self.engine && !self.silent && !self.hurried
+                    && !self.late.contains_key(&slot) && self.offer.as_ref().is_some_and(|o| usize::from(index) < o.candidates.len()) {
+                    self.ask(slot, What::Choose(index), now);
+                },
+                InputWant::Join | InputWant::Look | InputWant::List { .. } => {}
+            }
+        }
     }
 
     /// The indicator is at `area`, or nowhere.
@@ -272,7 +341,7 @@ impl Typing {
     fn over(&self, x: i32, y: i32, taken: bool) -> Option<Over> {
         if taken { return None; }
         let at = Rect::at(x, y, 1, 1);
-        if let Some(p) = self.place.as_ref().filter(|p| self.offer.is_some() && p.area.contains(&at)) {
+        if let Some(p) = self.place.as_ref().filter(|p| self.offer().is_some() && p.area.contains(&at)) {
             return Some(Over::List(p.rows.iter().find(|(r, _)| r.contains(&at)).map(|&(_, i)| i)));
         }
         self.indicator.filter(|r| self.engine && r.contains(&at)).map(|_| Over::Indicator)
@@ -354,7 +423,7 @@ impl Typing {
             }
             Some(key @ Input::Key { down: true, scancode, .. }) => {
                 let on = !self.off || !self.by_hand.is_empty() || is_switch(key);
-                let Some(slot) = target.filter(|s| self.engine && on && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
+                let Some(slot) = target.filter(|s| self.engine && (on || self.joined.contains(s)) && !self.silent && !self.hurried && asked_about(key) && !self.late.contains_key(s)) else {
                     hold(&mut self.passed, *scancode);
                     return Head::Goes;
                 };
@@ -384,13 +453,13 @@ impl Typing {
     pub fn field(&mut self, slot: u32, said: FieldAnswer, queue: &mut VecDeque<Input>, now: Instant) {
         if self.late.get(&slot) == Some(&said.id) { self.late.remove(&slot); }
         let at = (slot, said.window);
-        let raw = said.takes == Some(InputType::Raw);
+        let here = Here { at, raw: said.takes == Some(InputType::Raw), on: said.on };
         if self.look.take_if(|l| *l == (slot, said.id)).is_some() {
-            self.here = said.takes.map(|_| (at, raw));
+            self.here = said.takes.map(|_| here);
             return;
         }
         let Some(mut asked) = self.asked.take_if(|a| a.slot == slot && a.stage == Stage::Field(said.id)) else { return };
-        self.here = said.takes.map(|_| (at, raw));
+        self.here = said.takes.map(|_| here);
         // Given up there, by a click or a move of the focus and back.
         if self.shown == Some(slot) && !said.composing {
             self.shown = None;
@@ -401,18 +470,17 @@ impl Typing {
         asked.codepage = said.codepage;
         match &asked.what {
             What::Key(key @ Input::Key { scancode, .. }, _) if is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) => {
-                self.switch(at, raw, queue);
+                self.switch(here, queue);
                 hold(&mut self.taken, *scancode);
                 return;
             }
             // The indicator is no window's, so it switches whatever has the
             // focus.
-            What::Switch => return self.switch(at, raw, queue),
+            What::Switch => return self.switch(here, queue),
             _ => {}
         }
         let on = match said.takes {
-            Some(InputType::Text) => !self.off,
-            Some(InputType::Raw) => self.by_hand.contains(&at),
+            Some(InputType::Text | InputType::Raw) => self.is_on(here),
             // The service is told of these as none, and no key.
             Some(InputType::Password | InputType::Digits) | None => false,
         };
@@ -459,9 +527,11 @@ impl Typing {
         }
         let slot = asked.slot;
         if !answer.mode.is_empty() { self.mode.clone_from(&answer.mode); }
+        let joined = self.joined.contains(&slot);
         // They belong to what is composed.
         self.offer = (!answer.composition.text.is_empty() && !answer.candidates.is_empty()).then_some(Offer {
-            slot, number: seq, candidates: answer.candidates, selected: answer.selected.into(), codepage: asked.codepage });
+            slot, number: seq, candidates: answer.candidates, selected: answer.selected.into(), codepage: asked.codepage,
+            shown: !joined, near: None });
         let mut out = Vec::new();
         // A text committed ends the program's composition by itself.
         if !answer.commit.is_empty() {
@@ -476,7 +546,8 @@ impl Typing {
         }
         if !answer.composition.text.is_empty() {
             self.shown_text.clone_from(&answer.composition.text);
-            out.push((compose(answer.composition), Some(slot)));
+            let detail = if joined { detail(&answer.composition, self.offer.as_ref()) } else { ComposeDetail::default() };
+            out.push((compose(answer.composition, detail), Some(slot)));
             self.shown = Some(slot);
         } else if self.shown.take().is_some() {
             out.push((nothing(), Some(slot)));
@@ -525,7 +596,9 @@ impl Typing {
     pub fn gone(&mut self, slot: u32, queue: &mut VecDeque<Input>) {
         self.late.remove(&slot);
         self.by_hand.retain(|(s, _)| *s != slot);
-        self.here = self.here.filter(|((s, _), _)| *s != slot);
+        self.here = self.here.filter(|h| h.at.0 != slot);
+        self.joined.remove(&slot);
+        self.wants.retain(|(s, _)| *s != slot);
         self.look = self.look.filter(|(s, _)| *s != slot);
         if self.shown == Some(slot) { self.shown = None; }
         if self.field.is_some_and(|(s, _)| s == slot) { self.leave_field(); }
@@ -536,23 +609,35 @@ impl Typing {
     /// which cannot be asked: for the window last known there.
     fn switch_unasked(&mut self, target: Option<u32>, queue: &mut VecDeque<Input>) {
         let slot = target.unwrap_or(u32::MAX);
-        let (at, raw) = self.here.filter(|((s, _), _)| *s == slot).unwrap_or(((slot, 0), false));
-        self.switch(at, raw, queue);
+        let here = self.here.filter(|h| h.at.0 == slot).unwrap_or(Here { at: (slot, 0), raw: false, on: None });
+        self.switch(here, queue);
     }
 
-    /// The user switched the engine off or on for window `at`, one that
-    /// reads single keys if `raw`. What is being composed there is typed.
-    fn switch(&mut self, at: (u32, u32), raw: bool, queue: &mut VecDeque<Input>) {
-        if !raw {
+    /// The user switched the engine off or on for the window `here`, whose
+    /// program is told if it had set that itself. What is being composed
+    /// there is typed.
+    fn switch(&mut self, here: Here, queue: &mut VecDeque<Input>) {
+        let Here { at, raw, on } = here;
+        if let Some(on) = on {
+            let on = !on;
+            self.asks.push(Ask::Switch { slot: at.0, window: at.1, on });
+            if let Some(h) = self.here.as_mut().filter(|h| h.at == at) { h.on = Some(on); }
+        } else if !raw {
             self.off = !self.off;
         } else if !self.by_hand.remove(&at) {
             if self.by_hand.len() >= MAX_BY_HAND { self.by_hand.clear(); }
             self.by_hand.insert(at);
         }
+        self.complete(at.0, queue);
+    }
+
+    /// What program `slot` composes, if it does, is typed as it is; what
+    /// another does is given up.
+    fn complete(&mut self, slot: u32, queue: &mut VecDeque<Input>) {
         let text = std::mem::take(&mut self.shown_text);
-        if self.shown == Some(at.0) && !text.is_empty() {
+        if self.shown == Some(slot) && !text.is_empty() {
             self.shown = None;
-            self.put(vec![(Input::Text(text), Some(at.0))], queue);
+            self.put(vec![(Input::Text(text), Some(slot))], queue);
         } else {
             self.clear(queue);
         }
@@ -614,18 +699,27 @@ fn hold(keys: &mut HashSet<i32>, scancode: i32) {
     if keys.len() < MAX_HELD { keys.insert(scancode); }
 }
 
-fn nothing() -> Input { Input::Compose { text: String::new(), start: 0, length: 0 } }
+fn nothing() -> Input { Input::Compose { text: String::new(), start: 0, length: 0, detail: Box::default() } }
 
 /// A composition as a program shows it: the part being converted selected,
 /// or else the cursor.
-fn compose(c: Composition) -> Input {
+fn compose(c: Composition, detail: ComposeDetail) -> Input {
     let (mut start, mut length) = (i32::from(c.cursor), 0);
     let mut at = 0;
     for s in &c.segments {
         if s.kind == Kind::Selected { (start, length) = (at, i32::from(s.chars)); }
         at += i32::from(s.chars);
     }
-    Input::Compose { text: c.text, start, length }
+    Input::Compose { text: c.text, start, length, detail: Box::new(detail) }
+}
+
+/// The rest of it, for a program that makes input method calls.
+fn detail(c: &Composition, offer: Option<&Offer>) -> ComposeDetail {
+    let kind = |k| match k { Kind::Raw => desktop::PART_RAW, Kind::Converted => desktop::PART_CONVERTED, Kind::Selected => desktop::PART_SELECTED };
+    ComposeDetail {
+        parts: c.segments.iter().map(|s| (s.chars, kind(s.kind))).collect(),
+        candidates: offer.map(|o| desktop::Candidates { number: o.number, texts: o.candidates.clone(), selected: o.selected as u16 }),
+    }
 }
 
 /// Whether an engine may want this key press: not a modifier's alone, nor
@@ -687,11 +781,11 @@ mod tests {
         [true, false].map(|down| Input::Key { down, scancode: scancode as i32, keycode: keycode as u32, mods: 0, repeat: false })
     }
     /// `composing` only while the program shows something (`Desk::field`).
-    fn takes(takes: Option<InputType>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, takes, composing: true, codepage: 1208 } }
+    fn takes(takes: Option<InputType>) -> FieldAnswer { FieldAnswer { id: 0, window: WINDOW, takes, composing: true, codepage: 1208, on: None } }
     fn composes(text: &str) -> Answer {
         Answer { taken: true, composition: Composition { text: text.into(), cursor: text.chars().count() as u16, segments: Vec::new() }, ..Default::default() }
     }
-    fn shows(text: &str) -> Input { Input::Compose { text: text.into(), start: text.chars().count() as i32, length: 0 } }
+    fn shows(text: &str) -> Input { Input::Compose { text: text.into(), start: text.chars().count() as i32, length: 0, detail: Box::default() } }
 
     impl Desk {
         fn new() -> Desk {
@@ -729,7 +823,7 @@ mod tests {
             self.service()
         }
         fn service(&mut self) -> Vec<Request> {
-            self.t.asks().into_iter().map(|a| match a { Ask::Service(r) => r, Ask::Field { .. } => panic!("the program is asked") }).collect()
+            self.t.asks().into_iter().map(|a| match a { Ask::Service(r) => r, other => panic!("the program is asked or told: {other:?}") }).collect()
         }
         fn answer(&mut self, a: Answer) {
             self.t.answer(self.t.last, a, &mut self.q, self.now);
@@ -758,7 +852,7 @@ mod tests {
         assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Key { .. }]));
         let parts = vec![Segment { chars: 1, kind: Kind::Converted }, Segment { chars: 2, kind: Kind::Selected }];
         d.answer(Answer { taken: true, composition: Composition { text: "かきく".into(), cursor: 3, segments: parts }, ..Default::default() });
-        assert_eq!(d.took(), [Input::Compose { text: "かきく".into(), start: 1, length: 2 }]);
+        assert_eq!(d.took(), [Input::Compose { text: "かきく".into(), start: 1, length: 2, detail: Box::default() }]);
         d.type_in(named(Scancode::Return, sdl3::keyboard::Keycode::Return));
         assert!(matches!(d.field(takes(Some(InputType::Text)))[..], [Request::Key { key: Key { vk, .. }, .. }] if u32::from(vk) == VK_NEWLINE));
         d.answer(Answer { taken: true, commit: "か".into(), ..Default::default() });
@@ -907,6 +1001,85 @@ mod tests {
         assert!(!d.t.waits(), "nothing chosen");
         assert_eq!(on_list(&mut d, false, &[motion(120), motion(300), button(true, 1, 300, 125), button(false, 1, 300, 125)]), [true, false, false, false]);
         assert_eq!(on_list(&mut d, true, &[motion(120), button(false, 1, 120, 125)]), [false, false], "a drag that began elsewhere");
+    }
+
+    /// A program that makes input method calls (ADR-0215 stage 4) gets the
+    /// parts and the candidates, and the desktop lists them only when it
+    /// says so, where it says.
+    #[test]
+    fn a_program_that_joined_says_whether_the_candidates_are_listed() {
+        let mut d = Desk::new();
+        d.t.want(PROGRAM, InputWant::Join);
+        d.type_in(press('k'));
+        d.field(takes(Some(InputType::Text)));
+        let parts = vec![Segment { chars: 1, kind: Kind::Selected }];
+        let mut a = Answer { candidates: vec!["a".into(), "b".into()], selected: 1, ..composes("k") };
+        a.composition.segments = parts;
+        d.answer(a);
+        let [Input::Compose { detail, .. }] = &d.took()[..] else { panic!("one composition") };
+        assert_eq!(detail.parts, [(1, desktop::PART_SELECTED)]);
+        let c = detail.candidates.clone().expect("the candidates");
+        assert_eq!((c.texts.len(), c.selected), (2, 1));
+        assert_eq!(d.t.offer(), None, "not listed by itself");
+        let near = Some(desktop::Area::new(1, 2, 3, 4));
+        d.t.want(PROGRAM, InputWant::List { number: c.number.wrapping_add(1), show: true, near });
+        d.t.want(PROGRAM + 1, InputWant::List { number: c.number, show: true, near });
+        assert_eq!(d.t.offer(), None, "of another list, or another program");
+        d.t.want(PROGRAM, InputWant::List { number: c.number, show: true, near });
+        assert_eq!(d.t.offer().map(|o| o.near), Some(near));
+        d.t.want(PROGRAM, InputWant::List { number: c.number, show: false, near: None });
+        assert_eq!(d.t.offer(), None);
+    }
+
+    /// What such a program asks for: the composition typed, given up, or a
+    /// candidate taken; nothing of what another program composes.
+    #[test]
+    fn a_program_asks_for_the_end_of_its_composition_or_a_candidate() {
+        let ask = |d: &mut Desk, slot, want| {
+            d.t.want(slot, want);
+            d.t.do_wants(&mut d.q, d.target, d.now);
+            d.run();
+        };
+        let mut d = Desk::new();
+        d.compose('k', "k");
+        d.took();
+        ask(&mut d, PROGRAM + 1, InputWant::Complete);
+        assert_eq!(d.took(), [], "another program's");
+        ask(&mut d, PROGRAM, InputWant::Complete);
+        assert_eq!(d.took(), [Input::Text("k".into())]);
+        d.compose('k', "k");
+        d.took();
+        ask(&mut d, PROGRAM, InputWant::Cancel);
+        assert_eq!(d.took(), [shows("")]);
+        ask(&mut d, PROGRAM, InputWant::Cancel);
+        assert_eq!(d.took(), [], "nothing is composed");
+
+        let mut d = offering();
+        ask(&mut d, PROGRAM, InputWant::Choose(3));
+        assert!(!d.t.waits(), "there are three");
+        ask(&mut d, PROGRAM, InputWant::Choose(2));
+        let asked = d.field(takes(Some(InputType::Text)));
+        assert!(matches!(asked[..], [Request::Choose { index: 2, .. }]), "{asked:?}");
+    }
+
+    /// A program's own switch for its window counts there alone, and
+    /// Ctrl+Space there switches that one, which the program is told.
+    #[test]
+    fn a_windows_own_switch_counts_there_alone() {
+        let own = |on| FieldAnswer { on: Some(on), ..takes(Some(InputType::Text)) };
+        let mut d = Desk::new();
+        d.type_in(press('k'));
+        assert_eq!(d.field(own(false)), []);
+        assert_eq!(d.took(), press('k'), "off there");
+        d.type_in([ctrl_space(false), space_up()]);
+        let id = match d.t.asks().as_slice() { [.., Ask::Field { id, .. }] => *id, other => panic!("{other:?}") };
+        d.t.field(PROGRAM, FieldAnswer { id, composing: false, ..own(false) }, &mut d.q, d.now);
+        d.run();
+        assert!(d.t.asks().contains(&Ask::Switch { slot: PROGRAM, window: WINDOW, on: true }));
+        assert_eq!(d.took(), [], "the switch reaches no program as a key");
+        assert_eq!(d.t.state(), (true, true, ""), "the session's is as it was");
+        d.type_in(press('k'));
+        assert!(matches!(d.field(own(true))[..], [Request::Focus { field: Some(_), .. }, Request::Key { .. }]));
     }
 
     /// The indicator shows the engine's mode, and a click on it switches the

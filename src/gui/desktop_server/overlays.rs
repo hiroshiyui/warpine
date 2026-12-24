@@ -177,7 +177,7 @@ impl Overlays {
     pub fn list(&mut self, offer: Option<&Offer>, colors: &MenuColors, screen: (i32, i32)) -> Option<(Vec<Area>, Option<Place>)> {
         let wanted = offer.and_then(|o| {
             let (area, composing) = self.cursors.get(&o.slot)?;
-            composing.then_some((o, *area))
+            composing.then_some((o, o.near.unwrap_or(*area)))
         });
         if wanted.map(|(o, a)| (o.number, a, screen)) == self.list.as_ref().map(|s| s.0) { return None; }
         let mut damage = self.list.take().map_or_else(Vec::new, |s| item_damage(&s.1.item));
@@ -232,7 +232,7 @@ mod tests {
     const CURSOR: Area = Area { x: 100, y: 200, w: 2, h: 16 };
 
     fn offer(n: usize, selected: usize) -> Offer {
-        Offer { slot: 3, number: 1, candidates: (0..n).map(|i| format!("w{i}")).collect(), selected, codepage: CP_UTF8 }
+        Offer { slot: 3, number: 1, candidates: (0..n).map(|i| format!("w{i}")).collect(), selected, codepage: CP_UTF8, shown: true, near: None }
     }
 
     #[test]
@@ -302,7 +302,7 @@ mod tests {
         c.cursor(3, CURSOR, true);
         let candidates: Vec<String> = ["日本", "한국", "ab"].map(String::from).into();
         let rows = |c: &mut Overlays, number, codepage| {
-            let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, codepage };
+            let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, codepage, shown: true, near: None };
             c.list(Some(&o), &MenuColors::default(), SCREEN).unwrap().1.unwrap().rows.iter().map(|r| r.1).collect::<Vec<_>>()
         };
         assert_eq!(rows(&mut c, 1, 932), [0, 2]);

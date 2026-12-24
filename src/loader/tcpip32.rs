@@ -16,7 +16,7 @@
 // through it sets the process's sockaddr layout to BSD 4.4 (`sockaddr.rs`,
 // ADR-0181) before it runs.
 
-use super::constants::{SO32DLL_BASE, TCP32DLL_BASE, TCPIP32_BASE, STUB_AREA_SIZE};
+use super::constants::{SO32DLL_BASE, TCP32DLL_BASE, TCPIP32_BASE, OS2IM_BASE};
 use super::inet_names::{self, NetError};
 use super::mutex_ext::MutexExt;
 use super::tcpip::{read_fd_list, OS2_FD_SET_BYTES, SOCBASEERR, SOCK_ERROR, SOCE_AFNOSUPPORT, SOCE_BADF,
@@ -344,7 +344,7 @@ pub fn call(ordinal: u32) -> Option<&'static Call> {
 
 /// Whether a flat ordinal is TCPIP32's.
 pub fn is_tcpip32(flat: u32) -> bool {
-    (TCPIP32_BASE..STUB_AREA_SIZE).contains(&flat)
+    (TCPIP32_BASE..OS2IM_BASE).contains(&flat)
 }
 
 /// The flat ordinal of the SO32DLL / TCP32DLL entry serving a TCPIP32

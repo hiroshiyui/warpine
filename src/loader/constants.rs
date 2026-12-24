@@ -149,7 +149,10 @@ pub const TCPIP64_BASE: u32  = PMWP_BASE + 1024; // 29696
 /// TCPIP32, TCP/IP 4.21's socket module (ADR-0182, `tcpip32.rs`): Open
 /// Watcom's `tcpip32.lib` imports, served by SO32DLL / TCP32DLL's handlers.
 pub const TCPIP32_BASE: u32  = TCPIP64_BASE + 1024; // 30720
-pub const STUB_AREA_SIZE: u32 = TCPIP32_BASE + 1024; // 31744
+/// OS2IM, the input method calls of OS/2's DBCS editions (ADR-0215 stage 4,
+/// `im32.rs`).
+pub const OS2IM_BASE: u32    = TCPIP32_BASE + 1024; // 31744
+pub const STUB_AREA_SIZE: u32 = OS2IM_BASE + 1024; // 32768
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -197,6 +200,7 @@ pub fn module_base(module: &str) -> Option<u32> {
         "PMWP"     => PMWP_BASE,
         "TCPIP64"  => TCPIP64_BASE,
         "TCPIP32"  => TCPIP32_BASE,
+        "OS2IM"    => OS2IM_BASE,
         _ => return None,
     })
 }
@@ -216,7 +220,8 @@ const _: () = assert!(REXX_BASE + 1024 <= REXXAPI_BASE);
 const _: () = assert!(REXXAPI_BASE + 1024 <= PMWP_BASE);
 const _: () = assert!(PMWP_BASE + 1024 <= TCPIP64_BASE);
 const _: () = assert!(TCPIP64_BASE + 1024 <= TCPIP32_BASE);
-const _: () = assert!(TCPIP32_BASE + 1024 <= STUB_AREA_SIZE);
+const _: () = assert!(TCPIP32_BASE + 1024 <= OS2IM_BASE);
+const _: () = assert!(OS2IM_BASE + 1024 <= STUB_AREA_SIZE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // A Far16 call addresses its stub with a 16-bit offset.

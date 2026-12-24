@@ -452,8 +452,9 @@ const LOWERED_MPARAM_CALLS: &[(&str, &str)] = &[("WARPINE", "WrpBuiltinWindowPro
 /// `DrgAllocDragtransfer` makes and Warpine places below 4 GB, and the
 /// operation's flags. They stay values of 32 bits (`narrow_values_fit`);
 /// one past them fails as the handler fails a `DRAGTRANSFER` it did not
-/// make.
-const VALUE_MPARAM_CALLS: &[(&str, &str)] = &[("PMDRAG", "DrgSendTransferMsg")];
+/// make. `ImIsIMEMessage` looks at those of `WM_IMEREQUEST` and
+/// `WM_IMENOTIFY` only, which are flags.
+const VALUE_MPARAM_CALLS: &[(&str, &str)] = &[("PMDRAG", "DrgSendTransferMsg"), ("OS2IM", "ImIsIMEMessage")];
 
 /// The calls whose handler follows a structure it reads at the program's
 /// width (`WIDE`) through its stand-in, or whose structure is memory
@@ -564,7 +565,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 331), (Reach::Whole, 672)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 340), (Reach::Whole, 709)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -2049,7 +2050,7 @@ mod tests {
     fn value_message_parameters_are_held_to_32_bits() {
         for &(module, name) in VALUE_MPARAM_CALLS {
             let row = WE_CALLS.iter().find(|c| (c.module, c.name) == (module, name)).expect("a row");
-            assert!(row.mparams != 0 && row.pointers | row.null_only | row.pointer_outs == 0, "{name}");
+            assert!(row.mparams != 0 && row.null_only | row.pointer_outs == 0 && super::super::we_sized::covered(row) == row.pointers, "{name}");
             assert_eq!(reach(row), Reach::Whole);
             let mut registers = [0u64; REGISTER_ARGS];
             let k = row.mparams.trailing_zeros() as usize;

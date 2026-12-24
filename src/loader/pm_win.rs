@@ -2758,6 +2758,9 @@ impl super::Loader {
             if let Some(a) = self.shared.window_mgr.lock_or_recover().take_hit_ask(hmq) {
                 return Some(Taken::HitTest(a));
             }
+            // Input became messages sent to a window (im32.rs), or another
+            // program's came: before a wait, or a peek's empty answer.
+            if self.shared.window_mgr.lock_or_recover().has_sent(hmq) { continue; }
             if !wait { done(); return None; }
             // Block on the queue's condvar instead of spinning.
             let guard = wait_lock.lock_or_recover();
@@ -2932,6 +2935,8 @@ impl super::Loader {
         // A window's text through WM_SETWINDOWPARAMS / WM_QUERYWINDOWPARAMS:
         // none kept for a program's class (ADR-0209).
         if let Some(r) = self.window_params_plain_default(hwnd, msg, mp1) { return ApiResult::Normal(r); }
+        // The input method's messages (im32.rs).
+        if let Some(r) = self.im_message(hwnd, msg, mp1, mp2) { return ApiResult::Normal(r); }
         // A DDEINIT from another program nobody takes up (pm_dde.rs).
         self.dde_default(msg, mp2);
         // DM_DROPHELP: the DRAGINFO's string handles deleted and the
