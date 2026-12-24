@@ -22,10 +22,13 @@ use std::time::{Duration, Instant};
 
 use super::proto::LaunchMsg;
 use crate::desktop::transport::Conn;
+use crate::loader::inherit;
 use crate::services::plan::Rejoin;
 
 /// `warpine --input-launcher <services dir> <engine>`.
 pub const LAUNCHER_SWITCH: &str = "--input-launcher";
+/// Its last argument when the engine's error output is to be seen.
+pub const ENGINE_OUTPUT: &str = "engine-output";
 /// How long an engine whose stream ended may take to end by itself: it may
 /// have its user's dictionary to write.
 const ENGINE_GRACE: Duration = Duration::from_secs(2);
@@ -43,6 +46,9 @@ pub struct Launcher {
     pub session: PathBuf,
     /// The engine's host file.
     pub engine: PathBuf,
+    /// Whether the engine's error output is this process's, else nowhere: it
+    /// may be what was typed.
+    pub engine_output: bool,
 }
 
 struct Service { child: Child, link: Arc<Conn> }
@@ -110,13 +116,18 @@ impl Launcher {
         Ok(Service { child, link })
     }
 
-    /// Start the engine and give the service its stream.
+    /// Start the engine and give the service its stream. It starts no
+    /// program itself (it has the last level of `inherit::MAX_PROCESS_DEPTH`),
+    /// so none is left behind, and it ends when this process does, however
+    /// that comes.
     fn start_engine(&self, service: &Conn) -> io::Result<Child> {
         let (ours, theirs) = UnixStream::pair()?;
         let mut cmd = crate::bus::launcher::session_command(&self.exe, &self.session);
         cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(&self.engine)
-            .stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs)).stderr(Stdio::inherit());
-        let child = cmd.spawn()?;
+            .stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs))
+            .env(inherit::DEPTH_ENV, inherit::MAX_PROCESS_DEPTH.to_string());
+        if self.engine_output { cmd.stderr(Stdio::inherit()); }
+        let child = crate::loader::pm_startapp::spawn_following(cmd)?;
         // A service that is gone is noticed by its reader.
         let _ = service.send(&LaunchMsg::Engine.encode(), Some(ours.as_fd()));
         Ok(child)
@@ -181,7 +192,7 @@ mod tests {
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (ours, theirs) = Conn::pair().unwrap();
-        let launcher = Launcher { exe, session: dir.path().into(), engine: "/engine.exe".into() };
+        let launcher = Launcher { exe, session: dir.path().into(), engine: "/engine.exe".into(), engine_output: false };
         let runs = std::thread::spawn(move || launcher.run(theirs));
         for _ in 0..2 {
             let (packet, fd) = ours.recv().unwrap().unwrap();

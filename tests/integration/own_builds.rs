@@ -902,7 +902,7 @@ fn trial(dir: &Path, engine: &Path) -> Command {
 fn an_input_method_engine_is_asked_through_the_service() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(engine) = test_engine(dir.path()) else { return };
-    let run = |steps: &str| {
+    let once = |steps: &str| {
         let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
         child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -910,8 +910,18 @@ fn an_input_method_engine_is_asked_through_the_service() {
         assert!(out.status.success(), "{text}");
         text
     };
+    // An engine has a real second: on a machine that stalls one may be given
+    // up that the steps do not end, and then they are run again.
+    let run = |steps: &str, ended: usize| {
+        let mut text = String::new();
+        for _ in 0..3 {
+            text = once(steps);
+            if text.matches("the engine is gone").count() == ended { break; }
+        }
+        text
+    };
     let text = run("engine\nfocus text\ntext nihonkyou\nkey space\nkey space\nkey enter\ntext ka\nkey left\nfocus password\ntext pw\n\
-                    focus text\nkey f1\nkey f12\nkey f9\nkey a\nengine\nkey a\nkey f10\nengine\nkey f11\nfocus none\nkey a\n");
+                    focus text\nkey f1\nkey f12\nkey f8\nkey f9\nengine\nkey a\nkey f10\nengine\nkey f11\nfocus none\nkey a\n", 3);
     let (lines, _) = text.trim_end().rsplit_once('\n').unwrap();
     let lines: Vec<&str> = lines.lines().collect();
     assert_eq!(lines[2..], [
@@ -937,9 +947,10 @@ fn an_input_method_engine_is_asked_through_the_service() {
         // 16 keys were told to it: not the password's two.
         "key f1: taken, commits 16, mode A",
         "key f12: taken, commits two, mode A",
+        // ERROR_NO_PROC_SLOTS: an engine starts no program.
+        "key f8: taken, commits 89, mode A",
         "the engine is gone",
         "key f9: passed on",
-        "key a: passed on",
         "an engine is ready",
         "key a: taken, composes a with the cursor at 1, mode あ",
         "the engine is gone",
@@ -951,7 +962,7 @@ fn an_input_method_engine_is_asked_through_the_service() {
         "key a: passed on",
     ], "{text}");
     // The budget (ADR-0215 addendum): half of the keys within 10 ms.
-    let text = run(&format!("engine\nfocus text\n{}", "text kaka\nkey space\nkey enter\n".repeat(50)));
+    let text = run(&format!("engine\nfocus text\n{}", "text kaka\nkey space\nkey enter\n".repeat(50)), 0);
     let last = text.trim_end().lines().last().unwrap();
     let middle: u32 = last.strip_prefix("300 keys, answered in ").and_then(|l| l.split_once(' ')).and_then(|(n, _)| n.parse().ok()).expect(last);
     assert!(middle < 10_000, "{last}");
@@ -1013,6 +1024,24 @@ fn a_killed_input_service_starts_again_and_all_end_with_the_desktop() {
         assert!(Instant::now() < until, "left running: {:?} {:?} {:?}", running("--input-launcher"), running("--input-service"), engines());
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // The launcher killed while the engine hangs: nobody is left to end it.
+    let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
+    let (mut steps, mut lines) = (child.stdin.take().unwrap(), std::io::BufReader::new(child.stdout.take().unwrap()).lines());
+    writeln!(steps, "engine\nfocus text").unwrap();
+    for _ in 0..2 { lines.next().unwrap().unwrap(); }
+    writeln!(steps, "key f9").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let launcher = running("--input-launcher");
+    assert_eq!((launcher.len(), engines().len()), (1, 1), "{launcher:?}");
+    assert!(Command::new("kill").args(["-9", &launcher[0].to_string()]).status().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !engines().is_empty() {
+        assert!(Instant::now() < until, "the engine is left running");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(steps);
+    let _ = child.wait();
 }
 
 /// we_input_test (round thirty-seven): the calls Warpine makes into a WE

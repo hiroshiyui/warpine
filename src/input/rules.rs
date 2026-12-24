@@ -21,7 +21,8 @@ use super::proto::{Answer, EngineMsg, Field, Request, ServiceMsg, VERSION};
 /// How long an engine may take to say hello: it starts a program and may
 /// read a dictionary.
 pub const START_LIMIT: Duration = Duration::from_secs(20);
-/// How long it may take to answer. Until then the user's keys wait.
+/// How long a key may wait for its answer, from when it came: an engine that
+/// is slow each time is as late as one that hangs.
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 /// The most requests that wait for an engine.
 pub const MAX_WAITING: usize = 256;
@@ -64,7 +65,8 @@ enum What {
 pub struct Core {
     engine: Engine,
     asked: Option<Asked>,
-    waiting: VecDeque<Request>,
+    /// What waits, with when it has to be answered.
+    waiting: VecDeque<(Instant, Request)>,
     /// The field the next key is for.
     field: Option<Field>,
     /// Whether the engine was told of a text field.
@@ -102,8 +104,8 @@ impl Core {
     pub fn request(&mut self, request: Request, now: Instant) -> Vec<Do> {
         let mut out = Vec::new();
         if self.waiting.len() >= MAX_WAITING { self.lose("too many keys wait for it", &mut out); }
-        self.waiting.push_back(request);
-        self.go_on(now, &mut out);
+        self.waiting.push_back((now + ANSWER_LIMIT, request));
+        self.go_on(&mut out);
         out
     }
 
@@ -114,7 +116,7 @@ impl Core {
             (EngineMsg::Hello { version: VERSION }, Engine::Starting { .. }, _) => {
                 self.engine = Engine::Ready;
                 out.push(Do::Desktop(ServiceMsg::Engine { ready: true }));
-                if self.field == Some(Field::Text) { self.tell(What::Catchup, now, &mut out); }
+                if self.field == Some(Field::Text) { self.tell(What::Catchup, now + ANSWER_LIMIT, &mut out); }
             }
             (EngineMsg::Hello { .. }, Engine::Starting { .. }, _) => self.lose("it speaks another version", &mut out),
             (EngineMsg::Answer { seq, answer }, Engine::Ready, Some(asked)) if asked.seq == seq => {
@@ -126,7 +128,7 @@ impl Core {
                     What::Focus => self.answer(Answer { mode: answer.mode, ..Answer::default() }, &mut out),
                     What::Catchup => {}
                 }
-                self.go_on(now, &mut out);
+                self.go_on(&mut out);
             }
             (_, Engine::None, _) => {}
             _ => self.lose("it answers what was not asked", &mut out),
@@ -150,8 +152,8 @@ impl Core {
     }
 
     /// Take what waits, until the engine has to be asked.
-    fn go_on(&mut self, now: Instant, out: &mut Vec<Do>) {
-        while self.asked.is_none() && let Some(request) = self.waiting.pop_front() {
+    fn go_on(&mut self, out: &mut Vec<Do>) {
+        while self.asked.is_none() && let Some((until, request)) = self.waiting.pop_front() {
             let ready = self.engine == Engine::Ready;
             match request {
                 Request::Hello { .. } => {}
@@ -159,7 +161,7 @@ impl Core {
                     self.theirs = seq;
                     self.field = field;
                     if ready && (self.told || field == Some(Field::Text)) {
-                        self.tell(What::Focus, now, out);
+                        self.tell(What::Focus, until, out);
                     } else {
                         self.answer(Answer::default(), out);
                     }
@@ -168,7 +170,7 @@ impl Core {
                     self.theirs = seq;
                     if ready && self.field == Some(Field::Text) {
                         self.seq = self.seq.wrapping_add(1);
-                        self.asked = Some(Asked { seq: self.seq, until: now + ANSWER_LIMIT, what: What::Key });
+                        self.asked = Some(Asked { seq: self.seq, until, what: What::Key });
                         out.push(Do::Engine(Request::Key { seq: self.seq, key }));
                     } else {
                         self.answer(Answer::default(), out);
@@ -180,10 +182,10 @@ impl Core {
 
     /// Tell the engine where the focus is: in a text field, or in none it
     /// is to know of.
-    fn tell(&mut self, what: What, now: Instant, out: &mut Vec<Do>) {
+    fn tell(&mut self, what: What, until: Instant, out: &mut Vec<Do>) {
         self.told = self.field == Some(Field::Text);
         self.seq = self.seq.wrapping_add(1);
-        self.asked = Some(Asked { seq: self.seq, until: now + ANSWER_LIMIT, what });
+        self.asked = Some(Asked { seq: self.seq, until, what });
         out.push(Do::Engine(Request::Focus { seq: self.seq, field: self.told.then_some(Field::Text) }));
     }
 
@@ -201,7 +203,7 @@ impl Core {
         if ready { out.push(Do::Desktop(ServiceMsg::Engine { ready: false })); }
         if let Some(asked) = self.asked.take() && asked.what != What::Catchup { self.answer(Answer::default(), out); }
         // Without an engine nothing is asked, so all of it goes.
-        while let Some(request) = self.waiting.pop_front() {
+        while let Some((_, request)) = self.waiting.pop_front() {
             let (Request::Focus { seq, .. } | Request::Key { seq, .. }) = request else { continue };
             if let Request::Focus { field, .. } = request { self.field = field; }
             self.theirs = seq;
@@ -284,6 +286,19 @@ mod tests {
         // Its late answer is nobody's, and its stream's end is no second loss.
         assert_eq!(c.answered(EngineMsg::Answer { seq: 2, answer: Answer::default() }, now), []);
         assert_eq!(c.engine_failed("it ended"), []);
+    }
+
+    /// Never late with one key, and still no key waits longer than the limit.
+    #[test]
+    fn an_engine_that_is_slow_each_time_is_given_up_too() {
+        let now = Instant::now();
+        let mut c = typing(now);
+        for n in 11..15 { c.request(key(n), now); }
+        let slow = now + ANSWER_LIMIT * 9 / 10;
+        assert_eq!(c.tick(slow), []);
+        assert_eq!(c.answered(EngineMsg::Answer { seq: 2, answer: Answer::default() }, slow).len(), 2);
+        assert_eq!(c.due(), Some(now + ANSWER_LIMIT));
+        assert_eq!(c.tick(now + ANSWER_LIMIT)[2..], [passed(12), passed(13), passed(14)]);
     }
 
     #[test]

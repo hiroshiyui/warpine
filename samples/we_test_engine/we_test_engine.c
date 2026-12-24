@@ -5,9 +5,10 @@
  *
  * Letters are composed; Space converts them and then chooses the next
  * candidate; Enter commits, Esc gives up, Backspace takes a letter back. A
- * word it does not know has itself as its one candidate. For the tests:
+ * word it does not know stays as it was typed. For the tests:
  *   F1  commits how many keys it was asked about, so that a test can see
  *       which ones never reached it
+ *   F8  tries to start itself again and commits what that answered
  *   F9  hangs, F10 ends, F11 answers nonsense, F12 answers in two parts
  *
  * The messages are described in src/input/proto.rs. An engine interface for
@@ -126,6 +127,8 @@ static void answer(ULONG seq, int taken, const char *commit)
     text(typed[0] ? "あ" : "A");
 }
 
+static const char *itself;
+
 static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
 {
     size_t n = strlen(typed);
@@ -136,6 +139,11 @@ static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
     if (flags & KC_KEYUP) vk = ch = 0;
     if (vk == VK_F1) {
         sprintf(count, "%d", asked);
+        answer(seq, 1, count);
+    } else if (vk == VK_F8) {
+        RESULTCODES codes;
+        char failed[CCHMAXPATH];
+        sprintf(count, "%lu", (unsigned long)DosExecPgm(failed, sizeof failed, EXEC_BACKGROUND, NULL, NULL, &codes, itself));
         answer(seq, 1, count);
     } else if (vk == VK_F9) {
         for (;;) DosSleep(1000);
@@ -172,11 +180,12 @@ static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
     return send(in_two);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static unsigned char in[MAX_MESSAGE];
     ULONG n, seq;
 
+    itself = argc ? argv[0] : "";
     while (read_all(&n, 4) && n && n <= sizeof in && read_all(in, n)) {
         memcpy(&seq, in + 1, 4);
         if (in[0] == HELLO) {

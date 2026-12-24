@@ -247,7 +247,8 @@ impl AppTable {
     }
 }
 
-/// Spawn a `SAF_STARTCHILDAPP` application so that it ends however this
+/// Spawn a `SAF_STARTCHILDAPP` application, or an input method engine
+/// (`input::launcher`), so that it ends however this
 /// process does (round eight R7): killed, or ended by a fault, as well as
 /// at the normal end, where [`end_child_apps`] ends it. The child asks the
 /// kernel for `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and as
@@ -255,7 +256,7 @@ impl AppTable {
 /// application is forked by one thread that lives as long as the process;
 /// a child whose parent had already gone before it asked ends at once. Its
 /// own child applications follow it the same way.
-fn spawn_child_app(mut cmd: Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn_following(mut cmd: Command) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
     type Request = (Command, mpsc::Sender<std::io::Result<std::process::Child>>);
@@ -485,7 +486,7 @@ impl super::Loader {
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;
-        let spawned = if child_app { spawn_child_app(cmd) } else { cmd.spawn() };
+        let spawned = if child_app { spawn_following(cmd) } else { cmd.spawn() };
         self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
         let child = spawned.map_err(|e| {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());

@@ -29,16 +29,16 @@ fuzz_target!(|data: &[u8]| {
     let mut data = data;
     while let Some((&op, rest)) = data.split_first() {
         data = rest;
-        let todo = match op % 8 {
+        let todo = match op % 9 {
             0 => {
                 seq += 1;
-                field = [None, Some(Field::Text), Some(Field::Password)][usize::from(op / 8) % 3];
-                open.push_back((seq, None));
+                field = [None, Some(Field::Text), Some(Field::Password)][usize::from(op / 9) % 3];
+                open.push_back((seq, now, None));
                 core.request(Request::Focus { seq, field }, now)
             }
             1 | 2 => {
                 seq += 1;
-                open.push_back((seq, Some(field)));
+                open.push_back((seq, now, Some(field)));
                 // Its number, so that the engine's request can be told.
                 core.request(Request::Key { seq, key: Key { ch: seq, ..Key::default() } }, now)
             }
@@ -52,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
                 core.tick(now)
             }
             6 => core.answered(EngineMsg::Answer { seq: last, answer: Answer { taken: true, ..Answer::default() } }, now),
+            7 => core.answered(EngineMsg::Hello { version: proto::VERSION }, now),
             _ => {
                 let n = data.len().min(usize::from(op));
                 let (bytes, rest) = data.split_at(n);
@@ -82,11 +83,11 @@ fuzz_target!(|data: &[u8]| {
         };
         for what in todo {
             match what {
-                Do::Desktop(ServiceMsg::Answer { seq, .. }) => assert_eq!(open.pop_front().map(|(n, _)| n), Some(seq)),
+                Do::Desktop(ServiceMsg::Answer { seq, .. }) => assert_eq!(open.pop_front().map(|(n, ..)| n), Some(seq)),
                 Do::Engine(Request::Key { seq, key }) => {
                     last = seq;
                     // The first that is not answered, typed into a text field.
-                    assert_eq!(open.front(), Some(&(key.ch, Some(Some(Field::Text)))));
+                    assert!(matches!(open.front(), Some(&(n, _, Some(Some(Field::Text)))) if n == key.ch));
                 }
                 Do::Engine(Request::Focus { seq, field }) => {
                     last = seq;
@@ -95,7 +96,9 @@ fuzz_target!(|data: &[u8]| {
                 _ => {}
             }
         }
-        // What waits, waits for an answer that has its time.
-        assert!(open.is_empty() || core.due().is_some());
+        // What waits is answered or given up within the limit of when it came.
+        if let Some(&(_, came, _)) = open.front() {
+            assert!(core.due().is_some_and(|due| due > now && due <= came + rules::ANSWER_LIMIT));
+        }
     }
 });

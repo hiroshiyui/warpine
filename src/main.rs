@@ -377,7 +377,8 @@ fn main() {
             eprintln!("{} needs a services directory, an engine and the desktop's link", input::launcher::LAUNCHER_SWITCH);
             std::process::exit(1);
         };
-        std::process::exit(input::launcher::Launcher { exe, session, engine: engine.into() }.run(link));
+        let engine_output = args.get(4).is_some_and(|a| a == input::launcher::ENGINE_OUTPUT);
+        std::process::exit(input::launcher::Launcher { exe, session, engine: engine.into(), engine_output }.run(link));
     }
 
     // `warpine --try-engine ENGINE.EXE`: an input method engine tried from

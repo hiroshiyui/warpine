@@ -346,6 +346,14 @@ mod tests {
     }
 
     #[test]
+    fn the_input_service_makes_no_socket() {
+        for nr in [libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen] {
+            assert_eq!(call(Role::InputService, nr, [0; 6]), EPERM, "{nr}");
+            assert_ne!(call(Role::BusServer, nr, [0; 6]), EPERM, "{nr}");
+        }
+    }
+
+    #[test]
     fn other_abis_kill_the_process() {
         const AUDIT_ARCH_I386: u32 = 3 | 0x4000_0000;
         let p = program(Role::Guest);

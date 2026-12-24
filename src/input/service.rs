@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::rules::{Core, Do, ANSWER_LIMIT};
-use super::proto::{frame, EngineMsg, Frames, LaunchMsg, Request};
+use super::proto::{frame, EngineMsg, Frames, LaunchMsg, Request, VERSION};
 use crate::desktop::transport::Conn;
 
 /// `warpine --input-service`.
@@ -105,11 +105,18 @@ fn serve(desktop: &Conn, launcher: &Conn, engine: &mut Option<UnixStream>, tx: &
             Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
         };
         let now = Instant::now();
-        // An engine that is late is given up whatever else comes.
-        let mut todo = core.tick(now);
-        todo.extend(match event {
+        // An engine that is late is given up whatever else comes, and first:
+        // what comes may be the next one.
+        let late = core.tick(now);
+        if !carry_out(&mut core, late, desktop, launcher, engine, None) { return; }
+        let todo = match event {
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) | Ok(Event::Over) => return,
+            // The desktop runs another version of Warpine than this.
+            Ok(Event::Desktop(Request::Hello { version })) if version != VERSION => {
+                log::error!("[input] the desktop speaks version {version}, not {VERSION}");
+                return;
+            }
             Ok(Event::Desktop(request)) => core.request(request, now),
             Ok(Event::Engine(n, message)) if n == number => core.answered(message, now),
             Ok(Event::EngineFailed(n, why)) if n == number => core.engine_failed(why),
@@ -123,7 +130,7 @@ fn serve(desktop: &Conn, launcher: &Conn, engine: &mut Option<UnixStream>, tx: &
                 carry_out(&mut core, std::mem::take(&mut todo), desktop, launcher, engine, Some(stream));
                 if reads { Vec::new() } else { core.engine_failed("nothing reads it") }
             }
-        });
+        };
         if !carry_out(&mut core, todo, desktop, launcher, engine, None) { return; }
     }
 }
@@ -155,7 +162,7 @@ fn carry_out(core: &mut Core, todo: Vec<Do>, desktop: &Conn, launcher: &Conn, en
 
 #[cfg(test)]
 mod tests {
-    use super::super::proto::{Answer, Field, Key, ServiceMsg, VERSION};
+    use super::super::proto::{Answer, Field, Key, ServiceMsg};
     use super::*;
     use std::os::fd::{AsFd, OwnedFd};
     use std::thread::JoinHandle;
@@ -182,6 +189,13 @@ mod tests {
 
         fn ask(&self, r: Request) { self.desktop.send(&r.encode(), None).unwrap(); }
         fn told(&self) -> ServiceMsg { ServiceMsg::decode(&self.desktop.recv().unwrap().unwrap().0).unwrap() }
+    }
+
+    #[test]
+    fn it_serves_no_desktop_of_another_version() {
+        let b = bench();
+        b.ask(Request::Hello { version: VERSION + 1 });
+        assert_eq!(b.service.join().unwrap(), 0);
     }
 
     fn read(mut s: &UnixStream) -> Request {
