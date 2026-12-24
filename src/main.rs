@@ -127,8 +127,8 @@ enum ExeFormat { LX, WE }
 
 /// Whether `path` names a Warpine Application Package (ADR-0165): its
 /// extension is `.WAP`, in any case.
-fn is_package(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
+pub(crate) fn is_package(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
 }
 
 /// The switch that prints [`license_notices`].
@@ -919,6 +919,8 @@ fn audio_capture_dir(program: Option<sandbox::Program>) -> Option<std::path::Pat
 /// when none runs, before it confines itself.
 fn hold_package_starter(loader: &loader::Loader) {
     if loader::inherit::StartupInfo::from_parent() || loader::inherit::guest_read_only() || namespace::started_confined()
+        // An input method engine starts no program.
+        || input::engine::running()
         || !namespace::wanted() || sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
         return;
     }
@@ -1352,21 +1354,24 @@ fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path:
 /// The package `arg` names: a package file, or the ID of a package in
 /// `C:\WARPINE\APPS`; its manifest and signature.
 fn package_named(arg: &str) -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
+    if std::path::Path::new(arg).is_file() { read_package(std::path::Path::new(arg)) } else { installed_package(arg).map(|(_, m, s)| (m, s)) }
+}
+
+/// The manifest and signature of the package in host file `path`.
+fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
     use std::io::Read;
-    let read = |path: &std::path::Path| -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
-        let mut data = Vec::new();
-        std::fs::File::open(path).ok()?.take(MAX_PACKAGE + 1).read_to_end(&mut data).ok()?;
-        if data.len() as u64 > MAX_PACKAGE { return None; }
-        loader::vfs_package::inspect(data).ok()
-    };
-    if std::path::Path::new(arg).is_file() {
-        read(std::path::Path::new(arg))
-    } else {
-        let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
-        std::fs::read_dir(apps).ok().into_iter().flatten().flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("wap")))
-            .take(MAX_APPS_SCANNED).filter_map(|e| read(&e.path())).find(|(m, _)| m.id == arg)
-    }
+    let mut data = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_PACKAGE + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > MAX_PACKAGE { return None; }
+    loader::vfs_package::inspect(data).ok()
+}
+
+/// The package in `C:\WARPINE\APPS` whose ID is `id`: its host file,
+/// manifest and signature.
+pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
+    let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
+    std::fs::read_dir(apps).ok()?.flatten().map(|e| e.path()).filter(|p| is_package(p))
+        .take(MAX_APPS_SCANNED).filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s))).find(|(_, m, _)| m.id == id)
 }
 
 /// `warpine --forget-grants ARG`: the exit code. `ARG` is a package file,
@@ -1476,6 +1481,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         .unwrap_or_else(|e| fail(e));
     let program = package.program;
     info!("package {} {}: {}", package.manifest.id, package.manifest.version, program);
+    // An input method engine (ADR-0215) is started by its launcher alone,
+    // with less than any other package.
+    let engine = package.manifest.engine.is_some();
+    if let Some(why) = input::engine::package_refusal(engine, input::engine::running()) { fail(format!("{}: {why}", package.manifest.id)); }
     // Its signer (step 7): shown, and held to the key its ID was first
     // signed with (recorded in Warpine's state directory, outside the drives).
     if let wap::sig::Status::Signed(key) = &package.signature {
@@ -1492,7 +1501,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // namespaces takes the list from its anchor.
     let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
     let asked_for = wap::manifest::dangerous(&package.manifest.permissions);
-    let (kept, _run_lock) = kept_grants(grants_dir.as_deref(), &package.manifest.id, &package.signature);
+    // An engine gets nothing beyond its data folder, whatever was granted.
+    let (kept, _run_lock) = kept_grants(grants_dir.as_deref().filter(|_| !engine), &package.manifest.id, &package.signature);
     for (path, write) in kept {
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
         if !list.iter().any(|p| p.eq_ignore_ascii_case(&path)) { list.push(path); }
@@ -1500,7 +1510,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // Then the user's overrides (decision 4), in this one place: what is
     // allowed is added, and a denial wins over the manifest, the kept
     // files and what is allowed.
-    if let Some(over) = settings::current().packages.get(&package.manifest.id) {
+    if let Some(over) = settings::current().packages.get(&package.manifest.id).filter(|_| !engine) {
         settings::file::apply_override(&mut package.manifest.permissions, over);
         info!("package {}: the user's overrides applied ({} denied, {} allowed)", package.manifest.id, over.deny.len(), over.allow.len());
     }
@@ -1664,14 +1674,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // (ADR-0167 amendment): its link is opened now, or never. Without the
     // scope (a kernel before Landlock ABI 6) a package gets no bus at all.
     let sandboxed = !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref());
-    if sandboxed && sandbox::landlock_abi() < sandbox::SCOPE_ABI {
+    if engine {
+        // No other program hears from an engine.
+        loader.shared.bus.lock_or_recover().policy = None;
+    } else if sandboxed && sandbox::landlock_abi() < sandbox::SCOPE_ABI {
         log::warn!("this kernel's Landlock (ABI {}) cannot keep a package off the bus's address: the package gets no bus",
                    sandbox::landlock_abi());
         loader.shared.bus.lock_or_recover().policy = None;
     } else {
         loader.join_bus_early();
     }
-    if format == ExeFormat::LX && desktop::client::server_wanted()
+    if format == ExeFormat::LX && !engine && desktop::client::server_wanted()
         && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| {
             needs_early_desktop(loader.is_pm_app(&lx), text_screen::on_streams())
         })
@@ -1742,7 +1755,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         };
         // Its portal (ADR-0211 decision 3): this process, outside the
         // sandbox, opens for it the files the user grants it while it runs.
-        let portal = grants_dir.clone().and_then(|dir| {
+        let portal = grants_dir.clone().filter(|_| !engine).and_then(|dir| {
             let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no portal for the package: {e}")).ok()?;
             let (shared, id) = (loader.shared.clone(), package.manifest.id.clone());
             std::thread::Builder::new().name("portal".into())
@@ -1777,7 +1790,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 // This process runs the package itself: its thread 1, given
                 // to the process inside that did not start, is counted again.
                 if made.get() { let _ = loader.shared.thread_slots.lock_or_recover().acquire_thread(); }
-                if namespace::started_confined() {
+                if namespace::started_confined() && !engine {
                     // Seccomp and Landlock, inherited, refuse namespaces and
                     // mounts: started by CMD.EXE, DosExecPgm or WinStartApp.
                     log::warn!("{}: no namespaces here ({e}): started by a confined process, the package runs without them",
@@ -1887,6 +1900,11 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     }
     // A WE program that imports PM is a PM program too (ADR-0188).
     let is_pm = loader.is_pm_app(&lx_file);
+    if input::engine::running() && let Some(why) = input::engine::refusal(we, is_pm) {
+        eprintln!("warpine: {module}: {why}");
+        shared.leave_thread_session();
+        std::process::exit(1);
+    }
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
     // A stack object past the program area, placed in the allocator

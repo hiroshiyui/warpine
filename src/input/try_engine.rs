@@ -202,13 +202,18 @@ impl<W: Write> Bench<W> {
     }
 }
 
-/// Try the engine in host file `engine`; the process's exit code.
+/// Try the engine `engine` (a file, or `engine::file_of`); the process's exit code.
 pub fn run(services: &Path, engine: &Path) -> i32 {
-    if !engine.is_file() {
-        eprintln!("{}: no such file", engine.display());
-        return 1;
-    }
-    let launched = match Launched::start(services, engine, true) {
+    // Here a file may be named without its folder, as on any command line.
+    let named = if engine.is_file() { std::path::absolute(engine).unwrap_or_else(|_| engine.to_path_buf()) } else { engine.to_path_buf() };
+    let engine = match super::engine::file_of(named.as_os_str()) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let launched = match Launched::start(services, &engine, true) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("the input service did not start: {e}");

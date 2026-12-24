@@ -126,6 +126,8 @@ fn package_entry(path: &Path, warpine: &Path) -> Option<(Entry, Option<Vec<u8>>)
     let archive = Archive::parse(&data).ok()?;
     let text = archive.read(archive.find(manifest::MANIFEST_NAME)?).ok()?;
     let m = manifest::parse(std::str::from_utf8(&text).ok()?).ok()?;
+    // The desktop starts an input method engine, not the user.
+    if m.engine.is_some() { return None; }
     let id = safe_id(&m.id);
     let icon = match &m.icon {
         Some(manifest::Icon::Library(name)) => crate::gui::icon_library::icon(name, ICON_PX)

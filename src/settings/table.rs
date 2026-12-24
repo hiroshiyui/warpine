@@ -39,6 +39,8 @@ pub enum Kind {
     Clock,
     /// A host path.
     Path,
+    /// The ID of an installed package.
+    PackageId,
     /// `unix:PATH` or a port (`GdbAddress::parse` reads it).
     Debugger,
 }
@@ -127,6 +129,8 @@ pub const SETTINGS: &[Setting] = {
             "the host's fonts are offered to PM programs"),
         row("fonts.directories", "font-directories", Same("WARPINE_HOST_FONT_DIRS"), Directories, Kept, "fontconfig's",
             "the directories the host's fonts come from"),
+        row("input.engine", "input-engine", Same("WARPINE_INPUT_ENGINE"), PackageId, Session, "none: the host's input method",
+            "the package of the input method engine that is asked about typed text"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",
             "programs may play and record sound"),
         row("locale.country", "country", Same("WARPINE_COUNTRY"), Integer { min: 1, max: 999 }, Kept,
@@ -210,7 +214,7 @@ pub fn options_help() -> String {
 /// passes the processes it starts, and what only tests and tools use.
 pub const NOT_SETTINGS: &[&str] = &[
     // Passed to the processes Warpine starts.
-    "WARPINE_ARENA_FD", "WARPINE_BEGINLIBPATH", "WARPINE_BUS_FD", "WARPINE_BUS_LAUNCH_FD", "WARPINE_CLIENT_NETWORK",
+    "WARPINE_ARENA_FD", "WARPINE_AS_ENGINE", "WARPINE_BEGINLIBPATH", "WARPINE_BUS_FD", "WARPINE_BUS_LAUNCH_FD", "WARPINE_CLIENT_NETWORK",
     "WARPINE_CLOCK_OFFSET", "WARPINE_DEPTH", "WARPINE_DESKTOP_COLORS", "WARPINE_DETACHED", "WARPINE_ENDLIBPATH", "WARPINE_EXIT_FD",
     "WARPINE_GUEST_READ_ONLY", "WARPINE_HANDLES", "WARPINE_IN_NAMESPACE", "WARPINE_KBD_LAYOUT", "WARPINE_KBD_RELAY",
     "WARPINE_KBD_RELAY_NOECHO", "WARPINE_KBD_REPORT", "WARPINE_KEPT_GRANTS", "WARPINE_NO_NETWORK", "WARPINE_OS2ARG0", "WARPINE_OS2ARGS", "WARPINE_OS2CWD",
@@ -219,7 +223,7 @@ pub const NOT_SETTINGS: &[&str] = &[
     "WARPINE_SESSION_TITLE", "WARPINE_STARTAPP", "WARPINE_STARTED_CONFINED", "WARPINE_STREAMS", "WARPINE_THREAD_DIR",
     "WARPINE_THREAD_SLOT",
     // For tests and tools.
-    "WARPINE_AUDIO_CAPTURE", "WARPINE_AUDIO_SOURCE", "WARPINE_BUS_LAUNCHER", "WARPINE_GUI_SCRIPT", "WARPINE_HOST_DUMP", "WARPINE_INPUT_ENGINE",
+    "WARPINE_AUDIO_CAPTURE", "WARPINE_AUDIO_SOURCE", "WARPINE_BUS_LAUNCHER", "WARPINE_GUI_SCRIPT", "WARPINE_HOST_DUMP",
     "WARPINE_NAMESPACES_FAIL", "WARPINE_REQUIRE_IPV6", "WARPINE_REQUIRE_NAMESPACES", "WARPINE_UPDATE_PLACES", "WARPINE_UPDATE_SETTINGS",
 ];
 
@@ -319,6 +323,7 @@ impl Kind {
             Kind::Directories => "absolute directories".into(),
             Kind::Clock => "YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS".into(),
             Kind::Path => "a path".into(),
+            Kind::PackageId => "a package's ID".into(),
             Kind::Debugger => "unix:PATH or a port".into(),
         }
     }
@@ -335,6 +340,7 @@ impl Kind {
             Kind::Directories => "DIR:DIR".into(),
             Kind::Clock => "DATE".into(),
             Kind::Path => "PATH".into(),
+            Kind::PackageId => "ID".into(),
             Kind::Debugger => "unix:PATH|PORT".into(),
         }
     }
@@ -358,6 +364,7 @@ impl Kind {
             (Kind::LogFilter, Value::Str(s)) => s.len() <= MAX_TEXT && s.split(',').all(is_log_part),
             (Kind::Directories, Value::Array(dirs)) => dirs.len() <= MAX_DIRECTORIES
                 && dirs.iter().all(|d| file::is_host_dir(d) && !d.contains(':')) && !dirs.is_empty(),
+            (Kind::PackageId, Value::Str(s)) => super::manifest::check_id(s).is_ok(),
             (Kind::Clock | Kind::Path | Kind::Debugger, Value::Str(s)) => !s.is_empty() && s.len() <= MAX_TEXT && !s.contains('\0'),
             _ => false,
         }
@@ -402,6 +409,7 @@ pub fn example(s: &Setting) -> String {
         Kind::Directories => "/a:/b c".into(),
         Kind::Clock => "1999-12-31".into(),
         Kind::Path => "/tmp/x".into(),
+        Kind::PackageId => "org.example.engine".into(),
         Kind::Debugger => "unix:/tmp/g".into(),
     }
 }

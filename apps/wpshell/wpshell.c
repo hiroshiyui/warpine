@@ -1962,7 +1962,8 @@ static ULONG package_objects( ULONG *made )
              * an object ID) would add keys of its own: left out (code
              * review 2026-12-06). */
             if( strpbrk( ff.achName, ";,>" ) ) continue;
-            if( WrpQueryPackageInfo( file[n], &info[n] ) == NO_ERROR ) n++;
+            /* An input method engine names no program to start. */
+            if( WrpQueryPackageInfo( file[n], &info[n] ) == NO_ERROR && info[n].szProgram[0] ) n++;
         } while( n < MAX_PACKAGES && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
         DosFindClose( dir );
     }

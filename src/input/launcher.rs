@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use super::proto::LaunchMsg;
 use crate::desktop::transport::Conn;
-use crate::loader::inherit;
 use crate::services::plan::Rejoin;
 
 /// `warpine --input-launcher <services dir> <engine>`.
@@ -44,7 +43,7 @@ enum Event {
 pub struct Launcher {
     pub exe: PathBuf,
     pub session: PathBuf,
-    /// The engine's host file.
+    /// The engine's host file, a program or a package.
     pub engine: PathBuf,
     /// Whether the engine's error output is this process's, else nowhere: it
     /// may be what was typed.
@@ -122,10 +121,8 @@ impl Launcher {
     /// that comes.
     fn start_engine(&self, service: &Conn) -> io::Result<Child> {
         let (ours, theirs) = UnixStream::pair()?;
-        let mut cmd = crate::bus::launcher::session_command(&self.exe, &self.session);
-        cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(&self.engine)
-            .stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs))
-            .env(inherit::DEPTH_ENV, inherit::MAX_PROCESS_DEPTH.to_string());
+        let mut cmd = super::engine::command(&self.exe, &self.session, &self.engine);
+        cmd.stdin(OwnedFd::from(theirs.try_clone()?)).stdout(OwnedFd::from(theirs));
         if self.engine_output { cmd.stderr(Stdio::inherit()); }
         let child = crate::loader::pm_startapp::spawn_following(cmd)?;
         // A service that is gone is noticed by its reader.

@@ -20,19 +20,16 @@ pub struct Launched {
     launcher: Mutex<Option<Child>>,
 }
 
-/// The host path of the engine a desktop starts with. No setting yet: an
-/// engine sees all that is typed, and one the user may choose comes as a
-/// package with a sandbox of its own (ADR-0215 stage 3).
+/// The engine a desktop starts with, as `engine::file_of` takes it. The
+/// setting `input.engine` gives only the ID of an installed package, whose
+/// sandbox is the strict one; a host file is for whoever writes an engine.
 pub const ENGINE_ENV: &str = "WARPINE_INPUT_ENGINE";
 
 /// The input methods of the desktop with services directory `services`,
 /// started if an engine is named; a desktop does without them otherwise.
 pub fn from_env(services: &Path) -> Option<Launched> {
-    let engine = std::path::PathBuf::from(std::env::var_os(ENGINE_ENV).filter(|e| !e.is_empty())?);
-    if !engine.is_file() {
-        eprintln!("warpine: {ENGINE_ENV}: no such file: {}", engine.display());
-        return None;
-    }
+    let name = std::env::var_os(ENGINE_ENV).filter(|e| !e.is_empty())?;
+    let engine = super::engine::file_of(&name).inspect_err(|e| eprintln!("warpine: the input method engine: {e}")).ok()?;
     Launched::start(services, &engine, false).inspect_err(|e| eprintln!("warpine: the input methods do not start: {e}")).ok()
 }
 

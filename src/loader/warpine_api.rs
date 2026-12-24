@@ -528,7 +528,8 @@ impl PackageInfo {
             (super::codepage::cp_encode(&manifest.name, cp), Self::NAME),
             (manifest.version.as_bytes().to_vec(), Self::VERSION),
             (icon.as_bytes().to_vec(), Self::ICON),
-            (manifest.program.replace('/', "\\").into_bytes(), Self::PROGRAM),
+            // An input method engine's (ADR-0215) is none to start.
+            (if manifest.engine.is_some() { Vec::new() } else { manifest.program.replace('/', "\\").into_bytes() }, Self::PROGRAM),
             (types, Self::ASSOC_TYPE),
             (filters, Self::ASSOC_FILTER),
         ];

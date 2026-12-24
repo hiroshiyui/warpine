@@ -673,7 +673,7 @@ pub fn hand_over(file: &str, args: &[&str]) {
     if !wanted() { return; }
     // The session's directory as every Warpine process finds it (a
     // parent's `WARPINE_PIPE_DIR`, else the login's).
-    let Some(session) = crate::loader::npipe::PipeDir::from_env().path().cloned() else { return };
+    let Some(session) = crate::loader::npipe::PipeDir::started_in().path().cloned() else { return };
     let dir = crate::loader::npipe::services_dir(&session);
     // No starter: the usual case where none was started, not worth a word.
     let Ok(conn) = Conn::connect_named(&dir, SOCKET_NAME) else { return };

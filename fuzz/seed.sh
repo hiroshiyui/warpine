@@ -61,7 +61,7 @@ while IFS= read -r -d '' f; do
 done < <(find ../samples -type f -iname '*.wap' -size -2048k -print0 2>/dev/null)
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/wap_manifest/$(sha256sum -- "$f" | cut -c1-16)"
-done < <(find ../samples -type f -name 'WAP.TOML' -print0)
+done < <(find ../samples ../apps -type f -name 'WAP.TOML' -print0)
 # net_tables: the host's own tables, each after its kind and a room of
 # 4096 bytes.
 for kind in 0:dev 1:arp 2:route; do

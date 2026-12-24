@@ -23,6 +23,10 @@ pub const BUILTIN_MODULES: [&str; 26] = [
     "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32",
 ];
 
+/// The built-in modules that make a program one with windows
+/// (`Loader::is_pm_app`), which an input method engine is not.
+pub const WINDOW_MODULES: [&str; 2] = ["PMWIN", "PMGPI"];
+
 /// What a package's contents must hold beyond its format (ADR-0165, item
 /// 9): the program, an executable; the icon, in the package or the icon
 /// library (`icon_in_library`); every module an executable in the package
@@ -39,6 +43,11 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
     match find(&program) {
         None => problems.push(format!("the program {program} is not in the package")),
         Some(name) => match read(&name) {
+            // An input method engine (ADR-0215) is a WE program without
+            // windows: Warpine draws for it.
+            Ok(data) if m.engine.is_some() && !imports::is_we(&data) => problems.push(format!("the engine {name} is not a WE executable")),
+            Ok(data) if m.engine.is_some() && imports::imported_modules(&data).is_some_and(|all| all.iter().any(|i| WINDOW_MODULES.contains(&i.as_str()))) =>
+                problems.push(format!("the engine {name} uses windows ({}), which it cannot have", WINDOW_MODULES.join(", "))),
             Ok(data) if imports::is_executable(&data) => {}
             Ok(data) if imports::is_16_bit(&data) => {} // told below, with the other files
             Ok(_) => problems.push(format!("the program {name} is not an LX or WE executable")),

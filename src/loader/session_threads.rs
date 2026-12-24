@@ -258,14 +258,16 @@ impl SessionDir {
     /// `WARPINE_SESSION=private`, a new one for this process; both under
     /// `$XDG_RUNTIME_DIR` (or the temporary directory).
     pub fn from_env() -> Self {
-        if let Some(p) = std::env::var_os(THREAD_DIR_ENV).filter(|p| !p.is_empty()) {
+        // An input method engine's package: as `PipeDir::from_env`.
+        let own_session = crate::input::engine::own_session();
+        if !own_session && let Some(p) = std::env::var_os(THREAD_DIR_ENV).filter(|p| !p.is_empty()) {
             return Self::at(PathBuf::from(p));
         }
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let private = std::env::var_os(super::npipe::SESSION_ENV).is_some_and(|v| v == super::npipe::SESSION_PRIVATE);
+        let private = own_session || std::env::var_os(super::npipe::SESSION_ENV).is_some_and(|v| v == super::npipe::SESSION_PRIVATE);
         let own = session_dir_in(&base, private, std::process::id());
         // Remove what killed private sessions left behind (never the
         // login's directory, whose name has no process id).

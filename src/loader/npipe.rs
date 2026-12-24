@@ -203,15 +203,26 @@ impl PipeDir {
     /// pipes and the Workplace Shell; or, with `WARPINE_SESSION=private`, a
     /// new one for this process alone. Both under `$XDG_RUNTIME_DIR` (or the
     /// temporary directory).
+    ///
+    /// An input method engine's package has one of its own always
+    /// (ADR-0215 stage 3).
     pub fn from_env() -> Self {
-        if let Some(p) = std::env::var_os(PIPE_DIR_ENV).filter(|p| !p.is_empty()) {
+        Self::found(crate::input::engine::own_session())
+    }
+
+    /// The session's directory this process was started in: where the
+    /// package starter is.
+    pub fn started_in() -> Self { Self::found(false) }
+
+    fn found(own_session: bool) -> Self {
+        if !own_session && let Some(p) = std::env::var_os(PIPE_DIR_ENV).filter(|p| !p.is_empty()) {
             return Self::at(PathBuf::from(p));
         }
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let private = std::env::var_os(SESSION_ENV).is_some_and(|v| v == SESSION_PRIVATE);
+        let private = own_session || std::env::var_os(SESSION_ENV).is_some_and(|v| v == SESSION_PRIVATE);
         let path = session_dir_in(&base, private, std::process::id());
         // Remove what killed private sessions left behind (never the login
         // session's directory, whose name has no process id).

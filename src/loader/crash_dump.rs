@@ -152,7 +152,8 @@ impl Loader {
     ///
     /// Returns the path written (or a diagnostic string on I/O error).
     pub(crate) fn dump_crash_report(&self, report: &CrashReport) -> String {
-        let text = format_crash_report(report);
+        // An engine's memory may hold what was typed (ADR-0215).
+        let text = format_crash_report(report, !crate::input::engine::running());
         eprint!("{}", text);
 
         let pid  = std::process::id();
@@ -223,7 +224,9 @@ fn crash_dir_from(state: Option<std::ffi::OsString>, home: Option<std::ffi::OsSt
 
 // ── Formatting ────────────────────────────────────────────────────────────────
 
-fn format_crash_report(r: &CrashReport) -> String {
+/// The report as text; without `memory`, only what happened and where: no
+/// registers, stack or calls, which hold what the program works on.
+fn format_crash_report(r: &CrashReport, memory: bool) -> String {
     let mut out = String::new();
     let regs  = &r.regs;
     let sregs = &r.sregs;
@@ -273,6 +276,12 @@ fn format_crash_report(r: &CrashReport) -> String {
         }
     }
     let _ = writeln!(out);
+
+    if !memory {
+        let _ = writeln!(out, "Stopped : EIP=0x{:08X}", regs.rip);
+        let _ = writeln!(out, "  (an input method engine: its registers, stack and calls are left out, as they may hold what was typed)");
+        return out;
+    }
 
     // ── General-purpose registers ─────────────────────────────────────────────
     let _ = writeln!(out, "── Registers ───────────────────────────────────────────────────");
@@ -513,13 +522,13 @@ mod tests {
         let mut report = make_report(CrashContext::TripleFault);
         report.sregs.cr3 = 0x0200_3000;
         report.paging = PagingStatus::Own;
-        let text = format_crash_report(&report);
+        let text = format_crash_report(&report, true);
         assert!(text.contains("CR3=0x02003000"), "{text}");
         assert!(text.contains("Paging: on, the thread's own tables"), "{text}");
         report.paging = PagingStatus::ForeignCr3(0xF000_0000);
-        assert!(format_crash_report(&report).contains("CR3 0xF0000000 is not the thread's block"));
+        assert!(format_crash_report(&report, true).contains("CR3 0xF0000000 is not the thread's block"));
         report.paging = PagingStatus::Off;
-        assert!(format_crash_report(&report).contains("Paging: off"));
+        assert!(format_crash_report(&report, true).contains("Paging: off"));
     }
 
     #[test]
@@ -531,7 +540,7 @@ mod tests {
             fault_cs: 0x0008,
             fault_eflags: 0x00010202,
         });
-        let text = format_crash_report(&report);
+        let text = format_crash_report(&report, true);
         assert!(text.contains("Exception #13"), "missing exception header");
         assert!(text.contains("General Protection Fault"), "missing exception name");
         assert!(text.contains("0x12345678"), "missing fault EIP");
@@ -541,16 +550,28 @@ mod tests {
 
     #[test]
     fn test_format_triple_fault_report() {
-        let text = format_crash_report(&make_report(CrashContext::TripleFault));
+        let text = format_crash_report(&make_report(CrashContext::TripleFault), true);
         assert!(text.contains("Triple Fault"));
         assert!(text.contains("EIP=0x12345678"));
+    }
+
+    /// An input method engine's report says where it failed and shows
+    /// nothing it worked on, which may be what was typed (ADR-0215).
+    #[test]
+    fn a_report_without_memory_shows_only_what_happened() {
+        let all = format_crash_report(&make_report(CrashContext::TripleFault), true);
+        let text = format_crash_report(&make_report(CrashContext::TripleFault), false);
+        assert!(text.contains("Triple Fault") && text.contains("EIP=0x12345678") && text.contains("left out"), "{text}");
+        for value in ["EAX=", "EBX=", "Stack", "Registers"] {
+            assert!(all.contains(value) && !text.contains(value), "{value} in\n{text}");
+        }
     }
 
     #[test]
     fn test_format_unhandled_vmexit_report() {
         let text = format_crash_report(&make_report(CrashContext::UnhandledVmexit {
             description: "ExitReason(99)".to_string(),
-        }));
+        }), true);
         assert!(text.contains("ExitReason(99)"));
     }
 
@@ -558,13 +579,13 @@ mod tests {
     fn test_format_kvm_run_error() {
         let text = format_crash_report(&make_report(CrashContext::KvmRunError {
             description: "ENXIO".to_string(),
-        }));
+        }), true);
         assert!(text.contains("ENXIO"));
     }
 
     #[test]
     fn test_format_unexpected_breakpoint() {
-        let text = format_crash_report(&make_report(CrashContext::UnexpectedBreakpoint));
+        let text = format_crash_report(&make_report(CrashContext::UnexpectedBreakpoint), true);
         assert!(text.contains("Unexpected breakpoint"));
         assert!(text.contains("0x12345678"));
     }
@@ -619,7 +640,7 @@ mod tests {
         let mut report = make_report(CrashContext::TripleFault);
         report.code_bytes = code;
         report.stack_words = stack;
-        let text = format_crash_report(&report);
+        let text = format_crash_report(&report, true);
         assert!(text.contains("?? ?? ??"), "{text}");
         assert!(text.contains("???????? ????????"), "{text}");
         assert!(!text.contains("78 56 34 12"), "{text}");
@@ -662,7 +683,7 @@ mod tests {
                 ret_val: 0, seq: 42,
             },
         ];
-        let text = format_crash_report(&report);
+        let text = format_crash_report(&report, true);
         assert!(text.contains("API Call History"), "missing section header");
         assert!(text.contains("DosWrite"), "missing DosWrite entry");
         assert!(text.contains("DosClose"), "missing DosClose entry");
@@ -673,7 +694,7 @@ mod tests {
     #[test]
     fn test_format_report_empty_api_history() {
         let report = make_report(CrashContext::TripleFault);
-        let text = format_crash_report(&report);
+        let text = format_crash_report(&report, true);
         assert!(text.contains("(no calls recorded)"));
     }
 

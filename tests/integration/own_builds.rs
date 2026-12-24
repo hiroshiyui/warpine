@@ -885,6 +885,19 @@ fn test_engine(dir: &Path) -> Option<PathBuf> {
     Some(dir.join("we_test_engine.exe"))
 }
 
+/// `engine` in a package of its own, `org.example.engine`, in `dir`.
+fn engine_package(dir: &Path, engine: &Path) -> PathBuf {
+    let tree = dir.join("pkg");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::copy(engine, tree.join("ENGINE.EXE")).unwrap();
+    std::fs::write(tree.join("WAP.TOML"), "[package]\nformat = \"5\"\nid = \"org.example.engine\"\nname = \"E\"\nversion = \"1\"\n\
+        program = \"ENGINE.EXE\"\n[input-engine]\nlanguages = [\"ja\"]\n").unwrap();
+    let package = dir.join("engine.wap");
+    let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&tree).arg("-o").arg(&package).output().expect("run wap");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    package
+}
+
 /// `warpine --try-engine` of `engine` in a session of its own in `dir`.
 fn trial(dir: &Path, engine: &Path) -> Command {
     let mut cmd = Command::new("timeout");
@@ -976,6 +989,60 @@ fn lookup_engine(dir: &Path) -> Option<PathBuf> {
     Some(dir.join("codeinput_we.exe"))
 }
 
+/// `warpine --try-engine ENGINE` given `steps` in `dir`: what it printed.
+fn tried(dir: &Path, engine: &Path, steps: &str) -> String {
+    let mut child = trial(dir, engine).spawn().expect("run warpine");
+    child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// An engine in a package (ADR-0215 stage 3) reaches nothing that could take
+/// what is typed further: none of the user's files, no network, no bus, no
+/// program, and none of the names the session's other programs share. The
+/// same engine as a plain program, which only its writer names, is the
+/// control. Nothing but the launcher starts the package.
+#[test]
+fn an_input_method_engines_package_can_tell_nobody() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let drive = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive).unwrap();
+    std::fs::write(drive.join("ENGINE.TXT"), "private").unwrap();
+    let package = engine_package(dir.path(), &engine);
+
+    // The plain engine makes the session's names, and stays while the
+    // others are asked.
+    let mut holder = trial(dir.path(), &engine).spawn().expect("run warpine");
+    let mut steps = holder.stdin.take().unwrap();
+    steps.write_all(b"engine\nfocus text\nkey f7\n").unwrap();
+    let mut said = std::io::BufReader::new(holder.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with("key f7") {
+        line.clear();
+        assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "the plain engine answered");
+    }
+    assert!(line.contains("commits read 0 write 0 net 1 bus 0 pipe 0 queue 0 memory 0"), "{line}");
+    let ask = "engine\nfocus text\nkey f7\nkey f8\n";
+    let another = tried(dir.path(), &engine, ask);
+    assert!(another.contains("pipe 231 queue 332 memory 183"), "the session's names are taken: {another}");
+    std::fs::remove_file(drive.join("ENGINE.OUT")).unwrap();
+    let packaged = tried(dir.path(), &package, ask);
+    drop(steps);
+    let _ = holder.wait();
+    assert!(packaged.contains("an engine is ready"), "{packaged}");
+    let told = packaged.lines().find(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{packaged}"));
+    assert!(!told.contains("read 0 ") && !told.contains("write 0 ") && told.contains(" net 0 ") && !told.contains("bus 0 "), "{told}");
+    assert!(told.contains("pipe 0 queue 0 memory 0"), "a session of its own: {told}");
+    assert!(!drive.join("ENGINE.OUT").exists());
+    assert!(packaged.contains("key f8: taken, commits 89"), "it starts no program: {packaged}");
+
+    let alone = Command::new("timeout").arg("30").arg(warpine()).arg(&package).envs(PINNED_ENV.iter().copied())
+        .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
+    assert_eq!(alone.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&alone.stderr).contains("which the desktop starts"), "{}", String::from_utf8_lossy(&alone.stderr));
+}
+
 /// The code lookup engine asked through the service (ADR-0215, decision 8):
 /// a character by its code point and by its UTF-8 bytes, and a code that
 /// names none. It shows the Rust SDK's engine interface at work.
@@ -1015,6 +1082,10 @@ fn the_code_lookup_engine_types_a_character_by_its_code() {
         "key esc: taken, mode U+",
         "key x: passed on, mode U+",
     ], "{text}");
+    // As its package, installed and named by its ID (stage 3).
+    install_rust_tool("codeinput", "install-package", dir.path(), &dir.path().join("warpine/drive_c"));
+    let text = tried(dir.path(), Path::new("org.warpine.codeinput"), "engine\nfocus text\ntext 6f22\nkey space\n");
+    assert!(text.contains("key space: taken, commits 漢, mode U+"), "{text}");
 }
 
 /// The input service killed while it serves (ADR-0215): the launcher starts
@@ -6252,7 +6323,8 @@ fn gui_pm_ime_test_lists_the_candidates() {
 /// The mode indicator (ADR-0215 stage 2) is in the place the Workplace
 /// Shell's Task Bar keeps for it beside the clock: it shows the engine's
 /// mode, and a click on it switches the engine off and on, the program typed
-/// into staying active.
+/// into staying active. The engine is an installed package, named by its ID
+/// as the setting `input.engine` does (stage 3).
 #[test]
 fn gui_the_task_bar_shows_the_input_methods_mode() {
     const PM: &str = "samples/pm_ime_test/pm_ime_test.exe";
@@ -6260,6 +6332,9 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(engine) = test_engine(dir.path()) else { return };
     let (home, shell_dir) = install_the_shell(dir.path());
+    let apps = shell_dir.with_file_name("APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::copy(engine_package(dir.path(), &engine), apps.join("ENGINE.WAP")).unwrap();
     let script = dir.path().join("session.script");
     let dump = |i: usize| home.join(format!("mode{i}.ppm"));
     // Composing (あ); the click types the letters and switches it off; the
@@ -6268,7 +6343,7 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
         7000 key space\n7200 key enter\n7600 dump {}\n7700 key alt+f4\n8500 quit\n", dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
     let start = |program: &Path, args: &[&str], script: Option<&Path>| {
         let mut c = on_the_shells_drive(&home, program, args, script);
-        c.env("WARPINE_INPUT_ENGINE", &engine).env("WARPINE_CODEPAGE", "1208");
+        c.env("WARPINE_INPUT_ENGINE", "org.example.engine").env("WARPINE_CODEPAGE", "1208");
         c
     };
     let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).stdout(Stdio::null()).spawn().expect("start the shell");

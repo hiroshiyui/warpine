@@ -98,7 +98,8 @@ MRESULT EXPENTRY WrpBuiltinWindowProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM m
  * WAP.TOML: NUL-terminated strings, each cut to its field. szName is in
  * the process codepage; szIcon is an icon library name for WrpLoadIcon,
  * empty when the package names an icon file or none; szProgram is the
- * program's path in the package. szAssocType and szAssocFilter are the
+ * program's path in the package, empty for an input method engine (ADR-0215),
+ * which only the desktop starts. szAssocType and szAssocFilter are the
  * file types the package claims ([file-types]), ready for a WPProgram's
  * ASSOCTYPE and ASSOCFILTER: its .TYPE values and "*.EXT" filters joined
  * by commas, in the process codepage, as many whole ones as fit (a value

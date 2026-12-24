@@ -54,7 +54,14 @@
 //! restart-limit = "4"             # starts a minute, "1" to "60"
 //! after = ["index"]               # its package's services started first
 //! provides = ["org.example.notes.sync"]   # bus names, under its ID
+//!
+//! [input-engine]                  # format "5": an input method engine (ADR-0215)
+//! languages = ["zh-Hant", "ja"]   # optional: BCP 47 tags; none for every one
+//! modes = ["U+", "UTF-8"]         # optional: what its mode indicator shows
 //! ```
+//!
+//! An engine reads what is typed, so its package is granted nothing: no
+//! `[permissions]`, `[bus]`, `[file-types]` or services beside it.
 //!
 //! **The format** (ADR-0165 addendum, 2026-12-06): `format` numbers this
 //! schema, the ZIP subset and the limits; it is read before anything else
@@ -80,8 +87,9 @@ const MAX_NUMBER: usize = 20;
 pub const MAX_ARRAY: usize = 256;
 /// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
 /// `[bus]`, ADR-0166; 3 adds `[service-NAME]`, ADR-0186 decision 5; 4
-/// adds `[permissions]`' `files` and `network = "loopback"`, ADR-0211).
-pub const FORMAT: u32 = 4;
+/// adds `[permissions]`' `files` and `network = "loopback"`, ADR-0211; 5
+/// adds `[input-engine]`, ADR-0215).
+pub const FORMAT: u32 = 5;
 /// The first format with `files` and the loopback network (ADR-0211).
 pub const FORMAT_FILES: u32 = 4;
 /// The folders a `files` grant may name (ADR-0211 decision 2): the name
@@ -100,6 +108,15 @@ pub const SERVICE_TABLE_PREFIX: &str = "service-";
 pub const MAX_SERVICES: usize = 8;
 /// A package service's name's longest length.
 pub const MAX_SERVICE_NAME: usize = 32;
+/// The table that makes a package an input method engine (format 5).
+pub const ENGINE_TABLE: &str = "input-engine";
+/// The most languages and the most modes an engine declares.
+pub const MAX_ENGINE_LANGUAGES: usize = 64;
+pub const MAX_ENGINE_MODES: usize = 16;
+/// The longest name of a mode, in characters (`input::proto::MAX_MODE`).
+pub const MAX_ENGINE_MODE: usize = 8;
+/// A language tag's longest length (BCP 47, RFC 5646 section 4.4.1).
+const MAX_LANGUAGE_TAG: usize = 35;
 /// The format of a manifest without `format`: packages built before the
 /// key existed (Warpine 0.0.28).
 pub const DEFAULT_FORMAT: u32 = 1;
@@ -334,6 +351,18 @@ pub struct Manifest {
     /// Its services (format 3's `[service-NAME]` tables, ADR-0186
     /// decision 5), by name.
     pub services: Vec<ServiceDecl>,
+    /// Its program is an input method engine (format 5's `[input-engine]`,
+    /// ADR-0215), which only the input service's launcher starts.
+    pub engine: Option<EngineDecl>,
+}
+
+/// An input method engine a package declares (format 5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EngineDecl {
+    /// The languages it writes, as BCP 47 tags; none stands for every one.
+    pub languages: Vec<String>,
+    /// The names of its modes, as it tells them.
+    pub modes: Vec<String>,
 }
 
 /// A service a package declares (format 3), checked: what the service
@@ -544,12 +573,22 @@ const FORMAT_4: Schema = &[
     ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
 ];
 
+/// Format 5's: format 4's and `[input-engine]` (ADR-0215 stage 3).
+const FORMAT_5: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file", "codepage"]),
+    ("file-types", &["extensions", "types"]),
+    ("permissions", &["files", "read", "write", "network", "devices"]),
+    ("bus", &["own", "talk", "allow", "provides"]),
+    ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
+    ("input-engine", &["languages", "modes"]),
+];
+
 /// Each format's whitelist, format 1 first (ADR-0165 addendum): a
 /// manifest may use only what its own format names, so a key a later
 /// format brings is refused in a manifest that claims an earlier one.
 /// A new format adds its own entry here, listing every table and key it
 /// allows, never sharing one by reference with a later format.
-const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4];
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4, FORMAT_5];
 
 /// Whether schema table `pattern` names `table` (`service-*`: a service's
 /// table with a name after the prefix).
@@ -753,7 +792,45 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         Some((cp, line)) => return err(line, format!("codepage must be \"utf-8\" (the only one a package chooses), not {cp:?}")),
     };
     let services = parse_services(&doc, &id)?;
-    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8, services })
+    let engine = parse_engine(&doc)?;
+    if engine.is_some() && let Some(what) = [("[permissions]", permissions != Permissions::default()), ("[bus]", bus != BusGrants::default()),
+        ("[file-types]", !extensions.is_empty() || !types.is_empty()), ("a service", !services.is_empty())].iter().find(|(_, has)| *has) {
+        return err(0, format!("an input method engine sees what is typed, so its package may not have {}", what.0));
+    }
+    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8, services, engine })
+}
+
+/// The `[input-engine]` table of `doc` (format 5; the schema let it in only
+/// there).
+fn parse_engine(doc: &Document) -> Result<Option<EngineDecl>, ManifestError> {
+    let Some(keys) = doc.get(ENGINE_TABLE) else { return Ok(None) };
+    let list = |key: &str, most: usize, ok: &dyn Fn(&str) -> bool, what: &str| -> Result<Vec<String>, ManifestError> {
+        let (all, line) = match keys.get(key) {
+            None => return Ok(Vec::new()),
+            Some((Value::Array(a), line)) if a.len() <= most => (a.clone(), *line),
+            Some((_, line)) => return err(*line, format!("[{ENGINE_TABLE}] {key} must be an array of at most {most} strings")),
+        };
+        for (i, s) in all.iter().enumerate() {
+            if !ok(s) { return err(line, format!("[{ENGINE_TABLE}] {key}: not {what}: {s:?}")); }
+            if all[..i].contains(s) { return err(line, format!("[{ENGINE_TABLE}] {key}: {s:?} given twice")); }
+        }
+        Ok(all)
+    };
+    Ok(Some(EngineDecl {
+        languages: list("languages", MAX_ENGINE_LANGUAGES, &is_language_tag, "a language tag such as zh-Hant")?,
+        modes: list("modes", MAX_ENGINE_MODES, &|m| !m.trim().is_empty() && m.chars().count() <= MAX_ENGINE_MODE && !m.chars().any(char::is_control),
+            "a mode's name of at most 8 visible characters")?,
+    }))
+}
+
+/// A language tag's form (BCP 47): parts of one to eight letters or digits
+/// between hyphens, the first a language's two to eight letters. Whether
+/// the language is registered is not looked up.
+fn is_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    tag.len() <= MAX_LANGUAGE_TAG
+        && parts.next().is_some_and(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphabetic()))
+        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// The `[service-NAME]` tables of `doc` (format 3; the schema let them in
@@ -1122,6 +1199,29 @@ devices = ["sound"]
         assert!(dangerous_in_words("write D:").contains("drive D:") && dangerous_in_words("network server").contains("accept"));
     }
 
+    /// An engine sees what is typed (ADR-0215): it declares itself in
+    /// format 5, and nothing that could take the text further.
+    #[test]
+    fn format_5_declares_an_input_method_engine_that_is_granted_nothing() {
+        let base = |format: &str, rest: &str| format!(
+            "[package]\nformat = \"{format}\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n{rest}");
+        let engine = |rest: &str| parse(&base("5", &format!("[input-engine]\n{rest}"))).map(|m| m.engine.unwrap());
+        assert_eq!(engine("languages = [\"zh-Hant\", \"ja\"]\nmodes = [\"U+\", \"あ\"]\n").unwrap(),
+            EngineDecl { languages: vec!["zh-Hant".into(), "ja".into()], modes: vec!["U+".into(), "あ".into()] });
+        assert_eq!(engine("").unwrap(), EngineDecl::default());
+        assert_eq!(parse(&base("5", "")).unwrap().engine, None);
+        assert!(parse(&base("4", "[input-engine]\n")).is_err(), "not in an older format");
+        for (rest, why) in [("languages = \"ja\"\n", "an array"), ("languages = [\"j\"]\n", "language tag"), ("languages = [\"ja\", \"ja\"]\n", "twice"),
+                            ("languages = [\"zh_TW\"]\n", "language tag"), ("languages = [\"zh-\"]\n", "language tag"),
+                            ("modes = [\"ninechars\"]\n", "mode's name"), ("modes = [\" \"]\n", "mode's name"),
+                            ("[permissions]\nfiles = [\"documents\"]\n", "may not have [permissions]"), ("[permissions]\nnetwork = \"client\"\n", "[permissions]"),
+                            ("[permissions]\ndevices = [\"sound\"]\n", "[permissions]"),
+                            ("[bus]\ntalk = [\"org.warpine.Shell\"]\n", "[bus]"), ("[file-types]\nextensions = [\"TXT\"]\n", "[file-types]")] {
+            let e = engine(rest).expect_err(rest);
+            assert!(e.message.contains(why), "{rest:?}: {}", e.message);
+        }
+    }
+
     #[test]
     fn format_4_grants_files_by_name_and_access() {
         let base = |format: &str, rest: &str| format!(
@@ -1158,7 +1258,7 @@ devices = ["sound"]
         let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
         assert_eq!(parse(base).unwrap().format, DEFAULT_FORMAT, "absent");
         assert_eq!(parse(&format!("{base}format = \"1\"\n")).unwrap().format, 1);
-        let later = parse(&format!("{base}format = \"5\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
+        let later = parse(&format!("{base}format = \"{}\"\nsize = \"big\"\n[later]\nkey = true\n", FORMAT + 1)).unwrap_err();
         assert_eq!(later.line, 6);
         assert!(later.message.contains("needs a newer Warpine"), "{}", later.message);
         for bad in ["\"0\"", "\"01\"", "\"1.0\"", "\"\"", "\"x\"", "\"9999999999\""] {

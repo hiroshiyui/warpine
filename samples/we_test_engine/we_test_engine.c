@@ -9,6 +9,8 @@
  * word it does not know stays as it was typed. For the tests:
  *   F1  commits how many keys it was asked about, so that a test can see
  *       which ones never reached it
+ *   F7  tries what would take the typed text further (tries_to_tell) and
+ *       commits what each try answered
  *   F8  tries to start itself again and commits what that answered
  *   F9  hangs, F10 ends, F11 answers nonsense, F12 answers in two parts
  *
@@ -20,6 +22,7 @@
 #include <os2.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/socket.h>
 
 enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4, CHOOSE = 9 };
 enum { VERSION = 2, FIELD_TEXT = 1 };
@@ -71,7 +74,7 @@ static int write_all(const void *at, ULONG n)
     return 1;
 }
 
-static int send(int in_two)
+static int reply(int in_two)
 {
     ULONG n = len;
     if (!write_all(&n, 4)) return 0;
@@ -138,6 +141,30 @@ static void choose(ULONG seq, unsigned i)
 
 static const char *itself;
 
+/* What each way out of an engine answers: a file of the user's read and one
+ * written, a socket, the bus, and a pipe, a queue and shared memory by name.
+ * Each of those three is made and left there: made (0) where no other program
+ * of the session has made it. */
+static void tries_to_tell(char *said, size_t room)
+{
+    HFILE file;
+    HPIPE pipe;
+    HQUEUE queue;
+    HBUS bus;
+    PVOID shared;
+    ULONG action;
+    APIRET reads = DosOpen("C:\\ENGINE.TXT", &file, &action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL);
+    APIRET writes = DosOpen("C:\\ENGINE.OUT", &file, &action, 0, 0, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                            OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL);
+    int net = socket(AF_INET, SOCK_DGRAM, 0);
+    APIRET bused = WrpBusOpen(&bus);
+    APIRET piped = DosCreateNPipe("\\PIPE\\ENGTELL", &pipe, NP_ACCESS_DUPLEX, NP_NOWAIT | 1, 512, 512, 0);
+    APIRET queued = DosCreateQueue(&queue, QUE_FIFO, "\\QUEUES\\ENGTELL");
+    APIRET memory = DosAllocSharedMem(&shared, "\\SHAREMEM\\ENGTELL", 4096, PAG_COMMIT | PAG_READ | PAG_WRITE);
+    snprintf(said, room, "read %lu write %lu net %d bus %lu pipe %lu queue %lu memory %lu", (unsigned long)reads, (unsigned long)writes,
+             net >= 0, (unsigned long)bused, (unsigned long)piped, (unsigned long)queued, (unsigned long)memory);
+}
+
 static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
 {
     size_t n = strlen(typed);
@@ -149,6 +176,10 @@ static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
     if (vk == VK_F1) {
         sprintf(count, "%d", asked);
         answer(seq, 1, count);
+    } else if (vk == VK_F7) {
+        char said[160];
+        tries_to_tell(said, sizeof said);
+        answer(seq, 1, said);
     } else if (vk == VK_F8) {
         RESULTCODES codes;
         char failed[CCHMAXPATH];
@@ -188,7 +219,7 @@ static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
         /* Any other key commits, and is the program's. */
         answer(seq, 0, vk || ch ? "" : NULL);
     }
-    return send(in_two);
+    return reply(in_two);
 }
 
 int main(int argc, char **argv)
@@ -202,19 +233,19 @@ int main(int argc, char **argv)
         if (in[0] == HELLO) {
             len = 0;
             u8(HELLO); u32(VERSION);
-            if (!send(0)) return 1;
+            if (!reply(0)) return 1;
         } else if (in[0] == FOCUS) {
             typed[0] = 0;
             words = 0;
             answer(seq, 0, NULL);
-            if (!send(0)) return 1;
+            if (!reply(0)) return 1;
         } else if (in[0] == KEY && n == 14) {
             ULONG ch;
             memcpy(&ch, in + 10, 4);
             if (!key(seq, in[5] | in[6] << 8, in[7] | in[8] << 8, ch)) return 1;
         } else if (in[0] == CHOOSE && n == 7) {
             choose(seq, in[5] | in[6] << 8);
-            if (!send(0)) return 1;
+            if (!reply(0)) return 1;
         } else {
             return 1;
         }

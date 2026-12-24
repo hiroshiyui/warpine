@@ -282,6 +282,10 @@ fn verify(args: &[String]) -> Result<(), Failure> {
         Some(manifest::Icon::File(f)) => println!("  icon:        {f}"),
         None => {}
     }
+    if let Some(e) = &m.engine {
+        println!("  engine:      an input method for {}", if e.languages.is_empty() { "every language".to_string() } else { e.languages.join(", ") });
+        if !e.modes.is_empty() { println!("  modes:       {}", e.modes.join(", ")); }
+    }
     if !m.extensions.is_empty() || !m.types.is_empty() {
         println!("  opens:       {}", m.extensions.iter().map(|e| format!(".{e}")).chain(m.types.iter().cloned()).collect::<Vec<_>>().join(", "));
     }
@@ -416,6 +420,18 @@ mod tests {
         no_icon.icon = Some(manifest::Icon::File("P.ICO".into()));
         assert!(check(vec![("BIN/P.EXE", lx(&[]))], &no_icon).is_err());
         assert!(check(vec![("BIN/P.EXE", lx(&[])), ("p.ico", vec![])], &no_icon).is_ok());
+        // An input method engine (format 5) is a WE program without windows.
+        let engine = manifest::parse("[package]\nformat = \"5\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = 'BIN\\P.EXE'\n[input-engine]\n").unwrap();
+        let we = |imports: &[&str]| {
+            let mut d = lx(imports);
+            d[..2].copy_from_slice(b"WE");
+            d
+        };
+        assert_eq!(check(vec![("BIN/P.EXE", we(&["DOSCALLS"]))], &engine), Ok(()));
+        let e = check(vec![("BIN/P.EXE", lx(&["DOSCALLS"]))], &engine).unwrap_err();
+        assert!(e.len() == 1 && e[0].contains("not a WE executable"), "{e:?}");
+        let e = check(vec![("BIN/P.EXE", we(&["DOSCALLS", "PMGPI"]))], &engine).unwrap_err();
+        assert!(e.len() == 1 && e[0].contains("uses windows"), "{e:?}");
         // A service's program (format 3) is an executable of the package.
         let with_service = manifest::parse("[package]\nformat = \"3\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = 'BIN\\P.EXE'\n\
             [service-sync]\nprogram = 'BIN\\SYNC.EXE'\n").unwrap();

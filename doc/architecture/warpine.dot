@@ -49,7 +49,7 @@ digraph warpine {
   subgraph cluster_services {
     label="Service manager process (one per session, unconfined, ADR-0186)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     servicemgr [label=<<B>Service manager: .SVC files and RUN=<BR/>lines, start order, restarts,<BR/>org.warpine.Services (ADR-0186)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/mod.rs, services/svc.rs, services/plan.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">services/record.rs, services/manager.rs</FONT>>, fillcolor="#e0e0e0"];
-    input [label=<<B>Input methods: the service that<BR/>holds what is being typed, its<BR/>launcher, the desktop's link, an<BR/>engine's messages (ADR-0215)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/mod.rs, input/proto.rs, input/rules.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/sdk_tests.rs, input/service.rs, input/launcher.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/client.rs, input/try_engine.rs</FONT>>, fillcolor="#e0e0e0"];
+    input [label=<<B>Input methods: the service that<BR/>holds what is being typed, its<BR/>launcher, the desktop's link, an<BR/>engine's messages (ADR-0215)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/mod.rs, input/proto.rs, input/rules.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/sdk_tests.rs, input/service.rs, input/launcher.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">input/engine.rs, input/client.rs, input/try_engine.rs</FONT>>, fillcolor="#e0e0e0"];
   }
   subgraph cluster_os {
     label="Host system"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";

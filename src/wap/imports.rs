@@ -36,6 +36,11 @@ pub fn is_executable(data: &[u8]) -> bool {
     matches!(signature(data), Some((_, b"LX" | b"WE")))
 }
 
+/// Whether `data` is a WE executable, Warpine's 64-bit format.
+pub fn is_we(data: &[u8]) -> bool {
+    matches!(signature(data), Some((_, b"WE")))
+}
+
 /// Whether `data` is a 16-bit (NE) executable or DLL, which Warpine no
 /// longer runs (ADR-0220).
 pub fn is_16_bit(data: &[u8]) -> bool {

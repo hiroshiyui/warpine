@@ -29,7 +29,7 @@ install:
 # each; `make install-package` drops each into C:\WARPINE\APPS. The
 # command-line tools stay plain programs on the PATH: CMD.EXE does not
 # start a package by name.
-PACKAGES = textedit
+PACKAGES = textedit codeinput
 
 package:
 	@for a in $(PACKAGES); do $(MAKE) -C $$a package || exit 1; done
