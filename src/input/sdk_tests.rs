@@ -3,7 +3,8 @@
 //! The engines' side of the messages (ADR-0215), held to Warpine's: the Rust
 //! SDK's `crates/warpine-os2/src/ime_wire.rs`, the code lookup engine's
 //! `apps/codeinput/src/lookup.rs` and the table engine's
-//! `apps/tableinput/src/` (`table.rs`, `compose.rs`). All are pure code, tested here as the
+//! `apps/tableinput/src/` (`table.rs`, `compose.rs`), and the file of the Bopomofo engine's learned
+//! words, `apps/bopomofo/src/saved.rs`. All are pure code, tested here as the
 //! guest crates have no test runner.
 
 #[path = "../../crates/warpine-os2/src/ime_wire.rs"]
@@ -18,6 +19,8 @@ mod table;
 #[path = "../../apps/tableinput/src/compose.rs"]
 #[allow(dead_code)]
 mod compose;
+#[path = "../../apps/bopomofo/src/saved.rs"]
+mod saved;
 
 use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_KEYS, MAX_MODE, MAX_SEGMENTS};
 use lookup::{character, Code, Lookup, VK_BACKSPACE, VK_ENTER, VK_ESC, VK_NEWLINE, VK_SPACE};
@@ -412,4 +415,21 @@ fn signs_choose_where_digits_are_keys() {
     assert_eq!((&*spelt(&mut a, "a["), &*spelt(&mut a, "a_["), &*spelt(&mut a, "a9_")), ("耳", "耳", "貳"));
     assert_eq!(spelt(&mut a, "a'"), "[1-']，、。");
     assert_eq!(spelt(&mut a, "a']"), "。");
+}
+
+/// What the Bopomofo engine learned comes back whole or not at all: its
+/// readers would believe a damaged count.
+#[test]
+fn learned_words_are_read_whole_or_not_at_all() {
+    let learned = saved::Learned { history: (0..200).collect(), phrases: b"phrases".to_vec() };
+    let file = saved::pack(&learned).unwrap();
+    assert_eq!(saved::unpack(&file), Some(learned));
+    assert_eq!(saved::unpack(&saved::pack(&saved::Learned::default()).unwrap()), Some(saved::Learned::default()));
+    for n in 0..file.len() { assert_eq!(saved::unpack(&file[..n]), None, "cut at {n}"); }
+    for at in 0..file.len() * 8 {
+        let mut other = file.clone();
+        other[at / 8] ^= 1 << (at % 8);
+        assert_eq!(saved::unpack(&other), None, "bit {at}");
+    }
+    assert_eq!(saved::unpack(&[&file[..], b"x"].concat()), None, "longer");
 }

@@ -1,0 +1,18 @@
+[package]
+name = "bopomofo"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+[dependencies]
+warpine-os2 = { path = "../../crates/warpine-os2" }
+warpine-os2-rt = { path = "../../crates/warpine-os2-rt" }
+# Fetched and patched by vendor/setup_chewing.sh (ADR-0229).
+chewing = { path = "../../vendor/chewing/libchewing" }
+
+[patch.crates-io]
+scoped-error = { path = "../../vendor/chewing/scoped-error" }
+
+# Quick rather than small: it searches a sentence at every key.
+[profile.release]
+opt-level = 3

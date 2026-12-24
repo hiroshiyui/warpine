@@ -1,0 +1,19 @@
+# libchewing as a library of Warpine's guest programs (ADR-0229): put in the
+# place of its own manifest, whose workspace, tools and temporary files need a
+# system. `std` is Warpine's subset of it.
+[package]
+name = "chewing"
+version = "0.14.0-rc.3"
+edition = "2024"
+license = "LGPL-2.1-or-later"
+
+# Its sources ask for them; neither is there.
+[features]
+sqlite = []
+sqlite-bundled = []
+
+[dependencies]
+std = { package = "std-subset", path = "../../../crates/std-subset" }
+bstr = { version = "1.13.1", default-features = false, features = ["alloc", "unicode"] }
+log = "0.4"
+scoped-error = "0.1.5"

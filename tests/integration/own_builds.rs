@@ -1270,6 +1270,63 @@ fn the_table_engine_types_by_the_table_of_its_package() {
     heard(dir.path(), &plain.join("TABLEIN.DLL"), None, "engine\n", "TABLE.CIN: Empty");
 }
 
+/// The Bopomofo engine's package (ADR-0229), built in `dir`; `None` where it
+/// cannot be, and without libchewing (`./vendor/setup_chewing.sh`).
+fn bopomofo(dir: &Path) -> Option<PathBuf> {
+    if !Path::new("vendor/chewing/state").exists() {
+        println!("skip: no vendor/chewing (./vendor/setup_chewing.sh)");
+        return None;
+    }
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the Bopomofo engine") { return None; }
+    install_rust_tool("bopomofo", "package", dir, dir);
+    Some(dir.join("bopomofo.wap"))
+}
+
+/// The Bopomofo engine (ADR-0229): a sentence converted, a syllable begun
+/// within it, candidates by word and page, symbols, what goes to the
+/// program; the word that was picked comes first after a restart, and a
+/// damaged file of learned words is as none.
+#[test]
+fn the_bopomofo_engine_types_and_learns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(package) = bopomofo(dir.path()) else { return };
+    let typed = |steps: &str, lines: &[&str]| {
+        let text = tried(dir.path(), &package, &format!("engine\nfocus text\n{steps}"));
+        for line in lines { assert!(text.lines().any(|l| l == *line), "no {line}\n{text}"); }
+    };
+    typed("text hk4g4\nkey left\ntext s\nkey esc\ntext su3cl3\nkey enter\nkey shift+a\nkey enter\nkey f1\nkey ctrl+c\nkey left\n", &[
+        "key h: taken, composes ㄘ with the cursor at 1, mode 注",
+        "key 4: taken, composes (測試) with the cursor at 2, mode 注",
+        "key s: taken, composes (測)ㄋ(試) with the cursor at 2, mode 注",
+        "key esc: taken, mode 注",
+        "key enter: taken, commits 你好, mode 注",
+        "key shift+a: passed on, mode 注",
+        "key enter: passed on, mode 注",
+        "key f1: passed on, mode 注",
+        "key ctrl+c: passed on, mode 注",
+        "key left: passed on, mode 注",
+    ]);
+    typed("key shift+space\ntext `\nkey 3\nkey 1\nkey enter\ntext u4\nkey down\nkey pagedown\nchoose 11\nkey enter\n", &[
+        "key shift+space: taken, mode 全注",
+        "key enter: taken, commits ，, mode 全注",
+    ]);
+    typed("text hk4g4\nkey down\nkey 1\nkey enter\n", &[
+        "key down: taken, composes [測試] with the cursor at 1, offers 側室 側視 測試 策士 策試 and chose 側室, mode 注, keys 1234567890",
+        "key enter: taken, commits 側室, mode 注",
+    ]);
+    let again = "text hk4g4\nkey enter\n";
+    typed(again, &["key enter: taken, commits 側室, mode 注"]);
+    // A phrase of the user's own: the four characters before the cursor.
+    typed("text hk4g4su3cl3\nkey ctrl+4\nkey enter\n", &["key ctrl+4: taken, composes (側室你好) with the cursor at 4, mode 注"]);
+    typed("text hk4g4su3cl3\nkey enter\n", &["key 3: taken, composes (側室你好) with the cursor at 4, mode 注"]);
+    let learned = dir.path().join("state/warpine-engine-data/org.warpine.bopomofo/LEARNED.DAT");
+    let mut file = std::fs::read(&learned).expect("the file of learned words");
+    let last = file.len() - 1;
+    file[last] ^= 1;
+    std::fs::write(&learned, file).unwrap();
+    typed(again, &["key enter: taken, commits 測試, mode 注"]);
+}
+
 /// The input service killed while it serves (ADR-0215): the launcher starts
 /// another, with an engine of its own; and nothing is left when the desktop
 /// goes, whatever the engine does.
@@ -6445,6 +6502,25 @@ fn type_with_the_engine(dir: &Path, engine: &Path, script: &str, during: impl Fn
     let text = out.join().unwrap();
     assert!(text.contains("pm_ime_test: list ["), "it did not end by itself:\n{text}");
     text
+}
+
+/// Bopomofo typed into an entry field (ADR-0229), as a user does: a word, one
+/// picked from the list, and it again in the next session.
+#[test]
+fn gui_pm_ime_test_types_bopomofo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(package) = bopomofo(dir.path()) else { return };
+    let typed = |dir: &Path, keys: &str| {
+        let out = type_with_the_engine(dir, &package, &format!("1000 click 140 316\n{keys}\n7000 key alt+f4\n30000 quit\n"), || {});
+        holds(&out, "entry").to_string()
+    };
+    assert_eq!(typed(dir.path(), "3000 text su3cl3\n3600 key enter\n4000 text hk4g4\n4600 key down\n5000 text 1\n5400 key enter"), "你好側室");
+    // Another session at once, with what this one learned.
+    let next = tempfile::tempdir().expect("tempdir");
+    const LEARNED: &str = "warpine-engine-data";
+    std::fs::rename(dir.path().join(LEARNED), next.path().join(LEARNED)).expect("something was learned");
+    assert_eq!(typed(next.path(), "3000 text hk4g4\n3600 key enter"), "側室");
 }
 
 /// What pm_ime_test's `field` holds, by its report.

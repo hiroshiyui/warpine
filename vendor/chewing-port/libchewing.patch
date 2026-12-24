@@ -1,0 +1,629 @@
+What Warpine changes in libchewing (ADR-0229), after src/path.rs,
+src/user/migrate.rs and src/dictionary/trie.rs are removed:
+
+- no files: what opens, finds or writes one is gone, the readers and writers
+  of the same data are kept (Editor no longer saves by itself), and the table
+  of abbreviations is read from a reader;
+- Editor::user_history, so that a program can save it;
+- the crate's root takes `std` from Warpine's crates/std-subset.
+
+Changed by the Warpine project, December 2026; under libchewing's own
+licence, LGPL-2.1-or-later (src/editor/keybind.rs: GPL-3.0-or-later).
+
+--- a/src/bare/primitives.rs
++++ b/src/bare/primitives.rs
+@@ -2,7 +2,6 @@
+ use std::io::Read;
+ use std::io::Write;
+ 
+-use der::Writer;
+ use scoped_error::bail;
+ use scoped_error::expect_error;
+ 
+@@ -119,10 +118,10 @@
+             let mut x = value;
+             while x >= 0x80 {
+                 let b = (x as u8) | 0x80;
+-                self.writer.write_byte(b)?;
++                self.writer.write_all(&[b])?;
+                 x >>= 7;
+             }
+-            self.writer.write_byte(x as u8)?;
++            self.writer.write_all(&[x as u8])?;
+             Ok(())
+         })
+     }
+@@ -134,7 +133,7 @@
+     }
+     pub(crate) fn write_u8(&mut self, value: u8) -> Result<(), BareError> {
+         expect_error("Failed to encode u8", || {
+-            self.writer.write_byte(value)?;
++            self.writer.write_all(&[value])?;
+             Ok(())
+         })
+     }
+--- a/src/dictionary/mod.rs
++++ b/src/dictionary/mod.rs
+@@ -6,7 +6,6 @@
+ mod composite;
+ mod phrase;
+ mod string_table;
+-mod trie;
+ pub(crate) mod trie_buf;
+ mod word_id;
+ 
+@@ -15,7 +14,6 @@
+ pub use self::phrase::{Entries, Phrase, Phrases};
+ pub use self::string_table::StringTable;
+ pub use self::string_table::StringTableBuilder;
+-pub use self::trie::{Trie, TrieOpenOptions};
+ pub use self::trie_buf::{TrieBuf, TrieIter};
+ pub use self::word_id::{WordId, WordOrig, WordVariant};
+ 
+--- a/src/dictionary/string_table.rs
++++ b/src/dictionary/string_table.rs
+@@ -1,13 +1,11 @@
+ use std::{
+     collections::BTreeMap,
+     fmt::Debug,
+-    fs::File,
+-    io::{BufRead, BufReader, Read, Write},
+-    path::Path,
++    io::{Read, Write},
+ };
+ 
+ use log::error;
+-use scoped_error::{Many, bail, expect_error, impl_context_error};
++use scoped_error::{bail, expect_error, impl_context_error};
+ 
+ use crate::{
+     bare::{BareDecoder, BareEncoder},
+@@ -73,41 +71,6 @@
+             },
+         }
+     }
+-    /// Reads strings from file. Automatically detect table in binary and text format.
+-    pub fn open<P: AsRef<Path>>(path: P) -> Result<StringTable, StringTableError> {
+-        expect_error("Failed to open string table", || {
+-            let try_bin = Self::open_bin(&path);
+-            if let Ok(st) = try_bin {
+-                return Ok(st);
+-            };
+-            let try_txt = Self::open_txt(&path);
+-            if let Ok(st) = try_txt {
+-                return Ok(st);
+-            };
+-            return Err(Many::new("No matching StringTable format")
+-                .with_cause(try_bin.unwrap_err())
+-                .with_cause(try_txt.unwrap_err())
+-                .into());
+-        })
+-    }
+-    /// Reads strings from a binary string table file and constructs a StringTable.
+-    pub fn open_bin<P: AsRef<Path>>(path: P) -> Result<StringTable, StringTableError> {
+-        expect_error("Failed to open binary string table", || {
+-            Ok(Self::from_reader(BufReader::new(File::open(path)?))?)
+-        })
+-    }
+-    /// Reads strings from a txt file and constructs a StringTable.
+-    pub fn open_txt<P: AsRef<Path>>(path: P) -> Result<StringTable, StringTableError> {
+-        expect_error("Failed to open text string table", || {
+-            let reader = BufReader::new(File::open(path)?);
+-            let mut builder = StringTableBuilder::new();
+-            for io in reader.lines() {
+-                let line = io?;
+-                builder.insert(line.trim());
+-            }
+-            Ok(builder.build())
+-        })
+-    }
+     /// Parses the buffer and constructs a StringTable.
+     pub fn from_reader<T>(reader: T) -> Result<StringTable, StringTableError>
+     where
+--- a/src/editor/abbrev.rs
++++ b/src/editor/abbrev.rs
+@@ -1,8 +1,6 @@
+ use std::{
+     collections::BTreeMap,
+-    fs::File,
+-    io::{self, BufRead, BufReader},
+-    path::Path,
++    io::{self, BufRead},
+ };
+ 
+ #[derive(Debug, Default)]
+@@ -14,8 +12,7 @@
+     pub fn new() -> AbbrevTable {
+         AbbrevTable::default()
+     }
+-    pub fn open<P: AsRef<Path>>(path: P) -> io::Result<AbbrevTable> {
+-        let reader = BufReader::new(File::open(path.as_ref())?);
++    pub fn new_from<R: BufRead>(reader: R) -> io::Result<AbbrevTable> {
+         let mut table = BTreeMap::new();
+         for line in reader.lines() {
+             let line = line?;
+--- a/src/editor/mod.rs
++++ b/src/editor/mod.rs
+@@ -4,12 +4,8 @@
+     any::Any,
+     cmp::{max, min},
+     fmt::Debug,
+-    fs::{self, File},
+-    hash::{BuildHasher, Hasher, RandomState},
+-    io::{BufReader, BufWriter},
+     ops::Deref,
+     ops::Range,
+-    path::PathBuf,
+ };
+ 
+ use bstr::ByteSlice;
+@@ -36,9 +32,8 @@
+         keycode::{KEY_LEFT, KEY_RIGHT, KEY_SPACE},
+         keysym::*,
+     },
+-    lm::{LoadMode, StaticDict, StaticLm},
+-    path::SearchPath,
+-    user::{UserDict, UserHistory, migrate_v3_to_v4, should_migrate_from_v3},
++    lm::{StaticDict, StaticLm},
++    user::{UserDict, UserHistory},
+     zhuyin::Syllable,
+ };
+ 
+@@ -173,7 +168,6 @@
+ pub(crate) struct SharedState {
+     // static_words_path: PathBuf,
+     // static_dict_path: PathBuf,
+-    user_datadir: Option<PathBuf>,
+     // static_words: StringTable,
+     // static_dict: StaticDict,
+     com: CompositionEditor,
+@@ -195,135 +189,7 @@
+ }
+ 
+ impl Editor {
+-    pub fn chewing(
+-        search_path: Option<String>,
+-        userpath: Option<String>,
+-    ) -> Result<Editor, NewEditorError> {
+-        expect_error("Failed to initialize new chewing Editor", || {
+-            let sp = match (search_path, userpath) {
+-                (Some(s), Some(u)) => SearchPath::from_system_path_and_user_path(&s, &u),
+-                (Some(s), None) => SearchPath::from_system_path_and_env(&s),
+-                (None, Some(u)) => SearchPath::from_user_path_and_env(&u),
+-                (None, None) => SearchPath::from_env(),
+-            };
+-
+-            let static_dict_path = sp
+-                .find_file("static_dict.bin")
+-                .ok_or("Failed to find static_dict.bin file")?;
+-            let static_words_path = sp
+-                .find_file("static_words.bin")
+-                .ok_or("Failed to find static_words.bin file")?;
+-            let static_lm_path = sp
+-                .find_file("static_lm.bin")
+-                .ok_or("Failed to find static_lm.bin file")?;
+-
+-            let static_dict = StaticDict::open(&static_dict_path)?;
+-            let mut string_table = StringTable::open_bin(&static_words_path)?;
+-
+-            let lm = StaticLm::from_reader(
+-                BufReader::new(File::open(&static_lm_path)?),
+-                // Lazy mode is too slow for now
+-                LoadMode::Lazy,
+-            )?;
+-
+-            if let Some(up) = sp.user_datadir() {
+-                if should_migrate_from_v3(up) {
+-                    migrate_v3_to_v4(up)?;
+-                }
+-            }
+-
+-            let user_datadir = sp.user_versioned_path();
+-
+-            if let Some(vp) = &user_datadir
+-                && !vp.exists()
+-            {
+-                let _ = fs::create_dir_all(vp);
+-            }
+-
+-            let mut user_dict_path = sp.find_user_file("user_dict.csv");
+-            if user_dict_path.is_none() {
+-                if let Some(path) = sp.user_file_path("user_dict.csv") {
+-                    if let Err(err) = UserDict::init(path) {
+-                        error!("{}", err.report());
+-                    }
+-                }
+-                // try again
+-                user_dict_path = sp.find_user_file("user_dict.csv");
+-            }
+-            let user_dict = match user_dict_path {
+-                Some(path) => match UserDict::open(&path, &mut string_table) {
+-                    Ok(dict) => dict,
+-                    Err(err) => {
+-                        error!("{}", err.report());
+-                        UserDict::new()
+-                    }
+-                },
+-                None => UserDict::new(),
+-            };
+-
+-            let mut history_dict_path = sp.find_user_file("history_dict.bin");
+-            if history_dict_path.is_none() {
+-                if let Some(path) = sp.user_file_path("history_dict.bin") {
+-                    if let Err(err) = UserHistory::init(path) {
+-                        error!("{}", err.report());
+-                    }
+-                }
+-                // try again
+-                history_dict_path = sp.find_user_file("history_dict.bin");
+-            }
+-            let hist_dict = match history_dict_path {
+-                Some(path) => match UserHistory::open(&path, &mut string_table) {
+-                    Ok(dict) => dict,
+-                    Err(err) => {
+-                        error!("{}", err.report());
+-                        UserHistory::new()
+-                    }
+-                },
+-                None => UserHistory::new(),
+-            };
+-
+-            let composite_dict = CompositeDict::new(static_dict, hist_dict, user_dict);
+-
+-            let word_lattice_builder = LatticeBuilder {
+-                strategy: LookupStrategy::Standard,
+-            };
+-            let decoder = Decoder {
+-                lm,
+-                lambda: Decoder::LAMBDA,
+-            };
+-
+-            let mut rule_filter = RuleFilter::new();
+-            rule_filter.enable();
+-            let conversion_engine = Box::new(ChewingEngine {
+-                word_lattice_builder,
+-                decoder: decoder.clone(),
+-                rule_filter,
+-            });
+-
+-            let abbrev = match sp.find_file("swkb.dat") {
+-                Some(swkb_dat) => AbbrevTable::open(swkb_dat)?,
+-                None => AbbrevTable::new(),
+-            };
+-            let sym_sel = match sp.find_file("symbols.dat") {
+-                Some(symbols_dat) => SymbolSelector::open(symbols_dat)?,
+-                None => SymbolSelector::new(b"".as_slice())?,
+-            };
+-
+-            let editor = Editor::new(
+-                user_datadir,
+-                conversion_engine,
+-                string_table,
+-                composite_dict,
+-                decoder,
+-                abbrev,
+-                sym_sel,
+-            );
+-            Ok(editor)
+-        })
+-    }
+-
+     pub fn new(
+-        user_datadir: Option<PathBuf>,
+         conv: Box<dyn ConversionEngine>,
+         string_table: StringTable,
+         dict: CompositeDict,
+@@ -333,7 +199,6 @@
+     ) -> Editor {
+         Editor {
+             shared: SharedState {
+-                user_datadir,
+                 com: CompositionEditor::default(),
+                 syl: Box::new(Standard::new()),
+                 conv,
+@@ -469,6 +334,9 @@
+     pub fn user_dict(&self) -> &UserDict {
+         &self.shared.dict.user_dict
+     }
++    pub fn user_history(&self) -> &UserHistory {
++        &self.shared.dict.user_history
++    }
+     pub fn string_table(&self) -> &StringTable {
+         &self.shared.string_table
+     }
+@@ -729,71 +597,6 @@
+     pub fn notification(&self) -> &str {
+         &self.shared.notice_buffer
+     }
+-    pub fn flush(&self) {
+-        if let Some(ud) = self.shared.user_datadir.clone() {
+-            let mut file_options = File::options();
+-            file_options.create(true).write(true);
+-
+-            #[cfg(target_family = "unix")]
+-            {
+-                use std::os::unix::fs::OpenOptionsExt;
+-                file_options.mode(0o600);
+-            }
+-            let mut hasher = RandomState::new().build_hasher();
+-
+-            hasher.write("user_dict.csv".as_bytes());
+-            let user_dict_path = ud.join("user_dict.csv");
+-            let temp_path = ud.join(format!("{:x}.tmp", hasher.finish()));
+-            let temp_file = match file_options.open(&temp_path) {
+-                Ok(f) => f,
+-                Err(err) => {
+-                    error!("Unable to open file: {err}");
+-                    return;
+-                }
+-            };
+-            if let Err(err) = self
+-                .shared
+-                .dict
+-                .user_dict
+-                .to_writer(&self.shared.string_table, BufWriter::new(temp_file))
+-            {
+-                error!("Unable to write user dict file: {err}");
+-                let _ = fs::remove_file(&temp_path);
+-                return;
+-            };
+-            if let Err(err) = fs::rename(&temp_path, &user_dict_path) {
+-                error!("Unable to write user dict file: {err}");
+-                let _ = fs::remove_file(&temp_path);
+-                return;
+-            };
+-
+-            hasher.write("history_dict.bin".as_bytes());
+-            let hist_dict_path = ud.join("history_dict.bin");
+-            let temp_path = ud.join(format!("{:x}.tmp", hasher.finish()));
+-            let temp_file = match file_options.open(&temp_path) {
+-                Ok(f) => f,
+-                Err(err) => {
+-                    error!("Unable to open file: {err}");
+-                    return;
+-                }
+-            };
+-            if let Err(err) = self
+-                .shared
+-                .dict
+-                .user_history
+-                .to_writer(&self.shared.string_table, BufWriter::new(temp_file))
+-            {
+-                error!("Unable to write user dict file: {err}");
+-                let _ = fs::remove_file(&temp_path);
+-                return;
+-            };
+-            if let Err(err) = fs::rename(&temp_path, &hist_dict_path) {
+-                error!("Unable to write user dict file: {err}");
+-                let _ = fs::remove_file(&temp_path);
+-                return;
+-            };
+-        }
+-    }
+     pub fn set_keybindings(&mut self, keybindings: Vec<Keybinding>) {
+         self.shared.keybindings = keybindings;
+     }
+@@ -1251,7 +1054,6 @@
+         debug!("comp: {:?}", &self.shared.com);
+         const DIRTY_THRESHOLD: u16 = 0;
+         if self.shared.dirty_level > DIRTY_THRESHOLD {
+-            let _ = self.flush();
+             self.shared.dirty_level = 0;
+         }
+         self.shared.last_key_behavior
+@@ -2223,7 +2025,6 @@
+         });
+ 
+         Editor::new(
+-            None,
+             conversion_engine,
+             self.string_table,
+             dict,
+--- a/src/editor/selection/symbol.rs
++++ b/src/editor/selection/symbol.rs
+@@ -1,7 +1,5 @@
+ use std::{
+-    fs::File,
+-    io::{BufRead, BufReader, Result},
+-    path::Path,
++    io::{BufRead, Result},
+ };
+ 
+ use bstr::ByteSlice;
+@@ -16,11 +14,6 @@
+ }
+ 
+ impl SymbolSelector {
+-    pub fn open<P: AsRef<Path>>(path: P) -> Result<SymbolSelector> {
+-        let file = File::open(path)?;
+-        let reader = BufReader::new(file);
+-        SymbolSelector::new(reader)
+-    }
+     pub fn new<R: BufRead>(reader: R) -> Result<SymbolSelector> {
+         let mut category = Vec::new();
+         let mut table = Vec::new();
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,6 @@
++#![no_std]
++#![feature(prelude_import)]
++#![allow(internal_features)]
+ #![cfg_attr(docsrs, feature(doc_cfg))]
+ #![deny(elided_lifetimes_in_paths)]
+ #![deny(macro_use_extern_crate)]
+@@ -59,14 +62,16 @@
+ //! [`chewing-cli`](https://crates.io/crates/chewing-cli) can be used to compile
+ //! the dictionary files.
+ 
++extern crate std;
++#[prelude_import]
++use std::prelude::v1::*;
++
+ mod bare;
+ pub mod conversion;
+ pub mod dictionary;
+ pub mod editor;
+ pub mod input;
+ pub mod lm;
+-mod path;
+ pub mod user;
+ pub mod zhuyin;
+ 
+-pub use path::SearchPath;
+--- a/src/lm/static_dict.rs
++++ b/src/lm/static_dict.rs
+@@ -3,9 +3,7 @@
+ use std::{
+     collections::VecDeque,
+     fmt::Debug,
+-    fs::File,
+-    io::{BufRead, BufReader, Write},
+-    path::Path,
++    io::{BufRead, Write},
+     sync::Arc,
+ };
+ 
+@@ -160,13 +158,6 @@
+         StaticDictBuilder::new()
+     }
+ 
+-    pub fn open<P: AsRef<Path>>(path: P) -> Result<StaticDict, StaticDictError> {
+-        expect_error("Failed to open static dictionary", || {
+-            let reader = BufReader::new(File::open(path)?);
+-            Ok(Self::from_reader(reader)?)
+-        })
+-    }
+-
+     pub fn from_reader<R: BufRead>(reader: R) -> Result<StaticDict, StaticDictError> {
+         expect_error("Failed to read static dictionary", || {
+             let mut decoder = BareDecoder::new(reader);
+--- a/src/lm/static_lm.rs
++++ b/src/lm/static_lm.rs
+@@ -2,10 +2,8 @@
+ 
+ use std::{
+     collections::BTreeMap,
+-    fs::File,
+-    io::{BufReader, Read, Write},
++    io::{Read, Write},
+     ops::Neg,
+-    path::Path,
+     sync::Arc,
+ };
+ 
+@@ -133,14 +131,6 @@
+         }
+     }
+ 
+-    /// Reads a StaticLm from file.
+-    pub fn open<P: AsRef<Path>>(path: P, mode: LoadMode) -> Result<StaticLm, StaticLmError> {
+-        expect_error("Failed to open static language model", || {
+-            let reader = BufReader::new(File::open(path)?);
+-            Ok(Self::from_reader(reader, mode)?)
+-        })
+-    }
+-
+     /// Reads a StaticLm from an input IO stream.
+     pub fn from_reader<R>(reader: R, mode: LoadMode) -> Result<StaticLm, StaticLmError>
+     where
+--- a/src/user/dict.rs
++++ b/src/user/dict.rs
+@@ -3,9 +3,7 @@
+ use std::{
+     borrow::Borrow,
+     fmt::Display,
+-    fs::File,
+-    io::{BufRead, BufReader, Write},
+-    path::Path,
++    io::{BufRead, Write},
+     str::FromStr,
+ };
+ 
+@@ -44,28 +42,6 @@
+             records: TrieBuf::new(),
+         }
+     }
+-    /// Initialize an empty UserDict on the filesystem.
+-    ///
+-    /// If a file already exists then it will be truncated.
+-    pub fn init<P: AsRef<Path>>(path: P) -> Result<(), UserDictError> {
+-        expect_error("Failed to initialize UserDict", || {
+-            let dict = Self::new();
+-            let file = File::create(path)?;
+-            dict.to_writer(&StringTable::new(), file)?;
+-            Ok(())
+-        })
+-    }
+-    /// Open an UserDict file and read from it.
+-    pub fn open<P: AsRef<Path>>(
+-        path: P,
+-        string_table: &mut StringTable,
+-    ) -> Result<UserDict, UserDictError> {
+-        expect_error("Failed to open user dictionary", || {
+-            let file = File::open(path)?;
+-            let reader = BufReader::new(file);
+-            Ok(UserDict::from_reader(reader, string_table)?)
+-        })
+-    }
+     /// Reads user dictionary from an IO stream.
+     pub fn from_reader<R: BufRead>(
+         readr: R,
+--- a/src/user/history.rs
++++ b/src/user/history.rs
+@@ -7,9 +7,7 @@
+         BTreeMap,
+         btree_map::{Entry, Iter as BTreeIter},
+     },
+-    fs::File,
+-    io::{BufRead, BufReader, Write},
+-    path::Path,
++    io::{BufRead, Write},
+ };
+ 
+ use log::error;
+@@ -132,28 +130,6 @@
+             suppressed: TrieBuf::new(),
+         }
+     }
+-    /// Initialize an empty HistoryDict on the filesystem.
+-    ///
+-    /// If a file already exists then it will be truncated.
+-    pub fn init<P: AsRef<Path>>(path: P) -> Result<(), UserHistoryError> {
+-        expect_error("Failed to initialize HistoryDict", || {
+-            let dict = Self::new();
+-            let file = File::create(path)?;
+-            dict.to_writer(&StringTable::new(), file)?;
+-            Ok(())
+-        })
+-    }
+-    /// Open an HistoryDict file and read from it.
+-    pub fn open<P: AsRef<Path>>(
+-        path: P,
+-        string_table: &mut StringTable,
+-    ) -> Result<UserHistory, UserHistoryError> {
+-        expect_error("Failed to open user history dictionary", || {
+-            let file = File::open(path)?;
+-            let reader = BufReader::new(file);
+-            Ok(UserHistory::from_reader(reader, string_table)?)
+-        })
+-    }
+     /// Reads history dict from the IO stream.
+     pub fn from_reader<R: BufRead>(
+         reader: R,
+--- a/src/user/mod.rs
++++ b/src/user/mod.rs
+@@ -3,14 +3,9 @@
+ pub(crate) mod corrections;
+ pub(crate) mod dict;
+ pub(crate) mod history;
+-pub(crate) mod migrate;
+ 
+ pub use self::corrections::{CorrectionIter, CorrectionMarks, CorrectionRecord, CorrectionView};
+ pub use self::dict::{UserDict, UserDictEntry, UserDictError, UserDictIter};
+ pub use self::history::{
+     BiEntry, BiEntryIter, UniEntry, UniEntryIter, UserHistory, UserHistoryError, UserHistoryParam,
+ };
+-pub use self::migrate::migrate_v3_to_v4;
+-pub use self::migrate::migrate_windows_datadir;
+-pub use self::migrate::should_migrate_from_v3;
+-pub use self::migrate::should_migrate_windows_datadir;

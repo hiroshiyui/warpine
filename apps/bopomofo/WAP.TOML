@@ -1,0 +1,15 @@
+# The manifest of the Bopomofo engine's package (ADR-0229). An engine is
+# granted nothing.
+
+[package]
+format = "5"
+id = "org.warpine.bopomofo"
+name = "Bopomofo"
+version = "1.0"
+program = "BOPOMOFO.DLL"
+description = "Chinese by its sounds in Bopomofo (Zhuyin), with libchewing"
+icon = "input-keyboard"
+
+[input-engine]
+languages = ["zh-Hant"]
+modes = ["注", "全注"]

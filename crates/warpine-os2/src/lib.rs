@@ -175,28 +175,55 @@ pub mod file {
         fn drop(&mut self) { self.flush(); }
     }
 
-    /// A file open for reading, closed when dropped.
+    /// An OS/2 path as the calls take it, behind it its NUL.
+    fn terminated(name: &[u8]) -> Result<alloc::vec::Vec<u8>, u32> {
+        let mut path = alloc::vec::Vec::new();
+        path.try_reserve_exact(name.len() + 1).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
+        path.extend_from_slice(name);
+        if path.contains(&0) { return Err(sys::ERROR_INVALID_NAME); }
+        path.push(0);
+        Ok(path)
+    }
+
+    /// An open file, closed when dropped.
     pub struct File(sys::HFILE);
 
     impl File {
         /// Open the existing file `name` (an OS/2 path, without its NUL)
         /// for reading, others allowed to read and write it too.
         pub fn open(name: &[u8]) -> Result<File, u32> {
-            let mut path = alloc::vec::Vec::new();
-            path.try_reserve_exact(name.len() + 1).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
-            path.extend_from_slice(name);
-            if path.contains(&0) { return Err(sys::ERROR_INVALID_NAME); }
-            path.push(0);
-            let (mut handle, mut action): (sys::HFILE, sys::ULONG) = (0, 0);
+            File::open_as(name, sys::OPEN_ACTION_FAIL_IF_NEW | sys::OPEN_ACTION_OPEN_IF_EXISTS,
+                          sys::OPEN_ACCESS_READONLY | sys::OPEN_SHARE_DENYNONE)
+        }
+
+        /// Make the file `name`, empty and in the place of one there is, for
+        /// writing; no other program writes it meanwhile.
+        pub fn create(name: &[u8]) -> Result<File, u32> {
+            File::open_as(name, sys::OPEN_ACTION_CREATE_IF_NEW | sys::OPEN_ACTION_REPLACE_IF_EXISTS,
+                          sys::OPEN_ACCESS_WRITEONLY | sys::OPEN_SHARE_DENYWRITE)
+        }
+
+        fn open_as(name: &[u8], action: sys::ULONG, mode: sys::ULONG) -> Result<File, u32> {
+            let path = terminated(name)?;
+            let (mut handle, mut done): (sys::HFILE, sys::ULONG) = (0, 0);
             // SAFETY: `path` is NUL-terminated; the results' places are
             // valid; no extended attributes are passed.
             let rc = unsafe {
-                sys::DosOpen(path.as_ptr().cast(), &mut handle, &mut action, 0, sys::FILE_NORMAL,
-                             sys::OPEN_ACTION_FAIL_IF_NEW | sys::OPEN_ACTION_OPEN_IF_EXISTS,
-                             sys::OPEN_ACCESS_READONLY | sys::OPEN_SHARE_DENYNONE | sys::OPEN_FLAGS_NOINHERIT,
-                             core::ptr::null_mut())
+                sys::DosOpen(path.as_ptr().cast(), &mut handle, &mut done, 0, sys::FILE_NORMAL, action,
+                             mode | sys::OPEN_FLAGS_NOINHERIT, core::ptr::null_mut())
             };
             if rc == 0 { Ok(File(handle)) } else { Err(rc) }
+        }
+
+        /// Write all of `buf`; [`sys::ERROR_DISK_FULL`] where not all of it
+        /// found room.
+        pub fn write_all(&mut self, mut buf: &[u8]) -> Result<(), u32> {
+            while !buf.is_empty() {
+                let n = write_handle(self.0, buf)?;
+                if n == 0 { return Err(sys::ERROR_DISK_FULL); }
+                buf = buf.get(n..).unwrap_or_default();
+            }
+            Ok(())
         }
 
         /// Read into `buf`: how much was read, 0 at the end.
@@ -227,6 +254,29 @@ pub mod file {
             if n == 0 { return Ok(whole); }
             if used > most { return Err(sys::ERROR_BUFFER_OVERFLOW); }
         }
+    }
+
+    /// Write the file `name` anew, `whole` and no more. It is `whole` only
+    /// where this comes back with success: who must not lose the old one
+    /// writes another file and renames it.
+    pub fn write_whole(name: &[u8], whole: &[u8]) -> Result<(), u32> {
+        File::create(name)?.write_all(whole)
+    }
+
+    /// Delete the file `name`.
+    pub fn delete(name: &[u8]) -> Result<(), u32> {
+        let path = terminated(name)?;
+        // SAFETY: `path` is NUL-terminated.
+        let rc = unsafe { sys::DosDelete(path.as_ptr().cast()) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
+    }
+
+    /// Rename the file `from` to `to`, which must not exist (`DosMove`).
+    pub fn rename(from: &[u8], to: &[u8]) -> Result<(), u32> {
+        let (from, to) = (terminated(from)?, terminated(to)?);
+        // SAFETY: both are NUL-terminated.
+        let rc = unsafe { sys::DosMove(from.as_ptr().cast(), to.as_ptr().cast()) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
     }
 
     /// Internal helper: write `buf` to any open file handle.

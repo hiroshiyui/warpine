@@ -6,6 +6,8 @@ samples/rust_we_hello/target/
 # Ported OS/2 software, fetched by vendor/setup_ported.sh (ADR-0175)
 /vendor/ported/
 /vendor/libcxx/
+# libchewing and its dictionary, fetched and built by vendor/setup_chewing.sh (ADR-0229)
+/vendor/chewing
 # OS/2 build artifacts
 *.exe
 *.dll
@@ -50,4 +52,5 @@ apps/ping/rust-target-ping/
 apps/host/rust-target-host/
 apps/codeinput/rust-target-codeinput/
 apps/tableinput/rust-target-tableinput/
+apps/bopomofo/rust-target-bopomofo/
 apps/hostname/rust-target-hostname/

@@ -1,0 +1,35 @@
+What Warpine changes in scoped-error 0.1.5 (ADR-0229), libchewing's crate for
+its errors: its root takes `std` from Warpine's crates/std-subset. Changed by
+the Warpine project, December 2026; under its own licence, Apache-2.0 WITH
+LLVM-exception.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -65,3 +65,7 @@
+ path = "tests/custom.rs"
+ 
+ [dependencies]
++
++[dependencies.std]
++package = "std-subset"
++path = "../../../crates/std-subset"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,6 @@
++#![no_std]
++#![feature(prelude_import)]
++#![allow(internal_features)]
+ // Copyright (C) 2026 Kan-Ru Chen <kanru@kanru.info>
+ //
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+@@ -46,6 +49,10 @@
+ //! - **No wrapper types**: Context is stored directly in the error type
+ //! - **Automatic location tracking**: Uses `#[track_caller]` to capture call sites
+ //! - **Error reports**: Format full error chains with [`ErrorReport`]
++#[macro_use]
++extern crate std;
++#[prelude_import]
++use std::prelude::v1::*;
+ mod context;
+ mod conversion;
+ mod error;

@@ -615,11 +615,17 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then `warpine --settings set input.eng
 
 **Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation) and `org.warpine.array30` (30 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
 - The characters of the code so far are listed while you type; a selection key (`1` to `9`; Array 30 `1` to `0`) takes one at once.
-- Space ends the code. A single character is typed; of several, Space takes the chosen one or turns the page, and typing on takes it as well. PgUp, PgDn, Shift+Left and Shift+Right turn the page, Up and Down move the choice, Enter takes it, Backspace goes back a step, Esc gives up.
+- Space ends the code. A single character is typed; several are listed, and Space again takes the chosen one or turns the page; typing on takes it as well. PgUp, PgDn, Shift+Left and Shift+Right turn the page, Up and Down move the choice, Enter takes it, Backspace goes back a step, Esc gives up.
 - `?` stands for any one key and `*` for some; `*` first asks for the keys after it in any order (Array 30).
 - Array 30 has the inventor's short codes (`a` and a digit) and symbol pages (`w` or `hg` and a digit).
 - Shift+Space changes to full-width characters and back.
 - **A table of your own:** `make -C apps/tableinput own-package TABLE=$PWD/my.cin ID=org.example.mine NAME="My table" MODE=My` writes `apps/tableinput/own.wap` from a `.cin` file in UTF-8. `MODE` is what the mode indicator shows; `LANGUAGES="ja"` names other languages than Chinese. Punctuation that the table lists under `%endkey` ends a code and is typed after it; where the table has codes of `?` or `*`, those do not ask.
+
+**Bopomofo** (Zhuyin, 注音; ADR-0229) is `org.warpine.bopomofo`, with [libchewing](https://chewing.im/) (新酷音) and its dictionary: run `./vendor/setup_chewing.sh` once, then `make -C apps/bopomofo install-package`.
+- Type the sounds on the DaChen keyboard (`hk4g4` is ㄘㄜˋ ㄕˋ); the characters are chosen by the whole sentence as you go on. Enter types it, Esc gives it up.
+- Space or Down lists the other words that end at the cursor, `1` to `0` takes one; Left and Right move to an earlier word first. Ctrl and a digit from `2` on keeps the characters before the cursor as a phrase of your own.
+- `` ` `` opens the menu of symbols. Shift+Space changes to full-width characters and back.
+- What you pick is remembered (ADR-0227); `warpine --clear-engine-data org.warpine.bopomofo` forgets it.
 
 ### The file portal
 

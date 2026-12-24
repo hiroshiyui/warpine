@@ -1,0 +1,12 @@
+[package]
+name = "std-subset"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "The part of Rust's std that needs no operating system, for ported libraries in Warpine's guest programs"
+
+[lib]
+name = "std"
+
+[dependencies]
+libm = "0.2"

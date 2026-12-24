@@ -113,6 +113,10 @@ case "$MODE" in
         # LLVM's libc++ (pinned release), so libcxx_from_clang does not skip.
         step "libc++ (pinned release)"
         ./vendor/setup_libcxx.sh
+        # libchewing and its dictionary (pinned commits), so the tests of the
+        # Bopomofo engine do not skip.
+        step "libchewing (pinned commits)"
+        ./vendor/setup_chewing.sh
         step "integration tests that build their own programs"
         cargo test --test integration -- --test-threads="$JOBS" "$OWN_BUILDS"
         ;;
