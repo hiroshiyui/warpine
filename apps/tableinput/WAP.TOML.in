@@ -1,0 +1,15 @@
+# The manifest of a table engine's package (ADR-0228): `make package` fills it
+# in for each table. An engine is granted nothing.
+
+[package]
+format = "5"
+id = "@ID@"
+name = "@NAME@"
+version = "1.0"
+program = "TABLEIN.EXE"
+description = "@WHAT@"
+icon = "input-keyboard"
+
+[input-engine]
+languages = [@LANGUAGES@]
+modes = ["@MODE@", "全@MODE@"]

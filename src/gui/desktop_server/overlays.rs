@@ -6,8 +6,9 @@
 //! (unverified).
 //!
 //! **The list of candidates** is beside the text cursor: an engine says what
-//! it offers, and where the cursor is the program does. Pages of [`ROWS`], numbered, so that an engine can take a digit for a
-//! choice; the page of the chosen one shows. A candidate with a character the
+//! it offers and which keys take them, and where the cursor is the program does.
+//! Each is labelled with its key, `1` to `9` where the engine names none, and a
+//! page has as many as there are keys; the page of the chosen one shows. A candidate with a character the
 //! program's code page lacks is greyed and cannot be clicked.
 //!
 //! **The mode indicator** shows what the engine calls its mode, such as `あ`,
@@ -27,8 +28,6 @@ use crate::gui::font::{self, CjkRegion, FontSpec};
 use crate::gui::popup_menu::{selection_parts, MenuColors, POPUP_ITEM_H};
 use crate::gui::sdl_renderer::compositor::{PixmapKey, Placed, OVERLAY_SLOT};
 
-/// The rows of a page.
-pub const ROWS: usize = 9;
 /// The list's border, and the space beside a row's text.
 const BORDER: i32 = 1;
 const MARGIN: i32 = 8;
@@ -38,7 +37,9 @@ struct Layout {
     w: i32,
     h: i32,
     row_h: i32,
-    /// Where the candidates' text begins, behind the numbers.
+    /// The candidates to a page.
+    rows: usize,
+    /// Where the candidates' text begins, behind their keys.
     text_x: i32,
     /// The first of the page, and the page as `2/3`, if there are several.
     first: usize,
@@ -46,17 +47,18 @@ struct Layout {
 }
 
 fn layout(offer: &Offer, face: FontSpec, widest: i32) -> Layout {
-    let first = offer.selected / ROWS * ROWS;
-    let pages = offer.candidates.len().div_ceil(ROWS);
-    let page = (pages > 1).then(|| format!("{}/{pages}", first / ROWS + 1));
+    let rows = offer.page();
+    let first = offer.selected / rows * rows;
+    let pages = offer.candidates.len().div_ceil(rows);
+    let page = (pages > 1).then(|| format!("{}/{pages}", first / rows + 1));
     let row_h = font::metrics(face).line_height.max(POPUP_ITEM_H);
-    let text_x = BORDER + MARGIN + font::text_width("0", face) + MARGIN;
+    let text_x = BORDER + MARGIN + offer.keys.chars().map(|k| font::text_width(k.encode_utf8(&mut [0; 4]), face)).max().unwrap_or(0) + MARGIN;
     // As wide on every page, so that the pages do not jump.
     let text = offer.candidates.iter().map(|c| font::text_width(c, face)).max().unwrap_or(0);
     let foot = page.as_deref().map_or(0, |p| font::text_width(p, face) + 2 * (MARGIN + BORDER));
     let w = (text_x + text + MARGIN + BORDER).max(foot).min(widest.max(1));
-    let rows = offer.candidates.len().min(ROWS) + usize::from(page.is_some());
-    Layout { w, h: 2 * BORDER + rows as i32 * row_h, row_h, text_x, first, page }
+    let shown = offer.candidates.len().min(rows) + usize::from(page.is_some());
+    Layout { w, h: 2 * BORDER + shown as i32 * row_h, row_h, rows, text_x, first, page }
 }
 
 impl Layout {
@@ -66,7 +68,7 @@ impl Layout {
         cv.fill_rect(0, 0, self.w, self.h, colors.sunken_dark);
         cv.fill_rect(BORDER, BORDER, self.w - BORDER, self.h - BORDER, colors.bg);
         let down = (self.row_h - font::metrics(face).line_height) / 2;
-        for (i, c) in offer.candidates.iter().enumerate().skip(self.first).take(ROWS) {
+        for ((i, c), key) in offer.candidates.iter().enumerate().skip(self.first).zip(offer.keys.chars()) {
             let r = self.row(i - self.first);
             let usable = usable.get(i).copied().unwrap_or(false);
             let mut color = if usable { colors.text } else { colors.disabled };
@@ -74,7 +76,7 @@ impl Layout {
                 for (part, color) in selection_parts(r, colors) { cv.fill(part, r, color); }
                 if usable { color = colors.hilite_text; }
             }
-            cv.text(BORDER + MARGIN, r.y0 + down, &(i - self.first + 1).to_string(), color, face);
+            cv.text(BORDER + MARGIN, r.y0 + down, key.encode_utf8(&mut [0; 4]), color, face);
             cv.text(self.text_x, r.y0 + down, font::fit_text(c, self.w - self.text_x - BORDER, face), color, face);
         }
         if let Some(page) = &self.page {
@@ -192,7 +194,7 @@ impl Overlays {
             return Some((damage, None));
         };
         damage.extend(item_damage(&picture.item));
-        let rows = (l.first..offer.candidates.len().min(l.first + ROWS)).filter(|&i| usable[i])
+        let rows = (l.first..offer.candidates.len().min(l.first + l.rows)).filter(|&i| usable[i])
             .map(|i| (l.row(i - l.first).offset(x, y), i as u16)).collect();
         self.list = Some(((offer.number, cursor, screen), picture));
         Some((damage, Some(Place { area, rows })))
@@ -226,13 +228,14 @@ impl Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::proto::USUAL_KEYS;
     use crate::loader::codepage::CP_UTF8;
 
     const SCREEN: (i32, i32) = (1024, 768);
     const CURSOR: Area = Area { x: 100, y: 200, w: 2, h: 16 };
 
     fn offer(n: usize, selected: usize) -> Offer {
-        Offer { slot: 3, number: 1, candidates: (0..n).map(|i| format!("w{i}")).collect(), selected, codepage: CP_UTF8, shown: true, near: None }
+        Offer { slot: 3, number: 1, candidates: (0..n).map(|i| format!("w{i}")).collect(), selected, keys: USUAL_KEYS.into(), codepage: CP_UTF8, shown: true, near: None }
     }
 
     #[test]
@@ -255,6 +258,8 @@ mod tests {
         let one = layout(&offer(9, 8), face, SCREEN.0);
         assert_eq!((one.first, one.page), (0, None));
         assert_eq!(layout(&offer(2, 0), face, 30).w, 30, "no wider than the desktop");
+        let ten = layout(&Offer { keys: "1234567890".into(), ..offer(20, 9) }, face, SCREEN.0);
+        assert_eq!((ten.first, ten.page.as_deref(), ten.h), (0, Some("1/2"), l.h + l.row_h), "as many as the engine has keys");
     }
 
     /// Shown only while the program shows the composition, once for each
@@ -269,7 +274,7 @@ mod tests {
         c.cursor(3, CURSOR, true);
         let (damage, at) = c.list(Some(&o), &colors, SCREEN).expect("it shows");
         let at = at.unwrap();
-        assert_eq!((at.area.x0, at.area.y0, at.rows.len()), (100, 216, ROWS));
+        assert_eq!((at.area.x0, at.area.y0, at.rows.len()), (100, 216, 9));
         assert!(at.rows.iter().all(|(r, _)| at.area.contains(r)));
         assert!(!damage.is_empty() && c.placed().count() == 1);
         assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "as it is");
@@ -302,7 +307,7 @@ mod tests {
         c.cursor(3, CURSOR, true);
         let candidates: Vec<String> = ["日本", "한국", "ab"].map(String::from).into();
         let rows = |c: &mut Overlays, number, codepage| {
-            let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, codepage, shown: true, near: None };
+            let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, keys: USUAL_KEYS.into(), codepage, shown: true, near: None };
             c.list(Some(&o), &MenuColors::default(), SCREEN).unwrap().1.unwrap().rows.iter().map(|r| r.1).collect::<Vec<_>>()
         };
         assert_eq!(rows(&mut c, 1, 932), [0, 2]);

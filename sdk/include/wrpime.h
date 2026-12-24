@@ -31,6 +31,7 @@ extern "C" {
 #define WRPIME_MAX_CANDIDATES  256
 #define WRPIME_MAX_CANDIDATE   32    /* characters */
 #define WRPIME_MAX_MODE        8     /* characters */
+#define WRPIME_MAX_KEYS        10    /* characters, and candidates to a page */
 
 /* A key, as WM_CHAR tells it, with its character in Unicode. */
 typedef struct _WRPIMEKEY {
@@ -65,6 +66,8 @@ typedef struct _WRPIMEANSWER {
     ULONG                cCandidates;
     ULONG                ulSelected;      /* the chosen candidate; 0 without any */
     const char          *pszMode;         /* what the mode indicator shows */
+    const char          *pszKeys;         /* the keys that take a page's candidates, which label them; as many
+                                           * to a page. NULL or "" for 123456789 */
 } WRPIMEANSWER, *PWRPIMEANSWER;
 
 /* An engine's three functions. Each answers within a second: a later answer

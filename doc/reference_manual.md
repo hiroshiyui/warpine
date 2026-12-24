@@ -613,6 +613,14 @@ An engine reads what is typed, so it is granted nothing: a manifest with `[permi
 
 Install it as `C:\WARPINE\APPS\NAME.WAP`, then `warpine --settings set input.engine ID`; it is used from the next session on. Nothing else starts it. An engine is written with the SDK's `<wrpime.h>` or the Rust crate `warpine-os2`'s `ime`, and tried with `warpine --try-engine`. Warpine's own is the code lookup engine, `org.warpine.codeinput`: type a character's code in hexadecimal and press Space; Shift+Space changes between code points (`4E2D`) and UTF-8 bytes (`E4B8AD`).
 
+**Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation) and `org.warpine.array30` (30 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
+- The characters of the code so far are listed while you type; a selection key (`1` to `9`; Array 30 `1` to `0`) takes one at once.
+- Space ends the code. A single character is typed; of several, Space takes the chosen one or turns the page, and typing on takes it as well. PgUp, PgDn, Shift+Left and Shift+Right turn the page, Up and Down move the choice, Enter takes it, Backspace goes back a step, Esc gives up.
+- `?` stands for any one key and `*` for some; `*` first asks for the keys after it in any order (Array 30).
+- Array 30 has the inventor's short codes (`a` and a digit) and symbol pages (`w` or `hg` and a digit).
+- Shift+Space changes to full-width characters and back.
+- **A table of your own:** `make -C apps/tableinput own-package TABLE=$PWD/my.cin ID=org.example.mine NAME="My table" MODE=My` writes `apps/tableinput/own.wap` from a `.cin` file in UTF-8. `MODE` is what the mode indicator shows; `LANGUAGES="ja"` names other languages than Chinese. Punctuation that the table lists under `%endkey` ends a code and is typed after it; where the table has codes of `?` or `*`, those do not ask.
+
 ### The file portal
 
 A package needs no grant for the files its user picks (ADR-0211 decision 3; Warpine's own design). Its `WinFileDlg` is shown by the Workplace Shell, outside the package, over all the drives; the file picked is granted to the package, to read and write, for this run. The dialog's check box "Keep for this program's next runs" keeps the grant.

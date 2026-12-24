@@ -8,7 +8,7 @@
 #include <string.h>
 
 enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4, CHOOSE = 9 };
-enum { VERSION = 2 };
+enum { VERSION = 3 };
 /* The longest message Warpine takes, and longer than any request. */
 enum { MAX_MESSAGE = 64 * 1024, MAX_REQUEST = 64 };
 /* A message's length goes before it. */
@@ -59,6 +59,7 @@ PCSZ WrpImeCheck(const WRPIMEANSWER *a)
         if( characters( a->papszCandidates[i], WRPIME_MAX_CANDIDATE ) < 0 ) return( (PCSZ)"a candidate is too long, no UTF-8, or has a control character" );
     if( a->ulSelected >= ( a->cCandidates ? a->cCandidates : 1 ) ) return( (PCSZ)"the chosen candidate is none of them" );
     if( characters( a->pszMode, WRPIME_MAX_MODE ) < 0 ) return( (PCSZ)"the mode's name is too long, no UTF-8, or has a control character" );
+    if( characters( a->pszKeys, WRPIME_MAX_KEYS ) < 0 ) return( (PCSZ)"the selection keys are too many, no UTF-8, or have a control character" );
     return( NULL );
 }
 
@@ -76,7 +77,7 @@ static void put_text( const char *psz )
 }
 
 _Static_assert( 1 + 4 + 1 + 2 + 4 * WRPIME_MAX_COMMIT + 2 + 4 * WRPIME_MAX_COMPOSITION + 2 + 2 + 3 * WRPIME_MAX_SEGMENTS
-                + 2 + WRPIME_MAX_CANDIDATES * ( 2 + 4 * WRPIME_MAX_CANDIDATE ) + 2 + 2 + 4 * WRPIME_MAX_MODE <= MAX_MESSAGE, "any answer fits" );
+                + 2 + WRPIME_MAX_CANDIDATES * ( 2 + 4 * WRPIME_MAX_CANDIDATE ) + 2 + 2 + 4 * WRPIME_MAX_MODE + 2 + 4 * WRPIME_MAX_KEYS <= MAX_MESSAGE, "any answer fits" );
 
 static void put_answer( const unsigned char *seq, const WRPIMEANSWER *a )
 {
@@ -93,6 +94,7 @@ static void put_answer( const unsigned char *seq, const WRPIMEANSWER *a )
     for( i = 0; i < a->cCandidates; i++ ) put_text( a->papszCandidates[i] );
     put16( a->ulSelected );
     put_text( a->pszMode );
+    put_text( a->pszKeys );
 }
 
 /* Fill all cb bytes; *pfEnd: the stream ended before the first of them. */

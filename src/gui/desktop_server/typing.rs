@@ -30,7 +30,10 @@ use sdl3::keyboard::Scancode;
 use super::overlays::{OFF, UNNAMED};
 use crate::desktop::proto::{self as desktop, Area, ComposeDetail, Input, InputType, InputWant};
 use crate::gui::damage::Rect;
-use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request};
+use crate::input::proto::{Answer, Composition, Field, Key, Kind, Request, USUAL_KEYS};
+
+// Programs refuse a page of more candidates than an engine has selection keys.
+const _: () = assert!(crate::input::proto::MAX_KEYS == desktop::MAX_PAGE as usize);
 
 /// How long a program has to say what its focused window takes: one that is
 /// busy gets its keys as typed (Warpine's choice, unverified).
@@ -97,11 +100,18 @@ pub struct Offer {
     pub number: u32,
     pub candidates: Vec<String>,
     pub selected: usize,
+    /// The keys that take those of a page, as many as a page has.
+    pub keys: String,
     pub codepage: u32,
     /// It is listed: always, unless the program says when; and where, in
     /// place of the program's text cursor.
     pub shown: bool,
     pub near: Option<Area>,
+}
+
+impl Offer {
+    /// How many candidates a page lists.
+    pub fn page(&self) -> usize { self.keys.chars().count().max(1) }
 }
 
 /// Where the list of them is on the desktop: all of it, and the rows that
@@ -531,6 +541,7 @@ impl Typing {
         // They belong to what is composed.
         self.offer = (!answer.composition.text.is_empty() && !answer.candidates.is_empty()).then_some(Offer {
             slot, number: seq, candidates: answer.candidates, selected: answer.selected.into(), codepage: asked.codepage,
+            keys: if answer.keys.is_empty() { USUAL_KEYS.into() } else { answer.keys },
             shown: !joined, near: None });
         let mut out = Vec::new();
         // A text committed ends the program's composition by itself.
@@ -718,7 +729,7 @@ fn detail(c: &Composition, offer: Option<&Offer>) -> ComposeDetail {
     let kind = |k| match k { Kind::Raw => desktop::PART_RAW, Kind::Converted => desktop::PART_CONVERTED, Kind::Selected => desktop::PART_SELECTED };
     ComposeDetail {
         parts: c.segments.iter().map(|s| (s.chars, kind(s.kind))).collect(),
-        candidates: offer.map(|o| desktop::Candidates { number: o.number, texts: o.candidates.clone(), selected: o.selected as u16 }),
+        candidates: offer.map(|o| desktop::Candidates { number: o.number, texts: o.candidates.clone(), selected: o.selected as u16, page: o.page() as u8 }),
     }
 }
 
@@ -1019,7 +1030,7 @@ mod tests {
         let [Input::Compose { detail, .. }] = &d.took()[..] else { panic!("one composition") };
         assert_eq!(detail.parts, [(1, desktop::PART_SELECTED)]);
         let c = detail.candidates.clone().expect("the candidates");
-        assert_eq!((c.texts.len(), c.selected), (2, 1));
+        assert_eq!((c.texts.len(), c.selected, c.page), (2, 1, 9), "nine to a page where the engine says nothing");
         assert_eq!(d.t.offer(), None, "not listed by itself");
         let near = Some(desktop::Area::new(1, 2, 3, 4));
         d.t.want(PROGRAM, InputWant::List { number: c.number.wrapping_add(1), show: true, near });

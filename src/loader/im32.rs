@@ -154,8 +154,6 @@ const CANDIDATEPOS_WORDS: usize = 8;
 const LIST_HEADER: usize = 32;
 /// `IMEINFOHEADER`.
 const INFO_HEADER: usize = 56;
-/// The candidates of a page, as the desktop lists them.
-const PAGE: usize = 9;
 
 /// The class of the window behind `ImQueryDefaultIMWindow`.
 const IM_WINDOW_CLASS: &str = "WC_WRPIMWINDOW";
@@ -702,8 +700,8 @@ fn candidate_list(c: &Candidates, cp: u32) -> Vec<u8> {
         at += s.len();
         strings.extend(s);
     }
-    let selected = usize::from(c.selected);
-    let mut out = words(&[at as u32, 0, c.texts.len() as u32, selected as u32, (selected / PAGE * PAGE) as u32, PAGE as u32, 0, 0]);
+    let (selected, page) = (usize::from(c.selected), usize::from(c.page.max(1)));
+    let mut out = words(&[at as u32, 0, c.texts.len() as u32, selected as u32, (selected / page * page) as u32, page as u32, 0, 0]);
     out.extend(words(&offsets));
     out.extend(strings);
     out
@@ -1143,7 +1141,7 @@ mod tests {
     /// 日本 converted and selected behind a raw "x", two candidates.
     fn composed() -> Composed {
         Composed { text: "x日本".into(), cursor: 1, selected: 2, parts: vec![(1, 0), (2, PART_SELECTED)],
-                   candidates: Some(Candidates { number: 7, texts: vec!["日本".into(), "二".into()], selected: 1 }) }
+                   candidates: Some(Candidates { number: 7, texts: vec!["日本".into(), "二".into()], selected: 1, page: 9 }) }
     }
 
     fn u32s(b: &[u8]) -> Vec<u32> { b.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect() }
@@ -1176,7 +1174,7 @@ mod tests {
 
     #[test]
     fn a_candidate_list_and_the_information_find_their_strings() {
-        let c = Candidates { number: 1, texts: (0..12).map(|i| format!("c{i}")).collect(), selected: 10 };
+        let c = Candidates { number: 1, texts: (0..12).map(|i| format!("c{i}")).collect(), selected: 10, page: 9 };
         let list = candidate_list(&c, 850);
         let w = u32s(&list);
         assert_eq!(w[..8], [list.len() as u32, 0, 12, 10, 9, 9, 0, 0], "the second page");

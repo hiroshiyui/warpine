@@ -85,6 +85,7 @@ impl Lookup {
             candidates: found.map(String::from).into_iter().collect(),
             selected: 0,
             mode: self.code.name().into(),
+            keys: String::new(),
         }
     }
 

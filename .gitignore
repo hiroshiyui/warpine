@@ -49,4 +49,5 @@ apps/more/rust-target-more/
 apps/ping/rust-target-ping/
 apps/host/rust-target-host/
 apps/codeinput/rust-target-codeinput/
+apps/tableinput/rust-target-tableinput/
 apps/hostname/rust-target-hostname/

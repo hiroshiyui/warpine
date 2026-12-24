@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The version of the messages.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The longest text one answer commits, in characters.
 pub const MAX_COMMIT: usize = 1024;
 /// The longest composition, in characters.
@@ -21,6 +21,8 @@ pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_CANDIDATE: usize = 32;
 /// The longest name of a mode, in characters.
 pub const MAX_MODE: usize = 8;
+/// The most selection keys, which is the most candidates a page has.
+pub const MAX_KEYS: usize = 10;
 /// The longest message, which Warpine refuses past it.
 const MAX_MESSAGE: usize = 64 * 1024;
 /// Longer than any request there is.
@@ -86,6 +88,9 @@ pub struct Answer {
     pub selected: usize,
     /// What the mode indicator shows, such as `あ`.
     pub mode: String,
+    /// The keys that take the candidates of a page, in their order: Warpine
+    /// labels them so, and lists as many to a page. Empty for `123456789`.
+    pub keys: String,
 }
 
 impl Answer {
@@ -106,6 +111,7 @@ impl Answer {
         }
         if self.selected >= self.candidates.len().max(1) { return Err("the chosen candidate is none of them"); }
         if !text(&self.mode, MAX_MODE) { return Err("the mode's name is too long or has a control character"); }
+        if !text(&self.keys, MAX_KEYS) { return Err("the selection keys are too many or have a control character"); }
         Ok(())
     }
 
@@ -126,6 +132,7 @@ impl Answer {
         for c in &self.candidates { text(&mut m, c); }
         short(&mut m, self.selected);
         text(&mut m, &self.mode);
+        text(&mut m, &self.keys);
         if m.len() > MAX_MESSAGE { return Err("the answer is too long"); }
         Ok(m)
     }

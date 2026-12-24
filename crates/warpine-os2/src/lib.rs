@@ -188,6 +188,23 @@ pub mod file {
         }
     }
 
+    /// All of the existing file `name`; [`sys::ERROR_BUFFER_OVERFLOW`] for
+    /// one longer than `most` bytes.
+    pub fn read_whole(name: &[u8], most: usize) -> Result<alloc::vec::Vec<u8>, u32> {
+        const STEP: usize = 64 * 1024;
+        let mut file = File::open(name)?;
+        let (mut whole, mut used) = (alloc::vec::Vec::new(), 0);
+        loop {
+            whole.try_reserve(STEP).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
+            whole.resize(used + STEP, 0);
+            let n = file.read(&mut whole[used..])?;
+            used += n;
+            whole.truncate(used);
+            if n == 0 { return Ok(whole); }
+            if used > most { return Err(sys::ERROR_BUFFER_OVERFLOW); }
+        }
+    }
+
     /// Internal helper: write `buf` to any open file handle.
     fn write_handle(hfile: sys::HFILE, buf: &[u8]) -> Result<usize, u32> {
         let mut written: sys::ULONG = 0;
@@ -418,6 +435,24 @@ pub mod process {
             let tail = core::ffi::CStr::from_ptr(cmd.cast::<core::ffi::c_char>().add(name.to_bytes().len() + 1));
             (name.to_bytes(), tail.to_bytes())
         }
+    }
+
+    /// The file this program was started from, with its whole path.
+    pub fn program_file() -> Result<alloc::vec::Vec<u8>, u32> {
+        let mut tib: sys::PTIB = core::ptr::null_mut();
+        let mut pib: sys::PPIB = core::ptr::null_mut();
+        // SAFETY: both are valid places for the blocks' addresses.
+        let rc = unsafe { sys::DosGetInfoBlocks(&mut tib, &mut pib) };
+        if rc != 0 { return Err(rc); }
+        if pib.is_null() { return Err(sys::ERROR_INVALID_HANDLE); }
+        // SAFETY: the PIB is the process's own, valid for its life.
+        let module = unsafe { (*pib).pib_hmte };
+        let mut name = alloc::vec![0u8; sys::CCHMAXPATH as usize];
+        // SAFETY: `name` is writable for CCHMAXPATH bytes.
+        let rc = unsafe { sys::DosQueryModuleName(module as sys::HMODULE, sys::CCHMAXPATH, name.as_mut_ptr().cast()) };
+        if rc != 0 { return Err(rc); }
+        name.truncate(name.iter().position(|&b| b == 0).unwrap_or(name.len()));
+        Ok(name)
     }
 
     /// The program's arguments, split as the SDK's C runtime splits them

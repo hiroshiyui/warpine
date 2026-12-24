@@ -919,7 +919,7 @@ fn an_input_method_engine_is_asked_through_the_service() {
     let checked = Command::new("timeout").arg("30").arg(warpine()).arg(&engine).arg("/CHECK").envs(PINNED_ENV.iter().copied())
         .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
     let said = String::from_utf8_lossy(&checked.stdout);
-    assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 16, "{said}");
+    assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 18, "{said}");
     let once = |steps: &str| {
         let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
         child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
@@ -1217,6 +1217,50 @@ fn the_code_lookup_engine_types_a_character_by_its_code() {
     install_rust_tool("codeinput", "install-package", dir.path(), &dir.path().join("warpine/drive_c"));
     let text = tried(dir.path(), Path::new("org.warpine.codeinput"), "engine\nfocus text\ntext 6f22\nkey space\n");
     assert!(text.contains("key space: taken, commits 漢, mode U+"), "{text}");
+}
+
+/// The table lookup engine (ADR-0228) as its packages, installed and named by
+/// their IDs: each types by its own table, and so does one a user makes.
+#[test]
+fn the_table_engine_types_by_the_table_of_its_package() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the table lookup engine") { return; }
+    install_rust_tool("tableinput", "install-package", dir.path(), &dir.path().join("warpine/drive_c"));
+    for (id, steps, said) in [
+        ("array30", "text if\nkey space\nkey 3\n", ["key space: taken, composes [8⇡4-] with the cursor at 4, offers 針 羊 并 and chose 針, mode 行30, keys 1234567890",
+                                                     "key 3: taken, commits 并, mode 行30"]),
+        ("cangjie3", "text om\nkey space\nkey 2\n", ["key o: taken, composes 人 with the cursor at 1, offers 人 and chose 人, mode 倉3, keys 123456789",
+                                                      "key 2: taken, commits 仜, mode 倉3"]),
+        ("cangjie3", "text hqi\nkey enter\nkey shift+space\n", ["key enter: taken, commits 我, mode 倉3", "key shift+space: taken, mode 全倉3"]),
+    ] {
+        let text = tried(dir.path(), Path::new(&format!("org.warpine.{id}")), &format!("engine\nfocus text\n{steps}"));
+        for line in said { assert!(text.lines().any(|l| l == line), "{id}: no {line}\n{text}"); }
+    }
+    // A user's own table.
+    let table = dir.path().join("my.cin");
+    std::fs::write(&table, "%selkey 12\n%keyname begin\nx X\n%keyname end\n%chardef begin\nxx smile\nxx laugh\n%chardef end\n").unwrap();
+    let out = Command::new("make").arg("-C").arg(env!("CARGO_MANIFEST_DIR")).args(["-C", "apps/tableinput", "own-package", "ID=org.example.mine", "MODE=M"])
+        .arg(format!("TABLE={}", table.display())).arg(format!("BUILD={}", dir.path().display())).output().expect("make");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = tried(dir.path(), &dir.path().join("own.wap"), "engine\nfocus text\ntext xx2\n");
+    assert!(text.contains("key 2: taken, commits laugh"), "{text}");
+    assert!(text.contains("mode M, keys 12"), "{text}");
+    // What cannot be packed is refused with a reason.
+    std::fs::write(dir.path().join("big5.cin"), b"%chardef begin\na \xA4\x40\n%chardef end\n").unwrap();
+    for (table, name, why) in [("big5.cin", "Mine", "not in UTF-8"), ("my.cin", "R&D", "without quotes"), ("my.cin", "It's", "without quotes"), ("tableinput_we.exe", "Mine", "")] {
+        let out = Command::new("make").args(["-C", concat!(env!("CARGO_MANIFEST_DIR"), "/apps/tableinput"), "own-package", "ID=org.example.mine"])
+            .arg(format!("NAME={name}")).arg(format!("TABLE={}", dir.path().join(table).display())).arg(format!("BUILD={}", dir.path().display())).output().expect("make");
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains(why), "{table} {name}: {out:?}");
+    }
+    // One without a code is no engine, and says why.
+    let plain = dir.path().join("warpine/drive_c/PLAIN");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::copy(dir.path().join("tableinput_we.exe"), plain.join("TABLEIN.EXE")).unwrap();
+    std::fs::write(plain.join("TABLE.CIN"), "%gen_inp\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("TABLEIN.EXE")).envs(PINNED_ENV.iter().copied())
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path()).env("RUST_LOG", "error")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("TABLE.CIN: Empty"), "{out:?}");
 }
 
 /// The input service killed while it serves (ADR-0215): the launcher starts

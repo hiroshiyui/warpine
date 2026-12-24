@@ -289,8 +289,8 @@ static int check(void)
     static const WRPIMEENGINE CARELESS = { focus, key, too_much };
     static const unsigned char REPLIES[] = {
         /* The version; request 5: "k" composed, mode あ. */
-        5, 0, 0, 0, 1, 2, 0, 0, 0,
-        24, 0, 0, 0, 4, 5, 0, 0, 0, 1, 0, 0, 1, 0, 'k', 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xE3, 0x81, 0x82,
+        5, 0, 0, 0, 1, 3, 0, 0, 0,
+        26, 0, 0, 0, 4, 5, 0, 0, 0, 1, 0, 0, 1, 0, 'k', 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xE3, 0x81, 0x82, 0, 0,
     };
     WRPIMESEGMENT parts[2] = { { 1, WRPIME_CONVERTED }, { 1, WRPIME_SELECTED } };
     WRPIMEANSWER a;
@@ -320,6 +320,11 @@ static int check(void)
     a.ulSelected = 2;
     ok(refused(&a, "chosen"), "nor a candidate that is not there");
     a.ulSelected = 0;
+    a.pszKeys = "1234567890";
+    ok(refused(&a, NULL), "ten selection keys are not too many");
+    a.pszKeys = "1234567890-";
+    ok(refused(&a, "selection"), "eleven are");
+    a.pszKeys = NULL;
     a.pszCommit = "a\tb";
     ok(refused(&a, "control"), "a control character is no text");
     a.pszCommit = "\xC0\x80";

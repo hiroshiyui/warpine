@@ -233,3 +233,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0225](0225-one-table-of-settings.md) | One table of settings, for the file, the command line and the environment | Accepted | 2026-12-23 |
 | [0226](0226-openpgp-signatures-for-packages.md) | OpenPGP signatures for packages, and whom the user trusts | Accepted | 2026-12-24 |
 | [0227](0227-a-private-place-for-an-engines-words.md) | A private place for what an input method engine learns | Accepted | 2026-12-24 |
+| [0228](0228-input-methods-by-a-table-of-codes.md) | Input methods by a table of codes, Cangjie and Array first | Accepted | 2026-12-24 |

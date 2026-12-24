@@ -39,8 +39,9 @@
 /// takes once the program is done with the input before, and
 /// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
 /// stage 2; 41 `InputWant`, `InputMode`, `InputSwitch`, `ComposeDetail` and
-/// `Field::on`, the input method calls of programs, ADR-0215 stage 4).
-pub const PROTOCOL_VERSION: u32 = 41;
+/// `Field::on`, the input method calls of programs, ADR-0215 stage 4; 42 `Candidates::page`, as many candidates as
+/// the engine has selection keys, ADR-0228).
+pub const PROTOCOL_VERSION: u32 = 42;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -680,8 +681,11 @@ pub struct Candidates {
     /// At most [`MAX_CANDIDATES`] of at most [`MAX_CANDIDATE_TEXT`] bytes.
     pub texts: Vec<String>,
     pub selected: u16,
+    /// How many the desktop lists to a page, 1 to [`MAX_PAGE`].
+    pub page: u8,
 }
 
+pub const MAX_PAGE: u8 = 10;
 pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_CANDIDATE_TEXT: usize = 128;
 /// The longest name of an engine's mode, in bytes.
@@ -819,6 +823,7 @@ impl Writer {
             self.u16(texts.len() as u16);
             for t in texts { self.text_max(t, MAX_CANDIDATE_TEXT); }
             self.u16(c.selected);
+            self.u8(c.page);
         }
     }
     fn area(&mut self, a: &Area) {
@@ -1015,7 +1020,9 @@ impl<'a> Reader<'a> {
         let candidates = if self.bool()? {
             let number = self.u32()?;
             let texts = (0..self.count(MAX_CANDIDATES)?).map(|_| self.text_max(MAX_CANDIDATE_TEXT)).collect::<Result<_, _>>()?;
-            Some(Candidates { number, texts, selected: self.u16()? })
+            let (selected, page) = (self.u16()?, self.u8()?);
+            if !(1..=MAX_PAGE).contains(&page) { return Err(DecodeError::BadValue); }
+            Some(Candidates { number, texts, selected, page })
         } else { None };
         Ok(ComposeDetail { parts, candidates })
     }
@@ -1744,7 +1751,7 @@ mod tests {
             ServerMsg::Input { token: 4, input: Input::Compose { text: "にほ".into(), start: 1, length: 1, detail: Box::default() } },
             ServerMsg::Input { token: 5, input: Input::Compose { text: "木見".into(), start: 0, length: 1, detail: Box::new(ComposeDetail {
                 parts: vec![(1, PART_SELECTED), (1, PART_RAW)],
-                candidates: Some(Candidates { number: 9, texts: vec!["木".into(), "気".into()], selected: 1 }) }) } },
+                candidates: Some(Candidates { number: 9, texts: vec!["木".into(), "気".into()], selected: 1, page: 10 }) }) } },
             ServerMsg::InputMode { engine: true, on: false, mode: "あ".into() },
             ServerMsg::InputSwitch { window: 0x30_0010, on: true },
             ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2 } },

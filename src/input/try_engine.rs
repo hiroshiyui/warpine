@@ -99,6 +99,7 @@ fn words(a: &Answer) -> String {
         s += &format!(", offers {} and chose {}", a.candidates.join(" "), a.candidates[usize::from(a.selected)]);
     }
     if !a.mode.is_empty() { s += &format!(", mode {}", a.mode); }
+    if !a.keys.is_empty() && !a.candidates.is_empty() { s += &format!(", keys {}", a.keys); }
     s
 }
 
@@ -268,10 +269,10 @@ mod tests {
     fn an_answer_is_told_in_words() {
         assert_eq!(words(&Answer::default()), "passed on");
         let answer = Answer {
-            taken: true, commit: "は".into(), candidates: vec!["日本".into(), "二本".into()], selected: 1, mode: "あ".into(),
+            taken: true, commit: "は".into(), candidates: vec!["日本".into(), "二本".into()], selected: 1, mode: "あ".into(), keys: "asd".into(),
             composition: Composition { text: "二本a".into(), cursor: 2, segments: vec![
                 Segment { chars: 2, kind: Kind::Selected }, Segment { chars: 1, kind: Kind::Raw }] },
         };
-        assert_eq!(words(&answer), "taken, commits は, composes [二本]a with the cursor at 2, offers 日本 二本 and chose 二本, mode あ");
+        assert_eq!(words(&answer), "taken, commits は, composes [二本]a with the cursor at 2, offers 日本 二本 and chose 二本, mode あ, keys asd");
     }
 }

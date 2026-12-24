@@ -19,7 +19,7 @@
 //! names no other module of Warpine, for that target's sake.
 
 /// The version of these messages.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The largest message, its length not counted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// The longest composition, in characters (as `gui::preedit`'s).
@@ -34,6 +34,10 @@ pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_CANDIDATE: usize = 32;
 /// The longest name of a mode, in characters.
 pub const MAX_MODE: usize = 8;
+/// The most selection keys, which is the most candidates a page has.
+pub const MAX_KEYS: usize = 10;
+/// The selection keys of an engine that names none.
+pub const USUAL_KEYS: &str = "123456789";
 /// The most bytes of a character in UTF-8.
 const MAX_UTF8: usize = 4;
 
@@ -113,6 +117,9 @@ pub struct Answer {
     pub selected: u16,
     /// What the mode indicator shows, such as `あ`.
     pub mode: String,
+    /// The keys that take the candidates of a page, in their order: they
+    /// label them, and there are as many to a page. None are [`USUAL_KEYS`].
+    pub keys: String,
 }
 
 /// What an engine sends.
@@ -317,6 +324,7 @@ fn answered(seq: u32, a: &Answer) -> Vec<u8> {
     for c in &a.candidates { text(&mut m, c); }
     m.extend(a.selected.to_le_bytes());
     text(&mut m, &a.mode);
+    text(&mut m, &a.keys);
     m
 }
 
@@ -387,8 +395,8 @@ impl Reader<'_> {
         let candidates = (0..n).map(|_| self.text(MAX_CANDIDATE)).collect::<Result<Vec<_>, _>>()?;
         let selected = self.u16()?;
         if usize::from(selected) >= n.max(1) { return Err(Bad::Value); }
-        let mode = self.text(MAX_MODE)?;
-        Ok(Answer { taken, commit, composition: Composition { text, cursor, segments }, candidates, selected, mode })
+        let (mode, keys) = (self.text(MAX_MODE)?, self.text(MAX_KEYS)?);
+        Ok(Answer { taken, commit, composition: Composition { text, cursor, segments }, candidates, selected, mode, keys })
     }
 
     fn end<T>(self, message: T) -> Result<T, Bad> { if self.0.is_empty() { Ok(message) } else { Err(Bad::Long) } }
@@ -433,6 +441,7 @@ mod tests {
             candidates: vec!["日本".into(), "二本".into()],
             selected: 1,
             mode: "あ".into(),
+            keys: "1234567890".into(),
         }
     }
 
@@ -486,6 +495,8 @@ mod tests {
         refused(Bad::Value, &|a| a.selected = 2);
         refused(Bad::Value, &|a| a.candidates.clear());
         refused(Bad::Long, &|a| a.mode = "a".repeat(MAX_MODE + 1));
+        refused(Bad::Long, &|a| a.keys = "a".repeat(MAX_KEYS + 1));
+        refused(Bad::Text, &|a| a.keys = "\t".into());
     }
 
     /// The largest answer the bounds allow fits a message and a packet.
@@ -495,7 +506,7 @@ mod tests {
         let answer = Answer {
             commit: wide(MAX_COMMIT),
             composition: Composition { text: wide(MAX_COMPOSITION), cursor: 256, segments: vec![Segment { chars: 4, kind: Kind::Raw }; MAX_SEGMENTS] },
-            candidates: vec![wide(MAX_CANDIDATE); MAX_CANDIDATES], mode: wide(MAX_MODE), ..Answer::default()
+            candidates: vec![wide(MAX_CANDIDATE); MAX_CANDIDATES], mode: wide(MAX_MODE), keys: wide(MAX_KEYS), ..Answer::default()
         };
         let m = EngineMsg::Answer { seq: 1, answer };
         assert!(m.encode().len() <= MAX_MESSAGE && MAX_MESSAGE <= crate::desktop::proto::MAX_MESSAGE);

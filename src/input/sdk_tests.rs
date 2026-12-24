@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The engines' side of the messages (ADR-0215), held to Warpine's: the Rust
-//! SDK's `crates/warpine-os2/src/ime_wire.rs` and the code lookup engine's
-//! `apps/codeinput/src/lookup.rs`. Both are pure code, tested here as the
+//! SDK's `crates/warpine-os2/src/ime_wire.rs`, the code lookup engine's
+//! `apps/codeinput/src/lookup.rs` and the table engine's
+//! `apps/tableinput/src/` (`table.rs`, `compose.rs`). All are pure code, tested here as the
 //! guest crates have no test runner.
 
 #[path = "../../crates/warpine-os2/src/ime_wire.rs"]
@@ -11,8 +12,14 @@ mod ime;
 #[path = "../../apps/codeinput/src/lookup.rs"]
 #[allow(dead_code)]
 mod lookup;
+#[path = "../../apps/tableinput/src/table.rs"]
+#[allow(dead_code)]
+mod table;
+#[path = "../../apps/tableinput/src/compose.rs"]
+#[allow(dead_code)]
+mod compose;
 
-use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_MODE, MAX_SEGMENTS};
+use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_KEYS, MAX_MODE, MAX_SEGMENTS};
 use lookup::{character, Code, Lookup, VK_BACKSPACE, VK_ENTER, VK_ESC, VK_NEWLINE, VK_SPACE};
 use super::proto::{self, EngineMsg, Field, Frames, Request};
 
@@ -20,8 +27,8 @@ use super::proto::{self, EngineMsg, Field, Frames, Request};
 #[test]
 fn an_engine_s_bounds_are_warpines() {
     assert_eq!(ime::VERSION, proto::VERSION);
-    assert_eq!([MAX_COMMIT, MAX_COMPOSITION, MAX_SEGMENTS, MAX_CANDIDATES, MAX_CANDIDATE, MAX_MODE],
-        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE]);
+    assert_eq!([MAX_COMMIT, MAX_COMPOSITION, MAX_SEGMENTS, MAX_CANDIDATES, MAX_CANDIDATE, MAX_MODE, MAX_KEYS],
+        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS]);
 }
 
 /// So are the C interface's, `sdk/include/wrpime.h` and `sdk/libc/wrpime.c`
@@ -33,8 +40,8 @@ fn the_c_interfaces_bounds_are_warpines() {
         let line = header.lines().find_map(|l| l.strip_prefix(&format!("#define WRPIME_{name} "))).unwrap_or_else(|| panic!("WRPIME_{name}"));
         line.split_whitespace().next().unwrap().parse().unwrap()
     };
-    assert_eq!(["MAX_COMMIT", "MAX_COMPOSITION", "MAX_SEGMENTS", "MAX_CANDIDATES", "MAX_CANDIDATE", "MAX_MODE"].map(defined),
-        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE]);
+    assert_eq!(["MAX_COMMIT", "MAX_COMPOSITION", "MAX_SEGMENTS", "MAX_CANDIDATES", "MAX_CANDIDATE", "MAX_MODE", "MAX_KEYS"].map(defined),
+        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS]);
     assert_eq!(["RAW", "CONVERTED", "SELECTED"].map(defined), [Kind::Raw, Kind::Converted, Kind::Selected].map(|k| k as usize));
     let source = include_str!("../../sdk/libc/wrpime.c");
     assert!(source.contains(&format!("enum {{ VERSION = {} }};", proto::VERSION)));
@@ -71,7 +78,7 @@ impl Engine for Echo {
 
 fn full() -> Answer {
     Answer { taken: true, commit: "です".into(), composition: "日本ka".into(), cursor: 3, segments: vec![(2, Kind::Selected), (2, Kind::Raw)],
-             candidates: vec!["日本".into(), "二本".into()], selected: 1, mode: "あ".into() }
+             candidates: vec!["日本".into(), "二本".into()], selected: 1, mode: "あ".into(), keys: "asdf".into() }
 }
 
 #[test]
@@ -92,7 +99,7 @@ fn an_engine_hears_and_says_what_warpine_does() {
         let EngineMsg::Answer { answer, .. } = &said[1] else { panic!() };
         assert_eq!((answer.taken, &*answer.commit, &*answer.composition.text, answer.composition.cursor), (true, "です", "日本ka", 3));
         let parts: Vec<(u16, u8)> = answer.composition.segments.iter().map(|s| (s.chars, s.kind as u8)).collect();
-        assert_eq!((parts, &*answer.candidates.concat(), answer.selected, &*answer.mode), (vec![(2, 2), (2, 0)], "日本二本", 1, "あ"));
+        assert_eq!((parts, &*answer.candidates.concat(), answer.selected, &*answer.mode, &*answer.keys), (vec![(2, 2), (2, 0)], "日本二本", 1, "あ", "asdf"));
     }
 }
 
@@ -101,7 +108,7 @@ fn an_engine_hears_and_says_what_warpine_does() {
 #[test]
 fn an_answer_warpine_would_refuse_is_not_sent() {
     let long = |n: usize| "𠀀".repeat(n);
-    let most = Answer { commit: long(MAX_COMMIT), composition: long(MAX_COMPOSITION), cursor: MAX_COMPOSITION, mode: long(MAX_MODE),
+    let most = Answer { commit: long(MAX_COMMIT), composition: long(MAX_COMPOSITION), cursor: MAX_COMPOSITION, mode: long(MAX_MODE), keys: long(MAX_KEYS),
         segments: vec![(MAX_COMPOSITION / MAX_SEGMENTS, Kind::Raw); MAX_SEGMENTS], candidates: vec![long(MAX_CANDIDATE); MAX_CANDIDATES],
         selected: MAX_CANDIDATES - 1, taken: true };
     let request = framed(&[Request::Choose { seq: 1, index: 0 }]);
@@ -218,4 +225,187 @@ fn every_answer_of_the_lookup_is_within_the_bounds() {
         };
         assert_eq!(e.key(key).check(), Ok(()));
     }
+}
+
+/// The table of one of the packages in `apps/tableinput/tables`.
+fn table_of(name: &str) -> table::Table {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/tableinput/tables").join(name);
+    table::Table::parse(&std::fs::read(&file).unwrap()).unwrap_or_else(|bad| panic!("{name}: {bad:?}"))
+}
+
+/// What `keys` give, in words: characters, `_` for Space, `<` Backspace,
+/// `^` Esc, `|` Enter, `+` and `-` for a page on and back, `~` Shift+Space.
+/// What is committed, then what is left: the composition and the page.
+fn spelt(engine: &mut compose::Composer, keys: &str) -> String {
+    let mut said = String::new();
+    let mut last = engine.focus(true);
+    for k in keys.chars() {
+        let special = |vk: u16, flags: u16| Key { vk, flags, scan: 0, ch: None };
+        let key = match k {
+            '_' => special(VK_SPACE, 0),
+            '~' => special(VK_SPACE, 0x08),
+            '<' => special(VK_BACKSPACE, 0),
+            '^' => special(VK_ESC, 0),
+            '|' => special(VK_NEWLINE, 0),
+            '+' => special(compose::VK_PAGEDOWN, 0),
+            '\u{2013}' => special(compose::VK_PAGEUP, 0),
+            c => Key { ch: Some(c), ..special(0, 0) },
+        };
+        last = engine.key(key);
+        last.check().unwrap();
+        said += &last.commit;
+        // What the program gets after it.
+        if !last.taken { said.push(k); }
+    }
+    if last.composition.is_empty() { return said; }
+    let page = last.keys.chars().count();
+    let shown: Vec<&str> = last.candidates.iter().skip(last.selected / page * page).take(page).map(|c| &**c).collect();
+    format!("{said}[{}]{}", last.composition, shown.concat())
+}
+
+#[test]
+fn a_table_is_read_whoever_made_it() {
+    use table::{Bad, Table};
+    let t = Table::parse("\u{FEFF}%gen_inp\r\n# a remark\r\n%cname 漁村符號輸入法表格\r\n%selkey 12345678901234\r\n%keyname begin\r\nA 日\r\n# ＃\r\n%keyname end\r\n\
+        %junk begin\r\nx y\r\n%junk end\r\n%chardef begin\r\nAB  明 天 \r\nab\t冐\r\n# not a code\r\n# ＃\r\nlonely\r\nabcdefghijklmnopq 長\r\n%chardef end".as_bytes()).unwrap();
+    assert_eq!((&*t.mode, &*t.select, t.longest), ("漁村符號輸入法表", "1234567890", 2));
+    assert_eq!((t.exact("ab", 9), t.exact("#", 9), t.exact("x", 9)), (vec!["明 天".to_string(), "冐".into()], vec!["＃".into()], vec![]));
+    assert_eq!((t.name('a'), t.name('b'), t.leads("a"), t.leads("b")), (Some("日"), None, true, false));
+    let cased = Table::parse(b"%chardef begin\nA x\na y\n%chardef end\n%keep_key_case").unwrap();
+    assert_eq!((cased.exact("A", 9), cased.exact("a", 9)), (vec!["x".to_string()], vec!["y".into()]));
+    assert_eq!(Table::parse(b"\xFF").unwrap_err(), Bad::Encoding);
+    assert_eq!(Table::parse(b"%chardef begin\n%chardef end").unwrap_err(), Bad::Empty);
+    // Cut anywhere, it is a table or none.
+    let whole = include_bytes!("../../apps/tableinput/tables/array30.cin");
+    for n in 0..2000 {
+        for part in [&whole[..n], &whole[n..n + 3000]] { let _ = Table::parse(String::from_utf8_lossy(part).as_bytes()); }
+    }
+}
+
+#[test]
+fn cangjie_is_typed_by_its_table() {
+    let mut c = compose::Composer::new(table_of("cangjie3.cin"));
+    assert_eq!(spelt(&mut c, "om_"), "[人一]仝仜", "one of several");
+    assert_eq!(spelt(&mut c, "om__"), "仝");
+    assert_eq!(spelt(&mut c, "om_2"), "仜");
+    assert_eq!(spelt(&mut c, "om2"), "仜", "before the code is ended");
+    assert_eq!(spelt(&mut c, "om_hqi_"), "仝我", "typing on takes the first");
+    assert_eq!(spelt(&mut c, "om_!"), "仝!");
+    assert_eq!(spelt(&mut c, "om_<"), "[人一]仝仜", "back to the code");
+    assert_eq!(spelt(&mut c, "ab<"), "[日]日曰");
+    assert_eq!(spelt(&mut c, "h?_<"), spelt(&mut c, "h?"), "the question stays");
+    spelt(&mut c, "om");
+    c.key(Key { vk: compose::VK_DOWN, ..Key::default() });
+    assert_eq!((c.key(Key { vk: VK_SPACE, ..Key::default() }).selected, &*c.key(Key { vk: VK_SPACE, ..Key::default() }).commit), (1, "仜"), "the choice stays");
+    assert_eq!(spelt(&mut c, "zzzzz_"), "", "no such code");
+    assert_eq!(spelt(&mut c, "aB!^x "), "[難]˙ˉˊˇˋ", "a slip is no key, and Esc gives up");
+    assert_eq!(spelt(&mut c, "A1?_"), "A1? ".replace(' ', "_"), "the program's");
+    assert_eq!(spelt(&mut c, "~A1?_~A"), "Ａ１？\u{3000}A");
+    // h?i: one key between; h*i: at least one.
+    for asked in ["hq*", "h?i", "h*i"] {
+        spelt(&mut c, asked);
+        assert!(c.key(Key { flags: 0x40, ..Key::default() }).candidates.contains(&"我".into()), "{asked}");
+    }
+}
+
+/// A composer of a table with these heads, keys and codes.
+fn composer(head: &str, names: &str, codes: &str) -> compose::Composer {
+    let file = format!("{head}\n%keyname begin\n{names}\n%keyname end\n%chardef begin\n{codes}\n%chardef end\n");
+    compose::Composer::new(table::Table::parse(file.as_bytes()).unwrap())
+}
+
+/// OpenVanilla's table of the fifth generation, which a user packs: codes in
+/// capitals behind spaces, signs that are codes of their own and end one.
+#[test]
+fn a_table_written_as_openvanillas_cangjie_5_types() {
+    let mut c = composer("%gen_inp\n%cname 倉頡五代\n%selkey 1234567890\n%endkey ,./:?*-", "h 竹\nq 手\ni 戈\n, ，\n: ：\n? ？\n* ＊\n- －",
+        ",     ，\n:     ：\n:     ；\n?     ？\n*     ＊\nHQI     我\nI     戈\nI     弋");
+    assert_eq!((&*spelt(&mut c, "hqi_"), &*spelt(&mut c, "hqi")), ("我", "[竹手戈]我"));
+    assert_eq!(spelt(&mut c, "i,"), "戈，", "a sign takes what is composed");
+    assert_eq!(spelt(&mut c, "hq,"), "，", "and a code of nothing is given up");
+    assert_eq!(spelt(&mut c, "i:"), "戈[：]：；");
+    assert_eq!((&*spelt(&mut c, "?"), &*spelt(&mut c, "*"), &*spelt(&mut c, "i?")), ("？", "＊", "戈？"), "they do not ask here");
+    assert_eq!((&*spelt(&mut c, "-"), &*spelt(&mut c, "i-")), ("-", "戈-"), "an end key without a code is the program's");
+}
+
+#[test]
+fn keys_without_a_name_are_keys() {
+    let mut c = composer("", "", "a 甲\nab 乙\nabc 丙");
+    assert_eq!((&*spelt(&mut c, "a"), &*spelt(&mut c, "a_"), &*spelt(&mut c, "ab_"), &*spelt(&mut c, "abc")), ("[a]甲", "甲", "乙", "丙"));
+}
+
+/// Every text of a code can be reached, however many it has.
+#[test]
+fn a_code_of_many_texts_turns_through_them_all() {
+    let codes: String = (0..330).map(|i| format!("a {i}\n")).collect();
+    let mut c = composer("%selkey 1234567890", "a A", &codes);
+    assert_eq!(spelt(&mut c, &format!("a_{}5", "+".repeat(25))), "254");
+    assert_eq!(spelt(&mut c, &format!("a_{}9", "+".repeat(32))), "328");
+    assert_eq!(spelt(&mut c, &format!("a_{}|", "+".repeat(33))), "0", "round");
+    spelt(&mut c, "a_\u{2013}");
+    assert_eq!(c.choose(79).commit, "329", "as Warpine counts what it shows");
+}
+
+/// Whatever the table and the keys, no answer is one Warpine refuses, which
+/// would end the engine (`spelt` checks each).
+#[test]
+fn no_table_makes_an_answer_that_is_refused() {
+    let long = "長".repeat(40);
+    for (head, names, codes) in [
+        ("%selkey a\n%endkey ab?*", "a \nb B\n? Q", "a ⎔\nb ⎔\nab x\n?? y\n%z w".to_string()),
+        ("%selkey ,,,,\n%cname \u{1}\n%quickkey begin\na ⎔\na ⎔\na x\n%quickkey end", "a 一二三四五六七八九十", format!("a {long}\naaaaaaaaaaaaaaaa y\na z")),
+        ("%keep_key_case\n%prompt 一二三四五六七八九十\n%endkey a", "A x", "a 1\nA 2\n* 3".to_string()),
+    ] {
+        let mut c = composer(head, names, &codes);
+        let keys: Vec<char> = "ab?*A,_<|+\u{2013}~".chars().collect();
+        // Every four keys, one after the other.
+        for n in 0..keys.len().pow(4) {
+            let four: String = (0..4).map(|i| keys[n / keys.len().pow(i) % keys.len()]).collect();
+            spelt(&mut c, &four);
+        }
+        spelt(&mut c, &"a".repeat(40));
+    }
+}
+
+#[test]
+fn array_is_typed_as_its_inventor_says() {
+    let mut a = compose::Composer::new(table_of("array30.cin"));
+    // Short codes at one and two keys, taken by a digit, `0` the tenth.
+    assert_eq!(spelt(&mut a, "a"), "[1-]一到聽現政弄兩而面要");
+    assert_eq!((&*spelt(&mut a, "a2"), &*spelt(&mut a, "a0"), &*spelt(&mut a, "a_")), ("到", "要", "一"));
+    // 針羊并 (his example): one page, Space or 1 takes the first.
+    assert_eq!(spelt(&mut a, "if_"), "[8⇡4-]針羊并");
+    assert_eq!((&*spelt(&mut a, "if__"), &*spelt(&mut a, "if_1"), &*spelt(&mut a, "if_3")), ("針", "針", "并"));
+    assert_eq!(spelt(&mut a, "if_4"), "[8⇡4-]針羊并", "no fourth, and no digit typed");
+    // Special codes.
+    assert_eq!((&*spelt(&mut a, "ak_"), &*spelt(&mut a, "hg_"), &*spelt(&mut a, "hgd_")), ("大", "哈", "疗"));
+    // The symbol pages: ten to a page, Space turns it, round.
+    assert_eq!(spelt(&mut a, "w1"), "[2⇡1]，、。．‧；：？！︰");
+    assert_eq!(spelt(&mut a, "w19"), "！");
+    assert_eq!(spelt(&mut a, "w1_"), "[2⇡1]…‥﹐﹑﹒·﹔﹕﹖﹗");
+    assert_eq!(spelt(&mut a, "w1___"), spelt(&mut a, "w1"));
+    assert_eq!(spelt(&mut a, "w1\u{2013}"), spelt(&mut a, "w1++"));
+    assert_eq!(spelt(&mut a, "w1<"), "[2⇡]女⎔⎔⎔⎔⎔⎔⎔⎔⎔");
+    assert_eq!(spelt(&mut a, "hg3"), "[6-5-]哈", "an empty page");
+    // An empty place is not chosen, and not typed.
+    assert_eq!(spelt(&mut a, ",a|").chars().count(), 1);
+    assert_eq!(spelt(&mut a, ",,2"), "[8⇣8⇣]炎⎔⎔⎔⎔⎔榮⎔⎔⎔");
+    // Asking: 勁 by a?q?, 坑望境壅諜 by *rys, 坑 (rys) not by r*s.
+    let all = |a: &mut compose::Composer, keys: &str| { spelt(a, keys); a.key(Key { flags: 0x40, ..Key::default() }).candidates };
+    let found = |c: &[String], s: &str| s.chars().filter(|x| c.iter().any(|c| *c == x.to_string())).collect::<String>();
+    assert_eq!(found(&all(&mut a, "a?q?"), "勁"), "勁");
+    assert_eq!(found(&all(&mut a, "*rys"), "坑望境壅諜"), "坑望境壅諜");
+    assert_eq!(found(&all(&mut a, "ry*s"), "坑境"), "境");
+    assert_eq!(spelt(&mut a, "r?*"), spelt(&mut a, "r?"), "not both in one");
+}
+
+/// A table whose digits are keys: signs choose and end a code.
+#[test]
+fn signs_choose_where_digits_are_keys() {
+    let file = "%cname 數\n%selkey '[]\n%endkey '[]\n%keyname begin\na 1-\n9 9_\n%keyname end\n%chardef begin\na 正\na 耳\na9 貳\na' ，\na' 、\na' 。\n%chardef end\n";
+    let mut a = compose::Composer::new(table::Table::parse(file.as_bytes()).unwrap());
+    assert_eq!(spelt(&mut a, "a"), "[1-]正耳");
+    assert_eq!((&*spelt(&mut a, "a["), &*spelt(&mut a, "a_["), &*spelt(&mut a, "a9_")), ("耳", "耳", "貳"));
+    assert_eq!(spelt(&mut a, "a'"), "[1-']，、。");
+    assert_eq!(spelt(&mut a, "a']"), "。");
 }

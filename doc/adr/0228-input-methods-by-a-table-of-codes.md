@@ -1,0 +1,57 @@
+# ADR-0228: Input methods by a table of codes, Cangjie and Array first
+
+- **Status:** Accepted (2026-12-24, asked for by the maintainer)
+- **Date:** 2026-12-24
+- **Deciders:** the maintainer, with Claude.
+- **Extends:** ADR-0215 (input methods; its stage 6, engines with a dictionary), ADR-0175 (licences, judged file by file)
+- **Sources:** the inventor's [specification of Array 30](https://github.com/gontera/array30/tree/master/array30_spec) and its [supplement of 2026](https://github.com/gontera/array30/blob/master/array30_spec/ar30supplement2026.md); OpenVanilla's [description of `.cin` files](https://github.com/openvanilla/openvanilla/blob/master/CinHowTo.markdown); OpenVanilla's tables, below.
+
+## Context
+
+The maintainer asks for Cangjie (third and fifth generation) and Array (30 and 40 keys). These input methods, and many others, are a table: a code of a few keys stands for one or more characters. They need no language model, so one small engine serves them all.
+
+Tables have been passed around as `.cin` files since xcin, so a user of a rarer method often has one already.
+
+## Decision
+
+1. **One engine, a package for each table.** `apps/tableinput` is one program (Rust, WE) that reads `TABLE.CIN` beside it. Cangjie 3 and Array 30 are two packages of it, so a user installs what they type with, and the engine that runs holds one table. An engine is granted nothing (ADR-0215), so it cannot read a table from a drive: `make own-package TABLE=...` packs a user's own.
+2. **The format is `.cin`,** as others write it, in UTF-8. What the engine does not know is left out, not refused. Two more directives are read: `%quickkey` for what a code offers before it is ended (Array's short codes) and `%prompt` for the mode indicator.
+3. **It behaves as Array's inventor specifies,** which suits Cangjie too:
+   - the characters of the code so far are listed while typing, and a selection key takes one at once;
+   - Space ends the code: one character is typed, several are listed, and a code that stands for nothing is given up. Space again takes the only page's chosen one, or turns the page;
+   - typing on takes the chosen one first;
+   - `?` stands for one key; `*` for some keys, or before others for any order; where a table has codes of these signs, as many of OpenVanilla's have, they are keys like others;
+   - a key of `%endkey` that ends no code with what is composed ends that as Space does and is then typed itself, as a comma after a character;
+   - at most 4096 characters are found; Warpine is told of the whole pages around the chosen one, 256 at most.
+   - Shift+Space changes to full-width characters and back.
+4. **The engine names its selection keys.** The desktop numbered candidates 1 to 9, nine to a page. Array 30 takes ten by `1` to `0`, and in some tables the digits are part of the codes, so other keys choose. An answer now carries its keys (engine protocol 3, desktop protocol 42): they label the candidates, and there are as many to a page, at most ten. An engine that names none gets `1` to `9`.
+5. **The tables come from OpenVanilla only** (the maintainer's decision, 2026-12-24: no other source whose origin cannot be made certain), made from a pinned commit of its [`DataTables`](https://github.com/openvanilla/openvanilla/tree/master/DataTables) by `apps/tableinput/tables/make_tables.py` and committed. OpenVanilla's own licence (MIT) sends the reader to each table for that table's:
+
+   | Table | OpenVanilla's file | Licence |
+   |---|---|---|
+   | Cangjie 3 | `tcj.cin` (Chao Wei-Lun, 1999) | GPL, stated in the file without a version |
+   | Array 30 | `array30.cin`, `array-shortcode.cin` | the inventor's statement |
+   | Cangjie 5 | `cj5.cin` | none stated, so it is not passed on; `make own-package` makes a user's own package of it |
+
+   **The inventor's statement** ([kept in the wiki of the tables' editor](https://github.com/gontera/array30/wiki)) gives "the method itself and its code tables" for free to every system, with no contract, fee or notice, and has him answer for the right to do so. OpenVanilla's `lookup-array30.cin`, an earlier release by the same editor, says it is as public as the originals, or under the GPL 2 or later. The present release's head refers to that wiki for its use.
+
+**Twelve factors:** one codebase with many builds, each an executable and its data ([build, release, run](https://12factor.net/build-release-run)); which one runs is the configuration's ([config](https://12factor.net/config)).
+
+## Not taken
+
+- **Array with 40 keys** (OpenVanilla's `array40.cin`): its file names no licence, so it was dropped completely (the maintainer's decision, 2026-12-24).
+- **Array's list of 60,000 phrases:** given for the writing of Array input methods only, which the GPL does not allow as a condition.
+- OpenVanilla's `cj.cin` and `cj-ext.cin` (no licence stated), `dayi3` ("free to download and use"), the Hakka tables (no commercial use) and Jyutping.
+- Array 30's ideographs beyond the basic plane: few fonts have them, and they would triple the table.
+
+## Consequences
+
+- Traditional and Simplified Chinese can be typed without the host.
+- The engine of round 60 (Bopomofo) finds ten candidates to a page and its own selection keys ready.
+- The left and the right Shift are not told apart, so in Array 30 `?` and `*` always ask. The specification allows that where a system cannot tell them.
+- No sound tells a wrong code or a choice to make, as the specification wishes: an engine has no sound.
+- The table is read by the engine in its own guest and sandbox, not by Warpine, so it has no fuzz target; a unit test feeds it files cut anywhere.
+
+**Warpine's own (unverified):** the selection keys in the engine's answer; that a composition shows a table's key names; that a code of no character is given up for Cangjie too; the mode's names.
+
+Tests: `input::sdk_tests::` (the format, Cangjie's table, OpenVanilla's way of writing the fifth generation's, Array 30 by its specification's own examples, a table whose digits are keys), `gui::desktop_server::overlays::`, `the_table_engine_types_by_the_table_of_its_package` (both packages installed, a user's own, a table without a code).
