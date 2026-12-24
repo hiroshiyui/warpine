@@ -181,8 +181,13 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
 
 
-**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 3, the service, the candidate list, the mode indicator, text windows, the engine interface and engines as packages, are there since round fifty-seven)
-- [ ] **Stage 4:** calls for programs in `WARPINE.DLL` (query, switch, input type, change message) and the text context; public documentation of the DBCS editions' calls is followed if it is found.
+**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 4, the service, the candidate list, the mode indicator, text windows, the engine interface, engines as packages and the calls for programs, are there since round fifty-eight, but for the text around the caret)
+- [ ] **The rest of stage 4:**
+  - [ ] The text around the caret for an engine, from the built-in controls and by a call; with the first engine that uses it (stage 6).
+  - [ ] Input types for several lines and for addresses, once an engine or the on-screen keyboard tells them apart.
+  - [ ] OS2IM's stubs: a program's own conversion strings (`ImSetConversionString`, `ImConvertString`), registered words, an engine's dialogs; readings of what was typed. The engine interface has none of these.
+  - [ ] Composition along another angle than the x axis (`ImSetConversionAngle`).
+  - [ ] Text programs: their editions' calls for VIO are not looked for.
 - [ ] **Stage 5:** System Setup's page for engines (their manifests' languages and modes, several of them, their order); the host's input method as a choice while Warpine's are there.
 - [ ] **Stage 6:** engines with a dictionary (Bopomofo, Pinyin, Japanese; sources and licences decided one by one, ADR-0175).
 - [ ] **Stage 7:** the on-screen keyboard.

@@ -76,7 +76,7 @@ Touch input itself (fingers as pointers, gestures, larger targets) is a separate
 ### 6. What a program sees
 
 - **A program that knows nothing of it** gets `WM_CHAR` for the committed text in its codepage, as today, in PM and VIO windows alike. A character its codepage does not have is not committed as another: the candidate is shown as unavailable.
-- **A program that takes part** can query and switch the open state and the mode, set a window's input type, hear of changes by a message, offer the text around its caret, and draw the composition itself. These are calls of `WARPINE.DLL`, at both widths. Should public documentation of the calls OS/2's DBCS editions had be found, they are built over the same service.
+- **A program that takes part** can query and switch the open state and the mode, set a window's input type, hear of changes by a message, offer the text around its caret, and draw the composition itself. These are the calls OS/2's DBCS editions had, whose documentation was found (addendum of stage 4), at both widths; what they lack is `WARPINE.DLL`'s.
 
 ### 7. The host's input method becomes a bridge
 
@@ -247,3 +247,31 @@ Tests: `gui::desktop_server::typing::`, `gui::desktop_server::overlays::`, `load
 **Warpine's own (unverified):** the interface's shape in both languages, the manifest's table, the sandbox's rules, Shift+Space.
 
 Tests: `input::sdk_tests::`, `input::engine::`, `format_5_declares_an_input_method_engine_that_is_granted_nothing`, `a_report_without_memory_shows_only_what_happened`, `an_input_method_engines_package_can_tell_nobody` (each way out tried, with the same engine as a plain program for the control), `the_code_lookup_engine_types_a_character_by_its_code`, `gui_the_task_bar_shows_the_input_methods_mode` (an installed package on the desktop, started by the package starter, with the same ways out tried); the sample `we_test_engine`, whose `/CHECK` tries the C interface.
+
+## Addendum 2026-12-24: stage 4, the calls for programs (round fifty-eight)
+
+**Built:** OS2IM's 47 calls for programs at both widths, `WrpSetWindowInputType`, and desktop protocol 41, which carries what they need. The text around the caret is not.
+
+**The DBCS editions' calls are documented.** IBM's [*OS/2 32 bit Input Method*](https://github.com/komh/komh.github.io/tree/d71472fc3990c54d8edd93b5015aa7894cf559c6/os2books/dbcs/im32) specification gives the calls, the messages and the structures; the Toolkit's [`os2im.h`](https://github.com/bitwiseworks/os2tk45/blob/c0ec7250eded133e9152416a7ae8906c319f7dd6/h/os2im.h) the values, Open Watcom's `bseord.h` the ordinals. So decision 6's calls are these, not ones of Warpine's own. The two that register an input method with the system are left out: an engine is a package here, and no code of its own runs in a program.
+
+**What building it settled:**
+
+- **A process takes part from its first call.** The specification has every window take part. A program that knows nothing of it would then be sent messages it never asked for, so for such a one nothing changes, down to the order of its input.
+- **A composition waits in the system input queue like a key.** It is given to the focus window when its thread reads it there, so a program that reads slowly sees keys, compositions and results in the order they were typed. They are taken one at a time: while messages of one wait to be run, no other is taken, and what the calls answer is what the messages tell of.
+- **Default processing does what a program leaves,** and only once the program leaves it: the composition is drawn, the candidates listed and the result typed when `WM_IMEREQUEST` reaches `WinDefWindowProc`. So the desktop lists a joined program's candidates when the program says so, and not by itself.
+- **The program's switch is its instance's, the user's the session's.** A program that has set its own is told when Ctrl+Space changes it.
+- **The desktop decides, a program asks.** Choosing a candidate or ending a composition goes to the desktop server, which does it for the program that shows the composition and no other, and in its turn among the keys.
+- **One input method is listed,** whichever engine is behind it. Which engine that is, is the user's business (stage 5).
+- **What no engine offers is refused** (`ERROR_NOT_SUPPORTED`) rather than answered with success: registered words, dialogs, private calls, conversion of a program's own strings.
+- **`WrpSetWindowInputType` stands beside these calls,** as decision 5 has it: it needs no instance and does not make a program take part. A field shown as a password stays one, whatever is said of it.
+- **Twelve factors:** the calls are bound to the input service through the desktop alone, whichever engine the setting names, so a program needs no change when that changes ([backing services](https://12factor.net/backing-services)). A desktop server may end at any moment ([disposability](https://12factor.net/disposability)): a program that takes part says so again to the next one. The factors on processes without state do not fit a window's instance, which lives as long as the program.
+
+**Still open** (`doc/TODOs.md`):
+
+- The text around the caret: the specification has no call for it, and no engine asks. It comes with the first engine that uses it (stage 6).
+- Types for several lines and for addresses: nothing tells them from text yet.
+- With the host's input method the composition reaches the program too, but not its candidates, and it cannot be told to end one.
+
+**Warpine's own (unverified):** where the specification is silent, listed in `doc/unverified.md`; `WrpSetWindowInputType` and its types.
+
+Tests: `loader::im32::`, `gui::desktop_server::typing::a_program_that_joined_says_whether_the_candidates_are_listed` and the two after it, `gui_im_test_takes_part_in_what_is_typed` (both widths, and with the stack and heap past 4 GB), `gui_im_test_without_an_input_method`, `gui_im_test_windows_say_what_they_take`, `we_calls_answer_alike_at_three_places`; the sample `im_test`.

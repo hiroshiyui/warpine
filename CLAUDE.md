@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4230 unit tests (4024 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 30 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 528 integration tests
+cargo test                                 # 4246 unit tests (4040 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 30 wap + 6 gen_arch + 15 gen_compat + 4 guest_text) + 531 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -59,7 +59,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 ## Architecture in brief
 
-1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 721 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 1228 entry points (`--compat`).
+1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 769 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 1276 entry points (`--compat`).
 2. **Threads and memory:** one OS/2 thread = one host thread with its own vCPU, paged at ring 3 (ADR-0113, 0088; NX mandatory, ADR-0131).
    - Warpine never reads or writes its protected memory through a guest-given address: `guest_read*` / `guest_write*` refuse it (`guest_mem::protected`); only Warpine's own set-up uses `system_read` / `system_write*`, as must any new structure there. The host never walks guest page tables.
    - The stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`). Page states: `vmem.rs`, `page_map.rs` (ADR-0114). The memory map is `constants.rs` (developer guide, *Guest memory layout*).
@@ -69,7 +69,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 5. **Processes:** each OS/2 process is a host process (ADR-0020) in the login's session (ADR-0163; `WARPINE_SESSION=private`), which shares memory, semaphores, queues and pipes (ADR-0049, 0050, 0022).
 6. **Files:** drives map to host directories via the VFS (`vfs*.rs`), always from the drive's root descriptor with `openat2(RESOLVE_BENEATH)` (ADR-0009). A file's I/O runs outside the drive manager's lock (`DriveManager::io_target`, ADR-0168; a backend never takes a `SharedState` lock).
 7. **Built-in modules** each have an ordinal base (`constants.rs`, `module_base`); PM sub-dispatcher arms must match `doc/os2_ordinals.md`.
-8. **Input methods** (ADR-0215, `src/input/`): what is typed is never logged, and an engine's package may tell nobody. A change of the messages goes into `input/proto.rs`, `warpine-os2`'s `ime_wire.rs` and `sdk/libc/wrpime.c`.
+8. **Input methods** (ADR-0215, `src/input/`; programs' calls, OS2IM, `loader/im32.rs`): what is typed is never logged, and an engine's package may tell nobody. A change of the messages goes into `input/proto.rs`, `warpine-os2`'s `ime_wire.rs` and `sdk/libc/wrpime.c`.
 9. **Message bus** (ADR-0166, 0167): one broker per session (`src/bus/`, `loader/bus_api.rs`); services in `sdk/include/wrpsvc.idl`.
 
 ## Conventions

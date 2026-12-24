@@ -1177,9 +1177,26 @@ Open Watcom's only OS/2 socket import library, `tcpip32.lib`, names TCPIP32.DLL,
 - **Also:** `htonl` / `ntohl` / `htons` / `ntohs` (203–206), `inet_pton` / `inet_ntop` (250 / 251).
 - **Not served** (no public description, or not yet): `soabort`, `cleanupsockets`, `getinetversion`, `mktime`, `gettimeofday`, the data exports `h_errno` / `_res`, `rexec`, SOCKS's `R*` calls, `conv_sockaddr_parms`, `sysctl`, BIND 4.9's internals (211–244), 300–302. They resolve to the unknown-import trap.
 
+### OS2IM — the input method calls (47 APIs: 40 implemented, 7 stub; ADR-0215)
+
+What the DBCS editions of OS/2 give a program that takes part in how text is composed: `<os2im.h>`, after IBM's "OS/2 32 bit Input Method" specification, at both widths. Behind them is the input method the user has chosen (*Settings*, `input.engine`). A program that makes none of them gets `WM_CHAR` as ever.
+
+- **Who takes part:** a process, from its first such call. The first call waits up to half a second for the desktop to say whether there is an input method; one that is starting counts.
+- **Instances:** each window has the instance (`HIMI`) of its frame, or of its message queue after `ImSetMsgQueueProperty(MQP_INSTANCE_PERMQ)`. `ImCreateInstance` and `ImAssociateInstance` give a window its own; associated with `NULLHANDLE` it has no input method, and every key comes as it is.
+- **Messages,** sent to the window with the focus, in the order things were typed and before later input: `WM_IMENOTIFY` when a composition starts and ends, `WM_IMEREQUEST` with what changed: `IMR_CONVRESULT` (the composition, or its result), `IMR_CANDIDATE`, `IMR_STATUS` and `IMR_INSTANCEACTIVATE`. `WinDefWindowProc` draws the composition, has the desktop list the candidates, and types the result as `WM_CHAR`. A window that keeps a message to itself does that part itself.
+- **Reading them:** `ImGetConversionString`, `ImGetResultString`, `ImGetStatusString` and `ImQueryCandidateList` fill a buffer in the queue's code page; the size 0 asks for the size needed, and `ERROR_BUFFER_OVERFLOW` gives it too. Attributes are one byte for each byte of the string; clauses are offsets, 0 first. Reading strings are empty, as an engine gives none.
+- **Where and how it is shown:** `ImSetConversionWindowPos` (`CPS_POINT`, `CPS_FORCE`, or the first line of `CPS_RECT`), `ImSetConversionFont`, `ImSetCandidateWindowPos` (beside a point or an area kept free). A window that shows no text cursor takes text once it has an instance of its own, a place or a switch. Text runs along the x axis only: another `ImSetConversionAngle` is `ERROR_NOT_SUPPORTED`.
+- **On and off:** `ImSetIMMode` with `IMI_IM_IME_ON` changed, or `ImSetCurrentIME`, switches the input method for that instance alone, and what is composed is typed. Until then it is as the user has it for the session. Ctrl+Space then switches the instance's own. `IMI_IM_IME_DISABLE` leaves none. Other mode bits are kept for the program.
+- **`ImRequestIME`** types the composition (`CNV_COMPLETE`), gives it up (`CNV_CANCEL`), chooses a candidate, and lists or hides them; anything else, or anything while the host's input method is in use, is `ERROR_NOT_SUPPORTED`.
+- **One input method** is listed, `WARPINE`, whichever engine is behind it. The status window is the desktop's mode indicator: its place is kept, its size 0.
+- **Stubs** (`ERROR_NOT_SUPPORTED`): registered words (`ImQueryRegisterWordType` names no kind; a WE program cannot call `ImEnumRegisterWord`), `ImShowIMEDlg`, `ImEscape`, `ImSetConversionString`, `ImConvertString`.
+- `ImQueryDefaultIMWindow` gives a window that takes `WM_IMECONTROL` for the window with the focus; `ImIsIMEMessage` has a message of the two kinds done by default processing.
+
+What only says what a window takes needs none of this: `WrpSetWindowInputType` (WARPINE.53). Sample: `im_test`.
+
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 1002 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1050 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1395,7 +1412,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 - `wpclsQueryObject` and `wpclsQueryObjectFromPath` return the object locked (the Reference): unlock it with `wpUnlockObject` when done.
 - Make a class (`<Class>NewClass`, or `_Class` alone) before calling its class methods: `_wpclsNew( _Card, … )` may read the method's token before `_Card` makes the class.
 
-### WARPINE — Warpine's own extensions (35 APIs)
+### WARPINE — Warpine's own extensions (36 APIs)
 
 `WARPINE.DLL` is not an OS/2 module: a program that can be recompiled loads it with `DosLoadModule("WARPINE")` (which fails on OS/2, so it can fall back) and finds the calls with `DosQueryProcAddr` by name or ordinal. They are `_System` (`APIENTRY`) calls returning an `APIRET`, and they take a signed 64-bit count of seconds since 1970-01-01 00:00 UTC (`long long`) on the session clock:
 
@@ -1448,6 +1465,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 50 | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, `*pcb` the run of pages in one state, whole where `DosQueryMem` answers at most `0xFFFFF000`; free memory in the area up to the next block. `ERROR_INVALID_ADDRESS` for an address that is no memory |
 | 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), or both; `COUNTRY=` or `CODEPAGE=` in `C:\CONFIG.SYS` then has no effect. System Setup's Country page asks it, and says so when it saves |
 | 52 | `WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl)` | where the Workplace Shell's Task Bar shows the button of frame `hwndFrame`, any program's, in the coordinates of the Task Bar's frame: a minimized window shrinks into it (ADR-0216). For the Task Bar's own frame it is the place of the input method's mode indicator (ADR-0215). NULL forgets it. Only the installed Shell with a Task Bar may (else `ERROR_ACCESS_DENIED`); frame 0 `ERROR_INVALID_HANDLE`; an empty rectangle, or a coordinate below 0 or past 32767, `ERROR_INVALID_PARAMETER`; past 128 buttons `ERROR_NOT_ENOUGH_MEMORY` |
+| 53 | `WrpSetWindowInputType(HWND hwnd, ULONG ulType)` | what window `hwnd` of this process takes of the input method (ADR-0215): `WRP_INPUT_DEFAULT` (as Warpine sees it), `WRP_INPUT_NONE`, `WRP_INPUT_TEXT` (without a text cursor composed on the window's bottom line), `WRP_INPUT_PASSWORD` (reaches no engine; the host's input method is told), `WRP_INPUT_DIGITS`, `WRP_INPUT_KEYS` (off until the user switches it on there). An `ES_UNREADABLE` field stays a password field. `ERROR_INVALID_HANDLE`, `ERROR_INVALID_PARAMETER` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1727,7 +1745,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 721 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 769 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 507 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1737,8 +1755,8 @@ Counts are taken from the static registry (`api_registry.rs`, 721 entries) and t
 | MSG | registry | 4 | 0 | 4 |
 | MDM (MMPM/2) | registry | 6 | 0 | 6 |
 | UCONV | registry | 9 | 0 | 9 |
-| SO32DLL (sockets) | registry | 29 | 0 | 29 |
-| TCP32DLL (resolver, utilities) | registry | 47 | 0 | 47 |
+| SO32DLL (sockets) | registry | 30 | 0 | 30 |
+| TCP32DLL (resolver, utilities) | registry | 54 | 0 | 54 |
 | VIOCALLS | sub-dispatcher | 53 | 0 | 53 |
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
@@ -1746,15 +1764,18 @@ Counts are taken from the static registry (`api_registry.rs`, 721 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no queues) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 35 | 0 | 35 |
+| WARPINE (Warpine's own extensions) | registry | 53 | 0 | 53 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
-| SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
+| SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
-| PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
-| PMWIN | sub-dispatcher | 218 | 0 | 218 |
-| PMGPI | sub-dispatcher | 153 | 3 | 156 |
-| **Total** | | **1102** | **23** | **1125** |
+| PMWP (window positions, Workplace objects and classes) | registry | 19 | 0 | 19 |
+| PMWIN | sub-dispatcher | 221 | 0 | 221 |
+| PMGPI | sub-dispatcher | 183 | 3 | 186 |
+| TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
+| TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
+| OS2IM (input method calls) | registry | 40 | 7 | 47 |
+| **Total** | | **1247** | **29** | **1276** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -1804,7 +1825,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1003 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1050 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 
@@ -1816,7 +1837,8 @@ Only the 1003 calls of Warpine's table of WE calls (generated from the SDK heade
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
 | PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 302 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data and the program list's queries where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
-| WARPINE | 45 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
+| OS2IM | 46 | in the area as copies for the call |
+| WARPINE | 48 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
 ### Where a call's memory may lie
 

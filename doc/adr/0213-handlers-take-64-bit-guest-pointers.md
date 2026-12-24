@@ -887,3 +887,7 @@ A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so
 ## Addendum 2026-12-23: `WrpQueryHostLocale` (round fifty-three a)
 
 `REACH_COUNTS`: `Values` 331 (330). The call takes nothing and answers two flags (ADR-0225).
+
+## Addendum 2026-12-24: the input method calls (round fifty-eight)
+
+`REACH_COUNTS`: `Values` 341 (331), `Whole` 709 (672): the 47 calls of OS2IM and `WrpSetWindowInputType` (ADR-0215). Every pointer of theirs is taken where it lies, by `we_sized.rs`'s lengths, and the three-place test makes 35 of them more. `ImIsIMEMessage` joins `VALUE_MPARAM_CALLS`: the two messages it looks at carry flags.

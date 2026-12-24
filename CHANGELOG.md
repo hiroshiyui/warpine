@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
 - **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
 - **The service manager's record** (ADR-0223) refuses names with control characters: one ending in a carriage return did not read back as itself (found by CI's fuzzer).
 - **A program started by another keeps the host's settings** (round fifty-three a): its drives D: to Z:, the desktop size and sound off came from a file the sandbox keeps from it, so it had drive C alone and the defaults. The session's services, started by the message bus, lost them the same way, and a package run without namespaces its denied grants.
@@ -32,6 +33,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
+- **The input method calls of programs** (round fifty-eight, ADR-0215 stage 4), at both widths: the 32-bit calls of OS/2's DBCS editions, OS2IM, after IBM's published specification (`<os2im.h>`). A program can say where and in which font text is composed, show the text and the candidates itself, take the result, and switch the input method for its own windows. Nothing changes for a program that makes none of them. Desktop protocol 41.
+- **`WrpSetWindowInputType`** (WARPINE.53, round fifty-eight): a program says what a window takes: text, a password, digits, single keys or nothing.
 - **An input method that types a character by its code** (round fifty-seven, ADR-0215 stage 3): `apps/codeinput`, for any script, by Unicode code point or UTF-8 bytes in hexadecimal. Install its package, then `warpine --settings set input.engine org.warpine.codeinput`.
 - **Input method engines as packages** (round fifty-seven): manifest format `"5"` has `[input-engine]`. An engine reads what is typed, so its package is granted nothing and is in a session of its own: no files on any drive, no network, bus, windows or programs, and no pipe, queue or shared memory another program could read. Its crash report only names what happened.
 - **The engine interface in the SDK** (round fifty-seven): `warpine_os2::ime` in Rust and `<wrpime.h>` in C; `warpine --try-engine` takes a program, a package or an installed package's ID.
