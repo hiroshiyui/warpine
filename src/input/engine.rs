@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What an engine is and how it runs (ADR-0215 stage 3): the program or the
+//! What an engine is and how it runs (ADR-0215 stage 3): the DLL or the
 //! package an engine's name stands for, the command that starts it, and the
 //! mark its process carries.
+//!
+//! An engine is a WE DLL that exports [`EXPORT`]. It is loaded by a process
+//! of its own, which runs nothing else (`Loader::load_library_program`),
+//! and by no program: it would see the program's memory, and end with it.
 //!
 //! An engine reads what is typed, so its package gets nothing that could
 //! take it further: no grants, no bus, no windows, no programs of its own,
@@ -24,6 +28,10 @@ pub const MARK_ENV: &str = "WARPINE_AS_ENGINE";
 const MARK_PROGRAM: &str = "program";
 const MARK_PACKAGE: &str = "package";
 
+/// What an engine exports: `APIRET WrpImeEngine(VOID)`, which answers
+/// Warpine's requests until they end. The process ends with its result.
+pub const EXPORT: &str = "WrpImeEngine";
+
 /// Whether this process is an engine.
 pub fn running() -> bool { std::env::var_os(MARK_ENV).is_some() }
 
@@ -39,11 +47,11 @@ pub fn own_session() -> bool {
     packaged() && !crate::namespace::inside()
 }
 
-/// Why an engine's process does not start `program`, if it does not: an
-/// engine is a WE program without windows.
-pub fn refusal(we: bool, windows: bool) -> Option<&'static str> {
-    match (we, windows) {
-        (false, _) => Some("an input method engine is a WE program"),
+/// Why an engine's process does not load a file, if it does not: an engine
+/// is a WE DLL without windows.
+pub fn refusal(we: bool, library: bool, windows: bool) -> Option<&'static str> {
+    match (we && library, windows) {
+        (false, _) => Some("an input method engine is a WE DLL"),
         (true, true) => Some("an input method engine has no windows: Warpine draws for it"),
         (true, false) => None,
     }
@@ -99,8 +107,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_engine_is_a_we_program_without_windows_that_only_the_launcher_starts() {
-        assert!(refusal(true, false).is_none() && refusal(false, false).is_some() && refusal(true, true).is_some());
+    fn an_engine_is_a_we_dll_without_windows_that_only_the_launcher_starts() {
+        assert!(refusal(true, true, false).is_none() && refusal(true, true, true).is_some());
+        assert!(refusal(true, false, false).is_some() && refusal(false, true, false).is_some());
         assert!(package_refusal(true, true).is_none() && package_refusal(false, false).is_none());
         assert!(package_refusal(true, false).is_some() && package_refusal(false, true).is_some());
     }
@@ -116,14 +125,14 @@ mod tests {
             assert_eq!(get(crate::loader::inherit::DEPTH_ENV), Some(crate::loader::inherit::MAX_PROCESS_DEPTH.to_string().into()));
             get(MARK_ENV)
         };
-        assert_eq!((env("/x/e.wap"), env("/x/e.exe")), (Some(MARK_PACKAGE.into()), Some(MARK_PROGRAM.into())));
+        assert_eq!((env("/x/e.wap"), env("/x/e.dll")), (Some(MARK_PACKAGE.into()), Some(MARK_PROGRAM.into())));
         assert!(crate::package_starter::passed_on_vars().contains(&MARK_ENV));
     }
 
     #[test]
     fn a_name_that_is_no_engine_is_told() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("e.exe");
+        let file = dir.path().join("e.dll");
         assert!(file_of(file.as_os_str()).unwrap_err().contains("no such file"));
         std::fs::write(&file, "").unwrap();
         assert_eq!(file_of(file.as_os_str()), Ok(file));

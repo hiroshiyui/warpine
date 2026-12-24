@@ -9,6 +9,9 @@
 
 /// The MZ header's offset of the new header (`e_lfanew`).
 const E_LFANEW: usize = 0x3C;
+/// The header's module flags, and the one of a library.
+const LX_MODULE_FLAGS: usize = 0x10;
+const MODULE_LIBRARY: u32 = 0x8000;
 const LX_IMPORT_TABLE: usize = 0x70;
 const LX_IMPORT_COUNT: usize = 0x74;
 /// At most this many imported modules are read.
@@ -36,9 +39,9 @@ pub fn is_executable(data: &[u8]) -> bool {
     matches!(signature(data), Some((_, b"LX" | b"WE")))
 }
 
-/// Whether `data` is a WE executable, Warpine's 64-bit format.
-pub fn is_we(data: &[u8]) -> bool {
-    matches!(signature(data), Some((_, b"WE")))
+/// Whether `data` is a DLL in the WE format, Warpine's 64-bit one.
+pub fn is_we_library(data: &[u8]) -> bool {
+    matches!(signature(data), Some((at, b"WE")) if u32_at(data, at + LX_MODULE_FLAGS).is_some_and(|f| f & MODULE_LIBRARY != 0))
 }
 
 /// Whether `data` is a 16-bit (NE) executable or DLL, which Warpine no

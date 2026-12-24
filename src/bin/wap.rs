@@ -420,16 +420,21 @@ mod tests {
         no_icon.icon = Some(manifest::Icon::File("P.ICO".into()));
         assert!(check(vec![("BIN/P.EXE", lx(&[]))], &no_icon).is_err());
         assert!(check(vec![("BIN/P.EXE", lx(&[])), ("p.ico", vec![])], &no_icon).is_ok());
-        // An input method engine (format 5) is a WE program without windows.
+        // An input method engine (format 5) is a WE DLL without windows.
         let engine = manifest::parse("[package]\nformat = \"5\"\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = 'BIN\\P.EXE'\n[input-engine]\n").unwrap();
         let we = |imports: &[&str]| {
             let mut d = lx(imports);
             d[..2].copy_from_slice(b"WE");
+            d[0x10..0x14].copy_from_slice(&0x8000u32.to_le_bytes());
             d
         };
+        let mut program = we(&["DOSCALLS"]);
+        program[0x10..0x14].fill(0);
+        let e = check(vec![("BIN/P.EXE", program)], &engine).unwrap_err();
+        assert!(e.len() == 1 && e[0].contains("not a WE DLL"), "{e:?}");
         assert_eq!(check(vec![("BIN/P.EXE", we(&["DOSCALLS"]))], &engine), Ok(()));
         let e = check(vec![("BIN/P.EXE", lx(&["DOSCALLS"]))], &engine).unwrap_err();
-        assert!(e.len() == 1 && e[0].contains("not a WE executable"), "{e:?}");
+        assert!(e.len() == 1 && e[0].contains("not a WE DLL"), "{e:?}");
         let e = check(vec![("BIN/P.EXE", we(&["DOSCALLS", "PMGPI"]))], &engine).unwrap_err();
         assert!(e.len() == 1 && e[0].contains("uses windows"), "{e:?}");
         // A service's program (format 3) is an executable of the package.

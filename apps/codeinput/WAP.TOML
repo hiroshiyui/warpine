@@ -1,12 +1,12 @@
 # The code lookup engine's package manifest (ADR-0215): `make package` packs
-# CODEINP.EXE with it into codeinput.wap. An engine is granted nothing.
+# CODEINP.DLL with it into codeinput.wap. An engine is granted nothing.
 
 [package]
 format = "5"
 id = "org.warpine.codeinput"
 name = "Code Input"
 version = "1.0"
-program = "CODEINP.EXE"
+program = "CODEINP.DLL"
 description = "Types a character by its Unicode code point or UTF-8 bytes in hexadecimal"
 icon = "input-keyboard"
 

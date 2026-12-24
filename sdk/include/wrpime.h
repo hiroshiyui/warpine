@@ -1,18 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * wrpime.h - input method engines in C (ADR-0215), Warpine's own.
  *
- * An engine is a WE program without windows that Warpine asks about each
- * key typed into a text field; Warpine draws the composition and the
- * candidates. Fill in a WRPIMEENGINE and hand it to WrpImeServe:
+ * An engine is a WE DLL without windows that Warpine asks about each key
+ * typed into a text field; Warpine draws the composition and the
+ * candidates. It exports WrpImeEngine, which fills in a WRPIMEENGINE and
+ * hands it to WrpImeServe:
  *
  *   static VOID key(PVOID pv, const WRPIMEKEY *pKey, PWRPIMEANSWER pAnswer) { ... }
  *   static const WRPIMEENGINE engine = { focus, key, choose };
- *   int main(void) { return (int)WrpImeServe(&engine, NULL); }
+ *   APIRET WrpImeEngine(VOID) { return WrpImeServe(&engine, NULL); }
+ *
+ * Link it with `lx-link --we --dll --export WrpImeEngine` and $(OS2_WE_DLL0).
+ * Warpine loads the DLL into a process of its own, which runs nothing else
+ * and ends with WrpImeEngine; no program loads it.
  *
  * Texts are UTF-8 whatever the process codepage is, and lengths in them are
  * counted in characters (code points). An engine's standard input and output
  * are its link to Warpine: it reads and prints nothing there itself. Try one
- * with `warpine --try-engine ENGINE.EXE`; a user installs it as a package
+ * with `warpine --try-engine ENGINE.DLL`; a user installs it as a package
  * whose manifest has [input-engine]. These are the C library's functions,
  * not calls of a DLL; crates/warpine-os2's `ime` is the same in Rust. */
 #ifndef WRPIME_H
@@ -82,6 +87,9 @@ typedef struct _WRPIMEENGINE {
     /* The user pointed at candidate ulIndex of the last answer. */
     VOID (*pfnChoose)(PVOID pv, ULONG ulIndex, PWRPIMEANSWER pAnswer);
 } WRPIMEENGINE, *PWRPIMEENGINE;
+
+/* What an engine's DLL exports; its result is the process's. */
+APIRET WrpImeEngine(VOID);
 
 /* Answer Warpine's requests until they end: NO_ERROR then; DosRead's or
  * DosWrite's error; ERROR_BAD_FORMAT for a request this version does not

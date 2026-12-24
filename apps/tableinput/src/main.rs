@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! TABLEIN.EXE (ADR-0228): an input method engine that types by a table of
+//! TABLEIN.DLL (ADR-0228): an input method engine that types by a table of
 //! codes, the file TABLE.CIN beside it. Cangjie and Array are packages of
 //! it with their tables, and so may be any table a user has
 //! (`make own-package TABLE=...`).
@@ -16,7 +16,7 @@ mod table;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use warpine_os2::{file, ime, process, sys};
+use warpine_os2::{file, ime, ime_engine, process, sys};
 
 const TABLE: &[u8] = b"TABLE.CIN";
 /// The largest table: ten times the largest there is of Array.
@@ -29,7 +29,7 @@ const _: () = assert!(compose::VK_BACKSPACE as u32 == sys::VK_BACKSPACE && compo
     && compose::VK_LEFT as u32 == sys::VK_LEFT && compose::VK_RIGHT as u32 == sys::VK_RIGHT
     && compose::VK_UP as u32 == sys::VK_UP && compose::VK_DOWN as u32 == sys::VK_DOWN);
 
-/// The table beside the program.
+/// The table beside the engine.
 fn table() -> Result<table::Table, String> {
     let program = process::program_file().map_err(|rc| format!("its own name: SYS{rc:04}"))?;
     let folder = program.iter().rposition(|&b| b == b'\\').map_or(0, |i| i + 1);
@@ -38,15 +38,4 @@ fn table() -> Result<table::Table, String> {
     table::Table::parse(&bytes).map_err(|bad| format!("TABLE.CIN: {bad:?}"))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn os2_main() -> u32 {
-    let end = table().and_then(|t| ime::run(&mut compose::Composer::new(t)).map_err(|stop| format!("{stop:?}")));
-    match end {
-        Ok(()) => 0,
-        Err(why) => {
-            // Never what was typed; nobody is told when this fails too.
-            let _ = file::write_stderr(format!("tableinput: {why}\n").as_bytes());
-            1
-        }
-    }
-}
+ime_engine!("tableinput", table().map(compose::Composer::new));

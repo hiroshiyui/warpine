@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # apps/tableinput/Makefile - the table lookup engine (ADR-0228), in Rust: one
-# program, tableinput_we.exe, and a package of it for each table:
+# DLL, tableinput.dll, and a package of it for each table:
 #
 #   make package           $(BUILD)/cangjie3.wap and array30.wap
 #   make install-package   C:\WARPINE\APPS\CANGJIE3.WAP ... on drive C (DRIVE_C=...)
@@ -14,8 +14,8 @@
 # LANGUAGES="ja" says which languages it types (Chinese if not given). A table
 # in another encoding is converted first: iconv -f big5 -t utf-8. Warpine's tables and their licences: tables/README.md.
 TOOL = tableinput
-include ../common/rust_tool.mk
-.DEFAULT_GOAL := we
+include ../common/rust_engine.mk
+.DEFAULT_GOAL := all
 
 # A comma inside a function's argument.
 , := ,
@@ -37,7 +37,7 @@ define pack
 	rm -rf $(PKG)/$(1)
 	mkdir -p $(PKG)/$(1)
 	sed -e 's|@ID@|$(3)|; s|@NAME@|$(4)|; s|@WHAT@|$(5)|; s|@MODE@|$(6)|g; s|@LANGUAGES@|$(foreach l,$(LANGUAGES),"$(l)",)|' WAP.TOML.in > $(PKG)/$(1)/WAP.TOML
-	cp $(BUILD)/tableinput_we.exe $(PKG)/$(1)/TABLEIN.EXE
+	cp $(BUILD)/tableinput.dll $(PKG)/$(1)/TABLEIN.DLL
 	cp "$(2)" $(PKG)/$(1)/TABLE.CIN
 	$(7)
 	$(OS2_WAP) build $(PKG)/$(1) -o $(BUILD)/$(1).wap
@@ -49,10 +49,10 @@ package install-package own-package:
 	@echo "$(TOOL): skipped, $(SKIP)"
 else
 package: $(TABLES:%=$(BUILD)/%.wap)
-$(TABLES:%=$(BUILD)/%.wap): $(BUILD)/%.wap: tables/%.cin $(BUILD)/tableinput_we.exe WAP.TOML.in tables/README.md $(OS2_WAP)
+$(TABLES:%=$(BUILD)/%.wap): $(BUILD)/%.wap: tables/%.cin $(BUILD)/tableinput.dll WAP.TOML.in tables/README.md $(OS2_WAP)
 	$(call pack,$*,$<,org.warpine.$*,$(NAME_$*),$(WHAT_$*),$(MODE_$*),cp tables/README.md $(PKG)/$*/README.MD)
 
-own-package: $(BUILD)/tableinput_we.exe WAP.TOML.in $(OS2_WAP)
+own-package: $(BUILD)/tableinput.dll WAP.TOML.in $(OS2_WAP)
 	@test -n "$(TABLE)" -a -n "$(ID)" || { echo "own-package needs TABLE=file.cin and ID=org.example.mine"; exit 2; }
 	$(if $(strip $(BAD_SIGNS)),@echo "own-package: ID$(,) NAME$(,) MODE and LANGUAGES are without quotes$(,) &$(,) | and backslashes"; exit 2)
 	@iconv -f utf-8 -t utf-8 "$(TABLE)" > /dev/null || { echo "own-package: $(TABLE) is not in UTF-8"; exit 2; }

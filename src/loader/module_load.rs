@@ -16,12 +16,13 @@
 //! `_DLL_InitTerm` made the load: those get the module as it is.
 
 use super::constants::{ERROR_INIT_ROUTINE_FAILED, ERROR_INTERRUPT, NO_ERROR};
-use super::lx_loader::DllLoadError;
+use super::lx_loader::{DllLoadError, ModuleFile};
 use super::guest_ptr::GuestPtr;
 use super::module_table::Unloaded;
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
 use super::{ApiResult, Loader};
+use crate::lx::{LxFile, header::ObjectTableEntry};
 
 /// `_DLL_InitTerm`'s second argument at a module's load and at its free.
 const INIT_FLAG: u32 = 0;
@@ -51,7 +52,45 @@ impl From<DllLoadError> for Refused {
     fn from(error: DllLoadError) -> Self { Refused { error, gone: Vec::new() } }
 }
 
+/// The stack a DLL gets that is all its process runs: a DLL's file asks for
+/// none. It is committed as it is used.
+const LIBRARY_STACK: u32 = 1 << 20;
+
 impl Loader {
+    /// Load the DLL `lx_file`, read from `file`, as all this process runs
+    /// (an input method engine, ADR-0215 addendum 2026-12-24): its modules
+    /// and itself as for a program that imports it. `lx_file` then stands
+    /// for the program: it starts in what the DLL exports as `export`, on a
+    /// stack made here, after the `_DLL_InitTerm`s.
+    pub(crate) fn load_library_program(&self, lx_file: &mut LxFile, file: &ModuleFile, export: &str) -> Result<(), String> {
+        let shown = file.to_string();
+        let name = shown.rsplit(['/', '\\']).next().unwrap_or(&shown);
+        let name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        let handle = self.load_dll(&name, file).map_err(|e| e.message)?;
+        let entry = {
+            let mut modules = self.shared.dll_mgr.lock_or_recover();
+            modules.exe_name = name.clone();
+            modules.find_by_handle(handle).and_then(|d| d.exports_by_name.get(export).copied())
+        }.ok_or_else(|| format!("the DLL exports no {export}"))?;
+        let stack = {
+            let mut memory = self.shared.mem_mgr.lock_or_recover();
+            let stack = memory.alloc_tile_aligned(LIBRARY_STACK).ok_or("no memory for the stack")?;
+            memory.keep_from_program(stack);
+            memory.let_program_change(stack);
+            stack
+        };
+        self.guest_slice_mut(stack, LIBRARY_STACK as usize).ok_or("the stack lies outside guest memory")?.fill(0);
+        // Two objects: where it starts, and its stack.
+        lx_file.object_table = vec![
+            ObjectTableEntry { base_address: entry, ..Default::default() },
+            ObjectTableEntry { base_address: stack, size: LIBRARY_STACK, ..Default::default() },
+        ];
+        if let Some(ext) = &mut lx_file.we { (ext.stack_reserve, ext.stack_commit) = (0, 0); }
+        (lx_file.header.eip_object, lx_file.header.eip) = (1, 0);
+        (lx_file.header.esp_object, lx_file.header.esp, lx_file.header.stack_size) = (2, LIBRARY_STACK, LIBRARY_STACK);
+        Ok(())
+    }
+
     /// Load a module for thread `vcpu` with `load`, which gives its handle
     /// with one use counted, and wait until what it imports is ready. A
     /// module, or an import, whose initialization failed on another thread

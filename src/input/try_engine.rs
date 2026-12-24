@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `warpine --try-engine ENGINE.EXE` (ADR-0215): an engine tried from a
+//! `warpine --try-engine ENGINE.DLL` (ADR-0215): an engine tried from a
 //! script on standard input, through the launcher and the service as the
 //! desktop would, for those who write one and for the tests. A line is one
 //! step, and what came of it is printed:
@@ -21,7 +21,7 @@ use super::client::{Launched, Link};
 use super::proto::{Answer, Field, Key, Kind, Request, ServiceMsg};
 use crate::loader::constants::*;
 
-/// `warpine --try-engine ENGINE.EXE`.
+/// `warpine --try-engine ENGINE.DLL`.
 pub const TRY_SWITCH: &str = "--try-engine";
 /// How long a step waits.
 const STEP_LIMIT: Duration = Duration::from_secs(60);

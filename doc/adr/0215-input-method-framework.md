@@ -279,3 +279,27 @@ Tests: `input::sdk_tests::`, `input::engine::`, `format_5_declares_an_input_meth
 **Warpine's own (unverified):** where the specification is silent, listed in `doc/unverified.md`; `WrpSetWindowInputType` and its types.
 
 Tests: `loader::im32::`, `gui::desktop_server::typing::a_program_that_joined_says_whether_the_candidates_are_listed` and the two after it, `gui_im_test_takes_part_in_what_is_typed` (both widths, and with the stack and heap past 4 GB), `gui_im_test_without_an_input_method`, `gui_im_test_windows_say_what_they_take`, `we_calls_answer_alike_at_three_places`; the sample `im_test`.
+
+## Addendum 2026-12-24: an engine is a DLL (before round sixty)
+
+**Decision (the user's):** an input method engine is a `.DLL`, not a `.EXE`: a WE DLL that exports `WrpImeEngine`, `APIRET WrpImeEngine(VOID)`.
+
+**What stays:** a program never loads an engine. Warpine loads it into a process of its own, which runs nothing else and has the engine's sandbox. The reasons under *Alternatives not taken* hold for a DLL as for any code: inside a program it would see that program's memory, reach what the program may reach, and take the program with it when it crashes.
+
+**How it runs:**
+
+- The process loads the DLL as it would for a program that imports it: its modules, its pages, `_DLL_InitTerm`. Then it calls `WrpImeEngine` on thread 1, with a stack of 1 MB, as a DLL's file asks for none. The process ends with its result.
+- `WrpImeEngine` serves the requests on the standard streams until they end, as before. The messages, the budget and the rules for an answer are unchanged.
+- The process's own file, as the engine asks for it, is the DLL: a table or a dictionary lies beside it.
+
+**One way only.** A program is refused as an engine, in a package (`wap build`) and by path. No release has had engines as programs, so nothing is left behind.
+
+**In the SDK:** in Rust `warpine_os2::ime_engine!` exports the engine, and `apps/common/rust_engine.mk` links it; in C it is a function of that name around `WrpImeServe`, linked with `--dll --export WrpImeEngine`.
+
+**What it changes for a writer of engines:** the file says what it is, and starting it by hand does nothing, where a program would have waited on its input. The interface can grow by further exports, which an older engine simply lacks.
+
+**Twelve factors:** the engine's process stays one that shares nothing ([processes](https://12factor.net/processes)).
+
+**Warpine's own (unverified):** the export and its name.
+
+Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL without the export and a 32-bit program are refused), `contents_are_checked`, `input::engine::`, and every test that types through an engine.

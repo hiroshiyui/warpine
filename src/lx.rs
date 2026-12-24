@@ -38,6 +38,9 @@ const RESOURCE_ENTRY_SIZE: u64 = 14;
 /// The last ordinal an LX entry table may give (ordinals are 16-bit).
 const MAX_LX_ORDINAL: u32 = 0xFFFF;
 
+/// The module flag of a library, a DLL.
+pub const MODULE_LIBRARY: u32 = 0x0000_8000;
+
 #[derive(Debug)]
 pub struct LxFile {
     pub header: LxHeader,

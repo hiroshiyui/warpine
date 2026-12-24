@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * we_test_engine.c - an input method engine for the tests (ADR-0215): a WE
- * program on the C interface <wrpime.h>, converting a few fixed words. It is
+ * DLL on the C interface <wrpime.h>, converting a few fixed words. It is
  * no input method to use.
  *
  * Letters are composed; Space converts them and then chooses the next
@@ -12,10 +12,10 @@
  *   F6  crashes
  *   F7  tries what would take the typed text further (tries_to_tell) and
  *       commits what each try answered
- *   F8  tries to start itself again and commits what that answered
+ *   F8  tries to start a program, CMD.EXE, and commits what that answered
  *   F9  hangs, F10 ends, F11 answers nonsense, F12 answers in two parts
  *
- * `we_test_engine /CHECK` tries the interface itself, without Warpine: what
+ * As a program, `we_test_engine.exe` tries the interface itself, without Warpine: what
  * WrpImeCheck refuses and what WrpImeServeOver sends, in ok / FAIL lines.
  */
 #define INCL_DOS
@@ -42,7 +42,6 @@ static const struct word *found[MAX_WORDS];
 static int words, chosen, asked;
 /* How the next answer goes out, for F11 and F12. */
 static enum { WHOLE, NONSENSE, IN_TWO } how;
-static const char *itself;
 
 static unsigned chars(const char *s)
 {
@@ -162,7 +161,7 @@ static VOID key(PVOID pv, const WRPIMEKEY *k, PWRPIMEANSWER a)
     } else if (vk == VK_F8) {
         RESULTCODES codes;
         char failed[CCHMAXPATH];
-        sprintf(said, "%lu", (unsigned long)DosExecPgm(failed, sizeof failed, EXEC_BACKGROUND, NULL, NULL, &codes, itself));
+        sprintf(said, "%lu", (unsigned long)DosExecPgm(failed, sizeof failed, EXEC_BACKGROUND, NULL, NULL, &codes, "CMD.EXE"));
     } else if (vk == VK_F9) {
         for (;;) DosSleep(1000);
     } else if (vk == VK_F10) {
@@ -283,7 +282,7 @@ static APIRET serve(const WRPIMEENGINE *engine, ULONG by)
     return WrpImeServeOver(engine, NULL, give, take);
 }
 
-static int check(void)
+int check(void)
 {
     static const char *const LIST[] = { "日本", "二本" };
     static const WRPIMEENGINE CARELESS = { focus, key, too_much };
@@ -357,9 +356,6 @@ static int check(void)
     return failures != 0;
 }
 
-int main(int argc, char **argv)
-{
-    itself = argc ? argv[0] : "";
-    if (argc > 1 && !strcmp(argv[1], "/CHECK")) return check();
-    return (int)WrpImeServeOver(&ENGINE, NULL, hear, say);
-}
+APIRET WrpImeEngine(VOID) { return WrpImeServeOver(&ENGINE, NULL, hear, say); }
+
+int main(void) { return check(); }

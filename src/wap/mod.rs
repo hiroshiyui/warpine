@@ -43,9 +43,9 @@ pub fn check_contents(m: &manifest::Manifest, names: &[String],
     match find(&program) {
         None => problems.push(format!("the program {program} is not in the package")),
         Some(name) => match read(&name) {
-            // An input method engine (ADR-0215) is a WE program without
+            // An input method engine (ADR-0215) is a WE DLL without
             // windows: Warpine draws for it.
-            Ok(data) if m.engine.is_some() && !imports::is_we(&data) => problems.push(format!("the engine {name} is not a WE executable")),
+            Ok(data) if m.engine.is_some() && !imports::is_we_library(&data) => problems.push(format!("the engine {name} is not a WE DLL")),
             Ok(data) if m.engine.is_some() && imports::imported_modules(&data).is_some_and(|all| all.iter().any(|i| WINDOW_MODULES.contains(&i.as_str()))) =>
                 problems.push(format!("the engine {name} uses windows ({}), which it cannot have", WINDOW_MODULES.join(", "))),
             Ok(data) if imports::is_executable(&data) => {}

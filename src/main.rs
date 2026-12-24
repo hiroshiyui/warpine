@@ -388,11 +388,11 @@ fn main() {
         std::process::exit(input::launcher::Launcher { exe, session, engine: engine.into(), engine_output }.run(link));
     }
 
-    // `warpine --try-engine ENGINE.EXE`: an input method engine tried from
+    // `warpine --try-engine ENGINE.DLL`: an input method engine tried from
     // a script on standard input.
     if args[1] == input::try_engine::TRY_SWITCH {
         let (Some(engine), None) = (args.get(2), args.get(3)) else {
-            eprintln!("usage: warpine {} ENGINE.EXE < steps", input::try_engine::TRY_SWITCH);
+            eprintln!("usage: warpine {} ENGINE.DLL < steps", input::try_engine::TRY_SWITCH);
             std::process::exit(2);
         };
         let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
@@ -1934,21 +1934,26 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     }
     // A WE program that imports PM is a PM program too (ADR-0188).
     let is_pm = loader.is_pm_app(&lx_file);
-    if input::engine::running() && let Some(why) = input::engine::refusal(we, is_pm) {
+    let engine = input::engine::running();
+    if engine && let Some(why) = input::engine::refusal(we, lx_file.header.module_flags & lx::MODULE_LIBRARY != 0, is_pm) {
         eprintln!("warpine: {module}: {why}");
         shared.leave_thread_session();
         std::process::exit(1);
     }
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
-    // A stack object past the program area, placed in the allocator
-    // (ADR-0094 addendum).
-    let placed_stack = loader.place_large_stack(&mut lx_file).unwrap_or_else(|e| {
+    let loaded = if engine {
+        // An input method engine is a DLL (ADR-0215 addendum 2026-12-24): it
+        // is loaded as one, and what it exports is what this process runs.
+        loader.load_library_program(&mut lx_file, &module, input::engine::EXPORT)
+    } else {
+        // A stack object past the program area, placed in the allocator
+        // (ADR-0094 addendum).
+        loader.place_large_stack(&mut lx_file).and_then(|stack| loader.load_placed(&lx_file, &module, stack).map_err(|e| e.to_string()))
+    };
+    if let Err(e) = loaded {
         eprintln!("Failed to load executable: {e}");
-        std::process::exit(1);
-    });
-    if let Err(e) = loader.load_placed(&lx_file, &module, placed_stack) {
-        eprintln!("Failed to load executable: {}", e);
+        shared.leave_thread_session();
         std::process::exit(1);
     }
 

@@ -519,7 +519,7 @@ impl super::Loader {
         }
 
         // Verify it is a library
-        if lx_file.header.module_flags & 0x8000 == 0 {
+        if lx_file.header.module_flags & crate::lx::MODULE_LIBRARY == 0 {
             warn!("DLL load: '{}' does not have LIBRARY flag set", dll_name_upper);
         }
 

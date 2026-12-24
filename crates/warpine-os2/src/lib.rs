@@ -15,13 +15,16 @@ pub mod text;
 
 // ── Input method engines ─────────────────────────────────────────────────────
 
-/// An input method engine (ADR-0215): a WE program Warpine's input service
+/// An input method engine (ADR-0215): a WE DLL Warpine's input service
 /// asks about each key typed into a text field. It says what is composed,
 /// which candidates there are and what is committed; Warpine draws all of it.
 ///
-/// Implement [`Engine`](ime::Engine) and hand it to [`run`](ime::run). Try it
-/// with `warpine --try-engine ENGINE.EXE`; `apps/codeinput` is a whole one.
+/// Implement [`Engine`](ime::Engine) and hand it to [`ime_engine!`](crate::ime_engine),
+/// which exports it. `apps/common/rust_engine.mk` builds the DLL, and
+/// `warpine --try-engine ENGINE.DLL` tries it; `apps/codeinput` is a whole one.
 pub mod ime {
+    use alloc::{format, string::String};
+
     use super::{file, sys};
     pub use super::ime_wire::*;
 
@@ -31,8 +34,29 @@ pub mod ime {
         serve(engine, file::read_stdin, file::write_stdout)
     }
 
+    /// What [`ime_engine!`](crate::ime_engine) exports: make the engine, run
+    /// it, and say on the error output why it ended before its time (never
+    /// what was typed). 0, or 1 for an engine that could not go on.
+    pub fn export<E: Engine>(name: &str, make: impl FnOnce() -> Result<E, String>) -> u32 {
+        let Err(why) = make().and_then(|mut engine| run(&mut engine).map_err(|stop| format!("{stop:?}"))) else { return 0 };
+        let _ = file::write_stderr(format!("{name}: {why}\n").as_bytes());
+        1
+    }
+
     const _: () = assert!(super::ime_wire::SHIFT as u32 == sys::KC_SHIFT && super::ime_wire::CTRL as u32 == sys::KC_CTRL
         && super::ime_wire::ALT as u32 == sys::KC_ALT && super::ime_wire::KEYUP as u32 == sys::KC_KEYUP);
+}
+
+/// Export this DLL's input method engine, as `WrpImeEngine`: its name, for
+/// what it says on its error output, and what makes it, a
+/// `Result<impl ime::Engine, String>`.
+#[macro_export]
+macro_rules! ime_engine {
+    ($name:literal, $engine:expr) => {
+        #[allow(non_snake_case)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn WrpImeEngine() -> u32 { $crate::ime::export($name, || $engine) }
+    };
 }
 
 // ── File / I/O ───────────────────────────────────────────────────────────────

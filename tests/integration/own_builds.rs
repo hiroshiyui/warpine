@@ -882,16 +882,16 @@ fn test_engine(dir: &Path) -> Option<PathBuf> {
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/we_test_engine", "CC=gcc"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Some(dir.join("we_test_engine.exe"))
+    Some(dir.join("we_test_engine.dll"))
 }
 
 /// `engine` in a package of its own, `org.example.engine`, in `dir`.
 fn engine_package(dir: &Path, engine: &Path) -> PathBuf {
     let tree = dir.join("pkg");
     std::fs::create_dir(&tree).unwrap();
-    std::fs::copy(engine, tree.join("ENGINE.EXE")).unwrap();
+    std::fs::copy(engine, tree.join("ENGINE.DLL")).unwrap();
     std::fs::write(tree.join("WAP.TOML"), "[package]\nformat = \"5\"\nid = \"org.example.engine\"\nname = \"E\"\nversion = \"1\"\n\
-        program = \"ENGINE.EXE\"\n[input-engine]\nlanguages = [\"ja\"]\n").unwrap();
+        program = \"ENGINE.DLL\"\n[input-engine]\nlanguages = [\"ja\"]\n").unwrap();
     let package = dir.join("engine.wap");
     let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&tree).arg("-o").arg(&package).output().expect("run wap");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -916,7 +916,7 @@ fn an_input_method_engine_is_asked_through_the_service() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(engine) = test_engine(dir.path()) else { return };
     // The C interface by itself.
-    let checked = Command::new("timeout").arg("30").arg(warpine()).arg(&engine).arg("/CHECK").envs(PINNED_ENV.iter().copied())
+    let checked = Command::new("timeout").arg("30").arg(warpine()).arg(engine.with_extension("exe")).envs(PINNED_ENV.iter().copied())
         .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
     let said = String::from_utf8_lossy(&checked.stdout);
     assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 18, "{said}");
@@ -990,8 +990,8 @@ fn an_input_method_engine_is_asked_through_the_service() {
 /// SDK; `None` where it cannot be.
 fn lookup_engine(dir: &Path) -> Option<PathBuf> {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the code lookup engine") { return None; }
-    install_rust_tool("codeinput", "we", dir, dir);
-    Some(dir.join("codeinput_we.exe"))
+    install_rust_tool("codeinput", "all", dir, dir);
+    Some(dir.join("codeinput.dll"))
 }
 
 /// `warpine --try-engine ENGINE` given `steps` in `dir`: what it printed.
@@ -1000,6 +1000,20 @@ fn tried(dir: &Path, engine: &Path, steps: &str) -> String {
     child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// What `engine` says on its error output up to `last`, given `steps` in
+/// `dir`; then it is ended, as the trial would wait a minute for another.
+fn heard(dir: &Path, engine: &Path, var: Option<(&str, &str)>, steps: &str, last: &str) -> String {
+    let mut child = trial(dir, engine).envs(var).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("run warpine");
+    let _ = child.stdin.as_mut().unwrap().write_all(steps.as_bytes());
+    let (mut from, mut said) = (std::io::BufReader::new(child.stderr.take().unwrap()), String::new());
+    while !said.contains(last) && from.read_line(&mut said).is_ok_and(|n| n != 0) {}
+    // SAFETY: kill(2) on a child of this test, not yet waited for.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
+    let _ = child.wait();
+    assert!(said.contains(last), "no {last:?} in:\n{said}");
+    said
 }
 
 /// The test engine's F7 answer `told` of a package on `drive`: it reached
@@ -1059,30 +1073,26 @@ fn an_input_method_engines_package_can_tell_nobody() {
     let said = String::from_utf8(asked.wait_with_output().unwrap().stdout).unwrap();
     assert_kept_in(said.lines().find(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{said}")), &drive);
 
-    // What `engine` says on its error output up to `last`, given `steps`;
-    // then it is ended, as the trial would wait a minute for another.
-    let heard = |engine: &Path, var: Option<(&str, &str)>, steps: &str, last: &str| {
-        let mut child = trial(dir.path(), engine).envs(var).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("run warpine");
-        let _ = child.stdin.as_mut().unwrap().write_all(steps.as_bytes());
-        let (mut from, mut said) = (std::io::BufReader::new(child.stderr.take().unwrap()), String::new());
-        while !said.contains(last) && from.read_line(&mut said).is_ok_and(|n| n != 0) {}
-        // SAFETY: kill(2) on a child of this test, not yet waited for.
-        unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
-        let _ = child.wait();
-        assert!(said.contains(last), "no {last:?} in:\n{said}");
-        said
-    };
     // Without its sandbox it does not run at all.
     for var in [("WARPINE_NAMESPACES", "off"), ("WARPINE_SANDBOX", "off"), ("WARPINE_NAMESPACES_FAIL", "1")] {
-        heard(&package, Some(var), "engine\n", "does not run without");
+        heard(dir.path(), &package, Some(var), "engine\n", "does not run without");
     }
     // Its crash report holds nothing it worked on; the plain program's does.
-    let report = heard(&package, None, "engine\nfocus text\nkey f6\n", "left out");
+    let report = heard(dir.path(), &package, None, "engine\nfocus text\nkey f6\n", "left out");
     assert!(report.contains("Crash Dump") && !report.contains("Registers") && !report.contains("EIP"), "{report}");
-    heard(&engine, None, "engine\nfocus text\nkey f6\n", "Registers");
-    // Nor is any other program one: a 32-bit one here.
+    heard(dir.path(), &engine, None, "engine\nfocus text\nkey f6\n", "Registers");
+    // Nor is any other file one: a program, though of the same source, a
+    // DLL that exports no engine, a 32-bit program.
+    const NO_ENGINE: &str = "an input method engine is a WE DLL";
+    heard(dir.path(), &engine.with_extension("exe"), None, "engine\n", NO_ENGINE);
+    let sdk = |file: &str| dir.path().join("sdk/we").join(file);
+    let bare = dir.path().join("bare.dll");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).args(["--we", "--dll", "--export", "check"]).arg(sdk("dll0.o"))
+        .arg(dir.path().join("we_test_engine.o")).arg(sdk("libos2c.a")).arg("-o").arg(&bare).output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    heard(dir.path(), &bare, None, "engine\n", "the DLL exports no WrpImeEngine");
     if sample_exists("samples/hello/hello.exe") {
-        heard(Path::new(&sample_path("samples/hello/hello.exe")), None, "engine\n", "an input method engine is a WE program");
+        heard(dir.path(), Path::new(&sample_path("samples/hello/hello.exe")), None, "engine\n", NO_ENGINE);
     }
 
     let alone = Command::new("timeout").arg("30").arg(warpine()).arg(&package).envs(PINNED_ENV.iter().copied())
@@ -1247,7 +1257,7 @@ fn the_table_engine_types_by_the_table_of_its_package() {
     assert!(text.contains("mode M, keys 12"), "{text}");
     // What cannot be packed is refused with a reason.
     std::fs::write(dir.path().join("big5.cin"), b"%chardef begin\na \xA4\x40\n%chardef end\n").unwrap();
-    for (table, name, why) in [("big5.cin", "Mine", "not in UTF-8"), ("my.cin", "R&D", "without quotes"), ("my.cin", "It's", "without quotes"), ("tableinput_we.exe", "Mine", "")] {
+    for (table, name, why) in [("big5.cin", "Mine", "not in UTF-8"), ("my.cin", "R&D", "without quotes"), ("my.cin", "It's", "without quotes"), ("tableinput.dll", "Mine", "")] {
         let out = Command::new("make").args(["-C", concat!(env!("CARGO_MANIFEST_DIR"), "/apps/tableinput"), "own-package", "ID=org.example.mine"])
             .arg(format!("NAME={name}")).arg(format!("TABLE={}", dir.path().join(table).display())).arg(format!("BUILD={}", dir.path().display())).output().expect("make");
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains(why), "{table} {name}: {out:?}");
@@ -1255,12 +1265,9 @@ fn the_table_engine_types_by_the_table_of_its_package() {
     // One without a code is no engine, and says why.
     let plain = dir.path().join("warpine/drive_c/PLAIN");
     std::fs::create_dir_all(&plain).unwrap();
-    std::fs::copy(dir.path().join("tableinput_we.exe"), plain.join("TABLEIN.EXE")).unwrap();
+    std::fs::copy(dir.path().join("tableinput.dll"), plain.join("TABLEIN.DLL")).unwrap();
     std::fs::write(plain.join("TABLE.CIN"), "%gen_inp\n").unwrap();
-    let out = Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("TABLEIN.EXE")).envs(PINNED_ENV.iter().copied())
-        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path()).env("RUST_LOG", "error")
-        .stdin(Stdio::null()).output().expect("run warpine");
-    assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("TABLE.CIN: Empty"), "{out:?}");
+    heard(dir.path(), &plain.join("TABLEIN.DLL"), None, "engine\n", "TABLE.CIN: Empty");
 }
 
 /// The input service killed while it serves (ADR-0215): the launcher starts
@@ -6620,7 +6627,7 @@ fn told<'a>(out: &'a str, what: &str) -> &'a str {
 fn gui_im_test_takes_part_in_what_is_typed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(programs) = im_test(dir.path()) else { return };
-    let engine = dir.path().join("we_test_engine.exe");
+    let engine = dir.path().join("we_test_engine.dll");
     let script = "1500 click 240 208\n1900 text nihon\n2300 key space\n2900 dump DUMPS/placed.ppm\n3000 key enter\n\
         3400 click 240 328\n3800 text ka\n4100 key space\n4500 key enter\n4800 text ki\n5100 key space\n5600 dump DUMPS/own.ppm\n5700 text 3\n\
         6000 text kyou\n6400 key space\n6900 text x\n7300 text z\n7700 key f2\n7900 text ka\n8200 key f2\n8400 text ka\n\
@@ -6671,7 +6678,7 @@ fn gui_im_test_without_an_input_method() {
 fn gui_im_test_windows_say_what_they_take() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(programs) = im_test(dir.path()) else { return };
-    let engine = dir.path().join("we_test_engine.exe");
+    let engine = dir.path().join("we_test_engine.dll");
     let script = "1500 click 240 208\n1900 text ka\n2200 click 240 328\n2600 text ka\n2900 key space\n3400 dump DUMPS/type.ppm\n3500 key enter\n\
         3800 click 240 448\n4100 text ka\n4400 key ctrl+space\n4700 text ka\n5000 key space\n5300 key enter\n5700 key alt+f4\n30000 quit\n";
     for program in &programs {
