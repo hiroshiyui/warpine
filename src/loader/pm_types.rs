@@ -2317,6 +2317,9 @@ impl WindowManager {
         use crate::desktop::proto::{InputType, TextKind};
         match self.windows.get(&self.focus_hwnd) {
             Some(w) if super::pm_controls::unreadable(w) || w.input_type == Some(Some(InputType::Password)) => TextKind::Password,
+            // One the program wants no input method for: the host's composes
+            // nothing in a password field, and its characters still come.
+            Some(w) if w.input_type == Some(None) || self.im_takes_text() == Some(false) => TextKind::Password,
             _ => TextKind::Text,
         }
     }

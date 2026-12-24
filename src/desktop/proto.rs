@@ -623,8 +623,8 @@ pub enum InputWant {
     Complete,
     /// It is given up.
     Cancel,
-    /// This candidate is chosen.
-    Choose(u16),
+    /// This one of the candidates `number` is chosen.
+    Choose { number: u32, index: u16 },
     /// List the candidates `number` ([`Candidates`]) at `near`, or else at the
     /// text cursor; or do not.
     List { number: u32, show: bool, near: Option<Area> },
@@ -1373,7 +1373,7 @@ impl ClientMsg {
                     InputWant::Look => w.u8(tag::WANT_LOOK),
                     InputWant::Complete => w.u8(tag::WANT_COMPLETE),
                     InputWant::Cancel => w.u8(tag::WANT_CANCEL),
-                    InputWant::Choose(which) => { w.u8(tag::WANT_CHOOSE); w.u16(*which); }
+                    InputWant::Choose { number, index } => { w.u8(tag::WANT_CHOOSE); w.u32(*number); w.u16(*index); }
                     InputWant::List { number, show, near } => {
                         w.u8(tag::WANT_LIST); w.u32(*number); w.bool(*show); w.bool(near.is_some());
                         if let Some(a) = near { w.area(a); }
@@ -1464,7 +1464,7 @@ impl ClientMsg {
                 tag::WANT_LOOK => InputWant::Look,
                 tag::WANT_COMPLETE => InputWant::Complete,
                 tag::WANT_CANCEL => InputWant::Cancel,
-                tag::WANT_CHOOSE => InputWant::Choose(r.u16()?),
+                tag::WANT_CHOOSE => InputWant::Choose { number: r.u32()?, index: r.u16()? },
                 tag::WANT_LIST => InputWant::List { number: r.u32()?, show: r.bool()?, near: if r.bool()? { Some(r.area()?) } else { None } },
                 _ => return Err(DecodeError::BadValue),
             }),
@@ -1652,7 +1652,7 @@ mod tests {
             ClientMsg::InputMethod(InputWant::Look),
             ClientMsg::InputMethod(InputWant::Complete),
             ClientMsg::InputMethod(InputWant::Cancel),
-            ClientMsg::InputMethod(InputWant::Choose(3)),
+            ClientMsg::InputMethod(InputWant::Choose { number: 7, index: 3 }),
             ClientMsg::InputMethod(InputWant::List { number: 7, show: true, near: Some(Area::new(1, 2, 3, 4)) }),
             ClientMsg::InputMethod(InputWant::List { number: 7, show: false, near: None }),
             ClientMsg::FlushDone { token: 9 },

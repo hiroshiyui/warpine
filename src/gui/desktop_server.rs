@@ -1103,8 +1103,12 @@ impl Server {
         let (engine, on, mode) = self.typing.state();
         // One that is starting counts: a program asks once, when it starts.
         let engine = engine || self.engine_due.is_some_and(|at| Instant::now() < at);
-        for c in self.clients.values_mut() {
+        let active = self.model.active().map(|(slot, _)| slot);
+        for (slot, c) in &mut self.clients {
             let Some(told) = &mut c.input_mode else { continue };
+            // The mode's name follows what is typed, which is no other
+            // program's to watch.
+            let mode = if active == Some(*slot) { mode } else { "" };
             if told.as_ref().is_some_and(|(e, o, m)| (*e, *o, m.as_str()) == (engine, on, mode)) { continue; }
             *told = Some((engine, on, mode.to_string()));
             c.send(&ServerMsg::InputMode { engine, on, mode: mode.to_string() });

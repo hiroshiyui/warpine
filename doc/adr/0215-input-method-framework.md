@@ -263,6 +263,10 @@ Tests: `input::sdk_tests::`, `input::engine::`, `format_5_declares_an_input_meth
 - **The desktop decides, a program asks.** Choosing a candidate or ending a composition goes to the desktop server, which does it for the program that shows the composition and no other, and in its turn among the keys.
 - **One input method is listed,** whichever engine is behind it. Which engine that is, is the user's business (stage 5).
 - **What no engine offers is refused** (`ERROR_NOT_SUPPORTED`) rather than answered with success: registered words, dialogs, private calls, conversion of a program's own strings.
+- **A place a program gives is held to a window's bounds.** The desktop server ends the link of a program that sends coordinates past them (the review of this round, as the next three).
+- **A place or a switch speaks for the program's own windows,** not for the buttons and entry fields that share its frame's instance: letters there select or are typed at the field's own cursor.
+- **What a program asks to have typed stays its window's,** though the focus moves before the desktop answers, and a candidate it chooses is one of the list it saw.
+- **The mode's name goes to the active program alone,** as an engine may change it with what is typed.
 - **`WrpSetWindowInputType` stands beside these calls,** as decision 5 has it: it needs no instance and does not make a program take part. A field shown as a password stays one, whatever is said of it.
 - **Twelve factors:** the calls are bound to the input service through the desktop alone, whichever engine the setting names, so a program needs no change when that changes ([backing services](https://12factor.net/backing-services)). A desktop server may end at any moment ([disposability](https://12factor.net/disposability)): a program that takes part says so again to the next one. The factors on processes without state do not fit a window's instance, which lives as long as the program.
 

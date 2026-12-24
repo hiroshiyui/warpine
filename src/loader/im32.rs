@@ -82,8 +82,8 @@ const IMR_CANDIDATE_SHOW: u32 = 0x1;
 const IMR_CANDIDATE_HIDE: u32 = 0x2;
 const IMR_CANDIDATE_CHANGE: u32 = 0x4;
 const IMR_CANDIDATE_SELECT: u32 = 0x10;
-const IMR_INFOMSG_ERRLEVEL: u32 = 0x1;
-const IMR_INFOMSG_ERRINDEX: u32 = 0x2;
+pub(super) const IMR_INFOMSG_ERRLEVEL: u32 = 0x1;
+pub(super) const IMR_INFOMSG_ERRINDEX: u32 = 0x2;
 const IMR_INFOMSG_ERRSTR: u32 = 0x4;
 const IMR_INFOMSG_ERRTITLE: u32 = 0x8;
 const IMR_INFOMSG_PRIVATE: u32 = 0x10;
@@ -237,8 +237,12 @@ pub struct Im32 {
     im_windows: HashMap<u32, u32>,
     /// The window composed in, and its instance.
     focus: (u32, Option<u32>),
-    /// A result its window has not been given as `WM_CHAR`, nor taken.
-    undelivered: Option<(u32, String)>,
+    /// Each window's last result, until default processing types it: one
+    /// that stays is the program's own to take.
+    undelivered: HashMap<u32, String>,
+    /// The window whose composition the program asked to have completed: the
+    /// text that comes is its, wherever the focus is by then.
+    completing: Option<u32>,
     wants: VecDeque<Want>,
 }
 
@@ -266,20 +270,28 @@ impl Im32 {
         Some(self.last)
     }
 
+    /// Instance `id` is gone; a window that was given it has its default one
+    /// again.
+    fn remove_instance(&mut self, id: u32) {
+        self.instances.remove(&id);
+        self.windows.retain(|_, i| *i != Some(id));
+    }
+
     /// The windows `gone` are destroyed.
     pub fn forget_windows(&mut self, gone: &[u32]) {
         for w in gone {
             self.windows.remove(w);
-            if let Some(i) = self.frames.remove(w) { self.instances.remove(&i); }
+            if let Some(i) = self.frames.remove(w) { self.remove_instance(i); }
+            self.undelivered.remove(w);
         }
         self.im_windows.retain(|_, w| !gone.contains(w));
         if gone.contains(&self.focus.0) { self.focus = (0, None); }
-        self.undelivered.take_if(|(w, _)| gone.contains(w));
+        self.completing.take_if(|w| gone.contains(w));
     }
 
     /// Queue `hmq` ends.
     pub fn drop_queue(&mut self, hmq: u32) {
-        if let Some(i) = self.queues.remove(&hmq) { self.instances.remove(&i); }
+        if let Some(i) = self.queues.remove(&hmq) { self.remove_instance(i); }
         self.per_queue.remove(&hmq);
         self.im_windows.remove(&hmq);
     }
@@ -329,6 +341,14 @@ impl WindowManager {
         self.im_instance_at(h).map(|i| i.map(|(_, i)| i))
     }
 
+    /// Whether what an instance says of its place or its switch is about
+    /// `hwnd`: a window of the program's own class, or one given its
+    /// instance. A built-in control that only shares its frame's knows
+    /// itself whether and where it takes text.
+    fn im_own(&self, hwnd: u32) -> bool {
+        self.im32.windows.contains_key(&hwnd) || self.get_window(hwnd).is_some_and(|w| !Self::is_builtin_class(&w.class_name))
+    }
+
     /// Whether an input method may type into the focus window, as far as
     /// the program says (`None`: it says nothing): not without an
     /// instance or with one that is disabled; into one that shows no text
@@ -340,7 +360,7 @@ impl WindowManager {
         let Some(i) = self.im_instance_at(h) else { return Some(false) };
         let i = i.map(|(_, i)| i);
         if i.is_some_and(|i| i.input_mode & IMI_IM_IME_DISABLE != 0) { return Some(false); }
-        (self.im32.windows.contains_key(&h) || i.is_some_and(|i| i.on == Some(true) || i.conversion_pos.is_some())).then_some(true)
+        (self.im32.windows.contains_key(&h) || self.im_own(h) && i.is_some_and(|i| i.on == Some(true) || i.conversion_pos.is_some())).then_some(true)
     }
 
     /// Whether the program switched the input method for the focus window.
@@ -348,6 +368,31 @@ impl WindowManager {
 
     /// Whether the focus window's instance has a conversion.
     pub fn im_composing(&self) -> bool { self.im_focused().flatten().is_some_and(|i| i.conversion.is_some()) }
+
+    /// The program wants what is composed typed.
+    fn im_complete(&mut self) {
+        // One text, or a composition given up, is still to come for it.
+        if self.im_ends_with_text() { self.im32.completing = Some(self.im32.focus.0); }
+        self.im32.want(Want::Plain(InputWant::Complete));
+    }
+
+    /// Whether the text that comes next was asked for by the program.
+    pub fn im_awaits_text(&self) -> bool { self.im32.completing.is_some() }
+
+    /// The composition changed, or ended without a text: it waits its turn.
+    pub fn im_composed(&mut self, what: Composed) {
+        if what.text.is_empty() { self.im32.completing = None; }
+        self.post_input(InputEvent::Compose { hwnd: 0, what: Box::new(what) });
+    }
+
+    /// `text` is the result of the composition, and waits its turn.
+    pub fn im_result(&mut self, text: String) {
+        let hwnd = self.im32.completing.take().unwrap_or(0);
+        self.post_input(InputEvent::Result { hwnd, text });
+    }
+
+    /// Another desktop server is there, which composes nothing yet.
+    pub fn im_new_server(&mut self) { self.im32.completing = None; }
 
     /// Whether text that comes now is the result of a composition, as far
     /// as the input before it goes, and not a character typed.
@@ -378,8 +423,8 @@ impl WindowManager {
         let i = self.im_focused()?;
         let h = self.im_target();
         let (w, (x0, y0)) = (self.get_window(h)?, self.window_origin(h)?);
-        let near = |x: i32, y: i32, cx: i32, cy: i32| (x0.saturating_add(x), y0.saturating_add(y), cx.max(1), cy.max(1));
-        match i.and_then(|i| i.conversion_pos) {
+        let near = |x: i32, y: i32, cx: i32, cy: i32| bounded((x0.saturating_add(x), y0.saturating_add(y), cx.max(1), cy.max(1)));
+        match i.and_then(|i| i.conversion_pos).filter(|_| self.im_own(h)) {
             Some([style, x, y, x1, y1, x2, y2]) if style & (CPS_FORCE | CPS_POINT | CPS_RECT) != 0 => {
                 let (x, y, x1, y1, x2, y2) = (x as i32, y as i32, x1 as i32, y1 as i32, x2 as i32, y2 as i32);
                 Some(if style & (CPS_FORCE | CPS_POINT) != 0 { near(x, y, w.cx.saturating_sub(x), line) }
@@ -450,8 +495,6 @@ impl WindowManager {
     /// A composition (`Ok`) or a result (`Err`) at the head of the input
     /// queue, for window `hwnd`.
     pub(super) fn im_input(&mut self, hwnd: u32, what: Result<Composed, String>) {
-        // The program took the last one itself.
-        self.im32.undelivered = None;
         let id = self.im_instance_of(hwnd);
         match (what, id) {
             // The focus moved meanwhile.
@@ -463,7 +506,7 @@ impl WindowManager {
                 let Some(i) = self.im32.instances.get_mut(&id) else { return };
                 let had = i.conversion.take();
                 i.result.clone_from(&text);
-                self.im32.undelivered = Some((hwnd, text));
+                self.im32.undelivered.insert(hwnd, text);
                 let mut changed = IMR_RESULT_RESULTSTRING | IMR_RESULT_RESULTATTR | IMR_RESULT_RESULTCLAUSE;
                 if had.is_some() { changed |= IMR_CONV_CONVERSIONSTRING | IMR_CONV_CONVERSIONATTR | IMR_CONV_CONVERSIONCLAUSE | IMR_CONV_CURSORPOS; }
                 self.im_tell(hwnd, WM_IMEREQUEST, IMR_CONVRESULT, changed);
@@ -499,7 +542,7 @@ impl WindowManager {
         if msg != WM_IMEREQUEST { return false; }
         match mp1 {
             IMR_CONVRESULT => {
-                if mp2 & IMR_RESULT_RESULTSTRING != 0 && let Some((_, text)) = self.im32.undelivered.take_if(|(w, _)| *w == hwnd) {
+                if mp2 & IMR_RESULT_RESULTSTRING != 0 && let Some(text) = self.im32.undelivered.remove(&hwnd) {
                     self.im_type(hwnd, &text);
                 }
                 if let Some(id) = self.im_instance_of(hwnd) && let Some(c) = self.im32.instances.get_mut(&id).and_then(|i| i.conversion.as_mut()) {
@@ -562,16 +605,23 @@ impl WindowManager {
     fn im_focus_of(&self, id: u32) -> Option<u32> { (self.im32.focus.1 == Some(id)).then_some(self.im32.focus.0) }
 }
 
+/// A place a program gave, within what windows have: the desktop server
+/// takes no others, and sums of them must not overflow.
+fn bounded((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let at = |v: i32| v.clamp(-MAX_WINDOW_COORD, MAX_WINDOW_COORD);
+    (at(x), at(y), at(w), at(h))
+}
+
 /// Where the candidates go for a `CANDIDATEPOS` of a window at `origin`: a
 /// rectangle from the desktop's bottom they are listed beside.
 fn candidate_place(p: [u32; CANDIDATEPOS_WORDS], origin: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
     let at = |x: u32, y: u32| (origin.0.saturating_add(x as i32), origin.1.saturating_add(y as i32));
     match p[1] {
         // The list's upper left corner.
-        CPS_CANDIDATEPOS => { let (x, y) = at(p[2], p[3]); Some((x, y, 1, 0)) }
+        CPS_CANDIDATEPOS => { let (x, y) = at(p[2], p[3]); Some(bounded((x, y, 1, 0))) }
         CPS_EXCLUDE => {
             let ((x1, y1), (x2, y2)) = (at(p[4], p[5]), at(p[6], p[7]));
-            Some((x1, y1, x2.saturating_sub(x1).max(1), y2.saturating_sub(y1).max(0)))
+            Some(bounded((x1, y1, x2.saturating_sub(x1).max(1), y2.saturating_sub(y1).max(0))))
         }
         _ => None,
     }
@@ -773,8 +823,9 @@ impl super::Loader {
                 self.im_with(a[0], |i| result_part(&i.result, a[1], cp)).and_then(|d| self.im_give(p(2), p(3), &d.ok_or(ERROR_INVALID_PARAMETER)?))
             }
             123 => self.im_with(a[0], |_| ()).and_then(|()| match a[1] {
-                // Warpine's engines have no messages: level IM_ERRLEVEL_NONE.
-                IMR_INFOMSG_ERRLEVEL | IMR_INFOMSG_ERRINDEX => self.im_give(p(2), p(3), &[0; 4]),
+                // Warpine's engines have no messages: level IM_ERRLEVEL_NONE,
+                // which comes in the length's place.
+                IMR_INFOMSG_ERRLEVEL | IMR_INFOMSG_ERRINDEX => self.im_put(p(3), &[0; 4]),
                 IMR_INFOMSG_ERRSTR | IMR_INFOMSG_ERRTITLE => self.im_give(p(2), p(3), &[0]),
                 IMR_INFOMSG_PRIVATE => self.im_give(p(2), p(3), &[]),
                 _ => Err(ERROR_INVALID_PARAMETER),
@@ -801,7 +852,7 @@ impl super::Loader {
             131 => self.im_request(a[0], a[1], a[2], a[3]),
             132 => self.im_is_message(a[0], a[1], a[2], a[3], p(4)),
             135 => self.im_list_imes(p(1), p(2)),
-            136 => self.im_mode(a[0]).and_then(|[input, _]| self.im_put(p(1), &(if input & IMI_IM_IME_ON != 0 { WARPINE_IME } else { 0 }).to_le_bytes())),
+            136 => self.im_mode(a[0]).and_then(|[input, _]| self.im_put(p(1), &(if input & IMI_IM_IME_ON != 0 && self.im_engine() { WARPINE_IME } else { 0 }).to_le_bytes())),
             137 => self.im_set_current(a[0], a[1], a[2]),
             138 => if (SLO_TOP..=SLO_ROTATE).contains(&a[1]) { self.im_is_ime(a[2]) } else { Err(ERROR_INVALID_PARAMETER) },
             139 => self.im_queue(a[0]).and_then(|()| {
@@ -926,7 +977,7 @@ impl super::Loader {
         if changed & IMI_IM_IME_ON != 0 { i.on = Some(input & IMI_IM_IME_ON != 0); }
         if changed & (IMI_IM_IME_ON | IMI_IM_IME_DISABLE) != 0 {
             // What is composed there is typed, as when the user switches.
-            if i.conversion.is_some() { wm.im32.want(Want::Plain(InputWant::Complete)); }
+            if i.conversion.is_some() { wm.im_complete(); }
             wm.im_look();
         }
         if changed != 0 && let Some(h) = wm.im_focus_of(himi) { wm.im_tell(h, WM_IMEREQUEST, IMR_STATUS, IMR_STATUS_INPUTMODE); }
@@ -1010,13 +1061,13 @@ impl super::Loader {
     }
 
     fn im_request(&self, himi: u32, action: u32, index: u32, value: u32) -> Done {
-        let candidates = self.im_with(himi, |i| i.conversion.as_ref().map(|c| c.is.candidates.as_ref().map(|c| c.texts.len())))?;
+        let candidates = self.im_with(himi, |i| i.conversion.as_ref().map(|c| c.is.candidates.as_ref().map(|c| (c.number, c.texts.len()))))?;
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let want = match (action, index) {
             (REQ_CONVERSIONSTRING, CNV_CANCEL) => InputWant::Cancel,
             (REQ_CONVERSIONSTRING, CNV_COMPLETE) => InputWant::Complete,
             (REQ_SELECTCANDIDATE, 0) => match (candidates.flatten(), u16::try_from(value)) {
-                (Some(n), Ok(v)) if usize::from(v) < n => InputWant::Choose(v),
+                (Some((number, n)), Ok(index)) if usize::from(index) < n => InputWant::Choose { number, index },
                 _ => return Err(ERROR_INVALID_PARAMETER),
             },
             (REQ_HIDECANDIDATE | REQ_SHOWCANDIDATE, 0) => {
@@ -1028,7 +1079,7 @@ impl super::Loader {
         // The host's own input method takes no such word.
         if !wm.im32.engine() { return Err(ERROR_NOT_SUPPORTED); }
         if candidates.is_none() { return Err(ERROR_INVALID_PARAMETER); }
-        wm.im32.want(Want::Plain(want));
+        if want == InputWant::Complete { wm.im_complete(); } else { wm.im32.want(Want::Plain(want)); }
         wm.wake_gui();
         Ok(())
     }
@@ -1150,7 +1201,7 @@ mod tests {
             let client = wm.create_window("App".into(), frame, q);
             let other = wm.create_window("App".into(), client, q);
             wm.frame_to_client.insert(frame, client);
-            for w in [client, other] { wm.get_window_mut(w).unwrap().pfn_wp = 0x1000; }
+            for w in [client, other] { (wm.get_window_mut(w).unwrap().pfn_wp, wm.get_window_mut(w).unwrap().visible) = (0x1000, true); }
             wm.focused_hwnd = frame;
             wm.focus_hwnd = client;
             (q, [frame, client, other])
@@ -1265,10 +1316,121 @@ mod tests {
         l.guest_write::<u32>(LEN, 0).unwrap();
         assert_eq!((call(&l, 122, &[himi, IMR_RESULT_RESULTSTRING, 0, LEN]), l.guest_read::<u32>(LEN)), (0, Some(4)), "the size alone");
         assert_eq!(comes(&l, hmq, InputEvent::Key { mp1: 1, mp2: 9 }), Some((client, WM_CHAR, 9)));
-        // Default processing that comes too late types nothing.
-        comes(&l, hmq, compose(Composed::default()));
-        l.im_message(client, WM_IMEREQUEST, IMR_CONVRESULT, IMR_RESULT_RESULTSTRING);
-        assert_eq!(l.shared.window_mgr.lock_or_recover().pending_input(), 0);
+    }
+
+    /// A result whose message a program passes on late is still typed, once,
+    /// into its window, whatever was composed meanwhile and wherever
+    /// (review of round fifty-eight).
+    #[test]
+    fn a_result_waits_for_its_windows_default_processing() {
+        let (l, hmq, [_, client, other]) = program();
+        instance(&l, client);
+        settle(&l, hmq);
+        comes(&l, hmq, InputEvent::Result { hwnd: 0, text: "a".into() });
+        sent(&l, hmq);
+        l.shared.window_mgr.lock_or_recover().focus_hwnd = other;
+        settle(&l, hmq);
+        comes(&l, hmq, compose(composed()));
+        comes(&l, hmq, InputEvent::Result { hwnd: 0, text: "b".into() });
+        sent(&l, hmq);
+        l.shared.window_mgr.lock_or_recover().next_queued(hmq, true, |_, _| true);
+        sent(&l, hmq);
+        for w in [client, client, other] { l.im_message(w, WM_IMEREQUEST, IMR_CONVRESULT, IMR_RESULT_RESULTSTRING); }
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let mut chars: Vec<_> = std::iter::from_fn(|| wm.next_queued(hmq, true, |_, _| true)).map(|m| (m.hwnd, m.mp2)).collect();
+        chars.sort_unstable();
+        assert_eq!(chars, [(client, u32::from(b'a')), (other, u32::from(b'b'))]);
+    }
+
+    /// What a program asks to have typed comes to the window it was composed
+    /// in, though the program moves the focus at once; the text after it to
+    /// the window with the focus (review of round fifty-eight).
+    #[test]
+    fn a_completed_composition_stays_its_windows() {
+        let (l, hmq, [_, client, other]) = program();
+        let himi = instance(&l, client);
+        l.shared.window_mgr.lock_or_recover().im_said(true, true, String::new());
+        settle(&l, hmq);
+        let ask = || {
+            l.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+            settle(&l, hmq);
+            comes(&l, hmq, compose(composed()));
+            sent(&l, hmq);
+            assert_eq!(call(&l, 131, &[himi, REQ_CONVERSIONSTRING, CNV_COMPLETE, 0]), 0);
+            l.shared.window_mgr.lock_or_recover().focus_hwnd = other;
+            settle(&l, hmq);
+        };
+        ask();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            assert!(wm.im_awaits_text());
+            wm.im_result("é".into());
+            assert!(!wm.im_awaits_text());
+            wm.next_queued(hmq, true, |_, _| true);
+        }
+        let told = sent(&l, hmq);
+        assert!(!told.is_empty() && told.iter().all(|m| m.0 == client), "{told:?}");
+        // Given up instead, or by a server that is no more: nothing is due.
+        ask();
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.im_composed(Composed::default());
+        assert!(!wm.im_awaits_text());
+        drop(wm);
+        ask();
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.im_new_server();
+        assert!(!wm.im_awaits_text());
+    }
+
+    /// The instance of another frame, given to a window, goes with its frame
+    /// (review of round fifty-eight).
+    #[test]
+    fn a_window_loses_an_instance_that_goes_with_its_frame() {
+        let (l, hmq, [_, client, _]) = program();
+        let own = instance(&l, client);
+        let second = l.shared.window_mgr.lock_or_recover().create_window("App".into(), 0, hmq);
+        let theirs = instance(&l, second);
+        assert_eq!(call(&l, 101, &[client, theirs, OUT]), 0);
+        settle(&l, hmq);
+        l.shared.window_mgr.lock_or_recover().im32.forget_windows(&[second]);
+        settle(&l, hmq);
+        assert_eq!(instance(&l, client), own);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.im_follow_focus();
+        assert_eq!(wm.im32.instances.len(), 1);
+        drop(wm);
+        assert_eq!(sent(&l, hmq), [], "and is told once");
+    }
+
+    /// A push button or an entry field that shares the client's instance
+    /// takes what it takes by itself (review of round fifty-eight).
+    #[test]
+    fn a_built_in_control_is_not_what_its_frames_instance_says() {
+        let (l, _, [_, client, other]) = program();
+        let himi = instance(&l, client);
+        l.guest_write_bytes(OUT, &words(&[CPS_POINT, 5, 6, 0, 0, 0, 0])).unwrap();
+        assert_eq!(call(&l, 121, &[himi, OUT]), 0);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        assert!(wm.input_type() == Some(InputType::Text) && wm.im_area(20, true).is_some());
+        wm.focus_hwnd = other;
+        wm.get_window_mut(other).unwrap().class_name = "WC_BUTTON".into();
+        assert!(wm.input_type().is_none() && wm.im_area(20, false).is_none());
+        wm.get_window_mut(other).unwrap().class_name = "WC_ENTRYFIELD".into();
+        assert!(wm.input_type() == Some(InputType::Text) && wm.im_area(20, true).is_none(), "at its own cursor");
+    }
+
+    /// An engine's messages: none, a level in the length's place; and no
+    /// input method is current where there is none (review of round
+    /// fifty-eight).
+    #[test]
+    fn there_is_no_message_and_no_current_method_without_an_engine() {
+        let (l, _, [_, client, _]) = program();
+        let himi = instance(&l, client);
+        l.guest_write::<u32>(LEN, 9).unwrap();
+        assert_eq!((call(&l, 123, &[himi, IMR_INFOMSG_ERRLEVEL, 0, LEN]), l.guest_read::<u32>(LEN)), (0, Some(0)));
+        assert_eq!((call(&l, 123, &[himi, IMR_INFOMSG_ERRSTR, 0, LEN]), l.guest_read::<u32>(LEN)), (0, Some(1)), "an empty string");
+        assert_eq!(call(&l, 128, &[himi, IMI_IM_IME_ON, 0]), 0);
+        assert_eq!((call(&l, 136, &[himi, OUT]), l.guest_read::<u32>(OUT)), (0, Some(0)));
     }
 
     #[test]
@@ -1284,7 +1446,10 @@ mod tests {
         assert_eq!(call(&l, 101, &[other, 0x7777, OUT]), ERROR_INVALID_HANDLE);
         // None: no input method types there.
         assert_eq!((call(&l, 101, &[client, 0, OUT]), instance(&l, client)), (0, 0));
-        assert_eq!(l.shared.window_mgr.lock_or_recover().im_takes_text(), Some(false));
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            assert_eq!((wm.im_takes_text(), wm.text_input_kind()), (Some(false), crate::desktop::proto::TextKind::Password));
+        }
         assert_eq!((call(&l, 101, &[client, default, OUT]), l.guest_read::<u32>(OUT)), (0, Some(0)));
         assert_eq!(l.shared.window_mgr.lock_or_recover().im_takes_text(), None, "as it says itself again");
         assert_eq!((call(&l, 103, &[own]), instance(&l, other)), (0, default));
@@ -1341,7 +1506,7 @@ mod tests {
         assert_eq!(call(&l, 131, &[himi, REQ_SELECTCANDIDATE, 0, 1]), 0);
         assert_eq!(call(&l, 131, &[himi, REQ_HIDECANDIDATE, 0, 0]), 0);
         assert_eq!(l.shared.window_mgr.lock_or_recover().im32.take_wants(),
-                   [Want::Plain(InputWant::Choose(1)), Want::List { number: 7, show: false, near: None }]);
+                   [Want::Plain(InputWant::Choose { number: 7, index: 1 }), Want::List { number: 7, show: false, near: None }]);
     }
 
     /// The focus leaves the window composed in: its composition is over, and
@@ -1384,7 +1549,12 @@ mod tests {
         assert_eq!(set(121, &[CPS_RECT, 0, 0, 10, 10, 60, 90]), 0);
         assert_eq!(area(), Some((110, 270, 50, 20)), "its first line");
         assert_eq!(set(121, &[CPS_POINT, i32::MAX as u32, i32::MIN as u32, 0, 0, 0, 0]), 0);
-        assert!(area().is_some(), "no overflow");
+        let bounded = |(x, y, w, h): (i32, i32, i32, i32)| [x, y, w, h].iter().all(|v| v.abs() <= MAX_WINDOW_COORD);
+        assert!(area().is_some_and(bounded), "the desktop server takes no others: {:?}", area());
+        let far = [i32::MIN as u32, i32::MAX as u32];
+        for style in [CPS_CANDIDATEPOS, CPS_EXCLUDE] {
+            assert!(candidate_place([0, style, far[0], far[1], far[0], far[0], far[1], far[1]], (100, 200)).is_some_and(bounded));
+        }
         assert_eq!(set(121, &[8, 0, 0, 0, 0, 0, 0]), ERROR_INVALID_PARAMETER);
         assert_eq!(set(121, &[0; 7]), 0);
         assert_eq!(area(), None);
@@ -1420,7 +1590,8 @@ mod tests {
             let entry = wm.get_window_mut(client).unwrap();
             entry.class_name = "WC_ENTRYFIELD".into();
         }
-        assert_eq!(takes(WRP_INPUT_NONE).0, None, "a field that is to get plain keys");
+        let none = takes(WRP_INPUT_NONE);
+        assert_eq!((none.0, none.1), (None, TextKind::Password), "a field that is to get plain keys, from the host's input method too");
         l.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().style |= ES_UNREADABLE;
         assert_eq!(takes(WRP_INPUT_TEXT).0, Some(InputType::Password));
         assert_eq!(l.wrp_set_window_input_type(client, 6), ERROR_INVALID_PARAMETER);

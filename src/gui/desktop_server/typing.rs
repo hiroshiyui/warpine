@@ -283,8 +283,8 @@ impl Typing {
                     self.clear(queue);
                     self.leave_field();
                 }
-                InputWant::Choose(index) => if target == Some(slot) && self.engine && !self.silent && !self.hurried
-                    && !self.late.contains_key(&slot) && self.offer.as_ref().is_some_and(|o| usize::from(index) < o.candidates.len()) {
+                InputWant::Choose { number, index } => if target == Some(slot) && self.engine && !self.silent && !self.hurried
+                    && !self.late.contains_key(&slot) && self.offer.as_ref().is_some_and(|o| o.number == number && usize::from(index) < o.candidates.len()) {
                     self.ask(slot, What::Choose(index), now);
                 },
                 InputWant::Join | InputWant::Look | InputWant::List { .. } => {}
@@ -1055,9 +1055,12 @@ mod tests {
         assert_eq!(d.took(), [], "nothing is composed");
 
         let mut d = offering();
-        ask(&mut d, PROGRAM, InputWant::Choose(3));
+        let number = d.t.offer.as_ref().expect("the candidates").number;
+        ask(&mut d, PROGRAM, InputWant::Choose { number, index: 3 });
         assert!(!d.t.waits(), "there are three");
-        ask(&mut d, PROGRAM, InputWant::Choose(2));
+        ask(&mut d, PROGRAM, InputWant::Choose { number: number.wrapping_sub(1), index: 2 });
+        assert!(!d.t.waits(), "of a list that is no more");
+        ask(&mut d, PROGRAM, InputWant::Choose { number, index: 2 });
         let asked = d.field(takes(Some(InputType::Text)));
         assert!(matches!(asked[..], [Request::Choose { index: 2, .. }]), "{asked:?}");
     }

@@ -186,6 +186,14 @@ fn candidate_room(l: &super::Loader, a: &[u64]) -> Option<u32> {
     room_at::<3, 1>(l, a)
 }
 
+/// `ImQueryInfoMsg`'s text: none for a level or an index, which come in the
+/// length's place.
+fn message_room(l: &super::Loader, a: &[u64]) -> Option<u32> {
+    use super::im32::{IMR_INFOMSG_ERRINDEX, IMR_INFOMSG_ERRLEVEL};
+    if matches!(a.get(1).copied()? as u32, IMR_INFOMSG_ERRLEVEL | IMR_INFOMSG_ERRINDEX) { return Some(0); }
+    room_at::<3, 1>(l, a)
+}
+
 /// `GpiPolyFilletSharp`'s sharpness values: one for each fillet, a
 /// fillet two points.
 fn sharpness(_: &super::Loader, a: &[u64]) -> Option<u32> { Some(long(a, 1)? / 2 * LONG) }
@@ -219,7 +227,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("OS2IM", "ImQueryIMEList", &[w(1, With(room_at::<2, LONG>)), w(2, Bytes(LONG))]),
     ("OS2IM", "ImQueryIMEProperty", &[w(2, Bytes(LONG))]),
     ("OS2IM", "ImQueryIMMode", &[w(1, Bytes(LONG)), w(2, Bytes(LONG))]),
-    ("OS2IM", "ImQueryInfoMsg", &[w(2, With(room_at::<3, 1>)), w(3, Bytes(LONG))]),
+    ("OS2IM", "ImQueryInfoMsg", &[w(2, With(message_room)), w(3, Bytes(LONG))]),
     ("OS2IM", "ImQueryMsgQueueProperty", &[w(1, Bytes(LONG))]),
     ("OS2IM", "ImQueryRegisterWordType", &[w(1, Bytes(LONG)), w(2, Unused)]),
     ("OS2IM", "ImQueryStatusWindowPos", &[w(1, Bytes(POINTL)), w(2, Bytes(SIZEL))]),

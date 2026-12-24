@@ -2445,6 +2445,7 @@ impl SdlRenderer {
         }
         if let Some(shape) = &self.remote_shape { link.send(&ClientMsg::Pointer(remote_pointer(shape.clone())), None); }
         link.send(&ClientMsg::TextKind(self.ime_kind), None);
+        shared.window_mgr.lock_or_recover().im_new_server();
         if self.im_joined(shared) { link.send(&ClientMsg::InputMethod(crate::desktop::proto::InputWant::Join), None); }
         if captured { link.send(&ClientMsg::Capture(true), None); }
         if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
@@ -2507,6 +2508,14 @@ impl SdlRenderer {
 
     /// Whether the program makes input method calls (im32.rs).
     fn im_joined(&self, shared: &SharedState) -> bool { shared.window_mgr.lock_or_recover().im32.joined() }
+
+    /// Whether text that comes now ends a composition of such a program:
+    /// one it asked for whatever has the keys, or else as the input says.
+    fn is_im_result(&self, shared: &SharedState) -> bool {
+        let keys_taken = self.takes_keys(shared);
+        let wm = shared.window_mgr.lock_or_recover();
+        wm.im_awaits_text() || !keys_taken && wm.im_ends_with_text()
+    }
 
     /// Send the desktop server what the program's input method calls ask
     /// for (im32.rs).
@@ -3147,11 +3156,11 @@ impl SdlRenderer {
                 let detail = std::mem::take(&mut self.compose_detail);
                 let what = super::preedit::Composition::from_editing(0, text, start, length).map_or_else(Default::default, |c|
                     crate::loader::im32::Composed { text: c.text, cursor: c.cursor, selected: c.selected, parts: detail.parts, candidates: detail.candidates });
-                shared.window_mgr.lock_or_recover().post_input(InputEvent::Compose { hwnd: 0, what: Box::new(what) });
+                shared.window_mgr.lock_or_recover().im_composed(what);
             }
-            Event::TextInput { ref text, .. } if !self.takes_keys(shared) && shared.window_mgr.lock_or_recover().im_ends_with_text() => {
+            Event::TextInput { ref text, .. } if self.is_im_result(shared) => {
                 if self.composition.take().is_some() { self.overlay_changed = true; }
-                shared.window_mgr.lock_or_recover().post_input(InputEvent::Result { hwnd: 0, text: text.clone() });
+                shared.window_mgr.lock_or_recover().im_result(text.clone());
             }
             // A composition ends whatever has the keys: a menu hides one
             // that is there again when it closes.
