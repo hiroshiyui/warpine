@@ -7325,11 +7325,13 @@ fn comes_back(program: &str, dir: &std::path::Path, as_it_starts: bool, env: &[(
     let script = dir.join("s.script");
     // The effects' clock stands on each server but for these lines: a window
     // that opened again would not be seen in the later pictures.
-    std::fs::write(&script, format!("2500 effects 1000\n3000 dump {}\n9000 dump {}\n14000 dump {}\n20000 effects 1\n", before.display(), after.display(), dir.join("third.ppm").display())).unwrap();
+    std::fs::write(&script, format!("4000 effects 1000\n4500 dump {}\n10500 dump {}\n15500 dump {}\n22000 effects 1\n", before.display(), after.display(), dir.join("third.ppm").display())).unwrap();
     let mut env = env.to_vec();
     env.push(("WARPINE_GUI_SCRIPT", script.to_str().unwrap()));
     let mut child = spawn_in_session(program, &[], dir, &env);
     let old = picture_at(&before);
+    let shows_a_window = |ppm: &[u8]| !ppm.is_empty() && { let (.., rgb) = parse_ppm(ppm); rgb.chunks(3).any(|p| p != &rgb[..3]) };
+    assert!(shows_a_window(&old), "no window yet after 4.5 s");
     let first = session_server_pid(dir);
     if !old.is_empty() {
         if as_it_starts {
@@ -7359,11 +7361,21 @@ fn comes_back(program: &str, dir: &std::path::Path, as_it_starts: bool, env: &[(
     if !alive || old.is_empty() || old != new {
         let _ = child.kill();
         let out = child.wait_with_output().unwrap();
-        panic!("alive {alive}, pictures {} and {} bytes; stderr:\n{}", old.len(), new.len(), String::from_utf8_lossy(&out.stderr));
+        if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+            for (name, bytes) in [("before", &old), ("after", &new)] {
+                let _ = std::fs::write(std::path::Path::new(&keep).join(format!("comes_back_{name}.ppm")), bytes);
+            }
+        }
+        // Where they differ: the box around it, and how many pels.
+        let apart = (!old.is_empty() && old.len() == new.len()).then(|| {
+            let ((w, _, a), (.., b)) = (parse_ppm(&old), parse_ppm(&new));
+            let at: Vec<_> = (0..a.len() / 3).filter(|i| a[i * 3..i * 3 + 3] != b[i * 3..i * 3 + 3]).map(|i| (i % w, i / w)).collect();
+            let ends = |v: &dyn Fn(&(usize, usize)) -> usize| (at.iter().map(v).min(), at.iter().map(v).max());
+            (at.len(), ends(&|p| p.0), ends(&|p| p.1))
+        });
+        panic!("alive {alive}, pictures {} and {} bytes, pels apart, columns, rows: {apart:?}; stderr:\n{}", old.len(), new.len(), String::from_utf8_lossy(&out.stderr));
     }
     assert_ne!(first, session_server_pid(dir));
-    let (w, h, rgb) = parse_ppm(&new);
-    assert!((0..w * h).any(|i| rgb[i * 3..i * 3 + 3] != rgb[..3]), "a window shows");
     child
 }
 
