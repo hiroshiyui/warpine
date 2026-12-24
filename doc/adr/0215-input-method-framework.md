@@ -100,10 +100,10 @@ Warpine ships engines as packages, each a decision on its own source: written fo
 Each is usable and tested on its own; each gets its addendum.
 
 1. **The service and its protocol**, the test engine, keys and commits through it, PM windows; what happens when an engine or the service hangs or dies.
-2. **The candidate list and the mode indicator**; VIO windows; the input types; the bridge as a choice.
+2. **The candidate list and the mode indicator**; VIO windows; the input types.
 3. **The engine interface in the SDK** (Rust, then C), the manifest's declaration, the engine sandbox; the code lookup engine as the first package.
 4. **The calls for programs** and the text context.
-5. **System Setup's page:** engines, their order, the key that switches them.
+5. **System Setup's page:** engines, their order, the key that switches them; the host's input method as a choice.
 6. **The first dictionary engine**, with the user's own dictionary.
 7. **The on-screen keyboard.**
 
@@ -189,3 +189,29 @@ Tests: `input::` (unit: the messages, the rules, the service with a fake engine,
 **Warpine's own (unverified):** the question to the program, the limits, a text cursor as the sign of a text window.
 
 Tests: `gui::desktop_server::typing::` (order, limits, failures), `a_program_is_done_with_its_input_when_it_comes_back_for_more`, `a_window_with_a_cursor_takes_text_at_it`, `gui_pm_ime_test_types_through_the_input_service` (golden pictures, the engine's own count of its keys, the time), `gui_pm_ime_test_keys_arrive_whatever_fails`, `gui_pm_ime_test_a_click_on_another_program_ends_the_composition`; the sample `pm_ime_test`.
+
+## Addendum 2026-12-24: stage 2, candidates, mode, text windows, input types (round fifty-six)
+
+**Built:** the desktop lists an engine's candidates beside the text cursor and shows its mode; text windows are typed into through the engine; a window's input type decides whether it is on; Ctrl+Space switches it.
+
+**What building it settled:**
+
+- **Four input types so far:** text, a password, digits (the field of an `SPBS_NUMERICONLY` spin button), and single keys. The engine is on for text and hears of none of the others. More than one line and addresses come with the calls for programs (stage 4), which can say them.
+- **Ctrl+Space switches** (the maintainer's choice): for text it turns the engine off and on for the whole session, for single keys it turns it on for that window alone. The program is asked first, as for every key: in a list box Ctrl+Space selects, so there, and in a password, it stays the program's. What is being composed is typed, not lost.
+- **While the engine is off, the host's input method stays out as well.** Its own switch is Ctrl+Space too (fcitx5), and it would take the key away. Without `WARPINE_INPUT_ENGINE` the host's is used as before; to choose between the two while running moves to stage 5.
+- **A text window's type is how its program reads:** a line (`KbdStringIn`, `DosRead` of the console, CMD.EXE's prompt) is text, a line with echo off a password, `KbdCharIn` and `KbdPeek` single keys. A program that reads its own password by `KbdCharIn` is one of single keys, so the engine is off unless the user switched it on there; then the password is composed in sight.
+- **A child that reads its parent's window** (a program of CMD.EXE) is another process. It says how it reads, and how many keys it took, in one atomic word both share in a sealed memfd (`loader/kbd_reading.rs`), so a key costs no message. The child of a child writes into the same one.
+- **The desktop draws the candidates,** not the engine and not the program: nine to a page, numbered, below the cursor or above it, always whole on the desktop. Warpine's desktop is one window, so there is no monitor to choose. The list shows only while the program says that it shows the composition, and a candidate the program's code page lacks is greyed.
+- **A click on a candidate is a question to the engine** (`Choose`, engine protocol 2), and what it does is the engine's to say, as with a digit typed. The program is asked first whether it still composes. No window gets the click.
+- **The mode indicator** shows the engine's own word for its mode, a dash while it is off. The Workplace Shell's Task Bar keeps a place for it and names it with `WrpSetTaskbarButtonRect` for its own frame, so no call was added; elsewhere it is in the desktop's lower right corner. A click switches like Ctrl+Space, and always, as it is no window's key. A program that becomes active is asked what it takes, beside all input, so the indicator is right before the first key.
+- **A menu or a capture has the pointer before the list and the indicator,** and a click made before the list changed chooses nothing (the review of this round).
+- **Twelve factors:** the desktop server may die at any moment ([disposability](https://12factor.net/disposability)), so what the user switched is in the record it leaves for the next one (ADR-0224), not in the process alone.
+
+**Still open:**
+
+- When the focus moves within a program, or a text program goes from lines to single keys, the indicator follows with the next key, but for a password at once. For a field that takes no text it shows the session's mode.
+- A package's child (`warpine --package-starter`) does not get the report: its keys are taken as single ones.
+
+**Warpine's own (unverified):** the types and how they are told, the way a program reads as a sign of what it takes, the list's look and paging, the indicator and its places.
+
+Tests: `gui::desktop_server::typing::`, `gui::desktop_server::overlays::`, `loader::kbd_reading::`, `a_numeric_field_takes_digits_for_the_input_method`, `gui_pm_ime_test_ctrl_space_switches_the_engine`, `gui_pm_ime_test_lists_the_candidates`, `gui_pm_ime_test_the_engine_stays_off_on_a_new_desktop_server`, `gui_vio_ime_test_types_through_the_input_service` (the program that opened the window, and a child), `gui_the_task_bar_shows_the_input_methods_mode`; the sample `vio_ime_test`.

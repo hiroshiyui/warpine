@@ -31,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A running program follows the host's time zone** (round forty-nine, ADR-0222): it kept the one it was started in. Waits and timers count the time the machine is awake and never jump, as before; tests now hold both.
 
 ### Added
+- **Input methods list their candidates and show their mode** (round fifty-six, ADR-0215 stage 2; desktop protocol 40, engine protocol 2): the candidates are beside the text cursor, to take by key or by click, those the program's code page lacks greyed; the mode is beside the Task Bar's clock, or in the desktop's corner without one.
+- **Input methods in text windows** (round fifty-six): on where the program reads a line, as at CMD.EXE's prompt and in programs started from it, off for a line without echo and for single keys.
+- **Ctrl+Space switches the input method** (round fifty-six) off and on, as a click on its mode does. A list box and a password field keep the key.
 - **Keys in PM windows go through the input service** (round fifty-five, ADR-0215, which ends its stage 1; desktop protocol 38): with `WARPINE_INPUT_ENGINE` naming an engine, what it composes shows at the caret of an entry field, an MLE or a window with a text cursor, and the program gets what it commits. A password's keys never reach it, and whatever hangs or ends, the keys arrive as typed. Without the variable typing works as before; no engine to use every day exists yet.
 - **An input service** (round fifty-four, ADR-0215): the first part of Warpine's own input methods. It asks an engine, a program of its own, what each key means, and goes on without one that hangs or crashes. `warpine --try-engine ENGINE.EXE` tries an engine from a script.
 - **Menus fade in** (round fifty-three e, ADR-0216): pull-downs, cascades and pop-up menus, in 90 ms. A menu takes input at once, and moving from one open menu to the next does not fade.
