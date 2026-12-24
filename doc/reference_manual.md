@@ -616,10 +616,11 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then take it into use in System Setup 
 **Choosing input methods** (ADR-0215): System Setup's *Input* page (`CONFIG /PAGE INPUT`).
 
 - *Used* lists the input methods in their order, the host's among them if wanted; *Others installed* the rest. **Save** uses them at once, the first to begin with.
-- **Ctrl+Shift**, pressed together and let go, goes to the next, as does the right mouse button on the mode shown in the Task Bar. The page offers Ctrl+Shift+Space or no keys instead. What is being composed is typed first.
+- **Ctrl+Shift**, pressed together and let go, goes to the next, as does the right mouse button on the input bar. The page offers Ctrl+Shift+Space or no keys instead. What is being composed is typed first.
 - **Ctrl+Space** switches the engine in use off and on. While the host's input method is in use the mode shown is `Host`.
+- **The input bar** shows the input method and its mode. It floats beside the text; drag it by the grip on its left and it stays there. The button on its right puts it into the Task Bar and out again; the page also hides it. A click on the name goes to the next input method, one on the mode switches it off and on (`–` is off).
 - **Clear what it learned** deletes the words an engine has learned, after a question.
-- The choice is in the user profile, application `Warpine_Input`: `Engines` (package IDs, `;` between two, `host` for the host's) and `NextKey` (`CTRL+SHIFT`, `CTRL+SHIFT+SPACE`, `NONE`).
+- The choice is in the user profile, application `Warpine_Input`: `Engines` (package IDs, `;` between two, `host` for the host's), `NextKey` (`CTRL+SHIFT`, `CTRL+SHIFT+SPACE`, `NONE`) and `Bar` (`FLOATING`, `DOCKED`, `HIDDEN`).
 - `input.engine` in the host's settings names one engine for the whole session instead; the page then says so.
 
 **Cangjie and Array** (ADR-0228) are packages of the table lookup engine, `apps/tableinput`: `org.warpine.cangjie3` (the third generation) and `org.warpine.array30` (30 keys). For the fifth generation of Cangjie, make a package of OpenVanilla's `cj5.cin` (`apps/tableinput/tables/README.md`).
@@ -1213,7 +1214,7 @@ What the DBCS editions of OS/2 give a program that takes part in how text is com
 - **Where and how it is shown:** `ImSetConversionWindowPos` (`CPS_POINT`, `CPS_FORCE`, or the first line of `CPS_RECT`), `ImSetConversionFont`, `ImSetCandidateWindowPos` (beside a point or an area kept free). A window that shows no text cursor takes text once it has an instance of its own, or, for a window of the program's own class, once its instance has a place or is switched on. A built-in control that only shares its frame's instance composes at its own cursor. Text runs along the x axis only: another `ImSetConversionAngle` is `ERROR_NOT_SUPPORTED`.
 - **On and off:** `ImSetIMMode` with `IMI_IM_IME_ON` changed, or `ImSetCurrentIME`, switches the input method for that instance alone, and what is composed is typed. Until then it is as the user has it for the session. Ctrl+Space then switches the instance's own. `IMI_IM_IME_DISABLE` leaves none. Other mode bits are kept for the program.
 - **`ImRequestIME`** types the composition (`CNV_COMPLETE`), gives it up (`CNV_CANCEL`), chooses a candidate, and lists or hides them; anything else, or anything while the host's input method is in use, is `ERROR_NOT_SUPPORTED`.
-- **One input method** is listed, `WARPINE`, whichever engine is behind it. The status window is the desktop's mode indicator: its place is kept, its size 0.
+- **One input method** is listed, `WARPINE`, whichever engine is behind it. The status window is the desktop's input bar: its place is kept, its size 0.
 - **Stubs** (`ERROR_NOT_SUPPORTED`): registered words (`ImQueryRegisterWordType` names no kind; a WE program cannot call `ImEnumRegisterWord`), `ImShowIMEDlg`, `ImEscape`, `ImSetConversionString`, `ImConvertString`.
 - `ImQueryDefaultIMWindow` gives a window that takes `WM_IMECONTROL` for the window with the focus; `ImIsIMEMessage` has a message of the two kinds done by default processing.
 

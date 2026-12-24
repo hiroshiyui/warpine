@@ -454,7 +454,9 @@ ULONG  APIENTRY WrpQueryHostLocale(VOID);
  *                      two, WRP_INPUT_HOST for the host's input method;
  *                      none is the host's alone;
  *   WRP_INPUT_NEXTKEY  the keys that go to the next: "CTRL+SHIFT" (the
- *                      usual), "CTRL+SHIFT+SPACE" or "NONE".
+ *                      usual), "CTRL+SHIFT+SPACE" or "NONE";
+ *   WRP_INPUT_BAR      the input bar: "FLOATING" beside the text (the
+ *                      usual), "DOCKED" in the Task Bar or "HIDDEN".
  * WrpApplyInputMethods makes the session use what is there now, the first
  * at once. WrpClearEngineData deletes what engine pszPackageID learned; one
  * that runs starts again with nothing. Both are ERROR_ACCESS_DENIED in a
@@ -464,6 +466,7 @@ ULONG  APIENTRY WrpQueryHostLocale(VOID);
 #define WRP_INPUT_APP      "Warpine_Input"
 #define WRP_INPUT_ENGINES  "Engines"
 #define WRP_INPUT_NEXTKEY  "NextKey"
+#define WRP_INPUT_BAR      "Bar"
 #define WRP_INPUT_HOST     "host"
 APIRET APIENTRY WrpApplyInputMethods(VOID);
 APIRET APIENTRY WrpClearEngineData(PCSZ pszPackageID);

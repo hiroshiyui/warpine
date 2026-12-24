@@ -43,7 +43,7 @@
 #define MENU_CX       96
 #define LIST_CX       104
 #define CLOCK_CX      64
-#define MODE_CX       28
+#define MODE_CX       44
 #define BUTTON_MAX_CX 180
 #define GAP           4
 #define BUTTONS_X     ( GAP + MENU_CX + GAP + LIST_CX + GAP )  /* the first program button */

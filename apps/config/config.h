@@ -65,6 +65,8 @@
 #define IDD_INPUT_NEXT      811
 #define IDD_INPUT_NEXTS     3
 #define IDD_INPUT_SAVE      821
+#define IDD_INPUT_BAR       831 /* and the two after it */
+#define IDD_INPUT_BARS      3
 #define IDD_INPUT_CLEAR     822
 #define IDD_INPUT_ABOUT     823
 #define IDD_INPUT_STATUS    824

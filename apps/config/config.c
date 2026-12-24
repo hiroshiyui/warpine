@@ -453,9 +453,10 @@ static struct { char id[80]; char name[200]; char languages[200]; BOOL installed
 static ULONG method_count;
 /* Those used, in their order, by their index; and which of the keys. */
 static ULONG used_methods[MAX_METHODS];
-static ULONG used_count, next_key;
+static ULONG used_count, next_key, input_bar;
 
 static const char *const next_keys[IDD_INPUT_NEXTS] = { "CTRL+SHIFT", "CTRL+SHIFT+SPACE", "NONE" };
+static const char *const input_bars[IDD_INPUT_BARS] = { "FLOATING", "DOCKED", "HIDDEN" };
 
 /* The number of input method id, added if there is no such one yet;
  * MAX_METHODS when there is no room. */
@@ -495,10 +496,10 @@ static void close_user_ini( HINI ini )
 static void methods_now( HAB hab )
 {
     static char paths[MAX_PACKAGES][CCHMAXPATH], list[MAX_METHOD_LIST];
-    char  key[32] = "", *id;
+    char  key[32] = "", bar[32] = "", *id;
     ULONG i, n = find_packages( paths, MAX_PACKAGES );
     HINI  ini = open_user_ini( hab );
-    method_count = used_count = next_key = 0;
+    method_count = used_count = next_key = input_bar = 0;
     method( WRP_INPUT_HOST, HOST_METHOD, "", TRUE );
     for( i = 0; i < n; i++ ) {
         WRPPACKAGEINFO info;
@@ -511,6 +512,7 @@ static void methods_now( HAB hab )
     if( ini ) {
         PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_ENGINES, (PCSZ)"", list, sizeof( list ) );
         PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_NEXTKEY, (PCSZ)"", key, sizeof( key ) );
+        PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_BAR, (PCSZ)"", bar, sizeof( bar ) );
         close_user_ini( ini );
     }
     for( id = strtok( list, "; " ); id; id = strtok( NULL, "; " ) ) {
@@ -519,6 +521,7 @@ static void methods_now( HAB hab )
     }
     if( !used_count ) used_methods[used_count++] = 0;
     for( i = 0; i < IDD_INPUT_NEXTS; i++ ) if( !stricmp( key, next_keys[i] ) ) next_key = i;
+    for( i = 0; i < IDD_INPUT_BARS; i++ ) if( !stricmp( bar, input_bars[i] ) ) input_bar = i;
 }
 
 /* The IDs of those used, ';' between two. */
@@ -531,7 +534,9 @@ static void used_list( char *buf, size_t cb )
         at += (size_t)snprintf( buf + at, cb - at, "%s%s", i ? ";" : "", methods[used_methods[i]].id );
 }
 
-static BOOL save_methods( HAB hab )
+/* The input bar's place is saved only if it was changed here: its own button
+ * may have changed it since the page came up. */
+static BOOL save_methods( HAB hab, BOOL save_bar )
 {
     static char list[MAX_METHOD_LIST];
     HINI ini = open_user_ini( hab );
@@ -539,7 +544,14 @@ static BOOL save_methods( HAB hab )
     if( !ini ) return( FALSE );
     used_list( list, sizeof( list ) );
     ok = PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_ENGINES, (PCSZ)list )
-         && PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_NEXTKEY, (PCSZ)next_keys[next_key] );
+         && PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_NEXTKEY, (PCSZ)next_keys[next_key] )
+         && ( !save_bar || PrfWriteProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_BAR, (PCSZ)input_bars[input_bar] ) );
+    if( !save_bar ) {
+        char  bar[32];
+        ULONG i;
+        PrfQueryProfileString( ini, (PCSZ)WRP_INPUT_APP, (PCSZ)WRP_INPUT_BAR, (PCSZ)input_bars[0], bar, sizeof( bar ) );
+        for( i = 0; i < IDD_INPUT_BARS; i++ ) if( !stricmp( bar, input_bars[i] ) ) input_bar = i;
+    }
     close_user_ini( ini );
     return( ok );
 }
@@ -760,6 +772,7 @@ static void fill_input( HWND page )
     selected_method = used_methods[0];
     show_methods( page );
     WinSendDlgItemMsg( page, IDD_INPUT_NEXT + next_key, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
+    WinSendDlgItemMsg( page, IDD_INPUT_BAR + input_bar, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
     if( WrpQueryHostLocale() & WRP_HOST_ENGINE ) {
         set_text( page, IDD_INPUT_STATUS, "The host's settings name the engine of this session." );
         printf( "config: the host names the engine\n" );
@@ -807,17 +820,20 @@ static void change_methods( HWND page, ULONG command )
 static void save_input( HWND page )
 {
     static char list[MAX_METHOD_LIST];
-    ULONG  i;
+    ULONG  i, shown = input_bar;
     APIRET rc;
     for( i = 0; i < IDD_INPUT_NEXTS; i++ )
         if( LONGFROMMR( WinSendDlgItemMsg( page, IDD_INPUT_NEXT + i, BM_QUERYCHECK, 0, 0 ) ) ) next_key = i;
-    if( !save_methods( WinQueryAnchorBlock( page ) ) ) {
+    for( i = 0; i < IDD_INPUT_BARS; i++ )
+        if( LONGFROMMR( WinSendDlgItemMsg( page, IDD_INPUT_BAR + i, BM_QUERYCHECK, 0, 0 ) ) ) input_bar = i;
+    if( !save_methods( WinQueryAnchorBlock( page ), input_bar != shown ) ) {
         set_text( page, IDD_INPUT_STATUS, "The settings could not be saved." );
         printf( "config: input methods not saved\n" );
         return;
     }
+    WinSendDlgItemMsg( page, IDD_INPUT_BAR + input_bar, BM_CLICK, 0, 0 );
     used_list( list, sizeof( list ) );
-    printf( "config: saved input methods %s next %s\n", list, next_keys[next_key] );
+    printf( "config: saved input methods %s next %s bar %s\n", list, next_keys[next_key], input_bars[input_bar] );
     rc = WrpApplyInputMethods();
     printf( "config: input methods applied %lu\n", (unsigned long)rc );
     set_text( page, IDD_INPUT_STATUS, WrpQueryHostLocale() & WRP_HOST_ENGINE ? "Saved, but the host's settings name the engine of this session."
@@ -1047,7 +1063,7 @@ static void list_facts( HAB hab )
                 (unsigned long)( WinQuerySysColor( HWND_DESKTOP, colors[i].index, 0 ) & 0xFFFFFF ) );
     methods_now( hab );
     used_list( perms, sizeof( perms ) );
-    printf( "config: input methods %s next %s\n", perms, next_keys[next_key] );
+    printf( "config: input methods %s next %s bar %s\n", perms, next_keys[next_key], input_bars[input_bar] );
     for( i = 1; i < method_count; i++ )
         printf( "config: input engine %s (%s) %s\n", methods[i].id, methods[i].languages, methods[i].installed ? "installed" : "not installed" );
     package_count = find_packages( package_paths, MAX_PACKAGES );

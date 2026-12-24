@@ -19,7 +19,7 @@
 //!
 //! With several input methods in use (stage 5) the user goes to the next by
 //! [`NextKey`], Ctrl+Shift if nothing else was chosen, or by the right
-//! button on the mode indicator. The keys of Ctrl+Shift reach the program,
+//! button on the input bar. The keys of Ctrl+Shift reach the program,
 //! which has no use for them alone; any key or button between makes it a
 //! shortcut like the others. What is being composed is typed first.
 //!
@@ -36,7 +36,7 @@ use sdl3::keyboard::Scancode;
 use super::overlays::{HOST, OFF, UNNAMED};
 use crate::desktop::proto::{self as desktop, Area, ComposeDetail, Input, InputType, InputWant};
 use crate::gui::damage::Rect;
-use crate::input::proto::{Answer, Composition, Field, Key, Kind, Methods, NextKey, Request, USUAL_KEYS};
+use crate::input::proto::{Bar, Answer, Composition, Field, Key, Kind, Methods, NextKey, Request, USUAL_KEYS};
 
 // Programs refuse a page of more candidates than an engine has selection keys.
 const _: () = assert!(crate::input::proto::MAX_KEYS == desktop::MAX_PAGE as usize);
@@ -73,6 +73,8 @@ pub enum Ask {
     Switch { slot: u32, window: u32, on: bool },
     /// To the launcher: the next input method.
     Next,
+    /// To the launcher: the user put the input bar there.
+    Bar(Bar),
 }
 
 /// A program's `ClientMsg::Field`.
@@ -131,6 +133,26 @@ pub struct Place {
     pub rows: Vec<(Rect, u16)>,
 }
 
+/// The parts of the input bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    /// It is dragged by this.
+    Grip,
+    /// The input method's name: to the next.
+    Name,
+    /// Its mode: off and on.
+    Mode,
+    /// Into the Task Bar, and out again.
+    Dock,
+}
+
+/// Where the bar and its parts are on the desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarPlace {
+    pub area: Rect,
+    pub cells: Vec<(Rect, Cell)>,
+}
+
 /// What the input at the head of the queue does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Head {
@@ -155,7 +177,7 @@ enum What {
     Key(Input, Option<String>),
     /// The candidate the user pointed at.
     Choose(u16),
-    /// Nothing: the user pointed at the mode indicator, which does as
+    /// Nothing: the user pointed at the mode on the input bar, which does as
     /// Ctrl+Space does.
     Switch,
 }
@@ -165,11 +187,12 @@ enum What {
 enum Over {
     /// The list, and the candidate that can be chosen there.
     List(Option<u16>),
-    Indicator,
+    /// The input bar, whose part it is, and where the bar begins.
+    Bar(Option<Cell>, (i32, i32)),
 }
 
 /// What a press there does.
-enum Chosen { Candidate(u16), Switch, Next }
+enum Chosen { Candidate(u16), Switch, Next, Dock }
 
 /// How far Ctrl+Shift has come: which of the two are down, and whether both
 /// were with nothing else pressed since.
@@ -215,7 +238,7 @@ pub struct Typing {
     shown: Option<u32>,
     shown_text: String,
     /// The candidates for it, where they are listed, and the mouse button
-    /// that went down on the list or the mode indicator, whose release is
+    /// that went down on the list or the input bar, whose release is
     /// no program's (a bit for each).
     offer: Option<Offer>,
     place: Option<Place>,
@@ -223,10 +246,18 @@ pub struct Typing {
     /// How much input was queued since the list is as it is: what is before
     /// it was meant for what the user saw then.
     newer: usize,
-    /// The engine's name of its mode, where the indicator is, and the
+    /// The engine's name of its mode, where the input bar is to be and is,
+    /// where the user is dragging it by and has dragged it to, and the
     /// window typed into.
     mode: String,
-    indicator: Option<Rect>,
+    bar: Bar,
+    bar_place: Option<BarPlace>,
+    /// Where the bar was before, and how much input was queued since it
+    /// is not: what is before that was meant for what the user saw then.
+    bar_before: Option<BarPlace>,
+    bar_newer: usize,
+    drag: Option<(i32, i32)>,
+    dragged: Option<(i32, i32)>,
     here: Option<Here>,
     /// The question that asks for no key, but for `here`.
     look: Option<(u32, u32)>,
@@ -264,7 +295,7 @@ impl Typing {
     pub fn placed(&mut self, place: Option<Place>) { (self.place, self.newer) = (place, 0); }
 
     /// Another input is at the end of the queue.
-    pub fn queued(&mut self) { self.newer = self.newer.saturating_add(1); }
+    pub fn queued(&mut self) { (self.newer, self.bar_newer) = (self.newer.saturating_add(1), self.bar_newer.saturating_add(1)); }
 
     /// What the user switched: whether the engine is off for text windows,
     /// and the windows of single keys it is on for (ADR-0224: the next
@@ -280,7 +311,7 @@ impl Typing {
         self.by_hand = on.iter().take(MAX_BY_HAND).copied().collect();
     }
 
-    /// What the mode indicator shows; `None` without an engine. It is where
+    /// What the input bar shows as the mode; `None` without an engine. It is where
     /// the engine is off (`OFF`) or has not said (`UNNAMED`).
     pub fn mode(&self) -> Option<&str> {
         // The host's input method shows its mode itself; this says whose
@@ -339,6 +370,8 @@ impl Typing {
         // The keys held down stay so: Shift again with Ctrl held goes one
         // further.
         (self.several, self.host, self.next) = (methods.list.len() > 1, !methods.engine, methods.next);
+        // One put away begins beside the text again.
+        if methods.bar != self.bar { (self.bar, self.drag, self.dragged) = (methods.bar, None, None); }
     }
 
     /// The host took the keyboard away, and lets go of every key before it
@@ -374,14 +407,42 @@ impl Typing {
         self.leaving = self.engine;
     }
 
-    /// The indicator is at `area`, or nowhere.
-    pub fn indicated(&mut self, area: Option<Rect>) { self.indicator = area; }
+    /// The input bar is there, or nowhere.
+    pub fn bar_is(&mut self, place: Option<BarPlace>) {
+        if place == self.bar_place { return; }
+        (self.bar_before, self.bar_newer) = (std::mem::replace(&mut self.bar_place, place), 0);
+    }
+
+    /// Where the user dragged the floating bar (ADR-0224: the next server's
+    /// too).
+    pub fn dragged(&self) -> Option<(i32, i32)> { self.dragged }
+    pub fn restore_bar(&mut self, at: Option<(i32, i32)>) { self.dragged = at; }
+
+    /// Whether the floating bar shows while program `active` is: where text
+    /// goes, or keys the user switched the engine on for.
+    pub fn bar_floats_for(&self, active: u32) -> bool {
+        self.here.is_some_and(|h| h.at.0 == active && (!h.raw || (self.engine && self.is_on(h))))
+    }
+
+    /// The text cursor of the active program `slot` is somewhere else: it
+    /// may take text now where it took none.
+    pub fn cursor_moved(&mut self, slot: u32) {
+        if self.here.is_none_or(|h| h.raw) && self.look.is_none() { self.look_again(slot); }
+    }
+
+    /// Ask the active program `slot` again what it takes; what it took so
+    /// far holds until it answers.
+    pub fn look_again(&mut self, slot: u32) {
+        let here = self.here.filter(|h| h.at.0 == slot);
+        self.moved(Some(slot));
+        self.here = here;
+    }
 
     /// Another window has become active, of program `target`, which is asked
     /// what it takes, for the indicator. Nothing waits for that.
     pub fn moved(&mut self, target: Option<u32>) {
         (self.here, self.look) = (None, None);
-        let Some(slot) = target.filter(|_| self.engine && !self.silent) else { return };
+        let Some(slot) = target.filter(|_| if self.engine { !self.silent } else { self.several }) else { return };
         // A key's question tells it too, and a program answers only the
         // last one it got.
         if self.asked.as_ref().is_some_and(|a| a.slot == slot && matches!(a.stage, Stage::Field(_))) { return; }
@@ -420,33 +481,45 @@ impl Typing {
     /// What lies at a point over every window, unless a window has the
     /// pointer wherever it is (`taken`): a button pressed on it is held, or
     /// it has a menu open or a capture.
-    fn over(&self, x: i32, y: i32, taken: bool) -> Option<Over> {
+    /// `queued` counts the input from this one on.
+    fn over(&self, (x, y): (i32, i32), queued: usize, taken: bool) -> Option<Over> {
         if taken { return None; }
         let at = Rect::at(x, y, 1, 1);
         if let Some(p) = self.place.as_ref().filter(|p| self.offer().is_some() && p.area.contains(&at)) {
             return Some(Over::List(p.rows.iter().find(|(r, _)| r.contains(&at)).map(|&(_, i)| i)));
         }
-        self.indicator.filter(|r| (self.engine || self.several) && r.contains(&at)).map(|_| Over::Indicator)
+        let bar = if queued > self.bar_newer { &self.bar_before } else { &self.bar_place };
+        let bar = bar.as_ref().filter(|b| (self.engine || self.several) && b.area.contains(&at))?;
+        Some(Over::Bar(bar.cells.iter().find(|(r, _)| r.contains(&at)).map(|c| c.1), (bar.area.x0, bar.area.y0)))
     }
 
-    /// Whether `input` is a button pressed on the list or the indicator.
-    pub fn presses_overlay(&self, input: &Input, taken: bool) -> bool {
-        matches!(*input, Input::Button { down: true, x, y, .. } if self.over(x, y, taken).is_some())
+    /// Whether `input`, with `queued` waiting from it on, is a button
+    /// pressed on the list or the input bar.
+    pub fn presses_overlay(&self, input: &Input, queued: usize, taken: bool) -> bool {
+        matches!(*input, Input::Button { down: true, x, y, .. } if self.over((x, y), queued, taken).is_some())
     }
 
     /// Take the pointer's input at the head of `queue` if it is on the list
-    /// of candidates or the mode indicator, which lie over every window; not
+    /// of candidates or the input bar, which lie over every window; not
     /// while a window has the pointer (`taken`). The left button chooses,
-    /// or switches the engine for `target`, the program typed into; the
-    /// right one on the indicator goes to the next input method.
+    /// or does what the bar's part is for: it switches the engine for
+    /// `target`, the program typed into, or drags the bar. The right one
+    /// there goes to the next input method.
     pub fn on_overlay(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, taken: bool, now: Instant) -> Option<Input> {
         if self.asked.is_some() || !self.judged.is_empty() { return None; }
         let bit = |button: u8| 1u32.checked_shl(button.into()).unwrap_or(0);
         let mut chosen = None;
         match *queue.front()? {
-            Input::Button { down: false, button, .. } if self.pressed & bit(button) != 0 => self.pressed &= !bit(button),
+            Input::Button { down: false, button, .. } if self.pressed & bit(button) != 0 => {
+                self.pressed &= !bit(button);
+                if button == LEFT_BUTTON { self.drag = None; }
+            }
+            // Dragged it goes with the pointer, over whatever that is.
+            Input::Motion { x, y, .. } if self.drag.is_some() =>
+                self.dragged = self.drag.map(|(dx, dy)| (x.saturating_sub(dx), y.saturating_sub(dy))),
             Input::Button { down: true, button, x, y, .. } => {
-                let Some(over) = self.over(x, y, taken) else {
+                if button == LEFT_BUTTON { self.drag = None; }
+                let Some(over) = self.over((x, y), queue.len(), taken) else {
                     // Its release is a program's.
                     self.pressed &= !bit(button);
                     return None;
@@ -454,13 +527,18 @@ impl Typing {
                 self.pressed |= bit(button);
                 chosen = match (button, over) {
                     (LEFT_BUTTON, Over::List(at)) => at.map(Chosen::Candidate),
-                    (LEFT_BUTTON, Over::Indicator) if self.engine => Some(Chosen::Switch),
-                    (LEFT_BUTTON, Over::Indicator) if !self.host => None,
-                    (LEFT_BUTTON | RIGHT_BUTTON, Over::Indicator) => Some(Chosen::Next),
+                    (LEFT_BUTTON, Over::Bar(Some(Cell::Grip), (x0, y0))) => {
+                        self.drag = Some((x.saturating_sub(x0), y.saturating_sub(y0)));
+                        None
+                    }
+                    (LEFT_BUTTON, Over::Bar(Some(Cell::Dock), _)) => Some(Chosen::Dock),
+                    (LEFT_BUTTON, Over::Bar(Some(Cell::Mode), _)) if self.engine => Some(Chosen::Switch),
+                    (LEFT_BUTTON, Over::Bar(Some(Cell::Mode), _)) if !self.host => None,
+                    (LEFT_BUTTON, Over::Bar(Some(Cell::Mode | Cell::Name), _)) | (RIGHT_BUTTON, Over::Bar(..)) => Some(Chosen::Next),
                     _ => None,
                 };
             }
-            Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if self.over(x, y, taken).is_some() => {}
+            Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if self.over((x, y), queue.len(), taken).is_some() => {}
             _ => return None,
         }
         // Pressed before the list was as it is now, it chose another.
@@ -473,6 +551,7 @@ impl Typing {
                 self.ask(slot, What::Choose(index), now);
             },
             Some(Chosen::Next) => self.go_to_next(queue),
+            Some(Chosen::Dock) => self.asks.push(Ask::Bar(if self.bar == Bar::Floating { Bar::Docked } else { Bar::Floating })),
             Some(Chosen::Switch) => match target {
                 Some(slot) if !self.late.contains_key(&slot) => self.ask(slot, What::Switch, now),
                 _ => self.switch_unasked(target, queue),
@@ -574,7 +653,7 @@ impl Typing {
                 hold(&mut self.taken, *scancode);
                 return;
             }
-            // The indicator is no window's, so it switches whatever has the
+            // The bar is no window's, so it switches whatever has the
             // focus.
             What::Switch => return self.switch(here, queue),
             _ => {}
@@ -954,9 +1033,12 @@ mod tests {
         fn took(&mut self) -> Vec<Input> { std::mem::take(&mut self.got) }
     }
 
+    /// A bar that is its mode.
+    fn mode_alone(area: Rect) -> BarPlace { BarPlace { area, cells: vec![(area, Cell::Mode)] } }
+
     /// The input methods of a user with `n` of them.
     fn methods(n: usize, next: NextKey) -> Methods {
-        Methods { list: vec![Default::default(); n], current: 0, engine: true, next }
+        Methods { list: vec![Default::default(); n], current: 0, engine: true, next, bar: Bar::Docked, starts: true }
     }
     fn held(s: Scancode, down: bool) -> Input { Input::Key { down, scancode: s as i32, keycode: 0, mods: 0, repeat: false } }
 
@@ -1029,12 +1111,102 @@ mod tests {
         assert!(matches!(d.t.asks()[..], [Ask::Field { .. }]), "a key like the others");
     }
 
+    /// Dragged by its grip the bar goes with the pointer, over whatever that
+    /// is, until the button is let go; none of it is a window's. Put into
+    /// the Task Bar and out again it forgets where it was.
+    #[test]
+    fn the_bar_is_dragged_and_docked() {
+        let mut d = Desk::new();
+        d.t.set_methods(&Methods { bar: Bar::Floating, ..methods(2, NextKey::None) });
+        let (grip, name, dock) = (Rect::at(100, 50, 10, 20), Rect::at(110, 50, 60, 20), Rect::at(170, 50, 16, 20));
+        d.t.bar_is(Some(BarPlace { area: Rect::at(100, 50, 86, 20), cells: vec![(grip, Cell::Grip), (name, Cell::Name), (dock, Cell::Dock)] }));
+        let mouse = |d: &mut Desk, i| { d.q.push_back(i); d.t.queued(); d.t.on_overlay(&mut d.q, Some(PROGRAM), false, d.now).is_some() };
+        let button = |down, x, y| Input::Button { down, button: LEFT_BUTTON, x, y, clicks: 1 };
+        let to = |x, y| Input::Motion { x, y, dx: 0, dy: 0, buttons: 0 };
+        assert!(mouse(&mut d, button(true, 104, 55)));
+        assert_eq!(d.t.dragged(), None, "a click moves nothing");
+        assert!(mouse(&mut d, to(604, 355)));
+        assert_eq!(d.t.dragged(), Some((600, 350)));
+        assert!(mouse(&mut d, button(false, 604, 355)));
+        assert!(!mouse(&mut d, to(700, 400)), "a window's again");
+        d.q.clear();
+        assert_eq!((d.t.dragged(), d.t.asks()), (Some((600, 350)), vec![]));
+        assert!(mouse(&mut d, button(true, 120, 55)) && mouse(&mut d, button(false, 120, 55)));
+        assert_eq!(d.t.asks(), [Ask::Next]);
+        assert!(mouse(&mut d, button(true, 175, 55)) && mouse(&mut d, button(false, 175, 55)));
+        assert_eq!(d.t.asks(), [Ask::Bar(Bar::Docked)]);
+        d.t.set_methods(&methods(2, NextKey::None));
+        assert_eq!(d.t.dragged(), None);
+        assert!(mouse(&mut d, button(true, 175, 55)));
+        assert_eq!(d.t.asks(), [Ask::Bar(Bar::Floating)]);
+        // A release that never came ends with the next press.
+        d.t.set_methods(&Methods { bar: Bar::Floating, ..methods(2, NextKey::None) });
+        assert!(mouse(&mut d, button(true, 104, 55)));
+        assert!(!mouse(&mut d, button(true, 700, 400)) && !mouse(&mut d, to(710, 400)));
+    }
+
+    /// A press is for what the user saw when it was made, though the bar
+    /// has gone elsewhere since.
+    #[test]
+    fn a_press_waiting_as_the_bar_moves_is_for_where_it_was() {
+        let mut d = Desk::new();
+        d.t.set_methods(&Methods { bar: Bar::Floating, ..methods(2, NextKey::None) });
+        let press = |x| Input::Button { down: true, button: RIGHT_BUTTON, x, y: 12, clicks: 1 };
+        let taken = |d: &mut Desk| d.t.on_overlay(&mut d.q, None, false, d.now).is_some();
+        d.t.bar_is(Some(mode_alone(Rect::at(10, 10, 20, 20))));
+        for x in [12, 212] { d.q.push_back(press(x)); d.t.queued(); }
+        d.t.bar_is(Some(mode_alone(Rect::at(210, 10, 20, 20))));
+        d.t.bar_is(Some(mode_alone(Rect::at(210, 10, 20, 20))));
+        assert!(d.t.presses_overlay(&d.q[0], d.q.len(), false) && taken(&mut d));
+        assert!(!taken(&mut d), "it was a window's");
+        d.q.clear();
+        d.q.push_back(press(212));
+        d.t.queued();
+        assert!(taken(&mut d));
+    }
+
+    /// With the host's input method the bar floats where text goes too, and
+    /// what a program takes holds until it says otherwise.
+    #[test]
+    fn the_bar_asks_with_the_hosts_input_method_too() {
+        let mut d = Desk::new();
+        d.t.set_engine(false, &mut d.q);
+        d.t.look_again(PROGRAM);
+        assert_eq!(d.t.asks(), [], "with it alone there is no bar");
+        d.t.set_methods(&Methods { engine: false, ..methods(2, NextKey::None) });
+        let says = |d: &mut Desk, t| {
+            d.t.look_again(PROGRAM);
+            let before = d.t.bar_floats_for(PROGRAM);
+            let asks = d.t.asks();
+            let [Ask::Field { id, .. }] = asks[..] else { panic!("{asks:?}") };
+            d.t.field(PROGRAM, FieldAnswer { id, ..takes(t) }, &mut d.q, d.now);
+            (before, d.t.bar_floats_for(PROGRAM))
+        };
+        assert_eq!(says(&mut d, Some(InputType::Text)), (false, true));
+        assert_eq!(says(&mut d, None), (true, false), "the focus is on a button");
+        assert_eq!(says(&mut d, Some(InputType::Raw)), (false, false));
+    }
+
+    /// It floats where text is typed, not where single keys are read.
+    #[test]
+    fn the_bar_floats_where_text_goes() {
+        let mut d = Desk::new();
+        let said = |d: &mut Desk, t| { d.type_in(press('a')); d.field(takes(t)); d.t.set_engine(true, &mut d.q); d.run(); d.t.asks(); d.t.bar_floats_for(PROGRAM) };
+        assert!(!d.t.bar_floats_for(PROGRAM), "not known yet");
+        assert!(said(&mut d, Some(InputType::Text)) && !d.t.bar_floats_for(PROGRAM + 1));
+        assert!(!said(&mut d, Some(InputType::Raw)) && !said(&mut d, None));
+        d.t.cursor_moved(PROGRAM);
+        assert!(matches!(d.t.asks()[..], [Ask::Field { slot: PROGRAM, .. }]), "asked again");
+        d.t.cursor_moved(PROGRAM);
+        assert_eq!(d.t.asks(), [], "once");
+    }
+
     #[test]
     fn the_indicator_goes_to_the_next_by_the_right_button() {
         let mut d = Desk::new();
-        d.t.indicated(Some(Rect::at(10, 10, 20, 20)));
+        d.t.bar_is(Some(mode_alone(Rect::at(10, 10, 20, 20))));
         let click = |d: &mut Desk, button| {
-            d.q.extend([true, false].map(|down| Input::Button { down, button, x: 12, y: 12, clicks: 1 }));
+            for down in [true, false] { d.q.push_back(Input::Button { down, button, x: 12, y: 12, clicks: 1 }); d.t.queued(); }
             while d.t.on_overlay(&mut d.q, None, false, d.now).is_some() {}
             assert!(d.q.is_empty());
             d.t.asks().contains(&Ask::Next)
@@ -1310,7 +1482,7 @@ mod tests {
         d.field(takes(Some(InputType::Text)));
         d.answer(Answer { mode: "あ".into(), ..composes("k") });
         assert_eq!(d.t.mode(), Some("あ"));
-        d.t.indicated(Some(Rect::at(500, 0, 20, 20)));
+        d.t.bar_is(Some(mode_alone(Rect::at(500, 0, 20, 20))));
         d.took();
         let click = |d: &mut Desk| {
             d.type_in([]);

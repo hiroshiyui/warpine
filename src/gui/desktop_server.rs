@@ -91,7 +91,7 @@ use crate::loader::session_threads::{proc_start_time, Identity};
 use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
-use crate::input::proto::{ChoiceMsg, Methods};
+use crate::input::proto::{Bar, ChoiceMsg, Methods};
 use super::desktop_events::{to_input, SYSTEM_POINTERS};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
@@ -537,6 +537,9 @@ struct Server {
     input_calls: HashMap<u32, (u32, u32)>,
     /// Until when the first engine may take to start: a script waits for it.
     engine_due: Option<Instant>,
+    /// The last input after which a program is asked what it takes, for
+    /// the input bar: program, token.
+    look_after: Option<(u32, u64)>,
     /// The work area last told the clients (ADR-0192).
     work_area: Option<((i32, i32, u32, u32), u32)>,
     queue: VecDeque<Input>,
@@ -734,13 +737,13 @@ impl Server {
             serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
         }
         let mut typing = typing::Typing::default();
-        if let Some(s) = &left { typing.restore(s.input_off, &s.input_on); }
+        if let Some(s) = &left { typing.restore(s.input_off, &s.input_on); typing.restore_bar(s.input_bar); }
         spawn_acceptor(listener.clone(), tx.clone(), slots.clone(), wake.clone())?;
         let mut server = Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, input_launcher: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -799,6 +802,7 @@ impl Server {
         input_on.retain(|(slot, _)| known(*slot));
         SessionState {
             input_method: self.methods.list.get(self.methods.current).map(|m| m.id.clone()).unwrap_or_default(),
+            input_bar: self.typing.dragged(),
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
             size: self.comp.size(), country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
@@ -1051,6 +1055,7 @@ impl Server {
     /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
         self.show_input_method();
+        let dragged = self.typing.dragged();
         while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight, &mut self.typing) {
             let pointer_input = matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. });
             let Some(slot) = target else {
@@ -1062,6 +1067,7 @@ impl Server {
             let token = self.next_token;
             self.next_token += 1;
             let moves_focus = moves_input(&input);
+            if matches!(input, Input::Button { .. } | Input::Key { down: false, .. }) { self.look_after = Some((slot, token)); }
             // The pointer moving to another program shows that program's
             // pointer.
             if pointer_input && let Some(shape) = self.owners.entered(slot) {
@@ -1072,6 +1078,8 @@ impl Server {
                 self.in_flight.sent(token, slot, moves_focus, Instant::now());
             }
         }
+        // It is where the pointer is by now.
+        if self.typing.dragged() != dragged { self.show_input_method(); }
         self.ask_about_keys();
         self.tell_input_mode();
         // A button released may leave a confined client neither active nor
@@ -1094,17 +1102,40 @@ impl Server {
         // A password takes no input method, whatever its mode.
         let password = self.model.active().and_then(|(s, _)| self.clients.get(&s)).is_some_and(|c| c.text_kind == crate::desktop::proto::TextKind::Password);
         let mode = self.typing.mode().map(|m| if password { overlays::OFF } else { m });
-        // The Task Bar names a place for it as its own frame's button.
-        let at = mode.map(|_| {
-            let bar = self.model.session_taskbar();
-            let (shown, buttons) = self.model.minimized_homes();
-            let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);
-            let cell = shown.and_then(|s| buttons.iter().find(|(f, _)| *f == bar).map(|(_, a)| rect(a).intersect(&rect(&s))));
-            overlays::indicator_place(cell, (w as i32, h as i32))
+        let wanted = mode.and_then(|m| self.bar_home().map(|home| {
+            let floats = !matches!(home, overlays::Home::Docked(_));
+            let name = floats.then(|| if self.methods.engine { self.methods.list.get(self.methods.current).map_or("", |n| &n.name) } else { overlays::HOST });
+            (overlays::Look { name: name.map(String::from), mode: (!floats || self.methods.engine).then(|| m.to_string()) }, home)
+        }));
         // Under an open menu, it is not seen.
-        }).filter(|r| !self.model.menu_over(&Area::new(r.x0, r.y0, r.width(), r.height())));
-        self.damage.extend(self.overlays.indicate(mode.zip(at), &colors));
-        self.typing.indicated(at);
+        let model = &self.model;
+        let free = model.work_area().map(|(x, y, w, h)| Rect::at(x, y, w as i32, h as i32));
+        let screen = overlays::Screen { size: (w as i32, h as i32), free: free.unwrap_or(Rect::at(0, 0, w as i32, h as i32)) };
+        let (damage, place) = self.overlays.bar(wanted, &colors, screen, |r| model.menu_over(&Area::new(r.x0, r.y0, r.width(), r.height())));
+        self.damage.extend(damage);
+        self.typing.bar_is(place);
+    }
+
+    /// Where the input bar is to be, if it is to show (ADR-0215 addendum).
+    fn bar_home(&self) -> Option<overlays::Home> {
+        let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);
+        match self.methods.bar {
+            Bar::Hidden => None,
+            // The Task Bar names a place for it as its own frame's button.
+            Bar::Docked => {
+                let bar = self.model.session_taskbar();
+                let (shown, buttons) = self.model.minimized_homes();
+                Some(overlays::Home::Docked(shown.and_then(|s| buttons.iter().find(|(f, _)| *f == bar).map(|(_, a)| rect(a).intersect(&rect(&s))))))
+            }
+            Bar::Floating => {
+                let (slot, frame) = self.model.active().filter(|(s, _)| self.typing.bar_floats_for(*s))?;
+                if let Some(at) = self.typing.dragged() { return Some(overlays::Home::Dragged(at)); }
+                let items = self.model.draw_list();
+                let extent = items.iter().find(|(_, i)| i.frame == frame).map(|(_, i)| crate::desktop::model::item_extent(i))?;
+                let window = extent.iter().map(rect).reduce(|a, b| a.union(&b))?;
+                Some(overlays::Home::Beside { slot, frame, window })
+            }
+        }
     }
 
     /// Send what a key's questions need (ADR-0215).
@@ -1114,6 +1145,7 @@ impl Server {
                 typing::Ask::Field { slot, id } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::FieldAsk { id }); },
                 // A service that just ended is told by its reader.
                 typing::Ask::Service(request) => if let Some((_, l)) = &self.input_service { let _ = l.send(request); },
+                typing::Ask::Bar(bar) => if let Some(l) = &self.input_launcher { let _ = l.ask(&ChoiceMsg::Bar(bar)); },
                 typing::Ask::Next => if let Some(l) = &self.input_launcher { let _ = l.ask(&ChoiceMsg::Next); },
                 typing::Ask::Switch { slot, window, on } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::InputSwitch { window, on }); },
             }
@@ -1152,10 +1184,10 @@ impl Server {
     /// The user's input methods, or another of them in use (ADR-0215 stage
     /// 5): its engine starts now, if it has one.
     fn set_methods(&mut self, methods: Methods) {
-        // As they were, the engine was started again.
-        self.engine_due = methods.engine.then(|| Instant::now() + ENGINE_START);
+        if methods.starts { self.engine_due = methods.engine.then(|| Instant::now() + ENGINE_START); }
         self.typing.set_methods(&methods);
         self.methods = methods;
+        if let Some((slot, _)) = self.model.active() { self.typing.look_again(slot); }
         self.state_due = Instant::now();
     }
 
@@ -1389,6 +1421,8 @@ impl Server {
             ClientMsg::Ack { token, active } => {
                 if let Some(c) = self.clients.get_mut(&slot) { c.unresponsive = false; }
                 self.in_flight.read(token, slot);
+                // It may have moved the focus to or from a text field.
+                if self.look_after.take_if(|l| l.0 == slot && l.1 <= token).is_some() && self.is_active(slot) { self.typing.look_again(slot); }
                 let fx = self.model.acknowledged(slot, active, owns);
                 self.apply(fx);
             }
@@ -1478,7 +1512,8 @@ impl Server {
                 }
             }
             ClientMsg::TextArea { area, cursor, composing } => {
-                self.overlays.cursor(slot, area, composing);
+                self.overlays.cursor(slot, area, cursor, composing);
+                if self.is_active(slot) { self.typing.cursor_moved(slot); }
                 // The window's points (ADR-0159 addendum).
                 let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
                 let px = |v: i32| (v as f32 * k).round() as i32;
@@ -2150,7 +2185,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     if typing.waits() { return None; }
     let taken = model.pointer_taken();
     // A click on another window decides first which one is typed into.
-    if queue.front().is_some_and(|i| typing.presses_overlay(i, taken)) && in_flight.may_move(typed_into, Instant::now()) { return None; }
+    if queue.front().is_some_and(|i| typing.presses_overlay(i, queue.len(), taken)) && in_flight.may_move(typed_into, Instant::now()) { return None; }
     if let Some(input) = typing.on_overlay(queue, typed_into, taken, Instant::now()) { return Some((input, None)); }
     let target = match (queue.front()?, modal) {
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
@@ -2594,9 +2629,10 @@ mod tests {
         let mut t = typing::Typing::default();
         t.set_engine(true, &mut VecDeque::new());
         let place = Rect::at(50, 50, 20, 20);
-        t.indicated(Some(place));
+        t.bar_is(Some(typing::BarPlace { area: place, cells: vec![(place, typing::Cell::Mode)] }));
         let click = |down| Input::Button { down, button: 1, clicks: 1, x: 55, y: 55 };
         let (mut q, mut flight) = (VecDeque::from([click(true), click(false)]), InFlight::default());
+        for _ in 0..2 { t.queued(); }
         flight.sent(1, 2, true, Instant::now());
         assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), None, "client 2 may become active yet");
         model.update(1, &update(1, 0, 0, 2, false), owner(1));

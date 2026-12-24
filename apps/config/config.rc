@@ -127,8 +127,12 @@ BEGIN
         AUTORADIOBUTTON "Ctrl+Shift", IDD_INPUT_NEXT, 80, 53, 52, 10, WS_GROUP | WS_TABSTOP
         AUTORADIOBUTTON "Ctrl+Shift+Space", 812, 134, 53, 86, 10
         AUTORADIOBUTTON "No keys", 813, 226, 53, 46, 10
-        DEFPUSHBUTTON   "~Save", IDD_INPUT_SAVE, 8, 32, 50, 14, WS_GROUP | WS_TABSTOP
-        PUSHBUTTON      "~Clear what it learned...", IDD_INPUT_CLEAR, 66, 32, 110, 14, WS_TABSTOP
-        LTEXT           "", IDD_INPUT_STATUS, 8, 12, 314, 8
+        LTEXT           "Input bar:", -1, 8, 40, 70, 8
+        AUTORADIOBUTTON "Beside the text", IDD_INPUT_BAR, 80, 39, 78, 10, WS_GROUP | WS_TABSTOP
+        AUTORADIOBUTTON "In the Task Bar", 832, 160, 39, 76, 10
+        AUTORADIOBUTTON "Hidden", 833, 240, 39, 46, 10
+        DEFPUSHBUTTON   "~Save", IDD_INPUT_SAVE, 8, 20, 50, 14, WS_GROUP | WS_TABSTOP
+        PUSHBUTTON      "~Clear what it learned...", IDD_INPUT_CLEAR, 66, 20, 110, 14, WS_TABSTOP
+        LTEXT           "", IDD_INPUT_STATUS, 8, 6, 314, 8
     END
 END

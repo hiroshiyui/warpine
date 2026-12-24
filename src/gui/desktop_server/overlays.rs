@@ -11,14 +11,16 @@
 //! page has as many as there are keys; the page of the chosen one shows. A candidate with a character the
 //! program's code page lacks is greyed and cannot be clicked.
 //!
-//! **The mode indicator** shows what the engine calls its mode, such as `あ`,
-//! or [`OFF`]: in the place the Workplace Shell's Task Bar keeps for it, or in
-//! the desktop's lower right corner where there is no Task Bar.
-//! Without an engine there is none.
+//! **The input bar** shows the input method's name and what the engine calls
+//! its mode, such as `あ`, or [`OFF`]; its last part puts it into the Task Bar
+//! and out again. It floats close to the text cursor, or where the user
+//! dragged it. Docked, it is the mode alone, in the place the Workplace
+//! Shell's Task Bar keeps for it, or in the desktop's lower right corner
+//! where there is no Task Bar. Without an engine there is none.
 
 use std::collections::HashMap;
 
-use super::typing::{Offer, Place};
+use super::typing::{BarPlace, Cell, Offer, Place};
 use crate::desktop::model::item_damage;
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::proto::{Area, Item, SHADOW_MENU, SHADOW_NONE};
@@ -101,17 +103,29 @@ fn has(codepage: u32, text: &str) -> bool {
     codepage == CP_UTF8 || cp_encode_counted(text, codepage).1 == 0
 }
 
-/// The indicator while the engine is off, and for an engine that does not
-/// name its mode.
+/// The mode while the engine is off, and for an engine that does not name
+/// its own.
 pub const OFF: &str = "–";
 pub const UNNAMED: &str = "IM";
-/// It while the host's input method is used in turn with Warpine's.
+/// The bar's name for the host's input method, used in turn with Warpine's.
 pub const HOST: &str = "Host";
-/// The indicator's size where no Task Bar has a place for it, its distance
+/// The docked bar's size where no Task Bar has a place for it, its distance
 /// from the desktop's corner, and the most a Task Bar gives it.
-const INDICATOR: (i32, i32) = (28, 22);
-const INDICATOR_GAP: i32 = 2;
-const MAX_INDICATOR: i32 = 64;
+const DOCKED: (i32, i32) = (44, 22);
+const DOCKED_GAP: i32 = 2;
+const MAX_DOCKED: i32 = 64;
+/// The widths of the bar's parts, and the space beside their text.
+const GRIP_W: i32 = 10;
+const DOCK_W: i32 = 16;
+const MODE_W: (i32, i32) = (28, 64);
+const MAX_NAME_W: i32 = 140;
+const CELL_MARGIN: i32 = 5;
+/// The floating bar is this far from what it is beside; it is put outside
+/// the window typed into if that ends as close as `NEAR` to the text cursor, and
+/// goes after a cursor farther than `FAR` from it.
+const BAR_GAP: i32 = 4;
+const NEAR: i32 = 160;
+const FAR: i32 = 320;
 
 struct Picture {
     item: Item,
@@ -138,25 +152,121 @@ impl Picture {
     }
 }
 
-/// Where the indicator goes: `cell`, the Task Bar's place for it, or the
+/// What the input bar shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// The input method's name, on a floating bar only.
+    pub name: Option<String>,
+    pub mode: Option<String>,
+}
+
+/// Where the bar is to be.
+#[derive(Debug, Clone, Copy)]
+pub enum Home {
+    /// In the Task Bar's place for it, or else the desktop's corner.
+    Docked(Option<Rect>),
+    /// Where the user dragged it.
+    Dragged((i32, i32)),
+    /// Beside program `slot`'s text cursor, in its frame of that number.
+    Beside { slot: u32, frame: u32, window: Rect },
+}
+
+/// Where the docked bar goes: `cell`, the Task Bar's place for it, or the
 /// corner of the `screen`.
-pub fn indicator_place(cell: Option<Rect>, screen: (i32, i32)) -> Rect {
+fn docked_place(cell: Option<Rect>, screen: (i32, i32)) -> Rect {
     let desktop = Rect::at(0, 0, screen.0, screen.1);
-    let cell = cell.map(|c| Rect::at(c.x0, c.y0, c.width().min(MAX_INDICATOR), c.height().min(MAX_INDICATOR)).intersect(&desktop));
+    let cell = cell.map(|c| Rect::at(c.x0, c.y0, c.width().min(MAX_DOCKED), c.height().min(MAX_DOCKED)).intersect(&desktop));
     cell.filter(|c| !c.is_empty()).unwrap_or_else(|| {
-        let (w, h) = INDICATOR;
-        Rect::at(screen.0 - w - INDICATOR_GAP, screen.1 - h - INDICATOR_GAP, w, h)
+        let (w, h) = DOCKED;
+        Rect::at(screen.0 - w - DOCKED_GAP, screen.1 - h - DOCKED_GAP, w, h)
     })
 }
 
-/// The indicator as a button with `mode` on it.
-fn draw_indicator(mode: &str, (w, h): (i32, i32), cv: &mut Canvas, colors: &MenuColors) {
+/// How far `r` is from the cursor `c`, along the axis where it is more.
+fn distance(r: &Rect, c: &Rect) -> i32 {
+    let apart = |a: (i32, i32), b: (i32, i32)| b.0.saturating_sub(a.1).max(a.0.saturating_sub(b.1)).max(0);
+    apart((r.x0, r.x1), (c.x0, c.x1)).max(apart((r.y0, r.y1), (c.y0, c.y1)))
+}
+
+/// The desktop, and what of it the Task Bar leaves free.
+#[derive(Debug, Clone, Copy)]
+pub struct Screen { pub size: (i32, i32), pub free: Rect }
+
+/// A program's text cursor: the line it is in, where in it, and whether the
+/// program shows a composition there.
+#[derive(Debug, Clone, Copy)]
+struct Cursor { line: Area, at: i32, composing: bool }
+
+/// Where a floating bar of `size` goes: close to the text cursor `cursor`,
+/// and on neither its `line` nor the list of candidates. Below or above the
+/// `window` if that is close, as no text is there; else a line above, over
+/// what is written already, a line below, or beside.
+fn beside((w, h): (i32, i32), cursor: &Rect, line: &Rect, window: &Rect, list: Option<&Rect>, screen: &Screen) -> Rect {
+    let (free, high) = (screen.free, line.height());
+    let x = cursor.x0.min(free.x1 - w).max(free.x0);
+    let close = |y: &i32| y.saturating_sub(line.y1) <= NEAR && *y >= line.y1;
+    let over = |y: &i32| line.y0.saturating_sub(*y).saturating_sub(h) <= NEAR && y.saturating_add(h) <= line.y0;
+    let at = |y: i32| (x, y);
+    let places = [Some(window.y1.saturating_add(BAR_GAP)).filter(close).map(at), Some(window.y0.saturating_sub(BAR_GAP).saturating_sub(h)).filter(over).map(at),
+                  Some(at(line.y0.saturating_sub(high).saturating_sub(h))), Some(at(line.y1.saturating_add(high))),
+                  list.map(|l| at(l.y1.saturating_add(BAR_GAP))), list.map(|l| at(l.y0.saturating_sub(BAR_GAP).saturating_sub(h))),
+                  list.map(|l| (l.x1.saturating_add(BAR_GAP), l.y0)), list.map(|l| (l.x0.saturating_sub(BAR_GAP).saturating_sub(w), l.y0)),
+                  Some((line.x1.saturating_add(BAR_GAP), line.y0)), Some((line.x0.saturating_sub(BAR_GAP).saturating_sub(w), line.y0))];
+    let fits = |&(x, y): &(i32, i32)| x >= free.x0 && x <= free.x1 - w && y >= free.y0 && y <= free.y1 - h;
+    places.into_iter().flatten().filter(fits).map(|(x, y)| Rect::at(x, y, w, h))
+        .find(|r| r.intersect(line).is_empty() && list.is_none_or(|l| r.intersect(l).is_empty()))
+        // There is no room for all of them.
+        .unwrap_or_else(|| Rect::at(x, line.y1.min(free.y1 - h).max(free.y0), w, h))
+}
+
+/// The bar's parts from its own top-left, in an area of `docked`, or as
+/// large as they need.
+fn cells(look: &Look, docked: Option<(i32, i32)>, face: FontSpec) -> ((i32, i32), Vec<(Rect, Cell)>) {
+    let wide = |t: &str| font::text_width(t, face) + 2 * CELL_MARGIN;
+    if let Some((w, h)) = docked {
+        // A Task Bar's place may have room for the mode alone.
+        let mode = if w >= MODE_W.0 + DOCK_W { w - DOCK_W } else { w };
+        let mut cells = vec![(Rect::at(0, 0, mode, h), Cell::Mode)];
+        if mode < w { cells.push((Rect::at(mode, 0, w - mode, h), Cell::Dock)); }
+        return ((w, h), cells);
+    }
+    let h = font::metrics(face).line_height + 8;
+    let name = look.name.as_deref().map(|n| (wide(n).min(MAX_NAME_W), Cell::Name));
+    let mode = look.mode.as_deref().map(|m| (wide(m).clamp(MODE_W.0, MODE_W.1), Cell::Mode));
+    let mut x = 0;
+    let cells = [Some((GRIP_W, Cell::Grip)), name, mode, Some((DOCK_W, Cell::Dock))].into_iter().flatten().map(|(w, c)| {
+        x += w;
+        (Rect::at(x - w, 0, w, h), c)
+    }).collect();
+    ((x, h), cells)
+}
+
+/// The bar, each part but the grip a button.
+fn draw_bar(look: &Look, floats: bool, (w, h): (i32, i32), cells: &[(Rect, Cell)], cv: &mut Canvas, colors: &MenuColors) {
     let face = FontSpec::system();
-    cv.fill_rect(0, 0, w, h, colors.sunken_dark);
-    cv.fill_rect(0, 0, w - 1, h - 1, colors.sunken_light);
-    cv.fill_rect(1, 1, w - 1, h - 1, colors.bg);
-    let text = font::fit_text(mode, w - 2, face);
-    cv.text((w - font::text_width(text, face)) / 2, (h - font::metrics(face).line_height) / 2, text, colors.text, face);
+    cv.fill_rect(0, 0, w, h, colors.bg);
+    let down = (h - font::metrics(face).line_height) / 2;
+    for (r, cell) in cells {
+        cv.fill_rect(r.x0, 0, r.x1, h, colors.sunken_dark);
+        cv.fill_rect(r.x0, 0, r.x1 - 1, h - 1, colors.sunken_light);
+        cv.fill_rect(r.x0 + 1, 1, r.x1 - 1, h - 1, colors.bg);
+        let text = match cell { Cell::Name => look.name.as_deref(), Cell::Mode => look.mode.as_deref(), _ => None }.unwrap_or_default();
+        let text = font::fit_text(text, r.width() - 2, face);
+        cv.text(r.x0 + (r.width() - font::text_width(text, face)) / 2, down, text, colors.text, face);
+        let (x, y) = (r.x0 + r.width() / 2, h / 2);
+        match cell {
+            Cell::Grip => for x in [x - 2, x + 1] { cv.fill_rect(x, 5, x + 1, h - 5, colors.sunken_dark); },
+            // An arrow up to a line, the Task Bar; or down from it.
+            Cell::Dock => {
+                cv.fill_rect(x - 4, y - 5, x + 3, y - 4, colors.text);
+                for i in 0..4 {
+                    let half = if floats { i } else { 3 - i };
+                    cv.fill_rect(x - 1 - half, y - 1 + i, x + half, y + i, colors.text);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What a list was drawn from: the offer's number, the cursor, the screen.
@@ -165,23 +275,25 @@ type ListOf = (u32, Area, (i32, i32));
 #[derive(Default)]
 pub struct Overlays {
     list: Option<(ListOf, Picture)>,
-    indicator: Option<((String, Rect), Picture)>,
+    bar: Option<((Look, bool, Rect), Picture)>,
+    /// Where the floating bar was put, and in which frame lying where.
+    near: Option<((u32, Rect), Rect)>,
     last_id: u32,
     /// Where each program's text cursor is, and whether it shows a
     /// composition there now.
-    cursors: HashMap<u32, (Area, bool)>,
+    cursors: HashMap<u32, Cursor>,
 }
 
 impl Overlays {
-    pub fn cursor(&mut self, slot: u32, area: Area, composing: bool) { self.cursors.insert(slot, (area, composing)); }
+    pub fn cursor(&mut self, slot: u32, line: Area, at: i32, composing: bool) { self.cursors.insert(slot, Cursor { line, at, composing }); }
     pub fn gone(&mut self, slot: u32) { self.cursors.remove(&slot); }
 
     /// Show `offer`, if any, once its program shows the composition. What
     /// is to be drawn again, and where the list is now, if that changed.
     pub fn list(&mut self, offer: Option<&Offer>, colors: &MenuColors, screen: (i32, i32)) -> Option<(Vec<Area>, Option<Place>)> {
         let wanted = offer.and_then(|o| {
-            let (area, composing) = self.cursors.get(&o.slot)?;
-            composing.then_some((o, o.near.unwrap_or(*area)))
+            let c = self.cursors.get(&o.slot)?;
+            c.composing.then_some((o, o.near.unwrap_or(c.line)))
         });
         if wanted.map(|(o, a)| (o.number, a, screen)) == self.list.as_ref().map(|s| s.0) { return None; }
         let mut damage = self.list.take().map_or_else(Vec::new, |s| item_damage(&s.1.item));
@@ -202,28 +314,74 @@ impl Overlays {
         Some((damage, Some(Place { area, rows })))
     }
 
-    /// Show `mode` in `area`, or nothing. What is to be drawn again, if
-    /// that changed.
-    pub fn indicate(&mut self, mode: Option<(&str, Rect)>, colors: &MenuColors) -> Vec<Area> {
-        if mode == self.indicator.as_ref().map(|((m, r), _)| (m.as_str(), *r)) { return Vec::new(); }
-        let mut damage = self.indicator.take().map_or_else(Vec::new, |s| item_damage(&s.1.item));
-        if let Some((mode, area)) = mode {
-            self.last_id = self.last_id.wrapping_add(1);
-            let picture = Picture::new(self.last_id, area, SHADOW_NONE, |cv| draw_indicator(mode, (area.width(), area.height()), cv, colors));
-            damage.extend(picture.iter().flat_map(|p| item_damage(&p.item)));
-            self.indicator = picture.map(|p| ((mode.to_string(), area), p));
+    /// Show the input bar with `look` at `home`, or none; not under what
+    /// `hidden` says hides it. What is to be drawn again, and where it is.
+    pub fn bar(&mut self, wanted: Option<(Look, Home)>, colors: &MenuColors, screen: Screen, hidden: impl Fn(&Rect) -> bool) -> (Vec<Area>, Option<BarPlace>) {
+        let face = FontSpec::system();
+        let wanted = wanted.and_then(|(look, home)| {
+            let docked = if let Home::Docked(cell) = home { Some(docked_place(cell, screen.size)) } else { None };
+            let (size, cells) = cells(&look, docked.map(|r| (r.width(), r.height())), face);
+            let area = match home {
+                Home::Docked(_) => docked?,
+                Home::Dragged((x, y)) => Rect::at(x.min(screen.size.0 - size.0).max(0), y.min(screen.size.1 - size.1).max(0), size.0, size.1),
+                Home::Beside { slot, frame, window } => self.beside(size, slot, (frame, window), &screen)?,
+            };
+            (!hidden(&area)).then_some((look, docked.is_none(), area, cells))
+        });
+        let Some((look, floats, area, cells)) = wanted else {
+            return (self.bar.take().map_or_else(Vec::new, |b| item_damage(&b.1.item)), None);
+        };
+        let mut damage = Vec::new();
+        let same = self.bar.as_ref().map(|((l, f, at), _)| ((l, *f, at.width(), at.height()) == (&look, floats, area.width(), area.height()), *at == area));
+        match (same, &mut self.bar) {
+            (Some((true, true)), _) => {}
+            // Dragged, it is the same picture elsewhere.
+            (Some((true, false)), Some(((_, _, at), p))) => {
+                damage.extend(item_damage(&p.item));
+                (*at, p.item.x, p.item.y) = (area, area.x0, area.y0);
+                damage.extend(item_damage(&p.item));
+            }
+            _ => {
+                damage.extend(self.bar.take().iter().flat_map(|b| item_damage(&b.1.item)));
+                self.last_id = self.last_id.wrapping_add(1);
+                let size = (area.width(), area.height());
+                let picture = Picture::new(self.last_id, area, if floats { SHADOW_MENU } else { SHADOW_NONE }, |cv| draw_bar(&look, floats, size, &cells, cv, colors));
+                damage.extend(picture.iter().flat_map(|p| item_damage(&p.item)));
+                self.bar = picture.map(|p| ((look, floats, area), p));
+            }
         }
-        damage
+        let place = self.bar.is_some().then(|| BarPlace { area, cells: cells.into_iter().map(|(r, c)| (r.offset(area.x0, area.y0), c)).collect() });
+        (damage, place)
+    }
+
+    /// Where a bar of `size` floats beside `slot`'s text cursor in `frame`.
+    /// It stays where it is while that will do: one that went with every
+    /// character would be hard to look at and to point at.
+    fn beside(&mut self, size: (i32, i32), slot: u32, frame: (u32, Rect), screen: &Screen) -> Option<Rect> {
+        let Cursor { line, at, .. } = *self.cursors.get(&slot)?;
+        // A program's word: brought onto the desktop.
+        let on = |v: i32, most: i32| v.clamp(0, most - 1);
+        let (w, h) = screen.size;
+        let line = Rect::at(on(line.x, w), on(line.y, h), line.w.clamp(1, w), line.h.clamp(1, h));
+        let cursor = Rect::at(on(line.x0.saturating_add(at.max(0)), w), line.y0, 1, line.height());
+        let list = self.list.as_ref().map(|(_, p)| Rect::at(p.item.x, p.item.y, p.item.parts[0].w, p.item.parts[0].h));
+        let stays = self.near.filter(|(at, _)| *at == frame).map(|(_, r)| Rect::at(r.x0, r.y0, size.0, size.1)).filter(|r| {
+            screen.free.contains(r) && r.intersect(&line).is_empty() && distance(r, &cursor) <= FAR
+                && list.is_none_or(|l| r.intersect(&l).is_empty())
+        });
+        let area = stays.unwrap_or_else(|| beside(size, &cursor, &line, &frame.1, list.as_ref(), screen));
+        self.near = Some((frame, area));
+        Some(area)
     }
 
     /// The system colours changed.
     pub fn redraw(&mut self) -> Vec<Area> {
-        [self.list.take().map(|s| s.1), self.indicator.take().map(|s| s.1)].into_iter().flatten().flat_map(|p| item_damage(&p.item)).collect()
+        [self.list.take().map(|s| s.1), self.bar.take().map(|s| s.1)].into_iter().flatten().flat_map(|p| item_damage(&p.item)).collect()
     }
 
     /// They lie over everything else, the list on top.
     pub fn placed(&self) -> impl Iterator<Item = Placed<'_>> {
-        self.indicator.iter().map(|s| s.1.placed()).chain(self.list.iter().map(|s| s.1.placed()))
+        self.bar.iter().map(|s| s.1.placed()).chain(self.list.iter().map(|s| s.1.placed()))
     }
 }
 
@@ -234,6 +392,7 @@ mod tests {
     use crate::loader::codepage::CP_UTF8;
 
     const SCREEN: (i32, i32) = (1024, 768);
+    const WHOLE: Screen = Screen { size: SCREEN, free: Rect { x0: 0, y0: 0, x1: SCREEN.0, y1: SCREEN.1 } };
     const CURSOR: Area = Area { x: 100, y: 200, w: 2, h: 16 };
 
     fn offer(n: usize, selected: usize) -> Offer {
@@ -271,42 +430,105 @@ mod tests {
         let (mut c, colors) = (Overlays::default(), MenuColors::default());
         let o = offer(12, 0);
         assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "no cursor known");
-        c.cursor(3, CURSOR, false);
+        c.cursor(3, CURSOR, 0, false);
         assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "nothing composed yet");
-        c.cursor(3, CURSOR, true);
+        c.cursor(3, CURSOR, 0, true);
         let (damage, at) = c.list(Some(&o), &colors, SCREEN).expect("it shows");
         let at = at.unwrap();
         assert_eq!((at.area.x0, at.area.y0, at.rows.len()), (100, 216, 9));
         assert!(at.rows.iter().all(|(r, _)| at.area.contains(r)));
         assert!(!damage.is_empty() && c.placed().count() == 1);
         assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "as it is");
-        c.cursor(3, Area { x: 300, ..CURSOR }, true);
+        c.cursor(3, Area { x: 300, ..CURSOR }, 0, true);
         assert_eq!(c.list(Some(&o), &colors, SCREEN).unwrap().1.unwrap().area.x0, 300);
-        c.cursor(3, CURSOR, false);
+        c.cursor(3, CURSOR, 0, false);
         let (damage, at) = c.list(Some(&o), &colors, SCREEN).unwrap();
         assert!(at.is_none() && !damage.is_empty() && c.placed().count() == 0);
     }
 
+    fn look(name: Option<&str>, mode: &str) -> Look { Look { name: name.map(String::from), mode: Some(mode.into()) } }
+
     #[test]
-    fn the_indicator_is_in_the_task_bar_or_the_corner() {
-        assert_eq!(indicator_place(None, SCREEN), Rect::at(994, 744, 28, 22));
-        assert_eq!(indicator_place(Some(Rect::at(900, 2, 28, 24)), SCREEN), Rect::at(900, 2, 28, 24));
-        assert_eq!(indicator_place(Some(Rect::at(0, 0, 1024, 768)), SCREEN), Rect::at(0, 0, 64, 64), "not a program's whole window");
-        assert_eq!(indicator_place(Some(Rect::at(5000, 2, 28, 24)), SCREEN), indicator_place(None, SCREEN));
-        let (mut o, colors, at) = (Overlays::default(), MenuColors::default(), indicator_place(None, SCREEN));
-        assert_eq!(o.indicate(Some((OFF, at)), &colors), [Area::new(994, 744, 28, 22)]);
-        assert_eq!(o.indicate(Some((OFF, at)), &colors), [], "as it is");
-        assert_eq!(o.indicate(Some(("あ", at)), &colors).len(), 2);
-        assert_eq!(o.redraw().len(), 1);
-        assert_eq!(o.indicate(Some(("あ", at)), &colors).len(), 1, "in the new colours");
-        assert_eq!(o.indicate(None, &colors).len(), 1);
-        assert_eq!(o.placed().count(), 0);
+    fn the_docked_bar_is_in_the_task_bar_or_the_corner() {
+        assert_eq!(docked_place(None, SCREEN), Rect::at(978, 744, 44, 22));
+        assert_eq!(docked_place(Some(Rect::at(900, 2, 28, 24)), SCREEN), Rect::at(900, 2, 28, 24));
+        assert_eq!(docked_place(Some(Rect::at(0, 0, 1024, 768)), SCREEN), Rect::at(0, 0, 64, 64), "not a program's whole window");
+        assert_eq!(docked_place(Some(Rect::at(5000, 2, 28, 24)), SCREEN), docked_place(None, SCREEN));
+        let (mut o, colors) = (Overlays::default(), MenuColors::default());
+        let mut show = |mode: Option<&str>| o.bar(mode.map(|m| (look(None, m), Home::Docked(None))), &colors, WHOLE, |_| false);
+        let (damage, at) = show(Some(OFF));
+        let at = at.unwrap();
+        assert_eq!((damage, at.cells.iter().map(|c| c.1).collect::<Vec<_>>()), (vec![Area::new(978, 744, 44, 22)], vec![Cell::Mode, Cell::Dock]));
+        assert_eq!(show(Some(OFF)).0, [], "as it is");
+        assert_eq!(show(Some("あ")).0.len(), 2);
+        assert_eq!(show(None).0.len(), 1);
+        assert_eq!(o.redraw().len(), 0);
+        let narrow = o.bar(Some((look(None, "あ"), Home::Docked(Some(Rect::at(900, 2, 28, 24))))), &colors, WHOLE, |_| false).1.unwrap();
+        assert_eq!(narrow.cells, [(Rect::at(900, 2, 28, 24), Cell::Mode)], "a place for the mode alone");
+        assert_eq!((o.redraw().len(), o.placed().count()), (1, 0));
+    }
+
+    /// Below a window that ends close by, else above the cursor's line, and
+    /// never on the cursor or the list.
+    #[test]
+    fn the_floating_bar_is_beside_the_text_cursor() {
+        let size = (100, 24);
+        let (cursor, window) = (Rect::at(100, 200, 2, 16), Rect::at(50, 50, 400, 250));
+        let beside = |size, line: &Rect, window: &Rect, list: Option<&Rect>, screen| beside(size, line, line, window, list, &screen);
+        let below = Screen { size: SCREEN, free: Rect::at(0, 28, SCREEN.0, SCREEN.1 - 28) };
+        assert_eq!(beside(size, &Rect::at(100, 60, 2, 16), &Rect::at(50, 40, 400, 400), None, below).y0, 92, "not on the Task Bar");
+        assert_eq!(beside(size, &cursor, &window, None, WHOLE), Rect::at(100, 304, 100, 24), "below the window");
+        assert_eq!(beside(size, &cursor, &Rect::at(0, 0, 1024, 768), None, WHOLE), Rect::at(100, 160, 100, 24), "a line above");
+        assert_eq!(beside(size, &Rect::at(1000, 4, 2, 16), &Rect::at(0, 0, 1024, 768), None, WHOLE), Rect::at(924, 36, 100, 24), "a line below, on the desktop");
+        assert_eq!(beside(size, &cursor, &Rect::at(50, 150, 400, 400), None, WHOLE), Rect::at(100, 122, 100, 24), "above the window, whose title shows");
+        let list = Rect::at(100, 150, 80, 50);
+        let moved = beside(size, &cursor, &Rect::at(0, 0, 1024, 768), Some(&list), WHOLE);
+        assert!(moved.intersect(&list).is_empty() && moved.intersect(&cursor).is_empty(), "{moved:?}");
+        let screen_edge = (SCREEN.0 - 1, SCREEN.1 - 1);
+        let odd = beside(size, &Rect::at(screen_edge.0, screen_edge.1, 2, 700), &window, None, WHOLE);
+        assert!(Rect::at(0, 0, SCREEN.0, SCREEN.1).contains(&odd), "a program's nonsense: {odd:?}");
+        // Between two rows that are full: at the side.
+        let tall = Rect::at(90, 0, 200, 768);
+        let aside = beside(size, &cursor, &Rect::at(0, 0, 1024, 768), Some(&tall), WHOLE);
+        assert_eq!(aside, Rect::at(294, 0, 100, 24));
+    }
+
+    /// It stays while the cursor moves about, and goes after one that comes
+    /// upon it, gets far away or is in another window; dragged it stays.
+    #[test]
+    fn the_floating_bar_does_not_follow_every_character() {
+        let (mut o, colors, window) = (Overlays::default(), MenuColors::default(), Rect::at(0, 0, 1024, 768));
+        let at = |o: &mut Overlays, x, y, frame| {
+            o.cursor(3, Area::new(x, y, 2, 16), 0, false);
+            o.bar(Some((look(Some("Engine"), "あ"), Home::Beside { slot: 3, frame, window })), &colors, WHOLE, |_| false).1.map(|p| (p.area.x0, p.area.y0))
+        };
+        let first = at(&mut o, 100, 300, 7).unwrap();
+        assert_eq!(at(&mut o, 260, 316, 7), Some(first));
+        assert_ne!(at(&mut o, first.0 + 4, first.1 + 4, 7), Some(first), "it is in the way");
+        let second = at(&mut o, 100, 300, 7).unwrap();
+        assert_ne!(at(&mut o, 100, 700, 7), Some(second), "far away");
+        assert_eq!(at(&mut o, 100, 300, 8), Some(first), "another window");
+        // In a wide line it is by the cursor, not where the line begins.
+        o.cursor(3, Area::new(100, 300, 900, 16), 700, false);
+        let wide = o.bar(Some((look(Some("Engine"), "あ"), Home::Beside { slot: 3, frame: 9, window })), &colors, WHOLE, |_| false).1.unwrap();
+        assert_eq!((wide.area.x0, wide.area.y1), (800, 284));
+        let dragged = |o: &mut Overlays, x, y| o.bar(Some((look(Some("Engine"), "あ"), Home::Dragged((x, y)))), &colors, WHOLE, |_| false);
+        let ids = |o: &Overlays| o.placed().map(|p| p.key.1).collect::<Vec<_>>();
+        let id = ids(&o);
+        let (damage, place) = dragged(&mut o, 5000, -20);
+        let place = place.unwrap();
+        assert_eq!((place.area.x1, place.area.y0, ids(&o)), (SCREEN.0, 0, id), "on the desktop, the same picture");
+        assert!(damage.len() >= 2);
+        assert_eq!(place.cells.iter().map(|c| c.1).collect::<Vec<_>>(), [Cell::Grip, Cell::Name, Cell::Mode, Cell::Dock]);
+        assert!(place.cells.iter().all(|(r, _)| place.area.contains(r)));
+        assert!(o.bar(Some((look(None, "A"), Home::Beside { slot: 9, frame: 1, window })), &colors, WHOLE, |_| false).1.is_none(), "no cursor known");
+        assert!(o.bar(Some((look(None, "A"), Home::Docked(None))), &colors, WHOLE, |_| true).1.is_none(), "under a menu");
     }
 
     #[test]
     fn what_the_code_page_lacks_cannot_be_chosen() {
         let mut c = Overlays::default();
-        c.cursor(3, CURSOR, true);
+        c.cursor(3, CURSOR, 0, true);
         let candidates: Vec<String> = ["日本", "한국", "ab"].map(String::from).into();
         let rows = |c: &mut Overlays, number, codepage| {
             let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, keys: USUAL_KEYS.into(), codepage, shown: true, near: None };

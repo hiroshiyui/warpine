@@ -90,7 +90,7 @@ impl Launcher {
         let (mut service_tries, mut engine_tries) = (Rejoin::default(), Rejoin::default());
         let mut current = 0;
         let mut number = 0;
-        self.tell(&desktop, current);
+        self.tell(&desktop, current, true);
         loop {
             let now = Instant::now();
             let file = self.choice.entries.get(current).and_then(|e| e.file.clone());
@@ -135,6 +135,12 @@ impl Launcher {
                     match asked {
                         ChoiceMsg::Next => current = (current + 1) % self.choice.entries.len(),
                         ChoiceMsg::Use { id } => if let Some(n) = self.choice.entries.iter().position(|e| e.named.id == id) { current = n; },
+                        ChoiceMsg::Bar(bar) => {
+                            self.choice.bar = bar;
+                            // Keeping it may wait for another program.
+                            self.tell(&desktop, current, false);
+                            super::choice::keep_bar(bar);
+                        }
                         ChoiceMsg::Apply { call } => {
                             (self.choice, current) = ((self.reread)(), 0);
                             // A package installed again under its name.
@@ -156,7 +162,7 @@ impl Launcher {
                     if again || self.choice.entries.get(current) != before.as_ref() {
                         if let Some(s) = &service { engine = leave(engine, s); }
                         engine_tries = Rejoin::default();
-                        self.tell(&desktop, current);
+                        self.tell(&desktop, current, true);
                     }
                     if let Some((call, ok)) = done { let _ = desktop.send(&ChoiceMsg::Done { call, ok }.encode(), None); }
                 }
@@ -166,8 +172,8 @@ impl Launcher {
 
     /// Tell the desktop of the input methods. One that is gone is heard of
     /// from its reader.
-    fn tell(&self, desktop: &Conn, current: usize) {
-        let _ = desktop.send(&ChoiceMsg::Methods(self.choice.methods(current)).encode(), None);
+    fn tell(&self, desktop: &Conn, current: usize, starts: bool) {
+        let _ = desktop.send(&ChoiceMsg::Methods(self.choice.methods(current, starts)).encode(), None);
     }
 
     /// Delete what engine `id` learned; true when nothing is left of it.

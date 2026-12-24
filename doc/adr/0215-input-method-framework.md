@@ -345,3 +345,33 @@ Tests: `an_input_method_engines_package_can_tell_nobody` (a program, a DLL witho
 **Left:** `modes` of a manifest are still only shown by `wap verify`.
 
 Tests: `gui_system_setup_chooses_the_input_methods` (a running program, the change, the desktop server killed, a session begun by a program with a permissions file), `gui_system_setup_clears_what_an_engine_learned`, `wap_packages_built_by_gcc_and_clang_verify` (a package is refused), `input::choice::`, `typing::`; fuzz target `input_engine`.
+
+## Addendum 2026-12-25: the input bar (round sixty-one b)
+
+The mode indicator is now a small bar of the desktop's: a grip, the input method's name, its mode, and a button that puts it into the Task Bar and out again. The user asked for it to float by default and to appear first close to where text is edited, so that who types, or sees only a part of the screen enlarged, need not look away.
+
+**Where it is** is the user's choice, in System Setup's *Input* page or by the bar's own button: beside the text (the usual), in the Task Bar, or hidden. The profile keeps it (`Bar`), written by the launcher, which reads the rest of the choice too.
+
+**Beside the text:**
+
+- Outside the active window if its edge is within 160 pels of the text cursor, below it first: no text of the program's is there. Else a line above the text cursor, else a line below, else beyond the candidate list or beside it. It covers neither the text cursor's line, the list nor the Task Bar, but where the desktop has no room for them all.
+- **It does not follow the cursor.** It moves when the cursor or the list touches it, when the cursor is more than 320 pels away, or in another window. One that went along with every character would be hard to read and to point at.
+- **Dragged by its grip** it stays where it is put, for every window, and a new desktop server after one that died puts it there again. Putting it into the Task Bar and taking it out forgets that place: it is beside the text again.
+- It is there only while the active window takes text, which its program is asked after each click and key. In a password field its mode is `–`, as the engine gets no keys. A text window waiting for a single key has none, unless the user switched the engine on there.
+- With no input method of the user's there is none, wherever it is to be.
+
+**In the Task Bar** it is the mode and the button alone, in the place the Task Bar gives, or in the desktop's lower right corner without one.
+
+**It never takes the focus.** A click on it reaches no window: the name or the right button goes to the next input method and the mode switches the engine off and on, either of which types first what is being composed; the grip and the button leave that alone. Without the pointer the same is done by Ctrl+Shift, by Ctrl+Space, and on the page in System Setup.
+
+**Not taken:**
+
+- *A window of a program's:* it would take the focus from the text or need an exception from it, and a program could draw one like it.
+- *The engine's own settings in the bar:* no engine has any yet.
+- *Following the cursor always*, as the candidate list does: see above.
+
+**Twelve factors:** what differs from one user to another is in the profile ([config](https://12factor.net/config)); where the bar was dragged is session state, and survives a crash of the server that holds it ([disposability](https://12factor.net/disposability)).
+
+**Warpine's own (unverified):** all of it.
+
+Tests: `gui_the_input_bar_floats_is_dragged_and_docked` (golden pictures), `gui_the_task_bar_shows_the_input_methods_mode`, the pictures of `pm_ime_test`, `im_test` and `vio_ime_test`, `gui_system_setup_chooses_the_input_methods`, `overlays::`, `typing::`, `input::choice::`.

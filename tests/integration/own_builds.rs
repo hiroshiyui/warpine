@@ -3920,7 +3920,7 @@ fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
                     && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
         }
         assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
-        assert!(list.contains("config: input methods host next CTRL+SHIFT") && !list.contains("config: input engine"), "{what}:\n{list}");
+        assert!(list.contains("config: input methods host next CTRL+SHIFT bar FLOATING") && !list.contains("config: input engine"), "{what}:\n{list}");
         if package.exists() {
             assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
         }
@@ -6626,11 +6626,13 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     std::fs::copy(engine_package(dir.path(), &engine), apps.join("ENGINE.WAP")).unwrap();
     let drive = home.join("warpine/drive_c");
     std::fs::write(drive.join("ENGINE.TXT"), "private").unwrap();
+    std::fs::create_dir_all(drive.join("OS2")).unwrap();
+    std::fs::write(drive.join("OS2/OS2.INI"), "; warpine-profile 1\n[\"Warpine_Input\"]\n\"Bar\" = \"DOCKED\\0\"\n").unwrap();
     let script = dir.path().join("session.script");
     let dump = |i: usize| home.join(format!("mode{i}.ppm"));
     // Composing (あ); the click types the letters and switches it off; the
     // next passes them on; the second click switches it on again.
-    std::fs::write(&script, format!("4600 click 140 316\n5000 text ka\n5400 dump {}\n5500 click 942 14\n5900 dump {}\n6000 text ka\n6400 click 942 14\n6700 text ka\n\
+    std::fs::write(&script, format!("4600 click 140 316\n5000 text ka\n5400 dump {}\n5500 click 926 14\n5900 dump {}\n6000 text ka\n6400 click 926 14\n6700 text ka\n\
         7000 key space\n7200 key enter\n7600 dump {}\n7700 click 140 450\n8000 key f7\n8700 key alt+f4\n9500 quit\n", dump(0).display(), dump(1).display(), dump(2).display())).unwrap();
     let start = |program: &Path, args: &[&str], script: Option<&Path>| {
         let mut c = on_the_shells_drive(&home, program, args, script);
@@ -6661,7 +6663,7 @@ fn gui_the_task_bar_shows_the_input_methods_mode() {
     // Its place on the bar (GAP, CLOCK_CX and MODE_CX of taskbar.c).
     let ink = |i: usize| {
         let (w, _, rgb) = &shots[i];
-        (930..954).flat_map(|x| (4..24).map(move |y| (x, y))).filter(|(x, y)| rgb[(y * w + x) * 3] < 0x60).collect::<Vec<_>>()
+        (914..938).flat_map(|x| (4..24).map(move |y| (x, y))).filter(|(x, y)| rgb[(y * w + x) * 3] < 0x60).collect::<Vec<_>>()
     };
     let (composing, off, on) = (ink(0), ink(1), ink(2));
     let rows = |ink: &[(usize, usize)]| ink.iter().map(|p| p.1).collect::<std::collections::BTreeSet<_>>().len();
@@ -6729,7 +6731,7 @@ fn gui_system_setup_chooses_the_input_methods() {
         let _ = child.wait();
     }
     let (typed, said) = (typed.join().unwrap(), said.join().unwrap());
-    assert!(said.contains("config: saved input methods org.warpine.cangjie3;host next CTRL+SHIFT") && said.contains("config: input methods applied 0"), "{said}");
+    assert!(said.contains("config: saved input methods org.warpine.cangjie3;host next CTRL+SHIFT bar FLOATING") && said.contains("config: input methods applied 0"), "{said}");
     assert_eq!(holds(&typed, "entry"), "a日aa日", "{typed}");
     // Started first by a program whose permissions file lets it see neither
     // the profile nor the packages, a session has them too.
@@ -6746,6 +6748,35 @@ fn gui_system_setup_chooses_the_input_methods() {
     end_session(&session);
     let typed = String::from_utf8_lossy(&out.stdout);
     assert_eq!(holds(&typed, "entry"), "日", "{typed}{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The input bar (ADR-0215 addendum) floats beside what is typed into, over
+/// no text; dragged by its grip it stays there; its last part puts it into
+/// the desktop's corner, as there is no Task Bar, and out again beside the
+/// text (golden pictures). The composition goes on, and the profile keeps
+/// where the bar is.
+#[test]
+fn gui_the_input_bar_floats_is_dragged_and_docked() {
+    const PM: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists(PM) || setup_with_cangjie(dir.path(), false).is_none() { return; }
+    let profile = dir.path().join("warpine/drive_c/OS2/OS2.INI");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "; warpine-profile 1\n[\"Warpine_Input\"]\n\"Engines\" = \"org.warpine.cangjie3\\0\"\n").unwrap();
+    let (file, dump) = (dir.path().join("session.script"), |n: &str| dir.path().join(format!("{n}.ppm")));
+    std::fs::write(&file, format!("1000 click 140 316\n1500 text a\n2100 dump {}\n2300 drag 65 252 565 652 300\n3000 dump {}\n3200 text a\n\
+        3500 click 670 652\n4300 dump {}\n4500 click 1014 754\n5300 dump {}\n5500 key space\n5800 key enter\n6200 key alt+f4\n30000 quit\n",
+        dump("floats").display(), dump("dragged").display(), dump("docked").display(), dump("again").display())).unwrap();
+    let child = spawn_in_session(PM, &[], dir.path(), &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")]);
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    end_session(dir.path());
+    assert_eq!(holds(&out, "entry"), "昌", "{out}");
+    for n in ["floats", "dragged", "docked", "again"] {
+        let (w, h, rgb) = parse_ppm(&std::fs::read(dump(n)).unwrap_or_else(|e| panic!("no {n}: {e}\n{out}")));
+        assert_matches_golden(&format!("input_bar_{n}"), w, h, &rgb, true);
+    }
+    let kept = std::fs::read_to_string(&profile).unwrap();
+    assert!(kept.contains("\"Bar\" = \"FLOATING") && kept.contains("org.warpine.cangjie3"), "{kept}");
 }
 
 /// "Clear what it learned" deletes that engine's words and no other's, once

@@ -193,6 +193,29 @@ impl NextKey {
     }
 }
 
+/// Where the input bar is, which shows the mode (ADR-0215 addendum, round
+/// sixty-one b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Bar {
+    /// Over the windows, beside what is typed into.
+    #[default]
+    Floating = 0,
+    /// In the Task Bar, or in the desktop's corner without one.
+    Docked = 1,
+    Hidden = 2,
+}
+
+impl Bar {
+    const NAMES: [(Bar, &str); 3] = [(Bar::Floating, "FLOATING"), (Bar::Docked, "DOCKED"), (Bar::Hidden, "HIDDEN")];
+
+    /// Its name in the user profile.
+    pub fn name(self) -> &'static str { Bar::NAMES[self as usize].1 }
+
+    /// By that name; one that is no name is the usual.
+    pub fn named(name: &str) -> Bar { Bar::NAMES.iter().find(|(_, n)| *n == name.trim()).map_or(Bar::default(), |b| b.0) }
+}
+
 /// The input methods of the session, in their order, and which is used.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Methods {
@@ -201,6 +224,9 @@ pub struct Methods {
     /// The one used is an engine of Warpine's, not the host's.
     pub engine: bool,
     pub next: NextKey,
+    pub bar: Bar,
+    /// Its engine starts now, again or for the first time.
+    pub starts: bool,
 }
 
 /// Between the desktop and the launcher, beside [`LaunchMsg::Desktop`].
@@ -214,6 +240,8 @@ pub enum ChoiceMsg {
     Next,
     /// Use this one, if it is among them.
     Use { id: String },
+    /// The user put the input bar there: it is kept.
+    Bar(Bar),
     /// Read the user's choice again, and use the first.
     Apply { call: u32 },
     /// Delete what engine `id` learned; one that runs is started again.
@@ -258,6 +286,7 @@ const USE: u8 = 13;
 const APPLY: u8 = 14;
 const CLEAR: u8 = 15;
 const LAUNCH_DROP: u8 = 16;
+const BAR: u8 = 17;
 
 impl Request {
     /// Its number; 0 for the greeting, which has none.
@@ -387,7 +416,7 @@ impl ChoiceMsg {
         let numbered = |tag: u8, call: u32| { let mut m = vec![tag]; m.extend(call.to_le_bytes()); m };
         match self {
             ChoiceMsg::Methods(all) => {
-                let mut m = vec![METHODS, all.current as u8, u8::from(all.engine), all.next as u8];
+                let mut m = vec![METHODS, all.current as u8, u8::from(all.engine), all.next as u8, all.bar as u8, u8::from(all.starts)];
                 count(&mut m, all.list.len());
                 for n in &all.list { text(&mut m, &n.id); text(&mut m, &n.name); }
                 m
@@ -395,6 +424,7 @@ impl ChoiceMsg {
             ChoiceMsg::Done { call, ok } => { let mut m = numbered(DONE, *call); m.push(u8::from(*ok)); m }
             ChoiceMsg::Next => vec![NEXT],
             ChoiceMsg::Use { id } => { let mut m = vec![USE]; text(&mut m, id); m }
+            ChoiceMsg::Bar(bar) => vec![BAR, *bar as u8],
             ChoiceMsg::Apply { call } => numbered(APPLY, *call),
             ChoiceMsg::Clear { call, id } => { let mut m = numbered(CLEAR, *call); text(&mut m, id); m }
         }
@@ -411,14 +441,16 @@ impl ChoiceMsg {
                     2 => NextKey::None,
                     _ => return Err(Bad::Value),
                 };
+                let (bar, starts) = (r.bar()?, r.bool()?);
                 let n = r.count(MAX_ENTRIES)?;
                 if current >= n { return Err(Bad::Value); }
                 let list = (0..n).map(|_| Ok(Named { id: r.text(MAX_ID)?, name: r.text(MAX_NAME)? })).collect::<Result<_, Bad>>()?;
-                ChoiceMsg::Methods(Methods { list, current, engine, next })
+                ChoiceMsg::Methods(Methods { list, current, engine, next, bar, starts })
             }
             DONE => ChoiceMsg::Done { call: r.u32()?, ok: r.bool()? },
             NEXT => ChoiceMsg::Next,
             USE => ChoiceMsg::Use { id: r.text(MAX_ID)? },
+            BAR => ChoiceMsg::Bar(r.bar()?),
             APPLY => ChoiceMsg::Apply { call: r.u32()? },
             CLEAR => ChoiceMsg::Clear { call: r.u32()?, id: r.text(MAX_ID)? },
             _ => return Err(Bad::Tag),
@@ -475,6 +507,15 @@ impl Reader<'_> {
     fn u8(&mut self) -> Result<u8, Bad> { Ok(self.array::<1>()?[0]) }
     fn u16(&mut self) -> Result<u16, Bad> { Ok(u16::from_le_bytes(self.array()?)) }
     fn u32(&mut self) -> Result<u32, Bad> { Ok(u32::from_le_bytes(self.array()?)) }
+
+    fn bar(&mut self) -> Result<Bar, Bad> {
+        match self.u8()? {
+            0 => Ok(Bar::Floating),
+            1 => Ok(Bar::Docked),
+            2 => Ok(Bar::Hidden),
+            _ => Err(Bad::Value),
+        }
+    }
 
     fn bool(&mut self) -> Result<bool, Bad> {
         match self.u8()? {
@@ -568,6 +609,20 @@ mod tests {
             mode: "あ".into(),
             keys: "1234567890".into(),
         }
+    }
+
+    #[test]
+    fn the_choice_comes_back_as_it_was() {
+        let named = |id: &str| Named { id: id.into(), name: "注音".into() };
+        for bar in [Bar::Floating, Bar::Docked, Bar::Hidden] {
+            let methods = Methods { list: vec![named("host"), named("org.example.a")], current: 1, engine: true, next: NextKey::None, bar, starts: bar == Bar::Docked };
+            for m in [ChoiceMsg::Bar(bar), ChoiceMsg::Methods(methods)] {
+                let packet = m.encode();
+                assert_eq!(ChoiceMsg::decode(&packet).as_ref(), Ok(&m));
+                for n in 0..packet.len() { assert!(ChoiceMsg::decode(&packet[..n]).is_err(), "{n}"); }
+            }
+        }
+        assert!(ChoiceMsg::decode(&[BAR, 3]).is_err());
     }
 
     #[test]

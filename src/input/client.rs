@@ -53,7 +53,7 @@ impl Launched {
         let (ours, theirs) = Conn::pair().ok()?;
         if !crate::package_starter::start_input(services, id, theirs.into_fd().as_fd()) { return None; }
         // What this process can see of them; the launcher says it itself.
-        let methods = engine.map_or_else(Choice::load, Choice::only).methods(0);
+        let methods = engine.map_or_else(Choice::load, Choice::only).methods(0, true);
         Some(Launched { conn: Arc::new(ours), launcher: Mutex::new(None), methods })
     }
 
@@ -62,7 +62,7 @@ impl Launched {
     /// engine writes on its error output is shown only with `engine_output`:
     /// it may be what was typed.
     pub fn start(services: &Path, engine: Option<&Path>, engine_output: bool) -> io::Result<Launched> {
-        let methods = engine.map_or_else(Choice::load, Choice::only).methods(0);
+        let methods = engine.map_or_else(Choice::load, Choice::only).methods(0, true);
         let (ours, theirs) = Conn::pair()?;
         let mut cmd = Command::new(std::env::current_exe()?);
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
