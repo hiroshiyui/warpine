@@ -671,6 +671,19 @@ impl DesktopModel {
             .or_else(|| self.client_at(x, y))
     }
 
+    /// Whether one client gets the pointer's input wherever the pointer is.
+    pub fn pointer_taken(&self) -> bool {
+        self.input_overlay().or(self.capture).or(self.held_by).is_some()
+    }
+
+    /// Whether an open menu lies over part of `area`.
+    pub fn menu_over(&self, area: &Area) -> bool {
+        let meets = |at: i32, len: i32, other: i32, other_len: i32|
+            i64::from(at) < i64::from(other) + i64::from(other_len) && i64::from(other) < i64::from(at) + i64::from(len);
+        self.input_overlay().is_some() && self.overlay.as_ref().is_some_and(|(_, it)| item_extent(it).iter()
+            .any(|a| meets(a.x, a.w, area.x, area.w) && meets(a.y, a.h, area.y, area.h)))
+    }
+
     /// Where a key or typed text goes.
     pub fn key_target(&self) -> Option<ClientId> {
         self.input_overlay().or(self.active.map(|(c, _)| c))

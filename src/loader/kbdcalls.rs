@@ -113,7 +113,7 @@ impl super::Loader {
         // The record is checked before a key is taken (ADR-0193 rule 6):
         // a key read into a record that cannot be written would be lost.
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
-        super::kbd_reading::reads(&self.shared, super::kbd_reading::How::Keys);
+        super::kbd_reading::reads_key(&self.shared);
         // A cursor position report (`ESC[6n`) comes before any key.
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.pop_front();
         if let Some(b) = reply {
@@ -247,7 +247,7 @@ impl super::Loader {
         debug!("  KbdPeek");
         if !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
-        super::kbd_reading::reads(&self.shared, super::kbd_reading::How::Keys);
+        super::kbd_reading::reads_key(&self.shared);
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.front().copied();
         if let Some(b) = reply {
             self.write_key_info(p_key_info, b, 0, 0x40, 0);
@@ -497,7 +497,7 @@ impl super::Loader {
         if !self.guest_output_ok(p_length, 4) || (room > 0 && !self.guest_output_ok(p_buf, room)) {
             return ERROR_KBD_PARAMETER;
         }
-        super::kbd_reading::reads(&self.shared, self.line_reading());
+        let _read = super::kbd_reading::reads_line(&self.shared, self.line_reading());
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();

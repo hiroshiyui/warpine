@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5701;
+const MAGIC: u32 = 0x5344_5702;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -44,6 +44,9 @@ const MAX_ATOM_NAME: usize = 255;
 const MAX_USAGE: u32 = 0xFFFF;
 const MAX_STRINGS: usize = 65536;
 const MAX_STRING: usize = 4096;
+/// The most windows of single keys with the input method switched on, as
+/// many as the server keeps (`typing.rs`).
+pub const MAX_INPUT_ON: usize = 64;
 /// The most names packages' processes hold, all together.
 const MAX_HELD: usize = 65536;
 
@@ -114,6 +117,10 @@ pub struct SessionState {
     pub stacking: Vec<u32>,
     /// The active frame (0: none).
     pub active: u32,
+    /// Whether the user switched the input method off (ADR-0215), and the
+    /// windows of single keys it is on for: client's slot, window.
+    pub input_off: bool,
+    pub input_on: Vec<(u32, u32)>,
     pub tables: Tables,
 }
 
@@ -180,6 +187,9 @@ impl SessionState {
         w.u32(self.stacking.len() as u32);
         for f in &self.stacking { w.u32(*f); }
         w.u32(self.active);
+        w.bool(self.input_off);
+        w.u32(self.input_on.len() as u32);
+        for (slot, window) in &self.input_on { w.u32(*slot); w.u32(*window); }
         let t = &self.tables;
         w.u32(t.next_switch);
         w.u32(t.switches.len() as u32);
@@ -240,6 +250,12 @@ impl SessionState {
         }
         s.active = r.u32()?;
         if s.active != 0 && !known(s.active) { return Err(bad); }
+        s.input_off = r.bool()?;
+        for _ in 0..count(&mut r, MAX_INPUT_ON)? {
+            let on = (r.u32()?, r.u32()?);
+            if !slots.contains(&on.0) || s.input_on.contains(&on) { return Err(bad); }
+            s.input_on.push(on);
+        }
         let t = &mut s.tables;
         t.next_switch = r.u32()?;
         let mut seen = HashSet::new();
@@ -293,6 +309,7 @@ mod tests {
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },
                           Known { slot: 5, pid: 102, start: 79, confined: true, namespace: None }],
             stacking: vec![frame(3, 0x1000), frame(0, 0x1000), frame(0, 0x1005)], active: frame(0, 0x1005),
+            input_off: true, input_on: vec![(0, frame(0, 0x1005)), (3, 7)],
             tables: Tables {
                 next_switch: 0x10009,
                 switches: vec![(0, true, SwitchEntry { handle: 0x10001, hwnd: frame(0, 0x1000), title: "日本".into(), ..Default::default() })],
@@ -327,6 +344,8 @@ mod tests {
         wrong("a frame of nobody", &|s| s.stacking[0] = super::super::proto::slot_address(9));
         wrong("a frame twice", &|s| s.stacking[1] = s.stacking[0]);
         wrong("an active frame of nobody", &|s| s.active = 1);
+        wrong("an input method on for nobody's window", &|s| s.input_on[0].0 = 9);
+        wrong("one on twice", &|s| s.input_on[1] = s.input_on[0]);
         wrong("another client's window in a switch entry", &|s| s.tables.switches[0].0 = 3);
         wrong("an integer atom", &|s| s.tables.atoms[0].0 = 0xBFFF);
         wrong("a name twice", &|s| s.tables.atoms[1].2 = b"ONE".to_vec());

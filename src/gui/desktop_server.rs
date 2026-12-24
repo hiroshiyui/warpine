@@ -719,12 +719,14 @@ impl Server {
             // again.
             serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
         }
+        let mut typing = typing::Typing::default();
+        if let Some(s) = &left { typing.restore(s.input_off, &s.input_on); }
         spawn_acceptor(listener.clone(), tx.clone(), slots.clone(), wake.clone())?;
         let mut server = Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing: Default::default(), overlays: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -770,8 +772,10 @@ impl Server {
         let mut stacking = self.model.stacking();
         stacking.reverse();
         stacking.retain(framed);
+        let (input_off, mut input_on) = self.typing.switches();
+        input_on.retain(|(slot, _)| known(*slot));
         SessionState {
-            deaths: self.deaths.clone(), script_began: self.script_began,
+            input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
             size: self.comp.size(), country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
             clipboard: (self.clipboard_serials.text, self.clipboard_serials.metafile),
@@ -981,6 +985,7 @@ impl Server {
         }
         self.stats.record_input(Instant::now());
         self.queue.push_back(input);
+        self.typing.queued();
     }
 
     fn run_script(&mut self) {
@@ -1070,7 +1075,8 @@ impl Server {
             let rect = |a: &Area| Rect::at(a.x, a.y, a.w, a.h);
             let cell = shown.and_then(|s| buttons.iter().find(|(f, _)| *f == bar).map(|(_, a)| rect(a).intersect(&rect(&s))));
             overlays::indicator_place(cell, (w as i32, h as i32))
-        });
+        // Under an open menu, it is not seen.
+        }).filter(|r| !self.model.menu_over(&Area::new(r.x0, r.y0, r.width(), r.height())));
         self.damage.extend(self.overlays.indicate(mode.zip(at), &colors));
         self.typing.indicated(at);
     }
@@ -1093,6 +1099,7 @@ impl Server {
         info!("[desktop] input method engine: {}", if ready { "ready" } else { "none" });
         if ready { self.engine_due = None; }
         self.typing.set_engine(ready, &mut self.queue);
+        if ready { self.typing.moved(self.model.active().map(|(slot, _)| slot)); }
         self.follow_text_kind();
     }
 
@@ -1550,7 +1557,7 @@ impl Server {
                 && let Some(c) = self.clients.get(&slot).filter(|c| c.confined) {
                 c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
             }
-            self.typing.moved();
+            self.typing.moved(self.model.active().map(|(slot, _)| slot));
             // The input method follows the newly active client's control.
             self.follow_text_kind();
         }
@@ -2010,7 +2017,10 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     if queue.is_empty() { typing.idle(); }
     if typing.waits() { return None; }
     let typed_into = modal.or_else(|| model.key_target());
-    if let Some(input) = typing.on_overlay(queue, typed_into, model.held_by().is_some(), Instant::now()) { return Some((input, None)); }
+    let taken = model.pointer_taken();
+    // A click on another window decides first which one is typed into.
+    if queue.front().is_some_and(|i| typing.presses_overlay(i, taken)) && in_flight.may_move(typed_into, Instant::now()) { return None; }
+    if let Some(input) = typing.on_overlay(queue, typed_into, taken, Instant::now()) { return Some((input, None)); }
     let target = match (queue.front()?, modal) {
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
          | Input::Button { x, y, .. }, Some(m)) => model.modal_pointer_target(m, *x, *y),
@@ -2090,7 +2100,13 @@ impl InFlight {
     /// stalled: for less than `ORDER_HOLD`).
     fn may_send(&self, slot: u32, now: Instant) -> bool {
         let mine = self.0.iter().filter(|s| s.slot == slot).count();
-        mine < MAX_IN_FLIGHT && !self.0.iter().any(|s| s.slot != slot && s.moves_input
+        mine < MAX_IN_FLIGHT && !self.may_move(Some(slot), now)
+    }
+
+    /// Whether a client other than `target`, where input goes at `now`, has
+    /// an unread event that may move it elsewhere.
+    fn may_move(&self, target: Option<u32>, now: Instant) -> bool {
+        self.0.iter().any(|s| Some(s.slot) != target && s.moves_input
             && (!self.1.contains(&s.slot) || now.saturating_duration_since(s.at) < ORDER_HOLD))
     }
 
@@ -2425,6 +2441,51 @@ mod tests {
         flight.read(4, 1);
         assert_eq!(send(&mut queue, &mut model, &mut flight), Some((5, motion(20), Some(2))));
         assert_eq!(send(&mut queue, &mut model, &mut flight), None, "empty");
+    }
+
+    /// The mode indicator lies over every window, but not over an open menu
+    /// or a capture, and a click on it waits until the click before it has
+    /// said which window is typed into (review of round fifty-six).
+    #[test]
+    fn a_click_on_the_indicator_switches_the_right_program() {
+        use crate::desktop::proto::{Activation, Area, Item, Update};
+        let frame = |c: u32| c << 20 | 1;
+        let item = |c: u32, x: i32| Item { effect: 0, shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] };
+        let update = |c: u32, x: i32, active: u32, seq: u32, menu: bool|
+            Update { active: Activation { frame: active, seq }, raised: vec![], lowered: vec![], damage: vec![], overlay: menu.then(|| item(c, x)),
+                     overlay_takes_input: menu, desktop: 0, taskbar: 0, taskbar_strip: 0, taskbar_buttons: vec![], items: vec![item(c, x)] };
+        let owner = |c: u32| move |f: u32| f >> 20 == c;
+        let mut model = DesktopModel::new();
+        model.set_screen(640, 480);
+        model.update(1, &update(1, 0, frame(1), 1, false), owner(1));
+        model.update(2, &update(2, 200, 0, 0, false), owner(2));
+        let mut t = typing::Typing::default();
+        t.set_engine(true, &mut VecDeque::new());
+        let place = Rect::at(50, 50, 20, 20);
+        t.indicated(Some(place));
+        let click = |down| Input::Button { down, button: 1, clicks: 1, x: 55, y: 55 };
+        let (mut q, mut flight) = (VecDeque::from([click(true), click(false)]), InFlight::default());
+        flight.sent(1, 2, true, Instant::now());
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), None, "client 2 may become active yet");
+        model.update(1, &update(1, 0, 0, 2, false), owner(1));
+        model.update(2, &update(2, 200, frame(2), 1, false), owner(2));
+        flight.read(1, 2);
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), Some((click(true), None)));
+        assert!(matches!(t.asks()[..], [typing::Ask::Field { slot: 2, .. }]));
+        t.gone(2, &mut q);
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), Some((click(false), None)));
+        // Client 2's menu there gets the click.
+        assert!(!model.menu_over(&Area::new(50, 50, 20, 20)));
+        model.update(2, &update(2, 0, frame(2), 1, true), owner(2));
+        assert!(model.menu_over(&Area::new(50, 50, 20, 20)) && !model.menu_over(&Area::new(100, 50, 20, 20)));
+        q.extend([click(true), click(false)]);
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), Some((click(true), Some(2))));
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), Some((click(false), Some(2))));
+        // And so does a capture without a button down.
+        model.update(2, &update(2, 200, frame(2), 1, false), owner(2));
+        model.set_capture(2, true);
+        q.push_back(click(true));
+        assert_eq!(next_input(&mut q, &mut model, &flight, &mut t), Some((click(true), Some(2))));
     }
 
     /// MB_SYSTEMMODAL across programs (round six): while client 2's

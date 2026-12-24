@@ -39,7 +39,7 @@ pub const WAIT_LIMIT: Duration = ANSWER_LIMIT;
 /// The most keys held down at once that are told apart.
 const MAX_HELD: usize = 64;
 /// The most windows that read single keys with the engine switched on.
-const MAX_BY_HAND: usize = 64;
+const MAX_BY_HAND: usize = crate::desktop::state::MAX_INPUT_ON;
 /// SDL's number of the left mouse button.
 const LEFT_BUTTON: u8 = 1;
 /// How many keys' times are kept.
@@ -115,6 +115,14 @@ enum What {
     Switch,
 }
 
+/// What the pointer is on, over every window.
+#[derive(Debug, Clone, Copy)]
+enum Over {
+    /// The list, and the candidate that can be chosen there.
+    List(Option<u16>),
+    Indicator,
+}
+
 #[derive(Debug)]
 struct Asked {
     slot: u32,
@@ -146,15 +154,21 @@ pub struct Typing {
     shown_text: String,
     /// The candidates for it, where they are listed, and the mouse button
     /// that went down on the list or the mode indicator, whose release is
-    /// no program's.
+    /// no program's (a bit for each).
     offer: Option<Offer>,
     place: Option<Place>,
-    pressed: Option<u8>,
-    /// The engine's name of its mode, where the indicator is, and whether
-    /// the window typed into last reads keys as they are.
+    pressed: u32,
+    /// How much input was queued since the list is as it is: what is before
+    /// it was meant for what the user saw then.
+    newer: usize,
+    /// The engine's name of its mode, where the indicator is, and the
+    /// window typed into as far as it is known: program, window, whether it
+    /// reads single keys.
     mode: String,
     indicator: Option<Rect>,
-    plain: bool,
+    here: Option<((u32, u32), bool)>,
+    /// The question that asks for no key, but for `here`.
+    look: Option<(u32, u32)>,
     /// The user switched the engine off for text windows, and on for these
     /// that read single keys: program, window.
     off: bool,
@@ -182,20 +196,49 @@ impl Typing {
     pub fn offer(&self) -> Option<&Offer> { self.offer.as_ref() }
 
     /// They are listed at `place`, or nowhere.
-    pub fn placed(&mut self, place: Option<Place>) { self.place = place; }
+    pub fn placed(&mut self, place: Option<Place>) { (self.place, self.newer) = (place, 0); }
+
+    /// Another input is at the end of the queue.
+    pub fn queued(&mut self) { self.newer = self.newer.saturating_add(1); }
+
+    /// What the user switched: whether the engine is off for text windows,
+    /// and the windows of single keys it is on for (ADR-0224: the next
+    /// server's too).
+    pub fn switches(&self) -> (bool, Vec<(u32, u32)>) {
+        let mut on: Vec<_> = self.by_hand.iter().copied().collect();
+        on.sort_unstable();
+        (self.off, on)
+    }
+
+    pub fn restore(&mut self, off: bool, on: &[(u32, u32)]) {
+        self.off = off;
+        self.by_hand = on.iter().take(MAX_BY_HAND).copied().collect();
+    }
 
     /// What the mode indicator shows; `None` without an engine. It is where
     /// the engine is off (`OFF`) or has not said (`UNNAMED`).
     pub fn mode(&self) -> Option<&str> {
         if !self.engine || self.silent { return None; }
-        Some(if self.off || self.plain { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
+        let on = match self.here { Some((at, true)) => self.by_hand.contains(&at), _ => !self.off };
+        Some(if !on { OFF } else if self.mode.is_empty() { UNNAMED } else { &self.mode })
     }
 
     /// The indicator is at `area`, or nowhere.
     pub fn indicated(&mut self, area: Option<Rect>) { self.indicator = area; }
 
-    /// Another window has become active.
-    pub fn moved(&mut self) { self.plain = false; }
+    /// Another window has become active, of program `target`, which is asked
+    /// what it takes, for the indicator. Nothing waits for that.
+    pub fn moved(&mut self, target: Option<u32>) {
+        (self.here, self.look) = (None, None);
+        let Some(slot) = target.filter(|_| self.engine && !self.silent) else { return };
+        // A key's question tells it too, and a program answers only the
+        // last one it got.
+        if self.asked.as_ref().is_some_and(|a| a.slot == slot && matches!(a.stage, Stage::Field(_))) { return; }
+        let id = self.number();
+        if let Some(late) = self.late.get_mut(&slot) { *late = id; }
+        self.look = Some((slot, id));
+        self.asks.push(Ask::Field { slot, id });
+    }
 
     /// Whether a key waits for its answer.
     pub fn waits(&self) -> bool { self.asked.is_some() }
@@ -223,40 +266,60 @@ impl Typing {
         if self.asked.is_none() { (self.waiting, self.hurried) = (None, false); }
     }
 
+    /// What lies at a point over every window, unless a window has the
+    /// pointer wherever it is (`taken`): a button pressed on it is held, or
+    /// it has a menu open or a capture.
+    fn over(&self, x: i32, y: i32, taken: bool) -> Option<Over> {
+        if taken { return None; }
+        let at = Rect::at(x, y, 1, 1);
+        if let Some(p) = self.place.as_ref().filter(|p| self.offer.is_some() && p.area.contains(&at)) {
+            return Some(Over::List(p.rows.iter().find(|(r, _)| r.contains(&at)).map(|&(_, i)| i)));
+        }
+        self.indicator.filter(|r| self.engine && r.contains(&at)).map(|_| Over::Indicator)
+    }
+
+    /// Whether `input` is a button pressed on the list or the indicator.
+    pub fn presses_overlay(&self, input: &Input, taken: bool) -> bool {
+        matches!(*input, Input::Button { down: true, x, y, .. } if self.over(x, y, taken).is_some())
+    }
+
     /// Take the pointer's input at the head of `queue` if it is on the list
     /// of candidates or the mode indicator, which lie over every window; not
-    /// while a button pressed elsewhere is `held`. The left button chooses,
+    /// while a window has the pointer (`taken`). The left button chooses,
     /// or switches the engine for `target`, the program typed into.
-    pub fn on_overlay(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, held: bool, now: Instant) -> Option<Input> {
+    pub fn on_overlay(&mut self, queue: &mut VecDeque<Input>, target: Option<u32>, taken: bool, now: Instant) -> Option<Input> {
         if self.asked.is_some() || !self.judged.is_empty() { return None; }
-        let place = self.place.as_ref().filter(|_| self.offer.is_some() && !held);
-        let on_list = |x: i32, y: i32| place.is_some_and(|p| p.area.contains(&Rect::at(x, y, 1, 1)));
-        let indicator = self.indicator.filter(|_| self.engine && !held);
-        let on = |x: i32, y: i32| on_list(x, y) || indicator.is_some_and(|r| r.contains(&Rect::at(x, y, 1, 1)));
-        let (mut chosen, mut switched) = (None, false);
+        let bit = |button: u8| 1u32.checked_shl(button.into()).unwrap_or(0);
+        let mut chosen = None;
         match *queue.front()? {
-            Input::Button { down: false, button, .. } if self.pressed == Some(button) => self.pressed = None,
-            Input::Button { down: true, button, x, y, .. } if on(x, y) => {
-                self.pressed = Some(button);
-                if button == LEFT_BUTTON {
-                    switched = !on_list(x, y);
-                    chosen = place.and_then(|p| p.rows.iter().find(|(r, _)| r.contains(&Rect::at(x, y, 1, 1)))).map(|&(_, i)| i);
-                }
+            Input::Button { down: false, button, .. } if self.pressed & bit(button) != 0 => self.pressed &= !bit(button),
+            Input::Button { down: true, button, x, y, .. } => {
+                let Some(over) = self.over(x, y, taken) else {
+                    // Its release is a program's.
+                    self.pressed &= !bit(button);
+                    return None;
+                };
+                self.pressed |= bit(button);
+                chosen = (button == LEFT_BUTTON).then_some(over);
             }
-            Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if on(x, y) => {}
+            Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } if self.over(x, y, taken).is_some() => {}
             _ => return None,
         }
-        if let (Some(index), Some(slot)) = (chosen, self.offer.as_ref().map(|o| o.slot))
-            && self.engine && !self.silent && !self.hurried && !self.late.contains_key(&slot) {
-            self.ask(slot, What::Choose(index), now);
-        }
-        if switched {
-            match target {
+        // Pressed before the list was as it is now, it chose another.
+        let seen = queue.len() <= self.newer;
+        let input = queue.pop_front();
+        match chosen {
+            Some(Over::List(Some(index))) if seen => if let Some(slot) = self.offer.as_ref().map(|o| o.slot)
+                && self.engine && !self.silent && !self.hurried && !self.late.contains_key(&slot) {
+                self.ask(slot, What::Choose(index), now);
+            },
+            Some(Over::Indicator) => match target {
                 Some(slot) if !self.late.contains_key(&slot) => self.ask(slot, What::Switch, now),
-                _ => self.off = !self.off,
-            }
+                _ => self.switch_unasked(target, queue),
+            },
+            _ => {}
         }
-        queue.pop_front()
+        input
     }
 
     /// Ask the program first.
@@ -320,7 +383,14 @@ impl Typing {
     /// Program `slot` says what its focused window takes.
     pub fn field(&mut self, slot: u32, said: FieldAnswer, queue: &mut VecDeque<Input>, now: Instant) {
         if self.late.get(&slot) == Some(&said.id) { self.late.remove(&slot); }
+        let at = (slot, said.window);
+        let raw = said.takes == Some(InputType::Raw);
+        if self.look.take_if(|l| *l == (slot, said.id)).is_some() {
+            self.here = said.takes.map(|_| (at, raw));
+            return;
+        }
         let Some(mut asked) = self.asked.take_if(|a| a.slot == slot && a.stage == Stage::Field(said.id)) else { return };
+        self.here = said.takes.map(|_| (at, raw));
         // Given up there, by a click or a move of the focus and back.
         if self.shown == Some(slot) && !said.composing {
             self.shown = None;
@@ -328,9 +398,7 @@ impl Typing {
         }
         // One forgotten here that is there still is to go.
         if self.shown.is_none() && said.composing { (self.shown, self.shown_text) = (Some(slot), String::new()); }
-        let at = (slot, said.window);
         asked.codepage = said.codepage;
-        let raw = said.takes == Some(InputType::Raw);
         match &asked.what {
             What::Key(key @ Input::Key { scancode, .. }, _) if is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) => {
                 self.switch(at, raw, queue);
@@ -342,7 +410,6 @@ impl Typing {
             What::Switch => return self.switch(at, raw, queue),
             _ => {}
         }
-        self.plain = raw && !self.by_hand.contains(&at);
         let on = match said.takes {
             Some(InputType::Text) => !self.off,
             Some(InputType::Raw) => self.by_hand.contains(&at),
@@ -447,17 +514,30 @@ impl Typing {
             Stage::Engine(_) => self.silent = true,
         }
         self.leave_field();
-        if matches!(asked.what, What::Switch) { self.off = !self.off; }
-        self.pass(asked, true, queue);
+        if matches!(asked.what, What::Switch) {
+            self.switch_unasked(Some(asked.slot), queue);
+        } else {
+            self.pass(asked, true, queue);
+        }
     }
 
     /// Program `slot` ended.
     pub fn gone(&mut self, slot: u32, queue: &mut VecDeque<Input>) {
         self.late.remove(&slot);
         self.by_hand.retain(|(s, _)| *s != slot);
+        self.here = self.here.filter(|((s, _), _)| *s != slot);
+        self.look = self.look.filter(|(s, _)| *s != slot);
         if self.shown == Some(slot) { self.shown = None; }
         if self.field.is_some_and(|(s, _)| s == slot) { self.leave_field(); }
         if let Some(asked) = self.asked.take_if(|a| a.slot == slot) { self.pass(asked, false, queue); }
+    }
+
+    /// The user switched the engine where program `target` is typed into,
+    /// which cannot be asked: for the window last known there.
+    fn switch_unasked(&mut self, target: Option<u32>, queue: &mut VecDeque<Input>) {
+        let slot = target.unwrap_or(u32::MAX);
+        let (at, raw) = self.here.filter(|((s, _), _)| *s == slot).unwrap_or(((slot, 0), false));
+        self.switch(at, raw, queue);
     }
 
     /// The user switched the engine off or on for window `at`, one that
@@ -469,7 +549,6 @@ impl Typing {
             if self.by_hand.len() >= MAX_BY_HAND { self.by_hand.clear(); }
             self.by_hand.insert(at);
         }
-        self.plain = raw && !self.by_hand.contains(&at);
         let text = std::mem::take(&mut self.shown_text);
         if self.shown == Some(at.0) && !text.is_empty() {
             self.shown = None;
@@ -797,6 +876,7 @@ mod tests {
     fn on_list(d: &mut Desk, held: bool, inputs: &[Input]) -> Vec<bool> {
         inputs.iter().map(|i| {
             d.q.push_back(i.clone());
+            d.t.queued();
             let took = d.t.on_overlay(&mut d.q, d.target, held, d.now).is_some();
             d.q.clear();
             took
@@ -855,10 +935,14 @@ mod tests {
         d.field(takes(None));
         assert_eq!(d.t.mode(), Some("あ"), "with the focus in a list box");
         release(&mut d);
+        d.compose('k', "k");
+        d.took();
         click(&mut d);
         d.now += FIELD_LIMIT;
         d.t.tick(&mut d.q, d.now);
         assert_eq!(d.t.mode(), Some(OFF), "the program is busy");
+        d.run();
+        assert_eq!(d.took(), [Input::Text("k".into())], "and gets what was composed when it can");
         release(&mut d);
         d.target = None;
         click(&mut d);
@@ -875,8 +959,76 @@ mod tests {
         d.type_in(press('k'));
         d.field(takes(Some(InputType::Raw)));
         assert_eq!(d.t.mode(), Some(OFF));
-        d.t.moved();
+        // Seen as it is before the first key, asked beside all input
+        // (review of round fifty-six: it showed the engine's mode).
+        d.t.moved(Some(PROGRAM));
+        assert_eq!(d.t.mode(), Some(UNNAMED), "not known yet");
+        d.took();
+        d.type_in([button(true, 1, 5, 5)]);
+        assert_eq!(d.took(), [button(true, 1, 5, 5)], "nothing waits for it");
+        assert_eq!(d.field(takes(Some(InputType::Raw))), []);
+        assert_eq!(d.t.mode(), Some(OFF));
+        // Off for text windows, and on by hand here.
+        d.t.restore(true, &[(PROGRAM, WINDOW)]);
         assert_eq!(d.t.mode(), Some(UNNAMED));
+        d.t.moved(Some(PROGRAM));
+        assert_eq!(d.t.mode(), Some(OFF));
+        d.field(takes(Some(InputType::Text)));
+        assert_eq!(d.t.mode(), Some(OFF));
+        assert_eq!(d.t.switches(), (true, vec![(PROGRAM, WINDOW)]));
+    }
+
+    /// The question for the indicator takes the place of one a busy program
+    /// left unanswered, which it will never answer: its answer frees the
+    /// program for the engine again.
+    #[test]
+    fn a_look_at_a_late_program_ends_its_lateness() {
+        let mut d = Desk::new();
+        d.type_in(press('k'));
+        d.now += FIELD_LIMIT;
+        d.t.tick(&mut d.q, d.now);
+        d.run();
+        d.t.idle();
+        d.t.moved(Some(PROGRAM));
+        d.field(takes(Some(InputType::Text)));
+        d.type_in(press('a'));
+        assert!(d.t.waits(), "asked about again");
+        // With a key's question under way there is no other.
+        d.t.moved(Some(PROGRAM));
+        assert_eq!(d.t.asks().len(), 1);
+    }
+
+    /// A click made before the list changed under it chooses nothing
+    /// (review of round fifty-six).
+    #[test]
+    fn a_click_on_a_page_that_is_gone_chooses_nothing() {
+        let mut d = offering();
+        d.type_in(press('k'));
+        d.q.push_back(button(true, 1, 120, 105));
+        d.t.queued();
+        d.field(takes(Some(InputType::Text)));
+        let more: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+        d.t.answer(d.t.last, Answer { candidates: more, selected: 9, ..composes("k") }, &mut d.q, d.now);
+        d.t.placed(Some(Place { area: Rect::at(99, 99, 52, 32), rows: vec![(Rect::at(100, 100, 50, 10), 9)] }));
+        // The composition, then the key's release go first.
+        while !matches!(d.q.front(), Some(Input::Button { .. })) {
+            if d.t.head(&mut d.q, d.target, d.now) == Head::Goes { d.q.pop_front(); d.t.went(); }
+        }
+        assert!(d.t.on_overlay(&mut d.q, d.target, false, d.now).is_some(), "it is the list's");
+        assert!(!d.t.waits(), "and chose nothing");
+        assert_eq!(on_list(&mut d, false, &[button(false, 1, 120, 105), button(true, 1, 120, 105)]), [true, true]);
+        assert!(d.t.waits(), "one on the new page does");
+    }
+
+    /// Every button that went down on the list comes up on it, and one that
+    /// went down elsewhere never does (review of round fifty-six).
+    #[test]
+    fn each_button_comes_up_where_it_went_down() {
+        let mut d = offering();
+        let both = [button(true, 1, 120, 115), button(true, 3, 120, 115), button(false, 1, 300, 300), button(false, 3, 300, 300)];
+        assert_eq!(on_list(&mut d, false, &both), [true; 4]);
+        // A release the host lost.
+        assert_eq!(on_list(&mut d, false, &[button(true, 1, 120, 115), button(true, 1, 300, 300), button(false, 1, 300, 300)]), [true, false, false]);
     }
 
     /// A choice made as the program gives the composition up is none.

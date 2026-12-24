@@ -7,15 +7,15 @@
 //
 // A window's program tells its `Reading` in `SharedState`. A child that gets
 // the window's keys (`key_relay.rs`) is another process: it tells its
-// parent through a report they share, two words in a sealed memfd whose
-// descriptor `WARPINE_KBD_REPORT` names. The child of a child writes into the
+// parent through a report they share, two halves of one atomic word in a
+// sealed memfd whose descriptor `WARPINE_KBD_REPORT` names. The child of a child writes into the
 // same one. A child without it (one started for a package) reads single
 // keys, as far as its parent knows.
 //
 // Warpine's own (unverified): that the way of reading says what is typed.
 
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::mutex_ext::MutexExt;
@@ -43,8 +43,14 @@ fn waiting(state: u32) -> Option<How> {
     [How::Line, How::Hidden, How::Keys].into_iter().find(|h| state == *h as u32 | WAITS)
 }
 
-/// The report's two words: the state, and how many keys were taken.
+/// In a report: the child is to say how it reads, and has not read yet.
+const STARTED: u32 = 0x200;
+
+/// The report's size in pels: one atomic word, the state in its low half
+/// and how many keys were taken in its high one.
 const REPORT_WORDS: u32 = 2;
+/// Where the count begins.
+const TAKEN_SHIFT: u32 = 32;
 
 struct Child {
     report: SharedPixmap,
@@ -56,36 +62,83 @@ struct Child {
 #[derive(Default)]
 pub struct Reading {
     state: AtomicU32,
+    /// How many of its threads read a line now, and one without echo.
+    lines: AtomicU32,
+    hidden: AtomicU32,
     child: Mutex<Option<Arc<Child>>>,
+}
+
+impl Reading {
+    /// How it reads, all its threads together: a password counts before a
+    /// line, and a line before the thread that polls for a key beside it.
+    fn how(&self) -> How {
+        if self.hidden.load(Ordering::Acquire) > 0 { How::Hidden }
+        else if self.lines.load(Ordering::Acquire) > 0 { How::Line }
+        else { How::Keys }
+    }
+
+    fn under_way(&self, how: How) -> Option<&AtomicU32> {
+        match how {
+            How::Line => Some(&self.lines),
+            How::Hidden => Some(&self.hidden),
+            How::Keys => None,
+        }
+    }
+
+    /// A read begins.
+    fn begins(&self) {
+        let how = self.how() as u32;
+        HOW.store(how, Ordering::Relaxed);
+        // One that waits still does: another call takes over.
+        if self.state.load(Ordering::Relaxed) & !WAITS != how { self.state.store(how, Ordering::Release); }
+    }
 }
 
 /// In a child: the report, and how it reads now.
 static REPORT: OnceLock<(SharedPixmap, i32)> = OnceLock::new();
 static HOW: AtomicU32 = AtomicU32::new(How::Keys as u32);
 
-/// The program reads its keyboard as `how` from now on.
-pub fn reads(shared: &SharedState, how: How) {
-    HOW.store(how as u32, Ordering::Relaxed);
-    let s = &shared.kbd_reading.state;
-    // One that waits still does: another call takes over.
-    if s.load(Ordering::Relaxed) & !WAITS != how as u32 { s.store(how as u32, Ordering::Release); }
+/// A thread of the program reads a single key now.
+pub fn reads_key(shared: &SharedState) { shared.kbd_reading.begins(); }
+
+/// A thread of the program reads a line as `how`, until this is dropped.
+#[must_use]
+pub struct LineRead(Arc<SharedState>, How);
+
+pub fn reads_line(shared: &Arc<SharedState>, how: How) -> LineRead {
+    if let Some(n) = shared.kbd_reading.under_way(how) { n.fetch_add(1, Ordering::AcqRel); }
+    shared.kbd_reading.begins();
+    LineRead(Arc::clone(shared), how)
+}
+
+impl Drop for LineRead {
+    fn drop(&mut self) {
+        let r = &self.0.kbd_reading;
+        if let Some(n) = r.under_way(self.1) { n.fetch_sub(1, Ordering::AcqRel); }
+        HOW.store(r.how() as u32, Ordering::Relaxed);
+    }
 }
 
 /// The window's queue was looked at for its own program: a key was there,
 /// or none was. Under the queue's lock.
 pub fn looked(shared: &SharedState, found: bool) {
-    let how = match shared.kbd_reading.state.load(Ordering::Relaxed) & !WAITS { 0 => How::Keys as u32, how => how };
+    let how = shared.kbd_reading.how() as u32;
     shared.kbd_reading.state.store(if found { how } else { how | WAITS }, Ordering::Release);
 }
 
 /// In a child: it looks for a key and finds none, or took one.
 pub fn child_looked(found: bool) {
-    let Some((report, _)) = REPORT.get() else { return };
-    let mut words = [0; REPORT_WORDS as usize];
-    if !report.read_row(0, 0, &mut words) { return; }
-    let how = HOW.load(Ordering::Relaxed);
-    let words = if found { [how, words[1].wrapping_add(1)] } else { [how | WAITS, words[1]] };
-    let _ = report.write_row(0, 0, &words);
+    if let Some(word) = REPORT.get().and_then(|(r, _)| r.atomic()) { tell(word, HOW.load(Ordering::Relaxed), found); }
+}
+
+/// Say it in the report, which several threads and processes may write.
+fn tell(word: &AtomicU64, how: u32, found: bool) {
+    let next = |w: u64| {
+        let taken = (w >> TAKEN_SHIFT) as u32;
+        let (state, taken) = if found { (how, taken.wrapping_add(1)) } else { (how | WAITS, taken) };
+        Some(u64::from(taken) << TAKEN_SHIFT | u64::from(state))
+    };
+    let _ = word.try_update(Ordering::AcqRel, Ordering::Acquire, next);
 }
 
 /// How the program in the window waits for a key, itself or its child, with
@@ -96,9 +149,11 @@ pub fn waits(shared: &SharedState) -> Option<How> {
     if !super::key_relay::relaying(shared) { return waiting(shared.kbd_reading.state.load(Ordering::Acquire)); }
     let child = shared.kbd_reading.child.lock_or_recover().clone();
     let Some(child) = child else { return Some(How::Keys) };
-    let mut words = [0; REPORT_WORDS as usize];
-    if !child.report.read_row(0, 0, &mut words) || words == [0, 0] { return Some(How::Keys); }
-    (words[1] == child.given.load(Ordering::Acquire)).then(|| waiting(words[0])).flatten()
+    let word = child.report.atomic().map_or(0, |w| w.load(Ordering::Acquire));
+    let (state, taken) = (word as u32, (word >> TAKEN_SHIFT) as u32);
+    // It has no report.
+    if state == 0 { return Some(How::Keys); }
+    (taken == child.given.load(Ordering::Acquire)).then(|| waiting(state)).flatten()
 }
 
 /// `n` keys leave the window's queue for the child. Under the queue's lock.
@@ -126,6 +181,7 @@ pub fn pass_to(shared: &SharedState, cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     let Some(child) = shared.kbd_reading.child.lock_or_recover().clone() else { return };
     let Some(fd) = child.report.fd().map(|fd| fd.as_raw_fd()) else { return };
+    if let Some(word) = child.report.atomic() { word.store(STARTED.into(), Ordering::Release); }
     cmd.env(KBD_REPORT_ENV, fd.to_string());
     // SAFETY: the hook runs in the forked child before `exec` and only
     // calls fcntl (async-signal-safe), on a descriptor `child`, which it
@@ -133,23 +189,34 @@ pub fn pass_to(shared: &SharedState, cmd: &mut std::process::Command) {
     unsafe {
         cmd.pre_exec(move || {
             let _open = &child;
-            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            Ok(())
+            inherited(fd)
         });
     }
 }
 
+/// Let what this process becomes keep `fd`; async-signal-safe.
+fn inherited(fd: i32) -> std::io::Result<()> {
+    // SAFETY: F_SETFD on a descriptor number; it fails when not open.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } != 0 { return Err(std::io::Error::last_os_error()); }
+    Ok(())
+}
+
 /// Give the child that `cmd` starts this process's own report, with its own
-/// keys: the descriptor is passed on to every child.
+/// keys.
 pub fn pass_on(cmd: &mut std::process::Command) {
-    if let Some((_, fd)) = REPORT.get() { cmd.env(KBD_REPORT_ENV, fd.to_string()); }
+    use std::os::unix::process::CommandExt;
+    let Some(&(_, fd)) = REPORT.get() else { return };
+    cmd.env(KBD_REPORT_ENV, fd.to_string());
+    // SAFETY: as in `pass_to`; nothing in this process closes the number.
+    unsafe { cmd.pre_exec(move || inherited(fd)); }
 }
 
 /// In a child: take the report the variable names, if it is one.
 pub fn from_env() {
     let Some(fd) = std::env::var(KBD_REPORT_ENV).ok().and_then(|v| v.parse::<i32>().ok()).filter(|&fd| fd > libc::STDERR_FILENO) else { return };
-    // SAFETY: F_GETFD on a descriptor number; it fails when not open.
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 { return; }
+    // Of what this process starts, only `pass_on`'s get it.
+    // SAFETY: F_SETFD on a descriptor number; it fails when not open.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 { return; }
     // SAFETY: open, as just seen, and nothing in this process closes the
     // number the parent chose: it is only copied here.
     let copy = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
@@ -172,7 +239,7 @@ mod tests {
         let s = &l.shared;
         let take = || super::super::key_relay::take_key(s, &mut s.kbd_queue.lock_or_recover());
         assert_eq!(waits(s), None, "it has read nothing yet");
-        reads(s, How::Line);
+        let line = reads_line(s, How::Line);
         assert_eq!(waits(s), None);
         assert!(take().is_none());
         assert_eq!(waits(s), Some(How::Line));
@@ -180,12 +247,36 @@ mod tests {
         assert_eq!(waits(s), None, "a key is there");
         assert!(take().is_some());
         assert_eq!(waits(s), None, "it does something with the key");
-        reads(s, How::Hidden);
+        drop(line);
+        let hidden = reads_line(s, How::Hidden);
         assert_eq!(waits(s), None, "it has not looked yet");
         assert!(take().is_none());
         assert_eq!(waits(s), Some(How::Hidden));
+        // Another thread polls for a key meanwhile (review of round
+        // fifty-six: the password counted as single keys from then on).
+        let line = reads_line(s, How::Line);
+        reads_key(s);
         assert!(super::super::key_relay::peek_key(s, &s.kbd_queue.lock_or_recover()).is_none());
-        assert_eq!(waits(s), Some(How::Hidden), "a look by KbdPeek says how itself");
+        assert_eq!(waits(s), Some(How::Hidden));
+        drop(hidden);
+        assert!(take().is_none());
+        assert_eq!(waits(s), Some(How::Line));
+        drop(line);
+        reads_key(s);
+        assert!(take().is_none());
+        assert_eq!(waits(s), Some(How::Keys));
+    }
+
+    /// Several threads say what they took, and nothing of it is lost
+    /// (review of round fifty-six).
+    #[test]
+    fn no_key_taken_goes_uncounted() {
+        let report = SharedPixmap::create(REPORT_WORDS, 1).unwrap();
+        let word = report.atomic().unwrap();
+        std::thread::scope(|s| for found in [true, true, false] {
+            s.spawn(move || for _ in 0..20_000 { tell(word, How::Line as u32, found); });
+        });
+        assert_eq!(word.load(Ordering::Acquire) >> TAKEN_SHIFT, 40_000);
     }
 
     /// A child says it through the report, and has all its keys only when it
@@ -198,12 +289,14 @@ mod tests {
         assert_eq!(waits(s), Some(How::Keys), "no report");
         child_starts(s);
         assert_eq!(waits(s), Some(How::Keys), "nothing in it");
+        pass_to(s, &mut std::process::Command::new("true"));
+        assert_eq!(waits(s), None, "it is to say it, and has not read yet");
         let report = {
             let c = s.kbd_reading.child.lock_or_recover();
             let fd = c.as_ref().unwrap().report.fd().unwrap().try_clone_to_owned().unwrap();
             SharedPixmap::open_writable(fd, REPORT_WORDS, 1).unwrap()
         };
-        let tells = |state, taken| assert!(report.write_row(0, 0, &[state, taken]));
+        let tells = |state: u32, taken: u64| report.atomic().unwrap().store(taken << TAKEN_SHIFT | u64::from(state), Ordering::Release);
         tells(How::Line as u32 | WAITS, 0);
         assert_eq!(waits(s), Some(How::Line));
         gave(s, 2);

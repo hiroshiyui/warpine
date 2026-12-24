@@ -136,6 +136,19 @@ impl SharedPixmap {
         self.fd.as_ref().map(|fd| fd.as_fd())
     }
 
+    /// The first two pels as one atomic word, of a pixmap that serves as
+    /// one two processes share (`loader::kbd_reading`) and is not drawn in;
+    /// `None` for a read-only or a smaller one.
+    pub fn atomic(&self) -> Option<&std::sync::atomic::AtomicU64> {
+        if !self.writable || self.len < size_of::<u64>() { return None; }
+        // SAFETY: the mapping begins at a page, so it is aligned; it is
+        // writable, at least eight bytes long as just seen, and lives as
+        // long as `self`, whose lifetime the reference has. The other
+        // process, or a careless user of `write_row`, can only change the
+        // value: any is valid.
+        Some(unsafe { std::sync::atomic::AtomicU64::from_ptr(self.ptr.cast()) })
+    }
+
     /// The index of pel `(x, y)` if a run of `n` pels starting there lies
     /// inside one row of the pixmap.
     fn span(&self, x: i64, y: i64, n: usize) -> Option<usize> {

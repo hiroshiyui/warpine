@@ -6263,6 +6263,23 @@ fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
     assert_eq!(holds(&out, "entry"), "nikaか", "{out}");
 }
 
+/// Switched off stays off on the desktop server after one that died
+/// (ADR-0224; review of round fifty-six: the keys went to the engine again).
+#[test]
+fn gui_pm_ime_test_the_engine_stays_off_on_a_new_desktop_server() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let dump = dir.path().join("off.ppm");
+    let script = format!("1000 click 140 316\n1300 key ctrl+space\n3000 dump {}\n9000 text ka\n9300 key ctrl+space\n\
+        9600 text ka\n9900 key space\n10100 key enter\n10400 key alt+f4\n30000 quit\n", dump.display());
+    let out = type_with_the_engine(dir.path(), &engine, &script, || {
+        assert!(!picture_at(&dump).is_empty());
+        kill_server(session_server_pid(dir.path()));
+    });
+    assert_eq!(holds(&out, "entry"), "kaか", "{out}");
+}
+
 /// The engine in a text window (ADR-0215 stage 2), in the program that opened
 /// it and in a child of that one: on for a line read by KbdStringIn or
 /// DosRead, off with echo off and for single keys, for which Ctrl+Space
