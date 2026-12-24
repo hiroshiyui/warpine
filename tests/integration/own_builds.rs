@@ -902,7 +902,7 @@ fn engine_package(dir: &Path, engine: &Path) -> PathBuf {
 fn trial(dir: &Path, engine: &Path) -> Command {
     let mut cmd = Command::new("timeout");
     cmd.arg("60").arg(warpine()).arg("--try-engine").arg(engine).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
-        .env("XDG_RUNTIME_DIR", dir).env("XDG_DATA_HOME", dir).stdin(Stdio::piped()).stdout(Stdio::piped());
+        .env("XDG_RUNTIME_DIR", dir).env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir.join("state")).stdin(Stdio::piped()).stdout(Stdio::piped());
     cmd
 }
 
