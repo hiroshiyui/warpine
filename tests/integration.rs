@@ -324,6 +324,23 @@ fn assert_idle(use_of: &IdleUse, waiting_threads: usize) {
     assert!(*wakes <= budget, "{command} wakes {wakes:.0} times a second while it waits (at most {budget})");
 }
 
+/// Stop process `pid` of this test's, and wait until each of its threads
+/// stands still: the signal wakes only one of them at first, and another
+/// may go on for a moment, on a busy machine long enough to answer a call.
+fn stop_process(pid: i32) {
+    // SAFETY: a signal to a process this test or its session started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let stands = |task: std::fs::DirEntry| std::fs::read_to_string(task.path().join("stat"))
+        // The state is behind the name, which is in brackets. One that is
+        // gone does nothing more.
+        .map_or(true, |s| s.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('T')));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_dir(format!("/proc/{pid}/task")).expect("its threads").flatten().all(stands) {
+        assert!(std::time::Instant::now() < deadline, "process {pid} does not stop");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Kill the processes of the session in `home`, all started by this test.
 fn end_session(home: &Path) {
     for pid in session_processes(home, None) {
@@ -4519,7 +4536,7 @@ fn a_killed_service_manager_s_services_are_taken_on() {
 
     // It dies in the middle of a call: stopped, so that the call waits.
     let second = manager();
-    signal(second, libc::SIGSTOP);
+    stop_process(second);
     let mut call = warpine_cmd(&status).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert!(call.try_wait().unwrap().is_none(), "the call waits");
@@ -7300,11 +7317,9 @@ fn gui_a_desktop_server_told_to_end_ends_its_programs() {
     let server = session_server_pid(dir.path());
     std::thread::sleep(Duration::from_secs(2));
     let program = child.id() as i32;
-    // SAFETY: kill(2) on processes this test started.
-    unsafe {
-        assert_eq!(libc::kill(program, libc::SIGSTOP), 0);
-        assert_eq!(libc::kill(server, libc::SIGTERM), 0);
-    }
+    stop_process(program);
+    // SAFETY: kill(2) on a process this test started.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
     std::thread::sleep(Duration::from_millis(500));
     assert!(!process_ends_within(server, Duration::from_millis(100)), "it waits for the stopped program");
     // SAFETY: as above.

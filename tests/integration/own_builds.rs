@@ -6013,8 +6013,7 @@ fn a_killed_shell_gives_errors_and_starts_again() {
         for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
             match line.as_str() {
                 "wps_shell_test: stop the shell" => {
-                    // SAFETY: a signal to a process of this test's session.
-                    assert_eq!(unsafe { libc::kill(shell(), libc::SIGSTOP) }, 0);
+                    stop_process(shell());
                     told.write_all(b"done\r\n").unwrap();
                 }
                 "wps_shell_test: kill the shell in three calls" => {
@@ -7130,10 +7129,7 @@ fn gui_pm_ime_test_keys_arrive_whatever_fails() {
                 assert!(!picture_at(&seen).is_empty());
                 let services = session_processes(dir.path(), Some("--input-service"));
                 assert_eq!(services.len(), 1);
-                for pid in services {
-                    // SAFETY: a signal to a process of this test's own session.
-                    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-                }
+                stop_process(services[0]);
             });
             assert_eq!(holds(&out, "entry"), "no", "{out}");
             end_session(dir.path());
