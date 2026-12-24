@@ -426,12 +426,14 @@ impl CmdShell {
                 if key_relay::wanted(&self.shared) && !key_relay::relaying(&self.shared) {
                     if let Some((read, r)) = key_relay::start(&self.shared) {
                         cmd.stdin(std::process::Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                        crate::loader::kbd_reading::pass_to(&self.shared, &mut cmd);
                         if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                         relay = Some(r);
                     }
                 } else if self.shared.console_mgr.lock_or_recover().key_relay {
                     // The shell's own key records are its program's too.
                     cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    crate::loader::kbd_reading::pass_on(&mut cmd);
                     if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                 }
                 None

@@ -2431,11 +2431,24 @@ impl SdlRenderer {
     /// after the program's own requests were handled.
     fn answer_field(&mut self, shared: &Arc<SharedState>) {
         let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
-        // The keys of a menu, a text window or a drag are no text.
-        let raw = self.takes_keys(shared) || shared.drag_channel.active();
-        let (is_done, window, takes, composes) = {
-            let wm = shared.window_mgr.lock_or_recover();
-            if raw { (true, 0, None, wm.composing_window()) } else { (wm.input_done(), wm.focus_hwnd, wm.input_type(), wm.composing_window()) }
+        // The keys of a menu or a drag are no text.
+        let raw = self.popup.is_some() || self.frame_track.is_some() || shared.drag_channel.active();
+        let vio = if self.vio_active(shared) { self.vio.as_ref().map(|v| (v.frame(), v.mode() == super::vio_window::VioMode::Normal && !v.tracking())) } else { None };
+        let (is_done, window, takes, composes) = match vio {
+            _ if raw => (true, 0, None, vio.map_or_else(|| shared.window_mgr.lock_or_recover().composing_window(), |(frame, _)| frame)),
+            // Its own keys, as in Mark mode.
+            Some((frame, false)) => (true, 0, None, frame),
+            Some((frame, true)) => {
+                use crate::desktop::proto::InputType;
+                use crate::loader::kbd_reading::{waits, How};
+                let how = waits(shared);
+                let takes = how.map(|h| match h { How::Line => InputType::Text, How::Hidden => InputType::Password, How::Keys => InputType::Raw });
+                (how.is_some(), frame, takes, frame)
+            }
+            None => {
+                let wm = shared.window_mgr.lock_or_recover();
+                (wm.input_done(), wm.focus_hwnd, wm.input_type(), wm.composing_window())
+            }
         };
         if !(done && is_done) {
             self.field_ask = Some((id, is_done, asked));

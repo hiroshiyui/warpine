@@ -6187,6 +6187,53 @@ fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
     assert_eq!(holds(&out, "entry"), "nikaか", "{out}");
 }
 
+/// The engine in a text window (ADR-0215 stage 2), in the program that opened
+/// it and in a child of that one: on for a line read by KbdStringIn or
+/// DosRead, off with echo off and for single keys, for which Ctrl+Space
+/// switches it on. The composition shows at the window's cursor (golden).
+#[test]
+fn gui_vio_ime_test_types_through_the_input_service() {
+    let sample = "samples/vio_ime_test/vio_ime_test.exe";
+    let first = tempfile::tempdir().expect("tempdir");
+    let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !sample_exists(sample) || !has_script { return; }
+    let Some(engine) = test_engine(first.path()) else { return };
+    let run = |dir: &Path, args: &[&str]| {
+        let drive_c = dir.join("warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        let (file, dump, result) = (dir.join("session.script"), dir.join("line.ppm"), drive_c.join("IME.TXT"));
+        std::fs::write(&file, format!("1500 text ka\n1800 dump {}\n1900 key space\n2000 key enter\n2100 key enter\n\
+            2400 text ka\n2600 key enter\n2900 text ka\n3100 key ctrl+space\n3200 text ka\n3400 key space\n3500 key enter\n3700 key ctrl+space\n3900 key enter\n\
+            4200 text ka\n4400 key space\n4500 key enter\n4600 key enter\n20000 quit\n", dump.display())).unwrap();
+        // A text program opens its window on a terminal.
+        let mut child = Command::new("script").args(["-qec", &format!("timeout 50 {} {} {}", warpine(), sample_path(sample), args.join(" "))]).arg("/dev/null")
+            .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS").env_remove("WARPINE_VIO")
+            .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir).env("XDG_RUNTIME_DIR", dir)
+            .envs(PINNED_ENV.iter().copied())
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+            .env("WARPINE_GUI_SCRIPT", &file).env("WARPINE_INPUT_ENGINE", &engine).env("WARPINE_CODEPAGE", "1208")
+            .stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("run script");
+        let deadline = std::time::Instant::now() + Duration::from_secs(50);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline
+            && !std::fs::read_to_string(&result).is_ok_and(|t| t.ends_with("end\r\n")) { std::thread::sleep(Duration::from_millis(50)); }
+        end_session(dir);
+        let _ = child.wait();
+        assert_eq!(std::fs::read_to_string(&result).unwrap_or_default(), "line [か]\r\nhidden [ka]\r\nkeys [kaか]\r\nread [か]\r\nend\r\n", "{args:?}");
+        dump
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let dump = run(first.path(), &[]);
+            let (w, h, rgb) = parse_ppm(&std::fs::read(dump).unwrap());
+            assert_matches_golden("vio_ime_test_line", w, h, &rgb, true);
+        });
+        s.spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            run(dir.path(), &["parent"]);
+        });
+    });
+}
+
 /// A click on another program while composing goes there, and the
 /// composition is given up (review of round fifty-five: it took all input as
 /// a menu does, so the click was lost and the keys went on to the first).

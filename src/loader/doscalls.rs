@@ -494,6 +494,7 @@ impl super::Loader {
             return 0;
         }
 
+        super::kbd_reading::reads(&self.shared, self.line_reading());
         // Pending LF from a previous CR→CRLF translation (both modes).
         {
             let mut console = self.shared.console_mgr.lock_or_recover();

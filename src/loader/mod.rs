@@ -155,6 +155,7 @@ mod vio_lvb;
 mod vio_fullscreen;
 pub(crate) mod vio_font;
 pub mod kbd_line;
+pub mod kbd_reading;
 pub mod key_relay;
 pub(crate) mod kbd_layout;
 pub(crate) mod key_codes;
@@ -697,6 +698,9 @@ pub struct SharedState {
     /// Children getting the window's keys now (`key_relay.rs`, ADR-0014
     /// addendum): while above 0 this process's own keyboard reads wait.
     pub kbd_relays: AtomicU32,
+    /// How the window's program reads its keys, for the input methods
+    /// (ADR-0215).
+    pub kbd_reading: kbd_reading::Reading,
     /// Asynchronous I/O: completion queues and their workers (`wrp_io.rs`,
     /// ADR-0185).
     pub io_pool: wrp_io::IoPool,
@@ -832,6 +836,7 @@ impl Loader {
         console_mgr.open_streams();
         // A parent's window gives this process its keys (ADR-0014 addendum).
         console_mgr.key_relay = key_relay::from_env();
+        if console_mgr.key_relay { kbd_reading::from_env(); }
         crate::gui::font::set_active_codepage(locale.codepage);
 
         // The command line, environment and process id a parent passed.
@@ -934,6 +939,7 @@ impl Loader {
             kbd_queue: Mutex::new(VecDeque::new()),
             kbd_cond: Condvar::new(),
             kbd_relays: AtomicU32::new(0),
+            kbd_reading: Default::default(),
             io_pool: Default::default(),
             we_xcpt: Default::default(),
             use_sdl_text: AtomicBool::new(false),
@@ -1092,7 +1098,7 @@ impl Loader {
             active_codepage: AtomicU32::new(locale::DEFAULT_COUNTRY_CP.1),
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),
-            kbd_relays:   AtomicU32::new(0),
+            kbd_relays:   AtomicU32::new(0), kbd_reading: Default::default(),
             io_pool:      Default::default(),
             we_xcpt:      Default::default(),
             use_sdl_text: AtomicBool::new(false),

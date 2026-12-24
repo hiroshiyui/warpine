@@ -60,6 +60,8 @@ impl CmdShell {
     /// The key that answers a question asked for one key. At a terminal it
     /// comes with the rest of its line, which is dropped.
     pub(super) fn read_answer(&self) -> Option<KbdKeyInfo> {
+        use crate::loader::kbd_reading::{reads, How};
+        reads(&self.shared, How::Keys);
         let key = self.read_key()?;
         if key.ch != 0x0D && key.ch != CTRL_C && !self.shared.use_sdl_text.load(Ordering::Relaxed) {
             self.shared.console_mgr.lock_or_recover().drop_rest_of_line();
@@ -87,6 +89,7 @@ impl CmdShell {
             }
         }
 
+        crate::loader::kbd_reading::reads(&self.shared, crate::loader::kbd_reading::How::Line);
         let mut line = String::new();
         // A DBCS lead byte waiting for its trail byte (the keyboard sends a
         // double-byte character as two keys).

@@ -66,13 +66,19 @@ pub fn decode(rec: &[u8; RECORD_SIZE]) -> super::key_codes::Key {
 /// The next key of the window's queue for this process's own reads: none
 /// while a child gets the window's keys.
 pub fn take_key(shared: &SharedState, queue: &mut std::collections::VecDeque<KbdKeyInfo>) -> Option<KbdKeyInfo> {
-    if relaying(shared) { None } else { queue.pop_front() }
+    if relaying(shared) { return None; }
+    let key = queue.pop_front();
+    super::kbd_reading::looked(shared, key.is_some());
+    key
 }
 
 /// The next key of the window's queue without taking it (`KbdPeek`): none
 /// while a child gets the window's keys.
 pub fn peek_key(shared: &SharedState, queue: &std::collections::VecDeque<KbdKeyInfo>) -> Option<KbdKeyInfo> {
-    if relaying(shared) { None } else { queue.front().cloned() }
+    if relaying(shared) { return None; }
+    let key = queue.front().cloned();
+    super::kbd_reading::looked(shared, key.is_some());
+    key
 }
 
 /// Whether a child gets this process's window keys now.
@@ -106,6 +112,7 @@ pub struct Relay {
 /// may take them again (once only).
 fn uncount(shared: &SharedState, counted: &AtomicBool) {
     if counted.swap(false, Ordering::AcqRel) {
+        super::kbd_reading::child_ended(shared);
         shared.kbd_relays.fetch_sub(1, Ordering::Relaxed);
         shared.kbd_cond.notify_all();
     }
@@ -123,6 +130,7 @@ impl Relay {
     /// eight C3; [`pass_beside_stdin`]), held until [`Relay::spawned`].
     pub fn pass_beside(&mut self, cmd: &mut std::process::Command, read: OwnedFd) {
         pass_beside_stdin(cmd, &read);
+        super::kbd_reading::pass_to(&self.shared, cmd);
         self.child_end = Some(read);
     }
 
@@ -172,6 +180,7 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
     let mut pipe = std::fs::File::from(write);
     let stop = Arc::new(AtomicBool::new(false));
     let counted = Arc::new(AtomicBool::new(true));
+    super::kbd_reading::child_starts(shared);
     shared.kbd_relays.fetch_add(1, Ordering::Relaxed);
     let (thread_shared, thread_stop, thread_counted) = (Arc::clone(shared), Arc::clone(&stop), Arc::clone(&counted));
     let thread = std::thread::Builder::new().name("kbd-relay".into()).spawn(move || {
@@ -192,6 +201,7 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
                     uncount(&thread_shared, &thread_counted);
                     return;
                 }
+                super::kbd_reading::gave(&thread_shared, queue.len());
                 queue.drain(..).collect()
             };
             for ki in &keys {
@@ -293,7 +303,12 @@ pub fn read_record(wait_ms: i32) -> super::console::KeyInput {
     let fd = RELAY_FD.load(Ordering::Relaxed);
     let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one valid pollfd for the duration of the call.
-    let ready = unsafe { libc::poll(&mut poll, 1, wait_ms) };
+    let mut ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    if ready == 0 {
+        super::kbd_reading::child_looked(false);
+        // SAFETY: as above.
+        ready = unsafe { libc::poll(&mut poll, 1, wait_ms) };
+    }
     if ready <= 0 { return KeyInput::Empty; }
     let mut rec = [0u8; RECORD_SIZE];
     let mut got = 0;
@@ -309,6 +324,7 @@ pub fn read_record(wait_ms: i32) -> super::console::KeyInput {
             n => got += n as usize,
         }
     }
+    super::kbd_reading::child_looked(true);
     KeyInput::Key(decode(&rec))
 }
 

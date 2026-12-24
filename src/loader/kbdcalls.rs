@@ -113,6 +113,7 @@ impl super::Loader {
         // The record is checked before a key is taken (ADR-0193 rule 6):
         // a key read into a record that cannot be written would be lost.
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
+        super::kbd_reading::reads(&self.shared, super::kbd_reading::How::Keys);
         // A cursor position report (`ESC[6n`) comes before any key.
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.pop_front();
         if let Some(b) = reply {
@@ -246,6 +247,7 @@ impl super::Loader {
         debug!("  KbdPeek");
         if !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
         if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
+        super::kbd_reading::reads(&self.shared, super::kbd_reading::How::Keys);
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.front().copied();
         if let Some(b) = reply {
             self.write_key_info(p_key_info, b, 0, 0x40, 0);
@@ -495,6 +497,7 @@ impl super::Loader {
         if !self.guest_output_ok(p_length, 4) || (room > 0 && !self.guest_output_ok(p_buf, room)) {
             return ERROR_KBD_PARAMETER;
         }
+        super::kbd_reading::reads(&self.shared, self.line_reading());
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();
@@ -509,6 +512,18 @@ impl super::Loader {
 
         self.kbd_string_in_host(p_buf, p_length, max_len, wait,
                                 || self.shared.console_mgr.lock_or_recover().read_key())
+    }
+
+    /// How a line is read now, as `KbdSetStatus` set the keyboard: in binary
+    /// mode as single keys, with echo off as a password is.
+    pub(super) fn line_reading(&self) -> super::kbd_reading::How {
+        use super::kbd_reading::How;
+        use super::vio_text::{KEYBOARD_BINARY_MODE, KEYBOARD_ECHO_OFF};
+        match self.shared.console_mgr.lock_or_recover().kbd.mask {
+            m if m & KEYBOARD_ECHO_OFF != 0 => How::Hidden,
+            m if m & KEYBOARD_BINARY_MODE != 0 => How::Keys,
+            _ => How::Line,
+        }
     }
 
     /// Whether `KbdSetStatus` set binary mode.

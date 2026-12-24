@@ -90,6 +90,16 @@ impl SharedPixmap {
     /// `fd` is a memfd sealed against resizing whose size is exactly that
     /// of a `width × height` pixmap.
     pub fn open(fd: OwnedFd, width: u32, height: u32) -> std::io::Result<SharedPixmap> {
+        Self::open_as(fd, width, height, false)
+    }
+
+    /// [`Self::open`], to write into it as well: for a few words two
+    /// processes share (`loader::kbd_reading`).
+    pub fn open_writable(fd: OwnedFd, width: u32, height: u32) -> std::io::Result<SharedPixmap> {
+        Self::open_as(fd, width, height, true)
+    }
+
+    fn open_as(fd: OwnedFd, width: u32, height: u32, writable: bool) -> std::io::Result<SharedPixmap> {
         let len = byte_len(width, height).ok_or_else(|| invalid("pixmap size out of range"))?;
         // SAFETY: plain fcntl on a descriptor this function owns.
         let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
@@ -101,7 +111,7 @@ impl SharedPixmap {
         if size != len as u64 {
             return Err(invalid("pixmap size does not match"));
         }
-        Self::map(fd, width, height, len, false)
+        Self::map(fd, width, height, len, writable)
     }
 
     fn map(fd: OwnedFd, width: u32, height: u32, len: usize, writable: bool) -> std::io::Result<SharedPixmap> {

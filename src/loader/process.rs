@@ -169,6 +169,7 @@ impl super::Loader {
         // process's own records passed through.
         let mut gets_keys = false;
         cmd.env_remove(KBD_RELAY_ENV);
+        cmd.env_remove(super::kbd_reading::KBD_REPORT_ENV);
         cmd.env_remove(super::key_relay::KBD_RELAY_NOECHO_ENV);
         match self.child_stdio(0) {
             ChildStdio::Host(s) => {
@@ -190,6 +191,7 @@ impl super::Loader {
                 && !super::key_relay::relaying(&self.shared) => {
                 if let Some((read, r)) = super::key_relay::start(&self.shared) {
                     cmd.stdin(Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    super::kbd_reading::pass_to(&self.shared, cmd);
                     relay = Some(r);
                     gets_keys = true;
                 }
@@ -197,6 +199,7 @@ impl super::Loader {
             ChildStdio::Console => {
                 if self.shared.console_mgr.lock_or_recover().key_relay && super::key_relay::on_stdin() {
                     cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    super::kbd_reading::pass_on(cmd);
                     gets_keys = true;
                 }
             }
