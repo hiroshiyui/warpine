@@ -2603,11 +2603,16 @@ impl super::Loader {
             let bytes = super::codepage::cp_encode(&text, cp);
             wm.switch_list.retitle_frame(hwnd, bytes, text.clone());
         }
-        let mut entry_field = false;
+        let (mut entry_field, mut shows_it) = (false, false);
         if let Some(win) = wm.get_window_mut(target) {
             win.text = text;
             entry_field = win.class_name == "WC_ENTRYFIELD";
+            shows_it = win.visible && matches!(win.class_name.as_str(), "WC_STATIC" | "WC_BUTTON");
         }
+        // Text and buttons draw themselves again: a dialog's status line
+        // kept its first text until something uncovered it (found
+        // 2026-12-25 by System Setup's Input page).
+        if shows_it { wm.invalidate_window_only(target); }
         wm.mark_dirty(hwnd); // VDR-B4: title bar text changed
         if target != hwnd { wm.mark_dirty(target); }
         drop(wm);
@@ -5238,6 +5243,25 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(entry).unwrap();
         assert_eq!((w.text.as_str(), w.edit_anchor, w.edit_caret, w.edit_scroll), ("GR", 2, 2, 0));
+    }
+
+    /// A new text of a static text or a button is drawn; a hidden one's when
+    /// it is shown.
+    #[test]
+    fn a_text_set_on_a_static_or_a_button_is_drawn() {
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, control) = window_with_entry(&loader);
+        for (class, visible) in [("WC_STATIC", true), ("WC_BUTTON", true), ("WC_STATIC", false)] {
+            {
+                let mut wm = loader.shared.window_mgr.lock_or_recover();
+                let w = wm.get_window_mut(control).unwrap();
+                w.class_name = class.into();
+                w.visible = visible;
+                w.update = Default::default();
+            }
+            loader.set_window_text(control, "Saved.".into());
+            assert_eq!(!loader.shared.window_mgr.lock_or_recover().get_window(control).unwrap().update.is_empty(), visible, "{class}");
+        }
     }
 
     /// End to end through the PMWIN API: a click and keystrokes dispatched
