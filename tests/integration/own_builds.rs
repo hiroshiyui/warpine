@@ -968,6 +968,55 @@ fn an_input_method_engine_is_asked_through_the_service() {
     assert!(middle < 10_000, "{last}");
 }
 
+/// The code lookup engine (apps/codeinput), built in `dir` from the Rust
+/// SDK; `None` where it cannot be.
+fn lookup_engine(dir: &Path) -> Option<PathBuf> {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the code lookup engine") { return None; }
+    install_rust_tool("codeinput", "we", dir, dir);
+    Some(dir.join("codeinput_we.exe"))
+}
+
+/// The code lookup engine asked through the service (ADR-0215, decision 8):
+/// a character by its code point and by its UTF-8 bytes, and a code that
+/// names none. It shows the Rust SDK's engine interface at work.
+#[test]
+fn the_code_lookup_engine_types_a_character_by_its_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(engine) = lookup_engine(dir.path()) else { return };
+    let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
+    child.stdin.take().unwrap().write_all(b"engine\nfocus text\ntext 4e2d\nkey space\nkey shift+space\ntext e4b8ad\nchoose 0\n\
+        key shift+space\ntext d800\nkey enter\nkey esc\nkey x\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let (lines, _) = text.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(lines.lines().collect::<Vec<_>>(), [
+        "an engine is ready",
+        "focus text: passed on, mode U+",
+        "key 4: taken, composes 4 with the cursor at 1, mode U+",
+        "key e: taken, composes [4E] with the cursor at 2, offers N and chose N, mode U+",
+        "key 2: taken, composes [4E2] with the cursor at 3, offers Ӣ and chose Ӣ, mode U+",
+        "key d: taken, composes [4E2D] with the cursor at 4, offers 中 and chose 中, mode U+",
+        "key space: taken, commits 中, mode U+",
+        "key shift+space: taken, mode UTF-8",
+        "key e: taken, composes E with the cursor at 1, mode UTF-8",
+        "key 4: taken, composes E4 with the cursor at 2, mode UTF-8",
+        "key b: taken, composes E4B with the cursor at 3, mode UTF-8",
+        "key 8: taken, composes E4B8 with the cursor at 4, mode UTF-8",
+        "key a: taken, composes E4B8A with the cursor at 5, mode UTF-8",
+        "key d: taken, composes [E4B8AD] with the cursor at 6, offers 中 and chose 中, mode UTF-8",
+        "choose 0: taken, commits 中, mode UTF-8",
+        "key shift+space: taken, mode U+",
+        "key d: taken, composes D with the cursor at 1, mode U+",
+        "key 8: taken, composes [D8] with the cursor at 2, offers Ø and chose Ø, mode U+",
+        "key 0: taken, composes [D80] with the cursor at 3, offers \u{D80} and chose \u{D80}, mode U+",
+        "key 0: taken, composes D800 with the cursor at 4, mode U+",
+        "key enter: taken, composes D800 with the cursor at 4, mode U+",
+        "key esc: taken, mode U+",
+        "key x: passed on, mode U+",
+    ], "{text}");
+}
+
 /// The input service killed while it serves (ADR-0215): the launcher starts
 /// another, with an engine of its own; and nothing is left when the desktop
 /// goes, whatever the engine does.

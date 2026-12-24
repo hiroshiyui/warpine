@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The SDK's and an engine's sources tested here are `no_std` crates'.
+#[cfg(test)]
+extern crate alloc;
+
 pub mod lx;
 pub mod loader;
 pub mod api;

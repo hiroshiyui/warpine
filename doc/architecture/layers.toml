@@ -275,7 +275,7 @@ modules = ["services/mod.rs", "services/svc.rs", "services/plan.rs", "services/r
 id = "input"
 zone = "services"
 label = "Input methods: the service that holds what is being typed, its launcher, the desktop's link, an engine's messages (ADR-0215)"
-modules = ["input/mod.rs", "input/proto.rs", "input/rules.rs", "input/service.rs", "input/launcher.rs", "input/client.rs", "input/try_engine.rs"]
+modules = ["input/mod.rs", "input/proto.rs", "input/rules.rs", "input/sdk_tests.rs", "input/service.rs", "input/launcher.rs", "input/client.rs", "input/try_engine.rs"]
 
 [[layer]]
 id = "hostbus"

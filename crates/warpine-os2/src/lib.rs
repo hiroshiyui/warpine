@@ -10,7 +10,30 @@ pub use warpine_os2_sys as sys;
 
 extern crate alloc;
 
+mod ime_wire;
 pub mod text;
+
+// ── Input method engines ─────────────────────────────────────────────────────
+
+/// An input method engine (ADR-0215): a WE program Warpine's input service
+/// asks about each key typed into a text field. It says what is composed,
+/// which candidates there are and what is committed; Warpine draws all of it.
+///
+/// Implement [`Engine`](ime::Engine) and hand it to [`run`](ime::run). Try it
+/// with `warpine --try-engine ENGINE.EXE`; `apps/codeinput` is a whole one.
+pub mod ime {
+    use super::{file, sys};
+    pub use super::ime_wire::*;
+
+    /// Serve on the standard streams until Warpine closes them. An engine's
+    /// standard output is its answers' alone: it writes nothing else there.
+    pub fn run(engine: &mut impl Engine) -> Result<(), Stop> {
+        serve(engine, file::read_stdin, file::write_stdout)
+    }
+
+    const _: () = assert!(super::ime_wire::SHIFT as u32 == sys::KC_SHIFT && super::ime_wire::CTRL as u32 == sys::KC_CTRL
+        && super::ime_wire::ALT as u32 == sys::KC_ALT && super::ime_wire::KEYUP as u32 == sys::KC_KEYUP);
+}
 
 // ── File / I/O ───────────────────────────────────────────────────────────────
 

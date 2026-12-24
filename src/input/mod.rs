@@ -22,6 +22,8 @@ pub mod service;
 pub mod launcher;
 pub mod client;
 pub mod try_engine;
+#[cfg(test)]
+mod sdk_tests;
 
 use crate::desktop::transport::Conn;
 
