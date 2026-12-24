@@ -533,6 +533,9 @@ struct Server {
     /// The launcher, the user's input methods, and the programs' calls about
     /// them that it has not answered: (slot, call id) by its number.
     input_launcher: Option<crate::input::client::Asker>,
+    /// The one the last desktop server left in use, until the launcher has
+    /// said what is: the record names it, should this server die too.
+    method_left: Option<String>,
     methods: crate::input::proto::Methods,
     input_calls: HashMap<u32, (u32, u32)>,
     /// Until when the first engine may take to start: a script waits for it.
@@ -737,13 +740,15 @@ impl Server {
             serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
         }
         let mut typing = typing::Typing::default();
+        // Its lower half is as random.
+        typing.number_from(random_start() as u32);
         if let Some(s) = &left { typing.restore(s.input_off, &s.input_on); typing.restore_bar(s.input_bar); }
         spawn_acceptor(listener.clone(), tx.clone(), slots.clone(), wake.clone())?;
         let mut server = Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -758,6 +763,7 @@ impl Server {
             // The one the last desktop server left in use (ADR-0224).
             if let Some(id) = left.as_ref().map(|s| &s.input_method).filter(|id| !id.is_empty()) {
                 let _ = asker.ask(&ChoiceMsg::Use { id: id.clone() });
+                server.method_left = Some(id.clone());
             }
             server.input_launcher = Some(asker);
             spawn_input_reader(launched, server.tx.clone(), server.wake.clone())?;
@@ -801,7 +807,7 @@ impl Server {
         let (input_off, mut input_on) = self.typing.switches();
         input_on.retain(|(slot, _)| known(*slot));
         SessionState {
-            input_method: self.methods.list.get(self.methods.current).map(|m| m.id.clone()).unwrap_or_default(),
+            input_method: self.method_left.clone().or_else(|| self.methods.list.get(self.methods.current).map(|m| m.id.clone())).unwrap_or_default(),
             input_bar: self.typing.dragged(),
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
@@ -1332,7 +1338,10 @@ impl Server {
                 if self.input_service.replace((n, link)).is_some() { self.set_engine(false); }
             }
             Incoming::InputGone(n) => if self.input_service.take_if(|(m, _)| *m == n).is_some() { self.set_engine(false); },
-            Incoming::InputChoice(ChoiceMsg::Methods(methods)) => self.set_methods(methods),
+            Incoming::InputChoice(ChoiceMsg::Methods(methods)) => {
+                self.method_left = None;
+                self.set_methods(methods);
+            }
             Incoming::InputChoice(ChoiceMsg::Done { call, ok }) => self.input_done(call, ok),
             Incoming::InputChoice(_) => {}
             Incoming::InputSays(n, _) if self.input_service.as_ref().is_none_or(|(m, _)| *m != n) => {}

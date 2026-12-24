@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A package with a WE program opens its window as the session's first program** (review before the release), and it outlives a crash of the desktop server when it is alone; only packages of 32-bit programs did.
+- **The service manager's record is written past a link** put in its place: the manager is not confined.
+- **After a crash of the desktop server** (ADR-0224) a program no longer answers the dead one's question about the text field to the next one, and a second crash soon after keeps the input method in use.
+- **An input method's candidates are listed where its text begins** (round sixty-one c), and stay there as it grows; they were at the left end of the line, far from the text in a long one.
 - **A static text or button shows a text set on it** (`WinSetWindowText`) at once: a dialog's status line kept its first text until something uncovered it.
 - **CMD.EXE at a terminal:** a Ctrl+C typed the moment the prompt appeared was forgotten; it drops the line, as at any other time.
 - **Text in code page 1208** (round fifty-eight) is drawn by GPI's character calls as it reads: each byte past ASCII was drawn as a character that could not be decoded. `WinNextChar` goes over a whole UTF-8 character.
@@ -51,7 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Input methods list their candidates and show their mode** (round fifty-six, ADR-0215 stage 2; desktop protocol 40, engine protocol 2): the candidates are beside the text cursor, to take by key or by click, those the program's code page lacks greyed; the mode is beside the Task Bar's clock, or in the desktop's corner without one.
 - **Input methods in text windows** (round fifty-six): on where the program reads a line, as at CMD.EXE's prompt and in programs started from it, off for a line without echo and for single keys.
 - **Ctrl+Space switches the input method** (round fifty-six) off and on, as a click on its mode does. A list box and a password field keep the key.
-- **Keys in PM windows go through the input service** (round fifty-five, ADR-0215, which ends its stage 1; desktop protocol 38): with `WARPINE_INPUT_ENGINE` naming an engine, what it composes shows at the caret of an entry field, an MLE or a window with a text cursor, and the program gets what it commits. A password's keys never reach it, and whatever hangs or ends, the keys arrive as typed. Without the variable typing works as before; no engine to use every day exists yet.
+- **Keys in PM windows go through the input service** (round fifty-five, ADR-0215, which ends its stage 1; desktop protocol 38): with `WARPINE_INPUT_ENGINE` naming an engine, what it composes shows at the caret of an entry field, an MLE or a window with a text cursor, and the program gets what it commits. A password's keys never reach it, and whatever hangs or ends, the keys arrive as typed. Without the variable typing works as before.
 - **An input service** (round fifty-four, ADR-0215): the first part of Warpine's own input methods. It asks an engine, in a process of its own, what each key means, and goes on without one that hangs or crashes. `warpine --try-engine ENGINE.DLL` tries an engine from a script.
 - **Menus fade in** (round fifty-three e, ADR-0216): pull-downs, cascades and pop-up menus, in 90 ms. A menu takes input at once, and moving from one open menu to the next does not fade.
 - **The host's reduced-motion preference is followed** (round fifty-three e, ADR-0216): where Warpine's own setting says nothing, no window or menu moves on a desktop set to reduced motion (KDE Plasma: animation speed at instant). `--animations on` overrides it.

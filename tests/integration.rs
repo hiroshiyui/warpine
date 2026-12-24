@@ -6615,7 +6615,11 @@ fn effect_shots((sample, steps, count, _): EffectSession, env: &[(&str, &str)], 
 fn assert_same_effect(textures: &[u8], cpu: &[u8], what: &str) {
     assert_eq!(textures.len(), cpu.len());
     let apart = |levels: u8| textures.iter().zip(cpu).filter(|(a, b)| a.abs_diff(**b) > levels).count();
-    assert_eq!(apart(5), 0, "{what}: more than five levels apart");
+    // Where and how much, for a failure that does not come again.
+    let worst = textures.iter().zip(cpu).enumerate().map(|(i, (a, b))| (a.abs_diff(*b), i / 3, *a, *b)).max();
+    let far = |i: &usize| textures[*i].abs_diff(cpu[*i]) > 5;
+    let (first, last) = ((0..cpu.len()).find(far).map(|i| i / 3), (0..cpu.len()).rfind(far).map(|i| i / 3));
+    assert_eq!(apart(5), 0, "{what}: more than five levels apart, from pixel {first:?} to {last:?}; the most (levels, pixel, texture, software): {worst:?}");
     assert!(apart(1) * 200 < cpu.len(), "{what}: {} of {} values more than one level apart", apart(1), cpu.len());
 }
 

@@ -45,7 +45,7 @@ impl Record {
         // Written beside and moved, so that a reader, or the next manager,
         // never finds half of one.
         let new = dir.join(format!("{RECORD_NAME}.new"));
-        std::fs::write(&new, self.text())?;
+        write_new(&new, self.text().as_bytes())?;
         std::fs::rename(&new, &file)
     }
 
@@ -66,6 +66,17 @@ impl Record {
 /// look after: a new one is wanted.
 pub fn left_behind(dir: &Path) -> bool {
     Record::load(dir).is_some_and(|r| !runs(r.manager))
+}
+
+/// Write `file` anew in the services folder. The manager is not confined and
+/// others write there: what is at that name goes, a link is not followed.
+pub fn write_new(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(bytes)
 }
 
 #[cfg(test)]
@@ -111,5 +122,18 @@ mod tests {
         assert_eq!(r.services.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["DB"]);
         let many = "manager 1 2\n".to_string() + &"again A\n".repeat(MAX_SERVICE_ENTRIES + 9);
         assert_eq!(Record::parse(&many).unwrap().services.len(), MAX_SERVICE_ENTRIES);
+    }
+
+    #[test]
+    fn a_link_in_the_records_place_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, new) = (dir.path().join("kept"), dir.path().join("record.new"));
+        std::fs::write(&kept, "the user's").unwrap();
+        std::os::unix::fs::symlink(&kept, &new).unwrap();
+        write_new(&new, b"record").unwrap();
+        assert_eq!((std::fs::read_to_string(&kept).unwrap(), std::fs::read_to_string(&new).unwrap()), ("the user's".into(), "record".into()));
+        assert!(new.symlink_metadata().unwrap().is_file());
+        write_new(&new, b"again").unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), b"again");
     }
 }

@@ -297,7 +297,7 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>, runs: Option<(&str, 
         // Also when it has ended already.
         let runs = runs.and_then(|(name, _)| m.index(name));
         m.start_with_needs(&wanted, runs);
-        let _ = std::fs::write(&mark, b"");
+        let _ = record::write_new(&mark, b"");
     }
     if let Some(name) = start {
         let name = name.to_ascii_uppercase();

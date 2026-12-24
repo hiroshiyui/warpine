@@ -375,3 +375,9 @@ The mode indicator is now a small bar of the desktop's: a grip, the input method
 **Warpine's own (unverified):** all of it.
 
 Tests: `gui_the_input_bar_floats_is_dragged_and_docked` (golden pictures), `gui_the_task_bar_shows_the_input_methods_mode`, the pictures of `pm_ime_test`, `im_test` and `vio_ime_test`, `gui_system_setup_chooses_the_input_methods`, `overlays::`, `typing::`, `input::choice::`.
+
+## Addendum 2026-12-25: where the candidate list is (round sixty-one c)
+
+The list is below the place where the composition begins, and stays there while the composition grows. It was at the left end of the text line, which in an entry field is the field's edge and in the Text Editor the window's: far from the text in a long line. The desktop server remembers where the text cursor was before the composition began, so programs say nothing new. A composition broken into another line has its list at that line's left. A program that named a place itself (`ImSetCandidateWindowPos`) keeps it.
+
+Test: `overlays::tests::the_list_is_where_the_composition_begins`, and the golden pictures of the tests above.

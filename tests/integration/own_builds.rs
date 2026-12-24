@@ -640,16 +640,24 @@ fn a_we_program_runs_from_its_package() {
     let wap = drive_c.join("WE.WAP");
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
-        .env("WARPINE_HEADLESS", "1")
-        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
-        .envs(PINNED_ENV.iter().copied())
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .output().expect("run warpine");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("hello from a WE package"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(5), "its exit code:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    let ran = |(screen, value): (&str, &str)| {
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
+            .env(screen, value).env("SDL_VIDEODRIVER", "dummy")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "warn")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let (text, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert_eq!(out.status.code(), Some(5), "its exit code:\n{text}\n{err}");
+        (text, err)
+    };
+    let (text, err) = ran(("WARPINE_HEADLESS", "1"));
+    assert!(text.contains("hello from a WE package"), "{text}\n{err}");
+    // In a window, the session's first program: the process outside its
+    // namespace starts the desktop, which the one inside cannot.
+    let (_, err) = ran(("WARPINE_VIO", "window"));
+    assert!(!err.contains("no desktop server"), "{err}");
 }
 
 /// we_xcpt_test (ADR-0180 addendum, robustness part 7): a WE program's

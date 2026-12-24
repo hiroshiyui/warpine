@@ -824,6 +824,10 @@ impl Typing {
         self.leave_field();
     }
 
+    /// Number the questions from `start` on: a random one, so that an answer
+    /// to a server that died is none to the next one's (ADR-0224).
+    pub fn number_from(&mut self, start: u32) { self.last = start; }
+
     fn number(&mut self) -> u32 {
         self.last = self.last.wrapping_add(1);
         self.last

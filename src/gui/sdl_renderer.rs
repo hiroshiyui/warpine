@@ -2433,6 +2433,8 @@ impl SdlRenderer {
         }
         self.remote_buttons.0 = 0;
         self.ime_area = None;
+        // The last server's question: its answer is none to this one's.
+        self.field_ask = None;
         // The text as this program has it now: one emptied is not back.
         let (captured, modal, text) = {
             let wm = shared.window_mgr.lock_or_recover();
@@ -3946,17 +3948,6 @@ impl PmRenderer for SdlRenderer {
         // password or text (through the server, which follows the active
         // program's), and its window goes where the control's caret is.
         let kind = shared.window_mgr.lock_or_recover().text_input_kind();
-        if kind != self.ime_kind {
-            self.ime_kind = kind;
-            match &self.host {
-                Host::Local(l) => {
-                    if let Err(e) = l.video.text_input().start_with_options(l.desktop.window(), text_input_options(kind)) {
-                        log::warn!("[GUI] cannot tell the input method: {e}");
-                    }
-                }
-                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::TextKind(kind), None); }
-            }
-        }
         let area = self.ime_target(shared);
         let area = area.or(self.ime_area);
         let composing = !self.takes_keys_itself(shared) && (self.composition.as_ref().is_some_and(|c| c.hwnd == self.composes_in(shared))
@@ -3976,6 +3967,20 @@ impl PmRenderer for SdlRenderer {
                         r.link().send(&crate::desktop::proto::ClientMsg::TextArea { area, cursor, composing }, None);
                     }
                 }
+            }
+        }
+        // After the place: the input bar shows beside it as soon as text is
+        // taken, and stays there. (Asked for before it, so that the place is
+        // not the older of the two.)
+        if kind != self.ime_kind {
+            self.ime_kind = kind;
+            match &self.host {
+                Host::Local(l) => {
+                    if let Err(e) = l.video.text_input().start_with_options(l.desktop.window(), text_input_options(kind)) {
+                        log::warn!("[GUI] cannot tell the input method: {e}");
+                    }
+                }
+                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::TextKind(kind), None); }
             }
         }
 

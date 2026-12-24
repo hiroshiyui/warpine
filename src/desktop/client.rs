@@ -468,8 +468,9 @@ impl DesktopLink {
                                 conn = Arc::new(c);
                                 // Input of the old server's: a release it
                                 // sent is made up for (`send_again`), and a
-                                // press must not come after that.
-                                inbox.lock_or_recover().retain(|m| !matches!(m, ServerMsg::Input { .. }));
+                                // press must not come after that. Its
+                                // questions are nobody's any more.
+                                inbox.lock_or_recover().retain(|m| !of_its_server_only(m));
                                 let mut w = wire.lock_or_recover();
                                 // The rules first, then what was kept.
                                 if confined.load(Ordering::Acquire) { let _ = conn.send(&ClientMsg::Confine.encode(), None); }
@@ -747,6 +748,11 @@ fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<Ato
         move || { let _ = child.wait(); ended.store(true, Ordering::Release); }
     })?;
     Ok(ended)
+}
+
+/// Whether `m` means nothing once the server that sent it is gone.
+fn of_its_server_only(m: &ServerMsg) -> bool {
+    matches!(m, ServerMsg::Input { .. } | ServerMsg::FieldAsk { .. } | ServerMsg::InputSwitch { .. })
 }
 
 #[cfg(test)]
@@ -1038,5 +1044,12 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
         drop(t.join());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_servers_questions_are_not_answered_to_the_next() {
+        assert!(of_its_server_only(&ServerMsg::FieldAsk { id: 7 }));
+        assert!(of_its_server_only(&ServerMsg::InputSwitch { window: 1, on: true }));
+        assert!(!of_its_server_only(&ServerMsg::InputMode { engine: true, on: true, mode: String::new() }), "the state, until the next says its own");
     }
 }

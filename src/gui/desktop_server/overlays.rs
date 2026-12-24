@@ -192,10 +192,10 @@ fn distance(r: &Rect, c: &Rect) -> i32 {
 #[derive(Debug, Clone, Copy)]
 pub struct Screen { pub size: (i32, i32), pub free: Rect }
 
-/// A program's text cursor: the line it is in, where in it, and whether the
-/// program shows a composition there.
+/// A program's text cursor: the line it is in, where in it, whether the
+/// program shows a composition there, and where in the line that begins.
 #[derive(Debug, Clone, Copy)]
-struct Cursor { line: Area, at: i32, composing: bool }
+struct Cursor { line: Area, at: i32, composing: bool, start: i32 }
 
 /// Where a floating bar of `size` goes: close to the text cursor `cursor`,
 /// and on neither its `line` nor the list of candidates. Below or above the
@@ -285,7 +285,16 @@ pub struct Overlays {
 }
 
 impl Overlays {
-    pub fn cursor(&mut self, slot: u32, line: Area, at: i32, composing: bool) { self.cursors.insert(slot, Cursor { line, at, composing }); }
+    pub fn cursor(&mut self, slot: u32, line: Area, at: i32, composing: bool) {
+        // It begins where the cursor was without it; in another line, as
+        // when it is broken, at its left.
+        let start = match self.cursors.get(&slot) {
+            Some(c) if composing => if (c.line.x, c.line.y) == (line.x, line.y) { c.start } else { 0 },
+            _ if composing => 0,
+            _ => at,
+        };
+        self.cursors.insert(slot, Cursor { line, at, composing, start });
+    }
     pub fn gone(&mut self, slot: u32) { self.cursors.remove(&slot); }
 
     /// Show `offer`, if any, once its program shows the composition. What
@@ -293,7 +302,8 @@ impl Overlays {
     pub fn list(&mut self, offer: Option<&Offer>, colors: &MenuColors, screen: (i32, i32)) -> Option<(Vec<Area>, Option<Place>)> {
         let wanted = offer.and_then(|o| {
             let c = self.cursors.get(&o.slot)?;
-            c.composing.then_some((o, o.near.unwrap_or(c.line)))
+            let text = Area { x: c.line.x.saturating_add(c.start.clamp(0, c.line.w.max(0))), ..c.line };
+            c.composing.then_some((o, o.near.unwrap_or(text)))
         });
         if wanted.map(|(o, a)| (o.number, a, screen)) == self.list.as_ref().map(|s| s.0) { return None; }
         let mut damage = self.list.take().map_or_else(Vec::new, |s| item_damage(&s.1.item));
@@ -466,6 +476,23 @@ mod tests {
         let narrow = o.bar(Some((look(None, "あ"), Home::Docked(Some(Rect::at(900, 2, 28, 24))))), &colors, WHOLE, |_| false).1.unwrap();
         assert_eq!(narrow.cells, [(Rect::at(900, 2, 28, 24), Cell::Mode)], "a place for the mode alone");
         assert_eq!((o.redraw().len(), o.placed().count()), (1, 0));
+    }
+
+    /// The list is below where the composition begins, and stays there as it
+    /// grows; not at the left of a long line.
+    #[test]
+    fn the_list_is_where_the_composition_begins() {
+        let (mut c, colors, line) = (Overlays::default(), MenuColors::default(), Area::new(100, 200, 600, 16));
+        let mut x = |line, at, composing| {
+            c.cursor(3, line, at, composing);
+            c.list(Some(&offer(2, 0)), &colors, SCREEN);
+            c.list.as_ref().map(|(_, p)| p.item.x)
+        };
+        assert_eq!(x(line, 0, false), None);
+        let left = x(line, 14, true).unwrap();
+        assert_eq!(x(line, 200, false), None);
+        assert_eq!((x(line, 214, true), x(line, 260, true)), (Some(left + 200), Some(left + 200)));
+        assert_eq!(x(Area { y: 216, ..line }, 20, true), Some(left), "broken into the next line");
     }
 
     /// Below a window that ends close by, else above the cursor's line, and

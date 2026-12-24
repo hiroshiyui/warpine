@@ -1725,8 +1725,12 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     } else {
         loader.join_bus_early();
     }
-    if format == ExeFormat::LX && !engine && desktop::client::server_wanted()
-        && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| {
+    let parsed = match format {
+        ExeFormat::LX => lx::LxFile::parse(std::io::Cursor::new(&image)).ok(),
+        ExeFormat::WE => lx::LxFile::parse_we(std::io::Cursor::new(&image)).ok(),
+    };
+    if !engine && desktop::client::server_wanted()
+        && parsed.is_some_and(|lx| {
             needs_early_desktop(loader.is_pm_app(&lx), text_screen::on_streams())
         })
         && let Some(services) = loader.shared.npipes.lock_or_recover().services_dir() {
