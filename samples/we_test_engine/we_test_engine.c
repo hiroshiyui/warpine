@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * we_test_engine.c - an input method engine for the tests (ADR-0215): a WE
- * program that reads its requests on handle 0 and writes its answers on
- * handle 1, converting a few fixed words. It is no input method to use.
+ * program on the C interface <wrpime.h>, converting a few fixed words. It is
+ * no input method to use.
  *
  * Letters are composed; Space converts them and then chooses the next
  * candidate; a digit takes one of the nine on the chosen one's page, as does
- * a click on it, and commits; Enter commits, Esc gives up, Backspace takes a letter back. A
- * word it does not know stays as it was typed. For the tests:
+ * a click on it, and commits; Enter commits, Esc gives up, Backspace takes a
+ * letter back. A word it does not know stays as it was typed. For the tests:
  *   F1  commits how many keys it was asked about, so that a test can see
  *       which ones never reached it
  *   F7  tries what would take the typed text further (tries_to_tell) and
@@ -14,20 +14,18 @@
  *   F8  tries to start itself again and commits what that answered
  *   F9  hangs, F10 ends, F11 answers nonsense, F12 answers in two parts
  *
- * The messages are described in src/input/proto.rs. An engine interface for
- * the SDK comes with a later stage of ADR-0215.
+ * `we_test_engine /CHECK` tries the interface itself, without Warpine: what
+ * WrpImeCheck refuses and what WrpImeServeOver sends, in ok / FAIL lines.
  */
 #define INCL_DOS
 #define INCL_WIN
-#include <os2.h>
+#define INCL_ERRORS
+#include <wrpime.h>
 #include <string.h>
 #include <stdio.h>
 #include <sys/socket.h>
 
-enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4, CHOOSE = 9 };
-enum { VERSION = 2, FIELD_TEXT = 1 };
-enum { RAW = 0, CONVERTED = 1, SELECTED = 2 };
-enum { MAX_TYPED = 64, MAX_MESSAGE = 4096, PAGE = 9 };
+enum { MAX_TYPED = 64, PAGE = 9, MAX_WORDS = 8 };
 
 struct word { const char *typed; int n; const char *candidates[12]; };
 static const struct word WORDS[] = {
@@ -39,49 +37,17 @@ static const struct word WORDS[] = {
 
 static char typed[MAX_TYPED + 1];
 /* The converted words and the letters after them; none while composing. */
-static const struct word *found[8];
+static const struct word *found[MAX_WORDS];
 static int words, chosen, asked;
-
-static unsigned char out[MAX_MESSAGE];
-static unsigned len;
-
-static void u8(unsigned v) { out[len++] = (unsigned char)v; }
-static void u16(unsigned v) { u8(v & 255); u8(v >> 8); }
-static void u32(ULONG v) { u16(v & 65535); u16(v >> 16); }
-static void bytes(const char *s, unsigned n) { memcpy(out + len, s, n); len += n; }
-static void text(const char *s) { u16((unsigned)strlen(s)); bytes(s, (unsigned)strlen(s)); }
+/* How the next answer goes out, for F11 and F12. */
+static enum { WHOLE, NONSENSE, IN_TWO } how;
+static const char *itself;
 
 static unsigned chars(const char *s)
 {
     unsigned n = 0;
     for (; *s; s++) n += (*s & 0xC0) != 0x80;
     return n;
-}
-
-static int read_all(void *at, ULONG n)
-{
-    ULONG got;
-    for (; n; n -= got, at = (char *)at + got)
-        if (DosRead(0, at, n, &got) || !got) return 0;
-    return 1;
-}
-
-static int write_all(const void *at, ULONG n)
-{
-    ULONG done;
-    for (; n; n -= done, at = (const char *)at + done)
-        if (DosWrite(1, (PVOID)at, n, &done) || !done) return 0;
-    return 1;
-}
-
-static int reply(int in_two)
-{
-    ULONG n = len;
-    if (!write_all(&n, 4)) return 0;
-    if (!in_two) return write_all(out, len);
-    if (!write_all(out, 3)) return 0;
-    DosSleep(50);
-    return write_all(out + 3, len - 3);
 }
 
 /* The words of what was typed, one after another; 0 when some of it is none. */
@@ -99,47 +65,51 @@ static int convert(void)
     return words;
 }
 
-/* The composition's words as `kind`, the last one the chosen candidate. */
+/* Word i as shown, the last one as the chosen candidate. */
 static const char *word_at(int i) { return found[i]->candidates[i == words - 1 ? chosen : 0]; }
 
-static void put_text(void)
+/* Fill in the state; `commit`: commit the composition first. */
+static void state(PWRPIMEANSWER a, int commit)
 {
-    unsigned at = len, i;
-    u16(0);
-    if (words) for (i = 0; i < (unsigned)words; i++) bytes(word_at(i), (unsigned)strlen(word_at(i)));
-    else bytes(typed, (unsigned)strlen(typed));
-    out[at] = (unsigned char)((len - at - 2) & 255);
-    out[at + 1] = (unsigned char)((len - at - 2) >> 8);
+    static char text[1024];
+    static WRPIMESEGMENT segments[MAX_WORDS];
+    int i;
+
+    strcpy(text, words ? "" : typed);
+    for (i = 0; i < words; i++) strcat(text, word_at(i));
+    if (commit) { a->pszCommit = text; typed[0] = 0; words = 0; } else a->pszComposition = text;
+    for (i = 0; i < words; i++) {
+        segments[i].cch = (USHORT)chars(word_at(i));
+        segments[i].usKind = i == words - 1 ? WRPIME_SELECTED : WRPIME_CONVERTED;
+    }
+    a->ulCursor = a->pszComposition ? chars(text) : 0;
+    a->paSegments = segments;
+    a->cSegments = words;
+    if (words) {
+        a->papszCandidates = found[words - 1]->candidates;
+        a->cCandidates = found[words - 1]->n;
+        a->ulSelected = chosen;
+    }
+    a->pszMode = typed[0] ? "あ" : "A";
 }
 
-/* An answer: whether the key was taken, and what it commits: NULL for
- * nothing, "" for the composition. */
-static void answer(ULONG seq, int taken, const char *commit)
+static VOID focus(PVOID pv, BOOL text, PWRPIMEANSWER a)
 {
-    int i;
-    unsigned n = 0;
-    len = 0;
-    u8(ANSWER); u32(seq); u8(taken);
-    if (commit && !*commit) { put_text(); typed[0] = 0; words = 0; } else text(commit ? commit : "");
-    put_text();
-    for (i = 0; i < words; i++) n += chars(word_at(i));
-    u16(words ? n : (unsigned)strlen(typed));
-    u16(words);
-    for (i = 0; i < words; i++) { u16(chars(word_at(i))); u8(i == words - 1 ? SELECTED : CONVERTED); }
-    u16(words ? found[words - 1]->n : 0);
-    for (i = 0; words && i < found[words - 1]->n; i++) text(found[words - 1]->candidates[i]);
-    u16(words ? chosen : 0);
-    text(typed[0] ? "あ" : "A");
+    (void)pv; (void)text;
+    typed[0] = 0;
+    words = 0;
+    state(a, 0);
 }
 
 /* Take candidate `i`, and commit; nothing changes if there is none. */
-static void choose(ULONG seq, unsigned i)
+static VOID choose(PVOID pv, ULONG i, PWRPIMEANSWER a)
 {
-    if (words && i < (unsigned)found[words - 1]->n) { chosen = i; answer(seq, 1, ""); }
-    else answer(seq, 1, NULL);
+    int some = words && i < (ULONG)found[words - 1]->n;
+    (void)pv;
+    if (some) chosen = (int)i;
+    a->fTaken = TRUE;
+    state(a, some);
 }
-
-static const char *itself;
 
 /* What each way out of an engine answers: a file of the user's read and one
  * written, a socket, the bus, and a pipe, a queue and shared memory by name.
@@ -165,90 +135,218 @@ static void tries_to_tell(char *said, size_t room)
              net >= 0, (unsigned long)bused, (unsigned long)piped, (unsigned long)queued, (unsigned long)memory);
 }
 
-static int key(ULONG seq, unsigned flags, unsigned vk, ULONG ch)
+static VOID key(PVOID pv, const WRPIMEKEY *k, PWRPIMEANSWER a)
 {
+    static char said[160];
     size_t n = strlen(typed);
-    char count[16];
-    int in_two = 0;
+    BOOL up = (k->fsFlags & KC_KEYUP) != 0;
+    unsigned vk = up ? 0 : k->usVk;
+    ULONG ch = up ? 0 : k->ulChar;
+    int commit = 0;
 
     asked++;
-    if (flags & KC_KEYUP) vk = ch = 0;
+    a->fTaken = TRUE;
+    said[0] = 0;
     if (vk == VK_F1) {
-        sprintf(count, "%d", asked);
-        answer(seq, 1, count);
+        sprintf(said, "%d", asked);
     } else if (vk == VK_F7) {
-        char said[160];
         tries_to_tell(said, sizeof said);
-        answer(seq, 1, said);
     } else if (vk == VK_F8) {
         RESULTCODES codes;
         char failed[CCHMAXPATH];
-        sprintf(count, "%lu", (unsigned long)DosExecPgm(failed, sizeof failed, EXEC_BACKGROUND, NULL, NULL, &codes, itself));
-        answer(seq, 1, count);
+        sprintf(said, "%lu", (unsigned long)DosExecPgm(failed, sizeof failed, EXEC_BACKGROUND, NULL, NULL, &codes, itself));
     } else if (vk == VK_F9) {
         for (;;) DosSleep(1000);
     } else if (vk == VK_F10) {
-        return 0;
+        DosExit(EXIT_PROCESS, 1);
     } else if (vk == VK_F11) {
-        len = 0;
-        bytes("nonsense", 8);
+        how = NONSENSE;
     } else if (vk == VK_F12) {
-        in_two = 1;
-        answer(seq, 1, "two");
-    } else if (ch >= 'a' && ch <= 'z' && !(flags & (KC_CTRL | KC_ALT)) && n < MAX_TYPED) {
+        how = IN_TWO;
+        strcpy(said, "two");
+    } else if (ch >= 'a' && ch <= 'z' && !(k->fsFlags & (KC_CTRL | KC_ALT)) && n < MAX_TYPED) {
         words = 0;
         typed[n] = (char)ch;
         typed[n + 1] = 0;
-        answer(seq, 1, NULL);
     } else if (!n) {
-        answer(seq, 0, NULL);
+        a->fTaken = FALSE;
     } else if (vk == VK_SPACE) {
         if (words) chosen = (chosen + 1) % found[words - 1]->n;
         else { chosen = 0; convert(); }
-        answer(seq, 1, NULL);
     } else if (words && ch >= '1' && ch <= '9') {
-        choose(seq, chosen / PAGE * PAGE + (ch - '1'));
+        choose(pv, chosen / PAGE * PAGE + (ch - '1'), a);
+        return;
     } else if (vk == VK_NEWLINE) {
-        answer(seq, 1, "");
+        commit = 1;
     } else if (vk == VK_ESC || vk == VK_BACKSPACE) {
         if (vk == VK_ESC) typed[0] = 0;
         else if (!words) typed[n - 1] = 0;
         words = 0;
-        answer(seq, 1, NULL);
     } else {
         /* Any other key commits, and is the program's. */
-        answer(seq, 0, vk || ch ? "" : NULL);
+        a->fTaken = FALSE;
+        commit = vk || ch;
     }
-    return reply(in_two);
+    state(a, commit);
+    if (said[0]) a->pszCommit = said;
+}
+
+static const WRPIMEENGINE ENGINE = { focus, key, choose };
+
+static APIRET hear(PVOID p, ULONG cb, PULONG pcb) { return DosRead(0, p, cb, pcb); }
+
+static APIRET say(const VOID *p, ULONG cb, PULONG pcb)
+{
+    static const char NOTHING[] = "\x08\0\0\0nonsense";
+    if (how == NONSENSE) {
+        /* In the answer's place. */
+        how = WHOLE;
+        DosWrite(1, (PVOID)NOTHING, sizeof NOTHING - 1, pcb);
+        *pcb = cb;
+        return NO_ERROR;
+    }
+    if (how == IN_TWO) {
+        /* The interface sends the rest when this part is said to be all. */
+        how = WHOLE;
+        APIRET rc = DosWrite(1, (PVOID)p, 7, pcb);
+        DosSleep(50);
+        return rc;
+    }
+    return DosWrite(1, (PVOID)p, cb, pcb);
+}
+
+/* ---- /CHECK ---- */
+
+static int failures;
+
+static void ok(int good, const char *what)
+{
+    printf("%s: %s\n", good ? "ok" : "FAIL", what);
+    failures += !good;
+}
+
+/* Whether WrpImeCheck's word on *a holds `why`; NULL: it takes *a. */
+static int refused(const WRPIMEANSWER *a, const char *why)
+{
+    PCSZ said = WrpImeCheck(a);
+    return why ? said && strstr((const char *)said, why) != NULL : !said;
+}
+
+/* A stream of a few requests, given and taken `step` bytes at a time. */
+static unsigned char to_engine[256], from_engine[512];
+static ULONG given, there, taken, step;
+
+static APIRET give(PVOID p, ULONG cb, PULONG pcb)
+{
+    ULONG n = there - given;
+    if (n > cb) n = cb;
+    if (n > step) n = step;
+    memcpy(p, to_engine + given, n);
+    given += n;
+    *pcb = n;
+    return NO_ERROR;
+}
+
+static APIRET take(const VOID *p, ULONG cb, PULONG pcb)
+{
+    ULONG n = cb > step ? step : cb;
+    if (n > sizeof from_engine - taken) return ERROR_DISK_FULL;
+    memcpy(from_engine + taken, p, n);
+    taken += n;
+    *pcb = n;
+    return NO_ERROR;
+}
+
+static void ask(const void *request, ULONG n)
+{
+    memcpy(to_engine + there, &n, 4);
+    memcpy(to_engine + there + 4, request, n);
+    there += 4 + n;
+}
+
+static VOID too_much(PVOID pv, ULONG i, PWRPIMEANSWER a) { (void)pv; (void)i; a->ulCursor = 1; }
+
+static APIRET serve(const WRPIMEENGINE *engine, ULONG by)
+{
+    given = taken = 0;
+    typed[0] = 0;
+    words = 0;
+    step = by;
+    return WrpImeServeOver(engine, NULL, give, take);
+}
+
+static int check(void)
+{
+    static const char *const LIST[] = { "日本", "二本" };
+    static const WRPIMEENGINE CARELESS = { focus, key, too_much };
+    static const unsigned char REPLIES[] = {
+        /* The version; request 5: "k" composed, mode あ. */
+        5, 0, 0, 0, 1, 2, 0, 0, 0,
+        24, 0, 0, 0, 4, 5, 0, 0, 0, 1, 0, 0, 1, 0, 'k', 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xE3, 0x81, 0x82,
+    };
+    WRPIMESEGMENT parts[2] = { { 1, WRPIME_CONVERTED }, { 1, WRPIME_SELECTED } };
+    WRPIMEANSWER a;
+    char longest[WRPIME_MAX_MODE + 2];
+    ULONG by;
+    int same = 1;
+
+    memset(&a, 0, sizeof a);
+    ok(refused(&a, NULL), "an answer of zeros is one");
+    a.pszComposition = LIST[0];
+    a.ulCursor = 2;
+    a.paSegments = parts;
+    a.cSegments = 2;
+    a.papszCandidates = LIST;
+    a.cCandidates = 2;
+    a.ulSelected = 1;
+    a.pszMode = "あ";
+    ok(refused(&a, NULL), "a whole answer is one");
+    a.ulCursor = 3;
+    ok(refused(&a, "cursor"), "a cursor past the composition is none");
+    a.ulCursor = 2;
+    parts[1].cch = 2;
+    ok(refused(&a, "cover"), "nor are segments past it");
+    parts[1].cch = 0;
+    ok(refused(&a, "empty"), "nor an empty segment");
+    parts[1].cch = 1;
+    a.ulSelected = 2;
+    ok(refused(&a, "chosen"), "nor a candidate that is not there");
+    a.ulSelected = 0;
+    a.pszCommit = "a\tb";
+    ok(refused(&a, "control"), "a control character is no text");
+    a.pszCommit = "\xC0\x80";
+    ok(refused(&a, "UTF-8"), "nor is an overlong one");
+    a.pszCommit = "\xED\xA0\x80";
+    ok(refused(&a, "UTF-8"), "nor a surrogate");
+    a.pszCommit = "\xE6\x97";
+    ok(refused(&a, "UTF-8"), "nor a character cut short");
+    a.pszCommit = "\xF0\x9F\x98\x80";
+    ok(refused(&a, NULL), "a character past U+FFFF is");
+    memset(longest, 'm', sizeof longest);
+    longest[sizeof longest - 1] = 0;
+    a.pszMode = longest;
+    ok(refused(&a, "mode"), "a mode's name has 8 characters");
+
+    there = 0;
+    ask("\x01\x02\0\0\0", 5);
+    ask("\x03\x05\0\0\0\0\0\0\0\x25k\0\0\0", 14);
+    for (by = 1; by <= sizeof to_engine; by *= 4)
+        same &= serve(&ENGINE, by) == NO_ERROR && taken == sizeof REPLIES && !memcmp(from_engine, REPLIES, taken);
+    ok(same, "requests are answered, however the stream cuts them");
+    ask("\x09\x06\0\0\0\0\0", 7);
+    ok(serve(&CARELESS, 64) == ERROR_INVALID_DATA && taken == sizeof REPLIES, "an answer that is none is not sent");
+    there -= 1;
+    ok(serve(&ENGINE, 64) == ERROR_BAD_FORMAT, "a request cut short is told");
+    there = 0;
+    ask("\x07\x01\0\0\0", 5);
+    ok(serve(&ENGINE, 64) == ERROR_BAD_FORMAT && !taken, "so is one it does not know");
+    printf("we_test_engine: %d failed\n", failures);
+    return failures != 0;
 }
 
 int main(int argc, char **argv)
 {
-    static unsigned char in[MAX_MESSAGE];
-    ULONG n, seq;
-
     itself = argc ? argv[0] : "";
-    while (read_all(&n, 4) && n && n <= sizeof in && read_all(in, n)) {
-        memcpy(&seq, in + 1, 4);
-        if (in[0] == HELLO) {
-            len = 0;
-            u8(HELLO); u32(VERSION);
-            if (!reply(0)) return 1;
-        } else if (in[0] == FOCUS) {
-            typed[0] = 0;
-            words = 0;
-            answer(seq, 0, NULL);
-            if (!reply(0)) return 1;
-        } else if (in[0] == KEY && n == 14) {
-            ULONG ch;
-            memcpy(&ch, in + 10, 4);
-            if (!key(seq, in[5] | in[6] << 8, in[7] | in[8] << 8, ch)) return 1;
-        } else if (in[0] == CHOOSE && n == 7) {
-            choose(seq, in[5] | in[6] << 8);
-            if (!reply(0)) return 1;
-        } else {
-            return 1;
-        }
-    }
-    return 0;
+    if (argc > 1 && !strcmp(argv[1], "/CHECK")) return check();
+    return (int)WrpImeServeOver(&ENGINE, NULL, hear, say);
 }

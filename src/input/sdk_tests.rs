@@ -24,6 +24,22 @@ fn an_engine_s_bounds_are_warpines() {
         [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE]);
 }
 
+/// So are the C interface's, `sdk/include/wrpime.h` and `sdk/libc/wrpime.c`
+/// (`samples/we_test_engine` runs them).
+#[test]
+fn the_c_interfaces_bounds_are_warpines() {
+    let header = include_str!("../../sdk/include/wrpime.h");
+    let defined = |name: &str| -> usize {
+        let line = header.lines().find_map(|l| l.strip_prefix(&format!("#define WRPIME_{name} "))).unwrap_or_else(|| panic!("WRPIME_{name}"));
+        line.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(["MAX_COMMIT", "MAX_COMPOSITION", "MAX_SEGMENTS", "MAX_CANDIDATES", "MAX_CANDIDATE", "MAX_MODE"].map(defined),
+        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE]);
+    assert_eq!(["RAW", "CONVERTED", "SELECTED"].map(defined), [Kind::Raw, Kind::Converted, Kind::Selected].map(|k| k as usize));
+    let source = include_str!("../../sdk/libc/wrpime.c");
+    assert!(source.contains(&format!("enum {{ VERSION = {} }};", proto::VERSION)));
+}
+
 /// Serve `requests` as Warpine frames them, `step` bytes at a time; what
 /// was answered as Warpine reads it, and how it ended.
 fn asked(engine: &mut impl Engine, requests: &[u8], step: usize) -> (Vec<EngineMsg>, Result<(), Stop>) {

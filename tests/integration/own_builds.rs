@@ -915,6 +915,11 @@ fn trial(dir: &Path, engine: &Path) -> Command {
 fn an_input_method_engine_is_asked_through_the_service() {
     let dir = tempfile::tempdir().expect("tempdir");
     let Some(engine) = test_engine(dir.path()) else { return };
+    // The C interface by itself.
+    let checked = Command::new("timeout").arg("30").arg(warpine()).arg(&engine).arg("/CHECK").envs(PINNED_ENV.iter().copied())
+        .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
+    let said = String::from_utf8_lossy(&checked.stdout);
+    assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 16, "{said}");
     let once = |steps: &str| {
         let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
         child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
