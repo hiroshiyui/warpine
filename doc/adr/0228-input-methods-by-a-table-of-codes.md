@@ -14,14 +14,14 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
 
 ## Decision
 
-1. **One engine, a package for each table.** `apps/tableinput` is one program (Rust, WE) that reads `TABLE.CIN` beside it. Cangjie 3 and Array 30 are two packages of it, so a user installs what they type with, and the engine that runs holds one table. An engine is granted nothing (ADR-0215), so it cannot read a table from a drive: `make own-package TABLE=...` packs a user's own.
+1. **One engine, a package for each table.** `apps/tableinput` is one engine (Rust, a WE DLL) that reads `TABLE.CIN` beside it. Cangjie 3 and Array 30 are two packages of it, so a user installs what they type with, and the engine that runs holds one table. An engine is granted nothing (ADR-0215), so it cannot read a table from a drive: `make own-package TABLE=...` packs a user's own.
 2. **The format is `.cin`,** as others write it, in UTF-8. What the engine does not know is left out, not refused. Two more directives are read: `%quickkey` for what a code offers before it is ended (Array's short codes) and `%prompt` for the mode indicator.
 3. **It behaves as Array's inventor specifies,** which suits Cangjie too:
    - the characters of the code so far are listed while typing, and a selection key takes one at once;
    - Space ends the code: one character is typed, several are listed, and a code that stands for nothing is given up. Space again takes the only page's chosen one, or turns the page;
    - typing on takes the chosen one first;
    - `?` stands for one key; `*` for some keys, or before others for any order; where a table has codes of these signs, as many of OpenVanilla's have, they are keys like others;
-   - a key of `%endkey` that ends no code with what is composed ends that as Space does and is then typed itself, as a comma after a character;
+   - a key of `%endkey` that ends no code with what is composed takes the chosen one of what that stands for and is then typed itself, as a comma after a character;
    - at most 4096 characters are found; Warpine is told of the whole pages around the chosen one, 256 at most.
    - Shift+Space changes to full-width characters and back.
 4. **The engine names its selection keys.** The desktop numbered candidates 1 to 9, nine to a page. Array 30 takes ten by `1` to `0`, and in some tables the digits are part of the codes, so other keys choose. An answer now carries its keys (engine protocol 3, desktop protocol 42): they label the candidates, and there are as many to a page, at most ten. An engine that names none gets `1` to `9`.
@@ -33,7 +33,7 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
    | Array 30 | `array30.cin`, `array-shortcode.cin` | the inventor's statement |
    | Cangjie 5 | `cj5.cin` | none stated, so it is not passed on; `make own-package` makes a user's own package of it |
 
-   **The inventor's statement** ([kept in the wiki of the tables' editor](https://github.com/gontera/array30/wiki)) gives "the method itself and its code tables" for free to every system, with no contract, fee or notice, and has him answer for the right to do so. OpenVanilla's `lookup-array30.cin`, an earlier release by the same editor, says it is as public as the originals, or under the GPL 2 or later. The present release's head refers to that wiki for its use.
+   **The inventor's statement** ([kept in the wiki of the tables' editor](https://github.com/gontera/array30/wiki)) gives "the method itself and its code tables" for free to the makers of Chinese systems, for any of them, with no contract, fee or notice, and has him answer for the right to do so. OpenVanilla's `lookup-array30.cin`, an earlier release by the same editor, says it is as public as the originals, or under the GPL 2 or later. The present release states no licence itself; its head names the editor's site and wiki, where the statement is. That the statement covers the editor's tables, which are made from the inventor's, is Warpine's reading. It is what sets this table apart from `cj5.cin` and `array40.cin`, for which there is no statement at all.
 
 **Twelve factors:** one codebase with many builds, each an executable and its data ([build, release, run](https://12factor.net/build-release-run)); which one runs is the configuration's ([config](https://12factor.net/config)).
 
@@ -48,6 +48,9 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
 
 - Traditional and Simplified Chinese can be typed without the host.
 - The engine of round 60 (Bopomofo) finds ten candidates to a page and its own selection keys ready.
+- Space looks up the ended code, so in Array it may type another character than the short code chosen in the list; Enter types that one.
+- Where all ten short-code places of a code are empty (`hg`), the list shows what the code stands for, not ten empty places as the specification has it. Its number may then belong to a longer code: `hg1` is a page of symbols.
+- A program that lists the candidates itself (OS2IM) is not told the engine's selection keys: `<os2im.h>` has no place for them.
 - The left and the right Shift are not told apart, so in Array 30 `?` and `*` always ask. The specification allows that where a system cannot tell them.
 - No sound tells a wrong code or a choice to make, as the specification wishes: an engine has no sound.
 - The table is read by the engine in its own guest and sandbox, not by Warpine, so it has no fuzz target; a unit test feeds it files cut anywhere.

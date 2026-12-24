@@ -4,6 +4,12 @@
 # https://github.com/openvanilla/openvanilla at commit
 # 4a5ccb74df46db6872353456acd6dae8de73651b
 # Licence: GNU General Public License, as its author states (README.md)
+# The head of tcj.cin:
+#繁體倉頡輸入法 1.0 版
+#趙惟倫 <chaoweilun@sinanet.com> GPL 1999.7
+#增加注音符號(x*)及標點符號(z*)之筆畫拆碼
+#根據倉頡第三代 (朱邦復) 及標準倉頡 (CMEX,TCA,III)
+#參考 "輕鬆學標準倉頡輸入法"(林志和 編)
 %ename Cangjie 3
 %cname 倉頡三代
 %prompt 倉3

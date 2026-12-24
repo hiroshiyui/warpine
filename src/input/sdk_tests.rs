@@ -234,7 +234,8 @@ fn table_of(name: &str) -> table::Table {
 }
 
 /// What `keys` give, in words: characters, `_` for Space, `<` Backspace,
-/// `^` Esc, `|` Enter, `+` and `-` for a page on and back, `~` Shift+Space.
+/// `^` Esc, `|` Enter, `+` and `-` for a page on and back, `↓`
+/// Down, `~` Shift+Space.
 /// What is committed, then what is left: the composition and the page.
 fn spelt(engine: &mut compose::Composer, keys: &str) -> String {
     let mut said = String::new();
@@ -249,6 +250,7 @@ fn spelt(engine: &mut compose::Composer, keys: &str) -> String {
             '|' => special(VK_NEWLINE, 0),
             '+' => special(compose::VK_PAGEDOWN, 0),
             '\u{2013}' => special(compose::VK_PAGEUP, 0),
+            '↓' => special(compose::VK_DOWN, 0),
             c => Key { ch: Some(c), ..special(0, 0) },
         };
         last = engine.key(key);
@@ -322,6 +324,7 @@ fn a_table_written_as_openvanillas_cangjie_5_types() {
         ",     ，\n:     ：\n:     ；\n?     ？\n*     ＊\nHQI     我\nI     戈\nI     弋");
     assert_eq!((&*spelt(&mut c, "hqi_"), &*spelt(&mut c, "hqi")), ("我", "[竹手戈]我"));
     assert_eq!(spelt(&mut c, "i,"), "戈，", "a sign takes what is composed");
+    assert_eq!(spelt(&mut c, "i↓,"), "弋，", "and the choice made there");
     assert_eq!(spelt(&mut c, "hq,"), "，", "and a code of nothing is given up");
     assert_eq!(spelt(&mut c, "i:"), "戈[：]：；");
     assert_eq!((&*spelt(&mut c, "?"), &*spelt(&mut c, "*"), &*spelt(&mut c, "i?")), ("？", "＊", "戈？"), "they do not ask here");
@@ -332,6 +335,7 @@ fn a_table_written_as_openvanillas_cangjie_5_types() {
 fn keys_without_a_name_are_keys() {
     let mut c = composer("", "", "a 甲\nab 乙\nabc 丙");
     assert_eq!((&*spelt(&mut c, "a"), &*spelt(&mut c, "a_"), &*spelt(&mut c, "ab_"), &*spelt(&mut c, "abc")), ("[a]甲", "甲", "乙", "丙"));
+    assert_eq!(spelt(&mut c, "a?_"), "乙", "and are asked for");
 }
 
 /// Every text of a code can be reached, however many it has.

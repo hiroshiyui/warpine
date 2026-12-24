@@ -19,6 +19,8 @@ use super::ime::{MAX_CANDIDATE, MAX_KEYS, MAX_MODE};
 
 /// The longest code, in characters.
 pub const MAX_CODE: usize = 16;
+/// The most keys with a name.
+const MAX_NAMES: usize = 1024;
 /// The most pairs of a table.
 const MAX_PAIRS: usize = 1 << 20;
 /// An empty place of a quick page, as Array's tables write it.
@@ -106,7 +108,7 @@ impl Table {
                     let mut key = word.chars();
                     if let (Some(k), None) = (key.next(), key.next()) && !rest.is_empty() && printable(rest) {
                         let k = t.key(k);
-                        if t.name(k).is_none() { t.names.push((k, short(rest))); }
+                        if t.names.len() < MAX_NAMES && t.name(k).is_none() { t.names.push((k, short(rest))); }
                     }
                 }
                 Section::Codes | Section::Quick => {
@@ -190,7 +192,7 @@ impl Table {
     /// of Array describes these patterns). `?` is one key. `*` before other
     /// keys asks for them in any order; between two it is at least one key,
     /// at the end any number. Codes with a key that has no name, such as the
-    /// digit of a symbol page, are not asked.
+    /// digit of a symbol page, are not asked; in a table without names all are.
     pub fn search(&self, pattern: &str, most: usize) -> Vec<String> {
         let mut found: Vec<String> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -198,7 +200,7 @@ impl Table {
         for p in &self.codes.0 {
             let code = cut(&self.text, p.code);
             if !(match any_order { Some(keys) => has_all(code, keys), None => fits(pattern, code) }) { continue; }
-            if !code.chars().all(|c| self.name(c).is_some()) { continue; }
+            if !self.names.is_empty() && !code.chars().all(|c| self.name(c).is_some()) { continue; }
             let text = cut(&self.text, p.text);
             if !seen.insert(text) { continue; }
             found.push(text.into());

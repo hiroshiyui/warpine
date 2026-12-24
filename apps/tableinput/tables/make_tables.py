@@ -40,10 +40,16 @@ def shown(entries):
     return [(k, c) for k, c in entries if all(ord(x) < 0x20000 for x in c)]
 
 
-def write(out, name, what, source, licence, directives, table, quick=()):
+def notice(path):
+    """The remarks at a file's head, as its author wrote them."""
+    lines = path.read_text(encoding="utf-8-sig").splitlines()[1:]
+    return [line.rstrip() for line in lines[:next(i for i, line in enumerate(lines) if not line.startswith("#"))]]
+
+
+def write(out, name, what, source, licence, directives, table, original, quick=()):
     codes = shown(table["%chardef"])
     text = ["%gen_inp", "# " + what, "# Made by make_tables.py from DataTables/%s of" % source, "# %s at commit" % SOURCE, "# " + COMMIT,
-            "# Licence: " + licence, *("%" + d for d in directives), *section("keyname", table["%keyname"])]
+            "# Licence: " + licence, "# The head of %s:" % original.name, *notice(original), *("%" + d for d in directives), *section("keyname", table["%keyname"])]
     if quick:
         text += section("quickkey", quick)
     text += section("chardef", codes)
@@ -63,9 +69,9 @@ def main(clone, out):
         sys.exit("%s is at %s, not at %s" % (clone, head, COMMIT))
     tables = clone / "DataTables"
     write(out, "cangjie3.cin", "Cangjie, third generation, by Chao Wei-Lun (趙惟倫), 1999: Big-5's characters", "tcj.cin", GPL,
-          ["ename Cangjie 3", "cname 倉頡三代", "prompt 倉3", "selkey 123456789"], cin(tables / "tcj.cin"))
+          ["ename Cangjie 3", "cname 倉頡三代", "prompt 倉3", "selkey 123456789"], cin(tables / "tcj.cin"), tables / "tcj.cin")
     write(out, "array30.cin", "Array with 30 keys, v2026-1.11, by gontera", "array30.cin and array-shortcode.cin", ARRAY,
-          ["ename Array 30", "cname 行列30", "prompt 行30", "selkey 1234567890"], cin(tables / "array30.cin"), quick_pairs(tables / "array-shortcode.cin"))
+          ["ename Array 30", "cname 行列30", "prompt 行30", "selkey 1234567890"], cin(tables / "array30.cin"), tables / "array30.cin", quick_pairs(tables / "array-shortcode.cin"))
 
 
 if __name__ == "__main__":

@@ -103,13 +103,18 @@ impl Composer {
         self.found.iter().skip(at).position(|t| t != VACANT).map_or(at, |i| at + i)
     }
 
+    /// What the ended code stands for takes the list's place. The choice made
+    /// while typing holds for the same list.
+    fn list_ended(&mut self) {
+        let found = if self.asks() { self.table.search(&self.typed, MOST) } else { self.table.exact(&self.typed, MOST) };
+        if found != self.found { self.selected = 0; }
+        self.found = found;
+    }
+
     /// The code is ended: its one text is typed, several are to choose from,
     /// and a code that stands for nothing is given up.
     fn end(&mut self) -> Answer {
-        let found = if self.asks() { self.table.search(&self.typed, MOST) } else { self.table.exact(&self.typed, MOST) };
-        // The choice made while typing holds for the same list.
-        if found != self.found { self.selected = 0; }
-        self.found = found;
+        self.list_ended();
         self.choosing = self.found.len() > 1;
         if self.choosing { return self.state(true); }
         let commit = self.found.pop().unwrap_or_default();
@@ -206,10 +211,11 @@ impl Composer {
         }
         // A selection key that a code has next is that code's: `w1`.
         if let Some(i) = place && !self.leads(c) { return self.take(i); }
-        // A key that ends codes but not this one, such as a comma, ends it as
-        // Space does and is then typed itself.
+        // A key that ends codes but not this one, such as a comma, takes the
+        // chosen one of what it stands for, and is then typed itself.
         if self.table.ends.contains(c) && !self.leads(c) && !self.table.asks(c) {
-            let commit = if self.asks() { self.found.first().cloned() } else { self.table.exact(&self.typed, 1).pop() }.unwrap_or_default();
+            self.list_ended();
+            let commit = self.found.get(self.selected).cloned().unwrap_or_default();
             self.clear();
             let mut a = self.character(typed);
             a.commit.insert_str(0, &commit);
