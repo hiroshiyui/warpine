@@ -310,12 +310,19 @@ impl WindowManager {
             let i = mq.messages.iter().position(|m| Rank::of(m.msg) == rank && pass(wm, m))?;
             if remove { mq.messages.remove(i) } else { mq.messages.get(i).cloned() }
         };
-        take(self, Rank::Posted).or_else(|| {
+        let posted = take(self, Rank::Posted);
+        // It is done with the input it read before, and with what that
+        // posted to it.
+        if posted.is_none() { self.handling.remove(&hmq); }
+        posted.or_else(|| {
             // Input waits for its WM_HITTEST answer; so do paint and timers.
             if asking { return None; }
             match self.next_input(hmq, false, |_| true) {
                 Some(probe) if pass(self, &probe) =>
-                    if remove { self.next_input(hmq, true, |_| true) } else { Some(probe) },
+                    if remove {
+                        self.handling.insert(hmq);
+                        self.next_input(hmq, true, |_| true)
+                    } else { Some(probe) },
                 _ => take(self, Rank::Paint).or_else(|| take(self, Rank::Timer)),
             }
         })
@@ -423,6 +430,10 @@ impl WindowManager {
             }
         }
     }
+
+    /// Whether the program is done with all input it was given: none waits,
+    /// and each thread that read some has come back for more.
+    pub fn input_done(&self) -> bool { self.input.is_empty() && self.handling.is_empty() }
 
     /// Tell the desktop server that its input event `token` was taken.
     pub fn ack_input(&mut self, token: u64) {
@@ -1524,6 +1535,31 @@ mod tests {
         assert!(take(&mut wm, q1).is_some());
         assert_eq!(take(&mut wm, q1), None, "the move over no window is dropped");
         assert_eq!(acks.lock().unwrap()[1..], [(8, act(f1, 1)), (9, act(f1, 1))], "repeated");
+    }
+
+    /// The desktop asks what the focused window takes once the program is
+    /// done with its input (ADR-0215): read, handled, and what that posted
+    /// too.
+    #[test]
+    fn a_program_is_done_with_its_input_when_it_comes_back_for_more() {
+        let (mut wm, [q1, q2], [_, c1, ..], _) = two_frames();
+        let next = |wm: &mut WindowManager, q| wm.next_queued(q, true, |_, _| true).map(|m| m.msg);
+        assert!(wm.input_done());
+        wm.post_input(InputEvent::Key { mp1: 1, mp2: 0 });
+        assert!(!wm.input_done(), "it waits");
+        assert_eq!(wm.next_queued(q1, false, |_, _| true).map(|m| m.msg), Some(WM_CHAR));
+        assert_eq!(next(&mut wm, q1), Some(WM_CHAR));
+        assert!(!wm.input_done(), "being handled");
+        // Handling it posts a message, which may move the focus.
+        const WM_USER: u32 = 0x1000;
+        let posted = OS2Message { hwnd: c1, msg: WM_USER, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
+        assert!(wm.get_mq(q1).unwrap().lock_or_recover().post(posted));
+        assert_eq!(next(&mut wm, q2), None);
+        assert!(!wm.input_done(), "another thread's loop says nothing of this one's");
+        assert_eq!(next(&mut wm, q1), Some(WM_USER));
+        assert!(!wm.input_done());
+        assert_eq!(next(&mut wm, q1), None);
+        assert!(wm.input_done());
     }
 
     #[test]

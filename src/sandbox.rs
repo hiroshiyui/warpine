@@ -241,6 +241,12 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if !package && let Some(dump) = env(crate::gui::sdl_renderer::HOST_DUMP_ENV) {
         p.read_write.extend(aid_dir(&dump));
     }
+    // The input method engine a desktop starts with (ADR-0215): the desktop
+    // server's launcher runs it, and has no more than the program that
+    // started that server. A package starts none.
+    if !package && let Some(engine) = env(crate::input::client::ENGINE_ENV) {
+        p.read.extend(aid_dir(&engine));
+    }
     // Captured sound (round eight C10): the directory itself, as its files
     // are made there; never the root, nor for a package's process.
     if !package && let Some(dir) = env(crate::gui::audio_capture::CAPTURE_ENV)
@@ -541,11 +547,13 @@ mod tests {
         let env = |dump: &'static str| move |name: &str| match name {
             "WARPINE_HOST_DUMP" => Some(PathBuf::from(dump)),
             "WARPINE_DESKTOP_LOG" => Some(PathBuf::from("/x.log")),
+            "WARPINE_INPUT_ENGINE" => Some(PathBuf::from("/engines/x.exe")),
             _ => None,
         };
         let exe = Some(Program::Exe(Path::new("/x/p.exe")));
         let p = policy(&[], exe, &env("/tmp/t/host.ppm"));
         assert!(p.read_write.contains(&PathBuf::from("/tmp/t")));
+        assert!(p.read.contains(&PathBuf::from("/engines")), "an input method engine is read");
         assert!(!p.read_write.contains(&PathBuf::from("/")), "never the root: {:?}", p.read_write);
         for dump in ["/host.ppm", "host.ppm", "a/host.ppm"] {
             let p = policy(&[], exe, &env(dump));
@@ -553,6 +561,7 @@ mod tests {
         }
         let p = policy(&[], Some(Program::Package(Path::new("/home/u/x.wap"))), &env("/tmp/t/host.ppm"));
         assert!(!p.read_write.contains(&PathBuf::from("/tmp/t")), "not for a package");
+        assert!(!p.read.contains(&PathBuf::from("/engines")), "nor the engine");
     }
 
     /// The capture directory (round eight C10) is granted itself, but

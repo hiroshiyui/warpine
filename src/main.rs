@@ -344,6 +344,9 @@ fn main() {
             eprintln!("{} needs the session directory", desktop::client::SERVER_SWITCH);
             std::process::exit(1);
         };
+        // The input methods (ADR-0215) are started first: what is confined
+        // starts no program.
+        let input = input::client::from_env(std::path::Path::new(dir));
         // The server reaches the session and the display only (ADR-0111):
         // its services directory granted by name, as it may lie outside
         // the runtime directory (`WARPINE_PIPE_DIR`).
@@ -353,7 +356,7 @@ fn main() {
         if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
             eprintln!("warpine: desktop server cannot watch for signals: {e}");
         }
-        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir)));
+        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir), input));
     }
 
     // The input service (ADR-0215), started by its launcher with their link

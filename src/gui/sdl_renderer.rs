@@ -54,6 +54,10 @@ use super::font::{self, CjkRegion, FontSpec};
 use super::gui_script::{self, GuiScript};
 use super::surface::{SharedSurface, Surface};
 
+/// How often the program is looked at while the desktop server waits to
+/// hear what its focused window takes (ADR-0215).
+const FIELD_POLL: Duration = Duration::from_millis(1);
+
 // ── VDR-A: Single-surface desktop renderer ────────────────────────────────
 
 /// The desktop background's colour, `SYSCLR_BACKGROUND` of the session's
@@ -1531,6 +1535,10 @@ pub struct SdlRenderer {
     remote_buttons: (u8, (i32, i32)),
     remote_keys: Vec<(i32, u32)>,
     remote_shape: Option<Option<super::pointer::PointerShape>>,
+    /// The desktop server asks what the focused window takes (ADR-0215),
+    /// and whether the program was done with its input in the last pass:
+    /// what it asked of this loop until then, such as a menu, is done now.
+    field_ask: Option<(u32, bool)>,
 }
 
 /// Where an [`SdlRenderer`] shows the desktop.
@@ -2282,6 +2290,7 @@ impl SdlRenderer {
             remote_buttons: (0, (0, 0)),
             remote_keys: Vec::new(),
             remote_shape: None,
+            field_ask: None,
         };
         if !renderer.scripted {
             renderer.caret_next = Some(now + CARET_BLINK);
@@ -2413,6 +2422,25 @@ impl SdlRenderer {
         if modal != 0 { link.send(&ClientMsg::SystemModal { frame: modal }, None); }
     }
 
+    /// Answer the desktop server's question what the focused window takes
+    /// (ADR-0215), once the program is done with the input before it. Right
+    /// after the program's own requests were handled.
+    fn answer_field(&mut self, shared: &Arc<SharedState>) {
+        let (Some((id, done)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
+        // The keys of a menu, a text window or a drag are no text.
+        let (is_done, window, kind) = if self.takes_keys(shared) || shared.drag_channel.active() { (true, 0, None) } else {
+            let wm = shared.window_mgr.lock_or_recover();
+            (wm.input_done(), wm.focus_hwnd, wm.field_kind())
+        };
+        if !(done && is_done) {
+            self.field_ask = Some((id, is_done));
+            return;
+        }
+        let composing = self.composition.as_ref().is_some_and(|c| c.hwnd == window);
+        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, kind, composing }, None);
+        self.field_ask = None;
+    }
+
     /// Handle what the desktop server sent (ADR-0052). Input is handled like
     /// this window's own; the server hears that an event was taken once the
     /// program reads what it queued (`pm_input.rs`), or at once if nothing
@@ -2470,6 +2498,7 @@ impl SdlRenderer {
                     self.composite_and_present(shared);
                     link.send(&ClientMsg::FlushDone { token }, None);
                 }
+                ServerMsg::FieldAsk { id } => self.field_ask = Some((id, false)),
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
@@ -3676,9 +3705,12 @@ impl PmRenderer for SdlRenderer {
         // would move the window off the scripted path. Its input is added
         // below, after this filter.
         // The desktop server's input and messages.
+        self.answer_field(shared);
         if !self.pump_remote(shared) {
             return false;
         }
+        // Asked just now: the first look, for the next pass.
+        if let Some((_, false)) = self.field_ask { self.answer_field(shared); }
         let scripted_session = self.script.is_some();
         let host_events: Vec<Event> = match &mut self.host {
             Host::Local(l) => l.event_pump.poll_iter().collect(),
@@ -3714,7 +3746,7 @@ impl PmRenderer for SdlRenderer {
                         super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
                     }
                     if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h)
-                        .and_then(|()| gui_script::write_input_record(&path, self.ime_kind)) {
+                        .and_then(|()| gui_script::write_input_record(&path, self.ime_kind, None)) {
                         eprintln!("warpine: cannot write {}: {e}", path.display());
                     }
                 }
@@ -3893,6 +3925,11 @@ impl PmRenderer for SdlRenderer {
         // A VIO program writes its screen without waking the loop.
         if let Some(vio) = &self.vio {
             timeout = timeout.min(vio.poll_wait(Instant::now()));
+        }
+        match self.field_ask {
+            Some((_, true)) => return,
+            Some((_, false)) => timeout = timeout.min(FIELD_POLL),
+            None => {}
         }
         if timeout.is_zero() {
             return;
@@ -4545,6 +4582,16 @@ pub fn sdl_keycode_to_vk(kc: Keycode) -> u32 {
         Keycode::PrintScreen => VK_PRINTSCRN,
         _                  => 0,
     }
+}
+
+/// The key press of the desktop protocol as an input method engine is asked
+/// about it (ADR-0215): `WM_CHAR`'s fields, with the character it types
+/// (`typed`, or the one a control key has) in Unicode.
+pub(crate) fn engine_key(scancode: i32, keycode: u32, mods: u16, repeat: bool, typed: Option<char>) -> crate::input::proto::Key {
+    let (mp1, mp2) = build_wm_char(Keycode::from_u32(keycode), Scancode::from_i32(scancode), KeyMod::from_bits_truncate(mods), repeat, false);
+    let ch = typed.map_or(mp2 & 0xFFFF, u32::from);
+    let flags = mp1 as u16 | if ch != 0 { KC_CHAR as u16 } else { 0 };
+    crate::input::proto::Key { flags, vk: (mp2 >> WM_CHAR_VKEY_SHIFT) as u16, scan: (mp1 >> WM_CHAR_SCANCODE_SHIFT) as u8, ch }
 }
 
 /// Build WM_CHAR MP1 and MP2 from SDL key event fields.

@@ -35,8 +35,9 @@
 /// `KeptClipboard`, programs coming back to a new server, ADR-0224; 36
 /// `Item::effect`, the window effects, ADR-0216; 37 `EFFECT_ICON` and
 /// `EFFECT_MAXIMIZED`, a window minimized, restored and maximized, and
-/// `Update::taskbar_buttons`).
-pub const PROTOCOL_VERSION: u32 = 37;
+/// `Update::taskbar_buttons`; 38 `FieldAsk` / `Field`, what the focused window
+/// takes once the program is done with the input before, ADR-0215).
+pub const PROTOCOL_VERSION: u32 = 38;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,6 +69,9 @@ impl TextKind {
         }
     }
 }
+
+/// `ClientMsg::Field`'s kind for a window that takes no text.
+const NO_TEXT: u8 = 0xFF;
 
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
@@ -565,6 +569,10 @@ pub enum ClientMsg {
     /// 2026-12-16). Sent when it changes; the server follows the active
     /// client's.
     TextKind(TextKind),
+    /// The answer to `FieldAsk { id }` (ADR-0215): the focused window and
+    /// what it takes, `None` for no text (a menu, a list box, a window that
+    /// shows no text cursor), and whether it still shows a composition.
+    Field { id: u32, window: u32, kind: Option<TextKind>, composing: bool },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -618,6 +626,9 @@ pub enum ServerMsg {
     Deactivate { frame: u32, new_active: u32, seq: u32 },
     Resized { width: u32, height: u32 },
     Clipboard(String),
+    /// Answer with `Field { id }` once the program is done with all input
+    /// before this (ADR-0215).
+    FieldAsk { id: u32 },
     /// Send what you show now, then `FlushDone { token }`.
     Flush { token: u64 },
     /// The desktop is closing: end.
@@ -1070,6 +1081,7 @@ mod tag {
     pub const KEPT_CLIPBOARD: u16 = 19;
     pub const REJOIN: u16 = 20;
     pub const COUNTRY: u16 = 18;
+    pub const FIELD: u16 = 21;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1086,6 +1098,7 @@ mod tag {
     pub const WORK_AREA: u16 = 112;
     pub const SWITCH_CHANGED: u16 = 113;
     pub const S_COUNTRY: u16 = 114;
+    pub const FIELD_ASK: u16 = 115;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1222,6 +1235,9 @@ impl ClientMsg {
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
+            ClientMsg::Field { id, window, kind, composing } => {
+                w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(kind.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing);
+            }
         }
         finish(w)
     }
@@ -1287,6 +1303,14 @@ impl ClientMsg {
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
             tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
+            tag::FIELD => ClientMsg::Field {
+                id: r.u32()?, window: r.u32()?,
+                kind: match r.u8()? {
+                    NO_TEXT => None,
+                    byte => Some(TextKind::from_wire(byte).ok_or(DecodeError::BadValue)?),
+                },
+                composing: r.bool()?,
+            },
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1337,6 +1361,7 @@ impl ServerMsg {
             }
             ServerMsg::Resized { width, height } => { w = Writer::new(tag::RESIZED); w.u32(*width); w.u32(*height); }
             ServerMsg::Clipboard(s) => { w = Writer::new(tag::S_CLIPBOARD); w.text(s); }
+            ServerMsg::FieldAsk { id } => { w = Writer::new(tag::FIELD_ASK); w.u32(*id); }
             ServerMsg::Flush { token } => { w = Writer::new(tag::FLUSH); w.u64(*token); }
             ServerMsg::Quit => w = Writer::new(tag::QUIT),
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
@@ -1403,6 +1428,7 @@ impl ServerMsg {
             tag::DEACTIVATE => ServerMsg::Deactivate { frame: r.u32()?, new_active: r.u32()?, seq: r.u32()? },
             tag::RESIZED => ServerMsg::Resized { width: r.u32()?, height: r.u32()? },
             tag::S_CLIPBOARD => ServerMsg::Clipboard(r.text()?),
+            tag::FIELD_ASK => ServerMsg::FieldAsk { id: r.u32()? },
             tag::FLUSH => ServerMsg::Flush { token: r.u64()? },
             tag::QUIT => ServerMsg::Quit,
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
@@ -1463,6 +1489,8 @@ mod tests {
             ClientMsg::SystemModal { frame: 0 },
             ClientMsg::TextKind(TextKind::Password),
             ClientMsg::TextKind(TextKind::Text),
+            ClientMsg::Field { id: 7, window: 0x8000_0010, kind: Some(TextKind::Password), composing: true },
+            ClientMsg::Field { id: u32::MAX, window: 0, kind: None, composing: false },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },
@@ -1548,6 +1576,7 @@ mod tests {
             ServerMsg::Resized { width: 800, height: 600 },
             ServerMsg::Clipboard(String::new()),
             ServerMsg::Flush { token: 8 },
+            ServerMsg::FieldAsk { id: 9 },
             ServerMsg::Quit,
             ServerMsg::Called { id: u64::MAX, hwnd: 0x10_1000, call: WinCall::Describe },
             ServerMsg::Answered { id: 3, reply: WinReply::Info(Box::new(info())) },

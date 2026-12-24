@@ -6114,3 +6114,134 @@ fn shells_task_bar(we: bool) {
     assert_eq!(pel(510, 740), below, "it left its place");
     assert!(face_at(pel(810, 640)), "the LaunchPad dragged by its grip: {:?}", pel(810, 640));
 }
+
+/// pm_ime_test's window under `script` with the test engine, in a session
+/// of its own in `dir`; `during` runs meanwhile.
+fn type_with_the_engine(dir: &Path, engine: &Path, script: &str, during: impl FnOnce()) -> String {
+    let file = dir.join("session.script");
+    std::fs::write(&file, script).unwrap();
+    let mut child = spawn_in_session("samples/pm_ime_test/pm_ime_test.exe", &[], dir,
+        &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap()), ("WARPINE_INPUT_ENGINE", engine.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")]);
+    let out = read_while_it_runs(child.stdout.take());
+    during();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = out.join().unwrap();
+    assert!(text.contains("pm_ime_test: list ["), "it did not end by itself:\n{text}");
+    text
+}
+
+/// What pm_ime_test's `field` holds, by its report.
+fn holds<'a>(out: &'a str, field: &str) -> &'a str {
+    out.lines().find_map(|l| l.strip_prefix(&format!("pm_ime_test: {field} ["))?.strip_suffix(']')).unwrap_or_else(|| panic!("no {field}:\n{out}"))
+}
+
+/// Keys typed into a PM window go through the input service and the test
+/// engine (ADR-0215 stage 1): converted in an entry field, an MLE and a
+/// window that shows a text cursor, the composition shown at the caret
+/// (golden pictures); a password's, a read-only field's and a list box's
+/// keys never reach the engine, which counts what it was asked; a
+/// composition is given up when the focus leaves it. Half of the keys take
+/// the way through program, service and engine within the budget.
+#[test]
+fn gui_pm_ime_test_types_through_the_input_service() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let dump = |n: &str| dir.path().join(format!("{n}.ppm"));
+    // Asked: 9 + 2 + 1, x and Left (14); ka, given up by the click on the
+    // password (16); nothing then until the own window's ka, Space, Enter
+    // (20); the MLE's kyou, Space, Enter, ni, Esc (29); End and F1 (31).
+    let script = format!("1000 click 140 316\n1300 text nihonkyou\n1900 key space\n2000 key space\n2400 dump {}\n2500 key enter\n2600 text x\n2700 key left\n\
+        2900 text ka\n3100 click 140 356\n3200 text pw\n3500 dump {}\n3600 click 140 396\n3700 text ab\n4000 click 140 597\n4100 key down\n4200 key down\n\
+        4500 click 140 548\n4600 text ka\n4900 key space\n5200 dump {}\n5300 key enter\n5500 click 140 463\n5600 text kyou\n6000 key space\n6100 key enter\n\
+        6200 text ni\n6600 dump {}\n6700 key esc\n6900 click 140 316\n7000 key end\n7100 key f1\n7600 dump {}\n7700 key alt+f4\n30000 quit\n",
+        dump("entry").display(), dump("password").display(), dump("own").display(), dump("mle").display(), dump("end").display());
+    let out = type_with_the_engine(dir.path(), &engine, &script, || {});
+    assert_eq!(["entry", "password", "read-only", "mle", "own", "list"].map(|f| holds(&out, f)),
+               ["日本京x31", "pw", "fixed", "今日", "か", "2"], "{out}");
+    for n in ["entry", "password", "own", "mle"] {
+        let (w, h, rgb) = parse_ppm(&std::fs::read(dump(n)).unwrap());
+        assert_matches_golden(&format!("pm_ime_test_{n}"), w, h, &rgb, true);
+    }
+    let record = std::fs::read_to_string(dir.path().join("end.ppm.input")).unwrap();
+    let mut words = record.lines().nth(1).unwrap_or_else(|| panic!("no times: {record}")).split(' ').filter_map(|w| w.parse::<u64>().ok());
+    let (keys, middle) = (words.next().unwrap(), words.next().unwrap());
+    eprintln!("{record}");
+    assert_eq!(keys, 31);
+    assert!(middle <= KEY_BUDGET_US, "half of the keys take longer than {KEY_BUDGET_US} µs: {record}");
+    assert!(record.starts_with("password\n"), "the host's input method keeps out of the way: {record}");
+}
+
+/// The time half of the keys may take from the desktop to the program, the
+/// engine and back (ADR-0215).
+const KEY_BUDGET_US: u64 = 10_000;
+
+/// Nothing of the input methods holds the keyboard (ADR-0215): with an
+/// engine that hangs, ends or talks nonsense, a service that is killed or
+/// stands still, and a program that is busy, the keys arrive as typed and in
+/// order, and are converted again later.
+#[test]
+fn gui_pm_ime_test_keys_arrive_whatever_fails() {
+    let first = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(first.path()) else { return };
+    // "no" is typed while there is no engine, or the next one is there and
+    // Enter commits it.
+    let rounds = |keys: &[&str]| {
+        let mut script = String::from("1000 click 140 316\n");
+        for (i, key) in keys.iter().enumerate() {
+            let t = 1500 + i * 5000;
+            script += &format!("{t} text ka\n{} key {key}\n{} text no\n{} key enter\n{} text ka\n{} key space\n{} key enter\n", t + 300, t + 310, t + 2000, t + 4000, t + 4300, t + 4400);
+        }
+        script + &format!("{} key alt+f4\n60000 quit\n", 1500 + keys.len() * 5000)
+    };
+    std::thread::scope(|s| {
+        // What was being composed goes with its engine.
+        s.spawn(|| {
+            let out = type_with_the_engine(first.path(), &engine, &rounds(&["f9", "f10"]), || {});
+            assert_eq!(holds(&out, "entry"), "noかnoか", "{out}");
+        });
+        s.spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let out = type_with_the_engine(dir.path(), &engine, &rounds(&["f11"]), || {});
+            assert_eq!(holds(&out, "entry"), "noか", "{out}");
+        });
+        // The service killed, with a composition under way (the dump).
+        s.spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let seen = dir.path().join("seen.ppm");
+            let script = format!("1000 click 140 316\n1500 text ka\n1900 dump {}\n6000 text no\n6500 key enter\n8000 text ka\n8400 key space\n8500 key enter\n8800 key alt+f4\n60000 quit\n", seen.display());
+            let out = type_with_the_engine(dir.path(), &engine, &script, || {
+                assert!(!picture_at(&seen).is_empty());
+                kill_session_process(dir.path(), "--input-service");
+            });
+            assert_eq!(holds(&out, "entry"), "noか", "{out}");
+        });
+        // The service standing still: the desktop gives it up itself.
+        s.spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let seen = dir.path().join("seen.ppm");
+            let script = format!("1000 click 140 316\n1500 text ka\n1900 dump {}\n5000 text no\n9000 key alt+f4\n60000 quit\n", seen.display());
+            let out = type_with_the_engine(dir.path(), &engine, &script, || {
+                assert!(!picture_at(&seen).is_empty());
+                let services = session_processes(dir.path(), Some("--input-service"));
+                assert_eq!(services.len(), 1);
+                for pid in services {
+                    // SAFETY: a signal to a process of this test's own session.
+                    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+                }
+            });
+            assert_eq!(holds(&out, "entry"), "no", "{out}");
+            end_session(dir.path());
+        });
+        // The program busy: what is typed meanwhile is not lost or changed.
+        s.spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let out = type_with_the_engine(dir.path(), &engine, "1000 click 140 548\n1500 key f5\n1600 text ka\n5500 text ka\n5900 key space\n6000 key enter\n6300 key alt+f4\n60000 quit\n", || {});
+            assert_eq!(holds(&out, "own"), "kaか", "{out}");
+        });
+    });
+}

@@ -753,11 +753,18 @@ pub fn encode_ppm(pixels: &[u32], width: u32, height: u32) -> Vec<u8> {
 
 /// Beside a dump at `path`, `<path>.input`: what the host's input method
 /// was told the focused control takes when it was made (`text` or
-/// `password`, ADR-0197 addendum 2026-12-16), for the tests.
-pub fn write_input_record(path: &Path, kind: crate::desktop::proto::TextKind) -> std::io::Result<()> {
+/// `password`, ADR-0197 addendum 2026-12-16), for the tests; and once an
+/// engine of Warpine's answered keys (ADR-0215), how many, the middle time
+/// and the longest.
+pub fn write_input_record(path: &Path, kind: crate::desktop::proto::TextKind,
+                          engine: Option<(usize, std::time::Duration, std::time::Duration)>) -> std::io::Result<()> {
     let mut record = path.as_os_str().to_owned();
     record.push(".input");
-    std::fs::write(record, format!("{}\n", kind.name()))
+    let mut text = format!("{}\n", kind.name());
+    if let Some((keys, middle, slowest)) = engine {
+        text += &format!("{keys} keys, answered in {} µs, the slowest in {} µs\n", middle.as_micros(), slowest.as_micros());
+    }
+    std::fs::write(record, text)
 }
 
 /// Write a desktop buffer to `path` as a PPM image.

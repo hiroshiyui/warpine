@@ -1033,6 +1033,9 @@ pub struct WindowManager {
     pub input_tag: Option<u64>,
     /// An input event took `input_tag`.
     pub input_tag_used: bool,
+    /// Message queues whose thread read input and has not looked for its
+    /// next message since: it is still at work on it (ADR-0215).
+    pub(super) handling: HashSet<u32>,
     /// Acknowledges the desktop server's input once read (`None`: no server).
     pub input_ack: Option<super::pm_input::InputAck>,
     /// Windows that have been sent `WM_DESTROY` and are waiting to be
@@ -1274,6 +1277,7 @@ impl WindowManager {
             window_list: Vec::new(),
             input_tag_used: false,
             input_ack: None,
+            handling: HashSet::new(),
             destroying: HashSet::new(),
             hidden_with_owner: HashMap::new(),
             vio_frame: 0,
@@ -1540,6 +1544,7 @@ impl WindowManager {
         // (keyed by queue, not window: ADR-0191 addendum).
         self.hooks.drop_queue(hmq);
         self.owner_drawing.remove(&hmq);
+        self.handling.remove(&hmq);
         // The queue's cursor goes with it.
         if let Some(c) = self.cursors.remove(&hmq) {
             self.mark_dirty(c.hwnd);
@@ -2287,11 +2292,6 @@ impl WindowManager {
         Some(hwnd)
     }
 
-    /// The host text-input area for the caret of the focused entry field /
-    /// MLE on a desktop `desktop_h` pixels tall: `((left, top, width,
-    /// height), caret offset from left)` in screen coordinates (origin
-    /// top-left), or `None` when no text control with a painted caret has
-    /// the focus.
     /// The face and colours of the focused text control's text, for the
     /// composition drawn at its caret (`None` without a caret).
     pub fn text_input_style(&self) -> Option<(crate::gui::font::FontSpec, u32, u32)> {
@@ -2310,17 +2310,49 @@ impl WindowManager {
         }
     }
 
-    pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
-        let caret = self.text_caret?;
-        if caret.hwnd != self.focus_hwnd || !self.windows.contains_key(&caret.hwnd) {
-            return None;
+    /// What the focused window takes, for Warpine's own input methods
+    /// (ADR-0215): text for an entry field or MLE that can be written in and
+    /// for a window that shows a text cursor, `None` for any other, which
+    /// reads raw keys.
+    pub fn field_kind(&self) -> Option<crate::desktop::proto::TextKind> {
+        use super::constants::{ES_READONLY, MLS_READONLY};
+        use super::pm_controls::{CLASS_ENTRYFIELD, CLASS_MLE};
+        use crate::desktop::proto::TextKind;
+        let w = self.windows.get(&self.focus_hwnd)?;
+        match w.class_name.as_str() {
+            _ if super::pm_controls::unreadable(w) => Some(TextKind::Password),
+            CLASS_ENTRYFIELD => (w.style & ES_READONLY == 0).then_some(TextKind::Text),
+            CLASS_MLE => (w.style & MLS_READONLY == 0).then_some(TextKind::Text),
+            _ => self.cursors.values().any(|c| c.hwnd == self.focus_hwnd).then_some(TextKind::Text),
         }
+    }
+
+    /// The host text-input area for the caret of the focused entry field /
+    /// MLE, or the focused window's text cursor (`WinCreateCursor`), on a
+    /// desktop `desktop_h` pixels tall: `((left, top, width, height), caret
+    /// offset from left)` in screen coordinates (origin top-left), or `None`
+    /// when the focused window shows neither.
+    pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
+        let Some(caret) = self.text_caret.filter(|c| c.hwnd == self.focus_hwnd && self.windows.contains_key(&c.hwnd)) else {
+            return self.cursor_input_area(desktop_h);
+        };
         let frame = self.windows.get(&caret.frame)?;
         let border = super::constants::frame_border_width(frame.frame_flags);
         let (lx, ly, lw, lh) = caret.line;
         let left = frame.x + border + lx;
         let top = desktop_h - frame.y - ly - lh;
         Some(((left, top, lw, lh), caret.cursor))
+    }
+
+    /// [`Self::text_input_area`] of the focused window's text cursor: from
+    /// it to the window's right edge, at least a line of the system font
+    /// high (an underline cursor is lower).
+    fn cursor_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
+        let c = self.cursors.values().find(|c| c.hwnd == self.focus_hwnd)?;
+        let (w, (left, bottom)) = (self.windows.get(&c.hwnd)?, self.window_origin(c.hwnd)?);
+        let height = c.cy.max(i32::from(crate::gui::font::FontSpec::system().px));
+        let top = desktop_h.saturating_sub(bottom.saturating_add(c.y)).saturating_sub(height);
+        Some(((left.saturating_add(c.x), top, w.cx.saturating_sub(c.x).max(1), height), 0))
     }
 
     /// Hit-test point `(x, y)` (coordinates of `frame`'s surface, origin at
@@ -3330,7 +3362,7 @@ mod tests {
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
-            session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
+            session_link: _, input_tag: _, input_tag_used: _, input_ack: _, handling: _, vio_screen: _, vio_cell: _, vio_screen_cell_h: _,
             session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, destroyed: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _, start_given: _, playback: _,
         } = &wm;

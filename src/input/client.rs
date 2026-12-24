@@ -6,18 +6,39 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 
 use super::proto::{LaunchMsg, Request, ServiceMsg, VERSION};
 use crate::desktop::transport::Conn;
+use crate::loader::MutexExt;
 
 /// The launcher this process started. The input methods end when it is
 /// dropped.
-pub struct Launched(Conn);
+pub struct Launched {
+    conn: Conn,
+    launcher: Mutex<Option<Child>>,
+}
+
+/// The host path of the engine a desktop starts with. No setting yet: an
+/// engine sees all that is typed, and one the user may choose comes as a
+/// package with a sandbox of its own (ADR-0215 stage 3).
+pub const ENGINE_ENV: &str = "WARPINE_INPUT_ENGINE";
+
+/// The input methods of the desktop with services directory `services`,
+/// started if an engine is named; a desktop does without them otherwise.
+pub fn from_env(services: &Path) -> Option<Launched> {
+    let engine = std::path::PathBuf::from(std::env::var_os(ENGINE_ENV).filter(|e| !e.is_empty())?);
+    if !engine.is_file() {
+        eprintln!("warpine: {ENGINE_ENV}: no such file: {}", engine.display());
+        return None;
+    }
+    Launched::start(services, &engine, false).inspect_err(|e| eprintln!("warpine: the input methods do not start: {e}")).ok()
+}
 
 impl Launched {
-    /// Start `warpine --input-launcher <services> <engine>`; reaped by a
-    /// thread of ours. What the engine writes on its error output is shown
+    /// Start `warpine --input-launcher <services> <engine>`, which
+    /// needs no thread here: the desktop has none yet at that point. What the engine writes on its error output is shown
     /// only with `engine_output`: it may be what was typed.
     pub fn start(services: &Path, engine: &Path, engine_output: bool) -> io::Result<Launched> {
         let (ours, theirs) = Conn::pair()?;
@@ -30,21 +51,25 @@ impl Launched {
         cmd.arg(super::launcher::LAUNCHER_SWITCH).arg(services).arg(engine)
             .stdin(theirs.into_fd()).stdout(Stdio::null()).stderr(Stdio::inherit());
         if engine_output { cmd.arg(super::launcher::ENGINE_OUTPUT); }
-        let mut child = cmd.spawn()?;
-        std::thread::Builder::new().name("input-reaper".into()).spawn(move || { let _ = child.wait(); })?;
-        Ok(Launched(ours))
+        Ok(Launched { conn: ours, launcher: Mutex::new(Some(cmd.spawn()?)) })
     }
 
-    /// Wait for the next service's link; an error when the launcher ended.
+    /// Wait for the next service's link; an error when the launcher ended,
+    /// which is reaped then.
     pub fn link(&self) -> io::Result<Link> {
         loop {
-            match self.0.recv()? {
-                Some((packet, Some(fd))) if LaunchMsg::decode(&packet) == Ok(LaunchMsg::Desktop) => {
+            match self.conn.recv() {
+                Ok(Some((packet, Some(fd)))) if LaunchMsg::decode(&packet) == Ok(LaunchMsg::Desktop) => {
                     let link = Link(Conn::from_fd(fd));
                     // One that has ended already: the launcher starts another.
                     if link.send(Request::Hello { version: VERSION }).is_ok() { return Ok(link); }
                 }
-                _ => return Err(io::ErrorKind::UnexpectedEof.into()),
+                ended => {
+                    // One that talks nonsense ends too.
+                    self.conn.shutdown();
+                    if let Some(mut l) = self.launcher.lock_or_recover().take() { let _ = l.wait(); }
+                    return Err(ended.err().unwrap_or_else(|| io::ErrorKind::UnexpectedEof.into()));
+                }
             }
         }
     }
@@ -77,7 +102,7 @@ mod tests {
         let ((ours, theirs), (gone, first), (service, second)) = (Conn::pair().unwrap(), Conn::pair().unwrap(), Conn::pair().unwrap());
         drop(gone);
         for link in [first, second] { theirs.send(&LaunchMsg::Desktop.encode(), Some(link.as_fd())).unwrap(); }
-        let launched = Launched(ours);
+        let launched = Launched { conn: ours, launcher: Mutex::new(None) };
         launched.link().unwrap();
         assert_eq!(Request::decode(&service.recv().unwrap().unwrap().0), Ok(Request::Hello { version: VERSION }));
         drop(theirs);

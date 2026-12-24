@@ -309,6 +309,31 @@ mod tests {
         assert_eq!(marks().len(), 1);
     }
 
+    /// A window with a text cursor takes text for an input method, whose
+    /// composition is shown at the cursor (ADR-0215).
+    #[test]
+    fn a_window_with_a_cursor_takes_text_at_it() {
+        use crate::desktop::proto::TextKind;
+        let (l, _, client, _) = setup();
+        l.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+        let takes = || {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            (wm.field_kind(), wm.text_input_area(768))
+        };
+        assert_eq!(takes(), (None, None));
+        create(&l, client, (10, 20, 2, 16), CURSOR_SOLID, 0);
+        let (kind, area) = takes();
+        let ((x, y, w, h), at) = area.unwrap();
+        let (left, bottom) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        assert_eq!((kind, x, y + h, h, at), (Some(TextKind::Text), left + 10, 768 - bottom - 20, 16, 0));
+        assert!(w > 0);
+        // An underline cursor: a line of text above it.
+        create(&l, client, (10, 20, 8, 2), CURSOR_SOLID, 0);
+        assert!(takes().1.unwrap().0.3 >= 10);
+        assert_eq!(call(&l, 0, ORD_WIN_DESTROY_CURSOR, &[client]), 1);
+        assert_eq!(takes(), (None, None));
+    }
+
     #[test]
     fn one_cursor_per_queue_moved_with_setpos_and_destroyed_by_its_window() {
         let (l, hmq, client, child) = setup();

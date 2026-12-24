@@ -62,6 +62,7 @@
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
 mod effects;
+mod typing;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
@@ -113,6 +114,9 @@ pub const ORDER_HOLD: Duration = Duration::from_secs(1);
 /// Most input events one client may have unread before more for it wait
 /// (ADR-0160).
 const MAX_IN_FLIGHT: usize = 64;
+/// How long a script waits for the first engine, which has as long to start
+/// (ADR-0215).
+const ENGINE_START: Duration = Duration::from_secs(20);
 /// How long clients have to end after `Quit`.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a server has after SIGTERM / SIGINT / SIGHUP to end by itself
@@ -233,6 +237,10 @@ enum Incoming {
     Notified { slot: u32, id: u32, rc: u32, watch: Option<(u32, NoteTarget, Vec<String>)> },
     /// An event of a notification on the host (ADR-0171 addendum).
     HostEvent(crate::hostbus::NoteEvent),
+    /// The link to the input service, a new one for each (ADR-0215).
+    InputLink(Arc<crate::input::client::Link>),
+    InputSays(crate::input::proto::ServiceMsg),
+    InputGone,
 }
 
 /// Where a notification's events go: the client's slot, its window and
@@ -467,8 +475,10 @@ const SETTINGS_COUNTRY_CHANGED: &str = "CountryChanged";
 const MAX_COUNTRY: u32 = 999;
 
 /// Run the desktop server for session directory `dir`; returns the exit code.
-pub fn run(dir: &Path) -> i32 {
-    match Server::start(dir) {
+/// `input`: the input methods' launcher, started before this process was
+/// confined (ADR-0215).
+pub fn run(dir: &Path, input: Option<crate::input::client::Launched>) -> i32 {
+    match Server::start(dir, input) {
         Ok(mut s) => s.run(),
         Err(e) => {
             eprintln!("warpine: desktop server cannot start: {e}");
@@ -503,6 +513,11 @@ struct Server {
     /// What the host's input method was last told the focused control
     /// takes: the active client's (ADR-0197 addendum 2026-12-16).
     text_kind: crate::desktop::proto::TextKind,
+    /// Keys through the input service, and the link to it (ADR-0215).
+    typing: typing::Typing,
+    input_service: Option<Arc<crate::input::client::Link>>,
+    /// Until when a script waits for the first engine.
+    engine_due: Option<Instant>,
     /// The work area last told the clients (ADR-0192).
     work_area: Option<((i32, i32, u32, u32), u32)>,
     queue: VecDeque<Input>,
@@ -601,7 +616,7 @@ impl Server {
         }
     }
 
-    fn start(dir: &Path) -> std::io::Result<Server> {
+    fn start(dir: &Path, input: Option<crate::input::client::Launched>) -> std::io::Result<Server> {
         // A server that died left what its programs need (ADR-0224). This one
         // is started under the desktop lock, so no other writes it.
         let clock = state_clock();
@@ -704,7 +719,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing: Default::default(), input_service: None, engine_due: input.is_some().then(|| now + ENGINE_START), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -713,6 +728,7 @@ impl Server {
             slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
         };
+        if let Some(launched) = input { spawn_input_reader(launched, server.tx.clone(), server.wake.clone())?; }
         match left {
             Some(s) => if let Some(colors) = s.colors { server.set_colors(&colors); },
             None => server.take_starting_colors(),
@@ -844,6 +860,7 @@ impl Server {
             }
             for c in self.clients.values() { c.flush(); }
             self.run_script();
+            self.typing.tick(&mut self.queue, Instant::now());
             self.dispatch_input();
             self.check_stall();
             self.look_after_returning();
@@ -878,6 +895,9 @@ impl Server {
         }
         if self.clients.values().any(Client::pending) {
             timeout = timeout.min(OUTBOX_RETRY);
+        }
+        if let Some(at) = self.typing.deadline() {
+            timeout = timeout.min(at.saturating_duration_since(now));
         }
         if timeout.is_zero() || self.backlog { return; }
         if self.native_wait {
@@ -958,6 +978,8 @@ impl Server {
     }
 
     fn run_script(&mut self) {
+        // A script begins once the engine it types with is there.
+        if self.engine_due.is_some_and(|at| Instant::now() < at) { return; }
         if let Some(s) = self.script.as_mut() {
             self.script_backlog.extend(s.due());
         }
@@ -992,7 +1014,7 @@ impl Server {
     /// Hand out queued input, in order, as far as ADR-0160's rule lets it
     /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
-        while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight) {
+        while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight, &mut self.typing) {
             let pointer_input = matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. });
             let Some(slot) = target else {
                 // Over no program's picture: the arrow.
@@ -1013,10 +1035,32 @@ impl Server {
                 self.in_flight.sent(token, slot, moves_focus, Instant::now());
             }
         }
+        self.ask_about_keys();
         // A button released may leave a confined client neither active nor
         // holding one: it loses its capture and its overlay.
         let fx = self.model.revoke_confined();
         if fx.capture_lost || !fx.damage.is_empty() { self.apply(fx); }
+    }
+
+    /// Send what a key's questions need (ADR-0215).
+    fn ask_about_keys(&mut self) {
+        for ask in self.typing.asks() {
+            match ask {
+                typing::Ask::Field { slot, id } => if let Some(c) = self.clients.get(&slot) { c.send(&ServerMsg::FieldAsk { id }); },
+                // A service that just ended is told by its reader.
+                typing::Ask::Service(request) => if let Some(l) = &self.input_service { let _ = l.send(request); },
+            }
+        }
+    }
+
+    /// An engine came or went (ADR-0215): the host's own input method stays
+    /// out of the way of Warpine's.
+    fn set_engine(&mut self, ready: bool) {
+        if ready == self.typing.engine() && !ready { return; }
+        info!("[desktop] input method engine: {}", if ready { "ready" } else { "none" });
+        if ready { self.engine_due = None; }
+        self.typing.set_engine(ready, &mut self.queue);
+        self.follow_text_kind();
     }
 
     fn check_stall(&mut self) {
@@ -1036,7 +1080,7 @@ impl Server {
         let Some(dump) = self.dump.as_mut() else { return };
         let late = Instant::now() >= dump.deadline;
         if dump.flush.is_none() {
-            if (!self.queue.is_empty() || !self.in_flight.is_empty()) && !late {
+            if (!self.queue.is_empty() || !self.in_flight.is_empty() || self.typing.waits()) && !late {
                 return;
             }
             let token = self.next_token;
@@ -1059,13 +1103,22 @@ impl Server {
             super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
         }
         if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h)
-            .and_then(|()| gui_script::write_input_record(&path, self.text_kind)) {
+            .and_then(|()| gui_script::write_input_record(&path, self.text_kind, self.typing.tally())) {
             eprintln!("warpine: cannot write {}: {e}", path.display());
         }
     }
 
-    /// Tell the host's input method what the focused control takes, when
-    /// it changed.
+    /// Tell the host's input method what the active client's focused control
+    /// takes. While an engine of Warpine's is there it is always told a
+    /// password, for which one composes nothing: two would answer the same
+    /// keys. SDL's text input stays on, as the characters of the keyboard's
+    /// layout and its dead keys come with it (ADR-0215 addendum).
+    fn follow_text_kind(&mut self) {
+        let kind = self.model.active().and_then(|(s, _)| self.clients.get(&s)).map_or_else(Default::default, |c| c.text_kind);
+        self.set_text_kind(if self.typing.engine() { crate::desktop::proto::TextKind::Password } else { kind });
+    }
+
+    /// Tell the host's input method `kind`, when it changed.
     fn set_text_kind(&mut self, kind: crate::desktop::proto::TextKind) {
         if kind == self.text_kind { return; }
         self.text_kind = kind;
@@ -1122,6 +1175,15 @@ impl Server {
             // The reader frees the slot itself, after sending this (code
             // review 2026-12-04: freeing it here again took it from a new
             // client that had got it meanwhile).
+            Incoming::InputLink(link) => self.input_service = Some(link),
+            Incoming::InputGone => {
+                self.input_service = None;
+                self.set_engine(false);
+            }
+            Incoming::InputSays(crate::input::proto::ServiceMsg::Engine { ready }) => self.set_engine(ready),
+            Incoming::InputSays(crate::input::proto::ServiceMsg::Answer { seq, answer }) => {
+                self.typing.answer(seq, answer, &mut self.queue, Instant::now());
+            }
             Incoming::Gone { slot } => {
                 self.watched.forget(|t| t.0 == slot);
                 self.remove_client(slot);
@@ -1217,7 +1279,10 @@ impl Server {
             // The active client's focused control is the one typed into.
             ClientMsg::TextKind(kind) => {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
-                if self.is_active(slot) { self.set_text_kind(kind); }
+                if self.is_active(slot) { self.follow_text_kind(); }
+            }
+            ClientMsg::Field { id, window, kind, composing } => {
+                self.typing.field(slot, typing::FieldAnswer { id, window, kind, composing }, &mut self.queue, Instant::now());
             }
             // A package keeps the session's colours (ADR-0165 addendum).
             ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
@@ -1450,8 +1515,7 @@ impl Server {
                 c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
             }
             // The input method follows the newly active client's control.
-            let kind = self.model.active().and_then(|(s, _)| self.clients.get(&s)).map_or_else(Default::default, |c| c.text_kind);
-            self.set_text_kind(kind);
+            self.follow_text_kind();
         }
     }
 
@@ -1558,6 +1622,7 @@ impl Server {
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
         self.in_flight.gone(slot);
+        self.typing.gone(slot, &mut self.queue);
         if let Some(Dump { flush: Some((_, waiting)), .. }) = self.dump.as_mut() {
             waiting.remove(&slot);
         }
@@ -1707,6 +1772,26 @@ impl Server {
         let _ = std::fs::remove_dir(&self.dir);
         true
     }
+}
+
+/// Hear the input services, one after another, until their launcher ends
+/// (ADR-0215).
+fn spawn_input_reader(launched: crate::input::client::Launched, tx: Sender<Incoming>, wake: Arc<GuiWake>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("input-service".into()).spawn(move || {
+        let tell = |m| {
+            let heard = tx.send(m).is_ok();
+            wake.wake();
+            heard
+        };
+        while let Ok(link) = launched.link() {
+            let link = Arc::new(link);
+            if !tell(Incoming::InputLink(link.clone())) { return; }
+            while let Ok(said) = link.receive() { if !tell(Incoming::InputSays(said)) { return; } }
+            if !tell(Incoming::InputGone) { return; }
+        }
+        warn!("[desktop] the input methods' launcher ended: none until the next desktop");
+    })?;
+    Ok(())
 }
 
 /// Accept connections; each gets a thread of its own that checks the peer,
@@ -1870,7 +1955,7 @@ fn moves_input(input: &Input) -> bool {
 /// the queue is empty or its first event must wait (ADR-0160), which holds
 /// back those behind it. The target is looked up without routing first; a
 /// button is routed (who holds the pointer) only once it goes.
-fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: &InFlight)
+fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: &InFlight, typing: &mut typing::Typing)
     -> Option<(Input, Option<u32>)> {
     // A system-modal message box (MB_SYSTEMMODAL, round six): its program
     // takes the keys, and pointer input for any other is dropped (a
@@ -1882,6 +1967,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         let input = queue.pop_front()?;
         return Some((input, None));
     }
+    if typing.waits() { return None; }
     let target = match (queue.front()?, modal) {
         (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
          | Input::Button { x, y, .. }, Some(m)) => model.modal_pointer_target(m, *x, *y),
@@ -1894,13 +1980,20 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     };
     if modal.is_some() && target.is_none() {
         let input = queue.pop_front()?;
+        typing.went();
         if let Input::Button { button, down, .. } = input { model.dropped_button(button, down); }
         return Some((input, None));
     }
     if let Some(slot) = target && !in_flight.may_send(slot, Instant::now()) {
         return None;
     }
+    match typing.head(queue, target, Instant::now()) {
+        typing::Head::Goes => {}
+        typing::Head::Waits => return None,
+        typing::Head::Gone => return next_input(queue, model, in_flight, typing),
+    }
     let input = queue.pop_front()?;
+    typing.went();
     match &input {
         Input::Button { down, button, x, y, .. } => {
             model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
@@ -2266,7 +2359,7 @@ mod tests {
         let t0 = Instant::now();
         let mut token = 0;
         let mut send = |q: &mut VecDeque<Input>, m: &mut DesktopModel, f: &mut InFlight| {
-            let (input, target) = next_input(q, m, f)?;
+            let (input, target) = next_input(q, m, f, &mut Default::default())?;
             token += 1;
             if let Some(slot) = target { f.sent(token, slot, moves_input(&input), t0); }
             Some((token, input, target))
@@ -2317,7 +2410,7 @@ mod tests {
         let flight = InFlight::default();
         let go = |m: &mut DesktopModel, input: Input| {
             let mut q = VecDeque::from([input]);
-            next_input(&mut q, m, &flight).map(|(_, t)| t)
+            next_input(&mut q, m, &flight, &mut Default::default()).map(|(_, t)| t)
         };
         assert!(model.set_system_modal(2, boxed(2)));
         assert_eq!(model.system_modal(), Some(2));
@@ -2374,7 +2467,7 @@ mod tests {
         let flight = InFlight::default();
         let go = |m: &mut DesktopModel, input: Input| {
             let mut q = VecDeque::from([input]);
-            next_input(&mut q, m, &flight).map(|(_, t)| t)
+            next_input(&mut q, m, &flight, &mut Default::default()).map(|(_, t)| t)
         };
         // Client 1 presses, then client 2's box comes up.
         assert_eq!(go(&mut model, button(true, 50)), Some(Some(1)));
