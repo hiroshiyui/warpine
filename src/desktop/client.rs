@@ -61,6 +61,9 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// server's connection, the capabilities and the notification each wait
 /// up to `hostbus::REPLY_TIMEOUT` (TODO(unverified): Warpine's own).
 pub const HOST_NOTIFY_TIMEOUT: Duration = Duration::from_secs(16);
+/// How long a program that starts waits for the session's state
+/// ([`DesktopLink::await_greeting`]).
+const GREETING_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Answers the calls other programs make on this program's windows.
 pub trait Responder: Send + Sync {
@@ -583,6 +586,13 @@ impl DesktopLink {
             WinReply::Value(rc) => Some(rc),
             _ => None,
         }
+    }
+
+    /// Wait until what the server had to say to this program as it connected
+    /// is there to [`Self::take`]: it answers in order. At most
+    /// [`GREETING_TIMEOUT`], should the server be busy.
+    pub fn await_greeting(&self) {
+        let _ = self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::Clients, GREETING_TIMEOUT);
     }
 
     fn call_unchecked(&self, hwnd: u32, call: WinCall, timeout: Duration) -> Option<WinReply> {

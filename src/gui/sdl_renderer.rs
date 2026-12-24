@@ -1545,6 +1545,8 @@ pub struct SdlRenderer {
     /// and whether the program was done with its input in the last pass:
     /// what it asked of this loop until then, such as a menu, is done now.
     field_ask: Option<(u32, bool, Instant)>,
+    /// The server was ending as the program started.
+    session_over: bool,
 }
 
 /// Where an [`SdlRenderer`] shows the desktop.
@@ -2223,6 +2225,16 @@ impl SdlRenderer {
         Self::with_host(sdl, audio, host, false, None, scripted)
     }
 
+    /// Before the program runs: take in the session's colours, clipboard,
+    /// country and work area, which the server tells it as it connects. A
+    /// program that asked for them at once got the defaults (seen in CI
+    /// after round fifty-six).
+    pub fn hear_the_session(&mut self, shared: &Arc<SharedState>) {
+        let Host::Remote(r) = &self.host else { return };
+        r.link().await_greeting();
+        self.session_over = !self.pump_remote(shared);
+    }
+
     fn with_host(sdl: &sdl3::Sdl, audio: &super::audio::AudioService, host: Host,
                  native_wait: bool, script: Option<GuiScript>, scripted: bool) -> Self {
         let now = Instant::now();
@@ -2298,6 +2310,7 @@ impl SdlRenderer {
             remote_keys: Vec::new(),
             remote_shape: None,
             field_ask: None,
+            session_over: false,
         };
         if !renderer.scripted {
             renderer.caret_next = Some(now + CARET_BLINK);
@@ -3748,7 +3761,7 @@ impl PmRenderer for SdlRenderer {
         // below, after this filter.
         // The desktop server's input and messages.
         self.answer_field(shared);
-        if !self.pump_remote(shared) {
+        if std::mem::take(&mut self.session_over) || !self.pump_remote(shared) {
             return false;
         }
         // Asked just now: the first look, for the next pass.

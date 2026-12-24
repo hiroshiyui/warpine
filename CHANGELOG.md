@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Fixed
+- **A program has the session's colours, clipboard and country from its first call** (after round fifty-six): one that asked for them right after it started could get the defaults.
 - **The service manager's record** (ADR-0223) refuses names with control characters: one ending in a carriage return did not read back as itself (found by CI's fuzzer).
 - **A program started by another keeps the host's settings** (round fifty-three a): its drives D: to Z:, the desktop size and sound off came from a file the sandbox keeps from it, so it had drive C alone and the defaults. The session's services, started by the message bus, lost them the same way, and a package run without namespaces its denied grants.
 - **PM programs outlive a crash of the desktop server** (round fifty-three, ADR-0224): every PM program of the login ended with it, unsaved work included. Now a new server starts by itself and the open windows are back on it, as they were stacked, with the switch list, the system atoms, the session's colours and the clipboard's text. Keys not read yet, a drag in progress and a metafile on the clipboard are lost. Closing the desktop still ends the programs, and so does a third crash within a minute.

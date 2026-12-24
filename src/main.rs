@@ -1106,6 +1106,7 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
         }
     };
     renderer.attach_vio_window(&shared, &title);
+    renderer.hear_the_session(&shared);
     start();
     gui::run_pm_loop(&mut renderer, shared.clone(), &gui_rx);
 
@@ -1916,6 +1917,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         if let Some(link) = shared.desktop_link.get() {
             link.set_responder(loader.clone());
         }
+        renderer.hear_the_session(&shared);
         loader.clone().setup_and_spawn_vcpu(&lx_file);
 
         // Run the GUI event loop on the main thread (returns when done).
