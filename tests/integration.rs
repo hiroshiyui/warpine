@@ -6596,6 +6596,10 @@ fn assert_same_effect(textures: &[u8], cpu: &[u8], what: &str) {
 /// in-process does, by `same`, and what is at rest as without them.
 fn check_effects_against_software(env: &[(&str, &str)], same: fn(&[u8], &[u8], &str)) {
     // The sessions side by side: each waits for its script most of the time.
+    // One path's at a time: all of them drawing at once were too slow for
+    // the scripts' times on CI's runner.
+    static ONE_PATH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_PATH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     std::thread::scope(|threads| {
         for session in EFFECT_SESSIONS.into_iter().filter(|s| can_run(s.0)) {
             threads.spawn(move || check_effect_session(session, env, same));
