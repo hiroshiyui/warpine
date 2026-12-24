@@ -18,9 +18,9 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.
 
-![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders opened, the Text Editor started and typed into, the Warpine menu opened](doc/screenshots/wps_task_bar_launchpad.webp)
+![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders fade and zoom in as they open, the Text Editor is started and typed into, the Warpine menu fades in](doc/screenshots/wps_task_bar_launchpad.webp)
 
-*The Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), animated.*
+*The Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), with its window effects (ADR-0216), animated.*
 
 <!-- screenshots:begin -->
 ## Screenshots
@@ -90,6 +90,18 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **System Setup** (`apps/config`, ADR-0204): drives, country, colours, packages' permissions, keyboard and pointer.
 
+![The Text Editor with a Pinyin sentence being typed, its candidates listed below it and the input bar above the window](doc/screenshots/input_pinyin.png)
+
+**Pinyin** (ADR-0230): a whole sentence converted, the shorter words behind it; above the window the input bar.
+
+![The Text Editor with a Bopomofo sentence, the alternatives of its last character listed](doc/screenshots/input_bopomofo.png)
+
+**Bopomofo** (ADR-0229), by libchewing: the alternatives of a word, with Down.
+
+![System Setup's Input page: the input methods used and the others installed, the keys to the next one, and where the input bar is](doc/screenshots/system_setup_input.png)
+
+**Input methods in System Setup** (ADR-0215): which, in what order, and how to change between them.
+
 ![A folder's tree view beside its Settings notebook's View page](doc/screenshots/wps_tree_view_page.png)
 
 **Workplace Shell folder settings:** the tree view's lines, icon size and font.
@@ -123,7 +135,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **HiDPI** — the pointer and small icons are still enlarged pels.
 - **Games and video** — no DIVE or OpenGL; printing makes PDF files only.
 
-_Captured between 2026-12-13 and 2026-12-19._
+_Captured between 2026-12-13 and 2026-12-25._
 <!-- screenshots:end -->
 
 ## Key features

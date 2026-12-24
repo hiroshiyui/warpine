@@ -27,7 +27,7 @@ Capture screenshots for the README, from the repository root:
    ```
    Both run without a display and with a scratch drive C, never the user's, and write to `doc/screenshots/`. `shell.sh` needs `make -C apps` first; retake it when the Shell's look changes.
    - **Animated shots** (few, short, for a drag, a resize or the pointer): `SNAP_ANIMATE="START END 40"`. Use slow motion: `glide X1 Y1 X2 Y2 MS`, and `drag` / `rdrag X1 Y1 X2 Y2 MS` with a duration (a plain `drag` is over between two frames). Place the pointer before START.
-   - Window effects are off in these runs.
+   - Window effects are off in `snap.sh`'s runs, on in `shell.sh`'s.
    - Where the photo wallpaper shows, a lossless animation is about ten times as large: encode it as `shell.sh` does (`img2webp -mixed`).
 
 4. **Look at every image** with the Read tool (an animation's frames: `magick X.webp -coalesce f.png`). Reject one that is blank, cut off or does not show what its caption will say, such as a menu a click missed.
