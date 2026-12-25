@@ -20,6 +20,8 @@ use crate::gui::surface::Surface;
 const MAX_GLYPHS: u32 = 0x1_0000;
 const LIST_INDEX: u32 = 0x0B33;
 const COMPILE: u64 = 0x1300;
+/// `GL_COLOR_BUFFER_BIT`: the group the buffers drawn into are in.
+const COLOR_BUFFER_BIT: u32 = 0x4000;
 const OPAQUE: u32 = 0xFF00_0000;
 const BITMAP_BITS: u16 = 24;
 /// A pel at least half covered is one of a glyph's bitmap.
@@ -36,6 +38,8 @@ pub(super) struct Gpi {
     /// The window whose picture it has since `pglWaitGL` or
     /// `pglGrabFrontBitmap`, until `pglWaitPM` gives it back.
     drawn_on: Option<u32>,
+    /// The bitmap's generation when it got OpenGL's picture.
+    taken_at: Option<u64>,
     pub(super) is_grabbed: bool,
 }
 
@@ -143,14 +147,24 @@ impl Loader {
         if context.ask(Message::of_words(own::PRESENT, &[id, hwnd, 1]))?.answer.value == 0 { return None; }
         let picture = context.pictures.get(&hwnd)?.clone();
         let size = (picture.width(), picture.height());
-        // What GPI drew and nobody has brought back yet stays.
-        let is_drawn = context.gpi.as_ref().is_some_and(|g| g.drawn_on == Some(hwnd) && g.size == size);
         let gpi = self.pgl_gpi(&mut context.gpi, size)?;
+        // What GPI drew and nobody has brought back yet stays.
+        if gpi.drawn_on != Some(hwnd) || !self.pgl_has_drawn(gpi) {
+            self.draw_picture(DrawTarget::Bitmap(gpi.bitmap), &picture, size.1);
+            gpi.taken_at = self.pgl_generation(gpi.bitmap);
+        }
         gpi.drawn_on = Some(hwnd);
-        let of = (gpi.hps, gpi.bitmap);
-        if !is_drawn { self.draw_picture(DrawTarget::Bitmap(of.1), &picture, size.1); }
-        Some(of)
+        Some((gpi.hps, gpi.bitmap))
     }
+
+    fn pgl_generation(&self, bitmap: u32) -> Option<u64> {
+        let surface = self.shared.window_mgr.lock_or_recover().bitmaps.get(&bitmap)?.surface.clone();
+        let generation = surface.lock_or_recover().generation();
+        Some(generation)
+    }
+
+    /// Whether GPI changed the bitmap since it was given OpenGL's picture.
+    fn pgl_has_drawn(&self, gpi: &Gpi) -> bool { self.pgl_generation(gpi.bitmap) != gpi.taken_at }
 
     /// The presentation space and its bitmap, made anew when they are gone
     /// or, the bitmap, of another size.
@@ -161,7 +175,7 @@ impl Loader {
             if let Some(old) = gpi.take() { old.remove(&mut wm); }
             let (hdc, hps) = (wm.open_dc(DeviceContext::Memory), wm.create_ps(0));
             wm.ps_map.get_mut(&hps)?.hdc = hdc;
-            *gpi = Some(Gpi { hdc, hps, bitmap: 0, size, drawn_on: None, is_grabbed: false });
+            *gpi = Some(Gpi { hdc, hps, bitmap: 0, size, drawn_on: None, taken_at: None, is_grabbed: false });
         }
         let g = gpi.as_mut()?;
         if g.size != size || !wm.bitmaps.contains_key(&g.bitmap) || wm.ps_map.get(&g.hps).is_none_or(|ps| ps.bitmap != g.bitmap) {
@@ -201,6 +215,8 @@ impl Loader {
         let context = state.context()?;
         let gpi = context.gpi.as_mut()?;
         gpi.drawn_on.take_if(|w| *w == hwnd)?;
+        // (Without a drawing, OpenGL's own may be newer.)
+        if !self.pgl_has_drawn(gpi) { return None; }
         let (bitmap, (w, h)) = (gpi.bitmap, gpi.size);
         let surface = self.shared.window_mgr.lock_or_recover().bitmaps.get(&bitmap)?.surface.clone();
         let pels: Vec<u32> = {
@@ -219,10 +235,12 @@ impl Loader {
         let mut state = self.shared.opengl.lock_or_recover();
         if state.current.is_some_and(|c| c.0 == to) { return false; }
         let (Some(a), Some(b)) = (state.contexts.get(&from), state.contexts.get(&to)) else { return false };
+        // (Then one takes nothing else, and no driver leaves it so well.)
+        if a.is_begun || b.is_begun { return false; }
         // (Not one of a graphics process that is gone.)
         if !std::sync::Arc::ptr_eq(&a.link, &b.link) { return false; }
         let is_copied = a.ask(Message::of_words(own::COPY, &[from, to, mask])).is_some_and(|r| r.answer.value != 0);
-        let shows_front = a.shows_front && a.is_double == b.is_double;
+        let shows_front = mask & COLOR_BUFFER_BIT != 0 && a.shows_front && a.is_double == b.is_double;
         if is_copied && shows_front && let Some(b) = state.contexts.get_mut(&to) { b.shows_front = true; }
         is_copied
     }

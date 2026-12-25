@@ -142,6 +142,7 @@ impl Tess {
 
     fn begin_contour(&mut self) {
         self.begun = Begun::Contour;
+        if self.contours.len() >= MAX_CORNERS { self.is_too_large = true; return; }
         self.contours.push(Vec::new());
     }
 
@@ -218,6 +219,10 @@ pub(super) struct Objects {
     jobs: std::collections::HashMap<u32, Job>,
 }
 
+impl Objects {
+    fn is_full(&self) -> bool { self.tess.len() + self.nurbs.len() >= MAX_OBJECTS }
+}
+
 /// The program's procedure at `at`.
 pub(super) fn procedure(name: &str, at: u64) -> u32 {
     // (No code of a program's is past 4 GB.)
@@ -243,6 +248,7 @@ impl Loader {
             let mut state = self.shared.opengl.lock_or_recover();
             let glu = &mut state.glu;
             if name == "gluNewTess" {
+                if glu.is_full() { return (0, None); }
                 glu.last = glu.last.wrapping_add(1).max(1);
                 glu.tess.insert(glu.last, Tess::new());
                 return (u64::from(glu.last), None);
@@ -289,7 +295,8 @@ impl Loader {
 
     /// Tessellate `t`, whose program first hears `calls`.
     fn glu_begin_job(&self, t: Tess, mut calls: Vec<Call>) -> Option<CallChain> {
-        let out = if t.is_too_large { Err(tess::TooMuch) } else { tess::tessellate(&t.corners, &t.contours, t.normal, t.rule, t.tolerance, t.is_outline) };
+        let is_deep = self.shared.opengl.lock_or_recover().glu.jobs.len() >= MAX_JOBS;
+        let out = if t.is_too_large || is_deep { Err(tess::TooMuch) } else { tess::tessellate(&t.corners, &t.contours, t.normal, t.rule, t.tolerance, t.is_outline) };
         let Ok(out) = out else {
             t.fail(GLU_OUT_OF_MEMORY, &mut calls);
             return self.glu_chain(calls, 0);
@@ -412,8 +419,10 @@ const MAX_EVAL_ORDER: u32 = 0x0D30;
 const EVAL_BIT: u64 = 0x0001_0000;
 /// The most maps of one curve or surface: one of each type there is.
 const MAX_MAPS: usize = 9;
-/// The most points of all trimming curves together.
-const MAX_TRIM_POINTS: usize = 1 << 16;
+/// The most tessellators and NURBS renderers a program has, and the most
+/// polygons being told, one from a callback of another's.
+const MAX_OBJECTS: usize = 256;
+const MAX_JOBS: usize = 64;
 
 /// A `GLUnurbs`.
 pub(super) struct Nurbs {
@@ -483,7 +492,7 @@ impl Nurbs {
 
     fn add_trim(&mut self, points: Trim) -> Result<(), u32> {
         let trim = self.trim.as_mut().ok_or(nurbs::NO_TRIM_BEGUN)?;
-        if trim.len() + points.len() + self.trims.iter().map(Vec::len).sum::<usize>() > MAX_TRIM_POINTS { return Err(nurbs::BAD_TRIM); }
+        if trim.len() + points.len() + self.trims.iter().map(Vec::len).sum::<usize>() > nurbs::MAX_TRIM_POINTS { return Err(nurbs::BAD_TRIM); }
         trim.extend(points);
         Ok(())
     }
@@ -587,6 +596,7 @@ impl Loader {
         let mut state = self.shared.opengl.lock_or_recover();
         let state = &mut *state;
         if name == "gluNewNurbsRenderer" {
+            if state.glu.is_full() { return (0, None); }
             state.glu.last = state.glu.last.wrapping_add(1).max(1);
             state.glu.nurbs.insert(state.glu.last, Nurbs::new());
             return (u64::from(state.glu.last), None);
@@ -666,6 +676,7 @@ impl Nurbs {
                 if is_alone && self.surface.is_some() { return Err(nurbs::TRIM_OUTSIDE); }
                 let all = self.curve.get_or_insert_default();
                 all.retain(|m| m.ty != ty);
+                if all.iter().map(|m| m.points.len()).sum::<usize>() + points.len() > nurbs::MAX_POINTS { return Err(nurbs::NO_MEMORY); }
                 if all.len() < MAX_MAPS { all.push(Curve { ty, knots, points }); }
                 if is_alone { self.end(context)?; }
             }
@@ -678,6 +689,7 @@ impl Nurbs {
                 if is_alone && self.curve.is_some() { return Err(nurbs::IN_CURVE); }
                 let all = self.surface.get_or_insert_default();
                 all.retain(|m| m.ty != ty);
+                if all.iter().map(|m| m.points.len()).sum::<usize>() + points.len() > nurbs::MAX_POINTS { return Err(nurbs::NO_MEMORY); }
                 if all.len() < MAX_MAPS { all.push(Surface { ty, u, v, points }); }
                 if is_alone { self.end(context)?; }
             }
@@ -720,6 +732,22 @@ mod tests {
         t.begin(0x1_2345_6789);
         assert_eq!(t.call(ERROR, &[1]), Some(Call { at: 10, args: vec![1, 0x1_2345_6789] }));
         assert_eq!(t.call(VERTEX, &[1]), None);
+    }
+
+    /// Contours without corners are counted too, and so are objects.
+    #[test]
+    fn what_a_program_makes_has_an_end() {
+        let mut t = Tess::new();
+        t.begin(0);
+        for _ in 0..=MAX_CORNERS { t.begin_contour(); }
+        assert!(t.is_too_large && t.contours.len() == MAX_CORNERS);
+        let l = Loader::new_mock();
+        let program = || Program { loader: &l, is_wide: false };
+        let new = |i: usize| if i.is_multiple_of(2) { l.glu_tess_call("gluNewTess", &[], program()).0 } else { l.glu_nurbs_call("gluNewNurbsRenderer", &[], program()).0 };
+        let all: Vec<u64> = (0..=MAX_OBJECTS).map(new).collect();
+        assert!(all[..MAX_OBJECTS].iter().all(|&o| o != 0) && all[MAX_OBJECTS] == 0);
+        l.glu_tess_call("gluDeleteTess", &all[..1], program());
+        assert!(new(1) != 0);
     }
 
     #[test]

@@ -23,11 +23,27 @@ const HALF: f64 = (1u64 << 29) as f64;
 const MAX_ROUNDS: usize = 64;
 /// The most pairs of edges looked at.
 const MAX_PAIRS: u64 = 1 << 31;
+/// The most places edges are cut at, each of which takes memory.
+const MAX_CUTS: usize = 1 << 20;
 
 type At = (i64, i64);
 
 /// Above 0 when `a`, `b`, `c` turn left.
 fn turn(a: At, b: At, c: At) -> i64 { ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).signum() }
+
+/// Where the line from `a` to `b` meets that through `c` and `d`, which
+/// they are on either side of: rounded to the grid, and to it alone.
+fn meeting(a: At, b: At, c: At, d: At) -> At {
+    let wide = |p: At| (i128::from(p.0), i128::from(p.1));
+    let (a, b, c, d) = (wide(a), wide(b), wide(c), wide(d));
+    let area = |p: (i128, i128)| (d.0 - c.0) * (p.1 - c.1) - (d.1 - c.1) * (p.0 - c.0);
+    // (Of both signs, so that their difference is not 0; below 2^63, and
+    // below 2^95 by a side.)
+    let (sa, sb) = (area(a), area(b));
+    let (part, whole) = if sa > sb { (sa, sa - sb) } else { (-sa, sb - sa) };
+    let along = |from: i128, to: i128| (from + (2 * (to - from) * part + whole).div_euclid(2 * whole)) as i64;
+    (along(a.0, b.0), along(a.1, b.1))
+}
 
 /// How many times round is inside (`GLU_TESS_WINDING_RULE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,12 +105,14 @@ fn normal_of(corners: &[V3], contours: &[Vec<usize>]) -> V3 {
         Some((all().min_by(by)?, all().max_by(by)?))
     };
     let widest = (0..3).filter_map(|i| extent(i).map(|(a, b)| (b[i] - a[i], a, b))).max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, a, b)) = widest else { return [0.0, 0.0, 1.0] };
-    let n = all().map(|c| cross(sub(b, a), sub(c, a))).max_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b))).unwrap_or_default();
+    let Some((size, a, b)) = widest.filter(|w| w.0 > 0.0) else { return [0.0, 0.0, 1.0] };
+    // (By its size, so that no product is too large or too small.)
+    let part = |c: V3| sub(c, a).map(|v| v / size);
+    let n = all().map(|c| cross(part(b), part(c))).max_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b))).unwrap_or_default();
     if dot(n, n) == 0.0 { return [0.0, 0.0, 1.0]; }
     let area: f64 = contours.iter().filter(|c| !c.is_empty()).map(|c| {
-        let first = corners[c[0]];
-        c.windows(2).map(|w| dot(n, cross(sub(corners[w[0]], first), sub(corners[w[1]], first)))).sum::<f64>()
+        let first = part(corners[c[0]]);
+        c.windows(2).map(|w| dot(n, cross(sub(part(corners[w[0]]), first), sub(part(corners[w[1]]), first)))).sum::<f64>()
     }).sum();
     if area < 0.0 { n.map(|v| -v) } else { n }
 }
@@ -107,7 +125,7 @@ impl Grid {
 /// no length is found out. Corners nearer than `tolerance` (a part of the
 /// polygon's size) may become one.
 pub(super) fn tessellate(corners: &[V3], contours: &[Vec<usize>], normal: V3, rule: Rule, tolerance: f64, is_outline: bool) -> Result<Tessellated, TooMuch> {
-    let normal = if dot(normal, normal) > 0.0 { normal } else { normal_of(corners, contours) };
+    let normal = if normal.iter().all(|v| v.is_finite()) && normal != [0.0; 3] { normal } else { normal_of(corners, contours) };
     // Seen along the axis the normal is nearest to, turned as it is.
     let axis = longest(normal);
     let (x, y) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -208,7 +226,7 @@ fn renumber(out: &mut Tessellated, mut is_used: Vec<bool>, given: usize) {
 
 /// Cut the edges where they meet, until they do so at their ends only.
 fn cut(grid: &mut Grid, edges: &mut Vec<Edge>, corners: &[V3], node_of: &[usize], made: &mut Vec<Made>) -> Result<(), TooMuch> {
-    let mut pairs = 0u64;
+    let (mut pairs, mut cuts) = (0u64, 0);
     let mut is_new = vec![true; edges.len()];
     for _ in 0..MAX_ROUNDS {
         let bounds: Vec<(At, At)> = edges.iter().map(|e| {
@@ -226,7 +244,10 @@ fn cut(grid: &mut Grid, edges: &mut Vec<Edge>, corners: &[V3], node_of: &[usize]
             if pairs > MAX_PAIRS { return Err(TooMuch); }
             for &f in &open {
                 if !is_new[e] && !is_new[f] || bounds[f].1.1 < bounds[e].0.1 || bounds[f].0.1 > bounds[e].1.1 { continue; }
+                let was = on[e].len() + on[f].len();
                 meet(grid, edges, [e, f], corners, node_of, made, &mut on);
+                cuts += on[e].len() + on[f].len() - was;
+                if cuts > MAX_CUTS { return Err(TooMuch); }
             }
             open.push(e);
         }
@@ -258,13 +279,7 @@ fn meet(grid: &mut Grid, edges: &[Edge], pair: [usize; 2], corners: &[V3], node_
     let ([a, b], [c, d]) = (e.ends.map(|n| grid.nodes[n]), f.ends.map(|n| grid.nodes[n]));
     let sides = [turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b)];
     if sides[0] * sides[1] < 0 && sides[2] * sides[3] < 0 {
-        // (The parts of both edges, so that neither is preferred.)
-        let real = |p: At| (p.0 as f64, p.1 as f64);
-        let (ra, rb, rc, rd) = (real(a), real(b), real(c), real(d));
-        let area = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
-        let (sa, sb) = (area(rc, rd, ra), area(rc, rd, rb));
-        let t = sa / (sa - sb);
-        let at = ((ra.0 + (rb.0 - ra.0) * t).round() as i64, (ra.1 + (rb.1 - ra.1) * t).round() as i64);
+        let at = meeting(a, b, c, d);
         let node = *grid.of.entry(at).or_insert(grid.nodes.len());
         if node == grid.nodes.len() {
             grid.nodes.push(at);
@@ -462,6 +477,43 @@ mod tests {
     }
 
     const SQUARE: &[(f64, f64)] = &[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+
+    /// Edges nearly parallel meet where they do, though their turns are lost
+    /// in a real number's rounding.
+    #[test]
+    fn edges_nearly_parallel_meet_on_themselves() {
+        let [a, b, c, d]: [At; 4] = [(60_543_433, 244_259_761), (368_047_227, 413_031_228), (-536_869_920, -83_626_691), (536_870_169, 505_688_607)];
+        assert!(turn(c, d, a) * turn(c, d, b) < 0);
+        let at = meeting(a, b, c, d);
+        let off = |p: At, q: At| {
+            let (x, y) = ((q.0 - p.0) as f64, (q.1 - p.1) as f64);
+            (x * (at.1 - p.1) as f64 - y * (at.0 - p.0) as f64).abs() / x.hypot(y)
+        };
+        assert!(off(a, b) <= 1.0 && off(c, d) <= 1.0 && (a.0..=b.0).contains(&at.0) && (a.1..=b.1).contains(&at.1), "{at:?}");
+        assert_eq!(meeting((-5, 0), (5, 0), (1, -7), (1, 7)), (1, 0));
+        assert_eq!(meeting((0, 0), (3, -3), (0, -1), (3, -1)), (1, -1));
+        let h = 1i64 << 29;
+        assert_eq!(meeting((-h, -h), (h, h), (h, -h), (-h, h)), (0, 0));
+    }
+
+    /// Edges that nearly all cross are given up before they take all memory.
+    #[test]
+    fn too_many_crossings_are_refused() {
+        let n = 3000;
+        let corners: Vec<V3> = (0..n).map(|i| [f64::from(i), if i % 2 == 0 { 0.0 } else { 1000.0 }, 0.0]).chain((0..n).map(|i| [if i % 2 == 0 { 0.0 } else { 3000.0 }, f64::from(i) / 3.0, 0.0])).collect();
+        let all = vec![(0..corners.len()).collect()];
+        assert_eq!(tessellate(&corners, &all, [0.0, 0.0, 1.0], Rule::Odd, 0.0, false), Err(TooMuch));
+    }
+
+    #[test]
+    fn the_normal_is_found_at_any_size() {
+        let l = [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 2.0, 0.0], [1.0, 1.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        for size in [1e-120, 1e-81, 1.0, 1e76, 1e149] {
+            let n = normal_of(&l.map(|c: V3| c.map(|v| v * size)), &[vec![0, 1, 2, 3, 4, 5]]);
+            assert!(n[2] < 0.0 && n[0] == 0.0 && n[1] == 0.0, "{size}: {n:?}");
+        }
+        assert_eq!(normal_of(&[[1.0; 3]; 3], &[vec![0, 1, 2]]), [0.0, 0.0, 1.0]);
+    }
 
     #[test]
     fn a_square_is_two_triangles() {

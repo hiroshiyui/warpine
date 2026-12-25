@@ -56,11 +56,21 @@ pub(super) fn error_text(error: u32) -> Option<&'static str> {
     })
 }
 
+/// More than Warpine draws (`GLU_OUT_OF_MEMORY`).
+const TOO_MUCH: u32 = super::opengl_glu::GLU_OUT_OF_MEMORY;
 /// The most steps along a patch, and over a whole surface.
 const MAX_STEPS: usize = 200;
 const MAX_CELLS: usize = 1 << 18;
 /// The most control points of a curve or surface.
 pub(super) const MAX_POINTS: usize = 1 << 18;
+/// The most points of all trimming curves of a surface.
+pub(super) const MAX_TRIM_POINTS: usize = 1 << 16;
+/// The most patches of a surface, and the work of finding their points
+/// (about 256 for a cubic one).
+const MAX_PATCHES: usize = 1 << 16;
+const MAX_WORK: usize = 1 << 28;
+/// The most times a trimming point is looked at, by the least steps.
+const MAX_TRIM_WORK: usize = 1 << 25;
 
 /// How far apart the points drawn are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,12 +115,19 @@ impl Knots {
 
     /// The control points of the Bezier curve from `a` to `b`, between which
     /// no knot lies: each the spline's polar form of `a`s and `b`s.
-    fn bezier(&self, points: &[Vec<f64>], a: f64, b: f64) -> Vec<Vec<f64>> {
-        let degree = self.order - 1;
-        // The stretch between knots they are in.
-        let span = (degree..self.points()).rfind(|&i| self.at[i] <= a && self.at[i] < self.at[i + 1]).unwrap_or(degree);
+    fn bezier(&self, points: &[Vec<f64>], a: f64, b: f64) -> Vec<Vec<f64>> { self.polar(&points[self.near(a)], a, b) }
+
+    /// The stretch between knots `a` is in.
+    fn span(&self, a: f64) -> usize { self.at.partition_point(|&k| k <= a).saturating_sub(1).clamp(self.order - 1, self.points() - 1) }
+
+    /// The control points the curve from `a` on depends on.
+    fn near(&self, a: f64) -> std::ops::RangeInclusive<usize> { let span = self.span(a); span + 1 - self.order..=span }
+
+    /// [`Self::bezier`] of those alone.
+    fn polar(&self, near: &[Vec<f64>], a: f64, b: f64) -> Vec<Vec<f64>> {
+        let (degree, span) = (self.order - 1, self.span(a));
         (0..self.order).map(|j| {
-            let mut d: Vec<Vec<f64>> = points[span - degree..=span].to_vec();
+            let mut d: Vec<Vec<f64>> = near.to_vec();
             for r in 1..=degree {
                 let t = if r <= degree - j { a } else { b };
                 for i in (r..=degree).rev() {
@@ -227,12 +244,13 @@ pub(super) fn curve(maps: &[Curve], sampling: Sampling, view: &View, is_culled: 
     let place = maps.iter().find(|m| matches!(m.ty.wrapping_sub(MAP1_COLOR_4), VERTEX_3 | VERTEX_4)).ok_or(NO_CURVE)?;
     let at = breaks(maps.iter().map(|m| &m.knots))?;
     let mut out = Vec::new();
+    let most = (MAX_CELLS / at.len()).max(1);
     for w in at.windows(2) {
         let points = place.knots.bezier(&place.points, w[0], w[1]);
         if is_culled && view.is_outside(points.iter()) { continue; }
         for m in maps { out.push(Draw::Map1 { ty: m.ty, u: [w[0], w[1]], order: m.knots.order, points: floats(&m.knots.bezier(&m.points, w[0], w[1])) }); }
         let by = if let Sampling::Domain(u, _) = sampling { u } else { 0.0 };
-        let n = steps(&points.iter().collect::<Vec<_>>(), w[1] - w[0], by, sampling, view);
+        let n = steps(&points.iter().collect::<Vec<_>>(), w[1] - w[0], by, sampling, view).min(most);
         out.push(Draw::Begin(LINE_STRIP));
         out.extend((0..=n).map(|i| Draw::Eval1(between(w[0], w[1], i, n))));
         out.push(Draw::End);
@@ -242,9 +260,10 @@ pub(super) fn curve(maps: &[Curve], sampling: Sampling, view: &View, is_culled: 
 
 impl Surface {
     fn bezier(&self, u: [f64; 2], v: [f64; 2]) -> Vec<Vec<f64>> {
-        let rows: Vec<Vec<f64>> = self.points.chunks_exact(self.v.points()).map(|r| self.v.bezier(r, v[0], v[1]).concat()).collect();
+        let across = self.v.points();
+        let rows: Vec<Vec<f64>> = self.u.near(u[0]).map(|i| self.v.bezier(&self.points[i * across..(i + 1) * across], v[0], v[1]).concat()).collect();
         let n = self.points[0].len();
-        self.u.bezier(&rows, u[0], u[1]).into_iter().flat_map(|r| r.chunks_exact(n).map(<[f64]>::to_vec).collect::<Vec<_>>()).collect()
+        self.u.polar(&rows, u[0], u[1]).into_iter().flat_map(|r| r.chunks_exact(n).map(<[f64]>::to_vec).collect::<Vec<_>>()).collect()
     }
 }
 
@@ -256,6 +275,9 @@ pub(super) type Trim = Vec<[f64; 2]>;
 pub(super) fn surface(maps: &[Surface], trims: &[Trim], sampling: Sampling, view: &View, display: Display, is_culled: bool) -> Result<Vec<Draw>, u32> {
     let place = maps.iter().find(|m| matches!(m.ty.wrapping_sub(MAP2_COLOR_4), VERTEX_3 | VERTEX_4)).ok_or(NO_SURFACE)?;
     let (us, vs) = (breaks(maps.iter().map(|m| &m.u))?, breaks(maps.iter().map(|m| &m.v))?);
+    let patches = (us.len() - 1).saturating_mul(vs.len() - 1);
+    let work: usize = maps.iter().map(|m| { let (u, v) = (m.u.order, m.v.order); u * v * (u * u + v * v) / 2 }).sum();
+    if patches > MAX_PATCHES || patches.saturating_mul(work) > MAX_WORK { return Err(TOO_MUCH); }
     let by = if let Sampling::Domain(u, v) = sampling { [u, v] } else { [0.0; 2] };
     // Patches side by side have as many steps, so that no gap opens.
     let (mut nu, mut nv) = (vec![1; us.len() - 1], vec![1; vs.len() - 1]);
@@ -270,7 +292,13 @@ pub(super) fn surface(maps: &[Surface], trims: &[Trim], sampling: Sampling, view
             for k in 0..across { nu[i] = nu[i].max(steps(&points.iter().skip(k).step_by(across).collect::<Vec<_>>(), u[1] - u[0], by[0], sampling, view)); }
         }
     }
-    while nu.iter().sum::<usize>() * nv.iter().sum::<usize>() > MAX_CELLS && nu.iter().chain(&nv).any(|&n| n > 1) {
+    let looked_at = trims.iter().map(Vec::len).sum::<usize>();
+    let is_much = |nu: &[usize], nv: &[usize]| {
+        let cells = nu.iter().sum::<usize>() * nv.iter().sum::<usize>();
+        cells > MAX_CELLS || cells.saturating_mul(looked_at) > MAX_TRIM_WORK
+    };
+    while is_much(&nu, &nv) {
+        if nu.iter().chain(&nv).all(|&n| n == 1) { return Err(TOO_MUCH); }
         for n in nu.iter_mut().chain(&mut nv) { *n = n.div_ceil(2); }
     }
     let inside = if trims.is_empty() { None } else { Some(Inside::new(trims, [us[0], us[us.len() - 1]], [vs[0], vs[vs.len() - 1]])?) };
@@ -295,6 +323,11 @@ fn patch(out: &mut Vec<Draw>, u: [f64; 2], v: [f64; 2], n: [usize; 2], display: 
         out.extend(points.map(|(u, v)| Draw::Eval2(u, v)));
         out.push(Draw::End);
     };
+    // What no trimming curve crosses is drawn whole, or not at all.
+    let inside = match inside.map(|i| i.within(u, v)).transpose()? {
+        Some(i) if i.0.is_empty() => return Ok(()),
+        i => i.filter(|i| !i.is_all_of(u, v)),
+    };
     let Some(inside) = inside else {
         match display {
             // Each facet turns left as `u` and `v` do.
@@ -308,7 +341,7 @@ fn patch(out: &mut Vec<Draw>, u: [f64; 2], v: [f64; 2], n: [usize; 2], display: 
         return Ok(());
     };
     if display == Display::Patches {
-        for l in inside.within(u, v)?.0 { draw(LINE_LOOP, &mut l.iter().map(|p| (p[0], p[1]))); }
+        for l in &inside.0 { draw(LINE_LOOP, &mut l.iter().map(|p| (p[0], p[1]))); }
         return Ok(());
     }
     for j in 0..n[1] {
@@ -327,12 +360,17 @@ fn patch(out: &mut Vec<Draw>, u: [f64; 2], v: [f64; 2], n: [usize; 2], display: 
     Ok(())
 }
 
+/// Twice what a trimming curve goes round, below 0 when it turns right.
+fn area(t: &Trim) -> f64 {
+    let from = t.first().copied().unwrap_or_default();
+    t.windows(2).map(|w| (w[0][0] - from[0]) * (w[1][1] - from[1]) - (w[0][1] - from[1]) * (w[1][0] - from[0])).sum()
+}
+
 /// What the trimming curves leave: outlines with it on their left.
 struct Inside(Vec<Trim>);
 
 impl Inside {
     fn new(trims: &[Trim], u: [f64; 2], v: [f64; 2]) -> Result<Inside, u32> {
-        let area = |t: &Trim| (0..t.len()).map(|i| { let (a, b) = (t[i], t[(i + 1) % t.len()]); a[0] * b[1] - a[1] * b[0] }).sum::<f64>();
         let mut all = trims.to_vec();
         // The outer one turning right cuts a hole into the whole surface.
         let largest = trims.iter().map(area).max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
@@ -343,7 +381,20 @@ impl Inside {
     /// The part of it in a rectangle.
     fn within(&self, u: [f64; 2], v: [f64; 2]) -> Result<Inside, u32> {
         if self.0.is_empty() { return Ok(Inside(Vec::new())); }
-        outlines(&self.with(u, v), Rule::AbsGeqTwo).map(Inside)
+        let mut all = outlines(&self.with(u, v), Rule::AbsGeqTwo)?;
+        // (A crossing is rounded: what is thinner than that is nothing.)
+        let least = (u[1] - u[0]) * (v[1] - v[0]) * 1e-7;
+        all.retain(|l| area(l).abs() / 2.0 > least);
+        Ok(Inside(all))
+    }
+
+    /// Whether it is all of this rectangle.
+    fn is_all_of(&self, u: [f64; 2], v: [f64; 2]) -> bool {
+        // (Corners in one place are made one, as near as the grid is fine.)
+        let is_near = |p: &[f64; 2], q: &[f64; 2]| (p[0] - q[0]).abs() <= (u[1] - u[0]) * 1e-6 && (p[1] - q[1]).abs() <= (v[1] - v[0]) * 1e-6;
+        let [one] = &self.0[..] else { return false };
+        let corners = rectangle(u, v);
+        one.iter().all(|p| corners.iter().any(|q| is_near(p, q))) && corners.iter().all(|q| one.iter().any(|p| is_near(p, q)))
     }
 
     /// That part in triangles, corner by corner.
@@ -379,8 +430,10 @@ const TRIM_STEPS: usize = 16;
 /// weight).
 pub(super) fn trim_points(knots: &Knots, points: &[Vec<f64>]) -> Result<Trim, u32> {
     let mut out = Vec::new();
-    for w in breaks([knots].into_iter())?.windows(2) {
-        let n = if knots.order == 2 { 1 } else { TRIM_STEPS };
+    let n = if knots.order == 2 { 1 } else { TRIM_STEPS };
+    let at = breaks([knots].into_iter())?;
+    if at.len() * n > MAX_TRIM_POINTS { return Err(BAD_TRIM); }
+    for w in at.windows(2) {
         let bezier = knots.bezier(points, w[0], w[1]);
         for i in 0..=n {
             let t = i as f64 / n as f64;
@@ -427,6 +480,49 @@ mod tests {
         assert_eq!(round.len(), 4 * (TRIM_STEPS + 1));
         for p in &round { assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9, "{p:?}"); }
         assert!((round[17][0]).abs() < 1e-9 && round[8][0] > 0.5 && round[8][1] > 0.5);
+    }
+
+    /// A flat surface over 0..`n - 1` both ways, of order 2.
+    fn flat_surface(n: usize) -> Surface {
+        let at: Vec<f32> = [0.0].into_iter().chain((0..n).map(|i| i as f32)).chain([(n - 1) as f32]).collect();
+        let points = (0..n * n).map(|i| vec![(i / n) as f64, (i % n) as f64, 0.0]).collect();
+        Surface { ty: VERTEX_2D, u: Knots::new(2, &at).unwrap(), v: Knots::new(2, &at).unwrap(), points }
+    }
+
+    /// Of many patches those a trimming curve crosses are cut, and those
+    /// outside left out.
+    #[test]
+    fn only_patches_a_curve_crosses_are_cut() {
+        let all = [flat_surface(11)];
+        let modes = |trims: &[Trim]| {
+            let drawn = surface(&all, trims, Sampling::Domain(2.0, 2.0), &PELS, Display::Fill, false).unwrap();
+            let count = |mode| drawn.iter().filter(|d| **d == Draw::Begin(mode)).count();
+            (count(QUAD_STRIP), count(TRIANGLES))
+        };
+        assert_eq!(modes(&[]), (200, 0));
+        // 3.5 to 7.5 each way: 9 patches whole, 16 cut in two rows each,
+        // but those at an end with one row outside.
+        let (whole, cut) = modes(&[rectangle([3.5, 7.5], [3.5, 7.5])]);
+        assert_eq!(whole, 18);
+        assert_eq!(cut, 2 * 6 + 2 * 5);
+    }
+
+    /// What would take hours is refused at once.
+    #[test]
+    fn surfaces_past_all_measure_are_refused() {
+        let (long, short) = ((0..1 << 16).map(|i| i as f32).collect::<Vec<_>>(), [0.0, 0.0, 65535.0, 65535.0]);
+        let map = |ty, u: &[f32], v: &[f32]| {
+            let (u, v) = (Knots::new(2, u).unwrap(), Knots::new(2, v).unwrap());
+            let points = vec![vec![0.0; 4]; u.points() * v.points()];
+            Surface { ty, u, v, points }
+        };
+        let maps = [map(VERTEX_2D, &long, &short), map(MAP2_COLOR_4, &short, &long)];
+        let draw = |maps: &[Surface], trims: &[Trim]| surface(maps, trims, Sampling::Path(50.0), &PELS, Display::Fill, false);
+        assert_eq!(draw(&maps, &[]), Err(TOO_MUCH));
+        let circle: Trim = (0..40_000).map(|i| f64::from(i) / 40_000.0 * std::f64::consts::TAU).map(|a| [50.0 + a.cos(), 50.0 + a.sin()]).collect();
+        assert_eq!(draw(&[flat_surface(101)], &[circle]), Err(TOO_MUCH));
+        // One long strip is drawn, from the points near each patch alone.
+        assert!(draw(&maps[..1], &[]).is_ok_and(|d| d.len() > 1 << 16));
     }
 
     /// Knots in between change nothing: the pieces together are the curve

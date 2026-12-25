@@ -66,6 +66,8 @@ const FEEDBACK: u32 = 0x1C01;
 const SELECT: u32 = 0x1C02;
 const RENDER_MODE: u32 = 0x0C40;
 const LIST_INDEX: u32 = 0x0B33;
+/// (Never 0, where a query is answered at all.)
+const MAX_TEXTURE_SIZE: u32 = 0x0D33;
 const RENDER: i32 = 0x1C00;
 const SCISSOR_TEST: u64 = 0x0C11;
 const SCISSOR_BOX: u32 = 0x0C10;
@@ -127,6 +129,8 @@ struct Context {
     window: Option<u32>,
     /// Whether it was current before: its viewport is the window's then.
     is_old: bool,
+    /// The buffers to draw into and read, copied before it had a window.
+    chosen: Option<[u32; 3]>,
     /// Where the driver puts what it feeds back and what was hit. The one
     /// before is kept until the driver has the new one.
     feedback: Data,
@@ -189,6 +193,9 @@ fn selected(hits: i32, words: &[u32]) -> usize {
     }
     if hits < 0 { words.len() } else { n.min(words.len()) }
 }
+
+/// The buffers a new context draws into, two at most, and reads.
+fn first_buffers(is_double: bool) -> [u32; 3] { let one = if is_double { BACK } else { FRONT }; [one, 0, one] }
 
 impl Server {
     /// Make the message `ordinal` (less [`super::BASE`]) says.
@@ -283,7 +290,7 @@ impl Server {
             // SAFETY: the context is current, and the arguments are values.
             for alignment in [PACK_ALIGNMENT, UNPACK_ALIGNMENT] { unsafe { e.call(o::glPixelStorei, &[alignment, 1]) }; }
             Some(Context {
-                host, family, is_double, frames: HashMap::new(), window: None, is_old: false,
+                host, family, is_double, frames: HashMap::new(), window: None, is_old: false, chosen: None,
                 feedback: Data::default(), selection: Data::default(), error: 0,
             })
         });
@@ -363,8 +370,8 @@ impl Server {
         let framebuffer = c.frames.get(&window)?.framebuffer;
         // The same framebuffer has its choice still.
         if was == Some(window) { return Some(true); }
-        let first = if c.is_double { BACK } else { FRONT };
-        let [draw, second, read] = chosen.unwrap_or([first, 0, first]);
+        let copied = c.chosen.take();
+        let [draw, second, read] = chosen.or(copied).unwrap_or(first_buffers(c.is_double));
         if let Some(e) = self.egl() {
             // SAFETY: the context is current, and the framebuffer its own.
             unsafe {
@@ -527,26 +534,35 @@ impl Server {
             let shares = Rc::ptr_eq(&a.family, &b.family);
             let names = [DRAW_BUFFER0, DRAW_BUFFER0 + 1, READ_BUFFER];
             e.current(Some(b.host));
-            if self.integer(LIST_INDEX) != 0 { return None; }
+            // (Between glBegin and glEnd, of a list too, nothing is answered.)
+            let is_ready = || self.integer(MAX_TEXTURE_SIZE) != 0 && self.integer(LIST_INDEX) == 0;
+            if !is_ready() { return None; }
             e.current(Some(a.host));
-            if self.integer(LIST_INDEX) != 0 { return None; }
+            if !is_ready() { return None; }
             let state = State::of(e, mask, shares);
             // (Contexts with one buffer and with two have not the same.)
-            let chosen = if a.is_double == b.is_double && a.window.is_some() && b.window.is_some() { Some(names.map(|n| self.integer(n) as u32)) } else { None };
+            let chosen = if a.is_double != b.is_double { None } else if a.window.is_some() { Some(names.map(|n| self.integer(n) as u32)) } else { a.chosen };
             e.current(Some(b.host));
             let before = self.take_error();
             state.give(e);
-            if let Some([draw, second, read]) = chosen {
+            if let Some([draw, second, read]) = chosen.filter(|_| b.window.is_some()) {
                 // SAFETY: the context is current; two names, as is said.
                 if mask & DRAWING_BIT != 0 { unsafe { (e.more.draw_buffers)(2, [draw, second].as_ptr()) }; }
                 if mask & PIXEL_MODE_BIT != 0 { self.gl(o::glReadBuffer, &[u64::from(read)]); }
             }
             self.take_error();
-            Some(before)
+            Some((before, chosen.filter(|_| b.window.is_none())))
         })();
         self.restore();
-        let Some(before) = is_copied else { return false };
-        if let Some(c) = self.contexts.get_mut(&to) && c.error == 0 { c.error = before; }
+        let Some((before, chosen)) = is_copied else { return false };
+        let Some(c) = self.contexts.get_mut(&to) else { return false };
+        if c.error == 0 { c.error = before; }
+        // One that had no window yet takes them with its first.
+        if let Some([draw, second, read]) = chosen {
+            let of = c.chosen.get_or_insert(first_buffers(c.is_double));
+            if mask & DRAWING_BIT != 0 { [of[0], of[1]] = [draw, second]; }
+            if mask & PIXEL_MODE_BIT != 0 { of[2] = read; }
+        }
         true
     }
 

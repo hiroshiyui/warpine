@@ -274,9 +274,9 @@ Rejected:
 
 1. **GLU calls the program back between two of its calls, not from inside.** `gluTessEndPolygon` cuts the whole polygon first, then tells the pieces as a call chain on the program's thread (ADR-0026), with no lock held. So a callback may draw, begin another polygon or never come back, and an exception or `longjmp` out of one only drops what was not told yet (ADR-0207).
 
-2. **The tessellator is Warpine's own**, not a port of SGI's. It puts the corners on a grid of integers and reckons there without rounding, so the order of edges is never in doubt, which is where such code goes wrong. Only the corners where edges cross are rounded, to the grid. The price: corners nearer to each other than about a millionth of the polygon's size become one, and pieces are single triangles.
+2. **The tessellator is Warpine's own**, not a port of SGI's. It puts the corners on a grid of integers and reckons there without rounding, so the order of edges is never in doubt, which is where such code goes wrong. Only the corners where edges cross are rounded, to the grid. The price: corners nearer to each other than about a billionth of the polygon's size become one, and pieces are single triangles.
 
-3. **NURBS become Bezier pieces for the driver's evaluators.** Only the pieces a trimming curve crosses are cut by the tessellator, in the surface's parameters.
+3. **NURBS become Bezier pieces for the driver's evaluators.** Only the pieces a trimming curve crosses are cut by the tessellator, in the surface's parameters. What a surface may cost is reckoned before it is drawn, and too much is refused: the work is done while the program's other threads wait for OpenGL.
 
 4. **GPI draws into a bitmap, not into the window.** `pglWaitGL` copies the front buffer into the bitmap of a memory presentation space, as the book describes indirect contexts, and `pglWaitPM` sends it back. It costs two copies of the window for each turn, and only for programs that ask for it.
 

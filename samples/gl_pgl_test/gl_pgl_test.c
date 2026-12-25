@@ -121,6 +121,18 @@ static void with_gpi(void)
     check("it is of the window's size", GpiQueryBitmapParameters(bitmap, &info) && info.cx == WIDTH && info.cy == HEIGHT);
     check("and released once", pglReleaseFrontBitmap(hab) && !pglReleaseFrontBitmap(hab));
 
+    glClearColor(1, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pglSwapBuffers(hab, client);
+    check("a later picture of OpenGL's takes its place", pglWaitGL(hab) == hps && gpi_pel(hps, 60, 60) == 0xFFFF00);
+    glClearColor(0, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pglSwapBuffers(hab, client);
+    pglWaitPM(hab);
+    glReadBuffer(GL_FRONT);
+    check("and is not lost to one GPI left alone", pel(60, 60) == 0x00FFFF);
+    glReadBuffer(GL_BACK);
+
     WinQueryWindowPos(frame, &was);
     WinSetWindowPos(frame, 0, 0, 0, was.cx + 40, was.cy + 20, SWP_SIZE);
     hps = pglWaitGL(hab);
@@ -213,10 +225,44 @@ static void fonts(void)
 
 /* ---- state from one context to another ---- */
 
+#define STATES 8
+static const GLenum values[] = { /* one or more of each group */
+    GL_POINT_SIZE, GL_LINE_WIDTH, GL_LINE_STIPPLE_PATTERN, GL_LINE_STIPPLE_REPEAT, GL_POLYGON_MODE, GL_CULL_FACE_MODE, GL_FRONT_FACE,
+    GL_POLYGON_OFFSET_FACTOR, GL_POLYGON_OFFSET_UNITS, GL_RED_SCALE, GL_BLUE_BIAS, GL_INDEX_SHIFT, GL_ZOOM_X, GL_ZOOM_Y, GL_SHADE_MODEL,
+    GL_LIGHT_MODEL_AMBIENT, GL_FOG_MODE, GL_FOG_DENSITY, GL_FOG_END, GL_DEPTH_FUNC, GL_DEPTH_WRITEMASK, GL_DEPTH_CLEAR_VALUE,
+    GL_ACCUM_CLEAR_VALUE, GL_STENCIL_FUNC, GL_STENCIL_REF, GL_STENCIL_VALUE_MASK, GL_STENCIL_FAIL, GL_STENCIL_PASS_DEPTH_FAIL,
+    GL_STENCIL_PASS_DEPTH_PASS, GL_STENCIL_CLEAR_VALUE, GL_STENCIL_WRITEMASK, GL_VIEWPORT, GL_SCISSOR_BOX, GL_DEPTH_RANGE, GL_ALPHA_TEST_FUNC,
+    GL_ALPHA_TEST_REF, GL_BLEND_SRC, GL_LOGIC_OP_MODE, GL_COLOR_CLEAR_VALUE, GL_PERSPECTIVE_CORRECTION_HINT, GL_FOG_HINT, GL_MAP1_GRID_DOMAIN,
+    GL_MAP1_GRID_SEGMENTS, GL_MAP2_GRID_DOMAIN, GL_MAP2_GRID_SEGMENTS, GL_LIST_BASE, GL_CURRENT_NORMAL, GL_CURRENT_TEXTURE_COORDS, GL_EDGE_FLAG };
+#define ALL (STATES + (int)(sizeof values / sizeof values[0]) + 1)
+
+/* Another value for each of them than the first. */
+static void set_values(void)
+{
+    static const GLfloat ambient[4] = { 0.5f, 0.25f, 0.125f, 1 };
+    GLubyte stipple[128];
+    memset(stipple, 0x5A, sizeof stipple);
+    glPointSize(5); glLineStipple(3, 0x1234); glPolygonMode(GL_BACK, GL_LINE); glCullFace(GL_FRONT); glFrontFace(GL_CW);
+    glPolygonOffset(1.5f, 2.5f); glPolygonStipple(stipple);
+    glPixelTransferf(GL_RED_SCALE, 0.5f); glPixelTransferf(GL_BLUE_BIAS, 0.25f); glPixelTransferi(GL_INDEX_SHIFT, 2); glPixelZoom(2, 3);
+    glShadeModel(GL_FLAT); glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
+    glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_DENSITY, 0.5f); glFogf(GL_FOG_END, 9);
+    glDepthFunc(GL_GEQUAL); glDepthMask(0); glClearDepth(0.5); glClearAccum(0.5f, 0.25f, -0.5f, 1);
+    glStencilFunc(GL_LESS, 3, 0x0F); glStencilOp(GL_ZERO, GL_REPLACE, GL_INVERT); glClearStencil(7); glStencilMask(0x3F);
+    glViewport(1, 2, 30, 40); glScissor(5, 6, 70, 80); glDepthRange(0.25, 0.75);
+    glAlphaFunc(GL_GREATER, 0.5f); glLogicOp(GL_XOR); glClearColor(0.25f, 0.5f, 0.75f, 1);
+    glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST); glHint(GL_FOG_HINT, GL_FASTEST);
+    glMapGrid1f(7, 0.25f, 2); glMapGrid2f(3, 0.5f, 1.5f, 5, 2, 3); glListBase(77);
+    glNormal3f(0, 1, 0); glTexCoord4f(0.5f, 0.25f, 0.125f, 2); glEdgeFlag(0);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+}
+
 static int reads_same(int ask)
 {
-    static GLfloat was[8][16];
-    GLfloat now[8][16];
+    static GLfloat was[ALL][16];
+    static GLubyte pattern[128];
+    GLfloat now[ALL][16];
+    GLubyte stipple[128];
     int i;
     memset(now, 0, sizeof now);
     glGetFloatv(GL_CURRENT_COLOR, now[0]);
@@ -227,18 +273,24 @@ static int reads_same(int ask)
     glGetFloatv(GL_BLEND_DST, now[5]);
     glGetFloatv(GL_COLOR_WRITEMASK, now[6]);
     glGetTexGenfv(GL_S, GL_EYE_PLANE, now[7]);
-    if (!ask) memcpy(was, now, sizeof was);
-    for (i = 0; i < 8; i++) if (memcmp(was[i], now[i], sizeof now[i]) != 0) printf("     the state %d differs\n", i);
+    for (i = 0; i < ALL - 1 - STATES; i++) glGetFloatv(values[i], now[STATES + i]);
+    glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, now[ALL - 1]);
+    glGetPolygonStipple(stipple);
+    if (!ask) { memcpy(was, now, sizeof was); memcpy(pattern, stipple, sizeof pattern); }
+    if (memcmp(pattern, stipple, sizeof pattern) != 0) { puts("     the stipple differs"); return 0; }
+    for (i = 0; i < ALL; i++) if (memcmp(was[i], now[i], sizeof now[i]) != 0) printf("     the state %d differs\n", i);
     return memcmp(was, now, sizeof was) == 0;
 }
 
 static void copies(PVISUALCONFIG config)
 {
     static GLfloat place[4] = { 1, 2, 3, 1 }, shine[4] = { 0.25f, 0.5f, 0.75f, 1 }, plane[4] = { 1, 0, 2, 0 };
-    HGC other = pglCreateContext(hab, config, 0, TRUE);
+    HGC other = pglCreateContext(hab, config, 0, TRUE), fresh = pglCreateContext(hab, config, 0, TRUE);
     GLint mode = 0, depth = 0;
     GLfloat width = 0, matrix[16];
 
+    /* (A context gets its first viewport from its first window.) */
+    pglMakeCurrent(hab, other, client);
     pglMakeCurrent(hab, context, client);
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     glPushMatrix();
@@ -252,6 +304,7 @@ static void copies(PVISUALCONFIG config)
     glBlendFunc(GL_ONE, GL_DST_ALPHA);
     glColorMask(1, 0, 1, 0);
     glTexGenfv(GL_S, GL_EYE_PLANE, plane);
+    set_values();
     glMatrixMode(GL_TEXTURE);
     reads_same(0);
     glMatrixMode(GL_MODELVIEW);
@@ -260,21 +313,38 @@ static void copies(PVISUALCONFIG config)
     check("nor to none", !pglCopyContext(hab, context, 999, GL_ALL_ATTRIB_BITS));
     check("state is copied", pglCopyContext(hab, context, other, GL_ALL_ATTRIB_BITS & ~GL_LINE_BIT));
     glPopAttrib();
-    ready(other);
-    glTranslatef(5, 0, 0);
+    pglMakeCurrent(hab, other, client);
     glGetFloatv(GL_LINE_WIDTH, &width);
     glGetIntegerv(GL_MATRIX_MODE, &mode);
     check("but for what was left out", width == 1 && mode == GL_MODELVIEW);
     glLineWidth(3);
+    glLineStipple(3, 0x1234);
     check("the other context has it", reads_same(1) && glIsEnabled(GL_LIGHT2) && glGetError() == GL_NO_ERROR);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glTranslatef(5, 0, 0);
     pglMakeCurrent(hab, context, client);
     pglCopyContext(hab, context, other, GL_ENABLE_BIT | GL_TRANSFORM_BIT);
     pglMakeCurrent(hab, other, client);
     glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
     glGetIntegerv(GL_MODELVIEW_STACK_DEPTH, &depth);
     check("its matrices are its own, and nothing else changes", !glIsEnabled(GL_LIGHT2) && matrix[12] == 5 && depth == 1 && glGetError() == GL_NO_ERROR);
+    /* To a context that never had a window: its buffers are chosen too. */
+    pglMakeCurrent(hab, context, client);
+    glDrawBuffer(GL_FRONT);
+    check("to a new context too", pglCopyContext(hab, context, fresh, GL_COLOR_BUFFER_BIT));
+    glBegin(GL_POINTS);
+    check("not between glBegin and glEnd", !pglCopyContext(hab, context, fresh, GL_ALL_ATTRIB_BITS));
+    glEnd();
+    glGetError();
+    glDrawBuffer(GL_BACK);
+    pglMakeCurrent(hab, fresh, client);
+    glGetIntegerv(GL_DRAW_BUFFER, &mode);
+    glGetIntegerv(GL_READ_BUFFER, &depth);
+    check("which draws where the other did", mode == GL_FRONT && depth == GL_BACK);
     pglMakeCurrent(hab, 0, 0);
     pglDestroyContext(hab, other);
+    pglDestroyContext(hab, fresh);
     ready(context);
 }
 

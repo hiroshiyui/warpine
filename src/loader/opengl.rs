@@ -132,6 +132,8 @@ pub(super) struct Context {
     /// Whether it ever drew into the front buffer, which is shown when the
     /// program flushes.
     pub(super) shows_front: bool,
+    /// Between `glBegin` and `glEnd`.
+    pub(super) is_begun: bool,
     /// Its windows' pictures, by which they are shown.
     pub(super) pictures: HashMap<u32, Arc<SharedPixmap>>,
     /// Where GPI draws into its front buffer, once it did.
@@ -140,7 +142,7 @@ pub(super) struct Context {
 
 impl Context {
     pub(super) fn new(link: Arc<GpuLink>, is_double: bool, is_direct: bool) -> Context {
-        Context { link, client: ClientState::default(), kept: Vec::new(), error: 0, feedback: 0, selection: 0, is_double, is_direct, shows_front: !is_double, pictures: HashMap::new(), gpi: None }
+        Context { link, client: ClientState::default(), kept: Vec::new(), error: 0, feedback: 0, selection: 0, is_double, is_direct, shows_front: !is_double, is_begun: false, pictures: HashMap::new(), gpi: None }
     }
 
     /// Note an error, unless there is one already.
@@ -412,6 +414,7 @@ impl Loader {
                 return reply.answer.value;
             }
             _ => {
+                if matches!(c.ordinal, o::glBegin | o::glEnd) { cx.is_begun = c.ordinal == o::glBegin; }
                 if c.ordinal == o::glDrawBuffer && !matches!(word(0), 0 | 0x0402 | 0x0405) { cx.shows_front = true; }
                 if let Some(ty) = gl::server::answers_in(c.ordinal) && let Some(v) = cx.own_value(word(0)) {
                     program.write(a[1], &as_type(v, ty));
