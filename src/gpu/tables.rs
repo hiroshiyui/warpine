@@ -92,6 +92,26 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 78, name: "vkCmdCopyBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::BufferCopy>()), Many::Argument(3))] },
     Call { ordinal: 79, name: "vkCmdFillBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
     Call { ordinal: 80, name: "vkCmdUpdateBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::In(Elem::Bytes(1), Many::Argument(3))] },
+    Call { ordinal: 81, name: "vkCreateImage", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&IMAGE_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::IMAGE), Many::One)] },
+    Call { ordinal: 82, name: "vkDestroyImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::IMAGE), Param::Nothing] },
+    Call { ordinal: 83, name: "vkGetImageMemoryRequirements", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::IMAGE), Param::Out(Elem::Bytes(size_of::<vk::MemoryRequirements>()), Many::One)] },
+    Call { ordinal: 84, name: "vkBindImageMemory", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::IMAGE), Param::Handle(Kind::DEVICE_MEMORY), Param::Value] },
+    Call { ordinal: 85, name: "vkGetImageMemoryRequirements2", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&IMAGE_MEMORY_REQUIREMENTS_INFO2), Many::One), Param::Fill(&MEMORY_REQUIREMENTS2, Many::One)] },
+    Call { ordinal: 86, name: "vkBindImageMemory2", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::In(Elem::Struct(&BIND_IMAGE_MEMORY_INFO), Many::Argument(1))] },
+    Call { ordinal: 87, name: "vkGetDeviceImageMemoryRequirements", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_IMAGE_MEMORY_REQUIREMENTS), Many::One), Param::Fill(&MEMORY_REQUIREMENTS2, Many::One)] },
+    Call { ordinal: 88, name: "vkGetImageSubresourceLayout", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::IMAGE), Param::In(Elem::Bytes(size_of::<vk::ImageSubresource>()), Many::One), Param::Out(Elem::Bytes(size_of::<vk::SubresourceLayout>()), Many::One)] },
+    Call { ordinal: 89, name: "vkCreateImageView", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&IMAGE_VIEW_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::IMAGE_VIEW), Many::One)] },
+    Call { ordinal: 90, name: "vkDestroyImageView", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::IMAGE_VIEW), Param::Nothing] },
+    Call { ordinal: 91, name: "vkCreateSampler", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SAMPLER_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::SAMPLER), Many::One)] },
+    Call { ordinal: 92, name: "vkDestroySampler", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::SAMPLER), Param::Nothing] },
+    Call { ordinal: 93, name: "vkCreateSamplerYcbcrConversion", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SAMPLER_YCBCR_CONVERSION_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::SAMPLER_YCBCR_CONVERSION), Many::One)] },
+    Call { ordinal: 94, name: "vkDestroySamplerYcbcrConversion", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::SAMPLER_YCBCR_CONVERSION), Param::Nothing] },
+    Call { ordinal: 95, name: "vkCmdCopyImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::IMAGE), Param::Layout, Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageCopy>()), Many::Argument(5))] },
+    Call { ordinal: 96, name: "vkCmdBlitImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::IMAGE), Param::Layout, Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageBlit>()), Many::Argument(5)), Param::Value] },
+    Call { ordinal: 97, name: "vkCmdCopyBufferToImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Value, Param::In(Elem::Bytes(size_of::<vk::BufferImageCopy>()), Many::Argument(4))] },
+    Call { ordinal: 98, name: "vkCmdCopyImageToBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::BufferImageCopy>()), Many::Argument(4))] },
+    Call { ordinal: 99, name: "vkCmdClearDepthStencilImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::In(Elem::Bytes(size_of::<vk::ClearDepthStencilValue>()), Many::One), Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageSubresourceRange>()), Many::Argument(4))] },
+    Call { ordinal: 100, name: "vkCmdResolveImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::IMAGE), Param::Layout, Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageResolve>()), Many::Argument(5))] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -105,8 +125,11 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::DEVICE_MEMORY => Kind::DEVICE,
         Kind::FENCE => Kind::DEVICE,
         Kind::IMAGE => Kind::DEVICE,
+        Kind::IMAGE_VIEW => Kind::DEVICE,
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
         Kind::QUEUE => Kind::DEVICE,
+        Kind::SAMPLER => Kind::DEVICE,
+        Kind::SAMPLER_YCBCR_CONVERSION => Kind::DEVICE,
         Kind::SEMAPHORE => Kind::DEVICE,
         Kind::SURFACE_KHR => Kind::INSTANCE,
         Kind::SWAPCHAIN_KHR => Kind::DEVICE,
@@ -140,6 +163,33 @@ static BIND_BUFFER_MEMORY_INFO: Struct = Struct {
     chain: &[
         &BIND_BUFFER_MEMORY_DEVICE_GROUP_INFO,
     ],
+};
+
+static BIND_IMAGE_MEMORY_DEVICE_GROUP_INFO: Struct = Struct {
+    name: "VkBindImageMemoryDeviceGroupInfo", size: size_of::<vk::BindImageMemoryDeviceGroupInfo>(), s_type: Some(vk::StructureType::BIND_IMAGE_MEMORY_DEVICE_GROUP_INFO),
+    members: &[
+        (offset_of!(vk::BindImageMemoryDeviceGroupInfo, p_device_indices), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::BindImageMemoryDeviceGroupInfo, device_index_count)))),
+        (offset_of!(vk::BindImageMemoryDeviceGroupInfo, p_split_instance_bind_regions), Member::Pointer(Elem::Bytes(size_of::<vk::Rect2D>()), Count::U32(offset_of!(vk::BindImageMemoryDeviceGroupInfo, split_instance_bind_region_count)))),
+    ],
+    chain: &[],
+};
+
+static BIND_IMAGE_MEMORY_INFO: Struct = Struct {
+    name: "VkBindImageMemoryInfo", size: size_of::<vk::BindImageMemoryInfo>(), s_type: Some(vk::StructureType::BIND_IMAGE_MEMORY_INFO),
+    members: &[
+        (offset_of!(vk::BindImageMemoryInfo, image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::BindImageMemoryInfo, memory), Member::Handle(Kind::DEVICE_MEMORY)),
+    ],
+    chain: &[
+        &BIND_IMAGE_MEMORY_DEVICE_GROUP_INFO,
+        &BIND_IMAGE_PLANE_MEMORY_INFO,
+    ],
+};
+
+static BIND_IMAGE_PLANE_MEMORY_INFO: Struct = Struct {
+    name: "VkBindImagePlaneMemoryInfo", size: size_of::<vk::BindImagePlaneMemoryInfo>(), s_type: Some(vk::StructureType::BIND_IMAGE_PLANE_MEMORY_INFO),
+    members: &[],
+    chain: &[],
 };
 
 static BUFFER_CREATE_INFO: Struct = Struct {
@@ -308,6 +358,14 @@ static DEVICE_GROUP_SUBMIT_INFO: Struct = Struct {
     chain: &[],
 };
 
+static DEVICE_IMAGE_MEMORY_REQUIREMENTS: Struct = Struct {
+    name: "VkDeviceImageMemoryRequirements", size: size_of::<vk::DeviceImageMemoryRequirements>(), s_type: Some(vk::StructureType::DEVICE_IMAGE_MEMORY_REQUIREMENTS),
+    members: &[
+        (offset_of!(vk::DeviceImageMemoryRequirements, p_create_info), Member::Pointer(Elem::Struct(&IMAGE_CREATE_INFO), Count::One)),
+    ],
+    chain: &[],
+};
+
 static DEVICE_PRIVATE_DATA_CREATE_INFO: Struct = Struct {
     name: "VkDevicePrivateDataCreateInfo", size: size_of::<vk::DevicePrivateDataCreateInfo>(), s_type: Some(vk::StructureType::DEVICE_PRIVATE_DATA_CREATE_INFO),
     members: &[],
@@ -370,6 +428,12 @@ static EXTERNAL_MEMORY_BUFFER_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static EXTERNAL_MEMORY_IMAGE_CREATE_INFO: Struct = Struct {
+    name: "VkExternalMemoryImageCreateInfo", size: size_of::<vk::ExternalMemoryImageCreateInfo>(), s_type: Some(vk::StructureType::EXTERNAL_MEMORY_IMAGE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static EXTERNAL_SEMAPHORE_PROPERTIES: Struct = Struct {
     name: "VkExternalSemaphoreProperties", size: size_of::<vk::ExternalSemaphoreProperties>(), s_type: Some(vk::StructureType::EXTERNAL_SEMAPHORE_PROPERTIES),
     members: &[],
@@ -396,6 +460,19 @@ static FORMAT_PROPERTIES3: Struct = Struct {
     name: "VkFormatProperties3", size: size_of::<vk::FormatProperties3>(), s_type: Some(vk::StructureType::FORMAT_PROPERTIES_3),
     members: &[],
     chain: &[],
+};
+
+static IMAGE_CREATE_INFO: Struct = Struct {
+    name: "VkImageCreateInfo", size: size_of::<vk::ImageCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::ImageCreateInfo, p_queue_family_indices), Member::Pointer(Elem::Bytes(4), Count::Shared(offset_of!(vk::ImageCreateInfo, queue_family_index_count), offset_of!(vk::ImageCreateInfo, sharing_mode)))),
+        (offset_of!(vk::ImageCreateInfo, initial_layout), Member::Layout),
+    ],
+    chain: &[
+        &EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+        &IMAGE_FORMAT_LIST_CREATE_INFO,
+        &IMAGE_STENCIL_USAGE_CREATE_INFO,
+    ],
 };
 
 static IMAGE_FORMAT_LIST_CREATE_INFO: Struct = Struct {
@@ -425,8 +502,41 @@ static IMAGE_MEMORY_BARRIER: Struct = Struct {
     chain: &[],
 };
 
+static IMAGE_MEMORY_REQUIREMENTS_INFO2: Struct = Struct {
+    name: "VkImageMemoryRequirementsInfo2", size: size_of::<vk::ImageMemoryRequirementsInfo2>(), s_type: Some(vk::StructureType::IMAGE_MEMORY_REQUIREMENTS_INFO_2),
+    members: &[
+        (offset_of!(vk::ImageMemoryRequirementsInfo2, image), Member::Handle(Kind::IMAGE)),
+    ],
+    chain: &[
+        &IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO,
+    ],
+};
+
+static IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO: Struct = Struct {
+    name: "VkImagePlaneMemoryRequirementsInfo", size: size_of::<vk::ImagePlaneMemoryRequirementsInfo>(), s_type: Some(vk::StructureType::IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static IMAGE_STENCIL_USAGE_CREATE_INFO: Struct = Struct {
     name: "VkImageStencilUsageCreateInfo", size: size_of::<vk::ImageStencilUsageCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_STENCIL_USAGE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static IMAGE_VIEW_CREATE_INFO: Struct = Struct {
+    name: "VkImageViewCreateInfo", size: size_of::<vk::ImageViewCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_VIEW_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::ImageViewCreateInfo, image), Member::Handle(Kind::IMAGE)),
+    ],
+    chain: &[
+        &IMAGE_VIEW_USAGE_CREATE_INFO,
+        &SAMPLER_YCBCR_CONVERSION_INFO,
+    ],
+};
+
+static IMAGE_VIEW_USAGE_CREATE_INFO: Struct = Struct {
+    name: "VkImageViewUsageCreateInfo", size: size_of::<vk::ImageViewUsageCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_VIEW_USAGE_CREATE_INFO),
     members: &[],
     chain: &[],
 };
@@ -969,9 +1079,38 @@ static QUEUE_FAMILY_PROPERTIES2: Struct = Struct {
     chain: &[],
 };
 
+static SAMPLER_CREATE_INFO: Struct = Struct {
+    name: "VkSamplerCreateInfo", size: size_of::<vk::SamplerCreateInfo>(), s_type: Some(vk::StructureType::SAMPLER_CREATE_INFO),
+    members: &[],
+    chain: &[
+        &SAMPLER_YCBCR_CONVERSION_INFO,
+        &SAMPLER_REDUCTION_MODE_CREATE_INFO,
+    ],
+};
+
+static SAMPLER_REDUCTION_MODE_CREATE_INFO: Struct = Struct {
+    name: "VkSamplerReductionModeCreateInfo", size: size_of::<vk::SamplerReductionModeCreateInfo>(), s_type: Some(vk::StructureType::SAMPLER_REDUCTION_MODE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static SAMPLER_YCBCR_CONVERSION_CREATE_INFO: Struct = Struct {
+    name: "VkSamplerYcbcrConversionCreateInfo", size: size_of::<vk::SamplerYcbcrConversionCreateInfo>(), s_type: Some(vk::StructureType::SAMPLER_YCBCR_CONVERSION_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES: Struct = Struct {
     name: "VkSamplerYcbcrConversionImageFormatProperties", size: size_of::<vk::SamplerYcbcrConversionImageFormatProperties>(), s_type: Some(vk::StructureType::SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES),
     members: &[],
+    chain: &[],
+};
+
+static SAMPLER_YCBCR_CONVERSION_INFO: Struct = Struct {
+    name: "VkSamplerYcbcrConversionInfo", size: size_of::<vk::SamplerYcbcrConversionInfo>(), s_type: Some(vk::StructureType::SAMPLER_YCBCR_CONVERSION_INFO),
+    members: &[
+        (offset_of!(vk::SamplerYcbcrConversionInfo, conversion), Member::Handle(Kind::SAMPLER_YCBCR_CONVERSION)),
+    ],
     chain: &[],
 };
 
