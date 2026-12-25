@@ -18,7 +18,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **Source-level compatible** where no public source gives a DLL's ordinals ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe.
 
-![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders fade and zoom in as they open, the Text Editor is started and typed into, the Warpine menu fades in](doc/screenshots/wps_task_bar_launchpad.webp)
+![Animation: the Workplace Shell desktop with its Task Bar and LaunchPad; folders fade and zoom in as they open, an English sentence and one in Chinese, by the Bopomofo input method, are typed into the Text Editor, the Warpine menu fades in](doc/screenshots/wps_task_bar_launchpad.webp)
 
 *The Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`), with its window effects (ADR-0216), animated.*
 

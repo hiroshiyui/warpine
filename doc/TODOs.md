@@ -47,6 +47,7 @@ Every item below serves these goals, in this order:
   - [ ] Keys and trust: the primary key recorded for each ID, trust for a key and an ID together, certificates kept and extended, the move from `WAP.SIG`, the commands, the question on a terminal. No old key is recorded for an ID whose package has an OpenPGP signer (anybody can add a `WAP.SIG`); an old key alone draws the never-expires warning; a certificate at its size limit keeps its revocations.
   - [ ] The desktop: the question in a box no package can reach or imitate, the warnings, the Shell's Package page.
 - [ ] **Updating packages** (ADR first; 2026-12-21): how a newer version of a package replaces an installed one, its data kept.
+- [ ] **A flash of an empty Text Editor** (seen 2026-12-25 in recordings): a frame composed while a built-in control paints shows it erased, its text not yet drawn, as the control draws straight into the frame's surface (`pm_controls.rs`'s `Painter`). A script's `dump` asks for such a frame at any time; on the screen it takes another change in the same moment. To do: a control's paint shown as one.
 - [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back. A test that kills the GPU process joins ADR-0217 once that is built.
 
 ## SOM / Workplace Shell
