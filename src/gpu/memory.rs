@@ -82,18 +82,20 @@ impl DeviceMemory {
         Some(())
     }
 
-    /// What a device may have written in `range`, in no more than `room`
-    /// bytes: each part's offset (8 bytes) and length (4) before it
-    /// ([`parts`]). And where the next call goes on, the range's end when
-    /// that was all.
-    pub fn read(&self, range: Range<u64>, room: usize) -> Option<(u64, Vec<u8>)> {
+    /// What a device may have written in `range`. First where the next call
+    /// goes on, the range's end when this is all (8 bytes); then, in no
+    /// more than `room` bytes, each part's offset (8), length (4) and bytes
+    /// ([`parts`]).
+    pub fn read(&self, range: Range<u64>, room: usize) -> Option<Vec<u8>> {
         let at = self.host?;
-        let mut out = Vec::new();
+        let mut out = vec![0; NEXT];
+        let room = room.saturating_add(NEXT);
+        let mut next = range.end;
         for r in &self.written {
             let (start, end) = (r.start.max(range.start), r.end.min(range.end));
             if start >= end { continue; }
             let left = room.saturating_sub(out.len() + PART);
-            if left == 0 { return Some((start, out)); }
+            if left == 0 { next = start; break; }
             let n = usize::try_from(end - start).unwrap_or(usize::MAX).min(left);
             out.extend_from_slice(&start.to_le_bytes());
             out.extend_from_slice(&(n as u32).to_le_bytes());
@@ -101,17 +103,23 @@ impl DeviceMemory {
             out.resize(from + n, 0);
             // SAFETY: as in `write`: `written` lies inside the mapping.
             unsafe { at.add(start as usize).copy_to_nonoverlapping(NonNull::from(&mut out[from..]).cast(), n); }
-            if start + (n as u64) < end { return Some((start + n as u64, out)); }
+            if start + (n as u64) < end { next = start + n as u64; break; }
         }
-        Some((range.end, out))
+        out[..NEXT].copy_from_slice(&next.to_le_bytes());
+        Some(out)
     }
 }
 
+/// The bytes that say where [`DeviceMemory::read`] goes on.
+const NEXT: usize = 8;
 /// The bytes before a part of [`DeviceMemory::read`]'s.
 const PART: usize = 12;
 
-/// The parts of what [`DeviceMemory::read`] gave, by their offsets.
-pub fn parts(mut data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+/// Where [`DeviceMemory::read`] goes on, and the parts it gave by their
+/// offsets.
+#[allow(clippy::type_complexity)]
+pub fn parts(data: &[u8]) -> Option<(u64, Vec<(u64, &[u8])>)> {
+    let (next, mut data) = data.split_first_chunk::<NEXT>()?;
     let mut found = Vec::new();
     while !data.is_empty() {
         let (at, rest) = data.split_first_chunk::<8>()?;
@@ -120,7 +128,7 @@ pub fn parts(mut data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
         found.push((u64::from_le_bytes(*at), bytes));
         data = rest;
     }
-    Some(found)
+    Some((u64::from_le_bytes(*next), found))
 }
 
 #[cfg(test)]
@@ -163,13 +171,13 @@ mod tests {
     fn what_a_device_wrote_is_read_a_part_at_a_time() {
         let mut bytes: Vec<u8> = (0..100).collect();
         let mut m = of(&mut bytes);
-        assert_eq!(m.read(0..100, 50), Some((100, vec![])), "nothing");
+        assert_eq!(m.read(0..100, 50), Some(100u64.to_le_bytes().to_vec()), "nothing");
         m.is_written(10..20);
         m.is_written(50..53);
-        let read = |range, room| m.read(range, room).map(|(next, data)| {
-            assert!(data.len() <= room);
-            assert_eq!(parts(&data[..data.len().saturating_sub(1)]).is_none(), !data.is_empty());
-            (next, parts(&data).unwrap().into_iter().map(|(at, b)| (at, b.len(), b[0])).collect::<Vec<_>>())
+        let read = |range, room| m.read(range, room).map(|data| {
+            assert!(data.len() <= NEXT + room && parts(&data[..data.len() - 1]).is_none());
+            let (next, parts) = parts(&data).unwrap();
+            (next, parts.into_iter().map(|(at, b)| (at, b.len(), b[0])).collect::<Vec<_>>())
         }).unwrap();
         assert_eq!(read(0..100, 50), (100, vec![(10, 10, 10), (50, 3, 50)]));
         assert_eq!(read(0..100, 20), (18, vec![(10, 8, 10)]));

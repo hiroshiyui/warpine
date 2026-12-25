@@ -8,23 +8,28 @@
 //! follow (2), and of each run its place in the page and its length (2 and
 //! 2) and its bytes.
 
+use std::ops::Range;
+
 /// The bytes compared at a time.
 pub const PAGE: usize = 4096;
 /// The most bytes [`add`] adds for one page: every other byte changed.
 pub const MOST: usize = 10 + PAGE / 2 * 5;
 
 /// The runs in which `new` differs from `old`, as long.
-fn runs(old: &[u8], new: &[u8]) -> Vec<std::ops::Range<usize>> {
-    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-    for (word, (o, n)) in old.chunks(8).zip(new.chunks(8)).enumerate() {
-        if o == n { continue; }
-        for i in (0..n.len()).filter(|&i| o[i] != n[i]) {
-            let at = word * 8 + i;
-            match runs.last_mut() {
-                Some(r) if r.end == at => r.end += 1,
-                _ => runs.push(at..at + 1),
-            }
+pub fn runs(old: &[u8], new: &[u8]) -> Vec<Range<usize>> {
+    fn add(runs: &mut Vec<Range<usize>>, more: Range<usize>) {
+        match runs.last_mut() {
+            Some(r) if r.end == more.start => r.end = more.end,
+            _ => runs.push(more),
         }
+    }
+    let mut runs = Vec::new();
+    for (i, (o, n)) in old.chunks(8).zip(new.chunks(8)).enumerate() {
+        if o == n { continue; }
+        let at = i * 8;
+        // Mostly a word changes whole.
+        if o.iter().zip(n).all(|(a, b)| a != b) { add(&mut runs, at..at + n.len()); continue; }
+        for b in (0..n.len()).filter(|&b| o[b] != n[b]) { add(&mut runs, at + b..at + b + 1); }
     }
     runs
 }

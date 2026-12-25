@@ -44,8 +44,6 @@ const WINDOW: usize = 256 * PAGE;
 const WRITE_HEAD: usize = 17;
 /// The most bytes of changes one call sends.
 const FULL: usize = MAX_CALL / 4;
-/// The room for what one call brings back.
-const ROOM: u32 = 512 * 1024;
 /// The most ranges one flush names.
 const MAX_RANGES: u32 = 65_536;
 
@@ -99,8 +97,8 @@ impl Mapped {
     }
 
     /// Take `bytes` at `offset` as they are there: the runs that changed.
-    fn hear(&mut self, offset: u64, bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
-        let mut changed: Vec<(u64, Vec<u8>)> = Vec::new();
+    fn hear<'a>(&mut self, offset: u64, bytes: &'a [u8]) -> Vec<(u64, &'a [u8])> {
+        let mut changed = Vec::new();
         let mut done = 0;
         while done < bytes.len() {
             let at = offset + done as u64;
@@ -109,14 +107,10 @@ impl Mapped {
             done += new.len();
             let known = self.known.get(&page);
             if known.map_or_else(|| new.iter().all(|&b| b == 0), |k| k[within..within + new.len()] == *new) { continue; }
-            let known = self.known.entry(page).or_insert_with(|| Box::new([0; PAGE]));
-            for (i, &b) in new.iter().enumerate().filter(|&(i, &b)| known[within + i] != b).collect::<Vec<_>>() {
-                known[within + i] = b;
-                let to = at + i as u64;
-                match changed.last_mut() {
-                    Some((from, run)) if *from + run.len() as u64 == to => run.push(b),
-                    _ => changed.push((to, vec![b])),
-                }
+            let known = &mut self.known.entry(page).or_insert_with(|| Box::new([0; PAGE]))[within..within + new.len()];
+            for run in changes::runs(known, new) {
+                known[run.clone()].copy_from_slice(&new[run.clone()]);
+                changed.push((at + run.start as u64, &new[run]));
             }
         }
         changed
@@ -260,7 +254,7 @@ impl Loader {
         let Some((at, from, range)) = m.shadow.as_ref().map(|s| (s.at, s.from, s.range.clone())) else { return };
         let end = if size == vk::WHOLE_SIZE { range.end } else { offset.saturating_add(size).min(range.end) };
         let mut window = offset.max(from) / PAGE_BYTES * PAGE_BYTES;
-        let mut data = Vec::new();
+        let mut data = head(handle);
         while window < end {
             let n = ((end - window).div_ceil(PAGE_BYTES) * PAGE_BYTES).min(WINDOW as u64) as usize;
             for (off, bytes) in self.vulkan_touched(at + (window - from), n) {
@@ -270,12 +264,12 @@ impl Loader {
                     // What is past the memory's end is nobody's.
                     if let Some(rest) = page.get_mut(usize::try_from(m.size - page_at).unwrap_or(PAGE)..) { rest.fill(0); }
                     m.learn(page_at / PAGE_BYTES, &page, &mut data);
-                    if data.len() + changes::MOST > FULL { send(&link, handle, &mut data); }
+                    if data.len() + changes::MOST > FULL { send(&link, &mut data); }
                 }
             }
             window += n as u64;
         }
-        send(&link, handle, &mut data);
+        send(&link, &mut data);
     }
 
     /// `n` bytes of the program's at `at`, whole pages, without those that
@@ -299,21 +293,16 @@ impl Loader {
         let end = if size == vk::WHOLE_SIZE { range.end } else { offset.saturating_add(size).min(range.end) };
         let (start, mut next) = (offset.max(range.start), offset.max(range.start));
         let mut nothing = true;
-        // Where the next part begins, how many bytes came, and they.
-        let answer = Buffer::new(16 + ROOM as usize);
+        let Some(link) = self.vulkan_link_of(&vulkan::READ_MEMORY, handle) else { return };
         while next < end {
-            answer.write(Buffer::BASE + 8, &ROOM.to_le_bytes());
-            let args = [handle, next, end, Buffer::BASE, Buffer::BASE + 8, Buffer::BASE + 16];
-            if (self.vulkan_pass(&vulkan::READ_MEMORY, &args, &answer) as i64) < 0 { return; }
-            let head = answer.read(Buffer::BASE, 16).unwrap_or_default();
-            let (goes_on, n) = (u64_at(&head, 0), u64_at(&head, 8) as u32 as usize);
-            let data = answer.read(Buffer::BASE + 16, n).unwrap_or_default();
-            let Some(parts) = parts(&data) else { return };
+            let asked: Vec<u8> = [handle, next, end].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let Some(reply) = link.call_for_reply(vulkan::READ_MEMORY.ordinal, &asked) else { return };
+            let Some((goes_on, parts)) = parts(&reply.outputs) else { return };
             for (offset, bytes) in parts {
                 nothing = false;
                 if offset < start || offset.checked_add(bytes.len() as u64).is_none_or(|e| e > end) { return; }
                 for (to, run) in m.hear(offset, bytes) {
-                    if self.write_bytes_at(GuestPtr::wide(at + (to - base)), &run).is_none() { log::debug!("[gpu] mapped memory the program took back"); }
+                    if self.write_bytes_at(GuestPtr::wide(at + (to - base)), run).is_none() { log::debug!("[gpu] mapped memory the program took back"); }
                 }
             }
             if goes_on <= next { return; }
@@ -333,21 +322,28 @@ fn mapped_ranges(n: u32, at: u64, memory: &dyn ProgramMemory) -> Option<Vec<(u64
     Some(bytes.chunks(size_of::<R>()).map(|r| (u64_at(r, offset_of!(R, memory)), u64_at(r, offset_of!(R, offset)), u64_at(r, offset_of!(R, size)))).collect())
 }
 
-/// Send `data`, changes, before the next call.
-fn send(link: &GpuLink, handle: u64, data: &mut Vec<u8>) {
-    if data.is_empty() { return; }
-    link.queue(vulkan::WRITE_MEMORY.ordinal, &written(handle, data));
-    data.clear();
+/// The arguments of [`vulkan::WRITE_MEMORY`] before the changes, as
+/// `layout::gather` has them; [`send`] fills in how long those are.
+fn head(handle: u64) -> Vec<u8> {
+    let mut data = handle.to_le_bytes().to_vec();
+    data.resize(WRITE_HEAD, 0);
+    data[WRITE_HEAD - 1] = 1;
+    data
 }
 
-/// The arguments of [`vulkan::WRITE_MEMORY`], as `layout::gather` has them.
-fn written(handle: u64, data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(WRITE_HEAD + data.len());
-    out.extend_from_slice(&handle.to_le_bytes());
-    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-    out.push(1);
-    out.extend_from_slice(data);
-    out
+/// Send `data`, a [`head`] and changes, before the next call; they are
+/// gone from it then.
+fn send(link: &GpuLink, data: &mut Vec<u8>) {
+    if !measured(data) { return; }
+    link.queue(vulkan::WRITE_MEMORY.ordinal, data);
+    data.truncate(WRITE_HEAD);
+}
+
+/// Fill in the length; false for no changes.
+fn measured(data: &mut [u8]) -> bool {
+    let n = data.len() - WRITE_HEAD;
+    data[8..16].copy_from_slice(&(n as u64).to_le_bytes());
+    n > 0
 }
 
 #[cfg(test)]
@@ -379,7 +375,7 @@ mod tests {
         there[3] = 7;
         there[4] = 7;
         there[PAGE - 8] = 9;
-        assert_eq!(m.hear(PAGE_BYTES + 8, &there), [(PAGE_BYTES + 11, vec![7, 7]), (2 * PAGE_BYTES, vec![9])]);
+        assert_eq!(m.hear(PAGE_BYTES + 8, &there), [(PAGE_BYTES + 11, &[7, 7][..]), (2 * PAGE_BYTES, &[9])]);
         assert!(m.hear(PAGE_BYTES + 8, &there).is_empty());
         page[11] = 7;
         page[12] = 7;
@@ -396,8 +392,11 @@ mod tests {
         let program = Buffer::new(64);
         program.write(Buffer::BASE, b"changes");
         let (data, _) = crate::gpu::layout::gather(&vulkan::WRITE_MEMORY, &[5, 7, Buffer::BASE], &program).unwrap();
-        assert_eq!(written(5, b"changes"), data);
-        assert_eq!(written(5, b"").len(), WRITE_HEAD);
+        let mut ours = head(5);
+        assert!(!measured(&mut ours));
+        ours.extend_from_slice(b"changes");
+        assert!(measured(&mut ours));
+        assert_eq!(ours, data);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use super::dispatch::{self, Functions};
 use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
 use super::memory::DeviceMemory;
 use super::offered;
-use super::proto::Handle;
+use super::proto::{Handle, MAX_OUTPUTS};
 use super::swapchain::{presents, Swapchain};
 use super::tables;
 
@@ -61,13 +61,14 @@ pub static WRITE_MEMORY: Call = Call {
     ordinal: 2002, name: "write", ret: Ret::Nothing,
     params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::In(Elem::Bytes(1), Many::Argument(1))],
 };
-/// What a device may have written from an offset to another: where that
-/// goes on, how many bytes came, and they.
+/// What a device may have written from an offset to another. Its outputs
+/// are no tables': where that goes on, 8 bytes, and [`DeviceMemory::read`]'s.
 pub static READ_MEMORY: Call = Call {
     ordinal: 2003, name: "read", ret: Ret::Result,
-    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value, Param::Out(Elem::Bytes(8), Many::One), Param::Count,
-              Param::Out(Elem::Bytes(1), Many::Counted(4))],
+    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value],
 };
+/// The most bytes [`READ_MEMORY`] brings.
+const MAX_READ: usize = MAX_OUTPUTS - 8;
 /// The most bytes of pictures a program's swapchains have together: three
 /// of the largest and as much again.
 const MAX_SWAPCHAIN_BYTES: u64 = 4 << 30;
@@ -218,6 +219,10 @@ impl Client {
     pub fn run(&mut self, ordinal: u32, arguments: &[u8]) -> Option<Done> {
         let call = call(ordinal)?;
         let mut r = layout::rebuild(call, arguments, &|kind, handle| self.resolve(kind, handle))?;
+        if ordinal == READ_MEMORY.ordinal {
+            let outputs = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], MAX_READ)?;
+            return Some(Done { value: 0, outputs });
+        }
         // The objects of one call are all of one device.
         let of = r.named.first().map_or(0, |n| n.1);
         let device = self.owner(of, Kind::DEVICE);
@@ -453,14 +458,6 @@ impl Client {
                 let n = r.args[1] as u32 as usize;
                 let changes = bytemuck::cast_slice::<u64, u8>(r.input(2)).get(..n)?;
                 self.memories.get(&r.named.first()?.1)?.write(changes)?;
-                Ok(0)
-            }
-            "read" => {
-                let room = u32::from_le_bytes(*r.output(1)?.first_chunk()?) as usize;
-                let (next, data) = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], room)?;
-                r.output(0)?.get_mut(..8)?.copy_from_slice(&next.to_le_bytes());
-                r.output(1)?.get_mut(..4)?.copy_from_slice(&(data.len() as u32).to_le_bytes());
-                r.output(2)?.get_mut(..data.len())?.copy_from_slice(&data);
                 Ok(0)
             }
             "present" => {

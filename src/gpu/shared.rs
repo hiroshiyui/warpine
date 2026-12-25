@@ -23,6 +23,7 @@ impl Shared {
     /// Put `bytes` at its beginning; false when they do not fit.
     pub fn put(&self, bytes: &[u8]) -> bool {
         bytes.len() <= MAX_BATCH && bytes.chunks(ROW).enumerate().all(|(row, part)| {
+            if let Ok(words) = bytemuck::try_cast_slice(part) { return self.0.write_row(0, row as i64, words); }
             let mut words = vec![0u32; part.len().div_ceil(4)];
             bytemuck::cast_slice_mut::<u32, u8>(&mut words)[..part.len()].copy_from_slice(part);
             self.0.write_row(0, row as i64, &words)
@@ -32,15 +33,14 @@ impl Shared {
     /// A copy of its first `n` bytes.
     pub fn take(&self, n: usize) -> Option<Vec<u8>> {
         if n > MAX_BATCH { return None; }
-        let mut bytes = Vec::with_capacity(n);
-        let mut words = vec![0u32; n.div_ceil(4).min(ROW / 4)];
-        for row in 0..n.div_ceil(ROW) {
-            let part = (n - bytes.len()).min(ROW);
-            let words = &mut words[..part.div_ceil(4)];
-            if !self.0.read_row(0, row as i64, words) { return None; }
-            bytes.extend_from_slice(&bytemuck::cast_slice::<u32, u8>(words)[..part]);
-        }
-        Some(bytes)
+        let mut bytes = vec![0; n];
+        bytes.chunks_mut(ROW).enumerate().all(|(row, part)| {
+            if let Ok(words) = bytemuck::try_cast_slice_mut(part) { return self.0.read_row(0, row as i64, words); }
+            let mut words = vec![0u32; part.len().div_ceil(4)];
+            let read = self.0.read_row(0, row as i64, &mut words);
+            part.copy_from_slice(&bytemuck::cast_slice::<u32, u8>(&words)[..part.len()]);
+            read
+        }).then_some(bytes)
     }
 }
 
