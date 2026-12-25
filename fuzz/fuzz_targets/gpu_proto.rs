@@ -11,18 +11,23 @@ use libfuzzer_sys::fuzz_target;
 #[allow(dead_code)]
 #[path = "../../src/gpu"]
 mod gpu {
+    pub mod changes;
     pub mod layout;
+    pub mod memory;
     pub mod proto;
     #[allow(deprecated)]
     pub mod tables;
 }
 
-use gpu::{layout, proto, tables};
+use gpu::{changes, layout, memory, proto, tables};
 
 fuzz_target!(|data: &[u8]| {
     if let Some(m) = proto::Hello::decode(data) { assert_eq!(m.encode(), data); }
     if let Some(m) = proto::Answer::decode(data) { assert_eq!(m.encode(), data); }
     let _ = proto::run_length(data);
+    // What changed in mapped memory, and what comes back of it.
+    if let Some(runs) = changes::read(data) { assert!(runs.iter().map(|r| r.1.len()).sum::<usize>() <= data.len()); }
+    if let Some(parts) = memory::parts(data) { assert_eq!(parts.iter().map(|p| p.1.len() + 12).sum::<usize>(), data.len()); }
     let Some(calls) = proto::calls(data) else { return };
     for (ordinal, arguments) in calls {
         let Some(call) = tables::CALLS.iter().find(|c| c.ordinal == ordinal) else { continue };

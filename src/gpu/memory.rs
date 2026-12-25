@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The driver's memory a program maps (ADR-0217). The program has memory of
+//! its own for it; what it writes there comes here at the calls that make it
+//! visible to the device, and what the device may have written goes back
+//! after those that wait for it.
+//!
+//! What a host can see of it is mapped here from its allocation to its end,
+//! and zeroed first: both sides begin by knowing the same, and no program
+//! finds what another left.
+
+use std::ops::Range;
+use std::ptr::NonNull;
+
+use ash::vk;
+
+use super::changes;
+
+/// An allocation of a program's.
+pub struct DeviceMemory {
+    pub size: u64,
+    /// Where it is mapped, all of it; `None`: it cannot be.
+    host: Option<NonNull<u8>>,
+    pub coherent: bool,
+    /// What a device may write: where buffers and images a device's work
+    /// may write to are bound, or were. Apart, and in order.
+    written: Vec<Range<u64>>,
+}
+
+impl DeviceMemory {
+    /// `memory`, `size` bytes of a type with `flags` (as it was offered),
+    /// just allocated.
+    ///
+    /// # Safety
+    ///
+    /// `memory` is that, of `device`. What is made here is dropped when the
+    /// memory is freed, before anything else of it is called.
+    pub unsafe fn new(device: &ash::Device, memory: vk::DeviceMemory, size: u64, flags: vk::MemoryPropertyFlags) -> DeviceMemory {
+        let coherent = flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
+        let visible = flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
+        // SAFETY: the caller's word: new memory, mapped by nobody, of a type
+        // that can be; all of its bytes are ours to write.
+        let host = usize::try_from(size).ok().filter(|_| visible).and_then(|bytes| unsafe {
+            let at = NonNull::new(device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).ok()?.cast::<u8>())?;
+            at.write_bytes(0, bytes);
+            if !coherent {
+                let all = vk::MappedMemoryRange::default().memory(memory).size(vk::WHOLE_SIZE);
+                device.flush_mapped_memory_ranges(&[all]).ok()?;
+            }
+            Some(at)
+        });
+        DeviceMemory { size, host, coherent, written: Vec::new() }
+    }
+
+    pub fn can_be_mapped(&self) -> bool { self.host.is_some() }
+
+    /// Something a device may write to is bound to `range`.
+    pub fn is_written(&mut self, range: Range<u64>) {
+        let mut range = range.start.min(self.size)..range.end.min(self.size);
+        if range.is_empty() { return; }
+        self.written.retain(|r| {
+            let apart = r.end < range.start || range.end < r.start;
+            if !apart { range = range.start.min(r.start)..range.end.max(r.end); }
+            apart
+        });
+        let at = self.written.partition_point(|r| r.start < range.start);
+        self.written.insert(at, range);
+    }
+
+    /// Write a program's `changes`; `None` when they are none of this memory's.
+    pub fn write(&self, changes: &[u8]) -> Option<()> {
+        let at = self.host?;
+        let runs = changes::read(changes)?;
+        if runs.iter().any(|(offset, bytes)| offset.checked_add(bytes.len() as u64).is_none_or(|end| end > self.size)) { return None; }
+        for (offset, bytes) in runs {
+            // SAFETY: inside the mapping, as just seen, which is `size`
+            // bytes long and lives as long as `self`; `bytes` is a message.
+            // A device may read or write it meanwhile, as Vulkan allows;
+            // nobody here has a reference into it.
+            unsafe { at.add(offset as usize).copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len()); }
+        }
+        Some(())
+    }
+
+    /// What a device may have written in `range`, in no more than `room`
+    /// bytes: each part's offset (8 bytes) and length (4) before it
+    /// ([`parts`]). And where the next call goes on, the range's end when
+    /// that was all.
+    pub fn read(&self, range: Range<u64>, room: usize) -> Option<(u64, Vec<u8>)> {
+        let at = self.host?;
+        let mut out = Vec::new();
+        for r in &self.written {
+            let (start, end) = (r.start.max(range.start), r.end.min(range.end));
+            if start >= end { continue; }
+            let left = room.saturating_sub(out.len() + PART);
+            if left == 0 { return Some((start, out)); }
+            let n = usize::try_from(end - start).unwrap_or(usize::MAX).min(left);
+            out.extend_from_slice(&start.to_le_bytes());
+            out.extend_from_slice(&(n as u32).to_le_bytes());
+            let from = out.len();
+            out.resize(from + n, 0);
+            // SAFETY: as in `write`: `written` lies inside the mapping.
+            unsafe { at.add(start as usize).copy_to_nonoverlapping(NonNull::from(&mut out[from..]).cast(), n); }
+            if start + (n as u64) < end { return Some((start + n as u64, out)); }
+        }
+        Some((range.end, out))
+    }
+}
+
+/// The bytes before a part of [`DeviceMemory::read`]'s.
+const PART: usize = 12;
+
+/// The parts of what [`DeviceMemory::read`] gave, by their offsets.
+pub fn parts(mut data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+    let mut found = Vec::new();
+    while !data.is_empty() {
+        let (at, rest) = data.split_first_chunk::<8>()?;
+        let (n, rest) = rest.split_first_chunk::<4>()?;
+        let (bytes, rest) = rest.split_at_checked(u32::from_le_bytes(*n) as usize)?;
+        found.push((u64::from_le_bytes(*at), bytes));
+        data = rest;
+    }
+    Some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::changes::PAGE;
+
+    /// Memory that is no driver's.
+    fn of(bytes: &mut [u8]) -> DeviceMemory {
+        DeviceMemory { size: bytes.len() as u64, host: Some(NonNull::from(bytes).cast()), coherent: true, written: Vec::new() }
+    }
+
+    #[test]
+    fn what_a_device_may_write_is_one_list_of_ranges() {
+        let mut bytes = vec![0; 1000];
+        let mut m = of(&mut bytes);
+        for r in [100..200, 400..500, 300..400, 150..160, 990..5000, 2000..3000, 7..7] { m.is_written(r); }
+        assert_eq!(m.written, [100..200, 300..500, 990..1000]);
+        m.is_written(200..300);
+        assert_eq!(m.written, [100..500, 990..1000]);
+    }
+
+    #[test]
+    fn changes_are_written_inside_the_memory_alone() {
+        let mut bytes = vec![0; PAGE + 10];
+        let m = of(&mut bytes);
+        let mut data = Vec::new();
+        let new = std::array::from_fn(|i| u8::from(i < 10) * 5);
+        changes::add(PAGE as u64, &[0; PAGE], &new, &mut data);
+        assert_eq!(m.write(&data), Some(()));
+        assert_eq!(m.write(&data[..data.len() - 1]), None);
+        let past = std::array::from_fn(|i| u8::from(i == 10));
+        data.clear();
+        changes::add(PAGE as u64, &[0; PAGE], &past, &mut data);
+        assert_eq!(m.write(&data), None, "past its end");
+        assert_eq!(bytes[PAGE - 1..], [0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn what_a_device_wrote_is_read_a_part_at_a_time() {
+        let mut bytes: Vec<u8> = (0..100).collect();
+        let mut m = of(&mut bytes);
+        assert_eq!(m.read(0..100, 50), Some((100, vec![])), "nothing");
+        m.is_written(10..20);
+        m.is_written(50..53);
+        let read = |range, room| m.read(range, room).map(|(next, data)| {
+            assert!(data.len() <= room);
+            assert_eq!(parts(&data[..data.len().saturating_sub(1)]).is_none(), !data.is_empty());
+            (next, parts(&data).unwrap().into_iter().map(|(at, b)| (at, b.len(), b[0])).collect::<Vec<_>>())
+        }).unwrap();
+        assert_eq!(read(0..100, 50), (100, vec![(10, 10, 10), (50, 3, 50)]));
+        assert_eq!(read(0..100, 20), (18, vec![(10, 8, 10)]));
+        assert_eq!(read(18..100, 20), (50, vec![(18, 2, 18)]));
+        assert_eq!(read(50..100, 20), (100, vec![(50, 3, 50)]));
+        assert_eq!(read(0..12, 50), (12, vec![(10, 2, 10)]));
+    }
+}

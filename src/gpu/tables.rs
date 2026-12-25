@@ -73,14 +73,36 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 59, name: "vkGetPhysicalDeviceExternalSemaphoreProperties", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::In(Elem::Struct(&PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO), Many::One), Param::Fill(&EXTERNAL_SEMAPHORE_PROPERTIES, Many::One)] },
     Call { ordinal: 60, name: "vkGetPhysicalDeviceToolProperties", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Count, Param::Fill(&PHYSICAL_DEVICE_TOOL_PROPERTIES, Many::Counted(1))] },
     Call { ordinal: 61, name: "vkGetDeviceQueue2", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_QUEUE_INFO2), Many::One), Param::Out(Elem::Handle(Kind::QUEUE), Many::One)] },
+    Call { ordinal: 62, name: "vkAllocateMemory", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&MEMORY_ALLOCATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::DEVICE_MEMORY), Many::One)] },
+    Call { ordinal: 63, name: "vkFreeMemory", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::DEVICE_MEMORY), Param::Nothing] },
+    Call { ordinal: 64, name: "vkMapMemory", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value, Param::Value, Param::Nothing] },
+    Call { ordinal: 65, name: "vkUnmapMemory", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DEVICE_MEMORY)] },
+    Call { ordinal: 66, name: "vkFlushMappedMemoryRanges", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::In(Elem::Struct(&MAPPED_MEMORY_RANGE), Many::Argument(1))] },
+    Call { ordinal: 67, name: "vkInvalidateMappedMemoryRanges", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::In(Elem::Struct(&MAPPED_MEMORY_RANGE), Many::Argument(1))] },
+    Call { ordinal: 68, name: "vkGetDeviceMemoryCommitment", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DEVICE_MEMORY), Param::Out(Elem::Bytes(size_of::<vk::DeviceSize>()), Many::One)] },
+    Call { ordinal: 69, name: "vkCreateBuffer", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::BUFFER), Many::One)] },
+    Call { ordinal: 70, name: "vkDestroyBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::BUFFER), Param::Nothing] },
+    Call { ordinal: 71, name: "vkGetBufferMemoryRequirements", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::BUFFER), Param::Out(Elem::Bytes(size_of::<vk::MemoryRequirements>()), Many::One)] },
+    Call { ordinal: 72, name: "vkBindBufferMemory", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::BUFFER), Param::Handle(Kind::DEVICE_MEMORY), Param::Value] },
+    Call { ordinal: 73, name: "vkGetBufferMemoryRequirements2", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_MEMORY_REQUIREMENTS_INFO2), Many::One), Param::Fill(&MEMORY_REQUIREMENTS2, Many::One)] },
+    Call { ordinal: 74, name: "vkBindBufferMemory2", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::In(Elem::Struct(&BIND_BUFFER_MEMORY_INFO), Many::Argument(1))] },
+    Call { ordinal: 75, name: "vkGetDeviceBufferMemoryRequirements", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_BUFFER_MEMORY_REQUIREMENTS), Many::One), Param::Fill(&MEMORY_REQUIREMENTS2, Many::One)] },
+    Call { ordinal: 76, name: "vkCreateBufferView", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_VIEW_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::BUFFER_VIEW), Many::One)] },
+    Call { ordinal: 77, name: "vkDestroyBufferView", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::BUFFER_VIEW), Param::Nothing] },
+    Call { ordinal: 78, name: "vkCmdCopyBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::BufferCopy>()), Many::Argument(3))] },
+    Call { ordinal: 79, name: "vkCmdFillBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 80, name: "vkCmdUpdateBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::In(Elem::Bytes(1), Many::Argument(3))] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
 pub fn parent(kind: Kind) -> Option<Kind> {
     Some(match kind {
+        Kind::BUFFER => Kind::DEVICE,
+        Kind::BUFFER_VIEW => Kind::DEVICE,
         Kind::COMMAND_BUFFER => Kind::COMMAND_POOL,
         Kind::COMMAND_POOL => Kind::DEVICE,
         Kind::DEVICE => Kind::PHYSICAL_DEVICE,
+        Kind::DEVICE_MEMORY => Kind::DEVICE,
         Kind::FENCE => Kind::DEVICE,
         Kind::IMAGE => Kind::DEVICE,
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
@@ -101,10 +123,62 @@ static APPLICATION_INFO: Struct = Struct {
     chain: &[],
 };
 
+static BIND_BUFFER_MEMORY_DEVICE_GROUP_INFO: Struct = Struct {
+    name: "VkBindBufferMemoryDeviceGroupInfo", size: size_of::<vk::BindBufferMemoryDeviceGroupInfo>(), s_type: Some(vk::StructureType::BIND_BUFFER_MEMORY_DEVICE_GROUP_INFO),
+    members: &[
+        (offset_of!(vk::BindBufferMemoryDeviceGroupInfo, p_device_indices), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::BindBufferMemoryDeviceGroupInfo, device_index_count)))),
+    ],
+    chain: &[],
+};
+
+static BIND_BUFFER_MEMORY_INFO: Struct = Struct {
+    name: "VkBindBufferMemoryInfo", size: size_of::<vk::BindBufferMemoryInfo>(), s_type: Some(vk::StructureType::BIND_BUFFER_MEMORY_INFO),
+    members: &[
+        (offset_of!(vk::BindBufferMemoryInfo, buffer), Member::Handle(Kind::BUFFER)),
+        (offset_of!(vk::BindBufferMemoryInfo, memory), Member::Handle(Kind::DEVICE_MEMORY)),
+    ],
+    chain: &[
+        &BIND_BUFFER_MEMORY_DEVICE_GROUP_INFO,
+    ],
+};
+
+static BUFFER_CREATE_INFO: Struct = Struct {
+    name: "VkBufferCreateInfo", size: size_of::<vk::BufferCreateInfo>(), s_type: Some(vk::StructureType::BUFFER_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::BufferCreateInfo, p_queue_family_indices), Member::Pointer(Elem::Bytes(4), Count::Shared(offset_of!(vk::BufferCreateInfo, queue_family_index_count), offset_of!(vk::BufferCreateInfo, sharing_mode)))),
+    ],
+    chain: &[
+        &EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        &BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO,
+    ],
+};
+
 static BUFFER_MEMORY_BARRIER: Struct = Struct {
     name: "VkBufferMemoryBarrier", size: size_of::<vk::BufferMemoryBarrier>(), s_type: Some(vk::StructureType::BUFFER_MEMORY_BARRIER),
     members: &[
         (offset_of!(vk::BufferMemoryBarrier, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
+};
+
+static BUFFER_MEMORY_REQUIREMENTS_INFO2: Struct = Struct {
+    name: "VkBufferMemoryRequirementsInfo2", size: size_of::<vk::BufferMemoryRequirementsInfo2>(), s_type: Some(vk::StructureType::BUFFER_MEMORY_REQUIREMENTS_INFO_2),
+    members: &[
+        (offset_of!(vk::BufferMemoryRequirementsInfo2, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
+};
+
+static BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO: Struct = Struct {
+    name: "VkBufferOpaqueCaptureAddressCreateInfo", size: size_of::<vk::BufferOpaqueCaptureAddressCreateInfo>(), s_type: Some(vk::StructureType::BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static BUFFER_VIEW_CREATE_INFO: Struct = Struct {
+    name: "VkBufferViewCreateInfo", size: size_of::<vk::BufferViewCreateInfo>(), s_type: Some(vk::StructureType::BUFFER_VIEW_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::BufferViewCreateInfo, buffer), Member::Handle(Kind::BUFFER)),
     ],
     chain: &[],
 };
@@ -149,6 +223,14 @@ static COMMAND_BUFFER_INHERITANCE_RENDERING_INFO: Struct = Struct {
 static COMMAND_POOL_CREATE_INFO: Struct = Struct {
     name: "VkCommandPoolCreateInfo", size: size_of::<vk::CommandPoolCreateInfo>(), s_type: Some(vk::StructureType::COMMAND_POOL_CREATE_INFO),
     members: &[],
+    chain: &[],
+};
+
+static DEVICE_BUFFER_MEMORY_REQUIREMENTS: Struct = Struct {
+    name: "VkDeviceBufferMemoryRequirements", size: size_of::<vk::DeviceBufferMemoryRequirements>(), s_type: Some(vk::StructureType::DEVICE_BUFFER_MEMORY_REQUIREMENTS),
+    members: &[
+        (offset_of!(vk::DeviceBufferMemoryRequirements, p_create_info), Member::Pointer(Elem::Struct(&BUFFER_CREATE_INFO), Count::One)),
+    ],
     chain: &[],
 };
 
@@ -252,6 +334,12 @@ static EXPORT_FENCE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static EXPORT_MEMORY_ALLOCATE_INFO: Struct = Struct {
+    name: "VkExportMemoryAllocateInfo", size: size_of::<vk::ExportMemoryAllocateInfo>(), s_type: Some(vk::StructureType::EXPORT_MEMORY_ALLOCATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static EXPORT_SEMAPHORE_CREATE_INFO: Struct = Struct {
     name: "VkExportSemaphoreCreateInfo", size: size_of::<vk::ExportSemaphoreCreateInfo>(), s_type: Some(vk::StructureType::EXPORT_SEMAPHORE_CREATE_INFO),
     members: &[],
@@ -272,6 +360,12 @@ static EXTERNAL_FENCE_PROPERTIES: Struct = Struct {
 
 static EXTERNAL_IMAGE_FORMAT_PROPERTIES: Struct = Struct {
     name: "VkExternalImageFormatProperties", size: size_of::<vk::ExternalImageFormatProperties>(), s_type: Some(vk::StructureType::EXTERNAL_IMAGE_FORMAT_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static EXTERNAL_MEMORY_BUFFER_CREATE_INFO: Struct = Struct {
+    name: "VkExternalMemoryBufferCreateInfo", size: size_of::<vk::ExternalMemoryBufferCreateInfo>(), s_type: Some(vk::StructureType::EXTERNAL_MEMORY_BUFFER_CREATE_INFO),
     members: &[],
     chain: &[],
 };
@@ -347,10 +441,64 @@ static INSTANCE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static MAPPED_MEMORY_RANGE: Struct = Struct {
+    name: "VkMappedMemoryRange", size: size_of::<vk::MappedMemoryRange>(), s_type: Some(vk::StructureType::MAPPED_MEMORY_RANGE),
+    members: &[
+        (offset_of!(vk::MappedMemoryRange, memory), Member::Handle(Kind::DEVICE_MEMORY)),
+    ],
+    chain: &[],
+};
+
+static MEMORY_ALLOCATE_FLAGS_INFO: Struct = Struct {
+    name: "VkMemoryAllocateFlagsInfo", size: size_of::<vk::MemoryAllocateFlagsInfo>(), s_type: Some(vk::StructureType::MEMORY_ALLOCATE_FLAGS_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static MEMORY_ALLOCATE_INFO: Struct = Struct {
+    name: "VkMemoryAllocateInfo", size: size_of::<vk::MemoryAllocateInfo>(), s_type: Some(vk::StructureType::MEMORY_ALLOCATE_INFO),
+    members: &[],
+    chain: &[
+        &EXPORT_MEMORY_ALLOCATE_INFO,
+        &MEMORY_ALLOCATE_FLAGS_INFO,
+        &MEMORY_DEDICATED_ALLOCATE_INFO,
+        &MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO,
+    ],
+};
+
 static MEMORY_BARRIER: Struct = Struct {
     name: "VkMemoryBarrier", size: size_of::<vk::MemoryBarrier>(), s_type: Some(vk::StructureType::MEMORY_BARRIER),
     members: &[],
     chain: &[],
+};
+
+static MEMORY_DEDICATED_ALLOCATE_INFO: Struct = Struct {
+    name: "VkMemoryDedicatedAllocateInfo", size: size_of::<vk::MemoryDedicatedAllocateInfo>(), s_type: Some(vk::StructureType::MEMORY_DEDICATED_ALLOCATE_INFO),
+    members: &[
+        (offset_of!(vk::MemoryDedicatedAllocateInfo, image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::MemoryDedicatedAllocateInfo, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
+};
+
+static MEMORY_DEDICATED_REQUIREMENTS: Struct = Struct {
+    name: "VkMemoryDedicatedRequirements", size: size_of::<vk::MemoryDedicatedRequirements>(), s_type: Some(vk::StructureType::MEMORY_DEDICATED_REQUIREMENTS),
+    members: &[],
+    chain: &[],
+};
+
+static MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO: Struct = Struct {
+    name: "VkMemoryOpaqueCaptureAddressAllocateInfo", size: size_of::<vk::MemoryOpaqueCaptureAddressAllocateInfo>(), s_type: Some(vk::StructureType::MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static MEMORY_REQUIREMENTS2: Struct = Struct {
+    name: "VkMemoryRequirements2", size: size_of::<vk::MemoryRequirements2>(), s_type: Some(vk::StructureType::MEMORY_REQUIREMENTS_2),
+    members: &[],
+    chain: &[
+        &MEMORY_DEDICATED_REQUIREMENTS,
+    ],
 };
 
 static PHYSICAL_DEVICE16_BIT_STORAGE_FEATURES: Struct = Struct {

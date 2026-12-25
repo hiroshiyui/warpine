@@ -188,6 +188,7 @@ pub mod netstat;
 pub mod tcpip_addrinfo;
 pub mod tcpip64;
 pub mod vulkan;
+mod vulkan_memory;
 mod vulkan_wsi;
 pub mod tcpip32;
 pub mod resolver;

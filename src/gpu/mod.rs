@@ -9,9 +9,11 @@
 //! that process with it and no program: its calls answer
 //! `VK_ERROR_DEVICE_LOST`, and its next instance starts a new one.
 
+pub mod changes;
 pub mod client;
 pub mod dispatch;
 pub mod layout;
+pub mod memory;
 pub mod offered;
 pub mod proto;
 pub mod server;

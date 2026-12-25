@@ -73,6 +73,23 @@ pub unsafe fn run(ordinal: u32, f: Functions, a: &[u64]) -> Option<u64> {
             59 => { (f.instance?.fp_v1_1().get_physical_device_external_semaphore_properties)(vk::PhysicalDevice::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
             60 => (f.instance?.fp_v1_3().get_physical_device_tool_properties)(vk::PhysicalDevice::from_raw(a[0]), to(a[1]), to(a[2])).as_raw() as i64 as u64,
             61 => { (f.device?.fp_v1_1().get_device_queue2)(vk::Device::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            62 => (f.device?.fp_v1_0().allocate_memory)(vk::Device::from_raw(a[0]), from(a[1]), null(), to(a[3])).as_raw() as i64 as u64,
+            63 => { (f.device?.fp_v1_0().free_memory)(vk::Device::from_raw(a[0]), vk::DeviceMemory::from_raw(a[1]), null()); 0 },
+            66 => (f.device?.fp_v1_0().flush_mapped_memory_ranges)(vk::Device::from_raw(a[0]), a[1] as u32, from(a[2])).as_raw() as i64 as u64,
+            67 => (f.device?.fp_v1_0().invalidate_mapped_memory_ranges)(vk::Device::from_raw(a[0]), a[1] as u32, from(a[2])).as_raw() as i64 as u64,
+            68 => { (f.device?.fp_v1_0().get_device_memory_commitment)(vk::Device::from_raw(a[0]), vk::DeviceMemory::from_raw(a[1]), to(a[2])); 0 },
+            69 => (f.device?.fp_v1_0().create_buffer)(vk::Device::from_raw(a[0]), from(a[1]), null(), to(a[3])).as_raw() as i64 as u64,
+            70 => { (f.device?.fp_v1_0().destroy_buffer)(vk::Device::from_raw(a[0]), vk::Buffer::from_raw(a[1]), null()); 0 },
+            71 => { (f.device?.fp_v1_0().get_buffer_memory_requirements)(vk::Device::from_raw(a[0]), vk::Buffer::from_raw(a[1]), to(a[2])); 0 },
+            72 => (f.device?.fp_v1_0().bind_buffer_memory)(vk::Device::from_raw(a[0]), vk::Buffer::from_raw(a[1]), vk::DeviceMemory::from_raw(a[2]), a[3]).as_raw() as i64 as u64,
+            73 => { (f.device?.fp_v1_1().get_buffer_memory_requirements2)(vk::Device::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            74 => (f.device?.fp_v1_1().bind_buffer_memory2)(vk::Device::from_raw(a[0]), a[1] as u32, from(a[2])).as_raw() as i64 as u64,
+            75 => { (f.device?.fp_v1_3().get_device_buffer_memory_requirements)(vk::Device::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            76 => (f.device?.fp_v1_0().create_buffer_view)(vk::Device::from_raw(a[0]), from(a[1]), null(), to(a[3])).as_raw() as i64 as u64,
+            77 => { (f.device?.fp_v1_0().destroy_buffer_view)(vk::Device::from_raw(a[0]), vk::BufferView::from_raw(a[1]), null()); 0 },
+            78 => { (f.device?.fp_v1_0().cmd_copy_buffer)(vk::CommandBuffer::from_raw(a[0]), vk::Buffer::from_raw(a[1]), vk::Buffer::from_raw(a[2]), a[3] as u32, from(a[4])); 0 },
+            79 => { (f.device?.fp_v1_0().cmd_fill_buffer)(vk::CommandBuffer::from_raw(a[0]), vk::Buffer::from_raw(a[1]), a[2], a[3], a[4] as u32); 0 },
+            80 => { (f.device?.fp_v1_0().cmd_update_buffer)(vk::CommandBuffer::from_raw(a[0]), vk::Buffer::from_raw(a[1]), a[2], a[3], from(a[4])); 0 },
             _ => return None,
         }
     })
@@ -85,6 +102,9 @@ pub fn ender(kind: Kind) -> Option<u32> {
         Kind::FENCE => 23,
         Kind::SEMAPHORE => 28,
         Kind::COMMAND_POOL => 30,
+        Kind::DEVICE_MEMORY => 63,
+        Kind::BUFFER => 70,
+        Kind::BUFFER_VIEW => 77,
         _ => return None,
     })
 }

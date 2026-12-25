@@ -36,7 +36,7 @@ const FEATURES: &[&str] = &["VK_VERSION_1_0", "VK_VERSION_1_1", "VK_VERSION_1_2"
 const BY_HAND: &[&str] = &[
     "vkCreateInstance", "vkDestroyInstance", "vkCreateDevice", "vkDestroyDevice", "vkEnumerateInstanceVersion",
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLayerProperties",
-    "vkEnumerateDeviceExtensionProperties", "vkEnumerateDeviceLayerProperties",
+    "vkEnumerateDeviceExtensionProperties", "vkEnumerateDeviceLayerProperties", "vkMapMemory", "vkUnmapMemory",
     "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
     "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR",
     "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
@@ -284,6 +284,8 @@ impl Generator<'_> {
                 None => "Param::Value".into(),
             });
         }
+        // (Where a mapped memory's address goes: the program's side has it.)
+        if f.stars > 1 && f.ty == "void" && BY_HAND.contains(&call) { return Ok("Param::Nothing".into()); }
         let counts = params.iter().any(|p| p.len.first() == Some(&f.name));
         if counts { return Ok("Param::Count".into()); }
         let many = match f.len.first().map(String::as_str) {

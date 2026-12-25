@@ -433,6 +433,19 @@ impl super::Loader {
         Some(out)
     }
 
+    /// As [`Self::ext_read_bytes`], without the pages no touch has backed
+    /// yet: the offset from `off` and the bytes of each part.
+    pub(crate) fn ext_touched(&self, off: u64, len: usize) -> Option<Vec<(u64, Vec<u8>)>> {
+        let mut ext = self.shared.ext_mem.lock_or_recover();
+        let mut at = 0;
+        let mut parts = Vec::new();
+        for (piece, n) in self.ext_pieces(&mut ext, off, len, false)? {
+            if let Piece::Memory(gpa) = piece { parts.push((at, self.shared.guest_mem.read_bytes_phys(gpa, n)?)); }
+            at += n as u64;
+        }
+        Some(parts)
+    }
+
     /// Whether `len` bytes at offset `off` of the area are committed and
     /// writable: an output checked before the call acts (ADR-0193 rule 6),
     /// its pages backed now as the write would back them.

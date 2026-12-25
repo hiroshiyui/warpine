@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The graphics process's use of the host's Vulkan (ADR-0217), through
-//! `ash`. With [`super::dispatch`], the only part of it with `unsafe`: a
+//! `ash`. With [`super::dispatch`], with [`super::memory`] for what is mapped, the only part of it with `unsafe`: a
 //! Vulkan call trusts its handles and structures. The handles here come
 //! from this module's own table alone, which knows each one's kind and
 //! owner; the structures are what [`super::layout`] made from the message.
@@ -19,6 +19,7 @@ use ash::vk::{self, Handle as _};
 
 use super::dispatch::{self, Functions};
 use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
+use super::memory::DeviceMemory;
 use super::offered;
 use super::proto::Handle;
 use super::swapchain::{presents, Swapchain};
@@ -48,6 +49,24 @@ pub static PRESENT: Call = Call {
     ordinal: 2000, name: "present", ret: Ret::Result,
     params: &[Param::Handle(Kind::QUEUE), Param::Value, Param::In(Elem::Handle(Kind::SEMAPHORE), Many::Argument(1)),
               Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value],
+};
+/// A program's mapped memory (`memory.rs`): its size and whether it is
+/// coherent, two words, or an error when it cannot be mapped.
+pub static MAP_MEMORY: Call = Call {
+    ordinal: 2001, name: "map", ret: Ret::Result,
+    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Out(Elem::Bytes(16), Many::One)],
+};
+/// What a program changed in it (`changes.rs`).
+pub static WRITE_MEMORY: Call = Call {
+    ordinal: 2002, name: "write", ret: Ret::Nothing,
+    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::In(Elem::Bytes(1), Many::Argument(1))],
+};
+/// What a device may have written from an offset to another: where that
+/// goes on, how many bytes came, and they.
+pub static READ_MEMORY: Call = Call {
+    ordinal: 2003, name: "read", ret: Ret::Result,
+    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value, Param::Out(Elem::Bytes(8), Many::One), Param::Count,
+              Param::Out(Elem::Bytes(1), Many::Counted(4))],
 };
 /// The most bytes of pictures a program's swapchains have together: three
 /// of the largest and as much again.
@@ -83,7 +102,7 @@ fn load() -> Option<ash::Entry> {
 }
 
 /// The calls Khronos' registry does not have.
-static OWN_CALLS: [&Call; 2] = [&CREATE_PM_SURFACE, &PRESENT];
+static OWN_CALLS: [&Call; 5] = [&CREATE_PM_SURFACE, &PRESENT, &MAP_MEMORY, &WRITE_MEMORY, &READ_MEMORY];
 
 /// The call at `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
@@ -105,7 +124,24 @@ struct Object {
     raw: u64,
     /// What it belongs to; 0 for an instance.
     parent: Handle,
+    writes: Writes,
 }
+
+/// Where a device's work may write, of a buffer or an image that is bound.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    No,
+    /// In its own memory.
+    Its,
+    /// Anywhere after where it is bound: its planes are bound apart.
+    After,
+}
+
+/// What a device may write to: buffers with one of these usages, and every
+/// image.
+const WRITTEN: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+    vk::BufferUsageFlags::TRANSFER_DST.as_raw() | vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
+    | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER.as_raw() | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw());
 
 /// What a call came to: its result and its outputs.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -125,6 +161,7 @@ pub struct Client {
     /// signals that one was taken.
     signalling: HashMap<Handle, (vk::Queue, u32)>,
     swapchains: HashMap<Handle, Swapchain>,
+    memories: HashMap<Handle, DeviceMemory>,
     next: Handle,
     /// Memory that goes with the next answer: a swapchain's picture.
     pub passing: Option<OwnedFd>,
@@ -150,7 +187,7 @@ impl Client {
     pub fn new(first: Handle) -> Client {
         Client {
             objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), families: HashMap::new(),
-            signalling: HashMap::new(), swapchains: HashMap::new(), next: first.max(1), passing: None,
+            signalling: HashMap::new(), swapchains: HashMap::new(), memories: HashMap::new(), next: first.max(1), passing: None,
         }
     }
 
@@ -220,7 +257,75 @@ impl Client {
             (true, true) => raw,
             (true, false) => self.register(kind, raw, &r.named),
         });
+        if made { self.note(call, &r); }
         Some(Done { value: result, outputs })
+    }
+
+    /// Keep what the calls on memory need to know of a call that succeeded.
+    fn note(&mut self, call: &Call, r: &Rebuilt) {
+        // (What a call made was registered last.)
+        let last = self.next.saturating_sub(1);
+        match call.name {
+            "vkAllocateMemory" => self.note_memory(last, r),
+            "vkCreateBuffer" => {
+                let usage = r.input_u32(1, offset_of!(vk::BufferCreateInfo, usage));
+                if vk::BufferUsageFlags::from_raw(usage).intersects(WRITTEN) { self.writes(last, Writes::Its); }
+            }
+            "vkCreateImage" => {
+                let flags = vk::ImageCreateFlags::from_raw(r.input_u32(1, offset_of!(vk::ImageCreateInfo, flags)));
+                self.writes(last, if flags.contains(vk::ImageCreateFlags::DISJOINT) { Writes::After } else { Writes::Its });
+            }
+            "vkBindBufferMemory" | "vkBindImageMemory" => self.note_bound(r, &[r.args[3]]),
+            // (Both structures have their offset in the same place.)
+            "vkBindBufferMemory2" | "vkBindImageMemory2" => {
+                let offsets: Vec<u64> = r.input(2).chunks(size_of::<vk::BindBufferMemoryInfo>() / 8)
+                    .map(|one| one[offset_of!(vk::BindBufferMemoryInfo, memory_offset) / 8]).collect();
+                self.note_bound(r, &offsets);
+            }
+            _ => {}
+        }
+    }
+
+    fn writes(&mut self, object: Handle, writes: Writes) {
+        if let Some(o) = self.objects.get_mut(&object) { o.writes = writes; }
+    }
+
+    fn note_memory(&mut self, handle: Handle, r: &Rebuilt) {
+        use vk::MemoryAllocateInfo as Info;
+        let Some(&Object { kind: Kind::DEVICE_MEMORY, raw, parent, .. }) = self.objects.get(&handle) else { return };
+        let physical = self.objects.get(&parent).and_then(|d| self.objects.get(&d.parent)).map_or(0, |p| p.raw);
+        let f = self.functions(handle);
+        let (Some(instance), Some(device)) = (f.instance, f.device) else { return };
+        // SAFETY: the device's physical device, of that instance.
+        let types = unsafe { instance.get_physical_device_memory_properties(vk::PhysicalDevice::from_raw(physical)) };
+        let mut flags = types.memory_types.map(|t| t.property_flags);
+        offered::offer_types(&mut flags);
+        let flags = flags.get(r.input_u32(1, offset_of!(Info, memory_type_index)) as usize).copied().unwrap_or_default();
+        let size = r.input(1).get(offset_of!(Info, allocation_size) / 8).copied().unwrap_or(0);
+        // SAFETY: the device just allocated it, so large and of that type;
+        // `forget` drops this.
+        let made = unsafe { DeviceMemory::new(device, vk::DeviceMemory::from_raw(raw), size, flags) };
+        self.memories.insert(handle, made);
+    }
+
+    /// A call bound buffers or images to memory, at `offsets`.
+    fn note_bound(&mut self, r: &Rebuilt, offsets: &[u64]) {
+        let bound: Vec<Handle> = r.named.iter().skip(1).map(|n| n.1).collect();
+        for (pair, &offset) in bound.chunks(2).zip(offsets) {
+            let &[object, memory] = pair else { continue };
+            let Some(o) = self.objects.get(&object).copied().filter(|o| o.writes != Writes::No) else { continue };
+            let Some(device) = self.functions(object).device else { continue };
+            // SAFETY: a live buffer or image of that device; its planes, if
+            // it has any, were not made to be bound apart.
+            let size = unsafe {
+                match (o.writes, o.kind) {
+                    (Writes::After, _) => u64::MAX,
+                    (_, Kind::BUFFER) => device.get_buffer_memory_requirements(vk::Buffer::from_raw(o.raw)).size,
+                    _ => device.get_image_memory_requirements(vk::Image::from_raw(o.raw)).size,
+                }
+            };
+            if let Some(m) = self.memories.get_mut(&memory) { m.is_written(offset..offset.saturating_add(size)); }
+        }
     }
 
     /// The calls that make or end what this module keeps itself. `None`: no
@@ -336,6 +441,28 @@ impl Client {
                     Err(e) => Err(e),
                 }
             }
+            "map" => match self.memories.get(&r.named.first()?.1) {
+                Some(m) if m.can_be_mapped() => {
+                    let said = [m.size, u64::from(m.coherent)];
+                    r.output(0)?.get_mut(..16)?.copy_from_slice(bytemuck::cast_slice(&said));
+                    Ok(0)
+                }
+                _ => Err(vk::Result::ERROR_MEMORY_MAP_FAILED),
+            },
+            "write" => {
+                let n = r.args[1] as u32 as usize;
+                let changes = bytemuck::cast_slice::<u64, u8>(r.input(2)).get(..n)?;
+                self.memories.get(&r.named.first()?.1)?.write(changes)?;
+                Ok(0)
+            }
+            "read" => {
+                let room = u32::from_le_bytes(*r.output(1)?.first_chunk()?) as usize;
+                let (next, data) = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], room)?;
+                r.output(0)?.get_mut(..8)?.copy_from_slice(&next.to_le_bytes());
+                r.output(1)?.get_mut(..4)?.copy_from_slice(&(data.len() as u32).to_le_bytes());
+                r.output(2)?.get_mut(..data.len())?.copy_from_slice(&data);
+                Ok(0)
+            }
             "present" => {
                 let device = self.owner(r.named.first()?.1, Kind::DEVICE)?;
                 let swapchain = r.named.iter().find(|n| n.0 == Kind::SWAPCHAIN_KHR)?.1;
@@ -366,7 +493,7 @@ impl Client {
     fn add(&mut self, kind: Kind, raw: u64, parent: Handle) -> Handle {
         let handle = self.next;
         self.next += 1;
-        self.objects.insert(handle, Object { kind, raw, parent });
+        self.objects.insert(handle, Object { kind, raw, parent, writes: Writes::No });
         handle
     }
 
@@ -438,8 +565,10 @@ impl Client {
             },
             _ => {}
         }
-        for h in below { self.objects.remove(&h); }
-        self.objects.remove(&handle);
+        for h in below.into_iter().chain([handle]) {
+            self.objects.remove(&h);
+            self.memories.remove(&h);
+        }
     }
 }
 

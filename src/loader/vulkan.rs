@@ -42,6 +42,7 @@ pub const NATIVE_ARGS: usize = 10;
 const VK_SUCCESS: i32 = 0;
 const VK_NOT_READY: i32 = 1;
 const VK_TIMEOUT: i32 = 2;
+const VK_EVENT_SET: i32 = 3;
 const VK_INCOMPLETE: i32 = 5;
 const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
 const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
@@ -72,7 +73,18 @@ pub struct VulkanState {
     /// The windows of the surfaces, and the swapchains (`vulkan_wsi.rs`).
     pub(super) surfaces: HashMap<u64, u32>,
     pub(super) swapchains: HashMap<u64, Arc<super::vulkan_wsi::Swapchain>>,
+    /// The memory that was mapped once (`vulkan_memory.rs`), and how many
+    /// bindings were made.
+    pub(super) memories: HashMap<u64, Arc<std::sync::Mutex<super::vulkan_memory::Mapped>>>,
+    pub(super) bindings: u64,
 }
+
+/// The calls that tell of a device's work that ended, and the answer that
+/// says it did.
+const WAITS: &[(&str, i32)] = &[
+    ("vkWaitForFences", VK_SUCCESS), ("vkGetFenceStatus", VK_SUCCESS), ("vkQueueWaitIdle", VK_SUCCESS), ("vkDeviceWaitIdle", VK_SUCCESS),
+    ("vkGetEventStatus", VK_EVENT_SET), ("vkWaitSemaphores", VK_SUCCESS), ("vkGetSemaphoreCounterValue", VK_SUCCESS),
+];
 
 pub(super) fn result(r: i32) -> u64 { r as i64 as u64 }
 
@@ -95,6 +107,12 @@ impl Loader {
     /// Call `ordinal` (a module ordinal) of a WE program: RAX.
     pub(crate) fn vulkan_native(&self, ordinal: u32, args: [u64; NATIVE_ARGS]) -> u64 {
         let Some(call) = call(ordinal) else { return 0 };
+        let r = self.vulkan_run_native(call, args);
+        if WAITS.iter().any(|&(name, ended)| name == call.name && r == result(ended)) { self.vulkan_after_a_wait(); }
+        r
+    }
+
+    fn vulkan_run_native(&self, call: &Call, args: [u64; NATIVE_ARGS]) -> u64 {
         let memory = ProgramMemory(self);
         match call.name {
             "vkGetInstanceProcAddr" | "vkGetDeviceProcAddr" => proc_address(call.name, args[0], &memory, args[1]),
@@ -113,6 +131,7 @@ impl Loader {
             }
             _ => {
                 if let Some(rax) = self.vulkan_window_call(call, &args, &memory) { return rax; }
+                if let Some(rax) = self.vulkan_memory_call(call, &args, &memory) { return rax; }
                 match call.name {
                     "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory),
                     "vkAcquireNextImageKHR" => {
@@ -175,8 +194,11 @@ impl Loader {
             Ok(link) => {
                 let link = Arc::new(link);
                 let mut state = self.shared.vulkan.lock_or_recover();
-                // What the one before knew is gone.
-                *state = VulkanState { link: Some(link.clone()), asks: state.asks.take(), ..VulkanState::default() };
+                // What the one before knew is gone; the memory a program
+                // mapped stays its own until it gives it back.
+                *state = VulkanState {
+                    link: Some(link.clone()), asks: state.asks.take(), memories: std::mem::take(&mut state.memories), ..VulkanState::default()
+                };
                 Some(link)
             }
             Err(e) => {
@@ -194,7 +216,7 @@ impl Loader {
         }
     }
 
-    fn vulkan_link_of(&self, call: &Call, object: u64) -> Option<Arc<GpuLink>> {
+    pub(super) fn vulkan_link_of(&self, call: &Call, object: u64) -> Option<Arc<GpuLink>> {
         self.shared.vulkan.lock_or_recover().link.clone().filter(|l| is_of(call, object, l))
     }
 
