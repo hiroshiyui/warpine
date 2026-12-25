@@ -26,7 +26,7 @@ const SURFACE_TYPE: i32 = 0x3033;
 const PBUFFER_BIT: i32 = 1;
 const RENDERABLE_TYPE: i32 = 0x3040;
 const OPENGL_BIT: i32 = 8;
-const ROBUST_ACCESS: i32 = 0x30B2;
+const ROBUST_ACCESS: i32 = 0x31B2;
 const RESET_STRATEGY: i32 = 0x31BD;
 const LOSE_CONTEXT_ON_RESET: i32 = 0x31BF;
 const TRUE: i32 = 1;
@@ -191,7 +191,8 @@ impl Egl {
     pub fn context(&self, share: Option<Context>) -> Option<Context> {
         let share = share.map_or(std::ptr::null_mut(), |c| c.0);
         let robust = [ROBUST_ACCESS, TRUE, RESET_STRATEGY, LOSE_CONTEXT_ON_RESET, NONE];
-        [&robust[..], &robust[4..]].iter().find_map(|attributes| {
+        [&robust[..], &robust[4..]].iter().enumerate().find_map(|(n, attributes)| {
+            if n == 1 { log::warn!("[gl] the host's OpenGL has no robust access"); }
             // SAFETY: the display's configuration, a context of its or none,
             // and a list that ends with EGL_NONE.
             let c = unsafe { (self.egl.create_context)(self.display, self.config, share, attributes.as_ptr()) };

@@ -60,6 +60,9 @@ const EXTENSIONS: u32 = 0x1F03;
 const FEEDBACK: u32 = 0x1C01;
 const SELECT: u32 = 0x1C02;
 const RENDER_MODE: u32 = 0x0C40;
+const LIST_INDEX: u32 = 0x0B33;
+const INVALID_ENUM: u32 = 0x0500;
+const OUT_OF_MEMORY: u32 = 0x0505;
 const FEEDBACK_BUFFER_POINTER: u64 = 0x0DF0;
 const SELECTION_BUFFER_POINTER: u64 = 0x0DF3;
 
@@ -106,6 +109,9 @@ struct Context {
     /// before is kept until the driver has the new one.
     feedback: Data,
     selection: Data,
+    /// An error of a call that has been told apart from those before it,
+    /// until the program asks.
+    error: u32,
 }
 
 /// A program's OpenGL.
@@ -227,9 +233,19 @@ impl Server {
                     Rc::new(Family { context, framebuffers })
                 }
             };
+            let Some(host) = e.context(Some(family.context)) else {
+                e.current(None);
+                if Rc::strong_count(&family) == 1 { e.end(family.context); }
+                return None;
+            };
+            // Pictures are tightly packed from the context's first call on:
+            // every length is reckoned so.
+            e.current(Some(host));
+            // SAFETY: the context is current, and the arguments are values.
+            for alignment in [PACK_ALIGNMENT, UNPACK_ALIGNMENT] { unsafe { e.call(o::glPixelStorei, &[alignment, 1]) }; }
             Some(Context {
-                host: e.context(Some(family.context))?, family, is_double, frames: HashMap::new(), window: None, is_old: false,
-                feedback: Data::default(), selection: Data::default(),
+                host, family, is_double, frames: HashMap::new(), window: None, is_old: false,
+                feedback: Data::default(), selection: Data::default(), error: 0,
             })
         });
         self.restore();
@@ -291,19 +307,23 @@ impl Server {
         let c = self.contexts.get(&id)?;
         let size = (w.clamp(1, MAX_PIXMAP_DIM), h.clamp(1, MAX_PIXMAP_DIM));
         // The buffers it draws into are named to its new window's too.
-        let was = c.window.filter(|w| c.frames.contains_key(w)).map(|_| ());
+        let was = c.window.filter(|w| c.frames.contains_key(w));
         if self.current != Some(id) {
             self.current = Some(id);
             self.restore();
         }
-        let chosen = was.map(|()| [DRAW_BUFFER0, DRAW_BUFFER0 + 1, READ_BUFFER].map(|n| self.integer(n) as u32));
+        // What chooses the buffers would become part of an open list.
+        if was != Some(window) && self.integer(LIST_INDEX) != 0 { return Some(self.leave()); }
+        let chosen = was.map(|_| [DRAW_BUFFER0, DRAW_BUFFER0 + 1, READ_BUFFER].map(|n| self.integer(n) as u32));
         if self.contexts.get(&id)?.frames.get(&window).is_none_or(|f| f.size() != size) && !self.make_frame(id, window, size) {
-            return Some(false);
+            return Some(self.leave());
         }
         let c = self.contexts.get_mut(&id)?;
         c.window = Some(window);
         let is_new = !std::mem::replace(&mut c.is_old, true);
         let framebuffer = c.frames.get(&window)?.framebuffer;
+        // The same framebuffer has its choice still.
+        if was == Some(window) { return Some(true); }
         let first = if c.is_double { BACK } else { FRONT };
         let [draw, second, read] = chosen.unwrap_or([first, 0, first]);
         if let Some(e) = self.egl() {
@@ -316,9 +336,34 @@ impl Server {
         self.gl(o::glReadBuffer, &[u64::from(read)]);
         if is_new {
             for area in [o::glViewport, o::glScissor] { self.gl(area, &[0, 0, u64::from(size.0), u64::from(size.1)]); }
-            for alignment in [PACK_ALIGNMENT, UNPACK_ALIGNMENT] { self.gl(o::glPixelStorei, &[alignment, 1]); }
         }
         Some(true)
+    }
+
+    /// No context is current, since the one asked for cannot be: false.
+    fn leave(&mut self) -> bool {
+        self.current = None;
+        self.restore();
+        false
+    }
+
+    /// The driver's first error, if there is one; it has none then.
+    fn take_error(&self) -> u32 {
+        // (A driver may keep one for each of its parts, and one whose
+        // context is lost tells so for ever.)
+        const MOST: usize = 8;
+        let mut first = 0;
+        for _ in 0..MOST {
+            let e = self.gl(o::glGetError, &[]) as u32;
+            if e == 0 { break; }
+            if first == 0 { first = e; }
+        }
+        first
+    }
+
+    /// Note an error for the program, unless it has one to hear of.
+    fn fail(&mut self, error: u32) {
+        if let Some(c) = self.current.and_then(|c| self.contexts.get_mut(&c)) && c.error == 0 { c.error = error; }
     }
 
     /// Make the buffers of `window` for the current context `id`, or give
@@ -451,6 +496,10 @@ impl Server {
             }
             o::glSelectBuffer | o::glFeedbackBuffer => return self.set_buffer(c.ordinal, &args),
             o::glRenderMode => return Some(self.render_mode(name(0))),
+            o::glGetError => {
+                let kept = self.current.and_then(|c| self.contexts.get_mut(&c)).map_or(0, |c| std::mem::take(&mut c.error));
+                return Some(Done { value: if kept != 0 { u64::from(kept) } else { self.gl(c.ordinal, &[]) }, outputs: Vec::new() });
+            }
             o::glGetString => {
                 let text = self.string(name(0));
                 return Some(self.answer(u64::from(text.is_some()), text.unwrap_or_default().into_bytes()));
@@ -459,6 +508,9 @@ impl Server {
         }
         let mut outputs = Vec::new();
         if let Some((i, &Param::Out(ty, len))) = c.params.iter().enumerate().find(|(_, p)| matches!(p, Param::Out(..))) {
+            // Whether this call fails is told by its own error.
+            let before = self.take_error();
+            self.fail(before);
             let (head, n) = match c.ordinal {
                 o::glGetMapfv | o::glGetMapdv | o::glGetMapiv => (vec![], self.map_values(name(0), name(1)) * ty.size()),
                 o::glGetPixelMapfv | o::glGetPixelMapuiv | o::glGetPixelMapusv => {
@@ -468,7 +520,10 @@ impl Server {
                 }
                 o::glGetTexImage => {
                     let (w, h) = self.level_size(name(0), name(1));
-                    let Some(n) = sizes::image(name(2), name(3), w, h) else { return Some(Done::default()) };
+                    let Some(n) = sizes::image(name(2), name(3), w, h) else {
+                        self.fail(if sizes::image(name(2), name(3), 1, 1).is_some() { OUT_OF_MEMORY } else { INVALID_ENUM });
+                        return Some(Done::default());
+                    };
                     ([w as u32, h as u32].iter().flat_map(|v| v.to_le_bytes()).collect(), n)
                 }
                 _ => (vec![], sizes::bytes(c, i, &args)?),
@@ -480,6 +535,12 @@ impl Server {
             // SAFETY: a context is current; every pointer is null or to as
             // much as OpenGL reads or writes there, and more.
             let value = unsafe { self.egl()?.call(c.ordinal, &args) };
+            // One that fails changes nothing of the program's.
+            let error = self.take_error();
+            if error != 0 {
+                self.fail(error);
+                return Some(self.answer(0, Vec::new()));
+            }
             if let Some(own) = self.own_state(c.ordinal, name(0)) { room = own; }
             outputs.extend(head);
             outputs.extend_from_slice(room.bytes());
@@ -574,7 +635,8 @@ impl Server {
             let c = self.contexts.get_mut(&self.current?)?;
             if is_selection { c.selection = room } else { c.feedback = room }
         }
-        Some(Done::default())
+        // Whether it was taken: else the program's is the one before still.
+        Some(Done { value: u64::from(kept == to), outputs: Vec::new() })
     }
 
     /// `glRenderMode`: its result, the mode that ends, and what that left.

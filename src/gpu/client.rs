@@ -143,6 +143,7 @@ impl GpuLink {
 
     /// [`Self::call`], with what came with the answer.
     pub fn call_for_reply(&self, ordinal: u32, arguments: &[u8]) -> Option<Reply> {
+        if self.is_too_long(ordinal, arguments) { return None; }
         let inner = self.take();
         loop {
             let mut batch = self.batch.lock_or_recover();
@@ -157,6 +158,7 @@ impl GpuLink {
     /// Have call `ordinal` run before the next one that has an answer. It
     /// waits for no other thread's call.
     pub fn queue(&self, ordinal: u32, arguments: &[u8]) {
+        if self.is_too_long(ordinal, arguments) { return; }
         loop {
             let mut batch = self.batch.lock_or_recover();
             let fits = self.add(&mut batch, ordinal, arguments);
@@ -191,6 +193,16 @@ impl GpuLink {
         let inner = self.inner.lock_or_recover();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
         inner
+    }
+
+    /// Whether no batch can take a call, which is a fault of ours: the link
+    /// ends, since what follows would build on a call that was not made.
+    fn is_too_long(&self, ordinal: u32, arguments: &[u8]) -> bool {
+        if arguments.len() <= MAX_CALL { return false; }
+        log::error!("[gpu] call {ordinal} has {} bytes, more than the link takes", arguments.len());
+        self.lost.store(true, Ordering::Release);
+        self.take().conn.shutdown();
+        true
     }
 
     /// False when those that wait must go first. `arguments`: at most

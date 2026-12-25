@@ -11,7 +11,8 @@ use super::{own, sizes, Call, Param, Ty, BASE};
 /// Data's length, for a null pointer and for data that went before.
 const NULL: u32 = u32::MAX;
 const UPLOADED: u32 = u32::MAX - 1;
-/// The longest data within a message, and the parts of longer data.
+/// The longest message with data in it, and the parts of the data that would
+/// make it longer.
 const PIECE: usize = 256 * 1024;
 /// The bytes one call's data may have in all.
 const MAX_PENDING: usize = 2 * super::sizes::MAX_DATA;
@@ -46,7 +47,7 @@ impl Message {
     /// `None`: a null pointer.
     pub fn data(&mut self, data: Option<&[u8]>) {
         let Some(data) = data else { return self.word(NULL) };
-        if data.len() > PIECE {
+        if self.bytes.len() + data.len() > PIECE {
             self.word(UPLOADED);
             self.word(data.len() as u32);
             self.before.extend(data.chunks(PIECE).map(<[u8]>::to_vec));
@@ -140,7 +141,8 @@ pub const SPARE: usize = 128;
 /// The arguments of `c`, each pointer to data null or to as much as the
 /// call reads there, and that data. `None` too for a call the program's side
 /// answers itself, and for what the driver must not be told: a picture that
-/// is needed and not there, an array enabled as if it were a capability.
+/// is needed and not there, an evaluator's strides that reach past its
+/// points, an array enabled as if it were a capability.
 pub fn arguments(c: &Call, r: &mut Reader) -> Option<(Vec<u64>, Vec<Data>)> {
     if matches!(c.ordinal, o::glDrawArrays | o::glDrawElements | o::glArrayElement | o::glInterleavedArrays | o::glGetPointerv | o::glPushClientAttrib
         | o::glPopClientAttrib | o::glEnableClientState | o::glDisableClientState | o::glPixelStorei | o::glPixelStoref) { return None; }
@@ -155,10 +157,11 @@ pub fn arguments(c: &Call, r: &mut Reader) -> Option<(Vec<u64>, Vec<Data>)> {
                 args[i] = d.address();
                 data.push(d);
             }
-            None if sizes::may_be_null(c.ordinal) => {}
+            None if sizes::may_be_null(c.ordinal, &args) => {}
             _ => return None,
         }
     }
+    if !sizes::are_points_tight(c.ordinal, &args) { return None; }
     if matches!(c.ordinal, o::glEnable | o::glDisable) && !sizes::can_be_enabled(args[0] as u32) { return None; }
     r.is_done().then_some((args, data))
 }
@@ -283,6 +286,43 @@ mod tests {
         assert_eq!(Reader::new(&[9, 0, 0, 0, 1], &[]).data(0), None, "longer than what is there");
         assert_eq!(Reader::new(&[0xFE, 0xFF, 0xFF, 0xFF, 4, 0, 0, 0], &[1, 2, 3]).data(0), None);
         assert_eq!(Reader::new(&[1, 0, 0, 0, 7], &[]).data(0), None, "no filling");
+    }
+
+    /// However its data is divided, no message is longer than the link takes.
+    #[test]
+    fn no_message_is_too_long() {
+        let part = |kind| (kind, 4, 0x1406, vec![1; 16 * 16_000]);
+        let arrays = [Kind::Vertex, Kind::Color, Kind::TexCoord].map(part);
+        let draw = || Draw::message(0, 16_000, Some(&[5; 30_000]), &arrays);
+        assert!(draw().parts().all(|(_, bytes)| bytes.len() <= 2 * PIECE && bytes.len() <= crate::gpu::proto::MAX_CALL));
+        let d = through(draw(), Draw::read).unwrap();
+        assert!(d.arrays.iter().all(|a| a.data.bytes() == arrays[0].3) && d.indices.unwrap().len == 120_000);
+    }
+
+    /// The driver steps through an evaluator's points by the strides, so
+    /// they are part of the length; a bitmap that is not there has no pels.
+    #[test]
+    fn nothing_reaches_past_its_data() {
+        let map1 = |stride: u32, bytes: usize| {
+            let mut m = Message::of_words(o::glMap1f, &[0x0D97, 0, 1, stride, 2]);
+            m.data(Some(&vec![0; bytes]));
+            through(m, |r| arguments(super::super::call(o::glMap1f)?.1, r))
+        };
+        assert!(map1(3, 24).is_some());
+        assert!(map1(1_000_000, 24).is_none() && map1(-3i32 as u32, 24).is_none() && map1(0, 24).is_none());
+        let map2 = |u: u32, v: u32| {
+            let mut m = Message::of_words(o::glMap2f, &[0x0DB7, 0, 1, u, 2, 0, 1, v, 4]);
+            m.data(Some(&[0; 96]));
+            through(m, |r| arguments(super::super::call(o::glMap2f)?.1, r))
+        };
+        assert!(map2(12, 3).is_some());
+        assert!(map2(13, 3).is_none() && map2(12, 4).is_none() && map2(3, 12).is_none());
+        let bitmap = |w: u32, h: u32| {
+            let mut m = Message::of_words(o::glBitmap, &[w, h, 0, 0, 0, 0]);
+            m.data(None);
+            through(m, |r| arguments(super::super::call(o::glBitmap)?.1, r))
+        };
+        assert!(bitmap(0, 8).is_some() && bitmap(8, 8).is_none());
     }
 
     /// A draw that names a vertex it did not send, or fewer of an array

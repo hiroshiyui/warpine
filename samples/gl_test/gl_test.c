@@ -337,13 +337,86 @@ static void utilities(void)
     gluDeleteQuadric(q);
 }
 
+/* What programs seldom do, and errors, which must change nothing. */
+static void edges(void)
+{
+    enum { MANY = 16384, DRAWN = 30000, PARTS = 4 };
+    static const GLfloat overlapping[] = { 200.5f, 100.5f, 150.5f };
+    static GLuint first[64], other[4];
+    static GLubyte pels[64];
+    GLfloat place[4], *arrays = calloc(MANY, PARTS * 4 * sizeof(GLfloat));
+    GLushort *order = calloc(DRAWN, sizeof(GLushort));
+    GLint n = 7;
+    int i;
+
+    /* Elements closer to each other than they are long. */
+    glColor3f(0, 0, 1);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, sizeof(GLfloat), overlapping);
+    glDrawArrays(GL_POINTS, 0, 2);
+    check("elements that overlap", pel(200, 100) == 0x0000FF && pel(100, 150) == 0x0000FF);
+
+    /* A draw larger than a message, none of whose arrays is. */
+    if (check("memory for a large draw", arrays != NULL && order != NULL)) {
+        for (i = 0; i < MANY; i++) {
+            GLfloat *v = arrays + i * 4, *c = v + MANY * 4;
+            v[0] = 210.5f, v[1] = 110.5f, v[3] = 1, c[1] = c[3] = 1;
+        }
+        for (i = 0; i < DRAWN; i++) order[i] = (GLushort)(i % MANY);
+        glVertexPointer(4, GL_FLOAT, 0, arrays);
+        glColorPointer(4, GL_FLOAT, 0, arrays + MANY * 4);
+        glNormalPointer(GL_FLOAT, 0, arrays + MANY * 8);
+        glTexCoordPointer(4, GL_FLOAT, 0, arrays + MANY * 12);
+        glEnableClientState(GL_COLOR_ARRAY);
+        glEnableClientState(GL_NORMAL_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDrawElements(GL_POINTS, DRAWN, GL_UNSIGNED_SHORT, order);
+        check("a large draw", pel(210, 110) == 0x00FF00);
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_NORMAL_ARRAY);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    }
+    glDisableClientState(GL_VERTEX_ARRAY);
+    free(arrays);
+    free(order);
+
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 5);
+    glRasterPos2i(20, 30);
+    glDrawPixels(0, 2, GL_RGB, GL_UNSIGNED_BYTE, pels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    check("a picture without width", glGetError() == GL_NO_ERROR);
+    glBitmap(0, 0, 0, 0, 10, 5, NULL);
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, place);
+    check("a bitmap that only moves on", is_near(place[0], 30) && is_near(place[1], 35));
+    glBitmap(8, 8, 0, 0, 0, 0, NULL);
+    check("one that is nowhere", glGetString(GL_VERSION) != NULL);
+
+    glGetIntegerv(0x1234, &n);
+    check("an error writes nothing", n == 7 && glGetError() == GL_INVALID_ENUM && glGetError() == GL_NO_ERROR);
+
+    glSelectBuffer(64, first);
+    glRenderMode(GL_SELECT);
+    glSelectBuffer(4, other);
+    check("no other buffer while it selects", glGetError() == GL_INVALID_OPERATION);
+    glInitNames();
+    glPushName(7);
+    glRecti(0, 0, 5, 5);
+    n = glRenderMode(GL_RENDER);
+    check("the hits are in the first", n == 1 && first[0] == 1 && first[3] == 7 && other[0] == 0 && other[3] == 0);
+    glSelectBuffer(0x7FFFFFFF, first);
+    check("a buffer larger than all", glGetError() != GL_NO_ERROR && glGetString(GL_VERSION) != NULL);
+    gluBuild2DMipmaps(GL_TEXTURE_1D, GL_RGB, 2, 2, GL_RGB, GL_UNSIGNED_BYTE, pels);
+    check("a row of two rows", glGetError() == GL_INVALID_ENUM && glGetString(GL_VERSION) != NULL);
+    while (glGetError() != GL_NO_ERROR);
+}
+
 /* Buffers, windows and more than one context. */
 static void buffers(void)
 {
     int one[] = { PGL_RGBA, PGL_SINGLEBUFFER, 0 };
     HGC second, single;
     GLuint list = glGenLists(1);
-    GLint v[4];
+    GLint v[4], drawn = 0;
 
     glReadBuffer(GL_FRONT);
     check("the front buffer is empty", pel(15, 15) == 0);
@@ -381,9 +454,17 @@ static void buffers(void)
     check("the first has its own state", pglMakeCurrent(hab, context, client) && pel(9, 9) == 0x0000FF);
     check("the others are destroyed", pglDestroyContext(hab, second) && pglDestroyContext(hab, single) && !pglDestroyContext(hab, single));
 
-    /* A window of another size. */
-    WinSetWindowPos(frame, 0, 0, 0, WIDTH + 60, HEIGHT + 40, SWP_SIZE);
+    /* A window of another size, while a list is made. */
     glGetIntegerv(GL_VIEWPORT, v);
+    glNewList(list, GL_COMPILE);
+    WinSetWindowPos(frame, 0, 0, 0, WIDTH + 60, HEIGHT + 40, SWP_SIZE);
+    glViewport(0, 0, v[2], v[3]);
+    glEndList();
+    glDrawBuffer(GL_FRONT);
+    glCallList(list);
+    glGetIntegerv(GL_DRAW_BUFFER, &drawn);
+    check("a list has only its own calls", drawn == GL_FRONT);
+    glDrawBuffer(GL_BACK);
     glViewport(0, 0, v[2] + 60, v[3] + 40);
     glClearColor(1, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -491,6 +572,7 @@ int main(int argc, char **argv)
         drawing();
         memory();
         utilities();
+        edges();
         buffers();
         scene();
     } else if (failures == 0) {

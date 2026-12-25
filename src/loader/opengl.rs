@@ -356,10 +356,14 @@ impl Loader {
             }
             o::glDrawElements => cx.draw_elements(word(0), word(1) as i32, word(2), a[3], program),
             o::glSelectBuffer | o::glFeedbackBuffer => {
+                const VALUE: usize = 4;
+                if sizes::count(a[0]) > MAX_DATA / VALUE { cx.fail(OUT_OF_MEMORY); return 0; }
                 let mut m = Message::new(c.ordinal);
                 for (p, &v) in c.params.iter().zip(a) { if let Param::Value(ty) = p { m.value(*ty, v); } }
-                if word(0) as i32 >= 0 { *(if c.ordinal == o::glSelectBuffer { &mut cx.selection } else { &mut cx.feedback }) = a[a.len() - 1]; }
-                cx.queue(m);
+                // (While one is written to, the driver takes no other.)
+                if cx.ask(m).is_some_and(|r| r.answer.value != 0) {
+                    *(if c.ordinal == o::glSelectBuffer { &mut cx.selection } else { &mut cx.feedback }) = a[a.len() - 1];
+                }
             }
             o::glRenderMode => {
                 let Some(reply) = cx.ask(Message::of_words(c.ordinal, &[word(0)])) else { return 0 };
@@ -474,7 +478,11 @@ impl Context {
             let Param::In(..) = p else { continue };
             if let Some(points) = &points { m.data(Some(points)); continue; }
             if let Some((store, place, _)) = &place {
-                if a[i] == 0 && sizes::may_be_null(c.ordinal) { m.data(None); continue; }
+                if a[i] == 0 {
+                    if !sizes::may_be_null(c.ordinal, &args) { return self.unreadable(c); }
+                    m.data(None);
+                    continue;
+                }
                 let Some(span) = program.read(a[i].wrapping_add(place.start as u64), place.span()) else { return self.unreadable(c) };
                 if place.is_whole() && !store.swap_bytes { m.data(Some(&span)) } else { m.data(Some(&store.unpack(place, &span))) }
                 continue;
@@ -680,7 +688,8 @@ impl Context {
             };
             arrays.push((*kind, array.size, array.ty, data));
         }
-        if arrays.iter().map(|a| a.3.len()).sum::<usize>() > MAX_DATA { return self.fail(OUT_OF_MEMORY); }
+        let of_indices = indices.map_or(0, std::mem::size_of_val);
+        if arrays.iter().map(|a| a.3.len()).sum::<usize>() + of_indices > MAX_DATA { return self.fail(OUT_OF_MEMORY); }
         self.queue(Draw::message(mode, n, indices, &arrays));
     }
 
@@ -730,7 +739,8 @@ impl Array {
         let at = self.at.checked_add((first as u64).checked_mul(stride as u64)?)?;
         let span = (n as usize).checked_sub(1)?.checked_mul(stride)?.checked_add(element)?;
         let there = program.read(at, span)?;
-        Some(if stride == element { there } else { there.chunks(stride).flat_map(|e| &e[..element]).copied().collect() })
+        // (Elements may overlap: a stride may be shorter than they are.)
+        Some(if stride == element { there } else { (0..n as usize).flat_map(|i| &there[i * stride..][..element]).copied().collect() })
     }
 }
 

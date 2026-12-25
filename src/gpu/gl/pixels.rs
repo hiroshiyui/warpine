@@ -58,6 +58,7 @@ impl Store {
     /// The picture in `span`, the [`Place::span`] bytes at its start, packed
     /// tightly.
     pub fn unpack(&self, place: &Place, span: &[u8]) -> Vec<u8> {
+        if place.tight == 0 { return Vec::new(); }
         let mut out = Vec::with_capacity(place.tight * place.rows);
         for y in 0..place.rows {
             let row = &span[y * place.stride..][..place.there];
@@ -147,6 +148,8 @@ mod tests {
         check(Store { alignment: 8, row_length: 5, skip_pixels: 1, skip_rows: 2, ..d }, RGB, UBYTE, 3, 2, 16 + 9);
         check(Store { swap_bytes: true, ..d }, LUMINANCE, USHORT, 3, 2, 8 + 6);
         check(d, RGB, UBYTE, 0, 2, 0);
+        check(Store { row_length: 5, ..d }, RGB, UBYTE, 0, 2, 0);
+        check(Store { row_length: 9, ..d }, 0x1900, BITMAP, 0, 2, 0);
         assert_eq!(Store { alignment: 8, row_length: 5, skip_pixels: 1, skip_rows: 2, ..d }.place(RGB, UBYTE, 3, 2).unwrap().start, 35);
         assert_eq!(Store { swap_bytes: true, ..d }.unpack(&d.place(LUMINANCE, USHORT, 1, 1).unwrap(), &[1, 2]), [2, 1]);
         assert!(d.place(0x1234, UBYTE, 1, 1).is_none() && Store { row_length: u32::MAX, ..d }.place(RGB, UBYTE, 1, 90_000).is_none());

@@ -38,7 +38,6 @@ const GL_QUADS: u64 = 7;
 const GL_QUAD_STRIP: u64 = 8;
 
 const MAX_TEXTURE_SIZE: u32 = 0x0D33;
-const TEXTURE_1D: u32 = 0x0DE0;
 const COLOR_INDEX: u32 = 0x1900;
 const DEPTH_COMPONENT: u32 = 0x1902;
 const UNSIGNED_BYTE: u32 = 0x1401;
@@ -461,11 +460,11 @@ impl Loader {
                     }
                     "gluBuild1DMipmaps" => {
                         let Some(w) = count(2) else { return u64::from(GLU_INVALID_VALUE) };
-                        return c.mipmaps([word(0), word(1), word(3), word(4)], w, 1, a[5], program);
+                        return c.mipmaps(true, [word(0), word(1), word(3), word(4)], w, 1, a[5], program);
                     }
                     "gluBuild2DMipmaps" => {
                         let (Some(w), Some(h)) = (count(2), count(3)) else { return u64::from(GLU_INVALID_VALUE) };
-                        return c.mipmaps([word(0), word(1), word(4), word(5)], w, h, a[6], program);
+                        return c.mipmaps(false, [word(0), word(1), word(4), word(5)], w, h, a[6], program);
                     }
                     _ => log::debug!("[STUB] {name}"),
                 }
@@ -504,11 +503,10 @@ impl Context {
         decode(format, ty, w, h, &store.unpack(&place, &span)).ok_or(GLU_INVALID_ENUM)
     }
 
-    /// `gluBuild1DMipmaps` and `gluBuild2DMipmaps`: `how` is the target, the
+    /// `gluBuild1DMipmaps` (`is_row`) and `gluBuild2DMipmaps`: `how` is the target, the
     /// components, the format and the type. 0, or an error.
-    fn mipmaps(&self, how: [u32; 4], w: usize, h: usize, at: u64, program: Program) -> u64 {
+    fn mipmaps(&self, is_row: bool, how: [u32; 4], w: usize, h: usize, at: u64, program: Program) -> u64 {
         let [target, components, format, ty] = how;
-        let is_row = target == TEXTURE_1D;
         if is_index(format) && format != COLOR_INDEX || format == DEPTH_COMPONENT { return u64::from(GLU_INVALID_ENUM); }
         let from = match self.picture(format, ty, w, h, at, program) { Ok(p) => p, Err(e) => return u64::from(e) };
         let most = self.integer(MAX_TEXTURE_SIZE).map_or(1, |v| v.max(1) as usize);

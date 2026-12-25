@@ -44,6 +44,15 @@ fn opengl(pending: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) -> Option<()> {
     let (_, call) = gl::call(ordinal)?;
     let (args, data) = wire::arguments(call, &mut r)?;
     assert_eq!(args.len(), call.params.len());
+    // An evaluator's last point is within the data, by the strides sent.
+    let is_double = [gl::tables::o::glMap1d, gl::tables::o::glMap2d].contains(&ordinal);
+    if is_double || [gl::tables::o::glMap1f, gl::tables::o::glMap2f].contains(&ordinal) {
+        let n = |i: usize| args[i] as u32 as i32 as i64;
+        let point = gl::sizes::control_point(args[0] as u32).unwrap() as i64;
+        let last = (n(4) - 1) * n(3) + if args.len() > 6 { (n(8) - 1) * n(7) } else { 0 };
+        let is_none = n(4) < 1 || args.len() > 6 && n(8) < 1;
+        assert!(is_none || (last + point) * if is_double { 8 } else { 4 } <= data[0].len as i64);
+    }
     // Every pointer is null or to one of the data.
     for (p, arg) in call.params.iter().zip(&args) {
         assert!(matches!(p, gl::Param::Value(_)) || *arg == 0 || data.iter().any(|d| d.address() == *arg));

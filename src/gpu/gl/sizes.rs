@@ -93,8 +93,23 @@ pub fn lists(n: usize, ty: u32) -> Option<usize> {
 }
 
 /// Whether a picture may be left out: a bitmap that only moves on, or a
-/// texture whose pels come later.
-pub fn may_be_null(ordinal: u32) -> bool { matches!(ordinal, o::glBitmap | o::glTexImage1D | o::glTexImage2D) }
+/// texture whose pels come later. `args`: the call's.
+pub fn may_be_null(ordinal: u32, args: &[u64]) -> bool {
+    let is_empty = || args.iter().take(2).any(|&a| count(a) == 0);
+    matches!(ordinal, o::glTexImage1D | o::glTexImage2D) || ordinal == o::glBitmap && is_empty()
+}
+
+/// Whether the strides of an evaluator's points say that they are tightly
+/// packed, as [`bytes`] reckons them. True for every other call.
+pub fn are_points_tight(ordinal: u32, args: &[u64]) -> bool {
+    let is = |stride: usize, n: Option<usize>| n.is_some() && args.get(stride).map(|&a| count(a)) == n;
+    let point = args.first().and_then(|&t| control_point(t as u32));
+    match ordinal {
+        o::glMap1f | o::glMap1d => is(3, point),
+        o::glMap2f | o::glMap2d => is(7, point) && is(3, point.zip(args.get(8)).and_then(|(n, &order)| n.checked_mul(count(order)))),
+        _ => true,
+    }
+}
 
 /// Whether `glEnable` takes `name`: OpenGL 1.1's, and those of the
 /// extensions offered. A driver may take more, among them arrays, whose
