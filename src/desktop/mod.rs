@@ -13,6 +13,7 @@
 //! - [`state`]: what a server leaves for the next one if it dies (ADR-0224);
 //! - the server itself (SDL window, compositing) is `gui::desktop_server`.
 
+pub mod address;
 pub mod pixmap;
 pub mod proto;
 pub mod transport;

@@ -3728,7 +3728,7 @@ fn the_syscall_filter_is_installed_per_role() {
     assert_eq!(guest, format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: ok\n"));
     assert_eq!(check("desktop-server"),
                format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: EPERM\n"));
-    assert_eq!(check("input-service"), check("desktop-server"));
+    for role in ["input-service", "gpu"] { assert_eq!(check(role), check("desktop-server"), "{role}"); }
 }
 
 /// The input service (ADR-0215) reads everything typed into text fields: it
@@ -3743,6 +3743,44 @@ fn the_input_service_reaches_no_file() {
     if check("/usr", &[]) != "Ok(Confined { fully: true }): readable" { return; }
     for path in ["/usr", "/etc/hostname", "/dev/null", "/tmp"] {
         assert_eq!(check(path, &["input-service"]), "Ok(Confined { fully: true }): denied", "{path}");
+    }
+}
+
+/// The graphics process (ADR-0217) reaches the system's files and its
+/// services directory, and nothing of the user's.
+#[test]
+fn the_graphics_process_reaches_no_file_of_the_users() {
+    let services = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let check = |path: &std::path::Path| {
+        let out = Command::new(warpine()).arg("--sandbox-check").arg(path).arg("gpu").arg(services.path()).env("RUST_LOG", "error")
+            .env_remove("WARPINE_SANDBOX").output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    if check(services.path()) != "Ok(Confined { fully: true }): readable" { return; }
+    assert_eq!(check(std::path::Path::new("/usr")), "Ok(Confined { fully: true }): readable");
+    for path in [elsewhere.path(), std::path::Path::new("/dev/kvm"), std::path::Path::new("/tmp"), std::path::Path::new("/run")] {
+        assert_eq!(check(path), "Ok(Confined { fully: true }): denied", "{}", path.display());
+    }
+}
+
+/// `--gpu-check` (ADR-0217): with Vulkan off there is no device and no
+/// graphics process; with it on, a host with a driver names its devices.
+#[test]
+fn the_gpu_check_names_the_hosts_devices() {
+    let run = tempfile::tempdir().unwrap();
+    let check = |gpu: &str| Command::new(warpine()).arg("--gpu-check").env("RUST_LOG", "error").env("WARPINE_GPU", gpu)
+        .env("XDG_RUNTIME_DIR", run.path()).env("XDG_DATA_HOME", run.path()).env("XDG_STATE_HOME", run.path()).output().expect("run warpine");
+    let off = check("off");
+    assert_eq!((off.status.code(), off.stdout.len()), (Some(1), 0), "{}", String::from_utf8_lossy(&off.stderr));
+    let on = check("on");
+    let (text, why) = (String::from_utf8_lossy(&on.stdout), String::from_utf8_lossy(&on.stderr));
+    if on.status.success() {
+        assert!(!text.is_empty() && text.lines().all(|l| l.contains(": Vulkan 1.")), "{text}");
+    } else {
+        // A host without a driver, or without the loader library.
+        assert!(why.contains("Result(-9)") || why.contains("Result(-3)") || why.is_empty(), "{why}");
+        assert!(std::env::var_os("WARPINE_REQUIRE_VULKAN").is_none(), "no Vulkan here: {why}");
     }
 }
 

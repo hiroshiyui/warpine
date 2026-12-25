@@ -131,6 +131,8 @@ pub const SETTINGS: &[Setting] = {
             "the directories the host's fonts come from"),
         row("input.engine", "input-engine", Same("WARPINE_INPUT_ENGINE"), PackageId, Session, "System Setup's, else the host's input method",
             "the package of the input method engine that is asked about typed text"),
+        row("graphics.vulkan", "vulkan", Flag("WARPINE_GPU", Some("on"), Some("off")), Bool, Kept, "on",
+            "programs may use the graphics card, through Vulkan"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",
             "programs may play and record sound"),
         row("locale.country", "country", Same("WARPINE_COUNTRY"), Integer { min: 1, max: 999 }, Kept,

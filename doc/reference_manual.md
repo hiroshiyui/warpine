@@ -124,6 +124,7 @@ directories = ["/home/me/fonts"]
 | The host's fonts are offered to PM programs | `fonts.host` | `--host-fonts` | `WARPINE_HOST_FONTS`: `on`, `off` | on or off | on |
 | The directories the host's fonts come from | `fonts.directories` | `--font-directories` | `WARPINE_HOST_FONT_DIRS` | absolute directories | fontconfig's |
 | The package of the input method engine that is asked about typed text (session) | `input.engine` | `--input-engine` | `WARPINE_INPUT_ENGINE` | a package's ID | System Setup's, else the host's input method |
+| Programs may use the graphics card, through Vulkan | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
 | Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
 | The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
 | The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |

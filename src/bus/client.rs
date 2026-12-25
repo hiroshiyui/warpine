@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use super::proto::{self, ClientMsg, Delivery, Kind, Policy, ServerMsg};
 use super::server::{ADDRESS_NAME, LOCK_NAME};
+use crate::desktop::address::Address;
 use crate::desktop::transport::{Conn, join_running};
 use crate::loader::MutexExt;
 
@@ -37,8 +38,8 @@ pub const SERVER_SWITCH: &str = "--bus-server";
 /// The variable naming the descriptor of a link the broker made for this
 /// process (ADR-0167 amendment): a process a package started.
 pub const LINK_FD_ENV: &str = "WARPINE_BUS_FD";
-/// The prefix of the bus's abstract address.
-const ADDRESS_PREFIX: &str = "warpine-bus-";
+/// The bus's address.
+const ADDRESS: Address = Address { file: ADDRESS_NAME, prefix: "warpine-bus-" };
 
 /// The most delivered messages waiting to be read.
 pub const MAX_INBOX: usize = 256;
@@ -69,9 +70,13 @@ pub struct BusLock {
 }
 
 impl BusLock {
-    pub fn take(dir: &Path) -> std::io::Result<BusLock> {
+    pub fn take(dir: &Path) -> std::io::Result<BusLock> { Self::take_named(dir, LOCK_NAME) }
+
+    /// The same on `name`, another of the session's servers' (the graphics
+    /// process's, ADR-0217).
+    pub fn take_named(dir: &Path, name: &str) -> std::io::Result<BusLock> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let path = dir.join(LOCK_NAME);
+        let path = dir.join(name);
         for _ in 0..100 {
             let file = std::fs::OpenOptions::new().read(true).write(true).create(true)
                 .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path)?;
@@ -160,10 +165,10 @@ impl BusLink {
             return Ok(link);
         }
         let _lock = BusLock::take(dir)?;
-        let running = || read_address(dir).and_then(|a| Conn::connect_abstract(&a));
+        let running = || ADDRESS.read(dir).and_then(|a| Conn::connect_abstract(&a));
         if let Some(joined) = join_running(running, |c| Self::handshake(c, policy.clone())) { return joined; }
-        let address = new_address()?;
-        write_address(dir, &address)?;
+        let address = ADDRESS.new_one()?;
+        ADDRESS.write(dir, &address)?;
         start_broker(dir, &address)?;
         let deadline = Instant::now() + START_TIMEOUT;
         let conn = loop {
@@ -185,7 +190,7 @@ impl BusLink {
     }
 
     fn join_with(dir: &Path, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
-        Self::handshake(Conn::connect_abstract(&read_address(dir)?)?, policy)
+        Self::handshake(Conn::connect_abstract(&ADDRESS.read(dir)?)?, policy)
     }
 
     /// The link the broker made for this process (`LINK_FD_ENV`, a process
@@ -410,35 +415,6 @@ impl Drop for BusLink {
     }
 }
 
-/// A new address: the prefix and 128 random bits, in hex.
-fn new_address() -> std::io::Result<String> {
-    use std::io::Read;
-    let mut bits = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bits)?;
-    Ok(format!("{ADDRESS_PREFIX}{}", bits.iter().map(|b| format!("{b:02x}")).collect::<String>()))
-}
-
-/// The address in `dir`'s `bus.address`, checked to be one of ours.
-fn read_address(dir: &Path) -> std::io::Result<String> {
-    let text = std::fs::read_to_string(dir.join(ADDRESS_NAME))?;
-    let a = text.trim();
-    let ok = a.strip_prefix(ADDRESS_PREFIX).is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !ok { return Err(std::io::Error::other("a bad bus address")); }
-    Ok(a.to_string())
-}
-
-/// Write `address` to `dir`'s `bus.address` (mode 0600, whole: written
-/// aside, then renamed).
-fn write_address(dir: &Path, address: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = dir.join(format!("{ADDRESS_NAME}.{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
-    f.write_all(address.as_bytes())?;
-    std::fs::rename(&tmp, dir.join(ADDRESS_NAME))
-}
-
 /// Start `warpine --bus-server <dir> <address>` and the session's
 /// launcher, `warpine --bus-launcher <dir>` (ADR-0167 step 2), each given
 /// one end of their private pair; reaped by threads of ours. Without a
@@ -512,7 +488,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A broker on its own socket, run as the process would.
         let d = dir.path().to_path_buf();
-        let address = new_address().unwrap();
+        let address = ADDRESS.new_one().unwrap();
         let a2 = address.clone();
         std::thread::spawn(move || super::super::server::run(&d, &a2, None));
         let reach = || (0..500).find_map(|_| Conn::connect_abstract(&address).ok().or_else(|| { std::thread::sleep(START_POLL); None }));
@@ -576,9 +552,9 @@ mod tests {
     #[test]
     fn a_new_link_keeps_its_packages_policy() {
         let dir = tempfile::tempdir().unwrap();
-        let address = new_address().unwrap();
-        write_address(dir.path(), &address).unwrap();
-        assert_eq!(read_address(dir.path()).unwrap(), address);
+        let address = ADDRESS.new_one().unwrap();
+        ADDRESS.write(dir.path(), &address).unwrap();
+        assert_eq!(ADDRESS.read(dir.path()).unwrap(), address);
         let (d, a2) = (dir.path().to_path_buf(), address.clone());
         std::thread::spawn(move || super::super::server::run(&d, &a2, None));
         // Joined, never opened: `open` would start a broker of its own (the
@@ -596,6 +572,6 @@ mod tests {
         assert_eq!(own(&child, "org.example.pkg.child"), Outcome::Done(proto::DONE_OK), "under the package's ID");
         assert_eq!(own(&child, "org.example.free"), Outcome::Done(proto::DONE_DENIED), "the package's policy, not none");
         std::fs::write(dir.path().join(ADDRESS_NAME), "warpine-bus-nothex").unwrap();
-        assert!(read_address(dir.path()).is_err());
+        assert!(ADDRESS.read(dir.path()).is_err());
     }
 }

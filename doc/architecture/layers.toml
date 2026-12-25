@@ -39,6 +39,10 @@ id = "busserver"
 label = "Message bus process (one per session, ADR-0166)"
 
 [[zone]]
+id = "gpu"
+label = "Graphics process (one per session, ADR-0217)"
+
+[[zone]]
 id = "buslaunch"
 label = "Bus launcher process (one per session, unconfined, ADR-0167)"
 
@@ -217,7 +221,7 @@ modules = [
 id = "desklink"
 zone = "host"
 label = "Desktop link: frame pictures in sealed memfds, the desktop protocol and socket (ADR-0052)"
-modules = ["desktop/mod.rs", "desktop/client.rs", "desktop/proto.rs", "desktop/transport.rs",
+modules = ["desktop/mod.rs", "desktop/client.rs", "desktop/proto.rs", "desktop/address.rs", "desktop/transport.rs",
            "desktop/pixmap.rs", "gui/desktop_events.rs"]
 
 [[layer]]
@@ -258,6 +262,18 @@ id = "busbroker"
 zone = "busserver"
 label = "Bus broker: names, method calls and replies, signals, each package's policy (ADR-0166)"
 modules = ["bus/server.rs", "bus/broker.rs"]
+
+[[layer]]
+id = "gpulink"
+zone = "host"
+label = "Graphics link: Vulkan calls in batches through shared memory to the session's graphics process (ADR-0217)"
+modules = ["gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/wire.rs"]
+
+[[layer]]
+id = "gpuserver"
+zone = "gpu"
+label = "Graphics server: each program's calls checked, its handles its own, run on the host's Vulkan driver (ADR-0217)"
+modules = ["gpu/server.rs", "gpu/vulkan.rs"]
 
 [[layer]]
 id = "buslauncher"
@@ -515,6 +531,11 @@ label = "WrpBus* calls"
 from = "buslink"
 to = "busbroker"
 label = "calls, replies, signals at the bus's abstract address"
+
+[[flow]]
+from = "gpulink"
+to = "gpuserver"
+label = "batches of calls and their replies (ADR-0217)"
 
 [[flow]]
 from = "busbroker"

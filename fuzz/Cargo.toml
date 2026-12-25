@@ -316,6 +316,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "gpu_proto"
+path = "fuzz_targets/gpu_proto.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "bus_proto"
 path = "fuzz_targets/bus_proto.rs"
 test = false

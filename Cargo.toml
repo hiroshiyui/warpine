@@ -41,6 +41,9 @@ sha2 = { version = "=0.11.3", default-features = false }
 # OpenPGP packets and signature arithmetic for package signatures
 # (src/wap/pgp.rs, ADR-0226): only to check them; the rules are ours.
 pgp = { version = "=0.23.1", default-features = false }
+# The host's Vulkan, for the graphics process alone (src/gpu/vulkan.rs,
+# ADR-0217). Without `loaded`: Warpine opens the loader library itself.
+ash = { version = "=0.38.0", default-features = false, features = ["std"] }
 # gen_api's reading of clang's syntax tree, for the Rust guest crates'
 # bindings (gen-rust-sys); already in the tree through tracing-subscriber.
 serde_json = "=1.0.157"

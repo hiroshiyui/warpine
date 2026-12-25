@@ -48,6 +48,10 @@ pub enum Role {
     /// answers; no guest code, no children, no files and no sockets of its
     /// own.
     InputService,
+    /// The graphics process (ADR-0217): runs the host's GPU driver on the
+    /// calls programs send it; no guest code, no children (and, by a second
+    /// filter, no network).
+    Gpu,
 }
 
 // ── seccomp and BPF constants (linux/seccomp.h, linux/filter.h, linux/audit.h)
@@ -110,7 +114,7 @@ const DENIED: &[i64] = &[
 const DENIED_INPUT_SERVICE: &[i64] = &[libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen];
 
 /// The system calls only the servers (the desktop's, the bus's, the input
-/// service) refuse.
+/// service, the graphics process) refuse.
 const DENIED_DESKTOP_SERVER: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
 
 fn stmt(code: u16, k: u32) -> sock_filter { sock_filter { code, jt: 0, jf: 0, k } }
@@ -131,7 +135,7 @@ pub fn program(role: Role) -> Vec<sock_filter> {
         jump(BPF_JMP_JGE_K, X32_SYSCALL_BIT, 0, 1),
         stmt(BPF_RET_K, RET_KILL_PROCESS),
     ];
-    let server = matches!(role, Role::DesktopServer | Role::BusServer | Role::InputService);
+    let server = matches!(role, Role::DesktopServer | Role::BusServer | Role::InputService | Role::Gpu);
     let denied = DENIED.iter().chain(if server { DENIED_DESKTOP_SERVER } else { &[] });
     for &call in denied {
         p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));

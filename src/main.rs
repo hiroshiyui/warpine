@@ -9,6 +9,7 @@ pub mod api;
 pub mod gui;
 pub mod desktop;
 pub mod bus;
+pub mod gpu;
 pub mod hostbus;
 pub mod input;
 pub mod sandbox;
@@ -443,6 +444,31 @@ fn main() {
         std::process::exit(bus::server::run(std::path::Path::new(dir), address, launcher));
     }
 
+    // The session's graphics process (ADR-0217), started by the first
+    // program that makes a Vulkan instance: `warpine --gpu-server <services
+    // dir> <address>`. It reaches the GPU and the session's services directory.
+    if args[1] == gpu::SERVER_SWITCH {
+        let (Some(dir), Some(address)) = (args.get(2).map(std::path::Path::new), args.get(3)) else {
+            eprintln!("{} needs the services directory and an address", gpu::SERVER_SWITCH);
+            std::process::exit(1);
+        };
+        sandbox::confine_gpu(dir);
+        std::process::exit(gpu::server::run(dir, address));
+    }
+
+    // `warpine --gpu-check`: the devices programs find through it.
+    if args[1] == gpu::CHECK_SWITCH {
+        let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
+        let Some(services) = session.services_dir() else {
+            eprintln!("no session directory");
+            std::process::exit(1);
+        };
+        sandbox::confine_process(&[], None, syscall_filter::Role::Guest);
+        let code = gpu::check(&services);
+        drop(session);
+        std::process::exit(code);
+    }
+
     // The session's launcher (ADR-0167 step 2), started with the broker:
     // `warpine --bus-launcher <services dir>`. It starts the providers the
     // broker asks for on their private pair, and nothing else. Unconfined:
@@ -592,8 +618,13 @@ fn main() {
             println!("{:?}: {}", outcome, if made { "made" } else { "denied" });
             return;
         }
-        // `input-service`: as that service, which is granted nothing.
-        let policy = if args.get(3).map(String::as_str) == Some("input-service") { sandbox::links_only() } else { sandbox::policy(&[], None, &env) };
+        // `input-service`: as that service, which is granted nothing;
+        // `gpu <services dir>`: as the graphics process.
+        let policy = match (args.get(3).map(String::as_str), args.get(4)) {
+            (Some("input-service"), _) => sandbox::links_only(),
+            (Some("gpu"), Some(dir)) => sandbox::gpu_policy(std::path::Path::new(dir)),
+            _ => sandbox::policy(&[], None, &env),
+        };
         let outcome = sandbox::confine(&policy);
         if let Some(pid) = path.strip_prefix("signal:") {
             println!("{:?}: {}", outcome, if may_signal(pid) { "made" } else { "denied" });
@@ -612,8 +643,9 @@ fn main() {
             Some("desktop-server") => syscall_filter::Role::DesktopServer,
             Some("bus-server") => syscall_filter::Role::BusServer,
             Some("input-service") => syscall_filter::Role::InputService,
+            Some("gpu") => syscall_filter::Role::Gpu,
             _ => {
-                eprintln!("{} needs a role: guest, desktop-server, bus-server or input-service", syscall_filter::CHECK_SWITCH);
+                eprintln!("{} needs a role: guest, desktop-server, bus-server, input-service or gpu", syscall_filter::CHECK_SWITCH);
                 std::process::exit(1);
             }
         };
