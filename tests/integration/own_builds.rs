@@ -3123,34 +3123,49 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
     }
 }
 
+/// A home of `gpg`'s own for a test, whose agent ends with it.
+struct GpgHome(tempfile::TempDir);
+
+impl GpgHome {
+    /// None, said so, where there is no `gpg`; CI's image has one.
+    fn new() -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        if Command::new("gpg").arg("--version").output().is_err() {
+            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "CI's image has gpg");
+            eprintln!("skipped: no gpg");
+            return None;
+        }
+        // A short path: the agent's socket is in it.
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        Some(Self(home))
+    }
+
+    fn path(&self) -> &Path { self.0.path() }
+
+    /// What `gpg` with `args` writes, given `input`.
+    fn gpg(&self, args: &[&str], input: &str) -> Vec<u8> {
+        let mut child = Command::new("gpg").args(["--quiet", "--yes", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args)
+            .env("GNUPGHOME", self.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("gpg");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "gpg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    }
+}
+
+impl Drop for GpgHome {
+    fn drop(&mut self) { let _ = Command::new("gpgconf").args(["--kill", "all"]).env("GNUPGHOME", self.path()).output(); }
+}
+
 /// A copy of `package` signed by `wap sign` with a real `gpg` in a home of
 /// its own (ADR-0226) verifies without one and runs; a key that never
 /// expires is refused before it signs, a revocation is learnt from a newer
 /// certificate. An ID signed with an old key too keeps that one (ADR-0165
 /// step 7). `run` starts a package, whose program says `done`.
 fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::process::Output, done: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    if Command::new("gpg").arg("--version").output().is_err() {
-        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "CI's image has gpg");
-        eprintln!("skipped: no gpg");
-        return;
-    }
-    // A short path: the agent's socket is in it.
-    let home = tempfile::tempdir().expect("tempdir");
-    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    struct Agent<'a>(&'a Path);
-    impl Drop for Agent<'_> {
-        fn drop(&mut self) { let _ = Command::new("gpgconf").args(["--kill", "all"]).env("GNUPGHOME", self.0).output(); }
-    }
-    let _agent = Agent(home.path());
-    let gpg = |args: &[&str], input: &str| {
-        let mut child = Command::new("gpg").args(["--quiet", "--yes", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args)
-            .env("GNUPGHOME", home.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("gpg");
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "gpg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        out.stdout
-    };
+    let Some(home) = GpgHome::new() else { return };
+    let gpg = |args: &[&str], input: &str| home.gpg(args, input);
     let wap = |args: &[&std::ffi::OsStr]| {
         let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).env("GNUPGHOME", home.path()).output().expect("run wap");
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
@@ -4606,6 +4621,8 @@ fn ping_session(we: bool) {
 #[test]
 fn wps_object_classes_built_by_gcc_and_clang_run() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let Some(publisher) = GpgHome::new() else { return };
+    publisher.gpg(&["--batch", "--quick-gen-key", "A Publisher", "ed25519", "cert,sign", "1y"], "");
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) {
             eprintln!("skipping wps_object_test with {compiler}: not installed");
@@ -4629,15 +4646,15 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
             .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
         assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-        // Signed, for its Settings notebook's Package page (ADR-0165
-        // addendum).
+        // Signed, for its Settings notebook's Package page, which shows the
+        // old signature (ADR-0165 addendum).
         let wap = |args: &[&std::ffi::OsStr]| {
-            let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).output().expect("wap");
+            let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).env("GNUPGHOME", publisher.path()).output().expect("wap");
             assert!(out.status.success(), "wap {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         let key = dir.path().join("test.key");
-        wap(&["keygen".as_ref(), key.as_os_str()]);
-        wap(&["sign".as_ref(), dir.path().join("warpine/drive_c/PKG.WAP").as_os_str(), "--key".as_ref(), key.as_os_str()]);
+        std::fs::write(&key, format!("WARPINE WAP KEY 1\n{}\n", "5".repeat(64))).unwrap();
+        wap(&["sign".as_ref(), dir.path().join("warpine/drive_c/PKG.WAP").as_os_str(), "--old-key".as_ref(), key.as_os_str()]);
         // A package with an icon file of its own (icon-file).
         let own = dir.path().join("own");
         std::fs::create_dir_all(&own).unwrap();
