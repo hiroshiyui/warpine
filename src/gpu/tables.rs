@@ -181,6 +181,54 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 167, name: "vkGetBufferDeviceAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_DEVICE_ADDRESS_INFO), Many::One)] },
     Call { ordinal: 168, name: "vkGetBufferOpaqueCaptureAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_DEVICE_ADDRESS_INFO), Many::One)] },
     Call { ordinal: 169, name: "vkGetDeviceMemoryOpaqueCaptureAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO), Many::One)] },
+    Call { ordinal: 170, name: "vkCreateRenderPass", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&RENDER_PASS_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::RENDER_PASS), Many::One)] },
+    Call { ordinal: 171, name: "vkDestroyRenderPass", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::RENDER_PASS), Param::Nothing] },
+    Call { ordinal: 172, name: "vkGetRenderAreaGranularity", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::RENDER_PASS), Param::Out(Elem::Bytes(size_of::<vk::Extent2D>()), Many::One)] },
+    Call { ordinal: 173, name: "vkCreateFramebuffer", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&FRAMEBUFFER_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::FRAMEBUFFER), Many::One)] },
+    Call { ordinal: 174, name: "vkDestroyFramebuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::FRAMEBUFFER), Param::Nothing] },
+    Call { ordinal: 175, name: "vkCreateGraphicsPipelines", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::PIPELINE_CACHE), Param::Value, Param::In(Elem::Struct(&GRAPHICS_PIPELINE_CREATE_INFO), Many::Argument(2)), Param::Nothing, Param::Out(Elem::Handle(Kind::PIPELINE), Many::Argument(2))] },
+    Call { ordinal: 176, name: "vkCmdBeginRenderPass", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&RENDER_PASS_BEGIN_INFO), Many::One), Param::Value] },
+    Call { ordinal: 177, name: "vkCmdNextSubpass", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 178, name: "vkCmdEndRenderPass", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER)] },
+    Call { ordinal: 179, name: "vkCmdSetViewport", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::In(Elem::Bytes(size_of::<vk::Viewport>()), Many::Argument(2))] },
+    Call { ordinal: 180, name: "vkCmdSetScissor", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::In(Elem::Bytes(size_of::<vk::Rect2D>()), Many::Argument(2))] },
+    Call { ordinal: 181, name: "vkCmdSetLineWidth", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Float] },
+    Call { ordinal: 182, name: "vkCmdSetDepthBias", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Float, Param::Float, Param::Float] },
+    Call { ordinal: 183, name: "vkCmdSetBlendConstants", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Bytes(16), Many::One)] },
+    Call { ordinal: 184, name: "vkCmdSetDepthBounds", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Float, Param::Float] },
+    Call { ordinal: 185, name: "vkCmdSetStencilCompareMask", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value] },
+    Call { ordinal: 186, name: "vkCmdSetStencilWriteMask", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value] },
+    Call { ordinal: 187, name: "vkCmdSetStencilReference", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value] },
+    Call { ordinal: 188, name: "vkCmdBindIndexBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value] },
+    Call { ordinal: 189, name: "vkCmdBindVertexBuffers", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::In(Elem::Handle(Kind::BUFFER), Many::Argument(2)), Param::In(Elem::Bytes(size_of::<vk::DeviceSize>()), Many::Argument(2))] },
+    Call { ordinal: 190, name: "vkCmdDraw", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 191, name: "vkCmdDrawIndexed", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 192, name: "vkCmdDrawIndirect", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 193, name: "vkCmdDrawIndexedIndirect", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 194, name: "vkCmdClearAttachments", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::ClearAttachment>()), Many::Argument(1)), Param::Value, Param::In(Elem::Bytes(size_of::<vk::ClearRect>()), Many::Argument(3))] },
+    Call { ordinal: 195, name: "vkCmdDrawIndirectCount", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 196, name: "vkCmdDrawIndexedIndirectCount", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value, Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 197, name: "vkCreateRenderPass2", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&RENDER_PASS_CREATE_INFO2), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::RENDER_PASS), Many::One)] },
+    Call { ordinal: 198, name: "vkCmdBeginRenderPass2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&RENDER_PASS_BEGIN_INFO), Many::One), Param::In(Elem::Struct(&SUBPASS_BEGIN_INFO), Many::One)] },
+    Call { ordinal: 199, name: "vkCmdNextSubpass2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&SUBPASS_BEGIN_INFO), Many::One), Param::In(Elem::Struct(&SUBPASS_END_INFO), Many::One)] },
+    Call { ordinal: 200, name: "vkCmdEndRenderPass2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&SUBPASS_END_INFO), Many::One)] },
+    Call { ordinal: 201, name: "vkCmdBeginRendering", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&RENDERING_INFO), Many::One)] },
+    Call { ordinal: 202, name: "vkCmdEndRendering", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER)] },
+    Call { ordinal: 203, name: "vkCmdSetCullMode", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 204, name: "vkCmdSetFrontFace", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 205, name: "vkCmdSetPrimitiveTopology", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 206, name: "vkCmdSetViewportWithCount", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::Viewport>()), Many::Argument(1))] },
+    Call { ordinal: 207, name: "vkCmdSetScissorWithCount", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::Rect2D>()), Many::Argument(1))] },
+    Call { ordinal: 208, name: "vkCmdBindVertexBuffers2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::In(Elem::Handle(Kind::BUFFER), Many::Argument(2)), Param::In(Elem::Bytes(size_of::<vk::DeviceSize>()), Many::Argument(2)), Param::In(Elem::Bytes(size_of::<vk::DeviceSize>()), Many::Argument(2)), Param::In(Elem::Bytes(size_of::<vk::DeviceSize>()), Many::Argument(2))] },
+    Call { ordinal: 209, name: "vkCmdSetDepthTestEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 210, name: "vkCmdSetDepthWriteEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 211, name: "vkCmdSetDepthCompareOp", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 212, name: "vkCmdSetDepthBoundsTestEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 213, name: "vkCmdSetStencilTestEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 214, name: "vkCmdSetStencilOp", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 215, name: "vkCmdSetRasterizerDiscardEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 216, name: "vkCmdSetDepthBiasEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
+    Call { ordinal: 217, name: "vkCmdSetPrimitiveRestartEnable", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -198,6 +246,7 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::DEVICE_MEMORY => Kind::DEVICE,
         Kind::EVENT => Kind::DEVICE,
         Kind::FENCE => Kind::DEVICE,
+        Kind::FRAMEBUFFER => Kind::DEVICE,
         Kind::IMAGE => Kind::DEVICE,
         Kind::IMAGE_VIEW => Kind::DEVICE,
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
@@ -207,6 +256,7 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::PRIVATE_DATA_SLOT => Kind::DEVICE,
         Kind::QUERY_POOL => Kind::DEVICE,
         Kind::QUEUE => Kind::DEVICE,
+        Kind::RENDER_PASS => Kind::DEVICE,
         Kind::SAMPLER => Kind::DEVICE,
         Kind::SAMPLER_YCBCR_CONVERSION => Kind::DEVICE,
         Kind::SEMAPHORE => Kind::DEVICE,
@@ -222,6 +272,61 @@ static APPLICATION_INFO: Struct = Struct {
     members: &[
         (offset_of!(vk::ApplicationInfo, p_application_name), Member::Pointer(Elem::Text, Count::One)),
         (offset_of!(vk::ApplicationInfo, p_engine_name), Member::Pointer(Elem::Text, Count::One)),
+    ],
+    chain: &[],
+};
+
+static ATTACHMENT_DESCRIPTION: Struct = Struct {
+    name: "VkAttachmentDescription", size: size_of::<vk::AttachmentDescription>(), s_type: None,
+    members: &[
+        (offset_of!(vk::AttachmentDescription, initial_layout), Member::Layout),
+        (offset_of!(vk::AttachmentDescription, final_layout), Member::Layout),
+    ],
+    chain: &[],
+};
+
+static ATTACHMENT_DESCRIPTION2: Struct = Struct {
+    name: "VkAttachmentDescription2", size: size_of::<vk::AttachmentDescription2>(), s_type: Some(vk::StructureType::ATTACHMENT_DESCRIPTION_2),
+    members: &[
+        (offset_of!(vk::AttachmentDescription2, initial_layout), Member::Layout),
+        (offset_of!(vk::AttachmentDescription2, final_layout), Member::Layout),
+    ],
+    chain: &[
+        &ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT,
+    ],
+};
+
+static ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT: Struct = Struct {
+    name: "VkAttachmentDescriptionStencilLayout", size: size_of::<vk::AttachmentDescriptionStencilLayout>(), s_type: Some(vk::StructureType::ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT),
+    members: &[
+        (offset_of!(vk::AttachmentDescriptionStencilLayout, stencil_initial_layout), Member::Layout),
+        (offset_of!(vk::AttachmentDescriptionStencilLayout, stencil_final_layout), Member::Layout),
+    ],
+    chain: &[],
+};
+
+static ATTACHMENT_REFERENCE: Struct = Struct {
+    name: "VkAttachmentReference", size: size_of::<vk::AttachmentReference>(), s_type: None,
+    members: &[
+        (offset_of!(vk::AttachmentReference, layout), Member::Layout),
+    ],
+    chain: &[],
+};
+
+static ATTACHMENT_REFERENCE2: Struct = Struct {
+    name: "VkAttachmentReference2", size: size_of::<vk::AttachmentReference2>(), s_type: Some(vk::StructureType::ATTACHMENT_REFERENCE_2),
+    members: &[
+        (offset_of!(vk::AttachmentReference2, layout), Member::Layout),
+    ],
+    chain: &[
+        &ATTACHMENT_REFERENCE_STENCIL_LAYOUT,
+    ],
+};
+
+static ATTACHMENT_REFERENCE_STENCIL_LAYOUT: Struct = Struct {
+    name: "VkAttachmentReferenceStencilLayout", size: size_of::<vk::AttachmentReferenceStencilLayout>(), s_type: Some(vk::StructureType::ATTACHMENT_REFERENCE_STENCIL_LAYOUT),
+    members: &[
+        (offset_of!(vk::AttachmentReferenceStencilLayout, stencil_layout), Member::Layout),
     ],
     chain: &[],
 };
@@ -652,6 +757,14 @@ static DEVICE_GROUP_DEVICE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static DEVICE_GROUP_RENDER_PASS_BEGIN_INFO: Struct = Struct {
+    name: "VkDeviceGroupRenderPassBeginInfo", size: size_of::<vk::DeviceGroupRenderPassBeginInfo>(), s_type: Some(vk::StructureType::DEVICE_GROUP_RENDER_PASS_BEGIN_INFO),
+    members: &[
+        (offset_of!(vk::DeviceGroupRenderPassBeginInfo, p_device_render_areas), Member::Pointer(Elem::Bytes(size_of::<vk::Rect2D>()), Count::U32(offset_of!(vk::DeviceGroupRenderPassBeginInfo, device_render_area_count)))),
+    ],
+    chain: &[],
+};
+
 static DEVICE_GROUP_SUBMIT_INFO: Struct = Struct {
     name: "VkDeviceGroupSubmitInfo", size: size_of::<vk::DeviceGroupSubmitInfo>(), s_type: Some(vk::StructureType::DEVICE_GROUP_SUBMIT_INFO),
     members: &[
@@ -778,6 +891,55 @@ static FORMAT_PROPERTIES3: Struct = Struct {
     name: "VkFormatProperties3", size: size_of::<vk::FormatProperties3>(), s_type: Some(vk::StructureType::FORMAT_PROPERTIES_3),
     members: &[],
     chain: &[],
+};
+
+static FRAMEBUFFER_ATTACHMENT_IMAGE_INFO: Struct = Struct {
+    name: "VkFramebufferAttachmentImageInfo", size: size_of::<vk::FramebufferAttachmentImageInfo>(), s_type: Some(vk::StructureType::FRAMEBUFFER_ATTACHMENT_IMAGE_INFO),
+    members: &[
+        (offset_of!(vk::FramebufferAttachmentImageInfo, p_view_formats), Member::Pointer(Elem::Bytes(size_of::<vk::Format>()), Count::U32(offset_of!(vk::FramebufferAttachmentImageInfo, view_format_count)))),
+    ],
+    chain: &[],
+};
+
+static FRAMEBUFFER_ATTACHMENTS_CREATE_INFO: Struct = Struct {
+    name: "VkFramebufferAttachmentsCreateInfo", size: size_of::<vk::FramebufferAttachmentsCreateInfo>(), s_type: Some(vk::StructureType::FRAMEBUFFER_ATTACHMENTS_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::FramebufferAttachmentsCreateInfo, p_attachment_image_infos), Member::Pointer(Elem::Struct(&FRAMEBUFFER_ATTACHMENT_IMAGE_INFO), Count::U32(offset_of!(vk::FramebufferAttachmentsCreateInfo, attachment_image_info_count)))),
+    ],
+    chain: &[],
+};
+
+static FRAMEBUFFER_CREATE_INFO: Struct = Struct {
+    name: "VkFramebufferCreateInfo", size: size_of::<vk::FramebufferCreateInfo>(), s_type: Some(vk::StructureType::FRAMEBUFFER_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::FramebufferCreateInfo, render_pass), Member::Handle(Kind::RENDER_PASS)),
+        (offset_of!(vk::FramebufferCreateInfo, p_attachments), Member::Pointer(Elem::Handle(Kind::IMAGE_VIEW), Count::Unless(offset_of!(vk::FramebufferCreateInfo, flags), vk::FramebufferCreateFlags::IMAGELESS.as_raw(), offset_of!(vk::FramebufferCreateInfo, attachment_count)))),
+    ],
+    chain: &[
+        &FRAMEBUFFER_ATTACHMENTS_CREATE_INFO,
+    ],
+};
+
+static GRAPHICS_PIPELINE_CREATE_INFO: Struct = Struct {
+    name: "VkGraphicsPipelineCreateInfo", size: size_of::<vk::GraphicsPipelineCreateInfo>(), s_type: Some(vk::StructureType::GRAPHICS_PIPELINE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_stages), Member::Pointer(Elem::Struct(&PIPELINE_SHADER_STAGE_CREATE_INFO), Count::U32(offset_of!(vk::GraphicsPipelineCreateInfo, stage_count)))),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_vertex_input_state), Member::Pointer(Elem::Struct(&PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_input_assembly_state), Member::Pointer(Elem::Struct(&PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_tessellation_state), Member::Loose(Elem::Struct(&PIPELINE_TESSELLATION_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_viewport_state), Member::Loose(Elem::Struct(&PIPELINE_VIEWPORT_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_rasterization_state), Member::Pointer(Elem::Struct(&PIPELINE_RASTERIZATION_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_multisample_state), Member::Loose(Elem::Struct(&PIPELINE_MULTISAMPLE_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_depth_stencil_state), Member::Loose(Elem::Struct(&PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_color_blend_state), Member::Loose(Elem::Struct(&PIPELINE_COLOR_BLEND_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, p_dynamic_state), Member::Pointer(Elem::Struct(&PIPELINE_DYNAMIC_STATE_CREATE_INFO), Count::One)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, layout), Member::LooseHandle(Kind::PIPELINE_LAYOUT)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, render_pass), Member::LooseHandle(Kind::RENDER_PASS)),
+        (offset_of!(vk::GraphicsPipelineCreateInfo, base_pipeline_handle), Member::LooseHandle(Kind::PIPELINE)),
+    ],
+    chain: &[
+        &PIPELINE_RENDERING_CREATE_INFO,
+    ],
 };
 
 static IMAGE_BLIT2: Struct = Struct {
@@ -1418,11 +1580,61 @@ static PIPELINE_CACHE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineColorBlendStateCreateInfo", size: size_of::<vk::PipelineColorBlendStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_COLOR_BLEND_STATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineColorBlendStateCreateInfo, p_attachments), Member::Pointer(Elem::Bytes(size_of::<vk::PipelineColorBlendAttachmentState>()), Count::U32(offset_of!(vk::PipelineColorBlendStateCreateInfo, attachment_count)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineDepthStencilStateCreateInfo", size: size_of::<vk::PipelineDepthStencilStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PIPELINE_DYNAMIC_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineDynamicStateCreateInfo", size: size_of::<vk::PipelineDynamicStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_DYNAMIC_STATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineDynamicStateCreateInfo, p_dynamic_states), Member::Pointer(Elem::Bytes(size_of::<vk::DynamicState>()), Count::U32(offset_of!(vk::PipelineDynamicStateCreateInfo, dynamic_state_count)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineInputAssemblyStateCreateInfo", size: size_of::<vk::PipelineInputAssemblyStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static PIPELINE_LAYOUT_CREATE_INFO: Struct = Struct {
     name: "VkPipelineLayoutCreateInfo", size: size_of::<vk::PipelineLayoutCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_LAYOUT_CREATE_INFO),
     members: &[
         (offset_of!(vk::PipelineLayoutCreateInfo, p_set_layouts), Member::Pointer(Elem::Handle(Kind::DESCRIPTOR_SET_LAYOUT), Count::U32(offset_of!(vk::PipelineLayoutCreateInfo, set_layout_count)))),
         (offset_of!(vk::PipelineLayoutCreateInfo, p_push_constant_ranges), Member::Pointer(Elem::Bytes(size_of::<vk::PushConstantRange>()), Count::U32(offset_of!(vk::PipelineLayoutCreateInfo, push_constant_range_count)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_MULTISAMPLE_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineMultisampleStateCreateInfo", size: size_of::<vk::PipelineMultisampleStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_MULTISAMPLE_STATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineMultisampleStateCreateInfo, p_sample_mask), Member::Pointer(Elem::Bytes(size_of::<vk::SampleMask>()), Count::Bits(offset_of!(vk::PipelineMultisampleStateCreateInfo, rasterization_samples)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_RASTERIZATION_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineRasterizationStateCreateInfo", size: size_of::<vk::PipelineRasterizationStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_RASTERIZATION_STATE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PIPELINE_RENDERING_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineRenderingCreateInfo", size: size_of::<vk::PipelineRenderingCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_RENDERING_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineRenderingCreateInfo, p_color_attachment_formats), Member::Loose(Elem::Bytes(size_of::<vk::Format>()), Count::U32(offset_of!(vk::PipelineRenderingCreateInfo, color_attachment_count)))),
     ],
     chain: &[],
 };
@@ -1443,6 +1655,38 @@ static PIPELINE_SHADER_STAGE_CREATE_INFO: Struct = Struct {
 static PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO: Struct = Struct {
     name: "VkPipelineShaderStageRequiredSubgroupSizeCreateInfo", size: size_of::<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO),
     members: &[],
+    chain: &[],
+};
+
+static PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineTessellationDomainOriginStateCreateInfo", size: size_of::<vk::PipelineTessellationDomainOriginStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PIPELINE_TESSELLATION_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineTessellationStateCreateInfo", size: size_of::<vk::PipelineTessellationStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_TESSELLATION_STATE_CREATE_INFO),
+    members: &[],
+    chain: &[
+        &PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO,
+    ],
+};
+
+static PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineVertexInputStateCreateInfo", size: size_of::<vk::PipelineVertexInputStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineVertexInputStateCreateInfo, p_vertex_binding_descriptions), Member::Pointer(Elem::Bytes(size_of::<vk::VertexInputBindingDescription>()), Count::U32(offset_of!(vk::PipelineVertexInputStateCreateInfo, vertex_binding_description_count)))),
+        (offset_of!(vk::PipelineVertexInputStateCreateInfo, p_vertex_attribute_descriptions), Member::Pointer(Elem::Bytes(size_of::<vk::VertexInputAttributeDescription>()), Count::U32(offset_of!(vk::PipelineVertexInputStateCreateInfo, vertex_attribute_description_count)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_VIEWPORT_STATE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineViewportStateCreateInfo", size: size_of::<vk::PipelineViewportStateCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_VIEWPORT_STATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineViewportStateCreateInfo, p_viewports), Member::Loose(Elem::Bytes(size_of::<vk::Viewport>()), Count::U32(offset_of!(vk::PipelineViewportStateCreateInfo, viewport_count)))),
+        (offset_of!(vk::PipelineViewportStateCreateInfo, p_scissors), Member::Loose(Elem::Bytes(size_of::<vk::Rect2D>()), Count::U32(offset_of!(vk::PipelineViewportStateCreateInfo, scissor_count)))),
+    ],
     chain: &[],
 };
 
@@ -1479,6 +1723,92 @@ static QUEUE_FAMILY_PROPERTIES2: Struct = Struct {
     name: "VkQueueFamilyProperties2", size: size_of::<vk::QueueFamilyProperties2>(), s_type: Some(vk::StructureType::QUEUE_FAMILY_PROPERTIES_2),
     members: &[],
     chain: &[],
+};
+
+static RENDER_PASS_ATTACHMENT_BEGIN_INFO: Struct = Struct {
+    name: "VkRenderPassAttachmentBeginInfo", size: size_of::<vk::RenderPassAttachmentBeginInfo>(), s_type: Some(vk::StructureType::RENDER_PASS_ATTACHMENT_BEGIN_INFO),
+    members: &[
+        (offset_of!(vk::RenderPassAttachmentBeginInfo, p_attachments), Member::Pointer(Elem::Handle(Kind::IMAGE_VIEW), Count::U32(offset_of!(vk::RenderPassAttachmentBeginInfo, attachment_count)))),
+    ],
+    chain: &[],
+};
+
+static RENDER_PASS_BEGIN_INFO: Struct = Struct {
+    name: "VkRenderPassBeginInfo", size: size_of::<vk::RenderPassBeginInfo>(), s_type: Some(vk::StructureType::RENDER_PASS_BEGIN_INFO),
+    members: &[
+        (offset_of!(vk::RenderPassBeginInfo, render_pass), Member::Handle(Kind::RENDER_PASS)),
+        (offset_of!(vk::RenderPassBeginInfo, framebuffer), Member::Handle(Kind::FRAMEBUFFER)),
+        (offset_of!(vk::RenderPassBeginInfo, p_clear_values), Member::Loose(Elem::Bytes(size_of::<vk::ClearValue>()), Count::U32(offset_of!(vk::RenderPassBeginInfo, clear_value_count)))),
+    ],
+    chain: &[
+        &DEVICE_GROUP_RENDER_PASS_BEGIN_INFO,
+        &RENDER_PASS_ATTACHMENT_BEGIN_INFO,
+    ],
+};
+
+static RENDER_PASS_CREATE_INFO: Struct = Struct {
+    name: "VkRenderPassCreateInfo", size: size_of::<vk::RenderPassCreateInfo>(), s_type: Some(vk::StructureType::RENDER_PASS_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::RenderPassCreateInfo, p_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_DESCRIPTION), Count::U32(offset_of!(vk::RenderPassCreateInfo, attachment_count)))),
+        (offset_of!(vk::RenderPassCreateInfo, p_subpasses), Member::Pointer(Elem::Struct(&SUBPASS_DESCRIPTION), Count::U32(offset_of!(vk::RenderPassCreateInfo, subpass_count)))),
+        (offset_of!(vk::RenderPassCreateInfo, p_dependencies), Member::Pointer(Elem::Bytes(size_of::<vk::SubpassDependency>()), Count::U32(offset_of!(vk::RenderPassCreateInfo, dependency_count)))),
+    ],
+    chain: &[
+        &RENDER_PASS_MULTIVIEW_CREATE_INFO,
+        &RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO,
+    ],
+};
+
+static RENDER_PASS_CREATE_INFO2: Struct = Struct {
+    name: "VkRenderPassCreateInfo2", size: size_of::<vk::RenderPassCreateInfo2>(), s_type: Some(vk::StructureType::RENDER_PASS_CREATE_INFO_2),
+    members: &[
+        (offset_of!(vk::RenderPassCreateInfo2, p_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_DESCRIPTION2), Count::U32(offset_of!(vk::RenderPassCreateInfo2, attachment_count)))),
+        (offset_of!(vk::RenderPassCreateInfo2, p_subpasses), Member::Pointer(Elem::Struct(&SUBPASS_DESCRIPTION2), Count::U32(offset_of!(vk::RenderPassCreateInfo2, subpass_count)))),
+        (offset_of!(vk::RenderPassCreateInfo2, p_dependencies), Member::Pointer(Elem::Struct(&SUBPASS_DEPENDENCY2), Count::U32(offset_of!(vk::RenderPassCreateInfo2, dependency_count)))),
+        (offset_of!(vk::RenderPassCreateInfo2, p_correlated_view_masks), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::RenderPassCreateInfo2, correlated_view_mask_count)))),
+    ],
+    chain: &[],
+};
+
+static RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO: Struct = Struct {
+    name: "VkRenderPassInputAttachmentAspectCreateInfo", size: size_of::<vk::RenderPassInputAttachmentAspectCreateInfo>(), s_type: Some(vk::StructureType::RENDER_PASS_INPUT_ATTACHMENT_ASPECT_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::RenderPassInputAttachmentAspectCreateInfo, p_aspect_references), Member::Pointer(Elem::Bytes(size_of::<vk::InputAttachmentAspectReference>()), Count::U32(offset_of!(vk::RenderPassInputAttachmentAspectCreateInfo, aspect_reference_count)))),
+    ],
+    chain: &[],
+};
+
+static RENDER_PASS_MULTIVIEW_CREATE_INFO: Struct = Struct {
+    name: "VkRenderPassMultiviewCreateInfo", size: size_of::<vk::RenderPassMultiviewCreateInfo>(), s_type: Some(vk::StructureType::RENDER_PASS_MULTIVIEW_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::RenderPassMultiviewCreateInfo, p_view_masks), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::RenderPassMultiviewCreateInfo, subpass_count)))),
+        (offset_of!(vk::RenderPassMultiviewCreateInfo, p_view_offsets), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::RenderPassMultiviewCreateInfo, dependency_count)))),
+        (offset_of!(vk::RenderPassMultiviewCreateInfo, p_correlation_masks), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::RenderPassMultiviewCreateInfo, correlation_mask_count)))),
+    ],
+    chain: &[],
+};
+
+static RENDERING_ATTACHMENT_INFO: Struct = Struct {
+    name: "VkRenderingAttachmentInfo", size: size_of::<vk::RenderingAttachmentInfo>(), s_type: Some(vk::StructureType::RENDERING_ATTACHMENT_INFO),
+    members: &[
+        (offset_of!(vk::RenderingAttachmentInfo, image_view), Member::Handle(Kind::IMAGE_VIEW)),
+        (offset_of!(vk::RenderingAttachmentInfo, image_layout), Member::Layout),
+        (offset_of!(vk::RenderingAttachmentInfo, resolve_image_view), Member::Handle(Kind::IMAGE_VIEW)),
+        (offset_of!(vk::RenderingAttachmentInfo, resolve_image_layout), Member::Layout),
+    ],
+    chain: &[],
+};
+
+static RENDERING_INFO: Struct = Struct {
+    name: "VkRenderingInfo", size: size_of::<vk::RenderingInfo>(), s_type: Some(vk::StructureType::RENDERING_INFO),
+    members: &[
+        (offset_of!(vk::RenderingInfo, p_color_attachments), Member::Pointer(Elem::Struct(&RENDERING_ATTACHMENT_INFO), Count::U32(offset_of!(vk::RenderingInfo, color_attachment_count)))),
+        (offset_of!(vk::RenderingInfo, p_depth_attachment), Member::Pointer(Elem::Struct(&RENDERING_ATTACHMENT_INFO), Count::One)),
+        (offset_of!(vk::RenderingInfo, p_stencil_attachment), Member::Pointer(Elem::Struct(&RENDERING_ATTACHMENT_INFO), Count::One)),
+    ],
+    chain: &[
+        &DEVICE_GROUP_RENDER_PASS_BEGIN_INFO,
+    ],
 };
 
 static RESOLVE_IMAGE_INFO2: Struct = Struct {
@@ -1607,6 +1937,60 @@ static SUBMIT_INFO2: Struct = Struct {
         (offset_of!(vk::SubmitInfo2, p_command_buffer_infos), Member::Pointer(Elem::Struct(&COMMAND_BUFFER_SUBMIT_INFO), Count::U32(offset_of!(vk::SubmitInfo2, command_buffer_info_count)))),
         (offset_of!(vk::SubmitInfo2, p_signal_semaphore_infos), Member::Pointer(Elem::Struct(&SEMAPHORE_SUBMIT_INFO), Count::U32(offset_of!(vk::SubmitInfo2, signal_semaphore_info_count)))),
     ],
+    chain: &[],
+};
+
+static SUBPASS_BEGIN_INFO: Struct = Struct {
+    name: "VkSubpassBeginInfo", size: size_of::<vk::SubpassBeginInfo>(), s_type: Some(vk::StructureType::SUBPASS_BEGIN_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static SUBPASS_DEPENDENCY2: Struct = Struct {
+    name: "VkSubpassDependency2", size: size_of::<vk::SubpassDependency2>(), s_type: Some(vk::StructureType::SUBPASS_DEPENDENCY_2),
+    members: &[],
+    chain: &[
+        &MEMORY_BARRIER2,
+    ],
+};
+
+static SUBPASS_DESCRIPTION: Struct = Struct {
+    name: "VkSubpassDescription", size: size_of::<vk::SubpassDescription>(), s_type: None,
+    members: &[
+        (offset_of!(vk::SubpassDescription, p_input_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE), Count::U32(offset_of!(vk::SubpassDescription, input_attachment_count)))),
+        (offset_of!(vk::SubpassDescription, p_color_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE), Count::U32(offset_of!(vk::SubpassDescription, color_attachment_count)))),
+        (offset_of!(vk::SubpassDescription, p_resolve_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE), Count::U32(offset_of!(vk::SubpassDescription, color_attachment_count)))),
+        (offset_of!(vk::SubpassDescription, p_depth_stencil_attachment), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE), Count::One)),
+        (offset_of!(vk::SubpassDescription, p_preserve_attachments), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::SubpassDescription, preserve_attachment_count)))),
+    ],
+    chain: &[],
+};
+
+static SUBPASS_DESCRIPTION2: Struct = Struct {
+    name: "VkSubpassDescription2", size: size_of::<vk::SubpassDescription2>(), s_type: Some(vk::StructureType::SUBPASS_DESCRIPTION_2),
+    members: &[
+        (offset_of!(vk::SubpassDescription2, p_input_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE2), Count::U32(offset_of!(vk::SubpassDescription2, input_attachment_count)))),
+        (offset_of!(vk::SubpassDescription2, p_color_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE2), Count::U32(offset_of!(vk::SubpassDescription2, color_attachment_count)))),
+        (offset_of!(vk::SubpassDescription2, p_resolve_attachments), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE2), Count::U32(offset_of!(vk::SubpassDescription2, color_attachment_count)))),
+        (offset_of!(vk::SubpassDescription2, p_depth_stencil_attachment), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE2), Count::One)),
+        (offset_of!(vk::SubpassDescription2, p_preserve_attachments), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::SubpassDescription2, preserve_attachment_count)))),
+    ],
+    chain: &[
+        &SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
+    ],
+};
+
+static SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE: Struct = Struct {
+    name: "VkSubpassDescriptionDepthStencilResolve", size: size_of::<vk::SubpassDescriptionDepthStencilResolve>(), s_type: Some(vk::StructureType::SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE),
+    members: &[
+        (offset_of!(vk::SubpassDescriptionDepthStencilResolve, p_depth_stencil_resolve_attachment), Member::Pointer(Elem::Struct(&ATTACHMENT_REFERENCE2), Count::One)),
+    ],
+    chain: &[],
+};
+
+static SUBPASS_END_INFO: Struct = Struct {
+    name: "VkSubpassEndInfo", size: size_of::<vk::SubpassEndInfo>(), s_type: Some(vk::StructureType::SUBPASS_END_INFO),
+    members: &[],
     chain: &[],
 };
 

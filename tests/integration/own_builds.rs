@@ -740,7 +740,8 @@ fn can_run_vulkan() -> bool {
 /// we_vulkan_memory: what each side of mapped memory writes the other sees,
 /// and images. we_vulkan_sync: events, queries, timeline semaphores, a
 /// thread waiting for a queue while another ends that. we_vulkan_compute:
-/// shaders, pipelines and descriptors.
+/// shaders, pipelines and descriptors. we_vulkan_draw: render passes and
+/// rendering without them, by the pels they leave.
 /// GCC and clang.
 #[test]
 fn we_vulkan_from_gcc_and_clang() {
@@ -748,7 +749,7 @@ fn we_vulkan_from_gcc_and_clang() {
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) { continue; }
         let dir = tempfile::tempdir().expect("tempdir");
-        for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync", "we_vulkan_compute"] {
+        for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync", "we_vulkan_compute", "we_vulkan_draw"] {
             let exe = make_we_sample(sample, compiler, dir.path());
             for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
                 let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);
@@ -843,6 +844,22 @@ fn gui_we_vulkan_presents_into_a_window() {
     assert!(out.contains("we_vulkan_window: closed, and Vulkan with it"), "{out}");
     let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
     assert_matches_golden("we_vulkan_window", w, h, &rgb, true);
+}
+
+/// we_vulkan_triangle (ADR-0217): a triangle drawn by shaders turns in a PM
+/// window, on lavapipe, and rests as the golden has it.
+#[test]
+fn gui_we_vulkan_turns_a_triangle() {
+    if !can_run_vulkan() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_vulkan_triangle", compiler, dir.path());
+    let (script, dump) = (dir.path().join("s.script"), dir.path().join("d.ppm"));
+    std::fs::write(&script, format!("9000 dump {}\n9300 key alt+f4\n17000 quit\n", dump.display())).unwrap();
+    let out = run_gui_script_env(&exe, &script, true, &[("VK_DRIVER_FILES", LAVAPIPE)]);
+    assert!(!out.contains("FAIL") && out.contains("we_vulkan_triangle: all checks passed"), "{out}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+    assert_matches_golden("we_vulkan_triangle", w, h, &rgb, true);
 }
 
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.

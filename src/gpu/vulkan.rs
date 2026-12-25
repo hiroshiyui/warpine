@@ -661,7 +661,8 @@ unsafe fn create_instance(asked: &vk::InstanceCreateInfo) -> Result<ash::Instanc
         return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
     }
     let mut application = unsafe { asked.p_application_info.as_ref() }.copied().unwrap_or_default();
-    application.api_version = application.api_version.min(API_CAP);
+    // (A program that names none, or 0, asks for 1.0.)
+    application.api_version = application.api_version.clamp(vk::API_VERSION_1_0, API_CAP);
     let info = vk::InstanceCreateInfo { p_next: asked.p_next, ..vk::InstanceCreateInfo::default().application_info(&application) };
     unsafe { entry.create_instance(&info, None) }
 }
