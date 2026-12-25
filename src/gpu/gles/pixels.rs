@@ -25,6 +25,8 @@ impl Default for Store {
 /// `glPixelStorei`'s names, in the order of [`Store`]'s members.
 pub const UNPACK: [u32; 6] = [0x0CF2, 0x806E, 0x0CF3, 0x0CF4, 0x806D, 0x0CF5];
 pub const PACK: [u32; 6] = [0x0D02, 0, 0x0D03, 0x0D04, 0, 0x0D05];
+/// The alignment's place among them: the only one version 2 has.
+pub const ALIGNMENT: usize = 5;
 
 impl Store {
     /// From values in the order of [`UNPACK`].
@@ -32,12 +34,12 @@ impl Store {
         Store { row_length: v[0], image_height: v[1], skip_rows: v[2], skip_pixels: v[3], skip_images: v[4], alignment: v[5] }
     }
 
-    /// Set `name`, one of [`UNPACK`] or [`PACK`], if OpenGL ES takes the
-    /// value.
-    pub fn set(&mut self, name: u32, value: i32) {
+    /// Set `name` if it is one of `names`, [`UNPACK`] or [`PACK`], and
+    /// OpenGL ES takes the value.
+    pub fn set(&mut self, names: &[u32; 6], name: u32, value: i32) {
         let Ok(v) = u32::try_from(value) else { return };
-        let Some(i) = UNPACK.iter().position(|&n| n == name).or_else(|| PACK.iter().position(|&n| n == name && n != 0)) else { return };
-        if i == 5 && !matches!(v, 1 | 2 | 4 | 8) { return; }
+        let Some(i) = names.iter().position(|&n| n == name && n != 0) else { return };
+        if i == ALIGNMENT && !matches!(v, 1 | 2 | 4 | 8) { return; }
         *[&mut self.row_length, &mut self.image_height, &mut self.skip_rows, &mut self.skip_pixels, &mut self.skip_images, &mut self.alignment][i] = v;
     }
 }
@@ -140,10 +142,12 @@ impl Place {
 
     /// Each row's bytes among them.
     pub fn rows(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-        (0..self.images).flat_map(move |z| (0..self.rows).map(move |y| {
+        // (Rows of nothing may be any number, and anywhere.)
+        let images = if self.bytes() == 0 { 0 } else { self.images };
+        (0..images).flat_map(move |z| (0..self.rows).map(move |y| {
             let at = z * self.image + y * self.stride;
             at..at + self.row
-        })).filter(|r| !r.is_empty())
+        }))
     }
 }
 
@@ -178,6 +182,8 @@ mod tests {
         assert_eq!(place(&Store::default(), 1 << 20, 1 << 20, 1), None, "too large");
         assert_eq!(place(&Store { row_length: 1 << 28, skip_rows: 1 << 28, ..store }, 3, 1, 1).map(|p| p.bytes()), Some(9), "far away, not long");
         assert_eq!(place(&Store { row_length: u32::MAX, skip_rows: u32::MAX, ..store }, 3, 1, 1), None, "past every address");
+        let nothing = place(&Store { row_length: i32::MAX as u32, ..store }, 0, i32::MAX as u32 as u64, 1).unwrap();
+        assert_eq!((nothing.bytes(), nothing.rows().next()), (0, None));
         // A flat picture has no images to skip.
         let flat = picture(o::glTexImage2D, &[0, 0, 0, 3, 2, 0, 0x1907, u64::from(UBYTE), 0]).unwrap().0;
         assert_eq!(flat.place(&store).unwrap().start, 15 + 6);
@@ -186,9 +192,10 @@ mod tests {
     #[test]
     fn a_value_not_allowed_changes_nothing() {
         let mut s = Store::default();
-        for (name, v) in [(0x0CF5, 3), (0x0CF2, -1), (0, 9)] { s.set(name, v); }
-        assert_eq!(s, Store::default());
-        for (name, v) in [(0x0D05, 8), (0x806D, 2), (0x806E, 7)] { s.set(name, v); }
+        for (name, v) in [(0x0CF5, 3), (0x0CF2, -1), (0, 9), (0x0D05, 8), (0x93A4, 1)] { s.set(&UNPACK, name, v); }
+        for (name, v) in [(0x0CF5, 1), (0x0CF2, 7), (0, 9)] { s.set(&PACK, name, v); }
+        assert_eq!(s, Store::default(), "nor does the other direction's");
+        for (name, v) in [(0x0CF5, 8), (0x806D, 2), (0x806E, 7)] { s.set(&UNPACK, name, v); }
         assert_eq!(s, Store { alignment: 8, skip_images: 2, image_height: 7, ..Store::default() });
     }
 }

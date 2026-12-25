@@ -30,7 +30,7 @@ pub(super) struct Mapping { shadow: Shadow, len: u64, access: u32 }
 /// of keeps the rest.
 fn access_for(access: u32) -> (u32, bool) {
     if access & READ_BIT != 0 { return (access, true); }
-    if access & WRITE_BIT == 0 || access & (INVALIDATE_RANGE_BIT | INVALIDATE_BUFFER_BIT | FLUSH_EXPLICIT_BIT) != 0 { return (access, false); }
+    if access & WRITE_BIT == 0 || access & (INVALIDATE_RANGE_BIT | INVALIDATE_BUFFER_BIT) != 0 { return (access, false); }
     (access & !UNSYNCHRONIZED_BIT | READ_BIT, true)
 }
 
@@ -133,7 +133,8 @@ mod tests {
         assert_eq!(access_for(READ_BIT | WRITE_BIT), (READ_BIT | WRITE_BIT, true));
         assert_eq!(access_for(WRITE_BIT), (READ_BIT | WRITE_BIT, true));
         assert_eq!(access_for(WRITE_BIT | UNSYNCHRONIZED_BIT), (READ_BIT | WRITE_BIT, true), "both together are an error");
-        for given_up in [INVALIDATE_RANGE_BIT, INVALIDATE_BUFFER_BIT, FLUSH_EXPLICIT_BIT] { assert_eq!(access_for(WRITE_BIT | given_up), (WRITE_BIT | given_up, false)); }
+        assert_eq!(access_for(WRITE_BIT | FLUSH_EXPLICIT_BIT), (READ_BIT | WRITE_BIT | FLUSH_EXPLICIT_BIT, true), "flushed is more than written");
+        for given_up in [INVALIDATE_RANGE_BIT, INVALIDATE_BUFFER_BIT, FLUSH_EXPLICIT_BIT | INVALIDATE_RANGE_BIT] { assert_eq!(access_for(WRITE_BIT | given_up), (WRITE_BIT | given_up, false)); }
         assert_eq!(access_for(READ_BIT | UNSYNCHRONIZED_BIT), (READ_BIT | UNSYNCHRONIZED_BIT, true), "the driver's to refuse");
         assert_eq!(access_for(0), (0, false));
     }

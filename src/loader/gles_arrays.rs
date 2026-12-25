@@ -81,9 +81,13 @@ impl Context {
             // (Nothing but restarts, or indices outside their buffer.)
             if at.is_some() && range.is_none() { return; }
             for (i, divisor, layout, at) in ours {
-                let data = draw::reach(&head, range, divisor).and_then(|r| Some((r.0, elements(program, &layout, at, r)?)));
-                let Some((first, data)) = data else { self.unreadable(c); return };
-                arrays.push((i, layout, first, data));
+                let Some(reach) = draw::reach(&head, range, divisor) else { self.unreadable(c); return };
+                // One the shaders do not use may be left on with nothing
+                // there any more: the draw is made without it.
+                match elements(program, &layout, at, reach) {
+                    Some(data) => arrays.push((i, layout, reach.0, data)),
+                    None => log::warn!("[gles] {}: the array {i} cannot be read and is left out", c.name),
+                }
             }
             if arrays.iter().map(|x| x.3.len()).sum::<usize>() + bytes > MAX_DATA { return self.fail(OUT_OF_MEMORY); }
         }

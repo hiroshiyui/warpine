@@ -9,13 +9,14 @@
 //! ended while it is in use, a null pointer that may not be one) is between
 //! it and the driver: this process is that program's alone (`server.rs`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CStr;
 use std::mem::offset_of;
 use std::os::fd::OwnedFd;
 use std::sync::OnceLock;
 
 use ash::vk::{self, Handle as _};
+use sha2::{Digest, Sha256};
 
 use super::dispatch::{self, Functions};
 use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
@@ -29,6 +30,8 @@ use super::tables;
 pub const API_CAP: u32 = vk::API_VERSION_1_3;
 /// The most objects one client has at a time.
 const MAX_OBJECTS: usize = 65_536;
+/// The most pipeline caches' data that is known again.
+const MAX_CACHES: usize = 65_536;
 
 /// The extensions a program may name, which are Warpine's to give: none of
 /// them reaches the driver.
@@ -170,6 +173,8 @@ pub struct Client {
     devices: HashMap<Handle, ash::Device>,
     /// The family of each queue given, by the driver's handle.
     families: HashMap<u64, u32>,
+    /// The digests of the pipeline caches' data given to the client.
+    caches: HashSet<[u8; 32]>,
     /// A queue of each device and its family, which clears images and
     /// signals that one was taken.
     signalling: HashMap<Handle, (vk::Queue, u32)>,
@@ -199,7 +204,7 @@ impl Client {
     /// A client whose handles begin at `first`.
     pub fn new(first: Handle) -> Client {
         Client {
-            objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), families: HashMap::new(),
+            objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), families: HashMap::new(), caches: HashSet::new(),
             signalling: HashMap::new(), swapchains: HashMap::new(), memories: HashMap::new(), next: first.max(1), passing: None,
         }
     }
@@ -268,6 +273,8 @@ impl Client {
 
         let room = (call.name == "vkGetPipelineCacheData").then(|| r.input(2).first().copied()).flatten();
 
+        if call.name == "vkCreatePipelineCache" { self.check_cache(&r); }
+
         // SAFETY: `rebuild` made the arguments for this call; the handles
         // are of the table's, live, and of the device `functions` has.
         let done = unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
@@ -281,7 +288,14 @@ impl Client {
         };
         if let Some(room) = room {
             let has_data = r.args[3] != 0;
-            if let Some(size) = r.output(0).and_then(|o| o.first_chunk_mut()) { result = cut_cache(room, has_data, size, result); }
+            let mut n = 0;
+            if let Some(size) = r.output(0).and_then(|o| o.first_chunk_mut()) {
+                result = cut_cache(room, has_data, size, result);
+                n = u64::from_le_bytes(*size);
+            }
+            if has_data && self.caches.len() < MAX_CACHES && let Some(data) = r.output(1).and_then(|o| o.get(..usize::try_from(n).ok()?)) {
+                self.caches.insert(Sha256::digest(data).into());
+            }
         }
         offered::put_right(call.name, &mut r);
         let family = match call.name {
@@ -304,6 +318,24 @@ impl Client {
         });
         if made { self.note(call, &r); }
         Some(Done { value: result, outputs })
+    }
+
+    /// Let a pipeline cache begin with data only when it came from here: a
+    /// driver reads what it once compiled nearly unchecked, and a program
+    /// could have made it up. Any other begins empty, as with data of
+    /// another driver's.
+    fn check_cache(&self, r: &Rebuilt) {
+        let info: *mut vk::PipelineCacheCreateInfo = std::ptr::with_exposed_provenance_mut(r.args[1] as usize);
+        if info.is_null() { return; }
+        // SAFETY: `rebuild` made the structure and the data it names, which
+        // nobody else has now.
+        unsafe {
+            let (at, n) = ((*info).p_initial_data.cast::<u8>(), (*info).initial_data_size);
+            if at.is_null() || !self.caches.contains(&<[u8; 32]>::from(Sha256::digest(std::slice::from_raw_parts(at, n)))) {
+                (*info).p_initial_data = std::ptr::null();
+                (*info).initial_data_size = 0;
+            }
+        }
     }
 
     /// [`IDLE`] for `of`, a queue or a device. `None`: it is neither.

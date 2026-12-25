@@ -44,6 +44,7 @@ const LONGEST_WAIT_NS: u64 = 100_000_000;
 /// EGL's errors.
 const EGL_SUCCESS: u32 = 0x3000;
 const BAD_ALLOC: u32 = 0x3003;
+const EGL_CONTEXT_LOST: u32 = 0x300E;
 
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -51,6 +52,10 @@ const INVALID_OPERATION: u32 = 0x0502;
 const VERSION: u32 = 0x1F02;
 const EXTENSIONS: u32 = 0x1F03;
 const NUM_EXTENSIONS: u32 = 0x821D;
+const NUM_PROGRAM_BINARY_FORMATS: u32 = 0x87FE;
+const NUM_SHADER_BINARY_FORMATS: u32 = 0x8DF9;
+const PROGRAM_BINARY_FORMATS: u32 = 0x87FF;
+const SHADER_BINARY_FORMATS: u32 = 0x8DF8;
 const ARRAY_BUFFER: u32 = 0x8892;
 const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 const ARRAY_BUFFER_BINDING: u32 = 0x8894;
@@ -94,8 +99,9 @@ const KNOWN_EXTENSIONS: &[&str] = &[
 
 struct Context {
     host: HostContext,
-    /// The first of those it shares its objects with.
-    family: u32,
+    /// Whom it shares its objects with: a number of ours, never used again
+    /// (a client's own may be).
+    family: u64,
     /// The driver's version, of the major number; 0 until it was asked.
     version: u32,
     /// An error of ours, told before the driver's.
@@ -124,7 +130,8 @@ pub struct Server {
     current: Option<[u32; 3]>,
     /// `glFenceSync`'s, by their numbers: whose family's they are, and the
     /// driver's own.
-    syncs: HashMap<u64, (u32, u64)>,
+    syncs: HashMap<u64, (u64, u64)>,
+    last_family: u64,
     last_sync: u64,
     fences: HashMap<u32, Fence>,
     /// Ours, for reading pictures, by their configuration's place.
@@ -263,11 +270,12 @@ impl Server {
     fn make_context(&mut self, id: u32, config: usize, share: u32, version: (u32, u32)) -> Option<u32> {
         if id == 0 || self.contexts.contains_key(&id) { return None; }
         let shared = if share == 0 { None } else { Some(self.contexts.get(&share)?) };
-        let (family, shared) = shared.map_or((id, None), |c| (c.family, Some(c.host)));
+        let (family, shared) = shared.map_or((self.last_family + 1, None), |c| (c.family, Some(c.host)));
         let e = self.es()?;
         e.config(config)?;
         if self.contexts.len() >= MAX_CONTEXTS { return Some(BAD_ALLOC); }
         let Some(host) = e.context(config, shared, version) else { return Some(failure(e)) };
+        self.last_family = self.last_family.max(family);
         self.contexts.insert(id, Context { host, family, version: 0, error: 0, has_buffers: false });
         Some(EGL_SUCCESS)
     }
@@ -353,9 +361,15 @@ impl Server {
         if brings {
             // SAFETY: a call without arguments.
             if self.current.is_some() { unsafe { self.gl(o::glFinish, &[]) }; }
-            let is_read = self.read_picture(id);
+            // (Our context may be lost with the device: a new one is not.)
+            let is_read = self.read_picture(id) || self.end_reader(id) && self.read_picture(id);
             self.restore();
-            if !is_read { return Some(BAD_ALLOC); }
+            if !is_read {
+                // (A context that is lost says so for ever.)
+                let error = self.take_error();
+                self.fail(error);
+                return Some(if error == CONTEXT_LOST { EGL_CONTEXT_LOST } else { BAD_ALLOC });
+            }
         }
         if size == was { return Some(EGL_SUCCESS); }
         let new = match self.new_surface(config, size, is_srgb) { Ok(n) => n, Err(e) => return Some(e) };
@@ -368,6 +382,15 @@ impl Server {
         self.restore();
         self.es()?.host.end_surface(old);
         Some(EGL_SUCCESS)
+    }
+
+    /// End the context of ours that reads the surface `id`; whether there
+    /// was one.
+    fn end_reader(&mut self, id: u32) -> bool {
+        let reader = self.surfaces.get(&id).and_then(|s| self.readers.remove(&s.config));
+        self.restore();
+        if let Some(c) = reader && let Some(e) = self.es() { e.host.end(c); }
+        reader.is_some()
     }
 
     /// Read a surface through a context of ours, which is then current.
@@ -396,7 +419,7 @@ impl Server {
 
     /// The indices' least and greatest in the bound buffer.
     fn range(&self, at: u64, n: usize, ty: u32) -> Option<(u32, u32)> {
-        if self.integer(ELEMENT_ARRAY_BUFFER_BINDING) == 0 || n == 0 || i64::try_from(at).is_err() { return None; }
+        if self.current.is_none() || self.integer(ELEMENT_ARRAY_BUFFER_BINDING) == 0 || n == 0 || i64::try_from(at).is_err() { return None; }
         let target = u64::from(ELEMENT_ARRAY_BUFFER);
         // SAFETY: values. What it gives is read while it is mapped, as long
         // as was asked for.
@@ -420,35 +443,57 @@ impl Server {
 
     fn attribute(&self, i: u32, name: u32) -> u32 { self.asked(o::glGetVertexAttribiv, &[i.into(), name.into()]) as u32 }
 
-    /// Whether every array that is on is in a buffer or one of `brought`:
-    /// any other has an address nobody vouches for.
-    fn arrays_are_there(&mut self, brought: &[draw::Array]) -> bool {
-        if brought.is_empty() && self.context().is_some_and(|c| c.has_buffers) { return true; }
-        let is_there = |i: u32| self.attribute(i, VERTEX_ATTRIB_ARRAY_ENABLED) == 0 || self.attribute(i, VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) != 0;
-        let all = (0..self.integer(MAX_VERTEX_ATTRIBS)).all(|i| brought.iter().any(|a| a.index == i) || is_there(i));
-        if all && brought.is_empty() && let Some(c) = self.context_mut() { c.has_buffers = true; }
-        all
+    /// The attributes that are on, in no buffer and none of `brought`: their
+    /// address is one nobody vouches for. A program may leave one on that
+    /// its shaders do not use, so a draw is made without them.
+    fn loose(&mut self, brought: &[draw::Array]) -> Vec<u32> {
+        if brought.is_empty() && self.context().is_some_and(|c| c.has_buffers) { return Vec::new(); }
+        let is_loose = |i: &u32| !brought.iter().any(|a| a.index == *i)
+            && self.attribute(*i, VERTEX_ATTRIB_ARRAY_ENABLED) != 0 && self.attribute(*i, VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) == 0;
+        let loose: Vec<u32> = (0..self.integer(MAX_VERTEX_ATTRIBS)).filter(is_loose).collect();
+        if let Some(c) = self.context_mut() { c.has_buffers = loose.is_empty() && brought.is_empty(); }
+        loose
+    }
+
+    /// Make a draw while the attributes `loose` are off.
+    fn without(&self, loose: &[u32], draw: impl FnOnce()) {
+        let switch = |ordinal: u32| for &i in loose {
+            // SAFETY: a value.
+            unsafe { self.gl(ordinal, &[i.into()]) };
+        };
+        switch(o::glDisableVertexAttribArray);
+        // (One that would not go off is still looked for.)
+        if loose.iter().all(|&i| self.attribute(i, VERTEX_ATTRIB_ARRAY_ENABLED) == 0) { draw(); }
+        switch(o::glEnableVertexAttribArray);
     }
 
     fn draw(&mut self, d: &Draw) {
         if self.current.is_none() || self.es().is_none() { return; }
-        if !self.arrays_are_there(&d.arrays) || !self.can_draw(d) { return self.fail(INVALID_OPERATION); }
+        if !d.arrays.is_empty() && self.binding_3(VERTEX_ARRAY_BINDING) != 0 { return self.fail(INVALID_OPERATION); }
         let bound = self.integer(ARRAY_BUFFER_BINDING);
-        // SAFETY: a context is current. Each array has every element the
-        // draw reaches (`can_draw`), at the address the driver is told, and
-        // so have the indices; all outlive the draw, after which none is
-        // told any more.
-        unsafe {
+        // SAFETY: a context is current. What the driver is told here is not
+        // read before the draw, which is made only when each array has every
+        // element it reaches and the driver took its address, and the
+        // indices are there (`can_draw`), both looked at once all is as the
+        // draw finds it. They outlive the draw, after which none is told any
+        // more: null and no stride are always taken.
+        let can = unsafe {
             if !d.arrays.is_empty() { self.gl(o::glBindBuffer, &[ARRAY_BUFFER.into(), 0]); }
-            // (One the driver does not take would keep its null.)
             let taken = d.arrays.iter().all(|a| {
                 self.point(a, 0, a.origin());
                 a.origin() == self.asked(o::glGetVertexAttribPointerv, &[a.index.into(), VERTEX_ATTRIB_ARRAY_POINTER.into()])
             });
-            if taken { self.draw_now(d); }
-            for a in &d.arrays { self.point(a, a.layout.stride, 0); }
+            let loose = self.loose(&d.arrays);
+            let can = taken && self.can_draw(d);
+            if can { self.without(&loose, || self.draw_now(d)); }
+            for a in &d.arrays {
+                self.point(a, 0, 0);
+                self.point(a, a.layout.stride, 0);
+            }
             if !d.arrays.is_empty() { self.gl(o::glBindBuffer, &[ARRAY_BUFFER.into(), bound.into()]); }
-        }
+            can
+        };
+        if !can { self.fail(INVALID_OPERATION); }
     }
 
     /// Tell the driver of an attribute's array.
@@ -533,6 +578,12 @@ impl Server {
         for (i, p) in c.params.iter().enumerate() {
             if let Param::Out(..) = p && r.word()? != 0 { rooms.push((i, sizes::bytes(c, i, &args)?)); }
         }
+        if c.ordinal == o::glGetActiveUniformBlockiv && self.current.is_some() && let Some(room) = rooms.first_mut() {
+            // (One value for each of its uniforms.)
+            const ACTIVE_UNIFORMS: u64 = 0x8A42;
+            let n = self.asked(c.ordinal, &[args[0], args[1], ACTIVE_UNIFORMS]) as u32;
+            room.1 = room.1.max(usize::try_from(n as i32).unwrap_or(0).checked_mul(4)?);
+        }
         if !r.is_done() || rooms.iter().map(|r| r.1).sum::<usize>() > 2 * MAX_DATA { return None; }
         if self.current.is_none() || self.es().is_none() { return value(0); }
         self.note(c.ordinal);
@@ -567,6 +618,8 @@ impl Server {
             for ((n, a), b) in lens.iter_mut().zip(&all).zip(&again.1) { *n = written(a.bytes(), b.bytes()); }
             (v, all) = again;
         }
+        // (None of them is offered: `own_state` says so.)
+        if answers_in(c.ordinal).is_some() && matches!(args[0] as u32, PROGRAM_BINARY_FORMATS | SHADER_BINARY_FORMATS) { lens.fill(0); }
         if c.ordinal == o::glGetDebugMessageLog { self.count_log(&rooms, v, &all, &mut lens); }
         if let Some(d) = all.first_mut() { self.own_state(c.ordinal, args[0] as u32, d); }
         let parts: Vec<&[u8]> = all.iter().zip(&lens).map(|(d, &n)| &d.bytes()[..n]).collect();
@@ -585,8 +638,11 @@ impl Server {
 
     /// Put what is ours into `d`, the answer of a query for `name`.
     fn own_state(&self, ordinal: u32, name: u32, d: &mut Data) {
-        if name != NUM_EXTENSIONS { return; }
-        let n = self.extensions().len();
+        let n = match name {
+            NUM_EXTENSIONS => self.extensions().len(),
+            NUM_PROGRAM_BINARY_FORMATS | NUM_SHADER_BINARY_FORMATS => 0,
+            _ => return,
+        };
         match ordinal {
             o::glGetIntegerv | o::glGetInteger64v => d.bytes_mut()[..4].copy_from_slice(&(n as u32).to_le_bytes()),
             o::glGetFloatv => d.bytes_mut()[..4].copy_from_slice(&(n as f32).to_le_bytes()),
@@ -621,6 +677,24 @@ impl Server {
                 if text.is_none() { self.fail(if name == EXTENSIONS { INVALID_VALUE } else { INVALID_ENUM }); }
                 Some((text.is_some().into(), text.unwrap_or_default().into_bytes()))
             }
+            // Only what `store` knows: a driver has more, by extensions no
+            // program is told of, and a picture would lie elsewhere.
+            o::glPixelStorei => {
+                let [name, v] = take!(r.words());
+                begin!();
+                let is_3 = self.context().is_some_and(|c| c.version >= VERSION_3);
+                let is_known = [UNPACK, pixels::PACK].iter().any(|names| names.iter().enumerate().any(|(i, &n)| n == name && n != 0 && (is_3 || i == pixels::ALIGNMENT)));
+                // SAFETY: values.
+                if is_known { unsafe { self.gl(c.ordinal, &[name.into(), v.into()]) }; } else { self.fail(INVALID_ENUM); }
+                value(0)
+            }
+            // What a driver compiled it reads again nearly unchecked, and a
+            // program could have made it up: there are no formats.
+            o::glProgramBinary | o::glShaderBinary | o::glGetProgramBinary => {
+                if !is_ready { return Some(value(0)); }
+                self.fail(if c.ordinal == o::glGetProgramBinary { INVALID_OPERATION } else { INVALID_ENUM });
+                value(0)
+            }
             o::glVertexAttribPointer | o::glVertexAttribIPointer => {
                 let mut args = vec![0; c.params.len() - 1];
                 for (a, p) in args.iter_mut().zip(c.params) { if let Param::Value(ty) = p { *a = take!(r.value(*ty)); } }
@@ -636,7 +710,7 @@ impl Server {
                 }
                 args.push(if is_offset { pointer } else { 0 });
                 // SAFETY: the driver only keeps the offset, and no draw is
-                // made with an array that has none (`arrays_are_there`).
+                // made with an array that has none (`loose`).
                 unsafe { self.gl(c.ordinal, &args) };
                 value(0)
             }
@@ -775,12 +849,13 @@ impl Server {
 
     /// A call that takes its arguments from the buffer bound at `binding`.
     fn indirect(&mut self, c: &Call, args: &[u64], binding: u32, is_whole: bool) -> Option<Answer> {
-        if self.binding_3(binding) == 0 || !is_whole || !self.arrays_are_there(&[]) {
+        if self.binding_3(binding) == 0 || !is_whole {
             self.fail(INVALID_OPERATION);
         } else {
+            let loose = self.loose(&[]);
             // SAFETY: a context is current; the last argument is an offset
-            // of the bound buffer, and every array is in one.
-            unsafe { self.gl(c.ordinal, args) };
+            // of the bound buffer, and every array that is on is in one.
+            self.without(&loose, || unsafe { self.gl(c.ordinal, args); });
         }
         value(0)
     }
@@ -807,7 +882,7 @@ impl Server {
     /// How the driver has pictures lie.
     fn store(&self, names: [u32; 6]) -> Store {
         let is_3 = self.context().is_some_and(|c| c.version >= VERSION_3);
-        Store::of(std::array::from_fn(|i| if names[i] != 0 && (is_3 || i == 5) { self.integer(names[i]) } else { 0 }))
+        Store::of(std::array::from_fn(|i| if names[i] != 0 && (is_3 || i == pixels::ALIGNMENT) { self.integer(names[i]) } else { 0 }))
     }
 
     /// `glReadPixels` and `glReadnPixels`, into the bound buffer or to the
@@ -845,6 +920,7 @@ impl Server {
         // context is lost tells so for ever.)
         const MOST: usize = 8;
         let mut first = 0;
+        if self.current.is_none() { return first; }
         for _ in 0..MOST {
             // SAFETY: a call without arguments.
             let e = unsafe { self.gl(o::glGetError, &[]) } as u32;
@@ -965,6 +1041,59 @@ mod tests {
         for w in [0x0BA2, 1] { m.word(w); }
         assert!(run(m).is_some());
         assert!(run(words(o::glGetIntegerv, &[0x0BA2])).is_none(), "an output nobody spoke of");
+    }
+
+    /// What a client that means harm tries on a driver: no array of a draw
+    /// is known to it afterwards, no state but the server's own is set, and
+    /// a context's number used again brings no fence of another's back.
+    /// Without a driver there is nothing to try.
+    #[test]
+    fn a_driver_is_left_no_address() {
+        const FLOAT: u32 = 0x1406;
+        let mut s = Server::default();
+        let run = |s: &mut Server, m: Message| m.parts().map(|(n, bytes)| s.run(n - BASE - FIRST, &bytes, &[])).last().unwrap().unwrap().0;
+        if run(&mut s, words(own::OPEN, &[])) == 0 { return eprintln!("skipping: no OpenGL ES here"); }
+        let made = |s: &mut Server, m: Message| assert_eq!(run(s, m), u64::from(EGL_SUCCESS));
+        made(&mut s, words(own::CONTEXT, &[1, 0, 0, 3, 0]));
+        made(&mut s, words(own::CONTEXT, &[2, 0, 1, 3, 0]));
+        made(&mut s, words(own::SURFACE, &[1, 0, 16, 16, 0, 0]));
+        made(&mut s, words(own::CURRENT, &[1, 1, 1]));
+
+        // Attribute 0 is in a buffer, and known to be.
+        run(&mut s, words(o::glBindBuffer, &[ARRAY_BUFFER, 7]));
+        let mut m = words(o::glVertexAttribPointer, &[0, 2, FLOAT, 0, 0]);
+        m.long(0);
+        run(&mut s, m);
+        run(&mut s, words(o::glEnableVertexAttribArray, &[0]));
+        let head = draw::Head { mode: 4, first: 0, count: 3, instances: None, base: None, ty: 0 };
+        run(&mut s, Draw::message(&head, Indices::None, &[]));
+        assert!(s.context().unwrap().has_buffers && s.loose(&[]).is_empty());
+        // Then a draw brings it, with a stride no driver of version 3.1 on
+        // takes, and too short for the next.
+        let layout = draw::Layout { size: 2, ty: FLOAT, stride: 1 << 20, ..draw::Layout::default() };
+        run(&mut s, Draw::message(&head, Indices::None, &[(0, layout, 0, vec![0; 24])]));
+        let address = |s: &Server| s.asked(o::glGetVertexAttribPointerv, &[0, VERTEX_ATTRIB_ARRAY_POINTER.into()]);
+        assert_eq!((address(&s), s.context().unwrap().has_buffers, s.loose(&[])), (0, false, vec![0]));
+        s.take_error();
+        run(&mut s, Draw::message(&head, Indices::None, &[(0, layout, 0, vec![0; 16])]));
+        assert_eq!((address(&s), run(&mut s, words(o::glGetError, &[]))), (0, INVALID_OPERATION.into()));
+        // Another still on is off for a draw only.
+        run(&mut s, Draw::message(&head, Indices::None, &[]));
+        assert_eq!(s.attribute(0, VERTEX_ATTRIB_ARRAY_ENABLED), 1);
+
+        s.take_error();
+        run(&mut s, words(o::glPixelStorei, &[0x93A4, 1]));
+        assert_eq!(run(&mut s, words(o::glGetError, &[])), u64::from(INVALID_ENUM));
+        run(&mut s, words(o::glPixelStorei, &[0x0CF5, 1]));
+        assert_eq!(run(&mut s, words(o::glGetError, &[])), 0);
+
+        made(&mut s, words(own::CURRENT, &[2, 1, 1]));
+        assert_eq!(run(&mut s, words(o::glFenceSync, &[0x9117, 0])), 1);
+        run(&mut s, words(own::END_CONTEXT, &[1]));
+        made(&mut s, words(own::CONTEXT, &[1, 0, 0, 3, 0]));
+        assert_ne!(s.contexts[&1].family, s.contexts[&2].family);
+        run(&mut s, words(own::END_CONTEXT, &[2]));
+        assert!(s.syncs.is_empty());
     }
 
     #[test]

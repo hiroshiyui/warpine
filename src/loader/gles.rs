@@ -236,8 +236,8 @@ impl Context {
             o::glVertexAttribDivisor if is_default => if let Some(a) = self.client.attributes.get_mut(attribute) { a.divisor = word(1); },
             o::glEnable | o::glDisable if word(0) == PRIMITIVE_RESTART_FIXED_INDEX => self.client.restarts = c.ordinal == o::glEnable,
             o::glPixelStorei => {
-                self.client.pack.set(word(0), word(1) as i32);
-                self.client.unpack.set(word(0), word(1) as i32);
+                self.client.pack.set(&pixels::PACK, word(0), word(1) as i32);
+                self.client.unpack.set(&pixels::UNPACK, word(0), word(1) as i32);
             }
             _ => {}
         }
@@ -262,10 +262,12 @@ impl Context {
     /// null, and any of them below 0.
     fn strings(&self, n: usize, at: u64, lengths: u64, program: Program) -> Option<Vec<u8>> {
         if n == 0 { return Some(Vec::new()); }
+        // (As many as can be read, before room is made for them.)
+        let strings = program.pointers(at, n)?;
         let lengths = if lengths == 0 { vec![-1i32; n] } else { names(program, n as u64, lengths).into_iter().map(|v| v as i32).collect() };
         if lengths.len() != n { return None; }
         let mut all = Vec::new();
-        for (at, len) in program.pointers(at, n)?.into_iter().zip(lengths) {
+        for (at, len) in strings.into_iter().zip(lengths) {
             all.extend(match usize::try_from(len) { Err(_) => program.text(at)?, Ok(0) => Vec::new(), Ok(len) => program.read(at, len)? });
             if all.len() > MAX_DATA { return None; }
         }
@@ -385,13 +387,21 @@ impl Loader {
             o::glTransformFeedbackVaryings | o::glGetUniformIndices => {
                 let Ok(n) = usize::try_from(word(1) as i32) else { cx.fail(INVALID_VALUE); return 0 };
                 let all = if n == 0 { Some(Vec::new()) } else { program.pointers(a[2], n) };
-                let names = all.and_then(|all| all.into_iter().map(|at| program.text(at)).collect::<Option<Vec<_>>>());
+                let names = all.and_then(|all| {
+                    let mut names = Vec::new();
+                    for at in all {
+                        names.extend(program.text(at)?);
+                        names.push(0);
+                        if names.len() > MAX_DATA { return None; }
+                    }
+                    Some(names)
+                });
                 let Some(names) = names else { return cx.unreadable(c) };
                 let mut m = message(c.ordinal);
                 for w in [word(0), n as u32] { m.word(w); }
                 let is_query = c.ordinal == o::glGetUniformIndices;
                 if !is_query { m.word(word(3)); }
-                m.data(Some(&names.iter().flat_map(|n| [&n[..], &[0]].concat()).collect::<Vec<_>>()));
+                m.data(Some(&names));
                 if !is_query { cx.queue(m); } else if let Some((_, all)) = cx.ask_for(m) && let Some(v) = all.first() { program.write(a[3], v); }
             }
             o::glMapBufferRange | o::glUnmapBuffer | o::glFlushMappedBufferRange | o::glGetBufferPointerv => return self.gles_mapping(&mut state.es, vcpu, c, a),

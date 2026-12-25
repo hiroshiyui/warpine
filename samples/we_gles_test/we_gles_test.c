@@ -11,6 +11,7 @@
 #include <os2.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -238,11 +239,24 @@ static void version_2(void)
     glDeleteBuffers(2, buffers);
     clear();
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    check("an array of a buffer that is gone", error_is(GL_INVALID_OPERATION) && pel(5, 5) == 0);
+    check("an array of a buffer that is gone", error_is(0) && pel(5, 5) == 0);
     glVertexAttribPointer(0, 2, GL_SHORT, GL_FALSE, sizeof corners[0], (const void *)0x10);
     glDisableVertexAttribArray(1);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    check("an array that is no memory", error_is(GL_INVALID_OPERATION) && pel(5, 5) == 0);
+    check("an array that is no memory", error_is(0) && pel(5, 5) == 0);
+    /* One that no shader uses may be on, whatever it was. */
+    glVertexAttribPointer(0, 2, GL_SHORT, GL_FALSE, sizeof corners[0], &corners[1].x);
+    glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(2);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof corners[0], corners[1].color);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0x40);
+    clear();
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, bytes);
+    check("arrays nobody uses", error_is(0) && pel(5, 60) == 0x00FF00);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
 
     /* A picture whose rows are aligned to 8. */
     glGenTextures(1, &texture);
@@ -267,6 +281,17 @@ static void version_2(void)
     glReadPixels(0, 0, 3, 1, GL_RGBA, GL_UNSIGNED_BYTE, row + 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     check("pels are read, and no more", row[0] == 7 && row[1] == 255 && row[12] == 255 && row[13] == 7);
+    /* Each direction has its own alignment: rows of 4 bytes are 8 apart. */
+    memset(row, 7, sizeof row);
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, row);
+    check("read by the one that is for reading", error_is(0) && row[0] == 255 && row[4] == 7 && row[8] == 255 && row[12] == 7);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    memset(row, 7, sizeof row);
+    glPixelStorei(0x93A4, 1);
+    check("no states but OpenGL ES' own", error_is(GL_INVALID_ENUM));
     glReadPixels(0, 0, 3, 1, 0x1234, GL_UNSIGNED_BYTE, row);
     check("a wrong format is refused", error_is(GL_INVALID_ENUM) && row[0] == 7);
     glDeleteTextures(1, &texture);
@@ -275,6 +300,41 @@ static void version_2(void)
 static const char VERTEX_3[] = "#version 300 es\n    layout(location=0) in vec2 at; layout(location=1) in vec2 step; layout(location=2) in ivec4 color; flat out ivec4 c; out vec2 seen;\n"
     "layout(std140) uniform Scale { vec4 scale; };\nvoid main() { c = color; seen = at * 2.0; gl_Position = vec4(at * scale.xy + step, 0, 1); }";
 static const char FRAGMENT_3[] = "#version 300 es\n    precision highp float; flat in ivec4 c; in vec2 seen; out vec4 color; void main() { color = vec4(c) / 255.0 + vec4(seen, 0, 0) * 0.0; }";
+
+/* A block of more uniforms than fit a small answer. */
+static void large_block(void)
+{
+    enum { MEMBERS = 1100 };
+    static GLint indices[MEMBERS + 1];
+    char *text = malloc(MEMBERS * 20 + 200), *at = text;
+    GLint n = 0, i, all = 1, four[4] = { 9, 9, 9, 9 };
+    GLuint p = glCreateProgram(), v, f = shader(GL_FRAGMENT_SHADER, "#version 300 es\nprecision mediump float; out vec4 c; void main() { c = vec4(1); }");
+
+    if (!text) return;
+    at += sprintf(at, "#version 300 es\nlayout(std140) uniform Big {\n");
+    for (i = 0; i < MEMBERS; i++) at += sprintf(at, "float m%d;\n", (int)i);
+    sprintf(at, "};\nvoid main() { gl_Position = vec4(m0, m1, m2, m1099); }");
+    v = shader(GL_VERTEX_SHADER, text);
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    glGetActiveUniformBlockiv(p, 0, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &n);
+    indices[MEMBERS] = 77;
+    if (n == MEMBERS) glGetActiveUniformBlockiv(p, 0, GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, indices);
+    for (i = 1; i < MEMBERS; i++) all &= indices[i] != indices[i - 1] && indices[i] >= 0 && indices[i] < MEMBERS;
+    check("a block of 1100 uniforms", n == MEMBERS && all && indices[MEMBERS] == 77 && error_is(0));
+    glDeleteProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    free(text);
+
+    glVertexAttribI4i(5, 1, 2, 3, 4);
+    glGetVertexAttribIiv(5, GL_CURRENT_VERTEX_ATTRIB, four);
+    check("an attribute's four values", four[0] == 1 && four[1] == 2 && four[2] == 3 && four[3] == 4);
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &n);
+    glProgramBinary(p, 1, four, sizeof four);
+    check("no programs but from their source", n == 0 && error_is(GL_INVALID_ENUM));
+}
 
 /* OpenGL ES 3.0. */
 static void version_3(void)
@@ -337,6 +397,11 @@ static void version_3(void)
         check("no more than that is flushed", error_is(GL_INVALID_VALUE));
         glUnmapBuffer(GL_ARRAY_BUFFER);
     }
+    /* Flushed is more than what was written: the rest stays. */
+    bytes = glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof quad, GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+    if (bytes != NULL) ((GLfloat *)bytes)[0] = quad[0];
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, sizeof quad);
+    glUnmapBuffer(GL_ARRAY_BUFFER);
     /* Written in one place, the rest stays. */
     bytes = glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof quad, GL_MAP_WRITE_BIT);
     if (bytes != NULL) ((GLfloat *)bytes)[1] = -1;
@@ -447,6 +512,7 @@ static void version_3(void)
     glDeleteProgram(p);
     glDeleteShader(v);
     glDeleteShader(f);
+    large_block();
 }
 
 /* OpenGL ES 3.1: computing, and draws whose arguments are in buffers. */

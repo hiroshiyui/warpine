@@ -56,6 +56,7 @@ const DISPLAY_EXTENSIONS: &str = "EGL_KHR_create_context EGL_KHR_get_all_proc_ad
 const MAX_ATTRIBUTES: usize = 64;
 /// How long one question of `eglClientWaitSync`'s waits: other threads'
 /// calls run in between.
+const FLUSH_COMMANDS_BIT: u32 = 1;
 pub(super) const WAIT_SLICE_NS: u64 = 10_000_000;
 
 type Result<T> = std::result::Result<T, u32>;
@@ -246,7 +247,7 @@ impl Loader {
                 TRUE
             }),
             "eglClientWaitSync" => self.egl_wait(a),
-            "eglWaitSync" => if a[2] as u32 != 0 { Err(BAD_PARAMETER) } else { self.egl_wait(&[a[0], a[1], 0, u64::MAX]).map(|_| TRUE) },
+            "eglWaitSync" => if a[2] as u32 != 0 { Err(BAD_PARAMETER) } else { self.egl_wait(&[a[0], a[1], FLUSH_COMMANDS_BIT.into(), u64::MAX]).map(|_| TRUE) },
             _ => self.egl_run(vcpu, &mut self.shared.opengl.lock_or_recover(), name, a),
         };
         let mut state = self.shared.opengl.lock_or_recover();
@@ -638,7 +639,6 @@ impl Loader {
     /// have their turn.
     fn egl_wait(&self, a: &[u64]) -> Result<u64> {
         const TIMEOUT_EXPIRED: u32 = 0x30F5;
-        const FLUSH_COMMANDS_BIT: u32 = 1;
         if a[2] as u32 & !FLUSH_COMMANDS_BIT != 0 { return Err(BAD_PARAMETER); }
         // (`EGL_FOREVER` is the longest there is.)
         let until = Instant::now().checked_add(std::time::Duration::from_nanos(a[3])).filter(|_| a[3] != u64::MAX);

@@ -116,6 +116,8 @@ fn scalar(ty: &str) -> Result<(&'static str, &'static str)> {
 /// The length of a pointer's data.
 fn length(module: &Module, call: &str, params: &[Param], p: &Param) -> String {
     let len = p.len.as_deref().unwrap_or("COMPSIZE()");
+    // (The registry says 1, but `GL_CURRENT_VERTEX_ATTRIB` has four.)
+    if module.is_es && matches!(call, "glGetVertexAttribIiv" | "glGetVertexAttribIuiv") { return "Len::Const(4)".into(); }
     if let Ok(n) = len.parse::<u8>() { return format!("Len::Const({n})"); }
     let place = |name: &str| params.iter().position(|o| o.name == name);
     if let Some(i) = place(len) { return format!("Len::Arg({i})"); }

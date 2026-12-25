@@ -18,10 +18,11 @@ fn of_name(name: u64) -> usize {
 }
 
 /// The count or size that is argument `i`; a negative one is an error the
-/// driver tells of, and names nothing.
+/// driver tells of, and names nothing. (One of an unsigned type is never
+/// that.)
 fn count(c: &Call, i: usize, args: &[u64]) -> Option<usize> {
     let v = *args.get(i)?;
-    let v = if matches!(c.params.get(i)?, Param::Value(Ty::I64)) { v as i64 } else { i64::from(v as u32 as i32) };
+    let v = match c.params.get(i)? { Param::Value(Ty::I64) => v as i64, Param::Value(Ty::U32) => i64::from(v as u32), _ => i64::from(v as u32 as i32) };
     Some(usize::try_from(v).unwrap_or(0))
 }
 
@@ -78,6 +79,8 @@ mod tests {
         assert_eq!(of(o::glGetnUniformfv, 3, &[1, 0, 10, 0]), Some(8), "two whole values fit");
         assert_eq!(of(o::glGetShaderInfoLog, 3, &[1, 100, 0, 0]), Some(100));
         assert_eq!(of(o::glGetIntegerv, 1, &[0, 0]), Some(FEW));
+        assert_eq!([of(o::glGetDebugMessageLog, 2, &[9, 0]), of(o::glGetDebugMessageLog, 2, &[1 << 31, 0])], [Some(36), None], "never below 0");
+        assert_eq!([of(o::glGetVertexAttribIiv, 2, &[0, 0, 0]), of(o::glGetVertexAttribIuiv, 2, &[0, 0, 0])], [Some(16); 2]);
         assert_eq!(of(o::glObjectLabel, 3, &[0, 0, 7, 0]), Some(7));
         let label = call(o::glObjectLabel).unwrap().1;
         assert!(of(o::glObjectLabel, 3, &[0, 0, u64::MAX, 0]).is_none() && is_text(label, 3, &[0, 0, u64::MAX, 0]) && !is_text(label, 3, &[0, 0, 7, 0]));
