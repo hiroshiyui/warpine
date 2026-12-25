@@ -4,3 +4,4 @@
 # image of the current tag by this digest, and builds it when none is
 # listed. Lines of tags no longer in use may be removed.
 trixie-20261115T000000Z-rust1.100.1-deny0.19.4-fuzznightly-2026-11-15-rust-src-r2 sha256:a8d5173c24935596bab77a5a2284555fb8a73e198fcb9abd7baea7504c086216
+trixie-20261115T000000Z-rust1.100.1-deny0.19.4-fuzznightly-2026-11-15-rust-src-r3 sha256:e6694e16eed4bc7a527d6b297dd13be309be266a47dcc053470232090653d969
