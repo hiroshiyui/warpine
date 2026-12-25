@@ -39,7 +39,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::proto::{ClientMsg, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION};
-use super::transport::Conn;
+use super::transport::{Conn, join_running};
 use crate::loader::MutexExt;
 
 /// `WARPINE_DESKTOP=local` keeps the desktop in this process (no server).
@@ -295,20 +295,14 @@ impl DesktopLink {
                 return Self::handshake_in(Conn::connect(dir)?, Some(dir)),
             Err(e) => return Err(e),
         };
-        let conn = {
+        if let Some(joined) = join_running(|| Conn::connect(dir), |c| Self::handshake_in(c, Some(dir))) { return joined; }
+        start_server(dir, colors())?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let conn = loop {
             match Conn::connect(dir) {
-                Ok(c) => c,
-                Err(_) => {
-                    start_server(dir, colors())?;
-                    let deadline = Instant::now() + START_TIMEOUT;
-                    loop {
-                        match Conn::connect(dir) {
-                            Ok(c) => break c,
-                            Err(e) if Instant::now() >= deadline => return Err(e),
-                            Err(_) => std::thread::sleep(START_POLL),
-                        }
-                    }
-                }
+                Ok(c) => break c,
+                Err(e) if Instant::now() >= deadline => return Err(e),
+                Err(_) => std::thread::sleep(START_POLL),
             }
         };
         Self::handshake_in(conn, Some(dir))
@@ -337,7 +331,8 @@ impl DesktopLink {
         // A server of protocol 17 or older drops a Hello that carries a
         // descriptor before it reads the version (code review of
         // c390ac8f): the closed connection then says that much.
-        let (packet, _) = conn.recv().ok().flatten().ok_or_else(|| bad(CLOSED_IN_HANDSHAKE))?;
+        let (packet, _) = conn.recv().ok().flatten()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::ConnectionReset, CLOSED_IN_HANDSHAKE))?;
         let welcome = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?;
         match welcome {
             ServerMsg::Welcome { version, .. } if version != PROTOCOL_VERSION => Err(bad(&version_mismatch(version))),

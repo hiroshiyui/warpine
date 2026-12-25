@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use super::proto::{self, ClientMsg, Delivery, Kind, Policy, ServerMsg};
 use super::server::{ADDRESS_NAME, LOCK_NAME};
-use crate::desktop::transport::Conn;
+use crate::desktop::transport::{Conn, join_running};
 use crate::loader::MutexExt;
 
 /// The switch that runs the broker.
@@ -157,20 +157,17 @@ impl BusLink {
             return Ok(link);
         }
         let _lock = BusLock::take(dir)?;
-        let conn = match read_address(dir).and_then(|a| Conn::connect_abstract(&a)) {
-            Ok(c) => c,
-            Err(_) => {
-                let address = new_address()?;
-                write_address(dir, &address)?;
-                start_broker(dir, &address)?;
-                let deadline = Instant::now() + START_TIMEOUT;
-                loop {
-                    match Conn::connect_abstract(&address) {
-                        Ok(c) => break c,
-                        Err(e) if Instant::now() >= deadline => return Err(e),
-                        Err(_) => std::thread::sleep(START_POLL),
-                    }
-                }
+        let running = || read_address(dir).and_then(|a| Conn::connect_abstract(&a));
+        if let Some(joined) = join_running(running, |c| Self::handshake(c, policy.clone())) { return joined; }
+        let address = new_address()?;
+        write_address(dir, &address)?;
+        start_broker(dir, &address)?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let conn = loop {
+            match Conn::connect_abstract(&address) {
+                Ok(c) => break c,
+                Err(e) if Instant::now() >= deadline => return Err(e),
+                Err(_) => std::thread::sleep(START_POLL),
             }
         };
         Self::handshake(conn, policy)
@@ -204,7 +201,8 @@ impl BusLink {
         conn.send(&ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }.encode(),
                   namespace.as_ref().map(std::os::fd::AsFd::as_fd))?;
         conn.set_recv_timeout(Some(START_TIMEOUT))?;
-        let (packet, _) = conn.recv()?.ok_or_else(|| bad("the bus closed the connection"))?;
+        let (packet, _) = conn.recv()?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the bus closed the connection"))?;
         let ServerMsg::Welcome { unique, activates, .. } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
             else { return Err(bad("no Welcome from the bus")) };
         conn.set_recv_timeout(None)?;

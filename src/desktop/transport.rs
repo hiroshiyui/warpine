@@ -18,6 +18,27 @@ use super::proto::MAX_MESSAGE;
 /// Name of the socket in the session directory.
 pub const SOCKET_NAME: &str = "desktop.sock";
 
+/// How long a server may take connections it closes unanswered before it
+/// counts as one that refuses them, and the pause between two tries.
+const ENDING_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+const ENDING_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `hello` on a connection to the server that runs, or `None` when none
+/// listens. A server that was killed takes connections until its last
+/// descriptor is closed, and answers none: such a one is tried again until
+/// nothing listens, so that the caller starts the next server instead of
+/// failing for the last one's end (ADR-0223).
+pub fn join_running<T>(connect: impl Fn() -> std::io::Result<Conn>, hello: impl Fn(Conn) -> std::io::Result<T>) -> Option<std::io::Result<T>> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+    let deadline = std::time::Instant::now() + ENDING_TIME;
+    loop {
+        match hello(connect().ok()?) {
+            Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) && std::time::Instant::now() < deadline => std::thread::sleep(ENDING_POLL),
+            done => return Some(done),
+        }
+    }
+}
+
 fn last_err() -> std::io::Error {
     std::io::Error::last_os_error()
 }
@@ -448,6 +469,37 @@ mod tests {
     fn the_peer_is_this_user() {
         let (a, _b) = Conn::pair().unwrap();
         assert_eq!(a.peer_uid().unwrap(), own_uid());
+    }
+
+    /// A server that ends takes connections and closes them until its
+    /// socket goes; one that goes on so refuses them.
+    #[test]
+    fn a_server_that_ends_is_waited_out() {
+        use std::io::{Error, ErrorKind};
+        let hello = |c: Conn| {
+            c.send(b"hello", None)?;
+            c.recv()?.map(|(p, _)| p).ok_or_else(|| Error::from(ErrorKind::ConnectionReset))
+        };
+        let name = format!("warpine-test-ending-{}", std::process::id());
+        let l = Listener::bind_abstract(&name).unwrap();
+        let ending = std::thread::spawn(move || { for _ in 0..3 { drop(l.accept().unwrap()); } });
+        assert!(join_running(|| Conn::connect_abstract(&name), hello).is_none(), "the caller starts the next");
+        ending.join().unwrap();
+        let l = Listener::bind_abstract(&name).unwrap();
+        let serving = std::thread::spawn(move || {
+            drop(l.accept().unwrap());
+            let c = l.accept().unwrap();
+            c.recv().unwrap();
+            c.send(b"welcome", None).unwrap();
+            l
+        });
+        assert_eq!(join_running(|| Conn::connect_abstract(&name), hello).unwrap().unwrap(), b"welcome");
+        let l = serving.join().unwrap();
+        std::thread::spawn(move || while let Ok(c) = l.accept() { drop(c); });
+        assert!(join_running(|| Conn::connect_abstract(&name), hello).unwrap().is_err(), "not for ever");
+        // What is no closed connection is not tried again.
+        let bad = |_| Err::<(), _>(Error::from(ErrorKind::InvalidData));
+        assert_eq!(join_running(|| Conn::connect_abstract(&name), bad).unwrap().unwrap_err().kind(), ErrorKind::InvalidData);
     }
 
     #[test]
