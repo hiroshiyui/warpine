@@ -16,7 +16,7 @@
 //   gen_vulkan write    write them
 //
 // It refuses what the tables cannot say yet (an output with pointers but
-// `pNext`, a float argument, a length that is no plain member): such a call needs the
+// `pNext`, a length computed in a way they have not): such a call needs the
 // table types (src/gpu/layout.rs) to grow first, and is never sent wrongly.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +44,23 @@ const BY_HAND: &[&str] = &[
 ];
 /// Outputs of which a driver may leave parts as they are: they go there too.
 const WRITTEN_IN_PART: &[&str] = &["vkGetQueryPoolResults"];
+/// Members the driver follows by the value of another one: the structure,
+/// the member, and what counts it (`layout::Count`).
+const CONDITIONS: &[(&str, &str, &str)] = &[
+    ("VkWriteDescriptorSet", "pImageInfo", "When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_IMAGES, "),
+    ("VkWriteDescriptorSet", "pBufferInfo", "When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_BUFFERS, "),
+    ("VkWriteDescriptorSet", "pTexelBufferView", "When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_TEXELS, "),
+    ("VkDescriptorSetLayoutBinding", "pImmutableSamplers", "When(offset_of!(vk::DescriptorSetLayoutBinding, descriptor_type), OF_SAMPLERS, "),
+    ("VkFramebufferCreateInfo", "pAttachments", "Unless(offset_of!(vk::FramebufferCreateInfo, flags), vk::FramebufferCreateFlags::IMAGELESS.as_raw(), "),
+];
+/// Pointers the registry says may be invalid only for extensions that are
+/// not offered: one that names nothing is an error.
+const NEEDED: &[&str] = &["pStages", "pVertexInputState", "pInputAssemblyState", "pRasterizationState"];
+/// Pointers that may be ignored, where only the specification's text says so
+/// (a primary command buffer has nothing to inherit).
+const IGNORED: &[(&str, &str)] = &[("VkCommandBufferBeginInfo", "pInheritanceInfo")];
+/// Outputs in structures that the program's side writes itself.
+const BY_HAND_OUTPUTS: &[(&str, &str)] = &[("VkPresentInfoKHR", "pResults")];
 /// Calls of Warpine's own extension, which the registry does not have
 /// (`vulkan.rs` has their tables).
 const OWN: &[&str] = &["vkCreatePMSurfaceWRP"];
@@ -62,6 +79,10 @@ struct Field {
     array: bool,
     /// The registry's `len`: what counts it, and `null-terminated`.
     len: Vec<String>,
+    /// A length computed from another member, as C has it.
+    computed: String,
+    /// Vulkan ignores it in some cases (the registry's `noautovalidity`).
+    loose: bool,
     values: String,
 }
 
@@ -98,6 +119,8 @@ fn field(n: &Node) -> Result<Field> {
         is_const: text.trim_start().starts_with("const"),
         array: text.contains('['),
         len: n.attribute("len").map(|l| l.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        computed: n.attribute("altlen").unwrap_or_default().to_string(),
+        loose: n.attribute("noautovalidity") == Some("true"),
         values: n.attribute("values").unwrap_or_default().to_string(),
         name,
     })
@@ -218,19 +241,32 @@ impl Generator<'_> {
             return refuse("a procedure of the program's");
         } else if f.stars > 0 {
             let sharing = fields.iter().find(|m| m.ty == "VkSharingMode").filter(|_| f.name == "pQueueFamilyIndices");
+            // The driver would write there, and nothing brings it back.
+            if !f.is_const && !BY_HAND_OUTPUTS.contains(&(of, &f.name)) { return refuse("an output in a structure"); }
+            let condition = CONDITIONS.iter().find(|c| (c.0, c.1) == (of, f.name.as_str()));
+            let at = |name: &str| format!("offset_of!(vk::{}, {})", rust(of), snake(name));
             let count = match f.len.first().map(String::as_str) {
+                Some(l) if let Some((.., when)) = condition => format!("Count::{when}{})", at(l)),
+                // (`codeSize / 4`, `(rasterizationSamples + 31) / 32`.)
+                _ if let Some(bytes) = f.computed.strip_suffix(" / 4") => format!("Count::Words({})", at(bytes)),
+                _ if let Some(bits) = f.computed.strip_prefix('(').and_then(|c| c.strip_suffix(" + 31) / 32")) => format!("Count::Bits({})", at(bits)),
                 None | Some("null-terminated") => "Count::One".to_string(),
                 Some(l) => match fields.iter().find(|c| c.name == l) {
                     Some(c) if c.ty == "uint32_t" && c.stars == 0 && let Some(mode) = sharing =>
                         format!("Count::Shared(offset_of!(vk::{0}, {1}), offset_of!(vk::{0}, {2}))", rust(of), snake(l), snake(&mode.name)),
-                    Some(c) if c.ty == "uint32_t" && c.stars == 0 => format!("Count::U32(offset_of!(vk::{}, {}))", rust(of), snake(l)),
+                    Some(c) if c.ty == "uint32_t" && c.stars == 0 => format!("Count::U32({})", at(l)),
+                    Some(c) if c.ty == "size_t" && c.stars == 0 => format!("Count::Size({})", at(l)),
                     _ => return refuse("a length that is no plain member"),
                 },
             };
-            format!("Member::Pointer({}, {count})", self.elem(f)?)
+            let elem = self.elem(f)?;
+            let loose = f.loose && condition.is_none() && !NEEDED.contains(&f.name.as_str()) || IGNORED.contains(&(of, &f.name));
+            // Of handles that may be anything it must be known when.
+            if loose && elem.starts_with("Elem::Handle") && sharing.is_none() { return refuse("handles that may be ignored"); }
+            format!("Member::{}({elem}, {count})", if loose && sharing.is_none() { "Loose" } else { "Pointer" })
         } else if let Some(kind) = self.kind(&f.ty) {
             if f.array { return refuse("an array of handles"); }
-            format!("Member::Handle({kind})")
+            format!("Member::{}({kind})", if f.loose { "LooseHandle" } else { "Handle" })
         } else if f.ty == "VkImageLayout" {
             "Member::Layout".into()
         } else if self.r.structs.contains_key(&f.ty) && !self.is_plain(&f.ty) {
@@ -275,7 +311,12 @@ impl Generator<'_> {
             && (i == 1 || params.len() == 2 && i == 0);
         if f.ty == "VkAllocationCallbacks" { return Ok("Param::Nothing".into()); }
         if f.stars == 0 {
-            if f.ty == "float" { return refuse("a float, which comes in a register of its own"); }
+            if f.array {
+                // (`const float blendConstants[4]`: a pointer, as C passes it.)
+                if f.ty != "float" || call != "vkCmdSetBlendConstants" { return refuse("an array of a fixed length"); }
+                return Ok("Param::In(Elem::Bytes(16), Many::One)".into());
+            }
+            if f.ty == "float" { return Ok("Param::Float".into()); }
             return Ok(match self.kind(&f.ty) {
                 Some(kind) if ends => format!("Param::Ends({kind})"),
                 Some(kind) => format!("Param::Handle({kind})"),
@@ -286,7 +327,7 @@ impl Generator<'_> {
         // (Where a mapped memory's address goes: the program's side has it.)
         if f.stars > 1 && f.ty == "void" && BY_HAND.contains(&call) { return Ok("Param::Nothing".into()); }
         let counts = params.iter().any(|p| p.len.first() == Some(&f.name));
-        if counts { return Ok("Param::Count".into()); }
+        if counts { return Ok(if f.ty == "size_t" { "Param::Size" } else { "Param::Count" }.into()); }
         let many = match f.len.first().map(String::as_str) {
             None | Some("null-terminated") => "Many::One".to_string(),
             Some(l) => {
@@ -318,7 +359,7 @@ impl Generator<'_> {
     /// Argument `i` of a driver's function, of the type it has.
     fn argument(&self, f: &Field, i: usize) -> String {
         if f.ty == "VkAllocationCallbacks" { return "null()".into(); }
-        if f.stars > 0 { return format!("{}(a[{i}])", if f.is_const { "from" } else { "to" }); }
+        if f.stars > 0 || f.array { return format!("{}(a[{i}])", if f.is_const { "from" } else { "to" }); }
         if self.r.handles.contains_key(&f.ty) { return format!("vk::{}::from_raw(a[{i}])", rust(&f.ty)); }
         // One flag is of the flags' type there.
         if f.ty.ends_with("FlagBits") { return format!("vk::{}::from_raw(a[{i}] as u32)", rust(&f.ty.replace("FlagBits", "Flags"))); }
@@ -330,6 +371,7 @@ impl Generator<'_> {
         }
         match f.ty.as_str() {
             "int32_t" => format!("a[{i}] as i32"),
+            "float" => format!("f32::from_bits(a[{i}] as u32)"),
             "size_t" => format!("a[{i}] as usize"),
             "uint64_t" | "VkDeviceSize" | "VkDeviceAddress" => format!("a[{i}]"),
             _ => format!("a[{i}] as u32"),
@@ -367,7 +409,7 @@ fn generate(def: &str, xml: &str) -> Result<(String, String)> {
         let Some(&version) = r.versions.get(&name) else { return Err(format!("{name}: of no version offered: made by hand?")) };
         let of = if matches!(params[0].ty.as_str(), "VkInstance" | "VkPhysicalDevice") { "instance" } else { "device" };
         let args: Vec<String> = params.iter().enumerate().map(|(i, f)| g.argument(f, i)).collect();
-        let after = match result { "Result" => ".as_raw() as i64 as u64", "Nothing" => "", _ => return Err(format!("{name}: a value")) };
+        let after = match result { "Result" => ".as_raw() as i64 as u64", _ => "" };
         let run = format!("(f.{of}?.fp_v1_{version}().{})({}){after}", snake(name.trim_start_matches("vk")), args.join(", "));
         writeln!(instance, "            {ordinal} => {},", if result == "Nothing" { format!("{{ {run}; 0 }}") } else { run }).unwrap();
         // What ends one object of a device or an instance.
@@ -398,7 +440,7 @@ use std::mem::offset_of;
 
 use ash::vk;
 
-use super::layout::{{Call, Count, Elem, Kind, Many, Member, Param, Ret, Struct}};
+use super::layout::{{Call, Count, Elem, Kind, Many, Member, Param, Ret, Struct, OF_BUFFERS, OF_IMAGES, OF_SAMPLERS, OF_TEXELS}};
 
 /// The calls, by ordinal.
 pub static CALLS: &[Call] = &[
@@ -516,7 +558,7 @@ mod tests {
             <feature api=\"vulkan\" name=\"VK_VERSION_1_0\"><require><command name=\"vkF\"/></require></feature></registry>");
         let why = |param: &str| generate("VULKAN.1 vkF\n", &xml(param)).err();
         assert_eq!(why("<param><type>uint32_t</type> <name>n</name></param>"), None);
-        assert!(why("<param><type>float</type> <name>w</name></param>").unwrap().contains("a float"));
+        assert!(why("<param>const <type>float</type> <name>w</name>[2]</param>").unwrap().contains("a fixed length"));
         assert!(why("<param><type>VkS</type>* <name>pS</name></param>").unwrap().contains("an output with pointers"));
         assert!(why("<param>const <type>VkS</type>* <name>pS</name></param>").unwrap().contains("a length that is no plain member"));
         assert!(generate("VULKAN.1 vkNone\n", &xml("")).err().unwrap().contains("not in the registry"));

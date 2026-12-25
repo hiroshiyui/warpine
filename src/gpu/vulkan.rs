@@ -277,8 +277,9 @@ impl Client {
             self.families.insert(u64::from_le_bytes(raw), family);
         }
         for h in std::mem::take(&mut r.ended) { self.forget(h); }
-        // A call that failed made nothing.
-        let made = (result as i64) >= 0;
+        // A call that failed made nothing, but of some pipelines one may
+        // have failed alone.
+        let made = (result as i64) >= 0 || matches!(call.name, "vkCreateGraphicsPipelines" | "vkCreateComputePipelines");
         let outputs = layout::answer(call, &r, &mut |kind, raw| match (made, given) {
             (false, _) => 0,
             // `by_hand` gives the client's own handles.
@@ -319,6 +320,10 @@ impl Client {
         let last = self.next.saturating_sub(1);
         match call.name {
             "vkAllocateMemory" => self.note_memory(last, r),
+            // Its sets end with that, and it lives on.
+            "vkResetDescriptorPool" => if let Some(&(_, pool)) = r.named.get(1) {
+                self.objects.retain(|_, o| o.kind != Kind::DESCRIPTOR_SET || o.parent != pool);
+            },
             "vkCreateBuffer" => {
                 let usage = r.input_u32(1, offset_of!(vk::BufferCreateInfo, usage));
                 if vk::BufferUsageFlags::from_raw(usage).intersects(WRITTEN) { self.writes(last, Writes::Its); }
@@ -575,7 +580,11 @@ impl Client {
     /// or an instance ends here, with what the program left of it.
     fn forget(&mut self, handle: Handle) {
         let Some(object) = self.objects.get(&handle).copied() else { return };
-        let mut below: Vec<Handle> = self.objects.range(handle + 1..).map(|(h, _)| *h).filter(|&h| self.belongs(h, handle)).collect();
+        // (Most kinds own nothing.)
+        let owns = matches!(object.kind, Kind::INSTANCE | Kind::PHYSICAL_DEVICE | Kind::DEVICE | Kind::COMMAND_POOL | Kind::DESCRIPTOR_POOL | Kind::SWAPCHAIN_KHR);
+        let mut below: Vec<Handle> = if !owns { Vec::new() } else {
+            self.objects.range(handle + 1..).map(|(h, _)| *h).filter(|&h| self.belongs(h, handle)).collect()
+        };
         // The youngest first: nothing outlives what it was made from.
         below.reverse();
         match object.kind {

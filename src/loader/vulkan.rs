@@ -39,6 +39,26 @@ pub const REGISTER_ARGS: usize = 6;
 /// The most arguments a call has (`vkCmdWaitEvents`).
 pub const NATIVE_ARGS: usize = 11;
 
+/// Where XMM0 is in an XSAVE area, and how far apart these registers are
+/// (Intel's manual, volume 1, 13.4.2).
+const XMM0: usize = 160;
+const XMM_SIZE: usize = 16;
+
+/// The arguments of a call that takes a `float` (System V: each kind in its
+/// own registers) from the general registers and an XSAVE area. No such call
+/// has any on the stack.
+pub fn with_floats(call: &Call, general: &[u64; REGISTER_ARGS], xsave: &[u8]) -> [u64; NATIVE_ARGS] {
+    let (mut args, mut general) = ([0; NATIVE_ARGS], general.iter());
+    let mut floats = xsave.get(XMM0..).unwrap_or_default().chunks(XMM_SIZE);
+    for (arg, param) in args.iter_mut().zip(call.params) {
+        *arg = match param {
+            Param::Float => floats.next().and_then(|x| x.first_chunk()).map_or(0, |x| u64::from(u32::from_le_bytes(*x))),
+            _ => general.next().copied().unwrap_or(0),
+        };
+    }
+    args
+}
+
 const VK_SUCCESS: i32 = 0;
 const VK_NOT_READY: i32 = 1;
 const VK_TIMEOUT: i32 = 2;
@@ -84,6 +104,8 @@ pub struct VulkanState {
     /// The timeline semaphores' values at which mapped memory was last
     /// brought up to date.
     pub(super) counters: HashMap<u64, u64>,
+    /// The entries of the descriptor update templates (`vulkan_pipelines.rs`).
+    pub(super) templates: HashMap<u64, super::vulkan_pipelines::Template>,
     /// Fences of waits that were given up, with their devices.
     left: Vec<(u64, u64)>,
 }
@@ -151,6 +173,7 @@ impl Loader {
             _ => {
                 if let Some(rax) = self.vulkan_window_call(call, &args, &memory) { return rax; }
                 if let Some(rax) = self.vulkan_memory_call(call, &args, &memory) { return rax; }
+                if let Some(rax) = self.vulkan_pipeline_call(call, &args, &memory) { return rax; }
                 match call.name {
                     "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory, &|| {}),
                     "vkWaitSemaphores" => self.vulkan_wait(call, args, SEMAPHORES_TIMEOUT, &memory, &|| {}),
@@ -449,6 +472,18 @@ mod tests {
         for of_the_instance in [&b"vkCreateInstance\0"[..], b"vkCreateDevice\0", b"vkEnumeratePhysicalDevices\0"] {
             assert_eq!(find("vkGetDeviceProcAddr", 5, of_the_instance), 0);
         }
+    }
+
+    /// Floats and the rest are counted apart, each in its own registers.
+    #[test]
+    fn floats_come_in_their_own_registers() {
+        let bias = Call { ordinal: 0, name: "", ret: Ret::Nothing, params: &[Param::Value, Param::Float, Param::Value, Param::Float] };
+        let mut xsave = vec![0xEE; 4096];
+        xsave[XMM0..XMM0 + 4].copy_from_slice(&1.5f32.to_le_bytes());
+        xsave[XMM0 + XMM_SIZE..][..4].copy_from_slice(&(-2f32).to_le_bytes());
+        let args = with_floats(&bias, &[7, 8, 9, 10, 11, 12], &xsave);
+        assert_eq!(args[..5], [7, u64::from(1.5f32.to_bits()), 8, u64::from((-2f32).to_bits()), 0]);
+        assert_eq!(with_floats(&bias, &[7; REGISTER_ARGS], &[])[1], 0, "a backend without them");
     }
 
     /// Without a link, as after the graphics process ended, a call that

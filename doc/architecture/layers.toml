@@ -267,7 +267,7 @@ modules = ["bus/server.rs", "bus/broker.rs"]
 id = "gpulink"
 zone = "host"
 label = "Vulkan of WE programs (VULKAN): calls by tables generated from Khronos' registry, in batches through shared memory to the program's graphics process (ADR-0217)"
-modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs"]
+modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs"]
 
 [[layer]]
 id = "gpuserver"

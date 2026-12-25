@@ -1,0 +1,13 @@
+#version 450
+// Each pel of a 16 x 16 picture, read through a sampler, with its red and
+// green exchanged and a word of a texel buffer as its blue.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D from;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D to;
+layout(set = 0, binding = 2) uniform usamplerBuffer blue;
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    vec4 c = textureLod(from, (vec2(at) + 0.5) / 16.0, 0.0);
+    imageStore(to, at, vec4(c.g, c.r, float(texelFetch(blue, at.x).r) / 255.0, 1.0));
+}

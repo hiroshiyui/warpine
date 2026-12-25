@@ -741,9 +741,9 @@
 <text xml:space="preserve" text-anchor="start" x="1888.5" y="-2645.9" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">program&#39;s graphics process</text>
 <text xml:space="preserve" text-anchor="start" x="1932" y="-2634.9" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0217)</text>
 <text xml:space="preserve" text-anchor="start" x="1848.38" y="-2626.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vulkan.rs, loader/vulkan_wsi.rs, loader/vulkan_memory.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1894.12" y="-2618.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/mod.rs, gpu/client.rs, gpu/proto.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1882.5" y="-2610.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/shared.rs, gpu/changes.rs, gpu/layout.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1939.12" y="-2602.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/tables.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1870.12" y="-2618.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vulkan_pipelines.rs, gpu/mod.rs, gpu/client.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1883.62" y="-2610.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/proto.rs, gpu/shared.rs, gpu/changes.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1914" y="-2602.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/layout.rs, gpu/tables.rs</text>
 </g>
 <!-- gpuserver -->
 <g id="node28" class="node">

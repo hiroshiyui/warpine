@@ -9,6 +9,9 @@
 #define MB (1024u * KB)
 #define SECOND 1000000000ull
 
+/* (No sample needs all of them.) */
+#define HELPER static __attribute__((unused))
+
 static int failures;
 static VkPhysicalDevice physical;
 static VkDevice device;
@@ -18,13 +21,13 @@ static VkCommandBuffer commands;
 static VkFence fence;
 static VkPhysicalDeviceMemoryProperties types;
 
-static void check(const char *what, int ok)
+HELPER void check(const char *what, int ok)
 {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) failures++;
 }
 
-static ULONG now(void)
+HELPER ULONG now(void)
 {
     ULONG ms = 0;
     DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &ms, sizeof ms);
@@ -32,7 +35,7 @@ static ULONG now(void)
 }
 
 /* A memory type of `bits` with all of `flags`; UINT32_MAX for none. */
-static uint32_t type_with(uint32_t bits, VkMemoryPropertyFlags flags)
+HELPER uint32_t type_with(uint32_t bits, VkMemoryPropertyFlags flags)
 {
     uint32_t i;
     for (i = 0; i < types.memoryTypeCount; i++)
@@ -40,23 +43,23 @@ static uint32_t type_with(uint32_t bits, VkMemoryPropertyFlags flags)
     return UINT32_MAX;
 }
 
-static int begin(void)
+HELPER int begin(void)
 {
     VkCommandBufferBeginInfo info = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
     return vkBeginCommandBuffer(commands, &info) == VK_SUCCESS;
 }
 
-static int submit(void)
+HELPER int submit(void)
 {
     VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &commands, 0, NULL };
     return vkEndCommandBuffer(commands) == VK_SUCCESS && vkResetFences(device, 1, &fence) == VK_SUCCESS
         && vkQueueSubmit(queue, 1, &info, fence) == VK_SUCCESS;
 }
 
-static int finish(void) { return vkWaitForFences(device, 1, &fence, VK_TRUE, 10 * SECOND) == VK_SUCCESS; }
+HELPER int finish(void) { return vkWaitForFences(device, 1, &fence, VK_TRUE, 10 * SECOND) == VK_SUCCESS; }
 
 /* What transfers wrote is for the host to read. */
-static void for_the_host(void)
+HELPER void for_the_host(void)
 {
     VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
@@ -64,7 +67,7 @@ static void for_the_host(void)
 
 struct buffer { VkBuffer buffer; VkDeviceMemory memory; };
 
-static int make_buffer(struct buffer *b, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags flags)
+HELPER int make_buffer(struct buffer *b, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags flags)
 {
     VkBufferCreateInfo info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
     VkMemoryAllocateInfo memory = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, 0, 0 };
@@ -80,13 +83,13 @@ static int make_buffer(struct buffer *b, VkDeviceSize size, VkBufferUsageFlags u
         && vkBindBufferMemory(device, b->buffer, b->memory, 0) == VK_SUCCESS;
 }
 
-static void end_buffer(struct buffer *b)
+HELPER void end_buffer(struct buffer *b)
 {
     vkDestroyBuffer(device, b->buffer, NULL);
     vkFreeMemory(device, b->memory, NULL);
 }
 
-static uint8_t *map(const struct buffer *b)
+HELPER uint8_t *map(const struct buffer *b)
 {
     void *at = NULL;
     return vkMapMemory(device, b->memory, 0, VK_WHOLE_SIZE, 0, &at) == VK_SUCCESS ? at : NULL;
@@ -98,7 +101,7 @@ static uint8_t *map(const struct buffer *b)
 
 struct image { VkImage image; VkDeviceMemory memory; };
 
-static int make_image(struct image *m, const VkImageCreateInfo *info, VkMemoryPropertyFlags flags)
+HELPER int make_image(struct image *m, const VkImageCreateInfo *info, VkMemoryPropertyFlags flags)
 {
     VkMemoryDedicatedAllocateInfo own = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, NULL, VK_NULL_HANDLE, VK_NULL_HANDLE };
     VkMemoryAllocateInfo memory = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &own, 0, 0 };
@@ -114,7 +117,7 @@ static int make_image(struct image *m, const VkImageCreateInfo *info, VkMemoryPr
         && vkBindImageMemory(device, m->image, m->memory, 0) == VK_SUCCESS;
 }
 
-static void end_image(struct image *m)
+HELPER void end_image(struct image *m)
 {
     vkDestroyImage(device, m->image, NULL);
     vkFreeMemory(device, m->memory, NULL);
@@ -126,7 +129,7 @@ static void end_image(struct image *m)
 
 /* A device of the first there is, and what every check uses. `next`:
  * structures of features, filled in with what it has, all of it enabled. */
-static int make_device(VkInstance instance, void *next)
+HELPER int make_device(VkInstance instance, void *next)
 {
     VkPhysicalDeviceProperties p;
     VkQueueFamilyProperties families[16];
@@ -160,7 +163,7 @@ static int make_device(VkInstance instance, void *next)
     return vkAllocateCommandBuffers(device, &buffer, &commands) == VK_SUCCESS && vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS;
 }
 
-static void end_device(void)
+HELPER void end_device(void)
 {
     vkDestroyFence(device, fence, NULL);
     vkDestroyCommandPool(device, pool, NULL);

@@ -1286,6 +1286,12 @@ impl super::Loader {
                 };
                 *arg = v;
             }
+            if call.params.iter().any(|p| matches!(p, crate::gpu::layout::Param::Float)) {
+                match (args.first_chunk(), vcpu.save_fpu_state()) {
+                    (Some(general), Ok(xsave)) => args = super::vulkan::with_floats(call, general, &xsave),
+                    _ => warn!("[VCPU {vcpu_id}] WE {}: its floating point arguments cannot be read", call.name),
+                }
+            }
             debug!("[VCPU {vcpu_id}] WE {}({:x?})", call.name, &args[..call.params.len()]);
             let rax = self.vulkan_native(call.ordinal, args);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);

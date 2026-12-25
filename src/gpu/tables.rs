@@ -9,7 +9,7 @@ use std::mem::offset_of;
 
 use ash::vk;
 
-use super::layout::{Call, Count, Elem, Kind, Many, Member, Param, Ret, Struct};
+use super::layout::{Call, Count, Elem, Kind, Many, Member, Param, Ret, Struct, OF_BUFFERS, OF_IMAGES, OF_SAMPLERS, OF_TEXELS};
 
 /// The calls, by ordinal.
 pub static CALLS: &[Call] = &[
@@ -149,6 +149,38 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 135, name: "vkDestroyPrivateDataSlot", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::PRIVATE_DATA_SLOT), Param::Nothing] },
     Call { ordinal: 136, name: "vkSetPrivateData", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::Value, Param::Handle(Kind::PRIVATE_DATA_SLOT), Param::Value] },
     Call { ordinal: 137, name: "vkGetPrivateData", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::Value, Param::Handle(Kind::PRIVATE_DATA_SLOT), Param::Out(Elem::Bytes(8), Many::One)] },
+    Call { ordinal: 138, name: "vkCreateShaderModule", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SHADER_MODULE_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::SHADER_MODULE), Many::One)] },
+    Call { ordinal: 139, name: "vkDestroyShaderModule", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::SHADER_MODULE), Param::Nothing] },
+    Call { ordinal: 140, name: "vkCreatePipelineCache", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&PIPELINE_CACHE_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::PIPELINE_CACHE), Many::One)] },
+    Call { ordinal: 141, name: "vkDestroyPipelineCache", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::PIPELINE_CACHE), Param::Nothing] },
+    Call { ordinal: 142, name: "vkGetPipelineCacheData", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::PIPELINE_CACHE), Param::Size, Param::Out(Elem::Bytes(1), Many::Counted(2))] },
+    Call { ordinal: 143, name: "vkMergePipelineCaches", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::PIPELINE_CACHE), Param::Value, Param::In(Elem::Handle(Kind::PIPELINE_CACHE), Many::Argument(2))] },
+    Call { ordinal: 144, name: "vkCreatePipelineLayout", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&PIPELINE_LAYOUT_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::PIPELINE_LAYOUT), Many::One)] },
+    Call { ordinal: 145, name: "vkDestroyPipelineLayout", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::PIPELINE_LAYOUT), Param::Nothing] },
+    Call { ordinal: 146, name: "vkCreateComputePipelines", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::PIPELINE_CACHE), Param::Value, Param::In(Elem::Struct(&COMPUTE_PIPELINE_CREATE_INFO), Many::Argument(2)), Param::Nothing, Param::Out(Elem::Handle(Kind::PIPELINE), Many::Argument(2))] },
+    Call { ordinal: 147, name: "vkDestroyPipeline", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::PIPELINE), Param::Nothing] },
+    Call { ordinal: 148, name: "vkCreateDescriptorSetLayout", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DESCRIPTOR_SET_LAYOUT_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::DESCRIPTOR_SET_LAYOUT), Many::One)] },
+    Call { ordinal: 149, name: "vkDestroyDescriptorSetLayout", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::DESCRIPTOR_SET_LAYOUT), Param::Nothing] },
+    Call { ordinal: 150, name: "vkGetDescriptorSetLayoutSupport", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DESCRIPTOR_SET_LAYOUT_CREATE_INFO), Many::One), Param::Fill(&DESCRIPTOR_SET_LAYOUT_SUPPORT, Many::One)] },
+    Call { ordinal: 151, name: "vkCreateDescriptorPool", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DESCRIPTOR_POOL_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::DESCRIPTOR_POOL), Many::One)] },
+    Call { ordinal: 152, name: "vkDestroyDescriptorPool", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::DESCRIPTOR_POOL), Param::Nothing] },
+    Call { ordinal: 153, name: "vkResetDescriptorPool", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DESCRIPTOR_POOL), Param::Value] },
+    Call { ordinal: 154, name: "vkAllocateDescriptorSets", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DESCRIPTOR_SET_ALLOCATE_INFO), Many::One), Param::Out(Elem::Handle(Kind::DESCRIPTOR_SET), Many::Member(1, offset_of!(vk::DescriptorSetAllocateInfo, descriptor_set_count)))] },
+    Call { ordinal: 155, name: "vkFreeDescriptorSets", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DESCRIPTOR_POOL), Param::Value, Param::EndsMany(Kind::DESCRIPTOR_SET, Many::Argument(2))] },
+    Call { ordinal: 156, name: "vkUpdateDescriptorSets", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::In(Elem::Struct(&WRITE_DESCRIPTOR_SET), Many::Argument(1)), Param::Value, Param::In(Elem::Struct(&COPY_DESCRIPTOR_SET), Many::Argument(3))] },
+    Call { ordinal: 157, name: "vkCreateDescriptorUpdateTemplate", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::DESCRIPTOR_UPDATE_TEMPLATE), Many::One)] },
+    Call { ordinal: 158, name: "vkDestroyDescriptorUpdateTemplate", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::DESCRIPTOR_UPDATE_TEMPLATE), Param::Nothing] },
+    Call { ordinal: 159, name: "vkUpdateDescriptorSetWithTemplate", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::DESCRIPTOR_SET), Param::Handle(Kind::DESCRIPTOR_UPDATE_TEMPLATE), Param::In(Elem::Bytes(1), Many::One)] },
+    Call { ordinal: 160, name: "vkCmdBindPipeline", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Handle(Kind::PIPELINE)] },
+    Call { ordinal: 161, name: "vkCmdBindDescriptorSets", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Handle(Kind::PIPELINE_LAYOUT), Param::Value, Param::Value, Param::In(Elem::Handle(Kind::DESCRIPTOR_SET), Many::Argument(4)), Param::Value, Param::In(Elem::Bytes(4), Many::Argument(6))] },
+    Call { ordinal: 162, name: "vkCmdPushConstants", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::PIPELINE_LAYOUT), Param::Value, Param::Value, Param::Value, Param::In(Elem::Bytes(1), Many::Argument(4))] },
+    Call { ordinal: 163, name: "vkCmdDispatch", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 164, name: "vkCmdDispatchIndirect", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::BUFFER), Param::Value] },
+    Call { ordinal: 165, name: "vkCmdDispatchBase", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value, Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 166, name: "vkCmdExecuteCommands", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Handle(Kind::COMMAND_BUFFER), Many::Argument(1))] },
+    Call { ordinal: 167, name: "vkGetBufferDeviceAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_DEVICE_ADDRESS_INFO), Many::One)] },
+    Call { ordinal: 168, name: "vkGetBufferOpaqueCaptureAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&BUFFER_DEVICE_ADDRESS_INFO), Many::One)] },
+    Call { ordinal: 169, name: "vkGetDeviceMemoryOpaqueCaptureAddress", ret: Ret::Value, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO), Many::One)] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -158,6 +190,10 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::BUFFER_VIEW => Kind::DEVICE,
         Kind::COMMAND_BUFFER => Kind::COMMAND_POOL,
         Kind::COMMAND_POOL => Kind::DEVICE,
+        Kind::DESCRIPTOR_POOL => Kind::DEVICE,
+        Kind::DESCRIPTOR_SET => Kind::DESCRIPTOR_POOL,
+        Kind::DESCRIPTOR_SET_LAYOUT => Kind::DEVICE,
+        Kind::DESCRIPTOR_UPDATE_TEMPLATE => Kind::DEVICE,
         Kind::DEVICE => Kind::PHYSICAL_DEVICE,
         Kind::DEVICE_MEMORY => Kind::DEVICE,
         Kind::EVENT => Kind::DEVICE,
@@ -165,12 +201,16 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::IMAGE => Kind::DEVICE,
         Kind::IMAGE_VIEW => Kind::DEVICE,
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
+        Kind::PIPELINE => Kind::DEVICE,
+        Kind::PIPELINE_CACHE => Kind::DEVICE,
+        Kind::PIPELINE_LAYOUT => Kind::DEVICE,
         Kind::PRIVATE_DATA_SLOT => Kind::DEVICE,
         Kind::QUERY_POOL => Kind::DEVICE,
         Kind::QUEUE => Kind::DEVICE,
         Kind::SAMPLER => Kind::DEVICE,
         Kind::SAMPLER_YCBCR_CONVERSION => Kind::DEVICE,
         Kind::SEMAPHORE => Kind::DEVICE,
+        Kind::SHADER_MODULE => Kind::DEVICE,
         Kind::SURFACE_KHR => Kind::INSTANCE,
         Kind::SWAPCHAIN_KHR => Kind::DEVICE,
         _ => return None,
@@ -218,7 +258,7 @@ static BIND_IMAGE_MEMORY_INFO: Struct = Struct {
     name: "VkBindImageMemoryInfo", size: size_of::<vk::BindImageMemoryInfo>(), s_type: Some(vk::StructureType::BIND_IMAGE_MEMORY_INFO),
     members: &[
         (offset_of!(vk::BindImageMemoryInfo, image), Member::Handle(Kind::IMAGE)),
-        (offset_of!(vk::BindImageMemoryInfo, memory), Member::Handle(Kind::DEVICE_MEMORY)),
+        (offset_of!(vk::BindImageMemoryInfo, memory), Member::LooseHandle(Kind::DEVICE_MEMORY)),
     ],
     chain: &[
         &BIND_IMAGE_MEMORY_DEVICE_GROUP_INFO,
@@ -259,6 +299,14 @@ static BUFFER_CREATE_INFO: Struct = Struct {
         &EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
         &BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO,
     ],
+};
+
+static BUFFER_DEVICE_ADDRESS_INFO: Struct = Struct {
+    name: "VkBufferDeviceAddressInfo", size: size_of::<vk::BufferDeviceAddressInfo>(), s_type: Some(vk::StructureType::BUFFER_DEVICE_ADDRESS_INFO),
+    members: &[
+        (offset_of!(vk::BufferDeviceAddressInfo, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
 };
 
 static BUFFER_IMAGE_COPY2: Struct = Struct {
@@ -316,7 +364,7 @@ static COMMAND_BUFFER_ALLOCATE_INFO: Struct = Struct {
 static COMMAND_BUFFER_BEGIN_INFO: Struct = Struct {
     name: "VkCommandBufferBeginInfo", size: size_of::<vk::CommandBufferBeginInfo>(), s_type: Some(vk::StructureType::COMMAND_BUFFER_BEGIN_INFO),
     members: &[
-        (offset_of!(vk::CommandBufferBeginInfo, p_inheritance_info), Member::Pointer(Elem::Struct(&COMMAND_BUFFER_INHERITANCE_INFO), Count::One)),
+        (offset_of!(vk::CommandBufferBeginInfo, p_inheritance_info), Member::Loose(Elem::Struct(&COMMAND_BUFFER_INHERITANCE_INFO), Count::One)),
     ],
     chain: &[
         &DEVICE_GROUP_COMMAND_BUFFER_BEGIN_INFO,
@@ -326,8 +374,8 @@ static COMMAND_BUFFER_BEGIN_INFO: Struct = Struct {
 static COMMAND_BUFFER_INHERITANCE_INFO: Struct = Struct {
     name: "VkCommandBufferInheritanceInfo", size: size_of::<vk::CommandBufferInheritanceInfo>(), s_type: Some(vk::StructureType::COMMAND_BUFFER_INHERITANCE_INFO),
     members: &[
-        (offset_of!(vk::CommandBufferInheritanceInfo, render_pass), Member::Handle(Kind::RENDER_PASS)),
-        (offset_of!(vk::CommandBufferInheritanceInfo, framebuffer), Member::Handle(Kind::FRAMEBUFFER)),
+        (offset_of!(vk::CommandBufferInheritanceInfo, render_pass), Member::LooseHandle(Kind::RENDER_PASS)),
+        (offset_of!(vk::CommandBufferInheritanceInfo, framebuffer), Member::LooseHandle(Kind::FRAMEBUFFER)),
     ],
     chain: &[
         &COMMAND_BUFFER_INHERITANCE_RENDERING_INFO,
@@ -356,6 +404,16 @@ static COMMAND_POOL_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static COMPUTE_PIPELINE_CREATE_INFO: Struct = Struct {
+    name: "VkComputePipelineCreateInfo", size: size_of::<vk::ComputePipelineCreateInfo>(), s_type: Some(vk::StructureType::COMPUTE_PIPELINE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::ComputePipelineCreateInfo, stage), Member::Here(&PIPELINE_SHADER_STAGE_CREATE_INFO)),
+        (offset_of!(vk::ComputePipelineCreateInfo, layout), Member::Handle(Kind::PIPELINE_LAYOUT)),
+        (offset_of!(vk::ComputePipelineCreateInfo, base_pipeline_handle), Member::LooseHandle(Kind::PIPELINE)),
+    ],
+    chain: &[],
+};
+
 static COPY_BUFFER_INFO2: Struct = Struct {
     name: "VkCopyBufferInfo2", size: size_of::<vk::CopyBufferInfo2>(), s_type: Some(vk::StructureType::COPY_BUFFER_INFO_2),
     members: &[
@@ -373,6 +431,15 @@ static COPY_BUFFER_TO_IMAGE_INFO2: Struct = Struct {
         (offset_of!(vk::CopyBufferToImageInfo2, dst_image), Member::Handle(Kind::IMAGE)),
         (offset_of!(vk::CopyBufferToImageInfo2, dst_image_layout), Member::Layout),
         (offset_of!(vk::CopyBufferToImageInfo2, p_regions), Member::Pointer(Elem::Struct(&BUFFER_IMAGE_COPY2), Count::U32(offset_of!(vk::CopyBufferToImageInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static COPY_DESCRIPTOR_SET: Struct = Struct {
+    name: "VkCopyDescriptorSet", size: size_of::<vk::CopyDescriptorSet>(), s_type: Some(vk::StructureType::COPY_DESCRIPTOR_SET),
+    members: &[
+        (offset_of!(vk::CopyDescriptorSet, src_set), Member::Handle(Kind::DESCRIPTOR_SET)),
+        (offset_of!(vk::CopyDescriptorSet, dst_set), Member::Handle(Kind::DESCRIPTOR_SET)),
     ],
     chain: &[],
 };
@@ -406,6 +473,109 @@ static DEPENDENCY_INFO: Struct = Struct {
         (offset_of!(vk::DependencyInfo, p_memory_barriers), Member::Pointer(Elem::Struct(&MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, memory_barrier_count)))),
         (offset_of!(vk::DependencyInfo, p_buffer_memory_barriers), Member::Pointer(Elem::Struct(&BUFFER_MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, buffer_memory_barrier_count)))),
         (offset_of!(vk::DependencyInfo, p_image_memory_barriers), Member::Pointer(Elem::Struct(&IMAGE_MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, image_memory_barrier_count)))),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_BUFFER_INFO: Struct = Struct {
+    name: "VkDescriptorBufferInfo", size: size_of::<vk::DescriptorBufferInfo>(), s_type: None,
+    members: &[
+        (offset_of!(vk::DescriptorBufferInfo, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_IMAGE_INFO: Struct = Struct {
+    name: "VkDescriptorImageInfo", size: size_of::<vk::DescriptorImageInfo>(), s_type: None,
+    members: &[
+        (offset_of!(vk::DescriptorImageInfo, sampler), Member::LooseHandle(Kind::SAMPLER)),
+        (offset_of!(vk::DescriptorImageInfo, image_view), Member::LooseHandle(Kind::IMAGE_VIEW)),
+        (offset_of!(vk::DescriptorImageInfo, image_layout), Member::Layout),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_POOL_CREATE_INFO: Struct = Struct {
+    name: "VkDescriptorPoolCreateInfo", size: size_of::<vk::DescriptorPoolCreateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_POOL_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorPoolCreateInfo, p_pool_sizes), Member::Pointer(Elem::Bytes(size_of::<vk::DescriptorPoolSize>()), Count::U32(offset_of!(vk::DescriptorPoolCreateInfo, pool_size_count)))),
+    ],
+    chain: &[
+        &DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
+    ],
+};
+
+static DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO: Struct = Struct {
+    name: "VkDescriptorPoolInlineUniformBlockCreateInfo", size: size_of::<vk::DescriptorPoolInlineUniformBlockCreateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static DESCRIPTOR_SET_ALLOCATE_INFO: Struct = Struct {
+    name: "VkDescriptorSetAllocateInfo", size: size_of::<vk::DescriptorSetAllocateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_ALLOCATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorSetAllocateInfo, descriptor_pool), Member::Handle(Kind::DESCRIPTOR_POOL)),
+        (offset_of!(vk::DescriptorSetAllocateInfo, p_set_layouts), Member::Pointer(Elem::Handle(Kind::DESCRIPTOR_SET_LAYOUT), Count::U32(offset_of!(vk::DescriptorSetAllocateInfo, descriptor_set_count)))),
+    ],
+    chain: &[
+        &DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
+    ],
+};
+
+static DESCRIPTOR_SET_LAYOUT_BINDING: Struct = Struct {
+    name: "VkDescriptorSetLayoutBinding", size: size_of::<vk::DescriptorSetLayoutBinding>(), s_type: None,
+    members: &[
+        (offset_of!(vk::DescriptorSetLayoutBinding, p_immutable_samplers), Member::Pointer(Elem::Handle(Kind::SAMPLER), Count::When(offset_of!(vk::DescriptorSetLayoutBinding, descriptor_type), OF_SAMPLERS, offset_of!(vk::DescriptorSetLayoutBinding, descriptor_count)))),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO: Struct = Struct {
+    name: "VkDescriptorSetLayoutBindingFlagsCreateInfo", size: size_of::<vk::DescriptorSetLayoutBindingFlagsCreateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorSetLayoutBindingFlagsCreateInfo, p_binding_flags), Member::Pointer(Elem::Bytes(size_of::<vk::DescriptorBindingFlags>()), Count::U32(offset_of!(vk::DescriptorSetLayoutBindingFlagsCreateInfo, binding_count)))),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_SET_LAYOUT_CREATE_INFO: Struct = Struct {
+    name: "VkDescriptorSetLayoutCreateInfo", size: size_of::<vk::DescriptorSetLayoutCreateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_LAYOUT_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorSetLayoutCreateInfo, p_bindings), Member::Pointer(Elem::Struct(&DESCRIPTOR_SET_LAYOUT_BINDING), Count::U32(offset_of!(vk::DescriptorSetLayoutCreateInfo, binding_count)))),
+    ],
+    chain: &[
+        &DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+    ],
+};
+
+static DESCRIPTOR_SET_LAYOUT_SUPPORT: Struct = Struct {
+    name: "VkDescriptorSetLayoutSupport", size: size_of::<vk::DescriptorSetLayoutSupport>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_LAYOUT_SUPPORT),
+    members: &[],
+    chain: &[
+        &DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT,
+    ],
+};
+
+static DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO: Struct = Struct {
+    name: "VkDescriptorSetVariableDescriptorCountAllocateInfo", size: size_of::<vk::DescriptorSetVariableDescriptorCountAllocateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorSetVariableDescriptorCountAllocateInfo, p_descriptor_counts), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::DescriptorSetVariableDescriptorCountAllocateInfo, descriptor_set_count)))),
+    ],
+    chain: &[],
+};
+
+static DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT: Struct = Struct {
+    name: "VkDescriptorSetVariableDescriptorCountLayoutSupport", size: size_of::<vk::DescriptorSetVariableDescriptorCountLayoutSupport>(), s_type: Some(vk::StructureType::DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT),
+    members: &[],
+    chain: &[],
+};
+
+static DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO: Struct = Struct {
+    name: "VkDescriptorUpdateTemplateCreateInfo", size: size_of::<vk::DescriptorUpdateTemplateCreateInfo>(), s_type: Some(vk::StructureType::DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::DescriptorUpdateTemplateCreateInfo, p_descriptor_update_entries), Member::Pointer(Elem::Bytes(size_of::<vk::DescriptorUpdateTemplateEntry>()), Count::U32(offset_of!(vk::DescriptorUpdateTemplateCreateInfo, descriptor_update_entry_count)))),
+        (offset_of!(vk::DescriptorUpdateTemplateCreateInfo, descriptor_set_layout), Member::LooseHandle(Kind::DESCRIPTOR_SET_LAYOUT)),
+        (offset_of!(vk::DescriptorUpdateTemplateCreateInfo, pipeline_layout), Member::LooseHandle(Kind::PIPELINE_LAYOUT)),
     ],
     chain: &[],
 };
@@ -496,6 +666,14 @@ static DEVICE_IMAGE_MEMORY_REQUIREMENTS: Struct = Struct {
     name: "VkDeviceImageMemoryRequirements", size: size_of::<vk::DeviceImageMemoryRequirements>(), s_type: Some(vk::StructureType::DEVICE_IMAGE_MEMORY_REQUIREMENTS),
     members: &[
         (offset_of!(vk::DeviceImageMemoryRequirements, p_create_info), Member::Pointer(Elem::Struct(&IMAGE_CREATE_INFO), Count::One)),
+    ],
+    chain: &[],
+};
+
+static DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO: Struct = Struct {
+    name: "VkDeviceMemoryOpaqueCaptureAddressInfo", size: size_of::<vk::DeviceMemoryOpaqueCaptureAddressInfo>(), s_type: Some(vk::StructureType::DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO),
+    members: &[
+        (offset_of!(vk::DeviceMemoryOpaqueCaptureAddressInfo, memory), Member::Handle(Kind::DEVICE_MEMORY)),
     ],
     chain: &[],
 };
@@ -1232,6 +1410,42 @@ static PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES: Struct = Struc
     chain: &[],
 };
 
+static PIPELINE_CACHE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineCacheCreateInfo", size: size_of::<vk::PipelineCacheCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_CACHE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineCacheCreateInfo, p_initial_data), Member::Pointer(Elem::Bytes(1), Count::Size(offset_of!(vk::PipelineCacheCreateInfo, initial_data_size)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_LAYOUT_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineLayoutCreateInfo", size: size_of::<vk::PipelineLayoutCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_LAYOUT_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineLayoutCreateInfo, p_set_layouts), Member::Pointer(Elem::Handle(Kind::DESCRIPTOR_SET_LAYOUT), Count::U32(offset_of!(vk::PipelineLayoutCreateInfo, set_layout_count)))),
+        (offset_of!(vk::PipelineLayoutCreateInfo, p_push_constant_ranges), Member::Pointer(Elem::Bytes(size_of::<vk::PushConstantRange>()), Count::U32(offset_of!(vk::PipelineLayoutCreateInfo, push_constant_range_count)))),
+    ],
+    chain: &[],
+};
+
+static PIPELINE_SHADER_STAGE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineShaderStageCreateInfo", size: size_of::<vk::PipelineShaderStageCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_SHADER_STAGE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::PipelineShaderStageCreateInfo, module), Member::Handle(Kind::SHADER_MODULE)),
+        (offset_of!(vk::PipelineShaderStageCreateInfo, p_name), Member::Pointer(Elem::Text, Count::One)),
+        (offset_of!(vk::PipelineShaderStageCreateInfo, p_specialization_info), Member::Pointer(Elem::Struct(&SPECIALIZATION_INFO), Count::One)),
+    ],
+    chain: &[
+        &SHADER_MODULE_CREATE_INFO,
+        &PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+    ],
+};
+
+static PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO: Struct = Struct {
+    name: "VkPipelineShaderStageRequiredSubgroupSizeCreateInfo", size: size_of::<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo>(), s_type: Some(vk::StructureType::PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static PRESENT_INFO_KHR: Struct = Struct {
     name: "VkPresentInfoKHR", size: size_of::<vk::PresentInfoKHR>(), s_type: Some(vk::StructureType::PRESENT_INFO_KHR),
     members: &[
@@ -1354,6 +1568,23 @@ static SEMAPHORE_WAIT_INFO: Struct = Struct {
     chain: &[],
 };
 
+static SHADER_MODULE_CREATE_INFO: Struct = Struct {
+    name: "VkShaderModuleCreateInfo", size: size_of::<vk::ShaderModuleCreateInfo>(), s_type: Some(vk::StructureType::SHADER_MODULE_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::ShaderModuleCreateInfo, p_code), Member::Pointer(Elem::Bytes(4), Count::Words(offset_of!(vk::ShaderModuleCreateInfo, code_size)))),
+    ],
+    chain: &[],
+};
+
+static SPECIALIZATION_INFO: Struct = Struct {
+    name: "VkSpecializationInfo", size: size_of::<vk::SpecializationInfo>(), s_type: None,
+    members: &[
+        (offset_of!(vk::SpecializationInfo, p_map_entries), Member::Pointer(Elem::Bytes(size_of::<vk::SpecializationMapEntry>()), Count::U32(offset_of!(vk::SpecializationInfo, map_entry_count)))),
+        (offset_of!(vk::SpecializationInfo, p_data), Member::Pointer(Elem::Bytes(1), Count::Size(offset_of!(vk::SpecializationInfo, data_size)))),
+    ],
+    chain: &[],
+};
+
 static SUBMIT_INFO: Struct = Struct {
     name: "VkSubmitInfo", size: size_of::<vk::SubmitInfo>(), s_type: Some(vk::StructureType::SUBMIT_INFO),
     members: &[
@@ -1396,6 +1627,27 @@ static TIMELINE_SEMAPHORE_SUBMIT_INFO: Struct = Struct {
     members: &[
         (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_wait_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, wait_semaphore_value_count)))),
         (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_signal_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, signal_semaphore_value_count)))),
+    ],
+    chain: &[],
+};
+
+static WRITE_DESCRIPTOR_SET: Struct = Struct {
+    name: "VkWriteDescriptorSet", size: size_of::<vk::WriteDescriptorSet>(), s_type: Some(vk::StructureType::WRITE_DESCRIPTOR_SET),
+    members: &[
+        (offset_of!(vk::WriteDescriptorSet, dst_set), Member::LooseHandle(Kind::DESCRIPTOR_SET)),
+        (offset_of!(vk::WriteDescriptorSet, p_image_info), Member::Pointer(Elem::Struct(&DESCRIPTOR_IMAGE_INFO), Count::When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_IMAGES, offset_of!(vk::WriteDescriptorSet, descriptor_count)))),
+        (offset_of!(vk::WriteDescriptorSet, p_buffer_info), Member::Pointer(Elem::Struct(&DESCRIPTOR_BUFFER_INFO), Count::When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_BUFFERS, offset_of!(vk::WriteDescriptorSet, descriptor_count)))),
+        (offset_of!(vk::WriteDescriptorSet, p_texel_buffer_view), Member::Pointer(Elem::Handle(Kind::BUFFER_VIEW), Count::When(offset_of!(vk::WriteDescriptorSet, descriptor_type), OF_TEXELS, offset_of!(vk::WriteDescriptorSet, descriptor_count)))),
+    ],
+    chain: &[
+        &WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
+    ],
+};
+
+static WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK: Struct = Struct {
+    name: "VkWriteDescriptorSetInlineUniformBlock", size: size_of::<vk::WriteDescriptorSetInlineUniformBlock>(), s_type: Some(vk::StructureType::WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK),
+    members: &[
+        (offset_of!(vk::WriteDescriptorSetInlineUniformBlock, p_data), Member::Pointer(Elem::Bytes(1), Count::U32(offset_of!(vk::WriteDescriptorSetInlineUniformBlock, data_size)))),
     ],
     chain: &[],
 };

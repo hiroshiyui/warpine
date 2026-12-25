@@ -170,6 +170,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
   - [ ] **OpenGL 1.x** for both widths (stage 3): forwarded to the host's compatibility profile, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture. 🚧 PGL alone (stage 4) waits for public documentation.
   - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25).
+  - [ ] **The Utah teapot**, a 3D demo application that draws one scene with OpenGL, OpenGL ES and Vulkan, to compare them.
   - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)

@@ -1,0 +1,15 @@
+#version 450
+// Words multiplied by a constant of the pipeline's, a word of a uniform
+// buffer and one of the push constants added.
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const uint FACTOR = 1;
+layout(constant_id = 2) const float SCALE = 1.0;
+layout(set = 0, binding = 0) readonly buffer From { uint from[]; };
+layout(set = 0, binding = 1) writeonly buffer To { uint to[]; };
+layout(set = 0, binding = 2) uniform Add { uint add; };
+layout(push_constant) uniform Push { uint first, more; };
+void main()
+{
+    uint i = first + gl_GlobalInvocationID.x;
+    to[i] = uint(float(from[i] * FACTOR) * SCALE) + add + more;
+}

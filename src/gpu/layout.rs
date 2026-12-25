@@ -48,7 +48,33 @@ pub enum Count {
     /// As [`Count::U32`] when the `VkSharingMode` at the second offset is
     /// `CONCURRENT`: else the pointer may be anything, and is not followed.
     Shared(usize, usize),
+    /// The `size_t` at this offset.
+    Size(usize),
+    /// As many words as the `size_t` at this offset has bytes for.
+    Words(usize),
+    /// As many words as the `uint32_t` at this offset has bits for.
+    Bits(usize),
+    /// As [`Count::U32`] of the third when the enumeration at the first
+    /// offset is one of the second: else the pointer is not followed.
+    When(usize, &'static [i32], usize),
+    /// As [`Count::U32`] of the third when the flags at the first offset
+    /// have none of the second.
+    Unless(usize, u32, usize),
 }
+
+/// The `VkDescriptorType`s whose descriptors `VkWriteDescriptorSet` takes
+/// from `pImageInfo`, from `pBufferInfo` and from `pTexelBufferView`, and
+/// those that may have immutable samplers.
+pub const OF_IMAGES: &[i32] = &[
+    vk::DescriptorType::SAMPLER.as_raw(), vk::DescriptorType::COMBINED_IMAGE_SAMPLER.as_raw(), vk::DescriptorType::SAMPLED_IMAGE.as_raw(),
+    vk::DescriptorType::STORAGE_IMAGE.as_raw(), vk::DescriptorType::INPUT_ATTACHMENT.as_raw(),
+];
+pub const OF_BUFFERS: &[i32] = &[
+    vk::DescriptorType::UNIFORM_BUFFER.as_raw(), vk::DescriptorType::STORAGE_BUFFER.as_raw(),
+    vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC.as_raw(), vk::DescriptorType::STORAGE_BUFFER_DYNAMIC.as_raw(),
+];
+pub const OF_TEXELS: &[i32] = &[vk::DescriptorType::UNIFORM_TEXEL_BUFFER.as_raw(), vk::DescriptorType::STORAGE_TEXEL_BUFFER.as_raw()];
+pub const OF_SAMPLERS: &[i32] = &[vk::DescriptorType::SAMPLER.as_raw(), vk::DescriptorType::COMBINED_IMAGE_SAMPLER.as_raw()];
 
 impl Count {
     /// How many a structure's `bytes` say there are.
@@ -58,6 +84,13 @@ impl Count {
             Count::U32(at) => u32_at(bytes, at).map(|n| n as usize),
             Count::Shared(at, mode) if u32_at(bytes, mode)? == vk::SharingMode::CONCURRENT.as_raw() as u32 => u32_at(bytes, at).map(|n| n as usize),
             Count::Shared(..) => Some(0),
+            Count::Size(at) => usize::try_from(u64_at(bytes, at)?).ok(),
+            Count::Words(at) => usize::try_from(u64_at(bytes, at)?.div_ceil(4)).ok(),
+            Count::Bits(at) => u32_at(bytes, at).map(|n| n.div_ceil(u32::BITS) as usize),
+            Count::When(at, those, n) if those.contains(&(u32_at(bytes, at)? as i32)) => u32_at(bytes, n).map(|n| n as usize),
+            Count::When(..) => Some(0),
+            Count::Unless(at, flags, n) if u32_at(bytes, at)? & flags == 0 => u32_at(bytes, n).map(|n| n as usize),
+            Count::Unless(..) => Some(0),
         }
     }
 }
@@ -71,6 +104,13 @@ pub enum Member {
     /// A structure with such members itself.
     Here(&'static Struct),
     Pointer(Elem, Count),
+    /// A pointer Vulkan has ignored in cases this side does not tell apart
+    /// (a pipeline's viewports when they are dynamic): it may be anything
+    /// then, so one that names nothing of its kind goes as a null one.
+    Loose(Elem, Count),
+    /// A handle that may be ignored in the same way: one the client has not
+    /// is a null one to the driver.
+    LooseHandle(Kind),
 }
 
 #[derive(Debug)]
@@ -104,6 +144,8 @@ pub enum Many {
 #[derive(Debug)]
 pub enum Param {
     Value,
+    /// A `float`, by its bits: it comes in a register of its own kind.
+    Float,
     /// A `VkImageLayout`.
     Layout,
     Handle(Kind),
@@ -121,6 +163,8 @@ pub enum Param {
     Fill(&'static Struct, Many),
     /// A `uint32_t`: the room of the array after it, and how many came.
     Count,
+    /// As [`Param::Count`], a `size_t`.
+    Size,
     /// Not passed on (the program's allocator).
     Nothing,
 }
@@ -148,7 +192,7 @@ impl Call {
     /// Whether the program waits for nothing of it: it goes with the next
     /// call that has an answer.
     pub fn is_silent(&self) -> bool {
-        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Over(..) | Param::Fill(..) | Param::Count))
+        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Over(..) | Param::Fill(..) | Param::Count | Param::Size))
     }
 }
 
@@ -238,12 +282,13 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
             Many::One => Some(1),
             Many::Argument(i) => Some(args[i] as u32 as usize),
             Many::Wide(i) => usize::try_from(args[i]).ok(),
+            Many::Counted(i) if matches!(call.params[i], Param::Size) => usize::try_from(u64_at(&memory.read(args[i], WORD)?, 0)?).ok(),
             Many::Counted(i) => u32_at(&memory.read(args[i], 4)?, 0).map(|n| n as usize),
             Many::Member(i, at) => u32_at(&memory.read(args[i].checked_add(at as u64)?, 4)?, 0).map(|n| n as usize),
         };
         match param {
             Param::Nothing => {}
-            Param::Value | Param::Layout | Param::Handle(_) | Param::Ends(_) => out.extend_from_slice(&arg.to_le_bytes()),
+            Param::Value | Param::Float | Param::Layout | Param::Handle(_) | Param::Ends(_) => out.extend_from_slice(&arg.to_le_bytes()),
             Param::In(elem, m) => gather_array(elem, many(m)?, arg, memory, &mut out)?,
             Param::EndsMany(kind, m) => gather_array(&Elem::Handle(*kind), many(m)?, arg, memory, &mut out)?,
             Param::Out(elem, m) => {
@@ -274,6 +319,11 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
                 out.push(u8::from(arg != 0));
                 if arg != 0 { out.extend_from_slice(&memory.read(arg, 4)?); }
                 outputs.0.push((arg, 4));
+            }
+            Param::Size => {
+                out.push(u8::from(arg != 0));
+                if arg != 0 { out.extend_from_slice(&memory.read(arg, WORD)?); }
+                outputs.0.push((arg, WORD));
             }
         }
     }
@@ -308,7 +358,7 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
     if s.s_type.is_some_and(|t| u32_at(bytes, 0) != Some(t.as_raw() as u32)) { return None; }
     for (at, member) in s.members {
         match member {
-            Member::Handle(_) | Member::Layout => {}
+            Member::Handle(_) | Member::LooseHandle(_) | Member::Layout => {}
             Member::Here(inner) => gather_struct(inner, bytes.get(*at..at + inner.size)?, memory, out)?,
             Member::Pointer(Elem::Text, Count::U32(count)) => {
                 let (n, list) = (u32_at(bytes, *count)? as usize, u64_at(bytes, *at)?);
@@ -319,6 +369,14 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
             Member::Pointer(elem, count) => {
                 let n = count.of(bytes)?;
                 gather_array(elem, n, u64_at(bytes, *at)?, memory, out)?;
+            }
+            Member::Loose(elem, count) => {
+                let (n, before) = (count.of(bytes)?, out.len());
+                if gather_array(elem, n, u64_at(bytes, *at)?, memory, out).is_none() {
+                    log::debug!("[gpu] {}: the pointer at {at} names nothing", s.name);
+                    out.truncate(before);
+                    out.push(0);
+                }
             }
         }
     }
@@ -411,12 +469,14 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
             Many::Counted(i) | Many::Member(i, _) => {
                 let at = if let Many::Member(_, at) = *many { at } else { 0 };
                 let block = (*r.inputs.get(i)?)?;
-                u32_at(bytemuck::cast_slice(&r.blocks[block]), at).map(|n| n as usize)
+                let bytes = bytemuck::cast_slice(&r.blocks[block]);
+                if let Param::Size = call.params[i] { return usize::try_from(u64_at(bytes, at)?).ok(); }
+                u32_at(bytes, at).map(|n| n as usize)
             }
         };
         let arg = match param {
             Param::Nothing => 0,
-            Param::Value => u64_at(take(&mut from, 8)?, 0)?,
+            Param::Value | Param::Float => u64_at(take(&mut from, 8)?, 0)?,
             Param::Layout => layout(u64_at(take(&mut from, 8)?, 0)? as u32 as i32) as u32 as u64,
             Param::Handle(kind) | Param::Ends(kind) => {
                 let h = u64_at(take(&mut from, 8)?, 0)?;
@@ -471,6 +531,16 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
                     // No more than an answer holds: the driver says
                     // VK_INCOMPLETE then, by its own rules.
                     r.blocks[b][0] = u64::from(room.min(room_of_next(call, r.inputs.len())));
+                    block = Some(b);
+                }
+                r.outputs.push(block);
+                r.address(block)
+            }
+            Param::Size => {
+                if flag(&mut from)? {
+                    let room = u64_at(take(&mut from, WORD)?, 0)?;
+                    let b = r.block(WORD);
+                    r.blocks[b][0] = room.min(MAX_OUT as u64);
                     block = Some(b);
                 }
                 r.outputs.push(block);
@@ -575,6 +645,12 @@ impl Rebuilt {
         for (at, member) in s.members {
             match member {
                 Member::Handle(kind) => { let raw = self.handle(*kind, u64_at(bytes, *at)?, resolve)?; put(bytes, *at, raw)?; }
+                Member::LooseHandle(kind) => {
+                    let h = u64_at(bytes, *at)?;
+                    let raw = resolve(*kind, h);
+                    self.named.push((*kind, raw.map_or(0, |_| h)));
+                    put(bytes, *at, raw.unwrap_or(0))?;
+                }
                 Member::Layout => {
                     let known = layout(u32_at(bytes, *at)? as i32);
                     bytes.get_mut(*at..at + 4)?.copy_from_slice(&known.to_le_bytes());
@@ -592,7 +668,7 @@ impl Rebuilt {
                     let address = self.address(list);
                     put(bytes, *at, address)?;
                 }
-                Member::Pointer(elem, count) => {
+                Member::Pointer(elem, count) | Member::Loose(elem, count) => {
                     let n = count.of(bytes)?;
                     let block = self.array(elem, n, from, resolve)?;
                     let address = self.address(block);
@@ -638,7 +714,7 @@ pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u
         if let Param::Fill(s, many) = param {
             // As many as the program's side has, those that did not come
             // with nothing in them. (A call fills in no other structures.)
-            let came = match many { Many::Counted(c) => came[*c].unwrap_or(0) as usize, _ => usize::MAX };
+            let came = match many { Many::Counted(c) => came[*c].unwrap_or(0), _ => usize::MAX };
             for &(block, at, size) in filled.by_ref() {
                 let whole = r.inputs.get(i).copied().flatten();
                 let first = Some(block) == whole;
@@ -649,14 +725,15 @@ pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u
             }
             continue;
         }
-        let block = match param { Param::Out(..) | Param::Over(..) | Param::Count => outputs.next().copied().flatten(), _ => continue };
+        let block = match param { Param::Out(..) | Param::Over(..) | Param::Count | Param::Size => outputs.next().copied().flatten(), _ => continue };
         let Some(block) = block else { data.extend_from_slice(&0u32.to_le_bytes()); continue };
         let whole = bytes(block);
         let part = match param {
-            Param::Count => { came[i] = u32_at(whole, 0); whole[..4].to_vec() }
+            Param::Count => { came[i] = u32_at(whole, 0).map(|n| n as usize); whole[..4].to_vec() }
+            Param::Size => { came[i] = u64_at(whole, 0).and_then(|n| usize::try_from(n).ok()); whole[..WORD].to_vec() }
             Param::Out(elem, many) | Param::Over(elem, many) => {
                 let n = match many {
-                    Many::Counted(c) => came[*c].unwrap_or(0) as usize,
+                    Many::Counted(c) => came[*c].unwrap_or(0),
                     Many::Argument(a) => r.args[*a] as u32 as usize,
                     Many::Wide(a) => r.args[*a] as usize,
                     _ => usize::MAX,
@@ -877,6 +954,72 @@ mod tests {
         let r = rebuild(c, &data, &times_16).unwrap();
         assert_eq!(r.args[2], 0);
         scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+    }
+
+    /// What another member says a pointer names, and what may be anything.
+    #[test]
+    fn what_vulkan_ignores_may_be_anything() {
+        use vk::{DescriptorImageInfo as Image, WriteDescriptorSet as Write};
+        let m = Buffer::new(4096);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        let put = |offset: usize, bytes: &[u8]| assert!(m.write(at(offset), bytes));
+        // A sampled image: the other pointers and the sampler are garbage.
+        put(0, &word(vk::StructureType::WRITE_DESCRIPTOR_SET.as_raw() as u64));
+        put(offset_of!(Write, dst_set), &word(5));
+        put(offset_of!(Write, descriptor_count), &1u32.to_le_bytes());
+        put(offset_of!(Write, descriptor_type), &vk::DescriptorType::SAMPLED_IMAGE.as_raw().to_le_bytes());
+        put(offset_of!(Write, p_image_info), &word(at(0x200)));
+        put(offset_of!(Write, p_buffer_info), &word(0xBAD_0000));
+        put(offset_of!(Write, p_texel_buffer_view), &word(at(0x300)));
+        put(0x300, &word(0xBAD));
+        put(0x200 + offset_of!(Image, sampler), &word(0xBAD));
+        put(0x200 + offset_of!(Image, image_view), &word(6));
+        put(0x200 + offset_of!(Image, image_layout), &PRESENT_SRC.to_le_bytes());
+        let c = call("vkUpdateDescriptorSets");
+        let (data, _) = gather(c, &[1, 1, at(0), 0, 0], &m).unwrap();
+        let r = rebuild(c, &data, &times_16).unwrap();
+        // SAFETY: what `rebuild` made for the call, `r` alive.
+        unsafe {
+            let w = &*std::ptr::with_exposed_provenance::<Write>(r.args[2] as usize);
+            assert!(w.p_buffer_info.is_null() && w.p_texel_buffer_view.is_null());
+            let image = &*w.p_image_info;
+            assert_eq!((vk::Handle::as_raw(image.sampler), vk::Handle::as_raw(image.image_view), image.image_layout), (0, 96, vk::ImageLayout::GENERAL));
+        }
+        // A primary command buffer's inheritance is no structure.
+        let c = call("vkBeginCommandBuffer");
+        for garbage in [0xBAD_0000, at(0x300)] {
+            put(0x400, &word(vk::StructureType::COMMAND_BUFFER_BEGIN_INFO.as_raw() as u64));
+            put(0x400 + offset_of!(vk::CommandBufferBeginInfo, p_inheritance_info), &word(garbage));
+            let (data, _) = gather(c, &[1, at(0x400)], &m).unwrap();
+            assert!(rebuild(c, &data, &times_16).is_some());
+        }
+    }
+
+    /// A shader's words, by its bytes; a cache's data, by a `size_t` that
+    /// says how many came.
+    #[test]
+    fn lengths_in_bytes_and_of_64_bits() {
+        let m = Buffer::new(256);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        m.write(at(0), &word(vk::StructureType::SHADER_MODULE_CREATE_INFO.as_raw() as u64));
+        m.write(at(offset_of!(vk::ShaderModuleCreateInfo, code_size)), &word(12));
+        m.write(at(offset_of!(vk::ShaderModuleCreateInfo, p_code)), &word(at(100)));
+        m.write(at(100), &[7; 12]);
+        let c = call("vkCreateShaderModule");
+        let (data, _) = gather(c, &[1, at(0), 0, at(200)], &m).unwrap();
+        assert!(data.windows(12).any(|w| w == [7; 12]) && !data.windows(13).any(|w| w == [7; 13]));
+        m.write(at(offset_of!(vk::ShaderModuleCreateInfo, code_size)), &word(1 << 40));
+        assert!(gather(c, &[1, at(0), 0, at(200)], &m).is_none());
+
+        let c = call("vkGetPipelineCacheData");
+        m.write(at(0), &word(1 << 40));
+        let (data, outputs) = gather(c, &[1, 2, at(0), at(8)], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        assert_eq!(r.output(0).unwrap()[..], word(MAX_OUT as u64), "as much as an answer holds");
+        r.output(0).unwrap().copy_from_slice(&word(3));
+        r.output(1).unwrap()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+        assert_eq!(m.read(at(0), 12).unwrap(), [&word(3)[..], &[1, 2, 3, 0]].concat());
     }
 
     #[test]

@@ -1,0 +1,8 @@
+#version 450
+// target: vulkan1.2
+#extension GL_EXT_buffer_reference : require
+// Adds one to 64 words at an address.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430) buffer Words { uint word[]; };
+layout(push_constant) uniform Push { Words at; };
+void main() { at.word[gl_LocalInvocationID.x] += 1; }
