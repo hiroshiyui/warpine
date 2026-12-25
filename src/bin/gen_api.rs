@@ -69,8 +69,9 @@ const MODULES: &[(&str, u32)] = &[
     ("TCPIP32",  30720),
     ("OS2IM",    31744),
     ("VULKAN",   32768),
+    ("OPENGL",   33792),
 ];
-const STUB_AREA_SIZE: u32 = 33792; // VULKAN_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const STUB_AREA_SIZE: u32 = 34816; // OPENGL_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -104,6 +105,7 @@ fn base_const(module: &str) -> &'static str {
         "TCPIP32"  => "TCPIP32_BASE",
         "OS2IM"    => "OS2IM_BASE",
         "VULKAN"   => "VULKAN_BASE",
+        "OPENGL"   => "OPENGL_BASE",
         _          => "?",
     }
 }
@@ -138,7 +140,8 @@ fn upper_const(module: &str) -> &'static str {
         "TCPIP64"  => "TCPIP32_BASE",
         "TCPIP32"  => "OS2IM_BASE",
         "OS2IM"    => "VULKAN_BASE",
-        "VULKAN"   => "STUB_AREA_SIZE",
+        "VULKAN"   => "OPENGL_BASE",
+        "OPENGL"   => "STUB_AREA_SIZE",
         _          => "?",
     }
 }
@@ -345,6 +348,7 @@ fn resolve_const(name: &str) -> u32 {
         "TCPIP32_BASE"  => 30720,
         "OS2IM_BASE"    => 31744,
         "VULKAN_BASE"   => 32768,
+        "OPENGL_BASE"   => 33792,
         "STUB_AREA_SIZE"=> 33792,
         other => other.parse().unwrap_or(0),
     }
@@ -1171,7 +1175,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
             .chain(we_calls::classify_som(text, &types)) {
             let Some(entry) = by_name.get(spec.name.as_str()) else { continue };
             if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::SOCKET_MODULES.contains(&entry.module.as_str())
-                || entry.module == we_calls::VULKAN_MODULE
+                || we_calls::OWN_TABLES.contains(&entry.module.as_str())
                 || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str()) {
                 continue;
             }
@@ -1549,7 +1553,8 @@ mod tests {
         assert_eq!(module_upper("TCPIP64"),   30720); // TCPIP32_BASE
         assert_eq!(module_upper("TCPIP32"),   31744); // OS2IM_BASE
         assert_eq!(module_upper("OS2IM"),     32768); // VULKAN_BASE
-        assert_eq!(module_upper("VULKAN"),    STUB_AREA_SIZE);
+        assert_eq!(module_upper("VULKAN"),    33792); // OPENGL_BASE
+        assert_eq!(module_upper("OPENGL"),    STUB_AREA_SIZE);
     }
 
     #[test]
@@ -1637,7 +1642,8 @@ mod tests {
         assert_eq!(upper_const("TCPIP64"),   "TCPIP32_BASE");
         assert_eq!(upper_const("TCPIP32"),   "OS2IM_BASE");
         assert_eq!(upper_const("OS2IM"),     "VULKAN_BASE");
-        assert_eq!(upper_const("VULKAN"),    "STUB_AREA_SIZE");
+        assert_eq!(upper_const("VULKAN"),    "OPENGL_BASE");
+        assert_eq!(upper_const("OPENGL"),    "STUB_AREA_SIZE");
     }
 
     #[test]

@@ -38,7 +38,8 @@ export WARPINE_REQUIRE_IPV6=1
 # WE programs' high memory (ADR-0187, ADR-0203): its checks skip where the
 # host refuses the reservation (strict overcommit); here they fail instead.
 export WARPINE_REQUIRE_HIGH_MEMORY=1
-# Vulkan (ADR-0217): the image has lavapipe, own-builds fetches the headers.
+# Vulkan and OpenGL (ADR-0217): the image has lavapipe and Mesa's software
+# OpenGL, own-builds fetches Vulkan's headers.
 # (`push` takes the working tree as it is, headers or none.)
 [ "$MODE" = push ] || export WARPINE_REQUIRE_VULKAN=1
 # Drive C and the session directories: a fresh place, never a home's.
@@ -145,6 +146,8 @@ case "$MODE" in
         # Khronos' registry (pinned commit), which the Vulkan tables follow.
         ./vendor/setup_vulkan_headers.sh
         cargo run -q --bin gen_vulkan -- check
+        ./vendor/setup_opengl_registry.sh
+        cargo run -q --bin gen_gl -- check
         # The whole dependency policy of deny.toml, advisories included
         # (the pre-commit hook checks only what needs no network).
         step "dependency policy (cargo deny, with advisories)"

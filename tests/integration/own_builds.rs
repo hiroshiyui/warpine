@@ -771,7 +771,7 @@ fn run_and_lose_the_gpu(program: &str, args: &[&str], home: &Path) -> (String, i
     use std::io::BufRead;
     let mut child = Command::new("timeout").arg("60").arg(warpine()).arg(program).args(args)
         .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
-        .envs(PINNED_ENV.iter().copied()).env("VK_DRIVER_FILES", LAVAPIPE).env("RUST_LOG", "warn").env("SDL_VIDEODRIVER", "dummy")
+        .envs(PINNED_ENV.iter().copied()).env("VK_DRIVER_FILES", LAVAPIPE).envs(SOFTWARE_OPENGL).env("RUST_LOG", "warn").env("SDL_VIDEODRIVER", "dummy")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("run warpine");
     let mut out = String::new();
     for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
@@ -864,6 +864,59 @@ fn gui_we_vulkan_turns_a_triangle() {
     assert!(!out.contains("FAIL") && out.contains("we_vulkan_triangle: all checks passed"), "{out}");
     let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
     assert_matches_golden("we_vulkan_triangle", w, h, &rgb, true);
+}
+
+/// we_gl_test (ADR-0217): OpenGL for a WE program built by GCC and clang,
+/// with its high memory in the pool and in the area, the scene it ends with
+/// as the 32-bit program's (`gui_opengl_in_a_window`), and with the user's
+/// `WARPINE_GPU=off` none.
+#[test]
+fn gui_we_opengl_from_gcc() { check_we_opengl("gcc"); }
+
+#[test]
+fn gui_we_opengl_from_clang() { check_we_opengl("clang"); }
+
+fn check_we_opengl(compiler: &str) {
+    if !can_run_opengl() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_gl_test", compiler, dir.path());
+    std::thread::scope(|s| {
+        for memory in ["pool", "area"] { let exe = &exe; s.spawn(move || check_opengl_scene(exe, &[("WARPINE_HIGH_MEMORY", memory)])); }
+    });
+    let script = dir.path().join("off.script");
+    std::fs::write(&script, "3000 key alt+f4\n9000 quit\n").unwrap();
+    let out = run_gui_script_env(&exe, &script, true, &[("WARPINE_GPU", "off")]);
+    assert!(out.contains("skip gl_test: no OpenGL here") && out.contains("gl_test: closed"), "{out}");
+}
+
+/// A program whose graphics process dies keeps running, and gets another
+/// with its next context, on its own and in a package.
+#[test]
+fn we_opengl_survives_its_process() {
+    if !can_run_opengl() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_gl_test", compiler, dir.path());
+    let home = |name: &str| {
+        let home = dir.path().join(name);
+        std::fs::create_dir_all(home.join("warpine/drive_c")).unwrap();
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        home
+    };
+    let lost = |(out, code): (String, i32)| {
+        assert!(!out.contains("FAIL") && out.contains("a new context has a new process") && out.contains("gl_test: all checks passed"), "{out}");
+        assert!(out.contains("gl_test: closed") && code == 0, "exit {code}:\n{out}");
+    };
+    lost(run_and_lose_the_gpu(&exe, &["lost"], &home("alone")));
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(&exe, pkg.join("GL.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"6\"\nid = \"org.warpine.tests.gl\"\nname = \"OpenGL\"\nversion = \"1\"\n\
+                                         program = \"GL.EXE\"\n[permissions]\ndevices = [\"gpu\"]\n").unwrap();
+    let wap = dir.path().join("gl.wap");
+    let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(out.status.success(), "wap build: {}", String::from_utf8_lossy(&out.stderr));
+    lost(run_and_lose_the_gpu(wap.to_str().unwrap(), &["lost"], &home("packed")));
 }
 
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.

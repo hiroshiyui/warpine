@@ -211,12 +211,18 @@ impl Loader {
         }
     }
 
+    /// The link to the graphics process for a program's call, unless the
+    /// program is kept from it.
+    pub(super) fn gpu_link(&self) -> Option<Arc<GpuLink>> {
+        if super::inherit::gpu_kept() { return None; }
+        self.vulkan_open_link(!super::inherit::guest_read_only())
+    }
+
     /// Make a call that names no object, starting the graphics process if
     /// need be; `None` without one.
     fn vulkan_first(&self, call: &Call, args: &[u64], memory: &dyn Memory) -> Option<u64> {
         for _ in 0..TRIES {
-            if super::inherit::gpu_kept() { return None; }
-            let link = self.vulkan_open_link(!super::inherit::guest_read_only())?;
+            let link = self.gpu_link()?;
             let r = self.vulkan_run(&link, call, args, memory);
             if !link.lost() { return Some(r); }
         }

@@ -17,9 +17,39 @@ mod gpu {
     pub mod proto;
     #[allow(deprecated)]
     pub mod tables;
+    pub mod gl {
+        mod calls;
+        pub mod pixels;
+        pub mod sizes;
+        pub mod tables;
+        pub mod wire;
+        pub use calls::*;
+    }
 }
 
+use gpu::gl::{self, own, wire};
 use gpu::{changes, layout, memory, proto, tables};
+
+/// A batch's OpenGL, as `gl/server.rs` reads it.
+fn opengl(pending: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) -> Option<()> {
+    if ordinal == own::UPLOAD { return wire::upload(pending, arguments); }
+    let pending = std::mem::take(pending);
+    let mut r = wire::Reader::new(arguments, &pending);
+    if ordinal == own::DRAW {
+        let d = wire::Draw::read(&mut r)?;
+        for a in &d.arrays { assert_eq!(a.data.len, wire::element(a.kind, a.size, a.ty).unwrap() * d.vertices as usize); }
+        if let Some(i) = d.indices { assert!(i.bytes().chunks(4).all(|i| u32::from_le_bytes(i.try_into().unwrap()) < d.vertices)); }
+        return Some(());
+    }
+    let (_, call) = gl::call(ordinal)?;
+    let (args, data) = wire::arguments(call, &mut r)?;
+    assert_eq!(args.len(), call.params.len());
+    // Every pointer is null or to one of the data.
+    for (p, arg) in call.params.iter().zip(&args) {
+        assert!(matches!(p, gl::Param::Value(_)) || *arg == 0 || data.iter().any(|d| d.address() == *arg));
+    }
+    Some(())
+}
 
 fuzz_target!(|data: &[u8]| {
     if let Some(m) = proto::Hello::decode(data) { assert_eq!(m.encode(), data); }
@@ -29,7 +59,12 @@ fuzz_target!(|data: &[u8]| {
     if let Some(runs) = changes::read(data) { assert!(runs.iter().map(|r| r.1.len()).sum::<usize>() <= data.len()); }
     if let Some(parts) = memory::parts(data) { assert_eq!(parts.1.iter().map(|p| p.1.len() + 12).sum::<usize>() + 8, data.len()); }
     let Some(calls) = proto::calls(data) else { return };
+    let mut pending = Vec::new();
     for (ordinal, arguments) in calls {
+        if let Some(ordinal) = ordinal.checked_sub(gl::BASE) {
+            if opengl(&mut pending, ordinal, arguments).is_none() { return; }
+            continue;
+        }
         let Some(call) = tables::CALLS.iter().find(|c| c.ordinal == ordinal) else { continue };
         // Handles below 64 are the client's.
         let Some(r) = layout::rebuild(call, arguments, &|_, h| (h < 64).then(|| h + 1000)) else { continue };

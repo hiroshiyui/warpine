@@ -154,7 +154,9 @@ pub const TCPIP32_BASE: u32  = TCPIP64_BASE + 1024; // 30720
 pub const OS2IM_BASE: u32    = TCPIP32_BASE + 1024; // 31744
 /// VULKAN, WE programs' Vulkan (ADR-0217, `vulkan.rs`).
 pub const VULKAN_BASE: u32   = OS2IM_BASE + 1024; // 32768
-pub const STUB_AREA_SIZE: u32 = VULKAN_BASE + 1024; // 33792
+/// OPENGL: OpenGL 1.1, GLU and PGL (ADR-0217, `opengl.rs`).
+pub const OPENGL_BASE: u32   = VULKAN_BASE + 1024; // 33792
+pub const STUB_AREA_SIZE: u32 = OPENGL_BASE + 1024; // 34816
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -204,6 +206,7 @@ pub fn module_base(module: &str) -> Option<u32> {
         "TCPIP32"  => TCPIP32_BASE,
         "OS2IM"    => OS2IM_BASE,
         "VULKAN"   => VULKAN_BASE,
+        "OPENGL"   => OPENGL_BASE,
         _ => return None,
     })
 }
@@ -225,7 +228,8 @@ const _: () = assert!(PMWP_BASE + 1024 <= TCPIP64_BASE);
 const _: () = assert!(TCPIP64_BASE + 1024 <= TCPIP32_BASE);
 const _: () = assert!(TCPIP32_BASE + 1024 <= OS2IM_BASE);
 const _: () = assert!(OS2IM_BASE + 1024 <= VULKAN_BASE);
-const _: () = assert!(VULKAN_BASE + 1024 <= STUB_AREA_SIZE);
+const _: () = assert!(VULKAN_BASE + 1024 <= OPENGL_BASE);
+const _: () = assert!(OPENGL_BASE + 1024 <= STUB_AREA_SIZE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // A Far16 call addresses its stub with a 16-bit offset.

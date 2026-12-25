@@ -11,7 +11,8 @@
 //! back what it held.
 //!
 //! It reads the program's batches, copies them out of the buffer they share
-//! and runs them on the host's driver ([`super::vulkan`]). The program is
+//! and runs them on the host's driver ([`super::vulkan`],
+//! [`super::gl::server`]). The program is
 //! not trusted: what is no message, or names no object of its own, ends
 //! the link.
 
@@ -63,14 +64,20 @@ fn serve(conn: &Conn) -> Option<()> {
     let buffer = Shared::open(fd?).ok()?;
     conn.set_recv_timeout(None).ok()?;
     let mut client = Client::new(hello.first);
+    let mut opengl = super::gl::server::Server::default();
     loop {
         let (packet, _) = conn.recv().ok()??;
         let batch = buffer.take(proto::run_length(&packet)?)?;
         let mut done = Done::default();
-        for (ordinal, arguments) in proto::calls(&batch)? { done = client.run(ordinal, arguments)?; }
+        for (ordinal, arguments) in proto::calls(&batch)? {
+            done = match ordinal.checked_sub(super::gl::BASE) {
+                Some(ordinal) => opengl.run(ordinal, arguments)?,
+                None => client.run(ordinal, arguments)?,
+            };
+        }
         if !buffer.put(&done.outputs) { return None; }
         let answer = Answer { value: done.value, next: client.next(), outputs: done.outputs.len() };
-        let memory = client.passing.take();
+        let memory = client.passing.take().or_else(|| opengl.passing.take());
         conn.send(&answer.encode(), memory.as_ref().map(|m| m.as_fd())).ok()?;
     }
 }

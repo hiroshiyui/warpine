@@ -241,7 +241,7 @@ id = "tools"
 zone = "build"
 label = "Build tools: lx-link, os2rc, os2msg, somidl (with the shared C preprocessor), wap (packages and their signatures), gen_api, gen_arch, gen_compat (ADR-0006, ADR-0015, ADR-0021, ADR-0033, ADR-0099, ADR-0105, ADR-0122, ADR-0145, ADR-0165)"
 modules = ["bin/lx_link.rs", "bin/os2rc.rs", "bin/os2msg.rs", "bin/somidl.rs", "cpp.rs", "somidl/mod.rs", "somidl/ast.rs",
-  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_api/we_calls.rs", "bin/gen_api/rust_sys.rs", "bin/gen_arch.rs", "bin/gen_compat.rs", "bin/gen_vulkan.rs",
+  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_api/we_calls.rs", "bin/gen_api/rust_sys.rs", "bin/gen_arch.rs", "bin/gen_compat.rs", "bin/gen_vulkan.rs", "bin/gen_gl.rs",
   "bin/wap.rs", "bin/wap/gpg.rs", "wap/mod.rs", "wap/zip.rs", "wap/manifest.rs", "wap/imports.rs", "wap/sig.rs", "wap/pgp.rs"]
 
 [[layer]]
@@ -266,14 +266,14 @@ modules = ["bus/server.rs", "bus/broker.rs"]
 [[layer]]
 id = "gpulink"
 zone = "host"
-label = "Vulkan of WE programs (VULKAN): calls by tables generated from Khronos' registry, in batches through shared memory to the program's graphics process (ADR-0217)"
-modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs"]
+label = "Vulkan of WE programs (VULKAN), OpenGL of all (OPENGL): calls by tables generated from Khronos' registries, in batches through shared memory to the program's graphics process (ADR-0217)"
+modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "loader/opengl.rs", "loader/opengl_pgl.rs", "loader/opengl_glu.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs", "gpu/gl/mod.rs", "gpu/gl/calls.rs", "gpu/gl/pixels.rs", "gpu/gl/sizes.rs", "gpu/gl/tables.rs", "gpu/gl/wire.rs"]
 
 [[layer]]
 id = "gpuserver"
 zone = "gpu"
-label = "Graphics server: the program's calls checked, its handles numbers, run on the host's Vulkan driver (ADR-0217)"
-modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/swapchain.rs", "gpu/dispatch.rs"]
+label = "Graphics server: the program's calls checked, its handles numbers, run on the host's Vulkan and OpenGL drivers (ADR-0217)"
+modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/swapchain.rs", "gpu/dispatch.rs", "gpu/gl/server.rs", "gpu/gl/egl.rs", "gpu/gl/dispatch.rs"]
 
 [[layer]]
 id = "buslauncher"

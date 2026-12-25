@@ -902,8 +902,11 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             _ => "?",
         },
 
+        // ── OPENGL ─────────────────────────────────────────────
+        o if (OPENGL_BASE..STUB_AREA_SIZE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
+
         // ── VULKAN (generated: gpu/tables.rs) ───────────────────────────
-        o if (VULKAN_BASE..STUB_AREA_SIZE).contains(&o) => super::vulkan::call(o - VULKAN_BASE).map_or("?", |c| c.name),
+        o if (VULKAN_BASE..OPENGL_BASE).contains(&o) => super::vulkan::call(o - VULKAN_BASE).map_or("?", |c| c.name),
 
         // ── OS2IM ──────────────────────────────────────────────
         o if (OS2IM_BASE..VULKAN_BASE).contains(&o) => match o - OS2IM_BASE {
@@ -1124,7 +1127,8 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < TCPIP32_BASE { "TCPIP64" }   // 29696–30719
     else if ordinal < OS2IM_BASE   { "TCPIP32" }   // 30720–31743
     else if ordinal < VULKAN_BASE  { "OS2IM" }     // 31744–32767
-    else if ordinal < STUB_AREA_SIZE { "VULKAN" }  // 32768–33791
+    else if ordinal < OPENGL_BASE  { "VULKAN" }    // 32768–33791
+    else if ordinal < STUB_AREA_SIZE { "OPENGL" }  // 33792–34815
     else                            { "?" }
 }
 
@@ -1832,7 +1836,8 @@ mod tests {
         assert_eq!(module_for_ordinal(TCPIP32_BASE - 1), "TCPIP64");
         assert_eq!(module_for_ordinal(OS2IM_BASE - 1), "TCPIP32");
         assert_eq!(module_for_ordinal(VULKAN_BASE - 1), "OS2IM");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "VULKAN");
+        assert_eq!(module_for_ordinal(OPENGL_BASE - 1), "VULKAN");
+        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "OPENGL");
         assert_eq!(module_for_ordinal(STUB_AREA_SIZE),     "?");
     }
 

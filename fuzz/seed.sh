@@ -231,4 +231,10 @@ printf '/* */\ndo i = 1 to 3\n  if i // 2 then say i; else nop\nend\nselect\n wh
 # VkSubmitInfo.
 printf '\x17\0\0\0\x10\0\0\0\x01\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0' > corpus/gpu_proto/destroy
 { printf '\x13\0\0\0\x66\0\0\0\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\x01\x04\0\0\0'; head -c 68 /dev/zero; printf '\0\0\0\0\xff\x02\0\0\0\0\0\0\0'; } > corpus/gpu_proto/submit
+# OpenGL's: an array drawn by its elements, a light's four values, a curve's
+# two points, a texture whose pels went before it.
+printf '\5\4\1\0\x2c\0\0\0\4\0\0\0\1\0\0\0\1\0\0\0\4\0\0\0\0\0\0\0\0\0\0\0\2\0\0\0\6\x14\0\0\x08\0\0\0\0\0\0\0\0\0\0\0' > corpus/gpu_proto/gl-draw
+printf '\x4c\1\1\0\x1c\0\0\0\0\x40\0\0\0\x12\0\0\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' > corpus/gpu_proto/gl-light
+printf '\x0f\1\1\0\x30\0\0\0\x97\x0d\0\0\0\0\0\0\0\0\0\0\3\0\0\0\2\0\0\0\x18\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' > corpus/gpu_proto/gl-map
+printf '\6\4\1\0\x0c\0\0\0\1\2\3\4\1\2\3\4\1\2\3\4\x0a\0\1\0\x28\0\0\0\xe1\x0d\0\0\0\0\0\0\3\0\0\0\2\0\0\0\2\0\0\0\0\0\0\0\7\x19\0\0\1\x14\0\0\xfe\xff\xff\xff\x0c\0\0\0' > corpus/gpu_proto/gl-picture
 echo "fuzz/seed.sh: $n programs and DLLs, $m lx-link inputs as seeds"

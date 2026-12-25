@@ -130,6 +130,13 @@ const YIELD: Duration = Duration::from_micros(20);
 const LONGEST_YIELD: Duration = Duration::from_millis(1);
 
 impl GpuLink {
+    /// One whose process is gone.
+    #[cfg(test)]
+    pub fn closed() -> GpuLink {
+        let inner = Inner { conn: Conn::pair().unwrap().0, buffer: Shared::create().unwrap() };
+        GpuLink { first: 1, next: AtomicU64::new(1), lost: AtomicBool::new(true), inner: Mutex::new(inner), batch: Mutex::default(), waiting: AtomicUsize::new(0) }
+    }
+
     /// Run call `ordinal`, after those that wait, and hear what it came
     /// to; `None` once the process is gone, its driver with it.
     pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> { Some(self.call_for_reply(ordinal, arguments)?.answer) }

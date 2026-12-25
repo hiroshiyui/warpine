@@ -22,6 +22,9 @@
 #define LARGE_SIZE   (128u * 1024u)
 #define BLOCK_LARGE  0x1u     /* in `flags`: its own DosAllocMem object */
 #define BLOCK_MAGIC  0x4B4C4257u
+/* Memory Warpine keeps, of which a call's description says that free() gives
+ * it back (pglChooseConfig): nothing to do (`KEPT_MAGIC`, opengl_pgl.rs). */
+#define KEPT_MAGIC   0x54504B57u
 
 typedef struct block {
     size_t        size;    /* the whole block, header included */
@@ -124,7 +127,7 @@ static block *header_of(void *ptr)
 
 void free(void *ptr)
 {
-    if (!ptr) return;
+    if (!ptr || ((block *)ptr - 1)->magic == KEPT_MAGIC) return;
     block *b = header_of(ptr);
     b->magic = 0;
     if (b->flags & BLOCK_LARGE) {

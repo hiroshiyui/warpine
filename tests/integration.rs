@@ -6698,6 +6698,40 @@ fn gui_pm_shapes_test_at_scale_two_matches_the_golden() {
         "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
 }
 
+/// The host's OpenGL without its GPU: Mesa's software renderer, which every
+/// host with Mesa has and CI's image pins.
+const MESA_EGL: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+const SOFTWARE_OPENGL: [(&str, &str); 2] = [("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL), ("LIBGL_ALWAYS_SOFTWARE", "1")];
+
+/// Whether the OpenGL tests can run here. With `WARPINE_REQUIRE_VULKAN` set
+/// (CI, `ci/matrix.sh`), a missing Mesa fails them.
+fn can_run_opengl() -> bool {
+    if Path::new(MESA_EGL).exists() { return kvm_available(); }
+    assert!(std::env::var_os("WARPINE_REQUIRE_VULKAN").is_none(), "no {MESA_EGL}, and it is required");
+    eprintln!("skipping: no {MESA_EGL}");
+    false
+}
+
+/// Run gl_test's build `exe`: its checks, and the scene it ends with.
+fn check_opengl_scene(exe: &str, env: &[(&str, &str)]) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (script, dump) = (dir.path().join("s.script"), dir.path().join("d.ppm"));
+    std::fs::write(&script, format!("9000 dump {}\n9300 key alt+f4\n17000 quit\n", dump.display())).unwrap();
+    let out = run_gui_script_env(exe, &script, true, &[env, &SOFTWARE_OPENGL].concat());
+    assert!(!out.contains("FAIL") && out.contains("on llvmpipe") && out.contains("gl_test: all checks passed"), "{env:?}\n{out}");
+    assert!(out.contains("ok   the context ends") && out.contains("gl_test: closed"), "{env:?}\n{out}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+    assert_matches_golden("gl_test", w, h, &rgb, env.is_empty());
+}
+
+/// gl_test (ADR-0217): OpenGL 1.1, PGL and GLU for a 32-bit program, its
+/// pels read back, and a lit scene in its window as the golden has it.
+#[test]
+fn gui_opengl_in_a_window() {
+    let sample = "samples/gl_test/gl_test.exe";
+    if can_run(sample) && can_run_opengl() { check_opengl_scene(sample, &[]); }
+}
+
 /// The settings of a run with window effects (ADR-0216), in the one
 /// compositor that has them so far.
 const EFFECTS_ON: &[(&str, &str)] = &[("WARPINE_ANIMATIONS", "on"), ("WARPINE_DESKTOP", "local"),

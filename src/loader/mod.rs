@@ -191,6 +191,9 @@ pub mod vulkan;
 mod vulkan_memory;
 mod vulkan_pipelines;
 mod vulkan_wsi;
+pub mod opengl;
+mod opengl_glu;
+mod opengl_pgl;
 pub mod tcpip32;
 pub mod resolver;
 pub mod npipe;
@@ -571,6 +574,9 @@ pub struct SharedState {
     /// The link to the process's graphics process (ADR-0217): a leaf lock,
     /// never held while that starts or runs a call.
     pub vulkan: Mutex<vulkan::VulkanState>,
+    /// The program's OpenGL (ADR-0217), held while a call runs: taken with
+    /// no other lock held, before `vulkan`, `window_mgr` and `mem_mgr`.
+    pub opengl: Mutex<opengl::OpenGl>,
     pub process_mgr: Mutex<ProcessManager>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
     /// a leaf lock, never held while another is taken.
@@ -885,6 +891,7 @@ impl Loader {
                 ..Default::default()
             }),
             vulkan: Mutex::default(),
+            opengl: Mutex::default(),
             process_mgr: Mutex::new(process_mgr),
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
@@ -1042,6 +1049,7 @@ impl Loader {
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             bus: Mutex::default(),
             vulkan: Mutex::default(),
+            opengl: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),

@@ -106,20 +106,20 @@ impl Loader {
     /// The size of a surface's window; `None` once that is gone.
     fn vulkan_surface_size(&self, surface: u64) -> Option<(u32, u32)> {
         let hwnd = *self.shared.vulkan.lock_or_recover().surfaces.get(&surface)?;
-        self.vulkan_window_size(hwnd)
+        self.window_size(hwnd)
     }
 
     /// What taking an image of a swapchain says of its window: `VkResult`s.
     pub(super) fn vulkan_window_state(&self, swapchain: u64) -> Result<u64, i32> {
         let Some(s) = self.shared.vulkan.lock_or_recover().swapchains.get(&swapchain).cloned() else { return Ok(result(0)) };
-        match self.vulkan_window_size(s.hwnd) {
+        match self.window_size(s.hwnd) {
             None => Err(vk::Result::ERROR_SURFACE_LOST_KHR.as_raw()),
             Some(size) if size == (s.picture.width(), s.picture.height()) => Ok(result(0)),
             Some(_) => Ok(code(vk::Result::SUBOPTIMAL_KHR)),
         }
     }
 
-    fn vulkan_window_size(&self, hwnd: u32) -> Option<(u32, u32)> {
+    pub(super) fn window_size(&self, hwnd: u32) -> Option<(u32, u32)> {
         let wm = self.shared.window_mgr.lock_or_recover();
         wm.get_window(hwnd).map(|w| (w.cx.max(0) as u32, w.cy.max(0) as u32))
     }
@@ -127,7 +127,7 @@ impl Loader {
     fn vulkan_make_surface(&self, call: &Call, args: &[u64; NATIVE_ARGS], memory: &dyn Memory) -> u64 {
         let info = memory.read(args[1], PM_SURFACE_INFO_BYTES).filter(|i| u32_at(i, 0) == PM_SURFACE_CREATE_INFO);
         let hwnd = info.map_or(0, |i| u32_at(&i, PM_SURFACE_INFO_HWND));
-        if self.vulkan_window_size(hwnd).is_none() { return code(vk::Result::ERROR_INITIALIZATION_FAILED); }
+        if self.window_size(hwnd).is_none() { return code(vk::Result::ERROR_INITIALIZATION_FAILED); }
         self.vulkan_made(call, args, memory, |state, handle, _| {
             state.surfaces.insert(handle, hwnd);
             true
@@ -210,7 +210,7 @@ impl Loader {
         match self.vulkan_finish(handle, s, PATIENCE) {
             Ok(Some(shown)) => shown,
             Err(e) => e,
-            Ok(None) => match self.vulkan_window_size(s.hwnd) {
+            Ok(None) => match self.window_size(s.hwnd) {
                 None => vk::Result::ERROR_SURFACE_LOST_KHR,
                 Some(size) if size == (s.picture.width(), s.picture.height()) => vk::Result::SUCCESS,
                 Some(_) => vk::Result::SUBOPTIMAL_KHR,
@@ -257,7 +257,7 @@ impl Loader {
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             *due = pacing::next_deadline(*due, Instant::now(), pacing::shown_period());
         }
-        let Some((w, h)) = self.vulkan_window_size(s.hwnd) else { return vk::Result::ERROR_SURFACE_LOST_KHR };
+        let Some((w, h)) = self.window_size(s.hwnd) else { return vk::Result::ERROR_SURFACE_LOST_KHR };
         let target = self.shared.window_mgr.lock_or_recover().window_draw_target(s.hwnd);
         self.draw_picture(target, &s.picture, h);
         if (w, h) == (s.picture.width(), s.picture.height()) { vk::Result::SUCCESS } else { vk::Result::SUBOPTIMAL_KHR }
@@ -265,7 +265,7 @@ impl Loader {
 
     /// Draw `picture`, its top row first, at the top left of `target`,
     /// which is `height` pels high.
-    fn draw_picture(&self, target: DrawTarget, picture: &SharedPixmap, height: u32) {
+    pub(super) fn draw_picture(&self, target: DrawTarget, picture: &SharedPixmap, height: u32) {
         let (w, h) = (picture.width(), picture.height());
         let Ok(y) = i32::try_from(i64::from(height) - i64::from(h)) else { return };
         let mut src = Vec::with_capacity(w as usize * h as usize);

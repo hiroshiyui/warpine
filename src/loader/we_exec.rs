@@ -487,6 +487,8 @@ pub(crate) enum Route {
     Socket,
     /// VULKAN's calls, through theirs (`vulkan.rs`).
     Vulkan,
+    /// OPENGL's calls, through theirs (`opengl.rs`).
+    OpenGl,
     /// [`EXCEPTION_CALLS`]: WE's own records.
     Exception,
     /// [`MEMORY_CALLS`].
@@ -520,6 +522,7 @@ pub(crate) enum Route {
 pub(crate) fn route(ordinal: u32) -> Route {
     if ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).is_some() { return Route::Socket; }
     if ordinal.checked_sub(VULKAN_BASE).and_then(super::vulkan::call).is_some() { return Route::Vulkan; }
+    if (OPENGL_BASE..STUB_AREA_SIZE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::OpenGl; }
     let entry = api_registry::find(ordinal);
     let named = |module: &str, names: &[&str]| entry.is_some_and(|e| e.module == module && names.contains(&e.name));
     if named("DOSCALLS", EXCEPTION_CALLS) { return Route::Exception; }
@@ -1296,6 +1299,12 @@ impl super::Loader {
             let rax = self.vulkan_native(call.ordinal, args);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
+        // OPENGL (ADR-0217): its arguments by the kinds of its own table.
+        if route == Route::OpenGl {
+            let general = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+            let rax = self.opengl_wide(ordinal - OPENGL_BASE, general, || vcpu.save_fpu_state().ok(), |i| self.we_stack_arg(regs.rsp, i));
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+        }
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).filter(|_| route == Route::Socket) {
@@ -2036,6 +2045,7 @@ mod tests {
         assert_eq!(route(WARPINE_BASE + WRP_START_PROCESS), Route::StartProcess);
         assert_eq!(route(TCPIP64_BASE + super::super::tcpip64::CALLS[0].ordinal), Route::Socket);
         assert_eq!(route(VULKAN_BASE + 1), Route::Vulkan);
+        assert_eq!(route(OPENGL_BASE + 1), Route::OpenGl);
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
         for (module, name) in LOWERED_MPARAM_CALLS {
