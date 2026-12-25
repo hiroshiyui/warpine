@@ -118,6 +118,7 @@ static void contour(GLUtesselator *t, GLdouble (*p)[3], int n)
 static GLdouble star[5][3] = { { 120, 220, 0 }, { 60, 30, 0 }, { 215, 150, 0 }, { 25, 150, 0 }, { 180, 30, 0 } };
 static GLdouble outer[4][3] = { { 20, 20, 0 }, { 220, 20, 0 }, { 220, 220, 0 }, { 20, 220, 0 } };
 static GLdouble hole[4][3] = { { 80, 80, 0 }, { 80, 160, 0 }, { 160, 160, 0 }, { 160, 80, 0 } };
+static GLdouble blunt[5][3] = { { 20, 20, 0 }, { 220, 20, 0 }, { 220, 219, 0 }, { 219, 220, 0 }, { 20, 220, 0 } };
 static GLdouble letter[6][3] = { { 20, 20, 0 }, { 200, 20, 0 }, { 200, 60, 0 }, { 60, 60, 0 }, { 60, 200, 0 }, { 20, 200, 0 } };
 
 /* A second polygon, begun while the first is told. */
@@ -227,6 +228,20 @@ static void polygons(void)
     gluTessEndContour(t);
     gluTessEndPolygon(t);
 
+    /* Two corners a pel apart are one, when the program allows for that. */
+    forget();
+    gluTessBeginPolygon(t, NULL);
+    contour(t, blunt, 5);
+    gluTessEndPolygon(t);
+    value = corners;
+    forget();
+    gluTessProperty(t, GLU_TESS_TOLERANCE, 0.05);
+    gluTessBeginPolygon(t, NULL);
+    contour(t, blunt, 5);
+    gluTessEndPolygon(t);
+    check("a tolerance makes near corners one", errors == 0 && value == 9 && corners == 6 && pel(120, 120) == 0xFFFFFF);
+    gluTessProperty(t, GLU_TESS_TOLERANCE, 0);
+
     /* A callback that uses GLU itself. */
     forget();
     inner = gluNewTess();
@@ -293,8 +308,9 @@ static void nurbs(void)
 {
     static GLfloat flat[4][4][3], rounded[9] = { 0, 0, 0, 0, 0.5f, 1, 1, 1, 1 };
     GLUnurbs *n = gluNewNurbsRenderer();
-    GLfloat value = 0;
-    GLint x, y, lit = 0;
+    static GLfloat steps[7] = { 0, 0, 1, 2, 3, 4, 4 };
+    GLfloat value = 0, model[16], view[16];
+    GLint x, y, lit = 0, port[4];
 
     check("a NURBS renderer", n != NULL);
     sheet(flat);
@@ -328,6 +344,44 @@ static void nurbs(void)
     gluEndTrim(n);
     gluEndSurface(n);
     check("trimmed, it has a window", errors == 0 && pel(50, 120) == 0xFFFFFF && pel(120, 120) == 0 && pel(75, 120) == 0xFFFFFF && pel(90, 120) == 0);
+
+    /* The same window by a curve of its own, of straight pieces. */
+    forget();
+    gluBeginSurface(n);
+    gluNurbsSurface(n, 8, knots, 8, knots, 12, 3, &flat[0][0][0], 4, 4, GL_MAP2_VERTEX_3);
+    gluBeginTrim(n);
+    gluPwlCurve(n, 5, &border[0][0], 2, GLU_MAP1_TRIM_2);
+    gluEndTrim(n);
+    gluBeginTrim(n);
+    gluNurbsCurve(n, 7, steps, 2, &window[0][0], 2, GLU_MAP1_TRIM_2);
+    gluEndTrim(n);
+    gluEndSurface(n);
+    check("a NURBS curve trims as well", errors == 0 && pel(50, 120) == 0xFFFFFF && pel(120, 120) == 0 && pel(75, 120) == 0xFFFFFF && pel(90, 120) == 0);
+    forget();
+    gluBeginSurface(n);
+    gluNurbsSurface(n, 8, knots, 8, knots, 12, 3, &flat[0][0][0], 4, 4, GL_MAP2_VERTEX_3);
+    gluBeginTrim(n);
+    gluPwlCurve(n, 5, &border[0][0], 2, GLU_MAP1_TRIM_2);
+    gluEndSurface(n);
+    check("a trim that is not ended is an error", errors >= 1 && last_error >= GLU_NURBS_ERROR1 && last_error <= GLU_NURBS_ERROR37);
+
+    /* What is out of view is not drawn, and the program says what the view is. */
+    glGetFloatv(GL_MODELVIEW_MATRIX, model);
+    glGetFloatv(GL_PROJECTION_MATRIX, view);
+    glGetIntegerv(GL_VIEWPORT, port);
+    gluNurbsProperty(n, GLU_AUTO_LOAD_MATRIX, GL_FALSE);
+    gluNurbsProperty(n, GLU_CULLING, GL_TRUE);
+    for (x = 0; x < 2; x++) {
+        forget();
+        if (x == 1) model[12] += 10000;
+        gluLoadSamplingMatrices(n, model, view, port);
+        gluBeginSurface(n);
+        gluNurbsSurface(n, 8, knots, 8, knots, 12, 3, &flat[0][0][0], 4, 4, GL_MAP2_VERTEX_3);
+        gluEndSurface(n);
+        check(x == 0 ? "culling leaves what is in view" : "and drops what the program's matrices put out of it", errors == 0 && pel(120, 120) == (x == 0 ? 0xFFFFFF : 0));
+    }
+    gluNurbsProperty(n, GLU_CULLING, GL_FALSE);
+    gluNurbsProperty(n, GLU_AUTO_LOAD_MATRIX, GL_TRUE);
 
     forget();
     gluNurbsProperty(n, GLU_DISPLAY_MODE, GLU_OUTLINE_PATCH);
