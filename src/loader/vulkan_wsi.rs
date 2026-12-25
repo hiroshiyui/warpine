@@ -17,7 +17,7 @@
 
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -233,12 +233,19 @@ impl Loader {
 
     /// Wait until the GPU has copied what was presented to `s`, `patience`
     /// at most, a part of the time after another, and show it. `None`: it
-    /// has not, or there was nothing to show.
+    /// has not, or there was nothing to show. Without patience another
+    /// thread that sees to it already is not waited for either: it may wait
+    /// for what this one does next.
     fn vulkan_finish(&self, handle: u64, s: &Swapchain, patience: Duration) -> Result<Option<vk::Result>, vk::Result> {
         let began = Instant::now();
         loop {
             let part = LOOK.min(patience.saturating_sub(began.elapsed()));
-            let shown = s.showing.lock_or_recover();
+            let shown = match s.showing.try_lock() {
+                Ok(shown) => shown,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) if patience.is_zero() => return Ok(None),
+                Err(TryLockError::WouldBlock) => s.showing.lock_or_recover(),
+            };
             let r = self.vulkan_pass(&vulkan::PRESENTED, &[handle, part.as_nanos() as u64], &Buffer::new(0));
             match vk::Result::from_raw(r as i32) {
                 vk::Result::SUCCESS => {
@@ -303,6 +310,27 @@ mod tests {
         assert_eq!(at(offset_of!(C, max_image_count)), MAX_IMAGES);
         assert_eq!(at(offset_of!(C, supported_usage_flags)), USAGE.as_raw());
         assert_eq!(at(offset_of!(C, supported_composite_alpha)), vk::CompositeAlphaFlagsKHR::OPAQUE.as_raw());
+    }
+
+    /// A thread that looks whether a picture is there goes on at once while
+    /// another waits for that picture.
+    #[test]
+    fn a_look_does_not_wait_for_another_threads_wait() {
+        let l = Loader::new_mock();
+        let s = Swapchain {
+            hwnd: 1, picture: SharedPixmap::create(1, 1).unwrap(), paced: false,
+            due: Mutex::new(Instant::now()), showing: Mutex::new(()), is_late: AtomicBool::new(true),
+        };
+        std::thread::scope(|scope| {
+            let held = s.showing.lock_or_recover();
+            let look = scope.spawn(|| l.vulkan_finish(1, &s, Duration::ZERO));
+            let began = Instant::now();
+            while !look.is_finished() && began.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(1)); }
+            let is_free = look.is_finished();
+            drop(held);
+            assert!(is_free && matches!(look.join().unwrap(), Ok(None)));
+        });
+        assert!(s.is_late.load(Ordering::Acquire), "looked at again after the next wait");
     }
 
     /// The picture's top row is the target's top one, whatever is higher.

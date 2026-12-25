@@ -173,7 +173,11 @@ impl Sharing {
 
     /// The memory types an image made [`How::Apart`] is offered, from the
     /// driver's.
-    pub fn apart(&self, types: u32) -> u32 { if types & self.unseen() != 0 { types & self.unseen() } else { types } }
+    pub fn apart(&self, types: u32) -> u32 {
+        if types & self.unseen() == 0 { return types; }
+        // (Not those for special images, where the driver offers them.)
+        self.types.iter().zip(0u32..).filter(|(t, _)| t.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)).fold(types, |left, (_, i)| left & !(1 << i))
+    }
 
     /// A buffer to copy pictures to and from, `bytes` long, on the memory
     /// at `at`; `None` when the driver would not.
@@ -311,6 +315,8 @@ mod tests {
         // Memory for special images only is none for the others.
         let special = [LOCAL | COHERENT, LOCAL | vk::MemoryPropertyFlags::PROTECTED, LOCAL | vk::MemoryPropertyFlags::LAZILY_ALLOCATED];
         assert_eq!(sharing(&special).unseen(), 0);
+        // An image that lives in passing keeps the memory for such.
+        assert_eq!(sharing(&[LOCAL, COHERENT, LOCAL | vk::MemoryPropertyFlags::LAZILY_ALLOCATED]).apart(0b111), 0b101);
     }
 
     #[test]
