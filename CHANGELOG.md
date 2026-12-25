@@ -9,24 +9,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Added
 - **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package.
 - **You decide whose packages to trust** (round sixty-three, ADR-0226 stage 2): a package ID is held to the OpenPGP key of its first package, as it was to an old key. Started at a terminal, a package whose key you have not trusted for it shows the whole fingerprint and asks: trust it, run it this time, or do not run it. `warpine --trust-package`, `--untrust-package`, `--list-package-keys` and `--forget-package-key` do the rest, and `--import-package-key` learns an extension or a revocation published elsewhere. No key server is asked.
-- **Packages are asked about on the desktop too** (round sixty-four, ADR-0226 stage 3): one started from the Workplace Shell shows its signer's fingerprint in a box, and you trust the key, run it once or do not run it. An expired key draws a notification. The Package page of a package's Settings shows its OpenPGP key.
+- **Packages are asked about on the desktop too** (round sixty-four, ADR-0226 stage 3): one started without a terminal, from the Workplace Shell, the host's menu or a program, shows its signer's fingerprint in a box of the Shell's, and you trust the key, run it once or do not run it. Where no Workplace Shell is installed nobody can be asked, and it runs. An expired key draws a notification while the Shell runs. The Package page of a package's Settings shows its OpenPGP key.
 - **A package can start another package** (ADR-0200 addendum), once you allowed it or the other's key is known: it runs in a sandbox of its own, and gets the network and sound only as far as its starter has them.
 - An ID held to an old key moves to an OpenPGP key when the old one signs that package too, and what you granted the package moves with it.
 
 ### Changed
-- While a system-modal box is open the desktop behind it is dark, the Task Bar too, and nothing covers the box. No package can do that, so a question that looks so is Warpine's.
+- While a system-modal box is open the desktop behind it is dark, the Task Bar too, and nothing covers the box. No package's window reaches the Task Bar, so a question over a dark one is Warpine's.
 - The question about a package's dangerous grants has *Allow* and *Do not allow*, and no letter answers it: one typed for another window could, and the answer was kept.
-- `WRP_FINGERPRINT_SIZE` is 50: `WrpQueryPackageSigner` gives the whole fingerprint of an OpenPGP key.
+- `WRP_FINGERPRINT_SIZE` is 50: `WrpQueryPackageSigner` gives the whole fingerprint of an OpenPGP key. A program built with the old size, 20, gets `ERROR_BUFFER_OVERFLOW` for one, and is to be built again.
+- **There is no way back for a package's record:** 0.4.0 and earlier refuse a package whose ID is held to an OpenPGP key.
+- A program in a package that ends and leaves another running (`CMD /C START`) is waited for up to two seconds longer.
 - A package signed with an old key alone draws the warning of a key that never expires.
 - `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
 
 ### Fixed
 - A package started by a program, such as CMD.EXE or the Workplace Shell, was killed after ten seconds.
+- The Workplace Shell's Shut down passed over a package whose dangerous grants the user had been asked about: it had no process number of its own in the session.
+- A program in a package that was started by one ending at once (`CMD /C START`) had no message bus.
+- **A program that takes up the message bus, or starts on the desktop, just as its server was killed** no longer fails: the dying server still took the connection, and closed it. The program now waits until it is gone and starts the next (ADR-0223).
+- **The message bus ends when its session directory was removed and made again**: it waited for ever for a lock there that its confinement refuses it.
 
 ### Security
 - A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key. A package refused for its dangerous grants no longer claims its ID either, nor empties what another of that ID was granted.
-
-- A package's processes take at most 256 of the message bus's clients, and a bus out of file descriptors goes on when some are free again.
+- A package's processes take at most 256 of the message bus's clients, and all packages' half of them, and a bus out of file descriptors goes on when some are free again.
 - A package's file exchanged while its start was being asked about is not started.
 
 ### Removed
@@ -75,8 +80,6 @@ Warpine types Chinese by itself: input methods of its own, for its programs and 
 - **The full-screen text window**, `WARPINE_VIO=fullscreen` and Alt+Home, and **the Linux terminal as a screen**: its raw mode, and the decoding of its function and cursor keys (round forty-eight b, ADR-0221).
 
 ### Fixed
-- **A program that takes up the message bus, or starts on the desktop, just as its server was killed** no longer fails: the dying server still took the connection, and closed it. The program now waits until it is gone and starts the next (ADR-0223).
-- **The message bus ends when its session directory was removed and made again**: it waited for ever for a lock there that its confinement refuses it.
 - **A package with a WE program opens its window as the session's first program** (review before the release), and it outlives a crash of the desktop server when it is alone; only packages of 32-bit programs did.
 - **The service manager's record is written past a link** put in its place: the manager is not confined.
 - **After a crash of the desktop server** (ADR-0224) a program no longer answers the dead one's question about the text field to the next one, and a second crash soon after keeps the input method in use.

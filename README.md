@@ -102,6 +102,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **Input methods in System Setup** (ADR-0215): which, in what order, and how to change between them.
 
+![A box over the darkened desktop asking about a package's signer, with its key's fingerprint and the buttons Trust, Run once and Do not run](doc/screenshots/wps_package_signer.webp)
+
+**A package's signer** (ADR-0226): packages are signed with OpenPGP, and a key you have not trusted yet is asked about. No package's window can darken the Task Bar, so the question is Warpine's own.
+
 ![A folder's tree view beside its Settings notebook's View page](doc/screenshots/wps_tree_view_page.png)
 
 **Workplace Shell folder settings:** the tree view's lines, icon size and font.
@@ -147,7 +151,7 @@ _Captured between 2026-12-13 and 2026-12-25._
 - **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
 - **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
-- **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants.
+- **Security:** a systemd scope per session, Landlock and seccomp per process, no-execute memory; `.WAP` packages confined to their manifest's grants, and signed with OpenPGP.
 - **Toolchains:** GCC, clang and Rust build OS/2 programs through Warpine's SDK (`<os2.h>`, runtimes, `os2rc`, `somidl`, `lx-link`, `wap`, GDB debugging); Open Watcom builds the test programs.
 - **WE (Warpine Executable):** Warpine's own 64-bit platform with an OS/2-style API, not a 64-bit OS/2.
 
@@ -208,7 +212,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4364 unit tests and 545 integration tests (these need /dev/kvm)
+cargo test                                  # 4366 unit tests and 545 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
