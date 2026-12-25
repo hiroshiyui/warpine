@@ -2334,6 +2334,7 @@ impl SdlRenderer {
         if let Host::Local(_) = renderer.host {
             renderer.frame_period = super::pacing::frame_period(refresh);
         }
+        super::pacing::set_shown_period(renderer.frame_period);
         renderer.stats.set_refresh_rate(refresh.or_else(|| Some(1.0 / renderer.frame_period.as_secs_f32())));
         // The session's HiDPI scales (ADR-0159): the desktop server's, or
         // this desktop's own display's.

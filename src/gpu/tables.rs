@@ -51,6 +51,16 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 36, name: "vkResetCommandBuffer", ret: Ret::Result, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value] },
     Call { ordinal: 37, name: "vkCmdPipelineBarrier", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Value, Param::Value, Param::Value, Param::In(Elem::Struct(&MEMORY_BARRIER), Many::Argument(4)), Param::Value, Param::In(Elem::Struct(&BUFFER_MEMORY_BARRIER), Many::Argument(6)), Param::Value, Param::In(Elem::Struct(&IMAGE_MEMORY_BARRIER), Many::Argument(8))] },
     Call { ordinal: 38, name: "vkCmdClearColorImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::In(Elem::Bytes(size_of::<vk::ClearColorValue>()), Many::One), Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageSubresourceRange>()), Many::Argument(4))] },
+    Call { ordinal: 40, name: "vkDestroySurfaceKHR", ret: Ret::Nothing, params: &[Param::Handle(Kind::INSTANCE), Param::Ends(Kind::SURFACE_KHR), Param::Nothing] },
+    Call { ordinal: 41, name: "vkGetPhysicalDeviceSurfaceSupportKHR", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Value, Param::Handle(Kind::SURFACE_KHR), Param::Out(Elem::Bytes(size_of::<vk::Bool32>()), Many::One)] },
+    Call { ordinal: 42, name: "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Handle(Kind::SURFACE_KHR), Param::Out(Elem::Bytes(size_of::<vk::SurfaceCapabilitiesKHR>()), Many::One)] },
+    Call { ordinal: 43, name: "vkGetPhysicalDeviceSurfaceFormatsKHR", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Handle(Kind::SURFACE_KHR), Param::Count, Param::Out(Elem::Bytes(size_of::<vk::SurfaceFormatKHR>()), Many::Counted(2))] },
+    Call { ordinal: 44, name: "vkGetPhysicalDeviceSurfacePresentModesKHR", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Handle(Kind::SURFACE_KHR), Param::Count, Param::Out(Elem::Bytes(size_of::<vk::PresentModeKHR>()), Many::Counted(2))] },
+    Call { ordinal: 45, name: "vkCreateSwapchainKHR", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SWAPCHAIN_CREATE_INFO_KHR), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::SWAPCHAIN_KHR), Many::One)] },
+    Call { ordinal: 46, name: "vkDestroySwapchainKHR", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::SWAPCHAIN_KHR), Param::Nothing] },
+    Call { ordinal: 47, name: "vkGetSwapchainImagesKHR", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::SWAPCHAIN_KHR), Param::Count, Param::Out(Elem::Handle(Kind::IMAGE), Many::Counted(2))] },
+    Call { ordinal: 48, name: "vkAcquireNextImageKHR", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value, Param::Handle(Kind::SEMAPHORE), Param::Handle(Kind::FENCE), Param::Out(Elem::Bytes(4), Many::One)] },
+    Call { ordinal: 49, name: "vkQueuePresentKHR", ret: Ret::Result, params: &[Param::Handle(Kind::QUEUE), Param::In(Elem::Struct(&PRESENT_INFO_KHR), Many::One)] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -64,6 +74,8 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
         Kind::QUEUE => Kind::DEVICE,
         Kind::SEMAPHORE => Kind::DEVICE,
+        Kind::SURFACE_KHR => Kind::INSTANCE,
+        Kind::SWAPCHAIN_KHR => Kind::DEVICE,
         _ => return None,
     })
 }
@@ -234,6 +246,14 @@ static FENCE_CREATE_INFO: Struct = Struct {
     chain: &[
         &EXPORT_FENCE_CREATE_INFO,
     ],
+};
+
+static IMAGE_FORMAT_LIST_CREATE_INFO: Struct = Struct {
+    name: "VkImageFormatListCreateInfo", size: size_of::<vk::ImageFormatListCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_FORMAT_LIST_CREATE_INFO),
+    members: &[
+        (offset_of!(vk::ImageFormatListCreateInfo, p_view_formats), Member::Pointer(Elem::Bytes(size_of::<vk::Format>()), Count::U32(offset_of!(vk::ImageFormatListCreateInfo, view_format_count)))),
+    ],
+    chain: &[],
 };
 
 static IMAGE_MEMORY_BARRIER: Struct = Struct {
@@ -514,6 +534,17 @@ static PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES: Struct = Struc
     chain: &[],
 };
 
+static PRESENT_INFO_KHR: Struct = Struct {
+    name: "VkPresentInfoKHR", size: size_of::<vk::PresentInfoKHR>(), s_type: Some(vk::StructureType::PRESENT_INFO_KHR),
+    members: &[
+        (offset_of!(vk::PresentInfoKHR, p_wait_semaphores), Member::Pointer(Elem::Handle(Kind::SEMAPHORE), Count::U32(offset_of!(vk::PresentInfoKHR, wait_semaphore_count)))),
+        (offset_of!(vk::PresentInfoKHR, p_swapchains), Member::Pointer(Elem::Handle(Kind::SWAPCHAIN_KHR), Count::U32(offset_of!(vk::PresentInfoKHR, swapchain_count)))),
+        (offset_of!(vk::PresentInfoKHR, p_image_indices), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::PresentInfoKHR, swapchain_count)))),
+        (offset_of!(vk::PresentInfoKHR, p_results), Member::Pointer(Elem::Bytes(size_of::<vk::Result>()), Count::U32(offset_of!(vk::PresentInfoKHR, swapchain_count)))),
+    ],
+    chain: &[],
+};
+
 static PROTECTED_SUBMIT_INFO: Struct = Struct {
     name: "VkProtectedSubmitInfo", size: size_of::<vk::ProtectedSubmitInfo>(), s_type: Some(vk::StructureType::PROTECTED_SUBMIT_INFO),
     members: &[],
@@ -547,6 +578,18 @@ static SUBMIT_INFO: Struct = Struct {
         &DEVICE_GROUP_SUBMIT_INFO,
         &PROTECTED_SUBMIT_INFO,
         &TIMELINE_SEMAPHORE_SUBMIT_INFO,
+    ],
+};
+
+static SWAPCHAIN_CREATE_INFO_KHR: Struct = Struct {
+    name: "VkSwapchainCreateInfoKHR", size: size_of::<vk::SwapchainCreateInfoKHR>(), s_type: Some(vk::StructureType::SWAPCHAIN_CREATE_INFO_KHR),
+    members: &[
+        (offset_of!(vk::SwapchainCreateInfoKHR, surface), Member::Handle(Kind::SURFACE_KHR)),
+        (offset_of!(vk::SwapchainCreateInfoKHR, p_queue_family_indices), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::SwapchainCreateInfoKHR, queue_family_index_count)))),
+        (offset_of!(vk::SwapchainCreateInfoKHR, old_swapchain), Member::Handle(Kind::SWAPCHAIN_KHR)),
+    ],
+    chain: &[
+        &IMAGE_FORMAT_LIST_CREATE_INFO,
     ],
 };
 

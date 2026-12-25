@@ -18,6 +18,8 @@
 // Warpine's own (unverified): the ordinals; `vkEnumerateInstanceVersion`
 // answering 1.0 without a driver; the waits for fences in parts.
 
+use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,13 +39,15 @@ pub const REGISTER_ARGS: usize = 6;
 pub const NATIVE_ARGS: usize = 10;
 
 const VK_SUCCESS: i32 = 0;
+const VK_NOT_READY: i32 = 1;
 const VK_TIMEOUT: i32 = 2;
 const VK_INCOMPLETE: i32 = 5;
 const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
 const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
 const VK_ERROR_DEVICE_LOST: i32 = -4;
-/// `vkWaitForFences`' `timeout`, its fifth argument.
+/// The `timeout` argument of `vkWaitForFences` and `vkAcquireNextImageKHR`.
 const FENCES_TIMEOUT: usize = 4;
+const ACQUIRE_TIMEOUT: usize = 2;
 /// How long the graphics process waits for a fence at a time: meanwhile
 /// the program's other threads cannot send it what would signal it.
 const FIRST_WAIT: Duration = Duration::from_micros(500);
@@ -56,9 +60,12 @@ const GLOBAL: &[&str] = &["vkCreateInstance", "vkEnumerateInstanceVersion", "vkE
 #[derive(Default)]
 pub struct VulkanState {
     link: Option<Arc<GpuLink>>,
+    /// The windows of the surfaces, and the swapchains (`vulkan_wsi.rs`).
+    pub(super) surfaces: HashMap<u64, u32>,
+    pub(super) swapchains: HashMap<u64, Arc<super::vulkan_wsi::Swapchain>>,
 }
 
-fn result(r: i32) -> u64 { r as i64 as u64 }
+pub(super) fn result(r: i32) -> u64 { r as i64 as u64 }
 
 /// What a 32-bit program's call answers: `VULKAN` is WE programs'.
 pub const NOT_FOR_32_BIT: u32 = VK_ERROR_INITIALIZATION_FAILED as u32;
@@ -99,10 +106,15 @@ impl Loader {
                 result(if memory.write(args[0], &version.to_le_bytes()) { VK_SUCCESS } else { VK_ERROR_OUT_OF_HOST_MEMORY })
             }
             _ => {
-                let link = self.shared.vulkan.lock_or_recover().link.clone();
-                let Some(link) = link.filter(|l| is_of(call, args[0], l)) else { return lost(call) };
-                if call.name == "vkWaitForFences" { return self.vulkan_wait(&link, call, args, &memory); }
-                self.vulkan_run(&link, call, &args, &memory)
+                if let Some(rax) = self.vulkan_window_call(call, &args, &memory) { return rax; }
+                match call.name {
+                    "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory),
+                    "vkAcquireNextImageKHR" => match self.vulkan_wait(call, args, ACQUIRE_TIMEOUT, &memory) {
+                        r if r == result(VK_TIMEOUT) && args[ACQUIRE_TIMEOUT] == 0 => result(VK_NOT_READY),
+                        r => r,
+                    },
+                    _ => self.vulkan_pass(call, &args, &memory),
+                }
             }
         }
     }
@@ -122,7 +134,8 @@ impl Loader {
         match crate::gpu::client::open(&dir, first) {
             Ok(link) => {
                 let link = Arc::new(link);
-                state.link = Some(link.clone());
+                // What the one before knew is gone.
+                *state = VulkanState { link: Some(link.clone()), ..VulkanState::default() };
                 Some(link)
             }
             Err(e) => {
@@ -132,32 +145,70 @@ impl Loader {
         }
     }
 
+    /// Run `call` in the process its object is of.
+    pub(super) fn vulkan_pass(&self, call: &Call, args: &[u64], memory: &dyn Memory) -> u64 {
+        match self.vulkan_link_of(call, args[0]) {
+            Some(link) => self.vulkan_run(&link, call, args, memory),
+            None => lost(call),
+        }
+    }
+
+    fn vulkan_link_of(&self, call: &Call, object: u64) -> Option<Arc<GpuLink>> {
+        self.shared.vulkan.lock_or_recover().link.clone().filter(|l| is_of(call, object, l))
+    }
+
     fn vulkan_run(&self, link: &GpuLink, call: &Call, args: &[u64], memory: &dyn Memory) -> u64 {
+        self.vulkan_send(link, call, args, memory, |_, _| true)
+    }
+
+    /// Run `call`, which makes one object, its only output, for which
+    /// `keep` keeps what this side knows of it; it gets the handle and the
+    /// memory that came along, and says whether they are of use.
+    pub(super) fn vulkan_made(&self, call: &Call, args: &[u64], memory: &dyn Memory,
+                              keep: impl FnOnce(&mut VulkanState, u64, Option<OwnedFd>) -> bool) -> u64 {
+        let Some(link) = self.vulkan_link_of(call, args[0]) else { return lost(call) };
+        self.vulkan_send(&link, call, args, memory, |outputs, fd| {
+            // (After the number of its bytes.)
+            let Some(handle) = outputs.get(4..12).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return false };
+            keep(&mut self.shared.vulkan.lock_or_recover(), handle, fd)
+        })
+    }
+
+    /// Send `call` and put its outputs where the program wants them;
+    /// `made` hears of a success before.
+    fn vulkan_send(&self, link: &GpuLink, call: &Call, args: &[u64], memory: &dyn Memory,
+                   made: impl FnOnce(&[u8], Option<OwnedFd>) -> bool) -> u64 {
+        let failed = if call.ret == Ret::Result { result(VK_ERROR_OUT_OF_HOST_MEMORY) } else { 0 };
         let Some((data, outputs)) = layout::gather(call, args, memory) else {
             log::warn!("[gpu] {}: what it points at cannot be read", call.name);
-            return if call.ret == Ret::Result { result(VK_ERROR_OUT_OF_HOST_MEMORY) } else { 0 };
+            return failed;
         };
         if call.is_silent() {
             link.queue(call.ordinal, &data);
             return 0;
         }
-        let Some(answer) = link.call(call.ordinal, &data) else { return lost(call) };
+        let Some((answer, fd)) = link.call_for_memory(call.ordinal, &data) else { return lost(call) };
+        if answer.value as i64 >= 0 && !made(&answer.outputs, fd) { return failed; }
         if layout::scatter(&outputs, &answer.outputs, memory).is_none() {
             log::warn!("[gpu] {}: its result cannot be written", call.name);
         }
         answer.value
     }
 
-    /// `vkWaitForFences`, a part of the time after another.
-    fn vulkan_wait(&self, link: &GpuLink, call: &Call, mut args: [u64; NATIVE_ARGS], memory: &dyn Memory) -> u64 {
-        let end = Instant::now().checked_add(Duration::from_nanos(args[FENCES_TIMEOUT]));
+    /// A call that waits, a part of the time after another; its argument
+    /// `timeout` says how long.
+    fn vulkan_wait(&self, call: &Call, mut args: [u64; NATIVE_ARGS], timeout: usize, memory: &dyn Memory) -> u64 {
+        let end = Instant::now().checked_add(Duration::from_nanos(args[timeout]));
         let mut part = FIRST_WAIT;
         loop {
             let left = end.map_or(LONGEST_WAIT, |e| e.saturating_duration_since(Instant::now()));
-            args[FENCES_TIMEOUT] = part.min(left).as_nanos() as u64;
-            let r = self.vulkan_run(link, call, &args, memory);
+            args[timeout] = part.min(left).as_nanos() as u64;
+            let began = Instant::now();
+            let r = self.vulkan_pass(call, &args, memory);
             if r != result(VK_TIMEOUT) || left.is_zero() { return r; }
             if self.interrupted() || self.shutting_down() { return r; }
+            // For a free image the graphics process does not wait.
+            std::thread::sleep(part.min(left).saturating_sub(began.elapsed()));
             part = (part * 2).min(LONGEST_WAIT);
         }
     }
@@ -182,7 +233,7 @@ fn proc_address(asked: &str, object: u64, memory: &dyn Memory, name: u64) -> u64
 
 /// Give a list by Vulkan's two-call idiom: `count` (a `uint32_t *`) says how
 /// many there is room for, and is told how many there are or came.
-fn list(items: &[Vec<u8>], [count, array]: [u64; 2], memory: &dyn Memory) -> u64 {
+pub(super) fn list(items: &[Vec<u8>], [count, array]: [u64; 2], memory: &dyn Memory) -> u64 {
     let fail = result(VK_ERROR_OUT_OF_HOST_MEMORY);
     let there = items.len();
     let Some(room) = memory.read(count, 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes) else { return fail };

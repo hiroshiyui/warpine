@@ -320,6 +320,8 @@ pub struct Rebuilt {
     blocks: Vec<Vec<u64>>,
     /// The block of each output, in order; `None` for a null pointer.
     outputs: Vec<Option<usize>>,
+    /// The block of each argument that points at one.
+    inputs: Vec<Option<usize>>,
 }
 
 /// A handle of the client's as the driver's; `None`: it has none such.
@@ -337,7 +339,6 @@ fn put(b: &mut [u8], at: usize, v: u64) -> Option<()> { b.get_mut(at..at.checked
 /// nothing that function sends, or names a handle the client has not.
 pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt> {
     let mut r = Rebuilt::default();
-    let mut structs: Vec<Option<usize>> = Vec::new();
     for param in call.params {
         let mut block = None;
         let many = |r: &Rebuilt, many: &Many| match *many {
@@ -345,7 +346,7 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
             Many::Argument(i) => Some(*r.args.get(i)? as u32 as usize),
             Many::Counted(i) | Many::Member(i, _) => {
                 let at = if let Many::Member(_, at) = *many { at } else { 0 };
-                let block = (*structs.get(i)?)?;
+                let block = (*r.inputs.get(i)?)?;
                 u32_at(bytemuck::cast_slice(&r.blocks[block]), at).map(|n| n as usize)
             }
         };
@@ -380,14 +381,14 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
                     let b = r.block(4);
                     // No more than an answer holds: the driver says
                     // VK_INCOMPLETE then, by its own rules.
-                    r.blocks[b][0] = u64::from(room.min(room_of_next(call, structs.len())));
+                    r.blocks[b][0] = u64::from(room.min(room_of_next(call, r.inputs.len())));
                     block = Some(b);
                 }
                 r.outputs.push(block);
                 r.address(block)
             }
         };
-        structs.push(block);
+        r.inputs.push(block);
         r.args.push(arg);
     }
     from.is_empty().then_some(r)
@@ -426,6 +427,12 @@ impl Rebuilt {
     pub fn output(&mut self, i: usize) -> Option<&mut [u8]> {
         let block = (*self.outputs.get(i)?)?;
         Some(bytemuck::cast_slice_mut(&mut self.blocks[block]))
+    }
+
+    /// The words argument `i` points at; none for a null pointer or another
+    /// kind of argument.
+    pub fn input(&self, i: usize) -> &[u64] {
+        self.inputs.get(i).copied().flatten().map_or(&[], |b| &self.blocks[b])
     }
 
     /// The elements of a pointer: `Some(None)` for a null one.

@@ -37,8 +37,12 @@ const BY_HAND: &[&str] = &[
     "vkCreateInstance", "vkDestroyInstance", "vkCreateDevice", "vkDestroyDevice", "vkEnumerateInstanceVersion",
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLayerProperties",
     "vkEnumerateDeviceExtensionProperties", "vkEnumerateDeviceLayerProperties",
+    "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR",
+    "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
 ];
-/// Calls of Warpine's own extension, which the registry does not have.
+/// Calls of Warpine's own extension, which the registry does not have
+/// (`vulkan.rs` has their tables).
 const OWN: &[&str] = &["vkCreatePMSurfaceWRP"];
 
 type Result<T> = std::result::Result<T, String>;

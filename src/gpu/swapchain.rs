@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A swapchain in the graphics process (ADR-0217). Its images are ordinary
+//! ones of the driver's: no window system is asked for anything. Presenting
+//! one waits for the program's semaphores, copies the image into a buffer
+//! the host reads and from there into a picture shared with the program's
+//! process, which draws it into its window. The image is free again then,
+//! so taking the next one never waits for the GPU.
+//!
+//! With `vulkan` and `dispatch` the only part of the process with `unsafe`,
+//! for the reasons `vulkan` gives.
+
+use std::collections::HashMap;
+use std::os::fd::OwnedFd;
+
+use ash::vk;
+
+use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
+
+/// The formats a window's picture has: its pels are XRGB words.
+pub const FORMATS: [vk::Format; 2] = [vk::Format::B8G8R8A8_UNORM, vk::Format::B8G8R8A8_SRGB];
+/// What a program may use the images for.
+pub const USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
+    vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
+    | vk::ImageUsageFlags::TRANSFER_DST.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw()
+    | vk::ImageUsageFlags::INPUT_ATTACHMENT.as_raw());
+/// How many images one has.
+pub const MIN_IMAGES: u32 = 2;
+pub const MAX_IMAGES: u32 = 8;
+/// How long the GPU may take for a frame presented: longer, and the device
+/// is taken for lost.
+const FRAME_TIMEOUT_NS: u64 = 10_000_000_000;
+
+struct Image {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    /// The program has it.
+    acquired: bool,
+}
+
+pub struct Swapchain {
+    images: Vec<Image>,
+    extent: vk::Extent2D,
+    buffer: vk::Buffer,
+    buffer_memory: vk::DeviceMemory,
+    /// The buffer's memory here, `width × height` words.
+    mapped: *const u32,
+    /// The command buffer that copies, for each queue family that presents.
+    copies: HashMap<u32, (vk::CommandPool, vk::CommandBuffer)>,
+    fence: vk::Fence,
+    picture: SharedPixmap,
+    /// The image given last.
+    last: usize,
+    /// A copy did not end in time.
+    broken: bool,
+}
+
+/// Whether a queue family of these flags can present.
+pub fn presents(flags: vk::QueueFlags) -> bool {
+    flags.intersects(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::TRANSFER)
+}
+
+/// Whether a program may ask for such a swapchain: what Vulkan's rules and
+/// the capabilities of a window's surface (`loader/vulkan_wsi.rs`) say.
+fn is_allowed(info: &vk::SwapchainCreateInfoKHR) -> bool {
+    let e = info.image_extent;
+    info.flags.is_empty() && FORMATS.contains(&info.image_format)
+        && (1..=MAX_PIXMAP_DIM).contains(&e.width) && (1..=MAX_PIXMAP_DIM).contains(&e.height)
+        && info.image_array_layers == 1 && info.min_image_count <= MAX_IMAGES
+        && !info.image_usage.is_empty() && USAGE.contains(info.image_usage)
+}
+
+/// The first of `memory`'s types among `allowed` with all of `wanted`.
+fn memory_type(memory: &vk::PhysicalDeviceMemoryProperties, allowed: u32, wanted: vk::MemoryPropertyFlags) -> Option<u32> {
+    memory.memory_types_as_slice().iter().zip(0u32..)
+        .find(|(t, i)| allowed & (1 << i) != 0 && t.property_flags.contains(wanted)).map(|(_, i)| i)
+}
+
+impl Swapchain {
+    /// # Safety
+    ///
+    /// `physical` is `instance`'s, `device` was made from it, and `info` and
+    /// the queue families it names are valid.
+    pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, device: &ash::Device, info: &vk::SwapchainCreateInfoKHR)
+                      -> Result<Swapchain, vk::Result> {
+        let refused = vk::Result::ERROR_INITIALIZATION_FAILED;
+        if !is_allowed(info) { return Err(refused); }
+        let usage = info.image_usage | vk::ImageUsageFlags::TRANSFER_SRC;
+        // SAFETY: the caller's word.
+        let limits = unsafe {
+            instance.get_physical_device_image_format_properties(physical, info.image_format, vk::ImageType::TYPE_2D,
+                                                                 vk::ImageTiling::OPTIMAL, usage, vk::ImageCreateFlags::empty())
+        }.map_err(|_| refused)?;
+        let vk::Extent2D { width, height } = info.image_extent;
+        if width > limits.max_extent.width || height > limits.max_extent.height { return Err(refused); }
+        let picture = SharedPixmap::create(width, height).map_err(|_| vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        let mut made = Swapchain {
+            images: Vec::new(), extent: info.image_extent, buffer: vk::Buffer::null(), buffer_memory: vk::DeviceMemory::null(),
+            mapped: std::ptr::null(), copies: HashMap::new(), fence: vk::Fence::null(), picture, last: 0, broken: false,
+        };
+        // SAFETY: the caller's word.
+        let filled = unsafe { made.fill(instance, physical, device, info, usage) };
+        if let Err(e) = filled {
+            // SAFETY: nothing of it was used yet.
+            unsafe { made.destroy(device); }
+            return Err(e);
+        }
+        Ok(made)
+    }
+
+    /// # Safety
+    ///
+    /// As [`Self::new`]'s.
+    unsafe fn fill(&mut self, instance: &ash::Instance, physical: vk::PhysicalDevice, device: &ash::Device,
+                   info: &vk::SwapchainCreateInfoKHR, usage: vk::ImageUsageFlags) -> Result<(), vk::Result> {
+        let vk::Extent2D { width, height } = info.image_extent;
+        let none = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+        let image_info = vk::ImageCreateInfo {
+            image_type: vk::ImageType::TYPE_2D, format: info.image_format, extent: vk::Extent3D { width, height, depth: 1 },
+            mip_levels: 1, array_layers: 1, samples: vk::SampleCountFlags::TYPE_1, tiling: vk::ImageTiling::OPTIMAL, usage,
+            sharing_mode: info.image_sharing_mode, queue_family_index_count: info.queue_family_index_count,
+            p_queue_family_indices: info.p_queue_family_indices, ..Default::default()
+        };
+        // SAFETY: the caller's word for the handles and `info`; what is made
+        // here is kept at once, so that `destroy` finds it.
+        unsafe {
+            let memory = instance.get_physical_device_memory_properties(physical);
+            for _ in 0..info.min_image_count.max(MIN_IMAGES) {
+                let image = device.create_image(&image_info, None)?;
+                self.images.push(Image { image, memory: vk::DeviceMemory::null(), acquired: false });
+                let needs = device.get_image_memory_requirements(image);
+                let kind = memory_type(&memory, needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    .or_else(|| memory_type(&memory, needs.memory_type_bits, vk::MemoryPropertyFlags::empty())).ok_or(none)?;
+                let of = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind), None)?;
+                if let Some(i) = self.images.last_mut() { i.memory = of; }
+                device.bind_image_memory(image, of, 0)?;
+            }
+            let bytes = u64::from(width) * u64::from(height) * 4;
+            self.buffer = device.create_buffer(&vk::BufferCreateInfo::default().size(bytes).usage(vk::BufferUsageFlags::TRANSFER_DST), None)?;
+            let needs = device.get_buffer_memory_requirements(self.buffer);
+            let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            // Read by the host: cached memory is many times faster.
+            let kind = memory_type(&memory, needs.memory_type_bits, host | vk::MemoryPropertyFlags::HOST_CACHED)
+                .or_else(|| memory_type(&memory, needs.memory_type_bits, host)).ok_or(none)?;
+            self.buffer_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind), None)?;
+            device.bind_buffer_memory(self.buffer, self.buffer_memory, 0)?;
+            self.mapped = device.map_memory(self.buffer_memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
+            self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        }
+        Ok(())
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = vk::Image> { self.images.iter().map(|i| i.image) }
+
+    /// The picture's memory, for the program's process.
+    pub fn picture(&self) -> Option<OwnedFd> { self.picture.fd()?.try_clone_to_owned().ok() }
+
+    /// Take a free image: `None` when the program has them all. `semaphore`
+    /// and `fence`, either of which may be null, are signalled.
+    ///
+    /// # Safety
+    ///
+    /// The handles are valid and `device`'s, and nothing else signals them.
+    pub unsafe fn acquire(&mut self, device: &ash::Device, queue: vk::Queue, semaphore: vk::Semaphore, fence: vk::Fence)
+                          -> Result<Option<u32>, vk::Result> {
+        if self.broken { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        let n = self.images.len();
+        let Some(i) = (1..=n).map(|k| (self.last + k) % n).find(|&i| !self.images[i].acquired) else { return Ok(None) };
+        let semaphores = [semaphore];
+        let submit = vk::SubmitInfo::default();
+        let submit = if semaphore == vk::Semaphore::null() { submit } else { submit.signal_semaphores(&semaphores) };
+        // SAFETY: the caller's word.
+        unsafe { device.queue_submit(queue, &[submit], fence)?; }
+        self.images[i].acquired = true;
+        self.last = i;
+        Ok(Some(i as u32))
+    }
+
+    /// Copy image `index` into the shared picture, once `waits` are
+    /// signalled; the image is free then.
+    ///
+    /// # Safety
+    ///
+    /// The handles are valid and `device`'s, `queue` of family `family`,
+    /// and what signals `waits` was submitted.
+    pub unsafe fn present(&mut self, device: &ash::Device, queue: vk::Queue, family: u32, waits: &[vk::Semaphore], index: u32)
+                          -> Result<(), vk::Result> {
+        if self.broken { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        let image = self.images.get_mut(index as usize).filter(|i| i.acquired).ok_or(vk::Result::ERROR_VALIDATION_FAILED_EXT)?;
+        let vk::Extent2D { width, height } = self.extent;
+        // SAFETY: the caller's word; the image, the buffer and the command
+        // buffer are this swapchain's, and no copy is under way: each ends
+        // below before the next.
+        unsafe {
+            let (_, copy) = match self.copies.get(&family) {
+                Some(c) => *c,
+                None => {
+                    let pool = device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family)
+                        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?;
+                    self.copies.insert(family, (pool, vk::CommandBuffer::null()));
+                    let made = device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1))?;
+                    self.copies.insert(family, (pool, made[0]));
+                    (pool, made[0])
+                }
+            };
+            if copy == vk::CommandBuffer::null() { return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY); }
+            record(device, copy, image.image, self.buffer, self.extent)?;
+            let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
+            let copies = [copy];
+            let submit = vk::SubmitInfo::default().wait_semaphores(waits).wait_dst_stage_mask(&stages).command_buffers(&copies);
+            device.reset_fences(&[self.fence])?;
+            device.queue_submit(queue, &[submit], self.fence)?;
+            if let Err(e) = device.wait_for_fences(&[self.fence], true, FRAME_TIMEOUT_NS) {
+                self.broken = true;
+                return Err(if e == vk::Result::TIMEOUT { vk::Result::ERROR_DEVICE_LOST } else { e });
+            }
+            image.acquired = false;
+            for y in 0..height as usize {
+                let row = std::slice::from_raw_parts(self.mapped.add(y * width as usize), width as usize);
+                self.picture.write_row(0, y as i64, row);
+            }
+        }
+        Ok(())
+    }
+
+    /// End it, once the device is idle.
+    ///
+    /// # Safety
+    ///
+    /// It was made by `device`, which uses nothing of it any more; nor does
+    /// anything here afterwards.
+    pub unsafe fn destroy(&mut self, device: &ash::Device) {
+        // SAFETY: the caller's word; a null handle is ignored. Memory that
+        // is freed is unmapped.
+        unsafe {
+            for (_, (pool, _)) in self.copies.drain() { device.destroy_command_pool(pool, None); }
+            device.destroy_fence(self.fence, None);
+            device.destroy_buffer(self.buffer, None);
+            device.free_memory(self.buffer_memory, None);
+            for i in self.images.drain(..) {
+                device.destroy_image(i.image, None);
+                device.free_memory(i.memory, None);
+            }
+        }
+    }
+}
+
+/// Record the copy of `image` into `buffer`. The program left it in the
+/// layout for presenting, which is `GENERAL` here (`layout.rs`).
+///
+/// # Safety
+///
+/// The handles are valid, `device`'s, and not in use.
+unsafe fn record(device: &ash::Device, copy: vk::CommandBuffer, image: vk::Image, buffer: vk::Buffer, extent: vk::Extent2D) -> Result<(), vk::Result> {
+    let colour = vk::ImageAspectFlags::COLOR;
+    let written = vk::ImageMemoryBarrier::default().image(image)
+        .src_access_mask(vk::AccessFlags::MEMORY_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+        .old_layout(vk::ImageLayout::GENERAL).new_layout(vk::ImageLayout::GENERAL)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED).dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .subresource_range(vk::ImageSubresourceRange { aspect_mask: colour, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
+    let region = vk::BufferImageCopy::default()
+        .image_subresource(vk::ImageSubresourceLayers { aspect_mask: colour, mip_level: 0, base_array_layer: 0, layer_count: 1 })
+        .image_extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+    let read = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+    let none = vk::DependencyFlags::empty();
+    // SAFETY: the caller's word.
+    unsafe {
+        device.begin_command_buffer(copy, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+        device.cmd_pipeline_barrier(copy, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER, none, &[], &[], &[written]);
+        device.cmd_copy_image_to_buffer(copy, image, vk::ImageLayout::GENERAL, buffer, &[region]);
+        device.cmd_pipeline_barrier(copy, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, none, &[read], &[], &[]);
+        device.end_command_buffer(copy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_swapchain_outside_the_surfaces_capabilities_is_refused() {
+        let good = vk::SwapchainCreateInfoKHR {
+            image_format: FORMATS[0], image_extent: vk::Extent2D { width: 640, height: 480 }, image_array_layers: 1,
+            min_image_count: 3, image_usage: vk::ImageUsageFlags::COLOR_ATTACHMENT, ..Default::default()
+        };
+        assert!(is_allowed(&good));
+        for bad in [
+            vk::SwapchainCreateInfoKHR { image_format: vk::Format::R8G8B8A8_UNORM, ..good },
+            vk::SwapchainCreateInfoKHR { image_extent: vk::Extent2D { width: 0, height: 480 }, ..good },
+            vk::SwapchainCreateInfoKHR { image_extent: vk::Extent2D { width: 640, height: MAX_PIXMAP_DIM + 1 }, ..good },
+            vk::SwapchainCreateInfoKHR { image_array_layers: 2, ..good },
+            vk::SwapchainCreateInfoKHR { min_image_count: MAX_IMAGES + 1, ..good },
+            vk::SwapchainCreateInfoKHR { image_usage: vk::ImageUsageFlags::empty(), ..good },
+            vk::SwapchainCreateInfoKHR { image_usage: vk::ImageUsageFlags::STORAGE, ..good },
+            vk::SwapchainCreateInfoKHR { flags: vk::SwapchainCreateFlagsKHR::MUTABLE_FORMAT, ..good },
+        ] { assert!(!is_allowed(&bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn memory_is_of_an_allowed_type_with_what_is_wanted() {
+        let mut m = vk::PhysicalDeviceMemoryProperties { memory_type_count: 3, ..Default::default() };
+        let (host, cached) = (vk::MemoryPropertyFlags::HOST_VISIBLE, vk::MemoryPropertyFlags::HOST_CACHED);
+        m.memory_types[1].property_flags = host;
+        m.memory_types[2].property_flags = host | cached;
+        assert_eq!(memory_type(&m, 0b111, host), Some(1));
+        assert_eq!(memory_type(&m, 0b111, host | cached), Some(2));
+        assert_eq!(memory_type(&m, 0b011, host | cached), None);
+        assert_eq!(memory_type(&m, 0b101, host), Some(2));
+    }
+}

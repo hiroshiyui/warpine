@@ -1856,6 +1856,17 @@ static REGISTRY: &[ApiEntry] = &[
     vulkan(36, "vkResetCommandBuffer", 2),
     vulkan(37, "vkCmdPipelineBarrier", 10),
     vulkan(38, "vkCmdClearColorImage", 6),
+    vulkan(39, "vkCreatePMSurfaceWRP", 4),
+    vulkan(40, "vkDestroySurfaceKHR", 3),
+    vulkan(41, "vkGetPhysicalDeviceSurfaceSupportKHR", 4),
+    vulkan(42, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", 3),
+    vulkan(43, "vkGetPhysicalDeviceSurfaceFormatsKHR", 4),
+    vulkan(44, "vkGetPhysicalDeviceSurfacePresentModesKHR", 4),
+    vulkan(45, "vkCreateSwapchainKHR", 4),
+    vulkan(46, "vkDestroySwapchainKHR", 3),
+    vulkan(47, "vkGetSwapchainImagesKHR", 4),
+    vulkan(48, "vkAcquireNextImageKHR", 6),
+    vulkan(49, "vkQueuePresentKHR", 2),
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

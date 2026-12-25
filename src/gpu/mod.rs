@@ -14,6 +14,7 @@ pub mod dispatch;
 pub mod layout;
 pub mod proto;
 pub mod server;
+pub mod swapchain;
 // Some members it names are deprecated, and programs have them.
 #[allow(deprecated)]
 pub mod tables;

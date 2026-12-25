@@ -3,6 +3,7 @@
 //! A program's side of the link to the session's graphics process
 //! (ADR-0217), which the first to need it starts.
 
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -96,7 +97,11 @@ const FULL_BATCH: usize = MAX_BATCH / 4;
 impl GpuLink {
     /// Run call `ordinal`, after those that wait, and hear what it came
     /// to; `None` once the process is gone, its driver with it.
-    pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> {
+    pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> { Some(self.call_for_memory(ordinal, arguments)?.0) }
+
+    /// [`Self::call`], with the memory that came with the answer: a
+    /// swapchain's picture.
+    pub fn call_for_memory(&self, ordinal: u32, arguments: &[u8]) -> Option<(Answer, Option<OwnedFd>)> {
         let mut inner = self.inner.lock_or_recover();
         inner.add(ordinal, arguments);
         inner.run()
@@ -122,10 +127,10 @@ impl Inner {
         if !self.lost { proto::add(&mut self.batch, ordinal, arguments); }
     }
 
-    fn run(&mut self) -> Option<Answer> {
+    fn run(&mut self) -> Option<(Answer, Option<OwnedFd>)> {
         let batch = std::mem::take(&mut self.batch);
         if !self.lost && let Some(answer) = self.exchange(&batch) {
-            self.next = self.next.max(answer.next);
+            self.next = self.next.max(answer.0.next);
             return Some(answer);
         }
         self.lost = true;
@@ -133,7 +138,7 @@ impl Inner {
         None
     }
 
-    fn exchange(&self, batch: &[u8]) -> Option<Answer> {
+    fn exchange(&self, batch: &[u8]) -> Option<(Answer, Option<OwnedFd>)> {
         if batch.len() > MAX_BATCH { return None; }
         for (row, bytes) in batch.chunks(BUFFER_COLUMNS as usize * 4).enumerate() {
             let words: Vec<u32> = bytes.chunks(4).map(|c| {
@@ -144,7 +149,7 @@ impl Inner {
             if !self.buffer.write_row(0, row as i64, &words) { return None; }
         }
         self.conn.send(&proto::run(batch.len()), None).ok()?;
-        let (packet, _) = self.conn.recv().ok()??;
-        Answer::decode(&packet)
+        let (packet, memory) = self.conn.recv().ok()??;
+        Some((Answer::decode(&packet)?, memory))
     }
 }

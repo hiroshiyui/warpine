@@ -10,6 +10,7 @@
 //! finished" came out every 20 ms, a 60-Hz display showing every sixth
 //! picture twice).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The frame period when the display's refresh rate is unknown (60 Hz).
@@ -37,6 +38,15 @@ pub fn period_ns(period: Duration) -> u32 {
 pub fn period_from_ns(ns: u32) -> Duration {
     Duration::from_nanos(u64::from(ns)).clamp(MIN_FRAME_PERIOD, MAX_FRAME_PERIOD)
 }
+
+/// The period of the desktop this process shows its windows on.
+static SHOWN_NS: AtomicU32 = AtomicU32::new(16_666_667);
+
+pub fn set_shown_period(period: Duration) { SHOWN_NS.store(period_ns(period), Ordering::Relaxed); }
+
+/// The frame period of the desktop this process's windows are on, for what
+/// a program shows picture by picture; the default until it is known.
+pub fn shown_period() -> Duration { period_from_ns(SHOWN_NS.load(Ordering::Relaxed)) }
 
 /// The deadline of the frame after one made at `now` whose deadline was
 /// `due`: a period after `due`, so steady frames keep the display's rhythm;

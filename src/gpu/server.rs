@@ -10,6 +10,7 @@
 //! not wait for them. A client is not trusted: what is no message, or names
 //! no object of its own, ends its link, and what it made goes with it.
 
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -115,7 +116,8 @@ fn serve(conn: &Conn) -> Option<()> {
         let batch = copy_out(&buffer, proto::run_length(&packet)?)?;
         let mut answer = Answer::default();
         for (ordinal, arguments) in proto::calls(&batch)? { answer = client.run(ordinal, arguments)?; }
-        conn.send(&answer.encode(), None).ok()?;
+        let memory = client.passing.take();
+        conn.send(&answer.encode(), memory.as_ref().map(|m| m.as_fd())).ok()?;
     }
 }
 

@@ -754,6 +754,25 @@ fn we_vulkan_from_gcc_and_clang() {
     }
 }
 
+/// we_vulkan_window (ADR-0217): VK_WRP_pm_surface and a swapchain on a PM
+/// window, on lavapipe: frames in the display's rhythm, a window that
+/// changed its size, a new swapchain; its last picture in the window as the
+/// golden has it, and all of it let go when the window is closed.
+#[test]
+fn gui_we_vulkan_presents_into_a_window() {
+    if !can_run_vulkan() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_vulkan_window", compiler, dir.path());
+    let (script, dump) = (dir.path().join("s.script"), dir.path().join("d.ppm"));
+    std::fs::write(&script, format!("7000 dump {}\n7300 key alt+f4\n15000 quit\n", dump.display())).unwrap();
+    let out = run_gui_script_env(&exe, &script, true, &[("VK_DRIVER_FILES", LAVAPIPE)]);
+    assert!(!out.contains("FAIL") && out.contains("we_vulkan_window: all checks passed"), "{out}");
+    assert!(out.contains("we_vulkan_window: closed, and Vulkan with it"), "{out}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+    assert_matches_golden("we_vulkan_window", w, h, &rgb, true);
+}
+
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.
 fn make_we_sample(name: &str, compiler: &str, dir: &Path) -> String {
     let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.join("sdk").display()),

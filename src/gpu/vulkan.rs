@@ -10,13 +10,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
+use std::os::fd::OwnedFd;
 use std::sync::OnceLock;
 
 use ash::vk::{self, Handle as _};
 
 use super::dispatch::{self, Functions};
-use super::layout::{self, Call, Elem, Kind, Param, Rebuilt};
+use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
 use super::proto::{Answer, Handle};
+use super::swapchain::{presents, Swapchain};
 use super::tables;
 
 /// The newest Vulkan programs are offered.
@@ -26,8 +28,26 @@ const MAX_OBJECTS: usize = 65_536;
 
 /// The extensions a program may name, which are Warpine's to give: none of
 /// them reaches the driver.
-pub const INSTANCE_EXTENSIONS: &[(&CStr, u32)] = &[];
-pub const DEVICE_EXTENSIONS: &[(&CStr, u32)] = &[];
+pub const INSTANCE_EXTENSIONS: &[(&CStr, u32)] = &[(c"VK_KHR_surface", 25), (c"VK_WRP_pm_surface", 1)];
+/// (Revision 68: the calls for device groups came with 69.)
+pub const DEVICE_EXTENSIONS: &[(&CStr, u32)] = &[(c"VK_KHR_swapchain", 68)];
+
+/// `vkCreatePMSurfaceWRP` (ADR-0217), which Khronos' registry lacks. The
+/// program's side reads its structure: a window is nothing here.
+static CREATE_PM_SURFACE: Call = Call {
+    ordinal: 39, name: "vkCreatePMSurfaceWRP", ret: Ret::Result,
+    params: &[Param::Handle(Kind::INSTANCE), Param::Nothing, Param::Nothing, Param::Out(Elem::Handle(Kind::SURFACE_KHR), Many::One)],
+};
+/// One swapchain's part of `vkQueuePresentKHR`: the queue, the semaphores it
+/// waits for, the swapchain and its image. Its ordinal is past the module's
+/// (`STUB_AREA_SIZE`), so no program can call it.
+pub static PRESENT: Call = Call {
+    ordinal: 2000, name: "present", ret: Ret::Result,
+    params: &[Param::Handle(Kind::QUEUE), Param::Value, Param::In(Elem::Handle(Kind::SEMAPHORE), Many::Argument(1)),
+              Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value],
+};
+/// The most swapchains one client has at a time.
+const MAX_SWAPCHAINS: usize = 64;
 
 /// The host's Vulkan loader library.
 const LOADER: &CStr = c"libvulkan.so.1";
@@ -58,13 +78,20 @@ fn load() -> Option<ash::Entry> {
     Some(unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr }) })
 }
 
+/// The calls Khronos' registry does not have.
+static OWN_CALLS: [&Call; 2] = [&CREATE_PM_SURFACE, &PRESENT];
+
 /// The call at `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
+    if let Some(own) = OWN_CALLS.iter().find(|c| c.ordinal == ordinal) { return Some(own); }
     tables::CALLS.binary_search_by_key(&ordinal, |c| c.ordinal).ok().map(|i| &tables::CALLS[i])
 }
 
 /// The ordinal of `name`.
-pub fn ordinal(name: &str) -> Option<u32> { tables::CALLS.iter().find(|c| c.name == name).map(|c| c.ordinal) }
+pub fn ordinal(name: &str) -> Option<u32> {
+    if name == CREATE_PM_SURFACE.name { return Some(CREATE_PM_SURFACE.ordinal); }
+    tables::CALLS.iter().find(|c| c.name == name).map(|c| c.ordinal)
+}
 
 /// What a client's handle stands for.
 #[derive(Clone, Copy)]
@@ -81,7 +108,14 @@ pub struct Client {
     objects: BTreeMap<Handle, Object>,
     instances: HashMap<Handle, ash::Instance>,
     devices: HashMap<Handle, ash::Device>,
+    /// The family of each queue given, by the driver's handle.
+    families: HashMap<u64, u32>,
+    /// A queue of each device, which signals that an image was taken.
+    signalling: HashMap<Handle, vk::Queue>,
+    swapchains: HashMap<Handle, Swapchain>,
     next: Handle,
+    /// Memory that goes with the next answer: a swapchain's picture.
+    pub passing: Option<OwnedFd>,
 }
 
 /// Whether a handle of `kind` may be null.
@@ -94,7 +128,10 @@ fn value(r: vk::Result) -> u64 { r.as_raw() as i64 as u64 }
 impl Client {
     /// A client whose handles begin at `first`.
     pub fn new(first: Handle) -> Client {
-        Client { objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), next: first.max(1) }
+        Client {
+            objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), families: HashMap::new(),
+            signalling: HashMap::new(), swapchains: HashMap::new(), next: first.max(1), passing: None,
+        }
     }
 
     fn resolve(&self, kind: Kind, handle: Handle) -> Option<u64> {
@@ -127,13 +164,17 @@ impl Client {
         // The objects of one call are all of one device.
         let of = r.named.first().map_or(0, |n| n.1);
         let device = self.owner(of, Kind::DEVICE);
-        if r.named.iter().any(|&(_, h)| h != 0 && self.owner(h, Kind::DEVICE) != device) { return None; }
+        // (A surface is an instance's, and nothing of the driver's.)
+        if r.named.iter().any(|&(kind, h)| h != 0 && kind != Kind::SURFACE_KHR && self.owner(h, Kind::DEVICE) != device) { return None; }
+        // A swapchain's images end with it.
+        if r.ended.iter().any(|&h| self.is_swapchains(h)) { return None; }
         let makes = call.params.iter().any(|p| matches!(p, Param::Out(Elem::Handle(_), _)));
         if makes && self.objects.len() >= MAX_OBJECTS { return Some(self.failed(call, &r, vk::Result::ERROR_TOO_MANY_OBJECTS)); }
 
         // SAFETY: `rebuild` made the arguments for this call; the handles
         // are of the table's, live, and of the device `functions` has.
         let done = unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
+        let given = done.is_none();
         let result = match done {
             Some(value) => value,
             None => match self.by_hand(call, &mut r)? {
@@ -142,10 +183,18 @@ impl Client {
             },
         };
         if call.name == "vkGetPhysicalDeviceProperties" && let Some(p) = r.output(0) { cap_version(p); }
+        if call.name == "vkGetDeviceQueue" && let Some(raw) = r.output(0).and_then(|o| o.first_chunk().copied()) {
+            self.families.insert(u64::from_le_bytes(raw), r.args[1] as u32);
+        }
         for h in std::mem::take(&mut r.ended) { self.forget(h); }
         // A call that failed made nothing.
         let made = (result as i64) >= 0;
-        let outputs = layout::answer(call, &r, &mut |kind, raw| if made { self.register(kind, raw, &r.named) } else { 0 });
+        let outputs = layout::answer(call, &r, &mut |kind, raw| match (made, given) {
+            (false, _) => 0,
+            // `by_hand` gives the client's own handles.
+            (true, true) => raw,
+            (true, false) => self.register(kind, raw, &r.named),
+        });
         Some(Answer { value: result, next: self.next, outputs })
     }
 
@@ -191,14 +240,95 @@ impl Client {
                 made.map(|d| {
                     let raw = d.handle().as_raw();
                     let handle = self.add(Kind::DEVICE, raw, physical);
+                    // SAFETY: as above; the device has that queue.
+                    if let Some(q) = unsafe { first_queue(&d, &*info) } { self.signalling.insert(handle, q); }
                     self.devices.insert(handle, d);
                     self.hand_back(r, handle)
                 })
             }
             // `forget` does the rest.
-            "vkDestroyInstance" | "vkDestroyDevice" => Ok(0),
+            "vkDestroyInstance" | "vkDestroyDevice" | "vkDestroySurfaceKHR" | "vkDestroySwapchainKHR" => Ok(0),
+            "vkCreatePMSurfaceWRP" => {
+                let instance = r.named.first()?.1;
+                let handle = self.add(Kind::SURFACE_KHR, 0, instance);
+                Ok(self.hand_back(r, handle))
+            }
+            "vkGetPhysicalDeviceSurfaceSupportKHR" => {
+                let instance = self.functions(r.named.first()?.1).instance?;
+                // SAFETY: a physical device of that instance's.
+                let families = unsafe { instance.get_physical_device_queue_family_properties(vk::PhysicalDevice::from_raw(r.args[0])) };
+                let can = families.get(r.args[1] as u32 as usize).is_some_and(|f| presents(f.queue_flags));
+                r.output(0)?.get_mut(..4)?.copy_from_slice(&u32::from(can).to_le_bytes());
+                Ok(0)
+            }
+            "vkCreateSwapchainKHR" => {
+                let info: *const vk::SwapchainCreateInfoKHR = std::ptr::with_exposed_provenance(r.args[1] as usize);
+                if info.is_null() { return None; }
+                if self.swapchains.len() >= MAX_SWAPCHAINS { return Some(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)); }
+                let owner = r.named.first()?.1;
+                let physical = self.objects.get(&self.objects.get(&owner)?.parent)?.raw;
+                let (instance, device) = (self.functions(owner).instance?, self.devices.get(&owner)?);
+                // SAFETY: `rebuild` made the structure and all it names; the
+                // device was made from that physical device, of that instance.
+                let made = unsafe { Swapchain::new(instance, vk::PhysicalDevice::from_raw(physical), device, &*info) };
+                made.map(|s| {
+                    let handle = self.add(Kind::SWAPCHAIN_KHR, 0, owner);
+                    for i in s.images() { self.add(Kind::IMAGE, i.as_raw(), handle); }
+                    self.passing = s.picture();
+                    self.swapchains.insert(handle, s);
+                    self.hand_back(r, handle)
+                })
+            }
+            "vkGetSwapchainImagesKHR" => {
+                let swapchain = r.named.get(1)?.1;
+                let images: Vec<Handle> = self.objects.iter().filter(|(_, o)| o.kind == Kind::IMAGE && o.parent == swapchain).map(|(h, _)| *h).collect();
+                let room = u32::from_le_bytes(*r.output(0)?.first_chunk()?) as usize;
+                let come = match r.output(1) {
+                    None => images.len(),
+                    Some(out) => {
+                        let come = images.len().min(room);
+                        for (to, h) in out.as_chunks_mut::<8>().0.iter_mut().zip(&images[..come]) { *to = h.to_le_bytes(); }
+                        come
+                    }
+                };
+                r.output(0)?.get_mut(..4)?.copy_from_slice(&(come as u32).to_le_bytes());
+                Ok(value(if come < images.len() { vk::Result::INCOMPLETE } else { vk::Result::SUCCESS }))
+            }
+            "vkAcquireNextImageKHR" => {
+                let (device, swapchain) = (r.named.first()?.1, r.named.get(1)?.1);
+                let (semaphore, fence) = (vk::Semaphore::from_raw(r.args[3]), vk::Fence::from_raw(r.args[4]));
+                let Some(&queue) = self.signalling.get(&device) else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
+                let s = self.swapchains.get_mut(&swapchain)?;
+                // SAFETY: live objects of the device's; one client's calls
+                // all run on this thread.
+                match unsafe { s.acquire(self.devices.get(&device)?, queue, semaphore, fence) } {
+                    Ok(Some(i)) => {
+                        r.output(0)?.get_mut(..4)?.copy_from_slice(&i.to_le_bytes());
+                        Ok(0)
+                    }
+                    // The program's side waits, if it is to.
+                    Ok(None) => Err(vk::Result::TIMEOUT),
+                    Err(e) => Err(e),
+                }
+            }
+            "present" => {
+                let device = self.owner(r.named.first()?.1, Kind::DEVICE)?;
+                let swapchain = r.named.iter().find(|n| n.0 == Kind::SWAPCHAIN_KHR)?.1;
+                let family = *self.families.get(&r.args[0])?;
+                let waits: Vec<vk::Semaphore> = r.input(2).iter().take(r.args[1] as u32 as usize).map(|&s| vk::Semaphore::from_raw(s)).collect();
+                if waits.contains(&vk::Semaphore::null()) { return None; }
+                let s = self.swapchains.get_mut(&swapchain)?;
+                // SAFETY: as above; that what signals the semaphores was
+                // submitted is the program's to see to, as with any driver.
+                unsafe { s.present(self.devices.get(&device)?, vk::Queue::from_raw(r.args[0]), family, &waits, r.args[4] as u32) }.map(|()| 0)
+            }
             _ => return None,
         })
+    }
+
+    /// Whether `handle` is an image of a swapchain's.
+    fn is_swapchains(&self, handle: Handle) -> bool {
+        self.objects.get(&handle).is_some_and(|o| self.objects.get(&o.parent).is_some_and(|p| p.kind == Kind::SWAPCHAIN_KHR))
     }
 
     /// Give `handle`, made here, back as the call's last output: a number
@@ -217,8 +347,6 @@ impl Client {
 
     /// The handle of an object a call gave, whose arguments named `named`.
     fn register(&mut self, kind: Kind, raw: u64, named: &[(Kind, Handle)]) -> Handle {
-        // Registered by who made it.
-        if matches!(kind, Kind::INSTANCE | Kind::DEVICE) { return raw; }
         let parent = tables::parent(kind).and_then(|p| named.iter().rev().find(|n| n.0 == p)).or(named.first()).map_or(0, |n| n.1);
         // These are asked for, not made: the same handle each time.
         if matches!(kind, Kind::PHYSICAL_DEVICE | Kind::QUEUE)
@@ -249,8 +377,16 @@ impl Client {
                 // SAFETY: a live device of this client's, whose calls all
                 // run on this thread.
                 let _ = unsafe { device.device_wait_idle() };
+                self.signalling.remove(&handle);
                 for h in &below {
                     let o = self.objects[h];
+                    if o.kind == Kind::QUEUE { self.families.remove(&o.raw); }
+                    if let Some(mut s) = self.swapchains.remove(h) {
+                        // SAFETY: the device's, which is idle.
+                        unsafe { s.destroy(&device); }
+                    }
+                    // (Its images, younger, are still in the table here.)
+                    if self.is_swapchains(*h) { continue; }
                     let Some(ender) = dispatch::ender(o.kind) else { continue };
                     let f = Functions { instance: None, device: Some(&device) };
                     // SAFETY: a live object of the device, which is idle;
@@ -267,6 +403,14 @@ impl Client {
                 // SAFETY: a live instance whose devices are gone.
                 unsafe { instance.destroy_instance(None); }
             }
+            Kind::SWAPCHAIN_KHR => if let Some(mut s) = self.swapchains.remove(&handle) {
+                let Some(device) = self.devices.get(&object.parent) else { return };
+                // SAFETY: a live swapchain of that live device's, idle then.
+                unsafe {
+                    let _ = device.device_wait_idle();
+                    s.destroy(device);
+                }
+            },
             _ => {}
         }
         for h in below { self.objects.remove(&h); }
@@ -328,6 +472,20 @@ unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, 
         enabled_extension_count: 0, pp_enabled_extension_names: std::ptr::null(), ..*asked
     };
     unsafe { instance.create_device(physical, &info, None) }
+}
+
+/// The first queue `device` was made with that any queue call takes.
+///
+/// # Safety
+///
+/// `asked` is what the device was made of.
+unsafe fn first_queue(device: &ash::Device, asked: &vk::DeviceCreateInfo) -> Option<vk::Queue> {
+    if asked.p_queue_create_infos.is_null() { return None; }
+    // SAFETY: the caller's word.
+    let queues = unsafe { std::slice::from_raw_parts(asked.p_queue_create_infos, asked.queue_create_info_count as usize) };
+    let of = queues.iter().find(|q| q.flags.is_empty() && q.queue_count > 0)?;
+    // SAFETY: the device was made with a queue of that family.
+    Some(unsafe { device.get_device_queue(of.queue_family_index, 0) })
 }
 
 /// A device in words, for `--gpu-check`, from its `VkPhysicalDeviceProperties`.
