@@ -162,7 +162,7 @@ Shaders, descriptors, compute and graphics pipelines, render passes, rendering w
 
 ## Addendum 2026-12-25: OpenGL ES through EGL
 
-- **Status:** Accepted (2026-12-25); not built
+- **Status:** Accepted (2026-12-25); built 2026-12-26 (below)
 - **Sources:**
   - Khronos' [EGL 1.5](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf), [OpenGL ES 2.0](https://registry.khronos.org/OpenGL/specs/es/2.0/es_full_spec_2.0.pdf) and [OpenGL ES 3.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf) specifications;
   - their registries, [`egl.xml`](https://github.com/KhronosGroup/EGL-Registry) and [`gl.xml`](https://github.com/KhronosGroup/OpenGL-Registry) (Apache-2.0);
@@ -204,6 +204,19 @@ The [twelve-factor](https://12factor.net/) principles behind it are stage 1's: a
 - Asking for an error (`glGetError`) or a value waits for the other process, so a program that does it after each call is slow. State the program's side can know may be kept there.
 - CI needs Mesa's EGL and OpenGL ES (llvmpipe) in its image; the message decoder's fuzz target covers the new tables.
 - **Warpine's own (unverified):** the modules' names and ordinals, an `HWND` as the native window, the version cap, the list of extensions, and presentation by copies.
+
+### Built in round sixty-seven b (2026-12-26)
+
+Two modules, `EGL` (44 calls) and `GLESV2` (all 358 calls of OpenGL ES 2.0 to 3.2), for WE programs. What the building decided:
+
+- **OpenGL and OpenGL ES share 49 names** (`glClear`), so a name alone no longer says which module a program means. `lx-link` knows each call by its module too (`GLESV2.glClear`), and the headers of OpenGL ES name it so. A program may use both.
+- **A surface is a pbuffer of the host's**, one for each window, made anew when the window has changed its size: at a swap, and before the first draw, clear or viewport of a frame. A context of Warpine's own in each configuration reads the picture, so none of that touches the program's state.
+- **Offsets and pointers look alike in OpenGL ES.** The graphics process asks the driver whether a buffer is bound before it passes an offset on, and before a draw whether every enabled array is in a buffer or came with it. How long a `glGet*` output is, it finds by asking twice.
+- **Arrays below 64 KB are refused** rather than read: what an old program means by such an address is an offset into a buffer it forgot to bind.
+- **A mapped buffer is a copy** in the program's memory. A map for writing only is read first unless the program gives up its content; `GL_MAP_UNSYNCHRONIZED_BIT` is not passed on.
+- **Rejected:** framebuffer objects for windows, as OpenGL 1.1 has them here. OpenGL ES programs bind framebuffer 0 and ask about it, so each such call would need translating.
+
+Left out, and answered with EGL's own errors: images, pixmaps, platform displays and windows, textures bound to surfaces, preserved buffers, `eglBindAPI(EGL_OPENGL_API)`, and OpenGL ES 1.x. `glDebugMessageCallback` is taken and never calls; the messages can be read with `glGetDebugMessageLog`.
 
 ## Addendum 2026-12-25: stage 3, OpenGL 1.1 with PGL and GLU (round sixty-seven)
 

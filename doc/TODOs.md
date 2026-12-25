@@ -173,7 +173,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] **The rest of GLU** (stage 4): polygon tessellators, NURBS and `gluQuadricCallback`, which call into the program.
   - [ ] **GLUT, `aux` and `tk`**: Open Watcom has headers and import libraries for these DLLs of IBM's, which are not free. A free `GLUT.DLL` of our own, from freeglut or the specification, would let such programs run.
   - [ ] A WE program built in Rust has no OpenGL bindings (`warpine-os2-sys` leaves `GL/` out).
-  - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25).
+  - [ ] **OpenGL ES, what is left out** (ADR-0217, *Built in round sixty-seven b*): EGL images, platform displays, `eglBindAPI(EGL_OPENGL_API)` for modern OpenGL without PGL, calls of `glDebugMessageCallback`, Rust bindings, 32-bit programs.
   - [ ] **The Utah teapot**, a 3D demo application that draws one scene with OpenGL, OpenGL ES and Vulkan, to compare them.
   - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
 

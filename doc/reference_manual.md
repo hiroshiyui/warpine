@@ -124,7 +124,7 @@ directories = ["/home/me/fonts"]
 | The host's fonts are offered to PM programs | `fonts.host` | `--host-fonts` | `WARPINE_HOST_FONTS`: `on`, `off` | on or off | on |
 | The directories the host's fonts come from | `fonts.directories` | `--font-directories` | `WARPINE_HOST_FONT_DIRS` | absolute directories | fontconfig's |
 | The package of the input method engine that is asked about typed text (session) | `input.engine` | `--input-engine` | `WARPINE_INPUT_ENGINE` | a package's ID | System Setup's, else the host's input method |
-| Programs may use the graphics card, through Vulkan or OpenGL | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
+| Programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
 | Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
 | The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
 | The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |
@@ -606,7 +606,7 @@ A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
 | `files` | A list of places, each with an optional access suffix. A place is a named folder (`desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`: `C:\Desktop`, `C:\Documents` …), optionally with a sub-path written with `/` (`documents/Notes`); an OS/2 folder (`D:\DATA`); or a whole drive (`D:`). The suffix is `:ro` (read-only, also when there is none), `:rw` (read-write) or `:create` (read-write, the folder made when missing; not for a whole drive). |
 | `read`, `write` | Lists of OS/2 folders and drives, as in formats 1 to 3: `path:ro` and `path:rw`. |
 | `network` | `"none"` (the default), `"loopback"` (127.0.0.1 and `::1` only), `"client"` (connections out, no listener, no chosen port) or `"server"`. |
-| `devices` | `"sound"`; from format `"6"` `"gpu"`, the graphics card through Vulkan and OpenGL (ADR-0217); `"serial"` and `"printer"` are reserved. |
+| `devices` | `"sound"`; from format `"6"` `"gpu"`, the graphics card through Vulkan, OpenGL and OpenGL ES (ADR-0217); `"serial"` and `"printer"` are reserved. |
 
 Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant), and `C:\CONFIG.SYS`, which a package reads and never changes, even with drive C granted whole. A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
 
@@ -1292,6 +1292,21 @@ The module of IBM's OpenGL for OS/2, under its public ordinals, for 32-bit and W
 - **When the driver's process ends**, calls do nothing, `glGetError` comes to `GL_NO_ERROR` and `glGetString` gives NULL. Make a new context, which starts it again.
 - **Without OpenGL** (no driver, `WARPINE_GPU=off`, or a package without the `gpu` grant), `pglQueryCapability` answers 0.
 
+### EGL and GLESV2 — OpenGL ES for WE programs (402 APIs; ADR-0217)
+
+EGL 1.5 and OpenGL ES 2.0 to 3.2, by Khronos' specifications. The headers are `<EGL/egl.h>`, `<GLES2/gl2.h>` and `<GLES3/gl3.h>`, `gl31.h`, `gl32.h`. A 32-bit program's call answers 0.
+
+- **The display** is `eglGetDisplay(EGL_DEFAULT_DISPLAY)`. **A window** (`EGLNativeWindowType`) is an `HWND`; the picture goes into it at `eglSwapBuffers`.
+- **The version** is the host driver's, 3.2 at most. Ask for a context with `EGL_CONTEXT_CLIENT_VERSION`; 1 is `EGL_BAD_MATCH`. The driver may give a newer version than asked, and says so in `GL_VERSION`.
+- **A window that changes its size** has its surface follow at a swap, and before the first draw, clear or `glViewport` of the next frame; `eglQuerySurface` tells the new size.
+- **Threads:** each has its own current context, as EGL has it. Calls of all threads go through one process, so they do not draw at the same time.
+- **Vertex and index arrays in the program's memory** work where OpenGL ES allows them, and are copied at each draw. Buffers are faster.
+- **`glMapBufferRange`** gives a copy, which goes back at `glUnmapBuffer` or `glFlushMappedBufferRange`.
+- **Extensions:** `glGetString` names those that Warpine passes on. EGL has `EGL_KHR_create_context`, `EGL_KHR_gl_colorspace`, `EGL_KHR_surfaceless_context` and `EGL_KHR_get_all_proc_addresses`.
+- **When the driver's process ends**, `eglSwapBuffers` and `eglMakeCurrent` fail with `EGL_CONTEXT_LOST`. Call `eglTerminate` and `eglInitialize`, then make everything again.
+- **Without a driver** (or with `WARPINE_GPU=off`, or without a package's `gpu` grant), `eglInitialize` fails with `EGL_NOT_INITIALIZED`.
+- **Not there:** images, pixmaps, platform displays, textures bound to surfaces, `eglBindAPI(EGL_OPENGL_API)`, calls of `glDebugMessageCallback`'s function.
+
 ### WE programs' calls (ADR-0180)
 
 A WE program (Warpine's own 64-bit format, ADR-0179) may make 1053 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
@@ -1878,7 +1893,9 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
 | VULKAN (WE programs' Vulkan) | registry | 217 | 0 | 217 |
 | OPENGL (OpenGL 1.1, GLU, PGL) | registry | 368 | 42 | 410 |
-| **Total** | | **1835** | **71** | **1906** |
+| EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
+| GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
+| **Total** | | **2237** | **71** | **2308** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -1928,7 +1945,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below) and OpenGL's (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 

@@ -1018,6 +1018,14 @@ No process that runs a guest loads a graphics driver. `src/gpu/` is a program's 
 - **Locks:** `SharedState::opengl` is held while a call runs, and taken with no other held. A picture is drawn into its window after it is given back.
 - **Tests:** `gl_test` (32-bit) and `we_gl_test`, one source, on Mesa's software renderer (`SOFTWARE_OPENGL` in `tests/integration.rs`), with one golden picture for both widths.
 
+### OpenGL ES and EGL (ADR-0217, round sixty-seven b)
+
+- **The program's side:** `loader/egl.rs` has EGL's objects and rules, `egl_configs.rs` its configurations, `gles.rs` the calls, `gles_arrays.rs` vertex arrays in the program's memory, `gles_map.rs` mapped buffers. All of it lives in `OpenGl::es`, under the lock OpenGL has. `we_exec.rs` routes there by `Route::Egl`.
+- **The graphics process:** `gpu/gles/server.rs`, on the host's EGL (`gpu/gl/egl.rs`, shared with OpenGL). Its messages are OpenGL's from `gles::FIRST` on. The server puts the other API's context back when a program changes between the two.
+- **Nothing the driver gets is an address of the program's.** Before an offset is passed on, its buffer must be bound; before a draw, every enabled array must be in a buffer or have come along, long enough. A new call with a pointer needs a rule in `gles/sizes.rs`, or `gen_gl` fails.
+- **Names:** `GL_LINK_NAME` in the generated headers makes the symbol `GLESV2.glClear`, which `lx-link` finds by module and name. A name without a module is the first module's in `os2api.def`.
+- **Tests:** `we_gles_test`, built by GCC and clang, on Mesa's software renderer; its mode `lost` with `we_opengl_survives_its_process`.
+
 ### Input state and message time / position
 
 `src/loader/pm_keystate.rs`. `WindowManager::key_state` (`InputState`) holds three things. The physical keyboard by scan code: the GUI thread calls `physical_key` for every SDL key press and release (`track_physical_input` in `sdl_renderer.rs`, before anything else handles the event, so keys for the VIO window count too); `WinGetPhysKeyState` reads 0x8000 down and 0x0001 "pressed since the last call", which the read clears. The synchronous state by virtual key: `pm_input::next_input` calls `read_input` when a thread removes an input event from the system input queue, so a `WM_CHAR` with `KC_VIRTUALKEY` (a repeat — `KC_PREVDOWN` while down — is no new press; `VK_BACKTAB` also sets `VK_TAB`) or a `WM_BUTTONn*` message updates what `WinGetKeyState` reports: the state "at the time that the last message obtained from the queue was posted". It is one table for the process (unverified). The pointer position (`pointer`, desktop coordinates, bottom-left origin), updated by the GUI thread on every mouse event and by `WinSetPointerPos`, which also sends `GUIMessage::SetPointerPos` so the renderer warps the host pointer (not in a scripted session). `sdl_keycode_to_vk` maps Shift, Ctrl, Alt / AltGr, Caps Lock, Pause and Print Screen to their `VK_*`, so these keys reach programs as virtual keys.
@@ -2454,7 +2462,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4446: 4208 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 2 `gen_gl`) include, among others:
+The unit tests (4471: 4232 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2816,7 +2824,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4446 unit tests (4208 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 2 gen_gl), 556 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4471 unit tests (4232 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl), 558 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
