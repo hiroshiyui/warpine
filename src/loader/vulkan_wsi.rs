@@ -16,8 +16,9 @@
 // hears `VK_SUBOPTIMAL_KHR`.
 
 use std::mem::offset_of;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 
@@ -26,7 +27,7 @@ use super::pm_types::DrawTarget;
 use super::vulkan::{list, result, NATIVE_ARGS};
 use super::Loader;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
-use crate::gpu::layout::{Call, Memory};
+use crate::gpu::layout::{Buffer, Call, Memory};
 use crate::gpu::swapchain::{FORMATS, MAX_IMAGES, MIN_IMAGES, USAGE};
 use crate::gpu::vulkan;
 use crate::gui::pacing;
@@ -40,6 +41,13 @@ const PM_SURFACE_INFO_BYTES: usize = 24;
 const PM_SURFACE_INFO_HWND: usize = 20;
 /// The most swapchains one call presents to.
 const MAX_PRESENTED: u32 = 64;
+/// How long `vkQueuePresentKHR` waits for its picture to be drawn.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// How long the one before it, or the end of a swapchain, is waited for at
+/// a time.
+const LONGEST_FRAME: Duration = Duration::from_secs(10);
+/// One look at the GPU's work.
+const LOOK: Duration = Duration::from_millis(4);
 
 /// A swapchain, as the program's side has it.
 pub struct Swapchain {
@@ -49,6 +57,8 @@ pub struct Swapchain {
     paced: bool,
     /// When the next picture is due.
     due: Mutex<Instant>,
+    /// Presented, and not in the window yet.
+    is_late: AtomicBool,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 { b.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) }
@@ -81,6 +91,10 @@ impl Loader {
             }
             "vkCreateSwapchainKHR" => self.vulkan_make_swapchain(call, args, memory),
             "vkDestroySwapchainKHR" => {
+                // The graphics process would wait for a copy itself, and
+                // no other call could end what that waits for.
+                let swapchain = state().swapchains.get(&args[1]).cloned();
+                if let Some(s) = swapchain { let _ = self.vulkan_finish(args[1], &s, LONGEST_FRAME); }
                 state().swapchains.remove(&args[1]);
                 self.vulkan_pass(call, args, memory)
             }
@@ -132,7 +146,7 @@ impl Loader {
         let paced = u32_at(&info, offset_of!(Info, present_mode)) != vk::PresentModeKHR::IMMEDIATE.as_raw() as u32;
         self.vulkan_made(call, args, memory, |state, handle, fd| {
             let Some(picture) = fd.and_then(|fd| SharedPixmap::open(fd, w, h).ok()) else { return false };
-            state.swapchains.insert(handle, Arc::new(Swapchain { hwnd, picture, paced, due: Mutex::new(Instant::now()) }));
+            state.swapchains.insert(handle, Arc::new(Swapchain { hwnd, picture, paced, due: Mutex::new(Instant::now()), is_late: AtomicBool::new(false) }));
             true
         })
     }
@@ -157,7 +171,16 @@ impl Loader {
             let args = [queue, waits.0, waits.1, handle, u64::from(u32_at(&images, i * 4))];
             waits = (0, 0);
             let swapchain = self.shared.vulkan.lock_or_recover().swapchains.get(&handle).cloned();
-            let r = self.vulkan_pass(&vulkan::PRESENT, &args, memory) as i64 as i32;
+            let present = || self.vulkan_pass(&vulkan::PRESENT, &args, memory) as i64 as i32;
+            let mut r = present();
+            // The one before is still copied.
+            while r == vk::Result::NOT_READY.as_raw() && let Some(s) = &swapchain {
+                if let Err(e) = self.vulkan_finish(handle, s, LONGEST_FRAME) { r = e.as_raw(); break; }
+                if i == 0 && self.stop_or_restart() { return code(vk::Result::NOT_READY); }
+                // (Those before it are presented: not made again.)
+                if self.interrupted() { r = vk::Result::ERROR_OUT_OF_DATE_KHR.as_raw(); break; }
+                r = present();
+            }
             // The first waits for the semaphores: without it none of the
             // others knows its picture to be drawn.
             if i == 0 && r < 0 {
@@ -165,7 +188,7 @@ impl Loader {
                 break;
             }
             results.push(match swapchain {
-                Some(s) if r >= 0 => self.vulkan_show(&s),
+                Some(s) if r >= 0 => self.vulkan_presented(handle, &s),
                 _ if r < 0 => vk::Result::from_raw(r),
                 _ => vk::Result::ERROR_DEVICE_LOST,
             });
@@ -177,6 +200,54 @@ impl Loader {
         }
         // An error before VK_SUBOPTIMAL_KHR, that before success.
         code(results.iter().find(|r| r.as_raw() < 0).or_else(|| results.iter().find(|r| r.as_raw() > 0)).copied().unwrap_or(vk::Result::SUCCESS))
+    }
+
+    /// See a picture just presented into its window, when it is not long
+    /// about it: what it waits for may be the program's next call. Then it
+    /// gets there later ([`Self::vulkan_show_late`]).
+    fn vulkan_presented(&self, handle: u64, s: &Swapchain) -> vk::Result {
+        s.is_late.store(true, Ordering::Release);
+        match self.vulkan_finish(handle, s, PATIENCE) {
+            Ok(Some(shown)) => shown,
+            Err(e) => e,
+            Ok(None) => match self.vulkan_window_size(s.hwnd) {
+                None => vk::Result::ERROR_SURFACE_LOST_KHR,
+                Some(size) if size == (s.picture.width(), s.picture.height()) => vk::Result::SUCCESS,
+                Some(_) => vk::Result::SUBOPTIMAL_KHR,
+            },
+        }
+    }
+
+    /// Show the pictures presented earlier that are there by now.
+    pub(super) fn vulkan_show_late(&self) {
+        let late: Vec<_> = self.shared.vulkan.lock_or_recover().swapchains.iter()
+            .filter(|(_, s)| s.is_late.load(Ordering::Acquire)).map(|(h, s)| (*h, s.clone())).collect();
+        for (handle, s) in late { let _ = self.vulkan_finish(handle, &s, Duration::ZERO); }
+    }
+
+    /// Wait until the GPU has copied what was presented to `s`, `patience`
+    /// at most, a part of the time after another, and show it. `None`: it
+    /// has not, or there was nothing to show.
+    fn vulkan_finish(&self, handle: u64, s: &Swapchain, patience: Duration) -> Result<Option<vk::Result>, vk::Result> {
+        let began = Instant::now();
+        loop {
+            let part = LOOK.min(patience.saturating_sub(began.elapsed()));
+            let r = self.vulkan_pass(&vulkan::PRESENTED, &[handle, part.as_nanos() as u64], &Buffer::new(0));
+            match vk::Result::from_raw(r as i32) {
+                vk::Result::SUCCESS => {
+                    s.is_late.store(false, Ordering::Release);
+                    return Ok(Some(self.vulkan_show(s)));
+                }
+                vk::Result::NOT_READY => {
+                    s.is_late.store(false, Ordering::Release);
+                    return Ok(None);
+                }
+                vk::Result::TIMEOUT => {}
+                e => return Err(e),
+            }
+            if began.elapsed() >= patience || self.interrupted() || self.shutting_down() { return Ok(None); }
+            if let Some(link) = self.vulkan_link_of(&vulkan::PRESENTED, handle) { link.give_way(); }
+        }
     }
 
     /// Draw a swapchain's picture into its window, when it is due.

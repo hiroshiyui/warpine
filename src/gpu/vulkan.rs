@@ -22,7 +22,7 @@ use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
 use super::memory::DeviceMemory;
 use super::offered;
 use super::proto::{Handle, MAX_OUTPUTS};
-use super::swapchain::{presents, Swapchain};
+use super::swapchain::{presents, Finished, Swapchain};
 use super::tables;
 
 /// The newest Vulkan programs are offered.
@@ -43,13 +43,19 @@ static CREATE_PM_SURFACE: Call = Call {
     params: &[Param::Handle(Kind::INSTANCE), Param::Nothing, Param::Nothing, Param::Out(Elem::Handle(Kind::SURFACE_KHR), Many::One)],
 };
 /// One swapchain's part of `vkQueuePresentKHR`: the queue, the semaphores it
-/// waits for, the swapchain and its image. Its ordinal is past the module's
+/// waits for, the swapchain and its image. `VK_NOT_READY`, with nothing
+/// done, while the one before is still copied. Its ordinal is past the module's
 /// (`STUB_AREA_SIZE`), so no program can call it.
 pub static PRESENT: Call = Call {
     ordinal: 2000, name: "present", ret: Ret::Result,
     params: &[Param::Handle(Kind::QUEUE), Param::Value, Param::In(Elem::Handle(Kind::SEMAPHORE), Many::Argument(1)),
               Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value],
 };
+/// Whether a swapchain's copy has ended, asked for some nanoseconds:
+/// `VK_SUCCESS`, and its picture is there to show; `VK_NOT_READY`, there is
+/// none; `VK_TIMEOUT`, not yet. (The swapchain is no handle of the tables':
+/// another thread may have ended it, which is no error.)
+pub static PRESENTED: Call = Call { ordinal: 2005, name: "presented", ret: Ret::Result, params: &[Param::Value, Param::Value] };
 /// A program's mapped memory (`memory.rs`): its size and whether it is
 /// coherent, two words, or an error when it cannot be mapped.
 pub static MAP_MEMORY: Call = Call {
@@ -71,7 +77,7 @@ pub static READ_MEMORY: Call = Call {
 /// done what it was given: a wait for them that is asked in parts, as what
 /// ends it may be the program's to do (a timeline semaphore's signal). Its
 /// outputs are the device's handle and the fences', which are the
-/// program's side's to destroy.
+/// program's side's to destroy, those made before an error too.
 pub static IDLE: Call = Call { ordinal: 2004, name: "idle", ret: Ret::Result, params: &[Param::Value] };
 /// The most bytes [`READ_MEMORY`] brings.
 const MAX_READ: usize = MAX_OUTPUTS - 8;
@@ -109,7 +115,7 @@ fn load() -> Option<ash::Entry> {
 }
 
 /// The calls Khronos' registry does not have.
-static OWN_CALLS: [&Call; 6] = [&CREATE_PM_SURFACE, &PRESENT, &MAP_MEMORY, &WRITE_MEMORY, &READ_MEMORY, &IDLE];
+static OWN_CALLS: [&Call; 7] = [&CREATE_PM_SURFACE, &PRESENT, &MAP_MEMORY, &WRITE_MEMORY, &READ_MEMORY, &IDLE, &PRESENTED];
 
 /// The call at `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
@@ -230,10 +236,8 @@ impl Client {
             return Some(Done { value: 0, outputs });
         }
         if ordinal == IDLE.ordinal {
-            return Some(match self.idle(*r.args.first()?)? {
-                Ok(handles) => Done { value: 0, outputs: handles.iter().flat_map(|h| h.to_le_bytes()).collect() },
-                Err(e) => failed(call, &r, e),
-            });
+            let (handles, result) = self.idle(*r.args.first()?)?;
+            return Some(Done { value: value(result), outputs: handles.iter().flat_map(|h| h.to_le_bytes()).collect() });
         }
         // An object of any kind, by a number that says which.
         if matches!(call.name, "vkSetPrivateData" | "vkGetPrivateData") {
@@ -286,7 +290,7 @@ impl Client {
     }
 
     /// [`IDLE`] for `of`, a queue or a device. `None`: it is neither.
-    fn idle(&mut self, of: Handle) -> Option<Result<Vec<Handle>, vk::Result>> {
+    fn idle(&mut self, of: Handle) -> Option<(Vec<Handle>, vk::Result)> {
         let device = self.owner(of, Kind::DEVICE)?;
         let queues: Vec<u64> = self.objects.iter().filter(|(h, o)| o.kind == Kind::QUEUE && (**h == of || o.parent == of)).map(|(_, o)| o.raw).collect();
         if of != device && queues.is_empty() { return None; }
@@ -303,10 +307,10 @@ impl Client {
             };
             match made {
                 Ok(fence) => handles.push(self.add(Kind::FENCE, fence.as_raw(), device)),
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Some((handles, e)),
             }
         }
-        Some(Ok(handles))
+        Some((handles, vk::Result::SUCCESS))
     }
 
     /// Keep what the calls on memory need to know of a call that succeeded.
@@ -512,7 +516,18 @@ impl Client {
                 let s = self.swapchains.get_mut(&swapchain)?;
                 // SAFETY: as above; that what signals the semaphores was
                 // submitted is the program's to see to, as with any driver.
-                unsafe { s.present(self.devices.get(&device)?, vk::Queue::from_raw(r.args[0]), family, &waits, r.args[4] as u32) }.map(|()| 0)
+                unsafe { s.present(self.devices.get(&device)?, vk::Queue::from_raw(r.args[0]), family, &waits, r.args[4] as u32) }
+                    .map(|done| value(if done { vk::Result::SUCCESS } else { vk::Result::NOT_READY }))
+            }
+            "presented" => {
+                let Some(s) = self.swapchains.get_mut(&r.args[0]) else { return Some(Ok(value(vk::Result::NOT_READY))) };
+                let device = self.devices.get(&self.objects.get(&r.args[0])?.parent)?;
+                // SAFETY: the swapchain's device, which is live.
+                unsafe { s.finish(device, r.args[1]) }.map(|f| value(match f {
+                    Finished::Picture => vk::Result::SUCCESS,
+                    Finished::Nothing => vk::Result::NOT_READY,
+                    Finished::NotYet => vk::Result::TIMEOUT,
+                }))
             }
             _ => return None,
         })
@@ -597,9 +612,11 @@ impl Client {
             }
             Kind::SWAPCHAIN_KHR => if let Some(mut s) = self.swapchains.remove(&handle) {
                 let Some(device) = self.devices.get(&object.parent) else { return };
-                // SAFETY: a live swapchain of that live device's, idle then.
+                // SAFETY: a live swapchain of that live device's. The
+                // program has done with its images; the program's side saw
+                // to it that what is done here has ended, or gave up.
                 unsafe {
-                    let _ = device.device_wait_idle();
+                    if s.is_busy() { let _ = device.device_wait_idle(); }
                     s.destroy(device);
                 }
             },

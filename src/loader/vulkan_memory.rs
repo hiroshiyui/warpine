@@ -157,8 +157,9 @@ impl Loader {
     }
 
     /// After a wait that ended: what the device wrote, in memory that needs
-    /// no invalidation.
+    /// no invalidation, and into windows.
     pub(super) fn vulkan_after_a_wait(&self) {
+        self.vulkan_show_late();
         for handle in self.vulkan_coherent() { self.vulkan_fetch(handle, 0, vk::WHOLE_SIZE); }
     }
 

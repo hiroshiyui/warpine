@@ -682,7 +682,7 @@ fn we_exception_handlers_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_xcpt_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 28/28"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 29/29"), "{compiler}:\n{out}");
         // Its records off the stack lie in the reservation area.
         if out.contains("no reservation area") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
@@ -826,7 +826,8 @@ fn we_vulkan_survives_its_process_and_needs_a_packages_grant() {
 
 /// we_vulkan_window (ADR-0217): VK_WRP_pm_surface and a swapchain on a PM
 /// window, on lavapipe: frames in the display's rhythm, a window that
-/// changed its size, a new swapchain; its last picture in the window as the
+/// changed its size, a new swapchain, a picture presented behind work that
+/// waits for the program; its last picture in the window as the
 /// golden has it, and all of it let go when the window is closed.
 #[test]
 fn gui_we_vulkan_presents_into_a_window() {
@@ -835,7 +836,7 @@ fn gui_we_vulkan_presents_into_a_window() {
     let dir = tempfile::tempdir().expect("tempdir");
     let exe = make_we_sample("we_vulkan_window", compiler, dir.path());
     let (script, dump) = (dir.path().join("s.script"), dir.path().join("d.ppm"));
-    std::fs::write(&script, format!("7000 dump {}\n7300 key alt+f4\n15000 quit\n", dump.display())).unwrap();
+    std::fs::write(&script, format!("9000 dump {}\n9300 key alt+f4\n17000 quit\n", dump.display())).unwrap();
     let out = run_gui_script_env(&exe, &script, true, &[("VK_DRIVER_FILES", LAVAPIPE)]);
     assert!(!out.contains("FAIL") && out.contains("we_vulkan_window: all checks passed"), "{out}");
     assert!(out.contains("we_vulkan_window: closed, and Vulkan with it"), "{out}");

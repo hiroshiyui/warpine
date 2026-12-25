@@ -126,13 +126,16 @@ WE programs have 88 calls more, 137 in all: Vulkan 1.1's queries, memory and buf
 
 **The memory types a program is told.** Where a device has memory that is visible, coherent and cached, the others are said not to be visible to the host. Everything mapped is read by a processor here, and reading a graphics card's own memory over the bus, or uncached memory, is about a hundred times slower. Sparse resources are not offered.
 
-**Every wait is asked in parts.** The program's side has one link, and what ends a wait may be another thread's call: a timeline semaphore's signal may come after the work that waits for it. So `vkQueueWaitIdle` and `vkDeviceWaitIdle` submit a fence to each queue and wait for those, and a query told to wait is asked again. That was what kept timeline semaphores out of stage 1.
+**Every wait is asked in parts.** The program's side has one link, and what ends a wait may be another thread's call: a timeline semaphore's signal may come after the work that waits for it. So `vkQueueWaitIdle` and `vkDeviceWaitIdle` submit a fence to each queue and wait for those, and a query told to wait is asked again. A present submits its copy and asks whether it has ended, for a second at most; a picture that takes longer gets into the window at the next wait or `vkAcquireNextImageKHR`. That was what kept timeline semaphores out of stage 1.
 
 **The tables** learned structures the driver fills in with their chains (the `…2` calls, 64 in an array at most), and outputs a driver may leave as they were (query results that are not ready). Answers may be 1 MB, through the shared memory.
 
 [Twelve-factor](https://12factor.net/) VI and IX hold as before: all that must outlive a call is on the program's side or in the driver's own objects, and the process may end at any time.
 
-**Left for the second half:** pipelines, shaders, descriptors, render passes and compute; device groups; sparse binding. Memory that cannot be mapped begins with whatever the host's driver leaves in it.
+**Left for the second half:** pipelines, shaders, descriptors, render passes and compute; device groups; sparse binding. Memory that cannot be mapped begins with whatever the host's driver leaves in it. Known limits:
+- A swapchain tells that an image is taken through the device's first queue, so it is not told while work on that queue waits for the program. A queue of Warpine's own would end that.
+- In memory that is not coherent, a program that did not invalidate and writes the very value it last had is not seen to have written. Sending whole ranges instead would overwrite what the device wrote beside it.
+- One reading of query results brings 1 MB at most.
 
 ## Addendum 2026-12-25: OpenGL ES through EGL (proposed)
 

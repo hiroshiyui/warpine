@@ -32,13 +32,15 @@ pub struct GpuLink {
     next: AtomicU64,
     lost: AtomicBool,
     inner: Mutex<Inner>,
+    /// The calls that wait for one with an answer.
+    batch: Mutex<Vec<u8>>,
+    /// The threads that wait for `inner`.
+    waiting: AtomicUsize,
 }
 
 struct Inner {
     conn: Conn,
     buffer: Shared,
-    /// The calls that wait for one with an answer.
-    batch: Vec<u8>,
 }
 
 /// The variable naming a package's descriptor for asking its anchor for
@@ -83,7 +85,7 @@ fn hello(conn: Conn, first: Handle) -> std::io::Result<GpuLink> {
         return Err(Error::new(ErrorKind::InvalidData, "the graphics process is of another version"));
     }
     conn.set_recv_timeout(Some(CALL_TIMEOUT))?;
-    Ok(GpuLink { first, next: AtomicU64::new(first), lost: AtomicBool::new(false), inner: Mutex::new(Inner { conn, buffer, batch: Vec::new() }) })
+    Ok(GpuLink { first, next: AtomicU64::new(first), lost: AtomicBool::new(false), inner: Mutex::new(Inner { conn, buffer }), batch: Mutex::default(), waiting: AtomicUsize::new(0) })
 }
 
 /// Start `warpine --gpu-server`, whose standard input is its end of the
@@ -123,6 +125,9 @@ pub struct Reply {
 
 /// The most a batch holds of the calls that wait: then they are sent.
 const FULL_BATCH: usize = MAX_BATCH / 4;
+/// How long [`GpuLink::give_way`] sleeps between two looks, and in all.
+const YIELD: Duration = Duration::from_micros(20);
+const LONGEST_YIELD: Duration = Duration::from_millis(1);
 
 impl GpuLink {
     /// Run call `ordinal`, after those that wait, and hear what it came
@@ -131,16 +136,41 @@ impl GpuLink {
 
     /// [`Self::call`], with what came with the answer.
     pub fn call_for_reply(&self, ordinal: u32, arguments: &[u8]) -> Option<Reply> {
-        let mut inner = self.inner.lock_or_recover();
-        self.add(&mut inner, ordinal, arguments);
-        self.run(&mut inner)
+        let inner = self.take();
+        loop {
+            let mut batch = self.batch.lock_or_recover();
+            let fits = self.add(&mut batch, ordinal, arguments);
+            let calls = std::mem::take(&mut *batch);
+            drop(batch);
+            let reply = self.run(&inner, &calls);
+            if fits { return reply; }
+        }
     }
 
-    /// Have call `ordinal` run before the next one that has an answer.
+    /// Have call `ordinal` run before the next one that has an answer. It
+    /// waits for no other thread's call.
     pub fn queue(&self, ordinal: u32, arguments: &[u8]) {
-        let mut inner = self.inner.lock_or_recover();
-        self.add(&mut inner, ordinal, arguments);
-        if inner.batch.len() >= FULL_BATCH { self.run(&mut inner); }
+        loop {
+            let mut batch = self.batch.lock_or_recover();
+            let fits = self.add(&mut batch, ordinal, arguments);
+            let is_full = batch.len() >= FULL_BATCH;
+            drop(batch);
+            if fits && !is_full { return; }
+            let inner = self.take();
+            let calls = std::mem::take(&mut *self.batch.lock_or_recover());
+            if !calls.is_empty() { self.run(&inner, &calls); }
+            if fits { return; }
+        }
+    }
+
+    /// Let threads that wait for the link have it, if there are any: for one
+    /// that asks again and again. What it waits for may be theirs to do, and
+    /// a mutex goes to whoever is there first.
+    pub fn give_way(&self) {
+        for _ in 0..LONGEST_YIELD.as_micros() / YIELD.as_micros() {
+            if self.waiting.load(Ordering::Acquire) == 0 { return; }
+            std::thread::sleep(YIELD);
+        }
     }
 
     /// Where the handles of the next process begin.
@@ -148,17 +178,26 @@ impl GpuLink {
 
     pub fn lost(&self) -> bool { self.lost.load(Ordering::Acquire) }
 
-    /// `arguments`: at most [`MAX_CALL`] bytes, as `layout::gather` gives.
-    fn add(&self, inner: &mut Inner, ordinal: u32, arguments: &[u8]) {
-        debug_assert!(arguments.len() <= MAX_CALL);
-        // With one that does not fit, those that wait go first.
-        if inner.batch.len() + arguments.len() + (MAX_BATCH - MAX_CALL) > MAX_BATCH { self.run(inner); }
-        if !self.lost() { proto::add(&mut inner.batch, ordinal, arguments); }
+    /// (Taken before `batch`, never after.)
+    fn take(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let inner = self.inner.lock_or_recover();
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        inner
     }
 
-    fn run(&self, inner: &mut Inner) -> Option<Reply> {
-        let batch = std::mem::take(&mut inner.batch);
-        if !self.lost() && let Some(reply) = inner.exchange(&batch) {
+    /// False when those that wait must go first. `arguments`: at most
+    /// [`MAX_CALL`] bytes, as `layout::gather` gives.
+    fn add(&self, batch: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) -> bool {
+        debug_assert!(arguments.len() <= MAX_CALL);
+        if self.lost() { return true; }
+        let fits = batch.len() + arguments.len() + (MAX_BATCH - MAX_CALL) <= MAX_BATCH;
+        if fits { proto::add(batch, ordinal, arguments); }
+        fits
+    }
+
+    fn run(&self, inner: &Inner, batch: &[u8]) -> Option<Reply> {
+        if !self.lost() && let Some(reply) = inner.exchange(batch) {
             self.next.fetch_max(reply.answer.next, Ordering::AcqRel);
             return Some(reply);
         }
@@ -175,5 +214,71 @@ impl Inner {
         let (packet, memory) = self.conn.recv().ok()??;
         let answer = Answer::decode(&packet)?;
         Some(Reply { outputs: self.buffer.take(answer.outputs)?, answer, memory })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A link to a thread of the test's, which answers each batch with how
+    /// many calls it had, `slow` later.
+    fn link(slow: Duration) -> GpuLink {
+        let (ours, theirs) = Conn::pair().unwrap();
+        std::thread::spawn(move || {
+            let (packet, fd) = theirs.recv().unwrap().unwrap();
+            let buffer = Shared::open(fd.unwrap()).unwrap();
+            theirs.send(&packet, None).unwrap();
+            while let Ok(Some((packet, _))) = theirs.recv() {
+                let batch = buffer.take(proto::run_length(&packet).unwrap()).unwrap();
+                let calls = proto::calls(&batch).unwrap().len();
+                std::thread::sleep(slow);
+                if theirs.send(&Answer { value: calls as u64, next: 1, outputs: 0 }.encode(), None).is_err() { break; }
+            }
+        });
+        hello(ours, 1).unwrap()
+    }
+
+    /// A thread that waits for the device keeps no other from recording.
+    #[test]
+    fn a_call_that_is_queued_waits_for_nobody() {
+        let link = link(Duration::from_millis(400));
+        std::thread::scope(|s| {
+            s.spawn(|| link.call(1, &[]));
+            std::thread::sleep(Duration::from_millis(100));
+            let began = Instant::now();
+            for _ in 0..100 { link.queue(2, &[0; 100]); }
+            assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
+        });
+        assert_eq!(link.call(3, &[]).unwrap().value, 101);
+    }
+
+    /// One that asks again and again gives way to one that wants something.
+    #[test]
+    fn a_thread_that_polls_lets_the_others_have_the_link() {
+        let link = link(Duration::from_millis(5));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| while !done.load(Ordering::Acquire) {
+                link.call(1, &[]);
+                link.give_way();
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            let began = Instant::now();
+            for _ in 0..20 { link.call(2, &[]); }
+            done.store(true, Ordering::Release);
+            // (Twice 5 ms each when both take turns.)
+            assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        });
+    }
+
+    #[test]
+    fn what_does_not_fit_goes_in_a_batch_of_its_own() {
+        let link = link(Duration::ZERO);
+        link.queue(1, &[1; 100]);
+        assert_eq!(link.call(2, &vec![2; MAX_CALL]).unwrap().value, 1);
+        link.queue(1, &vec![1; MAX_CALL]);
+        assert_eq!(link.call(2, &[]).unwrap().value, 1, "a full batch went at once");
     }
 }

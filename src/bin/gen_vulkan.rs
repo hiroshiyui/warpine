@@ -295,6 +295,7 @@ impl Generator<'_> {
                 match member {
                     Some(m) => format!("Many::Member({c}, offset_of!(vk::{}, {}))", rust(&params[c].ty), snake(m)),
                     None if params[c].stars > 0 => format!("Many::Counted({c})"),
+                    None if matches!(params[c].ty.as_str(), "size_t" | "uint64_t" | "VkDeviceSize") => format!("Many::Wide({c})"),
                     None => format!("Many::Argument({c})"),
                 }
             }

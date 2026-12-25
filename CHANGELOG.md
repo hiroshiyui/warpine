@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `warpine --gpu-check` lists the devices programs would find.
 - **Vulkan's memory, buffers, images and synchronisation for WE programs** (round sixty-six, first half, ADR-0217 stage 2): a program allocates and maps the device's memory, moves pictures between buffers and images, and uses events, queries, timeline semaphores and Vulkan 1.3's barriers, copies and submission. Mapped memory is a copy that Warpine keeps alike with the device's wherever Vulkan has the two meet. Only what changed is sent.
 
+### Fixed
+- A WE program's blocking call (`DosRead` from a pipe, `WinGetMsg` and others) that a signal interrupted ended early with a result of no meaning when the handler continued. It is made again, as a 32-bit program's is.
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed

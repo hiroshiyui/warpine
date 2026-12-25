@@ -1691,8 +1691,14 @@ impl super::Loader {
         }
     }
 
-    /// A WE call's return with RAX `rax`, past its 8-byte return address.
+    /// A WE call's return with RAX `rax`, past its 8-byte return address. A
+    /// call interrupted to be made again does not return: the program stays
+    /// at the thunk, as a 32-bit one does (`interrupt.rs`).
     pub(crate) fn we_return_raw(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, rax: u64) -> WeCallEnd {
+        if super::interrupt::is_made_again() {
+            debug!("[VCPU {vcpu_id}] WE call {ordinal} interrupted; it is made again");
+            return WeCallEnd::Continue;
+        }
         let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
         let Some(ret) = self.we_lower_phys(regs.rsp).and_then(|at| self.guest_read_phys::<u64>(at)) else {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");

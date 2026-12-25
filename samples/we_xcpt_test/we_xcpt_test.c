@@ -5,7 +5,8 @@
  * an inner handler that searches on to an outer one; DosRaiseException
  * with parameters; DosUnwindException unwinds an inner handler; longjmp
  * out of a handler unwinds the handlers registered since setjmp; signals
- * reach a handler, each continued one acknowledged; a guard page reaches
+ * reach a handler, each continued one acknowledged, and a read one
+ * interrupts is made again; a guard page reaches
  * a handler searching on and then gives way, a CLI is reported as a
  * privileged instruction and skipped, an access violation is flagged
  * non-continuable (ADR-0180 addendum part 13); then, with no handler left,
@@ -125,6 +126,18 @@ static ULONG APIENTRY on_signal(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATION
         return XCPT_CONTINUE_EXECUTION;
     }
     return XCPT_CONTINUE_SEARCH;
+}
+
+static HFILE pipe_in, pipe_out;
+
+/* Sends the program a signal while thread 1 reads the pipe, then writes. */
+static VOID APIENTRY interrupter(ULONG_PTR pid)
+{
+    ULONG n;
+    DosSleep(100);
+    DosSendSignalException((PID)pid, XCPT_SIGNAL_INTR);
+    DosSleep(200);
+    DosWrite(pipe_out, (PVOID)"late", 4, &n);
 }
 
 static void *chain_head(void)
@@ -253,6 +266,19 @@ int main(int argc, char **argv)
         DosSendSignalException(pid, XCPT_SIGNAL_INTR);
         for (i = 0; i < 200 && signals_seen < 2; i++) DosSleep(10);
         check("a continued signal was acknowledged", signals_seen == 2);
+        {
+            char got[4] = "";
+            ULONG n = 0;
+            TID thread;
+            APIRET rc;
+            DosCreatePipe(&pipe_in, &pipe_out, 256);
+            DosCreateThread(&thread, interrupter, pid, 0, 65536);
+            rc = DosRead(pipe_in, got, 4, &n);
+            check("a read a signal interrupts is made again", rc == NO_ERROR && n == 4 && memcmp(got, "late", 4) == 0 && signals_seen == 3);
+            DosWaitThread(&thread, DCWW_WAIT);
+            DosClose(pipe_in);
+            DosClose(pipe_out);
+        }
         DosUnsetExceptionHandler(&sig);
         DosSetSignalExceptionFocus(FALSE, &times);
     }

@@ -81,6 +81,11 @@ pub struct VulkanState {
     /// bindings were made.
     pub(super) memories: HashMap<u64, Arc<std::sync::Mutex<super::vulkan_memory::Mapped>>>,
     pub(super) bindings: u64,
+    /// The timeline semaphores' values at which mapped memory was last
+    /// brought up to date.
+    pub(super) counters: HashMap<u64, u64>,
+    /// Fences of waits that were given up, with their devices.
+    left: Vec<(u64, u64)>,
 }
 
 /// The calls that tell of a device's work that ended, and the answer that
@@ -112,7 +117,17 @@ impl Loader {
     pub(crate) fn vulkan_native(&self, ordinal: u32, args: [u64; NATIVE_ARGS]) -> u64 {
         let Some(call) = call(ordinal) else { return 0 };
         let r = self.vulkan_run_native(call, args);
-        if WAITS.iter().any(|&(name, ended)| name == call.name && r == result(ended)) { self.vulkan_after_a_wait(); }
+        if WAITS.iter().any(|&(name, ended)| name == call.name && r == result(ended)) {
+            // One that asks for a counter again and again hears nothing new
+            // of the device's until that has changed.
+            let count = (call.name == "vkGetSemaphoreCounterValue").then(|| ProgramMemory(self).read(args[2], 8)).flatten();
+            let state = || self.shared.vulkan.lock_or_recover();
+            let count = count.and_then(|b| Some(u64::from_le_bytes(b.try_into().ok()?)));
+            if count.is_none() || state().counters.get(&args[1]).copied() != count {
+                self.vulkan_after_a_wait();
+                if let Some(count) = count { state().counters.insert(args[1], count); }
+            }
+        }
         r
     }
 
@@ -137,14 +152,18 @@ impl Loader {
                 if let Some(rax) = self.vulkan_window_call(call, &args, &memory) { return rax; }
                 if let Some(rax) = self.vulkan_memory_call(call, &args, &memory) { return rax; }
                 match call.name {
-                    "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory),
-                    "vkWaitSemaphores" => self.vulkan_wait(call, args, SEMAPHORES_TIMEOUT, &memory),
+                    "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory, &|| {}),
+                    "vkWaitSemaphores" => self.vulkan_wait(call, args, SEMAPHORES_TIMEOUT, &memory, &|| {}),
+                    "vkDestroySemaphore" => {
+                        self.shared.vulkan.lock_or_recover().counters.remove(&args[1]);
+                        self.vulkan_pass(call, &args, &memory)
+                    }
                     "vkQueueWaitIdle" | "vkDeviceWaitIdle" => self.vulkan_idle(call, args[0]),
                     "vkGetQueryPoolResults" => self.vulkan_query_results(call, args, &memory),
                     "vkAcquireNextImageKHR" => {
                         let window = self.vulkan_window_state(args[1]);
                         if window.is_err() { return window.unwrap_or_else(result); }
-                        match self.vulkan_wait(call, args, ACQUIRE_TIMEOUT, &memory) {
+                        match self.vulkan_wait(call, args, ACQUIRE_TIMEOUT, &memory, &|| self.vulkan_show_late()) {
                             r if r == result(VK_TIMEOUT) && args[ACQUIRE_TIMEOUT] == 0 => result(VK_NOT_READY),
                             r if r == result(VK_SUCCESS) => window.unwrap_or(r),
                             r => r,
@@ -275,6 +294,7 @@ impl Loader {
     /// a fence of each queue.
     fn vulkan_idle(&self, call: &Call, object: u64) -> u64 {
         let Some(link) = self.vulkan_link_of(call, object) else { return lost(call) };
+        self.vulkan_end_left_fences();
         let Some(reply) = link.call_for_reply(vulkan::IDLE.ordinal, &object.to_le_bytes()) else { return lost(call) };
         let handles: Vec<u64> = reply.outputs.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
         let [device, fences @ ..] = &handles[..] else { return reply.answer.value };
@@ -286,42 +306,62 @@ impl Loader {
             one.write(Buffer::BASE, &fence.to_le_bytes());
             let mut args = [0; NATIVE_ARGS];
             args[..=FENCES_TIMEOUT].copy_from_slice(&[*device, 1, Buffer::BASE, 1, u64::MAX]);
-            let waited = self.vulkan_wait(wait, args, FENCES_TIMEOUT, &one);
-            // (One still to be signalled is not destroyed: the program ends.)
-            if waited == result(VK_TIMEOUT) { return waited; }
+            let waited = self.vulkan_wait(wait, args, FENCES_TIMEOUT, &one, &|| {});
+            // Given up: this call is made again, or the program ends.
+            if waited == result(VK_TIMEOUT) {
+                let from = fences.iter().position(|&f| f == fence).unwrap_or(0);
+                self.shared.vulkan.lock_or_recover().left.extend(fences[from..].iter().map(|&f| (*device, f)));
+                return waited;
+            }
             if waited != result(VK_SUCCESS) { r = waited; }
             self.vulkan_pass(destroy, &[*device, fence, 0], &one);
         }
         r
     }
 
+    /// End the fences of waits given up that are signalled by now.
+    fn vulkan_end_left_fences(&self) {
+        let left = std::mem::take(&mut self.shared.vulkan.lock_or_recover().left);
+        let named = |name: &str| vulkan::ordinal(name).and_then(vulkan::call);
+        let (Some(status), Some(destroy)) = (named("vkGetFenceStatus"), named("vkDestroyFence")) else { return };
+        for (device, fence) in left {
+            if self.vulkan_pass(status, &[device, fence], &ProgramMemory(self)) == result(VK_NOT_READY) {
+                self.shared.vulkan.lock_or_recover().left.push((device, fence));
+            } else {
+                self.vulkan_pass(destroy, &[device, fence, 0], &ProgramMemory(self));
+            }
+        }
+    }
+
     /// `vkGetQueryPoolResults`: told to wait, it is asked again until all
-    /// are there.
+    /// are there. (With `PARTIAL` a driver has an answer at once.)
     fn vulkan_query_results(&self, call: &Call, mut args: [u64; NATIVE_ARGS], memory: &dyn Memory) -> u64 {
-        let wait = u64::from(ash::vk::QueryResultFlags::WAIT.as_raw());
-        let waits = args[QUERY_FLAGS] & wait != 0;
-        args[QUERY_FLAGS] &= !wait;
+        use ash::vk::QueryResultFlags as Flags;
+        let waits = args[QUERY_FLAGS] & u64::from(Flags::WAIT.as_raw()) != 0;
+        if waits { args[QUERY_FLAGS] &= !u64::from((Flags::WAIT | Flags::PARTIAL).as_raw()); }
         let mut pause = FIRST_WAIT;
         loop {
             let r = self.vulkan_pass(call, &args, memory);
-            if !waits || r != result(VK_NOT_READY) || self.interrupted() || self.shutting_down() { return r; }
+            if !waits || r != result(VK_NOT_READY) || self.stop_or_restart() { return r; }
             std::thread::sleep(pause);
             pause = (pause * 2).min(LONGEST_WAIT);
         }
     }
 
     /// A call that waits, a part of the time after another; its argument
-    /// `timeout` says how long.
-    fn vulkan_wait(&self, call: &Call, mut args: [u64; NATIVE_ARGS], timeout: usize, memory: &dyn Memory) -> u64 {
+    /// `timeout` says how long. `first` runs before each part. Given up for
+    /// a signal, the call is made again after it.
+    fn vulkan_wait(&self, call: &Call, mut args: [u64; NATIVE_ARGS], timeout: usize, memory: &dyn Memory, first: &dyn Fn()) -> u64 {
         let end = Instant::now().checked_add(Duration::from_nanos(args[timeout]));
         let mut part = FIRST_WAIT;
         loop {
             let left = end.map_or(LONGEST_WAIT, |e| e.saturating_duration_since(Instant::now()));
             args[timeout] = part.min(left).as_nanos() as u64;
             let began = Instant::now();
+            first();
             let r = self.vulkan_pass(call, &args, memory);
-            if r != result(VK_TIMEOUT) || left.is_zero() { return r; }
-            if self.interrupted() || self.shutting_down() { return r; }
+            if r != result(VK_TIMEOUT) || left.is_zero() || self.stop_or_restart() { return r; }
+            if let Some(link) = self.vulkan_link_of(call, args[0]) { link.give_way(); }
             // For a free image the graphics process does not wait.
             std::thread::sleep(part.min(left).saturating_sub(began.elapsed()));
             part = (part * 2).min(LONGEST_WAIT);

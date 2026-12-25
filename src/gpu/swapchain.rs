@@ -4,8 +4,11 @@
 //! ones of the driver's: no window system is asked for anything. Presenting
 //! one waits for the program's semaphores, copies the image into a buffer
 //! the host reads and from there into a picture shared with the program's
-//! process, which draws it into its window. The image is free again then,
-//! so taking the next one never waits for the GPU.
+//! process, which draws it into its window. The image is free again then.
+//!
+//! Nothing here waits for the GPU for long: what it works on may wait for
+//! what the program does next. The program's side asks whether a copy has
+//! ended ([`Swapchain::finish`]).
 //!
 //! With `vulkan` and `dispatch` the only part of the process with `unsafe`,
 //! for the reasons `vulkan` gives.
@@ -27,9 +30,28 @@ pub const USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
 /// How many images one has.
 pub const MIN_IMAGES: u32 = 2;
 pub const MAX_IMAGES: u32 = 8;
-/// How long the GPU may take for a frame presented: longer, and the device
-/// is taken for lost.
-const FRAME_TIMEOUT_NS: u64 = 10_000_000_000;
+/// The longest one look at the GPU's work takes.
+const LONGEST_LOOK_NS: u64 = 10_000_000;
+
+/// What became of the work [`Swapchain::finish`] asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finished {
+    /// There is none, or it was no picture's.
+    Nothing,
+    NotYet,
+    /// The shared picture is one that was presented.
+    Picture,
+}
+
+/// What the GPU does with the buffer and the fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnderWay {
+    Nothing,
+    /// Making the images black.
+    Clearing,
+    /// Copying this image.
+    Copying(usize),
+}
 
 struct Image {
     image: vk::Image,
@@ -51,7 +73,8 @@ pub struct Swapchain {
     picture: SharedPixmap,
     /// The image given last.
     last: usize,
-    /// A copy did not end in time.
+    under_way: UnderWay,
+    /// A copy failed.
     broken: bool,
     /// Another took its place: it gives no more images.
     retired: bool,
@@ -109,16 +132,14 @@ impl Swapchain {
         let picture = SharedPixmap::create(width, height).map_err(|_| vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
         let mut made = Swapchain {
             images: Vec::new(), extent: info.image_extent, buffer: vk::Buffer::null(), buffer_memory: vk::DeviceMemory::null(),
-            mapped: std::ptr::null(), copies: HashMap::new(), fence: vk::Fence::null(), picture, last: 0, broken: false, retired: false,
+            mapped: std::ptr::null(), copies: HashMap::new(), fence: vk::Fence::null(), picture, last: 0, under_way: UnderWay::Nothing, broken: false, retired: false,
         };
         // SAFETY: the caller's word.
         let filled = unsafe { made.fill(instance, physical, device, info, usage).and_then(|()| made.clear(device, queue)) };
         if let Err(e) = filled {
-            // SAFETY: only `clear` used it, which is over then.
-            unsafe {
-                let _ = device.device_wait_idle();
-                made.destroy(device);
-            }
+            // SAFETY: only `clear` gives the GPU anything of it, as the
+            // last that can fail.
+            unsafe { made.destroy(device); }
             return Err(e);
         }
         Ok(made)
@@ -167,7 +188,8 @@ impl Swapchain {
     }
 
     /// Make every image black: what its memory held before is nobody's to
-    /// see. (By copies, which every queue can do.)
+    /// see. (By copies, which every queue can do.) The program hears that
+    /// it has an image by the same queue, so after this.
     ///
     /// # Safety
     ///
@@ -195,8 +217,9 @@ impl Swapchain {
             }
             device.end_command_buffer(commands)?;
             device.queue_submit(queue, &[vk::SubmitInfo::default().command_buffers(&[commands])], self.fence)?;
-            device.wait_for_fences(&[self.fence], true, FRAME_TIMEOUT_NS)
         }
+        self.under_way = UnderWay::Clearing;
+        Ok(())
     }
 
     /// The command buffer for queues of `family`.
@@ -252,23 +275,53 @@ impl Swapchain {
         Ok(Some(i as u32))
     }
 
-    /// Copy image `index` into the shared picture, once `waits` are
-    /// signalled; the image is free then.
+    /// Whether the GPU still works on a copy, or for `wait` nanoseconds
+    /// (not long). One that ended goes into the shared picture, and its
+    /// image is free.
+    ///
+    /// # Safety
+    ///
+    /// `device` is the swapchain's.
+    pub unsafe fn finish(&mut self, device: &ash::Device, wait: u64) -> Result<Finished, vk::Result> {
+        if self.broken { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        if self.under_way == UnderWay::Nothing { return Ok(Finished::Nothing); }
+        // SAFETY: the caller's word; the fence was submitted.
+        match unsafe { device.wait_for_fences(&[self.fence], true, wait.min(LONGEST_LOOK_NS)) } {
+            Ok(()) => {}
+            Err(vk::Result::TIMEOUT) => return Ok(Finished::NotYet),
+            Err(e) => {
+                self.broken = true;
+                return Err(e);
+            }
+        }
+        let UnderWay::Copying(index) = std::mem::replace(&mut self.under_way, UnderWay::Nothing) else { return Ok(Finished::Nothing) };
+        self.images[index].acquired = false;
+        let width = self.extent.width as usize;
+        for y in 0..self.extent.height as usize {
+            // SAFETY: the buffer's memory has `width * height` words, which
+            // the GPU has done with.
+            let row = unsafe { std::slice::from_raw_parts(self.mapped.add(y * width), width) };
+            self.picture.write_row(0, y as i64, row);
+        }
+        Ok(Finished::Picture)
+    }
+
+    /// Have image `index` copied, once `waits` are signalled: [`Self::finish`]
+    /// says when that is done. False, with nothing done, while the GPU works
+    /// on the one before.
     ///
     /// # Safety
     ///
     /// The handles are valid and `device`'s, `queue` of family `family`,
     /// and what signals `waits` was submitted.
     pub unsafe fn present(&mut self, device: &ash::Device, queue: vk::Queue, family: u32, waits: &[vk::Semaphore], index: u32)
-                          -> Result<(), vk::Result> {
-        if self.broken { return Err(vk::Result::ERROR_DEVICE_LOST); }
+                          -> Result<bool, vk::Result> {
         let index = index as usize;
         let image = self.images.get(index).filter(|i| i.acquired).ok_or(vk::Result::ERROR_VALIDATION_FAILED_EXT)?.image;
-        let vk::Extent2D { width, height } = self.extent;
         // SAFETY: the caller's word; the image, the buffer and the command
-        // buffer are this swapchain's, and no copy is under way: each ends
-        // below before the next.
+        // buffer are this swapchain's, and no copy is under way.
         unsafe {
+            if self.finish(device, 0)? == Finished::NotYet { return Ok(false); }
             let copy = self.commands(device, family)?;
             record(device, copy, image, self.buffer, self.extent)?;
             let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
@@ -276,20 +329,16 @@ impl Swapchain {
             let submit = vk::SubmitInfo::default().wait_semaphores(waits).wait_dst_stage_mask(&stages).command_buffers(&copies);
             device.reset_fences(&[self.fence])?;
             device.queue_submit(queue, &[submit], self.fence)?;
-            if let Err(e) = device.wait_for_fences(&[self.fence], true, FRAME_TIMEOUT_NS) {
-                self.broken = true;
-                return Err(if e == vk::Result::TIMEOUT { vk::Result::ERROR_DEVICE_LOST } else { e });
-            }
-            self.images[index].acquired = false;
-            for y in 0..height as usize {
-                let row = std::slice::from_raw_parts(self.mapped.add(y * width as usize), width as usize);
-                self.picture.write_row(0, y as i64, row);
-            }
         }
-        Ok(())
+        self.under_way = UnderWay::Copying(index);
+        Ok(true)
     }
 
-    /// End it, once the device is idle.
+    /// Whether the GPU still has work of the swapchain's own, as far as is
+    /// known.
+    pub fn is_busy(&self) -> bool { self.under_way != UnderWay::Nothing }
+
+    /// End it.
     ///
     /// # Safety
     ///

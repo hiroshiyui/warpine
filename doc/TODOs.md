@@ -164,6 +164,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, and of stage 2 memory, buffers, images and synchronisation, addenda 2026-12-25):
   - [ ] **Vulkan's drawing** (the rest of stage 2): shaders, pipelines, descriptors, render passes, compute. The tables first need arrays whose type another member names (`VkWriteDescriptorSet`), computed lengths (`codeSize / 4`, `pSampleMask`), floating point arguments (in XMM registers), and members that count only sometimes (`VkCommandBufferBeginInfo.pInheritanceInfo` of a primary buffer).
+  - [ ] `vkAcquireNextImageKHR` signals through the device's first queue, which work that waits for the program can hold up: a queue of Warpine's own, where the family has one more.
   - [ ] Device groups (`vkEnumeratePhysicalDeviceGroups` gives an array of handles) and sparse binding (`vkQueueBindSparse`).
   - [ ] **A program that a package or a confined program starts** gets no link to the graphics process, though the grant is its starter's; and without namespaces a link lost is not replaced.
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).

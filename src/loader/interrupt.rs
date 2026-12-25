@@ -86,6 +86,9 @@ pub(crate) fn end_call() -> bool {
     CALL.with(|c| c.replace(CallState::default()).restart)
 }
 
+/// Whether the call gave up to be made again, before it is over.
+pub(crate) fn is_made_again() -> bool { CALL.with(Cell::get).restart }
+
 /// The call had done part of its work when a wait inside it gave up to be
 /// made again: it answers with that part instead, and is not made again.
 pub(crate) fn keep_result() {

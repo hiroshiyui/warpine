@@ -26,6 +26,7 @@ static VkSurfaceKHR surface;
 static VkCommandPool pool;
 static VkCommandBuffer commands;
 static VkSemaphore taken, drawn;
+static VkBool32 timelines;
 static VkFence done;
 static VkSwapchainKHR swapchain;
 static VkExtent2D extent;
@@ -45,7 +46,11 @@ static int start(void)
     static const char *surface_names[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_WRP_PM_SURFACE_EXTENSION_NAME };
     static const char *swapchain_names[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     static const float priority = 1.0f;
-    VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, NULL, 0, NULL, 2, surface_names };
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "we_vulkan_window", 1, NULL, 0, VK_API_VERSION_1_2 };
+    VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 2, surface_names };
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, NULL, VK_FALSE };
+    VkPhysicalDeviceFeatures2 features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline, { 0 } };
+    VkPhysicalDeviceProperties p;
     VkPMSurfaceCreateInfoWRP window = { VK_STRUCTURE_TYPE_PM_SURFACE_CREATE_INFO_WRP, NULL, 0, 0x7FFFFFFF };
     VkDeviceQueueCreateInfo queues = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &priority };
     VkDeviceCreateInfo of = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &queues, 0, NULL, 1, swapchain_names, NULL };
@@ -81,6 +86,12 @@ static int start(void)
         if (vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface, &can) == VK_SUCCESS && can) break;
     }
     check("a queue family that draws and presents", family < n);
+    vkGetPhysicalDeviceProperties(physical, &p);
+    if (p.apiVersion >= VK_API_VERSION_1_2) {
+        vkGetPhysicalDeviceFeatures2(physical, &features);
+        timelines = timeline.timelineSemaphore;
+        of.pNext = &timeline;
+    }
     queues.queueFamilyIndex = pool_info.queueFamilyIndex = family;
     check("vkCreateDevice with VK_KHR_swapchain", vkCreateDevice(physical, &of, NULL, &device) == VK_SUCCESS);
     vkGetDeviceQueue(device, family, 0, &queue);
@@ -134,6 +145,8 @@ static int make_swapchain(void)
 }
 
 /* Clear the next image and present it: what vkQueuePresentKHR says. */
+static VkSemaphore later; /* if there is one: holds up the queue until the next frame is presented */
+
 static VkResult draw(float r, float g, float b)
 {
     VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
@@ -144,6 +157,10 @@ static VkResult draw(float r, float g, float b)
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &taken, &stage, 1, &commands, 1, &drawn };
     VkClearColorValue colour = { { r, g, b, 1.0f } };
+    uint64_t value = 1;
+    VkTimelineSemaphoreSubmitInfo values = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 1, &value, 0, NULL };
+    VkSubmitInfo held_up = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &values, 1, &later, &stage, 0, NULL, 0, NULL };
+    VkSemaphoreSignalInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, NULL, later, 1 };
     VkResult one = VK_ERROR_UNKNOWN, r2;
     uint32_t i = 0;
     VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &drawn, 1, &swapchain, &i, &one };
@@ -159,10 +176,18 @@ static VkResult draw(float r, float g, float b)
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier(commands, stage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+    if (later) submit.signalSemaphoreCount = 0;
     r2 = vkEndCommandBuffer(commands);
     if (r2 == VK_SUCCESS) r2 = vkQueueSubmit(queue, 1, &submit, done);
     if (r2 != VK_SUCCESS) return r2;
+    if (later) {
+        /* Drawn already: the picture itself waits for nothing. */
+        vkWaitForFences(device, 1, &done, VK_TRUE, UINT64_MAX);
+        present.waitSemaphoreCount = 0;
+        check("work that waits for the program", vkQueueSubmit(queue, 1, &held_up, VK_NULL_HANDLE) == VK_SUCCESS);
+    }
     r2 = vkQueuePresentKHR(queue, &present);
+    if (later) vkSignalSemaphore(device, &signal);
     vkWaitForFences(device, 1, &done, VK_TRUE, UINT64_MAX);
     vkResetFences(device, 1, &done);
     return r2 == one ? r2 : VK_ERROR_UNKNOWN;
@@ -183,6 +208,21 @@ static void check_no_image_left(void)
     check("then there is none ready", vkAcquireNextImageKHR(device, swapchain, 0, VK_NULL_HANDLE, fences[0], &i) == VK_NOT_READY);
     check("nor within a time", vkAcquireNextImageKHR(device, swapchain, 20000000, VK_NULL_HANDLE, fences[0], &i) == VK_TIMEOUT);
     for (k = 0; k < 3; k++) vkDestroyFence(device, fences[k], NULL);
+}
+
+/* A frame presented while the queue is held up by work that waits for the
+ * same thread's next call. */
+static void check_a_late_frame(void)
+{
+    VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
+    VkSemaphoreCreateInfo info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0 };
+
+    if (!timelines) return;
+    check("a timeline semaphore", vkCreateSemaphore(device, &info, NULL, &later) == VK_SUCCESS);
+    check("a frame presented behind that", draw(1.0f, 0.0f, 1.0f) == VK_SUCCESS);
+    vkDeviceWaitIdle(device);
+    vkDestroySemaphore(device, later, NULL);
+    later = VK_NULL_HANDLE;
 }
 
 static void run(void)
@@ -210,6 +250,7 @@ static void run(void)
     WinSetWindowPos(frame, NULLHANDLE, 0, 0, swp.cx - 100, swp.cy - 60, SWP_SIZE);
     check("a window of another size is told", draw(0.0f, 0.0f, 1.0f) == VK_SUBOPTIMAL_KHR);
     if (!make_swapchain()) return;
+    check_a_late_frame();
     check("a frame of the new size", draw(1.0f, 0.5f, 0.0f) == VK_SUCCESS);
     check_no_image_left();
 }

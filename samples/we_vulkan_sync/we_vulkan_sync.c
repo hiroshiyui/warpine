@@ -6,6 +6,7 @@
  * ok or FAIL; without a driver the program says so and ends well. */
 
 #define INCL_DOS
+#define INCL_DOSEXCEPTIONS
 #include <os2.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,7 +83,7 @@ static void check_queries(void)
     p[0] = p[1] = 0x5555555555555555ull;
     submit();
     memset(r, 0x55, sizeof r);
-    answer = vkGetQueryPoolResults(device, seen, 1, 1, sizeof r, r, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    answer = vkGetQueryPoolResults(device, seen, 1, 1, sizeof r, r, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_PARTIAL_BIT);
     check("vkGetQueryPoolResults waits: nothing was drawn", answer == VK_SUCCESS && r[0] == 0 && r[1] != 0 && r[2] == 0x5555555555555555ull);
     check("a result copied by the device", finish() && p[0] == 0x5555555555555555ull && p[1] == 0);
     if (timestamp_bits) {
@@ -100,7 +101,7 @@ static void check_queries(void)
 
 static VkSemaphore timeline;
 static volatile VkResult waited[2];
-static volatile int running;
+static volatile int running[2];
 
 static VkResult wait_for(uint64_t value, uint64_t timeout)
 {
@@ -117,7 +118,7 @@ static VkResult signal_with(uint64_t value)
 /* 0: waits for the queue, 1: for the semaphore. */
 static VOID APIENTRY waiter(ULONG_PTR which)
 {
-    running |= 1 << which;
+    running[which] = 1;
     waited[which] = which ? wait_for(7, UINT64_MAX) : vkQueueWaitIdle(queue);
 }
 
@@ -141,7 +142,7 @@ static void check_timeline(void)
     waited[0] = waited[1] = VK_NOT_READY;
     for (i = 0; i < 2; i++)
         if (DosCreateThread(&threads[i], waiter, i, 0, 65536)) { check("a thread", 0); return; }
-    while (running != 3) DosSleep(1);
+    while (!running[0] || !running[1]) DosSleep(1);
     DosSleep(200);
     check("two threads wait", waited[0] == VK_NOT_READY && waited[1] == VK_NOT_READY);
     check("vkSignalSemaphore meanwhile", signal_with(6) == VK_SUCCESS);
@@ -149,6 +150,116 @@ static void check_timeline(void)
     check("lets the queue go on, and them", waited[0] == VK_SUCCESS && waited[1] == VK_SUCCESS);
     check("to the value the queue signals", vkGetSemaphoreCounterValue(device, timeline, &value) == VK_SUCCESS && value == 7);
     check("vkDeviceWaitIdle", vkDeviceWaitIdle(device) == VK_SUCCESS);
+    vkDestroySemaphore(device, timeline, NULL);
+}
+
+/* What a device wrote is there after each kind of wait, and what the program
+ * wrote with vkSignalSemaphore. */
+static void check_news(void)
+{
+    static const char *names[] = { "vkGetFenceStatus", "vkGetEventStatus", "vkWaitSemaphores", "vkGetSemaphoreCounterValue", "vkDeviceWaitIdle", "vkQueueWaitIdle" };
+    VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
+    VkSemaphoreCreateInfo info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0 };
+    VkEventCreateInfo event_info = { VK_STRUCTURE_TYPE_EVENT_CREATE_INFO, NULL, 0 };
+    VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkMemoryBarrier again = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT };
+    VkBufferCopy whole = { 0, 0, 4096 };
+    VkEvent event;
+    struct buffer a, b;
+    uint8_t *pa, *pb;
+    uint64_t value;
+    int i;
+
+    check("a semaphore, an event, two buffers", vkCreateSemaphore(device, &info, NULL, &timeline) == VK_SUCCESS
+          && vkCreateEvent(device, &event_info, NULL, &event) == VK_SUCCESS && make_buffer(&a, 4096, FROM, SEEN) && make_buffer(&b, 4096, TO, SEEN));
+    pa = map(&a);
+    pb = map(&b);
+    if (!pa || !pb) return;
+    for (i = 0; i < 6; i++) {
+        /* Waits for the odd value, which the program signals. */
+        uint64_t odd = 2 * i + 1, even = 2 * i + 2;
+        VkTimelineSemaphoreSubmitInfo values = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 1, &odd, 1, &even };
+        VkSubmitInfo work = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &values, 1, &timeline, &all, 1, &commands, 1, &timeline };
+        char line[100];
+
+        vkResetEvent(device, event);
+        vkResetFences(device, 1, &fence);
+        begin();
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &again, 0, NULL, 0, NULL);
+        vkCmdCopyBuffer(commands, a.buffer, b.buffer, 1, &whole);
+        for_the_host();
+        vkCmdSetEvent(commands, event, all);
+        vkEndCommandBuffer(commands);
+        vkQueueSubmit(queue, 1, &work, fence);
+        memset(pa, 0x21 + i, 4096);
+        signal_with(odd);
+        value = 0;
+        switch (i) {
+        case 0: while (vkGetFenceStatus(device, fence) == VK_NOT_READY) DosSleep(1); break;
+        case 1: while (vkGetEventStatus(device, event) == VK_EVENT_RESET) DosSleep(1); break;
+        case 2: wait_for(even, 10 * SECOND); break;
+        case 3: while (vkGetSemaphoreCounterValue(device, timeline, &value) == VK_SUCCESS && value < even) DosSleep(1); break;
+        case 4: vkDeviceWaitIdle(device); break;
+        default: vkQueueWaitIdle(queue);
+        }
+        sprintf(line, "%s brings the news", names[i]);
+        check(line, pb[0] == 0x21 + i && pb[4095] == 0x21 + i);
+        finish();
+    }
+    vkDestroyEvent(device, event, NULL);
+    vkDestroySemaphore(device, timeline, NULL);
+    end_buffer(&a);
+    end_buffer(&b);
+}
+
+static volatile int signals_seen;
+
+static ULONG APIENTRY on_signal(PEXCEPTIONREPORTRECORD report, PEXCEPTIONREGISTRATIONRECORD r, PCONTEXTRECORD c, PVOID d)
+{
+    (void)r; (void)c; (void)d;
+    if (report->ExceptionNum != XCPT_SIGNAL) return XCPT_CONTINUE_SEARCH;
+    signals_seen++;
+    return XCPT_CONTINUE_EXECUTION;
+}
+
+/* Sends thread 1 a signal while it waits, and ends its wait later. */
+static VOID APIENTRY interrupter(ULONG_PTR pid)
+{
+    DosSleep(100);
+    DosSendSignalException((PID)pid, XCPT_SIGNAL_INTR);
+    DosSleep(200);
+    signal_with(1);
+}
+
+/* A signal whose handler goes on does not end a wait. */
+static void check_signal(void)
+{
+    VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
+    VkSemaphoreCreateInfo info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0 };
+    uint64_t one = 1, value = 0;
+    VkTimelineSemaphoreSubmitInfo values = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 1, &one, 0, NULL };
+    VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo work = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &values, 1, &timeline, &all, 0, NULL, 0, NULL };
+    EXCEPTIONREGISTRATIONRECORD handler = { 0, on_signal };
+    ULONG times;
+    PTIB tib;
+    PPIB pib;
+    TID thread;
+    VkResult r;
+
+    vkCreateSemaphore(device, &info, NULL, &timeline);
+    vkQueueSubmit(queue, 1, &work, VK_NULL_HANDLE);
+    DosGetInfoBlocks(&tib, &pib);
+    DosSetSignalExceptionFocus(TRUE, &times);
+    DosSetExceptionHandler(&handler);
+    DosCreateThread(&thread, interrupter, pib->pib_ulpid, 0, 65536);
+    r = vkQueueWaitIdle(queue);
+    vkGetSemaphoreCounterValue(device, timeline, &value);
+    check("a signal does not end vkQueueWaitIdle", r == VK_SUCCESS && value == 1 && signals_seen == 1);
+    DosWaitThread(&thread, DCWW_WAIT);
+    DosUnsetExceptionHandler(&handler);
+    DosSetSignalExceptionFocus(FALSE, &times);
+    vkDeviceWaitIdle(device);
     vkDestroySemaphore(device, timeline, NULL);
 }
 
@@ -298,6 +409,8 @@ int main(void)
         check_events();
         check_queries();
         check_timeline();
+        check_news();
+        check_signal();
         check_1_3();
         check_private_data();
         end_device();

@@ -89,8 +89,10 @@ pub struct Struct {
 #[derive(Debug, Clone, Copy)]
 pub enum Many {
     One,
-    /// As this argument before it says.
+    /// As this argument before it says, a `uint32_t`.
     Argument(usize),
+    /// As this argument before it says, of 64 bits.
+    Wide(usize),
     /// As the number that argument, a [`Param::Count`], points at.
     Counted(usize),
     /// As the `uint32_t` at this offset of the structure that argument
@@ -235,6 +237,7 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
         let many = |many: &Many| match *many {
             Many::One => Some(1),
             Many::Argument(i) => Some(args[i] as u32 as usize),
+            Many::Wide(i) => usize::try_from(args[i]).ok(),
             Many::Counted(i) => u32_at(&memory.read(args[i], 4)?, 0).map(|n| n as usize),
             Many::Member(i, at) => u32_at(&memory.read(args[i].checked_add(at as u64)?, 4)?, 0).map(|n| n as usize),
         };
@@ -404,6 +407,7 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
         let many = |r: &Rebuilt, many: &Many| match *many {
             Many::One => Some(1),
             Many::Argument(i) => Some(*r.args.get(i)? as u32 as usize),
+            Many::Wide(i) => usize::try_from(*r.args.get(i)?).ok(),
             Many::Counted(i) | Many::Member(i, _) => {
                 let at = if let Many::Member(_, at) = *many { at } else { 0 };
                 let block = (*r.inputs.get(i)?)?;
@@ -654,6 +658,7 @@ pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u
                 let n = match many {
                     Many::Counted(c) => came[*c].unwrap_or(0) as usize,
                     Many::Argument(a) => r.args[*a] as u32 as usize,
+                    Many::Wide(a) => r.args[*a] as usize,
                     _ => usize::MAX,
                 };
                 let n = if let Many::One = many { 1 } else { n.min(whole.len() / elem.size()) };
@@ -807,6 +812,7 @@ mod tests {
         scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
         assert_eq!(m.read(Buffer::BASE, 24).unwrap(), [&[5; 8][..], &[9; 4], &[5; 12]].concat());
         assert!(gather(c, &[1, 2, 0, 2, MAX_OUT as u64 + 1, Buffer::BASE, 8, 0], &m).is_none(), "more than comes back");
+        assert!(gather(c, &[1, 2, 0, 2, 1 << 32 | 8, Buffer::BASE, 8, 0], &m).is_none(), "of which 8 bytes are not all");
     }
 
     /// A structure to fill in comes back with its extensions, each where the
