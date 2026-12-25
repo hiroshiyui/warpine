@@ -225,6 +225,9 @@ pub enum DrawOp {
     /// regional face (the codepage of the window's queue). Anti-aliased,
     /// overpaint.
     Text { x: i32, y: i32, text: String, color: u32, cjk: CjkRegion },
+    /// A picture of `w × h` pels, its top row first, whose lower left corner
+    /// is at `(x, y)`, over what is there: graphics programs' pictures.
+    Pels { x: i32, y: i32, w: u32, h: u32, pels: Vec<u32> },
     /// Text in `font` with its baseline at `y` (the GPI convention).
     TextFont { x: i32, y: i32, text: String, color: u32, font: FontSpec, mix: Mix },
     /// Characters in `font` placed one by one (GPI text with increments,
@@ -444,7 +447,7 @@ impl DrawOp {
                 mv(&mut pattern.origin);
                 if let Some(s) = hi_src { mv_xy(&mut s.x, &mut s.y); }
             }
-            DrawOp::BlitAlpha { x, y, .. } => mv_xy(x, y),
+            DrawOp::BlitAlpha { x, y, .. } | DrawOp::Pels { x, y, .. } => mv_xy(x, y),
             DrawOp::Clear => {}
             DrawOp::Smooth { shape, .. } => {
                 let (fx, fy) = (dx as f32, dy as f32);
@@ -1126,7 +1129,7 @@ impl Surface {
                 Some(_) => Rect::at(x, self.row(y), 1, 1),
                 None => Rect::EMPTY,
             },
-            DrawOp::Blit { x, y, w, h, .. } | DrawOp::BlitAlpha { x, y, w, h, .. } => {
+            DrawOp::Blit { x, y, w, h, .. } | DrawOp::BlitAlpha { x, y, w, h, .. } | DrawOp::Pels { x, y, w, h, .. } => {
                 // i64: the guest supplies all four; clamp to just outside.
                 let lim = |v: i64| v.clamp(-1, MAX_SURFACE_DIM as i64 + 1) as i32;
                 let (x, y, w, h) = (x as i64, y as i64, w as i64, h as i64);
@@ -1490,6 +1493,20 @@ impl Surface {
                             self.buffer[i] = rop3(rop, pattern.color_at(px, py), s, self.buffer[i]);
                         }
                     }
+                }
+            }
+            DrawOp::Pels { x, y, w, h, ref pels } => {
+                if pels.len() != w as usize * h as usize { return; }
+                let (x, w) = (i64::from(x), i64::from(w));
+                let cols = (-x).max(0)..w.min(i64::from(self.width) - x);
+                // The row its first one is, from the top.
+                let top = i64::from(self.height) - i64::from(y) - i64::from(h);
+                let rows = (-top).max(0)..i64::from(h).min(i64::from(self.height) - top);
+                if cols.is_empty() { return; }
+                for r in rows {
+                    let from = &pels[(r * w + cols.start) as usize..(r * w + cols.end) as usize];
+                    let at = (top + r) as usize * self.width as usize + (x + cols.start) as usize;
+                    for (to, pel) in self.buffer[at..at + from.len()].iter_mut().zip(from) { *to = pel & RGB_MASK; }
                 }
             }
             DrawOp::BlitAlpha { x, y, w, h, ref argb, .. } => {
@@ -2543,6 +2560,21 @@ mod tests {
         assert_eq!(s.pel(0, 0), Some(WHITE));
         // Guest extremes do not overflow.
         s.draw(DrawOp::Blit { hi_src: None, x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 1, src: None, rop: 0xF0, pattern: Pattern::solid(0) });
+    }
+
+    #[test]
+    fn a_picture_is_drawn_inside_the_surface_only() {
+        let mut s = Surface::new(4, 3);
+        let draw = |s: &mut Surface, x, y, w, h, n: u32| s.draw(DrawOp::Pels { x, y, w, h, pels: (1..=n).map(|i| 0xFF00_0000 | i).collect() });
+        draw(&mut s, 1, 0, 2, 2, 4);
+        assert_eq!([s.row_pels(1), s.row_pels(0)], [Some(vec![WHITE, 1, 2, WHITE]), Some(vec![WHITE, 3, 4, WHITE])]);
+        draw(&mut s, -1, 1, 6, 4, 24);
+        assert_eq!([s.row_pels(2), s.row_pels(1), s.row_pels(0)], [Some(vec![14, 15, 16, 17]), Some(vec![20, 21, 22, 23]), Some(vec![WHITE, 3, 4, WHITE])]);
+        let before = s.buffer.clone();
+        for (x, y, w, h, n) in [(4, 0, 2, 2, 4), (-2, 0, 2, 2, 4), (0, 3, 2, 2, 4), (0, -2, 2, 2, 4), (0, 0, 2, 2, 3), (i32::MIN, i32::MAX, 1, 1, 1), (i32::MAX, i32::MIN, 1, 1, 1)] {
+            draw(&mut s, x, y, w, h, n);
+            assert!(s.buffer == before, "{x},{y}");
+        }
     }
 
     #[test]

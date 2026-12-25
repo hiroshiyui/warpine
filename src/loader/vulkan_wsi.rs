@@ -31,7 +31,7 @@ use crate::gpu::layout::{Buffer, Call, Memory};
 use crate::gpu::swapchain::{FORMATS, MAX_IMAGES, MIN_IMAGES, USAGE};
 use crate::gpu::vulkan;
 use crate::gui::pacing;
-use crate::gui::surface::{DrawOp, Pattern};
+use crate::gui::surface::DrawOp;
 
 /// `VK_STRUCTURE_TYPE_PM_SURFACE_CREATE_INFO_WRP` (`wrpvk.h`): Warpine's
 /// own, as extension 1000 of Khronos' numbering would have it.
@@ -268,15 +268,9 @@ impl Loader {
     pub(super) fn draw_picture(&self, target: DrawTarget, picture: &SharedPixmap, height: u32) {
         let (w, h) = (picture.width(), picture.height());
         let Ok(y) = i32::try_from(i64::from(height) - i64::from(h)) else { return };
-        let mut src = Vec::with_capacity(w as usize * h as usize);
-        let mut row = vec![0u32; w as usize];
-        for top in (0..h).rev() {
-            if !picture.read_row(0, i64::from(top), &mut row) { return; }
-            src.extend(row.iter().map(|p| Some(p & 0x00FF_FFFF)));
-        }
-        self.draw_to(target, DrawOp::Blit {
-            x: 0, y, w, h, src: Some(src), rop: super::constants::ROP_SRCCOPY as u8, pattern: Pattern::solid(0), hi_src: None,
-        });
+        let mut pels = vec![0u32; w as usize * h as usize];
+        if !pels.chunks_mut(w as usize).zip(0..).all(|(row, top)| picture.read_row(0, top, row)) { return; }
+        self.draw_to(target, DrawOp::Pels { x: 0, y, w, h, pels });
     }
 }
 
