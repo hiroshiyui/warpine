@@ -13,13 +13,44 @@
 //! finds what another left.
 
 use std::ops::Range;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 
 use ash::vk;
 
 use super::changes;
-use super::sharing::Pages;
+use crate::desktop::pixmap::sealed_memory;
+
+/// Whole pages of a sealed memfd, mapped here.
+pub struct Pages {
+    at: NonNull<u8>,
+    bytes: usize,
+    fd: OwnedFd,
+}
+
+impl Pages {
+    pub fn new(bytes: usize) -> Option<Pages> {
+        let fd = sealed_memory(bytes).ok()?;
+        // SAFETY: a new shared mapping of a file that is `bytes` long and
+        // sealed so; the kernel picks its address.
+        let raw = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
+        if raw == libc::MAP_FAILED { return None; }
+        Some(Pages { at: NonNull::new(raw.cast())?, bytes, fd })
+    }
+
+    pub fn at(&self) -> NonNull<u8> { self.at }
+    pub fn bytes(&self) -> u64 { self.bytes as u64 }
+    /// The memory, for the program's process.
+    pub fn fd(&self) -> Option<OwnedFd> { self.fd.try_clone().ok() }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`; its owner freed the driver's
+        // memory first, and nobody else has its address.
+        unsafe { libc::munmap(self.at.as_ptr().cast(), self.bytes); }
+    }
+}
 
 /// An allocation of a program's.
 pub struct DeviceMemory {
@@ -63,13 +94,8 @@ impl DeviceMemory {
     /// The bytes shared, of memory that is.
     pub fn shared(&self) -> Option<u64> { self.pages.as_ref().map(Pages::bytes) }
 
-    /// The memory for the program to map, if it is shared. What it writes
-    /// is not heard of from now on.
-    pub fn share(&mut self) -> Option<OwnedFd> {
-        let fd = self.pages.as_ref()?.fd()?;
-        self.is_written(0..self.size);
-        Some(fd)
-    }
+    /// The memory for the program to map, if it is shared.
+    pub fn share(&self) -> Option<OwnedFd> { self.pages.as_ref()?.fd() }
 
     pub fn can_be_mapped(&self) -> bool { self.host.is_some() }
 
@@ -104,13 +130,16 @@ impl DeviceMemory {
     /// What a device may have written in `range`. First where the next call
     /// goes on, the range's end when this is all (8 bytes); then, in no
     /// more than `room` bytes, each part's offset (8), length (4) and bytes
-    /// ([`parts`]).
-    pub fn read(&self, range: Range<u64>, room: usize) -> Option<Vec<u8>> {
+    /// ([`parts`]). `is_all`: whatever is in `range`, where the program had
+    /// the memory itself and nobody heard of what it wrote.
+    pub fn read(&self, range: Range<u64>, is_all: bool, room: usize) -> Option<Vec<u8>> {
         let at = self.host?;
         let mut out = vec![0; NEXT];
         let room = room.saturating_add(NEXT);
         let mut next = range.end;
-        for r in &self.written {
+        let whole = 0..self.size;
+        let all = std::slice::from_ref(&whole);
+        for r in if is_all { all } else { &self.written } {
             let (start, end) = (r.start.max(range.start), r.end.min(range.end));
             if start >= end { continue; }
             let left = room.saturating_sub(out.len() + PART);
@@ -190,10 +219,10 @@ mod tests {
     fn what_a_device_wrote_is_read_a_part_at_a_time() {
         let mut bytes: Vec<u8> = (0..100).collect();
         let mut m = of(&mut bytes);
-        assert_eq!(m.read(0..100, 50), Some(100u64.to_le_bytes().to_vec()), "nothing");
+        assert_eq!(m.read(0..100, false, 50), Some(100u64.to_le_bytes().to_vec()), "nothing");
         m.is_written(10..20);
         m.is_written(50..53);
-        let read = |range, room| m.read(range, room).map(|data| {
+        let read = |range, room| m.read(range, false, room).map(|data| {
             assert!(data.len() <= NEXT + room && parts(&data[..data.len() - 1]).is_none());
             let (next, parts) = parts(&data).unwrap();
             (next, parts.into_iter().map(|(at, b)| (at, b.len(), b[0])).collect::<Vec<_>>())
@@ -203,5 +232,8 @@ mod tests {
         assert_eq!(read(18..100, 20), (50, vec![(18, 2, 18)]));
         assert_eq!(read(50..100, 20), (100, vec![(50, 3, 50)]));
         assert_eq!(read(0..12, 50), (12, vec![(10, 2, 10)]));
+        // All there is, a part at a time too.
+        let all = m.read(30..100, true, 40).unwrap();
+        assert_eq!(parts(&all).map(|(next, p)| (next, p[0].0, p[0].1.len())), Some((58, 30, 28)));
     }
 }

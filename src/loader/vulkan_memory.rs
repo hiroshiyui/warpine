@@ -81,6 +81,8 @@ pub(super) struct Mapped {
     coherent: bool,
     /// It comes along when it is asked for.
     is_shared: bool,
+    /// The program had it itself: what it wrote then, `known` has not.
+    was_itself: bool,
     shadow: Option<Shadow>,
     /// What both sides had last, by page; one that is not here is zeros.
     known: BTreeMap<u64, Box<[u8; PAGE]>>,
@@ -148,14 +150,13 @@ impl Loader {
             }
             "vkFlushMappedMemoryRanges" => {
                 let Some(ranges) = mapped_ranges(args[1] as u32, args[2], memory) else { return Some(no_memory()) };
-                let is_done = self.vulkan_are_coherent(&ranges);
                 for (handle, offset, size) in ranges { self.vulkan_push(handle, offset, size); }
-                if is_done { 0 } else { pass() }
+                pass()
             }
             "vkInvalidateMappedMemoryRanges" => {
                 let Some(ranges) = mapped_ranges(args[1] as u32, args[2], memory) else { return Some(no_memory()) };
-                let r = if self.vulkan_are_coherent(&ranges) { 0 } else { pass() };
-                if r as i64 >= 0 { for (handle, offset, size) in ranges { self.vulkan_fetch(handle, offset, size); } }
+                let r = pass();
+                if r as i64 >= 0 { for (handle, offset, size) in ranges { self.vulkan_fetch(handle, offset, size, false); } }
                 r
             }
             "vkQueueSubmit" | "vkQueueSubmit2" | "vkSetEvent" | "vkSignalSemaphore" => {
@@ -175,19 +176,13 @@ impl Loader {
     /// no invalidation, and into windows.
     pub(super) fn vulkan_after_a_wait(&self) {
         self.vulkan_show_late();
-        for handle in self.vulkan_coherent() { self.vulkan_fetch(handle, 0, vk::WHOLE_SIZE); }
+        for handle in self.vulkan_coherent() { self.vulkan_fetch(handle, 0, vk::WHOLE_SIZE, false); }
     }
 
     /// The memory that is mapped and coherent.
     fn vulkan_coherent(&self) -> Vec<u64> {
         let all: Vec<_> = self.shared.vulkan.lock_or_recover().memories.iter().map(|(h, m)| (*h, m.clone())).collect();
         all.into_iter().filter(|(_, m)| { let m = m.lock_or_recover(); m.coherent && m.shadow.is_some() && !m.is_itself() }).map(|(h, _)| h).collect()
-    }
-
-    /// Whether all of these are mapped and coherent: the driver has nothing
-    /// to do for them, and does not know shared memory to be mapped.
-    fn vulkan_are_coherent(&self, ranges: &[(u64, u64, u64)]) -> bool {
-        ranges.iter().all(|r| self.vulkan_memory(r.0).is_some_and(|m| { let m = m.lock_or_recover(); m.coherent && m.shadow.is_some() }))
     }
 
     fn vulkan_memory(&self, handle: u64) -> Option<Arc<Mutex<Mapped>>> { self.shared.vulkan.lock_or_recover().memories.get(&handle).cloned() }
@@ -205,10 +200,11 @@ impl Loader {
                 let r = self.vulkan_made(&vulkan::MAP_MEMORY, &[handle, Buffer::BASE], &answer, |_, _, fd| { file = fd; true });
                 if (r as i64) < 0 { return Err(vk::Result::from_raw(r as i32)); }
                 let said = answer.read(Buffer::BASE, 16).unwrap_or_default();
-                let m = Mapped { device, size: u64_at(&said, 0), coherent: u64_at(&said, 8) != 0, is_shared: file.is_some(), shadow: None, known: BTreeMap::new(), unwritten_at: None };
+                let m = Mapped { device, size: u64_at(&said, 0), coherent: u64_at(&said, 8) != 0, is_shared: file.is_some(), was_itself: false, shadow: None, known: BTreeMap::new(), unwritten_at: None };
                 self.shared.vulkan.lock_or_recover().memories.entry(handle).or_insert_with(|| Arc::new(Mutex::new(m))).clone()
             }
         };
+        let is_all;
         {
             let mut m = mapped.lock_or_recover();
             // (Mapping it twice is the program's error.)
@@ -218,20 +214,19 @@ impl Loader {
             let itself = itself.map(|b| Shadow { block: Block::Shared(b), at: WE_EXT_AREA + b.off, from, range: offset..end });
             let is_itself = itself.is_some();
             let shadow = itself.or_else(|| self.vulkan_shadow(from, offset..end)).ok_or(failed)?;
-            // (What the program had written to the memory itself, `known`
-            // does not have: it is brought below, as a device's.)
-            if m.is_shared { m.unwritten_at = None; }
             for (page, bytes) in m.known.range(from / PAGE_BYTES..end.div_ceil(PAGE_BYTES)).filter(|_| !is_itself) {
                 let _ = self.write_bytes_at(GuestPtr::wide(shadow.at + (page * PAGE_BYTES - from)), &bytes[..]);
             }
             let at = shadow.at + (offset - from);
             m.shadow = Some(shadow);
+            is_all = m.was_itself;
+            m.was_itself |= is_itself;
             if !program.write(to, &at.to_le_bytes()) {
                 if let Some(s) = m.shadow.take() { self.vulkan_free_shadow(&s); }
                 return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
             }
         }
-        self.vulkan_fetch(handle, 0, vk::WHOLE_SIZE);
+        self.vulkan_fetch(handle, 0, vk::WHOLE_SIZE, is_all);
         Ok(result(0))
     }
 
@@ -313,19 +308,19 @@ impl Loader {
     }
 
     /// Bring what a device wrote in `size` bytes at `offset` of a mapped
-    /// memory.
-    fn vulkan_fetch(&self, handle: u64, offset: u64, size: u64) {
+    /// memory; `is_all`: whatever is there.
+    fn vulkan_fetch(&self, handle: u64, offset: u64, size: u64, is_all: bool) {
         let Some(m) = self.vulkan_memory(handle) else { return };
         let mut m = m.lock_or_recover();
         let bindings = self.shared.vulkan.lock_or_recover().bindings;
-        if m.is_itself() || m.unwritten_at == Some(bindings) { return; }
+        if m.is_itself() || !is_all && m.unwritten_at == Some(bindings) { return; }
         let Some((at, base, range)) = m.shadow.as_ref().map(|s| (s.at, s.from, s.range.clone())) else { return };
         let end = if size == vk::WHOLE_SIZE { range.end } else { offset.saturating_add(size).min(range.end) };
         let (start, mut next) = (offset.max(range.start), offset.max(range.start));
         let mut nothing = true;
         let Some(link) = self.vulkan_link_of(&vulkan::READ_MEMORY, handle) else { return };
         while next < end {
-            let asked: Vec<u8> = [handle, next, end].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let asked: Vec<u8> = [handle, next, end, u64::from(is_all)].iter().flat_map(|v| v.to_le_bytes()).collect();
             let Some(reply) = link.call_for_reply(vulkan::READ_MEMORY.ordinal, &asked) else { return };
             let Some((goes_on, parts)) = parts(&reply.outputs) else { return };
             for (offset, bytes) in parts {
@@ -381,7 +376,7 @@ mod tests {
     use super::*;
 
     fn mapped(size: u64) -> Mapped {
-        Mapped { device: 1, size, coherent: true, is_shared: false, shadow: None, known: BTreeMap::new(), unwritten_at: None }
+        Mapped { device: 1, size, coherent: true, is_shared: false, was_itself: false, shadow: None, known: BTreeMap::new(), unwritten_at: None }
     }
 
     /// Each side hears of what the other changed, once, and of nothing it

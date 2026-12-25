@@ -57,6 +57,9 @@ pub struct Swapchain {
     paced: bool,
     /// When the next picture is due.
     due: Mutex<Instant>,
+    /// Held while its picture is read and shown: the driver writes the
+    /// next one into the same memory.
+    showing: Mutex<()>,
     /// Presented, and not in the window yet.
     is_late: AtomicBool,
 }
@@ -146,7 +149,7 @@ impl Loader {
         let paced = u32_at(&info, offset_of!(Info, present_mode)) != vk::PresentModeKHR::IMMEDIATE.as_raw() as u32;
         self.vulkan_made(call, args, memory, |state, handle, fd| {
             let Some(picture) = fd.and_then(|fd| SharedPixmap::open(fd, w, h).ok()) else { return false };
-            state.swapchains.insert(handle, Arc::new(Swapchain { hwnd, picture, paced, due: Mutex::new(Instant::now()), is_late: AtomicBool::new(false) }));
+            state.swapchains.insert(handle, Arc::new(Swapchain { hwnd, picture, paced, due: Mutex::new(Instant::now()), showing: Mutex::new(()), is_late: AtomicBool::new(false) }));
             true
         })
     }
@@ -171,7 +174,10 @@ impl Loader {
             let args = [queue, waits.0, waits.1, handle, u64::from(u32_at(&images, i * 4))];
             waits = (0, 0);
             let swapchain = self.shared.vulkan.lock_or_recover().swapchains.get(&handle).cloned();
-            let present = || self.vulkan_pass(&vulkan::PRESENT, &args, memory) as i64 as i32;
+            let present = || {
+                let _shown = swapchain.as_ref().map(|s| s.showing.lock_or_recover());
+                self.vulkan_pass(&vulkan::PRESENT, &args, memory) as i64 as i32
+            };
             let mut r = present();
             // The one before is still copied.
             while r == vk::Result::NOT_READY.as_raw() && let Some(s) = &swapchain {
@@ -232,6 +238,7 @@ impl Loader {
         let began = Instant::now();
         loop {
             let part = LOOK.min(patience.saturating_sub(began.elapsed()));
+            let shown = s.showing.lock_or_recover();
             let r = self.vulkan_pass(&vulkan::PRESENTED, &[handle, part.as_nanos() as u64], &Buffer::new(0));
             match vk::Result::from_raw(r as i32) {
                 vk::Result::SUCCESS => {
@@ -245,6 +252,7 @@ impl Loader {
                 vk::Result::TIMEOUT => {}
                 e => return Err(e),
             }
+            drop(shown);
             if began.elapsed() >= patience || self.interrupted() || self.shutting_down() { return Ok(None); }
             if let Some(link) = self.vulkan_link_of(&vulkan::PRESENTED, handle) { link.give_way(); }
         }

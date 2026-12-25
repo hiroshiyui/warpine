@@ -15,13 +15,12 @@
 //! as it likes best.
 
 use std::ffi::{c_void, CStr};
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 
 use ash::vk;
 
+use super::memory::Pages;
 use super::offered;
-use crate::desktop::pixmap::sealed_memory;
 
 /// Set: nothing is shared (tests, which look at the copies).
 pub const COPIES_ENV: &str = "WARPINE_GPU_COPIES";
@@ -42,37 +41,6 @@ const BUFFERS: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
     | vk::BufferUsageFlags::INDIRECT_BUFFER.as_raw());
 const COHERENT: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
     vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw() | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw());
-
-/// Whole pages of a sealed memfd, mapped here.
-pub struct Pages {
-    at: NonNull<u8>,
-    bytes: usize,
-    fd: OwnedFd,
-}
-
-impl Pages {
-    fn new(bytes: usize) -> Option<Pages> {
-        let fd = sealed_memory(bytes).ok()?;
-        // SAFETY: a new shared mapping of a file that is `bytes` long and
-        // sealed so; the kernel picks its address.
-        let raw = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
-        if raw == libc::MAP_FAILED { return None; }
-        Some(Pages { at: NonNull::new(raw.cast())?, bytes, fd })
-    }
-
-    pub fn at(&self) -> NonNull<u8> { self.at }
-    pub fn bytes(&self) -> u64 { self.bytes as u64 }
-    /// The memory, for the program's process.
-    pub fn fd(&self) -> Option<OwnedFd> { self.fd.try_clone().ok() }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: the mapping made in `new`; its owner freed the driver's
-        // memory first, and nobody else has its address.
-        unsafe { libc::munmap(self.at.as_ptr().cast(), self.bytes); }
-    }
-}
 
 /// How an image is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,11 +131,15 @@ impl Sharing {
         while let Some(more) = unsafe { next.as_ref() } {
             // (Memory for one buffer or image alone, say, is not imported.)
             if more.s_type != vk::StructureType::MEMORY_ALLOCATE_FLAGS_INFO { return None; }
+            // SAFETY: its type says what it is.
+            let flags = unsafe { (*next.cast::<vk::MemoryAllocateFlagsInfo>()).flags };
+            // (An address to be had again does not go with an import.)
+            if !(flags & !vk::MemoryAllocateFlags::DEVICE_ADDRESS).is_empty() { return None; }
             next = more.p_next;
         }
         let pages = Pages::new(usize::try_from(bytes).ok()?)?;
         // SAFETY: the caller's word, and the beginning of a mapping.
-        (unsafe { self.types_at(pages.at) } & 1u32.checked_shl(kind)? != 0).then_some(pages)
+        (unsafe { self.types_at(pages.at()) } & 1u32.checked_shl(kind)? != 0).then_some(pages)
     }
 
     /// How an image is to be made.
@@ -183,14 +155,20 @@ impl Sharing {
         let asked = vk::PhysicalDeviceImageFormatInfo2::default().format(info.format).ty(info.image_type).tiling(info.tiling)
             .usage(info.usage).flags(info.flags).push_next(&mut external);
         let mut can = vk::ExternalImageFormatProperties::default();
+        let mut most = vk::ImageFormatProperties2::default().push_next(&mut can);
         // SAFETY: the caller's word; the structures are whole.
-        let r = unsafe { instance.get_physical_device_image_format_properties2(physical, &asked, &mut vk::ImageFormatProperties2::default().push_next(&mut can)) };
-        if r.is_ok() && is_importable(&can.external_memory_properties) { How::Shared } else { How::Plain }
+        let r = unsafe { instance.get_physical_device_image_format_properties2(physical, &asked, &mut most) };
+        let most = most.image_format_properties;
+        let fits = info.extent.width <= most.max_extent.width && info.extent.height <= most.max_extent.height && info.extent.depth <= most.max_extent.depth
+            && info.mip_levels <= most.max_mip_levels && info.array_layers <= most.max_array_layers && most.sample_counts.contains(info.samples);
+        if r.is_ok() && fits && is_importable(&can.external_memory_properties) { How::Shared } else { How::Plain }
     }
 
     /// The memory types a program cannot map, which are never shared.
     fn unseen(&self) -> u32 {
-        self.types.iter().zip(0u32..).filter(|(t, _)| !t.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)).fold(0, |all, (_, i)| all | 1 << i)
+        // (Ordinary images are never offered these.)
+        let special = vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::LAZILY_ALLOCATED;
+        self.types.iter().zip(0u32..).filter(|(t, _)| !t.intersects(vk::MemoryPropertyFlags::HOST_VISIBLE | special)).fold(0, |all, (_, i)| all | 1 << i)
     }
 
     /// The memory types an image made [`How::Apart`] is offered, from the
@@ -246,7 +224,7 @@ pub unsafe fn importing<T>(info: *mut vk::MemoryAllocateInfo, pages: &Pages, cal
     // SAFETY: the caller's word; `import` lives until `info` is as it was.
     unsafe {
         let was = *info;
-        let import = vk::ImportMemoryHostPointerInfoEXT { p_next: was.p_next, ..vk::ImportMemoryHostPointerInfoEXT::default().handle_type(HOST).host_pointer(pages.at.as_ptr().cast()) };
+        let import = vk::ImportMemoryHostPointerInfoEXT { p_next: was.p_next, ..vk::ImportMemoryHostPointerInfoEXT::default().handle_type(HOST).host_pointer(pages.at().as_ptr().cast()) };
         (*info).p_next = (&raw const import).cast();
         (*info).allocation_size = pages.bytes();
         let result = call();
@@ -263,11 +241,23 @@ pub unsafe fn importing<T>(info: *mut vk::MemoryAllocateInfo, pages: &Pages, cal
 /// `info` is a valid `VkBufferCreateInfo` (`VkImageCreateInfo`), with all it
 /// points at, and nobody else's.
 pub unsafe fn for_sharing<T>(info: *mut vk::BaseOutStructure, is_image: bool, call: impl FnOnce() -> T) -> T {
+    let s_type = if is_image { vk::StructureType::EXTERNAL_MEMORY_IMAGE_CREATE_INFO } else { vk::StructureType::EXTERNAL_MEMORY_BUFFER_CREATE_INFO };
     // SAFETY: as in `importing`. The two structures have the same members.
     unsafe {
+        // The program's own, which can name nothing it may use: once only.
+        let mut next = (*info).p_next;
+        while let Some(more) = next.as_mut() {
+            if more.s_type == s_type {
+                let own = next.cast::<vk::ExternalMemoryBufferCreateInfo>();
+                let was = std::mem::replace(&mut (*own).handle_types, HOST);
+                let result = call();
+                (*own).handle_types = was;
+                return result;
+            }
+            next = more.p_next;
+        }
         let was = (*info).p_next;
-        let mut external = vk::ExternalMemoryBufferCreateInfo { p_next: was.cast_const().cast(), ..vk::ExternalMemoryBufferCreateInfo::default().handle_types(HOST) };
-        if is_image { external.s_type = vk::StructureType::EXTERNAL_MEMORY_IMAGE_CREATE_INFO; }
+        let mut external = vk::ExternalMemoryBufferCreateInfo { s_type, p_next: was.cast_const().cast(), ..vk::ExternalMemoryBufferCreateInfo::default().handle_types(HOST) };
         (*info).p_next = (&raw mut external).cast();
         let result = call();
         (*info).p_next = was;
@@ -307,6 +297,8 @@ mod tests {
         assert_eq!(bytes(&info(4097, 1), (1, MAX_SHARED_BYTES - 4096)), None);
         let mut address = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
         assert_eq!(bytes(&info(4096, 1).push_next(&mut address), (0, 0)), Some(4096));
+        let mut again = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS | vk::MemoryAllocateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY);
+        assert_eq!(bytes(&info(4096, 1).push_next(&mut again), (0, 0)), None);
         let mut alone = vk::MemoryDedicatedAllocateInfo::default();
         assert_eq!(bytes(&info(4096, 1).push_next(&mut alone), (0, 0)), None);
     }
@@ -316,6 +308,34 @@ mod tests {
         let s = sharing(&[LOCAL, COHERENT, LOCAL]);
         assert_eq!([s.apart(0b111), s.apart(0b010), s.apart(0b011)], [0b101, 0b010, 0b001]);
         assert_eq!(sharing(&[LOCAL | COHERENT]).apart(1), 1);
+        // Memory for special images only is none for the others.
+        let special = [LOCAL | COHERENT, LOCAL | vk::MemoryPropertyFlags::PROTECTED, LOCAL | vk::MemoryPropertyFlags::LAZILY_ALLOCATED];
+        assert_eq!(sharing(&special).unseen(), 0);
+    }
+
+    #[test]
+    fn what_is_made_for_sharing_says_so_once() {
+        let mut own = vk::ExternalMemoryImageCreateInfo::default();
+        for has_own in [false, true] {
+            let mut info = vk::ImageCreateInfo::default();
+            if has_own { info = info.push_next(&mut own); }
+            let at: *mut vk::BaseOutStructure = (&raw mut info).cast();
+            // SAFETY: structures of this test's.
+            let (n, types) = unsafe {
+                for_sharing(at, true, || {
+                    let (mut n, mut types, mut next) = (0, None, (*at).p_next);
+                    while let Some(more) = next.as_mut() {
+                        assert_eq!(more.s_type, vk::StructureType::EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
+                        types = Some((*next.cast::<vk::ExternalMemoryImageCreateInfo>()).handle_types);
+                        (n, next) = (n + 1, more.p_next);
+                    }
+                    (n, types)
+                })
+            };
+            assert_eq!((n, types), (1, Some(HOST)));
+            assert_eq!(info.p_next.is_null(), !has_own);
+        }
+        assert!(own.handle_types.is_empty());
     }
 
     /// A structure is as it was after the call, which saw one more.

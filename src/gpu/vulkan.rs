@@ -20,10 +20,10 @@ use sha2::{Digest, Sha256};
 
 use super::dispatch::{self, Functions};
 use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
-use super::memory::DeviceMemory;
+use super::memory::{DeviceMemory, Pages};
 use super::offered;
 use super::proto::{Handle, MAX_OUTPUTS};
-use super::sharing::{self, How, Pages, Sharing};
+use super::sharing::{self, How, Sharing};
 use super::swapchain::{presents, Finished, Swapchain};
 use super::tables;
 
@@ -72,11 +72,12 @@ pub static WRITE_MEMORY: Call = Call {
     ordinal: 2002, name: "write", ret: Ret::Nothing,
     params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::In(Elem::Bytes(1), Many::Argument(1))],
 };
-/// What a device may have written from an offset to another. Its outputs
+/// What a device may have written from an offset to another, or all there
+/// is (1). Its outputs
 /// are no tables': where that goes on, 8 bytes, and [`DeviceMemory::read`]'s.
 pub static READ_MEMORY: Call = Call {
     ordinal: 2003, name: "read", ret: Ret::Result,
-    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value],
+    params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value, Param::Value],
 };
 /// Have a fence signalled when a queue, or every queue of a device, has
 /// done what it was given: a wait for them that is asked in parts, as what
@@ -265,7 +266,7 @@ impl Client {
         let device = std::cell::Cell::new(None);
         let mut r = layout::rebuild(call, arguments, &|kind, handle| self.of_one_device(&device, kind, handle))?;
         if ordinal == READ_MEMORY.ordinal {
-            let outputs = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], MAX_READ)?;
+            let outputs = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], r.args[3] != 0, MAX_READ)?;
             return Some(Done { value: 0, outputs });
         }
         if ordinal == IDLE.ordinal {
@@ -293,6 +294,8 @@ impl Client {
         let done = match call.name {
             "vkAllocateMemory" => self.allocate(ordinal, of, &r, &mut kept),
             "vkCreateBuffer" | "vkCreateImage" => self.create(call, of, &r, &mut kept),
+            "vkGetDeviceBufferMemoryRequirements" | "vkGetDeviceImageMemoryRequirements" => self.ask_device(call, of, &r),
+            "vkFlushMappedMemoryRanges" | "vkInvalidateMappedMemoryRanges" if !self.leave_shared_out(&mut r) => Some(0),
             // SAFETY: `rebuild` made the arguments for this call; the handles
             // are of the table's, live, and of the device `functions` has.
             _ => unsafe { dispatch::run(ordinal, self.functions(of), &r.args) },
@@ -374,7 +377,48 @@ impl Client {
         if how != How::Shared || info.is_null() { return run(); }
         // SAFETY: `rebuild` made the structure and all it names, which
         // nobody else has now.
-        unsafe { sharing::for_sharing(info, is_image, run) }
+        let made = unsafe { sharing::for_sharing(info, is_image, run) };
+        // (What a driver refuses to make so it may make otherwise.)
+        if made.is_some_and(|v| (v as i64) < 0) { run() } else { made }
+    }
+
+    /// What a buffer or an image that is not made yet will need: asked for
+    /// as [`Self::create`] makes it.
+    fn ask_device(&self, call: &Call, of: Handle, r: &Rebuilt) -> Option<u64> {
+        // (Where both structures have it: after their `pNext`.)
+        const _: () = assert!(offset_of!(vk::DeviceImageMemoryRequirements, p_create_info) == offset_of!(vk::DeviceBufferMemoryRequirements, p_create_info));
+        // SAFETY: as in `run`.
+        let run = || unsafe { dispatch::run(call.ordinal, self.functions(of), &r.args) };
+        let is_image = call.name == "vkGetDeviceImageMemoryRequirements";
+        let info = r.input(1).get(offset_of!(vk::DeviceImageMemoryRequirements, p_create_info) / 8).copied().unwrap_or(0) as usize;
+        let how = match self.sharing.get(&of) {
+            None => How::Plain,
+            Some(_) if !is_image => How::Shared,
+            Some(s) => self.how(s, of, std::ptr::with_exposed_provenance(info)),
+        };
+        if how != How::Shared || info == 0 { return run(); }
+        // SAFETY: as in `create`.
+        unsafe { sharing::for_sharing(std::ptr::with_exposed_provenance_mut(info), is_image, run) }
+    }
+
+    /// Take shared memory out of the ranges to flush or invalidate: the
+    /// driver does not know it to be mapped, and it is coherent. Whether
+    /// any is left.
+    fn leave_shared_out(&self, r: &mut Rebuilt) -> bool {
+        let shared: Vec<u64> = self.memories.iter().filter(|(_, m)| m.shared().is_some()).filter_map(|(h, _)| Some(self.objects.get(h)?.raw)).collect();
+        let at: *mut vk::MappedMemoryRange = std::ptr::with_exposed_provenance_mut(r.args[2] as usize);
+        if shared.is_empty() || at.is_null() { return true; }
+        // SAFETY: `rebuild` made an array of as many structures there,
+        // which nobody else has now.
+        let ranges = unsafe { std::slice::from_raw_parts_mut(at, r.args[1] as u32 as usize) };
+        let mut n = 0;
+        for i in 0..ranges.len() {
+            if shared.contains(&ranges[i].memory.as_raw()) { continue; }
+            ranges[n] = ranges[i];
+            n += 1;
+        }
+        r.args[1] = n as u64;
+        n > 0
     }
 
     /// How `device` makes an image of `info`, which `rebuild` made or is
@@ -639,7 +683,7 @@ impl Client {
                     Err(e) => Err(e),
                 }
             }
-            "map" => match self.memories.get_mut(&r.named.first()?.1) {
+            "map" => match self.memories.get(&r.named.first()?.1) {
                 Some(m) if m.can_be_mapped() => {
                     self.passing = m.share();
                     let said = [m.size, u64::from(m.coherent)];

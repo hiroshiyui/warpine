@@ -302,13 +302,13 @@ Rejected:
 
 1. **The graphics process owns the memory and lends it to the driver.** It makes a sealed memfd, imports its mapping as the allocation, and hands the descriptor to the program when it maps the memory. Any driver with the extension will do (tried: NVIDIA's and Mesa's software): the driver stays an attached resource behind one interface ([twelve-factor](https://12factor.net/) IV).
 
-2. **The program maps it past 4 GB**, in 4 GB of guest-physical addresses of their own (`WE_SHARED_BASE`), a KVM slot added at the first such mapping. The program's process checks the seals and the size before it maps anything, so the graphics process cannot make an access fault by cutting the file. Its pages count as committed.
+2. **The program maps it past 4 GB**, in 4 GB of guest-physical addresses of their own (`WE_SHARED_BASE`), a KVM slot added at the first such mapping. The program's process checks the seals, the size and that the pages are ordinary ones (not huge) before it maps anything, so the graphics process cannot make an access fault by cutting the file. Its pages count as committed.
 
-3. **What is shared:** allocations of visible and coherent types with nothing more in their chain than allocation flags, 512 of them and 4 GB at most. Buffers are made for such memory, and linear images. Other images are kept to types a program cannot map, where there are any, so that a driver may still compress them. Vulkan lets an implementation say so by `memoryTypeBits`.
+3. **What is shared:** allocations of visible and coherent types with nothing more in their chain than allocation flags, 512 of them and 4 GB at most. Buffers are made for such memory, and linear images. Other images are kept to types a program cannot map, where there are any, so that a driver may still compress them. Vulkan lets an implementation say so by `memoryTypeBits`. One rule of Vulkan's is broken where there is no way round it: a linear image made with contents (`VK_IMAGE_LAYOUT_PREINITIALIZED`), or one the driver does not say it can share, is made as the program asks and may be bound to shared memory. No driver tried minds.
 
 4. **The copies stay** for everything else: a driver without the extension, `WARPINE_HIGH_MEMORY=pool`, an allocation for one image alone. A program sees no difference but the time and what a loop on mapped memory finds. `WARPINE_GPU_COPIES=1` asks for the copies: a switch for tests and for finding faults, read from the environment (III), and no user setting.
 
-5. **A swapchain's picture is the copy command's own target**, where before a buffer lay between. The program's process then draws it into its window by rows (`DrawOp::Pels`).
+5. **A swapchain's picture is the copy command's own target**, where before a buffer lay between. A lock for each swapchain keeps the next picture from being copied while another thread still shows the last. The program's process then draws it into its window by rows (`DrawOp::Pels`).
 
 **Measured** on the developer's machine (release build; a card / Mesa's software):
 

@@ -762,7 +762,10 @@ impl Surface {
 
     /// Enlarge into the copy every pel of `r` (screen rows) that differs
     /// from the snapshot, and take it into the snapshot.
-    fn sync_hires(&mut self, r: Rect) {
+    fn sync_hires(&mut self, r: Rect) { self.enlarge(r, false); }
+
+    /// [`Self::sync_hires`], or all of `r`.
+    fn enlarge(&mut self, r: Rect, is_all: bool) {
         let Some(mut h) = self.hires.take() else { return };
         let r = r.intersect(&self.bounds());
         let (w, hw) = (self.width as usize, h.surface.width as usize);
@@ -771,7 +774,7 @@ impl Surface {
             for x in r.x0..r.x1 {
                 let i = sy as usize * w + x as usize;
                 let p = self.buffer[i];
-                if h.snapshot[i] == p { continue; }
+                if !is_all && h.snapshot[i] == p { continue; }
                 h.snapshot[i] = p;
                 let (c0, c1) = (h.g(x).max(0) as usize, (h.g(x + 1) as usize).min(hw));
                 for hy in rows.clone() {
@@ -1338,7 +1341,13 @@ impl Surface {
                 None => Self::blit_at_scale(&mut h, &op) || Self::figures_at_scale(&mut h, &op, host_touched),
             };
             self.hires = Some(h);
-            if scaled { self.snap_hires(touched) } else { self.sync_hires(touched) }
+            if scaled {
+                self.snap_hires(touched);
+            } else {
+                // (A picture covers what was drawn at the scale, also where
+                // the pels are the same.)
+                self.enlarge(touched, matches!(op, DrawOp::Pels { .. }));
+            }
         }
         self.note_change(touched);
         self.generation += 1;
@@ -2235,6 +2244,22 @@ mod tests {
         let b = f.host_block(1, 1, 1, 1).expect("one pel");
         assert_eq!((b.w, b.h), (1, 1), "pel 1's cell is host pixels 2..3 (rounded)");
         assert!(Surface::new(6, 4).host_block(0, 0, 2, 2).is_none(), "no copy at 1");
+    }
+
+    /// A picture covers the finer pixels of what was drawn at the scale,
+    /// also in pels that keep their colour.
+    #[test]
+    fn a_picture_covers_what_was_drawn_at_the_scale() {
+        let mut s = Surface::new(20, 20);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Line { x1: 1, y1: 1, x2: 17, y2: 11, color: 0, mix: Mix::Overpaint, style: SOLID_LINE });
+        let pels: Vec<u32> = (0..20).rev().flat_map(|y| s.row_pels(y).unwrap()).collect();
+        let copy = |s: &mut Surface| s.hires().unwrap().buffer.clone();
+        let before = copy(&mut s);
+        s.draw(DrawOp::Pels { x: 0, y: 0, w: 20, h: 20, pels: pels.clone() });
+        let after = copy(&mut s);
+        assert!(before != after, "the line was finer than its pels");
+        for (i, p) in after.iter().enumerate() { assert_eq!(*p, pels[i / 40 / 2 * 20 + i % 40 / 2], "{i}"); }
     }
 
     /// A styled outline of a shape at a scale keeps its dashes' length:

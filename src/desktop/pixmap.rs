@@ -93,6 +93,16 @@ pub fn sealed_size(fd: &OwnedFd) -> std::io::Result<u64> {
     if seals < 0 || seals & needed != needed {
         return Err(invalid("not a sealed memfd"));
     }
+    // SAFETY: an all-zero `statfs` is a valid one, which the call fills in.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: an open descriptor and a structure of this function's.
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut fs) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // (One of huge pages would be mapped past the length asked for.)
+    if fs.f_type != libc::TMPFS_MAGIC {
+        return Err(invalid("not a memfd of ordinary pages"));
+    }
     Ok(std::fs::File::from(fd.try_clone()?).metadata()?.len())
 }
 
@@ -260,5 +270,23 @@ mod tests {
         // Not a memfd at all: no seals.
         let file = std::fs::File::open("/dev/null").unwrap();
         assert!(SharedPixmap::open(OwnedFd::from(file), 1, 1).is_err());
+    }
+
+    /// A mapping of huge pages would be longer than was asked for.
+    #[test]
+    fn a_memfd_of_huge_pages_is_refused() {
+        // SAFETY: a C string and flags; no other preconditions.
+        let raw = unsafe { libc::memfd_create(c"huge".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | libc::MFD_HUGETLB) };
+        // (A host without them has none to refuse.)
+        if raw < 0 { return; }
+        // SAFETY: a new descriptor that nothing else owns.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        // SAFETY: plain syscalls on it.
+        unsafe {
+            assert_eq!(libc::ftruncate(raw, 2 << 20), 0);
+            assert_eq!(libc::fcntl(raw, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW), 0);
+        }
+        assert!(sealed_size(&fd).is_err());
+        assert_eq!(sealed_size(&sealed_memory(8192).unwrap()).unwrap(), 8192);
     }
 }
