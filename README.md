@@ -27,6 +27,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 ### Working today
 
+![Animation: a copper-coloured Utah teapot turning in a PM window with the menus Renderer and Turn, its title saying "Vulkan, 60 frames/s"](doc/screenshots/we_teapot.webp)
+
+**The Utah teapot** (animated, `samples/we_teapot`) in a Presentation Manager window, drawn by the host's graphics card through Vulkan. The Renderer menu changes to OpenGL or OpenGL ES (ADR-0217).
+
 ![Two menus open from the keyboard, one a cascade, with soft shadows](doc/screenshots/pm_menukey.png)
 
 **Menus from the keyboard,** with a cascade and soft shadows (ADR-0195).
@@ -137,9 +141,9 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **Applications** — a Text Editor, System Setup and a few tools so far ([apps/README.md](apps/README.md)).
 - **More GPI** — palettes, pattern sets, glyphs and blits, elliptic and polygon regions.
 - **HiDPI** — the pointer and small icons are still enlarged pels.
-- **Games and video** — Vulkan 1.3 for WE programs draws and computes, without extensions beyond its windows; OpenGL ES 3.2 draws for them too; OpenGL 1.1 draws for both kinds of programs, without NURBS, tessellators and fonts yet; no DIVE. Printing makes PDF files only.
+- **Games and video** — Vulkan 1.3 for WE programs draws and computes, without extensions beyond its windows; OpenGL ES 3.2 draws for them too; OpenGL 1.1 with GLU and PGL draws for both kinds of programs, without colour-index modes; no DIVE. Printing makes PDF files only.
 
-_Captured between 2026-12-13 and 2026-12-25._
+_Captured between 2026-12-13 and 2026-12-26._
 <!-- screenshots:end -->
 
 ## Key features
