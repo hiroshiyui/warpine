@@ -204,6 +204,7 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync
     if let Some(own) = namespace_of(std::process::id()) { broker.set_own_namespace(own); }
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
     let mut idle_since = Some(Instant::now());
+    let home = Home::open(dir);
     loop {
         let event = match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(e) => Some(e),
@@ -268,7 +269,7 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync
         deliver(&mut broker, &mut peers, fx);
         if peers.is_empty() {
             let since = *idle_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= IDLE_GRACE && stop(dir, &rx) { return; }
+            if since.elapsed() >= IDLE_GRACE && stop(dir, home.as_ref(), &rx) { return; }
         } else {
             idle_since = None;
         }
@@ -300,13 +301,35 @@ fn deliver(broker: &mut Broker, peers: &mut HashMap<ClientId, Peer>, mut fx: Eff
     }
 }
 
+/// The session directory a broker started in, held open so that no other
+/// directory gets its inode number.
+struct Home(std::fs::File);
+
+impl Home {
+    fn open(dir: &Path) -> Option<Home> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir).ok().map(Home)
+    }
+
+    /// Whether `dir` is this directory still, not removed or made anew.
+    fn is(&self, dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(own), Ok(there)) = (self.0.metadata(), std::fs::symlink_metadata(dir)) else { return false };
+        (own.dev(), own.ino()) == (there.dev(), there.ino())
+    }
+}
+
 /// Stop if no client is connecting: under the bus lock (a client
 /// connecting holds it), with no event waiting, remove the socket.
-fn stop(dir: &Path, rx: &Receiver<Event>) -> bool {
+fn stop(dir: &Path, home: Option<&Home>, rx: &Receiver<Event>) -> bool {
     // A session directory removed (a test's, a private session's) can take
-    // no client again: stop at once.
-    if !dir.is_dir() { return true; }
+    // no client again: stop at once. So can one made anew at its path,
+    // which is another broker's: Landlock lets this one take no lock there,
+    // and it waited for that for ever.
+    let ours = || home.is_some_and(|h| h.is(dir));
+    if !ours() { return true; }
     let Ok(_lock) = super::client::BusLock::take(dir) else { return false };
+    if !ours() { return true; }
     if let Ok(Event::Connected(_, conn, _)) = rx.try_recv() {
         // A client came after all: refuse it rather than lose it; it
         // starts a new broker.
@@ -332,6 +355,25 @@ mod tests {
         assert_eq!(namespace_of_fd(&file), None);
         let file: std::os::fd::OwnedFd = std::fs::File::open("/proc/self/ns/mnt").unwrap().into();
         assert_eq!(namespace_of_fd(&file), Some(own));
+    }
+
+    /// A broker whose directory was removed, or removed and made again,
+    /// ends, and leaves the new directory's broker alone.
+    #[test]
+    fn a_broker_ends_with_its_own_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("services");
+        std::fs::create_dir(&dir).unwrap();
+        let home = Home::open(&dir);
+        let (_tx, rx) = mpsc::sync_channel(1);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(stop(&dir, home.as_ref(), &rx), "removed");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(ADDRESS_NAME), "another").unwrap();
+        assert!(stop(&dir, home.as_ref(), &rx), "made anew");
+        assert!(dir.join(ADDRESS_NAME).exists() && !dir.join(LOCK_NAME).exists(), "nothing touched there");
+        // Its own directory: it stops and takes its address away.
+        assert!(stop(&dir, Home::open(&dir).as_ref(), &rx) && !dir.join(ADDRESS_NAME).exists());
     }
 
     /// A client's first message reaches the broker after the client: a

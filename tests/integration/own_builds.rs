@@ -3251,8 +3251,11 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
         let session = dir.join("session.script");
         std::fs::write(&session, "15000 quit\n").unwrap();
         // `early` is typed before the question is there; `answer` once it is.
+        // `--foreground`: `timeout` otherwise makes a group of its own, which
+        // the terminal stops, unless the shell became `timeout` itself (it
+        // does not in CI's image).
         let asked = |early: &str, answer: &str| {
-            let mut child = Command::new("script").args(["-qec", &format!("timeout 30 {} {}", warpine(), signed.display())]).arg("/dev/null")
+            let mut child = Command::new("script").args(["-qec", &format!("timeout --foreground 30 {} {}", warpine(), signed.display())]).arg("/dev/null")
                 .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_VIO").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
                 .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir.join("state")).env("XDG_RUNTIME_DIR", dir.join("runtime"))
                 .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_GUI_SCRIPT", &session)

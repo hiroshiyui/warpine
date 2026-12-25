@@ -65,6 +65,7 @@ Warpine types Chinese by itself: input methods of its own, for its programs and 
 
 ### Fixed
 - **A program that takes up the message bus, or starts on the desktop, just as its server was killed** no longer fails: the dying server still took the connection, and closed it. The program now waits until it is gone and starts the next (ADR-0223).
+- **The message bus ends when its session directory was removed and made again**: it waited for ever for a lock there that its confinement refuses it.
 - **A package with a WE program opens its window as the session's first program** (review before the release), and it outlives a crash of the desktop server when it is alone; only packages of 32-bit programs did.
 - **The service manager's record is written past a link** put in its place: the manager is not confined.
 - **After a crash of the desktop server** (ADR-0224) a program no longer answers the dead one's question about the text field to the next one, and a second crash soon after keeps the input method in use.
