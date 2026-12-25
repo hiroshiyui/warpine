@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The rest of GLU and PGL** (round sixty-eight, ADR-0217 stage 4), for both widths:
   - GLU cuts polygons with holes and crossings into triangles and tells them to the program's callbacks, and draws NURBS curves and surfaces, trimmed too. `samples/gl_glu_test` shows both.
   - GPI and OpenGL draw by turns into one window (`pglWaitGL`, `pglWaitPM`, `pglGrabFrontBitmap`), GPI's fonts become display lists (`pglUseFont`), state goes from one context to another (`pglCopyContext`), and there are accumulation buffers. `samples/gl_pgl_test` shows them.
+- **Vulkan's mapped memory is shared, not copied** (round sixty-nine, ADR-0217 stage 5), where the driver allows it (`VK_EXT_external_memory_host`): a program sees what the device writes without a call, and bringing back 64 MB takes 28 ms where it took 584. A swapchain's pictures lose two copies on their way to the window, and arrive more than twice as fast.
 - **The Utah teapot** (`samples/we_teapot`, round sixty-seven c): one scene in a PM window, drawn by OpenGL, OpenGL ES or Vulkan, whichever its menu says.
 
 ### Fixed

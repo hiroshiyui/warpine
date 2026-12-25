@@ -290,3 +290,38 @@ Rejected:
 - **Porting SGI's libtess** (SGI Free Software License B, compatible): C code that calls back from its depths, where Warpine's calls into a program are steps between which no host frame stays.
 - **Evaluating NURBS in Warpine:** the driver has evaluators, with normals and colours, and `GL_AUTO_NORMAL` then works as the specification says.
 - **GPI drawing into the window itself between the waits:** its pels could not be read by OpenGL, and the next swap would lose them without a trace.
+
+## Addendum 2026-12-26: stage 5, shared memory (round sixty-nine)
+
+- **Status:** Accepted (stage 5 of this record); built
+- **Sources:** the Vulkan specification's [`VK_EXT_external_memory_host`](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_EXT_external_memory_host.html) and its chapters on memory allocation and external memory.
+
+**Context.** Mapped memory was a copy, compared page by page. On the developer's machine bringing back 64 MB took 584 ms, and a program that waited by reading mapped memory waited for ever.
+
+**Decision:**
+
+1. **The graphics process owns the memory and lends it to the driver.** It makes a sealed memfd, imports its mapping as the allocation, and hands the descriptor to the program when it maps the memory. Any driver with the extension will do (tried: NVIDIA's and Mesa's software): the driver stays an attached resource behind one interface ([twelve-factor](https://12factor.net/) IV).
+
+2. **The program maps it past 4 GB**, in 4 GB of guest-physical addresses of their own (`WE_SHARED_BASE`), a KVM slot added at the first such mapping. The program's process checks the seals and the size before it maps anything, so the graphics process cannot make an access fault by cutting the file. Its pages count as committed.
+
+3. **What is shared:** allocations of visible and coherent types with nothing more in their chain than allocation flags, 512 of them and 4 GB at most. Buffers are made for such memory, and linear images. Other images are kept to types a program cannot map, where there are any, so that a driver may still compress them. Vulkan lets an implementation say so by `memoryTypeBits`.
+
+4. **The copies stay** for everything else: a driver without the extension, `WARPINE_HIGH_MEMORY=pool`, an allocation for one image alone. A program sees no difference but the time and what a loop on mapped memory finds. `WARPINE_GPU_COPIES=1` asks for the copies: a switch for tests and for finding faults, read from the environment (III), and no user setting.
+
+5. **A swapchain's picture is the copy command's own target**, where before a buffer lay between. The program's process then draws it into its window by rows (`DrawOp::Pels`).
+
+**Measured** on the developer's machine (release build; a card / Mesa's software):
+
+| | before | after |
+|---|---|---|
+| 16 MB to the device | 43 / 44 ms | 3.0 / 1.3 ms |
+| 64 MB back | 584 / 560 ms | 27.5 / 5.8 ms |
+| 400 pictures of 1280 × 720 | 3.0 / 2.8 s | 1.2 / 0.45 s |
+
+Rejected:
+- **dma-buf or opaque descriptors of the driver's own memory:** mapping them in another process is not promised by Vulkan, and a card's memory behind a KVM slot depends on the driver.
+- **The window's picture on the card all the way to the desktop:** SDL has no portable import, and PM must be able to read a window's pels. One copy into the window's surface is left.
+
+**Left open:** OpenGL ES's mapped buffers are copies still; whether a driver could share them was not looked into.
+
+**Consequences:** a program can now change memory while the driver reads it. That harms its own graphics process at most, as a wrong command always could.

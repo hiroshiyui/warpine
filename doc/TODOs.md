@@ -163,7 +163,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
-- [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, stage 2, the rest of Vulkan 1.3, and stage 3, OpenGL 1.1, addenda 2026-12-25):
+- [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, stage 2, the rest of Vulkan 1.3, stages 3 and 4, OpenGL 1.1 with GLU and PGL, and stage 5, shared memory; addenda 2026-12-25 and 26):
   - [ ] A pipeline that takes the driver long to make holds up the program's other threads, and one over 60 s counts as a hung driver: a second link, or a longer limit for these calls. A shader of more than about 1 MB in one call is refused, and of a larger cache's data only the first part comes back.
   - [ ] More of Khronos' conformance tests: the whole suite needs its framework (C++, `dlopen`, a `vk_platform` for Warpine) as a WE program.
   - [ ] `vkAcquireNextImageKHR` signals through the device's first queue, which work that waits for the program can hold up: a queue of Warpine's own, where the family has one more.
@@ -175,7 +175,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A WE program built in Rust has no OpenGL bindings (`warpine-os2-sys` leaves `GL/` out).
   - [ ] **Shaders compiled again at every start:** programs' own pipeline caches and program binaries are not taken from an earlier run, since they could be forged (ADR-0217). Data signed with a key of the session user's would let them back in.
   - [ ] **OpenGL ES, what is left out** (ADR-0217, *Built in round sixty-seven b*): EGL images, platform displays, `eglBindAPI(EGL_OPENGL_API)` for modern OpenGL without PGL, calls of `glDebugMessageCallback`, Rust bindings, 32-bit programs.
-  - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
+  - [ ] Memory allocated for one image or buffer alone (`VkMemoryDedicatedAllocateInfo`) is mapped as a copy still, not shared (stage 5).
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
