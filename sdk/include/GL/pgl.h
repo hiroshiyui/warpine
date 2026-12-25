@@ -2,13 +2,16 @@
 /* pgl.h - OpenGL in PM windows (ADR-0217), by IBM's "OpenGL on OS/2 Warp".
  *
  * A context draws into a window once pglMakeCurrent has them together. A
- * process has one current context, for all its threads. What GPI and OpenGL
- * draw into one window, fonts and palettes are not there yet. */
+ * process has one current context, for all its threads. GPI draws into the
+ * window of an indirect context between pglWaitGL and pglWaitPM. */
 #ifndef __PGL_H__
 #define __PGL_H__
 
 #ifndef INCL_WIN
 #define INCL_WIN
+#endif
+#ifndef INCL_GPI
+#define INCL_GPI
 #endif
 #include <os2.h>
 #include <GL/gl.h>
@@ -69,6 +72,18 @@ LONG APIENTRY pglIsIndirect(HAB hab, HGC hgc);
 void APIENTRY pglSwapBuffers(HAB hab, HWND hwnd);
 LONG APIENTRY pglQueryCapability(HAB hab);
 void APIENTRY pglQueryVersion(HAB hab, int *major, int *minor);
+BOOL APIENTRY pglCopyContext(HAB hab, HGC hgc_src, HGC hgc_dst, GLuint attrib_mask);
+/* GPI in the window of an indirect context: between the two waits it draws
+ * into the presentation space the first gives. */
+HPS  APIENTRY pglWaitGL(HAB hab);
+void APIENTRY pglWaitPM(HAB hab);
+BOOL APIENTRY pglGrabFrontBitmap(HAB hab, HPS *phps, HBITMAP *phbitmap);
+BOOL APIENTRY pglReleaseFrontBitmap(HAB hab);
+/* Display lists of a logical font's characters, one glBitmap each. */
+BOOL APIENTRY pglUseFont(HAB hab, HPS hps, FATTRS *fattrs, LONG llcid, int first, int count, int listbase);
+BOOL APIENTRY pglUsePMBitmapFont(HAB hab, LONG id, int first, int count, int listbase);
+/* 0: no context draws colour indices. */
+int  APIENTRY pglSelectColorIndexPalette(HAB hab, HPAL hpal, HGC hgc);
 
 #ifdef __cplusplus
 }

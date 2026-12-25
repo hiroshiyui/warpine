@@ -13,7 +13,9 @@
 //! OpenGL ES (`gpu/gles`) is on the same messages, from
 //! [`super::gles::FIRST`] on.
 
+mod accum;
 mod calls;
+mod copy;
 pub mod dispatch;
 pub mod egl;
 pub mod pixels;

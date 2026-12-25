@@ -79,6 +79,7 @@ fn opengl(pending: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) -> Option<()> {
         if let Some(i) = d.indices { assert!(i.bytes().chunks(4).all(|i| u32::from_le_bytes(i.try_into().unwrap()) < d.vertices)); }
         return Some(());
     }
+    if ordinal == own::PUT { return wire::picture(&mut r).map(|([_, _, w, h], pels)| assert_eq!(pels.len, w as usize * h as usize * 4)); }
     let (_, call) = gl::call(ordinal)?;
     let (args, data) = wire::arguments(call, &mut r)?;
     assert_eq!(args.len(), call.params.len());

@@ -20,6 +20,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::accum::{self, Accum};
+use super::copy::State;
 use super::egl::{self, Context as HostContext, Egl};
 use super::sizes::{self, MAX_DATA};
 use super::tables::o;
@@ -32,6 +34,8 @@ use crate::gpu::vulkan::Done;
 /// The most contexts a program has, and the pels of all its windows' buffers.
 const MAX_CONTEXTS: usize = 256;
 const MAX_PELS: u64 = 1 << 28;
+/// The pels of its accumulation buffers, 8 bytes each (Warpine's own bound).
+const MAX_ACCUM_PELS: u64 = 1 << 26;
 /// Room for what `glGet` answers of a name that is not known.
 const GET_ROOM: usize = 4096;
 
@@ -62,6 +66,21 @@ const FEEDBACK: u32 = 0x1C01;
 const SELECT: u32 = 0x1C02;
 const RENDER_MODE: u32 = 0x0C40;
 const LIST_INDEX: u32 = 0x0B33;
+const RENDER: i32 = 0x1C00;
+const SCISSOR_TEST: u64 = 0x0C11;
+const SCISSOR_BOX: u32 = 0x0C10;
+const COLOR_WRITEMASK: u32 = 0x0C23;
+const ACCUM_BUFFER_BIT: u32 = 0x0200;
+const ACCUM_CLEAR_VALUE: u32 = 0x0B80;
+/// `GL_ACCUM_RED_BITS` to `GL_ACCUM_ALPHA_BITS`.
+const ACCUM_BITS: std::ops::RangeInclusive<u32> = 0x0D58..=0x0D5B;
+const RGBA: u64 = 0x1908;
+const UNSIGNED_BYTE: u64 = 0x1401;
+/// The groups of `glPushAttrib` that choose buffers.
+const PIXEL_MODE_BIT: u32 = 0x20;
+const DRAWING_BIT: u32 = 0x4000;
+const INVALID_VALUE: u32 = 0x0501;
+const INVALID_OPERATION: u32 = 0x0502;
 const INVALID_ENUM: u32 = 0x0500;
 const OUT_OF_MEMORY: u32 = 0x0505;
 const FEEDBACK_BUFFER_POINTER: u64 = 0x0DF0;
@@ -85,6 +104,8 @@ struct Frame {
     /// Front, back, and depth with stencil.
     buffers: [u32; 3],
     picture: SharedPixmap,
+    /// Made when something is first put into it.
+    accum: Option<Accum>,
 }
 
 impl Frame {
@@ -188,6 +209,12 @@ impl Server {
             own::CURRENT => { let [id, window, w, h] = r.words()?; u64::from(self.make_current(id, window, w, h)?) }
             own::FORGET => { let [window] = r.words()?; self.forget(window); 0 }
             own::PRESENT => { let [id, window, front] = r.words()?; u64::from(self.present(id, window, front != 0)) }
+            own::PUT => {
+                let ([id, window, w, h], pels) = wire::picture(&mut r)?;
+                self.put(id, window, (w, h), &pels);
+                0
+            }
+            own::COPY => { let [from, to, mask] = r.words()?; u64::from(self.copy_state(from, to, mask)) }
             own::FETCH => {
                 let [from] = r.words()?;
                 let rest = self.outputs.get(from as usize..)?;
@@ -419,7 +446,7 @@ impl Server {
             (e.more.check_framebuffer)(FRAMEBUFFER) == COMPLETE
         };
         let shared = picture.fd().and_then(|fd| fd.try_clone_to_owned().ok()).filter(|_| is_whole);
-        if let Some(c) = self.contexts.get_mut(&id) { c.frames.insert(window, Frame { framebuffer, buffers, picture }); }
+        if let Some(c) = self.contexts.get_mut(&id) { c.frames.insert(window, Frame { framebuffer, buffers, picture, accum: None }); }
         if shared.is_none() { self.forget(window); }
         self.passing = shared;
         self.passing.is_some()
@@ -452,6 +479,159 @@ impl Server {
         self.restore();
         // OpenGL's first row is the lowest one.
         pels.chunks(w as usize).rev().enumerate().all(|(y, row)| f.picture.write_row(0, y as i64, row))
+    }
+
+    /// Do `f` with our context current for the family of context `id`; the
+    /// buffer `from` is read from there and `to` drawn into, all of it.
+    fn on_buffers<T>(&self, id: u32, from: u32, to: u32, f: impl FnOnce(&Egl) -> T) -> Option<T> {
+        self.finish();
+        let (c, e) = (self.contexts.get(&id)?, self.egl()?);
+        e.current(Some(c.family.context));
+        // SAFETY: our context is current, whose names these are.
+        unsafe {
+            for (target, ours, buffer) in [(READ_FRAMEBUFFER, 0, from), (DRAW_FRAMEBUFFER, 1, to)] {
+                (e.more.bind_framebuffer)(target, c.family.framebuffers[ours]);
+                (e.more.framebuffer_renderbuffer)(target, FRONT, RENDERBUFFER, buffer);
+            }
+        }
+        let done = f(e);
+        self.gl(o::glFinish, &[]);
+        self.restore();
+        Some(done)
+    }
+
+    /// Draw the picture `at` into `area` of the buffer drawn into, tightly
+    /// packed and as long as the area: with our context current.
+    fn draw_picture(&self, e: &Egl, [x, y, w, h]: accum::Area, format: u64, ty: u64, at: u64) {
+        self.gl(o::glViewport, &[x, y, w, h].map(u64::from));
+        let corner = u64::from((-1.0f32).to_bits());
+        self.gl(o::glRasterPos2f, &[corner, corner]);
+        // SAFETY: our context is current, and the picture's length the
+        // caller's word.
+        unsafe { e.call(o::glDrawPixels, &[u64::from(w), u64::from(h), format, ty, at]) };
+    }
+
+    /// `pglWaitPM`: what GPI made of the front buffer of context `id`'s
+    /// `window`, BGRA, the lowest row first, back into it.
+    fn put(&self, id: u32, window: u32, size: (u32, u32), pels: &Data) {
+        let Some(f) = self.contexts.get(&id).and_then(|c| c.frames.get(&window)).filter(|f| f.size() == size) else { return };
+        self.on_buffers(id, 0, f.buffers[0], |e| self.draw_picture(e, [0, 0, size.0, size.1], BGRA, UNSIGNED_INT_8_8_8_8_REV, pels.address()));
+    }
+
+    /// `pglCopyContext`; false: there is no such context, or the state of
+    /// one cannot be asked for or set now.
+    fn copy_state(&mut self, from: u32, to: u32, mask: u32) -> bool {
+        self.finish();
+        let is_copied = (|| {
+            let (a, b, e) = (self.contexts.get(&from)?, self.contexts.get(&to)?, self.egl()?);
+            let shares = Rc::ptr_eq(&a.family, &b.family);
+            let names = [DRAW_BUFFER0, DRAW_BUFFER0 + 1, READ_BUFFER];
+            e.current(Some(b.host));
+            if self.integer(LIST_INDEX) != 0 { return None; }
+            e.current(Some(a.host));
+            if self.integer(LIST_INDEX) != 0 { return None; }
+            let state = State::of(e, mask, shares);
+            // (Contexts with one buffer and with two have not the same.)
+            let chosen = if a.is_double == b.is_double && a.window.is_some() && b.window.is_some() { Some(names.map(|n| self.integer(n) as u32)) } else { None };
+            e.current(Some(b.host));
+            let before = self.take_error();
+            state.give(e);
+            if let Some([draw, second, read]) = chosen {
+                // SAFETY: the context is current; two names, as is said.
+                if mask & DRAWING_BIT != 0 { unsafe { (e.more.draw_buffers)(2, [draw, second].as_ptr()) }; }
+                if mask & PIXEL_MODE_BIT != 0 { self.gl(o::glReadBuffer, &[u64::from(read)]); }
+            }
+            self.take_error();
+            Some(before)
+        })();
+        self.restore();
+        let Some(before) = is_copied else { return false };
+        if let Some(c) = self.contexts.get_mut(&to) && c.error == 0 { c.error = before; }
+        true
+    }
+
+    /// Four values of the current context's state.
+    fn four(&self, name: u32) -> [f32; 4] {
+        let mut room = Data::zeros(GET_ROOM, 0);
+        // SAFETY: as in `gl`; the room is more than any value takes.
+        if let Some(e) = self.egl() { unsafe { e.call(o::glGetFloatv, &[u64::from(name), room.address_mut()]) }; }
+        std::array::from_fn(|i| room.bytes()[4 * i..].first_chunk().map_or(0.0, |b| f32::from_le_bytes(*b)))
+    }
+
+    /// What of the current window accumulation changes: its context, the
+    /// window, and the part inside the scissor box.
+    fn accumulated(&self) -> Option<(u32, u32, accum::Area)> {
+        let id = self.current?;
+        let c = self.contexts.get(&id)?;
+        let window = c.window?;
+        let size = c.frames.get(&window)?.size();
+        let all = [0, 0, size.0 as i32, size.1 as i32];
+        let area = if self.gl(o::glIsEnabled, &[SCISSOR_TEST]) & 0xFF != 0 { self.four(SCISSOR_BOX).map(|v| v as i32) } else { all };
+        Some((id, window, accum::within(area, size)))
+    }
+
+    /// The accumulation buffer of a window, made if there is room for it.
+    fn accum(&mut self, id: u32, window: u32) -> Option<&mut Accum> {
+        let taken: u64 = self.contexts.values().flat_map(|c| c.frames.values()).filter(|f| f.accum.is_some())
+            .map(|f| u64::from(f.size().0) * u64::from(f.size().1)).sum();
+        let f = self.contexts.get_mut(&id)?.frames.get_mut(&window)?;
+        let size = f.size();
+        if f.accum.is_none() && taken + u64::from(size.0) * u64::from(size.1) > MAX_ACCUM_PELS { return None; }
+        Some(f.accum.get_or_insert_with(|| Accum::new(size)))
+    }
+
+    /// `glClear` of the accumulation buffer.
+    fn clear_accum(&mut self) {
+        let Some((id, window, area)) = self.accumulated() else { return };
+        let to = self.four(ACCUM_CLEAR_VALUE);
+        // (One that is not there is zeros.)
+        if to == [0.0; 4] && self.contexts.get(&id).and_then(|c| c.frames.get(&window)).is_some_and(|f| f.accum.is_none()) { return; }
+        match self.accum(id, window) { Some(a) => a.clear(area, to), None => self.fail(OUT_OF_MEMORY) }
+    }
+
+    /// `glAccum`: an error, if it is one.
+    fn accumulate(&mut self, op: u32, value: f32) -> Result<(), u32> {
+        const ACCUM: u32 = 0x0100;
+        const LOAD: u32 = 0x0101;
+        const RETURN: u32 = 0x0102;
+        const MULT: u32 = 0x0103;
+        const ADD: u32 = 0x0104;
+        if !(ACCUM..=ADD).contains(&op) { return Err(INVALID_ENUM); }
+        // The driver cannot keep it in a list: it has no such buffer.
+        if self.integer(LIST_INDEX) != 0 { return Err(INVALID_OPERATION); }
+        let Some((id, window, area)) = self.accumulated() else { return Ok(()) };
+        let [x, y, w, h] = area.map(u64::from);
+        let pels = (w * h) as usize;
+        let buffers = self.contexts.get(&id).and_then(|c| c.frames.get(&window)).map_or([0; 3], |f| f.buffers);
+        let buffer = |name: u32| match name { FRONT => buffers[0], BACK => buffers[1], _ => 0 };
+        if matches!(op, ACCUM | LOAD) {
+            let from = buffer(self.integer(READ_BUFFER) as u32);
+            if from == 0 { return Err(INVALID_OPERATION); }
+            let mut picture = Data::zeros(pels * 4, SPARE);
+            let to = picture.address_mut();
+            if pels != 0 {
+                // SAFETY: our context is current; a pel is 4 bytes, packed.
+                self.on_buffers(id, from, 0, |e| unsafe { e.call(o::glReadPixels, &[x, y, w, h, RGBA, UNSIGNED_BYTE, to]) });
+            }
+            self.accum(id, window).ok_or(OUT_OF_MEMORY)?.take(area, bytemuck::cast_slice(picture.bytes()), value, op == ACCUM);
+            return Ok(());
+        }
+        if op == RETURN {
+            let into = [DRAW_BUFFER0, DRAW_BUFFER0 + 1].map(|n| buffer(self.integer(n) as u32));
+            let mask = self.four(COLOR_WRITEMASK).map(|v| u64::from(v != 0.0));
+            let shown = self.accum(id, window).ok_or(OUT_OF_MEMORY)?.picture(area, value);
+            for to in into.into_iter().filter(|&b| b != 0 && pels != 0) {
+                self.on_buffers(id, 0, to, |e| {
+                    self.gl(o::glColorMask, &mask);
+                    self.draw_picture(e, area, RGBA, UNSIGNED_BYTE, shown.as_ptr().expose_provenance() as u64);
+                    self.gl(o::glColorMask, &[1; 4]);
+                });
+            }
+            return Ok(());
+        }
+        let a = self.accum(id, window).ok_or(OUT_OF_MEMORY)?;
+        if op == MULT { a.multiply(area, value) } else { a.add(area, value) }
+        Ok(())
     }
 
     /// Draw arrays: those sent, and no other.
@@ -504,6 +684,16 @@ impl Server {
                     Some(_) if name(0) == 0x0406 => { self.gl(c.ordinal, &[u64::from(FRONT)]); }
                     _ => { self.gl(c.ordinal, &args); }
                 }
+                return Some(Done::default());
+            }
+            o::glAccum => {
+                if let Err(error) = self.accumulate(name(0), f32::from_bits(name(1))) { self.fail(error); }
+                return Some(Done::default());
+            }
+            o::glClear if name(0) & ACCUM_BUFFER_BIT != 0 && self.integer(LIST_INDEX) == 0 => {
+                if u64::from(name(0) & !ACCUM_BUFFER_BIT) & !ALL_BUFFERS != 0 { self.fail(INVALID_VALUE); return Some(Done::default()); }
+                if self.integer(RENDER_MODE) == RENDER { self.clear_accum(); }
+                self.gl(c.ordinal, &[u64::from(name(0) & !ACCUM_BUFFER_BIT)]);
                 return Some(Done::default());
             }
             o::glSelectBuffer | o::glFeedbackBuffer => return self.set_buffer(c.ordinal, &args),
@@ -579,6 +769,7 @@ impl Server {
         let value = match name {
             DRAW_BUFFER => name_of(self.integer(DRAW_BUFFER0) as u32, self.integer(DRAW_BUFFER0 + 1) as u32),
             READ_BUFFER => name_of(self.integer(READ_BUFFER) as u32, 0),
+            n if ACCUM_BITS.contains(&n) => accum::BITS,
             DOUBLEBUFFER => u32::from(self.contexts.get(&self.current?)?.is_double),
             _ => return None,
         };
@@ -738,6 +929,13 @@ mod tests {
         let mut m = Message::new(o::glVertex3fv);
         m.data(Some(&[0; 12]));
         assert!(run(m).is_some());
+        let front = |w: u32, bytes: usize| {
+            let mut m = Message::of_words(own::PUT, &[1, 2, w, 2]);
+            m.data(Some(&vec![0; bytes]));
+            m
+        };
+        assert!(run(front(2, 16)).is_some() && run(front(2, 15)).is_none() && run(front(u32::MAX, 16)).is_none());
+        assert!(run(Message::of_words(own::COPY, &[1, 2, u32::MAX])).is_some_and(|d| d.value == 0));
         // Pels that come later are a texture's, not those to draw now.
         let picture = |ordinal, words: &[u32]| {
             let mut m = Message::of_words(ordinal, words);

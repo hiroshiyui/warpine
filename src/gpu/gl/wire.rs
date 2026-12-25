@@ -82,6 +82,16 @@ impl Data {
     pub fn address_mut(&mut self) -> u64 { self.words.as_mut_ptr().expose_provenance() as u64 }
 }
 
+/// The arguments of [`super::own::PUT`]: the context, the window, the size,
+/// and as many pels.
+pub fn picture(r: &mut Reader) -> Option<([u32; 4], Data)> {
+    let mut head = [0; 4];
+    for w in &mut head { *w = r.word()?; }
+    let pels = r.data(0)??;
+    let len = u64::from(head[2]).checked_mul(u64::from(head[3]))?.checked_mul(4)?;
+    (r.is_done() && pels.len as u64 == len).then_some((head, pels))
+}
+
 /// Reads a message's arguments; `None` wherever it is no such message.
 pub struct Reader<'a> {
     bytes: &'a [u8],

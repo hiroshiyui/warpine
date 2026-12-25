@@ -40,6 +40,7 @@ const KEPT_MAGIC: u32 = 0x5450_4B57;
 const COLOR_BITS: i32 = 8;
 const DEPTH_BITS: i32 = 24;
 const STENCIL_BITS: i32 = 8;
+const ACCUM_BITS: i32 = 16;
 
 /// The configurations: with two buffers, and with one. A configuration's
 /// `vid` is its place here, from 1 on.
@@ -69,8 +70,8 @@ impl Present {
 /// A `VISUALCONFIG` whose members before the pointers are these words.
 fn config(vid: usize) -> [u32; CONFIG_WORDS] {
     let is_double = u32::from(DOUBLE_BUFFERED[vid - 1]);
-    let c = COLOR_BITS as u32;
-    [vid as u32, 1, c, c, c, c, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0, 0, 0, 0, is_double, 0, 4 * c, DEPTH_BITS as u32, STENCIL_BITS as u32, 0, 0]
+    let (c, a) = (COLOR_BITS as u32, ACCUM_BITS as u32);
+    [vid as u32, 1, c, c, c, c, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, a, a, a, a, is_double, 0, 4 * c, DEPTH_BITS as u32, STENCIL_BITS as u32, 0, 0]
 }
 
 /// The configurations as they lie in a program's memory from `at` on: each
@@ -127,6 +128,7 @@ fn choose(attributes: &[i32]) -> Option<usize> {
                     8..=11 => COLOR_BITS,
                     12 => DEPTH_BITS,
                     13 => STENCIL_BITS,
+                    14..=17 => ACCUM_BITS,
                     _ => 0,
                 };
                 if least > has { return None; }
@@ -171,6 +173,23 @@ impl Loader {
                 if let Some(p) = shown { self.opengl_show(&p); }
                 0
             }
+            "pglWaitGL" => u64::from(self.pgl_wait_gl()),
+            "pglWaitPM" => {
+                let shown = self.pgl_wait_pm();
+                if let Some(p) = shown { self.opengl_show(&p); }
+                0
+            }
+            "pglGrabFrontBitmap" => {
+                let Some((hps, bitmap)) = self.pgl_grab() else { return 0 };
+                for (at, v) in a[1..3].iter().zip([hps, bitmap]) { program.write(*at, &v.to_le_bytes()[..]); }
+                1
+            }
+            "pglReleaseFrontBitmap" => u64::from(self.pgl_release()),
+            "pglUseFont" => u64::from(self.pgl_use_font(program, a)),
+            "pglUsePMBitmapFont" => u64::from(self.pgl_use_font_of_id(word(1), word(2), word(3), word(4))),
+            "pglCopyContext" => u64::from(self.pgl_copy(word(1), word(2), word(3))),
+            // No context draws colour indices.
+            "pglSelectColorIndexPalette" => 0,
             "pglQueryCapability" => if self.pgl_works() { OPENGL_IN_PM } else { NO_OPENGL },
             "pglQueryVersion" => {
                 for (at, v) in a[1..3].iter().zip(PGL_VERSION) { program.write(*at, &v.to_le_bytes()); }
@@ -232,7 +251,8 @@ impl Loader {
     fn pgl_destroy(&self, id: u32) -> bool {
         let mut state = self.shared.opengl.lock_or_recover();
         if state.current.is_some_and(|c| c.0 == id) { return true; }
-        let Some(c) = state.contexts.remove(&id) else { return false };
+        let Some(mut c) = state.contexts.remove(&id) else { return false };
+        self.pgl_drop_gpi(c.gpi.take());
         c.queue(Message::of_words(own::DESTROY, &[id]));
         state.windows.retain(|_, w| w.context != id);
         true
@@ -278,6 +298,8 @@ impl Loader {
     /// Give the current window's buffers its size of now.
     pub(super) fn opengl_follow_window(&self, state: &mut OpenGl) {
         let Some((id, hwnd)) = state.current else { return };
+        // (A bitmap the program has grabbed keeps its size.)
+        if state.contexts.get(&id).and_then(|c| c.gpi.as_ref()).is_some_and(|g| g.is_grabbed) { return; }
         let has = state.contexts.get(&id).and_then(|c| c.pictures.get(&hwnd)).map(|p| (p.width(), p.height()));
         let Some(size) = self.window_size(hwnd) else { return };
         if has.is_some_and(|has| has != of_buffers(size)) { bind(state, id, hwnd, size); }
@@ -364,7 +386,7 @@ mod tests {
         assert_eq!(choose(&[5]), None, "colour indices");
         assert_eq!(choose(&[4, 5, 18]), None);
         assert_eq!(choose(&[4, 12, 32]), None, "a deeper buffer than there is");
-        assert_eq!(choose(&[4, 14, 1]), None, "an accumulation buffer");
+        assert_eq!([choose(&[4, 5, 14, 16, 17, 8]), choose(&[4, 14, 17])], [Some(0), None], "accumulation buffers");
         assert_eq!(choose(&[4, 6]), None, "stereo");
         assert_eq!(choose(&[4, 3, 1]), None, "an overlay");
     }

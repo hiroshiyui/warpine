@@ -933,20 +933,25 @@ fn check_we_opengl(compiler: &str) {
     assert!(out.contains("skip gl_test: no OpenGL here") && out.contains("gl_test: closed"), "{out}");
 }
 
-/// we_gl_glu_test (ADR-0217): GLU's calls into a WE program built by GCC and
-/// clang, the picture the 32-bit program's (`gui_glu_calls_the_program_back`).
+/// we_gl_glu_test and we_gl_pgl_test (ADR-0217): GLU's calls into a WE
+/// program, and the rest of PGL, built by GCC and clang, their pictures
+/// those of the 32-bit programs.
 #[test]
-fn gui_we_glu_calls_the_program_back() {
+fn gui_we_glu_calls_the_program_back() { check_we_opengl_sample("gl_glu_test"); }
+
+#[test]
+fn gui_we_opengl_and_gpi_share_a_window() { check_we_opengl_sample("gl_pgl_test"); }
+
+fn check_we_opengl_sample(sample: &str) {
     if !can_run_opengl() { return; }
-    let compilers: Vec<_> = [("gcc", "pool"), ("clang", "area")].into_iter().filter(|(c, _)| compiler_available(c)).collect();
     let dir = tempfile::tempdir().expect("tempdir");
-    let built: Vec<_> = compilers.into_iter().map(|(compiler, memory)| {
+    let built: Vec<_> = [("gcc", "pool"), ("clang", "area")].into_iter().filter(|(c, _)| compiler_available(c)).map(|(compiler, memory)| {
         let to = dir.path().join(compiler);
         std::fs::create_dir(&to).unwrap();
-        (make_we_sample("we_gl_glu_test", compiler, &to), memory)
+        (make_we_sample(&format!("we_{sample}"), compiler, &to), memory)
     }).collect();
     std::thread::scope(|s| {
-        for (exe, memory) in &built { s.spawn(move || check_glu_scene(exe, &[("WARPINE_HIGH_MEMORY", memory)])); }
+        for (exe, memory) in &built { s.spawn(move || check_opengl_sample(sample, exe, &[("WARPINE_HIGH_MEMORY", memory)])); }
     });
 }
 

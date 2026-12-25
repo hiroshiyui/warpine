@@ -198,6 +198,7 @@ mod gles_arrays;
 mod gles_map;
 pub mod opengl;
 mod opengl_glu;
+mod pgl_gpi;
 mod glu_calls;
 mod glu_nurbs;
 mod glu_tess;

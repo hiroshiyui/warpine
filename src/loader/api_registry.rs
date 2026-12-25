@@ -2891,8 +2891,9 @@ const STUB_ORDINALS: &[u32] = &[
     // no engine offers them (im32.rs).
     OS2IM_BASE + 107, OS2IM_BASE + 109, OS2IM_BASE + 110, OS2IM_BASE + 111, OS2IM_BASE + 112,
     OS2IM_BASE + 119, OS2IM_BASE + 126,
-    // PGL with GPI, fonts and palettes (ADR-0217); gluDeleteMesh is described nowhere.
-    OPENGL_BASE + 134, OPENGL_BASE + 4, OPENGL_BASE + 135, OPENGL_BASE + 186, OPENGL_BASE + 217, OPENGL_BASE + 225, OPENGL_BASE + 273, OPENGL_BASE + 278, OPENGL_BASE + 288, OPENGL_BASE + 327, OPENGL_BASE + 330, OPENGL_BASE + 383,
+    // Palettes of PGL, whose contexts draw no colour indices, and what is
+    // described nowhere (ADR-0217).
+    OPENGL_BASE + 134, OPENGL_BASE + 135, OPENGL_BASE + 186, OPENGL_BASE + 225, OPENGL_BASE + 288,
 ];
 
 /// VIOCALLS ordinals of `viocalls.rs`, `vio_lvb.rs` and `vio_fullscreen.rs`.

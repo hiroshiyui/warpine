@@ -134,11 +134,13 @@ pub(super) struct Context {
     pub(super) shows_front: bool,
     /// Its windows' pictures, by which they are shown.
     pub(super) pictures: HashMap<u32, Arc<SharedPixmap>>,
+    /// Where GPI draws into its front buffer, once it did.
+    pub(super) gpi: Option<super::pgl_gpi::Gpi>,
 }
 
 impl Context {
     pub(super) fn new(link: Arc<GpuLink>, is_double: bool, is_direct: bool) -> Context {
-        Context { link, client: ClientState::default(), kept: Vec::new(), error: 0, feedback: 0, selection: 0, is_double, is_direct, shows_front: !is_double, pictures: HashMap::new() }
+        Context { link, client: ClientState::default(), kept: Vec::new(), error: 0, feedback: 0, selection: 0, is_double, is_direct, shows_front: !is_double, pictures: HashMap::new(), gpi: None }
     }
 
     /// Note an error, unless there is one already.
@@ -199,6 +201,8 @@ const OTHERS: &[(&str, &str)] = &[
     ("pglChooseConfig", "ip"), ("pglQueryConfigs", "i"), ("pglCreateContext", "ipii"), ("pglMakeCurrent", "iii"), ("pglDestroyContext", "ii"),
     ("pglIsIndirect", "ii"), ("pglGetCurrentContext", "i"), ("pglGetCurrentWindow", "i"),
     ("pglSwapBuffers", "ii"), ("pglQueryCapability", "i"), ("pglQueryVersion", "ipp"),
+    ("pglWaitGL", "i"), ("pglWaitPM", "i"), ("pglGrabFrontBitmap", "ipp"), ("pglReleaseFrontBitmap", "i"),
+    ("pglUseFont", "iipiiii"), ("pglUsePMBitmapFont", "iiiii"), ("pglCopyContext", "iiii"), ("pglSelectColorIndexPalette", "iii"),
     ("gluLookAt", "ddddddddd"), ("gluPerspective", "dddd"), ("gluOrtho2D", "dddd"), ("gluPickMatrix", "ddddp"), ("gluProject", "dddpppppp"),
     ("gluUnProject", "dddpppppp"), ("gluErrorString", "i"), ("gluGetString", "i"), ("gluScaleImage", "iiiipiiip"), ("gluBuild1DMipmaps", "iiiiip"),
     ("gluBuild2DMipmaps", "iiiiiip"), ("gluNewQuadric", ""), ("gluDeleteQuadric", "p"), ("gluQuadricDrawStyle", "pi"), ("gluQuadricNormals", "pi"),

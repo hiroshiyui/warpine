@@ -6732,16 +6732,16 @@ fn gui_opengl_in_a_window() {
     if can_run(sample) && can_run_opengl() { check_opengl_scene(sample, &[]); }
 }
 
-/// Run gl_glu_test's build `exe`: its checks, and the star and the trimmed
-/// surface it ends with.
-fn check_glu_scene(exe: &str, env: &[(&str, &str)]) {
+/// Run a build `exe` of `sample` (gl_glu_test or gl_pgl_test): its checks,
+/// and the scene it ends with.
+fn check_opengl_sample(sample: &str, exe: &str, env: &[(&str, &str)]) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (script, dump) = (dir.path().join("s.script"), dir.path().join("d.ppm"));
     std::fs::write(&script, format!("9000 dump {}\n9300 key alt+f4\n17000 quit\n", dump.display())).unwrap();
     let out = run_gui_script_env(exe, &script, true, &[env, &SOFTWARE_OPENGL].concat());
-    assert!(!out.contains("FAIL") && out.contains("gl_glu_test: all checks passed") && out.contains("gl_glu_test: closed"), "{env:?}\n{out}");
+    assert!(!out.contains("FAIL") && out.contains(&format!("{sample}: all checks passed")) && out.contains(&format!("{sample}: closed")), "{env:?}\n{out}");
     let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
-    assert_matches_golden("gl_glu_test", w, h, &rgb, env.is_empty());
+    assert_matches_golden(sample, w, h, &rgb, env.is_empty());
 }
 
 /// gl_glu_test (ADR-0217): GLU's tessellator calls a 32-bit program back,
@@ -6749,7 +6749,15 @@ fn check_glu_scene(exe: &str, env: &[(&str, &str)]) {
 #[test]
 fn gui_glu_calls_the_program_back() {
     let sample = "samples/gl_glu_test/gl_glu_test.exe";
-    if can_run(sample) && can_run_opengl() { check_glu_scene(sample, &[]); }
+    if can_run(sample) && can_run_opengl() { check_opengl_sample("gl_glu_test", sample, &[]); }
+}
+
+/// gl_pgl_test (ADR-0217): GPI and OpenGL by turns in one window, fonts as
+/// display lists, state copied between contexts, accumulation buffers.
+#[test]
+fn gui_opengl_and_gpi_share_a_window() {
+    let sample = "samples/gl_pgl_test/gl_pgl_test.exe";
+    if can_run(sample) && can_run_opengl() { check_opengl_sample("gl_pgl_test", sample, &[]); }
 }
 
 /// The settings of a run with window effects (ADR-0216), in the one

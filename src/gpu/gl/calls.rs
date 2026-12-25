@@ -29,6 +29,12 @@ pub mod own {
     pub const UPLOAD: u32 = FIRST + 6;
     /// The rest of the last call's outputs, from an offset on.
     pub const FETCH: u32 = FIRST + 7;
+    /// A picture for the front buffer: the context, the window, the width
+    /// and height, and its pels (BGRA, the lowest row first).
+    pub const PUT: u32 = FIRST + 8;
+    /// Copy state: from which context, to which, and `glPushAttrib`'s mask.
+    /// Answers 1, or 0 when it cannot be.
+    pub const COPY: u32 = FIRST + 9;
 }
 
 /// A scalar.
