@@ -2421,7 +2421,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4352: 4122 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 54 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
+The unit tests (4357: 4125 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 56 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2783,7 +2783,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4352 unit tests (4122 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 54 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 540 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4357 unit tests (4125 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 56 wap + 6 gen_arch + 15 gen_compat + 4 guest_text), 541 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

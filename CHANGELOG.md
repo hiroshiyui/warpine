@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
 
 ### Security
-- A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key.
+- A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key. A package refused for its dangerous grants no longer claims its ID either, nor empties what another of that ID was granted.
 
 ### Removed
 - `wap keygen`.

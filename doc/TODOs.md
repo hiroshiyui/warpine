@@ -44,6 +44,9 @@ Every item below serves these goals, in this order:
 
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
 - [ ] **OpenPGP signatures for packages** (ADR-0226; own design, unverified; the checker, `wap sign`, the keys, trust and its commands are built):
+  - [ ] The package file is read again inside its namespaces, after the question: hold the second reading to the first one's SHA-256 (review of round sixty-three).
+  - [ ] A test with namespaces that a package refused to start another by an unknown key is refused at the second try too: today no package starts another there, as it cannot mount it.
+  - [ ] `WrpQueryPackageSigner` names the old key even beside an OpenPGP signature, where anybody can have added it.
   - [ ] The desktop: the question in a box no package can reach or imitate, the warnings, the signer on the Shell's Package page, which calls a package signed with OpenPGP alone "not signed" until then.
 - [ ] **Updating packages** (ADR first; 2026-12-21): how a newer version of a package replaces an installed one, its data kept.
 - [ ] **A flash of an empty Text Editor** (seen 2026-12-25 in recordings): a frame composed while a built-in control paints shows it erased, its text not yet drawn, as the control draws straight into the frame's surface (`pm_controls.rs`'s `Painter`). A script's `dump` asks for such a frame at any time; on the screen it takes another change in the same moment. To do: a control's paint shown as one.

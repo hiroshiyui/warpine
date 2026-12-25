@@ -224,16 +224,20 @@ impl PackageKeys {
 
     /// Hold package `id` to the key it is signed with, judged once more,
     /// and keep what its certificate says. `trust`: the user trusts that
-    /// key for the ID.
+    /// key for the ID. Refused when the key was revoked since the package
+    /// was checked: a question may have waited long.
     pub fn keep(&self, id: &str, signed: &Checked, trust: bool) -> Result<(), String> {
         let _lock = self.lock()?;
         self.judge(id, signed)?;
         let known = self.record(id)?;
         let mut now = after(known.as_ref(), signed)?;
         if let Some(Record::OpenPgp { trusted, .. }) = &mut now { *trusted |= trust; }
-        if let Some(bytes) = &signed.certificate
-            && let Err(e) = Certificate::parse(bytes).and_then(|c| self.learn(&c)) {
-            log::warn!("package {id}: what its signer's certificate says was not kept: {e}");
+        if let Some(bytes) = &signed.certificate {
+            match (Certificate::parse(bytes).and_then(|c| self.learn(&c)), &signed.openpgp) {
+                (Ok(known), Some(signer)) => known.still_allows(signer)?,
+                (Ok(_), None) => {}
+                (Err(e), _) => log::warn!("package {id}: what its signer's certificate says was not kept: {e}"),
+            }
         }
         match now {
             Some(now) if known.as_ref() != Some(&now) => self.write(&self.dir.join(id), now.render().as_bytes()),
@@ -535,6 +539,9 @@ pub mod tests {
         assert_eq!(checked.certificate, Some(keys.certificate(&checked.openpgp.as_ref().unwrap().primary).unwrap().unwrap().to_bytes()));
         keys.import(&certificate("revoked1")).unwrap();
         assert!(check(&keys).unwrap_err().contains("revoked"));
+        // Checked before, and kept after: the user's answer took long.
+        assert!(keys.keep(ID, &checked, true).unwrap_err().contains("revoked"));
+        assert!(!keys.record(ID).unwrap().unwrap().render().contains("trusted"));
     }
 
     #[test]

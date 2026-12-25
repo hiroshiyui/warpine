@@ -699,9 +699,13 @@ wap verify NAME.WAP --key NEW.KEY  # the same, knowing a newer copy of the certi
 - `r`: run it this time;
 - `n`, or nothing: do not run it, and record nothing.
 
+What you typed before the question appeared is not taken as its answer.
+
 Compare the fingerprint with one the publisher shows elsewhere, such as their web site: the name beside it is only what the signer claims. Where nobody can be asked (started from the desktop or by another program, input or errors not at a terminal, `WARPINE_HEADLESS`), the package runs and Warpine's log says that its key is not trusted. `warpine --trust-package ID FINGERPRINT` gives the trust beforehand, `--untrust-package ID` takes it back, `--list-package-keys` shows what is recorded.
 
 **What is known of a key grows.** Warpine keeps the signer's certificate and adds what a newer package brings: a longer life, a revocation. An older copy takes nothing back. It asks no key server, which would learn what you run, and does not read `~/.gnupg`, so give it what the publisher announces elsewhere: `gpg --export FINGERPRINT > KEY`, then `warpine --import-package-key KEY`.
+
+If what is kept of a key cannot be read, its packages do not start, as it may have said that the key is revoked. The message names the file (`.cert-…` in the state directory's `warpine-package-keys`). Remove it to start again from what the packages carry, and import the key once more if you had imported it.
 
 A signature says who published a package, not that it is safe: permissions and the sandbox are the same for trusted packages and others.
 

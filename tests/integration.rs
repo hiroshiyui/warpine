@@ -1952,6 +1952,52 @@ fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
     assert!(!text.contains("code=7"), "refused again once taken back:\n{text}\n{err}");
 }
 
+/// A package that starts another signed by a key nobody has seen is
+/// refused, and refused again (ADR-0226, stage 2). Without namespaces: the
+/// started process could not record the key itself, so that a refused start
+/// does not make it known is `package_keys`' test, not this one
+/// (doc/TODOs.md).
+#[test]
+fn a_package_starts_an_unknown_signers_never() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    const FRESH: &str = "org.warpine.tests.fresh";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let Some(home) = own_builds::GpgHome::new() else { return };
+    home.gpg(&["--batch", "--quick-gen-key", "A Stranger", "ed25519", "cert,sign", "1y"], "");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(drive_c.join("OTHER")).unwrap();
+    let fresh = drive_c.join("OTHER/FRESH.WAP");
+    for (id, extra, out) in [("org.warpine.tests.starter", "[permissions]\nread = [\"C:\\\\OTHER\"]\n", &drive_c.join("STARTER.WAP")), (FRESH, "", &fresh)] {
+        let pkg = dir.path().join(id);
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nid = \"{id}\"\nname = \"T\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n{extra}")).unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(out).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    }
+    let signed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("sign").arg(&fresh).env("GNUPGHOME", home.path()).output().expect("wap sign");
+    assert!(signed.status.success(), "wap sign: {}", String::from_utf8_lossy(&signed.stderr));
+    let run = |package: &std::path::Path, args: &[&str]| {
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(package).args(args).env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_NAMESPACES", "off").env("RUST_LOG", "error").stdin(Stdio::null()).output().expect("run warpine");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let record = dir.path().join("state/warpine-package-keys").join(FRESH);
+    // Its folders are there, as another package cannot make them, and its
+    // key is not known.
+    assert_eq!(run(&fresh, &["child", "exit", "7"]).0, Some(7));
+    std::fs::remove_file(&record).expect("the key was recorded");
+    for n in ["first", "second"] {
+        let (_, text) = run(&drive_c.join("STARTER.WAP"), &["child", "runwap", "C:\\OTHER\\FRESH.WAP"]);
+        assert!(text.contains("--allow-package-start") && !text.contains("code=7") && !record.exists(), "the {n} try:\n{text}");
+    }
+    // The user may, and then the key is known.
+    let (code, text) = run(&fresh, &["child", "exit", "7"]);
+    assert!(code == Some(7) && record.exists(), "{text}");
+}
+
 /// proc_test from a package (ADR-0169 decision 5): a program outside
 /// packages starts the package, whose DosSendSignalException to it, its
 /// parent, answers ERROR_INVALID_PROCID where Landlock scopes signals

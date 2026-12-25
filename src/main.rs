@@ -1294,24 +1294,41 @@ fn kept_grants_text(permissions: &wap::manifest::Permissions) -> String {
     [lines(&permissions.read, "ro"), lines(&permissions.write, "rw")].concat().join("\n")
 }
 
-/// The files package `id`, signed as `signed` says, keeps from earlier
-/// runs (path, whether to write), and the lock that marks this run.
-///
-/// Outside the namespaces the store in `dir` is read, and a new run begun
-/// in it: grants given for the last run alone are dropped when no other
-/// process of the package runs (each holds `.<id>.run` shared), and a
-/// store of another signer is emptied. Inside the namespaces the anchor's
-/// list is taken ([`KEPT_GRANTS_ENV`]). A store that cannot be reached (a
-/// process started by a confined one) gives nothing.
-fn kept_grants(dir: Option<&std::path::Path>, id: &str, signed: &wap::sig::Checked) -> (Vec<(String, bool)>, Option<std::fs::File>) {
+/// Where the user's grants to packages are kept: beside the state
+/// directory, out of every confined process's reach.
+pub(crate) fn package_grants_dir() -> Option<std::path::PathBuf> {
+    permission_store::dir_beside(&loader::crash_dump::crash_dir())
+}
+
+/// What the store in `dir` grants package `id`, signed as `signed` says:
+/// nothing when the grants are another signer's. Changes nothing: the
+/// package may yet be refused.
+fn granted_before(dir: Option<&std::path::Path>, id: &str, signed: &wap::sig::Checked) -> permission_store::Store {
+    let mut store = dir.map(|d| permission_store::load(d, id)).unwrap_or_default();
+    loader::package_keys::move_grants(&mut store, signed);
+    store.begin_run(&loader::package_keys::store_name(signed));
+    store
+}
+
+/// The files (path, whether to write) package `id` keeps from earlier
+/// runs: `before`'s, or inside the namespaces the anchor's list
+/// ([`KEPT_GRANTS_ENV`]).
+fn kept_files(before: &permission_store::Store) -> Vec<(String, bool)> {
     if namespace::inside() {
         let text = std::env::var(KEPT_GRANTS_ENV).unwrap_or_default();
-        let kept = text.lines().filter_map(|l| l.split_once(' '))
+        return text.lines().filter_map(|l| l.split_once(' '))
             .filter(|(how, _)| matches!(*how, "rw" | "ro"))
             .map(|(how, path)| (path.to_string(), how == "rw")).collect();
-        return (kept, None);
     }
-    let Some(dir) = dir else { return (Vec::new(), None) };
+    before.grants.iter().filter(|g| g.kept).map(|g| (g.path.clone(), g.write)).collect()
+}
+
+/// Begin a run of package `id` in the store in `dir`, once it is certain to
+/// start, with the dangerous grants the user `allowed` it just now; the
+/// lock returned marks the run. Grants given for the last run alone are
+/// dropped when no other process of the package runs (each holds `.<id>.run`
+/// shared), and a store of another signer is emptied.
+fn begin_run(dir: &std::path::Path, id: &str, signed: &wap::sig::Checked, allowed: &[String]) -> Option<std::fs::File> {
     let signer = loader::package_keys::store_name(signed);
     // The user's alone, as the store's files are (code review of group
     // A: made 0755 here, its names told other users which packages ran).
@@ -1324,13 +1341,14 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signed: &wap::sig::Check
     let kept = permission_store::update(dir, id, |store| {
         loader::package_keys::move_grants(store, signed);
         if alone || store.signer != signer { store.begin_run(&signer); }
-        store.grants.iter().filter(|g| g.kept).map(|g| (g.path.clone(), g.write)).collect::<Vec<_>>()
+        store.allow(allowed);
     });
+    if let Err(e) = kept && !allowed.is_empty() { log::warn!("package {id}: the user's answer was not kept: {e}"); }
     if let Some(l) = &lock {
         if alone { let _ = l.unlock(); }
         let _ = l.lock_shared();
     }
-    (kept.unwrap_or_default(), lock)
+    lock
 }
 
 /// `warpine --allow-grants ID|FILE.WAP` (ADR-0211 decision 5): the user
@@ -1352,13 +1370,13 @@ fn asks_about_dangerous(inside: bool, starter: Option<&str>, id: &str, confined:
 }
 
 /// The user's leave for package `id`'s dangerous grants `dangerous`: what
-/// the permission store holds allowed already; else asked through the
-/// Workplace Shell and kept; else refused, naming the command. A headless
-/// run (`WARPINE_HEADLESS`) asks nobody.
-fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path::Path>, id: &str, name: &str,
-                     dangerous: &[String]) -> Result<(), String> {
-    let pending = dir.map_or_else(|| dangerous.to_vec(), |d| permission_store::load(d, id).not_allowed(dangerous));
-    if pending.is_empty() { return Ok(()); }
+/// was allowed `before`; else asked through the Workplace Shell, and
+/// returned to be kept; else refused, naming the command. A headless run
+/// (`WARPINE_HEADLESS`) asks nobody.
+fn confirm_dangerous(before: &permission_store::Store, services: Option<&std::path::Path>, id: &str, name: &str,
+                     dangerous: &[String]) -> Result<Vec<String>, String> {
+    let pending = before.not_allowed(dangerous);
+    if pending.is_empty() { return Ok(pending); }
     let named = pending.join(", ");
     let command = format!("`warpine {ALLOW_GRANTS_SWITCH} {id}` allows them");
     if std::env::var_os("WARPINE_HEADLESS").is_some() {
@@ -1366,12 +1384,7 @@ fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path:
     }
     let words = pending.iter().map(|p| wap::manifest::dangerous_in_words(p)).collect::<Vec<_>>().join("\n");
     match services.and_then(|s| loader::pmwp_objects::confirm_grants_through_shell(s, id, name, &words)) {
-        Some(true) => {
-            if let Some(d) = dir && let Err(e) = permission_store::update(d, id, |s| s.allow(&pending)) {
-                log::warn!("package {id}: the user's answer was not kept: {e}");
-            }
-            Ok(())
-        }
+        Some(true) => Ok(pending),
         Some(false) => Err(format!("not started: its dangerous grants ({named}) were not allowed")),
         None => Err(format!("not started: its dangerous grants ({named}) are not allowed yet, and no Workplace Shell asked; {command}")),
     }
@@ -1468,7 +1481,7 @@ fn allow_grants(arg: &str) -> i32 {
         return 0;
     }
     let signer = loader::package_keys::store_name(&signed);
-    let Some(dir) = permission_store::dir_beside(&loader::crash_dump::crash_dir()) else {
+    let Some(dir) = package_grants_dir() else {
         eprintln!("warpine: no state directory (set XDG_STATE_HOME or HOME)");
         return 1;
     };
@@ -1571,24 +1584,23 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     if !namespace::inside() { show_signer(&id, &package.signed, standing); }
     let outermost = !namespace::inside() && !engine && confined_starter.is_none() && loader::inherit::own_depth() == 0;
     let mut trust = false;
-    if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing, outermost) {
+    if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing, outermost, package_trust::at_a_terminal()) {
         match package_trust::ask_on_terminal(&id, signer) {
             package_trust::Answer::Trust => trust = true,
             package_trust::Answer::RunOnce => {}
             package_trust::Answer::DoNotRun => fail(format!("{id}: not started, as you answered")),
         }
     }
-    keys.keep(&id, &package.signed, trust).unwrap_or_else(|e| fail(format!("{id}: {e}")));
     // What the user granted it through a portal and kept (ADR-0211
     // decisions 3 and 4) joins its manifest's grants, so Landlock's rules
     // and its namespace hold those files from the start. The store is
     // outside every confined process's reach: the process inside the
     // namespaces takes the list from its anchor.
-    let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
+    let grants_dir = package_grants_dir();
+    let granted_before = granted_before(grants_dir.as_deref(), &id, &package.signed);
     let asked_for = wap::manifest::dangerous(&package.manifest.permissions);
     // An engine gets nothing, whatever was granted.
-    let (kept, _run_lock) = kept_grants(grants_dir.as_deref().filter(|_| !engine), &package.manifest.id, &package.signed);
-    for (path, write) in kept {
+    for (path, write) in if engine { Vec::new() } else { kept_files(&granted_before) } {
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
         if !list.iter().any(|p| p.eq_ignore_ascii_case(&path)) { list.push(path); }
     }
@@ -1610,9 +1622,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // wider grants and start it unasked).
     let dangerous: Vec<String> = wap::manifest::dangerous(&package.manifest.permissions).into_iter()
         .filter(|d| asked_for.contains(d)).collect();
+    let mut allowed = Vec::new();
     if !dangerous.is_empty() && asks_about_dangerous(namespace::inside(), starter.as_deref(), &package.manifest.id, namespace::started_confined()) {
         let services = loader.shared.npipes.lock_or_recover().services_dir();
-        confirm_dangerous(grants_dir.as_deref(), services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
+        allowed = confirm_dangerous(&granted_before, services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
             .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     }
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
@@ -1707,6 +1720,13 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         || grants_dir.as_deref().is_some_and(|d| loader::vfs_package::grants_reach_keys(&granted, d)) {
         fail("its write grants reach Warpine's state directory (the packages' signing keys and grants)".into());
     }
+    // Nothing refuses it any more: only now is its ID held to its key, and
+    // are its grants its own. A package refused before that leaves what
+    // another of its ID was granted, and its ID free (code review of round
+    // 63).
+    keys.keep(&id, &package.signed, trust).unwrap_or_else(|e| fail(format!("{id}: {e}")));
+    let _run_lock = grants_dir.as_deref().filter(|_| !namespace::inside() && (!engine || !allowed.is_empty()))
+        .and_then(|d| begin_run(d, &id, &package.signed, &allowed));
     // Its session directory (its named pipes), in place of the whole
     // runtime directory: the services directory beside it stays out of
     // its reach (ADR-0167 amendment). The bus it may use is joined now,

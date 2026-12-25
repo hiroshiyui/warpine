@@ -3124,11 +3124,11 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
 }
 
 /// A home of `gpg`'s own for a test, whose agent ends with it.
-struct GpgHome(tempfile::TempDir);
+pub(super) struct GpgHome(tempfile::TempDir);
 
 impl GpgHome {
     /// None, said so, where there is no `gpg`; CI's image has one.
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         use std::os::unix::fs::PermissionsExt;
         if Command::new("gpg").arg("--version").output().is_err() {
             assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "CI's image has gpg");
@@ -3141,10 +3141,10 @@ impl GpgHome {
         Some(Self(home))
     }
 
-    fn path(&self) -> &Path { self.0.path() }
+    pub(super) fn path(&self) -> &Path { self.0.path() }
 
     /// What `gpg` with `args` writes, given `input`.
-    fn gpg(&self, args: &[&str], input: &str) -> Vec<u8> {
+    pub(super) fn gpg(&self, args: &[&str], input: &str) -> Vec<u8> {
         let mut child = Command::new("gpg").args(["--quiet", "--yes", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args)
             .env("GNUPGHOME", self.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("gpg");
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
@@ -3250,29 +3250,62 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
     if Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success()) {
         let session = dir.join("session.script");
         std::fs::write(&session, "15000 quit\n").unwrap();
-        let asked = |answer: &str| {
+        // `early` is typed before the question is there; `answer` once it is.
+        let asked = |early: &str, answer: &str| {
             let mut child = Command::new("script").args(["-qec", &format!("timeout 30 {} {}", warpine(), signed.display())]).arg("/dev/null")
                 .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_VIO").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
                 .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir.join("state")).env("XDG_RUNTIME_DIR", dir.join("runtime"))
                 .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_GUI_SCRIPT", &session)
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("run script");
-            std::io::Write::write_all(&mut child.stdin.take().unwrap(), answer.as_bytes()).unwrap();
-            let out = child.wait_with_output().unwrap();
-            String::from_utf8_lossy(&out.stdout).into_owned()
+            let (mut typing, mut screen) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            std::io::Write::write_all(&mut typing, early.as_bytes()).unwrap();
+            let (mut typing, mut text, mut piece) = (Some(typing), Vec::new(), [0u8; 4096]);
+            while let Ok(n @ 1..) = std::io::Read::read(&mut screen, &mut piece) {
+                text.extend_from_slice(&piece[..n]);
+                if String::from_utf8_lossy(&text).contains("Your answer") && let Some(mut t) = typing.take() {
+                    std::io::Write::write_all(&mut t, answer.as_bytes()).unwrap();
+                }
+            }
+            child.wait().unwrap();
+            String::from_utf8_lossy(&text).into_owned()
         };
         const QUESTION: &str = "is signed by a key you have not trusted for it";
-        let text = asked("n\n");
+        let text = asked("", "n\n");
         assert!(text.contains(QUESTION) && text.contains("A Publisher") && text.contains("not started, as you answered"), "{text}");
         assert!(!record.exists(), "nothing recorded");
-        let text = asked("r\n");
+        let text = asked("t\nt\n", "n\n");
+        assert!(text.contains("not started, as you answered") && !record.exists(), "typed before the question: {text}");
+        let text = asked("", "r\n");
         assert!(text.contains(QUESTION) && !text.contains("not started") && recorded().contains(fingerprint) && !recorded().contains("trusted"), "{text}");
-        let text = asked("t\n");
+        let text = asked("", "t\n");
         assert!(text.contains(QUESTION) && recorded().ends_with("\ntrusted\n"), "{text}");
-        let text = asked("");
+        let text = asked("", "");
         assert!(!text.contains(QUESTION) && !text.contains("not started"), "asked once: {text}");
     } else {
         runs(&signed);
     }
+
+    // Refused for what it asks, a package leaves nothing behind: its ID is
+    // not held to its key, and what another of its ID was granted stays
+    // (code review of round 63).
+    const GREEDY: &str = "org.warpine.tests.greedy";
+    let folder = dir.join("greedy");
+    std::fs::create_dir_all(&folder).unwrap();
+    copy_tree(&dir.join("pkg"), &folder);
+    std::fs::write(folder.join("WAP.TOML"), format!("[package]\nid = \"{GREEDY}\"\nname = \"Greedy\"\nversion = \"1\"\nprogram = \"WAP_HELLO.EXE\"\n[permissions]\nnetwork = \"server\"\n")).unwrap();
+    let (mine, evil) = (dir.join("greedy.wap"), dir.join("evil.wap"));
+    let (ok, said) = wap(&["build".as_ref(), folder.as_os_str(), "-o".as_ref(), mine.as_os_str()]);
+    assert!(ok, "{said}");
+    std::fs::copy(&mine, &evil).unwrap();
+    assert!(sign(&evil, &[]).0);
+    let kept = (dir.join("state/warpine-package-keys").join(GREEDY), dir.join("state/warpine-package-grants").join(GREEDY));
+    refused(&evil, "are not allowed yet");
+    assert!(!kept.0.exists() && !kept.1.exists());
+    let (ok, said) = warpine_says(&["--allow-grants", mine.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let granted = std::fs::read(&kept.1).unwrap();
+    refused(&evil, "are not allowed yet");
+    assert!(!kept.0.exists() && std::fs::read(&kept.1).unwrap() == granted);
 
     let armored = dir.join("revocation.asc");
     std::fs::write(&armored, revocation).unwrap();

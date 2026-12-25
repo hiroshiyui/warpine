@@ -41,35 +41,56 @@ pub enum Answer {
 /// line read for one.
 const TRIES: usize = 3;
 const MAX_ANSWER: usize = 64;
+/// How much of the signer's name the question shows: less than a line.
+const MAX_NAME_ASKED: usize = 48;
 
 /// Whether the start of a package signed by `signer` asks the user: only
 /// for a key not trusted yet, and where the user started it at a terminal
 /// (`outermost`: no program of the session did, whose terminal nobody may
-/// be looking at).
-pub fn asks(signed: &Checked, standing: Standing, outermost: bool) -> bool {
-    signed.openpgp.is_some() && !standing.trusted && outermost && std::env::var_os("WARPINE_HEADLESS").is_none()
-        && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+/// be looking at) with `somebody` there ([`at_a_terminal`]).
+pub fn asks(signed: &Checked, standing: Standing, outermost: bool, somebody: bool) -> bool {
+    signed.openpgp.is_some() && !standing.trusted && outermost && somebody
+}
+
+/// Whether a question on the terminal may find somebody.
+pub fn at_a_terminal() -> bool {
+    std::env::var_os("WARPINE_HEADLESS").is_none() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 /// Ask on the terminal whether package `id`, signed by `signer`, runs.
 pub fn ask_on_terminal(id: &str, signer: &Signer) -> Answer {
     use std::os::fd::AsFd;
-    // Not through `Stdin`, whose buffer would keep what is typed ahead
-    // for the program.
+    // Not through `Stdin`, whose buffer would keep what is typed after the
+    // answer for the program.
     match std::io::stdin().as_fd().try_clone_to_owned() {
-        Ok(fd) => ask(id, signer, &mut std::fs::File::from(fd), &mut std::io::stderr()),
+        Ok(fd) => {
+            let terminal = std::fs::File::from(fd);
+            // What was typed, or pasted, before the question was there to
+            // be read is no answer to it.
+            let forget = || {
+                // SAFETY: tcflush(3) on a descriptor open for the call; it
+                // touches no memory.
+                unsafe { libc::tcflush(std::os::fd::AsRawFd::as_raw_fd(&terminal), libc::TCIFLUSH); }
+            };
+            ask(id, signer, &mut &terminal, &mut std::io::stderr(), forget)
+        }
         Err(_) => Answer::DoNotRun,
     }
 }
 
 /// The question to `out`, its answer from `input`: nothing, or no answer,
-/// does not run the package.
-fn ask(id: &str, signer: &Signer, input: &mut impl Read, out: &mut impl Write) -> Answer {
+/// does not run the package. `forget` drops what `input` holds already.
+fn ask(id: &str, signer: &Signer, input: &mut impl Read, out: &mut impl Write, forget: impl FnOnce()) -> Answer {
     let mut text = format!("\nPackage {id} is signed by a key you have not trusted for it.\n  key:     {}\n", pgp::grouped(&signer.fingerprint));
-    if let Some(name) = &signer.name { text += &format!("  name:    {name}\n           (the signer's own claim: Warpine cannot check it)\n"); }
+    if let Some(name) = &signer.name {
+        let mut shown: String = name.chars().take(MAX_NAME_ASKED).collect();
+        if shown.len() < name.len() { shown.push('…'); }
+        text += &format!("  name:    \"{shown}\"\n           (the signer's own claim: Warpine cannot check it)\n");
+    }
     for w in &signer.warnings { text += &format!("  warning: {w}\n"); }
     text += "Compare the key with the one its publisher shows elsewhere.\n  t = trust it for this package    r = run it this time    n = do not run it\n";
-    let _ = out.write_all(text.as_bytes());
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    forget();
     for _ in 0..TRIES {
         let _ = out.write_all(b"Your answer (n): ").and_then(|()| out.flush());
         match read_line(input).as_deref().map(str::trim) {
@@ -101,7 +122,7 @@ fn read_line(input: &mut impl Read) -> Option<String> {
 pub fn run_command(args: &[String]) -> Option<i32> {
     let (name, takes) = COMMANDS.into_iter().find(|(name, _)| args.first().is_some_and(|a| a == name))?;
     let result = PackageKeys::here().ok_or_else(|| "no state directory (set XDG_STATE_HOME or HOME)".to_string())
-        .and_then(|keys| carry_out(&keys, args, &crate::package_signed_as));
+        .and_then(|keys| carry_out(&keys, crate::package_grants_dir().as_deref(), args, &crate::package_signed_as));
     Some(match result {
         Ok(Some(text)) => { print!("{text}"); 0 }
         Ok(None) => { eprintln!("{}", format!("usage: warpine {name} {takes}").trim_end()); 2 }
@@ -113,11 +134,11 @@ pub fn run_command(args: &[String]) -> Option<i32> {
 type Find<'a> = &'a dyn Fn(&str) -> Option<(String, Checked)>;
 
 /// What the command `args` prints; `None` when it is not called so.
-fn carry_out(keys: &PackageKeys, args: &[String], find: Find) -> Result<Option<String>, String> {
+fn carry_out(keys: &PackageKeys, grants: Option<&std::path::Path>, args: &[String], find: Find) -> Result<Option<String>, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         // The fingerprint as gpg prints it, in groups, is several words.
-        [TRUST_SWITCH, package, _, ..] => trust(keys, package, &words[2..].join(" "), find).map(Some),
+        [TRUST_SWITCH, package, _, ..] => trust(keys, grants, package, &words[2..].join(" "), find).map(Some),
         [UNTRUST_SWITCH, id] => {
             let record = keys.set_trust(id, None)?;
             Ok(Some(format!("package {id}: key {record} is no longer trusted; the package still keeps it\n")))
@@ -140,7 +161,7 @@ fn carry_out(keys: &PackageKeys, args: &[String], find: Find) -> Result<Option<S
     }
 }
 
-fn trust(keys: &PackageKeys, package: &str, fingerprint: &str, find: Find) -> Result<String, String> {
+fn trust(keys: &PackageKeys, grants: Option<&std::path::Path>, package: &str, fingerprint: &str, find: Find) -> Result<String, String> {
     let fingerprint = full_fingerprint(fingerprint)
         .ok_or("give the key's whole fingerprint, 40 hexadecimal digits, as `wap verify` or `gpg --fingerprint` shows it")?;
     let known = crate::wap::manifest::check_id(package).is_ok() && matches!(keys.record(package)?, Some(Record::OpenPgp { .. }));
@@ -155,6 +176,11 @@ fn trust(keys: &PackageKeys, package: &str, fingerprint: &str, find: Find) -> Re
             return Err(format!("package {id} is signed by another key, {}", pgp::grouped(&signer.fingerprint)));
         }
         keys.keep(&id, &signed, false)?;
+        // Its grants move with the ID now: the next version may not carry
+        // the old signature any more.
+        if let Some(dir) = grants.filter(|d| d.join(&id).exists()) {
+            crate::permission_store::update(dir, &id, |s| crate::loader::package_keys::move_grants(s, &signed))?;
+        }
         id
     };
     let record = keys.set_trust(&id, Some(&fingerprint))?;
@@ -201,7 +227,7 @@ mod tests {
         let s = signed(Some("good"), None).openpgp.unwrap();
         let s = Signer { warnings: vec![pgp::Warning::NeverExpires], ..s };
         let (mut out, mut input) = (Vec::new(), typed.as_bytes());
-        let a = ask(ID, &s, &mut input, &mut out);
+        let a = ask(ID, &s, &mut input, &mut out, || ());
         (a, String::from_utf8(out).unwrap(), String::from_utf8(input.to_vec()).unwrap())
     }
 
@@ -214,16 +240,32 @@ mod tests {
         }
         let (_, text, left) = answer("r\ntyped ahead");
         let print = pgp::grouped(&signed(Some("good"), None).openpgp.unwrap().fingerprint);
-        assert!(text.contains(&print) && text.contains(ID) && text.contains("name:    good\n") && text.contains("own claim") && text.contains("never expires"), "{text}");
+        assert!(text.contains(&print) && text.contains(ID) && text.contains("name:    \"good\"\n") && text.contains("own claim") && text.contains("never expires"), "{text}");
         assert_eq!(left, "typed ahead", "the program's");
+        // Dropped after the question is out and before the answer is read;
+        // a long name stays on its line.
+        let s = Signer { name: Some("long ".repeat(40)), ..signed(Some("good"), None).openpgp.unwrap() };
+        let (typed, mut out) = (std::cell::Cell::new(&b"t\n"[..]), Vec::new());
+        struct Typed<'a>(&'a std::cell::Cell<&'a [u8]>);
+        impl Read for Typed<'_> {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                let mut left = self.0.get();
+                let n = left.read(to)?;
+                self.0.set(left);
+                Ok(n)
+            }
+        }
+        assert_eq!(ask(ID, &s, &mut Typed(&typed), &mut out, || typed.set(b"n\n")), Answer::DoNotRun);
+        assert!(String::from_utf8(out).unwrap().lines().all(|l| l.chars().count() < 80));
     }
 
     #[test]
     fn only_an_untrusted_openpgp_signer_is_asked_about() {
-        // The tests' standard input may be a terminal: what must not ask.
         let s = |trusted| Standing { known: true, trusted };
-        assert!(!asks(&signed(Some("good"), None), s(true), true) && !asks(&signed(Some("good"), None), s(false), false));
-        assert!(!asks(&signed(None, Some(1)), s(false), true) && !asks(&signed(None, None), s(false), true));
+        let good = signed(Some("good"), None);
+        assert!(asks(&good, s(false), true, true));
+        assert!(!asks(&good, s(true), true, true) && !asks(&good, s(false), false, true) && !asks(&good, s(false), true, false));
+        assert!(!asks(&signed(None, Some(1)), s(false), true, true) && !asks(&signed(None, None), s(false), true, true));
     }
 
     #[test]
@@ -233,7 +275,8 @@ mod tests {
         let good = signed(Some("good"), Some(1));
         let print = pgp::grouped(&good.openpgp.as_ref().unwrap().fingerprint);
         let installed = |name: &str| (name == ID || name == "X.WAP").then(|| (ID.to_string(), good.clone()));
-        let run = |line: &str| carry_out(&keys, &line.split(' ').map(String::from).collect::<Vec<_>>(), &installed);
+        let grants = dir.path().join("grants");
+        let run = |line: &str| carry_out(&keys, Some(&grants), &line.split(' ').map(String::from).collect::<Vec<_>>(), &installed);
         for wrong in ["--trust-package a.b", "--untrust-package", "--list-package-keys x", "--import-package-key", "--forget-package-key a.b c.d"] {
             assert_eq!(run(wrong), Ok(None), "{wrong}");
         }
@@ -244,14 +287,18 @@ mod tests {
         assert!(run("--trust-package X.WAP 1234 5678").unwrap_err().contains("whole fingerprint"));
         assert!(run(&format!("--trust-package X.WAP {}", "A".repeat(40))).unwrap_err().contains("another key"));
         assert_eq!(keys.record(ID), Ok(None), "nothing recorded by a wrong one");
+        let old = crate::loader::package_keys::store_name(&signed(None, Some(1)));
+        crate::permission_store::update(&grants, ID, |s| { s.signer = old; s.allow(&["network".into()]); }).unwrap();
         assert!(said(&format!("--trust-package X.WAP {print}")).contains("is trusted"));
+        let store = crate::permission_store::load(&grants, ID);
+        assert!(store.signer == crate::loader::package_keys::store_name(&good) && store.allowed == ["network"], "its grants moved: {store:?}");
         let listed = said("--list-package-keys");
         assert!(listed.contains(&print) && listed.contains("trusted: yes") && listed.contains("name:    good (the signer's own claim)") && listed.contains("2026-01-01"), "{listed}");
         assert!(said("--untrust-package org.example.signed").contains("no longer") && said("--list-package-keys").contains("trusted: no"));
         // By the record alone.
         assert!(said(&format!("--trust-package {ID} {}", print.replace(' ', ""))).contains("is trusted"));
         // An import.
-        let import = |name: &str| carry_out(&keys, &["--import-package-key".into(), format!("{}/tests/pgp/{name}", env!("CARGO_MANIFEST_DIR"))], &installed);
+        let import = |name: &str| carry_out(&keys, None, &["--import-package-key".into(), format!("{}/tests/pgp/{name}", env!("CARGO_MANIFEST_DIR"))], &installed);
         assert!(import("never.key").unwrap_err().contains("no package is held"));
         assert!(import("missing").is_err() && import("message").is_err());
         let armored = dir.path().join("a.asc");
