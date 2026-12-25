@@ -3169,6 +3169,11 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
     gpg(&[&["--batch", "--quick-set-expire"][..], &advice.split(' ').collect::<Vec<_>>()].concat(), "");
     let (ok, said) = sign(&signed, &["--key".as_ref(), "publisher@example.org".as_ref()]);
     assert!(ok && said.contains("A Publisher"), "{said}");
+    // Asked for a certificate's signature, none is a failure.
+    let publisher = dir.join("publisher.key");
+    std::fs::write(&publisher, gpg(&["--export", "publisher@example.org"], "")).unwrap();
+    let (ok, said) = wap(&["verify".as_ref(), package.as_os_str(), "--key".as_ref(), publisher.as_os_str()]);
+    assert!(!ok && said.contains("no OpenPGP signature"), "{said}");
     // Checked without gpg, and run.
     let checked = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(&signed).env("PATH", "").output().expect("run wap");
     let text = String::from_utf8_lossy(&checked.stdout);

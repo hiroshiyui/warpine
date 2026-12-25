@@ -303,6 +303,10 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     // asks the user about them.
     for d in manifest::dangerous(p) { println!("  dangerous:   {d}: it may {}", manifest::dangerous_in_words(&d)); }
     let checked = sig::check_all(&a, newer.as_ref(), sig::now()).map_err(|e| format!("{path}: {e}"))?;
+    // Asked to judge by a certificate, "unsigned" would be no answer.
+    if newer.is_some() && checked.openpgp.is_none() {
+        return Err(Failure::Message(format!("{path}: --key is given, but the package has no OpenPGP signature")));
+    }
     if let Some(s) = &checked.openpgp {
         println!("  signature:   valid, OpenPGP, signed on {} by {}", wap::pgp::date(s.made), wap::pgp::grouped(&s.fingerprint));
         if s.signing_key != s.fingerprint { println!("  subkey:      {}", wap::pgp::grouped(&s.signing_key)); }
@@ -357,12 +361,19 @@ fn sign(args: &[String]) -> Result<(), Failure> {
     let checked = Archive::parse(&package).map_err(|e| e.to_string()).and_then(|a| sig::check(&a))?;
     let signer = checked.openpgp.ok_or("the signature was not written")?;
     if let Some(w) = signer.warnings.first() { return Err(Failure::Message(format!("not signed: the signature would be {w}"))); }
-    let tmp = format!("{path}.signing");
-    std::fs::write(&tmp, &package).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+    let tmp = format!("{path}.{}.signing", std::process::id());
+    let write = || {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        std::io::Write::write_all(&mut f, &package)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{path}: {e}")
     })?;
     println!("wap: signed {path} ({}) by {}", m.id, wap::pgp::grouped(&signer.fingerprint));
+    if signer.signing_key != signer.fingerprint { println!("wap: with its subkey {}", wap::pgp::grouped(&signer.signing_key)); }
     if let Some(name) = &signer.name { println!("wap: the package now carries that key's certificate, with the name {name}"); }
     Ok(())
 }

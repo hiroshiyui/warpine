@@ -16,8 +16,12 @@
 //! - **A revocation** as compromised, or for a reason not known here, makes
 //!   all the key's signatures bad; one as superseded or retired those made
 //!   from its moment on. It counts whatever its hash, and is never undone.
-//!   One by another key (a designated revoker) cannot be checked and does
-//!   not count.
+//!   One that cannot be read or judged refuses the certificate. One by
+//!   another key (a designated revoker) cannot be checked and does not
+//!   count.
+//! - **One spelling:** the library hashes a key as it would write it, so a
+//!   key written otherwise is not read: a revoked subkey spelled anew would
+//!   pass for another one.
 //! - **Expired, or never expiring:** a [`Warning`], not a refusal.
 
 use std::cell::Cell;
@@ -35,6 +39,9 @@ pub const MAX_CERTIFICATE: usize = 64 * 1024;
 pub const MAX_SIGNATURE: usize = 8 * 1024;
 /// The shortest RSA key accepted.
 pub const MIN_RSA_BITS: usize = 3072;
+/// The most signatures by its own key a certificate may have: each costs a
+/// check, and a small file could hold thousands.
+const MAX_SIGNATURES: usize = 256;
 
 /// Packet types (RFC 9580, 5).
 const SIGNATURE: u8 = 2;
@@ -49,12 +56,22 @@ const USER_ATTRIBUTE: u8 = 17;
 const PADDING: u8 = 21;
 /// The first packet type a reader may pass over without knowing it (4.3).
 const FIRST_NON_CRITICAL: u8 = 40;
-/// The types of a version 4 signature that revoke a key or a subkey (5.2.1).
+/// The types of a signature that revoke a key or a subkey (5.2.1).
 const REVOKES_A_KEY: [u8; 2] = [0x20, 0x28];
+/// Where a signature's type stands after its version: later in version 3
+/// (5.2.2, 5.2.3).
+const fn type_at(version: u8) -> usize {
+    if version <= 3 { 2 } else { 1 }
+}
+/// Where a version 4 signature's hashed subpackets begin, their length in
+/// the two bytes before (5.2.3).
+const HASHED_AT: usize = 6;
 /// What precedes a key's packet where it is hashed (5.2.4).
 const KEY_HASH_PREFIX: u8 = 0x99;
-/// A new-format packet header's bits, and its mark of a four-byte length.
+/// A new-format packet header's bits, the first length not of one byte,
+/// and the mark of a four-byte one.
 const NEW_FORMAT: u8 = 0xC0;
+const TWO_BYTE_LENGTH: usize = 192;
 const FOUR_BYTE_LENGTH: u8 = 0xFF;
 /// The longest part of a signer's name shown.
 const MAX_NAME_SHOWN: usize = 200;
@@ -123,6 +140,7 @@ pub struct Certificate {
 
 /// What a key's newest self-signature says: whether it signs, and until
 /// when it is good (`None`: for ever).
+#[derive(Clone, Copy)]
 struct Life {
     signs: bool,
     until: Option<u64>,
@@ -168,8 +186,12 @@ fn packets(mut data: &[u8]) -> Result<Vec<(u8, &[u8])>, String> {
 /// A packet written with its header.
 fn put_packet(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
     out.push(NEW_FORMAT | kind);
-    out.push(FOUR_BYTE_LENGTH);
-    out.extend((body.len() as u32).to_be_bytes());
+    if body.len() < TWO_BYTE_LENGTH {
+        out.push(body.len() as u8);
+    } else {
+        out.push(FOUR_BYTE_LENGTH);
+        out.extend((body.len() as u32).to_be_bytes());
+    }
     out.extend(body);
 }
 
@@ -231,8 +253,13 @@ fn accept_signature(sig: &Signature) -> Result<(), String> {
     if !matches!(sig.hash_alg(), Some(HashAlgorithm::Sha256 | HashAlgorithm::Sha384 | HashAlgorithm::Sha512)) {
         return Err("a signature with a weak or unknown hash".into());
     }
-    let config = sig.config().ok_or("a signature that cannot be read")?;
     if sig.created().is_none() { return Err("a signature without its time".into()); }
+    if unknown_critical(sig) { return Err("a signature with a critical part not known here".into()); }
+    Ok(())
+}
+
+/// Whether `sig` has a critical part that is not understood here (5.2.3.7).
+fn unknown_critical(sig: &Signature) -> bool {
     let known = |d: &SubpacketData| matches!(d, SubpacketData::SignatureCreationTime(_) | SubpacketData::SignatureExpirationTime(_)
         | SubpacketData::KeyExpirationTime(_) | SubpacketData::IssuerKeyId(_) | SubpacketData::IssuerFingerprint(_)
         | SubpacketData::KeyFlags(_) | SubpacketData::IsPrimary(_) | SubpacketData::Features(_)
@@ -241,10 +268,27 @@ fn accept_signature(sig: &Signature) -> Result<(), String> {
         | SubpacketData::PreferredEncryptionModes(_) | SubpacketData::KeyServerPreferences(_)
         | SubpacketData::PreferredKeyServer(_) | SubpacketData::PolicyURI(_) | SubpacketData::SignersUserID(_)
         | SubpacketData::RevocationReason(..) | SubpacketData::EmbeddedSignature(_) | SubpacketData::ExportableCertification(_));
-    if config.hashed_subpackets().any(|p| p.is_critical && !known(&p.data)) {
-        return Err("a signature with a critical part not known here".into());
-    }
-    Ok(())
+    sig.config().is_none_or(|c| c.hashed_subpackets().any(|p| p.is_critical && !known(&p.data)))
+}
+
+/// Whether revocation `sig` can be checked with `key`: the library does
+/// not with a weak hash, but for RSA.
+fn can_judge(sig: &Signature, key: &impl KeyDetails) -> bool {
+    let strong = matches!(sig.hash_alg(), Some(HashAlgorithm::Sha256 | HashAlgorithm::Sha384 | HashAlgorithm::Sha512));
+    !unknown_critical(sig) && (strong || matches!(key.public_params(), PublicParams::RSA(_)))
+}
+
+/// The part of signature packet `body` that is signed: what it says. The
+/// rest can be changed by anybody and the signature still hold.
+fn said(body: &[u8]) -> &[u8] {
+    let hashed = body.get(HASHED_AT - 2..HASHED_AT).map_or(0, |n| usize::from(n[0]) << 8 | usize::from(n[1]));
+    body.get(..HASHED_AT + hashed).unwrap_or(body)
+}
+
+/// Whether `sig` may be by `key`: it names it as its maker, or nobody.
+fn may_be_by(sig: &Signature, key: &impl KeyDetails) -> bool {
+    let (ids, prints) = (sig.issuer_key_id(), sig.issuer_fingerprint());
+    ids.is_empty() && prints.is_empty() || ids.contains(&&key.legacy_key_id()) || prints.contains(&&key.fingerprint())
 }
 
 /// The moment `sig` says it was made.
@@ -306,47 +350,61 @@ impl Certificate {
 
     fn parse_packets(data: &[u8]) -> Result<Self, String> {
         /// What the signatures being read are over.
-        enum Over { Primary, Name, Subkey, Unknown }
+        enum Over { Primary, Name(usize), Subkey(usize), Unknown }
+        /// The place of the component `packet` in `list`, one for each: a
+        /// name repeated would hide what is said of the first.
+        fn place<T>(list: &mut Vec<Component<T>>, packet: T, body: &[u8]) -> usize {
+            list.iter().position(|c| c.of.body == body).unwrap_or_else(|| {
+                list.push(Component { of: Read { packet, body: body.to_vec() }, signatures: Vec::new() });
+                list.len() - 1
+            })
+        }
         let mut all = packets(data)?.into_iter();
         let (PUBLIC_KEY, body) = all.next().ok_or("an empty certificate")? else {
             return Err("not a certificate: it does not begin with a public key".into());
         };
         let Some(Packet::PublicKey(key)) = read(PUBLIC_KEY, body) else { return Err("a certificate whose key cannot be read".into()) };
+        if body_of(&key)? != body { return Err("a certificate whose key is not written as it is hashed".into()); }
         let mut cert = Self {
             primary: Component { of: Read { packet: key, body: body.to_vec() }, signatures: Vec::new() },
             names: Vec::new(), subkeys: Vec::new(),
         };
         let mut over = Over::Primary;
+        let mut count = 0;
         for (kind, body) in all {
             match kind {
-                SIGNATURE => match (read(kind, body), &over) {
-                    (Some(Packet::Signature(packet)), over) => {
-                        let sig = Read { packet, body: body.to_vec() };
-                        match over {
-                            Over::Primary => cert.primary.signatures.push(sig),
-                            Over::Name => cert.names.last_mut().expect("a name read").signatures.push(sig),
-                            Over::Subkey => cert.subkeys.last_mut().expect("a subkey read").signatures.push(sig),
-                            Over::Unknown => {}
-                        }
+                SIGNATURE => {
+                    let revokes = body.first().and_then(|v| body.get(type_at(*v))).is_some_and(|t| REVOKES_A_KEY.contains(t));
+                    let packet = match read(kind, body) {
+                        Some(Packet::Signature(s)) => Some(s),
+                        _ => None,
+                    };
+                    // By others, over a name say: of no use here.
+                    if packet.as_ref().is_some_and(|s| !may_be_by(s, &cert.primary.of.packet)) { continue; }
+                    let list = match over {
+                        Over::Primary => &mut cert.primary.signatures,
+                        Over::Name(at) => &mut cert.names[at].signatures,
+                        Over::Subkey(at) => &mut cert.subkeys[at].signatures,
+                        Over::Unknown => continue,
+                    };
+                    match packet {
+                        Some(packet) if !revokes || can_judge(&packet, &cert.primary.of.packet) => list.push(Read { packet, body: body.to_vec() }),
+                        // Not passed over: it may revoke a key that signs here.
+                        _ if revokes => return Err("a certificate with a revocation that cannot be judged".into()),
+                        _ => continue,
                     }
-                    // Not passed over: it may revoke a key that signs here.
-                    (_, Over::Primary | Over::Subkey) if body.get(1).is_some_and(|t| REVOKES_A_KEY.contains(t)) =>
-                        return Err("a certificate with a revocation that cannot be read".into()),
-                    _ => {}
-                },
+                    count += 1;
+                    if count > MAX_SIGNATURES { return Err("a certificate with too many signatures".into()); }
+                }
                 USER_ID => match read(kind, body) {
-                    Some(Packet::UserId(packet)) => {
-                        cert.names.push(Component { of: Read { packet, body: body.to_vec() }, signatures: Vec::new() });
-                        over = Over::Name;
-                    }
+                    Some(Packet::UserId(packet)) => over = Over::Name(place(&mut cert.names, packet, body)),
                     _ => over = Over::Unknown,
                 },
                 PUBLIC_SUBKEY => match read(kind, body) {
-                    Some(Packet::PublicSubkey(packet)) => {
-                        cert.subkeys.push(Component { of: Read { packet, body: body.to_vec() }, signatures: Vec::new() });
-                        over = Over::Subkey;
-                    }
-                    // One of a later version, say: it cannot sign here.
+                    Some(Packet::PublicSubkey(packet)) if body_of(&packet).is_ok_and(|b| b == body) =>
+                        over = Over::Subkey(place(&mut cert.subkeys, packet, body)),
+                    // One of a later version, say, or spelled otherwise
+                    // than it is hashed: it cannot sign here.
                     _ => over = Over::Unknown,
                 },
                 USER_ATTRIBUTE => over = Over::Unknown,
@@ -392,22 +450,34 @@ impl Certificate {
     /// Add what `other`, a certificate of the same primary key, has and
     /// this one has not, whichever is the newer: names, subkeys, and those
     /// of its signatures that the primary key made. So a later expiry date
-    /// and a revocation are learnt, and never lost to an older copy.
+    /// and a revocation are learnt, and never lost to an older copy. Of two
+    /// that say the same one is kept, as anybody can make variants of one.
+    /// A sum larger than a certificate can be is refused.
     pub fn add(&mut self, other: &Self) -> Result<(), String> {
-        fn take<T>(mine: &mut Component<T>, theirs: &Component<T>, holds: impl Fn(&Signature) -> bool) {
+        /// `worth`: 0 for one that does not hold.
+        fn take<T>(mine: &mut Component<T>, theirs: &Component<T>, worth: impl Fn(&Signature) -> u8) {
             for s in &theirs.signatures {
-                if !mine.signatures.iter().any(|m| m.body == s.body) && holds(&s.packet) { mine.signatures.push(s.clone()); }
+                let value = worth(&s.packet);
+                if value == 0 { continue; }
+                let same: Vec<(usize, u8)> = mine.signatures.iter().enumerate()
+                    .filter(|(_, m)| said(&m.body) == said(&s.body)).map(|(at, m)| (at, worth(&m.packet))).collect();
+                match same.iter().max_by_key(|(_, v)| *v) {
+                    None => mine.signatures.push(s.clone()),
+                    Some((at, v)) if *v < value => mine.signatures[*at] = s.clone(),
+                    Some(_) => {}
+                }
             }
         }
+        accept_key(&self.primary.of.packet)?;
         if self.primary.of.body != other.primary.of.body { return Err("a certificate of another key".into()); }
         guarded(|| {
             let key = &other.primary.of.packet;
             let mut sum = self.clone();
-            take(&mut sum.primary, &other.primary, |s| s.verify_key(key).is_ok());
+            take(&mut sum.primary, &other.primary, |s| u8::from(s.verify_key(key).is_ok()));
             for theirs in &other.names {
                 let at = sum.names.iter().position(|m| m.of.body == theirs.of.body);
                 let mut mine = at.map_or_else(|| Component { of: theirs.of.clone(), signatures: Vec::new() }, |at| sum.names[at].clone());
-                take(&mut mine, theirs, |s| s.verify_certification(key, Tag::UserId, &theirs.of.packet).is_ok());
+                take(&mut mine, theirs, |s| u8::from(s.verify_certification(key, Tag::UserId, &theirs.of.packet).is_ok()));
                 match at {
                     Some(at) => sum.names[at] = mine,
                     None if !mine.signatures.is_empty() => sum.names.push(mine),
@@ -417,13 +487,21 @@ impl Certificate {
             for theirs in &other.subkeys {
                 let at = sum.subkeys.iter().position(|m| m.of.body == theirs.of.body);
                 let mut mine = at.map_or_else(|| Component { of: theirs.of.clone(), signatures: Vec::new() }, |at| sum.subkeys[at].clone());
-                take(&mut mine, theirs, |s| s.verify_subkey_binding(key, &theirs.of.packet).is_ok());
+                // One with the subkey's own signature, which is not in
+                // what is signed, is worth more than one stripped of it.
+                take(&mut mine, theirs, |s| match s.verify_subkey_binding(key, &theirs.of.packet) {
+                    Ok(()) => 1 + u8::from(other.bound_back(s, &theirs.of.packet)),
+                    Err(_) => 0,
+                });
                 match at {
                     Some(at) => sum.subkeys[at] = mine,
                     None if !mine.signatures.is_empty() => sum.subkeys.push(mine),
                     None => {}
                 }
             }
+            let signatures = sum.primary.signatures.len() + sum.names.iter().map(|n| n.signatures.len()).sum::<usize>()
+                + sum.subkeys.iter().map(|k| k.signatures.len()).sum::<usize>();
+            if signatures > MAX_SIGNATURES || sum.to_bytes().len() > MAX_CERTIFICATE { return Err("a certificate larger than one can be".into()); }
             *self = sum;
             Ok(())
         })
@@ -502,21 +580,21 @@ impl Certificate {
         accept_signature(&sig)?;
         if sig.typ() != Some(SignatureType::Binary) { return Err("a signature that is not over a file's bytes".into()); }
         let primary = &self.primary.of.packet;
+        let whole = self.primary_life()?;
         // The key that made it, then what the certificate says of that key.
         if sig.verify(primary, message).is_ok() {
-            return self.judge(&sig, primary, self.primary_life()?, Revoked::No, now);
+            return self.judge(&sig, primary, whole, whole, Revoked::No, now);
         }
         let sub = self.subkeys.iter().find(|k| sig.verify(&k.of.packet, message).is_ok())
             .ok_or("the signature is not of this content by a key of the certificate")?;
         let state = revoked(sub.signatures.iter(), SignatureType::SubkeyRevocation, |s| s.verify_subkey_binding(primary, &sub.of.packet).is_ok());
-        self.judge(&sig, &sub.of.packet, self.subkey_life(sub)?, state, now)
+        self.judge(&sig, &sub.of.packet, self.subkey_life(sub)?, whole, state, now)
     }
 
     /// The signer of `sig`, which holds, by a key of life `own` revoked as
-    /// `state` says.
-    fn judge(&self, sig: &Signature, key: &impl KeyDetails, own: Life, state: Revoked, now: u64) -> Result<Signer, String> {
+    /// `state` says; `whole` is the primary key's.
+    fn judge(&self, sig: &Signature, key: &impl KeyDetails, own: Life, whole: Life, state: Revoked, now: u64) -> Result<Signer, String> {
         let primary = &self.primary.of.packet;
-        let whole = self.primary_life()?;
         let at = made(sig);
         revoked(self.primary.signatures.iter(), SignatureType::KeyRevocation, |s| s.verify_key(primary).is_ok()).allows(at)?;
         state.allows(at)?;
@@ -694,6 +772,14 @@ mod tests {
         let mut sum = cert("good");
         for more in ["revoked1", "extended", "good"] { sum.add(&cert(more)).unwrap(); }
         assert!(judged(&sum, "good", GOOD).unwrap_err().contains("revoked"));
+        // Whatever its hash, or, where that cannot be checked, not passed over.
+        let revoked_by = |key: &str, rev: &str| {
+            let mut p = parts(&format!("{key}.key"));
+            p.insert(1, parts(rev)[0].clone());
+            Certificate::parse(&joined(&p)).and_then(|c| judged(&c, key, GOOD)).unwrap_err()
+        };
+        assert!(revoked_by("rsa3072", "sha1-rsa3072.rev").contains("its key is revoked"));
+        assert!(revoked_by("good", "sha1-good.rev").contains("revocation that cannot be judged"));
         // Another key's revocation says nothing of this one.
         let mut mixed = parts("never.key");
         mixed.insert(1, parts("revoked1.key")[1].clone());
@@ -702,6 +788,9 @@ mod tests {
         // One that cannot be read is not passed over.
         let mut torn = parts("revoked1.key");
         torn[1].1.truncate(20);
+        let mut old = torn.clone();
+        old[1].1 = vec![3, 5, 0x20, 0];
+        assert!(Certificate::parse(&joined(&old)).err().unwrap().contains("revocation"), "of version 3");
         assert!(Certificate::parse(&joined(&torn)).err().unwrap().contains("revocation"));
     }
 
@@ -721,9 +810,97 @@ mod tests {
         let unhashed = usize::from(body[at]) << 8 | usize::from(body[at + 1]);
         body.splice(at..at + 2 + unhashed, [0, 0]);
         assert!(Certificate::parse(&joined(&bare)).and_then(|c| judged(&c, "subkey", GOOD)).unwrap_err().contains("did not sign its binding"));
-        // The primary key of that certificate may not sign.
-        let life = cert("no-signing").primary_life().unwrap();
-        assert!(!life.signs && cert("good").primary_life().unwrap().signs);
+        // Bound with SHA-1, or of a kind not accepted.
+        let weak = cert("sha1-subkey");
+        assert!(weak.subkey_life(&weak.subkeys[0]).err().unwrap().contains("not bound"));
+        assert!(refusal("rsa2048-subkey", "rsa2048-subkey").contains("2048 bits"));
+    }
+
+    /// The signature is good; the key is, since, for certifying only.
+    #[test]
+    fn a_key_not_for_signing_signs_nothing() {
+        assert!(refusal("certify-only", "certify-only").contains("not one for signing"));
+    }
+
+    #[test]
+    fn a_signature_from_before_its_key_is_refused() {
+        assert!(refusal("good", "too-early").contains("before its key"));
+    }
+
+    /// The subkey spelled with another count of bits: the same key to the
+    /// library, whose binding holds, but not to the revocation beside it.
+    #[test]
+    fn a_revoked_subkey_does_not_come_back_spelled_anew() {
+        let newer = cert("subkey-revoked1");
+        let learnt = |mut cert: Certificate| cert.add(&newer).and_then(|()| judged(&cert, "subkey", GOOD)).unwrap_err();
+        assert!(learnt(cert("subkey")).contains("revoked"));
+        // Version, time, algorithm, the curve's name, then the count.
+        const BITS: usize = 6 + 1 + 9 + 1;
+        let respelled = |at: usize| { let mut p = parts("subkey.key"); assert_eq!(p[at].1[BITS], 7); p[at].1[BITS] = 8; joined(&p) };
+        assert!(learnt(Certificate::parse(&respelled(3)).unwrap()).contains("revoked"));
+        assert!(Certificate::parse(&respelled(3)).and_then(|c| judged(&c, "subkey", GOOD)).is_err(), "nor alone");
+        assert!(Certificate::parse(&respelled(0)).err().unwrap().contains("not written as"));
+    }
+
+    /// What anybody can change in a signature changes nothing: its part
+    /// that is not hashed, and variants of it.
+    #[test]
+    fn the_part_that_is_not_signed_says_nothing() {
+        // Expiry in a hundred years, and the flag for signing.
+        let claims = |name: &str, at: usize| {
+            let mut p = parts(name);
+            let body = &mut p[at].1;
+            let start = said(body).len();
+            let more = [5, 9, 0xBB, 0xF8, 0x1E, 0, 2, 27, 2];
+            let len = (usize::from(body[start]) << 8 | usize::from(body[start + 1])) + more.len();
+            body.splice(start..start + 2, [(len >> 8) as u8, len as u8].into_iter().chain(more));
+            Certificate::parse(&joined(&p)).unwrap()
+        };
+        let good = claims("good.key", 2);
+        assert_eq!(judged(&good, "good", EXPIRED).unwrap().warnings, [Warning::KeyExpired(KEY_END)]);
+        assert!(judged(&claims("certify-only.key", 2), "certify-only", GOOD).unwrap_err().contains("not one for signing"));
+        // A variant is not kept beside the one it is of, and a binding
+        // stripped of the subkey's signature gives way to the whole one.
+        let mut sum = cert("good");
+        sum.add(&good).unwrap();
+        assert_eq!(sum.to_bytes(), cert("good").to_bytes());
+        let mut stripped = parts("subkey.key");
+        let body = &mut stripped[4].1;
+        let start = said(body).len();
+        let len = usize::from(body[start]) << 8 | usize::from(body[start + 1]);
+        body.splice(start..start + 2 + len, [0, 0]);
+        let mut sum = Certificate::parse(&joined(&stripped)).unwrap();
+        sum.add(&cert("subkey")).unwrap();
+        assert_eq!(judged(&sum, "subkey", GOOD).unwrap().warnings, []);
+    }
+
+    /// The library's limit, without its feature for longer ones: checking
+    /// takes longer with the square of the length.
+    #[test]
+    fn an_rsa_key_too_long_is_not_tried() {
+        const LONGEST: usize = 8192;
+        let mut p = parts("rsa3072.key");
+        let modulus = |bits: usize| [&[(bits >> 8) as u8, bits as u8][..], &vec![0xFF; bits / 8]].concat();
+        let own = 6..8 + 3072 / 8;
+        p[0].1.splice(own, modulus(LONGEST + 8));
+        assert!(Certificate::parse(&joined(&p)).err().unwrap().contains("cannot be read"));
+        let own = 6..8 + LONGEST / 8 + 1;
+        p[0].1.splice(own, modulus(LONGEST));
+        assert!(Certificate::parse(&joined(&p)).is_ok());
+    }
+
+    #[test]
+    fn a_certificate_of_too_many_signatures_is_refused() {
+        let mut p = parts("good.key");
+        let sig = p[2].clone();
+        p.extend(std::iter::repeat_n(sig, MAX_SIGNATURES - 1));
+        assert!(Certificate::parse(&joined(&p)).is_ok());
+        p.push(p[2].clone());
+        assert!(Certificate::parse(&joined(&p)).err().unwrap().contains("too many"));
+        // Those that name another maker are left out, not counted.
+        let mut p = parts("good.key");
+        p.extend(std::iter::repeat_n(parts("never.key")[2].clone(), 400));
+        assert_eq!(Certificate::parse(&joined(&p)).unwrap().to_bytes().len(), cert("good").to_bytes().len());
     }
 
     #[test]
@@ -739,10 +916,20 @@ mod tests {
     fn a_revoked_name_is_not_shown_and_does_not_speak_for_the_key() {
         let s = judged(&cert("renamed"), "renamed", GOOD).unwrap();
         assert_eq!((s.name.as_deref(), s.warnings.len()), (Some("new-name"), 0));
-        // Its only name revoked: nothing binds the key.
-        let mut only = parts("renamed.key");
-        only.truncate(3);
-        assert!(Certificate::parse(&joined(&only)).and_then(|c| judged(&c, "renamed", GOOD)).unwrap_err().contains("no signature of its own"));
+        // Its only name revoked: nothing binds the key, though the name's
+        // certification is there and holds alone.
+        let (before, after) = (parts("two-names.key"), parts("renamed.key"));
+        let at = before.iter().position(|(_, b)| b == b"old-name").unwrap();
+        let revokes = |p: &(u8, Vec<u8>)| p.0 == SIGNATURE && p.1[1] == 0x30;
+        let without = vec![before[0].clone(), before[at].clone(), before[at + 1].clone()];
+        let mut first = without.clone();
+        first.push(after.iter().find(|p| revokes(p)).unwrap().clone());
+        let judge = |p: &[(u8, Vec<u8>)]| Certificate::parse(&joined(p)).and_then(|c| judged(&c, "renamed", GOOD));
+        assert!(judge(&first).unwrap_err().contains("no signature of its own"));
+        assert_eq!(judge(&without).unwrap().name.as_deref(), Some("old-name"));
+        // The name given twice does not hide the revocation of the first.
+        let twice = [&first[..2], &first[3..], &first[1..3]].concat();
+        assert!(judge(&twice).unwrap_err().contains("no signature of its own"));
     }
 
     #[test]

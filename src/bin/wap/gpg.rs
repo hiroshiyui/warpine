@@ -11,6 +11,8 @@ use super::wap::pgp::{date, MIN_RSA_BITS};
 
 /// The program, found in `PATH`.
 const GPG: &str = "gpg";
+/// The digits of a key ID, the shortest name of one key.
+const KEY_ID: usize = 16;
 /// How long the advice extends a key.
 const ADVISED_LIFE: &str = "2y";
 
@@ -87,10 +89,17 @@ fn listed(text: &str) -> Vec<Listed> {
 
 /// The key to sign with out of `gpg`'s list `text`, at `now`: of the one
 /// primary key that has any, the newest that signs, is of an accepted
-/// kind, and has an expiry date that is still to come.
-fn choose(text: &str, now: u64) -> Result<Key, String> {
+/// kind, and has an expiry date that is still to come. Where `wanted` names
+/// a subkey, by its fingerprint or key ID, or any key with gpg's `!`, it is
+/// that one alone.
+fn choose(text: &str, wanted: Option<&str>, now: u64) -> Result<Key, String> {
     let keys = listed(text);
-    let able: Vec<&Listed> = keys.iter().filter(|k| k.signs).collect();
+    let exact = wanted.and_then(|w| {
+        let name: String = w.trim_end_matches('!').trim_start_matches("0x").chars().filter(|c| *c != ' ').collect::<String>().to_ascii_uppercase();
+        keys.iter().position(|k| name.len() >= KEY_ID && name.bytes().all(|b| b.is_ascii_hexdigit()) && k.fingerprint.ends_with(&name))
+            .filter(|&at| w.ends_with('!') || !keys[at].is_primary)
+    });
+    let able: Vec<&Listed> = keys.iter().enumerate().filter(|(at, k)| k.signs && exact.is_none_or(|e| e == *at)).map(|(_, k)| k).collect();
     let good: Vec<&&Listed> = able.iter().filter(|k| k.accepted && k.expires.is_some_and(|t| t > now)).collect();
     if let Some(first) = good.first() {
         if let Some(other) = good.iter().find(|k| k.of != first.of) {
@@ -110,6 +119,7 @@ fn choose(text: &str, now: u64) -> Result<Key, String> {
             None => format!("the key {} never expires, and packages are signed only with one that does. Give it a date: {}", k.fingerprint, extend(k)),
             Some(t) => format!("the key {} expired on {}. Extend it: {}", k.fingerprint, date(t), extend(k)),
         },
+        None if exact.is_some() => "the key named does not sign, or its secret is not here".into(),
         None if able.is_empty() => "gpg has no secret key here that signs".into(),
         None => format!("the key {} is of a kind not accepted: Ed25519, RSA of {MIN_RSA_BITS} bits or more, NIST P-256 and P-384 are", able[0].fingerprint),
     })
@@ -133,7 +143,7 @@ fn run(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
 pub fn key(wanted: Option<&str>, now: u64) -> Result<Key, String> {
     let mut args = vec!["--list-secret-keys", "--with-colons", "--fixed-list-mode", "--"];
     args.extend(wanted);
-    choose(&String::from_utf8_lossy(&run(&args, b"")?), now)
+    choose(&String::from_utf8_lossy(&run(&args, b"")?), wanted, now)
 }
 
 /// `key`'s certificate, without what others signed and without pictures.
@@ -162,7 +172,7 @@ mod tests {
 
     #[test]
     fn the_key_to_sign_with() {
-        let pick = |t: &[String]| choose(&t.concat(), NOW);
+        let pick = |t: &[String]| choose(&t.concat(), None, NOW);
         let picked = |p: &str, s: &str| Ok(Key { primary: p.into(), signing: s.into() });
         assert_eq!(pick(&[record(("sec", "u"), ED, 1, "1900000000", "scESC", "+", "P")]), picked("P", "P"));
         // The newest signing subkey, whose date is its primary key's or its
@@ -179,9 +189,24 @@ mod tests {
         }
     }
 
+    /// A subkey named is the one that signs, though another is newer.
+    #[test]
+    fn a_subkey_named_is_the_one() {
+        let (p, a, b) = ("AAAAAAAAAAAAAAAAAAAA0000000000000001", "AAAAAAAAAAAAAAAAAAAA0000000000000002", "AAAAAAAAAAAAAAAAAAAA0000000000000003");
+        let text = [record(("sec", "u"), ED, 1, "1900000000", "scSC", "+", p), record(("ssb", "u"), ED, 2, "1900000000", "s", "+", a),
+                    record(("ssb", "u"), ED, 3, "1900000000", "s", "+", b)].concat();
+        let by = |name: &str| choose(&text, Some(name), NOW).map(|k| k.signing);
+        for (name, key) in [("A Publisher", b), (p, b), (a, a), ("0x0000000000000002", a), ("0000 0000 0000 0002!", a)] {
+            assert_eq!(by(name).as_deref(), Ok(key), "{name}");
+        }
+        assert_eq!(by(&format!("{p}!")).as_deref(), Ok(p));
+        let away = text.replacen("::s:::+", "::s:::#", 1);
+        assert!(choose(&away, Some(a), NOW).unwrap_err().contains("not here"));
+    }
+
     #[test]
     fn why_there_is_none() {
-        let why = |t: &[String]| choose(&t.concat(), NOW).unwrap_err();
+        let why = |t: &[String]| choose(&t.concat(), None, NOW).unwrap_err();
         assert!(why(&[]).contains("no secret key"));
         let never = why(&[record(("sec", "u"), ED, 1, "", "scSC", "+", "P")]);
         assert!(never.contains("never expires") && never.ends_with("gpg --quick-set-expire P 2y"), "{never}");

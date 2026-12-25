@@ -4,7 +4,8 @@
 # tests of src/wap/pgp.rs (ADR-0226): one for each rule on keys. The secret
 # keys are made for one run and thrown away with their home, so a second
 # run makes other files that must pass the same tests. NAME.key is a
-# certificate, NAME.sig a detached signature over `message`.
+# certificate, NAME.sig a detached signature over `message`, NAME.rev a
+# revocation.
 #
 #   tests/pgp/make_fixtures.sh
 set -euo pipefail
@@ -48,6 +49,8 @@ for r in 0 1 2 3; do
     GNUPGHOME=$work/copy cert good revoked$r
     GNUPGHOME=$work/copy gpgconf --kill all; rm -rf -- "$work/copy"
 done
+# A signature older than its key.
+sign 20241201T000000 good too-early --ignore-time-conflict --ignore-valid-from
 g "$extended" --quick-set-expire "$(fpr good)" 3y; cert good extended
 
 # A primary key without an expiry date and a signing subkey with one; the
@@ -67,11 +70,29 @@ key never ed25519 cert,sign never; cert never never; sign $signed never never
 key no-signing ed25519 cert 1y; cert no-signing no-signing
 # The other algorithms accepted, and one key too short.
 for a in rsa3072 nistp256 nistp384 rsa2048; do key $a $a cert,sign 1y; cert $a $a; sign $signed $a $a; done
+# Revocations made with SHA-1 (compromised), which gpg makes but does not
+# import: NAME.rev is the packet alone.
+for k in good rsa3072; do
+    printf 'y\n1\n\ny\n' | gpg --no-tty --quiet --yes --pinentry-mode loopback --passphrase '' --faked-system-time "$revoked!" \
+        --cert-digest-algo SHA1 --allow-weak-digest-algos --command-fd 0 --status-fd 2 --output "$work/$k.asc" --gen-revoke "$(fpr $k)" 2>>"$work/log"
+    gpg --batch --quiet --dearmor < "$work/$k.asc" > "$out/sha1-$k.rev"
+done
 # Curves and versions that are not: a key of LibrePGP's version 5.
 g "$made" --compliance gnupg --quick-gen-key v5 ed448 cert,sign 1y; cert v5 v5; sign $signed v5 v5 --compliance gnupg
 # A certificate that binds itself with SHA-1.
 g "$made" --cert-digest-algo SHA1 --allow-weak-digest-algos --quick-gen-key sha1-self ed25519 cert,sign 1y; cert sha1-self sha1-self; sign $signed sha1-self sha1-self
-# Its first name revoked for another.
-key old-name ed25519 cert,sign 1y; g "$signed" --quick-add-uid "$(fpr old-name)" new-name
+# Subkeys bound with SHA-1 (gpg makes no signing one so), and of a kind
+# too short.
+key sha1-subkey ed25519 cert 1y; g "$made" --cert-digest-algo SHA1 --allow-weak-digest-algos --quick-add-key "$(fpr sha1-subkey)" ed25519 auth 1y
+cert sha1-subkey sha1-subkey
+key rsa2048-subkey ed25519 cert 1y; g "$made" --quick-add-key "$(fpr rsa2048-subkey)" rsa2048 sign 1y
+cert rsa2048-subkey rsa2048-subkey; sign $signed rsa2048-subkey rsa2048-subkey
+# A key that signed, and was then made one that only certifies.
+key certify-only ed25519 cert,sign 1y; sign $signed certify-only certify-only
+printf 'change-usage\ns\nq\nsave\n' | gpg --no-tty --quiet --yes --pinentry-mode loopback --passphrase '' --faked-system-time "$revoked!" \
+    --command-fd 0 --status-fd 2 --edit-key "$(fpr certify-only)" 2>>"$work/log"
+cert certify-only certify-only
+# Its first name revoked for another; the certificate before that too.
+key old-name ed25519 cert,sign 1y; g "$signed" --quick-add-uid "$(fpr old-name)" new-name; cert new-name two-names
 g "$revoked" --quick-revoke-uid "$(fpr new-name)" old-name; cert new-name renamed; sign $signed new-name renamed
 ls -l "$out"

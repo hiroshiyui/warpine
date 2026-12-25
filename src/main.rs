@@ -53,8 +53,10 @@ fn init_logging() {
     // feature is active, so all existing log:: calls in other modules are
     // forwarded to the tracing subscriber without any extra setup here.
 
+    // The OpenPGP library logs every packet it cannot read: a package could
+    // bury Warpine's own warning about its signature in them.
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"));
+        .unwrap_or_else(|_| EnvFilter::new("info,pgp=off"));
 
     let trace_mode = std::env::var(TRACE_ENV).unwrap_or_default();
     match trace_mode.as_str() {
