@@ -170,8 +170,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Device groups (`vkEnumeratePhysicalDeviceGroups` gives an array of handles) and sparse binding (`vkQueueBindSparse`).
   - [ ] **A program that a package or a confined program starts** gets no link to the graphics process, though the grant is its starter's; and without namespaces a link lost is not replaced.
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
-  - [ ] **The rest of PGL** (stage 4; documented in *OpenGL on OS/2 Warp*, `doc/sources.md`): `pglWaitGL` / `pglWaitPM` and the front bitmap, for GPI and OpenGL in one window; `pglUseFont` and `pglUsePMBitmapFont`; `pglCopyContext`; `pglSelectColorIndexPalette`, with colour-index configurations; accumulation buffers.
-  - [ ] **The rest of GLU** (stage 4): polygon tessellators, NURBS and `gluQuadricCallback`, which call into the program.
+  - [ ] **Colour-index contexts of PGL** with `pglSelectColorIndexPalette`: no host driver has them, so they would need a rasteriser of Warpine's own (ADR-0217, *Stage 4*). `glAccum` in a display list is refused for want of a place to keep it.
   - [ ] **GLUT, `aux` and `tk`**: Open Watcom has headers and import libraries for these DLLs of IBM's, which are not free. A free `GLUT.DLL` of our own, from freeglut or the specification, would let such programs run.
   - [ ] A WE program built in Rust has no OpenGL bindings (`warpine-os2-sys` leaves `GL/` out).
   - [ ] **Shaders compiled again at every start:** programs' own pipeline caches and program binaries are not taken from an earlier run, since they could be forged (ADR-0217). Data signed with a key of the session user's would let them back in.

@@ -1008,7 +1008,7 @@ No process that runs a guest loads a graphics driver. `src/gpu/` is a program's 
 
 ### OpenGL: the same process (ADR-0217, stage 3)
 
-`src/loader/opengl.rs` is the program's side of the `gl` calls, `opengl_pgl.rs` PGL and the windows, `opengl_glu.rs` GLU. `src/gpu/gl/` has what both sides share (`calls.rs`, `sizes.rs`, `pixels.rs`, `wire.rs`, `tables.rs`) and the graphics process's part (`server.rs`, `egl.rs`, `dispatch.rs`).
+`src/loader/opengl.rs` is the program's side of the `gl` calls, `opengl_pgl.rs` PGL and the windows, `pgl_gpi.rs` what PGL shares with GPI, `opengl_glu.rs` GLU, with its tessellator (`glu_tess.rs`), NURBS (`glu_nurbs.rs`) and the calls of both (`glu_calls.rs`). `src/gpu/gl/` has what both sides share (`calls.rs`, `sizes.rs`, `pixels.rs`, `wire.rs`, `tables.rs`) and the graphics process's part (`server.rs`, `egl.rs`, `dispatch.rs`; `accum.rs` accumulation, `copy.rs` the state `pglCopyContext` copies).
 
 - **The way in** is not the registry's handlers, since many calls take floats and doubles: `api_dispatch.rs` gives a 32-bit program's call to `opengl_narrow`, `we_exec.rs` (`Route::OpenGl`) a WE program's to `opengl_wide`. Each `gl` argument's kind follows from the tables; GLU's and PGL's are in `OTHERS`.
 - **The tables** come from `cargo run --bin gen_gl -- write`: `targets/os2api.def`'s `OPENGL` lines and `vendor/opengl/gl.xml`, and with them the SDK's `GL/gl.h`. How much a pointer names is the registry's `len`, or a rule in `sizes.rs` where the registry only says `COMPSIZE`.
@@ -1016,7 +1016,8 @@ No process that runs a guest loads a graphics driver. `src/gpu/` is a program's 
 - **Not trusted:** `wire::arguments` and `Draw::read` give the driver no pointer but null or one to as much memory as the call reaches. The fuzz target `gpu_proto` covers both. What OpenGL refuses is the driver's to refuse.
 - **Contexts and buffers** (`server.rs`): each context has a framebuffer object for each window it was current on. A context of ours in each `Family` makes the buffers and brings the pictures.
 - **Locks:** `SharedState::opengl` is held while a call runs, and taken with no other held. A picture is drawn into its window after it is given back.
-- **Tests:** `gl_test` (32-bit) and `we_gl_test`, one source, on Mesa's software renderer (`SOFTWARE_OPENGL` in `tests/integration.rs`), with one golden picture for both widths.
+- **GLU's calls into the program** are a call chain (`ChainThen::GluJob`): the polygon is cut first and kept as a `Job`, and no lock is held while a callback runs. A program that leaves a callback drops the job (`glu_job_left`). `glu_tess.rs` works on a grid of integers, so whether two edges cross is decided exactly.
+- **Tests:** `gl_test`, `gl_glu_test` and `gl_pgl_test` (32-bit), each with its `we_` twin of the same source, on Mesa's software renderer (`SOFTWARE_OPENGL` in `tests/integration.rs`), with one golden picture for both widths.
 
 ### OpenGL ES and EGL (ADR-0217, round sixty-seven b)
 
@@ -2462,7 +2463,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4472: 4233 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl`) include, among others:
+The unit tests (4493: 4254 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2824,7 +2825,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4472 unit tests (4233 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl), 559 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4493 unit tests (4254 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl), 563 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

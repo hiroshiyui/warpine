@@ -15,10 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Drawing and computing with Vulkan** (round sixty-six, second half, ADR-0217 stage 2): shaders, descriptors, compute and graphics pipelines, render passes of Vulkan 1.0 and 1.2, Vulkan 1.3's rendering without them, dynamic state, and direct, indirect and counted draws. `samples/we_vulkan_triangle` turns a triangle in a PM window. 54 chosen cases of Khronos' conformance tests pass (`samples/we_vulkan_cts`), which is not a claim of conformance.
 - **OpenGL 1.1 for 32-bit and WE programs** (round sixty-seven, ADR-0217 stage 3): `OPENGL.DLL` with all its `gl` calls, drawn by the host's graphics card, or by Mesa's software where there is none.
   - PGL ties it to PM windows: configurations, contexts that share lists and textures, one or two buffers, and swaps in the display's rhythm.
-  - GLU has its matrices, projections, scaled pictures, mipmaps and quadrics. Its tessellators and NURBS, and what lets GPI and OpenGL draw in one window, are still to come.
+  - GLU has its matrices, projections, scaled pictures, mipmaps and quadrics.
   - The SDK has `<GL/gl.h>`, `<GL/glu.h>` and `<GL/pgl.h>`. `samples/gl_test` checks what is drawn pel by pel, at both widths.
   - The setting and the packages' `gpu` grant are Vulkan's, and so is the process of its own that the driver runs in.
 - **OpenGL ES 2.0 to 3.2 with EGL 1.5 for WE programs** (round sixty-seven b, ADR-0217): the API most portable software draws with. An `HWND` is EGL's native window; the version is the host's. The SDK has `<EGL/egl.h>`, `<GLES2/gl2.h>` and `<GLES3/gl3.h>` to `<GLES3/gl32.h>`, and `samples/we_gles_test` checks what is drawn.
+- **The rest of GLU and PGL** (round sixty-eight, ADR-0217 stage 4), for both widths:
+  - GLU cuts polygons with holes and crossings into triangles and tells them to the program's callbacks, and draws NURBS curves and surfaces, trimmed too. `samples/gl_glu_test` shows both.
+  - GPI and OpenGL draw by turns into one window (`pglWaitGL`, `pglWaitPM`, `pglGrabFrontBitmap`), GPI's fonts become display lists (`pglUseFont`), state goes from one context to another (`pglCopyContext`), and there are accumulation buffers. `samples/gl_pgl_test` shows them.
 - **The Utah teapot** (`samples/we_teapot`, round sixty-seven c): one scene in a PM window, drawn by OpenGL, OpenGL ES or Vulkan, whichever its menu says.
 
 ### Fixed

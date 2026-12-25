@@ -1277,17 +1277,23 @@ What the DBCS editions of OS/2 give a program that takes part in how text is com
 
 What only says what a window takes needs none of this: `WrpSetWindowInputType` (WARPINE.53). Sample: `im_test`.
 
-### OPENGL — OpenGL 1.1, GLU and PGL (410 APIs: 368 implemented, 42 stub; ADR-0217)
+### OPENGL — OpenGL 1.1, GLU and PGL (410 APIs: 405 implemented, 5 stub; ADR-0217)
 
 The module of IBM's OpenGL for OS/2, under its public ordinals, for 32-bit and WE programs alike. The headers are `<GL/gl.h>`, `<GL/glu.h>` and `<GL/pgl.h>`. The host's driver draws, in a process of the program's own.
 
 - **`gl` calls:** all 336 of OpenGL 1.1. `glGetString(GL_VERSION)` says 1.1 whatever the host has, and names an extension only when it adds no call.
-- **Configurations:** RGBA with 8 bits a colour, 24 of depth and 8 of stencil, with one buffer or, for `PGL_DOUBLEBUFFER`, two. `pglChooseConfig` answers NULL for colour indices, accumulation buffers, overlays and stereo. The structure it gives may be released with `free()`.
+- **Configurations:** RGBA with 8 bits a colour, 24 of depth and 8 of stencil, with one buffer or, for `PGL_DOUBLEBUFFER`, two. Each has an accumulation buffer of 16 bits a colour. `pglChooseConfig` answers NULL for colour indices, overlays and stereo. The structure it gives may be released with `free()`.
 - **Contexts:** a process has one current context, on one window, for all its threads. Two contexts on one window have buffers of their own.
 - **Showing the picture:** `pglSwapBuffers`, at the display's pace, or `glFlush` / `glFinish` when the program draws into the front buffer.
 - **A window that changes its size** gets new, empty buffers at the next `pglMakeCurrent`, swap, `glViewport`, `glFlush` or `glFinish`: draw again on `WM_SIZE` or `WM_PAINT`.
-- **GLU:** matrices, projections, `gluScaleImage`, mipmaps and quadrics.
-- **Not there yet:** GLU's tessellators, NURBS and `gluQuadricCallback`; `pglUseFont`, `pglUsePMBitmapFont`, `pglCopyContext`, `pglWaitGL`, `pglWaitPM`, the front bitmap and colour palettes. They do nothing and answer 0.
+- **GLU:** all that version 1.1 has, and 1.2's tessellator: matrices, projections, `gluScaleImage`, mipmaps, quadrics, polygons and NURBS.
+  - **Polygons** are cut by all five winding rules. The program's callbacks run on the calling thread inside `gluTessEndPolygon`; they may draw, use GLU again or leave by `longjmp`. Pieces are told as triangles, never as fans or strips; with `GLU_TESS_BOUNDARY_ONLY` as line loops. Corners closer than about a millionth of the polygon's size become one.
+  - **NURBS** are drawn by OpenGL's evaluators, so what they generate follows `GL_AUTO_NORMAL` and the maps given. An order above `GL_MAX_EVAL_ORDER` is an error.
+- **GPI in the window** of a context created with `isDirect` FALSE: `pglWaitGL` gives a presentation space whose bitmap has what OpenGL drew in front, and `pglWaitPM` brings back what GPI drew there. A direct context gives none. The presentation space stays the same as long as the context does. `pglGrabFrontBitmap` gives the bitmap too, and keeps the buffers' size until `pglReleaseFrontBitmap`.
+- **Fonts:** `pglUseFont` makes a display list of one `glBitmap` for each character of a logical font, in its codepage; a code that is no character gets an empty list. `pglUsePMBitmapFont` takes the logical font of that number from the presentation space made last that has it.
+- **`pglCopyContext`** copies the groups of `glPushAttrib`, but not the current raster position. It refuses to copy to the current context.
+- **Accumulation** works on the window, inside the scissor box. `glAccum` in a display list is `GL_INVALID_OPERATION`.
+- **Not there:** colour-index contexts, so `pglSelectColorIndexPalette` answers 0; `gluDeleteMesh`, `pglConfigList`, `pglNoop` and `pglInternalGetCharBitmap`, which are described nowhere.
 - **Cost:** a call that answers something, `glGetError` too, waits for the other process. Those without an answer go in batches.
 - **When the driver's process ends**, calls do nothing, `glGetError` comes to `GL_NO_ERROR` and `glGetString` gives NULL. Make a new context, which starts it again.
 - **Without OpenGL** (no driver, `WARPINE_GPU=off`, or a package without the `gpu` grant), `pglQueryCapability` answers 0.
@@ -1893,7 +1899,7 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
 | VULKAN (WE programs' Vulkan) | registry | 217 | 0 | 217 |
-| OPENGL (OpenGL 1.1, GLU, PGL) | registry | 368 | 42 | 410 |
+| OPENGL (OpenGL 1.1, GLU, PGL) | registry | 405 | 5 | 410 |
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | **Total** | | **2237** | **71** | **2308** |

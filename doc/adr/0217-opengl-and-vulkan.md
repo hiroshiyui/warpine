@@ -261,6 +261,32 @@ Rejected:
 **Consequences:**
 - Programs of OS/2's own time that draw with OpenGL can run, and WE programs have the same API.
 - When the graphics process ends, OpenGL calls do nothing, `glGetError` says `GL_NO_ERROR` (a program that reads errors to the end would not come to one otherwise), and `glGetString` gives NULL. A new context starts a new process.
-- Colour-index configurations, accumulation buffers, overlays and stereo are not there; `pglChooseConfig` answers NULL for them.
+- Colour-index configurations, overlays and stereo are not there; `pglChooseConfig` answers NULL for them. (Accumulation buffers came with stage 4.)
 - A window that changes its size loses what was drawn, until the program draws again.
 - **Warpine's own (unverified):** `pglChooseConfig` gives the structure and not a list, where the book says one and the header the other; `pglQueryCapability` answers 1; PGL's version 1.0; `pglIsIndirect` tells what the program asked for, though both kinds draw alike; two contexts on one window have buffers of their own; `pglMakeCurrent` on another window refused while a display list is open; the header before a configuration that makes `free()` harmless; the limits (256 contexts, 2^28 pels of buffers, 256 MB of data a call, 2^22 vertices a quadric).
+
+## Addendum 2026-12-26: stage 4, the rest of GLU and PGL (round sixty-eight)
+
+- **Status:** Accepted (stage 4 of this record); built
+- **Sources:** those of stage 3. The tessellator and NURBS follow the GLU specification's chapters 5 and 7; the evaluators they end in, OpenGL 1.1's section 5.1.
+
+**Decision:**
+
+1. **GLU calls the program back between two of its calls, not from inside.** `gluTessEndPolygon` cuts the whole polygon first, then tells the pieces as a call chain on the program's thread (ADR-0026), with no lock held. So a callback may draw, begin another polygon or never come back, and an exception or `longjmp` out of one only drops what was not told yet (ADR-0207).
+
+2. **The tessellator is Warpine's own**, not a port of SGI's. It puts the corners on a grid of integers and reckons there without rounding, so the order of edges is never in doubt, which is where such code goes wrong. Only the corners where edges cross are rounded, to the grid. The price: corners nearer to each other than about a millionth of the polygon's size become one, and pieces are single triangles.
+
+3. **NURBS become Bezier pieces for the driver's evaluators.** Only the pieces a trimming curve crosses are cut by the tessellator, in the surface's parameters.
+
+4. **GPI draws into a bitmap, not into the window.** `pglWaitGL` copies the front buffer into the bitmap of a memory presentation space, as the book describes indirect contexts, and `pglWaitPM` sends it back. It costs two copies of the window for each turn, and only for programs that ask for it.
+
+5. **The graphics process keeps accumulation buffers** in memory of its own, 16 bits a colour, since no framebuffer object has one. `glAccum` reads and writes the picture there; the program sees no difference but in display lists, where it is refused.
+
+6. **`pglCopyContext` asks and sets.** EGL has no call that copies state, so the graphics process asks one context for each value of the groups named and sets it in the other. Neither the program's matrices nor its error change.
+
+**Left out:** colour-index contexts and palettes. No host driver draws colour indices any more. A rasteriser of our own for them would be a second OpenGL. Such programs are told so by `pglChooseConfig`, as on a display that has none.
+
+Rejected:
+- **Porting SGI's libtess** (SGI Free Software License B, compatible): C code that calls back from its depths, where Warpine's calls into a program are steps between which no host frame stays.
+- **Evaluating NURBS in Warpine:** the driver has evaluators, with normals and colours, and `GL_AUTO_NORMAL` then works as the specification says.
+- **GPI drawing into the window itself between the waits:** its pels could not be read by OpenGL, and the next swap would lose them without a trace.
