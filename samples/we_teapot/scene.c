@@ -18,9 +18,8 @@ static void weights(float t, float w[4], float slope[4])
     slope[0] = -3 * s * s; slope[1] = 3 * s * (s - 2 * t); slope[2] = 3 * t * (2 * s - t); slope[3] = 3 * t * t;
 }
 
-/* A patch at (u, v), and there the direction of its outside; 0 where the
- * patch comes to a point and has none. */
-static int patch_at(const unsigned char *patch, float u, float v, struct vertex *out)
+/* A patch at (u, v), and there the direction of its outside. */
+static void patch_at(const unsigned char *patch, float u, float v, struct vertex *out)
 {
     float a[4], da[4], b[4], db[4], along[3] = { 0 }, across[3] = { 0 }, *n = out->normal, length;
     int i, j, k;
@@ -40,9 +39,14 @@ static int patch_at(const unsigned char *patch, float u, float v, struct vertex 
     n[1] = across[2] * along[0] - across[0] * along[2];
     n[2] = across[0] * along[1] - across[1] * along[0];
     length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (length < 1e-4f) return 0;
+    /* On the axis a patch has shrunk to a point (or, in the lid, to a ring
+     * hardly wider), and its sides tell no direction: straight up or down. */
+    if (length < 0.02f) {
+        n[0] = n[1] = 0;
+        n[2] = out->position[2] > 1 ? 1 : -1;
+        length = 1;
+    }
     for (k = 0; k < 3; k++) n[k] /= length;
-    return 1;
 }
 
 /* Turned by `quarters` about the axis, or mirrored in y. */
@@ -57,7 +61,7 @@ static void place(float p[3], int quarters, int mirrored)
 
 void make_mesh(void)
 {
-    struct vertex *to = vertices, near;
+    struct vertex *to = vertices;
     unsigned short *index = indices;
     int patch, copy, i, j;
 
@@ -68,11 +72,7 @@ void make_mesh(void)
             for (i = 0; i <= SIDE; i++)
                 for (j = 0; j <= SIDE; j++, to++) {
                     float u = (float)i / SIDE, v = (float)j / SIDE;
-                    if (!patch_at(teapot_patches[patch], u, v, to)) {
-                        /* The top and the middle of the bottom: as just beside it. */
-                        patch_at(teapot_patches[patch], u + (u < 0.5f ? 0.01f : -0.01f), v + (v < 0.5f ? 0.01f : -0.01f), &near);
-                        memcpy(to->normal, near.normal, sizeof to->normal);
-                    }
+                    patch_at(teapot_patches[patch], u, v, to);
                     place(to->position, turns ? copy : 0, !turns && copy);
                     place(to->normal, turns ? copy : 0, !turns && copy);
                 }

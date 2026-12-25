@@ -34,7 +34,7 @@ static const char *const names[RENDERERS] = { "gl", "gles", "vulkan" };
 
 static HAB hab;
 static HWND frame, client;
-static int current = -1, failures, testing, turning = 1, dragging, drawing;
+static int current = -1, failures, testing, turning = 1, dragging, drawing, lost;
 static float turned = REST, tilted = TILT;
 static POINTS from;
 static ULONG last_ms, second_ms, frames;
@@ -73,7 +73,8 @@ static int draw(void)
     RECTL size;
     int ok;
 
-    if (current < 0 || drawing) return 0;
+    if (drawing) return 1;
+    if (current < 0) return 0;
     WinQueryWindowRect(client, &size);
     if (size.xRight < 1 || size.yTop < 1 || WinQueryWindowULong(frame, QWL_STYLE) & WS_MINIMIZED) { /* An icon. */
         DosSleep(LATE_MS);
@@ -95,7 +96,13 @@ static void next_frame(void)
     last_ms = ms;
     if (turning && !dragging) turned += TURN * (float)(passed < 200 ? passed : 200) / TURN_MS;
     if (turned > TURN) turned -= TURN;
-    if (!draw() && current >= 0 && !use(current)) { /* Its process is gone, and no other came. */
+    if (current >= 0 && draw()) lost = 0;
+    else if (current >= 0 && (lost++ || !use(current) || current < 0)) {
+        /* Its process is gone, and no other came, or that one draws no more. */
+        puts("FAIL the renderer goes on drawing");
+        if (current >= 0) renderers[current]->stop();
+        current = -1;
+        failures++;
         WinSetWindowText(frame, (PSZ)TITLE);
         return;
     }
@@ -124,7 +131,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         WinEndPaint(WinBeginPaint(hwnd, NULLHANDLE, NULL));
         return 0;
     case WM_TIMER:
-        if (!testing && now() - last_ms > LATE_MS) next_frame();
+        if (!testing && now() - last_ms >= LATE_MS / 2) next_frame();
         return 0;
     case WM_BUTTON1DOWN:
         dragging = !testing;
@@ -144,7 +151,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         break;
     case WM_COMMAND:
         if (testing) return 0;
-        if (command >= IDM_FIRST && command <= IDM_LAST) use(command - IDM_FIRST);
+        if (command >= IDM_FIRST && command <= IDM_LAST) { lost = 0; use(command - IDM_FIRST); }
         if (command == IDM_TURN) turn_by_itself(!turning);
         return 0;
     }
@@ -204,7 +211,7 @@ int main(int argc, char **argv)
     if (testing) {
         for (i = 0; running && i < RENDERERS; i++)
             if (which < 0 || which == i) running = test(i);
-        puts(failures ? "we_teapot: FAILED" : "we_teapot: all checks passed");
+        puts(!running ? "we_teapot: ended early" : failures ? "we_teapot: FAILED" : "we_teapot: all checks passed");
         fflush(stdout);
         while (running && WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
     } else {
@@ -223,5 +230,6 @@ int main(int argc, char **argv)
     WinDestroyWindow(frame);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
+    puts("we_teapot: closed");
     return failures != 0;
 }

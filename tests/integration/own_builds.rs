@@ -868,24 +868,30 @@ fn gui_we_teapot_is_one_picture_by_three_renderers() {
         assert!(!out.contains("FAIL") && !out.contains("skip"), "{tag}:\n{out}");
         out
     };
-    std::thread::scope(|s| {
-        let (run, dir) = (&run, dir.path());
-        for (tag, args, memory) in [("gl", &["test", "gl"][..], "pool"), ("gles", &["test", "gles"], "pool"), ("vulkan", &["test", "vulkan"], "pool"), ("all", &["test"], "area")] {
-            s.spawn(move || {
-                let dump = dir.join(format!("{tag}.ppm"));
-                let out = run(tag, args, &format!("14000 dump {}\n14300 key alt+f4\n25000 quit\n", dump.display()), memory);
-                assert!(out.contains("we_teapot: all checks passed"), "{tag}:\n{out}");
-                assert_eq!(out.matches(" draws 30 frames").count(), if tag == "all" { 3 } else { 1 }, "{tag}:\n{out}");
-                let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
-                assert_matches_golden("we_teapot", w, h, &rgb, tag == "gl");
-            });
-        }
-        s.spawn(move || {
-            let out = run("menu", &[], "5000 key f10\n5300 text r\n5600 text e\n8000 key f10\n8300 text r\n8600 text o\n11000 key alt+f4\n20000 quit\n", "pool");
-            let names: Vec<_> = ["     Vulkan: ", "     OpenGL ES: ", "     OpenGL: "].iter().map(|n| out.find(n)).collect();
-            assert!(names.iter().all(Option::is_some) && names.is_sorted(), "{out}");
-        });
+    let shot = |tag: &str, args: &[&str], ms: u32, memory: &str| {
+        let dump = dir.path().join(format!("{tag}.ppm"));
+        let out = run(tag, args, &format!("{ms} dump {}\n{} key alt+f4\n25000 quit\n", dump.display(), ms + 300), memory);
+        assert!(out.contains("we_teapot: all checks passed") && out.contains("we_teapot: closed"), "{tag}:\n{out}");
+        assert_eq!(out.matches(" draws 30 frames").count(), if tag == "all" { 3 } else { 1 }, "{tag}:\n{out}");
+        parse_ppm(&std::fs::read(&dump).expect("the dump"))
+    };
+    // Two at a time, and compared afterwards, one after the other.
+    let (run, shot) = (&run, &shot);
+    let shots = std::thread::scope(|s| {
+        let singles = s.spawn(move || ["gl", "gles", "vulkan"].map(|tag| (tag, shot(tag, &["test", tag], 9000, "pool"))));
+        let all = shot("all", &["test"], 18000, "area");
+        // Drawn while the window grows (a double click on its title), too.
+        let out = run("menu", &[], "5000 key f10\n5300 text r\n5600 text e\n8000 key f10\n8300 text r\n8600 text o\n11000 key f10\n11300 text r\n\
+                                    11600 text v\n14000 dblclick 300 220\n16000 key alt+f4\n25000 quit\n", "pool");
+        let started: Vec<_> = out.lines().filter_map(|l| l.strip_prefix("     ")?.split(':').next()).collect();
+        assert_eq!(started, ["Vulkan", "OpenGL ES", "OpenGL", "Vulkan"], "{out}");
+        assert!(out.contains("we_teapot: closed"), "{out}");
+        singles.join().unwrap().into_iter().chain([("all", all)]).collect::<Vec<_>>()
     });
+    for (tag, (w, h, rgb)) in shots {
+        eprintln!("we_teapot by {tag}");
+        assert_matches_golden("we_teapot", w, h, &rgb, tag == "gl");
+    }
 }
 
 /// we_vulkan_triangle (ADR-0217): a triangle drawn by shaders turns in a PM
@@ -974,8 +980,8 @@ fn check_we_opengl_es(compiler: &str) {
     if !can_run_opengl() || !compiler_available(compiler) { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let exe = make_we_sample("we_gles_test", compiler, dir.path());
-    std::thread::scope(|s| {
-        for memory in ["pool", "area"] {
+    let shots = std::thread::scope(|s| {
+        let runs = ["pool", "area"].map(|memory| {
             let (exe, dir) = (&exe, dir.path());
             s.spawn(move || {
                 let (script, dump) = (dir.join(format!("{memory}.script")), dir.join(format!("{memory}.ppm")));
@@ -983,11 +989,12 @@ fn check_we_opengl_es(compiler: &str) {
                 let out = run_gui_script_env(exe, &script, true, &[&[("WARPINE_HIGH_MEMORY", memory)][..], &SOFTWARE_OPENGL].concat());
                 assert!(!out.contains("FAIL") && !out.contains("skip") && out.contains("we_gles_test: all checks passed"), "{memory}:\n{out}");
                 assert!(out.contains("we_gles_test: ended") && out.contains("we_gles_test: closed"), "{memory}:\n{out}");
-                let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
-                assert_matches_golden("we_gles_test", w, h, &rgb, compiler == "gcc" && memory == "pool");
-            });
-        }
+                (parse_ppm(&std::fs::read(&dump).expect("the dump")), memory)
+            })
+        });
+        runs.map(|r| r.join().unwrap())
     });
+    for ((w, h, rgb), memory) in shots { assert_matches_golden("we_gles_test", w, h, &rgb, compiler == "gcc" && memory == "pool"); }
     let script = dir.path().join("off.script");
     std::fs::write(&script, "3000 key alt+f4\n9000 quit\n").unwrap();
     let out = run_gui_script_env(&exe, &script, true, &[("WARPINE_GPU", "off")]);
