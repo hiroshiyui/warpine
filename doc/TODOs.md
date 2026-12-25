@@ -167,6 +167,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] **Timeline semaphores**: a wait may come before the call that signals it, so `vkQueueWaitIdle` and `vkDeviceWaitIdle` have to be asked in parts first; until then `VkSemaphoreTypeCreateInfo` is left out.
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
   - [ ] **OpenGL 1.x** for both widths (stage 3): forwarded to the host's compatibility profile, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture. 🚧 PGL alone (stage 4) waits for public documentation.
+  - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25, proposed).
   - [ ] Presentation without copies, and mapped memory (stage 5).
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)

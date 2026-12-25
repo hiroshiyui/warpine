@@ -113,3 +113,48 @@ WE programs have Vulkan's instance, device, queue, fence, semaphore and command 
 - Khronos' swapchain revision 69 and later (`vkAcquireNextImage2KHR`, device groups).
 - A program a package starts gets no link of its own.
 - Timeline semaphores: a program may wait for a queue before the call that signals it, so those waits have to be asked in parts first. `VkSemaphoreTypeCreateInfo` is left out like a structure Warpine does not know.
+
+## Addendum 2026-12-25: OpenGL ES through EGL (proposed)
+
+- **Status:** Proposed (2026-12-25); not built
+- **Sources:**
+  - Khronos' [EGL 1.5](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf), [OpenGL ES 2.0](https://registry.khronos.org/OpenGL/specs/es/2.0/es_full_spec_2.0.pdf) and [OpenGL ES 3.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf) specifications;
+  - their registries, [`egl.xml`](https://github.com/KhronosGroup/EGL-Registry) and [`gl.xml`](https://github.com/KhronosGroup/OpenGL-Registry) (Apache-2.0);
+  - [`EGL_MESA_platform_surfaceless`](https://registry.khronos.org/EGL/extensions/MESA/EGL_MESA_platform_surfaceless.txt), [`EGL_EXT_platform_device`](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_platform_device.txt) and [`EXT_robustness`](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_robustness.txt).
+
+**Why.** The maintainer asked for OpenGL ES beside OpenGL 1.x. It is the usual graphics API of phones and small boards, where Warpine may run some day, and much portable software has a renderer for it. It also has what OpenGL on OS/2 lacks a public source for: EGL, a documented standard for tying contexts to windows, where PGL (decision 5) still waits for one.
+
+**Decision:**
+
+1. **OpenGL ES 2.0 and 3.x, for WE programs.** The version offered is the host's, 3.2 at most. ES 1.x is left out, since OpenGL 1.x covers that kind of drawing. 32-bit programs come later, if asked: OS/2 had no OpenGL ES, so none waits for it.
+
+2. **EGL 1.5 ties it to PM windows.**
+   - `EGLNativeWindowType` is an `HWND`, as it is on Windows. The display is `EGL_DEFAULT_DISPLAY`; there are no native pixmaps.
+   - EGL's calls on displays, configurations, contexts and surfaces are served by hand, as the Vulkan surface calls are.
+   - `eglBindAPI(EGL_OPENGL_API)` can come once OpenGL 1.x is built. A new program then needs no PGL for its windows; an old one that calls PGL still does.
+
+3. **It runs in the program's graphics process, on the host's own driver:** `libEGL` and `libGLESv2`, opened by name at run time like the Vulkan loader, without a window system.
+   - A window's surface is an offscreen one of the window's size there. `eglSwapBuffers` copies it into the window's surface, so every compositor path shows it unchanged, and `eglSwapInterval` keeps the display's pace as FIFO does.
+   - A context is current to a thread, and a program has one link: each batch says whose thread it is, and the process makes that thread's context current before running it.
+   - Rejected: **ANGLE**, OpenGL ES as a library on top of Vulkan. It would need most of Vulkan's drawing first and a large C++ port. It stays the way out for a host that has Vulkan and no OpenGL ES.
+
+4. **The calls come from tables** generated from the two registries, as Vulkan's do, with what OpenGL 1.x (stage 3) adds for calls whose pointers have computed lengths. By hand:
+   - vertex arrays in the program's own memory, copied at each draw, with the index array read for the range it reaches;
+   - `glMapBufferRange`, by a copy as in decision 4;
+   - pixel transfers, whose size follows from the pack and unpack state.
+
+   Shaders go through as text; the host's driver compiles them. Extensions are an allow-list, and `glGetString` names only those.
+
+5. **What goes wrong:** contexts are made with robust buffer access where the driver has it. A driver that crashes or hangs is `EGL_CONTEXT_LOST`, and a new display connection starts a new process.
+
+6. **Permission:** the same `gpu` grant and `WARPINE_GPU` as Vulkan. Nothing new to ask a user about.
+
+7. **Its stage** comes after OpenGL 1.x (stage 3) and before PGL (stage 4). It begins with EGL and ES 2.0, and a sample that turns a triangle in a PM window; ES 3.x follows in the same tables.
+
+The [twelve-factor](https://12factor.net/) principles behind it are stage 1's: a process that keeps nothing and may end at any time (VI, IX), and the host's driver as an attached resource (IV).
+
+**Consequences:**
+- WE programs get a second modern API, and the one most portable code already has.
+- Asking for an error (`glGetError`) or a value waits for the other process, so a program that does it after each call is slow. State the program's side can know may be kept there.
+- CI needs Mesa's EGL and OpenGL ES (llvmpipe) in its image; the message decoder's fuzz target covers the new tables.
+- **Warpine's own (unverified):** the modules' names and ordinals, an `HWND` as the native window, the version cap, the list of extensions, and presentation by copies.
