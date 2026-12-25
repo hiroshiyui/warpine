@@ -688,6 +688,9 @@ fn session_vars(dir: &Path, vars: &[(String, Vec<u8>)]) -> Result<Vec<(&'static 
 /// The started package: signals passed on, killed when the relay goes,
 /// its end told.
 fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_signal::ProcessHandle, report: std::fs::File) {
+    // The request came whole: its time limit is over. Left on, it killed
+    // every package after ten seconds, as if the relay had gone.
+    let _ = conn.set_recv_timeout(None);
     if conn.send(&request::packet(request::STARTED, &child.id().to_le_bytes()), None).is_err() {
         handle.send(libc::SIGKILL);
     }

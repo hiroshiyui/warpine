@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - A package signed with an old key alone draws the warning of a key that never expires.
 - `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
 
+### Fixed
+- A package started by a program, such as CMD.EXE or the Workplace Shell, was killed after ten seconds.
+
 ### Security
 - A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key. A package refused for its dangerous grants no longer claims its ID either, nor empties what another of that ID was granted.
 

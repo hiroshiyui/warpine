@@ -2350,6 +2350,12 @@ fn a_package_started_by_a_confined_program_runs_in_its_namespaces() {
     assert!(!err.contains("runs without them"), "not without namespaces:\n{err}");
     assert_eq!(out.status.code(), Some(7), "its exit code back through CMD:\n{err}");
 
+    // One that runs longer than a request to the starter may take to come
+    // (found in round 64: every package a program started was killed after
+    // ten seconds).
+    let out = cmd("C:\\CMDHELP.WAP child nap 11500 7").output().expect("run warpine");
+    assert_eq!(out.status.code(), Some(7), "it runs on:\n{}", String::from_utf8_lossy(&out.stderr));
+
     // START: CMD.EXE ends at once, the package it started still runs in
     // its namespaces (code review 2026-12-17: the helper ended with the
     // last program holding it, and the package ran without them).
