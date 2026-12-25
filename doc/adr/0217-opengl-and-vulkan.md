@@ -137,6 +137,29 @@ WE programs have 88 calls more, 137 in all: Vulkan 1.1's queries, memory and buf
 - In memory that is not coherent, a program that did not invalidate and writes the very value it last had is not seen to have written. Sending whole ranges instead would overwrite what the device wrote beside it.
 - One reading of query results brings 1 MB at most.
 
+## Addendum 2026-12-25: stage 2's second half as built (round sixty-six b)
+
+Shaders, descriptors, compute and graphics pipelines, render passes, rendering without them, dynamic state and draws: 80 calls more, 217 in all.
+
+**The tables grew where Vulkan's structures are not plain.** The first half's tables knew lengths that a member gives and pointers that always count. Now they also know:
+- an array whose kind another member names (`VkWriteDescriptorSet`), and lengths that are computed (`codeSize / 4`, one bit a sample);
+- floating point arguments, which the calling convention puts into XMM registers;
+- **members Vulkan ignores in the case at hand**, which a correct program may leave as garbage. Where one other member decides, the generator's table says so. For the state of a pipeline what decides is scattered over it (its dynamic state, its subpass, its shaders), and copying all those rules would be a second Vulkan. There a pointer that cannot be read, or leads to a structure of another type, is sent as none. When it did count, the driver gets a pipeline without that state, which can harm only the program's own graphics process.
+
+**Two things stay on the program's side.** A descriptor update template describes data only the program has, so `vkUpdateDescriptorSetWithTemplate` becomes a plain update there. Pipeline creation feedback is written through a chain that is `const`; it is not brought back, and says "not valid", as Vulkan allows.
+
+**Conformance.** Khronos' suite is a C++ framework with hundreds of thousands of cases, and porting that is a project of its own. Chosen cases are written again in C with their own shaders (`samples/we_vulkan_cts`, Apache-2.0, which ADR-0175 allows): 54, for compute, storage images, barriers, and simple draws in four ways. They pass on lavapipe and on NVIDIA's driver, and Khronos' validation layer has no complaint about any of the Vulkan samples of this half. That is evidence, not a claim of conformance.
+
+**SPIR-V is committed** beside each sample's GLSL (`tools/shaders.sh`), so that building a sample needs no shader compiler.
+
+[Twelve-factor](https://12factor.net/) II and V: what a build needs is declared and pinned, and the step that needs a further tool is apart from it.
+
+**Left open:**
+- making a pipeline holds the program's one link, so its other threads wait, and the 60 s for a hung driver count there too;
+- a shader or a cache's data of more than about 1 MB in one call;
+- device groups, sparse binding, extensions beyond the swapchain;
+- most of the conformance suite.
+
 ## Addendum 2026-12-25: OpenGL ES through EGL
 
 - **Status:** Accepted (2026-12-25); not built
