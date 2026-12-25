@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -62,6 +62,15 @@ done < <(find ../samples -type f -iname '*.wap' -size -2048k -print0 2>/dev/null
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/wap_manifest/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../apps -type f -name 'WAP.TOML' -print0)
+# wap_pgp: GnuPG's certificates of tests/pgp, each led by its length and
+# followed by the signature of its name, or `good`'s.
+for f in ../tests/pgp/*.key; do
+    name=$(basename "$f" .key)
+    sig=../tests/pgp/$name.sig
+    [ -e "$sig" ] || sig=../tests/pgp/good.sig
+    len=$(stat -c %s "$f")
+    { printf "\\x$(printf %02x $((len >> 8)))\\x$(printf %02x $((len & 255)))"; cat "$f" "$sig"; } > "corpus/wap_pgp/$name"
+done
 # net_tables: the host's own tables, each after its kind and a room of
 # 4096 bytes.
 for kind in 0:dev 1:arp 2:route; do

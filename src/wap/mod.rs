@@ -8,11 +8,21 @@
 
 pub mod imports;
 pub mod manifest;
+pub mod pgp;
 pub mod sig;
 pub mod zip;
 
 /// A signature's file name in a package (ADR-0165, item 8; step 7).
 pub const SIGNATURE_NAME: &str = "WAP.SIG";
+/// The signer's OpenPGP certificate and signature (ADR-0226).
+pub const CERTIFICATE_NAME: &str = "WAP.KEY";
+pub const OPENPGP_NAME: &str = "WAP.PGP";
+
+/// Whether entry `name` belongs to a signature: `wap sign` writes it.
+#[allow(dead_code)]
+pub fn is_signature_file(name: &str) -> bool {
+    [SIGNATURE_NAME, CERTIFICATE_NAME, OPENPGP_NAME].contains(&zip::fold(name).as_str())
+}
 
 /// The modules built into Warpine (`module_base` in
 /// `src/loader/constants.rs`; a test holds the two lists together): a

@@ -37,6 +37,10 @@ skrifa = "=0.50.0"
 ab_glyph_rasterizer = "=0.1.10"
 # The PNG decoder, at the version Warpine locks (src/loader/wallpaper_codec.rs).
 png = "=0.18.1"
+# The OpenPGP library and the hash of package signatures, at the versions
+# Warpine locks (src/wap/pgp.rs).
+pgp = { version = "=0.23.1", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 
 [[bin]]
 name = "desktop_proto"
@@ -224,6 +228,12 @@ doc = false
 [[bin]]
 name = "rexx_compile"
 path = "fuzz_targets/rexx_compile.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wap_pgp"
+path = "fuzz_targets/wap_pgp.rs"
 test = false
 doc = false
 

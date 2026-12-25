@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A package's signature, `WAP.SIG` (ADR-0165, item 8; step 7): an Ed25519
-//! public key and its signature over a digest of every other entry.
-//! Shared by `wap` (keygen, sign, verify) and Warpine (the check before a
-//! package runs, and the rule that an ID keeps its key).
+//! A package's signatures. The OpenPGP one (ADR-0226): the certificate in
+//! `WAP.KEY`, the signature in `WAP.PGP`, judged by [`super::pgp`]. And the
+//! old one, `WAP.SIG` (ADR-0165, item 8; step 7): an Ed25519 public key and
+//! its signature over a digest of every other entry. Shared by `wap` (sign,
+//! verify) and Warpine (the check before a package runs, and the rule that
+//! an ID keeps its key, which still knows the old keys only).
 //!
-//! Warpine's own format (unverified):
+//! The OpenPGP signature is over [`OPENPGP_DOMAIN`] and the digest below
+//! of the entries other than `WAP.PGP` and `WAP.SIG`; the old one covers
+//! `WAP.KEY` and `WAP.PGP` as any entry.
+//!
+//! The old format, Warpine's own (unverified):
 //! - **The digest:** the entries other than `WAP.SIG`, folders left out,
 //!   sorted by name; for each, its name's length (`u32`, little-endian),
 //!   its name and the SHA-256 of its contents; the SHA-256 of all that.
@@ -15,11 +21,12 @@
 //! - **A fingerprint:** the first 8 bytes of the public key's SHA-256, as
 //!   four groups of four hexadecimal digits.
 
-use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signer as _, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
+use super::pgp::{self, Certificate, Signer};
 use super::zip::{self, Archive};
-use super::SIGNATURE_NAME;
+use super::{CERTIFICATE_NAME, OPENPGP_NAME, SIGNATURE_NAME};
 
 /// `WAP.SIG`'s first bytes.
 pub const MAGIC: &[u8; 8] = b"WAPSIG1\0";
@@ -28,6 +35,11 @@ pub const SIG_LEN: usize = MAGIC.len() + 32 + 64;
 /// What precedes the digest in the signed message, so a package's
 /// signature is never another protocol's.
 pub const DOMAIN: &[u8] = b"Warpine Application Package, signature 1\0";
+/// The same for the OpenPGP signature.
+pub const OPENPGP_DOMAIN: &[u8] = b"Warpine Application Package, signature 2\0";
+/// The entries each signature leaves out of its digest.
+const NOT_IN_OLD: &[&str] = &[SIGNATURE_NAME];
+const NOT_IN_OPENPGP: &[&str] = &[OPENPGP_NAME, SIGNATURE_NAME];
 /// A key file's first line.
 pub const KEY_MAGIC: &str = "WARPINE WAP KEY 1";
 
@@ -46,14 +58,30 @@ pub enum Status {
     Signed([u8; 32]),
 }
 
-/// The digest of `entries` (name and contents), `WAP.SIG` and folders
-/// (names ending in `/`) left out.
-pub fn digest<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8; 32] {
-    digest_of_hashes(entries.into_iter().map(|(name, contents)| (name, Sha256::digest(contents).into())))
+/// A package's signatures, checked: the old one and the OpenPGP one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub old: Status,
+    pub openpgp: Option<Signer>,
 }
 
-/// [`digest`] from each entry's name and the SHA-256 of its contents.
-fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+/// The old signature's digest of `entries` (name and contents), `WAP.SIG`
+/// and folders (names ending in `/`) left out.
+pub fn digest<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8; 32] {
+    digest_of_hashes(entries.into_iter().map(|(name, contents)| (name, Sha256::digest(contents).into())), NOT_IN_OLD)
+}
+
+/// What the OpenPGP signature of a package of `entries` is made over.
+/// `wap sign`'s; a check reads the package once for both signatures.
+#[allow(dead_code)]
+pub fn openpgp_message<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let digest = digest_of_hashes(entries.into_iter().map(|(name, contents)| (name, Sha256::digest(contents).into())), NOT_IN_OPENPGP);
+    [OPENPGP_DOMAIN, digest.as_slice()].concat()
+}
+
+/// The digest from each entry's name and the SHA-256 of its contents, the
+/// entries named in `without` left out.
+fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>, without: &[&str]) -> [u8; 32] {
     // Accepted limit (code review 2026-12-08): a folder entry (`X/`) is not
     // signed. Anyone can add or remove one in a signed package without
     // breaking its signature. The only effect is an empty folder that
@@ -64,7 +92,7 @@ fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>) 
     // modes, comments and extra fields, the archive's comment and the
     // entries' order. Warpine reads none of these as part of a package.
     let mut list: Vec<(&str, [u8; 32])> = entries.into_iter()
-        .filter(|(name, _)| !name.ends_with('/') && zip::fold(name) != SIGNATURE_NAME)
+        .filter(|(name, _)| !name.ends_with('/') && !without.contains(&zip::fold(name).as_str()))
         .collect();
     list.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut all = Sha256::new();
@@ -76,14 +104,13 @@ fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>) 
     all.finalize().into()
 }
 
-/// The digest of package `archive`'s files, each read (inflated, its CRC
-/// checked) and hashed in turn, so at most one is in memory (code review
-/// 2026-12-06: all of them were, up to 1 GB, in the Workplace Shell).
-pub fn package_digest(archive: &Archive) -> Result<[u8; 32], String> {
-    let hashes: Vec<(&str, [u8; 32])> = archive.entries().iter().filter(|e| !e.is_dir())
+/// The names and hashes of package `archive`'s files, each read (inflated,
+/// its CRC checked) and hashed in turn, so at most one is in memory (code
+/// review 2026-12-06: all of them were, up to 1 GB, in the Workplace Shell).
+fn package_hashes<'a>(archive: &'a Archive<'_>) -> Result<Vec<(&'a str, [u8; 32])>, String> {
+    archive.entries().iter().filter(|e| !e.is_dir())
         .map(|e| archive.read(e).map(|c| (e.name.as_str(), Sha256::digest(&c).into())).map_err(|err| err.to_string()))
-        .collect::<Result<_, _>>()?;
-    Ok(digest_of_hashes(hashes))
+        .collect()
 }
 
 fn message(digest: &[u8; 32]) -> Vec<u8> {
@@ -118,13 +145,50 @@ pub fn parse(bytes: &[u8]) -> Result<Signature, String> {
     Ok(Signature { key, signature })
 }
 
-/// Package `archive`'s signature status: unsigned without `WAP.SIG`, else
-/// checked (an error when it does not hold).
-pub fn check(archive: &Archive) -> Result<Status, String> {
-    let Some(entry) = archive.find(SIGNATURE_NAME) else { return Ok(Status::Unsigned) };
-    let sig = parse(&archive.read(entry).map_err(|e| e.to_string())?)?;
-    verify(&sig, &package_digest(archive)?)?;
-    Ok(Status::Signed(sig.key))
+/// Package `archive`'s signatures, each checked if it is there: an error
+/// when one does not hold, whatever the other says. The OpenPGP one is
+/// judged at `now`, by the package's certificate and what `newer`, another
+/// copy of it, adds.
+pub fn check_all(archive: &Archive, newer: Option<&Certificate>, now: u64) -> Result<Checked, String> {
+    let entry = |name: &str, most: usize| archive.find(name).filter(|e| !e.is_dir()).map(|e| {
+        if e.size > most as u64 { return Err(format!("{name} is larger than it can be")); }
+        archive.read(e).map_err(|err| err.to_string())
+    }).transpose();
+    let old = entry(SIGNATURE_NAME, SIG_LEN)?;
+    let openpgp = match (entry(CERTIFICATE_NAME, pgp::MAX_CERTIFICATE)?, entry(OPENPGP_NAME, pgp::MAX_SIGNATURE)?) {
+        (Some(key), Some(sig)) => Some((key, sig)),
+        (None, None) => None,
+        (Some(_), None) => return Err(format!("damaged: {CERTIFICATE_NAME} without {OPENPGP_NAME}")),
+        (None, Some(_)) => return Err(format!("damaged: {OPENPGP_NAME} without {CERTIFICATE_NAME}")),
+    };
+    if old.is_none() && openpgp.is_none() { return Ok(Checked { old: Status::Unsigned, openpgp: None }); }
+    let hashes = package_hashes(archive)?;
+    let old = match old {
+        None => Status::Unsigned,
+        Some(bytes) => {
+            let sig = parse(&bytes)?;
+            verify(&sig, &digest_of_hashes(hashes.iter().copied(), NOT_IN_OLD))?;
+            Status::Signed(sig.key)
+        }
+    };
+    let openpgp = openpgp.map(|(key, sig)| {
+        let mut cert = Certificate::parse(&key)?;
+        if let Some(newer) = newer { cert.add(newer)?; }
+        let digest = digest_of_hashes(hashes.iter().copied(), NOT_IN_OPENPGP);
+        cert.check(&sig, &[OPENPGP_DOMAIN, digest.as_slice()].concat(), now)
+    }).transpose().map_err(|e: String| format!("its OpenPGP signature is refused: {e}"))?;
+    Ok(Checked { old, openpgp })
+}
+
+/// [`check_all`] now, by the host's clock and the package's certificate
+/// alone.
+pub fn check(archive: &Archive) -> Result<Checked, String> {
+    check_all(archive, None, now())
+}
+
+/// The moment by the host's clock.
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Public key `key`'s fingerprint, as people compare it.
@@ -133,7 +197,8 @@ pub fn fingerprint(key: &[u8; 32]) -> String {
     h[..8].chunks(2).map(|p| format!("{:02X}{:02X}", p[0], p[1])).collect::<Vec<_>>().join(" ")
 }
 
-/// A key file's text for secret seed `seed`.
+/// A key file's text for secret seed `seed`; `wap` makes no more of them.
+#[cfg(test)]
 pub fn key_file(seed: &[u8; 32]) -> String {
     format!("{KEY_MAGIC}\n{}\n", seed.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
@@ -141,7 +206,7 @@ pub fn key_file(seed: &[u8; 32]) -> String {
 /// The secret seed of key file `text`.
 pub fn parse_key_file(text: &str) -> Result<[u8; 32], String> {
     let mut lines = text.lines();
-    let bad = || "not a package signing key (wap keygen writes one)".to_string();
+    let bad = || "not an old package signing key (wap keygen wrote them)".to_string();
     if lines.next() != Some(KEY_MAGIC) { return Err(bad()); }
     let hex = lines.next().ok_or_else(bad)?.trim();
     // ASCII first: slicing by bytes must not cut a character (code review
@@ -155,6 +220,7 @@ pub fn parse_key_file(text: &str) -> Result<[u8; 32], String> {
 }
 
 /// The public key of the key whose secret seed is `seed`.
+#[cfg(test)]
 pub fn public_key(seed: &[u8; 32]) -> [u8; 32] {
     SigningKey::from_bytes(seed).verifying_key().to_bytes()
 }
@@ -201,8 +267,9 @@ mod tests {
         let seed = [7u8; 32];
         let files = package(&[]);
         let bytes = signed(&files, &seed);
-        assert_eq!(check(&Archive::parse(&bytes).unwrap()), Ok(Status::Signed(public_key(&seed))));
-        assert_eq!(check(&Archive::parse(&zip::write(&files).unwrap()).unwrap()), Ok(Status::Unsigned));
+        let old = |bytes: &[u8]| check(&Archive::parse(bytes).unwrap()).map(|c| c.old);
+        assert_eq!(old(&bytes), Ok(Status::Signed(public_key(&seed))));
+        assert_eq!(old(&zip::write(&files).unwrap()), Ok(Status::Unsigned));
 
         let mut reordered = files.clone();
         reordered.reverse();
@@ -238,6 +305,48 @@ mod tests {
         assert!(check(&Archive::parse(&with_sig(files.clone(), flipped)).unwrap()).is_err(), "a flipped bit");
         assert!(check(&Archive::parse(&with_sig(files.clone(), good[..50].to_vec())).unwrap()).unwrap_err().contains("not a signature"));
         assert!(parse(&[0u8; SIG_LEN]).is_err(), "no magic");
+    }
+
+    /// `WAP.KEY` and `WAP.PGP` come together or not at all, a signature
+    /// over other contents refuses the package, and a good old signature
+    /// beside it does not help.
+    #[test]
+    fn an_openpgp_signature_that_does_not_hold_refuses_the_package() {
+        let file = |name: &str| std::fs::read(format!("{}/tests/pgp/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (key, sig) = (file("good.key"), file("good.sig"));
+        let check = |f: &[(String, Vec<u8>)]| check(&Archive::parse(&zip::write(f).unwrap()).unwrap());
+        assert!(check(&package(&[("WAP.KEY", &key)])).unwrap_err().contains("WAP.KEY without WAP.PGP"));
+        assert!(check(&package(&[("WAP.PGP", &sig)])).unwrap_err().contains("WAP.PGP without WAP.KEY"));
+        // A good one, made by gpg over a digest worked out in Python.
+        let good = package(&[("WAP.KEY", &key), ("WAP.PGP", &file("package.sig"))]);
+        let checked = check(&good).unwrap();
+        assert_eq!((checked.old, checked.openpgp.unwrap().name.as_deref()), (Status::Unsigned, Some("good")));
+        for at in [1, 3] {
+            let mut changed = good.clone();
+            changed[at].1.push(b'!');
+            assert!(check(&changed).unwrap_err().contains("not of this content"));
+        }
+        let added = [good.clone(), vec![("EXTRA.TXT".into(), Vec::new())]].concat();
+        assert!(check(&added).unwrap_err().contains("not of this content"));
+        let c = super::check(&Archive::parse(&signed(&good, &[7; 32])).unwrap()).unwrap();
+        assert!(c.old == Status::Signed(public_key(&[7; 32])) && c.openpgp.is_some(), "both");
+        // A newer copy of the certificate ends the expired one's warning.
+        let bytes = zip::write(&good).unwrap();
+        let newer = Certificate::parse(&file("extended.key")).unwrap();
+        let warned = |newer| check_all(&Archive::parse(&bytes).unwrap(), newer, 1_770_000_000).unwrap().openpgp.unwrap().warnings.len();
+        assert_eq!((warned(None), warned(Some(&newer))), (1, 0));
+        let both = package(&[("WAP.KEY", &key), ("wap.pgp", &sig)]);
+        assert!(check(&both).unwrap_err().contains("not of this content"));
+        let bytes = signed(&both, &[7; 32]);
+        assert!(super::check(&Archive::parse(&bytes).unwrap()).unwrap_err().contains("OpenPGP"));
+        let large: Vec<u8> = (0..=pgp::MAX_CERTIFICATE as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        assert!(check(&package(&[("WAP.KEY", &large), ("WAP.PGP", &sig)])).unwrap_err().contains("larger"));
+        // What each digest covers.
+        let d = |f: &[(String, Vec<u8>)]| (digest(f.iter().map(|(n, c)| (n.as_str(), c.as_slice()))),
+                                          openpgp_message(f.iter().map(|(n, c)| (n.as_str(), c.as_slice()))));
+        let (plain, with_key, whole) = (d(&package(&[])), d(&package(&[("WAP.KEY", &key)])), d(&both));
+        assert!(plain.1 != with_key.1 && with_key.1 == whole.1, "the certificate is signed, the signature not");
+        assert!(with_key.0 != whole.0, "the old signature covers both");
     }
 
     /// Key files read back; others are refused. Fingerprints are four

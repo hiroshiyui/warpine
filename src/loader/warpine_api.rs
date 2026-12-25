@@ -259,7 +259,7 @@ impl super::Loader {
             Err(e) => return e,
         };
         let status = crate::wap::zip::Archive::parse(&data).map_err(drop)
-            .and_then(|a| crate::wap::sig::check(&a).map_err(drop));
+            .and_then(|a| crate::wap::sig::check(&a).map(|c| c.old).map_err(drop));
         let text = match status {
             Ok(crate::wap::sig::Status::Unsigned) => String::new(),
             Ok(crate::wap::sig::Status::Signed(key)) => crate::wap::sig::fingerprint(&key),

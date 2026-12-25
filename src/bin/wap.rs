@@ -10,20 +10,22 @@
 //! wap new DIR --id ID --program NAME.EXE [--name NAME]
 //! wap build DIR -o NAME.WAP
 //! wap list NAME.WAP
-//! wap verify NAME.WAP
-//! wap keygen KEYFILE
-//! wap sign NAME.WAP --key KEYFILE
+//! wap verify NAME.WAP [--key FILE]
+//! wap sign NAME.WAP [--key KEY] [--old-key KEYFILE]
 //! ```
 //!
-//! Signatures (the ADR's step 7, `src/wap/sig.rs`): `keygen` writes a new
-//! Ed25519 key (mode 0600, never over a file), `sign` adds or replaces
-//! `WAP.SIG`, `verify` checks it and names the signer by fingerprint.
+//! Signatures (ADR-0226, `src/wap/sig.rs`, `src/wap/pgp.rs`): `sign` has
+//! the publisher's `gpg` make an OpenPGP one (`wap/gpg.rs`), `verify`
+//! checks it without `gpg` and names the signer, the same code as Warpine's.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[path = "../wap/mod.rs"]
 mod wap;
+
+#[path = "wap/gpg.rs"]
+mod gpg;
 
 use wap::manifest::{self, Manifest, MANIFEST_NAME};
 use wap::sig;
@@ -44,9 +46,8 @@ const USAGE: &str = "\
 usage: wap new DIR --id ID --program NAME.EXE [--name NAME]
        wap build DIR -o NAME.WAP
        wap list NAME.WAP
-       wap verify NAME.WAP
-       wap keygen KEYFILE
-       wap sign NAME.WAP --key KEYFILE";
+       wap verify NAME.WAP [--key FILE]
+       wap sign NAME.WAP [--key KEY] [--old-key KEYFILE]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,7 +56,6 @@ fn main() -> ExitCode {
         Some("build") => build(&args[1..]),
         Some("list") => list(&args[1..]),
         Some("verify") => verify(&args[1..]),
-        Some("keygen") => keygen(&args[1..]),
         Some("sign") => sign(&args[1..]),
         _ => Err(Failure::Usage),
     };
@@ -182,7 +182,7 @@ fn build(args: &[String]) -> Result<(), Failure> {
     let mut files = Vec::new();
     for (name, path) in collect(dir)? {
         zip::check_name(&name)?;
-        if zip::fold(&name) == wap::SIGNATURE_NAME {
+        if wap::is_signature_file(&name) {
             return Err(Failure::Message(format!("{name}: a package is signed by `wap sign`, not built with a signature")));
         }
         let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -236,9 +236,14 @@ fn read_manifest(a: &Archive) -> Result<Manifest, Failure> {
 }
 
 /// `wap verify NAME.WAP`: the format, every entry's data, the manifest and
-/// the contents; prints what the package is and asks for.
+/// the contents; prints what the package is and asks for. `--key FILE`
+/// gives a newer copy of the signer's certificate (`gpg --export`), as a
+/// key extended or revoked since is known only from one.
 fn verify(args: &[String]) -> Result<(), Failure> {
-    let [path] = args else { return Err(Failure::Usage) };
+    let mut args = args.to_vec();
+    let newer = take_option(&mut args, "--key")?.map(|file| std::fs::read(&file).map_err(|e| e.to_string())
+        .and_then(|bytes| wap::pgp::Certificate::parse(&bytes)).map_err(|e| format!("{file}: {e}"))).transpose()?;
+    let [path] = args.as_slice() else { return Err(Failure::Usage) };
     // A program's permissions file (ADR-0211 decision 6): checked and
     // shown as a package's grants are.
     if std::path::Path::new(path).extension().is_some_and(|x| x.eq_ignore_ascii_case(manifest::PROGRAM_PERMISSIONS_EXTENSION)) {
@@ -297,61 +302,68 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     // Shown before the package runs (ADR-0211 decision 5); the first start
     // asks the user about them.
     for d in manifest::dangerous(p) { println!("  dangerous:   {d}: it may {}", manifest::dangerous_in_words(&d)); }
-    match sig::check(&a).map_err(|e| format!("{path}: {e}"))? {
+    let checked = sig::check_all(&a, newer.as_ref(), sig::now()).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(s) = &checked.openpgp {
+        println!("  signature:   valid, OpenPGP, signed on {} by {}", wap::pgp::date(s.made), wap::pgp::grouped(&s.fingerprint));
+        if s.signing_key != s.fingerprint { println!("  subkey:      {}", wap::pgp::grouped(&s.signing_key)); }
+        if let Some(name) = &s.name { println!("  signer:      {name} (the signer's own claim)"); }
+        for w in &s.warnings { println!("  warning:     {w}"); }
+    }
+    match checked.old {
+        sig::Status::Unsigned if checked.openpgp.is_some() => {}
         sig::Status::Unsigned => println!("  signature:   unsigned"),
-        sig::Status::Signed(key) => println!("  signature:   valid, signed by {}", sig::fingerprint(&key)),
+        sig::Status::Signed(key) => {
+            println!("  signature:   valid, signed by {} (the old format)", sig::fingerprint(&key));
+            if checked.openpgp.is_none() { println!("  warning:     {}", wap::pgp::Warning::NeverExpires); }
+        }
     }
     Ok(())
 }
 
-/// `wap keygen KEYFILE`: a new Ed25519 key from the system's random
-/// source, written mode 0600 and never over an existing file; prints its
-/// fingerprint.
-fn keygen(args: &[String]) -> Result<(), Failure> {
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-    let [path] = args else { return Err(Failure::Usage) };
-    let mut seed = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut r| r.read_exact(&mut seed))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
-        .map_err(|e| format!("{path}: {e}"))?;
-    f.write_all(sig::key_file(&seed).as_bytes()).map_err(|e| format!("{path}: {e}"))?;
-    println!("wap: wrote {path}: a signing key, fingerprint {}; keep it private", sig::fingerprint(&sig::public_key(&seed)));
-    Ok(())
-}
-
-/// `wap sign NAME.WAP --key KEYFILE`: check the package as `verify` does,
-/// then write it again with `WAP.SIG` over its other entries (replacing
-/// one it had), in place.
+/// `wap sign NAME.WAP [--key KEY] [--old-key KEYFILE]`: check the package
+/// as `verify` does, then write it again, in place, with the signer's
+/// certificate and the OpenPGP signature `gpg` makes over its other entries
+/// (replacing the signatures it had). `KEY` is any name `gpg` knows a key
+/// by; without it the only one that can sign packages is used. An old key
+/// signs after it, for an ID that was recorded with one (ADR-0226, 7).
 fn sign(args: &[String]) -> Result<(), Failure> {
     let mut args = args.to_vec();
-    let key = take_option(&mut args, "--key")?.ok_or(Failure::Usage)?;
+    let key = take_option(&mut args, "--key")?;
+    let seed = take_option(&mut args, "--old-key")?.map(|file| std::fs::read_to_string(&file).map_err(|e| e.to_string())
+        .and_then(|text| sig::parse_key_file(&text)).map_err(|e| format!("{file}: {e}"))).transpose()?;
     let [path] = args.as_slice() else { return Err(Failure::Usage) };
-    let seed = sig::parse_key_file(&std::fs::read_to_string(&key).map_err(|e| format!("{key}: {e}"))?)
-        .map_err(|e| format!("{key}: {e}"))?;
     let data = read_package(path)?;
     let a = Archive::parse(&data).map_err(|e| format!("{path}: {e}"))?;
     let m = read_manifest(&a)?;
-    let files: Vec<(String, Vec<u8>)> = a.entries().iter()
-        .filter(|e| !e.is_dir() && zip::fold(&e.name) != wap::SIGNATURE_NAME)
+    let mut files: Vec<(String, Vec<u8>)> = a.entries().iter()
+        .filter(|e| !e.is_dir() && !wap::is_signature_file(&e.name))
         .map(|e| a.read(e).map(|c| (e.name.clone(), c)))
         .collect::<Result<_, _>>().map_err(|e| format!("{path}: {e}"))?;
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
     let mut read = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
         .ok_or_else(|| format!("{name}: not in the package"));
     wap::check_contents(&m, &names, &mut read, &icon_in_library).map_err(Failure::Problems)?;
-    let digest = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
-    let signature = sig::sign(&seed, &digest);
-    let mut all = files.clone();
-    all.push((wap::SIGNATURE_NAME.to_string(), sig::encode(&signature)));
-    let package = zip::write(&all)?;
+    let key = gpg::key(key.as_deref(), sig::now())?;
+    let certificate = gpg::certificate(&key)?;
+    files.push((wap::CERTIFICATE_NAME.to_string(), certificate));
+    let signature = gpg::sign(&key, &sig::openpgp_message(files.iter().map(|(n, c)| (n.as_str(), c.as_slice()))))?;
+    files.push((wap::OPENPGP_NAME.to_string(), signature));
+    if let Some(seed) = &seed {
+        let digest = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
+        files.push((wap::SIGNATURE_NAME.to_string(), sig::encode(&sig::sign(seed, &digest))));
+    }
+    let package = zip::write(&files)?;
+    // What Warpine will say of it, before it replaces anything.
+    let checked = Archive::parse(&package).map_err(|e| e.to_string()).and_then(|a| sig::check(&a))?;
+    let signer = checked.openpgp.ok_or("the signature was not written")?;
+    if let Some(w) = signer.warnings.first() { return Err(Failure::Message(format!("not signed: the signature would be {w}"))); }
     let tmp = format!("{path}.signing");
     std::fs::write(&tmp, &package).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{path}: {e}")
     })?;
-    println!("wap: signed {path} ({}) by {}", m.id, sig::fingerprint(&signature.key));
+    println!("wap: signed {path} ({}) by {}", m.id, wap::pgp::grouped(&signer.fingerprint));
+    if let Some(name) = &signer.name { println!("wap: the package now carries that key's certificate, with the name {name}"); }
     Ok(())
 }
 

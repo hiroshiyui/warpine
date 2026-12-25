@@ -2815,7 +2815,6 @@ fn dos_get_message_reads_bound_and_drive_message_files() {
 /// refused, as is a manifest with an unknown key.
 #[test]
 fn wap_packages_built_by_gcc_and_clang_verify() {
-    use std::os::unix::fs::PermissionsExt;
     if Command::new("make").arg("--version").output().is_err() { return; }
     let wap = env!("CARGO_BIN_EXE_wap");
     for compiler in ["gcc", "clang"] {
@@ -3102,32 +3101,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             let out = run(&junk);
             assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package"),
                     "{}", String::from_utf8_lossy(&out.stderr));
-            // Step 7: a copy signed by `wap sign` verifies with its signer
-            // and runs; its ID then keeps that key, so the same package
-            // signed by another key, or unsigned, is refused.
-            let wap_cmd = |args: &[&std::ffi::OsStr]| Command::new(wap).args(args).output().expect("run wap");
-            let (key, other) = (dir.path().join("my.key"), dir.path().join("other.key"));
-            let made = wap_cmd(&[ "keygen".as_ref(), key.as_os_str()]);
-            assert!(made.status.success() && String::from_utf8_lossy(&made.stdout).contains("fingerprint"), "keygen");
-            assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600, "a private key file");
-            assert!(!wap_cmd(&["keygen".as_ref(), key.as_os_str()]).status.success(), "never over a key");
-            assert!(wap_cmd(&["keygen".as_ref(), other.as_os_str()]).status.success());
-            let signed = dir.path().join("signed.wap");
-            std::fs::copy(&package, &signed).unwrap();
-            assert!(wap_cmd(&["sign".as_ref(), signed.as_os_str(), "--key".as_ref(), key.as_os_str()]).status.success(), "sign");
-            let verified = wap_cmd(&["verify".as_ref(), signed.as_os_str()]);
-            let verified = String::from_utf8_lossy(&verified.stdout).into_owned();
-            assert!(verified.contains("signature:   valid, signed by "), "{verified}");
-            let out = run(&signed);
-            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "a signed package runs");
-            let resigned = dir.path().join("resigned.wap");
-            std::fs::copy(&package, &resigned).unwrap();
-            assert!(wap_cmd(&["sign".as_ref(), resigned.as_os_str(), "--key".as_ref(), other.as_os_str()]).status.success());
-            for refused in [&resigned, &package] {
-                let out = run(refused);
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert!(!out.status.success() && err.contains("was signed by"), "{}: {err}", refused.display());
-            }
+            signed_packages(dir.path(), &package, &|p| run(p), done);
         }
         let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
         let listed = String::from_utf8_lossy(&listed.stdout);
@@ -3147,6 +3121,95 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("WAP.TOML line 6: unknown key"),
                 "{}", String::from_utf8_lossy(&out.stderr));
     }
+}
+
+/// A copy of `package` signed by `wap sign` with a real `gpg` in a home of
+/// its own (ADR-0226) verifies without one and runs; a key that never
+/// expires is refused before it signs, a revocation is learnt from a newer
+/// certificate. An ID signed with an old key too keeps that one (ADR-0165
+/// step 7). `run` starts a package, whose program says `done`.
+fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::process::Output, done: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if Command::new("gpg").arg("--version").output().is_err() {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "CI's image has gpg");
+        eprintln!("skipped: no gpg");
+        return;
+    }
+    // A short path: the agent's socket is in it.
+    let home = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    struct Agent<'a>(&'a Path);
+    impl Drop for Agent<'_> {
+        fn drop(&mut self) { let _ = Command::new("gpgconf").args(["--kill", "all"]).env("GNUPGHOME", self.0).output(); }
+    }
+    let _agent = Agent(home.path());
+    let gpg = |args: &[&str], input: &str| {
+        let mut child = Command::new("gpg").args(["--quiet", "--yes", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args)
+            .env("GNUPGHOME", home.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("gpg");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "gpg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let wap = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).env("GNUPGHOME", home.path()).output().expect("run wap");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let copy = |name: &str| { let to = dir.join(name); std::fs::copy(package, &to).unwrap(); to };
+    let signed = copy("signed.wap");
+    let sign = |p: &Path, more: &[&std::ffi::OsStr]| wap(&[&["sign".as_ref(), p.as_os_str()], more].concat());
+    let (ok, said) = sign(&signed, &[]);
+    assert!(!ok && said.contains("no secret key"), "{said}");
+    // A key without a date signs nothing; the command wap names gives it one.
+    gpg(&["--batch", "--quick-gen-key", "A Publisher <publisher@example.org>", "ed25519", "cert,sign", "never"], "");
+    let (ok, said) = sign(&signed, &[]);
+    assert!(!ok && said.contains("never expires"), "{said}");
+    assert_eq!(std::fs::read(&signed).unwrap(), std::fs::read(package).unwrap(), "nothing written");
+    let advice = said.split("gpg --quick-set-expire ").nth(1).expect("the command").trim().to_string();
+    gpg(&[&["--batch", "--quick-set-expire"][..], &advice.split(' ').collect::<Vec<_>>()].concat(), "");
+    let (ok, said) = sign(&signed, &["--key".as_ref(), "publisher@example.org".as_ref()]);
+    assert!(ok && said.contains("A Publisher"), "{said}");
+    // Checked without gpg, and run.
+    let checked = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(&signed).env("PATH", "").output().expect("run wap");
+    let text = String::from_utf8_lossy(&checked.stdout);
+    assert!(checked.status.success() && text.contains("signature:   valid, OpenPGP") && text.contains("A Publisher") && !text.contains("warning:"), "{text}");
+    let out = run(&signed);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "a signed package runs");
+    // Signed again, by one signature only.
+    assert!(sign(&signed, &[]).0);
+    let listed = wap(&["list".as_ref(), signed.as_os_str()]).1;
+    assert!(listed.matches("WAP.PGP").count() == 1 && listed.matches("WAP.KEY").count() == 1, "{listed}");
+    // Revoked as compromised: whoever has the newer certificate refuses it.
+    let fingerprint = advice.split(' ').next().unwrap();
+    let revocation = gpg(&["--command-fd", "0", "--gen-revoke", fingerprint], "y\n1\n\ny\n");
+    let newer = dir.join("newer.key");
+    std::fs::write(&newer, gpg(&["--export", fingerprint], "")).unwrap();
+    let verify_with = |key: &Path| wap(&["verify".as_ref(), signed.as_os_str(), "--key".as_ref(), key.as_os_str()]);
+    assert!(verify_with(&newer).0, "the same certificate");
+
+    // An old key's signature beside it: the ID keeps that key, so another,
+    // OpenPGP alone, and none are refused.
+    let old_key = |name: &str, digit: &str| { let f = dir.join(name); std::fs::write(&f, format!("WARPINE WAP KEY 1\n{}\n", digit.repeat(64))).unwrap(); f };
+    let (mine, other) = (old_key("my.key", "5"), old_key("other.key", "6"));
+    let (both, resigned) = (copy("both.wap"), copy("resigned.wap"));
+    assert!(sign(&both, &["--old-key".as_ref(), mine.as_os_str()]).0 && sign(&resigned, &["--old-key".as_ref(), other.as_os_str()]).0);
+    let text = wap(&["verify".as_ref(), both.as_os_str()]).1;
+    assert!(text.contains("valid, OpenPGP") && text.contains("(the old format)"), "{text}");
+    let out = run(&both);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "a package with both runs");
+    for refused in [resigned.as_path(), signed.as_path(), package] {
+        let out = run(refused);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("was signed by"), "{}: {err}", refused.display());
+    }
+
+    let armored = dir.join("revocation.asc");
+    std::fs::write(&armored, revocation).unwrap();
+    gpg(&["--batch", "--import", armored.to_str().unwrap()], "");
+    std::fs::write(&newer, gpg(&["--export", fingerprint], "")).unwrap();
+    let (ok, said) = verify_with(&newer);
+    assert!(!ok && said.contains("revoked"), "{said}");
+    assert!(!sign(&copy("late.wap"), &[]).0, "a revoked key signs nothing");
 }
 
 /// SOM in WE programs (ADR-0189): c_som_test and som_idl_test built as

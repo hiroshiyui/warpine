@@ -364,6 +364,8 @@ pub struct MountedPackage {
     pub folder: String,
     /// Its signature, checked (step 7): unsigned, or signed by this key.
     pub signature: crate::wap::sig::Status,
+    /// Who signed it with OpenPGP (ADR-0226), checked.
+    pub openpgp: Option<crate::wap::pgp::Signer>,
     /// The package's DLLs, found by file name anywhere in it (item 3; one
     /// per module name, as `wap build` holds): module name (upper case,
     /// no `.DLL`) → OS/2 path.
@@ -748,7 +750,7 @@ pub fn with_temp_folder(env: Vec<Vec<u8>>, dir: &str) -> Vec<Vec<u8>> {
 /// Package `data`'s manifest and signature, checked, without mounting it.
 pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::wap::sig::Status), String> {
     let signature = zip::Archive::parse(&data).map_err(|e| format!("not a package: {e}"))
-        .and_then(|a| crate::wap::sig::check(&a))?;
+        .and_then(|a| crate::wap::sig::check(&a))?.old;
     let manifest = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?.manifest()?;
     Ok((manifest, signature))
 }
@@ -761,8 +763,8 @@ pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::
 pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: Option<&str>)
     -> Result<MountedPackage, String> {
     // A signature that does not hold refuses the package (step 7).
-    let signature = zip::Archive::parse(&data).map_err(|e| format!("not a package: {e}"))
-        .and_then(|a| crate::wap::sig::check(&a))?;
+    let crate::wap::sig::Checked { old: signature, openpgp } = zip::Archive::parse(&data)
+        .map_err(|e| format!("not a package: {e}")).and_then(|a| crate::wap::sig::check(&a))?;
     let backend = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?;
     let manifest = backend.manifest()?;
     let named = program.unwrap_or(&manifest.program);
@@ -777,7 +779,7 @@ pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: 
     let dlls = backend.dlls().into_iter().map(|(k, p)| (k, os2(&p))).collect();
     dm.mount_folder(PACKAGES_DRIVE, &point, Box::new(backend))
         .map_err(|e| format!("cannot mount the package at C:\\{point}: {e}"))?;
-    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, signature, dlls })
+    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, signature, openpgp, dlls })
 }
 
 /// A drive's backend with read-only folders mounted into its tree.

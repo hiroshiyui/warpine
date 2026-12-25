@@ -28,7 +28,7 @@ pub mod text_screen;
 
 use std::env;
 use std::sync::Arc;
-use log::{info, debug};
+use log::{info, debug, warn};
 use loader::MutexExt;
 
 /// How API calls are logged: `strace`, `json`, `off`.
@@ -287,6 +287,8 @@ fn license_notices() -> String {
 fn end_on_panic() {
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // One the check of a package's signature answers by refusing it.
+        if wap::pgp::guarding() { return; }
         print(info);
         eprintln!("warpine: an internal error ended the program");
         std::process::abort();
@@ -1529,6 +1531,13 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // signed with (recorded in Warpine's state directory, outside the drives).
     if let wap::sig::Status::Signed(key) = &package.signature {
         info!("package {}: signed by {}", package.manifest.id, wap::sig::fingerprint(key));
+    }
+    // An OpenPGP signer (ADR-0226) is checked and shown; its key is not
+    // recorded yet, so for the rules on IDs the package is as unsigned.
+    if let Some(s) = &package.openpgp {
+        info!("package {}: signed with OpenPGP by {}, who claims the name {}", package.manifest.id, wap::pgp::grouped(&s.fingerprint),
+              s.name.as_deref().unwrap_or("(none)"));
+        for w in &s.warnings { warn!("package {}: its signature is {w}", package.manifest.id); }
     }
     let keys = loader::vfs_package::package_keys_dir()
         .unwrap_or_else(|| fail("no state directory for the packages' signing keys (set XDG_STATE_HOME or HOME)".into()));
