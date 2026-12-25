@@ -2466,12 +2466,38 @@ impl SdlRenderer {
         }
     }
 
+    /// Tell the host's input method and the desktop server where the text
+    /// cursor is, and whether a composition shows there, when that changed.
+    fn tell_text_area(&mut self, shared: &Arc<SharedState>) {
+        let area = self.ime_target(shared);
+        let area = area.or(self.ime_area);
+        let composing = !self.takes_keys_itself(shared) && (self.composition.as_ref().is_some_and(|c| c.hwnd == self.composes_in(shared))
+            || !self.vio_active(shared) && shared.window_mgr.lock_or_recover().im_composing());
+        if area.is_some() && (area != self.ime_area || composing != self.ime_composing) {
+            (self.ime_area, self.ime_composing) = (area, composing);
+            if let Some(((x, y, w, h), cursor)) = area {
+                match &self.host {
+                    Host::Local(l) => {
+                        let k = super::scale::points_per_pel(super::scale::active_dp(), l.desktop.window().pixel_density());
+                        let px = |v: i32| (v as f32 * k).round() as i32;
+                        let rect = sdl3::rect::Rect::new(px(x), px(y), px(w.max(1)) as u32, px(h.max(1)) as u32);
+                        l.video.text_input().set_rect(l.desktop.window(), rect, (cursor as f32 * k).round() as i32);
+                    }
+                    Host::Remote(r) => {
+                        let area = crate::desktop::proto::Area::new(x, y, w.max(1), h.max(1));
+                        r.link().send(&crate::desktop::proto::ClientMsg::TextArea { area, cursor, composing }, None);
+                    }
+                }
+            }
+        }
+    }
+
     /// Answer the desktop server's question what the focused window takes
     /// (ADR-0215), once the program is done with the input before it. Right
     /// after the program's own requests were handled.
     fn answer_field(&mut self, shared: &Arc<SharedState>) {
         self.send_wants(shared);
-        let (Some((id, done, asked)), Host::Remote(r)) = (self.field_ask, &self.host) else { return };
+        let (Some((id, done, asked)), Host::Remote(_)) = (self.field_ask, &self.host) else { return };
         // The keys of a menu or a drag are no text.
         let raw = self.takes_keys_itself(shared);
         let vio = if self.vio_active(shared) { self.vio.as_ref().map(|v| (v.frame(), v.mode() == super::vio_window::VioMode::Normal && !v.tracking())) } else { None };
@@ -2504,7 +2530,14 @@ impl SdlRenderer {
             (vio.is_none() && wm.im_composing(), if vio.is_none() { wm.im_switched() } else { None })
         };
         let composing = kept_there || self.composition.as_ref().is_some_and(|c| c.hwnd == composes);
-        r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage, on }, None);
+        // Its place first: the input bar shows beside it as soon as text is
+        // taken, and stays there. A text program may have written its prompt
+        // since its window was last brought up to date.
+        if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
+        self.tell_text_area(shared);
+        if let Host::Remote(r) = &self.host {
+            r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage, on }, None);
+        }
         self.field_ask = None;
     }
 
@@ -3948,27 +3981,7 @@ impl PmRenderer for SdlRenderer {
         // password or text (through the server, which follows the active
         // program's), and its window goes where the control's caret is.
         let kind = shared.window_mgr.lock_or_recover().text_input_kind();
-        let area = self.ime_target(shared);
-        let area = area.or(self.ime_area);
-        let composing = !self.takes_keys_itself(shared) && (self.composition.as_ref().is_some_and(|c| c.hwnd == self.composes_in(shared))
-            || !self.vio_active(shared) && shared.window_mgr.lock_or_recover().im_composing());
-        if area.is_some() && (area != self.ime_area || composing != self.ime_composing) {
-            (self.ime_area, self.ime_composing) = (area, composing);
-            if let Some(((x, y, w, h), cursor)) = area {
-                match &self.host {
-                    Host::Local(l) => {
-                        let k = super::scale::points_per_pel(super::scale::active_dp(), l.desktop.window().pixel_density());
-                        let px = |v: i32| (v as f32 * k).round() as i32;
-                        let rect = sdl3::rect::Rect::new(px(x), px(y), px(w.max(1)) as u32, px(h.max(1)) as u32);
-                        l.video.text_input().set_rect(l.desktop.window(), rect, (cursor as f32 * k).round() as i32);
-                    }
-                    Host::Remote(r) => {
-                        let area = crate::desktop::proto::Area::new(x, y, w.max(1), h.max(1));
-                        r.link().send(&crate::desktop::proto::ClientMsg::TextArea { area, cursor, composing }, None);
-                    }
-                }
-            }
-        }
+        self.tell_text_area(shared);
         // After the place: the input bar shows beside it as soon as text is
         // taken, and stays there. (Asked for before it, so that the place is
         // not the older of the two.)
