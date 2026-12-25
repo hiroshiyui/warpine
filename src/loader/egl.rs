@@ -395,7 +395,7 @@ impl Loader {
             "eglSwapInterval" => {
                 let draw = es.current(vcpu).ok_or(BAD_CONTEXT)?.draw;
                 let s = es.surfaces.get_mut(&draw).ok_or(BAD_SURFACE)?;
-                if let Some(w) = &mut s.window { w.periods = (word(0) as i32).clamp(0, MOST_PERIODS) as u32; }
+                if let Some(w) = &mut s.window { w.periods = (word(1) as i32).clamp(0, MOST_PERIODS) as u32; }
                 TRUE
             }
             "eglWaitGL" | "eglWaitClient" => {

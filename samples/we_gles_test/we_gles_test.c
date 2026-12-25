@@ -720,6 +720,10 @@ static void in_window(void)
     eglSwapBuffers(display, window);
     eglQuerySurface(display, window, EGL_WIDTH, &v);
     check("it follows its window", v > WIDTH);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &before, sizeof before);
+    for (i = 0; i < 60; i++) ok = ok && eglSwapBuffers(display, window);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &after, sizeof after);
+    check("with an interval of 0 nothing waits for the screen", ok && after - before < 900);
     eglSwapInterval(display, 1);
     DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &before, sizeof before);
     for (i = 1; i <= 110; i++) {
