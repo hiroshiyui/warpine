@@ -42,11 +42,18 @@ LX_LINK=${LX_LINK:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/lx_link}
 OS2RC=${OS2RC:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/os2rc}
 
 # Not built here: the SDK's own samples (their
-# Makefiles build them with either compiler), the Rust guest, the
+# Makefiles build them with either compiler), the
 # samples only Open Watcom builds (shapes; socket44_test, its own TCP/IP
 # headers; wcxx_throw_test, Open Watcom C++), and the SOM samples whose classes come from the SOM compiler's
 # C++ and IDL output.
-SKIP=" exepack_test xcpt16_test far16_test c_hello c_sdk_test c_socket_test c_socket6_test socket44_test c_pm_test c_gdb_test c_msg_test wap_hello bus_test host_notify_test som_bus_test file_thread_test wrp_aio_test we_xcpt_test we_struct_test we_vio_test we_pm_test we_places we_pm_controls we_cnr_test we_xproc_test we_hello we_dll_test we_socket_test rust_we_hello rust_we_socket c_som_test som_idl_test wps_object_test wps_dll_test wps_shell_test som_ir_test cxx_test cxx_callback_test libcxx_test wcxx_throw_test rust_hello shapes som_test build "
+SKIP=" exepack_test xcpt16_test far16_test c_hello c_sdk_test c_socket_test c_socket6_test socket44_test c_pm_test c_gdb_test c_msg_test wap_hello bus_test host_notify_test som_bus_test file_thread_test wrp_aio_test c_som_test som_idl_test wps_object_test wps_dll_test wps_shell_test som_ir_test cxx_test cxx_callback_test libcxx_test wcxx_throw_test shapes som_test build "
+# WE's samples and Rust's, which their own Makefiles build, by their names:
+# a new one needs no line here.
+skipped() {
+    case "$1" in we_*|rust_*) return 0 ;; esac
+    case "$SKIP" in *" $1 "*) return 0 ;; esac
+    return 1
+}
 
 for tool in "$LX_LINK" "$OS2RC"; do
     [ -x "$tool" ] || { echo "build_sdk.sh: $tool is missing (cargo build --bin lx_link --bin os2rc)" >&2; exit 1; }
@@ -233,24 +240,24 @@ if [ ${#names[@]} -eq 0 ]; then
     for d in "$SAMPLES"/*/; do
         d=$(basename "$d")
         [ -f "$SAMPLES/$d/Makefile" ] || continue
-        case "$SKIP" in *" $d "*) continue ;; esac
+        skipped "$d" && continue
         names+=("$d")
     done
 fi
 
 failed=()
-skipped=()
+passed=()
 for n in "${names[@]}"; do
     # A sample of the list above, named: its own Makefile builds it (with
     # either compiler, `make -C samples/NAME CC=...`), not this script.
-    case "$SKIP" in *" $n "*)
+    if skipped "$n"; then
         echo "build_sdk.sh: $n is built by its own Makefile (make -C samples/$n CC=$CC_NAME), not here" >&2
-        skipped+=("$n")
-        continue ;;
-    esac
+        passed+=("$n")
+        continue
+    fi
     if build_one "$n"; then :; else failed+=("$n"); fi
 done
-tried=$(( ${#names[@]} - ${#skipped[@]} ))
+tried=$(( ${#names[@]} - ${#passed[@]} ))
 echo "build_sdk.sh: $OUT_TAG built $(( tried - ${#failed[@]} )) of $tried samples into ${OUT_ROOT#"$ROOT"/}"
 if [ ${#failed[@]} -gt 0 ]; then
     echo "build_sdk.sh: failed: ${failed[*]}" >&2
