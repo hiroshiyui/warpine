@@ -37,6 +37,11 @@ warpine [options] [--] <os2_executable> [arguments...]
 warpine --help
 warpine --settings [set KEY VALUE | unset KEY | map-drive D: DIR | ...]
 warpine --compat
+warpine --trust-package <package id | file.wap> <fingerprint>
+warpine --untrust-package <package id>
+warpine --list-package-keys
+warpine --import-package-key <file>
+warpine --forget-package-key <package id>
 warpine --licenses
 warpine --login-session [<os2_executable> [arguments...]]
 warpine --inf-toc <file.inf|file.hlp>
@@ -49,7 +54,11 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 |----------|------|-------------|
 | `<os2_executable>` | Path | Path to an OS/2 LX or a WE executable; a 16-bit (NE) one is refused |
 | `--gdb unix:<path>` or `--gdb <port>` | a path or u16 | Enable the GDB Remote Stub on a Unix socket at `<path>`, or on the given TCP port (loopback) only with `WARPINE_GDB_TCP=1` set (any local process of the user, a package's with network access too, can reach a port; refused otherwise, ADR-0102 addendum 2026-12-13) (mode 0600; GDB's `target remote <path>`; its file goes once the client is in, and an existing file there is not replaced). Give it before the executable: everything after the executable's path is the program's own arguments. Only a client of the same user is taken (the TCP table's owner, or `SO_PEERCRED`); on the TCP port a package's process of that user with network access could connect too, so `unix:` is the choice while packages run: their mount namespaces do not hold the path (ADR-0102 addendum) |
-| `--allow-package-start STARTER TARGET` / `--forbid-package-start STARTER TARGET` | two package IDs | Let package `STARTER` start package `TARGET` though `TARGET` is unsigned or signed by a key Warpine does not hold yet, or take that back (ADR-0165 addendum 2026-12-16). Recorded in the keys directory (`$XDG_STATE_HOME/warpine-package-keys/.allowed-starts`), which packages may only read. Without it, a package started by another runs only as the starter's ID or signed by a key already held |
+| `--allow-package-start STARTER TARGET` / `--forbid-package-start STARTER TARGET` | two package IDs | Let package `STARTER` start package `TARGET` though `TARGET` is unsigned or signed by a key not recorded for it yet, or take that back (ADR-0165 addendum 2026-12-16). Recorded in the keys directory (`$XDG_STATE_HOME/warpine-package-keys/.allowed-starts`), which packages may only read. Without it, a package started by another runs only as the starter's ID or signed by the key already recorded for its ID |
+| `--trust-package ID FINGERPRINT` / `--untrust-package ID` | a package ID or file, and an OpenPGP key's whole fingerprint | Trust the key for that package, or no longer ([Signed packages](#signed-packages)) |
+| `--list-package-keys` | Flag | The key each package ID is held to, whose name it carries, whether it is good and whether you trust it |
+| `--import-package-key FILE` | a file of `gpg --export` | Learn an extension or a revocation of a key a package is held to |
+| `--forget-package-key ID` | a package ID | Let the ID take a new key. The next package with this ID that starts, whoever made it, gets the package's data |
 | `--compat` | Flag | Print API compatibility report and exit |
 | `--try-engine ENGINE` | Flag | Try an input method engine (ADR-0215), a `.DLL`, a `.WAP` or an installed package's ID, with the steps on standard input, a line each: `engine` (wait for it), `focus text`, `focus password`, `focus none`, `key NAME`, `text CHARACTERS`, `choose N` (the candidate, from 0, as a click does); prints what each answer says |
 | `--clear-engine-data ID` | a package ID | Delete what an input method engine learned (ADR-0227) and exit |
@@ -680,9 +689,21 @@ wap verify NAME.WAP --key NEW.KEY  # the same, knowing a newer copy of the certi
 - **An expired key** draws a warning, and the package still runs. A key made longer (`gpg --quick-set-expire`) ends the warning wherever the newer certificate is known.
 - **A revoked key:** as compromised, or without a reason, all its signatures are refused; as superseded or no longer used, those made after the revocation.
 - **A signature that does not hold** stops the package from starting. An unsigned package runs.
-- **Packages signed before** with a key of `wap keygen` (`WAP.SIG`) are still checked, and their ID keeps that key: sign newer versions with `wap sign NAME.WAP --old-key KEYFILE`, which adds the old signature to the OpenPGP one.
+- **Packages signed before** with a key of `wap keygen` (`WAP.SIG`) are still checked, and draw the warning of a key that never expires. Sign the next version with `wap sign NAME.WAP --old-key KEYFILE`, which adds the old signature to the OpenPGP one: the package's ID then moves to your OpenPGP key, and never back.
 
-Warpine does not record or trust OpenPGP keys yet: it names the signer in its log, and where an ID's key matters a package signed with OpenPGP alone is treated as unsigned. A signature says who published a package, not that it is safe.
+**An ID keeps its key.** The first signed package of an ID that starts records its key; a later one signed by another key, or unsigned, does not start. Signing subkeys may change freely, as the primary key is what is recorded. `warpine --forget-package-key ID` lets an ID take a new key: do so only for a package you know to be the publisher's.
+
+**Trust is yours to give,** for one key and one package ID. Started at a terminal, a package signed by a key you have not trusted for it shows the whole fingerprint and asks:
+
+- `t`: trust the key for this package, and do not ask again;
+- `r`: run it this time;
+- `n`, or nothing: do not run it, and record nothing.
+
+Compare the fingerprint with one the publisher shows elsewhere, such as their web site: the name beside it is only what the signer claims. Where nobody can be asked (started from the desktop or by another program, input or errors not at a terminal, `WARPINE_HEADLESS`), the package runs and Warpine's log says that its key is not trusted. `warpine --trust-package ID FINGERPRINT` gives the trust beforehand, `--untrust-package ID` takes it back, `--list-package-keys` shows what is recorded.
+
+**What is known of a key grows.** Warpine keeps the signer's certificate and adds what a newer package brings: a longer life, a revocation. An older copy takes nothing back. It asks no key server, which would learn what you run, and does not read `~/.gnupg`, so give it what the publisher announces elsewhere: `gpg --export FINGERPRINT > KEY`, then `warpine --import-package-key KEY`.
+
+A signature says who published a package, not that it is safe: permissions and the sandbox are the same for trusted packages and others.
 
 ### A program's permissions file
 

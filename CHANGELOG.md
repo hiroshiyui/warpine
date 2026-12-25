@@ -7,10 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
-- **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package. Warpine does not record or trust such keys yet: until it does, a package signed so alone counts as unsigned where its ID's key matters.
+- **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package.
+- **You decide whose packages to trust** (round sixty-three, ADR-0226 stage 2): a package ID is held to the OpenPGP key of its first package, as it was to an old key. Started at a terminal, a package whose key you have not trusted for it shows the whole fingerprint and asks: trust it, run it this time, or do not run it. `warpine --trust-package`, `--untrust-package`, `--list-package-keys` and `--forget-package-key` do the rest, and `--import-package-key` learns an extension or a revocation published elsewhere. No key server is asked.
+- An ID held to an old key moves to an OpenPGP key when the old one signs that package too, and what you granted the package moves with it.
 
 ### Changed
+- A package signed with an old key alone draws the warning of a key that never expires.
 - `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
+
+### Security
+- A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key.
 
 ### Removed
 - `wap keygen`.

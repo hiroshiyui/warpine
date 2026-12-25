@@ -1,6 +1,6 @@
 # ADR-0226: OpenPGP signatures for packages, and whom the user trusts
 
-- **Status:** Accepted (2026-12-24); stage 1 built (2026-12-25)
+- **Status:** Accepted (2026-12-24); stages 1 and 2 built (2026-12-25)
 - **Date:** 2026-12-24
 - **Deciders:** the maintainer (OpenPGP as the default trust framework; an expired key warns and does not refuse; no signing with a key that never expires), with Claude (the rest).
 - **Amends:** ADR-0165 (item 8 and step 7: `WAP.SIG`, `wap keygen`, an ID keeps its key)
@@ -139,3 +139,20 @@ Until stage 2 records OpenPGP keys, Warpine checks such a signature, refuses the
 Left to stage 2, from the review: an old key must not be recorded for an ID whose package has an OpenPGP signer, as anybody can add a `WAP.SIG` to it; a package signed with an old key alone draws the never-expires warning in Warpine as well as in `wap verify`; and what is kept of a certificate that would grow past the limit.
 
 Unverified, beside the list above: the names and order of `wap sign`'s and `wap verify`'s options, and everything under "Settled while building".
+
+## Addendum: stage 2, keys and trust (2026-12-25)
+
+Built: `src/loader/package_keys.rs` (the records and the rule), `src/package_trust.rs` (the question and the commands). What stage 1's addendum says of the time until then no longer holds.
+
+- **The record** of an ID is a small text file: the primary key's SHA-256, its fingerprint, and whether the user trusts it. An old key keeps the form it had. An earlier Warpine refuses the new form, and so the package.
+- **Certificates are kept once for each primary key,** apart from the IDs, and stay when an ID is forgotten, so a revocation is not lost with it. Every reading of a package judges it with the one kept, the Workplace Shell's too. One that cannot be read refuses, as it may hold a revocation.
+- **A certificate kept is condensed** to what decides: for the key, each name and each subkey, the newest signature that holds and the revocation that counts; of a key revoked for good, that revocation alone. So the size limit costs no revocation. Judged as the whole one is; a test over all fixtures and the fuzz target compare the two.
+- **No old key is recorded beside an OpenPGP signer,** as anybody can add a `WAP.SIG` to a package.
+- **What the user granted moves** with an ID from its old key: the old key has signed that very package.
+- **The question** is put only where the user started the package at a terminal: standard input and standard error both are one, and no program of the session started it. Saying no, or nothing, records nothing. *Run it this time* records the key, as item 4 has it, without trust, and the next start at a terminal asks again. The answer is read byte by byte, so what is typed ahead is the program's.
+- **An old key is neither trusted nor asked about.** It has no life cycle, and a package can leave it only for an OpenPGP key.
+- **Found on the way:** the key of a package that another package started was recorded before that start was refused, so the second try passed. A package could start one of its own making under another's ID, and so reach that ID's data. Now nothing is recorded before all is allowed.
+
+**The processes of this** (twelve-factor III and XII): what the user decided is state beside the other keys, not configuration, and the commands are one-off processes of the same program over the same records.
+
+Unverified, beside the lists above: the record's form, the question's wording and conditions, and the rules of this addendum.
