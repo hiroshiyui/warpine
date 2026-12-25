@@ -302,6 +302,8 @@ impl PipeDir {
     /// This process's OS/2 id, `id`, for its member record.
     pub fn set_process_id(&mut self, id: u32) {
         self.os2 = super::npipe_dir::Os2Id::Known(id);
+        // In the session already, recorded without one: recorded again.
+        if self.dir.take().is_some() { let _ = self.ensure(); }
     }
 
     /// For a process without a Warpine parent: join the session, choosing
@@ -309,6 +311,9 @@ impl PipeDir {
     /// session's next free one); `None` when the directory cannot be used.
     pub fn claim_first_process_id(&mut self) -> Option<u32> {
         self.os2 = super::npipe_dir::Os2Id::First;
+        // A package's process may be in the session already, to ask the
+        // user about it: it joins again, now for an id.
+        self.dir = None;
         self.ensure().ok()?;
         match self.os2 { super::npipe_dir::Os2Id::Known(id) => Some(id), _ => None }
     }
@@ -1284,6 +1289,28 @@ mod tests {
         assert!(path.exists(), "the socket file stays behind");
         assert!(!someone_listens(&path));
         assert!(!someone_listens(&dir.path().join("none")));
+    }
+
+    /// Found before 0.4.1: a process that used the session before it
+    /// claimed its OS/2 id (a package the user is asked about) got none,
+    /// and passed for the session's first program: the Workplace Shell's
+    /// Shut down took it for itself.
+    #[test]
+    fn a_process_in_the_session_already_still_gets_an_id() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("s");
+        // Another live program has the first id.
+        let mut dir = PipeDir::at(path.clone());
+        dir.ensure().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let start = super::super::session_threads::proc_start_time;
+        let who = super::super::session_threads::Identity { pid: other.id(), start: start(other.id()).unwrap() };
+        let f: super::super::session_threads::StartTimeFn = std::sync::Arc::new(start);
+        let open = std::fs::File::open(&path).unwrap();
+        let first = super::super::npipe_dir::join(&open, &path, who, super::super::npipe_dir::Os2Id::First, &f).unwrap().unwrap();
+        let mine = dir.claim_first_process_id();
+        let _ = (other.kill(), other.wait());
+        assert!(mine.is_some() && mine != first, "{mine:?} beside {first:?}");
     }
 
     #[test]

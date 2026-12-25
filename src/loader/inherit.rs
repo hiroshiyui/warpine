@@ -710,14 +710,15 @@ pub fn restrictions() -> Vec<(&'static str, String)> {
 }
 
 /// Pass `fd`, if any, to the child `cmd` starts, and to it alone, named by
-/// `variable` (`<fd>:<parent pid>`), which is taken away otherwise. The
-/// caller keeps it open until the child started.
+/// `variable` (`<fd>:<parent pid>:<socket's number>`), which is taken away
+/// otherwise. The caller keeps it open until the child started.
 fn pass_socket(cmd: &mut std::process::Command, variable: &str, fd: Option<&std::os::fd::OwnedFd>) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     cmd.env_remove(variable);
     let Some(raw) = fd.map(AsRawFd::as_raw_fd) else { return };
-    cmd.env(variable, format!("{raw}:{}", std::process::id()));
+    let Some(number) = socket_number(raw) else { return };
+    cmd.env(variable, format!("{raw}:{}:{number}", std::process::id()));
     // SAFETY: the hook runs in the forked child before `exec` and only
     // calls fcntl (async-signal-safe) on a descriptor the admission keeps
     // open until the child started.
@@ -737,15 +738,29 @@ pub fn inherited_bus_link() -> Option<std::os::fd::OwnedFd> {
     inherited_socket(&std::env::var(crate::bus::client::LINK_FD_ENV).ok()?)
 }
 
-/// The socket a variable's value `text` names, when this process's parent
-/// passed it; no child of this one inherits it.
+/// The number the kernel gave the socket that descriptor `fd` is; `None` for
+/// another or none.
+fn socket_number(fd: i32) -> Option<u64> {
+    // SAFETY: fstat writes one stat into `st`, plain old data.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let socket = unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK;
+    socket.then_some(st.st_ino)
+}
+
+/// The socket a variable's value `text` names, when it is the very one that
+/// was passed (its number says so; a parent may have ended meanwhile, as
+/// `CMD /C START` does) or, without a number, this process's parent passed
+/// it; no child of this one inherits it.
 pub(crate) fn inherited_socket(text: &str) -> Option<std::os::fd::OwnedFd> {
     // SAFETY: getppid has no preconditions.
     let parent = unsafe { libc::getppid() } as u32;
-    let fd = inherited_link_fd(text, parent)?;
-    // SAFETY: fstat writes one stat into `st`.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFSOCK { return None; }
+    let fd = match text.rsplit_once(':').filter(|(rest, _)| rest.contains(':')) {
+        Some((rest, number)) => {
+            let from = rest.split_once(':')?.1.parse().ok()?;
+            inherited_link_fd(rest, from).filter(|&fd| socket_number(fd).is_some_and(|n| Ok(n) == number.parse()))?
+        }
+        None => inherited_link_fd(text, parent).filter(|&fd| socket_number(fd).is_some())?,
+    };
     // SAFETY: fcntl on a descriptor checked open above.
     unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
     // SAFETY: the parent passed this descriptor to this process alone, a
@@ -1101,6 +1116,21 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// Found before 0.4.1: a link passed by a process that ended before its
+    /// child looked was refused. The socket itself says that it is the one.
+    #[test]
+    fn a_passed_socket_outlives_its_parent() {
+        use std::os::fd::IntoRawFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (a, b) = (a.into_raw_fd(), b.into_raw_fd());
+        let number = super::socket_number(a).unwrap();
+        // Of a process that is not this one's parent.
+        assert!(super::inherited_socket(&format!("{b}:1:{number}")).is_none(), "another socket");
+        assert!(super::inherited_socket(&format!("{a}:1:x")).is_none());
+        assert!(super::inherited_socket(&format!("{a}:1")).is_none(), "without its number");
+        assert!(super::inherited_socket(&format!("{a}:1:{number}")).is_some());
+    }
+
     /// ADR-0200 addendum 2026-12-25: a started package has no more of the
     /// network and the sound than its starter.
     #[test]
