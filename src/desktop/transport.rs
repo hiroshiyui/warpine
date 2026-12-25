@@ -367,7 +367,22 @@ impl Conn {
     /// the end of the connection. A packet larger than `MAX_MESSAGE`, cut
     /// control data or more than one descriptor is an error (any
     /// descriptors received are closed).
+    ///
+    /// A peer that closes with packets it has not read (a program that
+    /// ends) resets the connection, and the kernel reports that once,
+    /// ahead of the packets the peer had sent: those come first here, and
+    /// the reset is told only when there are none.
     pub fn recv(&self) -> std::io::Result<Option<(Vec<u8>, Option<OwnedFd>)>> {
+        match self.recv_packet() {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => match self.recv_packet() {
+                Ok(Some(packet)) => Ok(Some(packet)),
+                _ => Err(e),
+            },
+            received => received,
+        }
+    }
+
+    fn recv_packet(&self) -> std::io::Result<Option<(Vec<u8>, Option<OwnedFd>)>> {
         let mut buf = vec![0u8; MAX_MESSAGE + 1];
         let mut iov = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: buf.len() };
         let mut cbuf = [0u64; 8];
@@ -443,6 +458,25 @@ mod tests {
         assert_eq!(row, [42, 43]);
         drop(a);
         assert!(b.recv().unwrap().is_none(), "end of the connection");
+    }
+
+    /// A peer that closes with packets it has not read resets the
+    /// connection, and the kernel reports that before what it had sent.
+    #[test]
+    fn what_a_peer_sent_before_it_closed_unread_still_comes() {
+        let (a, b) = Conn::pair().unwrap();
+        b.send(b"never read", None).unwrap();
+        a.send(b"the answer", None).unwrap();
+        a.send(b"and one more", None).unwrap();
+        drop(a);
+        assert_eq!(b.recv().unwrap().map(|(p, _)| p), Some(b"the answer".to_vec()));
+        assert_eq!(b.recv().unwrap().map(|(p, _)| p), Some(b"and one more".to_vec()));
+        assert!(b.recv().unwrap().is_none(), "then the end");
+        // With nothing sent, the reset is told.
+        let (a, b) = Conn::pair().unwrap();
+        b.send(b"never read", None).unwrap();
+        drop(a);
+        assert_eq!(b.recv().unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
     }
 
     #[test]

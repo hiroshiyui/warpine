@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- `WinPostMsg` to another program's window said that it failed, though the message had arrived, when the message made that program end at once.
+
 ## [0.4.1] - 2026-12-25
 
 ### Added

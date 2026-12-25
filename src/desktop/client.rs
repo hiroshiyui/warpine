@@ -57,6 +57,8 @@ const START_POLL: Duration = Duration::from_millis(10);
 /// How long a call on another program's window waits for its answer
 /// (Warpine's choice, as `INPUT_STALL`).
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a process that ends waits for the answer it is giving.
+const ANSWER_TIME: Duration = Duration::from_secs(2);
 /// How long a program waits for the host to show a notification: the
 /// server's connection, the capabilities and the notification each wait
 /// up to `hostbus::REPLY_TIMEOUT` (TODO(unverified): Warpine's own).
@@ -189,6 +191,9 @@ pub struct DesktopLink {
     waker: Arc<Mutex<Option<Waker>>>,
     calls: Arc<(Mutex<Calls>, Condvar)>,
     responder: Arc<Mutex<Option<Arc<dyn Responder>>>>,
+    /// Whether the reader thread is answering another program's call
+    /// ([`Self::finish_answer`]).
+    answering: Arc<(Mutex<bool>, Condvar)>,
     /// A package's process, or one it started (ADR-0165 addendum): its
     /// messages reach no other program's windows.
     confined: Arc<AtomicBool>,
@@ -390,12 +395,12 @@ impl DesktopLink {
             closed: Arc::default(), slot, size: (width, height),
             frame_period: crate::gui::pacing::period_from_ns(frame_ns), scale,
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
-            calls: Arc::default(), responder: Arc::default(), confined: Arc::default(),
+            calls: Arc::default(), responder: Arc::default(), answering: Arc::default(), confined: Arc::default(),
             own_names: Mutex::default(),
         });
         let (wire, closed, confined) = (link.wire.clone(), link.closed.clone(), link.confined.clone());
         let (inbox, lost, waker) = (link.inbox.clone(), link.lost.clone(), link.waker.clone());
-        let (calls, responder) = (link.calls.clone(), link.responder.clone());
+        let (calls, responder, answering) = (link.calls.clone(), link.responder.clone(), link.answering.clone());
         std::thread::Builder::new().name("desktop-link".into()).spawn(move || {
             let dir = home;
             let mut conn = wire.lock_or_recover().conn.clone();
@@ -418,6 +423,7 @@ impl DesktopLink {
                         continue;
                     }
                     Some(ServerMsg::Called { id, hwnd, call }) => {
+                        *answering.0.lock_or_recover() = true;
                         let r = responder.lock_or_recover().clone();
                         let reply = match r {
                             Some(r) => r.answer(id, hwnd, &call),
@@ -427,6 +433,8 @@ impl DesktopLink {
                             && conn.send(&ClientMsg::Answer { id, reply }.encode(), None).is_err() {
                             conn.shutdown();
                         }
+                        *answering.0.lock_or_recover() = false;
+                        answering.1.notify_all();
                         continue;
                     }
                     Some(m @ (ServerMsg::Deactivate { .. } | ServerMsg::Active { .. })) => {
@@ -698,6 +706,19 @@ impl DesktopLink {
         self.send(&ClientMsg::Answer { id, reply }, None)
     }
 
+    /// Wait until the call of another program that is being answered, if
+    /// any, has its answer sent, at most [`ANSWER_TIME`]: for a process
+    /// about to end. The call may be what ends it (a posted message its
+    /// window takes as its last), and its caller would be told that it
+    /// failed. The caller holds no lock an answer needs.
+    pub fn finish_answer(&self) {
+        let (lock, cond) = &*self.answering;
+        let done = cond.wait_timeout_while(lock.lock_or_recover(), ANSWER_TIME, |answering| *answering);
+        if done.is_ok_and(|(_, waited)| waited.timed_out()) {
+            log::warn!("this program ends without its answer to another's call");
+        }
+    }
+
     /// Whether frame handle `hwnd` is this process's.
     pub fn owns(&self, hwnd: u32) -> bool {
         crate::loader::pm_types::handle_in_slot(hwnd, self.slot)
@@ -915,6 +936,47 @@ mod tests {
         assert!(started.elapsed() < CALL_TIMEOUT, "a lost link ends the wait at once");
         t.join().unwrap();
         assert!(link.calls.0.lock().unwrap().waiting.is_empty());
+    }
+
+    /// Answers a posted message only when told to.
+    struct Slow(Mutex<std::sync::mpsc::Receiver<()>>, std::sync::mpsc::Sender<()>);
+
+    impl Responder for Slow {
+        fn answer(&self, _id: u64, _hwnd: u32, _call: &WinCall) -> Option<WinReply> {
+            self.1.send(()).unwrap();
+            self.0.lock().unwrap().recv().unwrap();
+            Some(WinReply::Value(1))
+        }
+    }
+
+    /// A program that ends because of a message another posted to it first
+    /// gives its answer: the post did not fail.
+    #[test]
+    fn an_answer_being_given_is_sent_before_the_process_ends() {
+        use std::sync::mpsc::channel;
+        let (client, server) = Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv().unwrap(); // Hello
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1, frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(),
+                        None).unwrap();
+            server
+        });
+        let link = DesktopLink::handshake(client).unwrap();
+        let server = t.join().unwrap();
+        link.finish_answer(); // Nothing to answer: at once.
+        let ((go, told), (began, begun)) = (channel(), channel());
+        link.set_responder(Arc::new(Slow(Mutex::new(told), began)));
+        server.send(&ServerMsg::Called { id: 7, hwnd: 0x10_1000, call: WinCall::Post { msg: 1, mp1: 0, mp2: 0 } }.encode(), None).unwrap();
+        begun.recv().unwrap();
+        let ends = std::thread::spawn(move || { link.finish_answer(); link });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!ends.is_finished(), "it waits for its answer");
+        go.send(()).unwrap();
+        let link = ends.join().unwrap();
+        server.set_recv_timeout(Some(Duration::from_millis(1))).unwrap();
+        let (p, _) = server.recv().expect("sent already").unwrap();
+        assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Answer { id: 7, reply: WinReply::Value(1) }));
+        drop(link);
     }
 
     /// Takes activation messages, recording them.

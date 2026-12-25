@@ -1101,6 +1101,7 @@ impl super::SharedState {
 
     /// This process leaves the session's thread accounting (it ends).
     pub fn leave_thread_session(&self) {
+        if let Some(link) = self.desktop_link.get() { link.finish_answer(); }
         // The package starter first: the last process's helper removes
         // its files before the session's directories go (ADR-0200).
         let children = self.process_mgr.lock_or_recover().children.values_mut()
