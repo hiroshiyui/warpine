@@ -850,6 +850,44 @@ fn gui_we_vulkan_presents_into_a_window() {
     assert_matches_golden("we_vulkan_window", w, h, &rgb, true);
 }
 
+/// we_teapot (ADR-0217): the Utah teapot drawn by OpenGL, OpenGL ES and
+/// Vulkan from one scene. All three pictures are held to one golden picture,
+/// so they are the same one. In one process the three follow each other, and
+/// the menu changes between them while the teapot turns.
+#[test]
+fn gui_we_teapot_is_one_picture_by_three_renderers() {
+    if !can_run_vulkan() || !can_run_opengl() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_teapot", compiler, dir.path());
+    let run = |tag: &str, args: &[&str], steps: &str, memory: &str| {
+        let script = dir.path().join(format!("{tag}.script"));
+        std::fs::write(&script, steps).unwrap();
+        let env = [&[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_HIGH_MEMORY", memory)][..], &SOFTWARE_OPENGL].concat();
+        let out = run_gui_script_args(&exe, args, &script, true, &env);
+        assert!(!out.contains("FAIL") && !out.contains("skip"), "{tag}:\n{out}");
+        out
+    };
+    std::thread::scope(|s| {
+        let (run, dir) = (&run, dir.path());
+        for (tag, args, memory) in [("gl", &["test", "gl"][..], "pool"), ("gles", &["test", "gles"], "pool"), ("vulkan", &["test", "vulkan"], "pool"), ("all", &["test"], "area")] {
+            s.spawn(move || {
+                let dump = dir.join(format!("{tag}.ppm"));
+                let out = run(tag, args, &format!("14000 dump {}\n14300 key alt+f4\n25000 quit\n", dump.display()), memory);
+                assert!(out.contains("we_teapot: all checks passed"), "{tag}:\n{out}");
+                assert_eq!(out.matches(" draws 30 frames").count(), if tag == "all" { 3 } else { 1 }, "{tag}:\n{out}");
+                let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+                assert_matches_golden("we_teapot", w, h, &rgb, tag == "gl");
+            });
+        }
+        s.spawn(move || {
+            let out = run("menu", &[], "5000 key f10\n5300 text r\n5600 text e\n8000 key f10\n8300 text r\n8600 text o\n11000 key alt+f4\n20000 quit\n", "pool");
+            let names: Vec<_> = ["     Vulkan: ", "     OpenGL ES: ", "     OpenGL: "].iter().map(|n| out.find(n)).collect();
+            assert!(names.iter().all(Option::is_some) && names.is_sorted(), "{out}");
+        });
+    });
+}
+
 /// we_vulkan_triangle (ADR-0217): a triangle drawn by shaders turns in a PM
 /// window, on lavapipe, and rests as the golden has it.
 #[test]
@@ -959,7 +997,8 @@ fn check_we_opengl_es(compiler: &str) {
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.
 fn make_we_sample(name: &str, compiler: &str, dir: &Path) -> String {
     let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.join("sdk").display()),
-                format!("BUILD={}", dir.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+                format!("BUILD={}", dir.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
     let out = Command::new("make").args(["-s", "-C", &format!("samples/{name}")]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make {name} ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     dir.join(name).with_extension("exe").to_string_lossy().into_owned()

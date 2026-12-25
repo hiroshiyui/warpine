@@ -220,6 +220,10 @@ Two modules, `EGL` (44 calls) and `GLESV2` (all 358 calls of OpenGL ES 2.0 to 3.
 
 Left out, and answered with EGL's own errors: images, pixmaps, platform displays and windows, textures bound to surfaces, preserved buffers, `eglBindAPI(EGL_OPENGL_API)`, and OpenGL ES 1.x. `glDebugMessageCallback` is taken and never calls; the messages can be read with `glGetDebugMessageLog`.
 
+### The teapot (round sixty-seven c, 2026-12-26)
+
+`samples/we_teapot` draws one scene by all three APIs: the same corners, colours and light (`material.h` is read by C and by the shaders), and the light reckoned at each corner, the way OpenGL 1.1 does it. One golden picture therefore stands for all three, and a fault in one shows as a difference from the others. The test runs each alone, all three one after the other in one process, and a change of the renderer by the menu.
+
 ## Addendum 2026-12-25: stage 3, OpenGL 1.1 with PGL and GLU (round sixty-seven)
 
 - **Status:** Accepted (2026-12-25); built

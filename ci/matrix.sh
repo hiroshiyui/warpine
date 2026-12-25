@@ -47,6 +47,8 @@ SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT
 chmod 700 "$SCRATCH"
 export XDG_DATA_HOME="$SCRATCH" XDG_RUNTIME_DIR="$SCRATCH"
+# (A home may be the tree itself here: a unit test loads the driver.)
+export MESA_SHADER_CACHE_DISABLE=true
 
 step() { echo; echo "=== $* ==="; }
 

@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The SDK has `<GL/gl.h>`, `<GL/glu.h>` and `<GL/pgl.h>`. `samples/gl_test` checks what is drawn pel by pel, at both widths.
   - The setting and the packages' `gpu` grant are Vulkan's, and so is the process of its own that the driver runs in.
 - **OpenGL ES 2.0 to 3.2 with EGL 1.5 for WE programs** (round sixty-seven b, ADR-0217): the API most portable software draws with. An `HWND` is EGL's native window; the version is the host's. The SDK has `<EGL/egl.h>`, `<GLES2/gl2.h>` and `<GLES3/gl3.h>` to `<GLES3/gl32.h>`, and `samples/we_gles_test` checks what is drawn.
+- **The Utah teapot** (`samples/we_teapot`, round sixty-seven c): one scene in a PM window, drawn by OpenGL, OpenGL ES or Vulkan, whichever its menu says.
 
 ### Fixed
 - A WE program's blocking call (`DosRead` from a pipe, `WinGetMsg` and others) that a signal interrupted ended early with a result of no meaning when the handler continued. It is made again, as a 32-bit program's is.

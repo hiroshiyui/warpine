@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* we_teapot.rc - the teapot's menu. */
+#define INCL_WIN
+#include <os2.h>
+#include "we_teapot.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~Renderer", IDM_RENDERER
+    BEGIN
+        MENUITEM "~OpenGL", IDM_FIRST
+        MENUITEM "OpenGL ~ES", IDM_FIRST + 1
+        MENUITEM "~Vulkan", IDM_LAST
+    END
+    MENUITEM "~Turn", IDM_TURN
+END

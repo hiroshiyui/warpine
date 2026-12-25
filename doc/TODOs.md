@@ -120,6 +120,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A kept choice following a window whose path changes (another class or ID).
 
 **Dialogs, menus, message boxes**
+- [ ] **Alt with a menu's letter** (Alt+R for `~Renderer`) opens no pull-down of a menu bar: only F10 or Alt alone starts the menu, then the letter chooses.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Standard dialogs**
   - [ ] `FNTM_COLORCHANGED`, Warpine's own design (ADR-0218, unverified): sent to the font dialog's owner when the user picks a colour, with the documented parameters (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`).
@@ -175,7 +176,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A WE program built in Rust has no OpenGL bindings (`warpine-os2-sys` leaves `GL/` out).
   - [ ] **Shaders compiled again at every start:** programs' own pipeline caches and program binaries are not taken from an earlier run, since they could be forged (ADR-0217). Data signed with a key of the session user's would let them back in.
   - [ ] **OpenGL ES, what is left out** (ADR-0217, *Built in round sixty-seven b*): EGL images, platform displays, `eglBindAPI(EGL_OPENGL_API)` for modern OpenGL without PGL, calls of `glDebugMessageCallback`, Rust bindings, 32-bit programs.
-  - [ ] **The Utah teapot**, a 3D demo application that draws one scene with OpenGL, OpenGL ES and Vulkan, to compare them.
   - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
