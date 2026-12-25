@@ -302,7 +302,7 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     // Shown before the package runs (ADR-0211 decision 5); the first start
     // asks the user about them.
     for d in manifest::dangerous(p) { println!("  dangerous:   {d}: it may {}", manifest::dangerous_in_words(&d)); }
-    let checked = sig::check_all(&a, newer.as_ref(), sig::now()).map_err(|e| format!("{path}: {e}"))?;
+    let checked = sig::check_all(&a, &|_| Ok(newer.clone()), sig::now()).map_err(|e| format!("{path}: {e}"))?;
     // Asked to judge by a certificate, "unsigned" would be no answer.
     if newer.is_some() && checked.openpgp.is_none() {
         return Err(Failure::Message(format!("{path}: --key is given, but the package has no OpenPGP signature")));
@@ -311,16 +311,15 @@ fn verify(args: &[String]) -> Result<(), Failure> {
         println!("  signature:   valid, OpenPGP, signed on {} by {}", wap::pgp::date(s.made), wap::pgp::grouped(&s.fingerprint));
         if s.signing_key != s.fingerprint { println!("  subkey:      {}", wap::pgp::grouped(&s.signing_key)); }
         if let Some(name) = &s.name { println!("  signer:      {name} (the signer's own claim)"); }
-        for w in &s.warnings { println!("  warning:     {w}"); }
     }
     match checked.old {
         sig::Status::Unsigned if checked.openpgp.is_some() => {}
         sig::Status::Unsigned => println!("  signature:   unsigned"),
         sig::Status::Signed(key) => {
             println!("  signature:   valid, signed by {} (the old format)", sig::fingerprint(&key));
-            if checked.openpgp.is_none() { println!("  warning:     {}", wap::pgp::Warning::NeverExpires); }
         }
     }
+    for w in checked.warnings() { println!("  warning:     {w}"); }
     Ok(())
 }
 

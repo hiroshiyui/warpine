@@ -3161,8 +3161,10 @@ impl Drop for GpgHome {
 /// A copy of `package` signed by `wap sign` with a real `gpg` in a home of
 /// its own (ADR-0226) verifies without one and runs; a key that never
 /// expires is refused before it signs, a revocation is learnt from a newer
-/// certificate. An ID signed with an old key too keeps that one (ADR-0165
-/// step 7). `run` starts a package, whose program says `done`.
+/// certificate. An ID is held to its key and moves from an old one; the
+/// user is asked about a new key, trusts it and imports what `gpg` says of
+/// it later. `run` starts a package, whose program says `done`, with its
+/// state in `dir`'s `state`.
 fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::process::Output, done: &str) {
     let Some(home) = GpgHome::new() else { return };
     let gpg = |args: &[&str], input: &str| home.gpg(args, input);
@@ -3207,20 +3209,69 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
     let verify_with = |key: &Path| wap(&["verify".as_ref(), signed.as_os_str(), "--key".as_ref(), key.as_os_str()]);
     assert!(verify_with(&newer).0, "the same certificate");
 
-    // An old key's signature beside it: the ID keeps that key, so another,
-    // OpenPGP alone, and none are refused.
+    // The first start recorded the key. One recorded by an old key, as
+    // Warpine did before: only a package that key signed too moves the ID.
+    const ID: &str = "org.warpine.samples.hello";
+    let record = dir.join("state/warpine-package-keys").join(ID);
+    let recorded = || std::fs::read_to_string(&record).unwrap_or_default();
+    assert!(recorded().contains(fingerprint) && !recorded().contains("trusted"), "{}", recorded());
     let old_key = |name: &str, digit: &str| { let f = dir.join(name); std::fs::write(&f, format!("WARPINE WAP KEY 1\n{}\n", digit.repeat(64))).unwrap(); f };
     let (mine, other) = (old_key("my.key", "5"), old_key("other.key", "6"));
     let (both, resigned) = (copy("both.wap"), copy("resigned.wap"));
     assert!(sign(&both, &["--old-key".as_ref(), mine.as_os_str()]).0 && sign(&resigned, &["--old-key".as_ref(), other.as_os_str()]).0);
     let text = wap(&["verify".as_ref(), both.as_os_str()]).1;
     assert!(text.contains("valid, OpenPGP") && text.contains("(the old format)"), "{text}");
-    let out = run(&both);
-    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "a package with both runs");
-    for refused in [resigned.as_path(), signed.as_path(), package] {
-        let out = run(refused);
+    let bytes = std::fs::read(&both).unwrap();
+    let at = bytes.windows(8).position(|w| w == b"WAPSIG1\0").expect("WAP.SIG, stored") + 8;
+    std::fs::write(&record, bytes[at..at + 32].iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").unwrap();
+    let refused = |p: &Path, why: &str| {
+        let out = run(p);
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && err.contains("was signed by"), "{}: {err}", refused.display());
+        assert!(!out.status.success() && err.contains(why), "{}: {err}", p.display());
+    };
+    let runs = |p: &Path| { let out = run(p); assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "{}: {}", p.display(), String::from_utf8_lossy(&out.stderr)); };
+    for p in [resigned.as_path(), signed.as_path(), package] { refused(p, "was signed by"); }
+    runs(&both);
+    // Moved: what counts now is the OpenPGP key.
+    runs(&signed);
+    refused(package, "was signed by");
+
+    // The user's commands, and the question on a terminal.
+    let warpine_says = |args: &[&str]| {
+        let out = Command::new(warpine()).args(args).env("XDG_STATE_HOME", dir.join("state")).env("XDG_DATA_HOME", dir)
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null()).output().expect("run warpine");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (ok, said) = warpine_says(&["--list-package-keys"]);
+    assert!(ok && said.contains(ID) && said.contains("A Publisher") && said.contains("trusted: no"), "{said}");
+    assert!(warpine_says(&["--trust-package", ID, fingerprint]).0 && recorded().ends_with("\ntrusted\n"));
+    assert!(warpine_says(&["--untrust-package", ID]).0 && !recorded().contains("trusted"));
+    assert!(warpine_says(&["--forget-package-key", ID]).0 && !record.exists());
+    if Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let session = dir.join("session.script");
+        std::fs::write(&session, "15000 quit\n").unwrap();
+        let asked = |answer: &str| {
+            let mut child = Command::new("script").args(["-qec", &format!("timeout 30 {} {}", warpine(), signed.display())]).arg("/dev/null")
+                .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_VIO").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir.join("state")).env("XDG_RUNTIME_DIR", dir.join("runtime"))
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("WARPINE_GUI_SCRIPT", &session)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("run script");
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), answer.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        const QUESTION: &str = "is signed by a key you have not trusted for it";
+        let text = asked("n\n");
+        assert!(text.contains(QUESTION) && text.contains("A Publisher") && text.contains("not started, as you answered"), "{text}");
+        assert!(!record.exists(), "nothing recorded");
+        let text = asked("r\n");
+        assert!(text.contains(QUESTION) && !text.contains("not started") && recorded().contains(fingerprint) && !recorded().contains("trusted"), "{text}");
+        let text = asked("t\n");
+        assert!(text.contains(QUESTION) && recorded().ends_with("\ntrusted\n"), "{text}");
+        let text = asked("");
+        assert!(!text.contains(QUESTION) && !text.contains("not started"), "asked once: {text}");
+    } else {
+        runs(&signed);
     }
 
     let armored = dir.join("revocation.asc");
@@ -3230,6 +3281,12 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
     let (ok, said) = verify_with(&newer);
     assert!(!ok && said.contains("revoked"), "{said}");
     assert!(!sign(&copy("late.wap"), &[]).0, "a revoked key signs nothing");
+    // Learnt by an import, and kept against the package's older copy.
+    runs(&signed);
+    let (ok, said) = warpine_says(&["--import-package-key", newer.to_str().unwrap()]);
+    assert!(ok && said.contains("revoked") && said.contains(ID), "{said}");
+    refused(&signed, "revoked");
+    assert!(!warpine_says(&["--import-package-key", armored.to_str().unwrap()]).0, "text form");
 }
 
 /// SOM in WE programs (ADR-0189): c_som_test and som_idl_test built as

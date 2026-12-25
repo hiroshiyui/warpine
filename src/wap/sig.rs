@@ -3,8 +3,8 @@
 //! `WAP.KEY`, the signature in `WAP.PGP`, judged by [`super::pgp`]. And the
 //! old one, `WAP.SIG` (ADR-0165, item 8; step 7): an Ed25519 public key and
 //! its signature over a digest of every other entry. Shared by `wap` (sign,
-//! verify) and Warpine (the check before a package runs, and the rule that
-//! an ID keeps its key, which still knows the old keys only).
+//! verify) and Warpine (the check before a package runs; which key an ID
+//! keeps is `loader/package_keys.rs`'s).
 //!
 //! The OpenPGP signature is over [`OPENPGP_DOMAIN`] and the digest below
 //! of the entries other than `WAP.PGP` and `WAP.SIG`; the old one covers
@@ -24,7 +24,7 @@
 use ed25519_dalek::{Signer as _, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-use super::pgp::{self, Certificate, Signer};
+use super::pgp::{self, Certificate, Signer, Warning};
 use super::zip::{self, Archive};
 use super::{CERTIFICATE_NAME, OPENPGP_NAME, SIGNATURE_NAME};
 
@@ -63,6 +63,22 @@ pub enum Status {
 pub struct Checked {
     pub old: Status,
     pub openpgp: Option<Signer>,
+    /// The OpenPGP signer's certificate as it was judged, with what was
+    /// known of it before, condensed: what is worth keeping of it.
+    pub certificate: Option<Vec<u8>>,
+}
+
+impl Checked {
+    /// What is wrong with the key that speaks for the package. An old key
+    /// has no date to expire on; beside an OpenPGP signature it only helps
+    /// an ID over to that one.
+    pub fn warnings(&self) -> Vec<Warning> {
+        match (&self.openpgp, &self.old) {
+            (Some(s), _) => s.warnings.clone(),
+            (None, Status::Signed(_)) => vec![Warning::NeverExpires],
+            (None, Status::Unsigned) => Vec::new(),
+        }
+    }
 }
 
 /// The old signature's digest of `entries` (name and contents), `WAP.SIG`
@@ -145,11 +161,14 @@ pub fn parse(bytes: &[u8]) -> Result<Signature, String> {
     Ok(Signature { key, signature })
 }
 
+/// What is known already of the primary key with this SHA-256.
+pub type Known<'a> = &'a dyn Fn(&[u8; 32]) -> Result<Option<Certificate>, String>;
+
 /// Package `archive`'s signatures, each checked if it is there: an error
 /// when one does not hold, whatever the other says. The OpenPGP one is
-/// judged at `now`, by the package's certificate and what `newer`, another
-/// copy of it, adds.
-pub fn check_all(archive: &Archive, newer: Option<&Certificate>, now: u64) -> Result<Checked, String> {
+/// judged at `now`, by the package's certificate and what another copy of
+/// it adds: the one `known` gives for the SHA-256 of a primary key.
+pub fn check_all(archive: &Archive, known: Known, now: u64) -> Result<Checked, String> {
     let entry = |name: &str, most: usize| archive.find(name).filter(|e| !e.is_dir()).map(|e| {
         if e.size > most as u64 { return Err(format!("{name} is larger than it can be")); }
         archive.read(e).map_err(|err| err.to_string())
@@ -161,7 +180,7 @@ pub fn check_all(archive: &Archive, newer: Option<&Certificate>, now: u64) -> Re
         (Some(_), None) => return Err(format!("damaged: {CERTIFICATE_NAME} without {OPENPGP_NAME}")),
         (None, Some(_)) => return Err(format!("damaged: {OPENPGP_NAME} without {CERTIFICATE_NAME}")),
     };
-    if old.is_none() && openpgp.is_none() { return Ok(Checked { old: Status::Unsigned, openpgp: None }); }
+    if old.is_none() && openpgp.is_none() { return Ok(Checked { old: Status::Unsigned, openpgp: None, certificate: None }); }
     let hashes = package_hashes(archive)?;
     let old = match old {
         None => Status::Unsigned,
@@ -173,17 +192,19 @@ pub fn check_all(archive: &Archive, newer: Option<&Certificate>, now: u64) -> Re
     };
     let openpgp = openpgp.map(|(key, sig)| {
         let mut cert = Certificate::parse(&key)?;
-        if let Some(newer) = newer { cert.add(newer)?; }
+        if let Some(known) = known(&cert.primary_hash())? { cert.add(&known)?; }
         let digest = digest_of_hashes(hashes.iter().copied(), NOT_IN_OPENPGP);
-        cert.check(&sig, &[OPENPGP_DOMAIN, digest.as_slice()].concat(), now)
+        let signer = cert.check(&sig, &[OPENPGP_DOMAIN, digest.as_slice()].concat(), now)?;
+        Ok((signer, cert.condensed()?.to_bytes()))
     }).transpose().map_err(|e: String| format!("its OpenPGP signature is refused: {e}"))?;
-    Ok(Checked { old, openpgp })
+    let (openpgp, certificate) = openpgp.unzip();
+    Ok(Checked { old, openpgp, certificate })
 }
 
 /// [`check_all`] now, by the host's clock and the package's certificate
 /// alone.
 pub fn check(archive: &Archive) -> Result<Checked, String> {
-    check_all(archive, None, now())
+    check_all(archive, &|_| Ok(None), now())
 }
 
 /// The moment by the host's clock.
@@ -225,27 +246,15 @@ pub fn public_key(seed: &[u8; 32]) -> [u8; 32] {
     SigningKey::from_bytes(seed).verifying_key().to_bytes()
 }
 
-/// The rule that an ID keeps its key (item 8): `known` is the key recorded
-/// for the package's ID, if one is; the error says why the package is
-/// refused. A package signed for the first time records its key (the
-/// caller stores the `Some` this gives back). Warpine's alone: `wap`
-/// has no record of keys.
-#[allow(dead_code)]
-pub fn keep_key(known: Option<[u8; 32]>, status: &Status) -> Result<Option<[u8; 32]>, String> {
-    match (known, status) {
-        (None, Status::Unsigned) => Ok(None),
-        (None, Status::Signed(key)) => Ok(Some(*key)),
-        (Some(k), Status::Signed(key)) if k == *key => Ok(None),
-        (Some(k), Status::Signed(key)) => Err(format!(
-            "signed by {}, but this package's ID was signed by {} before", fingerprint(key), fingerprint(&k))),
-        (Some(k), Status::Unsigned) => Err(format!(
-            "unsigned, but this package's ID was signed by {} before", fingerprint(&k))),
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// The files of a package with certificate `key` and signature `sig`.
+    #[allow(dead_code)]
+    pub fn signed_with_openpgp(key: &[u8], sig: &[u8]) -> Vec<(String, Vec<u8>)> {
+        package(&[("WAP.KEY", key), ("WAP.PGP", sig)])
+    }
 
     fn package(extra: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
         [("WAP.TOML", &b"[package]\n"[..]), ("APP.EXE", b"MZ program"), ("LIB/", b""), ("LIB/A.DLL", b"MZ dll")]
@@ -333,8 +342,18 @@ mod tests {
         // A newer copy of the certificate ends the expired one's warning.
         let bytes = zip::write(&good).unwrap();
         let newer = Certificate::parse(&file("extended.key")).unwrap();
-        let warned = |newer| check_all(&Archive::parse(&bytes).unwrap(), newer, 1_770_000_000).unwrap().openpgp.unwrap().warnings.len();
+        let checked = |newer: Option<&Certificate>| check_all(&Archive::parse(&bytes).unwrap(), &|_| Ok(newer.cloned()), 1_770_000_000);
+        let warned = |newer| checked(newer).unwrap().warnings().len();
         assert_eq!((warned(None), warned(Some(&newer))), (1, 0));
+        // What is worth keeping holds both; a copy that cannot be read, or
+        // another key's, refuses.
+        let kept = Certificate::parse(&checked(Some(&newer)).unwrap().certificate.unwrap()).unwrap();
+        assert_eq!(warned(Some(&kept)), 0);
+        assert!(checked(Some(&Certificate::parse(&file("never.key")).unwrap())).unwrap_err().contains("another key"));
+        assert!(check_all(&Archive::parse(&bytes).unwrap(), &|_| Err("damaged".into()), 0).unwrap_err().contains("damaged"));
+        // An old key alone has no date to expire on.
+        let old = |f: &[(String, Vec<u8>)]| super::check(&Archive::parse(&signed(f, &[7; 32])).unwrap()).unwrap().warnings();
+        assert_eq!((old(&package(&[])), old(&good).contains(&Warning::NeverExpires)), (vec![Warning::NeverExpires], false));
         let both = package(&[("WAP.KEY", &key), ("wap.pgp", &sig)]);
         assert!(check(&both).unwrap_err().contains("not of this content"));
         let bytes = signed(&both, &[7; 32]);
@@ -366,17 +385,5 @@ mod tests {
         assert!(f.split(' ').all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit())), "{f}");
         assert_eq!(f, fingerprint(&public_key(&seed)));
         assert_ne!(f, fingerprint(&public_key(&[1u8; 32])));
-    }
-
-    /// An ID keeps its key: the first signed package records it, the same
-    /// key passes, another key or no signature after it is refused.
-    #[test]
-    fn an_id_keeps_its_key() {
-        let (a, b) = ([1u8; 32], [2u8; 32]);
-        assert_eq!(keep_key(None, &Status::Unsigned), Ok(None));
-        assert_eq!(keep_key(None, &Status::Signed(a)), Ok(Some(a)));
-        assert_eq!(keep_key(Some(a), &Status::Signed(a)), Ok(None));
-        assert!(keep_key(Some(a), &Status::Signed(b)).unwrap_err().contains("signed by"));
-        assert!(keep_key(Some(a), &Status::Unsigned).unwrap_err().starts_with("unsigned"));
     }
 }

@@ -258,8 +258,7 @@ impl super::Loader {
             Ok(d) => d,
             Err(e) => return e,
         };
-        let status = crate::wap::zip::Archive::parse(&data).map_err(drop)
-            .and_then(|a| crate::wap::sig::check(&a).map(|c| c.old).map_err(drop));
+        let status = super::vfs_package::check_signatures(&data).map(|c| c.old).map_err(drop);
         let text = match status {
             Ok(crate::wap::sig::Status::Unsigned) => String::new(),
             Ok(crate::wap::sig::Status::Signed(key)) => crate::wap::sig::fingerprint(&key),

@@ -362,10 +362,8 @@ pub struct MountedPackage {
     pub program: String,
     /// The package's folder (`C:\WARPINE\PACKAGES\<ID>`).
     pub folder: String,
-    /// Its signature, checked (step 7): unsigned, or signed by this key.
-    pub signature: crate::wap::sig::Status,
-    /// Who signed it with OpenPGP (ADR-0226), checked.
-    pub openpgp: Option<crate::wap::pgp::Signer>,
+    /// Its signatures, checked (step 7, ADR-0226).
+    pub signed: crate::wap::sig::Checked,
     /// The package's DLLs, found by file name anywhere in it (item 3; one
     /// per module name, as `wap build` holds): module name (upper case,
     /// no `.DLL`) → OS/2 path.
@@ -395,36 +393,6 @@ impl PackageBackend {
     }
 }
 
-/// Hold package `id` to the key it was first signed with (ADR-0165, item
-/// 8; step 7): `dir` keeps one file per ID with that key in hexadecimal
-/// (Warpine's state directory, outside every drive). A package signed for
-/// the first time records its key; one of the same ID with another key,
-/// or unsigned, is refused. Returns whether the ID's key was recorded
-/// before this start. The check and the record are one step under a lock
-/// on `dir` (code review 2026-12-06: two first starts with different keys
-/// could both pass).
-pub fn keep_package_key(dir: &std::path::Path, id: &str, status: &crate::wap::sig::Status) -> Result<bool, String> {
-    crate::wap::manifest::check_id(id)?;
-    let file = dir.join(id);
-    // A process that cannot make the directory (a package's, read only to
-    // it) finds it made, or no key to check.
-    let _ = std::fs::create_dir_all(dir);
-    let lock = std::fs::File::open(dir).ok();
-    if let Some(lock) = &lock { lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?; }
-    let known = match std::fs::read_to_string(&file) {
-        Ok(text) => Some(parse_key_hex(text.trim()).ok_or_else(|| format!("{}: not a key", file.display()))?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
-    if let Some(key) = crate::wap::sig::keep_key(known, status)? {
-        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-        let tmp = dir.join(format!(".{id}.new"));
-        std::fs::write(&tmp, hex + "\n").and_then(|()| std::fs::rename(&tmp, &file))
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-    }
-    Ok(known.is_some())
-}
-
 /// The package that started this process, when one did: the ID of the
 /// data folder its starter left writable in `GUEST_READ_ONLY_ENV`'s
 /// `folders` (a package's process, or one it started, passes them on).
@@ -439,15 +407,15 @@ pub fn starter_package(folders: &str) -> Option<String> {
 /// could write a `.WAP` of any unsigned ID and start it, taking that
 /// package's data folder and profile; so a package started by another
 /// must be the starter's own ID, or signed by the key its ID was already
-/// held to (`pinned_before`, [`keep_package_key`]), which only the
-/// package's author holds.
+/// held to (`pinned_before`, `package_keys`' `Standing::known`), which
+/// only the package's author holds.
 /// `allowed`: the user allowed `starter` to start `id` whatever its
 /// signature (`start_allowed`, round eight K3).
-pub fn may_start_from(starter: Option<&str>, id: &str, status: &crate::wap::sig::Status, pinned_before: bool,
+pub fn may_start_from(starter: Option<&str>, id: &str, signed: &crate::wap::sig::Checked, pinned_before: bool,
                       allowed: bool) -> Result<(), String> {
     match starter {
         Some(s) if !s.eq_ignore_ascii_case(id) && !allowed
-            && !(pinned_before && matches!(status, crate::wap::sig::Status::Signed(_))) => Err(format!(
+            && !(pinned_before && (signed.openpgp.is_some() || signed.old != crate::wap::sig::Status::Unsigned)) => Err(format!(
             "started by package {s}: another package may only start one signed by a key Warpine knows (run it \
              once yourself first), or one you allowed it to start: warpine {ALLOW_START_SWITCH} {} {id}",
             s.to_ascii_lowercase())),
@@ -521,13 +489,6 @@ pub fn set_start_allowed(dir: &std::path::Path, starter: &str, id: &str, allow: 
     let tmp = dir.join(format!("{ALLOWED_STARTS}.new"));
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(ALLOWED_STARTS)))
         .map_err(|e| format!("{}: {e}", dir.display()))
-}
-
-fn parse_key_hex(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() { return None; }
-    let mut key = [0u8; 32];
-    for (i, b) in key.iter_mut().enumerate() { *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?; }
-    Some(key)
 }
 
 /// What Warpine's own process needs on drive C beside a package's grants
@@ -747,12 +708,19 @@ pub fn with_temp_folder(env: Vec<Vec<u8>>, dir: &str) -> Vec<Vec<u8>> {
     out
 }
 
-/// Package `data`'s manifest and signature, checked, without mounting it.
-pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::wap::sig::Status), String> {
-    let signature = zip::Archive::parse(&data).map_err(|e| format!("not a package: {e}"))
-        .and_then(|a| crate::wap::sig::check(&a))?.old;
+/// Package `data`'s signatures, checked: with what is known of its
+/// OpenPGP signer's key from other packages and imports (ADR-0226).
+pub fn check_signatures(data: &[u8]) -> Result<crate::wap::sig::Checked, String> {
+    let archive = zip::Archive::parse(data).map_err(|e| format!("not a package: {e}"))?;
+    let known = |primary: &[u8; 32]| super::package_keys::PackageKeys::here().map_or(Ok(None), |keys| keys.certificate(primary));
+    crate::wap::sig::check_all(&archive, &known, crate::wap::sig::now())
+}
+
+/// Package `data`'s manifest and signatures, checked, without mounting it.
+pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::wap::sig::Checked), String> {
+    let signed = check_signatures(&data)?;
     let manifest = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?.manifest()?;
-    Ok((manifest, signature))
+    Ok((manifest, signed))
 }
 
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
@@ -763,8 +731,7 @@ pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::
 pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: Option<&str>)
     -> Result<MountedPackage, String> {
     // A signature that does not hold refuses the package (step 7).
-    let crate::wap::sig::Checked { old: signature, openpgp } = zip::Archive::parse(&data)
-        .map_err(|e| format!("not a package: {e}")).and_then(|a| crate::wap::sig::check(&a))?;
+    let signed = check_signatures(&data)?;
     let backend = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?;
     let manifest = backend.manifest()?;
     let named = program.unwrap_or(&manifest.program);
@@ -779,7 +746,7 @@ pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: 
     let dlls = backend.dlls().into_iter().map(|(k, p)| (k, os2(&p))).collect();
     dm.mount_folder(PACKAGES_DRIVE, &point, Box::new(backend))
         .map_err(|e| format!("cannot mount the package at C:\\{point}: {e}"))?;
-    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, signature, openpgp, dlls })
+    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, signed, dlls })
 }
 
 /// A drive's backend with read-only folders mounted into its tree.
@@ -1513,9 +1480,9 @@ mod tests {
 
     /// Signatures before a package runs (ADR-0165 step 7): a signed
     /// package mounts with its key, one whose signature does not hold is
-    /// refused; an ID keeps its first key across runs.
+    /// refused.
     #[test]
-    fn signed_packages_mount_and_keep_their_key() {
+    fn signed_packages_mount_with_their_key() {
         use crate::loader::vfs::DriveManager;
         use crate::wap::sig::{self, Status};
         let manifest = crate::wap::manifest::template("org.example.signed", "Signed", "APP.EXE");
@@ -1533,28 +1500,14 @@ mod tests {
             dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().join("c")).unwrap()));
             mount_package(&mut dm, data, None)
         };
-        let (a, b) = ([3u8; 32], [4u8; 32]);
-        assert_eq!(mount(with(&a, &files)).unwrap().signature, Status::Signed(sig::public_key(&a)));
-        assert_eq!(mount(zip::write(&files).unwrap()).unwrap().signature, Status::Unsigned);
+        let a = [3u8; 32];
+        assert_eq!(mount(with(&a, &files)).unwrap().signed.old, Status::Signed(sig::public_key(&a)));
+        assert_eq!(mount(zip::write(&files).unwrap()).unwrap().signed.old, Status::Unsigned);
         let mut tampered = files.clone();
         tampered[1].1 = b"MZ changed".to_vec();
         let d = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
         tampered.push(("WAP.SIG".into(), sig::encode(&sig::sign(&a, &d))));
         assert!(mount(zip::write(&tampered).unwrap()).unwrap_err().contains("does not match"));
-
-        let keys = dir.path().join("keys");
-        let id = "org.example.signed";
-        assert_eq!(keep_package_key(&keys, id, &Status::Unsigned), Ok(false), "unsigned, nothing recorded");
-        assert!(!keys.join(id).exists());
-        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(false), "not known before");
-        assert!(keys.join(id).is_file(), "the first key recorded");
-        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(true), "known now");
-        assert!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&b))).is_err(), "another key");
-        assert!(keep_package_key(&keys, id, &Status::Unsigned).is_err(), "no longer signed");
-        assert_eq!(keep_package_key(&keys, "other.id", &Status::Signed(sig::public_key(&b))), Ok(false), "another ID");
-        assert!(keep_package_key(&keys, "../escape", &Status::Unsigned).is_err(), "only IDs name files");
-        std::fs::write(keys.join("bad.id"), b"junk").unwrap();
-        assert!(keep_package_key(&keys, "bad.id", &Status::Unsigned).unwrap_err().contains("not a key"));
     }
 
     /// Code review 2026-12-06: a write grant holding `C:\WARPINE` writes
@@ -1612,20 +1565,23 @@ mod tests {
     /// the starter's own ID, or signed by a key already held for its ID.
     #[test]
     fn a_package_cannot_start_another_under_a_borrowed_id() {
-        use crate::wap::sig::Status;
+        use crate::loader::package_keys::tests::signed;
+        let unsigned = signed(None, None);
         let folders = r"C:\OS2;C:\WARPINE;!C:\WARPINE\DATA;+C:\WARPINE\DATA\org.example.a";
         assert_eq!(starter_package(folders).as_deref(), Some("org.example.a"));
         assert_eq!(starter_package(r"C:\OS2"), None, "no package started it");
         let starter = starter_package(folders);
-        let key = Status::Signed([5; 32]);
-        assert!(may_start_from(None, "org.example.v", &Status::Unsigned, false, false).is_ok(), "started by the user");
-        assert!(may_start_from(starter.as_deref(), "ORG.example.A", &Status::Unsigned, false, false).is_ok(), "its own ID");
-        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, false).is_err(), "unsigned, another ID");
+        let key = signed(None, Some(5));
+        assert!(may_start_from(None, "org.example.v", &unsigned, false, false).is_ok(), "started by the user");
+        assert!(may_start_from(starter.as_deref(), "ORG.example.A", &unsigned, false, false).is_ok(), "its own ID");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &unsigned, false, false).is_err(), "unsigned, another ID");
         assert!(may_start_from(starter.as_deref(), "org.example.v", &key, false, false).is_err(), "a key first seen now");
         assert!(may_start_from(starter.as_deref(), "org.example.v", &key, true, false).is_ok(), "signed by the key held");
-        let e = may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, false).unwrap_err();
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &signed(Some("good"), None), true, false).is_ok(), "an OpenPGP one");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &signed(Some("good"), None), false, false).is_err());
+        let e = may_start_from(starter.as_deref(), "org.example.v", &unsigned, false, false).unwrap_err();
         assert!(e.contains("--allow-package-start org.example.a org.example.v"), "the refusal names the way: {e}");
-        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false, true).is_ok(), "allowed by the user");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &unsigned, false, true).is_ok(), "allowed by the user");
     }
 
     /// Round eight K3: the user's allowances for one package to start

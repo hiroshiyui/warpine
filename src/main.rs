@@ -22,6 +22,7 @@ pub mod wap;
 pub mod services;
 pub mod settings;
 pub mod permission_store;
+pub mod package_trust;
 pub mod host_entries;
 pub mod login_session;
 pub mod text_screen;
@@ -303,12 +304,13 @@ fn usage(warpine: &str) -> String {
              \x20      {warpine} --help            List the options\n\
              \x20      {warpine} {} [...]  Show or change what is kept in the settings file\n\
              \x20      {warpine} {} [<os2_executable> [arguments...]]  A Warpine login session\n\
+             \x20      {warpine} {} [...]  See whose signed packages ran; its companions are in the reference manual\n\
              \x20      {warpine} --compat          Print API compatibility report\n\
              \x20      {warpine} {LICENSES_SWITCH}        Print the licences of Warpine, its built-in fonts and assets\n\
              \x20      {warpine} {} <path>  Confine as a program would, then try to read <path>\n\
              \x20      {warpine} {} guest|desktop-server|bus-server|input-service  Filter system calls as that role would, then report\n\
              \x20      {warpine} {} <engine>  Try an input method engine with the steps on standard input\n",
-            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
+            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, package_trust::LIST_KEYS_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
             input::try_engine::TRY_SWITCH)
 }
 
@@ -473,6 +475,9 @@ fn main() {
         };
         std::process::exit(forget_grants(arg));
     }
+    // `warpine --trust-package` and the other commands on the packages'
+    // keys (ADR-0226).
+    if let Some(code) = package_trust::run_command(&args[1..]) { std::process::exit(code); }
     // `warpine --clear-engine-data ID`: the user deletes what an input
     // method engine learned (ADR-0227).
     if args[1] == input::learned::CLEAR_SWITCH {
@@ -1289,7 +1294,7 @@ fn kept_grants_text(permissions: &wap::manifest::Permissions) -> String {
     [lines(&permissions.read, "ro"), lines(&permissions.write, "rw")].concat().join("\n")
 }
 
-/// The files package `id`, signed as `signature` says, keeps from earlier
+/// The files package `id`, signed as `signed` says, keeps from earlier
 /// runs (path, whether to write), and the lock that marks this run.
 ///
 /// Outside the namespaces the store in `dir` is read, and a new run begun
@@ -1298,7 +1303,7 @@ fn kept_grants_text(permissions: &wap::manifest::Permissions) -> String {
 /// store of another signer is emptied. Inside the namespaces the anchor's
 /// list is taken ([`KEPT_GRANTS_ENV`]). A store that cannot be reached (a
 /// process started by a confined one) gives nothing.
-fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::Status) -> (Vec<(String, bool)>, Option<std::fs::File>) {
+fn kept_grants(dir: Option<&std::path::Path>, id: &str, signed: &wap::sig::Checked) -> (Vec<(String, bool)>, Option<std::fs::File>) {
     if namespace::inside() {
         let text = std::env::var(KEPT_GRANTS_ENV).unwrap_or_default();
         let kept = text.lines().filter_map(|l| l.split_once(' '))
@@ -1307,10 +1312,7 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
         return (kept, None);
     }
     let Some(dir) = dir else { return (Vec::new(), None) };
-    let signer = match signature {
-        wap::sig::Status::Signed(key) => wap::sig::fingerprint(key),
-        wap::sig::Status::Unsigned => permission_store::UNSIGNED.to_string(),
-    };
+    let signer = loader::package_keys::store_name(signed);
     // The user's alone, as the store's files are (code review of group
     // A: made 0755 here, its names told other users which packages ran).
     let _ = permission_store::make_dir(dir);
@@ -1320,6 +1322,7 @@ fn kept_grants(dir: Option<&std::path::Path>, id: &str, signature: &wap::sig::St
     };
     let alone = lock.as_ref().is_some_and(|l| l.try_lock().is_ok());
     let kept = permission_store::update(dir, id, |store| {
+        loader::package_keys::move_grants(store, signed);
         if alone || store.signer != signer { store.begin_run(&signer); }
         store.grants.iter().filter(|g| g.kept).map(|g| (g.path.clone(), g.write)).collect::<Vec<_>>()
     });
@@ -1375,13 +1378,19 @@ fn confirm_dangerous(dir: Option<&std::path::Path>, services: Option<&std::path:
 }
 
 /// The package `arg` names: a package file, or the ID of a package in
-/// `C:\WARPINE\APPS`; its manifest and signature.
-fn package_named(arg: &str) -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
+/// `C:\WARPINE\APPS`; its manifest and signatures.
+fn package_named(arg: &str) -> Option<(wap::manifest::Manifest, wap::sig::Checked)> {
     if std::path::Path::new(arg).is_file() { read_package(std::path::Path::new(arg)) } else { installed_package(arg).map(|(_, m, s)| (m, s)) }
 }
 
-/// The manifest and signature of the package in host file `path`.
-fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap::sig::Status)> {
+/// The ID and signatures of the package `arg` names, for
+/// `--trust-package`.
+fn package_signed_as(arg: &str) -> Option<(String, wap::sig::Checked)> {
+    package_named(arg).map(|(m, signed)| (m.id, signed))
+}
+
+/// The manifest and signatures of the package in host file `path`.
+fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap::sig::Checked)> {
     use std::io::Read;
     let mut data = Vec::new();
     std::fs::File::open(path).ok()?.take(MAX_PACKAGE + 1).read_to_end(&mut data).ok()?;
@@ -1390,14 +1399,14 @@ fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap:
 }
 
 /// The package in `C:\WARPINE\APPS` whose ID is `id`: its host file,
-/// manifest and signature.
-pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
+/// manifest and signatures.
+pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Checked)> {
     installed_packages().find(|(_, m, _)| m.id == id)
 }
 
 /// The packages in `C:\WARPINE\APPS`; of two with one ID always the same
 /// comes first.
-fn installed_packages() -> impl Iterator<Item = (std::path::PathBuf, wap::manifest::Manifest, wap::sig::Status)> {
+fn installed_packages() -> impl Iterator<Item = (std::path::PathBuf, wap::manifest::Manifest, wap::sig::Checked)> {
     let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
     let mut files: Vec<_> = std::fs::read_dir(apps).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_package(p)).take(MAX_APPS_SCANNED).collect();
     files.sort();
@@ -1449,7 +1458,7 @@ fn forget_grants(arg: &str) -> i32 {
 /// `warpine --allow-grants ARG`: the exit code. `ARG` is a package file,
 /// or the ID of a package in `C:\WARPINE\APPS`.
 fn allow_grants(arg: &str) -> i32 {
-    let Some((manifest, signature)) = package_named(arg) else {
+    let Some((manifest, signed)) = package_named(arg) else {
         eprintln!("warpine: {arg}: not a package file, nor the ID of a package in C:\\WARPINE\\APPS");
         return 1;
     };
@@ -1458,15 +1467,13 @@ fn allow_grants(arg: &str) -> i32 {
         println!("package {}: it asks for no dangerous grant", manifest.id);
         return 0;
     }
-    let signer = match &signature {
-        wap::sig::Status::Signed(key) => wap::sig::fingerprint(key),
-        wap::sig::Status::Unsigned => permission_store::UNSIGNED.to_string(),
-    };
+    let signer = loader::package_keys::store_name(&signed);
     let Some(dir) = permission_store::dir_beside(&loader::crash_dump::crash_dir()) else {
         eprintln!("warpine: no state directory (set XDG_STATE_HOME or HOME)");
         return 1;
     };
     match permission_store::update(&dir, &manifest.id, |s| {
+        loader::package_keys::move_grants(s, &signed);
         // Another signer's answers are not this package's.
         if s.signer != signer { *s = permission_store::Store { signer: signer.clone(), ..Default::default() }; }
         s.allow(&dangerous);
@@ -1481,6 +1488,21 @@ fn allow_grants(arg: &str) -> i32 {
 
 /// The most packages of `C:\WARPINE\APPS` read to find one by its ID.
 const MAX_APPS_SCANNED: usize = 512;
+
+/// Say who signed package `id`, and what is wrong with the key.
+fn show_signer(id: &str, signed: &wap::sig::Checked, standing: loader::package_keys::Standing) {
+    match (&signed.openpgp, &signed.old) {
+        (Some(s), _) => {
+            let trust = if standing.trusted { "a key you trust for it".to_string() } else {
+                format!("a key you have not trusted for it (`warpine {} {id} {}` does)", package_trust::TRUST_SWITCH, s.fingerprint)
+            };
+            info!("package {id}: signed by {}, {trust}; the signer claims the name {}", wap::pgp::grouped(&s.fingerprint), s.name.as_deref().unwrap_or("(none)"));
+        }
+        (None, wap::sig::Status::Signed(key)) => info!("package {id}: signed by {} (the old format)", wap::sig::fingerprint(key)),
+        (None, wap::sig::Status::Unsigned) => info!("package {id}: unsigned"),
+    }
+    for w in signed.warnings() { warn!("package {id}: its signature is {w}"); }
+}
 
 /// The program and the package's DLLs are read through the drive; the
 /// process's name is the package's host file, so a copy of the program
@@ -1529,22 +1551,34 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // with less than any other package.
     let engine = package.manifest.engine.is_some();
     if let Some(why) = input::engine::package_refusal(engine, input::engine::running()) { fail(format!("{}: {why}", package.manifest.id)); }
-    // Its signer (step 7): shown, and held to the key its ID was first
-    // signed with (recorded in Warpine's state directory, outside the drives).
-    if let wap::sig::Status::Signed(key) = &package.signature {
-        info!("package {}: signed by {}", package.manifest.id, wap::sig::fingerprint(key));
-    }
-    // An OpenPGP signer (ADR-0226) is checked and shown; its key is not
-    // recorded yet, so for the rules on IDs the package is as unsigned.
-    if let Some(s) = &package.openpgp {
-        info!("package {}: signed with OpenPGP by {}, who claims the name {}", package.manifest.id, wap::pgp::grouped(&s.fingerprint),
-              s.name.as_deref().unwrap_or("(none)"));
-        for w in &s.warnings { warn!("package {}: its signature is {w}", package.manifest.id); }
-    }
-    let keys = loader::vfs_package::package_keys_dir()
+    let id = package.manifest.id.clone();
+    let keys = loader::package_keys::PackageKeys::here()
         .unwrap_or_else(|| fail("no state directory for the packages' signing keys (set XDG_STATE_HOME or HOME)".into()));
-    let pinned_before = loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
-        .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    let confined_starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok().filter(|f| !f.is_empty());
+    let starter = confined_starter.as_deref().and_then(loader::vfs_package::starter_package);
+    // A confined program that is no package's (one with a permissions
+    // file, ADR-0211 decision 6) starts no package: the package starter
+    // would run it with its own manifest's grants, wider than the
+    // program's (code review of group A).
+    if !namespace::inside() && confined_starter.is_some() && starter.is_none() {
+        fail(format!("{id}: not started: a program confined by a permissions file starts no package"));
+    }
+    // Its signer (step 7, ADR-0226): held to the key its ID was first
+    // signed with (recorded in Warpine's state directory, outside the
+    // drives).
+    let standing = keys.admit(&id, &package.signed, starter.as_deref()).unwrap_or_else(|e| fail(format!("{id}: {e}")));
+    // Shown, and asked about, once: by its first process.
+    if !namespace::inside() { show_signer(&id, &package.signed, standing); }
+    let outermost = !namespace::inside() && !engine && confined_starter.is_none() && loader::inherit::own_depth() == 0;
+    let mut trust = false;
+    if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing, outermost) {
+        match package_trust::ask_on_terminal(&id, signer) {
+            package_trust::Answer::Trust => trust = true,
+            package_trust::Answer::RunOnce => {}
+            package_trust::Answer::DoNotRun => fail(format!("{id}: not started, as you answered")),
+        }
+    }
+    keys.keep(&id, &package.signed, trust).unwrap_or_else(|e| fail(format!("{id}: {e}")));
     // What the user granted it through a portal and kept (ADR-0211
     // decisions 3 and 4) joins its manifest's grants, so Landlock's rules
     // and its namespace hold those files from the start. The store is
@@ -1553,7 +1587,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let grants_dir = permission_store::dir_beside(&loader::crash_dump::crash_dir());
     let asked_for = wap::manifest::dangerous(&package.manifest.permissions);
     // An engine gets nothing, whatever was granted.
-    let (kept, _run_lock) = kept_grants(grants_dir.as_deref().filter(|_| !engine), &package.manifest.id, &package.signature);
+    let (kept, _run_lock) = kept_grants(grants_dir.as_deref().filter(|_| !engine), &package.manifest.id, &package.signed);
     for (path, write) in kept {
         let list = if write { &mut package.manifest.permissions.write } else { &mut package.manifest.permissions.read };
         if !list.iter().any(|p| p.eq_ignore_ascii_case(&path)) { list.push(path); }
@@ -1565,21 +1599,6 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         settings::file::apply_override(&mut package.manifest.permissions, over);
         info!("package {}: the user's overrides applied ({} denied, {} allowed)", package.manifest.id, over.deny.len(), over.allow.len());
     }
-    // Started by another package: only its own ID, or one whose author's
-    // key Warpine holds, so it cannot borrow another package's data folder
-    // (code review 2026-12-06).
-    let confined_starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok().filter(|f| !f.is_empty());
-    let starter = confined_starter.as_deref().and_then(loader::vfs_package::starter_package);
-    // A confined program that is no package's (one with a permissions
-    // file, ADR-0211 decision 6) starts no package: the package starter
-    // would run it with its own manifest's grants, wider than the
-    // program's (code review of group A).
-    if !namespace::inside() && confined_starter.is_some() && starter.is_none() {
-        fail(format!("{}: not started: a program confined by a permissions file starts no package", package.manifest.id));
-    }
-    let allowed = starter.as_deref().is_some_and(|s| loader::vfs_package::start_allowed(&keys, s, &package.manifest.id));
-    loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before, allowed)
-        .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Its dangerous grants (decision 5), those of its manifest the user's
     // overrides left: allowed once by the user, before it gets them. Asked
     // by its first process alone: not the one inside the namespaces, nor
@@ -1684,7 +1703,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     };
     // A write grant of a drive holding Warpine's state directory would let
     // it change the pinned keys (code review 2026-12-06).
-    if loader::vfs_package::grants_reach_keys(&granted, &keys)
+    if loader::vfs_package::grants_reach_keys(&granted, keys.dir())
         || grants_dir.as_deref().is_some_and(|d| loader::vfs_package::grants_reach_keys(&granted, d)) {
         fail("its write grants reach Warpine's state directory (the packages' signing keys and grants)".into());
     }

@@ -329,6 +329,16 @@ fn revoked<'a>(all: impl Iterator<Item = &'a Read<Signature>>, kind: SignatureTy
     state
 }
 
+/// The revocation among `all` that decides, by [`revoked`]'s rule: one
+/// that is for good, else the earliest.
+fn deciding_revocation<T>(all: &Component<T>, kind: SignatureType, holds: impl Fn(&Signature) -> bool) -> Option<&Read<Signature>> {
+    all.signatures.iter().filter_map(|s| match revoked(std::iter::once(s), kind, &holds) {
+        Revoked::No => None,
+        Revoked::Whole => Some((0, s)),
+        Revoked::From(at) => Some((at, s)),
+    }).min_by_key(|(at, _)| *at).map(|(_, s)| s)
+}
+
 impl Revoked {
     /// Whether a signature made at `at` still counts.
     fn allows(self, at: u64) -> Result<(), String> {
@@ -424,7 +434,7 @@ impl Certificate {
     }
 
     /// The SHA-256 of the primary key as it is hashed.
-    fn primary_hash(&self) -> [u8; 32] {
+    pub fn primary_hash(&self) -> [u8; 32] {
         let body = &self.primary.of.body;
         let mut h = Sha256::new();
         h.update([KEY_HASH_PREFIX]);
@@ -434,7 +444,6 @@ impl Certificate {
     }
 
     /// The certificate's bytes, for the record of keys (ADR-0226, stage 2).
-    #[allow(dead_code)]
     pub fn to_bytes(&self) -> Vec<u8> {
         fn component<T>(out: &mut Vec<u8>, kind: u8, c: &Component<T>) {
             put_packet(out, kind, &c.of.body);
@@ -452,7 +461,8 @@ impl Certificate {
     /// of its signatures that the primary key made. So a later expiry date
     /// and a revocation are learnt, and never lost to an older copy. Of two
     /// that say the same one is kept, as anybody can make variants of one.
-    /// A sum larger than a certificate can be is refused.
+    /// A sum larger than a certificate can be is [`Self::condensed`], and
+    /// refused if it is too large even so.
     pub fn add(&mut self, other: &Self) -> Result<(), String> {
         /// `worth`: 0 for one that does not hold.
         fn take<T>(mine: &mut Component<T>, theirs: &Component<T>, worth: impl Fn(&Signature) -> u8) {
@@ -499,24 +509,113 @@ impl Certificate {
                     None => {}
                 }
             }
-            let signatures = sum.primary.signatures.len() + sum.names.iter().map(|n| n.signatures.len()).sum::<usize>()
-                + sum.subkeys.iter().map(|k| k.signatures.len()).sum::<usize>();
-            if signatures > MAX_SIGNATURES || sum.to_bytes().len() > MAX_CERTIFICATE { return Err("a certificate larger than one can be".into()); }
+            if sum.too_large() { sum = sum.reduced(); }
+            if sum.too_large() { return Err("a certificate larger than one can be".into()); }
             *self = sum;
             Ok(())
         })
     }
 
-    /// The newest certification of `name` that holds, unless the name was
-    /// revoked since.
-    fn certification<'a>(&self, name: &'a Component<UserId>) -> Option<&'a Signature> {
+    fn too_large(&self) -> bool {
+        let signatures = self.primary.signatures.len() + self.names.iter().map(|n| n.signatures.len()).sum::<usize>()
+            + self.subkeys.iter().map(|k| k.signatures.len()).sum::<usize>();
+        signatures > MAX_SIGNATURES || self.to_bytes().len() > MAX_CERTIFICATE
+    }
+
+    /// The certificate with only what decides: of each part the newest
+    /// signature that holds and the revocation that counts. It judges as
+    /// the whole does. What is kept for years so stays small, and no
+    /// revocation is lost to a limit.
+    pub fn condensed(&self) -> Result<Self, String> {
+        accept_key(&self.primary.of.packet)?;
+        guarded(|| Ok(self.reduced()))
+    }
+
+    fn reduced(&self) -> Self {
         let key = &self.primary.of.packet;
-        let holds = |s: &Signature| s.verify_certification(key, Tag::UserId, &name.of.packet).is_ok();
-        let all = || name.signatures.iter().map(|s| &s.packet);
-        let newest = all().filter(|s| s.is_certification() && s.typ() != Some(SignatureType::CertRevocation))
-            .filter(|s| accept_signature(s).is_ok() && holds(s)).max_by_key(|s| made(s))?;
-        let gone = all().any(|s| s.typ() == Some(SignatureType::CertRevocation) && made(s) >= made(newest) && holds(s));
+        /// `c` with `kept` of its signatures, in their order; none kept,
+        /// none of it.
+        fn with<T: Clone>(c: &Component<T>, kept: &[Option<&Read<Signature>>]) -> Option<Component<T>> {
+            let signatures: Vec<_> = c.signatures.iter().filter(|s| kept.iter().flatten().any(|k| std::ptr::eq(*k, *s))).cloned().collect();
+            (!signatures.is_empty()).then(|| Component { of: c.of.clone(), signatures })
+        }
+        let revocation = deciding_revocation(&self.primary, SignatureType::KeyRevocation, |s| s.verify_key(key).is_ok());
+        let bare = Component { of: self.primary.of.clone(), signatures: Vec::new() };
+        // Revoked for good, there is nothing else to say of it.
+        if self.primary_revoked() == Revoked::Whole {
+            return Self { primary: with(&self.primary, &[revocation]).unwrap_or(bare), names: Vec::new(), subkeys: Vec::new() };
+        }
+        let subkeys = self.subkeys.iter().filter_map(|k| {
+            let revocation = deciding_revocation(k, SignatureType::SubkeyRevocation, |s| s.verify_subkey_binding(key, &k.of.packet).is_ok());
+            with(k, &[self.binding(k).map(|(s, _)| s), revocation])
+        }).collect();
+        // A name's revocation stays without the certification it is of: an
+        // older copy may bring that again.
+        let names = self.names.iter().filter_map(|n| with(n, &[self.certified(n), self.name_revoked(n)])).collect();
+        Self { primary: with(&self.primary, &[self.direct(), revocation]).unwrap_or(bare), names, subkeys }
+    }
+
+    /// How the primary key is revoked.
+    fn primary_revoked(&self) -> Revoked {
+        revoked(self.primary.signatures.iter(), SignatureType::KeyRevocation, |s| s.verify_key(&self.primary.of.packet).is_ok())
+    }
+
+    /// The newest certification of `name` that holds.
+    fn certified<'a>(&self, name: &'a Component<UserId>) -> Option<&'a Read<Signature>> {
+        name.signatures.iter().filter(|s| s.packet.is_certification() && s.packet.typ() != Some(SignatureType::CertRevocation))
+            .filter(|s| accept_signature(&s.packet).is_ok() && self.over_name(name, &s.packet)).max_by_key(|s| made(&s.packet))
+    }
+
+    /// The newest revocation of `name` that holds.
+    fn name_revoked<'a>(&self, name: &'a Component<UserId>) -> Option<&'a Read<Signature>> {
+        name.signatures.iter().filter(|s| s.packet.typ() == Some(SignatureType::CertRevocation) && self.over_name(name, &s.packet))
+            .max_by_key(|s| made(&s.packet))
+    }
+
+    fn over_name(&self, name: &Component<UserId>, sig: &Signature) -> bool {
+        sig.verify_certification(&self.primary.of.packet, Tag::UserId, &name.of.packet).is_ok()
+    }
+
+    /// [`Self::certified`], unless the name was revoked since.
+    fn certification<'a>(&self, name: &'a Component<UserId>) -> Option<&'a Signature> {
+        let newest = &self.certified(name)?.packet;
+        let gone = self.name_revoked(name).is_some_and(|r| made(&r.packet) >= made(newest));
         (!gone).then_some(newest)
+    }
+
+    /// The newest signature over the primary key alone that holds and says
+    /// what the key is for or how long; one that only names a revoker does
+    /// not count.
+    fn direct(&self) -> Option<&Read<Signature>> {
+        self.primary.signatures.iter()
+            .filter(|s| s.packet.typ() == Some(SignatureType::Key) && accept_signature(&s.packet).is_ok())
+            .filter(|s| s.packet.config().is_some_and(|c| c.hashed_subpackets()
+                .any(|p| matches!(p.data, SubpacketData::KeyFlags(_) | SubpacketData::KeyExpirationTime(_)))))
+            .filter(|s| s.packet.verify_key(&self.primary.of.packet).is_ok()).max_by_key(|s| made(&s.packet))
+    }
+
+    /// The newest binding of subkey `sub` that holds, and whether the
+    /// subkey signed it too.
+    fn binding<'a>(&self, sub: &'a Component<PublicSubkey>) -> Option<(&'a Read<Signature>, bool)> {
+        sub.signatures.iter()
+            .filter(|s| s.packet.typ() == Some(SignatureType::SubkeyBinding) && accept_signature(&s.packet).is_ok())
+            .filter(|s| s.packet.verify_subkey_binding(&self.primary.of.packet, &sub.of.packet).is_ok())
+            .map(|s| (s, self.bound_back(&s.packet, &sub.of.packet))).max_by_key(|(s, back)| (made(&s.packet), *back))
+    }
+
+    /// What the certificate says of its primary key at `now`, in words.
+    #[allow(dead_code)]
+    pub fn standing(&self, now: u64) -> String {
+        guarded(|| Ok(match self.primary_revoked() {
+            Revoked::Whole => "revoked".to_string(),
+            Revoked::From(at) => format!("revoked from {} on", date(at)),
+            Revoked::No => match self.primary_life() {
+                Err(e) => format!("of no use: {e}"),
+                Ok(Life { until: None, .. }) => "without an expiry date".into(),
+                Ok(Life { until: Some(at), .. }) if at <= now => format!("expired on {}", date(at)),
+                Ok(Life { until: Some(at), .. }) => format!("good until {}", date(at)),
+            },
+        })).unwrap_or_else(|e| format!("of no use: {e}"))
     }
 
     /// The primary key, judged: accepted, bound to a name or to itself,
@@ -524,13 +623,7 @@ impl Certificate {
     fn primary_life(&self) -> Result<Life, String> {
         let key = &self.primary.of.packet;
         accept_key(key)?;
-        // A signature over the key alone counts when it says what the key
-        // is for or how long; one that only names a revoker does not.
-        let direct = self.primary.signatures.iter().map(|s| &s.packet)
-            .filter(|s| s.typ() == Some(SignatureType::Key) && accept_signature(s).is_ok())
-            .filter(|s| s.config().is_some_and(|c| c.hashed_subpackets()
-                .any(|p| matches!(p.data, SubpacketData::KeyFlags(_) | SubpacketData::KeyExpirationTime(_)))))
-            .filter(|s| s.verify_key(key).is_ok());
+        let direct = self.direct().map(|s| &s.packet);
         let newest = self.names.iter().filter_map(|n| self.certification(n)).chain(direct).max_by_key(|s| made(s))
             .ok_or("its key has no signature of its own that holds")?;
         Ok(life(newest, key.created_at().as_secs().into()))
@@ -539,15 +632,11 @@ impl Certificate {
     /// Subkey `sub`, judged likewise: bound by the primary key, and by
     /// itself, or another's subkey could be claimed (5.2.1.8).
     fn subkey_life(&self, sub: &Component<PublicSubkey>) -> Result<Life, String> {
-        let (primary, key) = (&self.primary.of.packet, &sub.of.packet);
+        let key = &sub.of.packet;
         accept_key(key)?;
-        let newest = sub.signatures.iter().map(|s| &s.packet)
-            .filter(|s| s.typ() == Some(SignatureType::SubkeyBinding) && accept_signature(s).is_ok())
-            .filter(|s| s.verify_subkey_binding(primary, key).is_ok())
-            .map(|s| (made(s), self.bound_back(s, key), s)).max_by_key(|(at, back, _)| (*at, *back))
-            .ok_or("its subkey is not bound to the certificate")?;
-        let life = life(newest.2, key.created_at().as_secs().into());
-        if life.signs && !newest.1 { return Err("its subkey did not sign its binding to the certificate".into()); }
+        let (newest, back) = self.binding(sub).ok_or("its subkey is not bound to the certificate")?;
+        let life = life(&newest.packet, key.created_at().as_secs().into());
+        if life.signs && !back { return Err("its subkey did not sign its binding to the certificate".into()); }
         Ok(life)
     }
 
@@ -562,7 +651,7 @@ impl Certificate {
 
     /// The name to show: the newest one marked as the main one, else the
     /// newest.
-    fn name(&self) -> Option<String> {
+    pub fn name(&self) -> Option<String> {
         self.names.iter().filter_map(|n| self.certification(n).map(|s| ((s.is_primary(), made(s)), n)))
             .max_by_key(|(rank, _)| *rank).map(|(_, n)| printable(n.of.packet.id()))
     }
@@ -580,6 +669,9 @@ impl Certificate {
         accept_signature(&sig)?;
         if sig.typ() != Some(SignatureType::Binary) { return Err("a signature that is not over a file's bytes".into()); }
         let primary = &self.primary.of.packet;
+        let primary_state = self.primary_revoked();
+        // Said first: what else a revoked key lacks is no matter.
+        if primary_state == Revoked::Whole { primary_state.allows(made(&sig))?; }
         let whole = self.primary_life()?;
         // The key that made it, then what the certificate says of that key.
         if sig.verify(primary, message).is_ok() {
@@ -594,9 +686,8 @@ impl Certificate {
     /// The signer of `sig`, which holds, by a key of life `own` revoked as
     /// `state` says; `whole` is the primary key's.
     fn judge(&self, sig: &Signature, key: &impl KeyDetails, own: Life, whole: Life, state: Revoked, now: u64) -> Result<Signer, String> {
-        let primary = &self.primary.of.packet;
         let at = made(sig);
-        revoked(self.primary.signatures.iter(), SignatureType::KeyRevocation, |s| s.verify_key(primary).is_ok()).allows(at)?;
+        self.primary_revoked().allows(at)?;
         state.allows(at)?;
         if !own.signs { return Err("its key is not one for signing".into()); }
         if at < u64::from(key.created_at().as_secs()) { return Err("it says it was made before its key".into()); }
@@ -792,6 +883,95 @@ mod tests {
         old[1].1 = vec![3, 5, 0x20, 0];
         assert!(Certificate::parse(&joined(&old)).err().unwrap().contains("revocation"), "of version 3");
         assert!(Certificate::parse(&joined(&torn)).err().unwrap().contains("revocation"));
+    }
+
+    /// Every certificate here judges the same once condensed, and learns
+    /// the same from the others.
+    #[test]
+    fn a_condensed_certificate_judges_as_the_whole() {
+        let names = |ext: &str| -> Vec<String> {
+            let dir = format!("{}/tests/pgp", env!("CARGO_MANIFEST_DIR"));
+            let mut all: Vec<_> = std::fs::read_dir(dir).unwrap()
+                .filter_map(|e| e.unwrap().file_name().to_str().unwrap().strip_suffix(ext).map(String::from)).collect();
+            all.sort();
+            all
+        };
+        let (keys, sigs) = (names(".key"), names(".sig"));
+        assert!(keys.len() > 20 && sigs.len() > 15);
+        let compare = |name: &str| {
+            let mut judgements = 0;
+            let Ok(whole) = Certificate::parse(&file(&format!("{name}.key"))) else { return 0 };
+            let Ok(short) = whole.condensed() else { return 0 };
+            assert!(short.to_bytes().len() <= whole.to_bytes().len());
+            assert_eq!(short.condensed().unwrap().to_bytes(), short.to_bytes(), "{name}: nothing more to leave out");
+            assert_eq!(short.standing(GOOD), whole.standing(GOOD), "{name}");
+            let mut newer = vec![(whole.clone(), short.clone())];
+            for other in ["extended", "revoked1", "revoked2", "good", "subkey-revoked1", "subkey-revoked2", "renamed"] {
+                let (mut a, mut b) = (whole.clone(), short.clone());
+                if a.add(&cert(other)).is_ok() { b.add(&cert(other)).unwrap(); newer.push((a, b)); }
+            }
+            for (at, (a, b)) in newer.into_iter().enumerate() {
+                // Every signature by the certificate alone; after it learnt
+                // from another, those by the keys that have others.
+                let merged = ["good", "good-late", "subkey", "renamed"];
+                for sig in sigs.iter().filter(|s| at == 0 || merged.contains(&s.as_str())) {
+                    for now in [GOOD, EXPIRED, YEARS_LATER] {
+                        let (a, b) = (judged(&a, sig, now), judged(&b, sig, now));
+                        assert_eq!(a.as_ref().ok(), b.as_ref().ok(), "{name} {sig}: {a:?} {b:?}");
+                        // Refused whatever the day.
+                        if a.is_err() { break; }
+                        judgements += 1;
+                    }
+                }
+            }
+            judgements
+        };
+        // Four at a time: a debug build's arithmetic is slow.
+        let judgements: usize = std::thread::scope(|s| {
+            let parts: Vec<_> = (0..4).map(|n| { let (keys, compare) = (&keys, &compare); s.spawn(move || keys.iter().skip(n).step_by(4).map(|k| compare(k)).sum::<usize>()) }).collect();
+            parts.into_iter().map(|p| p.join().unwrap()).sum()
+        });
+        assert!(judgements > 50, "{judgements}");
+        assert!(cert("revoked1").condensed().unwrap().names.is_empty(), "the key and its revocation");
+        // A name's revocation outlives the certification it is of.
+        let mut only = cert("renamed").condensed().unwrap();
+        for n in &mut only.names { n.signatures.retain(|s| s.packet.typ() == Some(SignatureType::CertRevocation)); }
+        only.names.retain(|n| !n.signatures.is_empty());
+        let mut only = only.condensed().unwrap();
+        only.add(&cert("two-names")).unwrap();
+        assert_ne!(only.name().as_deref(), Some("old-name"));
+    }
+
+    /// At its limit a certificate gives up what decides nothing, not a
+    /// revocation.
+    #[test]
+    fn a_certificate_at_its_limit_keeps_its_revocation() {
+        let mut full = cert("extended");
+        let filler = full.names[0].signatures[0].clone();
+        while !full.too_large() { full.names[0].signatures.push(filler.clone()); }
+        full.names[0].signatures.pop();
+        assert!(!full.too_large());
+        full.add(&cert("revoked1")).unwrap();
+        assert!(judged(&full, "good", GOOD).unwrap_err().contains("revoked"));
+        assert_eq!(full.standing(GOOD), "revoked");
+        // Too large even so: refused, and unchanged.
+        let mut long = cert("good");
+        let mut name = long.names[0].clone();
+        name.of.body = vec![b'x'; MAX_CERTIFICATE];
+        long.names.push(name);
+        assert!(long.add(&cert("extended")).unwrap_err().contains("larger") && long.names.len() == 2);
+        long.names[1].signatures.clear();
+        long.add(&cert("extended")).unwrap();
+        assert_eq!(long.names.len(), 1, "a name nobody signed goes");
+    }
+
+    #[test]
+    fn a_keys_standing_in_words() {
+        assert_eq!(cert("good").standing(GOOD), "good until 2026-01-01");
+        assert_eq!(cert("good").standing(EXPIRED), "expired on 2026-01-01");
+        assert_eq!(cert("never").standing(GOOD), "without an expiry date");
+        assert_eq!(cert("revoked2").standing(GOOD), "revoked from 2025-06-01 on");
+        assert!(cert("rsa2048").standing(GOOD).contains("2048 bits"));
     }
 
     #[test]
