@@ -114,6 +114,26 @@ WE programs have Vulkan's instance, device, queue, fence, semaphore and command 
 - A program a package starts gets no link of its own.
 - Timeline semaphores: a program may wait for a queue before the call that signals it, so those waits have to be asked in parts first. `VkSemaphoreTypeCreateInfo` is left out like a structure Warpine does not know.
 
+## Addendum 2026-12-25: stage 2's first half as built (round sixty-six a)
+
+WE programs have 88 calls more, 137 in all: Vulkan 1.1's queries, memory and buffers, images, views and samplers, copies, blits, resolves and clears, events, query pools, timeline semaphores, private data, and Vulkan 1.3's commands for all that. `samples/we_vulkan_memory` and `we_vulkan_sync` prove each by what the program reads back, on lavapipe in CI and by hand on NVIDIA's driver and under Khronos' validation layer.
+
+**Mapped memory is a copy** (decision 4). The driver's mapping stays in the graphics process for as long as the memory lives, and is zeroed when it is allocated. The program gets memory of its own, in the reservation area where there is one.
+- **When.** The program's writes go to the device before a submission, `vkSetEvent`, `vkSignalSemaphore`, a flush and an unmapping. The device's come back after a wait that succeeded, an invalidation and a mapping. Those are the points where Vulkan has the two sides meet; a program that polls mapped memory instead waits forever, until stage 5 maps the memory itself.
+- **What.** Each side's bytes are compared with what both last had, and only those that differ are copied. Copying whole ranges would undo what the other side wrote next to them, which coherent memory allows. Pages the program never touched are not looked at.
+- **From where.** What comes back is read only where a buffer or image was bound whose usage lets a device write it. Allocators map large blocks for good, and most of such a block is written by the program alone.
+- **What it costs:** 16 MB there in about 28 ms, 64 MB back in about 47 ms (release build, an RTX 3060).
+
+**The memory types a program is told.** Where a device has memory that is visible, coherent and cached, the others are said not to be visible to the host. Everything mapped is read by a processor here, and reading a graphics card's own memory over the bus, or uncached memory, is about a hundred times slower. Sparse resources are not offered.
+
+**Every wait is asked in parts.** The program's side has one link, and what ends a wait may be another thread's call: a timeline semaphore's signal may come after the work that waits for it. So `vkQueueWaitIdle` and `vkDeviceWaitIdle` submit a fence to each queue and wait for those, and a query told to wait is asked again. That was what kept timeline semaphores out of stage 1.
+
+**The tables** learned structures the driver fills in with their chains (the `…2` calls, 64 in an array at most), and outputs a driver may leave as they were (query results that are not ready). Answers may be 1 MB, through the shared memory.
+
+[Twelve-factor](https://12factor.net/) VI and IX hold as before: all that must outlive a call is on the program's side or in the driver's own objects, and the process may end at any time.
+
+**Left for the second half:** pipelines, shaders, descriptors, render passes and compute; device groups; sparse binding. Memory that cannot be mapped begins with whatever the host's driver leaves in it.
+
 ## Addendum 2026-12-25: OpenGL ES through EGL (proposed)
 
 - **Status:** Proposed (2026-12-25); not built

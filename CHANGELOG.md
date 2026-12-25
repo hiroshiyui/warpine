@@ -7,10 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
-- **Vulkan for WE programs, its first part** (round sixty-five, ADR-0217 stage 1): a program finds the host's graphics card, makes a device on it, and shows what it renders in a PM window, through the standard swapchain and Warpine's own `VK_WRP_pm_surface` (`<wrpvk.h>`). So far it can clear pictures, not draw: pipelines, buffers and images come next.
+- **Vulkan for WE programs, its first part** (round sixty-five, ADR-0217 stage 1): a program finds the host's graphics card, makes a device on it, and shows what it renders in a PM window, through the standard swapchain and Warpine's own `VK_WRP_pm_surface` (`<wrpvk.h>`). So far it can move and clear pictures, not draw: pipelines come next.
   - No program loads a graphics driver. It runs in a confined process of its own for each program; when it crashes, that program is told that its device is lost, no other notices, and a new instance starts it again.
   - A package gets Vulkan only when its manifest (now up to format `"6"`) names the device `gpu`; you can allow or deny it as you do `sound`. `WARPINE_GPU=off`, or `graphics.vulkan` in the settings, turns it off for all.
   - `warpine --gpu-check` lists the devices programs would find.
+- **Vulkan's memory, buffers, images and synchronisation for WE programs** (round sixty-six, first half, ADR-0217 stage 2): a program allocates and maps the device's memory, moves pictures between buffers and images, and uses events, queries, timeline semaphores and Vulkan 1.3's barriers, copies and submission. Mapped memory is a copy that Warpine keeps alike with the device's wherever Vulkan has the two meet. Only what changed is sent.
 
 ## [0.4.2] - 2026-12-25
 

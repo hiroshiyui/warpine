@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4396 unit tests (4160 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan) + 550 integration tests
+cargo test                                 # 4409 unit tests (4173 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan) + 550 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -59,7 +59,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 ## Architecture in brief
 
-1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 821 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 1328 entry points (`--compat`).
+1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 909 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 1416 entry points (`--compat`).
 2. **Threads and memory:** one OS/2 thread = one host thread with its own vCPU, paged at ring 3 (ADR-0113, 0088; NX mandatory, ADR-0131).
    - Warpine never reads or writes its protected memory through a guest-given address: `guest_read*` / `guest_write*` refuse it (`guest_mem::protected`); only Warpine's own set-up uses `system_read` / `system_write*`, as must any new structure there. The host never walks guest page tables.
    - The stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`). Page states: `vmem.rs`, `page_map.rs`; the memory map: `constants.rs`.

@@ -1861,8 +1861,8 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
-| VULKAN (WE programs' Vulkan) | registry | 49 | 0 | 49 |
-| **Total** | | **1299** | **29** | **1328** |
+| VULKAN (WE programs' Vulkan) | registry | 137 | 0 | 137 |
+| **Total** | | **1387** | **29** | **1416** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -2044,10 +2044,11 @@ Started on a terminal, a WE program opens in a VIO window of its own, as a 32-bi
 
 ### Vulkan
 
-ADR-0217, stage 1. A WE program calls the host's Vulkan, 1.3 at most, through the module `VULKAN`: linked by name (`$(OS2_WE_VULKAN)` in `sdk/os2.mk`, after `./vendor/setup_vulkan_headers.sh`), or found by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`. A 32-bit program that calls it gets an error. `samples/we_vulkan_test`, `samples/we_vulkan_window`.
+ADR-0217, stage 1 and the first half of stage 2. A WE program calls the host's Vulkan, 1.3 at most, through the module `VULKAN`: linked by name (`$(OS2_WE_VULKAN)` in `sdk/os2.mk`, after `./vendor/setup_vulkan_headers.sh`), or found by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`. A 32-bit program that calls it gets an error. `samples/we_vulkan_test`, `we_vulkan_window`, `we_vulkan_memory`, `we_vulkan_sync`.
 
-- **What there is:** instances, physical devices and their properties, devices, queues, fences, semaphores, command pools and buffers, `vkCmdPipelineBarrier`, `vkCmdClearColorImage`, and the surface and swapchain calls. Buffers, images, memory, shaders and pipelines are not there yet; `vkGetDeviceProcAddr` answers NULL for a call Warpine does not have.
-- **Extensions:** `VK_KHR_surface` and `VK_WRP_pm_surface` for an instance, `VK_KHR_swapchain` (revision 68) for a device; no layers. Timeline semaphores are not there yet. An extension not listed is refused with `VK_ERROR_EXTENSION_NOT_PRESENT`. A structure in a `pNext` chain that Warpine does not know is left out, with a line in the log (`RUST_LOG=debug`).
+- **What there is:** instances, physical devices and their properties, devices, queues, fences, semaphores, events, query pools, command pools and buffers; memory, buffers, images, views and samplers; barriers, copies, blits, resolves and clears, in Vulkan 1.0's form and 1.3's; private data; and the surface and swapchain calls. Shaders, pipelines, descriptors, render passes and compute are not there yet, nor sparse resources and device groups; `vkGetDeviceProcAddr` answers NULL for a call Warpine does not have.
+- **Extensions:** `VK_KHR_surface` and `VK_WRP_pm_surface` for an instance, `VK_KHR_swapchain` (revision 68) for a device; no layers. An extension not listed is refused with `VK_ERROR_EXTENSION_NOT_PRESENT`. A structure in a `pNext` chain that Warpine does not know is left out, with a line in the log (`RUST_LOG=debug`).
+- **Mapped memory** is a copy in the program's own memory, and Warpine keeps the two sides alike where Vulkan has them meet. What the program wrote is with the device from the next submission, `vkSetEvent`, `vkSignalSemaphore`, flush or unmapping on; what the device wrote is with the program after a wait that succeeded (a fence, event or semaphore, or an idle queue), an invalidation or a new mapping. Reading mapped memory in a loop until the device has changed it, without one of these calls, never ends. Where the device has memory that is visible, coherent and cached, only such memory types can be mapped. Memory begins as zeros when it can be mapped.
 - **Windows:** `vkCreatePMSurfaceWRP` (`<wrpvk.h>`) makes a surface of a window of the program's own, commonly the client. The surface has the window's size. A window of another size than the swapchain shows its pictures from the top left, and `vkAcquireNextImageKHR` and `vkQueuePresentKHR` say `VK_SUBOPTIMAL_KHR`: make a new swapchain. A window that was destroyed is `VK_ERROR_SURFACE_LOST_KHR`.
 - **A lost device:** the driver runs in a process of its own for each program. When it ends, or a call takes longer than 60 s, every call of objects made there answers `VK_ERROR_DEVICE_LOST`; make a new instance, which starts it again. A call given a handle that names nothing has the same end, and one that breaks Vulkan's rules may have it.
 - **Without Vulkan** (no driver, `WARPINE_GPU=off`, or a package without the `gpu` grant), `vkCreateInstance` answers `VK_ERROR_INITIALIZATION_FAILED`. `warpine --gpu-check` lists the devices there are.
