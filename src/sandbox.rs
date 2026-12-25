@@ -413,27 +413,25 @@ const GPU_DEVICES: &[&str] = &["/dev/dri", "/dev/shm", "/dev/null", "/dev/zero",
 const NVIDIA_COMPUTE: &[&str] = &["/dev/nvidia-uvm", "/dev/nvidia-uvm-tools"];
 
 /// The graphics process's policy (ADR-0217): the GPU's devices (`devices`:
-/// the names in `/dev`), the services directory `dir` for its address, and
-/// the system's files, its drivers among them. No drive, nothing of the
-/// home directory, no other device and nothing of `/run`.
-fn gpu_policy_with(dir: &Path, devices: impl IntoIterator<Item = String>) -> Policy {
+/// the names in `/dev`) and the system's files, its drivers among them. No
+/// drive, nothing of the home directory, no other device and nothing of `/run`.
+fn gpu_policy_with(devices: impl IntoIterator<Item = String>) -> Policy {
     let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-    let mut read_write = vec![dir.to_path_buf()];
-    read_write.extend(paths(GPU_DEVICES));
+    let mut read_write = paths(GPU_DEVICES);
     read_write.extend(nvidia_display_devices(devices));
     read_write.extend(paths(NVIDIA_COMPUTE));
     Policy { scoped: true, read_write, read: paths(PACKAGE_SYSTEM_READ), execute: paths(LIBRARIES) }
 }
 
 /// [`gpu_policy_with`] this host's devices.
-pub fn gpu_policy(dir: &Path) -> Policy {
-    gpu_policy_with(dir, std::fs::read_dir("/dev").into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()))
+pub fn gpu_policy() -> Policy {
+    gpu_policy_with(std::fs::read_dir("/dev").into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()))
 }
 
 /// Confine the graphics process to [`gpu_policy`], its role's system calls
 /// and no network, reporting as [`confine_process`] does.
-pub fn confine_gpu(dir: &Path) {
-    match confine(&gpu_policy(dir)) {
+pub fn confine_gpu() {
+    match confine(&gpu_policy()) {
         Ok(Outcome::Confined { .. }) => {}
         Ok(Outcome::Disabled) => return,
         Ok(Outcome::Unsupported) => log::warn!("sandbox: this kernel has no Landlock; the process runs unconfined"),
@@ -483,12 +481,11 @@ mod tests {
         assert_eq!(missing_shader_switches(None, &nvidia_set), vec![("MESA_SHADER_CACHE_DISABLE", "true")]);
     }
 
-    /// The graphics process reaches the GPU and its address, and no KVM,
-    /// drive, sound or home.
+    /// The graphics process reaches the GPU, and no KVM, drive, sound or home.
     #[test]
     fn the_gpu_policy_is_the_gpu_alone() {
-        let p = gpu_policy_with(Path::new("/run/user/1000/warpine-x"), ["nvidia0", "kvm", "snd"].map(String::from));
-        for there in ["/run/user/1000/warpine-x", "/dev/dri", "/dev/nvidia0"] { assert!(p.read_write.contains(&PathBuf::from(there)), "{there}"); }
+        let p = gpu_policy_with(["nvidia0", "kvm", "snd"].map(String::from));
+        for there in ["/dev/dri", "/dev/nvidia0"] { assert!(p.read_write.contains(&PathBuf::from(there)), "{there}"); }
         for kept in ["/dev", "/dev/kvm", "/dev/snd", "/run", "/run/user/1000", "/home"] {
             assert!(!p.read_write.iter().chain(&p.read).any(|g| g == Path::new(kept)), "{kept}");
         }

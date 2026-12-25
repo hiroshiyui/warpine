@@ -3,7 +3,7 @@
 // VULKAN: WE programs' Vulkan (ADR-0217), at Warpine's own ordinals
 // (`VULKAN_BASE`), linked by name or found by `vkGetInstanceProcAddr`.
 //
-// The calls run on the host's driver in the session's graphics process
+// The calls run on the host's driver in the program's graphics process
 // (`src/gpu`); this module takes a call's arguments from the program by the
 // generated tables, sends them and puts what comes back where the program
 // wants it. A call without an answer waits for the next one that has one,
@@ -29,7 +29,7 @@ use super::mutex_ext::MutexExt;
 use super::Loader;
 use crate::desktop::transport::Conn;
 use crate::gpu::client::{self, GpuLink};
-use crate::gpu::layout::{self, Call, Memory, Param, Ret};
+use crate::gpu::layout::{self, Call, Kind, Memory, Param, Ret};
 use crate::gpu::vulkan;
 
 pub use crate::gpu::vulkan::call;
@@ -46,6 +46,7 @@ const VK_INCOMPLETE: i32 = 5;
 const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
 const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
 const VK_ERROR_DEVICE_LOST: i32 = -4;
+const VK_ERROR_LAYER_NOT_PRESENT: i32 = -6;
 /// The `timeout` argument of `vkWaitForFences` and `vkAcquireNextImageKHR`.
 const FENCES_TIMEOUT: usize = 4;
 const ACQUIRE_TIMEOUT: usize = 2;
@@ -53,6 +54,11 @@ const ACQUIRE_TIMEOUT: usize = 2;
 /// the program's other threads cannot send it what would signal it.
 const FIRST_WAIT: Duration = Duration::from_micros(500);
 const LONGEST_WAIT: Duration = Duration::from_millis(4);
+/// Held while a graphics process starts, so that a program has one.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// How often a call that needs no object is made before it fails: once more
+/// when the graphics process turns out to be gone.
+const TRIES: usize = 2;
 /// The functions `vkGetInstanceProcAddr` gives without an instance.
 const GLOBAL: &[&str] = &["vkCreateInstance", "vkEnumerateInstanceVersion", "vkEnumerateInstanceExtensionProperties",
                           "vkEnumerateInstanceLayerProperties", "vkGetInstanceProcAddr"];
@@ -98,12 +104,9 @@ impl Loader {
             // process.
             "vkEnumerateInstanceLayerProperties" => list(&[], [args[0], args[1]], &memory),
             "vkEnumerateDeviceLayerProperties" => list(&[], [args[1], args[2]], &memory),
-            "vkCreateInstance" => match self.vulkan_open() {
-                Some(link) => self.vulkan_run(&link, call, &args, &memory),
-                None => result(VK_ERROR_INITIALIZATION_FAILED),
-            },
+            "vkCreateInstance" => self.vulkan_first(call, &args, &memory).unwrap_or(result(VK_ERROR_INITIALIZATION_FAILED)),
             "vkEnumerateInstanceVersion" => {
-                let asked = self.vulkan_open().map(|link| self.vulkan_run(&link, call, &args, &memory));
+                let asked = self.vulkan_first(call, &args, &memory);
                 if asked.is_some_and(|r| r as i64 >= 0) { return result(VK_SUCCESS); }
                 let version = ash::vk::API_VERSION_1_0;
                 result(if memory.write(args[0], &version.to_le_bytes()) { VK_SUCCESS } else { VK_ERROR_OUT_OF_HOST_MEMORY })
@@ -112,20 +115,25 @@ impl Loader {
                 if let Some(rax) = self.vulkan_window_call(call, &args, &memory) { return rax; }
                 match call.name {
                     "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory),
-                    "vkAcquireNextImageKHR" => match self.vulkan_wait(call, args, ACQUIRE_TIMEOUT, &memory) {
-                        r if r == result(VK_TIMEOUT) && args[ACQUIRE_TIMEOUT] == 0 => result(VK_NOT_READY),
-                        r => r,
-                    },
+                    "vkAcquireNextImageKHR" => {
+                        let window = self.vulkan_window_state(args[1]);
+                        if window.is_err() { return window.unwrap_or_else(result); }
+                        match self.vulkan_wait(call, args, ACQUIRE_TIMEOUT, &memory) {
+                            r if r == result(VK_TIMEOUT) && args[ACQUIRE_TIMEOUT] == 0 => result(VK_NOT_READY),
+                            r if r == result(VK_SUCCESS) => window.unwrap_or(r),
+                            r => r,
+                        }
+                    }
                     _ => self.vulkan_pass(call, &args, &memory),
                 }
             }
         }
     }
 
-    /// Give a package's process its Vulkan before its sandbox closes, which
-    /// keeps it from the graphics process: from its anchor whenever it asks,
-    /// or, without one (no namespaces), by a link opened now, the only one
-    /// it gets.
+    /// Give a package's process its Vulkan before its sandbox closes, in
+    /// which it can start no graphics process: by its anchor whenever it
+    /// asks, or, without one (no namespaces), by one started now, the only
+    /// one it gets.
     pub(crate) fn vulkan_before_the_sandbox(&self) {
         if super::inherit::gpu_kept() { return; }
         let asks = std::env::var(client::ASK_FD_ENV).ok().and_then(|text| super::inherit::inherited_socket(&text));
@@ -135,28 +143,38 @@ impl Loader {
         }
     }
 
-    /// The link to the graphics process, opened if there is none or it was
-    /// lost.
-    fn vulkan_open(&self) -> Option<Arc<GpuLink>> {
-        if super::inherit::gpu_kept() { return None; }
-        self.vulkan_open_link(!super::inherit::guest_read_only())
+    /// Make a call that names no object, starting the graphics process if
+    /// need be; `None` without one.
+    fn vulkan_first(&self, call: &Call, args: &[u64], memory: &dyn Memory) -> Option<u64> {
+        for _ in 0..TRIES {
+            if super::inherit::gpu_kept() { return None; }
+            let link = self.vulkan_open_link(!super::inherit::guest_read_only())?;
+            let r = self.vulkan_run(&link, call, args, memory);
+            if !link.lost() { return Some(r); }
+        }
+        None
     }
 
-    /// `reaches`: whether this process may look for the graphics process
-    /// itself, as none inside a package's sandbox can.
-    fn vulkan_open_link(&self, reaches: bool) -> Option<Arc<GpuLink>> {
-        let dir = self.shared.npipes.lock_or_recover().services_dir();
-        let mut state = self.shared.vulkan.lock_or_recover();
-        if let Some(link) = state.link.clone().filter(|l| !l.lost()) { return Some(link); }
-        let first = state.link.as_ref().map_or(1, |l| l.next());
-        let opened = match (state.asks.clone(), dir) {
-            (Some(asks), _) => client::open_by_anchor(&asks, first),
-            (None, Some(dir)) if reaches => client::open(&dir, first),
-            _ => Err(std::io::Error::other("out of this process's reach")),
+    /// The link to the graphics process, opened if there is none or it was
+    /// lost. `starts`: whether this process may start one itself, as none
+    /// inside a package's sandbox can.
+    fn vulkan_open_link(&self, starts: bool) -> Option<Arc<GpuLink>> {
+        let _opening = OPENING.lock_or_recover();
+        let (link, asks) = {
+            let state = self.shared.vulkan.lock_or_recover();
+            (state.link.clone(), state.asks.clone())
+        };
+        if let Some(link) = link.clone().filter(|l| !l.lost()) { return Some(link); }
+        let first = link.map_or(1, |l| l.next());
+        let opened = match asks {
+            Some(asks) => client::open_by_anchor(&asks, first),
+            None if starts => client::open(first),
+            None => Err(std::io::Error::other("out of this process's reach")),
         };
         match opened {
             Ok(link) => {
                 let link = Arc::new(link);
+                let mut state = self.shared.vulkan.lock_or_recover();
                 // What the one before knew is gone.
                 *state = VulkanState { link: Some(link.clone()), asks: state.asks.take(), ..VulkanState::default() };
                 Some(link)
@@ -207,7 +225,13 @@ impl Loader {
             return failed;
         };
         if call.is_silent() {
-            link.queue(call.ordinal, &data);
+            // What gives much back does so now: a program may make no
+            // other call.
+            if call.params.iter().any(|p| matches!(p, Param::Ends(Kind::INSTANCE | Kind::DEVICE | Kind::SWAPCHAIN_KHR))) {
+                link.call(call.ordinal, &data);
+            } else {
+                link.queue(call.ordinal, &data);
+            }
             return 0;
         }
         let Some((answer, fd)) = link.call_for_memory(call.ordinal, &data) else { return lost(call) };
@@ -251,7 +275,10 @@ fn proc_address(asked: &str, object: u64, memory: &dyn Memory, name: u64) -> u64
     let Some(name) = memory.text(name).and_then(|n| String::from_utf8(n).ok()) else { return 0 };
     // Without an instance only what needs none.
     if asked == "vkGetInstanceProcAddr" && object == 0 && !GLOBAL.contains(&name.as_str()) { return 0; }
-    vulkan::ordinal(&name).map_or(0, |o| MAGIC_API_BASE + u64::from(VULKAN_BASE + o))
+    // By a device only what is its own.
+    let is_devices = |o: u32| call(o).and_then(|c| c.params.first())
+        .is_some_and(|p| matches!(p, Param::Handle(Kind::DEVICE | Kind::QUEUE | Kind::COMMAND_BUFFER) | Param::Ends(Kind::DEVICE)));
+    vulkan::ordinal(&name).filter(|&o| asked == "vkGetInstanceProcAddr" || is_devices(o)).map_or(0, |o| MAGIC_API_BASE + u64::from(VULKAN_BASE + o))
 }
 
 /// Give a list by Vulkan's two-call idiom: `count` (a `uint32_t *`) says how
@@ -266,9 +293,10 @@ pub(super) fn list(items: &[Vec<u8>], [count, array]: [u64; 2], memory: &dyn Mem
     result(if come < there { VK_INCOMPLETE } else { VK_SUCCESS })
 }
 
-/// `VkExtensionProperties` of `known`; a layer's (`layer` not null) are none.
+/// `VkExtensionProperties` of `known`; there is no layer to ask of (`layer` not null).
 fn list_extensions(known: &[(&std::ffi::CStr, u32)], layer: u64, to: [u64; 2], memory: &dyn Memory) -> u64 {
-    let items: Vec<Vec<u8>> = known.iter().filter(|_| layer == 0).map(|(name, version)| {
+    if layer != 0 { return result(VK_ERROR_LAYER_NOT_PRESENT); }
+    let items: Vec<Vec<u8>> = known.iter().map(|(name, version)| {
         let mut one = name.to_bytes().to_vec();
         one.resize(ash::vk::MAX_EXTENSION_NAME_SIZE, 0);
         one.extend_from_slice(&version.to_le_bytes());
@@ -309,6 +337,10 @@ mod tests {
         assert_eq!(find("vkGetInstanceProcAddr", 0, b"vkCreateDevice\0"), 0, "needs an instance");
         assert_eq!(find("vkGetInstanceProcAddr", 5, b"vkCreateDevice\0"), at("vkCreateDevice"));
         assert_eq!(find("vkGetDeviceProcAddr", 5, b"vkNoSuchThing\0"), 0);
+        assert_eq!(find("vkGetDeviceProcAddr", 5, b"vkQueueSubmit\0"), at("vkQueueSubmit"));
+        for of_the_instance in [&b"vkCreateInstance\0"[..], b"vkCreateDevice\0", b"vkEnumeratePhysicalDevices\0"] {
+            assert_eq!(find("vkGetDeviceProcAddr", 5, of_the_instance), 0);
+        }
     }
 
     /// Without a link, as after the graphics process ended, a call that

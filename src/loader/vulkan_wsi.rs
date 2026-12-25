@@ -95,6 +95,16 @@ impl Loader {
         self.vulkan_window_size(hwnd)
     }
 
+    /// What taking an image of a swapchain says of its window: `VkResult`s.
+    pub(super) fn vulkan_window_state(&self, swapchain: u64) -> Result<u64, i32> {
+        let Some(s) = self.shared.vulkan.lock_or_recover().swapchains.get(&swapchain).cloned() else { return Ok(result(0)) };
+        match self.vulkan_window_size(s.hwnd) {
+            None => Err(vk::Result::ERROR_SURFACE_LOST_KHR.as_raw()),
+            Some(size) if size == (s.picture.width(), s.picture.height()) => Ok(result(0)),
+            Some(_) => Ok(code(vk::Result::SUBOPTIMAL_KHR)),
+        }
+    }
+
     fn vulkan_window_size(&self, hwnd: u32) -> Option<(u32, u32)> {
         let wm = self.shared.window_mgr.lock_or_recover();
         wm.get_window(hwnd).map(|w| (w.cx.max(0) as u32, w.cy.max(0) as u32))
@@ -148,6 +158,12 @@ impl Loader {
             waits = (0, 0);
             let swapchain = self.shared.vulkan.lock_or_recover().swapchains.get(&handle).cloned();
             let r = self.vulkan_pass(&vulkan::PRESENT, &args, memory) as i64 as i32;
+            // The first waits for the semaphores: without it none of the
+            // others knows its picture to be drawn.
+            if i == 0 && r < 0 {
+                results = vec![vk::Result::from_raw(r); n as usize];
+                break;
+            }
             results.push(match swapchain {
                 Some(s) if r >= 0 => self.vulkan_show(&s),
                 _ if r < 0 => vk::Result::from_raw(r),

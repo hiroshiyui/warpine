@@ -444,29 +444,18 @@ fn main() {
         std::process::exit(bus::server::run(std::path::Path::new(dir), address, launcher));
     }
 
-    // The session's graphics process (ADR-0217), started by the first
-    // program that makes a Vulkan instance: `warpine --gpu-server <services
-    // dir> <address>`. It reaches the GPU and the session's services directory.
+    // A program's graphics process (ADR-0217), started when it makes a
+    // Vulkan instance: `warpine --gpu-server`, its link the standard input.
+    // It reaches the GPU and nothing of the user's.
     if args[1] == gpu::SERVER_SWITCH {
-        let (Some(dir), Some(address)) = (args.get(2).map(std::path::Path::new), args.get(3)) else {
-            eprintln!("{} needs the services directory and an address", gpu::SERVER_SWITCH);
-            std::process::exit(1);
-        };
-        sandbox::confine_gpu(dir);
-        std::process::exit(gpu::server::run(dir, address));
+        sandbox::confine_gpu();
+        gpu::server::run();
     }
 
     // `warpine --gpu-check`: the devices programs find through it.
     if args[1] == gpu::CHECK_SWITCH {
-        let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
-        let Some(services) = session.services_dir() else {
-            eprintln!("no session directory");
-            std::process::exit(1);
-        };
         sandbox::confine_process(&[], None, syscall_filter::Role::Guest);
-        let code = gpu::check(&services);
-        drop(session);
-        std::process::exit(code);
+        std::process::exit(gpu::check());
     }
 
     // The session's launcher (ADR-0167 step 2), started with the broker:
@@ -619,10 +608,10 @@ fn main() {
             return;
         }
         // `input-service`: as that service, which is granted nothing;
-        // `gpu <services dir>`: as the graphics process.
-        let policy = match (args.get(3).map(String::as_str), args.get(4)) {
-            (Some("input-service"), _) => sandbox::links_only(),
-            (Some("gpu"), Some(dir)) => sandbox::gpu_policy(std::path::Path::new(dir)),
+        // `gpu`: as a graphics process.
+        let policy = match args.get(3).map(String::as_str) {
+            Some("input-service") => sandbox::links_only(),
+            Some("gpu") => sandbox::gpu_policy(),
             _ => sandbox::policy(&[], None, &env),
         };
         let outcome = sandbox::confine(&policy);
@@ -1973,11 +1962,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             Some((theirs.into_fd(), anchor))
         });
         let (starts, starter) = starts.unzip();
-        // Its links to the graphics process (ADR-0217), which this process
-        // starts outside the namespaces when the package first wants one.
-        let gpu = services.clone().filter(|_| !loader::inherit::gpu_kept()).and_then(|dir| {
+        // Its graphics process (ADR-0217), which this process starts outside
+        // the namespaces when the package wants one.
+        let gpu = (!loader::inherit::gpu_kept()).then_some(()).and_then(|()| {
             let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no Vulkan for the package: {e}")).ok()?;
-            std::thread::Builder::new().name("gpu-links".into()).spawn(move || gpu::client::serve_links(&ours, &dir)).ok()?;
+            std::thread::Builder::new().name("gpu-links".into()).spawn(move || gpu::client::serve_links(&ours)).ok()?;
             Some(theirs.into_fd())
         });
         let started = |pid: Option<u32>| {

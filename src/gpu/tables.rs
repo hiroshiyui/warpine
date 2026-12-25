@@ -556,14 +556,7 @@ static SEMAPHORE_CREATE_INFO: Struct = Struct {
     members: &[],
     chain: &[
         &EXPORT_SEMAPHORE_CREATE_INFO,
-        &SEMAPHORE_TYPE_CREATE_INFO,
     ],
-};
-
-static SEMAPHORE_TYPE_CREATE_INFO: Struct = Struct {
-    name: "VkSemaphoreTypeCreateInfo", size: size_of::<vk::SemaphoreTypeCreateInfo>(), s_type: Some(vk::StructureType::SEMAPHORE_TYPE_CREATE_INFO),
-    members: &[],
-    chain: &[],
 };
 
 static SUBMIT_INFO: Struct = Struct {
@@ -577,7 +570,6 @@ static SUBMIT_INFO: Struct = Struct {
     chain: &[
         &DEVICE_GROUP_SUBMIT_INFO,
         &PROTECTED_SUBMIT_INFO,
-        &TIMELINE_SEMAPHORE_SUBMIT_INFO,
     ],
 };
 
@@ -585,19 +577,10 @@ static SWAPCHAIN_CREATE_INFO_KHR: Struct = Struct {
     name: "VkSwapchainCreateInfoKHR", size: size_of::<vk::SwapchainCreateInfoKHR>(), s_type: Some(vk::StructureType::SWAPCHAIN_CREATE_INFO_KHR),
     members: &[
         (offset_of!(vk::SwapchainCreateInfoKHR, surface), Member::Handle(Kind::SURFACE_KHR)),
-        (offset_of!(vk::SwapchainCreateInfoKHR, p_queue_family_indices), Member::Pointer(Elem::Bytes(4), Count::U32(offset_of!(vk::SwapchainCreateInfoKHR, queue_family_index_count)))),
+        (offset_of!(vk::SwapchainCreateInfoKHR, p_queue_family_indices), Member::Pointer(Elem::Bytes(4), Count::Shared(offset_of!(vk::SwapchainCreateInfoKHR, queue_family_index_count), offset_of!(vk::SwapchainCreateInfoKHR, image_sharing_mode)))),
         (offset_of!(vk::SwapchainCreateInfoKHR, old_swapchain), Member::Handle(Kind::SWAPCHAIN_KHR)),
     ],
     chain: &[
         &IMAGE_FORMAT_LIST_CREATE_INFO,
     ],
-};
-
-static TIMELINE_SEMAPHORE_SUBMIT_INFO: Struct = Struct {
-    name: "VkTimelineSemaphoreSubmitInfo", size: size_of::<vk::TimelineSemaphoreSubmitInfo>(), s_type: Some(vk::StructureType::TIMELINE_SEMAPHORE_SUBMIT_INFO),
-    members: &[
-        (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_wait_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, wait_semaphore_value_count)))),
-        (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_signal_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, signal_semaphore_value_count)))),
-    ],
-    chain: &[],
 };

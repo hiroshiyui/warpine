@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* we_vulkan_test - Vulkan from a WE program (ADR-0217): the calls go to the
- * session's graphics process, which runs them on the host's driver. Every
+ * program's graphics process, which runs them on the host's driver. Every
  * line says ok or FAIL; without a driver (or with WARPINE_GPU=off) the
  * first says so and the program ends well.
  *
  * `we_vulkan_test lost` waits for the graphics process to end (someone has
  * to end it): its device is lost, what it had is no use any more, and a new
- * instance works, with a new process. */
+ * instance works, with a new process.
+ * `we_vulkan_test crash` has the driver crash itself, by a null pointer. */
 
 #define INCL_DOS
 #include <os2.h>
@@ -30,7 +31,7 @@ static void check_lists(void)
     VkInstance none = VK_NULL_HANDLE;
 
     check("no layers", vkEnumerateInstanceLayerProperties(&n, NULL) == VK_SUCCESS && n == 0);
-    check("a layer's extensions are none", vkEnumerateInstanceExtensionProperties("VK_LAYER_x", &n, NULL) == VK_SUCCESS && n == 0);
+    check("there is no layer to ask", vkEnumerateInstanceExtensionProperties("VK_LAYER_x", &n, NULL) == VK_ERROR_LAYER_NOT_PRESENT);
     check("vkGetInstanceProcAddr gives what a program links",
           vkGetInstanceProcAddr(none, "vkCreateInstance") == (PFN_vkVoidFunction)vkCreateInstance);
     check("and without an instance nothing that needs one", vkGetInstanceProcAddr(none, "vkCreateDevice") == NULL);
@@ -194,6 +195,24 @@ static void check_lost(void)
     vkDestroyDevice(device, NULL);
 }
 
+/* A null pointer Vulkan does not allow: the driver's crash is not ours. */
+static void check_crash(void)
+{
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queues = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &priority };
+    VkDeviceCreateInfo info = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &queues, 0, NULL, 0, NULL, NULL };
+    VkInstance instance = make_instance();
+    VkPhysicalDevice physical;
+    VkDevice device = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    uint32_t n = 1;
+
+    if (instance == VK_NULL_HANDLE) return;
+    vkEnumeratePhysicalDevices(instance, &n, &physical);
+    check("a device to crash", vkCreateDevice(physical, &info, NULL, &device) == VK_SUCCESS);
+    check("a driver that crashes is a lost device", vkCreateFence(device, NULL, NULL, &fence) == VK_ERROR_DEVICE_LOST);
+}
+
 int main(int argc, char **argv)
 {
     VkInstance instance;
@@ -201,6 +220,7 @@ int main(int argc, char **argv)
     uint32_t family = 0;
 
     if (argc > 1 && strcmp(argv[1], "lost") == 0) check_lost();
+    if (argc > 1 && strcmp(argv[1], "crash") == 0) check_crash();
     check_lists();
     instance = make_instance();
     if (instance == VK_NULL_HANDLE) {

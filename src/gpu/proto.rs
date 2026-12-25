@@ -30,6 +30,9 @@ pub const BUFFER_ROWS: u32 = 32;
 /// The longest batch, in bytes.
 pub const MAX_BATCH: usize = BUFFER_COLUMNS as usize * BUFFER_ROWS as usize * 4;
 
+/// The longest arguments of one call: a batch has its number and length too.
+pub const MAX_CALL: usize = MAX_BATCH - 8;
+
 /// A handle as the server numbers it; 0 is `VK_NULL_HANDLE`.
 pub type Handle = u64;
 

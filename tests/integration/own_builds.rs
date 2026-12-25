@@ -767,13 +767,13 @@ fn run_and_lose_the_gpu(program: &str, args: &[&str], home: &Path) -> (String, i
         out.push_str(&line);
         out.push('\n');
         if !line.contains("waiting to lose it") { continue; }
-        // Its services directory is one of this session's alone.
+        // Its environment names this test's directory.
         let ours: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
-            .filter(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
-                let c = String::from_utf8_lossy(&c);
-                c.contains("--gpu-server") && c.contains(home.to_str().unwrap())
-            })).collect();
-        assert_eq!(ours.len(), 1, "one graphics process a session: {ours:?}\n{out}");
+            .filter(|pid| {
+                let holds = |file: &str, text: &str| std::fs::read(format!("/proc/{pid}/{file}")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(text));
+                holds("cmdline", "--gpu-server") && holds("environ", home.to_str().unwrap())
+            }).collect();
+        assert_eq!(ours.len(), 1, "one graphics process a program: {ours:?}\n{out}");
         assert!(Command::new("kill").args(["-KILL", &ours[0].to_string()]).status().unwrap().success());
     }
     (out, child.wait().unwrap().code().unwrap_or(-1))
@@ -800,6 +800,8 @@ fn we_vulkan_survives_its_process_and_needs_a_packages_grant() {
         assert!(out.contains("we_vulkan_test: all checks passed") && code == 0, "exit {code}:\n{out}");
     };
     lost(run_and_lose_the_gpu(&exe, &["lost"], &home("alone")));
+    let (out, code) = run_and_lose_the_gpu(&exe, &["crash"], &home("crash"));
+    assert!(!out.contains("FAIL") && out.contains("a driver that crashes is a lost device") && code == 0, "exit {code}:\n{out}");
 
     let package = |name: &str, devices: &str| {
         let pkg = dir.path().join(format!("{name}-pkg"));

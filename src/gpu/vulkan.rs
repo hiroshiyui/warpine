@@ -5,8 +5,9 @@
 //! Vulkan call trusts its handles and structures. The handles here come
 //! from this module's own table alone, which knows each one's kind and
 //! owner; the structures are what [`super::layout`] made from the message.
-//! What a program may still do wrong within Vulkan's own rules is between
-//! it and the driver, in this process, which holds nothing of a guest's.
+//! What a program may still do wrong within Vulkan's own rules (an object
+//! ended while it is in use, a null pointer that may not be one) is between
+//! it and the driver: this process is that program's alone (`server.rs`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
@@ -46,8 +47,9 @@ pub static PRESENT: Call = Call {
     params: &[Param::Handle(Kind::QUEUE), Param::Value, Param::In(Elem::Handle(Kind::SEMAPHORE), Many::Argument(1)),
               Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value],
 };
-/// The most swapchains one client has at a time.
-const MAX_SWAPCHAINS: usize = 64;
+/// The most bytes of pictures a program's swapchains have together: three
+/// of the largest and as much again.
+const MAX_SWAPCHAIN_BYTES: u64 = 4 << 30;
 
 /// The host's Vulkan loader library.
 const LOADER: &CStr = c"libvulkan.so.1";
@@ -110,8 +112,9 @@ pub struct Client {
     devices: HashMap<Handle, ash::Device>,
     /// The family of each queue given, by the driver's handle.
     families: HashMap<u64, u32>,
-    /// A queue of each device, which signals that an image was taken.
-    signalling: HashMap<Handle, vk::Queue>,
+    /// A queue of each device and its family, which clears images and
+    /// signals that one was taken.
+    signalling: HashMap<Handle, (vk::Queue, u32)>,
     swapchains: HashMap<Handle, Swapchain>,
     next: Handle,
     /// Memory that goes with the next answer: a swapchain's picture.
@@ -264,13 +267,18 @@ impl Client {
             "vkCreateSwapchainKHR" => {
                 let info: *const vk::SwapchainCreateInfoKHR = std::ptr::with_exposed_provenance(r.args[1] as usize);
                 if info.is_null() { return None; }
-                if self.swapchains.len() >= MAX_SWAPCHAINS { return Some(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)); }
+                // The one it takes the place of gives no image any more,
+                // whatever comes of this.
+                if let Some(old) = r.named.iter().find(|n| n.0 == Kind::SWAPCHAIN_KHR && n.1 != 0)
+                    && let Some(s) = self.swapchains.get_mut(&old.1) { s.retire(); }
                 let owner = r.named.first()?.1;
                 let physical = self.objects.get(&self.objects.get(&owner)?.parent)?.raw;
                 let (instance, device) = (self.functions(owner).instance?, self.devices.get(&owner)?);
+                let Some(&queue) = self.signalling.get(&owner) else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
+                let room = MAX_SWAPCHAIN_BYTES.saturating_sub(self.swapchains.values().map(Swapchain::bytes).sum());
                 // SAFETY: `rebuild` made the structure and all it names; the
                 // device was made from that physical device, of that instance.
-                let made = unsafe { Swapchain::new(instance, vk::PhysicalDevice::from_raw(physical), device, &*info) };
+                let made = unsafe { Swapchain::new(instance, vk::PhysicalDevice::from_raw(physical), device, queue, &*info, room) };
                 made.map(|s| {
                     let handle = self.add(Kind::SWAPCHAIN_KHR, 0, owner);
                     for i in s.images() { self.add(Kind::IMAGE, i.as_raw(), handle); }
@@ -297,7 +305,7 @@ impl Client {
             "vkAcquireNextImageKHR" => {
                 let (device, swapchain) = (r.named.first()?.1, r.named.get(1)?.1);
                 let (semaphore, fence) = (vk::Semaphore::from_raw(r.args[3]), vk::Fence::from_raw(r.args[4]));
-                let Some(&queue) = self.signalling.get(&device) else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
+                let Some(&(queue, _)) = self.signalling.get(&device) else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
                 let s = self.swapchains.get_mut(&swapchain)?;
                 // SAFETY: live objects of the device's; one client's calls
                 // all run on this thread.
@@ -418,13 +426,6 @@ impl Client {
     }
 }
 
-impl Drop for Client {
-    fn drop(&mut self) {
-        let instances: Vec<Handle> = self.instances.keys().copied().collect();
-        for i in instances { self.forget(i); }
-    }
-}
-
 /// The version of a `VkPhysicalDeviceProperties`, which is its first member.
 fn cap_version(properties: &mut [u8]) {
     let Some(version) = properties.first_chunk_mut::<4>() else { return };
@@ -474,18 +475,18 @@ unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, 
     unsafe { instance.create_device(physical, &info, None) }
 }
 
-/// The first queue `device` was made with that any queue call takes.
+/// The first queue `device` was made with that any queue call takes, and its family.
 ///
 /// # Safety
 ///
 /// `asked` is what the device was made of.
-unsafe fn first_queue(device: &ash::Device, asked: &vk::DeviceCreateInfo) -> Option<vk::Queue> {
+unsafe fn first_queue(device: &ash::Device, asked: &vk::DeviceCreateInfo) -> Option<(vk::Queue, u32)> {
     if asked.p_queue_create_infos.is_null() { return None; }
     // SAFETY: the caller's word.
     let queues = unsafe { std::slice::from_raw_parts(asked.p_queue_create_infos, asked.queue_create_info_count as usize) };
     let of = queues.iter().find(|q| q.flags.is_empty() && q.queue_count > 0)?;
     // SAFETY: the device was made with a queue of that family.
-    Some(unsafe { device.get_device_queue(of.queue_family_index, 0) })
+    Some((unsafe { device.get_device_queue(of.queue_family_index, 0) }, of.queue_family_index))
 }
 
 /// A device in words, for `--gpu-check`, from its `VkPhysicalDeviceProperties`.

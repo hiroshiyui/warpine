@@ -2,12 +2,12 @@
 
 //! Vulkan through a process of its own (ADR-0217): no process that runs a
 //! guest loads a graphics driver. A guest's process sends its calls
-//! ([`layout`], [`proto`], [`client`]) to the session's graphics process
+//! ([`layout`], [`proto`], [`client`]) to its graphics process
 //! ([`server`]), which alone opens the GPU and runs them on the host's
 //! driver ([`vulkan`]). What each call passes is generated from Khronos'
-//! registry ([`tables`], [`dispatch`]). A driver that crashes or hangs takes that process with it
-//! and no guest: its calls answer `VK_ERROR_DEVICE_LOST`, and the next
-//! instance starts a new one.
+//! registry ([`tables`], [`dispatch`]). A driver that crashes or hangs takes
+//! that process with it and no program: its calls answer
+//! `VK_ERROR_DEVICE_LOST`, and its next instance starts a new one.
 
 pub mod client;
 pub mod dispatch;
@@ -20,7 +20,7 @@ pub mod swapchain;
 pub mod tables;
 pub mod vulkan;
 
-/// `warpine --gpu-server <services dir> <address>`: the session's graphics process.
+/// `warpine --gpu-server`: a program's graphics process.
 pub const SERVER_SWITCH: &str = "--gpu-server";
 /// `warpine --gpu-check`: what a program finds here, one device a line,
 /// confined as a program without drives is.
@@ -35,14 +35,14 @@ pub fn enabled_by(value: Option<&std::ffi::OsStr>) -> bool {
     !crate::sandbox::disabled_by(value)
 }
 
-/// `--gpu-check`: the devices the graphics process of the session whose
-/// services directory is `dir` finds, or why there are none; the exit code.
-pub fn check(dir: &std::path::Path) -> i32 {
+/// `--gpu-check`: the devices a graphics process finds, or why there are
+/// none; the exit code.
+pub fn check() -> i32 {
     if !enabled_by(std::env::var_os(GPU_ENV).as_deref()) {
         eprintln!("warpine: no Vulkan: {GPU_ENV}=off");
         return 1;
     }
-    match client::open(dir, 1).and_then(|link| devices(&link)) {
+    match client::open(1).and_then(|link| devices(&link)) {
         Ok(devices) => {
             for d in &devices { println!("{d}"); }
             i32::from(devices.is_empty())

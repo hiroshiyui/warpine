@@ -3746,19 +3746,17 @@ fn the_input_service_reaches_no_file() {
     }
 }
 
-/// The graphics process (ADR-0217) reaches the system's files and its
-/// services directory, and nothing of the user's.
+/// A graphics process (ADR-0217) reaches the system's files, and nothing of
+/// the user's nor the session's.
 #[test]
 fn the_graphics_process_reaches_no_file_of_the_users() {
-    let services = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let check = |path: &std::path::Path| {
-        let out = Command::new(warpine()).arg("--sandbox-check").arg(path).arg("gpu").arg(services.path()).env("RUST_LOG", "error")
+        let out = Command::new(warpine()).arg("--sandbox-check").arg(path).arg("gpu").env("RUST_LOG", "error")
             .env_remove("WARPINE_SANDBOX").output().expect("run warpine");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    if check(services.path()) != "Ok(Confined { fully: true }): readable" { return; }
-    assert_eq!(check(std::path::Path::new("/usr")), "Ok(Confined { fully: true }): readable");
+    if check(std::path::Path::new("/usr")) != "Ok(Confined { fully: true }): readable" { return; }
     for path in [elsewhere.path(), std::path::Path::new("/dev/kvm"), std::path::Path::new("/tmp"), std::path::Path::new("/run")] {
         assert_eq!(check(path), "Ok(Confined { fully: true }): denied", "{}", path.display());
     }

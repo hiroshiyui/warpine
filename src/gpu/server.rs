@@ -1,106 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The session's graphics process (ADR-0217): `warpine --gpu-server
-//! <services dir> <address>`, started by the first program that makes a Vulkan
-//! instance and ending [`IDLE_GRACE`] after the last one left.
+//! A program's graphics process (ADR-0217): `warpine --gpu-server`, started
+//! when the program makes a Vulkan instance, its standard input the link
+//! to it.
 //!
-//! A thread for each client reads its batches, copies them out of the
-//! buffer they share and runs them on the host's driver
-//! ([`super::vulkan`]), so one client's calls run in order and another's do
-//! not wait for them. A client is not trusted: what is no message, or names
-//! no object of its own, ends its link, and what it made goes with it.
+//! It is that program's alone. A driver is no judge of what it is asked: a
+//! call that breaks Vulkan's rules may end this process, corrupt its memory
+//! or never return, and then does so to nobody else. When the program is
+//! gone so is this process, whatever its driver is doing; the kernel takes
+//! back what it held.
+//!
+//! It reads the program's batches, copies them out of the buffer they share
+//! and runs them on the host's driver ([`super::vulkan`]). The program is
+//! not trusted: what is no message, or names no object of its own, ends
+//! the link.
 
-use std::os::fd::AsFd;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
 
-use super::client::{ADDRESS, LOCK_NAME};
 use super::proto::{self, Answer, Hello, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
 use super::vulkan::Client;
 use crate::desktop::pixmap::SharedPixmap;
-use crate::desktop::transport::{own_uid, Conn, Listener};
+use crate::desktop::transport::Conn;
 
-/// How long the process waits after its last client before it ends.
-pub const IDLE_GRACE: Duration = Duration::from_secs(10);
-/// The most clients at once.
-pub const MAX_CLIENTS: usize = 256;
-/// How long a client may take to say hello.
+/// How long a program may take to say hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-/// The pause after a failed accept.
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// Wait without end, for `poll`.
+const FOR_EVER: i32 = -1;
 
-/// Counts one client for as long as it lives.
-struct Counted(Arc<AtomicUsize>);
-
-impl Drop for Counted {
-    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
-}
-
-/// Serve the session until it is idle; the process's exit code.
-pub fn run(dir: &Path, address: &str) -> i32 {
-    let listener = match Listener::bind_abstract(address) {
-        Ok(l) => Arc::new(l),
-        Err(e) => {
-            log::warn!("[gpu] cannot listen: {e}");
-            return 1;
-        }
-    };
-    let clients = Arc::new(AtomicUsize::new(0));
-    // Clients that ever came: a client that came and went is no idle time.
-    let came = Arc::new(AtomicUsize::new(0));
-    let accepting = (listener.clone(), clients.clone(), came.clone());
-    if std::thread::Builder::new().name("gpu-accept".into()).spawn(move || accept(&accepting.0, &accepting.1, &accepting.2)).is_err() { return 1; }
-    let state = || (clients.load(Ordering::Acquire), came.load(Ordering::Acquire));
-    let mut before = state();
-    loop {
-        std::thread::sleep(IDLE_GRACE);
-        let now = state();
-        if now.0 == 0 && now == before && end(dir, || state() == now) { break; }
-        before = now;
+/// Serve the program at the other end of standard input until it is gone.
+pub fn run() -> ! {
+    if let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() {
+        let conn = Conn::from_fd(fd);
+        std::thread::scope(|s| {
+            // A call may be under way when the program goes.
+            let watched = std::thread::Builder::new().name("gpu-watch".into()).spawn_scoped(s, || {
+                while crate::loader::npipe::poll_revents(conn.as_fd().as_raw_fd(), libc::POLLRDHUP, FOR_EVER) == 0 {}
+                end()
+            });
+            if watched.is_ok() { serve(&conn); }
+            end()
+        })
     }
-    listener.shutdown();
-    0
+    end()
 }
 
-/// End, if still idle: under the lock a program holds while it starts this
-/// process, so that the next one starts another. One connecting without it
-/// meanwhile is not answered, and takes the lock then.
-fn end(dir: &Path, idle: impl Fn() -> bool) -> bool {
-    // A session directory that is gone brings no program again.
-    if !dir.is_dir() { return true; }
-    let Ok(_lock) = crate::bus::client::BusLock::take_named(dir, LOCK_NAME) else { return true };
-    if !idle() { return false; }
-    let _ = std::fs::remove_file(dir.join(ADDRESS.file));
-    let _ = std::fs::remove_file(dir.join(LOCK_NAME));
-    true
+/// End at once: no driver's clean-up runs, which could wait for the GPU or
+/// meet a call under way.
+fn end() -> ! {
+    // SAFETY: _exit has no preconditions.
+    unsafe { libc::_exit(0) }
 }
 
-fn accept(listener: &Listener, clients: &Arc<AtomicUsize>, came: &AtomicUsize) {
-    let uid = own_uid();
-    loop {
-        let conn = match listener.accept() {
-            Ok(c) => c,
-            Err(e) if [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM, libc::ECONNABORTED].contains(&e.raw_os_error().unwrap_or(0)) => {
-                std::thread::sleep(ACCEPT_BACKOFF);
-                continue;
-            }
-            Err(_) => return,
-        };
-        if conn.peer_uid().ok() != Some(uid) || clients.load(Ordering::Acquire) >= MAX_CLIENTS { continue; }
-        came.fetch_add(1, Ordering::AcqRel);
-        clients.fetch_add(1, Ordering::AcqRel);
-        let counted = Counted(clients.clone());
-        let _ = std::thread::Builder::new().name("gpu-client".into()).spawn(move || {
-            let _counted = counted;
-            serve(&conn);
-            conn.shutdown();
-        });
-    }
-}
-
-/// One client, from its hello to its end.
+/// The program, from its hello to its end.
 fn serve(conn: &Conn) -> Option<()> {
     conn.set_recv_timeout(Some(HELLO_TIMEOUT)).ok()?;
     let (packet, fd) = conn.recv().ok()??;

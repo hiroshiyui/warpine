@@ -715,14 +715,17 @@ pub fn narrow(p: &mut crate::wap::manifest::Permissions, no_sound: bool, no_gpu:
     };
 }
 
+/// The variables [`restrictions`] gives: what the package starter takes a
+/// package's restrictions by.
+pub const RESTRICTIONS: [&str; 5] = [GUEST_READ_ONLY_ENV, NO_SOUND_ENV, CLIENT_NETWORK_ENV, NO_NETWORK_ENV, crate::gpu::GPU_ENV];
+
 /// What a package's process, and every one it started, passes to each it
 /// starts: the folders kept from its guest, and what it may not use.
 pub fn restrictions() -> Vec<(&'static str, String)> {
     // Its own, and those it was started with.
     let set = |b: bool| b.then(|| "1".to_string());
-    [(GUEST_READ_ONLY_ENV, GUEST_READ_ONLY.lock_or_recover().clone()), (NO_SOUND_ENV, set(sound_kept())),
-     (CLIENT_NETWORK_ENV, set(client_network_only())), (NO_NETWORK_ENV, set(no_network())),
-     (crate::gpu::GPU_ENV, gpu_kept().then(|| "off".to_string()))].into_iter()
+    RESTRICTIONS.into_iter().zip([GUEST_READ_ONLY.lock_or_recover().clone(), set(sound_kept()), set(client_network_only()),
+                                  set(no_network()), gpu_kept().then(|| "off".to_string())])
         .filter_map(|(name, value)| Some((name, value?))).collect()
 }
 

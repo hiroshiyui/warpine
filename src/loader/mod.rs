@@ -566,8 +566,8 @@ pub struct SharedState {
     pub far16_tile_declined: std::sync::atomic::AtomicBool,
     /// The process's link to the session's message bus (ADR-0166).
     pub bus: Mutex<bus_api::BusState>,
-    /// The process's link to the session's graphics process (ADR-0217): a
-    /// leaf lock, held while that process starts.
+    /// The link to the process's graphics process (ADR-0217): a leaf lock,
+    /// never held while that starts or runs a call.
     pub vulkan: Mutex<vulkan::VulkanState>,
     pub process_mgr: Mutex<ProcessManager>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):

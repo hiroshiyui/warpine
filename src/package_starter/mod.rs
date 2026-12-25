@@ -613,11 +613,10 @@ fn launch_input(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -
 /// The restrictions a package's process passes to every process it starts
 /// (ADR-0165 step 6): kept from the requester's own start, never the
 /// request's word.
-const RESTRICTION_ENV: [&str; 4] = [crate::loader::inherit::GUEST_READ_ONLY_ENV, crate::loader::inherit::NO_SOUND_ENV,
-                                    crate::loader::inherit::CLIENT_NETWORK_ENV, crate::loader::inherit::NO_NETWORK_ENV];
+const RESTRICTION_ENV: [&str; 5] = crate::loader::inherit::RESTRICTIONS;
 /// What a package's anchor says of the packages it starts: those, and
 /// whether the session's programs have the desktop to themselves.
-const ANCHOR_ENV: [&str; 5] = [RESTRICTION_ENV[0], RESTRICTION_ENV[1], RESTRICTION_ENV[2], RESTRICTION_ENV[3], crate::desktop::client::DESKTOP_ENV];
+const ANCHOR_ENV: [&str; 6] = [RESTRICTION_ENV[0], RESTRICTION_ENV[1], RESTRICTION_ENV[2], RESTRICTION_ENV[3], RESTRICTION_ENV[4], crate::desktop::client::DESKTOP_ENV];
 /// The most ancestors looked at for a package's process.
 const MAX_ANCESTRY: usize = 64;
 /// The most bytes of a process's environment read.
@@ -1246,6 +1245,7 @@ mod tests {
     /// comes from the anchor, never from the request.
     #[test]
     fn a_packages_request_is_held_to_what_its_anchor_says() {
+        use crate::gpu::GPU_ENV;
         use crate::loader::inherit::{GUEST_READ_ONLY_ENV, NO_SOUND_ENV};
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1254,7 +1254,8 @@ mod tests {
         assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
         let listener = Listener::bind_named(dir.path(), SOCKET_NAME).unwrap();
         let (anchor, first) = Conn::pair().unwrap();
-        let passes = vec![(GUEST_READ_ONLY_ENV.to_string(), "C:\\OS2".to_string()), (NO_SOUND_ENV.to_string(), "1".to_string())];
+        let passes = vec![(GUEST_READ_ONLY_ENV.to_string(), "C:\\OS2".to_string()), (NO_SOUND_ENV.to_string(), "1".to_string()),
+                          (GPU_ENV.to_string(), "off".to_string())];
         let served = std::thread::spawn({ let dir = dir.path().to_path_buf(); move || Anchor::new(dir, passes) }).join().unwrap();
         served.serve(anchor);
         // One that filled its own link and never reads keeps nothing.
@@ -1298,7 +1299,7 @@ mod tests {
                                          ..Default::default() };
         hold_to(&mut req, kept);
         assert_eq!(req.vars, vec![("WARPINE_PID".into(), b"9".to_vec()), (GUEST_READ_ONLY_ENV.into(), b"C:\\OS2".to_vec()),
-                                  (NO_SOUND_ENV.into(), b"1".to_vec())]);
+                                  (NO_SOUND_ENV.into(), b"1".to_vec()), (GPU_ENV.into(), b"off".to_vec())]);
         // Without the folders kept from its guest the started package
         // would count as the user's own start.
         let bare = request::packet(request::FOR_PACKAGE, b"WARPINE_NO_SOUND=1\0");

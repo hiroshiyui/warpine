@@ -41,6 +41,10 @@ const BY_HAND: &[&str] = &[
     "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR",
     "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
 ];
+/// Extensions of structures that programs are not given yet. A timeline
+/// semaphore may be waited for before the call that signals it is made: the
+/// calls that wait for a queue would have to be asked in parts first.
+const LEFT_OUT: &[&str] = &["VkSemaphoreTypeCreateInfo", "VkTimelineSemaphoreSubmitInfo"];
 /// Calls of Warpine's own extension, which the registry does not have
 /// (`vulkan.rs` has their tables).
 const OWN: &[&str] = &["vkCreatePMSurfaceWRP"];
@@ -207,9 +211,12 @@ impl Generator<'_> {
         let what = if f.ty.starts_with("PFN_") {
             return refuse("a procedure of the program's");
         } else if f.stars > 0 {
+            let sharing = fields.iter().find(|m| m.ty == "VkSharingMode").filter(|_| f.name == "pQueueFamilyIndices");
             let count = match f.len.first().map(String::as_str) {
                 None | Some("null-terminated") => "Count::One".to_string(),
                 Some(l) => match fields.iter().find(|c| c.name == l) {
+                    Some(c) if c.ty == "uint32_t" && c.stars == 0 && let Some(mode) = sharing =>
+                        format!("Count::Shared(offset_of!(vk::{0}, {1}), offset_of!(vk::{0}, {2}))", rust(of), snake(l), snake(&mode.name)),
                     Some(c) if c.ty == "uint32_t" && c.stars == 0 => format!("Count::U32(offset_of!(vk::{}, {}))", rust(of), snake(l)),
                     _ => return refuse("a length that is no plain member"),
                 },
@@ -240,7 +247,7 @@ impl Generator<'_> {
         };
         let mut chain = Vec::new();
         for ext in self.r.extended_by.get(ty).cloned().unwrap_or_default() {
-            if !self.r.versions.contains_key(&ext) { continue; }
+            if !self.r.versions.contains_key(&ext) || LEFT_OUT.contains(&ext.as_str()) { continue; }
             // One that cannot be told is left out, as one unknown.
             let before = self.needed.len();
             match self.structure(&ext) {

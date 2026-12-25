@@ -42,6 +42,21 @@ pub enum Count {
     One,
     /// The `uint32_t` at this offset of the same structure.
     U32(usize),
+    /// As [`Count::U32`] when the `VkSharingMode` at the second offset is
+    /// `CONCURRENT`: else the pointer may be anything, and is not followed.
+    Shared(usize, usize),
+}
+
+impl Count {
+    /// How many a structure's `bytes` say there are.
+    fn of(&self, bytes: &[u8]) -> Option<usize> {
+        match *self {
+            Count::One => Some(1),
+            Count::U32(at) => u32_at(bytes, at).map(|n| n as usize),
+            Count::Shared(at, mode) if u32_at(bytes, mode)? == vk::SharingMode::CONCURRENT.as_raw() as u32 => u32_at(bytes, at).map(|n| n as usize),
+            Count::Shared(..) => Some(0),
+        }
+    }
 }
 
 /// A member that does not go as it is.
@@ -133,7 +148,7 @@ const WORD: usize = 8;
 const MAX_CHAIN: usize = 32;
 /// The most bytes an array sent has, and one that comes back: what the
 /// buffer both sides share and a packet hold.
-const MAX_IN: usize = super::proto::MAX_BATCH;
+const MAX_IN: usize = super::proto::MAX_CALL;
 const MAX_OUT: usize = 64 * 1024;
 /// The longest string.
 const MAX_TEXT: usize = 4096;
@@ -226,7 +241,7 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
             }
         }
     }
-    Some((out, outputs))
+    (out.len() <= MAX_IN).then_some((out, outputs))
 }
 
 fn gather_array(elem: &Elem, n: usize, at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
@@ -248,7 +263,8 @@ fn gather_text(at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
     let text = memory.text(at).filter(|t| t.len() <= MAX_TEXT)?;
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(&text);
-    Some(())
+    // (Many names may be of one string.)
+    (out.len() <= MAX_IN).then_some(())
 }
 
 /// What the members of structure `s`, whose bytes went before, point at.
@@ -265,7 +281,7 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
                 for p in memory.read(list, Elem::Text.bytes(n, MAX_IN)?)?.chunks(WORD) { gather_text(u64_at(p, 0)?, memory, out)?; }
             }
             Member::Pointer(elem, count) => {
-                let n = match count { Count::One => 1, Count::U32(at) => u32_at(bytes, *at)? as usize };
+                let n = count.of(bytes)?;
                 gather_array(elem, n, u64_at(bytes, *at)?, memory, out)?;
             }
         }
@@ -489,7 +505,7 @@ impl Rebuilt {
                     put(bytes, *at, address)?;
                 }
                 Member::Pointer(elem, count) => {
-                    let n = match count { Count::One => 1, Count::U32(at) => u32_at(bytes, *at)? as usize };
+                    let n = count.of(bytes)?;
                     let block = self.array(elem, n, from, resolve)?;
                     let address = self.address(block);
                     put(bytes, *at, address)?;
