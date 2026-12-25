@@ -9,9 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Added
 - **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package.
 - **You decide whose packages to trust** (round sixty-three, ADR-0226 stage 2): a package ID is held to the OpenPGP key of its first package, as it was to an old key. Started at a terminal, a package whose key you have not trusted for it shows the whole fingerprint and asks: trust it, run it this time, or do not run it. `warpine --trust-package`, `--untrust-package`, `--list-package-keys` and `--forget-package-key` do the rest, and `--import-package-key` learns an extension or a revocation published elsewhere. No key server is asked.
+- **Packages are asked about on the desktop too** (round sixty-four, ADR-0226 stage 3): one started from the Workplace Shell shows its signer's fingerprint in a box, and you trust the key, run it once or do not run it. An expired key draws a notification. The Package page of a package's Settings shows its OpenPGP key.
+- **A package can start another package** (ADR-0200 addendum), once you allowed it or the other's key is known: it runs in a sandbox of its own, and gets the network and sound only as far as its starter has them.
 - An ID held to an old key moves to an OpenPGP key when the old one signs that package too, and what you granted the package moves with it.
 
 ### Changed
+- While a system-modal box is open the desktop behind it is dark, the Task Bar too, and nothing covers the box. No package can do that, so a question that looks so is Warpine's.
+- The question about a package's dangerous grants has *Allow* and *Do not allow*, and no letter answers it: one typed for another window could, and the answer was kept.
+- `WRP_FINGERPRINT_SIZE` is 50: `WrpQueryPackageSigner` gives the whole fingerprint of an OpenPGP key.
 - A package signed with an old key alone draws the warning of a key that never expires.
 - `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
 
@@ -20,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Security
 - A package could start one it had made itself under another package's ID, and so reach that package's data, by trying twice: the refused start recorded the new key. A package refused for its dangerous grants no longer claims its ID either, nor empties what another of that ID was granted.
+
+- A package's processes take at most 256 of the message bus's clients, and a bus out of file descriptors goes on when some are free again.
+- A package's file exchanged while its start was being asked about is not started.
 
 ### Removed
 - `wap keygen`.

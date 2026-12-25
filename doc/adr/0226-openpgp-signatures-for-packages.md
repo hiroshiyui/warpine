@@ -1,6 +1,6 @@
 # ADR-0226: OpenPGP signatures for packages, and whom the user trusts
 
-- **Status:** Accepted (2026-12-24); stages 1 and 2 built (2026-12-25)
+- **Status:** Accepted (2026-12-24); all three stages built (2026-12-25)
 - **Date:** 2026-12-24
 - **Deciders:** the maintainer (OpenPGP as the default trust framework; an expired key warns and does not refuse; no signing with a key that never expires), with Claude (the rest).
 - **Amends:** ADR-0165 (item 8 and step 7: `WAP.SIG`, `wap keygen`, an ID keeps its key)
@@ -158,3 +158,23 @@ Built: `src/loader/package_keys.rs` (the records and the rule), `src/package_tru
 **The processes of this** (twelve-factor III and XII): what the user decided is state beside the other keys, not configuration, and the commands are one-off processes of the same program over the same records.
 
 Unverified, beside the lists above: the record's form, the question's wording and conditions, and the rules of this addendum.
+
+## Addendum: stage 3, the desktop (2026-12-25)
+
+Built: the question and the warnings on the desktop, the signer on the Shell's Package page, one reading of the file.
+
+- **Where the user is asked.** A package the user started, or a program outside packages did, is asked about at the terminal it was started from, else in a box of the Workplace Shell (`org.warpine.Shell`'s `ConfirmSigner`), with the same three answers; *Do not run* is the default button. Closing the box, or no answer in time, does not run it. Nor does anything that goes wrong on the way, such as a full bus or a Shell that ends with its box open: a package could bring that about to have another one start unasked. Only where the bus knows of no Shell can nobody be asked: the package runs and the log says so, as item 5 has it. A package that another package starts is never asked about, as nobody but the user may start what they do not know.
+- **One question at a time.** While a box is open, the start of another package that would ask is refused, and a notification says why. A queue would let a program pile up boxes until one is answered without reading.
+- **A letter does not answer.** The box takes the keys the moment it shows, so what the user types for another window may land in it. *Trust* and *Run once* have no mnemonic, and what Enter and Space press is *Do not run*. The question about dangerous grants (ADR-0211 decision 5) had one, `Y`, and is asked the same way now.
+- **What a package claims has a line of its own**, filtered as the signer's name is, and marked where it is cut.
+- **No package can reach the box.** It is system-modal and the Shell's; a package's process can send it no message, activate or cover no window of another program, make no system-modal window, and the bus refuses it the call.
+- **No package can imitate it.** While a system-modal box is open, the desktop server darkens everything else, the Task Bar too, and draws the box over all of it, menus and the input method's bar included (the list of candidates stays above only for what is typed into the box's own program). A package can paint a dark picture in its own windows, but cannot reach the Task Bar: a box beside a Task Bar that is not dark is not Warpine's. Every system-modal box gets this, the question about dangerous grants and those of programs outside packages among them, which run with the user's rights as it is.
+- **Warnings** (an expired key, or one that never expires) are in the box when it is shown, else in a notification of the Shell's, once a start. They stop nothing.
+- **One reading decides.** The package file is read once to be judged and again inside its namespaces. The second reading must have the first one's SHA-256, else the package is not started: the question may stay open for long, and the file be exchanged meanwhile.
+- **`WrpQueryPackageSigner`** gives the primary key's whole fingerprint in groups (`WRP_FINGERPRINT_SIZE` is 50 now, it was 20), and an old key's only where there is no OpenPGP signature, as anybody can add a `WAP.SIG`. A program built with the old size gets `ERROR_BUFFER_OVERFLOW` for a package signed with OpenPGP.
+
+**The processes of this** (twelve-factor VI and XI): the start of a package keeps nothing of the question but the record of stage 2, and what is not asked goes to the log.
+
+Unverified, beside the lists above: the box, its wording and default, the veil and its strength (half black), one question at a time, the buttons without mnemonics, and the notifications.
+
+Left open: a box whose package is gone stays until it is answered, and refuses the others meanwhile (`doc/TODOs.md`).

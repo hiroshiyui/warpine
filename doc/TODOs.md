@@ -43,11 +43,6 @@ Every item below serves these goals, in this order:
   - [ ] The loader under a fuzzer, what is left: the initialisation calls themselves (they run guest code) and resource objects' allocation. Everything before a module's first instruction is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13), and the module tables at run time (handles, counts, pending initialisations, resources, module names) as `loader_runtime` since round eleven (addendum 2026-12-19).
 
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
-- [ ] **OpenPGP signatures for packages** (ADR-0226; own design, unverified; the checker, `wap sign`, the keys, trust and its commands are built):
-  - [ ] The package file is read again inside its namespaces, after the question: hold the second reading to the first one's SHA-256 (review of round sixty-three).
-  - [ ] A test with namespaces that a package refused to start another by an unknown key is refused at the second try too: today no package starts another there, as it cannot mount it.
-  - [ ] `WrpQueryPackageSigner` names the old key even beside an OpenPGP signature, where anybody can have added it.
-  - [ ] The desktop: the question in a box no package can reach or imitate, the warnings, the signer on the Shell's Package page, which calls a package signed with OpenPGP alone "not signed" until then.
 - [ ] **Updating packages** (ADR first; 2026-12-21): how a newer version of a package replaces an installed one, its data kept.
 - [ ] **A flash of an empty Text Editor** (seen 2026-12-25 in recordings): a frame composed while a built-in control paints shows it erased, its text not yet drawn, as the control draws straight into the frame's surface (`pm_controls.rs`'s `Painter`). A script's `dump` asks for such a frame at any time; on the screen it takes another change in the same moment. To do: a control's paint shown as one.
 - [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back. A test that kills the GPU process joins ADR-0217 once that is built.
@@ -78,7 +73,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
   - [ ] Package DLLs for the GDB stub (it takes host files).
-  - [ ] **A package cannot start another one in the usual layout** (found in round fifty-seven): the other's mount folder, `C:\WARPINE\PACKAGES\<ID>`, cannot be made in the starter's namespaces (`mount_package`, error 5). Without namespaces it can, once the other has run by itself, which is what `a_package_starts_an_unsigned_one_only_when_the_user_allowed_it` tests.
+  - [ ] A question about a package outlives the package's start: withdraw the Shell's box (`ConfirmSigner`, `ConfirmGrants`) when its caller is gone or has waited 15 minutes. Until it is answered, no other question is asked.
+  - [ ] The Shell's Package page shows the signer's fingerprint, not the name the signer claims, nor whether the user trusts the key.
   - [ ] A private session's `-services` directory stays in the runtime directory with its lock files until logout (`npipe_dir::sweep` takes the session's directory only).
   - [ ] Asking the user on the desktop when a package starts an unsigned one of another ID: since round eight K3 the user allows it beforehand (`warpine --allow-package-start STARTER TARGET`), and the refusal names that command; a box shown at the start (Warpine's own, beyond a package's reach, as the crash box) would ask instead.
 

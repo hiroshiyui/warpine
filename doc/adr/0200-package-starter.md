@@ -193,3 +193,24 @@ Left open: a package started by a confined program without a starter cannot writ
 The starter also starts the launcher of the input methods (ADR-0215, stage 5) for the desktop server, which is in the sandbox of the program that started it. The request is one packet of its own, `I` and an engine's package ID or nothing, with the descriptor of the launcher's link. No path and no variable can be given, so what it starts is the same whoever asks: the engines the user chose, or an installed one. A request from a package's process, or one started from a package, is refused, and no more than four launchers run at once. A program outside packages whose Warpine process was taken over could ask without being the desktop server. It could then have learned words deleted, which `WrpClearEngineData` offers it anyway, and question an engine that knows them. That is accepted: such a process may be the desktop server itself, which every key goes through.
 
 The launcher holds nothing of the starter's life; it ends with its link.
+
+## Addendum 2026-12-25: a package starts another from inside its namespaces (round sixty-four)
+
+A package could not start another one: the other's mount folder cannot be made in the starter's namespaces, and the helper serves no process in them. Now the package's **anchor** speaks for it, the process outside that started it and waits for it.
+
+A program that took over its Warpine process can send anything over what it holds, so nothing from inside decides what the other package gets.
+
+- **A link in.** The anchor passes the package's first process one end of a socket pair (`WARPINE_START_FD`, honoured only from the process's own parent, as the bus link's). A process that starts another sends the anchor one end of a new pair and gives it the other. At most 256 links a package.
+- **The request.** Warpine, started for a package file inside another package's namespaces, asks over its link for a connection to the helper. The anchor makes that connection, brings one end to the helper (`U`) with the restrictions the package passes on, and answers with the other. The helper so reads no socket a package's process ever held: one kept there could take away its time limits.
+- **What is believed.** The restrictions, and whether there is a desktop server, come from the anchor. A request that names them, or says that the package is an input method engine, is refused: an engine started so would answer questions about what the user typed, and a desktop of its own would reach the host's display. The helper takes `U` only from a process outside every package, and only with the folders kept from the package's guest, by which the started package is known as started by it. So all rules for a package started by another hold: its ID the user's to allow or held to a known key, and never asked about on the way.
+- **The started package** runs in namespaces of its own, with its own manifest's files. Of the network and the sound it gets no more than its starter has, whatever its manifest asks for, and so on down the line. Before, the restrictions of a package were passed on but not looked at when the other's sandbox was made.
+- **A package's own ID stays inside.** Another program of the same package runs in its sandbox, as before, and the helper's start of one is refused: a file with the same ID could name more grants than the user saw.
+- **Limits.** A package has at most 8 others running that it started, all packages together half of the helper's 64 connections, as a program outside packages that finds them taken would run its package without namespaces. A request has ten seconds in all, not for each of its packets.
+- **A package that ends first.** The anchor waits up to two seconds for a process its package left behind to have its request brought. One that asks later starts no other package.
+- **The helper still serves no process of a package itself.** What the first addendum of 2026-12-17 says holds. The package records of private sessions are looked at too now, not only the login's.
+
+**Found on the way:** the ten seconds a request may take stayed on the connection afterwards, and killed every package started by a program after them.
+
+Left open: asking on the desktop when a package starts an unsigned one the user has not allowed (`doc/TODOs.md`).
+
+**Warpine's choices (unverified):** all of it.
