@@ -137,9 +137,9 @@ WE programs have 88 calls more, 137 in all: Vulkan 1.1's queries, memory and buf
 - In memory that is not coherent, a program that did not invalidate and writes the very value it last had is not seen to have written. Sending whole ranges instead would overwrite what the device wrote beside it.
 - One reading of query results brings 1 MB at most.
 
-## Addendum 2026-12-25: OpenGL ES through EGL (proposed)
+## Addendum 2026-12-25: OpenGL ES through EGL
 
-- **Status:** Proposed (2026-12-25); not built
+- **Status:** Accepted (2026-12-25); not built
 - **Sources:**
   - Khronos' [EGL 1.5](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf), [OpenGL ES 2.0](https://registry.khronos.org/OpenGL/specs/es/2.0/es_full_spec_2.0.pdf) and [OpenGL ES 3.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf) specifications;
   - their registries, [`egl.xml`](https://github.com/KhronosGroup/EGL-Registry) and [`gl.xml`](https://github.com/KhronosGroup/OpenGL-Registry) (Apache-2.0);

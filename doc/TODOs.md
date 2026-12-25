@@ -45,7 +45,7 @@ Every item below serves these goals, in this order:
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
 - [ ] **Updating packages** (ADR first; 2026-12-21): how a newer version of a package replaces an installed one, its data kept.
 - [ ] **A flash of an empty Text Editor** (seen 2026-12-25 in recordings): a frame composed while a built-in control paints shows it erased, its text not yet drawn, as the control draws straight into the frame's surface (`pm_controls.rs`'s `Painter`). A script's `dump` asks for such a frame at any time; on the screen it takes another change in the same moment. To do: a control's paint shown as one.
-- [ ] **A process manager** (ADR-0231, proposed): a PM window of the desktop server's own that lists the session's processes and closes or force-closes one.
+- [ ] **A process manager** (ADR-0231): a PM window of the desktop server's own that lists the session's processes and closes or force-closes one.
 - [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back. A test that kills the GPU process joins ADR-0217 once that is built.
 
 ## SOM / Workplace Shell
@@ -169,7 +169,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] **A program that a package or a confined program starts** gets no link to the graphics process, though the grant is its starter's; and without namespaces a link lost is not replaced.
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
   - [ ] **OpenGL 1.x** for both widths (stage 3): forwarded to the host's compatibility profile, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture. 🚧 PGL alone (stage 4) waits for public documentation.
-  - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25, proposed).
+  - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25).
   - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)

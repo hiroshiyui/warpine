@@ -1,6 +1,6 @@
 # ADR-0231: A process manager in the desktop server
 
-- **Status:** Proposed (2026-12-25); not built
+- **Status:** Accepted (2026-12-25); not built
 - **Date:** 2026-12-25
 - **Deciders:** the maintainer (that there is one, as a PM window and a component of Warpine itself), with Claude (the choices below).
 - **Extends:** ADR-0034 (ending a process from outside), ADR-0052 and 0056 (the desktop server and its switch list), ADR-0223 (session services that die)
