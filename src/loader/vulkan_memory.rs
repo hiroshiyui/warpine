@@ -56,11 +56,11 @@ enum Block {
 }
 
 /// Memory while it is mapped.
-struct Shadow {
+pub(super) struct Shadow {
     block: Block,
     /// The program's address of offset `from` of the memory, a page's
     /// beginning.
-    at: u64,
+    pub(super) at: u64,
     from: u64,
     /// What is mapped of the memory.
     range: Range<u64>,
@@ -210,7 +210,7 @@ impl Loader {
 
     /// Memory of the program's for `range`, from `from` on: past 4 GB if it
     /// can be, where pages without memory yet are told apart.
-    fn vulkan_shadow(&self, from: u64, range: Range<u64>) -> Option<Shadow> {
+    pub(super) fn vulkan_shadow(&self, from: u64, range: Range<u64>) -> Option<Shadow> {
         // Whole pages, so that `known`'s go in whole.
         let bytes = (range.end - from).checked_next_multiple_of(PAGE_BYTES)?;
         let flags = PAG_COMMIT | PAG_READ | PAG_WRITE;
@@ -224,7 +224,7 @@ impl Loader {
         (rc == NO_ERROR).then(|| Shadow { block: Block::Pool(low), at: self.we_raise(low), from, range })
     }
 
-    fn vulkan_free_shadow(&self, s: &Shadow) {
+    pub(super) fn vulkan_free_shadow(&self, s: &Shadow) {
         let rc = match s.block { Block::Area(off) => self.ext_free_mem(off), Block::Pool(low) => self.dos_free_mem(low) };
         // (A program may have freed it itself.)
         if rc != NO_ERROR { log::debug!("[gpu] mapped memory at {:#x} is not freed: {rc}", s.at); }

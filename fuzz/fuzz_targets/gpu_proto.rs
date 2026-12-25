@@ -19,21 +19,59 @@ mod gpu {
     pub mod tables;
     pub mod gl {
         mod calls;
+        pub mod dispatch;
+        pub mod egl;
         pub mod pixels;
         pub mod sizes;
         pub mod tables;
         pub mod wire;
         pub use calls::*;
     }
+    pub mod gles;
+}
+
+#[allow(dead_code)]
+#[path = "../../src/desktop"]
+mod desktop {
+    pub mod pixmap;
 }
 
 use gpu::gl::{self, own, wire};
-use gpu::{changes, layout, memory, proto, tables};
+use gpu::{changes, gles, layout, memory, proto, tables};
+
+/// A batch's OpenGL ES, on a server that never opened a driver: it reads
+/// every message to its end, and makes no call. What it tells the driver
+/// lies within what came along.
+fn opengl_es(ordinal: u32, arguments: &[u8], pending: &[u8]) -> Option<()> {
+    if ordinal == gles::own::OPEN { return Some(()); }
+    if ordinal == gles::own::DRAW && let Some(d) = gles::draw::Draw::read(&mut wire::Reader::new(arguments, pending)) {
+        let range = match &d.indices { gles::draw::Indices::Here(i) => gles::draw::range(i.bytes(), d.head.ty, true), _ => None };
+        for a in &d.arrays {
+            let size = a.layout.element().unwrap() as u64;
+            for divisor in [0, 1, 3] {
+                let Some((first, n)) = gles::draw::reach(&d.head, range, divisor).filter(|r| a.has(*r)) else { continue };
+                let (from, to) = (a.origin().wrapping_add(u64::from(first) * size), u64::from(n) * size);
+                let at = from.wrapping_sub(a.data.address());
+                assert!(at <= a.data.len as u64 && to <= a.data.len as u64 - at);
+            }
+        }
+    }
+    // A picture's rows are in it, wherever the state has it begin.
+    if let (Some(words), Some((_, call))) = (arguments.get(..56), gles::call(ordinal)) {
+        let v: Vec<u64> = words.chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap()).into()).collect();
+        let store = gles::pixels::Store::of(std::array::from_fn(|i| if i == 5 { 1 << (v[13] % 4) } else { v[8 + i] as u32 }));
+        if let Some((p, _)) = gles::pixels::picture(call.ordinal, &v) && let Some(place) = p.place(&store) {
+            assert!(place.rows().take(64).all(|r| r.end <= place.bytes()));
+        }
+    }
+    gles::server::Server::default().run(ordinal, arguments, pending).map(|_| ())
+}
 
 /// A batch's OpenGL, as `gl/server.rs` reads it.
 fn opengl(pending: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) -> Option<()> {
     if ordinal == own::UPLOAD { return wire::upload(pending, arguments); }
     let pending = std::mem::take(pending);
+    if let Some(es) = ordinal.checked_sub(gles::FIRST) { return opengl_es(es, arguments, &pending); }
     let mut r = wire::Reader::new(arguments, &pending);
     if ordinal == own::DRAW {
         let d = wire::Draw::read(&mut r)?;

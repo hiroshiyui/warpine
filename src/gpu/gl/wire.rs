@@ -41,8 +41,10 @@ impl Message {
 
     /// The value `v`, a float by its bits.
     pub fn value(&mut self, ty: Ty, v: u64) {
-        if ty == Ty::F64 { self.bytes.extend_from_slice(&v.to_le_bytes()) } else { self.word(v as u32) }
+        if ty.size() == 8 { self.bytes.extend_from_slice(&v.to_le_bytes()) } else { self.word(v as u32) }
     }
+
+    pub fn long(&mut self, v: u64) { self.value(Ty::U64, v); }
 
     /// `None`: a null pointer.
     pub fn data(&mut self, data: Option<&[u8]>) {
@@ -105,8 +107,10 @@ impl<'a> Reader<'a> {
     }
 
     pub fn value(&mut self, ty: Ty) -> Option<u64> {
-        if ty == Ty::F64 { self.take(8)?.try_into().ok().map(u64::from_le_bytes) } else { self.word().map(u64::from) }
+        if ty.size() == 8 { self.take(8)?.try_into().ok().map(u64::from_le_bytes) } else { self.word().map(u64::from) }
     }
+
+    pub fn long(&mut self) -> Option<u64> { self.value(Ty::U64) }
 
     /// `Some(None)`: a null pointer. `spare`: how many zeros follow it.
     pub fn data(&mut self, spare: usize) -> Option<Option<Data>> {

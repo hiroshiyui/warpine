@@ -67,6 +67,8 @@ const TCPIP32_BASE: u32 = TCPIP64_BASE + 1024;
 const OS2IM_BASE: u32 = TCPIP32_BASE + 1024;
 const VULKAN_BASE: u32 = OS2IM_BASE + 1024;
 const OPENGL_BASE: u32 = VULKAN_BASE + 1024;
+const EGL_BASE: u32 = OPENGL_BASE + 1024;
+const GLESV2_BASE: u32 = EGL_BASE + 1024;
 
 /// Base virtual address of the code (text) object: the start of Warpine's
 /// program area (`EXE_AREA_START`, ADR-0094). The data object follows on
@@ -268,6 +270,10 @@ mod def_parser {
     /// DEF file format:
     ///   # comment
     ///   MODULE.ORDINAL  SymbolName
+    ///
+    /// A call is found by its name, and by its module's and its name
+    /// (`GLESV2.glClear`), which the headers of OpenGL ES use: OpenGL has
+    /// calls of the same names. A name alone is the first module's.
     pub fn parse_def(content: &str) -> HashMap<String, (String, u32)> {
         let mut map = HashMap::new();
         for line in content.lines() {
@@ -287,7 +293,9 @@ mod def_parser {
             if let Some(dot) = mod_ord.find('.') {
                 let module = &mod_ord[..dot];
                 if let Ok(ordinal) = mod_ord[dot + 1..].parse::<u32>() {
-                    map.insert(sym.to_string(), (module.to_uppercase(), ordinal));
+                    let call = (module.to_uppercase(), ordinal);
+                    map.insert(format!("{}.{sym}", call.0), call.clone());
+                    map.entry(sym.to_string()).or_insert(call);
                 }
             }
         }
@@ -2118,6 +2126,8 @@ fn resolve_import(module: &str, ordinal: u32) -> Option<u32> {
         "OS2IM"    => OS2IM_BASE,
         "VULKAN"   => VULKAN_BASE,
         "OPENGL"   => OPENGL_BASE,
+        "EGL"      => EGL_BASE,
+        "GLESV2"   => GLESV2_BASE,
         _ => return None,
     };
     Some(MAGIC_API_BASE + base + ordinal)
@@ -2634,6 +2644,9 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(resolve_import("REXXAPI", 1), Some(MAGIC_API_BASE + 27648 + 1));
         assert_eq!(resolve_import("PMWP", 1), Some(MAGIC_API_BASE + 28672 + 1));
         assert_eq!(resolve_import("NOSUCHMOD", 1), None);
+        // OpenGL's and OpenGL ES' are told apart.
+        let module = |name: &str| def.get(name).map(|d| d.0.as_str());
+        assert_eq!([module("glClear"), module("OPENGL.glClear"), module("GLESV2.glClear"), module("glUseProgram")], [Some("OPENGL"), Some("OPENGL"), Some("GLESV2"), Some("GLESV2")]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod changes;
 pub mod client;
 pub mod dispatch;
 pub mod gl;
+pub mod gles;
 pub mod layout;
 pub mod memory;
 pub mod offered;

@@ -1401,7 +1401,7 @@ mod tests {
         use super::is_builtin_module;
         for m in ["DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG",
                   "MDM", "UCONV", "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS",
-                  "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM", "VULKAN", "OPENGL"] {
+                  "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM", "VULKAN", "OPENGL", "EGL", "GLESV2"] {
             assert!(is_builtin_module(m), "{m} is not built in");
         }
         for m in ["WPSCLS", "SOMIR", "MYDLL"] {

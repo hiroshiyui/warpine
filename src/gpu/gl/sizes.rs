@@ -135,12 +135,14 @@ pub fn count(a: u64) -> usize { usize::try_from(a as u32 as i32).unwrap_or(0) }
 /// The bytes of the data argument `i` of `call` names, sent as [`super`]
 /// says: pictures and evaluators' points tightly packed.
 pub fn bytes(call: &Call, i: usize, args: &[u64]) -> Option<usize> {
-    let (ty, len) = match call.params.get(i)? { Param::In(ty, len) | Param::Out(ty, len) => (*ty, *len), Param::Value(_) => return None };
+    let (ty, len) = match call.params.get(i)? { Param::In(ty, len) | Param::Out(ty, len) => (*ty, *len), Param::Value(_) | Param::Address => return None };
     let n = match len {
         Len::Const(n) => usize::from(n),
         Len::Arg(a) => count(*args.get(a)?),
         Len::Name(a) => of_name(*args.get(a)? as u32),
         Len::Rule => return by_rule(call.ordinal, ty, args),
+        // (OpenGL ES' alone: `gles::sizes`.)
+        Len::Times(..) | Len::Bytes(_) | Len::Text | Len::TextOf(_) | Len::Few => return None,
     };
     n.checked_mul(ty.size()).filter(|&n| n <= MAX_DATA)
 }

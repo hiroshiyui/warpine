@@ -917,6 +917,43 @@ fn we_opengl_survives_its_process() {
     let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
     assert!(out.status.success(), "wap build: {}", String::from_utf8_lossy(&out.stderr));
     lost(run_and_lose_the_gpu(wap.to_str().unwrap(), &["lost"], &home("packed")));
+
+    let exe = make_we_sample("we_gles_test", compiler, dir.path());
+    let (out, code) = run_and_lose_the_gpu(&exe, &["lost"], &home("es"));
+    assert!(!out.contains("FAIL") && out.contains("a new context has a new process") && out.contains("we_gles_test: closed") && code == 0, "exit {code}:\n{out}");
+}
+
+/// we_gles_test (ADR-0217): OpenGL ES 2.0 to 3.2 through EGL, its pels read
+/// back, built by GCC and clang, with high memory in the pool and in the
+/// area, and the triangle it ends with; none with `WARPINE_GPU=off`.
+#[test]
+fn gui_we_opengl_es_from_gcc() { check_we_opengl_es("gcc"); }
+
+#[test]
+fn gui_we_opengl_es_from_clang() { check_we_opengl_es("clang"); }
+
+fn check_we_opengl_es(compiler: &str) {
+    if !can_run_opengl() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_gles_test", compiler, dir.path());
+    std::thread::scope(|s| {
+        for memory in ["pool", "area"] {
+            let (exe, dir) = (&exe, dir.path());
+            s.spawn(move || {
+                let (script, dump) = (dir.join(format!("{memory}.script")), dir.join(format!("{memory}.ppm")));
+                std::fs::write(&script, format!("11000 dump {}\n11500 key alt+f4\n25000 quit\n", dump.display())).unwrap();
+                let out = run_gui_script_env(exe, &script, true, &[&[("WARPINE_HIGH_MEMORY", memory)][..], &SOFTWARE_OPENGL].concat());
+                assert!(!out.contains("FAIL") && !out.contains("skip") && out.contains("we_gles_test: all checks passed"), "{memory}:\n{out}");
+                assert!(out.contains("we_gles_test: ended") && out.contains("we_gles_test: closed"), "{memory}:\n{out}");
+                let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+                assert_matches_golden("we_gles_test", w, h, &rgb, compiler == "gcc" && memory == "pool");
+            });
+        }
+    });
+    let script = dir.path().join("off.script");
+    std::fs::write(&script, "3000 key alt+f4\n9000 quit\n").unwrap();
+    let out = run_gui_script_env(&exe, &script, true, &[("WARPINE_GPU", "off")]);
+    assert!(out.contains("skip we_gles_test: no OpenGL ES here") && out.contains("we_gles_test: closed"), "{out}");
 }
 
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.

@@ -57,7 +57,13 @@ pub(super) struct Shown {
 pub(super) struct Present {
     hwnd: u32,
     picture: Arc<SharedPixmap>,
-    due: Option<Arc<Mutex<Instant>>>,
+    /// When it may be shown, and for how many of the screen's pictures it
+    /// then stays.
+    due: Option<(Arc<Mutex<Instant>>, u32)>,
+}
+
+impl Present {
+    pub(super) fn new(hwnd: u32, picture: Arc<SharedPixmap>, due: Option<(Arc<Mutex<Instant>>, u32)>) -> Present { Present { hwnd, picture, due } }
 }
 
 /// A `VISUALCONFIG` whose members before the pointers are these words.
@@ -285,16 +291,16 @@ impl Loader {
         if if swapped.is_some() { !context.is_double } else { !context.shows_front } { return None; }
         let answer = context.ask(Message::of_words(own::PRESENT, &[id, hwnd, u32::from(swapped.is_none())]))?.answer;
         if answer.value == 0 { return None; }
-        let due = swapped.and_then(|w| state.windows.get(&w)).map(|w| w.due.clone());
+        let due = swapped.and_then(|w| state.windows.get(&w)).map(|w| (w.due.clone(), 1));
         Some(Present { hwnd, picture: context.pictures.get(&hwnd)?.clone(), due })
     }
 
     /// Draw a picture into its window, when it is due.
     pub(super) fn opengl_show(&self, p: &Present) {
-        if let Some(due) = &p.due {
+        if let Some((due, periods)) = &p.due {
             let mut due = due.lock_or_recover();
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
-            *due = pacing::next_deadline(*due, Instant::now(), pacing::shown_period());
+            *due = pacing::next_deadline(*due, Instant::now(), pacing::shown_period() * *periods);
         }
         let Some((_, height)) = self.window_size(p.hwnd) else { return };
         let target = self.shared.window_mgr.lock_or_recover().window_draw_target(p.hwnd);
@@ -316,7 +322,7 @@ fn with_values(attribute: &dyn Fn(usize) -> Option<i32>) -> Option<Vec<i32>> {
 }
 
 /// The size of the buffers of a window of `size`.
-fn of_buffers((w, h): (u32, u32)) -> (u32, u32) { (w.clamp(1, MAX_PIXMAP_DIM), h.clamp(1, MAX_PIXMAP_DIM)) }
+pub(super) fn of_buffers((w, h): (u32, u32)) -> (u32, u32) { (w.clamp(1, MAX_PIXMAP_DIM), h.clamp(1, MAX_PIXMAP_DIM)) }
 
 fn unbind(state: &mut OpenGl) {
     if let Some(c) = state.context() { c.queue(Message::of_words(own::CURRENT, &[0; 4])); }

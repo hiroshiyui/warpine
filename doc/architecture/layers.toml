@@ -266,14 +266,14 @@ modules = ["bus/server.rs", "bus/broker.rs"]
 [[layer]]
 id = "gpulink"
 zone = "host"
-label = "Vulkan of WE programs (VULKAN), OpenGL of all (OPENGL): calls by tables generated from Khronos' registries, in batches through shared memory to the program's graphics process (ADR-0217)"
-modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "loader/opengl.rs", "loader/opengl_pgl.rs", "loader/opengl_glu.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs", "gpu/gl/mod.rs", "gpu/gl/calls.rs", "gpu/gl/pixels.rs", "gpu/gl/sizes.rs", "gpu/gl/tables.rs", "gpu/gl/wire.rs"]
+label = "Vulkan of WE programs (VULKAN), OpenGL of all (OPENGL), OpenGL ES of WE programs through EGL (EGL, GLESV2): calls by tables generated from Khronos' registries, in batches through shared memory to the program's graphics process (ADR-0217)"
+modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "loader/opengl.rs", "loader/opengl_pgl.rs", "loader/opengl_glu.rs", "loader/egl.rs", "loader/egl_configs.rs", "loader/gles.rs", "loader/gles_arrays.rs", "loader/gles_map.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs", "gpu/gl/mod.rs", "gpu/gl/calls.rs", "gpu/gl/pixels.rs", "gpu/gl/sizes.rs", "gpu/gl/tables.rs", "gpu/gl/wire.rs", "gpu/gles/mod.rs", "gpu/gles/draw.rs", "gpu/gles/pixels.rs", "gpu/gles/sizes.rs", "gpu/gles/tables.rs"]
 
 [[layer]]
 id = "gpuserver"
 zone = "gpu"
-label = "Graphics server: the program's calls checked, its handles numbers, run on the host's Vulkan and OpenGL drivers (ADR-0217)"
-modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/swapchain.rs", "gpu/dispatch.rs", "gpu/gl/server.rs", "gpu/gl/egl.rs", "gpu/gl/dispatch.rs"]
+label = "Graphics server: the program's calls checked, its handles numbers, run on the host's Vulkan, OpenGL and OpenGL ES drivers (ADR-0217)"
+modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/swapchain.rs", "gpu/dispatch.rs", "gpu/gl/server.rs", "gpu/gl/egl.rs", "gpu/gl/dispatch.rs", "gpu/gles/server.rs", "gpu/gles/host.rs", "gpu/gles/dispatch.rs"]
 
 [[layer]]
 id = "buslauncher"

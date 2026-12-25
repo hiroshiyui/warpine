@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The messages of OpenGL, and how its calls are described.
+//! The messages of OpenGL, and how its calls and OpenGL ES' are described.
 
 use super::tables;
 
@@ -33,11 +33,11 @@ pub mod own {
 
 /// A scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ty { U8, I8, U16, I16, U32, I32, F32, F64 }
+pub enum Ty { U8, I8, U16, I16, U32, I32, F32, F64, U64, I64 }
 
 impl Ty {
     pub const fn size(self) -> usize {
-        match self { Ty::U8 | Ty::I8 => 1, Ty::U16 | Ty::I16 => 2, Ty::U32 | Ty::I32 | Ty::F32 => 4, Ty::F64 => 8 }
+        match self { Ty::U8 | Ty::I8 => 1, Ty::U16 | Ty::I16 => 2, Ty::U32 | Ty::I32 | Ty::F32 => 4, Ty::F64 | Ty::U64 | Ty::I64 => 8 }
     }
 }
 
@@ -51,6 +51,16 @@ pub enum Len {
     Name(usize),
     /// By `sizes::by_rule`.
     Rule,
+    /// As many as this argument says, each so many.
+    Times(usize, u8),
+    /// This argument's number of bytes.
+    Bytes(usize),
+    /// A string, up to its zero.
+    Text,
+    /// A string of this argument's length, or up to its zero for one below 0.
+    TextOf(usize),
+    /// What the driver writes, which it alone knows: few.
+    Few,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +68,8 @@ pub enum Param {
     Value(Ty),
     In(Ty, Len),
     Out(Ty, Len),
+    /// One no table tells about: the call is made by code of its own.
+    Address,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

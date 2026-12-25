@@ -26,6 +26,7 @@ use super::tables::o;
 use super::wire::{self, Data, Draw, Kind, Reader, ANSWER, SPARE};
 use super::{call, own, Call, Param, Ret, Ty};
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
+use crate::gpu::gles;
 use crate::gpu::vulkan::Done;
 
 /// The most contexts a program has, and the pels of all its windows' buffers.
@@ -125,6 +126,10 @@ pub struct Server {
     pending: Vec<u8>,
     /// The last call's outputs, when they are longer than an answer.
     outputs: Vec<u8>,
+    /// OpenGL ES, and whether the last call was one of its: then its context
+    /// is the host's current one.
+    es: super::super::gles::server::Server,
+    is_es: bool,
     /// A picture whose memory goes with the next answer.
     pub passing: Option<std::os::fd::OwnedFd>,
 }
@@ -169,6 +174,13 @@ impl Server {
     pub fn run(&mut self, ordinal: u32, bytes: &[u8]) -> Option<Done> {
         if ordinal == own::UPLOAD { return wire::upload(&mut self.pending, bytes).map(|()| Done::default()); }
         let pending = std::mem::take(&mut self.pending);
+        if let Some(ordinal) = ordinal.checked_sub(gles::FIRST) {
+            if !std::mem::replace(&mut self.is_es, true) { self.es.restore(); }
+            let (value, outputs) = self.es.run(ordinal, bytes, &pending)?;
+            self.passing = self.es.passing.take();
+            return Some(self.answer(value, outputs));
+        }
+        if ordinal != own::FETCH && std::mem::take(&mut self.is_es) { self.restore(); }
         let mut r = Reader::new(bytes, &pending);
         let value = match ordinal {
             own::CREATE => { let [id, share, double] = r.words()?; u64::from(self.create(id, share, double != 0)?) }

@@ -9,6 +9,9 @@
 //! sides reckon its length by the same rules ([`sizes`]). The server
 //! ([`server`]) has the contexts, and for each window a framebuffer of its
 //! size; swapping it copies its picture into memory both share.
+//!
+//! OpenGL ES (`gpu/gles`) is on the same messages, from
+//! [`super::gles::FIRST`] on.
 
 mod calls;
 pub mod dispatch;

@@ -26,7 +26,7 @@ impl super::Loader {
 
         // OpenGL's calls are many and take doubles: they read their own
         // arguments and leave no trace but their own.
-        if let Some(gl) = ordinal.checked_sub(OPENGL_BASE).filter(|_| ordinal < STUB_AREA_SIZE) { return self.opengl_narrow(gl, esp as u32); }
+        if let Some(gl) = ordinal.checked_sub(OPENGL_BASE).filter(|_| ordinal < EGL_BASE) { return self.opengl_narrow(gl, esp as u32); }
 
         let api_name = api_trace::ordinal_to_name(ordinal);
         let api_mod  = api_trace::module_for_ordinal(ordinal);

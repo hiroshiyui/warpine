@@ -23,7 +23,7 @@
 //! process that is gone never names an object of the next one.
 
 /// Raised with every change of the messages or the tables' meaning.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The buffer's size, as a pixmap's (`desktop::pixmap`): 1 MB.
 pub const BUFFER_COLUMNS: u32 = 8192;

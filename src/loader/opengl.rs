@@ -36,10 +36,10 @@ const STACK_UNDERFLOW: u32 = 0x0504;
 pub(super) const OUT_OF_MEMORY: u32 = 0x0505;
 
 /// The most arguments a call has (`gluLookAt`'s and `gluProject`'s 9,
-/// `glMap2d`'s 10).
-const MAX_ARGS: usize = 12;
+/// `glMap2d`'s 10, `glCopyImageSubData`'s 15).
+const MAX_ARGS: usize = 16;
 /// The integer registers and the floating point ones of a WE call.
-const GENERAL: usize = 6;
+pub(super) const GENERAL: usize = 6;
 const XMMS: usize = 8;
 /// XMM0 in an XSAVE area, and the bytes of each.
 const XMM0: usize = 160;
@@ -89,6 +89,32 @@ impl Default for ClientState {
     }
 }
 
+/// Send a message that has no answer.
+pub(super) fn queue(link: &GpuLink, m: Message) { for (n, bytes) in m.parts() { link.queue(n, &bytes); } }
+
+/// Send a message and hear its answer; `None` once the process is gone.
+pub(super) fn ask(link: &GpuLink, m: Message) -> Option<Reply> {
+    let mut answer = None;
+    let mut parts = m.parts().peekable();
+    while let Some((n, bytes)) = parts.next() {
+        if parts.peek().is_some() { link.queue(n, &bytes) } else { answer = link.call_for_reply(n, &bytes); }
+    }
+    answer
+}
+
+/// The outputs of an answer, those that did not fit into it too.
+pub(super) fn outputs(link: &GpuLink, reply: &Reply) -> Option<Vec<u8>> {
+    let (total, first) = reply.outputs.split_first_chunk()?;
+    let total = u32::from_le_bytes(*total) as usize;
+    let mut all = first.to_vec();
+    while all.len() < total {
+        let more = ask(link, Message::of_words(own::FETCH, &[all.len() as u32]))?.outputs;
+        if more.is_empty() { return None; }
+        all.extend(more);
+    }
+    Some(all)
+}
+
 /// A context, as the program's side has it.
 pub(super) struct Context {
     pub(super) link: Arc<GpuLink>,
@@ -118,7 +144,7 @@ impl Context {
     pub(super) fn fail(&mut self, error: u32) { if self.error == 0 { self.error = error; } }
 
     /// Send a message that has no answer.
-    pub(super) fn queue(&self, m: Message) { for (n, bytes) in m.parts() { self.link.queue(n, &bytes); } }
+    pub(super) fn queue(&self, m: Message) { queue(&self.link, m); }
 
     /// A call whose arguments are values, with no answer.
     pub(super) fn values(&self, ordinal: u32, values: &[u64]) {
@@ -129,27 +155,10 @@ impl Context {
     }
 
     /// Send a message and hear its answer; `None` once the process is gone.
-    pub(super) fn ask(&self, m: Message) -> Option<Reply> {
-        let mut answer = None;
-        let mut parts = m.parts().peekable();
-        while let Some((n, bytes)) = parts.next() {
-            if parts.peek().is_some() { self.link.queue(n, &bytes) } else { answer = self.link.call_for_reply(n, &bytes); }
-        }
-        answer
-    }
+    pub(super) fn ask(&self, m: Message) -> Option<Reply> { ask(&self.link, m) }
 
     /// The outputs of an answer, those that did not fit into it too.
-    fn outputs(&self, reply: &Reply) -> Option<Vec<u8>> {
-        let (total, first) = reply.outputs.split_first_chunk()?;
-        let total = u32::from_le_bytes(*total) as usize;
-        let mut all = first.to_vec();
-        while all.len() < total {
-            let more = self.ask(Message::of_words(own::FETCH, &[all.len() as u32]))?.outputs;
-            if more.is_empty() { return None; }
-            all.extend(more);
-        }
-        Some(all)
-    }
+    fn outputs(&self, reply: &Reply) -> Option<Vec<u8>> { outputs(&self.link, reply) }
 
     /// `glGetIntegerv` of one value of the driver's.
     pub(super) fn integer(&self, name: u32) -> Option<i32> {
@@ -173,6 +182,9 @@ pub struct OpenGl {
     /// memory.
     pub(super) configs: Option<u32>,
     strings: HashMap<Vec<u8>, u32>,
+    /// EGL's and OpenGL ES', whose messages go the same way: under this lock
+    /// each arrives whole.
+    pub(super) es: super::egl::Es,
 }
 
 impl OpenGl {
@@ -206,14 +218,27 @@ impl Asked {
     fn kinds(&self) -> Vec<u8> {
         match self {
             Asked::Other(_, kinds) => kinds.as_bytes().to_vec(),
-            Asked::Gl(c) => c.params.iter().map(|p| match p {
-                Param::Value(Ty::F32) => b'f',
-                Param::Value(Ty::F64) => b'd',
-                Param::Value(_) => b'i',
-                _ => b'p',
-            }).collect(),
+            Asked::Gl(c) => kinds_of(c),
         }
     }
+}
+
+/// The kinds of a `gl` call's arguments, as in [`OTHERS`].
+pub(super) fn kinds_of(c: &Call) -> Vec<u8> {
+    c.params.iter().map(|p| match p {
+        Param::Value(Ty::F32) => b'f',
+        Param::Value(Ty::F64) => b'd',
+        Param::Value(_) => b'i',
+        _ => b'p',
+    }).collect()
+}
+
+/// [`wide_arguments`] with the floating point registers asked for when a
+/// call has such arguments.
+pub(super) fn wide_arguments_of(kinds: &[u8], general: [u64; GENERAL], xsave: impl FnOnce() -> Option<Vec<u8>>, stack: impl Fn(usize) -> Option<u64>) -> Option<Vec<u64>> {
+    let has_floats = kinds.iter().any(|k| matches!(k, b'f' | b'd'));
+    let xsave = if has_floats { xsave().unwrap_or_default() } else { Vec::new() };
+    wide_arguments(kinds, general, xsave.get(XMM0..).unwrap_or_default(), stack).map(|a| a[..kinds.len()].to_vec())
 }
 
 /// The arguments on a 32-bit program's `stack`: a double takes two words.
@@ -258,12 +283,7 @@ impl Loader {
     pub(super) fn opengl_wide(&self, ordinal: u32, general: [u64; GENERAL], xsave: impl FnOnce() -> Option<Vec<u8>>, stack: impl Fn(usize) -> Option<u64>) -> u64 {
         let Some(asked) = asked(ordinal) else { return 0 };
         let kinds = asked.kinds();
-        let has_floats = kinds.iter().any(|k| matches!(k, b'f' | b'd'));
-        let xsave = if has_floats { xsave().unwrap_or_default() } else { Vec::new() };
-        match wide_arguments(&kinds, general, xsave.get(XMM0..).unwrap_or_default(), stack) {
-            Some(args) => self.opengl_run(ordinal, &asked, &args[..kinds.len()], true),
-            None => 0,
-        }
+        wide_arguments_of(&kinds, general, xsave, stack).map_or(0, |args| self.opengl_run(ordinal, &asked, &args, true))
     }
 
     fn opengl_run(&self, ordinal: u32, asked: &Asked, args: &[u64], is_wide: bool) -> u64 {
@@ -400,6 +420,29 @@ impl Program<'_> {
         if len > MAX_DATA || address == 0 { return None; }
         if len == 0 { return Some(Vec::new()); }
         self.loader.read_bytes_at(self.at(address), len)
+    }
+
+    /// The string at `address`, without its zero.
+    pub(super) fn text(&self, address: u64) -> Option<Vec<u8>> {
+        const PIECE: u64 = 256;
+        let mut all = Vec::new();
+        while all.len() < MAX_DATA {
+            let at = address.checked_add(all.len() as u64)?;
+            // (Not into the next page, which may be no memory.)
+            let piece = self.read(at, (PIECE - at % PIECE) as usize)?;
+            if let Some(end) = piece.iter().position(|&b| b == 0) {
+                all.extend(&piece[..end]);
+                return Some(all);
+            }
+            all.extend(piece);
+        }
+        None
+    }
+
+    /// The `n` pointers at `address`.
+    pub(super) fn pointers(&self, address: u64, n: usize) -> Option<Vec<u64>> {
+        let bytes = self.read(address, n.checked_mul(8)?)?;
+        Some(bytes.as_chunks().0.iter().map(|b| u64::from_le_bytes(*b)).collect())
     }
 
     /// (A null pointer takes nothing.)

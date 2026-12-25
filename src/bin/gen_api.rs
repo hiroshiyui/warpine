@@ -70,8 +70,10 @@ const MODULES: &[(&str, u32)] = &[
     ("OS2IM",    31744),
     ("VULKAN",   32768),
     ("OPENGL",   33792),
+    ("EGL",      34816),
+    ("GLESV2",   35840),
 ];
-const STUB_AREA_SIZE: u32 = 34816; // OPENGL_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const STUB_AREA_SIZE: u32 = 36864; // GLESV2_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -106,6 +108,8 @@ fn base_const(module: &str) -> &'static str {
         "OS2IM"    => "OS2IM_BASE",
         "VULKAN"   => "VULKAN_BASE",
         "OPENGL"   => "OPENGL_BASE",
+        "EGL"      => "EGL_BASE",
+        "GLESV2"   => "GLESV2_BASE",
         _          => "?",
     }
 }
@@ -141,7 +145,9 @@ fn upper_const(module: &str) -> &'static str {
         "TCPIP32"  => "OS2IM_BASE",
         "OS2IM"    => "VULKAN_BASE",
         "VULKAN"   => "OPENGL_BASE",
-        "OPENGL"   => "STUB_AREA_SIZE",
+        "OPENGL"   => "EGL_BASE",
+        "EGL"      => "GLESV2_BASE",
+        "GLESV2"   => "STUB_AREA_SIZE",
         _          => "?",
     }
 }
@@ -349,7 +355,9 @@ fn resolve_const(name: &str) -> u32 {
         "OS2IM_BASE"    => 31744,
         "VULKAN_BASE"   => 32768,
         "OPENGL_BASE"   => 33792,
-        "STUB_AREA_SIZE"=> 33792,
+        "EGL_BASE"      => 34816,
+        "GLESV2_BASE"   => 35840,
+        "STUB_AREA_SIZE"=> 36864,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -1554,7 +1562,9 @@ mod tests {
         assert_eq!(module_upper("TCPIP32"),   31744); // OS2IM_BASE
         assert_eq!(module_upper("OS2IM"),     32768); // VULKAN_BASE
         assert_eq!(module_upper("VULKAN"),    33792); // OPENGL_BASE
-        assert_eq!(module_upper("OPENGL"),    STUB_AREA_SIZE);
+        assert_eq!(module_upper("OPENGL"),    34816); // EGL_BASE
+        assert_eq!(module_upper("EGL"),       35840); // GLESV2_BASE
+        assert_eq!(module_upper("GLESV2"),    STUB_AREA_SIZE);
     }
 
     #[test]
@@ -1643,7 +1653,9 @@ mod tests {
         assert_eq!(upper_const("TCPIP32"),   "OS2IM_BASE");
         assert_eq!(upper_const("OS2IM"),     "VULKAN_BASE");
         assert_eq!(upper_const("VULKAN"),    "OPENGL_BASE");
-        assert_eq!(upper_const("OPENGL"),    "STUB_AREA_SIZE");
+        assert_eq!(upper_const("OPENGL"),    "EGL_BASE");
+        assert_eq!(upper_const("EGL"),       "GLESV2_BASE");
+        assert_eq!(upper_const("GLESV2"),    "STUB_AREA_SIZE");
     }
 
     #[test]
@@ -1671,7 +1683,7 @@ mod tests {
         assert_eq!(resolve_const("PMWP_BASE"),      28672);
         assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
         assert_eq!(resolve_const("TCPIP32_BASE"),   30720);
-        assert_eq!(resolve_const("STUB_AREA_SIZE"), 33792);
+        assert_eq!(resolve_const("STUB_AREA_SIZE"), 36864);
     }
 
     #[test]

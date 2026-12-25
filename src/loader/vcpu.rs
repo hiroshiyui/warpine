@@ -484,6 +484,7 @@ impl super::Loader {
         self.free_pending_guest_blocks();
         // A module it was initializing keeps no other thread waiting.
         self.end_thread_loads(vcpu_id);
+        self.egl_thread_ended(vcpu_id);
         // Mutex semaphores it still owns lose their owner (ERROR_SEM_OWNER_DIED
         // for the next requester); before its vCPU can go to a new thread.
         self.shared.sem_mgr.lock_or_recover().owner_ended(vcpu_id, tid);

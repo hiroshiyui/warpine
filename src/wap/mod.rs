@@ -27,10 +27,10 @@ pub fn is_signature_file(name: &str) -> bool {
 /// The modules built into Warpine (`module_base` in
 /// `src/loader/constants.rs`; a test holds the two lists together): a
 /// package may import them without carrying them.
-pub const BUILTIN_MODULES: [&str; 29] = [
+pub const BUILTIN_MODULES: [&str; 31] = [
     "DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
     "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM",
-    "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM", "VULKAN", "OPENGL",
+    "REXX", "REXXAPI", "PMWP", "TCPIP64", "TCPIP32", "OS2IM", "VULKAN", "OPENGL", "EGL", "GLESV2",
 ];
 
 /// The built-in modules that make a program one with windows
