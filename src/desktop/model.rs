@@ -189,25 +189,31 @@ impl DesktopModel {
     pub fn is_returning(&self, c: ClientId) -> bool { self.returning.contains(&c) }
 
     /// The pictures to draw, back to front, with their clients: each
-    /// frame's items in its client's order, then the pop-up menu.
+    /// frame's items in its client's order, then the pop-up menu. A
+    /// system-modal box lies over all of them, the Task Bar and other
+    /// programs' menus too; only its own program's menu over it.
     pub fn draw_list(&self) -> Vec<(ClientId, &Item)> {
+        let modal = self.modal_frame();
         let mut out = Vec::new();
-        for s in &self.stack {
-            if let Some(items) = self.items.get(&s.client) {
-                out.extend(items.iter().filter(|it| it.frame == s.frame).map(|it| (s.client, it)));
-            }
-        }
-        if let Some((c, it)) = &self.overlay {
-            out.push((*c, it));
-        }
+        let of = |c: ClientId, frame: u32| self.items.get(&c).into_iter().flatten().filter(move |it| it.frame == frame).map(move |it| (c, it));
+        for s in self.stack.iter().filter(|s| Some((s.client, s.frame)) != modal) { out.extend(of(s.client, s.frame)); }
+        let overlay = self.overlay.iter().map(|(c, it)| (*c, it));
+        let (over, under): (Vec<_>, Vec<_>) = overlay.partition(|(c, _)| modal.is_none_or(|(m, _)| *c == m));
+        out.extend(under);
+        if let Some((c, frame)) = modal { out.extend(of(c, frame)); }
+        out.extend(over);
         out
     }
 
     fn drawn(&self) -> Vec<Drawn> {
         let depth: HashMap<(ClientId, u32), usize> =
             self.stack.iter().enumerate().map(|(i, s)| ((s.client, s.frame), i)).collect();
+        let modal = self.modal_frame();
         let mut out: Vec<Drawn> = self.draw_list().into_iter().map(|(client, item)| {
-            let d = depth.get(&(client, item.frame)).copied().unwrap_or(usize::MAX);
+            // The system-modal box lies over every frame.
+            let d = if Some((client, item.frame)) == modal { usize::MAX } else {
+                depth.get(&(client, item.frame)).copied().unwrap_or(usize::MAX)
+            };
             Drawn { client, item: item.clone(), depth: d }
         }).collect();
         // The overlay's depth is "on top".
@@ -513,9 +519,13 @@ impl DesktopModel {
     /// The client whose system-modal box holds the session's input now:
     /// only while that box's frame is drawn, so a box that went without a
     /// word (its program stalled, its frame destroyed) holds nothing.
-    pub fn system_modal(&self) -> Option<ClientId> {
+    pub fn system_modal(&self) -> Option<ClientId> { self.modal_frame().map(|(c, _)| c) }
+
+    /// That client and the box's frame: what the server draws over the
+    /// darkened desktop.
+    pub fn modal_frame(&self) -> Option<(ClientId, u32)> {
         let (c, frame) = self.system_modal?;
-        self.items.get(&c)?.iter().any(|i| i.frame == frame).then_some(c)
+        self.items.get(&c)?.iter().any(|i| i.frame == frame).then_some((c, frame))
     }
 
     /// The user let go of the system-modal box's hold on the session
@@ -784,6 +794,36 @@ mod tests {
     const A1: u32 = 1 << 20 | 1;
     const A2: u32 = 1 << 20 | 2;
     const B1: u32 = 2 << 20 | 1;
+
+    /// A system-modal box lies over every other frame and program's menu,
+    /// also one raised later; its own program's menu lies over it. A
+    /// package's process gets no such box.
+    #[test]
+    fn a_system_modal_box_lies_over_everything() {
+        let mut m = DesktopModel::new();
+        m.update(1, &upd(A1, &[], vec![item(A1, 0), item(A2, 0)]), owner(1));
+        m.update(2, &upd(B1, &[B1], vec![item(B1, 0)]), owner(2));
+        assert_eq!((order(&m), m.modal_frame()), (vec![A1, A2, B1], None));
+        assert!(m.set_system_modal(1, A2));
+        assert_eq!((order(&m), m.modal_frame()), (vec![A1, B1, A2], Some((1, A2))));
+        assert_eq!(m.client_at(10, 10), Some(1), "a click goes to what is seen");
+        // A menu, drawn as no frame's.
+        let menu = |c: u32| Item { frame: c << 20 | 9, ..item(0, 0) };
+        let shows = |m: &mut DesktopModel, c: u32, items: Vec<Item>| {
+            m.update(c, &Update { overlay: Some(menu(c)), overlay_takes_input: false, ..upd(items[0].frame, &[], items) }, owner(c));
+        };
+        shows(&mut m, 2, vec![item(B1, 0)]);
+        assert_eq!(order(&m), vec![A1, B1, 0, A2], "another program's menu lies under it");
+        m.update(2, &upd(B1, &[], vec![item(B1, 0)]), owner(2));
+        // A menu shows for the active program.
+        m.update(1, &upd_n(act(A2, 2), &[], vec![item(A1, 0), item(A2, 0)]), owner(1));
+        shows(&mut m, 1, vec![item(A1, 0), item(A2, 0)]);
+        assert_eq!(order(&m).last(), Some(&0), "its own over it");
+        assert!(m.set_system_modal(1, 0));
+        assert!(m.modal_frame().is_none());
+        m.confine(2);
+        assert!(!m.set_system_modal(2, B1) && m.modal_frame().is_none(), "a package's");
+    }
 
     /// The frames of a server that died take their places again whichever
     /// client comes back first, and the active one stays active (ADR-0224).

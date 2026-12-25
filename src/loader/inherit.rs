@@ -80,6 +80,16 @@ pub fn parse_package_identity(v: &str) -> Option<(u64, u64)> {
     let (d, i) = v.split_once(':')?;
     Some((d.parse().ok()?, i.parse().ok()?))
 }
+/// The SHA-256 of the package file its anchor read, judged and asked the
+/// user about, for the process inside the namespaces, which reads the file
+/// again: another file there by then is refused (ADR-0226 addendum).
+pub const PACKAGE_SHA256_ENV: &str = "WARPINE_PACKAGE_SHA256";
+
+/// [`PACKAGE_SHA256_ENV`]'s value for the package file's contents.
+pub fn package_sha256(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    super::package_keys::hex(&Sha256::digest(data))
+}
 /// Folders a package's process keeps its guest from changing (its
 /// `C:\OS2`, ADR-0165 addendum), OS/2 paths separated by `;`: every process
 /// it starts, and theirs, keeps them (`DriveManager::protect_from_guest`),
@@ -341,6 +351,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     // Set again by `ProgramFile::command` for a program of a package.
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
     cmd.env_remove(PACKAGE_IDENTITY_ENV);
+    cmd.env_remove(PACKAGE_SHA256_ENV);
     // A START title names that session alone (set again by `cmd_start`).
     cmd.env_remove(crate::gui::vio_window::SESSION_TITLE_ENV);
     // It runs on the streams it is given; what starts a session of its own

@@ -134,6 +134,15 @@ module org {
             // `grants` says, one grant a line. TRUE when the user said
             // yes. Asked by Warpine itself at a package's first start,
             // never by a package (Denied).
+            unsigned long ConfirmSigner(in string package, in string name, in string key, in string signer,
+                                        in string warnings) raises(Denied);
+            // The signer of a package (ADR-0226 item 5): ask the user
+            // whether package `package`, named `name`, runs, signed by
+            // `key`, a fingerprint not trusted for it yet. `signer` is the
+            // name that key claims, `warnings` what is wrong with it, one a
+            // line; either may be "". 0 do not run it, 1 run it this time,
+            // 2 trust the key for the package. Asked by Warpine itself,
+            // never by a package, one question at a time (Denied).
             // The file portal (ADR-0211 decision 3): show the standard
             // file dialog for the calling package, titled `title` and
             // starting at `name`, a Save As dialog when flags is 1, and
@@ -146,7 +155,7 @@ module org {
 #ifdef __SOMIDL__
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
-                              RecordSession, ChooseOpener, QueryProgram, ChooseFile, ConfirmGrants;
+                              RecordSession, ChooseOpener, QueryProgram, ChooseFile, ConfirmGrants, ConfirmSigner;
                 functionprefix = wrpshl_;
             };
 #endif

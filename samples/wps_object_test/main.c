@@ -4816,6 +4816,19 @@ static void menu_bar_checks( HAB hab )
     check( "wpDelete: the menu bar folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSBAR" ) );
 }
 
+/* Whether `text` fits in the width of control `id` of `page`. */
+static BOOL fits( HWND page, ULONG id, PSZ text )
+{
+    HWND   item = page ? WinWindowFromID( page, id ) : NULLHANDLE;
+    HPS    hps = item ? WinGetPS( item ) : NULLHANDLE;
+    POINTL box[TXTBOX_COUNT];
+    RECTL  rc;
+    BOOL   ok = hps && GpiQueryTextBox( hps, (LONG)strlen( text ), text, TXTBOX_COUNT, box ) && WinQueryWindowRect( item, &rc )
+                && box[TXTBOX_TOPRIGHT].x - box[TXTBOX_TOPLEFT].x <= rc.xRight - rc.xLeft;
+    if( hps ) WinReleasePS( hps );
+    return( ok );
+}
+
 /* A package's Package page (ADR-0165; the test signs PKG.WAP): its ID,
  * version and program, and the signer's fingerprint, above the File
  * pages. */
@@ -4841,11 +4854,16 @@ static void package_page_checks( HAB hab )
     check( "... and the program", strcmp( text, "Program: APP.EXE" ) == 0 );
     text[0] = '\0';
     if( page ) WinQueryDlgItemText( page, 533, sizeof( text ), text );
-    /* "Signed by: XXXX XXXX XXXX XXXX", as `wap verify` shows it. */
+    /* "Signed by: " and ten groups of four digits on two lines, as `wap
+     * verify` shows an OpenPGP key: never the old key beside it. */
+    ok = strncmp( text, "Signed by: ", 11 ) == 0 && strlen( text ) == 11 + 24 && fits( page, 533, text );
+    strcat( text, " " );
+    if( page ) WinQueryDlgItemText( page, 534, 40, text + strlen( text ) );
     f = text + 11;
-    ok = strncmp( text, "Signed by: ", 11 ) == 0 && strlen( f ) == 19;
-    for( i = 0; ok && i < 19; i++ ) ok = ( i % 5 == 4 ) ? f[i] == ' ' : isxdigit( (unsigned char)f[i] ) != 0;
+    ok = ok && strlen( f ) == 49;
+    for( i = 0; ok && i < 49; i++ ) ok = ( i % 5 == 4 ) ? f[i] == ' ' : isxdigit( (unsigned char)f[i] ) != 0;
     check( "... and the signer's fingerprint", ok );
+    check( "... neither line cut off", ok && fits( page, 534, f + 25 ) );
     _wpClose( pkg );
     _wpUnlockObject( pkg );
 }

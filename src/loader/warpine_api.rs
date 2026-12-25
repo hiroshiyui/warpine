@@ -244,10 +244,12 @@ impl super::Loader {
     }
 
     /// `WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG
-    /// cb)` (WARPINE.14, ADR-0165 addendum): the fingerprint of the key
-    /// package `pszPackage` is signed with, as `wap verify` shows it
-    /// (`XXXX XXXX XXXX XXXX`), into the `cb`-byte buffer; an empty string
-    /// for an unsigned package. `ERROR_BAD_FORMAT` for a file that is no
+    /// cb)` (WARPINE.14, ADR-0165 and 0226 addenda): the fingerprint of the
+    /// key package `pszPackage` is signed with, as `wap verify` shows it
+    /// (an OpenPGP primary key's 40 digits in groups of four, or an old
+    /// key's 16 when that is all there is: beside an OpenPGP signature
+    /// anybody can have added one), into the `cb`-byte buffer; an empty
+    /// string for an unsigned package. `ERROR_BAD_FORMAT` for a file that is no
     /// package or whose signature does not hold, `ERROR_BUFFER_OVERFLOW`
     /// for a buffer the text and its NUL do not fit, the drive's error for
     /// a missing file, `ERROR_INVALID_PARAMETER` for a NULL or unwritable
@@ -258,11 +260,12 @@ impl super::Loader {
             Ok(d) => d,
             Err(e) => return e,
         };
-        let status = super::vfs_package::check_signatures(&data).map(|c| c.old).map_err(drop);
-        let text = match status {
-            Ok(crate::wap::sig::Status::Unsigned) => String::new(),
-            Ok(crate::wap::sig::Status::Signed(key)) => crate::wap::sig::fingerprint(&key),
-            Err(()) => return ERROR_BAD_FORMAT,
+        use crate::wap::sig::{self, Status};
+        let Ok(signed) = super::vfs_package::check_signatures(&data) else { return ERROR_BAD_FORMAT };
+        let text = match (&signed.openpgp, &signed.old) {
+            (Some(signer), _) => crate::wap::pgp::grouped(&signer.fingerprint),
+            (None, Status::Signed(key)) => sig::fingerprint(key),
+            (None, Status::Unsigned) => String::new(),
         };
         if text.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
         if self.guest_write_bytes(p_out, format!("{text}\0").as_bytes()).is_none() { return ERROR_INVALID_PARAMETER; }
@@ -807,7 +810,6 @@ mod tests {
         assert_eq!(text(), b"", "unsigned");
         assert_eq!(signer("C:\\SIGNED.WAP", 20), NO_ERROR);
         assert_eq!(text(), sig::fingerprint(&sig::public_key(&seed)).as_bytes());
-        assert_eq!(text().len() + 1, 20, "WRP_FINGERPRINT_SIZE");
         assert_eq!(signer("C:\\SIGNED.WAP", 19), ERROR_BUFFER_OVERFLOW);
         assert_eq!(signer("C:\\FORGED.WAP", 20), ERROR_BAD_FORMAT, "a signature that does not hold");
         assert_eq!(signer("C:\\MISSING.WAP", 20), ERROR_FILE_NOT_FOUND);

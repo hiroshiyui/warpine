@@ -128,13 +128,14 @@ APIRET APIENTRY WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo);
 HPOINTER APIENTRY WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx);
 
 /* The fingerprint of the key package pszPackage is signed with, as
- * `wap verify` shows it ("XXXX XXXX XXXX XXXX", WRP_FINGERPRINT_SIZE with
- * its NUL), into the cb-byte buffer pszFingerprint; empty for an unsigned
- * package. NO_ERROR; ERROR_BAD_FORMAT for a file that is no package or
+ * `wap verify` shows it: an OpenPGP primary key's 40 hexadecimal digits
+ * in groups of four (WRP_FINGERPRINT_SIZE with its NUL), or 16 for a
+ * package signed in the old format alone; into the cb-byte buffer
+ * pszFingerprint; empty for an unsigned package. NO_ERROR; ERROR_BAD_FORMAT for a file that is no package or
  * whose signature does not hold; ERROR_BUFFER_OVERFLOW for a buffer too
  * small; ERROR_FILE_NOT_FOUND for a missing file; ERROR_INVALID_PARAMETER
  * for a NULL pointer. */
-#define WRP_FINGERPRINT_SIZE 20
+#define WRP_FINGERPRINT_SIZE 50
 APIRET APIENTRY WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb);
 
 /* The system message bus (ADR-0166): one broker per session; programs

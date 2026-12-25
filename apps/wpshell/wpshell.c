@@ -1230,6 +1230,58 @@ SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Envi
     return( answer == MBID_YES );
 }
 
+/* The answers of ConfirmSigner, the box's buttons' ids after SIGNER_ID. */
+#define SIGNER_ID       700
+#define SIGNER_NOT      0
+#define SIGNER_ONCE     1
+#define SIGNER_TRUST    2
+#define SIGNER_BUTTONS  3
+
+/* The signer's question (ADR-0226 item 5). What the package and the key
+ * claim is cut to less than a line each and shown as a claim. */
+SOM_Scope unsigned long SOMLINK wrpshl_ConfirmSigner( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
+                                                      string key, string signer, string warnings )
+{
+    static const struct { const char *text; ULONG answer; LONG style; } buttons[SIGNER_BUTTONS] = {
+        { "~Trust",      SIGNER_TRUST, BS_PUSHBUTTON },
+        { "~Run once",   SIGNER_ONCE,  BS_PUSHBUTTON },
+        { "~Do not run", SIGNER_NOT,   BS_PUSHBUTTON | BS_DEFAULT }
+    };
+    static char text[1400];
+    static union { MB2INFO info; char room[sizeof( MB2INFO ) + ( SIGNER_BUTTONS - 1 ) * sizeof( MB2D )]; } box;
+    ULONG       answer, i;
+    (void)somSelf;
+    if( caller_package() ) { deny( ev, "a package does not ask about signers" ); return( SIGNER_NOT ); }
+    if( confirming ) { deny( ev, "a question about a package is open already" ); return( SIGNER_NOT ); }
+    snprintf( text, sizeof( text ),
+              "The package \"%.80s\" (%.80s) is signed by a key you have not trusted for it.\n\n"
+              "Key: %.100s\nIt claims the name: %.60s\n%.400s%s\n"
+              "Compare the key with the one its publisher shows elsewhere: anybody can claim a name. "
+              "Trust it for this package, run it this time only, or do not run it?",
+              name ? name : "", package ? package : "", key ? key : "", signer && *signer ? signer : "(none)",
+              warnings ? warnings : "", warnings && *warnings ? "\n" : "" );
+    memset( &box, 0, sizeof( box ) );
+    box.info.cb = sizeof( box );
+    box.info.cButtons = SIGNER_BUTTONS;
+    box.info.flStyle = MB_WARNING | MB_SYSTEMMODAL | MB_MOVEABLE;
+    for( i = 0; i < SIGNER_BUTTONS; i++ ) {
+        strcpy( (char *)box.info.mb2d[i].achText, buttons[i].text );
+        box.info.mb2d[i].idButton = SIGNER_ID + buttons[i].answer;
+        box.info.mb2d[i].flStyle = buttons[i].style;
+    }
+    confirming = TRUE;
+    printf( "wpshell: bus confirm signer of %s\n", package ? package : "" );
+    fflush( stdout );
+    answer = WinMessageBox2( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)"Warpine: a package's signer", 0, &box.info );
+    confirming = FALSE;
+    /* Closed, or no box: it does not run. */
+    answer = answer == SIGNER_ID + SIGNER_TRUST ? SIGNER_TRUST : answer == SIGNER_ID + SIGNER_ONCE ? SIGNER_ONCE : SIGNER_NOT;
+    printf( "wpshell: bus confirm signer of %s -> %s\n", package ? package : "",
+            answer == SIGNER_TRUST ? "trust" : answer == SIGNER_ONCE ? "once" : "no" );
+    fflush( stdout );
+    return( answer );
+}
+
 /* What a notification's window shows: its text, its NotifyEx id (0 for
  * Notify's), whose caller hears when it ends, and that call's action
  * labels, a button each (round eight S6). */

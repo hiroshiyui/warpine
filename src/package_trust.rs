@@ -35,6 +35,28 @@ pub enum Answer {
     Trust,
     RunOnce,
     DoNotRun,
+    /// Another package's question is on the screen.
+    Busy,
+}
+
+/// Where the user can be asked about a package, and told of its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Terminal,
+    /// In the Workplace Shell's box.
+    Desktop,
+    Nowhere,
+}
+
+/// Where the start of a package asks: only when the user, or a program
+/// outside packages, started it (`by_the_user`); at the `terminal` it was
+/// started from, else on the desktop, and in a `headless` run nowhere.
+pub fn place(by_the_user: bool, terminal: bool, headless: bool) -> Place {
+    match (by_the_user && !headless, terminal) {
+        (false, _) => Place::Nowhere,
+        (true, true) => Place::Terminal,
+        (true, false) => Place::Desktop,
+    }
 }
 
 /// How often an answer that is none is asked for again, and the longest
@@ -44,12 +66,38 @@ const MAX_ANSWER: usize = 64;
 /// How much of the signer's name the question shows: less than a line.
 const MAX_NAME_ASKED: usize = 48;
 
-/// Whether the start of a package signed by `signer` asks the user: only
-/// for a key not trusted yet, and where the user started it at a terminal
-/// (`outermost`: no program of the session did, whose terminal nobody may
-/// be looking at) with `somebody` there ([`at_a_terminal`]).
-pub fn asks(signed: &Checked, standing: Standing, outermost: bool, somebody: bool) -> bool {
-    signed.openpgp.is_some() && !standing.trusted && outermost && somebody
+/// Whether the start of a package asks the user, where it can ([`place`]):
+/// only for an OpenPGP key not trusted yet.
+pub fn asks(signed: &Checked, standing: Standing) -> bool {
+    signed.openpgp.is_some() && !standing.trusted
+}
+
+/// Ask in the Workplace Shell's box, which no package can answer, cover
+/// or show, whether package `id`, named `name` and signed by `signer`,
+/// runs. `None` when no Shell can show one.
+pub fn ask_on_desktop(services: &std::path::Path, id: &str, name: &str, signer: &Signer) -> Option<Answer> {
+    use crate::loader::pmwp_objects::{ask_shell_about_signer, ShellAnswer};
+    let warnings = signer.warnings.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    match ask_shell_about_signer(services, id, name, &pgp::grouped(&signer.fingerprint), signer.name.as_deref().unwrap_or(""), &warnings) {
+        ShellAnswer::Said(SHELL_TRUST) => Some(Answer::Trust),
+        ShellAnswer::Said(SHELL_RUN_ONCE) => Some(Answer::RunOnce),
+        // An answer that is none, or none in time, does not run it.
+        ShellAnswer::Said(_) | ShellAnswer::Unanswered => Some(Answer::DoNotRun),
+        ShellAnswer::Refused => Some(Answer::Busy),
+        ShellAnswer::NoShell => None,
+    }
+}
+
+/// `org.warpine.Shell.ConfirmSigner`'s answers (`wrpsvc.idl`).
+const SHELL_RUN_ONCE: u32 = 1;
+const SHELL_TRUST: u32 = 2;
+
+/// Tell the user, by the Shell's notification, what is wrong with the key
+/// of the package named `name`. It asks nothing, and nothing waits for it.
+pub fn warn_on_desktop(services: &std::path::Path, name: &str, warnings: &[pgp::Warning]) {
+    if warnings.is_empty() { return; }
+    let text = warnings.iter().map(|w| format!("Its signature is {w}.")).collect::<Vec<_>>().join(" ");
+    crate::loader::pmwp_objects::notify_through_shell(services, &format!("Package {name}"), &text);
 }
 
 /// Whether a question on the terminal may find somebody.
@@ -263,9 +311,12 @@ mod tests {
     fn only_an_untrusted_openpgp_signer_is_asked_about() {
         let s = |trusted| Standing { known: true, trusted };
         let good = signed(Some("good"), None);
-        assert!(asks(&good, s(false), true, true));
-        assert!(!asks(&good, s(true), true, true) && !asks(&good, s(false), false, true) && !asks(&good, s(false), true, false));
-        assert!(!asks(&signed(None, Some(1)), s(false), true, true) && !asks(&signed(None, None), s(false), true, true));
+        assert!(asks(&good, s(false)) && !asks(&good, s(true)));
+        assert!(!asks(&signed(None, Some(1)), s(false)) && !asks(&signed(None, None), s(false)));
+        // At the terminal it was started from, else on the desktop; never
+        // for a package's start, nor in a headless run.
+        assert_eq!([place(true, true, false), place(true, false, false)], [Place::Terminal, Place::Desktop]);
+        assert_eq!([place(false, true, false), place(false, false, false), place(true, true, true)], [Place::Nowhere; 3]);
     }
 
     #[test]

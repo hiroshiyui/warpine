@@ -179,6 +179,9 @@ enum BusAnswer {
     Unreachable,
 }
 
+/// The codepage of the strings Warpine itself sends the Shell.
+const UTF_8: u32 = 1208;
+
 /// How long a package's first start waits for the user's answer about its
 /// dangerous grants (`ConfirmGrants`).
 const CONFIRM_GRANTS_TIMEOUT: std::time::Duration = crate::bus::proto::MAX_USER_WAIT;
@@ -189,7 +192,6 @@ const CONFIRM_GRANTS_TIMEOUT: std::time::Duration = crate::bus::proto::MAX_USER_
 /// before it takes the package's policy. `None` when no Shell answered.
 pub fn confirm_grants_through_shell(services: &std::path::Path, id: &str, name: &str, words: &str) -> Option<bool> {
     use crate::bus::client::{never, BusLink, Outcome, Target};
-    const UTF_8: u32 = 1208;
     let link = BusLink::open(services, None).ok()?;
     let args = shell_args("ConfirmGrants", &[("package", id.as_bytes()), ("name", name.as_bytes()), ("grants", words.as_bytes())], None, UTF_8);
     let to = Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, "ConfirmGrants");
@@ -202,6 +204,59 @@ pub fn confirm_grants_through_shell(services: &std::path::Path, id: &str, name: 
     };
     link.close();
     answer
+}
+
+/// The name the Shell's `Denied` arrives under.
+const SHELL_DENIED: &str = "org.warpine.Shell.Denied";
+
+/// What came of a question to the user through the Workplace Shell.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellAnswer {
+    Said(u32),
+    /// The Shell does not ask it now: another question is open.
+    Refused,
+    /// The box ended, or the time did, without an answer.
+    Unanswered,
+    /// No Shell is there to ask.
+    NoShell,
+}
+
+/// Ask the user, through the Workplace Shell, whether package `id` (named
+/// `name`), signed by a key not trusted yet, runs (ADR-0226 item 5); on a
+/// bus link as [`confirm_grants_through_shell`]'s.
+pub fn ask_shell_about_signer(services: &std::path::Path, id: &str, name: &str, key: &str, signer: &str, warnings: &str) -> ShellAnswer {
+    use crate::bus::client::{never, BusLink, Outcome, Target};
+    use crate::bus::proto::Kind;
+    let Ok(link) = BusLink::open(services, None) else { return ShellAnswer::NoShell };
+    let strings = [("package", id), ("name", name), ("key", key), ("signer", signer), ("warnings", warnings)].map(|(n, v)| (n, v.as_bytes()));
+    let args = shell_args("ConfirmSigner", &strings, None, UTF_8);
+    let answer = link.call(&Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, "ConfirmSigner"), args, CONFIRM_GRANTS_TIMEOUT, &never);
+    link.close();
+    match answer {
+        Outcome::Answer(d) if d.kind == Kind::Reply => shell_ulong(&d.args).map_or(ShellAnswer::Unanswered, ShellAnswer::Said),
+        Outcome::Answer(d) if d.error == SHELL_DENIED => ShellAnswer::Refused,
+        Outcome::TimedOut => ShellAnswer::Unanswered,
+        other => {
+            log::info!("[wps] the Workplace Shell's ConfirmSigner not reached ({other:?})");
+            ShellAnswer::NoShell
+        }
+    }
+}
+
+/// How long a start waits for the Shell to take a notification.
+const NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Show a notification through the Workplace Shell, in Warpine's own name,
+/// if it can.
+pub fn notify_through_shell(services: &std::path::Path, title: &str, text: &str) {
+    use crate::bus::client::{never, BusLink, Outcome, Target};
+    const NOTIFICATIONS: &str = "org.warpine.Notifications";
+    let Ok(link) = BusLink::open(services, None) else { return };
+    let args = shell_args("Notify", &[("title", title.as_bytes()), ("text", text.as_bytes())], None, UTF_8);
+    let to = Target::new(NOTIFICATIONS, "/org/warpine/Notifications", NOTIFICATIONS, "Notify");
+    let answer = link.call(&to, args, NOTIFY_TIMEOUT, &never);
+    if !matches!(answer, Outcome::Answer(_)) { log::info!("[wps] not shown on the desktop ({answer:?}): {title}: {text}"); }
+    link.close();
 }
 
 /// A call's arguments as the Shell's skeleton takes them: a struct named
@@ -256,6 +311,13 @@ fn shell_bool(args: &crate::bus::proto::Args) -> Option<bool> {
     use crate::bus::types::{decode_type, CdrReader, Type};
     if decode_type(&args.signature)? != Type::Boolean { return None; }
     CdrReader::new(&args.body).u8().map(|b| b != 0)
+}
+
+/// An unsigned long result.
+fn shell_ulong(args: &crate::bus::proto::Args) -> Option<u32> {
+    use crate::bus::types::{decode_type, CdrReader, Type};
+    if decode_type(&args.signature)? != Type::ULong { return None; }
+    CdrReader::new(&args.body).u32()
 }
 
 /// The first handle of `first..=last` from `next` on (wrapping to `first`

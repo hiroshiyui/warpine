@@ -152,6 +152,23 @@ impl Picture {
     }
 }
 
+/// The darkness under a system-modal box, over everything else.
+pub struct Veil(Picture);
+
+/// The veil's picture, a number no other reaches, and how opaque it is (of
+/// 255).
+const VEIL_ID: u32 = u32::MAX;
+const VEIL_OPACITY: u32 = 128;
+
+impl Veil {
+    pub fn new((w, h): (i32, i32)) -> Option<Veil> {
+        let all = Rect::at(0, 0, w, h);
+        Picture::new(VEIL_ID, all, SHADOW_NONE, |cv| cv.fill(all, all, 0)).map(Veil)
+    }
+
+    pub fn placed(&self) -> Placed<'_> { Placed { opacity: VEIL_OPACITY, ..self.0.placed() } }
+}
+
 /// What the input bar shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {

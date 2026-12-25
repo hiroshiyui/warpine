@@ -107,6 +107,9 @@
 #define ID_PKG_VERSION    531
 #define ID_PKG_PROGRAM    532
 #define ID_PKG_SIGNER     533
+#define ID_PKG_SIGNER2    534
+/* How much of a fingerprint one line of the page holds: five groups. */
+#define PKG_SIGNER_LINE   24
 #define ID_FILE_SYSTEM    524
 #define ID_FILE_KEYS      525
 /* File 3's value[]: its key phrases are only shown (key_phrases). */
@@ -1362,7 +1365,14 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         if( rc != NO_ERROR ) strcpy( line, "Signed by: the signature does not hold" );
         else if( !signer[0] ) strcpy( line, "Signed by: nobody (not signed)" );
         else snprintf( line, sizeof( line ), "Signed by: %s", signer );
-        text_line( page, &y, cx, line, ID_PKG_SIGNER );
+        /* An OpenPGP fingerprint takes two lines: one cut off could not be
+         * compared with the publisher's. */
+        if( rc == NO_ERROR && strlen( signer ) > PKG_SIGNER_LINE ) {
+            snprintf( line, sizeof( line ), "Signed by: %.*s", PKG_SIGNER_LINE, signer );
+            text_line( page, &y, cx, line, ID_PKG_SIGNER );
+            strcpy( line, signer + PKG_SIGNER_LINE + 1 );
+            text_line( page, &y, cx, line, ID_PKG_SIGNER2 );
+        } else text_line( page, &y, cx, line, ID_PKG_SIGNER );
         break;
     }
     case WRP_PAGE_FILE3:

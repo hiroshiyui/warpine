@@ -4781,7 +4781,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 661/661"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 662/662"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -4810,7 +4810,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 661/661"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 662/662"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -6582,6 +6582,77 @@ fn minimized_window_columns(home: &Path, shell_dir: &Path, program: &str, at: u6
     let differs = |x: usize| (BAR_CY..h).filter(|y| { let i = (y * w + x) * 3; away[i..i + 3] != after[i..i + 3] }).count() > 40;
     let columns: Vec<usize> = (0..w).filter(|&x| differs(x)).collect();
     Some((*columns.first()? as f64, *columns.last()? as f64))
+}
+
+/// A package started without a terminal, signed by a key not trusted yet,
+/// is asked about in the Shell's box (ADR-0226, stage 3), over a desktop
+/// darkened with the Task Bar, which no window of a package can do. *Do
+/// not run*, the default, starts nothing and records nothing; *Trust* is
+/// kept, and the next start asks nothing but tells that the key expired.
+#[test]
+fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    const ID: &str = "org.warpine.tests.signed";
+    if !can_run(SAMPLE) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let Some(publisher) = GpgHome::new() else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell_at(dir.path(), false);
+    let (pkg, signed) = (dir.path().join("pkg"), dir.path().join("signed.wap"));
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nid = \"{ID}\"\nname = \"Signed Test\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n")).unwrap();
+    // Expired when the package starts the last time.
+    publisher.gpg(&["--batch", "--quick-gen-key", "A Publisher <publisher@example.org>", "ed25519", "cert,sign", "seconds=12"], "");
+    let made = std::time::Instant::now();
+    for args in [vec!["build".as_ref(), pkg.as_os_str(), "-o".as_ref(), signed.as_os_str()], vec!["sign".as_ref(), signed.as_os_str()]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(&args).env("GNUPGHOME", publisher.path()).output().expect("wap");
+        assert!(out.status.success(), "wap {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let record = home.join("warpine-package-keys").join(ID);
+    // The Shell's session, whose script presses `key` every second once
+    // the box was there to be seen; the package's exit code, what the
+    // Shell said, and the desktop before the first press.
+    let session = |key: &str| {
+        let seen = home.join("seen.ppm");
+        let script = home.join("session.script");
+        let presses: String = (0..20).map(|i| format!("{} key {key}\n", 9500 + i * 1000)).collect();
+        std::fs::write(&script, format!("9000 dump {}\n{presses}", seen.display())).unwrap();
+        let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).spawn().expect("the Shell");
+        let mut log = std::io::BufReader::new(shell.stdout.take().unwrap());
+        let mut first = String::new();
+        std::io::BufRead::read_line(&mut log, &mut first).expect("the Shell's first line");
+        let out = on_the_shells_drive(&home, &signed, &["child", "exit", "7"], None).stderr(Stdio::piped()).output().expect("the package");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !seen.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
+        // The dump is written whole within a moment.
+        std::thread::sleep(Duration::from_millis(500));
+        // SAFETY: killpg(2) on a process group this test made.
+        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        let _ = shell.wait();
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut log, &mut said);
+        end_session(&home);
+        if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+            let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("signer_{}.ppm", key.replace('+', "_"))));
+        }
+        let picture = parse_ppm(&std::fs::read(&seen).expect("the desktop's dump"));
+        std::fs::remove_file(&seen).unwrap();
+        (out.status.code(), first + &said, String::from_utf8_lossy(&out.stderr).into_owned(), picture)
+    };
+    let (code, said, errors, (w, _, asked)) = session("enter");
+    assert!(code == Some(1) && said.contains(&format!("bus confirm signer of {ID} -> no")) && errors.contains("not started, as you answered")
+            && !record.exists(), "{code:?}\n{said}\n{errors}");
+    let (code, said, errors, _) = session("alt+t");
+    assert!(code == Some(7) && said.contains(&format!("bus confirm signer of {ID} -> trust")), "{code:?}\n{said}\n{errors}");
+    assert!(std::fs::read_to_string(&record).unwrap().ends_with("\ntrusted\n"));
+    std::thread::sleep(Duration::from_secs(13).saturating_sub(made.elapsed()));
+    let (code, said, errors, (_, _, plain)) = session("f12");
+    assert!(code == Some(7) && !said.contains("confirm signer") && said.contains("bus notify 'Package Signed Test': Its signature is"),
+            "{code:?}\n{said}\n{errors}");
+    // The Task Bar's empty part, which a package's window never covers.
+    let at = |p: &[u8]| { let i = (10 * w + 700) * 3; [p[i], p[i + 1], p[i + 2]] };
+    let (dark, light) = (at(&asked), at(&plain));
+    assert!(dark.iter().zip(light).all(|(d, l)| u32::from(*d) < u32::from(l) * 2 / 3), "{dark:?} beside {light:?}");
 }
 
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a

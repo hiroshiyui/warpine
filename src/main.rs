@@ -1542,6 +1542,12 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     }
     file.take(MAX_PACKAGE + 1).read_to_end(&mut data).unwrap_or_else(|e| fail(e.to_string()));
     if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
+    let read = loader::inherit::package_sha256(&data);
+    // Inside the namespaces the file is read a second time, after the
+    // signature was judged and the user asked, which may have taken long.
+    if namespace::inside() && env::var(loader::inherit::PACKAGE_SHA256_ENV).is_ok_and(|judged| judged != read) {
+        fail("SECURITY: the package file changed while it was being started; not started".into());
+    }
     // Started by a confined program, it could make no namespaces: the
     // session's package starter starts it in them (ADR-0200), and this
     // process only relays, ending as it ends. Back here only without one.
@@ -1582,13 +1588,26 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let standing = keys.admit(&id, &package.signed, starter.as_deref()).unwrap_or_else(|e| fail(format!("{id}: {e}")));
     // Shown, and asked about, once: by its first process.
     if !namespace::inside() { show_signer(&id, &package.signed, standing); }
-    let outermost = !namespace::inside() && !engine && confined_starter.is_none() && loader::inherit::own_depth() == 0;
+    let by_the_user = !namespace::inside() && !engine && confined_starter.is_none();
+    let place = package_trust::place(by_the_user, loader::inherit::own_depth() == 0 && package_trust::at_a_terminal(),
+                                     env::var_os("WARPINE_HEADLESS").is_some());
+    let services = loader.shared.npipes.lock_or_recover().services_dir();
     let mut trust = false;
-    if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing, outermost, package_trust::at_a_terminal()) {
-        match package_trust::ask_on_terminal(&id, signer) {
-            package_trust::Answer::Trust => trust = true,
-            package_trust::Answer::RunOnce => {}
-            package_trust::Answer::DoNotRun => fail(format!("{id}: not started, as you answered")),
+    let mut warned = false;
+    if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing) {
+        let answer = match place {
+            package_trust::Place::Terminal => Some(package_trust::ask_on_terminal(&id, signer)),
+            package_trust::Place::Desktop => services.as_deref().and_then(|s| package_trust::ask_on_desktop(s, &id, &package.manifest.name, signer)),
+            package_trust::Place::Nowhere => None,
+        };
+        warned = answer.is_some();
+        match answer {
+            Some(package_trust::Answer::Trust) => trust = true,
+            Some(package_trust::Answer::RunOnce) => {}
+            Some(package_trust::Answer::DoNotRun) => fail(format!("{id}: not started, as you answered")),
+            Some(package_trust::Answer::Busy) => fail(format!("{id}: not started: another package's question is on the screen")),
+            // Nobody to ask: it runs, marked (ADR-0226 item 5).
+            None => {}
         }
     }
     // What the user granted it through a portal and kept (ADR-0211
@@ -1624,7 +1643,6 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         .filter(|d| asked_for.contains(d)).collect();
     let mut allowed = Vec::new();
     if !dangerous.is_empty() && asks_about_dangerous(namespace::inside(), starter.as_deref(), &package.manifest.id, namespace::started_confined()) {
-        let services = loader.shared.npipes.lock_or_recover().services_dir();
         allowed = confirm_dangerous(&granted_before, services.as_deref(), &package.manifest.id, &package.manifest.name, &dangerous)
             .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     }
@@ -1725,6 +1743,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // another of its ID was granted, and its ID free (code review of round
     // 63).
     keys.keep(&id, &package.signed, trust).unwrap_or_else(|e| fail(format!("{id}: {e}")));
+    // What is wrong with its key, where the terminal's lines are not seen.
+    if place == package_trust::Place::Desktop && !warned && let Some(services) = &services {
+        package_trust::warn_on_desktop(services, &package.manifest.name, &package.signed.warnings());
+    }
     let _run_lock = grants_dir.as_deref().filter(|_| !namespace::inside() && (!engine || !allowed.is_empty()))
         .and_then(|d| begin_run(d, &id, &package.signed, &allowed));
     // Its session directory (its named pipes), in place of the whole
@@ -1886,6 +1908,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         };
         let setup = |cmd: &mut std::process::Command| {
             cmd.env(KEPT_GRANTS_ENV, kept_grants_text(&package.manifest.permissions));
+            cmd.env(loader::inherit::PACKAGE_SHA256_ENV, &read);
             setup(cmd)
         };
         match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, portal, setup, started) {
