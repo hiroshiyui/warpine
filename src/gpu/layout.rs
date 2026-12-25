@@ -19,7 +19,10 @@
 //! (`pNext`) that the tables do not have is left out by the program's side,
 //! as the specification lets an implementation do.
 //!
-//! **Back** ([`answer`], [`scatter`]): for each output its elements.
+//! **Back** ([`answer`], [`scatter`]): for each output its elements. A
+//! structure to fill in ([`Param::Fill`]) goes there as one to read does,
+//! with the extensions the program wants filled; of each, all after its
+//! `pNext` comes back, in the same order.
 
 use ash::vk;
 
@@ -108,6 +111,9 @@ pub enum Param {
     /// Handles the call ends.
     EndsMany(Kind, Many),
     Out(Elem, Many),
+    /// Structures the driver fills in, and those that extend them: nothing
+    /// in them but `pNext` is a pointer.
+    Fill(&'static Struct, Many),
     /// A `uint32_t`: the room of the array after it, and how many came.
     Count,
     /// Not passed on (the program's allocator).
@@ -137,7 +143,7 @@ impl Call {
     /// Whether the program waits for nothing of it: it goes with the next
     /// call that has an answer.
     pub fn is_silent(&self) -> bool {
-        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Count))
+        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Fill(..) | Param::Count))
     }
 }
 
@@ -146,10 +152,15 @@ const NEXT: usize = 8;
 const WORD: usize = 8;
 /// The most structures that extend one.
 const MAX_CHAIN: usize = 32;
+/// Where a structure to fill in begins, after its `sType` and `pNext`.
+const FILLED_FROM: usize = NEXT + WORD;
 /// The most bytes an array sent has, and one that comes back: what the
-/// buffer both sides share and a packet hold.
+/// buffer both sides share holds, beside the little that goes with it.
 const MAX_IN: usize = super::proto::MAX_CALL;
-const MAX_OUT: usize = 64 * 1024;
+const MAX_OUT: usize = super::proto::MAX_OUTPUTS - 4096;
+/// The most structures one call fills in, without their extensions: a
+/// driver has no more queue families or tools than that.
+const MAX_FILLED: usize = 64;
 /// The longest string.
 const MAX_TEXT: usize = 4096;
 /// Ends the list of a structure's extensions.
@@ -232,7 +243,21 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
             Param::Out(elem, m) => {
                 out.push(u8::from(arg != 0));
                 let room = if arg == 0 { 0 } else { elem.size().checked_mul(many(m)?)? };
+                // (An array that is counted is as long as what comes.)
+                if room > MAX_OUT && !matches!(m, Many::Counted(_)) { return None; }
                 outputs.0.push((arg, room));
+            }
+            Param::Fill(s, m) => {
+                out.push(u8::from(arg != 0));
+                let n = if arg == 0 { 0 } else { many(m)?.min(MAX_FILLED) };
+                for i in 0..n {
+                    let at = arg.checked_add((i * s.size) as u64)?;
+                    let bytes = memory.read(at, s.size)?;
+                    out.extend_from_slice(&bytes);
+                    gather_struct(s, &bytes, memory, &mut out)?;
+                    outputs.0.push((at + FILLED_FROM as u64, s.size - FILLED_FROM));
+                    for (ext, at) in chain(s, &bytes, memory)? { outputs.0.push((at + FILLED_FROM as u64, ext.size - FILLED_FROM)); }
+                }
             }
             Param::Count => {
                 out.push(u8::from(arg != 0));
@@ -287,27 +312,33 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
         }
     }
     if s.s_type.is_none() { return Some(()); }
+    for (ext, at) in chain(s, bytes, memory)? {
+        let mut bytes = memory.read(at, ext.size)?;
+        out.push(s.chain.iter().position(|c| std::ptr::eq(*c, ext))? as u8);
+        out.extend_from_slice(&bytes);
+        // Its own list goes on where this one does.
+        bytes.get_mut(NEXT..NEXT + WORD)?.fill(0);
+        gather_struct(ext, &bytes, memory, out)?;
+    }
+    out.push(NO_MORE);
+    Some(())
+}
+
+/// The structures that extend `s`, whose bytes are `bytes`, and where the
+/// program has them; those the tables do not know are left out.
+fn chain(s: &Struct, bytes: &[u8], memory: &dyn Memory) -> Option<Vec<(&'static Struct, u64)>> {
+    let mut found = Vec::new();
     let mut next = u64_at(bytes, NEXT)?;
     for _ in 0..MAX_CHAIN {
         if next == 0 { break; }
         let head = memory.read(next, NEXT + WORD)?;
-        let known = s.chain.iter().position(|c| c.s_type.map(|t| t.as_raw() as u32) == u32_at(&head, 0));
-        match known {
-            Some(i) => {
-                let bytes = memory.read(next, s.chain[i].size)?;
-                out.push(i as u8);
-                out.extend_from_slice(&bytes);
-                // Its own list goes on where this one does.
-                let mut alone = bytes;
-                alone[NEXT..NEXT + WORD].fill(0);
-                gather_struct(s.chain[i], &alone, memory, out)?;
-            }
+        match s.chain.iter().find(|c| c.s_type.map(|t| t.as_raw() as u32) == u32_at(&head, 0)) {
+            Some(ext) => found.push((*ext, next)),
             None => log::debug!("[gpu] {}: an extension with sType {:?} is left out", s.name, u32_at(&head, 0)),
         }
         next = u64_at(&head, NEXT)?;
     }
-    out.push(NO_MORE);
-    Some(())
+    Some(found)
 }
 
 /// Put what came back (`data`) where the program wants it.
@@ -338,6 +369,11 @@ pub struct Rebuilt {
     outputs: Vec<Option<usize>>,
     /// The block of each argument that points at one.
     inputs: Vec<Option<usize>>,
+    /// The structures to fill in, in the order the program's side has them:
+    /// the block, where in it and how many bytes.
+    filled: Vec<(usize, usize, usize)>,
+    /// The blocks of the extensions kept last, and their sizes.
+    chained: Vec<(usize, usize)>,
 }
 
 /// A handle of the client's as the driver's; `None`: it has none such.
@@ -391,6 +427,24 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
                 r.outputs.push(block);
                 r.address(block)
             }
+            Param::Fill(s, m) => {
+                if flag(&mut from)? {
+                    let n = many(&r, m)?.min(MAX_FILLED);
+                    let whole = r.block(n * s.size);
+                    for i in 0..n {
+                        let mut one = take(&mut from, s.size)?.to_vec();
+                        r.chained.clear();
+                        r.members(s, &mut one, &mut from, resolve)?;
+                        let to = i * s.size;
+                        bytemuck::cast_slice_mut::<u64, u8>(&mut r.blocks[whole])[to..to + s.size].copy_from_slice(&one);
+                        r.filled.push((whole, to + FILLED_FROM, s.size - FILLED_FROM));
+                        let chained = std::mem::take(&mut r.chained);
+                        r.filled.extend(chained.iter().rev().map(|&(b, size)| (b, FILLED_FROM, size - FILLED_FROM)));
+                    }
+                    block = Some(whole);
+                }
+                r.address(block)
+            }
             Param::Count => {
                 if flag(&mut from)? {
                     let room = u32_at(take(&mut from, 4)?, 0)?;
@@ -414,6 +468,7 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
 fn room_of_next(call: &Call, i: usize) -> u32 {
     call.params.iter().find_map(|p| match p {
         Param::Out(elem, Many::Counted(c)) if *c == i => Some((MAX_OUT / elem.size()) as u32),
+        Param::Fill(_, Many::Counted(c)) if *c == i => Some(MAX_FILLED as u32),
         _ => None,
     }).unwrap_or(0)
 }
@@ -445,11 +500,25 @@ impl Rebuilt {
         Some(bytemuck::cast_slice_mut(&mut self.blocks[block]))
     }
 
+    /// Each structure the call fills in, from after its `pNext`, by its
+    /// `sType`.
+    pub fn filled(&mut self, mut change: impl FnMut(vk::StructureType, &mut [u8])) {
+        for &(block, at, size) in &self.filled {
+            let bytes = bytemuck::cast_slice_mut::<u64, u8>(&mut self.blocks[block]);
+            let s_type = u32_at(bytes, at - FILLED_FROM).unwrap_or(0) as i32;
+            change(vk::StructureType::from_raw(s_type), &mut bytes[at..at + size]);
+        }
+    }
+
     /// The words argument `i` points at; none for a null pointer or another
     /// kind of argument.
     pub fn input(&self, i: usize) -> &[u64] {
         self.inputs.get(i).copied().flatten().map_or(&[], |b| &self.blocks[b])
     }
+
+    /// The `uint32_t` at `at` of what argument `i` points at; 0 when that is
+    /// nothing.
+    pub fn input_u32(&self, i: usize, at: usize) -> u32 { u32_at(bytemuck::cast_slice(self.input(i)), at).unwrap_or(0) }
 
     /// The elements of a pointer: `Some(None)` for a null one.
     fn array(&mut self, elem: &Elem, n: usize, from: &mut &[u8], resolve: Resolve) -> Option<Option<usize>> {
@@ -528,7 +597,9 @@ impl Rebuilt {
         for mut one in chain.into_iter().rev() {
             let address = self.address(next);
             put(&mut one, NEXT, address)?;
-            next = Some(self.keep(&one));
+            let block = self.keep(&one);
+            self.chained.push((block, one.len()));
+            next = Some(block);
         }
         let address = self.address(next);
         put(bytes, NEXT, address)
@@ -539,11 +610,26 @@ impl Rebuilt {
 /// number. `register` makes a new handle of the driver's the client's.
 pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u64) -> Vec<u8> {
     let mut data = Vec::new();
-    let mut outputs = r.outputs.iter();
+    let (mut outputs, mut filled) = (r.outputs.iter(), r.filled.iter());
     let bytes = |block: usize| bytemuck::cast_slice::<u64, u8>(&r.blocks[block]);
     // Of an array that a number counts, only so many came.
     let mut came = vec![None; call.params.len()];
+    let mut here = true;
     for (i, param) in call.params.iter().enumerate() {
+        if let Param::Fill(s, many) = param {
+            // As many as the program's side has, those that did not come
+            // with nothing in them. (A call fills in no other structures.)
+            let came = match many { Many::Counted(c) => came[*c].unwrap_or(0) as usize, _ => usize::MAX };
+            for &(block, at, size) in filled.by_ref() {
+                let whole = r.inputs.get(i).copied().flatten();
+                let first = Some(block) == whole;
+                if first { here = (at - FILLED_FROM) / s.size < came; }
+                let part = if here { &bytes(block)[at..at + size] } else { &[] };
+                data.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                data.extend_from_slice(part);
+            }
+            continue;
+        }
         let block = match param { Param::Out(..) | Param::Count => outputs.next().copied().flatten(), _ => continue };
         let Some(block) = block else { data.extend_from_slice(&0u32.to_le_bytes()); continue };
         let whole = bytes(block);
@@ -692,6 +778,70 @@ mod tests {
         // A program that asks for more than an answer holds gets that many.
         m.write(count, &u32::MAX.to_le_bytes());
         assert!(gather(c, &[1, count, list], &m).is_some_and(|(d, _)| rebuild(c, &d, &times_16).unwrap().output(1).unwrap().len() == MAX_OUT));
+    }
+
+    /// A structure to fill in comes back with its extensions, each where the
+    /// program has it, its `pNext` as the program set it.
+    #[test]
+    fn structures_are_filled_in_with_their_extensions() {
+        use vk::{PhysicalDeviceIDProperties as Id, PhysicalDeviceProperties2 as Properties, StructureType as Type};
+        let m = Buffer::new(4096);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        let put = |offset: usize, bytes: &[u8]| assert!(m.write(at(offset), bytes));
+        let c = call("vkGetPhysicalDeviceProperties2");
+        put(0, &word(Type::PHYSICAL_DEVICE_PROPERTIES_2.as_raw() as u64));
+        put(NEXT, &word(at(0x600)));
+        put(0x600, &word(0x7FFF_0000));
+        put(0x600 + NEXT, &word(at(0x700)));
+        put(0x700, &word(Type::PHYSICAL_DEVICE_ID_PROPERTIES.as_raw() as u64));
+        let (data, outputs) = gather(c, &[1, at(0)], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        // SAFETY: what `rebuild` made for the call, `r` alive.
+        unsafe {
+            let p = &mut *std::ptr::with_exposed_provenance_mut::<Properties>(r.args[1] as usize);
+            p.properties.vendor_id = 77;
+            let id = &mut *p.p_next.cast::<Id>();
+            assert!(id.p_next.is_null());
+            id.device_node_mask = 88;
+        }
+        let mut seen = Vec::new();
+        r.filled(|t, bytes| seen.push((t, bytes.len())));
+        assert_eq!(seen, [(Type::PHYSICAL_DEVICE_PROPERTIES_2, size_of::<Properties>() - 16), (Type::PHYSICAL_DEVICE_ID_PROPERTIES, size_of::<Id>() - 16)]);
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+        let read = |offset: usize| u32_at(&m.read(at(offset), 4).unwrap(), 0).unwrap();
+        assert_eq!(read(offset_of!(Properties, properties) + offset_of!(vk::PhysicalDeviceProperties, vendor_id)), 77);
+        assert_eq!(read(0x700 + offset_of!(Id, device_node_mask)), 88);
+        assert_eq!((m.read(at(NEXT), 8).unwrap(), m.read(at(0x608), 8).unwrap()), (word(at(0x600)).to_vec(), word(at(0x700)).to_vec()));
+        for n in 0..data.len() { assert!(rebuild(c, &data[..n], &times_16).is_none(), "{n} bytes"); }
+    }
+
+    /// An array of them, by the two-call idiom: those that did not come are
+    /// left as they were.
+    #[test]
+    fn an_array_is_filled_in_as_far_as_it_came() {
+        use vk::QueueFamilyProperties2 as Family;
+        let m = Buffer::new(4096);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        let c = call("vkGetPhysicalDeviceQueueFamilyProperties2");
+        let list = |i: usize| 16 + i * size_of::<Family>();
+        for i in 0..3 {
+            m.write(at(list(i)), &word(vk::StructureType::QUEUE_FAMILY_PROPERTIES_2.as_raw() as u64));
+            m.write(at(list(i) + 16), &[0xEE]);
+        }
+        m.write(at(0), &3u32.to_le_bytes());
+        let (data, outputs) = gather(c, &[1, at(0), at(16)], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        r.output(0).unwrap()[0] = 2;
+        let mut i = 0;
+        r.filled(|_, bytes| { i += 1; bytes[0] = i; });
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+        assert_eq!([0, 1, 2].map(|i| m.read(at(list(i) + 16), 1).unwrap()[0]), [1, 2, 0xEE]);
+        assert_eq!(m.read(at(0), 4).unwrap(), 2u32.to_le_bytes());
+        // Only asked how many there are.
+        let (data, outputs) = gather(c, &[1, at(0), 0], &m).unwrap();
+        let r = rebuild(c, &data, &times_16).unwrap();
+        assert_eq!(r.args[2], 0);
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
     }
 
     #[test]

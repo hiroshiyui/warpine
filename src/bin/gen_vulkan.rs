@@ -15,8 +15,8 @@
 //   gen_vulkan check    whether both are what the sources give (exit 1 if not)
 //   gen_vulkan write    write them
 //
-// It refuses what the tables cannot say yet (an output with pointers, a
-// float argument, a length that is no plain member): such a call needs the
+// It refuses what the tables cannot say yet (an output with pointers but
+// `pNext`, a float argument, a length that is no plain member): such a call needs the
 // table types (src/gpu/layout.rs) to grow first, and is never sent wrongly.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +181,13 @@ impl Generator<'_> {
         }))
     }
 
+    /// Whether a structure is one a driver fills in: after `sType` and
+    /// `pNext`, plain bytes.
+    fn is_filled(&self, ty: &str) -> bool {
+        self.r.structs.get(ty).is_some_and(|fields| matches!(&fields[..], [s, next, rest @ ..] if s.name == "sType" && next.name == "pNext"
+            && rest.iter().all(|f| f.stars == 0 && !f.ty.starts_with("PFN_") && f.ty != "VkImageLayout" && self.kind(&f.ty).is_none() && self.is_plain(&f.ty))))
+    }
+
     fn need(&mut self, ty: &str) -> String {
         if !self.needed.iter().any(|n| n == ty) { self.needed.push(ty.to_string()); }
         format!("&{}", table(ty))
@@ -297,7 +304,11 @@ impl Generator<'_> {
             if call.starts_with("vkFree") && let Some(kind) = self.kind(&f.ty) { return Ok(format!("Param::EndsMany({kind}, {many})")); }
             return Ok(format!("Param::In({elem}, {many})"));
         }
-        if elem.starts_with("Elem::Struct") { return refuse("an output with pointers"); }
+        if elem.starts_with("Elem::Struct") {
+            let extended = self.r.extended_by.get(&f.ty).into_iter().flatten().filter(|e| self.r.versions.contains_key(*e));
+            if !self.is_filled(&f.ty) || !extended.into_iter().all(|e| self.is_filled(e)) { return refuse("an output with pointers"); }
+            return Ok(format!("Param::Fill(&{}, {many})", table(&f.ty)));
+        }
         Ok(format!("Param::Out({elem}, {many})"))
     }
 

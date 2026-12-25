@@ -99,6 +99,63 @@ static VkPhysicalDevice find_device(VkInstance instance, uint32_t *family)
     return i < n ? list[0] : VK_NULL_HANDLE;
 }
 
+/* The queries of Vulkan 1.1 and later: a structure is filled in with those
+ * that extend it, and nothing else of the program's changes. */
+static void check_queries(VkPhysicalDevice physical, uint32_t family)
+{
+    struct { VkStructureType sType; void *pNext; uint32_t left[4]; } unknown = { (VkStructureType)0x7FFF0000, NULL, { 1, 2, 3, 4 } };
+    VkPhysicalDeviceIDProperties id = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &unknown, { 0 }, { 0 }, { 0 }, 0, 0 };
+    VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id, { 0 } };
+    VkPhysicalDevice16BitStorageFeatures storage = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, NULL, 7, 7, 7, 7 };
+    VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &storage, { 0 } };
+    VkPhysicalDeviceMemoryProperties2 m2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, NULL, { 0 } };
+    VkFormatProperties2 format2 = { VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, NULL, { 0 } };
+    VkPhysicalDeviceImageFormatInfo2 info = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, NULL, VK_FORMAT_R8G8B8A8_UNORM,
+                                              VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0 };
+    VkImageFormatProperties2 image2 = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, NULL, { { 0 }, 0, 0, 0, 0 } };
+    VkQueueFamilyProperties2 families[16];
+    VkPhysicalDeviceProperties p;
+    VkPhysicalDeviceFeatures f;
+    VkPhysicalDeviceMemoryProperties m;
+    VkQueueFamilyProperties old[16];
+    VkFormatProperties format;
+    VkImageFormatProperties image;
+    uint32_t n = 0, many = 16, i;
+
+    vkGetPhysicalDeviceProperties(physical, &p);
+    if (p.apiVersion < VK_API_VERSION_1_1) return;
+    vkGetPhysicalDeviceProperties2(physical, &p2);
+    check("vkGetPhysicalDeviceProperties2 says the same", strcmp(p.deviceName, p2.properties.deviceName) == 0 && p.apiVersion == p2.properties.apiVersion
+          && p.limits.nonCoherentAtomSize == p2.properties.limits.nonCoherentAtomSize && p2.pNext == &id);
+    check("and fills in what extends it", id.deviceLUIDValid <= VK_TRUE && memcmp(id.deviceUUID, id.driverUUID, VK_UUID_SIZE) != 0
+          && id.pNext == &unknown);
+    check("but nothing it does not know", unknown.pNext == NULL && unknown.left[0] == 1 && unknown.left[3] == 4);
+    vkGetPhysicalDeviceFeatures(physical, &f);
+    vkGetPhysicalDeviceFeatures2(physical, &f2);
+    check("vkGetPhysicalDeviceFeatures2", memcmp(&f, &f2.features, sizeof f) == 0 && storage.storageBuffer16BitAccess <= VK_TRUE);
+    check("no sparse resources, whose calls are not there", !f.sparseBinding && vkGetInstanceProcAddr(NULL, "vkQueueBindSparse") == NULL);
+    vkGetPhysicalDeviceMemoryProperties(physical, &m);
+    vkGetPhysicalDeviceMemoryProperties2(physical, &m2);
+    check("vkGetPhysicalDeviceMemoryProperties2", m.memoryTypeCount == m2.memoryProperties.memoryTypeCount
+          && memcmp(m.memoryTypes, m2.memoryProperties.memoryTypes, m.memoryTypeCount * sizeof m.memoryTypes[0]) == 0);
+    vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &format);
+    vkGetPhysicalDeviceFormatProperties2(physical, VK_FORMAT_R8G8B8A8_UNORM, &format2);
+    check("vkGetPhysicalDeviceFormatProperties2", memcmp(&format, &format2.formatProperties, sizeof format) == 0);
+    check("vkGetPhysicalDeviceImageFormatProperties", vkGetPhysicalDeviceImageFormatProperties(physical, info.format, info.type,
+              info.tiling, info.usage, 0, &image) == VK_SUCCESS && image.maxExtent.width >= 4096);
+    check("and its second", vkGetPhysicalDeviceImageFormatProperties2(physical, &info, &image2) == VK_SUCCESS
+          && memcmp(&image, &image2.imageFormatProperties, sizeof image) == 0);
+    for (i = 0; i < 16; i++) { families[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2; families[i].pNext = NULL; }
+    vkGetPhysicalDeviceQueueFamilyProperties2(physical, &n, NULL);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &many, old);
+    check("vkGetPhysicalDeviceQueueFamilyProperties2 counts", n > family && n == many);
+    families[n].queueFamilyProperties.queueCount = 4711;
+    many = 16;
+    vkGetPhysicalDeviceQueueFamilyProperties2(physical, &many, families);
+    check("and lists", many == n && memcmp(&families[family].queueFamilyProperties, &old[family], sizeof old[0]) == 0);
+    check("no more than there are", families[n].queueFamilyProperties.queueCount == 4711);
+}
+
 /* A queue runs a command buffer and signals a fence. */
 static void check_queue(VkPhysicalDevice physical, uint32_t family)
 {
@@ -227,7 +284,10 @@ int main(int argc, char **argv)
         puts("skip: no Vulkan driver here");
     } else {
         physical = find_device(instance, &family);
-        if (physical != VK_NULL_HANDLE) check_queue(physical, family);
+        if (physical != VK_NULL_HANDLE) {
+            check_queries(physical, family);
+            check_queue(physical, family);
+        }
         vkDestroyInstance(instance, NULL);
     }
     puts(failures ? "we_vulkan_test: FAILED" : "we_vulkan_test: all checks passed");

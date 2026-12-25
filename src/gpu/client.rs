@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::proto::{self, Answer, Handle, Hello, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH, MAX_CALL};
-use crate::desktop::pixmap::SharedPixmap;
+use super::proto::{self, Answer, Handle, Hello, MAX_BATCH, MAX_CALL};
+use super::shared::Shared;
 use crate::desktop::transport::Conn;
 use crate::loader::mutex_ext::MutexExt;
 
@@ -36,7 +36,7 @@ pub struct GpuLink {
 
 struct Inner {
     conn: Conn,
-    buffer: SharedPixmap,
+    buffer: Shared,
     /// The calls that wait for one with an answer.
     batch: Vec<u8>,
 }
@@ -74,7 +74,7 @@ pub fn open_by_anchor(asks: &Conn, first: Handle) -> std::io::Result<GpuLink> {
 
 fn hello(conn: Conn, first: Handle) -> std::io::Result<GpuLink> {
     use std::io::{Error, ErrorKind};
-    let buffer = SharedPixmap::create(BUFFER_COLUMNS, BUFFER_ROWS)?;
+    let buffer = Shared::create()?;
     let said = Hello { version: proto::VERSION, first };
     conn.send(&said.encode(), buffer.fd())?;
     conn.set_recv_timeout(Some(START_TIMEOUT))?;
@@ -113,17 +113,24 @@ fn start() -> std::io::Result<Conn> {
     Ok(conn)
 }
 
+/// An answer, its outputs and the memory that came with it: a swapchain's
+/// picture.
+pub struct Reply {
+    pub answer: Answer,
+    pub outputs: Vec<u8>,
+    pub memory: Option<OwnedFd>,
+}
+
 /// The most a batch holds of the calls that wait: then they are sent.
 const FULL_BATCH: usize = MAX_BATCH / 4;
 
 impl GpuLink {
     /// Run call `ordinal`, after those that wait, and hear what it came
     /// to; `None` once the process is gone, its driver with it.
-    pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> { Some(self.call_for_memory(ordinal, arguments)?.0) }
+    pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> { Some(self.call_for_reply(ordinal, arguments)?.answer) }
 
-    /// [`Self::call`], with the memory that came with the answer: a
-    /// swapchain's picture.
-    pub fn call_for_memory(&self, ordinal: u32, arguments: &[u8]) -> Option<(Answer, Option<OwnedFd>)> {
+    /// [`Self::call`], with what came with the answer.
+    pub fn call_for_reply(&self, ordinal: u32, arguments: &[u8]) -> Option<Reply> {
         let mut inner = self.inner.lock_or_recover();
         self.add(&mut inner, ordinal, arguments);
         self.run(&mut inner)
@@ -149,11 +156,11 @@ impl GpuLink {
         if !self.lost() { proto::add(&mut inner.batch, ordinal, arguments); }
     }
 
-    fn run(&self, inner: &mut Inner) -> Option<(Answer, Option<OwnedFd>)> {
+    fn run(&self, inner: &mut Inner) -> Option<Reply> {
         let batch = std::mem::take(&mut inner.batch);
-        if !self.lost() && let Some(answer) = inner.exchange(&batch) {
-            self.next.fetch_max(answer.0.next, Ordering::AcqRel);
-            return Some(answer);
+        if !self.lost() && let Some(reply) = inner.exchange(&batch) {
+            self.next.fetch_max(reply.answer.next, Ordering::AcqRel);
+            return Some(reply);
         }
         self.lost.store(true, Ordering::Release);
         inner.conn.shutdown();
@@ -162,18 +169,11 @@ impl GpuLink {
 }
 
 impl Inner {
-    fn exchange(&self, batch: &[u8]) -> Option<(Answer, Option<OwnedFd>)> {
-        if batch.len() > MAX_BATCH { return None; }
-        for (row, bytes) in batch.chunks(BUFFER_COLUMNS as usize * 4).enumerate() {
-            let words: Vec<u32> = bytes.chunks(4).map(|c| {
-                let mut word = [0; 4];
-                word[..c.len()].copy_from_slice(c);
-                u32::from_le_bytes(word)
-            }).collect();
-            if !self.buffer.write_row(0, row as i64, &words) { return None; }
-        }
+    fn exchange(&self, batch: &[u8]) -> Option<Reply> {
+        if !self.buffer.put(batch) { return None; }
         self.conn.send(&proto::run(batch.len()), None).ok()?;
         let (packet, memory) = self.conn.recv().ok()??;
-        Some((Answer::decode(&packet)?, memory))
+        let answer = Answer::decode(&packet)?;
+        Some(Reply { outputs: self.buffer.take(answer.outputs)?, answer, memory })
     }
 }

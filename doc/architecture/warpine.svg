@@ -741,8 +741,8 @@
 <text xml:space="preserve" text-anchor="start" x="1908.5" y="-2641.9" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">program&#39;s graphics process</text>
 <text xml:space="preserve" text-anchor="start" x="1952" y="-2630.9" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0217)</text>
 <text xml:space="preserve" text-anchor="start" x="1893.12" y="-2622.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vulkan.rs, loader/vulkan_wsi.rs, gpu/mod.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1911.5" y="-2614.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/client.rs, gpu/proto.rs, gpu/layout.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1959.12" y="-2606.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/tables.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1909.62" y="-2614.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/client.rs, gpu/proto.rs, gpu/shared.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1934" y="-2606.75" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/layout.rs, gpu/tables.rs</text>
 </g>
 <!-- gpuserver -->
 <g id="node28" class="node">
@@ -751,8 +751,8 @@
 <text xml:space="preserve" text-anchor="start" x="3422.12" y="-2498.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Graphics server: the program&#39;s calls</text>
 <text xml:space="preserve" text-anchor="start" x="3418.75" y="-2487.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">checked, its handles numbers, run on</text>
 <text xml:space="preserve" text-anchor="start" x="3423.62" y="-2476.63" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">the host&#39;s Vulkan driver (ADR&#45;0217)</text>
-<text xml:space="preserve" text-anchor="start" x="3434.5" y="-2468.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/server.rs, gpu/vulkan.rs, gpu/swapchain.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3490" y="-2460.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/dispatch.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3440.5" y="-2468.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/server.rs, gpu/vulkan.rs, gpu/offered.rs</text>
+<text xml:space="preserve" text-anchor="start" x="3456.62" y="-2460.48" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gpu/swapchain.rs, gpu/dispatch.rs</text>
 </g>
 <!-- gpulink&#45;&gt;gpuserver -->
 <g id="edge42" class="edge">

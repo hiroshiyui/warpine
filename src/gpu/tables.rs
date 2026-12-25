@@ -61,6 +61,18 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 47, name: "vkGetSwapchainImagesKHR", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::SWAPCHAIN_KHR), Param::Count, Param::Out(Elem::Handle(Kind::IMAGE), Many::Counted(2))] },
     Call { ordinal: 48, name: "vkAcquireNextImageKHR", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::SWAPCHAIN_KHR), Param::Value, Param::Handle(Kind::SEMAPHORE), Param::Handle(Kind::FENCE), Param::Out(Elem::Bytes(4), Many::One)] },
     Call { ordinal: 49, name: "vkQueuePresentKHR", ret: Ret::Result, params: &[Param::Handle(Kind::QUEUE), Param::In(Elem::Struct(&PRESENT_INFO_KHR), Many::One)] },
+    Call { ordinal: 50, name: "vkGetPhysicalDeviceFeatures2", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Fill(&PHYSICAL_DEVICE_FEATURES2, Many::One)] },
+    Call { ordinal: 51, name: "vkGetPhysicalDeviceProperties2", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Fill(&PHYSICAL_DEVICE_PROPERTIES2, Many::One)] },
+    Call { ordinal: 52, name: "vkGetPhysicalDeviceFormatProperties2", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Value, Param::Fill(&FORMAT_PROPERTIES2, Many::One)] },
+    Call { ordinal: 53, name: "vkGetPhysicalDeviceImageFormatProperties", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Value, Param::Value, Param::Value, Param::Value, Param::Value, Param::Out(Elem::Bytes(size_of::<vk::ImageFormatProperties>()), Many::One)] },
+    Call { ordinal: 54, name: "vkGetPhysicalDeviceImageFormatProperties2", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::In(Elem::Struct(&PHYSICAL_DEVICE_IMAGE_FORMAT_INFO2), Many::One), Param::Fill(&IMAGE_FORMAT_PROPERTIES2, Many::One)] },
+    Call { ordinal: 55, name: "vkGetPhysicalDeviceQueueFamilyProperties2", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Count, Param::Fill(&QUEUE_FAMILY_PROPERTIES2, Many::Counted(1))] },
+    Call { ordinal: 56, name: "vkGetPhysicalDeviceMemoryProperties2", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Fill(&PHYSICAL_DEVICE_MEMORY_PROPERTIES2, Many::One)] },
+    Call { ordinal: 57, name: "vkGetPhysicalDeviceExternalBufferProperties", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::In(Elem::Struct(&PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO), Many::One), Param::Fill(&EXTERNAL_BUFFER_PROPERTIES, Many::One)] },
+    Call { ordinal: 58, name: "vkGetPhysicalDeviceExternalFenceProperties", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::In(Elem::Struct(&PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO), Many::One), Param::Fill(&EXTERNAL_FENCE_PROPERTIES, Many::One)] },
+    Call { ordinal: 59, name: "vkGetPhysicalDeviceExternalSemaphoreProperties", ret: Ret::Nothing, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::In(Elem::Struct(&PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO), Many::One), Param::Fill(&EXTERNAL_SEMAPHORE_PROPERTIES, Many::One)] },
+    Call { ordinal: 60, name: "vkGetPhysicalDeviceToolProperties", ret: Ret::Result, params: &[Param::Handle(Kind::PHYSICAL_DEVICE), Param::Count, Param::Fill(&PHYSICAL_DEVICE_TOOL_PROPERTIES, Many::Counted(1))] },
+    Call { ordinal: 61, name: "vkGetDeviceQueue2", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&DEVICE_QUEUE_INFO2), Many::One), Param::Out(Elem::Handle(Kind::QUEUE), Many::One)] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -228,6 +240,12 @@ static DEVICE_QUEUE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static DEVICE_QUEUE_INFO2: Struct = Struct {
+    name: "VkDeviceQueueInfo2", size: size_of::<vk::DeviceQueueInfo2>(), s_type: Some(vk::StructureType::DEVICE_QUEUE_INFO_2),
+    members: &[],
+    chain: &[],
+};
+
 static EXPORT_FENCE_CREATE_INFO: Struct = Struct {
     name: "VkExportFenceCreateInfo", size: size_of::<vk::ExportFenceCreateInfo>(), s_type: Some(vk::StructureType::EXPORT_FENCE_CREATE_INFO),
     members: &[],
@@ -240,12 +258,50 @@ static EXPORT_SEMAPHORE_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static EXTERNAL_BUFFER_PROPERTIES: Struct = Struct {
+    name: "VkExternalBufferProperties", size: size_of::<vk::ExternalBufferProperties>(), s_type: Some(vk::StructureType::EXTERNAL_BUFFER_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static EXTERNAL_FENCE_PROPERTIES: Struct = Struct {
+    name: "VkExternalFenceProperties", size: size_of::<vk::ExternalFenceProperties>(), s_type: Some(vk::StructureType::EXTERNAL_FENCE_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static EXTERNAL_IMAGE_FORMAT_PROPERTIES: Struct = Struct {
+    name: "VkExternalImageFormatProperties", size: size_of::<vk::ExternalImageFormatProperties>(), s_type: Some(vk::StructureType::EXTERNAL_IMAGE_FORMAT_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static EXTERNAL_SEMAPHORE_PROPERTIES: Struct = Struct {
+    name: "VkExternalSemaphoreProperties", size: size_of::<vk::ExternalSemaphoreProperties>(), s_type: Some(vk::StructureType::EXTERNAL_SEMAPHORE_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static FENCE_CREATE_INFO: Struct = Struct {
     name: "VkFenceCreateInfo", size: size_of::<vk::FenceCreateInfo>(), s_type: Some(vk::StructureType::FENCE_CREATE_INFO),
     members: &[],
     chain: &[
         &EXPORT_FENCE_CREATE_INFO,
     ],
+};
+
+static FORMAT_PROPERTIES2: Struct = Struct {
+    name: "VkFormatProperties2", size: size_of::<vk::FormatProperties2>(), s_type: Some(vk::StructureType::FORMAT_PROPERTIES_2),
+    members: &[],
+    chain: &[
+        &FORMAT_PROPERTIES3,
+    ],
+};
+
+static FORMAT_PROPERTIES3: Struct = Struct {
+    name: "VkFormatProperties3", size: size_of::<vk::FormatProperties3>(), s_type: Some(vk::StructureType::FORMAT_PROPERTIES_3),
+    members: &[],
+    chain: &[],
 };
 
 static IMAGE_FORMAT_LIST_CREATE_INFO: Struct = Struct {
@@ -256,6 +312,15 @@ static IMAGE_FORMAT_LIST_CREATE_INFO: Struct = Struct {
     chain: &[],
 };
 
+static IMAGE_FORMAT_PROPERTIES2: Struct = Struct {
+    name: "VkImageFormatProperties2", size: size_of::<vk::ImageFormatProperties2>(), s_type: Some(vk::StructureType::IMAGE_FORMAT_PROPERTIES_2),
+    members: &[],
+    chain: &[
+        &EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+        &SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES,
+    ],
+};
+
 static IMAGE_MEMORY_BARRIER: Struct = Struct {
     name: "VkImageMemoryBarrier", size: size_of::<vk::ImageMemoryBarrier>(), s_type: Some(vk::StructureType::IMAGE_MEMORY_BARRIER),
     members: &[
@@ -263,6 +328,12 @@ static IMAGE_MEMORY_BARRIER: Struct = Struct {
         (offset_of!(vk::ImageMemoryBarrier, new_layout), Member::Layout),
         (offset_of!(vk::ImageMemoryBarrier, image), Member::Handle(Kind::IMAGE)),
     ],
+    chain: &[],
+};
+
+static IMAGE_STENCIL_USAGE_CREATE_INFO: Struct = Struct {
+    name: "VkImageStencilUsageCreateInfo", size: size_of::<vk::ImageStencilUsageCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_STENCIL_USAGE_CREATE_INFO),
+    members: &[],
     chain: &[],
 };
 
@@ -300,14 +371,56 @@ static PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceDepthStencilResolveProperties", size: size_of::<vk::PhysicalDeviceDepthStencilResolveProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceDescriptorIndexingFeatures", size: size_of::<vk::PhysicalDeviceDescriptorIndexingFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES),
     members: &[],
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceDescriptorIndexingProperties", size: size_of::<vk::PhysicalDeviceDescriptorIndexingProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_DRIVER_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceDriverProperties", size: size_of::<vk::PhysicalDeviceDriverProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_DRIVER_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceDynamicRenderingFeatures", size: size_of::<vk::PhysicalDeviceDynamicRenderingFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO: Struct = Struct {
+    name: "VkPhysicalDeviceExternalBufferInfo", size: size_of::<vk::PhysicalDeviceExternalBufferInfo>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO: Struct = Struct {
+    name: "VkPhysicalDeviceExternalFenceInfo", size: size_of::<vk::PhysicalDeviceExternalFenceInfo>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: Struct = Struct {
+    name: "VkPhysicalDeviceExternalImageFormatInfo", size: size_of::<vk::PhysicalDeviceExternalImageFormatInfo>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO: Struct = Struct {
+    name: "VkPhysicalDeviceExternalSemaphoreInfo", size: size_of::<vk::PhysicalDeviceExternalSemaphoreInfo>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO),
     members: &[],
     chain: &[],
 };
@@ -354,10 +467,32 @@ static PHYSICAL_DEVICE_FEATURES2: Struct = Struct {
     ],
 };
 
+static PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceFloatControlsProperties", size: size_of::<vk::PhysicalDeviceFloatControlsProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceHostQueryResetFeatures", size: size_of::<vk::PhysicalDeviceHostQueryResetFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES),
     members: &[],
     chain: &[],
+};
+
+static PHYSICAL_DEVICE_ID_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceIDProperties", size: size_of::<vk::PhysicalDeviceIDProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_ID_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_IMAGE_FORMAT_INFO2: Struct = Struct {
+    name: "VkPhysicalDeviceImageFormatInfo2", size: size_of::<vk::PhysicalDeviceImageFormatInfo2>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2),
+    members: &[],
+    chain: &[
+        &PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        &IMAGE_FORMAT_LIST_CREATE_INFO,
+        &IMAGE_STENCIL_USAGE_CREATE_INFO,
+    ],
 };
 
 static PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES: Struct = Struct {
@@ -378,8 +513,32 @@ static PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceInlineUniformBlockProperties", size: size_of::<vk::PhysicalDeviceInlineUniformBlockProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_MAINTENANCE3_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceMaintenance3Properties", size: size_of::<vk::PhysicalDeviceMaintenance3Properties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_MAINTENANCE4_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceMaintenance4Features", size: size_of::<vk::PhysicalDeviceMaintenance4Features>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_MAINTENANCE4_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceMaintenance4Properties", size: size_of::<vk::PhysicalDeviceMaintenance4Properties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_MEMORY_PROPERTIES2: Struct = Struct {
+    name: "VkPhysicalDeviceMemoryProperties2", size: size_of::<vk::PhysicalDeviceMemoryProperties2>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_MEMORY_PROPERTIES_2),
     members: &[],
     chain: &[],
 };
@@ -390,8 +549,20 @@ static PHYSICAL_DEVICE_MULTIVIEW_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceMultiviewProperties", size: size_of::<vk::PhysicalDeviceMultiviewProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES: Struct = Struct {
     name: "VkPhysicalDevicePipelineCreationCacheControlFeatures", size: size_of::<vk::PhysicalDevicePipelineCreationCacheControlFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDevicePointClippingProperties", size: size_of::<vk::PhysicalDevicePointClippingProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES),
     members: &[],
     chain: &[],
 };
@@ -402,8 +573,47 @@ static PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_PROPERTIES2: Struct = Struct {
+    name: "VkPhysicalDeviceProperties2", size: size_of::<vk::PhysicalDeviceProperties2>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_PROPERTIES_2),
+    members: &[],
+    chain: &[
+        &PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        &PHYSICAL_DEVICE_ID_PROPERTIES,
+        &PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
+        &PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+        &PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES,
+        &PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES,
+        &PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES,
+        &PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES,
+        &PHYSICAL_DEVICE_MAINTENANCE3_PROPERTIES,
+        &PHYSICAL_DEVICE_MAINTENANCE4_PROPERTIES,
+        &PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
+        &PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+        &PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
+        &PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
+        &PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES,
+        &PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
+        &PHYSICAL_DEVICE_VULKAN11_PROPERTIES,
+        &PHYSICAL_DEVICE_VULKAN12_PROPERTIES,
+        &PHYSICAL_DEVICE_VULKAN13_PROPERTIES,
+        &PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES,
+    ],
+};
+
 static PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceProtectedMemoryFeatures", size: size_of::<vk::PhysicalDeviceProtectedMemoryFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceProtectedMemoryProperties", size: size_of::<vk::PhysicalDeviceProtectedMemoryProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceSamplerFilterMinmaxProperties", size: size_of::<vk::PhysicalDeviceSamplerFilterMinmaxProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES),
     members: &[],
     chain: &[],
 };
@@ -456,6 +666,12 @@ static PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceShaderIntegerDotProductProperties", size: size_of::<vk::PhysicalDeviceShaderIntegerDotProductProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures", size: size_of::<vk::PhysicalDeviceShaderSubgroupExtendedTypesFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES),
     members: &[],
@@ -468,14 +684,32 @@ static PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_SUBGROUP_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceSubgroupProperties", size: size_of::<vk::PhysicalDeviceSubgroupProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SUBGROUP_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceSubgroupSizeControlFeatures", size: size_of::<vk::PhysicalDeviceSubgroupSizeControlFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES),
     members: &[],
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceSubgroupSizeControlProperties", size: size_of::<vk::PhysicalDeviceSubgroupSizeControlProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_SYNCHRONIZATION2_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceSynchronization2Features", size: size_of::<vk::PhysicalDeviceSynchronization2Features>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceTexelBufferAlignmentProperties", size: size_of::<vk::PhysicalDeviceTexelBufferAlignmentProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES),
     members: &[],
     chain: &[],
 };
@@ -488,6 +722,18 @@ static PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTCHDR_FEATURES: Struct = Struct {
 
 static PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceTimelineSemaphoreFeatures", size: size_of::<vk::PhysicalDeviceTimelineSemaphoreFeatures>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceTimelineSemaphoreProperties", size: size_of::<vk::PhysicalDeviceTimelineSemaphoreProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_TOOL_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceToolProperties", size: size_of::<vk::PhysicalDeviceToolProperties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_TOOL_PROPERTIES),
     members: &[],
     chain: &[],
 };
@@ -510,14 +756,32 @@ static PHYSICAL_DEVICE_VULKAN11_FEATURES: Struct = Struct {
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_VULKAN11_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceVulkan11Properties", size: size_of::<vk::PhysicalDeviceVulkan11Properties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_VULKAN12_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceVulkan12Features", size: size_of::<vk::PhysicalDeviceVulkan12Features>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES),
     members: &[],
     chain: &[],
 };
 
+static PHYSICAL_DEVICE_VULKAN12_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceVulkan12Properties", size: size_of::<vk::PhysicalDeviceVulkan12Properties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES),
+    members: &[],
+    chain: &[],
+};
+
 static PHYSICAL_DEVICE_VULKAN13_FEATURES: Struct = Struct {
     name: "VkPhysicalDeviceVulkan13Features", size: size_of::<vk::PhysicalDeviceVulkan13Features>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES),
+    members: &[],
+    chain: &[],
+};
+
+static PHYSICAL_DEVICE_VULKAN13_PROPERTIES: Struct = Struct {
+    name: "VkPhysicalDeviceVulkan13Properties", size: size_of::<vk::PhysicalDeviceVulkan13Properties>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES),
     members: &[],
     chain: &[],
 };
@@ -547,6 +811,18 @@ static PRESENT_INFO_KHR: Struct = Struct {
 
 static PROTECTED_SUBMIT_INFO: Struct = Struct {
     name: "VkProtectedSubmitInfo", size: size_of::<vk::ProtectedSubmitInfo>(), s_type: Some(vk::StructureType::PROTECTED_SUBMIT_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static QUEUE_FAMILY_PROPERTIES2: Struct = Struct {
+    name: "VkQueueFamilyProperties2", size: size_of::<vk::QueueFamilyProperties2>(), s_type: Some(vk::StructureType::QUEUE_FAMILY_PROPERTIES_2),
+    members: &[],
+    chain: &[],
+};
+
+static SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES: Struct = Struct {
+    name: "VkSamplerYcbcrConversionImageFormatProperties", size: size_of::<vk::SamplerYcbcrConversionImageFormatProperties>(), s_type: Some(vk::StructureType::SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES),
     members: &[],
     chain: &[],
 };

@@ -9,8 +9,9 @@
 //! [`Hello`]. It writes a batch of calls there, one after the other, and
 //! sends the batch's length; the server copies the batch out before it
 //! reads any of it, runs the calls in order and answers with the last one's
-//! [`Answer`]. One batch is under way at a time, so neither side trusts a
-//! position the other keeps in shared memory.
+//! [`Answer`], whose outputs it puts into the same buffer: the client copies
+//! them out in turn. One batch is under way at a time, so neither side
+//! trusts a position the other keeps in shared memory.
 //!
 //! **A call** is its ordinal in `VULKAN`, its length and its arguments as
 //! [`super::layout`] writes them.
@@ -22,7 +23,7 @@
 //! process that is gone never names an object of the next one.
 
 /// Raised with every change of the messages or the tables' meaning.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The buffer's size, as a pixmap's (`desktop::pixmap`): 1 MB.
 pub const BUFFER_COLUMNS: u32 = 8192;
@@ -79,22 +80,26 @@ pub fn calls(mut batch: &[u8]) -> Option<Vec<(u32, &[u8])>> {
     Some(calls)
 }
 
-/// What a call came to: its result (a `VkResult` sign-extended) and its
-/// outputs ([`super::layout::answer`]).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The most bytes of outputs an answer has.
+pub const MAX_OUTPUTS: usize = MAX_BATCH;
+
+/// What a call came to: its result (a `VkResult` sign-extended) and how
+/// many bytes of outputs ([`super::layout::answer`]) are in the buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Answer {
     pub value: u64,
     /// Past every handle given out so far.
     pub next: Handle,
-    pub outputs: Vec<u8>,
+    pub outputs: usize,
 }
 
 impl Answer {
-    pub fn encode(&self) -> Vec<u8> { [&self.value.to_le_bytes()[..], &self.next.to_le_bytes(), &self.outputs].concat() }
+    pub fn encode(&self) -> Vec<u8> { [self.value, self.next, self.outputs as u64].iter().flat_map(|v| v.to_le_bytes()).collect() }
     pub fn decode(b: &[u8]) -> Option<Answer> {
         let (value, rest) = b.split_at_checked(8)?;
         let (next, outputs) = rest.split_at_checked(8)?;
-        Some(Answer { value: u64_of(value)?, next: u64_of(next)?, outputs: outputs.to_vec() })
+        let outputs = usize::try_from(u64_of(outputs)?).ok().filter(|&n| n <= MAX_OUTPUTS)?;
+        Some(Answer { value: u64_of(value)?, next: u64_of(next)?, outputs })
     }
 }
 
@@ -112,8 +117,9 @@ mod tests {
         let hello = Hello { version: 3, first: 9 };
         assert_eq!(Hello::decode(&hello.encode()), Some(hello));
         assert_eq!(Hello::decode(&hello.encode()[1..]), None);
-        let answer = Answer { value: -4i64 as u64, next: 7, outputs: vec![1, 2] };
+        let answer = Answer { value: -4i64 as u64, next: 7, outputs: 2 };
         assert_eq!(Answer::decode(&answer.encode()), Some(answer));
+        assert_eq!(Answer::decode(&Answer { outputs: MAX_OUTPUTS + 1, ..answer }.encode()), None, "more than the buffer holds");
         assert_eq!((run_length(&run(MAX_BATCH)), run_length(&run(MAX_BATCH + 1))), (Some(MAX_BATCH), None));
     }
 }

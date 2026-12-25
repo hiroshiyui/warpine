@@ -12,8 +12,10 @@
 pub mod client;
 pub mod dispatch;
 pub mod layout;
+pub mod offered;
 pub mod proto;
 pub mod server;
+pub mod shared;
 pub mod swapchain;
 // Some members it names are deprecated, and programs have them.
 #[allow(deprecated)]
@@ -63,9 +65,10 @@ fn devices(link: &client::GpuLink) -> std::io::Result<Vec<String>> {
         let gone = || std::io::Error::other(format!("{name}: the graphics process is gone"));
         let call = vulkan::ordinal(name).and_then(vulkan::call).ok_or_else(gone)?;
         let (data, outputs) = layout::gather(call, args, &memory).ok_or_else(gone)?;
-        let answer = link.call(call.ordinal, &data).ok_or_else(gone)?;
-        if (answer.value as i64) < 0 { return Err(std::io::Error::other(format!("{name}: VkResult {}", answer.value as i64))); }
-        layout::scatter(&outputs, &answer.outputs, &memory).ok_or_else(gone)
+        let reply = link.call_for_reply(call.ordinal, &data).ok_or_else(gone)?;
+        let value = reply.answer.value as i64;
+        if value < 0 { return Err(std::io::Error::other(format!("{name}: VkResult {value}"))); }
+        layout::scatter(&outputs, &reply.outputs, &memory).ok_or_else(gone)
     };
     // Where things are in it: a VkInstanceCreateInfo (or a device's
     // properties), a handle, a number, an array of handles.

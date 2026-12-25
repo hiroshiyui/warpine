@@ -18,9 +18,9 @@
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
 
-use super::proto::{self, Answer, Hello, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
-use super::vulkan::Client;
-use crate::desktop::pixmap::SharedPixmap;
+use super::proto::{self, Answer, Hello};
+use super::shared::Shared;
+use super::vulkan::{Client, Done};
 use crate::desktop::transport::Conn;
 
 /// How long a program may take to say hello.
@@ -60,40 +60,30 @@ fn serve(conn: &Conn) -> Option<()> {
     let hello = Hello::decode(&packet)?;
     conn.send(&Hello { version: proto::VERSION, ..hello }.encode(), None).ok()?;
     if hello.version != proto::VERSION { return None; }
-    let buffer = SharedPixmap::open(fd?, BUFFER_COLUMNS, BUFFER_ROWS).ok()?;
+    let buffer = Shared::open(fd?).ok()?;
     conn.set_recv_timeout(None).ok()?;
     let mut client = Client::new(hello.first);
     loop {
         let (packet, _) = conn.recv().ok()??;
-        let batch = copy_out(&buffer, proto::run_length(&packet)?)?;
-        let mut answer = Answer::default();
-        for (ordinal, arguments) in proto::calls(&batch)? { answer = client.run(ordinal, arguments)?; }
+        let batch = buffer.take(proto::run_length(&packet)?)?;
+        let mut done = Done::default();
+        for (ordinal, arguments) in proto::calls(&batch)? { done = client.run(ordinal, arguments)?; }
+        if !buffer.put(&done.outputs) { return None; }
+        let answer = Answer { value: done.value, next: client.next(), outputs: done.outputs.len() };
         let memory = client.passing.take();
         conn.send(&answer.encode(), memory.as_ref().map(|m| m.as_fd())).ok()?;
     }
 }
 
-/// The first `n` bytes of the buffer, whose other side may write in it
-/// meanwhile: only the copy is read.
-fn copy_out(buffer: &SharedPixmap, n: usize) -> Option<Vec<u8>> {
-    if n > MAX_BATCH { return None; }
-    let mut words = vec![0u32; n.div_ceil(4)];
-    for (row, part) in words.chunks_mut(BUFFER_COLUMNS as usize).enumerate() {
-        if !buffer.read_row(0, row as i64, part) { return None; }
-    }
-    let mut bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    bytes.truncate(n);
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::proto::MAX_BATCH;
 
-    fn client() -> (Conn, SharedPixmap, std::thread::JoinHandle<()>) {
+    fn client() -> (Conn, Shared, std::thread::JoinHandle<()>) {
         let (ours, theirs) = Conn::pair().unwrap();
         let served = std::thread::spawn(move || { let _ = serve(&theirs); });
-        (ours, SharedPixmap::create(BUFFER_COLUMNS, BUFFER_ROWS).unwrap(), served)
+        (ours, Shared::create().unwrap(), served)
     }
 
     /// A client whose hello has no buffer, whose batch is longer than the
@@ -105,28 +95,18 @@ mod tests {
         // vkDestroyInstance(1), which this client never made.
         let mut stranger = Vec::new();
         proto::add(&mut stranger, 2, &1u64.to_le_bytes());
-        let words = |b: &[u8]| b.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<u32>>();
         let (conn, _, served) = client();
         conn.send(&hello, None).unwrap();
         assert_eq!(conn.recv().unwrap().map(|p| p.0), Some(hello.clone()));
         served.join().unwrap();
-        for (bytes, batch) in [(MAX_BATCH + 1, vec![]), (4, vec![1u32]), (8, vec![u32::MAX, 0]), (stranger.len(), words(&stranger))] {
+        for (bytes, batch) in [(MAX_BATCH + 1, vec![]), (4, vec![1, 0, 0, 0]), (8, [&[0xFF; 4][..], &[0; 4]].concat()), (stranger.len(), stranger)] {
             let (conn, buffer, served) = client();
             conn.send(&hello, buffer.fd()).unwrap();
             conn.recv().unwrap();
-            assert!(buffer.write_row(0, 0, &batch));
+            assert!(buffer.put(&batch));
             conn.send(&proto::run(bytes), None).unwrap();
             served.join().unwrap();
             assert!(!matches!(conn.recv(), Ok(Some(_))), "{bytes} bytes were answered");
         }
-    }
-
-    #[test]
-    fn a_batch_is_copied_across_rows() {
-        let b = SharedPixmap::create(BUFFER_COLUMNS, BUFFER_ROWS).unwrap();
-        assert!(b.write_row(i64::from(BUFFER_COLUMNS) - 1, 0, &[0x0403_0201]) && b.write_row(0, 1, &[0x0807_0605]));
-        let row = BUFFER_COLUMNS as usize * 4;
-        assert_eq!(copy_out(&b, row + 3).unwrap()[row - 4..], [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(copy_out(&b, MAX_BATCH).map(|v| v.len()), Some(MAX_BATCH));
     }
 }

@@ -234,12 +234,12 @@ impl Loader {
             }
             return 0;
         }
-        let Some((answer, fd)) = link.call_for_memory(call.ordinal, &data) else { return lost(call) };
-        if answer.value as i64 >= 0 && !made(&answer.outputs, fd) { return failed; }
-        if layout::scatter(&outputs, &answer.outputs, memory).is_none() {
+        let Some(reply) = link.call_for_reply(call.ordinal, &data) else { return lost(call) };
+        if reply.answer.value as i64 >= 0 && !made(&reply.outputs, reply.memory) { return failed; }
+        if layout::scatter(&outputs, &reply.outputs, memory).is_none() {
             log::warn!("[gpu] {}: its result cannot be written", call.name);
         }
-        answer.value
+        reply.answer.value
     }
 
     /// A call that waits, a part of the time after another; its argument

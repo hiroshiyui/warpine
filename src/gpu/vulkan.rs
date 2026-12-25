@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
+use std::mem::offset_of;
 use std::os::fd::OwnedFd;
 use std::sync::OnceLock;
 
@@ -18,7 +19,8 @@ use ash::vk::{self, Handle as _};
 
 use super::dispatch::{self, Functions};
 use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
-use super::proto::{Answer, Handle};
+use super::offered;
+use super::proto::Handle;
 use super::swapchain::{presents, Swapchain};
 use super::tables;
 
@@ -105,6 +107,13 @@ struct Object {
     parent: Handle,
 }
 
+/// What a call came to: its result and its outputs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    pub value: u64,
+    pub outputs: Vec<u8>,
+}
+
 /// One client's objects, by the handles it was given.
 pub struct Client {
     objects: BTreeMap<Handle, Object>,
@@ -128,7 +137,15 @@ fn may_be_null(kind: Kind) -> bool {
 
 fn value(r: vk::Result) -> u64 { r.as_raw() as i64 as u64 }
 
+/// `call`'s answer when it did nothing but fail.
+fn failed(call: &Call, r: &Rebuilt, e: vk::Result) -> Done {
+    Done { value: value(e), outputs: layout::answer(call, r, &mut |_, _| 0) }
+}
+
 impl Client {
+    /// Past every handle given out so far.
+    pub fn next(&self) -> Handle { self.next }
+
     /// A client whose handles begin at `first`.
     pub fn new(first: Handle) -> Client {
         Client {
@@ -161,7 +178,7 @@ impl Client {
 
     /// Run call `ordinal`; `None` when it is no message of that call, or
     /// names no object of the client's: the client goes.
-    pub fn run(&mut self, ordinal: u32, arguments: &[u8]) -> Option<Answer> {
+    pub fn run(&mut self, ordinal: u32, arguments: &[u8]) -> Option<Done> {
         let call = call(ordinal)?;
         let mut r = layout::rebuild(call, arguments, &|kind, handle| self.resolve(kind, handle))?;
         // The objects of one call are all of one device.
@@ -172,7 +189,7 @@ impl Client {
         // A swapchain's images end with it.
         if r.ended.iter().any(|&h| self.is_swapchains(h)) { return None; }
         let makes = call.params.iter().any(|p| matches!(p, Param::Out(Elem::Handle(_), _)));
-        if makes && self.objects.len() >= MAX_OBJECTS { return Some(self.failed(call, &r, vk::Result::ERROR_TOO_MANY_OBJECTS)); }
+        if makes && self.objects.len() >= MAX_OBJECTS { return Some(failed(call, &r, vk::Result::ERROR_TOO_MANY_OBJECTS)); }
 
         // SAFETY: `rebuild` made the arguments for this call; the handles
         // are of the table's, live, and of the device `functions` has.
@@ -182,12 +199,17 @@ impl Client {
             Some(value) => value,
             None => match self.by_hand(call, &mut r)? {
                 Ok(value) => value,
-                Err(e) => return Some(self.failed(call, &r, e)),
+                Err(e) => return Some(failed(call, &r, e)),
             },
         };
-        if call.name == "vkGetPhysicalDeviceProperties" && let Some(p) = r.output(0) { cap_version(p); }
-        if call.name == "vkGetDeviceQueue" && let Some(raw) = r.output(0).and_then(|o| o.first_chunk().copied()) {
-            self.families.insert(u64::from_le_bytes(raw), r.args[1] as u32);
+        offered::put_right(call.name, &mut r);
+        let family = match call.name {
+            "vkGetDeviceQueue" => Some(r.args[1] as u32),
+            "vkGetDeviceQueue2" => Some(r.input_u32(1, offset_of!(vk::DeviceQueueInfo2, queue_family_index))),
+            _ => None,
+        };
+        if let Some(family) = family && let Some(raw) = r.output(0).and_then(|o| o.first_chunk().copied()) {
+            self.families.insert(u64::from_le_bytes(raw), family);
         }
         for h in std::mem::take(&mut r.ended) { self.forget(h); }
         // A call that failed made nothing.
@@ -198,12 +220,7 @@ impl Client {
             (true, true) => raw,
             (true, false) => self.register(kind, raw, &r.named),
         });
-        Some(Answer { value: result, next: self.next, outputs })
-    }
-
-    /// `call`'s answer when it did nothing but fail.
-    fn failed(&self, call: &Call, r: &Rebuilt, e: vk::Result) -> Answer {
-        Answer { value: value(e), next: self.next, outputs: layout::answer(call, r, &mut |_, _| 0) }
+        Some(Done { value: result, outputs })
     }
 
     /// The calls that make or end what this module keeps itself. `None`: no
@@ -426,12 +443,6 @@ impl Client {
     }
 }
 
-/// The version of a `VkPhysicalDeviceProperties`, which is its first member.
-fn cap_version(properties: &mut [u8]) {
-    let Some(version) = properties.first_chunk_mut::<4>() else { return };
-    *version = u32::from_le_bytes(*version).min(API_CAP).to_le_bytes();
-}
-
 /// Whether every extension of a list is one of `known`.
 ///
 /// # Safety
@@ -519,15 +530,5 @@ mod tests {
     fn the_calls_are_found_by_their_ordinals() {
         assert!(tables::CALLS.is_sorted_by_key(|c| c.ordinal));
         for c in tables::CALLS { assert_eq!(call(c.ordinal).map(|f| f.name), Some(c.name)); }
-    }
-
-    #[test]
-    fn the_version_is_capped() {
-        let mut p = [0u8; 8];
-        for (host, offered) in [(vk::make_api_version(0, 1, 4, 350), API_CAP), (vk::API_VERSION_1_1, vk::API_VERSION_1_1)] {
-            p[..4].copy_from_slice(&host.to_le_bytes());
-            cap_version(&mut p);
-            assert_eq!(p[..4], offered.to_le_bytes());
-        }
     }
 }

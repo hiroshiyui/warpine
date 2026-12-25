@@ -1867,6 +1867,18 @@ static REGISTRY: &[ApiEntry] = &[
     vulkan(47, "vkGetSwapchainImagesKHR", 4),
     vulkan(48, "vkAcquireNextImageKHR", 6),
     vulkan(49, "vkQueuePresentKHR", 2),
+    vulkan(50, "vkGetPhysicalDeviceFeatures2", 2),
+    vulkan(51, "vkGetPhysicalDeviceProperties2", 2),
+    vulkan(52, "vkGetPhysicalDeviceFormatProperties2", 3),
+    vulkan(53, "vkGetPhysicalDeviceImageFormatProperties", 7),
+    vulkan(54, "vkGetPhysicalDeviceImageFormatProperties2", 3),
+    vulkan(55, "vkGetPhysicalDeviceQueueFamilyProperties2", 3),
+    vulkan(56, "vkGetPhysicalDeviceMemoryProperties2", 2),
+    vulkan(57, "vkGetPhysicalDeviceExternalBufferProperties", 3),
+    vulkan(58, "vkGetPhysicalDeviceExternalFenceProperties", 3),
+    vulkan(59, "vkGetPhysicalDeviceExternalSemaphoreProperties", 3),
+    vulkan(60, "vkGetPhysicalDeviceToolProperties", 3),
+    vulkan(61, "vkGetDeviceQueue2", 3),
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

@@ -61,6 +61,18 @@ pub unsafe fn run(ordinal: u32, f: Functions, a: &[u64]) -> Option<u64> {
             36 => (f.device?.fp_v1_0().reset_command_buffer)(vk::CommandBuffer::from_raw(a[0]), vk::CommandBufferResetFlags::from_raw(a[1] as u32)).as_raw() as i64 as u64,
             37 => { (f.device?.fp_v1_0().cmd_pipeline_barrier)(vk::CommandBuffer::from_raw(a[0]), vk::PipelineStageFlags::from_raw(a[1] as u32), vk::PipelineStageFlags::from_raw(a[2] as u32), vk::DependencyFlags::from_raw(a[3] as u32), a[4] as u32, from(a[5]), a[6] as u32, from(a[7]), a[8] as u32, from(a[9])); 0 },
             38 => { (f.device?.fp_v1_0().cmd_clear_color_image)(vk::CommandBuffer::from_raw(a[0]), vk::Image::from_raw(a[1]), vk::ImageLayout::from_raw(a[2] as i32), from(a[3]), a[4] as u32, from(a[5])); 0 },
+            50 => { (f.instance?.fp_v1_1().get_physical_device_features2)(vk::PhysicalDevice::from_raw(a[0]), to(a[1])); 0 },
+            51 => { (f.instance?.fp_v1_1().get_physical_device_properties2)(vk::PhysicalDevice::from_raw(a[0]), to(a[1])); 0 },
+            52 => { (f.instance?.fp_v1_1().get_physical_device_format_properties2)(vk::PhysicalDevice::from_raw(a[0]), vk::Format::from_raw(a[1] as i32), to(a[2])); 0 },
+            53 => (f.instance?.fp_v1_0().get_physical_device_image_format_properties)(vk::PhysicalDevice::from_raw(a[0]), vk::Format::from_raw(a[1] as i32), vk::ImageType::from_raw(a[2] as i32), vk::ImageTiling::from_raw(a[3] as i32), vk::ImageUsageFlags::from_raw(a[4] as u32), vk::ImageCreateFlags::from_raw(a[5] as u32), to(a[6])).as_raw() as i64 as u64,
+            54 => (f.instance?.fp_v1_1().get_physical_device_image_format_properties2)(vk::PhysicalDevice::from_raw(a[0]), from(a[1]), to(a[2])).as_raw() as i64 as u64,
+            55 => { (f.instance?.fp_v1_1().get_physical_device_queue_family_properties2)(vk::PhysicalDevice::from_raw(a[0]), to(a[1]), to(a[2])); 0 },
+            56 => { (f.instance?.fp_v1_1().get_physical_device_memory_properties2)(vk::PhysicalDevice::from_raw(a[0]), to(a[1])); 0 },
+            57 => { (f.instance?.fp_v1_1().get_physical_device_external_buffer_properties)(vk::PhysicalDevice::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            58 => { (f.instance?.fp_v1_1().get_physical_device_external_fence_properties)(vk::PhysicalDevice::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            59 => { (f.instance?.fp_v1_1().get_physical_device_external_semaphore_properties)(vk::PhysicalDevice::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
+            60 => (f.instance?.fp_v1_3().get_physical_device_tool_properties)(vk::PhysicalDevice::from_raw(a[0]), to(a[1]), to(a[2])).as_raw() as i64 as u64,
+            61 => { (f.device?.fp_v1_1().get_device_queue2)(vk::Device::from_raw(a[0]), from(a[1]), to(a[2])); 0 },
             _ => return None,
         }
     })
