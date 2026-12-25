@@ -163,7 +163,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, and stage 2, the rest of Vulkan 1.3, addenda 2026-12-25):
-  - [ ] A pipeline that takes the driver long to make holds up the program's other threads, and one over 60 s counts as a hung driver: a second link, or a longer limit for these calls. A shader or a cache's data of more than about 1 MB in one call is refused.
+  - [ ] A pipeline that takes the driver long to make holds up the program's other threads, and one over 60 s counts as a hung driver: a second link, or a longer limit for these calls. A shader of more than about 1 MB in one call is refused, and of a larger cache's data only the first part comes back.
   - [ ] More of Khronos' conformance tests: the whole suite needs its framework (C++, `dlopen`, a `vk_platform` for Warpine) as a WE program.
   - [ ] `vkAcquireNextImageKHR` signals through the device's first queue, which work that waits for the program can hold up: a queue of Warpine's own, where the family has one more.
   - [ ] Device groups (`vkEnumeratePhysicalDeviceGroups` gives an array of handles) and sparse binding (`vkQueueBindSparse`).

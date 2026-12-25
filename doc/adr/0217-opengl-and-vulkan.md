@@ -156,7 +156,7 @@ Shaders, descriptors, compute and graphics pipelines, render passes, rendering w
 
 **Left open:**
 - making a pipeline holds the program's one link, so its other threads wait, and the 60 s for a hung driver count there too;
-- a shader or a cache's data of more than about 1 MB in one call;
+- a shader of more than about 1 MB in one call. A pipeline cache is said to be no larger than that, since a program that asks until nothing is missing would ask for ever; an update of more descriptors goes in parts;
 - device groups, sparse binding, extensions beyond the swapchain;
 - most of the conformance suite.
 

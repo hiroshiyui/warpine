@@ -209,6 +209,19 @@ impl Client {
         self.objects.get(&handle).filter(|o| o.kind == kind).map(|o| o.raw)
     }
 
+    /// As [`Self::resolve`], for one call, whose objects are all of one
+    /// device: `device`, once the first of them said which. One of another
+    /// is unknown to it. (A surface is an instance's, and nothing of the
+    /// driver's.)
+    fn of_one_device(&self, device: &std::cell::Cell<Option<Option<Handle>>>, kind: Kind, handle: Handle) -> Option<u64> {
+        let raw = self.resolve(kind, handle)?;
+        if handle == 0 || kind == Kind::SURFACE_KHR { return Some(raw); }
+        let of = self.owner(handle, Kind::DEVICE);
+        let first = device.get().unwrap_or(of);
+        device.set(Some(first));
+        (first == of).then_some(raw)
+    }
+
     /// What `handle` is or belongs to that is of `kind`.
     fn owner(&self, handle: Handle, kind: Kind) -> Option<Handle> {
         let mut at = handle;
@@ -230,7 +243,8 @@ impl Client {
     /// names no object of the client's: the client goes.
     pub fn run(&mut self, ordinal: u32, arguments: &[u8]) -> Option<Done> {
         let call = call(ordinal)?;
-        let mut r = layout::rebuild(call, arguments, &|kind, handle| self.resolve(kind, handle))?;
+        let device = std::cell::Cell::new(None);
+        let mut r = layout::rebuild(call, arguments, &|kind, handle| self.of_one_device(&device, kind, handle))?;
         if ordinal == READ_MEMORY.ordinal {
             let outputs = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], MAX_READ)?;
             return Some(Done { value: 0, outputs });
@@ -246,27 +260,29 @@ impl Client {
             if raw == 0 { return Some(failed(call, &r, vk::Result::ERROR_OUT_OF_HOST_MEMORY)); }
             r.args[2] = raw;
         }
-        // The objects of one call are all of one device.
         let of = r.named.first().map_or(0, |n| n.1);
-        let device = self.owner(of, Kind::DEVICE);
-        // (A surface is an instance's, and nothing of the driver's.)
-        if r.named.iter().any(|&(kind, h)| h != 0 && kind != Kind::SURFACE_KHR && self.owner(h, Kind::DEVICE) != device) { return None; }
         // A swapchain's images end with it.
         if r.ended.iter().any(|&h| self.is_swapchains(h)) { return None; }
         let makes = call.params.iter().any(|p| matches!(p, Param::Out(Elem::Handle(_), _)));
         if makes && self.objects.len() >= MAX_OBJECTS { return Some(failed(call, &r, vk::Result::ERROR_TOO_MANY_OBJECTS)); }
 
+        let room = (call.name == "vkGetPipelineCacheData").then(|| r.input(2).first().copied()).flatten();
+
         // SAFETY: `rebuild` made the arguments for this call; the handles
         // are of the table's, live, and of the device `functions` has.
         let done = unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
         let given = done.is_none();
-        let result = match done {
+        let mut result = match done {
             Some(value) => value,
             None => match self.by_hand(call, &mut r)? {
                 Ok(value) => value,
                 Err(e) => return Some(failed(call, &r, e)),
             },
         };
+        if let Some(room) = room {
+            let has_data = r.args[3] != 0;
+            if let Some(size) = r.output(0).and_then(|o| o.first_chunk_mut()) { result = cut_cache(room, has_data, size, result); }
+        }
         offered::put_right(call.name, &mut r);
         let family = match call.name {
             "vkGetDeviceQueue" => Some(r.args[1] as u32),
@@ -704,9 +720,50 @@ pub fn describe(properties: &[u8]) -> Option<String> {
     Some(format!("{name}: Vulkan {}.{}.{}", vk::api_version_major(version), vk::api_version_minor(version), vk::api_version_patch(version)))
 }
 
+/// A pipeline cache is at most as large as an answer: its `size` says so to
+/// a program that asks, and what such a room holds is all of it. (A program
+/// that asks until nothing is missing would ask for ever.) The part a driver
+/// gives is a cache of its own. The call's result.
+fn cut_cache(room: u64, has_data: bool, size: &mut [u8; 8], result: u64) -> u64 {
+    let most = layout::MAX_OUT as u64;
+    if !has_data { *size = u64::from_le_bytes(*size).min(most).to_le_bytes(); }
+    if has_data && room == most && result == value(vk::Result::INCOMPLETE) { value(vk::Result::SUCCESS) } else { result }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_pipeline_cache_is_all_there_once_an_answer_is_full() {
+        let (most, incomplete, success) = (layout::MAX_OUT as u64, value(vk::Result::INCOMPLETE), value(vk::Result::SUCCESS));
+        let cut = |room, has_data, size: u64, result| {
+            let mut size = size.to_le_bytes();
+            let r = cut_cache(room, has_data, &mut size, result);
+            (u64::from_le_bytes(size), r)
+        };
+        assert_eq!(cut(0, false, 3 * most, success), (most, success));
+        assert_eq!(cut(0, false, 100, success), (100, success));
+        assert_eq!(cut(most, true, most - 7, incomplete), (most - 7, success));
+        assert_eq!(cut(50, true, 40, incomplete), (40, incomplete), "the program's own room");
+    }
+
+    /// A call's objects are of one device; a handle that may be ignored is a
+    /// null one when it is another's.
+    #[test]
+    fn a_handle_of_another_device_is_unknown() {
+        let mut c = Client::new(1);
+        let instance = c.add(Kind::INSTANCE, 100, 0);
+        let (one, two) = (c.add(Kind::DEVICE, 101, instance), c.add(Kind::DEVICE, 102, instance));
+        let (mine, others) = (c.add(Kind::PIPELINE, 103, one), c.add(Kind::PIPELINE, 104, two));
+        let seen = |known: u64| {
+            let device = std::cell::Cell::new(None);
+            [one, known].map(|h| c.of_one_device(&device, if h == one { Kind::DEVICE } else { Kind::PIPELINE }, h))
+        };
+        assert_eq!(seen(mine), [Some(101), Some(103)]);
+        assert_eq!(seen(others), [Some(101), None]);
+        assert_eq!(seen(0), [Some(101), Some(0)]);
+    }
 
     #[test]
     fn a_handle_the_client_was_not_given_is_refused() {

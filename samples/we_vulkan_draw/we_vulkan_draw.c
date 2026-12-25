@@ -39,20 +39,23 @@ static VkDescriptorPool sets;
 static VkDescriptorSet input;
 static VkBool32 counted;
 
-/* The corners of a quad of the whole picture and one of its left half, at
- * depths 0.5 and 0.75, the offsets of two instances, the order to draw them
+/* The corners of a quad of the whole picture, one of its left half and one
+ * that slopes away to the right, the offsets of two instances, the order to draw them
  * in, and the numbers of a draw. */
 static struct {
-    float whole[4][3], half[4][3], beside[2][2];
+    float whole[4][3], half[4][3], sloped[4][3], beside[2][2];
     uint16_t order[6], pad[2];
     VkDrawIndexedIndirectCommand draws[2];
+    VkDrawIndirectCommand plain[2];
     uint32_t count;
 } vertices = {
     { { -1, -1, 0.75f }, { 1, -1, 0.75f }, { -1, 1, 0.75f }, { 1, 1, 0.75f } },
     { { -1, -1, 0.5f }, { 0, -1, 0.5f }, { -1, 1, 0.5f }, { 0, 1, 0.5f } },
+    { { -1, -1, 0.25f }, { 1, -1, 0.7f }, { -1, 1, 0.25f }, { 1, 1, 0.7f } },
     { { 0, 0 }, { 1, 0 } },
     { 0, 1, 2, 2, 1, 3 }, { 0, 0 },
     { { 6, 1, 0, 4, 1 }, { 6, 1, 0, 0, 0 } },
+    { { 3, 1, 4, 0 }, { 0, 0, 0, 0 } },
     1
 };
 #define AT(member) offsetof(__typeof__(vertices), member)
@@ -210,6 +213,11 @@ static void check_passes(int newer)
     vkCmdSetViewport(commands, 0, 1, &view);
     vkCmdSetScissor(commands, 0, 1, &cut);
     bind_corners();
+    if (newer) { /* the same: sizes and strides that are not told */
+        VkBuffer again[2] = { corners.buffer, corners.buffer };
+        VkDeviceSize from[2] = { AT(whole), AT(beside) };
+        vkCmdBindVertexBuffers2(commands, 0, 2, again, from, NULL, NULL);
+    }
     vkCmdBindPipeline(commands, GRAPHICS, first);
     quad(layout, 4, red);
     quad(layout, 0, green);
@@ -320,6 +328,22 @@ static void check_rendering(void)
     vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, green);
     if (counted) vkCmdDrawIndexedIndirectCount(commands, corners.buffer, AT(draws), corners.buffer, AT(count), 2, sizeof vertices.draws[0]);
     else vkCmdDrawIndexedIndirect(commands, corners.buffer, AT(draws), 1, sizeof vertices.draws[0]);
+    /* In three small squares: what slopes away comes nearer by its slope
+     * alone; triangles by numbers in a buffer, and their number too. */
+    vkCmdSetScissorWithCount(commands, 1, &(VkRect2D){ { 0, 0 }, { 8, 8 } });
+    quad(layout, 8, green);
+    quad(layout, 8, red);
+    vkCmdSetDepthBiasEnable(commands, VK_TRUE);
+    vkCmdSetDepthBias(commands, 0.0f, 0.0f, -1.0f);
+    quad(layout, 8, blue);
+    vkCmdSetDepthBiasEnable(commands, VK_FALSE);
+    vkCmdSetScissorWithCount(commands, 1, &(VkRect2D){ { 8, 0 }, { 8, 8 } });
+    vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, red);
+    vkCmdDrawIndirect(commands, corners.buffer, AT(plain), 1, sizeof vertices.plain[0]);
+    vkCmdSetScissorWithCount(commands, 1, &(VkRect2D){ { 16, 0 }, { 8, 8 } });
+    vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, blue);
+    if (counted) vkCmdDrawIndirectCount(commands, corners.buffer, AT(plain), corners.buffer, AT(count), 2, sizeof vertices.plain[0]);
+    else vkCmdDrawIndirect(commands, corners.buffer, AT(plain), 1, sizeof vertices.plain[0]);
     vkCmdEndRendering(commands);
     turns[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     turns[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -330,6 +354,8 @@ static void check_rendering(void)
     check("rendering without a render pass", submit() && finish());
     check("half the samples, white by the blend constants", is(16, 16, 32, 64, 96));
     check("a depth bias brings nearer", is(48, 16, 0, 0, 96));
+    check("a depth bias by the slope", is(4, 4, 0, 0, 96));
+    check("triangles by a buffer's numbers", is(12, 4, 32, 0, 0) && is(20, 4, 0, 0, 96));
     check("a draw by a buffer's numbers, an instance by its offset", is(48, 48, 0, 64, 0) && is(16, 48, 32, 64, 96));
     vkDestroyPipeline(device, pipeline, NULL);
     end_picture(&many_deep);

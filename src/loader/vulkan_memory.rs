@@ -130,6 +130,7 @@ impl Loader {
             }
             "vkDestroyDevice" => {
                 self.vulkan_forget_memory(|_, m| m.device == args[0]);
+                self.vulkan_forget_device(args[0]);
                 pass()
             }
             "vkFlushMappedMemoryRanges" => {

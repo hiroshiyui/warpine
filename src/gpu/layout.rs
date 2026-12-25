@@ -206,7 +206,7 @@ const FILLED_FROM: usize = NEXT + WORD;
 /// The most bytes an array sent has, and one that comes back: what the
 /// buffer both sides share holds, beside the little that goes with it.
 const MAX_IN: usize = super::proto::MAX_CALL;
-const MAX_OUT: usize = super::proto::MAX_OUTPUTS - 4096;
+pub const MAX_OUT: usize = super::proto::MAX_OUTPUTS - 4096;
 /// The most structures one call fills in, without their extensions: a
 /// driver has no more queue families or tools than that.
 const MAX_FILLED: usize = 64;
@@ -272,10 +272,46 @@ impl Memory for Buffer {
 #[derive(Debug, Default)]
 pub struct Outputs(Vec<(u64, usize)>);
 
-/// The arguments `args` of `call` as they are sent; `None` when a pointer
-/// is no memory of the program's, or names more than can be sent.
-pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>, Outputs)> {
-    let (mut out, mut outputs) = (Vec::with_capacity(64), Outputs::default());
+/// Why a call is not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// A pointer is no memory of the program's, or of another kind.
+    Unreadable,
+    /// It names more than one message holds.
+    TooLong,
+}
+
+/// A message as it grows: never longer than [`MAX_IN`], but for the few
+/// bytes that no array brings.
+struct Message { bytes: Vec<u8>, too_long: bool }
+
+impl Message {
+    fn push(&mut self, b: u8) { self.bytes.push(b); }
+    fn extend_from_slice(&mut self, b: &[u8]) { self.bytes.extend_from_slice(b); }
+    /// Whether `more` bytes find room.
+    fn fits(&mut self, more: usize) -> Option<()> {
+        self.too_long |= more > MAX_IN.saturating_sub(self.bytes.len()) || self.bytes.len() > MAX_IN;
+        (!self.too_long).then_some(())
+    }
+    /// The bytes of `n` elements, if they find room.
+    fn room_for(&mut self, elem: &Elem, n: usize) -> Option<usize> {
+        let bytes = n.saturating_mul(elem.size());
+        self.fits(bytes).map(|()| bytes)
+    }
+}
+
+/// The arguments `args` of `call` as they are sent.
+pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Result<(Vec<u8>, Outputs), Refused> {
+    let mut out = Message { bytes: Vec::with_capacity(64), too_long: false };
+    let mut outputs = Outputs::default();
+    match gather_arguments(call, args, memory, &mut out, &mut outputs).and_then(|()| out.fits(0)) {
+        Some(()) => Ok((out.bytes, outputs)),
+        None if out.too_long => Err(Refused::TooLong),
+        None => Err(Refused::Unreadable),
+    }
+}
+
+fn gather_arguments(call: &Call, args: &[u64], memory: &dyn Memory, out: &mut Message, outputs: &mut Outputs) -> Option<()> {
     for (param, &arg) in call.params.iter().zip(args) {
         // As the reader does it (`rebuild`), but of the program's memory.
         let many = |many: &Many| match *many {
@@ -289,8 +325,8 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
         match param {
             Param::Nothing => {}
             Param::Value | Param::Float | Param::Layout | Param::Handle(_) | Param::Ends(_) => out.extend_from_slice(&arg.to_le_bytes()),
-            Param::In(elem, m) => gather_array(elem, many(m)?, arg, memory, &mut out)?,
-            Param::EndsMany(kind, m) => gather_array(&Elem::Handle(*kind), many(m)?, arg, memory, &mut out)?,
+            Param::In(elem, m) => gather_array(elem, many(m)?, arg, memory, out)?,
+            Param::EndsMany(kind, m) => gather_array(&Elem::Handle(*kind), many(m)?, arg, memory, out)?,
             Param::Out(elem, m) => {
                 out.push(u8::from(arg != 0));
                 let room = if arg == 0 { 0 } else { elem.size().checked_mul(many(m)?)? };
@@ -300,7 +336,7 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
             }
             Param::Over(elem, m) => {
                 let n = many(m)?;
-                gather_array(elem, n, arg, memory, &mut out)?;
+                gather_array(elem, n, arg, memory, out)?;
                 outputs.0.push((arg, elem.bytes(n, MAX_OUT)?));
             }
             Param::Fill(s, m) => {
@@ -308,9 +344,10 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
                 let n = if arg == 0 { 0 } else { many(m)?.min(MAX_FILLED) };
                 for i in 0..n {
                     let at = arg.checked_add((i * s.size) as u64)?;
+                    out.fits(s.size)?;
                     let bytes = memory.read(at, s.size)?;
                     out.extend_from_slice(&bytes);
-                    gather_struct(s, &bytes, memory, &mut out)?;
+                    gather_struct(s, &bytes, memory, out)?;
                     outputs.0.push((at + FILLED_FROM as u64, s.size - FILLED_FROM));
                     for (ext, at) in chain(s, &bytes, memory)? { outputs.0.push((at + FILLED_FROM as u64, ext.size - FILLED_FROM)); }
                 }
@@ -327,34 +364,35 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
             }
         }
     }
-    (out.len() <= MAX_IN).then_some((out, outputs))
+    Some(())
 }
 
-fn gather_array(elem: &Elem, n: usize, at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+fn gather_array(elem: &Elem, n: usize, at: u64, memory: &dyn Memory, out: &mut Message) -> Option<()> {
     if at == 0 || n == 0 { out.push(0); return Some(()); }
     out.push(1);
     if let Elem::Text = elem {
         // One string, or an array of pointers to them (`gather_struct`).
         return gather_text(at, memory, out);
     }
-    let bytes = memory.read(at, elem.bytes(n, MAX_IN)?)?;
+    let bytes = memory.read(at, out.room_for(elem, n)?)?;
     out.extend_from_slice(&bytes);
     if let Elem::Struct(s) = elem {
         for one in bytes.chunks(s.size) { gather_struct(s, one, memory, out)?; }
     }
-    (out.len() <= MAX_IN).then_some(())
+    Some(())
 }
 
-fn gather_text(at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+fn gather_text(at: u64, memory: &dyn Memory, out: &mut Message) -> Option<()> {
     let text = memory.text(at).filter(|t| t.len() <= MAX_TEXT)?;
+    // (Many names may be of one string.)
+    out.fits(4 + text.len())?;
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(&text);
-    // (Many names may be of one string.)
-    (out.len() <= MAX_IN).then_some(())
+    Some(())
 }
 
 /// What the members of structure `s`, whose bytes went before, point at.
-fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Message) -> Option<()> {
     if s.s_type.is_some_and(|t| u32_at(bytes, 0) != Some(t.as_raw() as u32)) { return None; }
     for (at, member) in s.members {
         match member {
@@ -364,17 +402,19 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
                 let (n, list) = (u32_at(bytes, *count)? as usize, u64_at(bytes, *at)?);
                 if n == 0 || list == 0 { out.push(0); continue; }
                 out.push(1);
-                for p in memory.read(list, Elem::Text.bytes(n, MAX_IN)?)?.chunks(WORD) { gather_text(u64_at(p, 0)?, memory, out)?; }
+                for p in memory.read(list, out.room_for(&Elem::Text, n)?)?.chunks(WORD) { gather_text(u64_at(p, 0)?, memory, out)?; }
             }
             Member::Pointer(elem, count) => {
                 let n = count.of(bytes)?;
                 gather_array(elem, n, u64_at(bytes, *at)?, memory, out)?;
             }
             Member::Loose(elem, count) => {
-                let (n, before) = (count.of(bytes)?, out.len());
+                let (n, before) = (count.of(bytes)?, out.bytes.len());
                 if gather_array(elem, n, u64_at(bytes, *at)?, memory, out).is_none() {
+                    // What only finds no room may well count.
+                    if out.too_long { return None; }
                     log::debug!("[gpu] {}: the pointer at {at} names nothing", s.name);
-                    out.truncate(before);
+                    out.bytes.truncate(before);
                     out.push(0);
                 }
             }
@@ -382,6 +422,7 @@ fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8
     }
     if s.s_type.is_none() { return Some(()); }
     for (ext, at) in chain(s, bytes, memory)? {
+        out.fits(ext.size)?;
         let mut bytes = memory.read(at, ext.size)?;
         out.push(s.chain.iter().position(|c| std::ptr::eq(*c, ext))? as u8);
         out.extend_from_slice(&bytes);
@@ -540,6 +581,7 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
                 if flag(&mut from)? {
                     let room = u64_at(take(&mut from, WORD)?, 0)?;
                     let b = r.block(WORD);
+                    // (`vkGetPipelineCacheData`'s; see `vulkan::cut_cache`.)
                     r.blocks[b][0] = room.min(MAX_OUT as u64);
                     block = Some(b);
                 }
@@ -816,9 +858,9 @@ mod tests {
         for n in 0..data.len() { assert!(rebuild(call("vkQueueSubmit"), &data[..n], &times_16).is_none(), "{n} bytes"); }
         assert!(rebuild(call("vkQueueSubmit"), &data, &|_, h| (h != 9).then_some(h)).is_none());
         // A pointer that is no memory, or a structure of another type, is not sent.
-        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(5000), 4], &m).is_none());
+        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(5000), 4], &m).is_err());
         put(second, &word(0));
-        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(0), 4], &m).is_none());
+        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(0), 4], &m).is_err());
     }
 
     #[test]
@@ -837,7 +879,7 @@ mod tests {
         // (VK_STRUCTURE_TYPE_APPLICATION_INFO is 0.)
         put(0x100, &[1]);
         let c = call("vkCreateInstance");
-        assert!(gather(c, &[at(0), 0, at(0x400)], &m).is_none(), "a VkApplicationInfo without its sType");
+        assert!(gather(c, &[at(0), 0, at(0x400)], &m).is_err(), "a VkApplicationInfo without its sType");
         let (data, _) = gather(c, &[at(0), 0xBAD, at(0x400)], &{ put(0x100, &[0; 4]); m }).unwrap();
         let mut r = rebuild(c, &data, &times_16).unwrap();
         assert_eq!((r.args[1], r.output(0).unwrap().len()), (0, 8), "no allocator of the program's");
@@ -874,7 +916,7 @@ mod tests {
         assert_eq!(m.read(count, 4).unwrap(), 9u32.to_le_bytes());
         // A program that asks for more than an answer holds gets that many.
         m.write(count, &u32::MAX.to_le_bytes());
-        assert!(gather(c, &[1, count, list], &m).is_some_and(|(d, _)| rebuild(c, &d, &times_16).unwrap().output(1).unwrap().len() == MAX_OUT));
+        assert!(gather(c, &[1, count, list], &m).is_ok_and(|(d, _)| rebuild(c, &d, &times_16).unwrap().output(1).unwrap().len() == MAX_OUT));
     }
 
     /// What a driver leaves alone stays as the program had it.
@@ -888,8 +930,8 @@ mod tests {
         r.output(0).unwrap()[8..12].copy_from_slice(&[9; 4]);
         scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
         assert_eq!(m.read(Buffer::BASE, 24).unwrap(), [&[5; 8][..], &[9; 4], &[5; 12]].concat());
-        assert!(gather(c, &[1, 2, 0, 2, MAX_OUT as u64 + 1, Buffer::BASE, 8, 0], &m).is_none(), "more than comes back");
-        assert!(gather(c, &[1, 2, 0, 2, 1 << 32 | 8, Buffer::BASE, 8, 0], &m).is_none(), "of which 8 bytes are not all");
+        assert!(gather(c, &[1, 2, 0, 2, MAX_OUT as u64 + 1, Buffer::BASE, 8, 0], &m).is_err(), "more than comes back");
+        assert!(gather(c, &[1, 2, 0, 2, 1 << 32 | 8, Buffer::BASE, 8, 0], &m).is_err(), "of which 8 bytes are not all");
     }
 
     /// A structure to fill in comes back with its extensions, each where the
@@ -1009,7 +1051,7 @@ mod tests {
         let (data, _) = gather(c, &[1, at(0), 0, at(200)], &m).unwrap();
         assert!(data.windows(12).any(|w| w == [7; 12]) && !data.windows(13).any(|w| w == [7; 13]));
         m.write(at(offset_of!(vk::ShaderModuleCreateInfo, code_size)), &word(1 << 40));
-        assert!(gather(c, &[1, at(0), 0, at(200)], &m).is_none());
+        assert!(gather(c, &[1, at(0), 0, at(200)], &m).is_err());
 
         let c = call("vkGetPipelineCacheData");
         m.write(at(0), &word(1 << 40));
@@ -1026,5 +1068,22 @@ mod tests {
     fn the_layout_of_a_presented_image_is_the_drivers() {
         let r = rebuild(call("vkCmdClearColorImage"), &[&word(1)[..], &word(2), &word(PRESENT_SRC as u64), &[0], &word(0), &[0]].concat(), &times_16).unwrap();
         assert_eq!(r.args[2], vk::ImageLayout::GENERAL.as_raw() as u64);
+    }
+
+    /// A pointer that may be ignored goes as a null one when it names
+    /// nothing, but not when what it names finds no room.
+    #[test]
+    fn a_loose_pointer_that_finds_no_room_is_not_ignored() {
+        static LOOSE: Struct = Struct { name: "Loose", size: 16, s_type: None, members: &[(0, Member::Loose(Elem::Bytes(1), Count::U32(8)))], chain: &[] };
+        static CALL: Call = Call { ordinal: 0, name: "test", ret: Ret::Nothing, params: &[Param::In(Elem::Struct(&LOOSE), Many::One)] };
+        let c = &CALL;
+        let m = Buffer::new(MAX_IN + 64);
+        let put = |to: u64, n: usize| { m.write(Buffer::BASE, &to.to_le_bytes()); m.write(Buffer::BASE + 8, &(n as u32).to_le_bytes()); };
+        put(1, 8);
+        assert_eq!(gather(c, &[Buffer::BASE], &m).unwrap().0.last(), Some(&0), "garbage");
+        put(Buffer::BASE + 16, 8);
+        assert_eq!(gather(c, &[Buffer::BASE], &m).unwrap().0.len(), 1 + 16 + 1 + 8);
+        put(Buffer::BASE + 16, MAX_IN);
+        assert_eq!(gather(c, &[Buffer::BASE], &m).unwrap_err(), Refused::TooLong);
     }
 }

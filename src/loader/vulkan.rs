@@ -102,8 +102,8 @@ pub struct VulkanState {
     pub(super) memories: HashMap<u64, Arc<std::sync::Mutex<super::vulkan_memory::Mapped>>>,
     pub(super) bindings: u64,
     /// The timeline semaphores' values at which mapped memory was last
-    /// brought up to date.
-    pub(super) counters: HashMap<u64, u64>,
+    /// brought up to date, after their devices.
+    pub(super) counters: HashMap<u64, (u64, u64)>,
     /// The entries of the descriptor update templates (`vulkan_pipelines.rs`).
     pub(super) templates: HashMap<u64, super::vulkan_pipelines::Template>,
     /// Fences of waits that were given up, with their devices.
@@ -145,9 +145,9 @@ impl Loader {
             let count = (call.name == "vkGetSemaphoreCounterValue").then(|| ProgramMemory(self).read(args[2], 8)).flatten();
             let state = || self.shared.vulkan.lock_or_recover();
             let count = count.and_then(|b| Some(u64::from_le_bytes(b.try_into().ok()?)));
-            if count.is_none() || state().counters.get(&args[1]).copied() != count {
+            if count.is_none() || state().counters.get(&args[1]).map(|c| c.1) != count {
                 self.vulkan_after_a_wait();
-                if let Some(count) = count { state().counters.insert(args[1], count); }
+                if let Some(count) = count { state().counters.insert(args[1], (args[0], count)); }
             }
         }
         r
@@ -291,9 +291,12 @@ impl Loader {
     fn vulkan_send(&self, link: &GpuLink, call: &Call, args: &[u64], memory: &dyn Memory,
                    made: impl FnOnce(&[u8], Option<OwnedFd>) -> bool) -> u64 {
         let failed = if call.ret == Ret::Result { result(VK_ERROR_OUT_OF_HOST_MEMORY) } else { 0 };
-        let Some((data, outputs)) = layout::gather(call, args, memory) else {
-            log::warn!("[gpu] {}: what it points at cannot be read", call.name);
-            return failed;
+        let (data, outputs) = match layout::gather(call, args, memory) {
+            Ok(sent) => sent,
+            Err(e) => {
+                log::warn!("[gpu] {}: what it points at: {e:?}", call.name);
+                return failed;
+            }
         };
         if call.is_silent() {
             // What gives much back does so now: a program may make no

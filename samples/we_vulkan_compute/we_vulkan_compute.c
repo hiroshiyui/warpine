@@ -70,6 +70,27 @@ static int is_mixed(const uint32_t *from, const uint32_t *to, uint32_t first, ui
     return 1;
 }
 
+/* More sets than a program may have objects at a time, by a pool that is
+ * emptied again and again. */
+static void check_many_sets(VkDescriptorSetLayout layout)
+{
+    enum { SETS = 2000, ROUNDS = 40 };
+    static VkDescriptorSetLayout layouts[SETS];
+    static VkDescriptorSet made[SETS];
+    VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * SETS }, { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, SETS } };
+    VkDescriptorPoolCreateInfo info = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SETS, 2, sizes };
+    VkDescriptorPool many = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo allocate = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, VK_NULL_HANDLE, SETS, layouts };
+    int i, ok = vkCreateDescriptorPool(device, &info, NULL, &many) == VK_SUCCESS;
+
+    for (i = 0; i < SETS; i++) layouts[i] = layout;
+    allocate.descriptorPool = many;
+    for (i = 0; ok && i < ROUNDS; i++)
+        ok = vkAllocateDescriptorSets(device, &allocate, made) == VK_SUCCESS && vkResetDescriptorPool(device, many, 0) == VK_SUCCESS;
+    check("a pool emptied again and again", ok);
+    vkDestroyDescriptorPool(device, many, NULL);
+}
+
 static void check_buffers(void)
 {
     VkDescriptorSetLayoutBinding bindings[] = {
@@ -177,6 +198,7 @@ static void check_buffers(void)
 
     check("vkFreeDescriptorSets", vkFreeDescriptorSets(device, sets, 1, &by_hand) == VK_SUCCESS);
     check("vkResetDescriptorPool", vkResetDescriptorPool(device, sets, 0) == VK_SUCCESS);
+    check_many_sets(layout);
     vkFreeCommandBuffers(device, pool, 1, &second);
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyPipelineLayout(device, pipeline_layout, NULL);
