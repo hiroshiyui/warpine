@@ -38,7 +38,7 @@
 //! read = ["C:\\DOCUMENTS"]        # drives and folders it may read (never C:\WARPINE…)
 //! write = ["C:\\DOCUMENTS\\NOTES"]  # … and write
 //! network = "none"                # "none", "client" or "server"
-//! devices = ["sound"]             # "sound", "serial", "printer"
+//! devices = ["sound"]             # "sound", "serial", "printer"; format "6": "gpu"
 //!
 //! [bus]                           # format "2": the system message bus (ADR-0166)
 //! own = ["org.example.notes.sync"]   # more names it may own, under its ID
@@ -88,8 +88,10 @@ pub const MAX_ARRAY: usize = 256;
 /// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
 /// `[bus]`, ADR-0166; 3 adds `[service-NAME]`, ADR-0186 decision 5; 4
 /// adds `[permissions]`' `files` and `network = "loopback"`, ADR-0211; 5
-/// adds `[input-engine]`, ADR-0215).
-pub const FORMAT: u32 = 5;
+/// adds `[input-engine]`, ADR-0215; 6 adds the device `gpu`, ADR-0217).
+pub const FORMAT: u32 = 6;
+/// The first format with the device `gpu` (ADR-0217).
+pub const FORMAT_GPU: u32 = 6;
 /// The first format with `files` and the loopback network (ADR-0211).
 pub const FORMAT_FILES: u32 = 4;
 /// The folders a `files` grant may name (ADR-0211 decision 2): the name
@@ -121,7 +123,10 @@ const MAX_LANGUAGE_TAG: usize = 35;
 /// key existed (Warpine 0.0.28).
 pub const DEFAULT_FORMAT: u32 = 1;
 /// The devices a package may ask for.
-pub const DEVICES: [&str; 3] = ["sound", "serial", "printer"];
+pub const DEVICES: [&str; 4] = ["sound", "serial", "printer", GPU];
+/// The device that is the host's graphics card: Vulkan (from
+/// [`FORMAT_GPU`]).
+pub const GPU: &str = "gpu";
 
 /// Why a manifest was refused: the line (1-based, 0 for the whole file)
 /// and what is wrong.
@@ -583,12 +588,22 @@ const FORMAT_5: Schema = &[
     ("input-engine", &["languages", "modes"]),
 ];
 
+/// Format 6's: format 5's; it adds the device `gpu` (ADR-0217).
+const FORMAT_6: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file", "codepage"]),
+    ("file-types", &["extensions", "types"]),
+    ("permissions", &["files", "read", "write", "network", "devices"]),
+    ("bus", &["own", "talk", "allow", "provides"]),
+    ("service-*", &["program", "arguments", "start", "restart", "restart-limit", "after", "provides"]),
+    ("input-engine", &["languages", "modes"]),
+];
+
 /// Each format's whitelist, format 1 first (ADR-0165 addendum): a
 /// manifest may use only what its own format names, so a key a later
 /// format brings is refused in a manifest that claims an earlier one.
 /// A new format adds its own entry here, listing every table and key it
 /// allows, never sharing one by reference with a later format.
-const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4, FORMAT_5];
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4, FORMAT_5, FORMAT_6];
 
 /// Whether schema table `pattern` names `table` (`service-*`: a service's
 /// table with a name after the prefix).
@@ -655,7 +670,8 @@ fn parse_permissions(doc: &Document, format: u32) -> Result<Permissions, Manifes
     let (devices, line) = array("permissions", "devices")?;
     let mut seen = HashSet::new();
     for d in &devices {
-        if !DEVICES.contains(&d.as_str()) { return err(line, format!("unknown device {d:?} (known: {})", DEVICES.join(", "))); }
+        let known: Vec<&str> = DEVICES.iter().copied().filter(|&d| d != GPU || format >= FORMAT_GPU).collect();
+        if !known.contains(&d.as_str()) { return err(line, format!("unknown device {d:?} in format {format} (known: {})", known.join(", "))); }
         if !seen.insert(d) { return err(line, format!("device {d:?} given twice")); }
     }
     permissions.devices = devices;
@@ -1281,6 +1297,15 @@ devices = ["sound"]
         }
         assert_eq!(parse(&format!("[permissions]\nnetwork = \"none\"\n{base}format = \"9\"\n")).unwrap_err().line, 8,
                    "found wherever [package] is");
+    }
+
+    #[test]
+    fn the_graphics_card_comes_with_format_6() {
+        let with = |format: u32| parse(&format!("[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\nformat = \"{format}\"\n\
+                                                 [permissions]\ndevices = [\"gpu\"]\n"));
+        assert_eq!(with(FORMAT_GPU).unwrap().permissions.devices, [GPU]);
+        let e = with(FORMAT_GPU - 1).unwrap_err();
+        assert_eq!((e.line, e.message.as_str()), (8, "unknown device \"gpu\" in format 5 (known: sound, serial, printer)"));
     }
 
     /// Each mistake is refused with its line.

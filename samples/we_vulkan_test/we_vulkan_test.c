@@ -2,10 +2,15 @@
 /* we_vulkan_test - Vulkan from a WE program (ADR-0217): the calls go to the
  * session's graphics process, which runs them on the host's driver. Every
  * line says ok or FAIL; without a driver (or with WARPINE_GPU=off) the
- * first says so and the program ends well. */
+ * first says so and the program ends well.
+ *
+ * `we_vulkan_test lost` waits for the graphics process to end (someone has
+ * to end it): its device is lost, what it had is no use any more, and a new
+ * instance works, with a new process. */
 
 #define INCL_DOS
 #include <os2.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
@@ -160,12 +165,42 @@ static void check_queue(VkPhysicalDevice physical, uint32_t family)
     vkDestroyDevice(device, NULL);
 }
 
-int main(void)
+/* The device is lost under the program; then as if nothing had been. */
+static void check_lost(void)
+{
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queues = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &priority };
+    VkDeviceCreateInfo info = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &queues, 0, NULL, 0, NULL, NULL };
+    VkFenceCreateInfo fence_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0 };
+    VkInstance instance = make_instance();
+    VkPhysicalDevice physical;
+    VkDevice device = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    uint32_t n = 1;
+    VkResult r;
+
+    if (instance == VK_NULL_HANDLE) return;
+    vkEnumeratePhysicalDevices(instance, &n, &physical);
+    check("a device to lose", vkCreateDevice(physical, &info, NULL, &device) == VK_SUCCESS
+          && vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
+    puts("waiting to lose it");
+    fflush(stdout);
+    r = vkWaitForFences(device, 1, &fence, VK_TRUE, 20000000000ull);
+    check("a wait under way hears that the device is lost", r == VK_ERROR_DEVICE_LOST);
+    check("and so does each call after it", vkDeviceWaitIdle(device) == VK_ERROR_DEVICE_LOST);
+    instance = make_instance();
+    check("a new instance is none of the old handles", instance != VK_NULL_HANDLE && (uintptr_t)instance > (uintptr_t)fence);
+    check("the old device stays lost", vkDeviceWaitIdle(device) == VK_ERROR_DEVICE_LOST);
+    vkDestroyDevice(device, NULL);
+}
+
+int main(int argc, char **argv)
 {
     VkInstance instance;
     VkPhysicalDevice physical;
     uint32_t family = 0;
 
+    if (argc > 1 && strcmp(argv[1], "lost") == 0) check_lost();
     check_lists();
     instance = make_instance();
     if (instance == VK_NULL_HANDLE) {

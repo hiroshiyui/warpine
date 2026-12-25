@@ -27,7 +27,8 @@ use super::constants::{MAGIC_API_BASE, VULKAN_BASE};
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::Loader;
-use crate::gpu::client::GpuLink;
+use crate::desktop::transport::Conn;
+use crate::gpu::client::{self, GpuLink};
 use crate::gpu::layout::{self, Call, Memory, Param, Ret};
 use crate::gpu::vulkan;
 
@@ -60,6 +61,8 @@ const GLOBAL: &[&str] = &["vkCreateInstance", "vkEnumerateInstanceVersion", "vkE
 #[derive(Default)]
 pub struct VulkanState {
     link: Option<Arc<GpuLink>>,
+    /// Whom a package's process asks for links: its anchor.
+    asks: Option<Arc<Conn>>,
     /// The windows of the surfaces, and the swapchains (`vulkan_wsi.rs`).
     pub(super) surfaces: HashMap<u64, u32>,
     pub(super) swapchains: HashMap<u64, Arc<super::vulkan_wsi::Swapchain>>,
@@ -119,23 +122,43 @@ impl Loader {
         }
     }
 
+    /// Give a package's process its Vulkan before its sandbox closes, which
+    /// keeps it from the graphics process: from its anchor whenever it asks,
+    /// or, without one (no namespaces), by a link opened now, the only one
+    /// it gets.
+    pub(crate) fn vulkan_before_the_sandbox(&self) {
+        if super::inherit::gpu_kept() { return; }
+        let asks = std::env::var(client::ASK_FD_ENV).ok().and_then(|text| super::inherit::inherited_socket(&text));
+        match asks {
+            Some(fd) => self.shared.vulkan.lock_or_recover().asks = Some(Arc::new(Conn::from_fd(fd))),
+            None => { self.vulkan_open_link(true); }
+        }
+    }
+
     /// The link to the graphics process, opened if there is none or it was
     /// lost.
     fn vulkan_open(&self) -> Option<Arc<GpuLink>> {
-        if !crate::gpu::enabled_by(std::env::var_os(crate::gpu::GPU_ENV).as_deref()) { return None; }
-        // A package's process, or one it started, needs a grant for it.
-        if super::inherit::guest_read_only() { return None; }
-        if let Some(link) = self.shared.vulkan.lock_or_recover().link.clone().filter(|l| !l.lost()) { return Some(link); }
-        let dir = self.shared.npipes.lock_or_recover().services_dir()?;
+        if super::inherit::gpu_kept() { return None; }
+        self.vulkan_open_link(!super::inherit::guest_read_only())
+    }
+
+    /// `reaches`: whether this process may look for the graphics process
+    /// itself, as none inside a package's sandbox can.
+    fn vulkan_open_link(&self, reaches: bool) -> Option<Arc<GpuLink>> {
+        let dir = self.shared.npipes.lock_or_recover().services_dir();
         let mut state = self.shared.vulkan.lock_or_recover();
-        // Another thread's, meanwhile.
         if let Some(link) = state.link.clone().filter(|l| !l.lost()) { return Some(link); }
         let first = state.link.as_ref().map_or(1, |l| l.next());
-        match crate::gpu::client::open(&dir, first) {
+        let opened = match (state.asks.clone(), dir) {
+            (Some(asks), _) => client::open_by_anchor(&asks, first),
+            (None, Some(dir)) if reaches => client::open(&dir, first),
+            _ => Err(std::io::Error::other("out of this process's reach")),
+        };
+        match opened {
             Ok(link) => {
                 let link = Arc::new(link);
                 // What the one before knew is gone.
-                *state = VulkanState { link: Some(link.clone()), ..VulkanState::default() };
+                *state = VulkanState { link: Some(link.clone()), asks: state.asks.take(), ..VulkanState::default() };
                 Some(link)
             }
             Err(e) => {

@@ -3,7 +3,7 @@
 //! A program's side of the link to the session's graphics process
 //! (ADR-0217), which the first to need it starts.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -40,25 +40,63 @@ struct Inner {
     next: Handle,
 }
 
+/// The variable naming a package's descriptor for asking its anchor for
+/// links ([`serve_links`]): `<fd>:<the anchor's pid>`, as the bus link's.
+pub const ASK_FD_ENV: &str = "WARPINE_GPU_FD";
+
 /// The link to the graphics process of services directory `dir`, started
 /// if none runs; its handles begin at `first`.
-pub fn open(dir: &Path, first: Handle) -> std::io::Result<GpuLink> {
-    let hello = |conn| hello(conn, first);
-    let connect = || Conn::connect_abstract(&ADDRESS.read(dir)?);
-    if let Ok(link) = connect().and_then(hello) { return Ok(link); }
+pub fn open(dir: &Path, first: Handle) -> std::io::Result<GpuLink> { greeted(|| connect(dir), first) }
+
+/// A link over what `connect` gives, tried again while a process that was
+/// killed still takes connections.
+fn greeted(connect: impl Fn() -> std::io::Result<Conn>, first: Handle) -> std::io::Result<GpuLink> {
+    join_running(connect, |conn| hello(conn, first)).unwrap_or_else(|| Err(std::io::Error::other("it could not be started")))
+}
+
+/// A connection to the graphics process of `dir`, started if none listens.
+fn connect(dir: &Path) -> std::io::Result<Conn> {
+    let running = || Conn::connect_abstract(&ADDRESS.read(dir)?);
+    if let Ok(conn) = running() { return Ok(conn); }
     let _lock = crate::bus::client::BusLock::take_named(dir, LOCK_NAME)?;
-    if let Some(joined) = join_running(connect, hello) { return joined; }
+    // Another's, meanwhile.
+    if let Ok(conn) = running() { return Ok(conn); }
     let address = ADDRESS.new_one()?;
     ADDRESS.write(dir, &address)?;
     start(dir, &address)?;
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        match connect() {
-            Ok(conn) => return hello(conn),
-            Err(e) if Instant::now() >= deadline => return Err(e),
-            Err(_) => std::thread::sleep(START_POLL),
+        match running() {
+            Err(_) if Instant::now() < deadline => std::thread::sleep(START_POLL),
+            done => return done,
         }
     }
+}
+
+/// Give a package's process links to the graphics process of `dir` as it
+/// asks for them, until it ends: its anchor's thread. Confined, it reaches
+/// neither the process nor what starts one (ADR-0217); each packet it
+/// sends asks for one connection.
+pub fn serve_links(asks: &Conn, dir: &Path) {
+    while let Ok(Some(_)) = asks.recv() {
+        let sent = match connect(dir) {
+            Ok(conn) => asks.send(&[1], Some(conn.as_fd())),
+            Err(e) => {
+                log::warn!("[gpu] no graphics process for the package: {e}");
+                asks.send(&[0], None)
+            }
+        };
+        if sent.is_err() { break; }
+    }
+}
+
+/// [`open`] through the anchor at the other end of `asks`.
+pub fn open_by_anchor(asks: &Conn, first: Handle) -> std::io::Result<GpuLink> {
+    greeted(|| {
+        asks.send(&[1], None)?;
+        let conn = asks.recv()?.and_then(|(_, fd)| fd).ok_or_else(|| std::io::Error::other("the package's anchor has none"))?;
+        Ok(Conn::from_fd(conn))
+    }, first)
 }
 
 fn hello(conn: Conn, first: Handle) -> std::io::Result<GpuLink> {

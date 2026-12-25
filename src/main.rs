@@ -890,6 +890,8 @@ fn confine_program(loader: &loader::Loader, file_path: &str, args: &[&str], perm
         loader::inherit::keep_from_sound();
         loader.shared.audio.refuse();
     }
+    if !file.permissions.devices.iter().any(|d| d == wap::manifest::GPU) { loader::inherit::keep_from_gpu(); }
+    loader.vulkan_before_the_sandbox();
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(), &loader::vfs_package::kept_from_program())
         .unwrap_or_else(|e| fail(e));
     loader.shared.npipes.lock_or_recover().close_warpine_pipes();
@@ -1681,7 +1683,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         info!("package {}: the user's overrides applied ({} denied, {} allowed)", package.manifest.id, over.deny.len(), over.allow.len());
     }
     // Within its starter's own (ADR-0200 addendum 2026-12-25).
-    loader::inherit::narrow(&mut package.manifest.permissions, loader::inherit::sound_kept(), loader::inherit::client_network_only(), loader::inherit::no_network());
+    loader::inherit::narrow(&mut package.manifest.permissions, loader::inherit::sound_kept(), loader::inherit::gpu_kept(), loader::inherit::client_network_only(), loader::inherit::no_network());
     // Its dangerous grants (decision 5), those of its manifest the user's
     // overrides left: allowed once by the user, before it gets them. Asked
     // by its first process alone: not the one inside the namespaces, nor
@@ -1726,6 +1728,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         loader::inherit::keep_from_sound();
         loader.shared.audio.refuse();
     }
+    // Nor, without `gpu`, does it get Vulkan (ADR-0217).
+    if !package.manifest.permissions.devices.iter().any(|d| d == wap::manifest::GPU) { loader::inherit::keep_from_gpu(); }
     // `codepage = "utf-8"`: its programs opt in to UTF-8 (ADR-0184 step 4).
     if package.manifest.utf8 { loader.opt_in_utf8(); }
     // Its user profile is its own, in its data folder; Warpine's profiles
@@ -1969,6 +1973,13 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             Some((theirs.into_fd(), anchor))
         });
         let (starts, starter) = starts.unzip();
+        // Its links to the graphics process (ADR-0217), which this process
+        // starts outside the namespaces when the package first wants one.
+        let gpu = services.clone().filter(|_| !loader::inherit::gpu_kept()).and_then(|dir| {
+            let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no Vulkan for the package: {e}")).ok()?;
+            std::thread::Builder::new().name("gpu-links".into()).spawn(move || gpu::client::serve_links(&ours, &dir)).ok()?;
+            Some(theirs.into_fd())
+        });
         let started = |pid: Option<u32>| {
             if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
             host.set(pid);
@@ -1979,7 +1990,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             cmd.env(loader::inherit::PACKAGE_SHA256_ENV, &read);
             setup(cmd)
         };
-        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, portal, starts, setup, started) {
+        let links = namespace::Links { bus: link, portal, starts, gpu };
+        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), links, setup, started) {
             Ok(status) => {
                 use std::os::unix::process::ExitStatusExt;
                 let code = match host.get() {
@@ -2029,6 +2041,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     if namespace::inside() && let Some(conn) = loader::portal::inherited() {
         loader.shared.drive_mgr.lock_or_recover().set_portal(loader::portal::client(conn));
     }
+    loader.vulkan_before_the_sandbox();
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
     // Its network, narrowed after the debugger's socket is bound (ADR-0165

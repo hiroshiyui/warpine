@@ -92,8 +92,8 @@ pub enum Grant {
     /// `network:LEVEL`: allowed, at least that level; denied, that level
     /// and those above it. A bare `network` denies every level.
     Network(manifest::Network),
-    /// `sound`.
-    Sound,
+    /// `sound`, `gpu`: a device of the manifest's `devices`.
+    Device(&'static str),
     /// A place as a manifest's `files` names one (a named folder, an OS/2
     /// folder, a drive). Allowed: read-only, or with `:rw` to write too.
     /// Denied: wholly, or with `:rw` only its writing.
@@ -103,7 +103,7 @@ pub enum Grant {
 /// Read a grant word, of a `deny` list or an `allow` one.
 pub fn parse_grant(entry: &str, deny: bool) -> Result<Grant, String> {
     use manifest::Network;
-    if entry == "sound" { return Ok(Grant::Sound); }
+    if let Some(d) = ["sound", manifest::GPU].into_iter().find(|&d| d == entry) { return Ok(Grant::Device(d)); }
     if entry == "network" {
         return if deny { Ok(Grant::Network(Network::Loopback)) } else { Err("network needs a level: network:loopback, network:client or network:server".into()) };
     }
@@ -168,7 +168,7 @@ pub fn apply_override(p: &mut manifest::Permissions, o: &PackageOverride) {
     for g in o.allow.iter().filter_map(|a| parse_grant(a, false).ok()) {
         match g {
             Grant::Network(n) => p.network = level(rank(p.network).max(rank(n))),
-            Grant::Sound => if !p.devices.iter().any(|d| d == "sound") { p.devices.push("sound".into()) },
+            Grant::Device(d) => if !p.devices.iter().any(|x| x == d) { p.devices.push(d.into()) },
             Grant::Files { path, write } => {
                 let list = if write { &mut p.write } else { &mut p.read };
                 if !list.iter().any(|x| x.eq_ignore_ascii_case(&path)) { list.push(path); }
@@ -178,7 +178,7 @@ pub fn apply_override(p: &mut manifest::Permissions, o: &PackageOverride) {
     for g in o.deny.iter().filter_map(|d| parse_grant(d, true).ok()) {
         match g {
             Grant::Network(n) => p.network = level(rank(p.network).min(rank(n) - 1)),
-            Grant::Sound => p.devices.retain(|d| d != "sound"),
+            Grant::Device(d) => p.devices.retain(|x| x != d),
             Grant::Files { path, write: only_writing } => {
                 let touches = |x: &String| within(x, &path) || within(&path, x);
                 p.create.retain(|x| !touches(x));

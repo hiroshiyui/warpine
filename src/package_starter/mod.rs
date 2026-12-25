@@ -1080,10 +1080,10 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
         conn.send(&packet(request::VAR, &body), None)?;
     }
     // The descriptors this process inherited: open, not close-on-exec. Not
-    // its links to the bus and to its anchor's portal, which speak for the
+    // its links to the bus and to its anchor, which speak for the
     // package it was started in.
     let own = conn.as_fd().as_raw_fd();
-    let links: Vec<i32> = [crate::bus::client::LINK_FD_ENV, crate::loader::portal::PORTAL_FD_ENV].iter()
+    let links: Vec<i32> = [crate::bus::client::LINK_FD_ENV, crate::loader::portal::PORTAL_FD_ENV, crate::gpu::client::ASK_FD_ENV].iter()
         .filter_map(|v| std::env::var(v).ok()?.split(':').next()?.parse().ok()).collect();
     let mut sent = 0;
     for fd in 0..request::MAX_TARGET_FD as libc::c_int {

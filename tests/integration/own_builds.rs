@@ -754,6 +754,69 @@ fn we_vulkan_from_gcc_and_clang() {
     }
 }
 
+/// Run `program` with `args` in `home` until it says it waits, end the
+/// graphics process of that session as a crash would, and read on.
+fn run_and_lose_the_gpu(program: &str, args: &[&str], home: &Path) -> (String, i32) {
+    use std::io::BufRead;
+    let mut child = Command::new("timeout").arg("60").arg(warpine()).arg(program).args(args)
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .envs(PINNED_ENV.iter().copied()).env("VK_DRIVER_FILES", LAVAPIPE).env("RUST_LOG", "warn").env("SDL_VIDEODRIVER", "dummy")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("run warpine");
+    let mut out = String::new();
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+        out.push_str(&line);
+        out.push('\n');
+        if !line.contains("waiting to lose it") { continue; }
+        // Its services directory is one of this session's alone.
+        let ours: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .filter(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+                let c = String::from_utf8_lossy(&c);
+                c.contains("--gpu-server") && c.contains(home.to_str().unwrap())
+            })).collect();
+        assert_eq!(ours.len(), 1, "one graphics process a session: {ours:?}\n{out}");
+        assert!(Command::new("kill").args(["-KILL", &ours[0].to_string()]).status().unwrap().success());
+    }
+    (out, child.wait().unwrap().code().unwrap_or(-1))
+}
+
+/// A graphics process that dies takes no program with it (ADR-0217): the
+/// calls say the device is lost, and the next instance gets a new process,
+/// on its own and in a package, which has to ask its anchor for that. A
+/// package without the grant gets no Vulkan.
+#[test]
+fn we_vulkan_survives_its_process_and_needs_a_packages_grant() {
+    if !can_run_vulkan() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = make_we_sample("we_vulkan_test", compiler, dir.path());
+    let home = |name: &str| {
+        let home = dir.path().join(name);
+        std::fs::create_dir_all(home.join("warpine/drive_c")).unwrap();
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        home
+    };
+    let lost = |(out, code): (String, i32)| {
+        assert!(!out.contains("FAIL") && out.contains("the old device stays lost") && out.contains("vkDeviceWaitIdle"), "{out}");
+        assert!(out.contains("we_vulkan_test: all checks passed") && code == 0, "exit {code}:\n{out}");
+    };
+    lost(run_and_lose_the_gpu(&exe, &["lost"], &home("alone")));
+
+    let package = |name: &str, devices: &str| {
+        let pkg = dir.path().join(format!("{name}-pkg"));
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(&exe, pkg.join("VK.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nformat = \"6\"\nid = \"org.warpine.tests.{name}\"\nname = \"Vulkan\"\nversion = \"1\"\n\
+                                                     program = \"VK.EXE\"\n[permissions]\ndevices = [{devices}]\n")).unwrap();
+        let wap = dir.path().join(format!("{name}.wap"));
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+        assert!(out.status.success(), "wap build: {}", String::from_utf8_lossy(&out.stderr));
+        wap.to_string_lossy().into_owned()
+    };
+    lost(run_and_lose_the_gpu(&package("vkyes", "\"gpu\""), &["lost"], &home("granted")));
+    let (out, code) = run_and_lose_the_gpu(&package("vkno", ""), &["lost"], &home("kept"));
+    assert!(out.contains("skip: no Vulkan driver here") && code == 0, "without the grant:\n{out}");
+}
+
 /// we_vulkan_window (ADR-0217): VK_WRP_pm_surface and a swapchain on a PM
 /// window, on lavapipe: frames in the display's rhythm, a window that
 /// changed its size, a new swapchain; its last picture in the window as the

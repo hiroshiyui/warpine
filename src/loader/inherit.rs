@@ -108,6 +108,10 @@ pub const NO_SOUND_ENV: &str = "WARPINE_NO_SOUND";
 /// This process set `NO_SOUND_ENV` itself (a package's process): its
 /// children get it; one that inherited it passes it on by inheriting.
 static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// This process keeps Vulkan from itself and its children (a package
+/// without the `gpu` grant, ADR-0217): they get `WARPINE_GPU=off`, as the
+/// settings' `graphics.vulkan` writes it.
+static NO_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set (to `1`) for a package with `network = "client"` and every process
 /// it starts (code review 2026-12-06): no socket bound to a port of its
 /// choosing, so none waits for others to reach it, UDP included (the
@@ -674,6 +678,17 @@ pub fn sound_kept() -> bool {
     NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some_and(|v| v != "0")
 }
 
+/// Keep Vulkan from this process and every process it starts (a package
+/// without the `gpu` grant, ADR-0217).
+pub fn keep_from_gpu() { NO_GPU.store(true, std::sync::atomic::Ordering::Release); }
+
+/// Whether this process gets no Vulkan: it was kept from it, or the user
+/// turned it off.
+pub fn gpu_kept() -> bool {
+    use crate::gpu::{enabled_by, GPU_ENV};
+    NO_GPU.load(std::sync::atomic::Ordering::Acquire) || !enabled_by(std::env::var_os(GPU_ENV).as_deref())
+}
+
 /// A link to the bus for the child `cmd` starts, when this process is
 /// inside a package's sandbox and on the bus (ADR-0167 amendment): the
 /// broker makes it (`NewLink`), bound to the package's policy; the child
@@ -687,11 +702,12 @@ fn link_for_child(shared: &super::SharedState, cmd: &mut std::process::Command) 
 }
 
 /// A package's grants `p` within what its starter may use itself: a package
-/// without a network, or without sound, gets neither by starting another.
+/// without a network, sound or Vulkan gets none by starting another.
 /// A network of its own alone (`loopback`) reaches nobody.
-pub fn narrow(p: &mut crate::wap::manifest::Permissions, no_sound: bool, client_only: bool, no_network: bool) {
+pub fn narrow(p: &mut crate::wap::manifest::Permissions, no_sound: bool, no_gpu: bool, client_only: bool, no_network: bool) {
     use crate::wap::manifest::Network;
     if no_sound { p.devices.retain(|d| d != "sound"); }
+    if no_gpu { p.devices.retain(|d| d != crate::wap::manifest::GPU); }
     p.network = match p.network {
         Network::Client | Network::Server if no_network => Network::None,
         Network::Server if client_only => Network::Client,
@@ -705,7 +721,8 @@ pub fn restrictions() -> Vec<(&'static str, String)> {
     // Its own, and those it was started with.
     let set = |b: bool| b.then(|| "1".to_string());
     [(GUEST_READ_ONLY_ENV, GUEST_READ_ONLY.lock_or_recover().clone()), (NO_SOUND_ENV, set(sound_kept())),
-     (CLIENT_NETWORK_ENV, set(client_network_only())), (NO_NETWORK_ENV, set(no_network()))].into_iter()
+     (CLIENT_NETWORK_ENV, set(client_network_only())), (NO_NETWORK_ENV, set(no_network())),
+     (crate::gpu::GPU_ENV, gpu_kept().then(|| "off".to_string()))].into_iter()
         .filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
@@ -1137,12 +1154,15 @@ mod tests {
     fn a_started_package_is_narrowed_to_its_starter() {
         use crate::wap::manifest::{Network::*, Permissions};
         let of = |network, no_sound, client, none| {
-            let mut p = Permissions { network, devices: vec!["sound".into(), "printer".into()], ..Default::default() };
-            super::narrow(&mut p, no_sound, client, none);
+            let mut p = Permissions { network, devices: vec!["sound".into(), "gpu".into()], ..Default::default() };
+            super::narrow(&mut p, no_sound, false, client, none);
             (p.network, p.devices.len())
         };
         for n in [None, Loopback, Client, Server] { assert_eq!(of(n, false, false, false), (n, 2)); }
         assert_eq!([of(Server, true, true, false), of(Client, true, true, false), of(Loopback, true, true, false)], [(Client, 1), (Client, 1), (Loopback, 1)]);
+        let mut p = Permissions { devices: vec!["sound".into(), "gpu".into()], ..Default::default() };
+        super::narrow(&mut p, false, true, false, false);
+        assert_eq!(p.devices, ["sound"]);
         assert_eq!([of(Server, false, true, true), of(Client, false, false, true), of(Loopback, false, false, true)], [(None, 2), (None, 2), (Loopback, 2)]);
     }
 

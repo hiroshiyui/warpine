@@ -152,13 +152,36 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
     Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network, loopback: network && loopback, own: None, own_from: None }
 }
 
+/// The descriptors a package's process gets from its anchor, each named to
+/// it by a variable, as `<fd>:<the anchor's pid>`.
+#[derive(Default)]
+pub struct Links {
+    /// A link to the bus the broker made for the package (`WARPINE_BUS_FD`):
+    /// inside a network namespace of its own the broker's abstract address
+    /// is out of reach.
+    pub bus: Option<std::os::fd::OwnedFd>,
+    /// One end of its file portal's socket pair (`WARPINE_PORTAL_FD`,
+    /// ADR-0211 decision 3).
+    pub portal: Option<std::os::fd::OwnedFd>,
+    /// Its link for starting other packages (`WARPINE_START_FD`, ADR-0200).
+    pub starts: Option<std::os::fd::OwnedFd>,
+    /// By which it asks for links to the graphics process
+    /// (`WARPINE_GPU_FD`, ADR-0217).
+    pub gpu: Option<std::os::fd::OwnedFd>,
+}
+
+impl Links {
+    fn named(&self) -> [(&'static str, Option<i32>); 4] {
+        use std::os::fd::AsRawFd;
+        let raw = |fd: &Option<std::os::fd::OwnedFd>| fd.as_ref().map(AsRawFd::as_raw_fd);
+        [(crate::bus::client::LINK_FD_ENV, raw(&self.bus)), (crate::loader::portal::PORTAL_FD_ENV, raw(&self.portal)),
+         (crate::package_starter::LINK_FD_ENV, raw(&self.starts)), (crate::gpu::client::ASK_FD_ENV, raw(&self.gpu))]
+    }
+}
+
 /// Run this program again (its own arguments) in the namespaces `plan`
 /// describes, and wait for it: its status. An error when the namespaces
-/// cannot be made. `link`, a link to the bus the broker made for the
-/// package, is passed to it (`WARPINE_BUS_FD`): inside a network namespace
-/// of its own the broker's abstract address is out of reach.
-/// `portal`, one end of its file portal's socket pair, is passed the same
-/// way (`WARPINE_PORTAL_FD`).
+/// cannot be made. `links` are passed to it.
 /// `package` is the package's file as given on the command line and as an
 /// absolute path: inside, the working directory is not this one's, so the
 /// first argument naming it is passed absolute. `setup` adds what the
@@ -166,11 +189,9 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// command, or fails, and nothing runs; `started` is told the child's process ID once it runs (`None`
 /// when it did not start), before this waits for its status (the anchor
 /// settles what `setup` passed and registers its namespace then, step 2).
-pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<std::os::fd::OwnedFd>,
-                  portal: Option<std::os::fd::OwnedFd>, starts: Option<std::os::fd::OwnedFd>,
+pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), links: Links,
                   setup: impl FnOnce(&mut std::process::Command) -> std::io::Result<()>,
                   started: impl FnOnce(Option<u32>)) -> std::io::Result<std::process::ExitStatus> {
-    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     if std::env::var_os(FAIL_ENV).is_some() {
         started(None);
@@ -181,20 +202,17 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     if let Some(arg0) = args.next() { cmd.arg0(arg0); }
     setup(&mut cmd)?;
-    cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
+    cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1");
     // The host settings' file is outside the namespaces (ADR-0204).
     crate::settings::pass_to(&mut cmd, &plan.binds.iter().map(|b| b.path.as_path()).collect::<Vec<_>>());
-    let raw = link.as_ref().map(AsRawFd::as_raw_fd);
-    if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
-    // Its file portal (ADR-0211 decision 3), passed the same way.
-    let portal_raw = portal.as_ref().map(AsRawFd::as_raw_fd);
-    cmd.env_remove(crate::loader::portal::PORTAL_FD_ENV);
-    if let Some(raw) = portal_raw { cmd.env(crate::loader::portal::PORTAL_FD_ENV, format!("{raw}:{}", std::process::id())); }
-    // Its link for starting other packages (ADR-0200), the same way.
-    let starts_raw = starts.as_ref().map(AsRawFd::as_raw_fd);
-    cmd.env_remove(crate::package_starter::LINK_FD_ENV);
-    if let Some(raw) = starts_raw { cmd.env(crate::package_starter::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
     let anchor = std::process::id();
+    let named = links.named();
+    for (name, fd) in named {
+        match fd {
+            Some(fd) => cmd.env(name, format!("{fd}:{anchor}")),
+            None => cmd.env_remove(name),
+        };
+    }
     // The window's keys beside a data stdin (round eight C3): the variable
     // goes on in the environment, the descriptor with it.
     let relay = crate::loader::key_relay::beside_fd();
@@ -203,10 +221,9 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     // and getppid) on what was prepared before the fork.
     unsafe {
         cmd.pre_exec(move || {
-            if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            if let Some(fd) = relay && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            if let Some(fd) = portal_raw && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            if let Some(fd) = starts_raw && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            for fd in named.iter().filter_map(|(_, fd)| *fd).chain(relay) {
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            }
             enter(&prepared)?;
             // The program ends with its anchor: what ends the anchor
             // (WinTerminateApp, a SAF_STARTCHILDAPP starter's end) ends
@@ -224,9 +241,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
         Ok(child) => child,
         Err(e) => { started(None); return Err(e); }
     };
-    drop(link);
-    drop(portal);
-    drop(starts);
+    drop(links);
     started(Some(child.id()));
     child.wait()
 }
