@@ -51,6 +51,7 @@ Every item below serves these goals, in this order:
 
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
 
+- [ ] **The LaunchPad's mark of a running program goes by the title** (`wplaunch.c`'s `running_entry`): a program whose window title does not start with its object's, such as the Text Editor's "Untitled - Text Editor", is not marked, and its button starts a second one. ADR-0192 says it is matched by its executable path; the switch entry's process gives that.
 - [ ] 🚧 **What IBM's SOM holds that no public document describes** (its ordinals 48 and up and its control blocks are given up, ADR-0218)
   - [ ] Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits).
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.

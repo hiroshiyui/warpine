@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - `WinPostMsg` to another program's window said that it failed, though the message had arrived, when the message made that program end at once.
+- The Workplace Shell's LaunchPad drew itself again every two seconds, changed or not, so an idle desktop never came to rest. It draws only when a button's icon, or whether its program runs, has changed.
 
 ## [0.4.1] - 2026-12-25
 

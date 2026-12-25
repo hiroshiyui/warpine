@@ -59,6 +59,9 @@
 /* The bar's use item (USAGE_OPENVIEW), after its object and its button's
  * handle. */
 #define QW_BAR_USE     ( sizeof( PVOID ) + sizeof( ULONG ) )
+/* What its last picture showed (bar_look). */
+#define QW_BAR_LOOK    ( 2 * sizeof( PVOID ) + sizeof( ULONG ) )
+#define BAR_WORDS      ( QW_BAR_LOOK + sizeof( ULONG ) )
 #define BUTTON_CX      44
 #define BUTTON_CY      44
 #define ICON_AT        6
@@ -69,6 +72,7 @@
 #define MID_CLOSE      0x4E11
 #define GRIP_CX        10
 #define NO_BUTTON      0xFFFFFFFFUL
+#define LOOK_START     2166136261UL
 
 /* A drag of the bar by its grip: one at a time in a process, as the
  * pointer is captured for it. */
@@ -346,6 +350,26 @@ static ULONG drop_button( HWND client, LONG x, LONG y, BOOL *on_arrow )
     return( button_at( p.x ) );
 }
 
+/* What a button shows that changes without the bar's doing, its icon and
+ * whether its program runs, put to `look`, the buttons' before it (FNV-1a). */
+static ULONG button_look( ULONG look, HPOINTER icon, BOOL runs )
+{
+    look = ( look ^ (ULONG)icon ) * 16777619UL;
+    return( ( look ^ ( runs ? 1UL : 0UL ) ) * 16777619UL );
+}
+
+/* What the bar shows now, as its picture notes it (QW_BAR_LOOK). */
+static ULONG bar_look( WPLaunchPadData *d )
+{
+    ULONG i, look = LOOK_START;
+    for( i = 0; d && i < d->count; i++ ) {
+        WPObject *obj = button_object( d, i );
+        look = button_look( look, obj ? _wpQueryIcon( obj ) : NULLHANDLE, obj && running_entry( obj ) );
+        if( obj ) _wpUnlockObject( obj );
+    }
+    return( look );
+}
+
 static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPLaunchPad     *lp = (WPLaunchPad *)WinQueryWindowPtr( hwnd, QW_BAR_OBJ );
@@ -354,7 +378,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_PAINT: {
         RECTL r;
         HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
-        ULONG i;
+        ULONG i, look = LOOK_START;
         WinQueryWindowRect( hwnd, &r );
         WinFillRect( hps, &r, SYSCLR_DIALOGBACKGROUND );
         raised( hps, r );
@@ -368,9 +392,12 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         for( i = 0; d && i < d->count; i++ ) {
             WPObject *obj = button_object( d, i );
             LONG      at = GRIP_CX + (LONG)i * BUTTON_CX;
+            HPOINTER  icon = obj ? _wpQueryIcon( obj ) : NULLHANDLE;
+            BOOL      runs = obj && running_entry( obj );
+            look = button_look( look, icon, runs );
             if( !obj ) continue;
-            WinDrawPointer( hps, at + ICON_AT, ICON_AT + 2, _wpQueryIcon( obj ), DP_NORMAL );
-            if( running_entry( obj ) ) {
+            WinDrawPointer( hps, at + ICON_AT, ICON_AT + 2, icon, DP_NORMAL );
+            if( runs ) {
                 /* Running: a bar under the icon. */
                 RECTL m = { at + ICON_AT + 8, 1, at + ICON_AT + 24, 4 };
                 WinFillRect( hps, &m, SYSCLR_BUTTONDARK );
@@ -380,6 +407,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             _wpUnlockObject( obj );
         }
         WinEndPaint( hps );
+        WinSetWindowULong( hwnd, QW_BAR_LOOK, look );
         return( 0 );
     }
     case WM_BUTTON1DOWN:
@@ -461,7 +489,12 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         else if( SHORT1FROMMP( mp1 ) == MID_CLOSE ) WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
         return( 0 );
     case WM_TIMER:
-        if( SHORT1FROMMP( mp1 ) == TID_REFRESH ) { WinInvalidateRect( hwnd, NULL, FALSE ); return( 0 ); }
+        if( SHORT1FROMMP( mp1 ) == TID_REFRESH ) {
+            /* Painted only when it shows something else: an idle desktop
+             * draws nothing. */
+            if( bar_look( d ) != WinQueryWindowULong( hwnd, QW_BAR_LOOK ) ) WinInvalidateRect( hwnd, NULL, FALSE );
+            return( 0 );
+        }
         break;
     case DM_DRAGOVER: {
         /* Over a program object's button: as the program object takes it
@@ -550,7 +583,7 @@ static HWND open_bar( WPLaunchPad *lp )
         WinSetWindowPos( d->bar, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE );
         return( d->bar );
     }
-    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), BAR_CLASS, bar_proc, CS_SIZEREDRAW, 2 * sizeof( PVOID ) + sizeof( ULONG ) );
+    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), BAR_CLASS, bar_proc, CS_SIZEREDRAW, BAR_WORDS );
     if( !( d->bar = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, BAR_CLASS, _wpQueryTitle( lp ), 0, NULLHANDLE, 0, &client ) ) )
         return( NULLHANDLE );
     WinSetWindowPtr( client, QW_BAR_OBJ, lp );

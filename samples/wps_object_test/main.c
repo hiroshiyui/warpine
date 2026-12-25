@@ -1714,6 +1714,65 @@ static void drop_on_bar( HWND client, WPObject *obj, LONG x, LONG y, BOOL over_o
     DrgFreeDraginfo( pdi );
 }
 
+/* The bar's refresh, made as its timer makes it: whether it had something
+ * to paint, painted then. */
+static BOOL bar_repaints( HWND client )
+{
+    RECTL r;
+    BOOL  owed;
+    WinSendMsg( client, WM_TIMER, MPFROMSHORT( 1 ), 0 );
+    owed = WinQueryUpdateRect( client, &r );
+    /* Sent, as no message loop runs here (WinUpdateWindow passes over a
+     * client made without WS_VISIBLE). */
+    if( owed ) WinSendMsg( client, WM_PAINT, 0, 0 );
+    return( owed );
+}
+
+/* The same, tried for two seconds: the session's switch list hears of an
+ * entry a moment after the call. */
+static BOOL bar_repaints_soon( HWND client )
+{
+    int i;
+    for( i = 0; i < 40; i++ ) {
+        if( bar_repaints( client ) ) return( TRUE );
+        DosSleep( 50 );
+    }
+    return( FALSE );
+}
+
+/* The colour of the first button's mark of a running program. */
+static LONG bar_mark( HWND client )
+{
+    POINTL p = { LP_GRIP_CX + LP_BUTTON_CX / 2, 2 };
+    HPS    hps = WinGetPS( client );
+    LONG   c = GpiQueryPel( hps, &p );
+    WinReleasePS( hps );
+    return( c );
+}
+
+/* A program's button is marked while the program runs, and an idle bar
+ * paints nothing. */
+static void launchpad_mark( HAB hab, HWND client, WPObject *prog )
+{
+    SWCNTRL sw;
+    HSWITCH entry;
+    LONG    idle;
+    WinSendMsg( client, WM_PAINT, 0, 0 );
+    check( "launchpad: with nothing changed its refresh paints nothing", !bar_repaints( client ) );
+    idle = bar_mark( client );
+    memset( &sw, 0, sizeof( sw ) );
+    sw.hwnd = WinQueryWindow( client, QW_PARENT );
+    WinQueryWindowProcess( client, &sw.idProcess, NULL );
+    sw.uchVisibility = SWL_VISIBLE;
+    sw.fbJump = SWL_JUMPABLE;
+    strncpy( sw.szSwtitle, _wpQueryTitle( prog ), sizeof( sw.szSwtitle ) - 1 );
+    entry = WinCreateSwitchEntry( hab, &sw );
+    check( "... a program that starts is marked at the next", entry && bar_repaints_soon( client ) && bar_mark( client ) != idle );
+    check( "... once", !bar_repaints( client ) );
+    WinRemoveSwitchEntry( entry );
+    check( "... and one that ended no more", bar_repaints_soon( client ) && bar_mark( client ) == idle );
+}
+
 /* A file dropped on a program object's LaunchPad button starts the
  * program with it (round six), as a drop on the program object does. */
 static void launchpad_program_drop( HAB hab, WPObject *prog )
@@ -1732,6 +1791,7 @@ static void launchpad_program_drop( HAB hab, WPObject *prog )
     wait_for_runs( hab, prog );
     check( "... dropped there, the program started with it", file_size( "DROP ME.TXT" ) == 7 );
     check( "... and no button was added for the file", _wpQueryLaunchPadObjects( lp, NULL, 0 ) == 1 );
+    launchpad_mark( hab, client, prog );
     {
         /* An object the program refuses (not a file): the bar takes it,
          * a button of its own (code review 2026-12-14). */
