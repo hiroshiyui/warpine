@@ -29,15 +29,15 @@ use super::mutex_ext::MutexExt;
 use super::Loader;
 use crate::desktop::transport::Conn;
 use crate::gpu::client::{self, GpuLink};
-use crate::gpu::layout::{self, Call, Kind, Memory, Param, Ret};
+use crate::gpu::layout::{self, Buffer, Call, Kind, Memory, Param, Ret};
 use crate::gpu::vulkan;
 
 pub use crate::gpu::vulkan::call;
 
 /// Arguments passed in registers (System V: RDI … R9).
 pub const REGISTER_ARGS: usize = 6;
-/// The most arguments a call has (`vkCmdPipelineBarrier`).
-pub const NATIVE_ARGS: usize = 10;
+/// The most arguments a call has (`vkCmdWaitEvents`).
+pub const NATIVE_ARGS: usize = 11;
 
 const VK_SUCCESS: i32 = 0;
 const VK_NOT_READY: i32 = 1;
@@ -48,9 +48,13 @@ const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
 const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
 const VK_ERROR_DEVICE_LOST: i32 = -4;
 const VK_ERROR_LAYER_NOT_PRESENT: i32 = -6;
-/// The `timeout` argument of `vkWaitForFences` and `vkAcquireNextImageKHR`.
+/// The `timeout` argument of `vkWaitForFences`, `vkAcquireNextImageKHR` and
+/// `vkWaitSemaphores`.
 const FENCES_TIMEOUT: usize = 4;
 const ACQUIRE_TIMEOUT: usize = 2;
+const SEMAPHORES_TIMEOUT: usize = 2;
+/// The `flags` argument of `vkGetQueryPoolResults`.
+const QUERY_FLAGS: usize = 7;
 /// How long the graphics process waits for a fence at a time: meanwhile
 /// the program's other threads cannot send it what would signal it.
 const FIRST_WAIT: Duration = Duration::from_micros(500);
@@ -134,6 +138,9 @@ impl Loader {
                 if let Some(rax) = self.vulkan_memory_call(call, &args, &memory) { return rax; }
                 match call.name {
                     "vkWaitForFences" => self.vulkan_wait(call, args, FENCES_TIMEOUT, &memory),
+                    "vkWaitSemaphores" => self.vulkan_wait(call, args, SEMAPHORES_TIMEOUT, &memory),
+                    "vkQueueWaitIdle" | "vkDeviceWaitIdle" => self.vulkan_idle(call, args[0]),
+                    "vkGetQueryPoolResults" => self.vulkan_query_results(call, args, &memory),
                     "vkAcquireNextImageKHR" => {
                         let window = self.vulkan_window_state(args[1]);
                         if window.is_err() { return window.unwrap_or_else(result); }
@@ -262,6 +269,45 @@ impl Loader {
             log::warn!("[gpu] {}: its result cannot be written", call.name);
         }
         reply.answer.value
+    }
+
+    /// `call`, which waits for a queue or a device, `object`: by waiting for
+    /// a fence of each queue.
+    fn vulkan_idle(&self, call: &Call, object: u64) -> u64 {
+        let Some(link) = self.vulkan_link_of(call, object) else { return lost(call) };
+        let Some(reply) = link.call_for_reply(vulkan::IDLE.ordinal, &object.to_le_bytes()) else { return lost(call) };
+        let handles: Vec<u64> = reply.outputs.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
+        let [device, fences @ ..] = &handles[..] else { return reply.answer.value };
+        let named = |name: &str| vulkan::ordinal(name).and_then(vulkan::call);
+        let (Some(wait), Some(destroy)) = (named("vkWaitForFences"), named("vkDestroyFence")) else { return lost(call) };
+        let mut r = reply.answer.value;
+        for &fence in fences {
+            let one = Buffer::new(8);
+            one.write(Buffer::BASE, &fence.to_le_bytes());
+            let mut args = [0; NATIVE_ARGS];
+            args[..=FENCES_TIMEOUT].copy_from_slice(&[*device, 1, Buffer::BASE, 1, u64::MAX]);
+            let waited = self.vulkan_wait(wait, args, FENCES_TIMEOUT, &one);
+            // (One still to be signalled is not destroyed: the program ends.)
+            if waited == result(VK_TIMEOUT) { return waited; }
+            if waited != result(VK_SUCCESS) { r = waited; }
+            self.vulkan_pass(destroy, &[*device, fence, 0], &one);
+        }
+        r
+    }
+
+    /// `vkGetQueryPoolResults`: told to wait, it is asked again until all
+    /// are there.
+    fn vulkan_query_results(&self, call: &Call, mut args: [u64; NATIVE_ARGS], memory: &dyn Memory) -> u64 {
+        let wait = u64::from(ash::vk::QueryResultFlags::WAIT.as_raw());
+        let waits = args[QUERY_FLAGS] & wait != 0;
+        args[QUERY_FLAGS] &= !wait;
+        let mut pause = FIRST_WAIT;
+        loop {
+            let r = self.vulkan_pass(call, &args, memory);
+            if !waits || r != result(VK_NOT_READY) || self.interrupted() || self.shutting_down() { return r; }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(LONGEST_WAIT);
+        }
     }
 
     /// A call that waits, a part of the time after another; its argument

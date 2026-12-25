@@ -737,7 +737,9 @@ fn can_run_vulkan() -> bool {
 /// graphics process, on lavapipe: instance, devices, a queue that runs
 /// command buffers, fences and semaphores; its own memory in the
 /// reservation area too; and with Vulkan off the program goes without.
-/// we_vulkan_memory: what each side of mapped memory writes the other sees.
+/// we_vulkan_memory: what each side of mapped memory writes the other sees,
+/// and images. we_vulkan_sync: events, queries, timeline semaphores, a
+/// thread waiting for a queue while another ends that.
 /// GCC and clang.
 #[test]
 fn we_vulkan_from_gcc_and_clang() {
@@ -745,7 +747,7 @@ fn we_vulkan_from_gcc_and_clang() {
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) { continue; }
         let dir = tempfile::tempdir().expect("tempdir");
-        for sample in ["we_vulkan_test", "we_vulkan_memory"] {
+        for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync"] {
             let exe = make_we_sample(sample, compiler, dir.path());
             for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
                 let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);

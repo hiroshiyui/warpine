@@ -111,6 +111,9 @@ pub enum Param {
     /// Handles the call ends.
     EndsMany(Kind, Many),
     Out(Elem, Many),
+    /// As [`Param::Out`], of which the driver may leave parts as they are:
+    /// it begins as the program has it.
+    Over(Elem, Many),
     /// Structures the driver fills in, and those that extend them: nothing
     /// in them but `pNext` is a pointer.
     Fill(&'static Struct, Many),
@@ -143,7 +146,7 @@ impl Call {
     /// Whether the program waits for nothing of it: it goes with the next
     /// call that has an answer.
     pub fn is_silent(&self) -> bool {
-        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Fill(..) | Param::Count))
+        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Over(..) | Param::Fill(..) | Param::Count))
     }
 }
 
@@ -246,6 +249,11 @@ pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>
                 // (An array that is counted is as long as what comes.)
                 if room > MAX_OUT && !matches!(m, Many::Counted(_)) { return None; }
                 outputs.0.push((arg, room));
+            }
+            Param::Over(elem, m) => {
+                let n = many(m)?;
+                gather_array(elem, n, arg, memory, &mut out)?;
+                outputs.0.push((arg, elem.bytes(n, MAX_OUT)?));
             }
             Param::Fill(s, m) => {
                 out.push(u8::from(arg != 0));
@@ -424,6 +432,13 @@ pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt
                     let n = many(&r, m)?;
                     block = Some(r.block(elem.bytes(n, MAX_OUT)?));
                 }
+                r.outputs.push(block);
+                r.address(block)
+            }
+            Param::Over(elem, m) => {
+                let n = many(&r, m)?;
+                elem.bytes(n, MAX_OUT)?;
+                block = r.array(elem, n, &mut from, resolve)?;
                 r.outputs.push(block);
                 r.address(block)
             }
@@ -630,12 +645,12 @@ pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u
             }
             continue;
         }
-        let block = match param { Param::Out(..) | Param::Count => outputs.next().copied().flatten(), _ => continue };
+        let block = match param { Param::Out(..) | Param::Over(..) | Param::Count => outputs.next().copied().flatten(), _ => continue };
         let Some(block) = block else { data.extend_from_slice(&0u32.to_le_bytes()); continue };
         let whole = bytes(block);
         let part = match param {
             Param::Count => { came[i] = u32_at(whole, 0); whole[..4].to_vec() }
-            Param::Out(elem, many) => {
+            Param::Out(elem, many) | Param::Over(elem, many) => {
                 let n = match many {
                     Many::Counted(c) => came[*c].unwrap_or(0) as usize,
                     Many::Argument(a) => r.args[*a] as u32 as usize,
@@ -778,6 +793,20 @@ mod tests {
         // A program that asks for more than an answer holds gets that many.
         m.write(count, &u32::MAX.to_le_bytes());
         assert!(gather(c, &[1, count, list], &m).is_some_and(|(d, _)| rebuild(c, &d, &times_16).unwrap().output(1).unwrap().len() == MAX_OUT));
+    }
+
+    /// What a driver leaves alone stays as the program had it.
+    #[test]
+    fn an_output_written_in_part_keeps_the_rest() {
+        let m = Buffer::new(64);
+        m.write(Buffer::BASE, &[5; 24]);
+        let c = call("vkGetQueryPoolResults");
+        let (data, outputs) = gather(c, &[1, 2, 0, 2, 20, Buffer::BASE, 8, 0], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        r.output(0).unwrap()[8..12].copy_from_slice(&[9; 4]);
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+        assert_eq!(m.read(Buffer::BASE, 24).unwrap(), [&[5; 8][..], &[9; 4], &[5; 12]].concat());
+        assert!(gather(c, &[1, 2, 0, 2, MAX_OUT as u64 + 1, Buffer::BASE, 8, 0], &m).is_none(), "more than comes back");
     }
 
     /// A structure to fill in comes back with its extensions, each where the

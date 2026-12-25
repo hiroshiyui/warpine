@@ -67,6 +67,12 @@ pub static READ_MEMORY: Call = Call {
     ordinal: 2003, name: "read", ret: Ret::Result,
     params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Value, Param::Value],
 };
+/// Have a fence signalled when a queue, or every queue of a device, has
+/// done what it was given: a wait for them that is asked in parts, as what
+/// ends it may be the program's to do (a timeline semaphore's signal). Its
+/// outputs are the device's handle and the fences', which are the
+/// program's side's to destroy.
+pub static IDLE: Call = Call { ordinal: 2004, name: "idle", ret: Ret::Result, params: &[Param::Value] };
 /// The most bytes [`READ_MEMORY`] brings.
 const MAX_READ: usize = MAX_OUTPUTS - 8;
 /// The most bytes of pictures a program's swapchains have together: three
@@ -103,7 +109,7 @@ fn load() -> Option<ash::Entry> {
 }
 
 /// The calls Khronos' registry does not have.
-static OWN_CALLS: [&Call; 5] = [&CREATE_PM_SURFACE, &PRESENT, &MAP_MEMORY, &WRITE_MEMORY, &READ_MEMORY];
+static OWN_CALLS: [&Call; 6] = [&CREATE_PM_SURFACE, &PRESENT, &MAP_MEMORY, &WRITE_MEMORY, &READ_MEMORY, &IDLE];
 
 /// The call at `ordinal`.
 pub fn call(ordinal: u32) -> Option<&'static Call> {
@@ -223,6 +229,19 @@ impl Client {
             let outputs = self.memories.get(&r.named.first()?.1)?.read(r.args[1]..r.args[2], MAX_READ)?;
             return Some(Done { value: 0, outputs });
         }
+        if ordinal == IDLE.ordinal {
+            return Some(match self.idle(*r.args.first()?)? {
+                Ok(handles) => Done { value: 0, outputs: handles.iter().flat_map(|h| h.to_le_bytes()).collect() },
+                Err(e) => failed(call, &r, e),
+            });
+        }
+        // An object of any kind, by a number that says which.
+        if matches!(call.name, "vkSetPrivateData" | "vkGetPrivateData") {
+            let raw = self.resolve(Kind::from_raw(r.args[1] as i32), r.args[2])?;
+            // (A swapchain is none of the driver's.)
+            if raw == 0 { return Some(failed(call, &r, vk::Result::ERROR_OUT_OF_HOST_MEMORY)); }
+            r.args[2] = raw;
+        }
         // The objects of one call are all of one device.
         let of = r.named.first().map_or(0, |n| n.1);
         let device = self.owner(of, Kind::DEVICE);
@@ -264,6 +283,30 @@ impl Client {
         });
         if made { self.note(call, &r); }
         Some(Done { value: result, outputs })
+    }
+
+    /// [`IDLE`] for `of`, a queue or a device. `None`: it is neither.
+    fn idle(&mut self, of: Handle) -> Option<Result<Vec<Handle>, vk::Result>> {
+        let device = self.owner(of, Kind::DEVICE)?;
+        let queues: Vec<u64> = self.objects.iter().filter(|(h, o)| o.kind == Kind::QUEUE && (**h == of || o.parent == of)).map(|(_, o)| o.raw).collect();
+        if of != device && queues.is_empty() { return None; }
+        let mut handles = vec![device];
+        for queue in queues {
+            let d = self.devices.get(&device)?;
+            // SAFETY: a live device and a queue of it; one client's calls all
+            // run on this thread. The fence is destroyed by its handle, or
+            // here when nothing will signal it.
+            let made = unsafe {
+                d.create_fence(&vk::FenceCreateInfo::default(), None).and_then(|fence| {
+                    d.queue_submit(vk::Queue::from_raw(queue), &[], fence).map(|()| fence).inspect_err(|_| d.destroy_fence(fence, None))
+                })
+            };
+            match made {
+                Ok(fence) => handles.push(self.add(Kind::FENCE, fence.as_raw(), device)),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok(handles))
     }
 
     /// Keep what the calls on memory need to know of a call that succeeded.

@@ -37,14 +37,13 @@ const BY_HAND: &[&str] = &[
     "vkCreateInstance", "vkDestroyInstance", "vkCreateDevice", "vkDestroyDevice", "vkEnumerateInstanceVersion",
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLayerProperties",
     "vkEnumerateDeviceExtensionProperties", "vkEnumerateDeviceLayerProperties", "vkMapMemory", "vkUnmapMemory",
+    "vkQueueWaitIdle", "vkDeviceWaitIdle",
     "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
     "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR",
     "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
 ];
-/// Extensions of structures that programs are not given yet. A timeline
-/// semaphore may be waited for before the call that signals it is made: the
-/// calls that wait for a queue would have to be asked in parts first.
-const LEFT_OUT: &[&str] = &["VkSemaphoreTypeCreateInfo", "VkTimelineSemaphoreSubmitInfo"];
+/// Outputs of which a driver may leave parts as they are: they go there too.
+const WRITTEN_IN_PART: &[&str] = &["vkGetQueryPoolResults"];
 /// Calls of Warpine's own extension, which the registry does not have
 /// (`vulkan.rs` has their tables).
 const OWN: &[&str] = &["vkCreatePMSurfaceWRP"];
@@ -254,7 +253,7 @@ impl Generator<'_> {
         };
         let mut chain = Vec::new();
         for ext in self.r.extended_by.get(ty).cloned().unwrap_or_default() {
-            if !self.r.versions.contains_key(&ext) || LEFT_OUT.contains(&ext.as_str()) { continue; }
+            if !self.r.versions.contains_key(&ext) { continue; }
             // One that cannot be told is left out, as one unknown.
             let before = self.needed.len();
             match self.structure(&ext) {
@@ -311,7 +310,8 @@ impl Generator<'_> {
             if !self.is_filled(&f.ty) || !extended.into_iter().all(|e| self.is_filled(e)) { return refuse("an output with pointers"); }
             return Ok(format!("Param::Fill(&{}, {many})", table(&f.ty)));
         }
-        Ok(format!("Param::Out({elem}, {many})"))
+        let out = if WRITTEN_IN_PART.contains(&call) { "Over" } else { "Out" };
+        Ok(format!("Param::{out}({elem}, {many})"))
     }
 
     /// Argument `i` of a driver's function, of the type it has.
@@ -319,6 +319,8 @@ impl Generator<'_> {
         if f.ty == "VkAllocationCallbacks" { return "null()".into(); }
         if f.stars > 0 { return format!("{}(a[{i}])", if f.is_const { "from" } else { "to" }); }
         if self.r.handles.contains_key(&f.ty) { return format!("vk::{}::from_raw(a[{i}])", rust(&f.ty)); }
+        // One flag is of the flags' type there.
+        if f.ty.ends_with("FlagBits") { return format!("vk::{}::from_raw(a[{i}] as u32)", rust(&f.ty.replace("FlagBits", "Flags"))); }
         if self.r.enums.contains(&f.ty) { return format!("vk::{}::from_raw(a[{i}] as i32)", rust(&f.ty)); }
         match self.r.flags.get(&f.ty) {
             Some(true) => return format!("vk::{}::from_raw(a[{i}])", rust(&f.ty)),

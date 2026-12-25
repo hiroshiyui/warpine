@@ -17,7 +17,7 @@ else
 all: $(BUILD)/we_vulkan_memory.exe
 endif
 
-$(BUILD)/we_vulkan_memory.o: we_vulkan_memory.c $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
+$(BUILD)/we_vulkan_memory.o: we_vulkan_memory.c helpers.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 	$(CC) $(OS2_WE_CFLAGS) $(OS2_WE_VULKAN) -std=gnu11 -Wall -Wextra -Werror -c $< -o $@
 
 $(BUILD)/we_vulkan_memory.exe: $(BUILD)/we_vulkan_memory.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)

@@ -112,6 +112,43 @@ pub static CALLS: &[Call] = &[
     Call { ordinal: 98, name: "vkCmdCopyImageToBuffer", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::BUFFER), Param::Value, Param::In(Elem::Bytes(size_of::<vk::BufferImageCopy>()), Many::Argument(4))] },
     Call { ordinal: 99, name: "vkCmdClearDepthStencilImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::In(Elem::Bytes(size_of::<vk::ClearDepthStencilValue>()), Many::One), Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageSubresourceRange>()), Many::Argument(4))] },
     Call { ordinal: 100, name: "vkCmdResolveImage", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::IMAGE), Param::Layout, Param::Handle(Kind::IMAGE), Param::Layout, Param::Value, Param::In(Elem::Bytes(size_of::<vk::ImageResolve>()), Many::Argument(5))] },
+    Call { ordinal: 101, name: "vkCreateEvent", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&EVENT_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::EVENT), Many::One)] },
+    Call { ordinal: 102, name: "vkDestroyEvent", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::EVENT), Param::Nothing] },
+    Call { ordinal: 103, name: "vkGetEventStatus", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::EVENT)] },
+    Call { ordinal: 104, name: "vkSetEvent", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::EVENT)] },
+    Call { ordinal: 105, name: "vkResetEvent", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::EVENT)] },
+    Call { ordinal: 106, name: "vkCmdSetEvent", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::EVENT), Param::Value] },
+    Call { ordinal: 107, name: "vkCmdResetEvent", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::EVENT), Param::Value] },
+    Call { ordinal: 108, name: "vkCmdWaitEvents", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Handle(Kind::EVENT), Many::Argument(1)), Param::Value, Param::Value, Param::Value, Param::In(Elem::Struct(&MEMORY_BARRIER), Many::Argument(5)), Param::Value, Param::In(Elem::Struct(&BUFFER_MEMORY_BARRIER), Many::Argument(7)), Param::Value, Param::In(Elem::Struct(&IMAGE_MEMORY_BARRIER), Many::Argument(9))] },
+    Call { ordinal: 109, name: "vkCreateQueryPool", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&QUERY_POOL_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::QUERY_POOL), Many::One)] },
+    Call { ordinal: 110, name: "vkDestroyQueryPool", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::QUERY_POOL), Param::Nothing] },
+    Call { ordinal: 111, name: "vkGetQueryPoolResults", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::QUERY_POOL), Param::Value, Param::Value, Param::Value, Param::Over(Elem::Bytes(1), Many::Argument(4)), Param::Value, Param::Value] },
+    Call { ordinal: 112, name: "vkResetQueryPool", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::QUERY_POOL), Param::Value, Param::Value] },
+    Call { ordinal: 113, name: "vkCmdResetQueryPool", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::QUERY_POOL), Param::Value, Param::Value] },
+    Call { ordinal: 114, name: "vkCmdBeginQuery", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::QUERY_POOL), Param::Value, Param::Value] },
+    Call { ordinal: 115, name: "vkCmdEndQuery", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::QUERY_POOL), Param::Value] },
+    Call { ordinal: 116, name: "vkCmdWriteTimestamp", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Handle(Kind::QUERY_POOL), Param::Value] },
+    Call { ordinal: 117, name: "vkCmdCopyQueryPoolResults", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::QUERY_POOL), Param::Value, Param::Value, Param::Handle(Kind::BUFFER), Param::Value, Param::Value, Param::Value] },
+    Call { ordinal: 118, name: "vkGetSemaphoreCounterValue", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::SEMAPHORE), Param::Out(Elem::Bytes(8), Many::One)] },
+    Call { ordinal: 119, name: "vkWaitSemaphores", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SEMAPHORE_WAIT_INFO), Many::One), Param::Value] },
+    Call { ordinal: 120, name: "vkSignalSemaphore", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&SEMAPHORE_SIGNAL_INFO), Many::One)] },
+    Call { ordinal: 121, name: "vkTrimCommandPool", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Handle(Kind::COMMAND_POOL), Param::Value] },
+    Call { ordinal: 122, name: "vkQueueSubmit2", ret: Ret::Result, params: &[Param::Handle(Kind::QUEUE), Param::Value, Param::In(Elem::Struct(&SUBMIT_INFO2), Many::Argument(1)), Param::Handle(Kind::FENCE)] },
+    Call { ordinal: 123, name: "vkCmdPipelineBarrier2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&DEPENDENCY_INFO), Many::One)] },
+    Call { ordinal: 124, name: "vkCmdSetEvent2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::EVENT), Param::In(Elem::Struct(&DEPENDENCY_INFO), Many::One)] },
+    Call { ordinal: 125, name: "vkCmdResetEvent2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Handle(Kind::EVENT), Param::Value] },
+    Call { ordinal: 126, name: "vkCmdWaitEvents2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::In(Elem::Handle(Kind::EVENT), Many::Argument(1)), Param::In(Elem::Struct(&DEPENDENCY_INFO), Many::Argument(1))] },
+    Call { ordinal: 127, name: "vkCmdWriteTimestamp2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::Value, Param::Handle(Kind::QUERY_POOL), Param::Value] },
+    Call { ordinal: 128, name: "vkCmdCopyBuffer2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&COPY_BUFFER_INFO2), Many::One)] },
+    Call { ordinal: 129, name: "vkCmdCopyImage2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&COPY_IMAGE_INFO2), Many::One)] },
+    Call { ordinal: 130, name: "vkCmdCopyBufferToImage2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&COPY_BUFFER_TO_IMAGE_INFO2), Many::One)] },
+    Call { ordinal: 131, name: "vkCmdCopyImageToBuffer2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&COPY_IMAGE_TO_BUFFER_INFO2), Many::One)] },
+    Call { ordinal: 132, name: "vkCmdBlitImage2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&BLIT_IMAGE_INFO2), Many::One)] },
+    Call { ordinal: 133, name: "vkCmdResolveImage2", ret: Ret::Nothing, params: &[Param::Handle(Kind::COMMAND_BUFFER), Param::In(Elem::Struct(&RESOLVE_IMAGE_INFO2), Many::One)] },
+    Call { ordinal: 134, name: "vkCreatePrivateDataSlot", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::In(Elem::Struct(&PRIVATE_DATA_SLOT_CREATE_INFO), Many::One), Param::Nothing, Param::Out(Elem::Handle(Kind::PRIVATE_DATA_SLOT), Many::One)] },
+    Call { ordinal: 135, name: "vkDestroyPrivateDataSlot", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Ends(Kind::PRIVATE_DATA_SLOT), Param::Nothing] },
+    Call { ordinal: 136, name: "vkSetPrivateData", ret: Ret::Result, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::Value, Param::Handle(Kind::PRIVATE_DATA_SLOT), Param::Value] },
+    Call { ordinal: 137, name: "vkGetPrivateData", ret: Ret::Nothing, params: &[Param::Handle(Kind::DEVICE), Param::Value, Param::Value, Param::Handle(Kind::PRIVATE_DATA_SLOT), Param::Out(Elem::Bytes(8), Many::One)] },
 ];
 
 /// The kind of object that one of `kind` belongs to.
@@ -123,10 +160,13 @@ pub fn parent(kind: Kind) -> Option<Kind> {
         Kind::COMMAND_POOL => Kind::DEVICE,
         Kind::DEVICE => Kind::PHYSICAL_DEVICE,
         Kind::DEVICE_MEMORY => Kind::DEVICE,
+        Kind::EVENT => Kind::DEVICE,
         Kind::FENCE => Kind::DEVICE,
         Kind::IMAGE => Kind::DEVICE,
         Kind::IMAGE_VIEW => Kind::DEVICE,
         Kind::PHYSICAL_DEVICE => Kind::INSTANCE,
+        Kind::PRIVATE_DATA_SLOT => Kind::DEVICE,
+        Kind::QUERY_POOL => Kind::DEVICE,
         Kind::QUEUE => Kind::DEVICE,
         Kind::SAMPLER => Kind::DEVICE,
         Kind::SAMPLER_YCBCR_CONVERSION => Kind::DEVICE,
@@ -192,6 +232,24 @@ static BIND_IMAGE_PLANE_MEMORY_INFO: Struct = Struct {
     chain: &[],
 };
 
+static BLIT_IMAGE_INFO2: Struct = Struct {
+    name: "VkBlitImageInfo2", size: size_of::<vk::BlitImageInfo2>(), s_type: Some(vk::StructureType::BLIT_IMAGE_INFO_2),
+    members: &[
+        (offset_of!(vk::BlitImageInfo2, src_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::BlitImageInfo2, src_image_layout), Member::Layout),
+        (offset_of!(vk::BlitImageInfo2, dst_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::BlitImageInfo2, dst_image_layout), Member::Layout),
+        (offset_of!(vk::BlitImageInfo2, p_regions), Member::Pointer(Elem::Struct(&IMAGE_BLIT2), Count::U32(offset_of!(vk::BlitImageInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static BUFFER_COPY2: Struct = Struct {
+    name: "VkBufferCopy2", size: size_of::<vk::BufferCopy2>(), s_type: Some(vk::StructureType::BUFFER_COPY_2),
+    members: &[],
+    chain: &[],
+};
+
 static BUFFER_CREATE_INFO: Struct = Struct {
     name: "VkBufferCreateInfo", size: size_of::<vk::BufferCreateInfo>(), s_type: Some(vk::StructureType::BUFFER_CREATE_INFO),
     members: &[
@@ -203,10 +261,24 @@ static BUFFER_CREATE_INFO: Struct = Struct {
     ],
 };
 
+static BUFFER_IMAGE_COPY2: Struct = Struct {
+    name: "VkBufferImageCopy2", size: size_of::<vk::BufferImageCopy2>(), s_type: Some(vk::StructureType::BUFFER_IMAGE_COPY_2),
+    members: &[],
+    chain: &[],
+};
+
 static BUFFER_MEMORY_BARRIER: Struct = Struct {
     name: "VkBufferMemoryBarrier", size: size_of::<vk::BufferMemoryBarrier>(), s_type: Some(vk::StructureType::BUFFER_MEMORY_BARRIER),
     members: &[
         (offset_of!(vk::BufferMemoryBarrier, buffer), Member::Handle(Kind::BUFFER)),
+    ],
+    chain: &[],
+};
+
+static BUFFER_MEMORY_BARRIER2: Struct = Struct {
+    name: "VkBufferMemoryBarrier2", size: size_of::<vk::BufferMemoryBarrier2>(), s_type: Some(vk::StructureType::BUFFER_MEMORY_BARRIER_2),
+    members: &[
+        (offset_of!(vk::BufferMemoryBarrier2, buffer), Member::Handle(Kind::BUFFER)),
     ],
     chain: &[],
 };
@@ -270,9 +342,71 @@ static COMMAND_BUFFER_INHERITANCE_RENDERING_INFO: Struct = Struct {
     chain: &[],
 };
 
+static COMMAND_BUFFER_SUBMIT_INFO: Struct = Struct {
+    name: "VkCommandBufferSubmitInfo", size: size_of::<vk::CommandBufferSubmitInfo>(), s_type: Some(vk::StructureType::COMMAND_BUFFER_SUBMIT_INFO),
+    members: &[
+        (offset_of!(vk::CommandBufferSubmitInfo, command_buffer), Member::Handle(Kind::COMMAND_BUFFER)),
+    ],
+    chain: &[],
+};
+
 static COMMAND_POOL_CREATE_INFO: Struct = Struct {
     name: "VkCommandPoolCreateInfo", size: size_of::<vk::CommandPoolCreateInfo>(), s_type: Some(vk::StructureType::COMMAND_POOL_CREATE_INFO),
     members: &[],
+    chain: &[],
+};
+
+static COPY_BUFFER_INFO2: Struct = Struct {
+    name: "VkCopyBufferInfo2", size: size_of::<vk::CopyBufferInfo2>(), s_type: Some(vk::StructureType::COPY_BUFFER_INFO_2),
+    members: &[
+        (offset_of!(vk::CopyBufferInfo2, src_buffer), Member::Handle(Kind::BUFFER)),
+        (offset_of!(vk::CopyBufferInfo2, dst_buffer), Member::Handle(Kind::BUFFER)),
+        (offset_of!(vk::CopyBufferInfo2, p_regions), Member::Pointer(Elem::Struct(&BUFFER_COPY2), Count::U32(offset_of!(vk::CopyBufferInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static COPY_BUFFER_TO_IMAGE_INFO2: Struct = Struct {
+    name: "VkCopyBufferToImageInfo2", size: size_of::<vk::CopyBufferToImageInfo2>(), s_type: Some(vk::StructureType::COPY_BUFFER_TO_IMAGE_INFO_2),
+    members: &[
+        (offset_of!(vk::CopyBufferToImageInfo2, src_buffer), Member::Handle(Kind::BUFFER)),
+        (offset_of!(vk::CopyBufferToImageInfo2, dst_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::CopyBufferToImageInfo2, dst_image_layout), Member::Layout),
+        (offset_of!(vk::CopyBufferToImageInfo2, p_regions), Member::Pointer(Elem::Struct(&BUFFER_IMAGE_COPY2), Count::U32(offset_of!(vk::CopyBufferToImageInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static COPY_IMAGE_INFO2: Struct = Struct {
+    name: "VkCopyImageInfo2", size: size_of::<vk::CopyImageInfo2>(), s_type: Some(vk::StructureType::COPY_IMAGE_INFO_2),
+    members: &[
+        (offset_of!(vk::CopyImageInfo2, src_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::CopyImageInfo2, src_image_layout), Member::Layout),
+        (offset_of!(vk::CopyImageInfo2, dst_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::CopyImageInfo2, dst_image_layout), Member::Layout),
+        (offset_of!(vk::CopyImageInfo2, p_regions), Member::Pointer(Elem::Struct(&IMAGE_COPY2), Count::U32(offset_of!(vk::CopyImageInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static COPY_IMAGE_TO_BUFFER_INFO2: Struct = Struct {
+    name: "VkCopyImageToBufferInfo2", size: size_of::<vk::CopyImageToBufferInfo2>(), s_type: Some(vk::StructureType::COPY_IMAGE_TO_BUFFER_INFO_2),
+    members: &[
+        (offset_of!(vk::CopyImageToBufferInfo2, src_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::CopyImageToBufferInfo2, src_image_layout), Member::Layout),
+        (offset_of!(vk::CopyImageToBufferInfo2, dst_buffer), Member::Handle(Kind::BUFFER)),
+        (offset_of!(vk::CopyImageToBufferInfo2, p_regions), Member::Pointer(Elem::Struct(&BUFFER_IMAGE_COPY2), Count::U32(offset_of!(vk::CopyImageToBufferInfo2, region_count)))),
+    ],
+    chain: &[],
+};
+
+static DEPENDENCY_INFO: Struct = Struct {
+    name: "VkDependencyInfo", size: size_of::<vk::DependencyInfo>(), s_type: Some(vk::StructureType::DEPENDENCY_INFO),
+    members: &[
+        (offset_of!(vk::DependencyInfo, p_memory_barriers), Member::Pointer(Elem::Struct(&MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, memory_barrier_count)))),
+        (offset_of!(vk::DependencyInfo, p_buffer_memory_barriers), Member::Pointer(Elem::Struct(&BUFFER_MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, buffer_memory_barrier_count)))),
+        (offset_of!(vk::DependencyInfo, p_image_memory_barriers), Member::Pointer(Elem::Struct(&IMAGE_MEMORY_BARRIER2), Count::U32(offset_of!(vk::DependencyInfo, image_memory_barrier_count)))),
+    ],
     chain: &[],
 };
 
@@ -386,6 +520,12 @@ static DEVICE_QUEUE_INFO2: Struct = Struct {
     chain: &[],
 };
 
+static EVENT_CREATE_INFO: Struct = Struct {
+    name: "VkEventCreateInfo", size: size_of::<vk::EventCreateInfo>(), s_type: Some(vk::StructureType::EVENT_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static EXPORT_FENCE_CREATE_INFO: Struct = Struct {
     name: "VkExportFenceCreateInfo", size: size_of::<vk::ExportFenceCreateInfo>(), s_type: Some(vk::StructureType::EXPORT_FENCE_CREATE_INFO),
     members: &[],
@@ -462,6 +602,18 @@ static FORMAT_PROPERTIES3: Struct = Struct {
     chain: &[],
 };
 
+static IMAGE_BLIT2: Struct = Struct {
+    name: "VkImageBlit2", size: size_of::<vk::ImageBlit2>(), s_type: Some(vk::StructureType::IMAGE_BLIT_2),
+    members: &[],
+    chain: &[],
+};
+
+static IMAGE_COPY2: Struct = Struct {
+    name: "VkImageCopy2", size: size_of::<vk::ImageCopy2>(), s_type: Some(vk::StructureType::IMAGE_COPY_2),
+    members: &[],
+    chain: &[],
+};
+
 static IMAGE_CREATE_INFO: Struct = Struct {
     name: "VkImageCreateInfo", size: size_of::<vk::ImageCreateInfo>(), s_type: Some(vk::StructureType::IMAGE_CREATE_INFO),
     members: &[
@@ -502,6 +654,16 @@ static IMAGE_MEMORY_BARRIER: Struct = Struct {
     chain: &[],
 };
 
+static IMAGE_MEMORY_BARRIER2: Struct = Struct {
+    name: "VkImageMemoryBarrier2", size: size_of::<vk::ImageMemoryBarrier2>(), s_type: Some(vk::StructureType::IMAGE_MEMORY_BARRIER_2),
+    members: &[
+        (offset_of!(vk::ImageMemoryBarrier2, old_layout), Member::Layout),
+        (offset_of!(vk::ImageMemoryBarrier2, new_layout), Member::Layout),
+        (offset_of!(vk::ImageMemoryBarrier2, image), Member::Handle(Kind::IMAGE)),
+    ],
+    chain: &[],
+};
+
 static IMAGE_MEMORY_REQUIREMENTS_INFO2: Struct = Struct {
     name: "VkImageMemoryRequirementsInfo2", size: size_of::<vk::ImageMemoryRequirementsInfo2>(), s_type: Some(vk::StructureType::IMAGE_MEMORY_REQUIREMENTS_INFO_2),
     members: &[
@@ -514,6 +676,12 @@ static IMAGE_MEMORY_REQUIREMENTS_INFO2: Struct = Struct {
 
 static IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO: Struct = Struct {
     name: "VkImagePlaneMemoryRequirementsInfo", size: size_of::<vk::ImagePlaneMemoryRequirementsInfo>(), s_type: Some(vk::StructureType::IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static IMAGE_RESOLVE2: Struct = Struct {
+    name: "VkImageResolve2", size: size_of::<vk::ImageResolve2>(), s_type: Some(vk::StructureType::IMAGE_RESOLVE_2),
     members: &[],
     chain: &[],
 };
@@ -578,6 +746,12 @@ static MEMORY_ALLOCATE_INFO: Struct = Struct {
 
 static MEMORY_BARRIER: Struct = Struct {
     name: "VkMemoryBarrier", size: size_of::<vk::MemoryBarrier>(), s_type: Some(vk::StructureType::MEMORY_BARRIER),
+    members: &[],
+    chain: &[],
+};
+
+static MEMORY_BARRIER2: Struct = Struct {
+    name: "VkMemoryBarrier2", size: size_of::<vk::MemoryBarrier2>(), s_type: Some(vk::StructureType::MEMORY_BARRIER_2),
     members: &[],
     chain: &[],
 };
@@ -680,7 +854,9 @@ static PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: Struct = Struct {
 static PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO: Struct = Struct {
     name: "VkPhysicalDeviceExternalSemaphoreInfo", size: size_of::<vk::PhysicalDeviceExternalSemaphoreInfo>(), s_type: Some(vk::StructureType::PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO),
     members: &[],
-    chain: &[],
+    chain: &[
+        &SEMAPHORE_TYPE_CREATE_INFO,
+    ],
 };
 
 static PHYSICAL_DEVICE_FEATURES2: Struct = Struct {
@@ -1067,8 +1243,20 @@ static PRESENT_INFO_KHR: Struct = Struct {
     chain: &[],
 };
 
+static PRIVATE_DATA_SLOT_CREATE_INFO: Struct = Struct {
+    name: "VkPrivateDataSlotCreateInfo", size: size_of::<vk::PrivateDataSlotCreateInfo>(), s_type: Some(vk::StructureType::PRIVATE_DATA_SLOT_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
 static PROTECTED_SUBMIT_INFO: Struct = Struct {
     name: "VkProtectedSubmitInfo", size: size_of::<vk::ProtectedSubmitInfo>(), s_type: Some(vk::StructureType::PROTECTED_SUBMIT_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static QUERY_POOL_CREATE_INFO: Struct = Struct {
+    name: "VkQueryPoolCreateInfo", size: size_of::<vk::QueryPoolCreateInfo>(), s_type: Some(vk::StructureType::QUERY_POOL_CREATE_INFO),
     members: &[],
     chain: &[],
 };
@@ -1076,6 +1264,18 @@ static PROTECTED_SUBMIT_INFO: Struct = Struct {
 static QUEUE_FAMILY_PROPERTIES2: Struct = Struct {
     name: "VkQueueFamilyProperties2", size: size_of::<vk::QueueFamilyProperties2>(), s_type: Some(vk::StructureType::QUEUE_FAMILY_PROPERTIES_2),
     members: &[],
+    chain: &[],
+};
+
+static RESOLVE_IMAGE_INFO2: Struct = Struct {
+    name: "VkResolveImageInfo2", size: size_of::<vk::ResolveImageInfo2>(), s_type: Some(vk::StructureType::RESOLVE_IMAGE_INFO_2),
+    members: &[
+        (offset_of!(vk::ResolveImageInfo2, src_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::ResolveImageInfo2, src_image_layout), Member::Layout),
+        (offset_of!(vk::ResolveImageInfo2, dst_image), Member::Handle(Kind::IMAGE)),
+        (offset_of!(vk::ResolveImageInfo2, dst_image_layout), Member::Layout),
+        (offset_of!(vk::ResolveImageInfo2, p_regions), Member::Pointer(Elem::Struct(&IMAGE_RESOLVE2), Count::U32(offset_of!(vk::ResolveImageInfo2, region_count)))),
+    ],
     chain: &[],
 };
 
@@ -1119,7 +1319,39 @@ static SEMAPHORE_CREATE_INFO: Struct = Struct {
     members: &[],
     chain: &[
         &EXPORT_SEMAPHORE_CREATE_INFO,
+        &SEMAPHORE_TYPE_CREATE_INFO,
     ],
+};
+
+static SEMAPHORE_SIGNAL_INFO: Struct = Struct {
+    name: "VkSemaphoreSignalInfo", size: size_of::<vk::SemaphoreSignalInfo>(), s_type: Some(vk::StructureType::SEMAPHORE_SIGNAL_INFO),
+    members: &[
+        (offset_of!(vk::SemaphoreSignalInfo, semaphore), Member::Handle(Kind::SEMAPHORE)),
+    ],
+    chain: &[],
+};
+
+static SEMAPHORE_SUBMIT_INFO: Struct = Struct {
+    name: "VkSemaphoreSubmitInfo", size: size_of::<vk::SemaphoreSubmitInfo>(), s_type: Some(vk::StructureType::SEMAPHORE_SUBMIT_INFO),
+    members: &[
+        (offset_of!(vk::SemaphoreSubmitInfo, semaphore), Member::Handle(Kind::SEMAPHORE)),
+    ],
+    chain: &[],
+};
+
+static SEMAPHORE_TYPE_CREATE_INFO: Struct = Struct {
+    name: "VkSemaphoreTypeCreateInfo", size: size_of::<vk::SemaphoreTypeCreateInfo>(), s_type: Some(vk::StructureType::SEMAPHORE_TYPE_CREATE_INFO),
+    members: &[],
+    chain: &[],
+};
+
+static SEMAPHORE_WAIT_INFO: Struct = Struct {
+    name: "VkSemaphoreWaitInfo", size: size_of::<vk::SemaphoreWaitInfo>(), s_type: Some(vk::StructureType::SEMAPHORE_WAIT_INFO),
+    members: &[
+        (offset_of!(vk::SemaphoreWaitInfo, p_semaphores), Member::Pointer(Elem::Handle(Kind::SEMAPHORE), Count::U32(offset_of!(vk::SemaphoreWaitInfo, semaphore_count)))),
+        (offset_of!(vk::SemaphoreWaitInfo, p_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::SemaphoreWaitInfo, semaphore_count)))),
+    ],
+    chain: &[],
 };
 
 static SUBMIT_INFO: Struct = Struct {
@@ -1133,7 +1365,18 @@ static SUBMIT_INFO: Struct = Struct {
     chain: &[
         &DEVICE_GROUP_SUBMIT_INFO,
         &PROTECTED_SUBMIT_INFO,
+        &TIMELINE_SEMAPHORE_SUBMIT_INFO,
     ],
+};
+
+static SUBMIT_INFO2: Struct = Struct {
+    name: "VkSubmitInfo2", size: size_of::<vk::SubmitInfo2>(), s_type: Some(vk::StructureType::SUBMIT_INFO_2),
+    members: &[
+        (offset_of!(vk::SubmitInfo2, p_wait_semaphore_infos), Member::Pointer(Elem::Struct(&SEMAPHORE_SUBMIT_INFO), Count::U32(offset_of!(vk::SubmitInfo2, wait_semaphore_info_count)))),
+        (offset_of!(vk::SubmitInfo2, p_command_buffer_infos), Member::Pointer(Elem::Struct(&COMMAND_BUFFER_SUBMIT_INFO), Count::U32(offset_of!(vk::SubmitInfo2, command_buffer_info_count)))),
+        (offset_of!(vk::SubmitInfo2, p_signal_semaphore_infos), Member::Pointer(Elem::Struct(&SEMAPHORE_SUBMIT_INFO), Count::U32(offset_of!(vk::SubmitInfo2, signal_semaphore_info_count)))),
+    ],
+    chain: &[],
 };
 
 static SWAPCHAIN_CREATE_INFO_KHR: Struct = Struct {
@@ -1146,4 +1389,13 @@ static SWAPCHAIN_CREATE_INFO_KHR: Struct = Struct {
     chain: &[
         &IMAGE_FORMAT_LIST_CREATE_INFO,
     ],
+};
+
+static TIMELINE_SEMAPHORE_SUBMIT_INFO: Struct = Struct {
+    name: "VkTimelineSemaphoreSubmitInfo", size: size_of::<vk::TimelineSemaphoreSubmitInfo>(), s_type: Some(vk::StructureType::TIMELINE_SEMAPHORE_SUBMIT_INFO),
+    members: &[
+        (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_wait_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, wait_semaphore_value_count)))),
+        (offset_of!(vk::TimelineSemaphoreSubmitInfo, p_signal_semaphore_values), Member::Pointer(Elem::Bytes(8), Count::U32(offset_of!(vk::TimelineSemaphoreSubmitInfo, signal_semaphore_value_count)))),
+    ],
+    chain: &[],
 };
