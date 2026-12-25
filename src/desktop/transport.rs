@@ -293,7 +293,12 @@ impl Conn {
     /// is full and nothing was sent (ADR-0156: the desktop server never
     /// blocks on a client).
     pub fn try_send(&self, packet: &[u8]) -> std::io::Result<bool> {
-        match self.send_flags(packet, None, libc::MSG_DONTWAIT) {
+        self.try_send_with(packet, None)
+    }
+
+    /// [`Conn::try_send`], with a descriptor.
+    pub fn try_send_with(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> std::io::Result<bool> {
+        match self.send_flags(packet, fd, libc::MSG_DONTWAIT) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
             Err(e) => Err(e),

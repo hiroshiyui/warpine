@@ -6657,6 +6657,26 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
     let at = |p: &[u8]| { let i = (10 * w + 700) * 3; [p[i], p[i + 1], p[i + 2]] };
     let (dark, light) = (at(&asked), at(&plain));
     assert!(dark.iter().zip(light).all(|(d, l)| u32::from(*d) < u32::from(l) * 2 / 3), "{dark:?} beside {light:?}");
+    // The key trusted: no Shell runs to show the notification, and none is
+    // started for it.
+    let alone = || {
+        let out = on_the_shells_drive(&home, &signed, &["child", "exit", "7"], None).stderr(Stdio::piped()).output().expect("the package");
+        end_session(&home);
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let shell = shell_dir.join("WPSHELL.EXE");
+    std::fs::write(&shell, "not a program").unwrap();
+    let (code, errors) = alone();
+    assert_eq!(code, Some(7), "{errors}");
+    // Not trusted, and the Shell there is does not start: nobody answered,
+    // which is not the same as nobody to ask (review before 0.4.1).
+    std::fs::remove_file(&record).unwrap();
+    let (code, errors) = alone();
+    assert!(code == Some(1) && errors.contains("the question about its signer was not answered"), "{code:?}\n{errors}");
+    // Without a Shell nobody can be asked, and it runs.
+    std::fs::remove_file(&shell).unwrap();
+    let (code, errors) = alone();
+    assert_eq!(code, Some(7), "{errors}");
 }
 
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a

@@ -170,6 +170,8 @@ fn under(id: &str, name: &str) -> bool {
 
 /// The most clients one package's processes are at once.
 const MAX_PACKAGE_CLIENTS: usize = 256;
+/// The most all packages' are: half of the bus's (`server::MAX_CLIENTS`).
+const MAX_ALL_PACKAGES_CLIENTS: usize = 512;
 
 impl Broker {
     pub fn new() -> Broker { Broker::default() }
@@ -201,7 +203,8 @@ impl Broker {
     }
 
     /// The launcher answered the start of `name`'s provider: unless it
-    /// started (or runs), the calls held for `name` answer "no such name";
+    /// started (or runs), the calls held for `name` answer "no such name"
+    /// when nothing provides it, and else "not started";
     /// else they wait for it to own the name.
     pub fn launched(&mut self, name: &str, code: u32) -> Effects {
         let mut fx = Effects::default();
@@ -215,17 +218,18 @@ impl Broker {
         }
         self.starting.remove(name);
         if code != proto::LAUNCH_STARTED {
-            self.release_held(|h| h.destination == name, &mut fx);
+            let code = if code == proto::LAUNCH_NONE { proto::DONE_NO_SUCH_NAME } else { proto::DONE_NOT_STARTED };
+            self.release_held(|h| h.destination == name, code, &mut fx);
         }
         fx
     }
 
-    /// Answer the held calls `which` picks with "no such name".
-    fn release_held(&mut self, which: impl Fn(&Held) -> bool, fx: &mut Effects) {
+    /// Answer the held calls `which` picks with `code`.
+    fn release_held(&mut self, which: impl Fn(&Held) -> bool, code: u32, fx: &mut Effects) {
         let (gone, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(|h| which(h));
         self.held = kept;
         for h in gone {
-            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_SUCH_NAME }));
+            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code }));
         }
     }
 
@@ -300,17 +304,22 @@ impl Broker {
 
     /// Client `id` is a link the server made for a process client `from`
     /// starts (`NewLink`, ADR-0167 amendment): it has `from`'s policy, fixed
-    /// now, whatever its own `Hello` will say. False when `from` has said
-    /// no `Hello` yet, or its package has [`MAX_PACKAGE_CLIENTS`].
-    pub fn adopt(&mut self, id: ClientId, from: ClientId) -> bool {
-        let Some(policy) = self.clients.get(&from).and_then(|c| c.hello.clone()) else { return false };
-        // One package never takes all of the session's.
-        if let Some(p) = &policy && self.clients.keys().filter(|c| self.package_of(**c) == p.package).count() >= MAX_PACKAGE_CLIENTS { return false; }
+    /// now, whatever its own `Hello` will say. `Done`'s code: not when `from`
+    /// has said no `Hello` yet, or packages have too many
+    /// ([`MAX_PACKAGE_CLIENTS`], [`MAX_ALL_PACKAGES_CLIENTS`]).
+    pub fn adopt(&mut self, id: ClientId, from: ClientId) -> u32 {
+        let Some(policy) = self.clients.get(&from).and_then(|c| c.hello.clone()) else { return proto::DONE_INVALID };
+        // Packages never take all of the session's.
+        if let Some(p) = &policy {
+            let of_packages = || self.clients.keys().filter_map(|c| self.policy(*c));
+            if of_packages().count() >= MAX_ALL_PACKAGES_CLIENTS
+                || of_packages().filter(|o| o.package == p.package).count() >= MAX_PACKAGE_CLIENTS { return proto::DONE_FULL; }
+        }
         self.connect(id);
         let c = self.clients.get_mut(&id).expect("just connected");
         c.hello = Some(policy);
         c.adopted = true;
-        true
+        proto::DONE_OK
     }
 
     /// Clients connected.
@@ -535,6 +544,11 @@ impl Broker {
             }
             // ADR-0167 step 3: a service outside packages asks about the
             // caller of a call it was delivered and has not answered.
+            (Some(_), ClientMsg::NameHasOwner { serial, name }) => {
+                let code = if self.policy(id).is_some() { proto::DONE_DENIED }
+                    else if self.owners.contains_key(&name) { proto::DONE_OK } else { proto::DONE_NO_SUCH_NAME };
+                fx.send.push(done(serial, code));
+            }
             (Some(_), ClientMsg::QueryCaller { serial, call }) => {
                 let callee_of_call = self.pending.get(&call).filter(|p| p.callee == id).map(|p| p.caller);
                 match callee_of_call {
@@ -606,11 +620,11 @@ impl Broker {
     }
 
     /// Forget calls unanswered for their lifetime; answer the calls
-    /// held longer than [`proto::ACTIVATION_HOLD`] with "no such name".
+    /// held longer than [`proto::ACTIVATION_HOLD`] with "not started".
     pub fn expire(&mut self, now: Instant) -> Effects {
         self.pending.retain(|_, p| now.duration_since(p.since) < p.lifetime);
         let mut fx = Effects::default();
-        self.release_held(|h| now.duration_since(h.since) >= proto::ACTIVATION_HOLD, &mut fx);
+        self.release_held(|h| now.duration_since(h.since) >= proto::ACTIVATION_HOLD, proto::DONE_NOT_STARTED, &mut fx);
         // A start nobody waits for any more may be asked again.
         let held = &self.held;
         self.starting.retain(|n| held.iter().any(|h| &h.destination == n));
@@ -887,8 +901,9 @@ mod tests {
 
     /// With a launcher, a call to a name nobody owns is held and its
     /// provider asked for once; it reaches the provider when that owns
-    /// the name. A refused start, a package's call outside its `talk` and
-    /// a call held too long answer "no such name" or "denied".
+    /// the name. One nothing provides, and a package's call outside its
+    /// `talk`, answer "no such name"; a refused start and a call held too
+    /// long "not started".
     #[test]
     fn a_call_waits_for_its_provider_to_start() {
         let mut b = Broker::with_launcher();
@@ -920,7 +935,17 @@ mod tests {
         assert_eq!((code(&fx), fx.start.len()), (proto::DONE_NO_SUCH_NAME, 0));
         let fx = b.handle(3, call("org.example.calc2"));
         assert_eq!((code(&fx), fx.start.len()), (proto::DONE_STARTING, 1), "a package's call starts a provider");
-        assert_eq!(code(&b.expire(Instant::now() + proto::ACTIVATION_HOLD)), proto::DONE_NO_SUCH_NAME, "held too long");
+        assert_eq!(code(&b.expire(Instant::now() + proto::ACTIVATION_HOLD)), proto::DONE_NOT_STARTED, "held too long");
+        // Something provides it, but it did not start: not the same as
+        // nothing, which lets a package run unasked (ADR-0226 item 5).
+        for why in [proto::LAUNCH_LIMIT, proto::LAUNCH_FAILED] {
+            assert_eq!(code(&b.handle(1, call("org.example.calc2"))), proto::DONE_STARTING);
+            assert_eq!(code(&b.launched("org.example.calc2", why)), proto::DONE_NOT_STARTED);
+        }
+        // Asked whether it is owned, nothing starts.
+        let has = |b: &mut Broker, id, name: &str| { let fx = b.handle(id, ClientMsg::NameHasOwner { serial: 5, name: name.into() }); (code(&fx), fx.start.len()) };
+        assert_eq!([has(&mut b, 1, "org.example.calc"), has(&mut b, 1, "org.example.calc2"), has(&mut b, 3, "org.example.calc")],
+                   [(proto::DONE_OK, 0), (proto::DONE_NO_SUCH_NAME, 0), (proto::DONE_DENIED, 0)]);
         // The launcher gone: nothing is held any more.
         assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_STARTING);
         assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_LAUNCHER);
@@ -935,11 +960,16 @@ mod tests {
         let mut b = Broker::new();
         hello(&mut b, 1, package("org.example.pkg", &[], &[]));
         hello(&mut b, 2, None);
-        let taken = (10..).take_while(|&id| b.adopt(id, 1)).count();
+        let taken = (10..).take_while(|&id| b.adopt(id, 1) == proto::DONE_OK).count();
         assert_eq!(taken + 1, MAX_PACKAGE_CLIENTS);
-        assert!((5000..).take(2 * MAX_PACKAGE_CLIENTS).all(|id| b.adopt(id, 2)), "programs outside packages");
+        assert!((5000..).take(2 * MAX_PACKAGE_CLIENTS).all(|id| b.adopt(id, 2) == proto::DONE_OK), "programs outside packages");
         b.gone(10);
-        assert!(b.adopt(4000, 1), "one ended");
+        assert_eq!(b.adopt(4000, 1), proto::DONE_OK, "one ended");
+        // Two more packages: together they have half of the bus's.
+        hello(&mut b, 3, package("org.example.b", &[], &[]));
+        hello(&mut b, 4, package("org.example.c", &[], &[]));
+        let more = [(3, 6000), (4, 7000)].map(|(from, first)| (first..).take_while(|&id| b.adopt(id, from) == proto::DONE_OK).count());
+        assert_eq!((MAX_PACKAGE_CLIENTS + 2 + more[0] + more[1], b.adopt(9000, 4)), (MAX_ALL_PACKAGES_CLIENTS, proto::DONE_FULL));
     }
 
     /// A broker's calls and clients are numbered from its seed (ADR-0223):

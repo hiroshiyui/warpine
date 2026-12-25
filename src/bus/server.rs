@@ -235,7 +235,8 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync
                 let code = match link {
                     Some((ours, theirs)) => {
                         let new = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        if broker.adopt(new, id) {
+                        let code = broker.adopt(new, id);
+                        if code == super::proto::DONE_OK {
                             let (conn, out) = spawn_client(ours);
                             peers.insert(new, Peer { conn: conn.clone(), out });
                             spawn_reader(conn, new, &tx);
@@ -244,7 +245,7 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync
                                                         Some(theirs.into_fd())));
                             }
                             None
-                        } else { Some(super::proto::DONE_INVALID) }
+                        } else { Some(code) }
                     }
                     None => Some(super::proto::DONE_FULL),
                 };

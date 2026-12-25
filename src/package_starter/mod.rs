@@ -79,10 +79,13 @@ pub fn passed_on_vars() -> Vec<&'static str> {
 
 /// Those a relay inside a package's namespaces passes on: not whether the
 /// started package has a desktop of its own (the anchor says that), nor
-/// that it is an input method engine, nor what the package itself passes
-/// on (its anchor's word). A request naming one of them is refused.
+/// that it is an input method engine, nor folders of the package's own to
+/// look for DLLs in, nor what the package itself passes on (its anchor's
+/// word). A request naming one of them is refused.
 pub fn passed_on_from_inside() -> Vec<&'static str> {
-    passed_on_vars().into_iter().filter(|v| !ANCHOR_ENV.contains(v) && *v != crate::input::engine::MARK_ENV).collect()
+    use crate::loader::inherit::{BEGINLIBPATH_ENV, ENDLIBPATH_ENV};
+    passed_on_vars().into_iter()
+        .filter(|v| !ANCHOR_ENV.contains(v) && ![crate::input::engine::MARK_ENV, BEGINLIBPATH_ENV, ENDLIBPATH_ENV].contains(v)).collect()
 }
 
 fn wanted() -> bool {
@@ -188,6 +191,9 @@ pub struct Anchor {
     links: AtomicUsize,
     /// Packages started and running.
     relays: AtomicUsize,
+    /// Held while a request is brought, one at a time: each takes a second
+    /// of the helper's connections for that moment.
+    bringing: std::sync::Mutex<()>,
 }
 
 /// One more of at most `most`.
@@ -199,7 +205,7 @@ impl Anchor {
     pub fn new(dir: std::path::PathBuf, passes: Vec<(String, String)>) -> Arc<Anchor> {
         let mut block = Vec::new();
         for (name, value) in passes { block.extend_from_slice(format!("{name}={value}\0").as_bytes()); }
-        Arc::new(Anchor { dir, passes: block, links: AtomicUsize::new(0), relays: AtomicUsize::new(0) })
+        Arc::new(Anchor { dir, passes: block, links: AtomicUsize::new(0), relays: AtomicUsize::new(0), bringing: std::sync::Mutex::new(()) })
     }
 
     /// Serve link `conn` on a thread of its own, until the last process that
@@ -216,7 +222,7 @@ impl Anchor {
                         let brought = at.bring(&conn);
                         at.links.fetch_sub(1, Ordering::AcqRel);
                         // The helper holds its end while the package runs.
-                        if let Some((helper, _hold)) = brought { while let Ok(Some(_)) = helper.recv() {} at.relays.fetch_sub(1, Ordering::AcqRel); }
+                        if let Some(helper) = brought { while let Ok(Some(_)) = helper.recv() {} at.relays.fetch_sub(1, Ordering::AcqRel); }
                         return;
                     }
                     _ => break,
@@ -228,13 +234,14 @@ impl Anchor {
     }
 
     /// Bring a connection of the relay at the other end of `link` to the
-    /// helper, started if none runs. This one's own connection there and
-    /// its hold, kept while the relay's request is served.
-    fn bring(&self, link: &Conn) -> Option<(Conn, Conn)> {
+    /// helper, started if none runs. This one's own connection there, kept
+    /// while the package runs: it holds the helper too.
+    fn bring(&self, link: &Conn) -> Option<Conn> {
         if !wanted() { return None; }
         if !take(&self.relays, MAX_RELAYS) { log::warn!("[package starter] the package has {MAX_RELAYS} others running that it started"); return None; }
-        let brought = || -> std::io::Result<(Conn, Conn)> {
-            let hold = reach(&self.dir).ok_or_else(|| std::io::Error::other("no helper"))?;
+        let brought = || -> std::io::Result<Conn> {
+            let _one = self.bringing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _hold = reach(&self.dir).ok_or_else(|| std::io::Error::other("no helper"))?;
             let (theirs, ours) = Conn::pair()?;
             let helper = Conn::connect_named(&self.dir, SOCKET_NAME)?;
             helper.send(&request::packet(request::FOR_PACKAGE, &self.passes), Some(ours.as_fd()))?;
@@ -244,8 +251,9 @@ impl Anchor {
                 other => return Err(std::io::Error::other(format!("refused: {}", other.map_or(String::new(), |(p, _)| String::from_utf8_lossy(&p).into_owned())))),
             }
             helper.set_recv_timeout(None)?;
-            link.send(&[request::RELAY], Some(theirs.as_fd()))?;
-            Ok((helper, hold))
+            // A package's end, which it may have filled: not waited for.
+            if !link.try_send_with(&[request::RELAY], Some(theirs.as_fd()))? { return Err(std::io::Error::other("the link is full")); }
+            Ok(helper)
         }();
         if brought.is_err() { self.relays.fetch_sub(1, Ordering::AcqRel); }
         brought.map_err(|e| log::warn!("[package starter] a package's request not taken: {e}")).ok()
@@ -1249,6 +1257,20 @@ mod tests {
         let passes = vec![(GUEST_READ_ONLY_ENV.to_string(), "C:\\OS2".to_string()), (NO_SOUND_ENV.to_string(), "1".to_string())];
         let served = std::thread::spawn({ let dir = dir.path().to_path_buf(); move || Anchor::new(dir, passes) }).join().unwrap();
         served.serve(anchor);
+        // One that filled its own link and never reads keeps nothing.
+        let (full, never_read) = Conn::pair().unwrap();
+        while full.try_send(&[request::RELAY]).unwrap() {}
+        first.send(&[request::LINK], Some(full.as_fd())).unwrap();
+        never_read.send(&[request::RELAY], None).unwrap();
+        let hold = listener.accept().unwrap();
+        assert!(hold.recv().unwrap().is_some());
+        hold.send(&request::packet(request::HOLD, b""), None).unwrap();
+        let conn = listener.accept().unwrap();
+        assert!(conn.recv().unwrap().is_some());
+        conn.send(&request::packet(request::FOR_PACKAGE, b""), None).unwrap();
+        conn.set_recv_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(matches!(conn.recv(), Ok(None)), "given up");
+        drop((full, never_read));
         // A link for a child of the first process, and a relay from that.
         let (theirs, child) = Conn::pair().unwrap();
         first.send(&[request::LINK], Some(theirs.as_fd())).unwrap();
@@ -1266,6 +1288,10 @@ mod tests {
         let (answer, relay) = child.recv().unwrap().unwrap();
         let relay = Conn::from_fd(relay.expect("made by the anchor"));
         assert_eq!(answer, [request::RELAY]);
+        // The hold was for that moment: the helper serves one connection
+        // for each package that runs, or packages could take them all.
+        hold.set_recv_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(matches!(hold.recv(), Ok(None)), "the hold is over");
         relay.send(b"x", None).unwrap();
         assert_eq!(brought.recv().unwrap().unwrap().0, b"x", "the relay's own connection");
         let mut req = request::Request { vars: vec![(GUEST_READ_ONLY_ENV.into(), b"D:\\".to_vec()), ("WARPINE_PID".into(), b"9".to_vec())],
@@ -1295,7 +1321,8 @@ mod tests {
     fn a_request_from_inside_names_nothing_that_widens() {
         let inside = passed_on_from_inside();
         let mut reader = Reader::new(&inside);
-        for v in ANCHOR_ENV.into_iter().chain([crate::input::engine::MARK_ENV, FROM_PACKAGE_ENV, LINK_FD_ENV]) {
+        for v in ANCHOR_ENV.into_iter().chain([crate::input::engine::MARK_ENV, FROM_PACKAGE_ENV, LINK_FD_ENV,
+                                               crate::loader::inherit::BEGINLIBPATH_ENV, crate::loader::inherit::ENDLIBPATH_ENV]) {
             assert!(!inside.contains(&v), "{v}");
             assert!(reader.push(&request::packet(request::VAR, format!("{v}=x").as_bytes()), false).is_err(), "{v}");
         }

@@ -159,7 +159,7 @@ fn done_error(code: u32) -> u32 {
         proto::DONE_OK => NO_ERROR,
         proto::DONE_NAME_TAKEN => ERROR_DUP_NAME,
         proto::DONE_NOT_OWNER => ERROR_NOT_OWNER,
-        proto::DONE_NO_SUCH_NAME | proto::DONE_NO_LAUNCHER => ERROR_FILE_NOT_FOUND,
+        proto::DONE_NO_SUCH_NAME | proto::DONE_NO_LAUNCHER | proto::DONE_NOT_STARTED => ERROR_FILE_NOT_FOUND,
         proto::DONE_DENIED => ERROR_ACCESS_DENIED,
         proto::DONE_FULL => ERROR_NOT_ENOUGH_MEMORY,
         _ => ERROR_INVALID_PARAMETER,

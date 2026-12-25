@@ -238,15 +238,15 @@ pub fn ask_shell_about_signer(services: &std::path::Path, id: &str, name: &str, 
 
 /// What the bus's `answer` to `ConfirmSigner` means. Only a bus that knows
 /// of no Shell means nobody can be asked, and the package runs; whatever
-/// else went wrong (the bus full or gone, the Shell ended with its box
-/// open) is no answer, so that nobody gains by making it go wrong.
+/// else went wrong (the bus full or gone, a Shell that did not start in
+/// time or ended with its box open) is no answer, so that nobody gains by making it go wrong.
 fn signer_answer(answer: &crate::bus::client::Outcome) -> ShellAnswer {
     use crate::bus::client::Outcome;
-    use crate::bus::proto::{Kind, DONE_NO_LAUNCHER, DONE_NO_SUCH_NAME};
+    use crate::bus::proto::{Kind, DONE_NO_SUCH_NAME};
     match answer {
         Outcome::Answer(d) if d.kind == Kind::Reply => shell_ulong(&d.args).map_or(ShellAnswer::Unanswered, ShellAnswer::Said),
         Outcome::Answer(d) if d.error == SHELL_DENIED => ShellAnswer::Refused,
-        Outcome::Done(DONE_NO_SUCH_NAME | DONE_NO_LAUNCHER) => ShellAnswer::NoShell,
+        Outcome::Done(DONE_NO_SUCH_NAME) => ShellAnswer::NoShell,
         _ => ShellAnswer::Unanswered,
     }
 }
@@ -255,11 +255,12 @@ fn signer_answer(answer: &crate::bus::client::Outcome) -> ShellAnswer {
 const NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Show a notification through the Workplace Shell, in Warpine's own name,
-/// if it can.
+/// if one runs: none is started for it, which would hold up the start.
 pub fn notify_through_shell(services: &std::path::Path, title: &str, text: &str) {
     use crate::bus::client::{never, BusLink, Outcome, Target};
     const NOTIFICATIONS: &str = "org.warpine.Notifications";
     let Ok(link) = BusLink::open(services, None) else { return };
+    if !link.has_owner(NOTIFICATIONS) { link.close(); log::warn!("{title}: {text}"); return; }
     let args = shell_args("Notify", &[("title", title.as_bytes()), ("text", text.as_bytes())], None, UTF_8);
     let to = Target::new(NOTIFICATIONS, "/org/warpine/Notifications", NOTIFICATIONS, "Notify");
     let answer = link.call(&to, args, NOTIFY_TIMEOUT, &never);
@@ -1409,7 +1410,8 @@ mod tests {
         assert_eq!(says(Kind::Error, SHELL_DENIED), ShellAnswer::Refused);
         assert_eq!(says(Kind::Error, "org.warpine.Error.NoReply"), ShellAnswer::Unanswered, "the Shell ended with its box open");
         assert_eq!(says(Kind::Reply, ""), ShellAnswer::Unanswered, "a reply that is no answer");
-        for code in [DONE_NO_SUCH_NAME, DONE_NO_LAUNCHER] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::NoShell); }
+        assert_eq!(signer_answer(&Outcome::Done(DONE_NO_SUCH_NAME)), ShellAnswer::NoShell);
+        for code in [DONE_NO_LAUNCHER, DONE_NOT_STARTED] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
         for code in [DONE_DENIED, DONE_FULL, DONE_INVALID, DONE_STARTING] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
         for o in [Outcome::TimedOut, Outcome::Lost, Outcome::Stopped] { assert_eq!(signer_answer(&o), ShellAnswer::Unanswered); }
     }

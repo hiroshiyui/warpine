@@ -333,6 +333,11 @@ impl BusLink {
         }
     }
 
+    /// Whether a client owns `name` now; its provider is not started.
+    pub fn has_owner(&self, name: &str) -> bool {
+        matches!(self.request(|serial| ClientMsg::NameHasOwner { serial, name: name.into() }), Outcome::Done(proto::DONE_OK))
+    }
+
     /// Register the mount namespace `namespace` (a descriptor of it, the
     /// package's process's) as this link's package (ADR-0169 step 2).
     pub fn register_namespace(&self, namespace: std::os::fd::BorrowedFd<'_>) -> Outcome {

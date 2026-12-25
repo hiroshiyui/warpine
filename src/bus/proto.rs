@@ -14,8 +14,9 @@ use super::types::{MAX_BODY, Type};
 /// The protocol's version, in `Hello` and `Welcome`.
 /// 2: `NewLink`, and an address in place of a socket file (ADR-0167
 /// amendment); no release carried 1. 3: `EmitTo`, a directed signal
-/// (ADR-0171 addendum, round seven S2).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// (ADR-0171 addendum, round seven S2). 4: `NameHasOwner`, and
+/// [`DONE_NOT_STARTED`] (ADR-0226 stage 3).
+pub const PROTOCOL_VERSION: u32 = 4;
 /// The longest bus name, object path, interface, member or error name.
 pub const MAX_NAME: usize = 255;
 /// The longest signature.
@@ -151,6 +152,10 @@ pub enum ClientMsg {
     /// answered with `Caller`, or `Done` with an error code. Only for a
     /// client outside packages (Warpine's own services).
     QueryCaller { serial: u32, call: u32 },
+    /// Whether a client owns `name`, without starting its provider:
+    /// answered with `Done` ([`DONE_OK`] or [`DONE_NO_SUCH_NAME`]). Only
+    /// for a client outside packages.
+    NameHasOwner { serial: u32, name: String },
     /// From a package's anchor (ADR-0169 step 2): the mount namespace whose
     /// descriptor comes with this message, its package's process's, is
     /// this client's package: every connection from it gets this client's
@@ -194,6 +199,9 @@ pub const DONE_STARTING: u32 = 7;
 /// No client owns the destination, and the broker lost its launcher
 /// (ADR-0223): a caller outside packages may start the provider itself.
 pub const DONE_NO_LAUNCHER: u32 = 8;
+/// No client owns the destination: something provides it, but it did not
+/// start, or did not own the name in time ([`ACTIVATION_HOLD`]).
+pub const DONE_NOT_STARTED: u32 = 9;
 
 /// How long the broker holds a call while its destination's provider
 /// starts.
@@ -244,6 +252,7 @@ mod tag {
     pub const ERROR: u8 = 9;
     pub const NEW_LINK: u8 = 10;
     pub const QUERY_CALLER: u8 = 11;
+    pub const NAME_HAS_OWNER: u8 = 14;
     pub const REGISTER_NAMESPACE: u8 = 12;
     pub const EMIT_TO: u8 = 13;
     pub const WELCOME: u8 = 101;
@@ -360,6 +369,7 @@ impl ClientMsg {
             ClientMsg::Reply { call, args } => { w = Writer::new(tag::REPLY); w.u32(*call); w.args(args); }
             ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
             ClientMsg::NewLink { serial } => { w = Writer::new(tag::NEW_LINK); w.u32(*serial); }
+            ClientMsg::NameHasOwner { serial, name } => { w = Writer::new(tag::NAME_HAS_OWNER); w.u32(*serial); w.text(name); }
             ClientMsg::QueryCaller { serial, call } => { w = Writer::new(tag::QUERY_CALLER); w.u32(*serial); w.u32(*call); }
             ClientMsg::RegisterNamespace { serial } => { w = Writer::new(tag::REGISTER_NAMESPACE); w.u32(*serial); }
         }
@@ -398,6 +408,7 @@ impl ClientMsg {
             tag::REPLY => ClientMsg::Reply { call: r.u32()?, args: r.args()? },
             tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
             tag::NEW_LINK => ClientMsg::NewLink { serial: r.u32()? },
+            tag::NAME_HAS_OWNER => ClientMsg::NameHasOwner { serial: r.u32()?, name: r.name()? },
             tag::QUERY_CALLER => ClientMsg::QueryCaller { serial: r.u32()?, call: r.u32()? },
             tag::REGISTER_NAMESPACE => ClientMsg::RegisterNamespace { serial: r.u32()? },
             _ => return Err(DecodeError("an unknown message")),
@@ -537,6 +548,7 @@ mod tests {
                   ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() },
                   ClientMsg::NewLink { serial: 11 },
                   ClientMsg::QueryCaller { serial: 12, call: 9 },
+                  ClientMsg::NameHasOwner { serial: 13, name: "org.example.calc".into() },
                   ClientMsg::RegisterNamespace { serial: 13 }] {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
         }
