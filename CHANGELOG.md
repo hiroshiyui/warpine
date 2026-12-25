@@ -6,10 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-25
+
 ### Fixed
 - `WinPostMsg` to another program's window said that it failed, though the message had arrived, when the message made that program end at once.
 
 ## [0.4.1] - 2026-12-25
+
+Tagged, not released: its CI run found the fault that 0.4.2 fixes.
 
 ### Added
 - **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package.
