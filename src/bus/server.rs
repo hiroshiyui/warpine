@@ -47,6 +47,8 @@ pub const MAX_QUEUED: usize = 256;
 pub const IDLE_GRACE: Duration = Duration::from_secs(10);
 /// The most clients at once.
 pub const MAX_CLIENTS: usize = 1024;
+/// The pause after a failed accept.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// The events waiting for the broker at most; past it, the readers wait.
 pub const MAX_EVENTS: usize = 4096;
 
@@ -90,7 +92,16 @@ pub fn run(dir: &Path, address: &str, launcher: Option<Conn>) -> i32 {
 fn accept_loop(listener: &Listener, tx: SyncSender<Event>, ids: &std::sync::atomic::AtomicU64) {
     let uid = own_uid();
     loop {
-        let Ok(conn) = listener.accept() else { return };
+        let conn = match listener.accept() {
+            Ok(c) => c,
+            // Out of descriptors for now, say, or a client that went at once:
+            // the session's bus goes on.
+            Err(e) if [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM, libc::ECONNABORTED, libc::EINTR].contains(&e.raw_os_error().unwrap_or(0)) => {
+                std::thread::sleep(ACCEPT_BACKOFF);
+                continue;
+            }
+            Err(_) => return,
+        };
         if conn.peer_uid().ok() != Some(uid) { continue; }
         let id = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (conn, out) = spawn_client(conn);

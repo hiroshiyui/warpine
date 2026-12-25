@@ -5261,7 +5261,7 @@ fn workplace_shell_process(we: bool) {
     // Dangerous grants (ADR-0211 decision 5): a package that serves the
     // network is not started until the user allowed it. Headless, it is
     // refused with the command's name; with the Shell, the user is asked
-    // once (the script clicks Yes) and the answer kept; the command
+    // once (the script answers) and the answer kept; the command
     // allows it too.
     std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.danger\"\nname = \"Danger Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\n\
                                     [permissions]\nnetwork = \"server\"\n").unwrap();
@@ -5279,8 +5279,9 @@ fn workplace_shell_process(we: bool) {
             && errors.contains("its dangerous grants (network server) are not allowed yet")
             && errors.contains("`warpine --allow-grants org.warpine.tests.danger` allows them"), "refused headless:\n{errors}");
     let script = dir.path().join("danger.script");
-    // Yes, the box's first button (No is its default), on the 1024 x 768 desktop.
-    std::fs::write(&script, "9000 click 467 447\n").unwrap();
+    // The box's first button, Tab going round from the last, its default. A
+    // letter alone answers nothing: it may have been meant for another window.
+    std::fs::write(&script, "8500 text a\n9000 key tab\n9300 key enter\n").unwrap();
     let mut shell = Stop(run_at(&shell_exe, None).env("WARPINE_GUI_SCRIPT", &script).stdout(Stdio::piped()).spawn().expect("the shell, scripted"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
@@ -6615,7 +6616,10 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
     let session = |key: &str| {
         let seen = home.join("seen.ppm");
         let script = home.join("session.script");
-        let presses: String = (0..20).map(|i| format!("{} key {key}\n", 9500 + i * 1000)).collect();
+        // The letters first: no answer, as they may have been meant for
+        // another window.
+        let mut presses = String::from("9200 text t\n9300 text r\n");
+        for i in 0..20 { for (n, k) in key.split(' ').enumerate() { presses += &format!("{} key {k}\n", 9500 + i * 1000 + n * 200); } }
         std::fs::write(&script, format!("9000 dump {}\n{presses}", seen.display())).unwrap();
         let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).spawn().expect("the Shell");
         let mut log = std::io::BufReader::new(shell.stdout.take().unwrap());
@@ -6633,7 +6637,7 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
         let _ = std::io::Read::read_to_string(&mut log, &mut said);
         end_session(&home);
         if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
-            let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("signer_{}.ppm", key.replace('+', "_"))));
+            let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("signer_{}.ppm", key.replace(' ', "_"))));
         }
         let picture = parse_ppm(&std::fs::read(&seen).expect("the desktop's dump"));
         std::fs::remove_file(&seen).unwrap();
@@ -6642,7 +6646,7 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
     let (code, said, errors, (w, _, asked)) = session("enter");
     assert!(code == Some(1) && said.contains(&format!("bus confirm signer of {ID} -> no")) && errors.contains("not started, as you answered")
             && !record.exists(), "{code:?}\n{said}\n{errors}");
-    let (code, said, errors, _) = session("alt+t");
+    let (code, said, errors, _) = session("tab enter");
     assert!(code == Some(7) && said.contains(&format!("bus confirm signer of {ID} -> trust")), "{code:?}\n{said}\n{errors}");
     assert!(std::fs::read_to_string(&record).unwrap().ends_with("\ntrusted\n"));
     std::thread::sleep(Duration::from_secs(13).saturating_sub(made.elapsed()));

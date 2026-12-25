@@ -558,6 +558,8 @@ struct Server {
     full: bool,
     /// What darkens the desktop under a system-modal box, while one shows.
     veil: Option<overlays::Veil>,
+    /// And the box it lies under.
+    veiled_for: Option<(u32, u32)>,
     /// The windows' effects (ADR-0216); `None` when they are off.
     effects: Option<effects::ServerEffects>,
     /// Whether they are to be on, while the host is asked.
@@ -752,7 +754,7 @@ impl Server {
             video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
-            next_token: random_start(), damage: Vec::new(), full: true, veil: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
+            next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
             clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: left.as_ref().and_then(|s| s.country), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
@@ -1899,7 +1901,8 @@ impl Server {
         // too: what no window of a package can do, so it cannot pass its
         // own for one of Warpine's questions (ADR-0226 addendum).
         let modal = self.model.modal_frame();
-        if modal.is_some() != self.veil.is_some() {
+        if modal != self.veiled_for {
+            self.veiled_for = modal;
             self.veil = modal.and_then(|_| overlays::Veil::new((w as i32, h as i32)));
             self.full = true;
         }
@@ -1933,11 +1936,16 @@ impl Server {
             Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame, pose: None, opacity: super::effects::OPAQUE })
         }).collect();
         let mut items = match &self.effects { Some(e) => e.place(items), None => items };
+        let mut overlays: Vec<Placed> = self.overlays.placed().collect();
         if let (Some(veil), Some((c, frame))) = (&self.veil, modal)
             && let Some(at) = items.iter().position(|p| p.key.0 == c && p.frame == frame) {
-            items.insert(at, veil.placed());
+            // The input method's bar lies under it, as the whole desktop
+            // does, but for the list of what is typed into the box itself.
+            let own = self.overlays.list_of(c);
+            let under = overlays.drain(..overlays.len() - usize::from(own)).chain([veil.placed()]).collect::<Vec<_>>();
+            items.splice(at..at, under);
         }
-        items.extend(self.overlays.placed());
+        items.extend(overlays);
         let started = Instant::now();
         self.comp.compose(&items, &damage, full);
         let now = Instant::now();

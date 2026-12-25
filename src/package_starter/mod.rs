@@ -21,7 +21,7 @@ pub mod request;
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -75,6 +75,14 @@ pub fn passed_on_vars() -> Vec<&'static str> {
                  session_threads::THREAD_DIR_ENV, clock::CLOCK_OFFSET_ENV, config_sys::THREADS_ENV]);
     vars.extend(SHOWN_ENV);
     vars
+}
+
+/// Those a relay inside a package's namespaces passes on: not whether the
+/// started package has a desktop of its own (the anchor says that), nor
+/// that it is an input method engine, nor what the package itself passes
+/// on (its anchor's word). A request naming one of them is refused.
+pub fn passed_on_from_inside() -> Vec<&'static str> {
+    passed_on_vars().into_iter().filter(|v| !ANCHOR_ENV.contains(v) && *v != crate::input::engine::MARK_ENV).collect()
 }
 
 fn wanted() -> bool {
@@ -137,8 +145,10 @@ pub const LINK_FD_ENV: &str = "WARPINE_START_FD";
 pub const FROM_PACKAGE_ENV: &str = "WARPINE_STARTED_FROM_PACKAGE";
 /// This process's link.
 static LINK: std::sync::OnceLock<Option<Conn>> = std::sync::OnceLock::new();
-/// The most links one package's processes have at once.
+/// The most links one package's processes have at once, and the most
+/// packages it has running that it started.
 const MAX_LINKS: usize = 256;
+const MAX_RELAYS: usize = 8;
 
 /// Take the link this process's parent passed; called once, before any
 /// child is started, which must not inherit it.
@@ -146,63 +156,113 @@ pub fn take_link() {
     let _ = LINK.set(std::env::var(LINK_FD_ENV).ok().and_then(|v| crate::loader::inherit::inherited_socket(&v)).map(Conn::from_fd));
 }
 
-/// An end for another process of this package, or a relay (`kind`), whose
-/// other end goes to the anchor over this process's link.
-fn link_end(kind: u8) -> Option<OwnedFd> {
+/// The link of a child process of this one, its other end sent to the
+/// anchor; none outside a package's namespaces.
+pub fn link_for_child() -> Option<OwnedFd> {
     let link = LINK.get()?.as_ref()?;
     let (theirs, ours) = Conn::pair().map_err(|e| log::warn!("[package starter] no link: {e}")).ok()?;
-    link.send(&[kind], Some(theirs.as_fd())).map_err(|e| log::warn!("[package starter] the anchor is gone: {e}")).ok()?;
+    link.send(&[request::LINK], Some(theirs.as_fd())).map_err(|e| log::warn!("[package starter] the anchor is gone: {e}")).ok()?;
     Some(ours.into_fd())
 }
 
-/// The link of a child process of this one; none outside a package's
-/// namespaces.
-pub fn link_for_child() -> Option<OwnedFd> { link_end(request::LINK) }
-
-/// The anchor's side of link `conn` of its package, until the last process
-/// that has the other end closed it: `dir` the services directory,
-/// `passes` the restrictions the package passes on.
-pub fn serve_link(conn: Conn, dir: std::path::PathBuf, passes: Vec<(String, String)>) {
-    let mut block = Vec::new();
-    for (name, value) in passes { block.extend_from_slice(format!("{name}={value}\0").as_bytes()); }
-    follow(conn, Arc::new((dir, block, std::sync::atomic::AtomicUsize::new(1))));
+/// This relay's connection to the helper, which the anchor made and brought
+/// there: no socket a package's process ever held is read by the helper.
+fn relay_through_anchor() -> Option<Conn> {
+    let link = LINK.get()?.as_ref()?;
+    link.set_recv_timeout(Some(ANSWER_WAIT)).ok()?;
+    link.send(&[request::RELAY], None).ok()?;
+    match link.recv() {
+        Ok(Some((p, Some(fd)))) if p == [request::RELAY] => Some(Conn::from_fd(fd)),
+        other => { log::warn!("[package starter] the anchor brought no connection: {:?}", other.map(|_| ())); None }
+    }
 }
 
-type Anchor = (std::path::PathBuf, Vec<u8>, std::sync::atomic::AtomicUsize);
+/// The anchor's side of its package's links.
+pub struct Anchor {
+    /// The services directory.
+    dir: std::path::PathBuf,
+    /// The restrictions the package passes on, as [`request::FOR_PACKAGE`]
+    /// has them.
+    passes: Vec<u8>,
+    /// Links open, those of relays whose request is on its way among them.
+    links: AtomicUsize,
+    /// Packages started and running.
+    relays: AtomicUsize,
+}
 
-fn follow(conn: Conn, anchor: Arc<Anchor>) {
-    while let Ok(Some((packet, fd))) = conn.recv() {
-        let Some(fd) = fd else { continue };
-        // A thread each, at most so many: past it the end closes, and that
-        // process starts no other package.
-        if anchor.2.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_LINKS).then_some(n + 1)).is_err() { continue; }
-        let at = Arc::clone(&anchor);
-        let work = move || {
-            match packet.as_slice() {
-                [request::LINK] => follow(Conn::from_fd(fd), Arc::clone(&at)),
-                [request::RELAY] => bring(&at, fd),
-                _ => {}
+/// One more of at most `most`.
+fn take(count: &AtomicUsize, most: usize) -> bool {
+    count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < most).then_some(n + 1)).is_ok()
+}
+
+impl Anchor {
+    pub fn new(dir: std::path::PathBuf, passes: Vec<(String, String)>) -> Arc<Anchor> {
+        let mut block = Vec::new();
+        for (name, value) in passes { block.extend_from_slice(format!("{name}={value}\0").as_bytes()); }
+        Arc::new(Anchor { dir, passes: block, links: AtomicUsize::new(0), relays: AtomicUsize::new(0) })
+    }
+
+    /// Serve link `conn` on a thread of its own, until the last process that
+    /// has the other end closed it or asked for a relay. Past the most
+    /// links it closes, and that process starts no other package.
+    pub fn serve(self: &Arc<Self>, conn: Conn) {
+        if !take(&self.links, MAX_LINKS) { return; }
+        let at = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("package-link".into()).spawn(move || {
+            while let Ok(Some((packet, fd))) = conn.recv() {
+                match (packet.as_slice(), fd) {
+                    ([request::LINK], Some(fd)) => at.serve(Conn::from_fd(fd)),
+                    ([request::RELAY], None) => {
+                        let brought = at.bring(&conn);
+                        at.links.fetch_sub(1, Ordering::AcqRel);
+                        // The helper holds its end while the package runs.
+                        if let Some((helper, _hold)) = brought { while let Ok(Some(_)) = helper.recv() {} at.relays.fetch_sub(1, Ordering::AcqRel); }
+                        return;
+                    }
+                    _ => break,
+                }
             }
-            at.2.fetch_sub(1, Ordering::AcqRel);
-        };
-        if std::thread::Builder::new().name("package-link".into()).spawn(work).is_err() { anchor.2.fetch_sub(1, Ordering::AcqRel); }
+            at.links.fetch_sub(1, Ordering::AcqRel);
+        });
+        if spawned.is_err() { self.links.fetch_sub(1, Ordering::AcqRel); }
+    }
+
+    /// Bring a connection of the relay at the other end of `link` to the
+    /// helper, started if none runs. This one's own connection there and
+    /// its hold, kept while the relay's request is served.
+    fn bring(&self, link: &Conn) -> Option<(Conn, Conn)> {
+        if !wanted() { return None; }
+        if !take(&self.relays, MAX_RELAYS) { log::warn!("[package starter] the package has {MAX_RELAYS} others running that it started"); return None; }
+        let brought = || -> std::io::Result<(Conn, Conn)> {
+            let hold = reach(&self.dir).ok_or_else(|| std::io::Error::other("no helper"))?;
+            let (theirs, ours) = Conn::pair()?;
+            let helper = Conn::connect_named(&self.dir, SOCKET_NAME)?;
+            helper.send(&request::packet(request::FOR_PACKAGE, &self.passes), Some(ours.as_fd()))?;
+            helper.set_recv_timeout(Some(HOLD_WAIT))?;
+            match helper.recv()? {
+                Some((p, _)) if p.first() == Some(&request::FOR_PACKAGE) => {}
+                other => return Err(std::io::Error::other(format!("refused: {}", other.map_or(String::new(), |(p, _)| String::from_utf8_lossy(&p).into_owned())))),
+            }
+            helper.set_recv_timeout(None)?;
+            link.send(&[request::RELAY], Some(theirs.as_fd()))?;
+            Ok((helper, hold))
+        }();
+        if brought.is_err() { self.relays.fetch_sub(1, Ordering::AcqRel); }
+        brought.map_err(|e| log::warn!("[package starter] a package's request not taken: {e}")).ok()
+    }
+
+    /// The package's first process ended: wait a little for one it started
+    /// and left (`CMD /C START X.WAP`) to have its request brought, as after
+    /// this process nobody brings it.
+    pub fn finish(&self) {
+        let begun = Instant::now();
+        while self.links.load(Ordering::Acquire) > 0 && begun.elapsed() < LINGER { std::thread::sleep(START_POLL); }
     }
 }
 
-/// Bring relay connection `fd` to the helper, started if none runs.
-fn bring(anchor: &Anchor, fd: OwnedFd) {
-    if !wanted() { return; }
-    // Held until the helper has the request.
-    let Some(_hold) = reach(&anchor.0) else { log::warn!("[package starter] no helper for a package's program"); return };
-    let brought = Conn::connect_named(&anchor.0, SOCKET_NAME).and_then(|c| {
-        c.send(&request::packet(request::FOR_PACKAGE, &anchor.1), Some(fd.as_fd()))?;
-        c.set_recv_timeout(Some(HOLD_WAIT))?;
-        c.recv()
-    });
-    if !matches!(&brought, Ok(Some((p, _))) if p.first() == Some(&request::FOR_PACKAGE)) {
-        log::warn!("[package starter] a package's request not taken: {brought:?}");
-    }
-}
+/// How long an anchor waits for its package's processes that go on without
+/// its first.
+const LINGER: Duration = Duration::from_secs(2);
 
 /// Ask the helper of the services directory `dir` to start the input
 /// methods' launcher (ADR-0215) with `link`, for engine `id` alone or, if
@@ -407,13 +467,16 @@ fn serve(conn: &Conn, life: &Life, dir: &Path) { serve_for(conn, life, dir, None
 /// package's anchor brought the connection: a request alone, then.
 fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>) {
     let inside = package_passes.is_some();
-    // A request comes whole within this; a hold then waits without it.
-    let _ = conn.set_recv_timeout(Some(REQUEST_WAIT));
-    let allowed = passed_on_vars();
+    // A request comes whole within this, however many packets it has; a
+    // hold then waits without it.
+    let begun = Instant::now();
+    let allowed = if inside { passed_on_from_inside() } else { passed_on_vars() };
     let mut reader = Reader::new(&allowed);
     let mut fds: Vec<(u32, OwnedFd)> = Vec::new();
     let mut package = None;
     let request = loop {
+        let left = REQUEST_WAIT.saturating_sub(begun.elapsed());
+        if left.is_zero() || conn.set_recv_timeout(Some(left)).is_err() { return; }
         let (packet, fd) = match conn.recv() {
             Ok(Some(p)) => p,
             _ => return,
@@ -435,9 +498,11 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
         if packet.first() == Some(&request::FOR_PACKAGE) && fds.is_empty() && package.is_none() && !inside {
             match for_package(conn, dir, &packet, fd) {
                 Ok((relay, passes)) => {
+                    if !take(&FOR_PACKAGES, MAX_FOR_PACKAGES) { refuse(conn, "too many packages started by packages"); return; }
+                    // Its anchor holds the other end until this returns.
                     let _ = conn.send(&request::packet(request::FOR_PACKAGE, b""), None);
-                    conn.shutdown();
                     serve_for(&relay, life, dir, Some(passes));
+                    FOR_PACKAGES.fetch_sub(1, Ordering::AcqRel);
                 }
                 Err(why) => refuse(conn, &why),
             }
@@ -469,6 +534,12 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
     }
 }
 
+/// Requests of packages served at once: some of [`MAX_CONNECTIONS`] stay for
+/// the programs outside them, whose packages would else run without
+/// namespaces.
+const MAX_FOR_PACKAGES: usize = MAX_CONNECTIONS / 2;
+static FOR_PACKAGES: AtomicUsize = AtomicUsize::new(0);
+
 /// A package's request its anchor brought: the relay's connection and what
 /// the package passes on. Only from a process outside every package, and
 /// only with the folders kept from the package's guest, by which the
@@ -481,7 +552,7 @@ fn for_package(conn: &Conn, dir: &Path, packet: &[u8], relay: Option<OwnedFd>) -
     if ancestry(pid, std::process::id(), &crate::loader::session_threads::proc_parent, &package) != Ancestry::Outside {
         return Err("a package's process speaks for a package".into());
     }
-    let passes = restrictions_of(&packet[1..]);
+    let passes = vars_of(&packet[1..], &ANCHOR_ENV);
     if !passes.iter().any(|(n, v)| n == crate::loader::inherit::GUEST_READ_ONLY_ENV && !v.is_empty()) {
         return Err("a package's request without its restrictions".into());
     }
@@ -536,6 +607,9 @@ fn launch_input(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -
 /// request's word.
 const RESTRICTION_ENV: [&str; 4] = [crate::loader::inherit::GUEST_READ_ONLY_ENV, crate::loader::inherit::NO_SOUND_ENV,
                                     crate::loader::inherit::CLIENT_NETWORK_ENV, crate::loader::inherit::NO_NETWORK_ENV];
+/// What a package's anchor says of the packages it starts: those, and
+/// whether the session's programs have the desktop to themselves.
+const ANCHOR_ENV: [&str; 5] = [RESTRICTION_ENV[0], RESTRICTION_ENV[1], RESTRICTION_ENV[2], RESTRICTION_ENV[3], crate::desktop::client::DESKTOP_ENV];
 /// The most ancestors looked at for a package's process.
 const MAX_ANCESTRY: usize = 64;
 /// The most bytes of a process's environment read.
@@ -574,15 +648,15 @@ fn ancestry(pid: u32, own: u32, parent: &dyn Fn(u32) -> Option<u32>, package: &d
 }
 
 /// The guarded directories whose package records name the session's
-/// packages: the login's thread directory's, and the request's own (held
-/// to the session already, [`session_vars`]).
+/// packages: those of every thread directory of this user there, a private
+/// session's too, and the request's own (held to the session already,
+/// [`session_vars`]).
 fn guarded_dirs(dir: &Path, req: &request::Request) -> Vec<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     use crate::loader::{npipe, session_threads};
     let Some(pipes) = npipe::session_of_services_dir(dir) else { return Vec::new() };
     let Some(parent) = pipes.parent() else { return Vec::new() };
-    let mut out = vec![session_threads::guarded_of_session(&parent.join(format!("{}{}", session_threads::SESSION_PREFIX,
-                                                                               crate::desktop::transport::own_uid())))];
+    let mut out: Vec<_> = session_threads::own_sessions(parent).iter().map(|d| session_threads::guarded_of_session(d)).collect();
     if let Some((_, v)) = req.vars.iter().find(|(n, _)| n == session_threads::THREAD_DIR_ENV) {
         let g = session_threads::guarded_of_session(Path::new(std::ffi::OsStr::from_bytes(v)));
         if !out.contains(&g) { out.push(g); }
@@ -590,13 +664,13 @@ fn guarded_dirs(dir: &Path, req: &request::Request) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// The `RESTRICTION_ENV` variables in environment block `environ`
-/// (`NAME=value` entries, NUL-separated).
-fn restrictions_of(environ: &[u8]) -> Vars {
+/// The variables of `names` in environment block `environ` (`NAME=value`
+/// entries, NUL-separated).
+fn vars_of(environ: &[u8], names: &[&str]) -> Vars {
     environ.split(|&b| b == 0).filter_map(|e| {
         let eq = e.iter().position(|&b| b == b'=')?;
         let name = std::str::from_utf8(&e[..eq]).ok()?;
-        RESTRICTION_ENV.contains(&name).then(|| (name.to_owned(), e[eq + 1..].to_vec()))
+        names.contains(&name).then(|| (name.to_owned(), e[eq + 1..].to_vec()))
     }).collect()
 }
 
@@ -620,7 +694,7 @@ fn keep_package_restrictions(conn: &Conn, dir: &Path, req: &mut request::Request
                 .map_err(|e| format!("started from package {p}, its restrictions unreadable: {e}"))?;
             // Read while it still ran, so `pid` was no other's.
             if conn.peer_pidfd().is_ok_and(|fd| ended(&fd)) { return Err("the requester ended".into()); }
-            let kept = restrictions_of(&environ);
+            let kept = vars_of(&environ, &RESTRICTION_ENV);
             log::info!("[package starter] a request started from package {p}: its restrictions {:?} kept",
                        kept.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>());
             hold_to(req, kept);
@@ -632,7 +706,7 @@ fn keep_package_restrictions(conn: &Conn, dir: &Path, req: &mut request::Request
 /// Request `req` with a package's restrictions `kept`, in place of whatever
 /// it says about them.
 fn hold_to(req: &mut request::Request, kept: Vars) {
-    req.vars.retain(|(n, _)| !RESTRICTION_ENV.contains(&n.as_str()));
+    req.vars.retain(|(n, _)| !kept.iter().any(|(k, _)| k == n) && !RESTRICTION_ENV.contains(&n.as_str()));
     req.vars.extend(kept);
 }
 
@@ -876,7 +950,7 @@ fn run(conn: &Conn, mut child: std::process::Child, handle: crate::loader::host_
 pub fn hand_over(file: &str, args: &[&str]) {
     if !wanted() { return; }
     // Inside a package's namespaces, by way of its anchor.
-    let conn = if crate::namespace::inside() { link_end(request::RELAY).map(Conn::from_fd) } else {
+    let conn = if crate::namespace::inside() { relay_through_anchor() } else {
         // The session's directory as every Warpine process finds it (a
         // parent's `WARPINE_PIPE_DIR`, else the login's).
         let Some(session) = crate::loader::npipe::PipeDir::started_in().path().cloned() else { return };
@@ -989,7 +1063,7 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
     use request::packet;
     conn.send(&packet(request::ARG, file.as_os_str().as_bytes()), None)?;
     for a in args { conn.send(&packet(request::ARG, a.as_bytes()), None)?; }
-    let allowed = passed_on_vars();
+    let allowed = if crate::namespace::inside() { passed_on_from_inside() } else { passed_on_vars() };
     for (name, value) in std::env::vars_os() {
         let Some(name) = name.to_str() else { continue };
         if !allowed.contains(&name) { continue; }
@@ -997,11 +1071,15 @@ fn send_request(conn: &Conn, file: &Path, args: &[&str]) -> std::io::Result<()> 
         body.extend_from_slice(value.as_bytes());
         conn.send(&packet(request::VAR, &body), None)?;
     }
-    // The descriptors this process inherited: open, not close-on-exec.
+    // The descriptors this process inherited: open, not close-on-exec. Not
+    // its links to the bus and to its anchor's portal, which speak for the
+    // package it was started in.
     let own = conn.as_fd().as_raw_fd();
+    let links: Vec<i32> = [crate::bus::client::LINK_FD_ENV, crate::loader::portal::PORTAL_FD_ENV].iter()
+        .filter_map(|v| std::env::var(v).ok()?.split(':').next()?.parse().ok()).collect();
     let mut sent = 0;
     for fd in 0..request::MAX_TARGET_FD as libc::c_int {
-        if fd == own || sent >= request::MAX_FDS { continue; }
+        if fd == own || links.contains(&fd) || sent >= request::MAX_FDS { continue; }
         // SAFETY: F_GETFD on a number; -1 when nothing is open there.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags < 0 || flags & libc::FD_CLOEXEC != 0 { continue; }
@@ -1036,7 +1114,7 @@ mod tests {
         let looping = |p: u32| Some(p + 2);
         assert_eq!(ancestry(5, 4, &looping, &|_| None), Ancestry::StartedBy("?".into()), "too deep");
         let env = b"PATH=/bin\0WARPINE_NO_SOUND=1\0WARPINE_GUEST_READ_ONLY=C:\\OS2\0WARPINE_NO_SOUNDX=2\0junk\0";
-        assert_eq!(restrictions_of(env), vec![("WARPINE_NO_SOUND".to_owned(), b"1".to_vec()),
+        assert_eq!(vars_of(env, &RESTRICTION_ENV), vec![("WARPINE_NO_SOUND".to_owned(), b"1".to_vec()),
                                               ("WARPINE_GUEST_READ_ONLY".to_owned(), b"C:\\OS2".to_vec())]);
     }
 
@@ -1169,13 +1247,13 @@ mod tests {
         let listener = Listener::bind_named(dir.path(), SOCKET_NAME).unwrap();
         let (anchor, first) = Conn::pair().unwrap();
         let passes = vec![(GUEST_READ_ONLY_ENV.to_string(), "C:\\OS2".to_string()), (NO_SOUND_ENV.to_string(), "1".to_string())];
-        let served = std::thread::spawn({ let dir = dir.path().to_path_buf(); move || serve_link(anchor, dir, passes) });
+        let served = std::thread::spawn({ let dir = dir.path().to_path_buf(); move || Anchor::new(dir, passes) }).join().unwrap();
+        served.serve(anchor);
         // A link for a child of the first process, and a relay from that.
         let (theirs, child) = Conn::pair().unwrap();
         first.send(&[request::LINK], Some(theirs.as_fd())).unwrap();
-        let (theirs, relay) = Conn::pair().unwrap();
-        child.send(&[request::RELAY], Some(theirs.as_fd())).unwrap();
         drop(theirs);
+        child.send(&[request::RELAY], None).unwrap();
         // The helper: the anchor's hold, then the relay it brings.
         let hold = listener.accept().unwrap();
         assert_eq!(hold.recv().unwrap().unwrap().0, request::packet(request::HOLD, b""));
@@ -1185,6 +1263,9 @@ mod tests {
         assert_eq!(packet.first(), Some(&request::FOR_PACKAGE));
         let (brought, kept) = for_package(&conn, dir.path(), &packet, fd).expect("an anchor's request");
         conn.send(&request::packet(request::FOR_PACKAGE, b""), None).unwrap();
+        let (answer, relay) = child.recv().unwrap().unwrap();
+        let relay = Conn::from_fd(relay.expect("made by the anchor"));
+        assert_eq!(answer, [request::RELAY]);
         relay.send(b"x", None).unwrap();
         assert_eq!(brought.recv().unwrap().unwrap().0, b"x", "the relay's own connection");
         let mut req = request::Request { vars: vec![(GUEST_READ_ONLY_ENV.into(), b"D:\\".to_vec()), ("WARPINE_PID".into(), b"9".to_vec())],
@@ -1197,9 +1278,28 @@ mod tests {
         let bare = request::packet(request::FOR_PACKAGE, b"WARPINE_NO_SOUND=1\0");
         assert!(for_package(&conn, dir.path(), &bare, Some(relay.into_fd())).is_err());
         assert!(for_package(&conn, dir.path(), &packet, None).is_err(), "no connection");
+        // The package runs while the helper has the anchor's connection.
+        assert_eq!(served.relays.load(Ordering::Acquire), 1);
+        drop((conn, hold));
         // Its last process gone, the anchor's side ends.
         drop((first, child));
-        served.join().unwrap();
+        served.finish();
+        let begun = Instant::now();
+        while served.relays.load(Ordering::Acquire) > 0 && begun.elapsed() < Duration::from_secs(5) { std::thread::sleep(START_POLL); }
+        assert_eq!((served.links.load(Ordering::Acquire), served.relays.load(Ordering::Acquire)), (0, 0));
+    }
+
+    /// Code review of round 64: what would widen the started package, or
+    /// is its anchor's to say, is refused in a request from inside.
+    #[test]
+    fn a_request_from_inside_names_nothing_that_widens() {
+        let inside = passed_on_from_inside();
+        let mut reader = Reader::new(&inside);
+        for v in ANCHOR_ENV.into_iter().chain([crate::input::engine::MARK_ENV, FROM_PACKAGE_ENV, LINK_FD_ENV]) {
+            assert!(!inside.contains(&v), "{v}");
+            assert!(reader.push(&request::packet(request::VAR, format!("{v}=x").as_bytes()), false).is_err(), "{v}");
+        }
+        assert!(inside.contains(&crate::loader::inherit::ARGS_ENV));
     }
 
     /// Code review 2026-12-17: how a program shows itself comes from the

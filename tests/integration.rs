@@ -1890,6 +1890,63 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// Code review of round 64: a package without a network starts one that asks
+/// for it, and ends at once. The other one runs all the same, in a network
+/// namespace of its own as its starter's, held to the file that was judged.
+#[test]
+fn a_package_passes_its_limits_on_and_may_end_first() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(drive_c.join("OTHER")).unwrap();
+    let (starter, started) = (drive_c.join("STARTER.WAP"), drive_c.join("OTHER/STARTED.WAP"));
+    for (id, extra, out) in [("limits", "read = [\"C:\\\\OTHER\"]\n", &starter), ("limited", "network = \"client\"\n", &started)] {
+        let pkg = dir.path().join(id);
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nid = \"org.warpine.tests.{id}\"\nname = \"L\"\nversion = \"1\"\nprogram = \"PROC.EXE\"\n[permissions]\n{extra}")).unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(out).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    }
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new("timeout").arg("60").arg(warpine()).args(args).env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_NAMESPACES", "on").env("RUST_LOG", "error").stdin(Stdio::null()).stderr(Stdio::null())
+            .output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run(&["--allow-package-start".as_ref(), "org.warpine.tests.limits".as_ref(), "org.warpine.tests.limited".as_ref()]);
+    // The process inside, once the package runs: its environment, and its
+    // network namespace.
+    let home = format!("XDG_DATA_HOME={}", dir.path().display()).into_bytes();
+    let inside = || std::fs::read_dir("/proc").into_iter().flatten().flatten().find_map(|e| {
+        let env = std::fs::read(e.path().join("environ")).ok()?;
+        let has = |want: &[u8]| env.split(|&b| b == 0).any(|v| v == want);
+        let limited = std::fs::read(e.path().join("cmdline")).ok()?.windows(11).any(|w| w == b"STARTED.WAP");
+        (limited && has(&home) && has(b"WARPINE_IN_NAMESPACE=1") && env.windows(23).any(|w| w == b"WARPINE_PACKAGE_SHA256=")).then_some(())?;
+        Some((env, std::fs::read_link(e.path().join("ns/net")).ok()?))
+    });
+    let ours = std::fs::read_link("/proc/self/ns/net").unwrap();
+    let find = || (0..100).find_map(|_| { std::thread::sleep(Duration::from_millis(30)); inside() });
+    // By itself it has the network.
+    let mut alone = Command::new("timeout").arg("60").arg(warpine()).arg(&started).args(["child", "nap", "2000", "0"]).env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).env("WARPINE_NAMESPACES", "on").env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("run warpine");
+    let (_, net) = find().expect("the package by itself");
+    assert_eq!(net, ours, "its manifest's network");
+    alone.wait().unwrap();
+    let text = run(&[starter.as_os_str(), "child".as_ref(), "leavewap".as_ref(), "C:\\OTHER\\STARTED.WAP".as_ref()]);
+    assert!(text.contains("leavewap rc=0"), "{text}");
+    let (env, net) = find().expect("the package its starter left");
+    assert_ne!(net, ours, "no network, as its starter");
+    let sum = Command::new("sha256sum").arg(&started).output().expect("sha256sum");
+    let judged = format!("WARPINE_PACKAGE_SHA256={}", String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap());
+    assert!(env.split(|&b| b == 0).any(|v| v.eq_ignore_ascii_case(judged.as_bytes())), "held to the file judged");
+    while inside().is_some() { std::thread::sleep(Duration::from_millis(50)); }
+}
+
 /// The package file is read again inside the namespaces, after its signature
 /// was judged and the user asked: one that is another by then is not
 /// started (ADR-0226 addendum, stage 3).

@@ -1619,7 +1619,11 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             Some(package_trust::Answer::Trust) => trust = true,
             Some(package_trust::Answer::RunOnce) => {}
             Some(package_trust::Answer::DoNotRun) => fail(format!("{id}: not started, as you answered")),
-            Some(package_trust::Answer::Busy) => fail(format!("{id}: not started: another package's question is on the screen")),
+            Some(answer @ (package_trust::Answer::Busy | package_trust::Answer::None)) => {
+                let why = if answer == package_trust::Answer::Busy { "another package's question is on the screen" } else { "the question about its signer was not answered" };
+                if let Some(services) = services.as_deref() { package_trust::refused_on_desktop(services, &package.manifest.name, why); }
+                fail(format!("{id}: not started: {why}"))
+            }
             // Nobody to ask: it runs, marked (ADR-0226 item 5).
             None => {}
         }
@@ -1644,6 +1648,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         settings::file::apply_override(&mut package.manifest.permissions, over);
         info!("package {}: the user's overrides applied ({} denied, {} allowed)", package.manifest.id, over.deny.len(), over.allow.len());
     }
+    // Within its starter's own (ADR-0200 addendum 2026-12-25).
+    loader::inherit::narrow(&mut package.manifest.permissions, loader::inherit::sound_kept(), loader::inherit::client_network_only(), loader::inherit::no_network());
     // Its dangerous grants (decision 5), those of its manifest the user's
     // overrides left: allowed once by the user, before it gets them. Asked
     // by its first process alone: not the one inside the namespaces, nor
@@ -1920,14 +1926,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let starts = services.clone().filter(|_| !engine).and_then(|services| {
             let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no link for the package's starts: {e}")).ok()?;
             let mut passes: Vec<_> = loader::inherit::restrictions().into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+            if let Ok(v) = env::var(desktop::client::DESKTOP_ENV) { passes.push((desktop::client::DESKTOP_ENV.into(), v)); }
             match package.manifest.permissions.network {
                 wap::manifest::Network::Client => passes.push((loader::inherit::CLIENT_NETWORK_ENV.into(), "1".into())),
                 wap::manifest::Network::None | wap::manifest::Network::Loopback => passes.push((loader::inherit::NO_NETWORK_ENV.into(), "1".into())),
                 wap::manifest::Network::Server => {}
             }
-            std::thread::Builder::new().name("package-link".into()).spawn(move || package_starter::serve_link(ours, services, passes)).ok()?;
-            Some(theirs.into_fd())
+            let anchor = package_starter::Anchor::new(services, passes);
+            anchor.serve(ours);
+            Some((theirs.into_fd(), anchor))
         });
+        let (starts, starter) = starts.unzip();
         let started = |pid: Option<u32>| {
             if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
             host.set(pid);
@@ -1948,6 +1957,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 if let (Some(g), Some(pid)) = (&guarded, host.get()) {
                     loader::session_threads::remove_package_record(g, pid);
                 }
+                if let Some(starter) = &starter { starter.finish(); }
                 loader.shared.leave_thread_session();
                 let code = code.unwrap_or_else(|| 128 + status.signal().unwrap_or(0) as u32);
                 loader::exit_report::report(code);

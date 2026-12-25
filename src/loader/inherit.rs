@@ -686,12 +686,26 @@ fn link_for_child(shared: &super::SharedState, cmd: &mut std::process::Command) 
     fd
 }
 
+/// A package's grants `p` within what its starter may use itself: a package
+/// without a network, or without sound, gets neither by starting another.
+/// A network of its own alone (`loopback`) reaches nobody.
+pub fn narrow(p: &mut crate::wap::manifest::Permissions, no_sound: bool, client_only: bool, no_network: bool) {
+    use crate::wap::manifest::Network;
+    if no_sound { p.devices.retain(|d| d != "sound"); }
+    p.network = match p.network {
+        Network::Client | Network::Server if no_network => Network::None,
+        Network::Server if client_only => Network::Client,
+        n => n,
+    };
+}
+
 /// What a package's process, and every one it started, passes to each it
 /// starts: the folders kept from its guest, and what it may not use.
 pub fn restrictions() -> Vec<(&'static str, String)> {
-    let set = |b: &std::sync::atomic::AtomicBool| b.load(std::sync::atomic::Ordering::Acquire).then(|| "1".to_string());
-    [(GUEST_READ_ONLY_ENV, GUEST_READ_ONLY.lock_or_recover().clone()), (NO_SOUND_ENV, set(&NO_SOUND)),
-     (CLIENT_NETWORK_ENV, set(&CLIENT_NETWORK)), (NO_NETWORK_ENV, set(&NO_NETWORK))].into_iter()
+    // Its own, and those it was started with.
+    let set = |b: bool| b.then(|| "1".to_string());
+    [(GUEST_READ_ONLY_ENV, GUEST_READ_ONLY.lock_or_recover().clone()), (NO_SOUND_ENV, set(sound_kept())),
+     (CLIENT_NETWORK_ENV, set(client_network_only())), (NO_NETWORK_ENV, set(no_network()))].into_iter()
         .filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
@@ -1087,6 +1101,21 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+    /// ADR-0200 addendum 2026-12-25: a started package has no more of the
+    /// network and the sound than its starter.
+    #[test]
+    fn a_started_package_is_narrowed_to_its_starter() {
+        use crate::wap::manifest::{Network::*, Permissions};
+        let of = |network, no_sound, client, none| {
+            let mut p = Permissions { network, devices: vec!["sound".into(), "printer".into()], ..Default::default() };
+            super::narrow(&mut p, no_sound, client, none);
+            (p.network, p.devices.len())
+        };
+        for n in [None, Loopback, Client, Server] { assert_eq!(of(n, false, false, false), (n, 2)); }
+        assert_eq!([of(Server, true, true, false), of(Client, true, true, false), of(Loopback, true, true, false)], [(Client, 1), (Client, 1), (Loopback, 1)]);
+        assert_eq!([of(Server, false, true, true), of(Client, false, false, true), of(Loopback, false, false, true)], [(None, 2), (None, 2), (Loopback, 2)]);
+    }
+
     use super::*;
 
     /// A child is given the extended LIBPATHs as they are when it starts

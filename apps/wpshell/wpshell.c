@@ -1201,12 +1201,47 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
 
 static BOOL confirming;   /* the question is on the screen */
 
+/* The most buttons of a question about a package. */
+#define ASK_BUTTONS 3
+
+typedef struct {
+    const char *text;
+    ULONG       id;
+} ASKBUTTON;
+
+/* A question about a package, in a system-modal box: the answer's id, or
+ * `last`, that of the last button, which is the default and changes nothing,
+ * when the box was closed or could not be shown. No other button has a
+ * mnemonic: the box takes the keys the moment it shows, and a letter typed
+ * for another window must not answer it. */
+static ULONG ask_about_package( const char *text, const char *title, const ASKBUTTON *buttons, ULONG count )
+{
+    static union { MB2INFO info; char room[sizeof( MB2INFO ) + ( ASK_BUTTONS - 1 ) * sizeof( MB2D )]; } box;
+    ULONG answer, i, last = buttons[count - 1].id;
+    memset( &box, 0, sizeof( box ) );
+    box.info.cb = sizeof( MB2INFO ) + ( count - 1 ) * sizeof( MB2D );
+    box.info.cButtons = count;
+    box.info.flStyle = MB_WARNING | MB_SYSTEMMODAL | MB_MOVEABLE;
+    for( i = 0; i < count; i++ ) {
+        strcpy( (char *)box.info.mb2d[i].achText, buttons[i].text );
+        box.info.mb2d[i].idButton = buttons[i].id;
+        box.info.mb2d[i].flStyle = BS_PUSHBUTTON | ( i == count - 1 ? BS_DEFAULT : 0 );
+    }
+    confirming = TRUE;
+    answer = WinMessageBox2( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)title, 0, &box.info );
+    confirming = FALSE;
+    for( i = 0; i < count; i++ ) if( answer == buttons[i].id ) return( answer );
+    return( last );
+}
+
 /* The longest list of grants the question shows. */
 #define CONFIRM_GRANTS_TEXT 2048
+#define GRANTS_ID           690
 
 SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
                                                 string grants )
 {
+    static const ASKBUTTON buttons[] = { { "Allow", GRANTS_ID + 1 }, { "~Do not allow", GRANTS_ID } };
     static char text[CONFIRM_GRANTS_TEXT + 512];
     ULONG       answer;
     (void)somSelf;
@@ -1219,15 +1254,12 @@ SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Envi
               "The package \"%.80s\" (%.80s) asks for more than a package usually gets. It wants to:\n\n%s\n\n"
               "Allow this? Your answer is kept for this package.",
               name ? name : "", package ? package : "", grants ? grants : "" );
-    confirming = TRUE;
     printf( "wpshell: bus confirm grants of %s\n", package ? package : "" );
     fflush( stdout );
-    answer = WinMessageBox( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)"Warpine: a package's permissions", 0,
-                            MB_YESNO | MB_WARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_MOVEABLE );
-    confirming = FALSE;
-    printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == MBID_YES ? "yes" : answer == MBID_NO ? "no" : "not answered" );
+    answer = ask_about_package( text, "Warpine: a package's permissions", buttons, 2 );
+    printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == GRANTS_ID + 1 ? "yes" : "no" );
     fflush( stdout );
-    return( answer == MBID_YES );
+    return( answer == GRANTS_ID + 1 );
 }
 
 /* The answers of ConfirmSigner, the box's buttons' ids after SIGNER_ID. */
@@ -1235,47 +1267,31 @@ SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Envi
 #define SIGNER_NOT      0
 #define SIGNER_ONCE     1
 #define SIGNER_TRUST    2
-#define SIGNER_BUTTONS  3
 
 /* The signer's question (ADR-0226 item 5). What the package and the key
- * claim is cut to less than a line each and shown as a claim. */
+ * claim, Warpine's caller has cut to less than a line each; each has a line
+ * of its own, so it cannot pass for a part of the question. */
 SOM_Scope unsigned long SOMLINK wrpshl_ConfirmSigner( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
                                                       string key, string signer, string warnings )
 {
-    static const struct { const char *text; ULONG answer; LONG style; } buttons[SIGNER_BUTTONS] = {
-        { "~Trust",      SIGNER_TRUST, BS_PUSHBUTTON },
-        { "~Run once",   SIGNER_ONCE,  BS_PUSHBUTTON },
-        { "~Do not run", SIGNER_NOT,   BS_PUSHBUTTON | BS_DEFAULT }
+    static const ASKBUTTON buttons[] = {
+        { "Trust", SIGNER_ID + SIGNER_TRUST }, { "Run once", SIGNER_ID + SIGNER_ONCE }, { "~Do not run", SIGNER_ID + SIGNER_NOT }
     };
-    static char text[1400];
-    static union { MB2INFO info; char room[sizeof( MB2INFO ) + ( SIGNER_BUTTONS - 1 ) * sizeof( MB2D )]; } box;
-    ULONG       answer, i;
+    static char text[2048];
+    ULONG       answer;
     (void)somSelf;
     if( caller_package() ) { deny( ev, "a package does not ask about signers" ); return( SIGNER_NOT ); }
     if( confirming ) { deny( ev, "a question about a package is open already" ); return( SIGNER_NOT ); }
     snprintf( text, sizeof( text ),
-              "The package \"%.80s\" (%.80s) is signed by a key you have not trusted for it.\n\n"
-              "Key: %.100s\nIt claims the name: %.60s\n%.400s%s\n"
+              "This package is signed by a key you have not trusted for it.\n\n"
+              "Package: %.80s\nIt calls itself: %.240s\nKey: %.100s\nThe key claims the name: %.240s\n%.400s%s\n"
               "Compare the key with the one its publisher shows elsewhere: anybody can claim a name. "
               "Trust it for this package, run it this time only, or do not run it?",
-              name ? name : "", package ? package : "", key ? key : "", signer && *signer ? signer : "(none)",
+              package ? package : "", name ? name : "", key ? key : "", signer && *signer ? signer : "(none)",
               warnings ? warnings : "", warnings && *warnings ? "\n" : "" );
-    memset( &box, 0, sizeof( box ) );
-    box.info.cb = sizeof( box );
-    box.info.cButtons = SIGNER_BUTTONS;
-    box.info.flStyle = MB_WARNING | MB_SYSTEMMODAL | MB_MOVEABLE;
-    for( i = 0; i < SIGNER_BUTTONS; i++ ) {
-        strcpy( (char *)box.info.mb2d[i].achText, buttons[i].text );
-        box.info.mb2d[i].idButton = SIGNER_ID + buttons[i].answer;
-        box.info.mb2d[i].flStyle = buttons[i].style;
-    }
-    confirming = TRUE;
     printf( "wpshell: bus confirm signer of %s\n", package ? package : "" );
     fflush( stdout );
-    answer = WinMessageBox2( HWND_DESKTOP, HWND_DESKTOP, (PCSZ)text, (PCSZ)"Warpine: a package's signer", 0, &box.info );
-    confirming = FALSE;
-    /* Closed, or no box: it does not run. */
-    answer = answer == SIGNER_ID + SIGNER_TRUST ? SIGNER_TRUST : answer == SIGNER_ID + SIGNER_ONCE ? SIGNER_ONCE : SIGNER_NOT;
+    answer = ask_about_package( text, "Warpine: a package's signer", buttons, 3 ) - SIGNER_ID;
     printf( "wpshell: bus confirm signer of %s -> %s\n", package ? package : "",
             answer == SIGNER_TRUST ? "trust" : answer == SIGNER_ONCE ? "once" : "no" );
     fflush( stdout );

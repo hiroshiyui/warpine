@@ -225,21 +225,29 @@ pub enum ShellAnswer {
 /// `name`), signed by a key not trusted yet, runs (ADR-0226 item 5); on a
 /// bus link as [`confirm_grants_through_shell`]'s.
 pub fn ask_shell_about_signer(services: &std::path::Path, id: &str, name: &str, key: &str, signer: &str, warnings: &str) -> ShellAnswer {
-    use crate::bus::client::{never, BusLink, Outcome, Target};
-    use crate::bus::proto::Kind;
-    let Ok(link) = BusLink::open(services, None) else { return ShellAnswer::NoShell };
+    use crate::bus::client::{never, BusLink, Target};
+    let Ok(link) = BusLink::open(services, None) else { return ShellAnswer::Unanswered };
     let strings = [("package", id), ("name", name), ("key", key), ("signer", signer), ("warnings", warnings)].map(|(n, v)| (n, v.as_bytes()));
     let args = shell_args("ConfirmSigner", &strings, None, UTF_8);
     let answer = link.call(&Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, "ConfirmSigner"), args, CONFIRM_GRANTS_TIMEOUT, &never);
     link.close();
+    let said = signer_answer(&answer);
+    if !matches!(said, ShellAnswer::Said(_)) { log::info!("[wps] the Workplace Shell's ConfirmSigner: {said:?} ({answer:?})"); }
+    said
+}
+
+/// What the bus's `answer` to `ConfirmSigner` means. Only a bus that knows
+/// of no Shell means nobody can be asked, and the package runs; whatever
+/// else went wrong (the bus full or gone, the Shell ended with its box
+/// open) is no answer, so that nobody gains by making it go wrong.
+fn signer_answer(answer: &crate::bus::client::Outcome) -> ShellAnswer {
+    use crate::bus::client::Outcome;
+    use crate::bus::proto::{Kind, DONE_NO_LAUNCHER, DONE_NO_SUCH_NAME};
     match answer {
         Outcome::Answer(d) if d.kind == Kind::Reply => shell_ulong(&d.args).map_or(ShellAnswer::Unanswered, ShellAnswer::Said),
         Outcome::Answer(d) if d.error == SHELL_DENIED => ShellAnswer::Refused,
-        Outcome::TimedOut => ShellAnswer::Unanswered,
-        other => {
-            log::info!("[wps] the Workplace Shell's ConfirmSigner not reached ({other:?})");
-            ShellAnswer::NoShell
-        }
+        Outcome::Done(DONE_NO_SUCH_NAME | DONE_NO_LAUNCHER) => ShellAnswer::NoShell,
+        _ => ShellAnswer::Unanswered,
     }
 }
 
@@ -1386,6 +1394,26 @@ fn is_fully_qualified(name: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Code review of round 64: only where there is no Shell does a package
+    /// run without the question's answer.
+    #[test]
+    fn a_question_that_went_wrong_is_no_leave_to_run() {
+        use super::{signer_answer, ShellAnswer, SHELL_DENIED};
+        use crate::bus::client::Outcome;
+        use crate::bus::proto::{Kind, *};
+        let says = |kind, error: &str| {
+            let none = String::new;
+            signer_answer(&Outcome::Answer(Delivery { kind, serial: 1, sender: none(), path: none(), interface: none(), member: none(),
+                                                      error: error.to_string(), package: none(), args: Args::default() }))
+        };
+        assert_eq!(says(Kind::Error, SHELL_DENIED), ShellAnswer::Refused);
+        assert_eq!(says(Kind::Error, "org.warpine.Error.NoReply"), ShellAnswer::Unanswered, "the Shell ended with its box open");
+        assert_eq!(says(Kind::Reply, ""), ShellAnswer::Unanswered, "a reply that is no answer");
+        for code in [DONE_NO_SUCH_NAME, DONE_NO_LAUNCHER] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::NoShell); }
+        for code in [DONE_DENIED, DONE_FULL, DONE_INVALID, DONE_STARTING] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
+        for o in [Outcome::TimedOut, Outcome::Lost, Outcome::Stopped] { assert_eq!(signer_answer(&o), ShellAnswer::Unanswered); }
+    }
+
     use super::*;
     use crate::loader::vfs::DriveConfig;
     use crate::loader::vfs_hostdir::HostDirBackend;

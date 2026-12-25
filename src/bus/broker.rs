@@ -168,6 +168,9 @@ fn under(id: &str, name: &str) -> bool {
     name == id || matches(&format!("{id}.*"), name)
 }
 
+/// The most clients one package's processes are at once.
+const MAX_PACKAGE_CLIENTS: usize = 256;
+
 impl Broker {
     pub fn new() -> Broker { Broker::default() }
 
@@ -298,9 +301,11 @@ impl Broker {
     /// Client `id` is a link the server made for a process client `from`
     /// starts (`NewLink`, ADR-0167 amendment): it has `from`'s policy, fixed
     /// now, whatever its own `Hello` will say. False when `from` has said
-    /// no `Hello` yet.
+    /// no `Hello` yet, or its package has [`MAX_PACKAGE_CLIENTS`].
     pub fn adopt(&mut self, id: ClientId, from: ClientId) -> bool {
         let Some(policy) = self.clients.get(&from).and_then(|c| c.hello.clone()) else { return false };
+        // One package never takes all of the session's.
+        if let Some(p) = &policy && self.clients.keys().filter(|c| self.package_of(**c) == p.package).count() >= MAX_PACKAGE_CLIENTS { return false; }
         self.connect(id);
         let c = self.clients.get_mut(&id).expect("just connected");
         c.hello = Some(policy);
@@ -921,6 +926,20 @@ mod tests {
         assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_LAUNCHER);
         assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_NO_LAUNCHER);
         assert_eq!(code(&b.handle(3, call("org.example.other"))), proto::DONE_NO_SUCH_NAME, "not said of what it may not ask for");
+    }
+
+    /// Code review of round 64: a package's processes take a part of the
+    /// bus's clients, never all.
+    #[test]
+    fn a_package_has_only_so_many_clients() {
+        let mut b = Broker::new();
+        hello(&mut b, 1, package("org.example.pkg", &[], &[]));
+        hello(&mut b, 2, None);
+        let taken = (10..).take_while(|&id| b.adopt(id, 1)).count();
+        assert_eq!(taken + 1, MAX_PACKAGE_CLIENTS);
+        assert!((5000..).take(2 * MAX_PACKAGE_CLIENTS).all(|id| b.adopt(id, 2)), "programs outside packages");
+        b.gone(10);
+        assert!(b.adopt(4000, 1), "one ended");
     }
 
     /// A broker's calls and clients are numbered from its seed (ADR-0223):

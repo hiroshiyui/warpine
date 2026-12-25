@@ -320,6 +320,15 @@ impl SessionDir {
 /// login's) or `warpine-threads-<uid>-<pid>` (a private session's).
 pub const SESSION_PREFIX: &str = "warpine-threads-";
 
+/// This user's sessions' directories in `base`: the login's, there or not,
+/// and those of private sessions.
+pub fn own_sessions(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let login = format!("{SESSION_PREFIX}{}", euid());
+    let private = |n: &str| n.strip_prefix(&login).and_then(|r| r.strip_prefix('-')).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+    let found = std::fs::read_dir(base).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(private)).map(|e| e.path());
+    std::iter::once(base.join(&login)).chain(found).collect()
+}
+
 /// The session directory under `base`: the login's, or process `pid`'s own.
 fn session_dir_in(base: &std::path::Path, private: bool, pid: u32) -> PathBuf {
     let uid = euid();

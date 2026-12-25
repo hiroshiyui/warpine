@@ -406,6 +406,9 @@ impl Overlays {
         [self.list.take().map(|s| s.1), self.bar.take().map(|s| s.1)].into_iter().flatten().flat_map(|p| item_damage(&p.item)).collect()
     }
 
+    /// Whether the list shows what is typed into program `slot`.
+    pub fn list_of(&self, slot: u32) -> bool { self.list.as_ref().is_some_and(|((of, ..), _)| *of == slot) }
+
     /// They lie over everything else, the list on top.
     pub fn placed(&self) -> impl Iterator<Item = Placed<'_>> {
         self.bar.iter().map(|s| s.1.placed()).chain(self.list.iter().map(|s| s.1.placed()))

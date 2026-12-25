@@ -236,6 +236,20 @@ static int run_package(const char *wap)
     return 0;
 }
 
+/* "leavewap PATH": start the package PATH ("child nap 4000 0") and end at
+ * once, leaving it to run. */
+static int leave_package(const char *wap)
+{
+    RESULTCODES res;
+    char args[CCHMAXPATH + 32];
+    memset(args, 0, sizeof(args));
+    memset(&res, 0, sizeof(res));
+    strcpy(args, wap);
+    strcpy(args + strlen(wap) + 1, "child nap 4000 0");
+    printf("proc_test: leavewap rc=%lu\n", DosExecPgm(NULL, 0, EXEC_ASYNC, (PSZ)args, NULL, &res, (PSZ)wap));
+    return 0;
+}
+
 static int child_main(const char *mode, PPIB ppib)
 {
     EXCEPTIONREGISTRATIONRECORD rec;
@@ -286,6 +300,7 @@ static int child_main(const char *mode, PPIB ppib)
     }
     if (strncmp(mode, "pkgparent ", 10) == 0) return package_parent(mode + 10);
     if (strncmp(mode, "runwap ", 7) == 0) return run_package(mode + 7);
+    if (strncmp(mode, "leavewap ", 9) == 0) return leave_package(mode + 9);
     return 99;
 }
 

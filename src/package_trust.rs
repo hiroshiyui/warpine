@@ -37,6 +37,8 @@ pub enum Answer {
     DoNotRun,
     /// Another package's question is on the screen.
     Busy,
+    /// It was asked, or could not be, and nothing was answered.
+    None,
 }
 
 /// Where the user can be asked about a package, and told of its key.
@@ -78,11 +80,12 @@ pub fn asks(signed: &Checked, standing: Standing) -> bool {
 pub fn ask_on_desktop(services: &std::path::Path, id: &str, name: &str, signer: &Signer) -> Option<Answer> {
     use crate::loader::pmwp_objects::{ask_shell_about_signer, ShellAnswer};
     let warnings = signer.warnings.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
-    match ask_shell_about_signer(services, id, name, &pgp::grouped(&signer.fingerprint), signer.name.as_deref().unwrap_or(""), &warnings) {
+    let (name, claimed) = (as_shown(name, MAX_NAME_ASKED), signer.name.as_deref().map_or(String::new(), |n| as_shown(n, MAX_NAME_ASKED)));
+    match ask_shell_about_signer(services, id, &name, &pgp::grouped(&signer.fingerprint), &claimed, &warnings) {
         ShellAnswer::Said(SHELL_TRUST) => Some(Answer::Trust),
         ShellAnswer::Said(SHELL_RUN_ONCE) => Some(Answer::RunOnce),
-        // An answer that is none, or none in time, does not run it.
-        ShellAnswer::Said(_) | ShellAnswer::Unanswered => Some(Answer::DoNotRun),
+        ShellAnswer::Said(_) => Some(Answer::DoNotRun),
+        ShellAnswer::Unanswered => Some(Answer::None),
         ShellAnswer::Refused => Some(Answer::Busy),
         ShellAnswer::NoShell => None,
     }
@@ -92,12 +95,28 @@ pub fn ask_on_desktop(services: &std::path::Path, id: &str, name: &str, signer: 
 const SHELL_RUN_ONCE: u32 = 1;
 const SHELL_TRUST: u32 = 2;
 
+/// `name`, which a package or a key claims, as a question shows it: nothing
+/// in it hides or turns round what stands beside it, and what is cut off is
+/// marked.
+fn as_shown(name: &str, most: usize) -> String {
+    let name = pgp::printable(name.as_bytes());
+    let mut shown: String = name.chars().take(most).collect();
+    if shown.len() < name.len() { shown.push('…'); }
+    shown
+}
+
+/// Tell the user on the desktop that the package named `name` was not
+/// started, and why: nobody reads the terminal's line there.
+pub fn refused_on_desktop(services: &std::path::Path, name: &str, why: &str) {
+    crate::loader::pmwp_objects::notify_through_shell(services, &format!("Package {}", as_shown(name, MAX_NAME_ASKED)), &format!("Not started: {why}."));
+}
+
 /// Tell the user, by the Shell's notification, what is wrong with the key
 /// of the package named `name`. It asks nothing, and nothing waits for it.
 pub fn warn_on_desktop(services: &std::path::Path, name: &str, warnings: &[pgp::Warning]) {
     if warnings.is_empty() { return; }
     let text = warnings.iter().map(|w| format!("Its signature is {w}.")).collect::<Vec<_>>().join(" ");
-    crate::loader::pmwp_objects::notify_through_shell(services, &format!("Package {name}"), &text);
+    crate::loader::pmwp_objects::notify_through_shell(services, &format!("Package {}", as_shown(name, MAX_NAME_ASKED)), &text);
 }
 
 /// Whether a question on the terminal may find somebody.
@@ -131,8 +150,7 @@ pub fn ask_on_terminal(id: &str, signer: &Signer) -> Answer {
 fn ask(id: &str, signer: &Signer, input: &mut impl Read, out: &mut impl Write, forget: impl FnOnce()) -> Answer {
     let mut text = format!("\nPackage {id} is signed by a key you have not trusted for it.\n  key:     {}\n", pgp::grouped(&signer.fingerprint));
     if let Some(name) = &signer.name {
-        let mut shown: String = name.chars().take(MAX_NAME_ASKED).collect();
-        if shown.len() < name.len() { shown.push('…'); }
+        let shown = as_shown(name, MAX_NAME_ASKED);
         text += &format!("  name:    \"{shown}\"\n           (the signer's own claim: Warpine cannot check it)\n");
     }
     for w in &signer.warnings { text += &format!("  warning: {w}\n"); }

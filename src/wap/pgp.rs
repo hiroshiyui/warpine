@@ -765,7 +765,7 @@ pub fn grouped(fingerprint: &str) -> String {
 /// A name from a certificate as it may be printed: no control characters,
 /// none that hide or turn round what stands beside them or show as blank,
 /// and no run of spaces, which could move a part of it to a line of its own.
-fn printable(name: &[u8]) -> String {
+pub fn printable(name: &[u8]) -> String {
     let hides = |c: char| matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
         | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}'
         | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}');
