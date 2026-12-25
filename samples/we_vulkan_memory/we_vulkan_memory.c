@@ -312,6 +312,38 @@ static void check_other_images(void)
     end_buffer(&b);
 }
 
+/* An image the program fills before the device has seen it. */
+static void check_filled_image(void)
+{
+    VkImageCreateInfo info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, { 16, 16, 1 }, 1, 1,
+        VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_PREINITIALIZED };
+    VkImageSubresource first = { COLOR, 0, 0 };
+    VkBufferImageCopy out = { 0, 0, 0, { COLOR, 0, 0, 1 }, { 0, 0, 0 }, { 16, 16, 1 } };
+    VkSubresourceLayout layout = { 0 };
+    struct image filled;
+    struct buffer b;
+    uint32_t *to;
+    void *at = NULL;
+    int x, y, wrong = 0;
+
+    check("an image to be filled", make_image(&filled, &info, SEEN) && make_buffer(&b, 1024, TO, SEEN));
+    to = (uint32_t *)map(&b);
+    if (vkMapMemory(device, filled.memory, 0, VK_WHOLE_SIZE, 0, &at) != VK_SUCCESS || !to) { check("mapped", 0); return; }
+    vkGetImageSubresourceLayout(device, filled.image, &first, &layout);
+    for (y = 0; y < 16; y++)
+        for (x = 0; x < 16; x++) *(uint32_t *)((uint8_t *)at + layout.offset + y * layout.rowPitch + x * 4) = 0xFF000000u + y * 256 + x;
+    begin();
+    turn(filled.image, COLOR, VK_IMAGE_LAYOUT_PREINITIALIZED, LAYOUT_SRC);
+    vkCmdCopyImageToBuffer(commands, filled.image, LAYOUT_SRC, b.buffer, 1, &out);
+    for_the_host();
+    check("it is copied", submit() && finish());
+    for (y = 0; y < 16; y++)
+        for (x = 0; x < 16; x++) wrong += to[y * 16 + x] != 0xFF000000u + y * 256 + x;
+    check("the device has what the program filled it with", wrong == 0);
+    end_image(&filled);
+    end_buffer(&b);
+}
+
 /* What memory something needs, before it is made and after, and binding by
  * Vulkan 1.1's call. */
 static void check_requirements(void)
@@ -400,6 +432,7 @@ int main(void)
         check_large();
         check_images();
         check_other_images();
+        check_filled_image();
         check_requirements();
         check_too_much();
         end_device();
