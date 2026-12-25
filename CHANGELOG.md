@@ -13,6 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `warpine --gpu-check` lists the devices programs would find.
 - **Vulkan's memory, buffers, images and synchronisation for WE programs** (round sixty-six, first half, ADR-0217 stage 2): a program allocates and maps the device's memory, moves pictures between buffers and images, and uses events, queries, timeline semaphores and Vulkan 1.3's barriers, copies and submission. Mapped memory is a copy that Warpine keeps alike with the device's wherever Vulkan has the two meet. Only what changed is sent.
 - **Drawing and computing with Vulkan** (round sixty-six, second half, ADR-0217 stage 2): shaders, descriptors, compute and graphics pipelines, render passes of Vulkan 1.0 and 1.2, Vulkan 1.3's rendering without them, dynamic state, and direct, indirect and counted draws. `samples/we_vulkan_triangle` turns a triangle in a PM window. 54 chosen cases of Khronos' conformance tests pass (`samples/we_vulkan_cts`), which is not a claim of conformance.
+- **OpenGL 1.1 for 32-bit and WE programs** (round sixty-seven, ADR-0217 stage 3): `OPENGL.DLL` with all its `gl` calls, drawn by the host's graphics card, or by Mesa's software where there is none.
+  - PGL ties it to PM windows: configurations, contexts that share lists and textures, one or two buffers, and swaps in the display's rhythm.
+  - GLU has its matrices, projections, scaled pictures, mipmaps and quadrics. Its tessellators and NURBS, and what lets GPI and OpenGL draw in one window, are still to come.
+  - The SDK has `<GL/gl.h>`, `<GL/glu.h>` and `<GL/pgl.h>`. `samples/gl_test` checks what is drawn pel by pel, at both widths.
+  - The setting and the packages' `gpu` grant are Vulkan's, and so is the process of its own that the driver runs in.
 
 ### Fixed
 - A WE program's blocking call (`DosRead` from a pipe, `WinGetMsg` and others) that a signal interrupted ended early with a result of no meaning when the handler continued. It is made again, as a 32-bit program's is.

@@ -204,3 +204,43 @@ The [twelve-factor](https://12factor.net/) principles behind it are stage 1's: a
 - Asking for an error (`glGetError`) or a value waits for the other process, so a program that does it after each call is slow. State the program's side can know may be kept there.
 - CI needs Mesa's EGL and OpenGL ES (llvmpipe) in its image; the message decoder's fuzz target covers the new tables.
 - **Warpine's own (unverified):** the modules' names and ordinals, an `HWND` as the native window, the version cap, the list of extensions, and presentation by copies.
+
+## Addendum 2026-12-25: stage 3, OpenGL 1.1 with PGL and GLU (round sixty-seven)
+
+- **Status:** Accepted (2026-12-25); built
+- **Sources:**
+  - the [OpenGL 1.1](https://registry.khronos.org/OpenGL/specs/gl/glspec11.pdf) and [GLU 1.3](https://registry.khronos.org/OpenGL/specs/gl/glu1.3.pdf) specifications, and Khronos' registry [`gl.xml`](https://github.com/KhronosGroup/OpenGL-Registry) (Apache-2.0, pinned by `vendor/setup_opengl_registry.sh`);
+  - IBM's *OpenGL on OS/2 Warp* of the Toolkit 4.5, [mirrored in HTML](https://komh.github.io/os2books/os2tk45/oglbase/), for PGL;
+  - Open Watcom's `GL/pgl.h`, `GL/glu.h` and its import library for the ordinals of `OPENGL.DLL`;
+  - [EGL 1.5](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf) with `EGL_MESA_platform_surfaceless`, `EGL_EXT_platform_device` and `EGL_KHR_surfaceless_context`, for the host's side.
+
+**What changed since decision 5:** PGL is documented after all. The book and the ordinals above are public, so stage 4 no longer waits. OpenGL can be neither used nor tested without a context in a window, so PGL's part about those is in this stage. Stage 4 keeps the rest.
+
+**Decision:**
+
+1. **`OPENGL` is one module for both widths**, with IBM's public ordinals 1 to 410: 336 `gl` calls, exactly OpenGL 1.1's, GLU and PGL. A 32-bit program passes its arguments on the stack, a WE program by the System V ABI; one table says which are integers, floats, doubles and pointers.
+
+2. **The program's side keeps OpenGL's client state** (`loader/opengl.rs`): vertex arrays, `glPixelStore`, the client attribute stack, the feedback and selection buffers' places. What a call reads from memory goes with it, tightly packed. A draw sends only the vertices it reaches, its indices told from the first of them. Calls without an answer wait for the next that has one, so a program that asks `glGetError` after every call is slow.
+
+3. **The graphics process** (`gpu/gl/`) runs the calls on the host's compatibility profile, in EGL contexts without a surface. It takes a GPU's OpenGL before a software one, and a context with robust access where there is one.
+   - A window's buffers are renderbuffers in a framebuffer object. The names a program knows (`GL_BACK`, `GL_FRONT` …) are translated both ways.
+   - A context of Warpine's own in each family of sharing contexts makes the buffers, reads the pictures and copies the back buffer to the front one, so none of that touches the program's state.
+   - Every length is reckoned again there, by the same rules. A message that says another ends the link. So does a vertex array switched on by `glEnable`, which some drivers take: only a draw's own arrays are ever set.
+
+4. **PGL** (`loader/opengl_pgl.rs`): a process has one current context, on one window, for all its threads. Two configurations are offered, with one buffer and with two, 8 bits a colour, 24 of depth and 8 of stencil. `pglSwapBuffers` keeps the display's pace, as FIFO does. A window's buffers follow its size at the next `pglMakeCurrent`, swap, `glViewport`, `glFlush` or `glFinish`.
+
+5. **GLU is Warpine's own code**, after the specification: matrices, projections, scaled pictures and mipmaps, quadrics. Its polygon tessellators and NURBS wait for stage 4, with the callbacks they need. Until then they answer 0 or nothing.
+
+6. **What a host driver has beyond OpenGL 1.1 is not offered.** `glGetString` says 1.1, with an allow-list of extensions that add no call.
+
+Rejected:
+- **Mesa's software renderer inside Warpine:** a large dependency, and slow. The host's driver is an attached resource already ([twelve-factor](https://12factor.net/) IV), Mesa's own software one among them.
+- **Pbuffers for windows:** NVIDIA's have no front buffer, and they cannot change their size.
+- **Loading the driver into the program's process:** decision 1 of this record stands. The process that has it keeps nothing and may end at any time (VI, IX).
+
+**Consequences:**
+- Programs of OS/2's own time that draw with OpenGL can run, and WE programs have the same API.
+- When the graphics process ends, OpenGL calls do nothing, `glGetError` says `GL_NO_ERROR` (a program that reads errors to the end would not come to one otherwise), and `glGetString` gives NULL. A new context starts a new process.
+- Colour-index configurations, accumulation buffers, overlays and stereo are not there; `pglChooseConfig` answers NULL for them.
+- A window that changes its size loses what was drawn, until the program draws again.
+- **Warpine's own (unverified):** `pglChooseConfig` gives the structure and not a list, where the book says one and the header the other; `pglQueryCapability` answers 1; PGL's version 1.0; `pglIsIndirect` tells what the program asked for, though both kinds draw alike; two contexts on one window have buffers of their own; the header before a configuration that makes `free()` harmless; the limits (256 contexts, 2^28 pels of buffers, 256 MB of data a call, 2^22 vertices a quadric).

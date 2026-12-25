@@ -124,7 +124,7 @@ directories = ["/home/me/fonts"]
 | The host's fonts are offered to PM programs | `fonts.host` | `--host-fonts` | `WARPINE_HOST_FONTS`: `on`, `off` | on or off | on |
 | The directories the host's fonts come from | `fonts.directories` | `--font-directories` | `WARPINE_HOST_FONT_DIRS` | absolute directories | fontconfig's |
 | The package of the input method engine that is asked about typed text (session) | `input.engine` | `--input-engine` | `WARPINE_INPUT_ENGINE` | a package's ID | System Setup's, else the host's input method |
-| Programs may use the graphics card, through Vulkan | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
+| Programs may use the graphics card, through Vulkan or OpenGL | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
 | Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
 | The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
 | The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |
@@ -606,7 +606,7 @@ A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
 | `files` | A list of places, each with an optional access suffix. A place is a named folder (`desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`: `C:\Desktop`, `C:\Documents` …), optionally with a sub-path written with `/` (`documents/Notes`); an OS/2 folder (`D:\DATA`); or a whole drive (`D:`). The suffix is `:ro` (read-only, also when there is none), `:rw` (read-write) or `:create` (read-write, the folder made when missing; not for a whole drive). |
 | `read`, `write` | Lists of OS/2 folders and drives, as in formats 1 to 3: `path:ro` and `path:rw`. |
 | `network` | `"none"` (the default), `"loopback"` (127.0.0.1 and `::1` only), `"client"` (connections out, no listener, no chosen port) or `"server"`. |
-| `devices` | `"sound"`; from format `"6"` `"gpu"`, the graphics card through Vulkan (ADR-0217); `"serial"` and `"printer"` are reserved. |
+| `devices` | `"sound"`; from format `"6"` `"gpu"`, the graphics card through Vulkan and OpenGL (ADR-0217); `"serial"` and `"printer"` are reserved. |
 
 Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant), and `C:\CONFIG.SYS`, which a package reads and never changes, even with drive C granted whole. A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
 
@@ -726,7 +726,7 @@ devices = ["sound"]
 execute-protection = false
 ```
 
-- **The keys** are a manifest's `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`, with `"gpu"`), with the same places never granted. A write grant may not reach the program's own folder, where the file lies. A key left out grants nothing: no files, no network, no sound, no Vulkan.
+- **The keys** are a manifest's `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`, with `"gpu"`), with the same places never granted. A write grant may not reach the program's own folder, where the file lies. A key left out grants nothing: no files, no network, no sound, no Vulkan or OpenGL.
 - **`execute-protection = false`** runs a 32-bit program without no-execute memory, as `WARPINE_NX=off` does for every program (for one that runs code from its data). A WE program always has it.
 - **The program is confined as a package is:** its grants in place of the drives, `C:\OS2` and `C:\WARPINE` kept from it, no bus (`WrpBusOpen` gives `ERROR_ACCESS_DENIED`), no calls to the Workplace Shell's pipe, other programs' windows out of reach. It keeps the user's profile and its current directory. What it starts is confined alike, and it starts no package.
 - **`network = "loopback"`** gives no network here: a plain program runs in no namespaces.
@@ -1276,6 +1276,21 @@ What the DBCS editions of OS/2 give a program that takes part in how text is com
 - `ImQueryDefaultIMWindow` gives a window that takes `WM_IMECONTROL` for the window with the focus; `ImIsIMEMessage` has a message of the two kinds done by default processing.
 
 What only says what a window takes needs none of this: `WrpSetWindowInputType` (WARPINE.53). Sample: `im_test`.
+
+### OPENGL — OpenGL 1.1, GLU and PGL (410 APIs: 368 implemented, 42 stub; ADR-0217)
+
+The module of IBM's OpenGL for OS/2, under its public ordinals, for 32-bit and WE programs alike. The headers are `<GL/gl.h>`, `<GL/glu.h>` and `<GL/pgl.h>`. The host's driver draws, in a process of the program's own.
+
+- **`gl` calls:** all 336 of OpenGL 1.1. `glGetString(GL_VERSION)` says 1.1 whatever the host has, and names an extension only when it adds no call.
+- **Configurations:** RGBA with 8 bits a colour, 24 of depth and 8 of stencil, with one buffer or, for `PGL_DOUBLEBUFFER`, two. `pglChooseConfig` answers NULL for colour indices, accumulation buffers, overlays and stereo. The structure it gives may be released with `free()`.
+- **Contexts:** a process has one current context, on one window, for all its threads. Two contexts on one window have buffers of their own.
+- **Showing the picture:** `pglSwapBuffers`, at the display's pace, or `glFlush` / `glFinish` when the program draws into the front buffer.
+- **A window that changes its size** gets new, empty buffers at the next `pglMakeCurrent`, swap, `glViewport`, `glFlush` or `glFinish`: draw again on `WM_SIZE` or `WM_PAINT`.
+- **GLU:** matrices, projections, `gluScaleImage`, mipmaps and quadrics.
+- **Not there yet:** GLU's tessellators, NURBS and `gluQuadricCallback`; `pglUseFont`, `pglUsePMBitmapFont`, `pglCopyContext`, `pglWaitGL`, `pglWaitPM`, the front bitmap and colour palettes. They do nothing and answer 0.
+- **Cost:** a call that answers something, `glGetError` too, waits for the other process. Those without an answer go in batches.
+- **When the driver's process ends**, calls do nothing, `glGetError` comes to `GL_NO_ERROR` and `glGetString` gives NULL. Make a new context, which starts it again.
+- **Without OpenGL** (no driver, `WARPINE_GPU=off`, or a package without the `gpu` grant), `pglQueryCapability` answers 0.
 
 ### WE programs' calls (ADR-0180)
 
@@ -1862,7 +1877,8 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
 | VULKAN (WE programs' Vulkan) | registry | 217 | 0 | 217 |
-| **Total** | | **1467** | **29** | **1496** |
+| OPENGL (OpenGL 1.1, GLU, PGL) | registry | 368 | 42 | 410 |
+| **Total** | | **1835** | **71** | **1906** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -1912,7 +1928,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's and Vulkan's (*Vulkan*, below). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below) and OpenGL's (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 

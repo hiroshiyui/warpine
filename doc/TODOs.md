@@ -162,14 +162,17 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
-- [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, and stage 2, the rest of Vulkan 1.3, addenda 2026-12-25):
+- [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, stage 2, the rest of Vulkan 1.3, and stage 3, OpenGL 1.1, addenda 2026-12-25):
   - [ ] A pipeline that takes the driver long to make holds up the program's other threads, and one over 60 s counts as a hung driver: a second link, or a longer limit for these calls. A shader of more than about 1 MB in one call is refused, and of a larger cache's data only the first part comes back.
   - [ ] More of Khronos' conformance tests: the whole suite needs its framework (C++, `dlopen`, a `vk_platform` for Warpine) as a WE program.
   - [ ] `vkAcquireNextImageKHR` signals through the device's first queue, which work that waits for the program can hold up: a queue of Warpine's own, where the family has one more.
   - [ ] Device groups (`vkEnumeratePhysicalDeviceGroups` gives an array of handles) and sparse binding (`vkQueueBindSparse`).
   - [ ] **A program that a package or a confined program starts** gets no link to the graphics process, though the grant is its starter's; and without namespaces a link lost is not replaced.
   - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
-  - [ ] **OpenGL 1.x** for both widths (stage 3): forwarded to the host's compatibility profile, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture. 🚧 PGL alone (stage 4) waits for public documentation.
+  - [ ] **The rest of PGL** (stage 4; documented in *OpenGL on OS/2 Warp*, `doc/sources.md`): `pglWaitGL` / `pglWaitPM` and the front bitmap, for GPI and OpenGL in one window; `pglUseFont` and `pglUsePMBitmapFont`; `pglCopyContext`; `pglSelectColorIndexPalette`, with colour-index configurations; accumulation buffers.
+  - [ ] **The rest of GLU** (stage 4): polygon tessellators, NURBS and `gluQuadricCallback`, which call into the program.
+  - [ ] **GLUT, `aux` and `tk`**: Open Watcom has headers and import libraries for these DLLs of IBM's, which are not free. A free `GLUT.DLL` of our own, from freeglut or the specification, would let such programs run.
+  - [ ] A WE program built in Rust has no OpenGL bindings (`warpine-os2-sys` leaves `GL/` out).
   - [ ] **OpenGL ES 2.0 and 3.x with EGL** for WE programs, after OpenGL 1.x (ADR-0217, addendum 2026-12-25).
   - [ ] **The Utah teapot**, a 3D demo application that draws one scene with OpenGL, OpenGL ES and Vulkan, to compare them.
   - [ ] Presentation without copies, and memory mapped into the guest rather than copied (stage 5): a program that waits for the device by reading mapped memory needs the latter.
@@ -329,7 +332,7 @@ Kept in their languages:
 
 Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-22) sorted them: what is given up left this list, with the compatibility lost named in the record, and what Warpine designs itself is an ordinary item above. Any of them reopens, as an addendum there, if a suitable source appears. Still waiting:
 
-- **Graphics:** DIVE's and PGL's export lists and documentation (lower priority since ADR-0217); 16-bit and Huffman-compressed bitmaps; IBM's `.MET` metafiles (Warpine reads its own).
+- **Graphics:** DIVE's export list and documentation (lower priority since ADR-0217); 16-bit and Huffman-compressed bitmaps; IBM's `.MET` metafiles (Warpine reads its own).
 - **SOM:** IBM's `.ir` files (Warpine reads its own); what `somBuildClass` leaves unused.
 - **TCP/IP:** `SIOSTATSO`, `SF_REUSE` and the undescribed exports of TCP/IP 4.0's lists.
 - **Exports:** Open32's (PMWINX) list, and the dates of the `unknown` ones.

@@ -1006,6 +1006,18 @@ No process that runs a guest loads a graphics driver. `src/gpu/` is a program's 
 - **Packages:** the anchor holds one end of a socket pair (`client::serve_links`) and answers each packet with the link to a new graphics process; the package's process has the other (`WARPINE_GPU_FD`, one of `namespace::Links`).
 - **Tests:** the Vulkan samples in `own_builds.rs`, with `we_vulkan_cts`, chosen cases of Khronos' conformance tests, on Mesa's lavapipe (`VK_DRIVER_FILES`), which CI requires (`WARPINE_REQUIRE_VULKAN`); the fuzz target `gpu_proto` for the message decoder; `ci/check_desktop.sh vulkan pkg-vulkan` for the host's own driver. After a change to `swapchain.rs`, look with Khronos' validation layer too: `WARPINE_SANDBOX=off VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LOADER_LAYERS_ALLOW=VK_LAYER_KHRONOS_validation`, with a runtime directory of its own, so that the graphics process starts with them.
 
+### OpenGL: the same process (ADR-0217, stage 3)
+
+`src/loader/opengl.rs` is the program's side of the `gl` calls, `opengl_pgl.rs` PGL and the windows, `opengl_glu.rs` GLU. `src/gpu/gl/` has what both sides share (`calls.rs`, `sizes.rs`, `pixels.rs`, `wire.rs`, `tables.rs`) and the graphics process's part (`server.rs`, `egl.rs`, `dispatch.rs`).
+
+- **The way in** is not the registry's handlers, since many calls take floats and doubles: `api_dispatch.rs` gives a 32-bit program's call to `opengl_narrow`, `we_exec.rs` (`Route::OpenGl`) a WE program's to `opengl_wide`. Each `gl` argument's kind follows from the tables; GLU's and PGL's are in `OTHERS`.
+- **The tables** come from `cargo run --bin gen_gl -- write`: `targets/os2api.def`'s `OPENGL` lines and `vendor/opengl/gl.xml`, and with them the SDK's `GL/gl.h`. How much a pointer names is the registry's `len`, or a rule in `sizes.rs` where the registry only says `COMPSIZE`.
+- **On the wire** (`wire.rs`) a value is a word, data its length and bytes. Data past 256 KB goes ahead in parts (`own::UPLOAD`); outputs past 512 KB are fetched in parts (`own::FETCH`). Pictures are tightly packed there (`pixels.rs` has `glPixelStore`'s layout), and vertex arrays go only with a draw (`own::DRAW`).
+- **Not trusted:** `wire::arguments` and `Draw::read` give the driver no pointer but null or one to as much memory as the call reaches. The fuzz target `gpu_proto` covers both. What OpenGL refuses is the driver's to refuse.
+- **Contexts and buffers** (`server.rs`): each context has a framebuffer object for each window it was current on. A context of ours in each `Family` makes the buffers and brings the pictures.
+- **Locks:** `SharedState::opengl` is held while a call runs, and taken with no other held. A picture is drawn into its window after it is given back.
+- **Tests:** `gl_test` (32-bit) and `we_gl_test`, one source, on Mesa's software renderer (`SOFTWARE_OPENGL` in `tests/integration.rs`), with one golden picture for both widths.
+
 ### Input state and message time / position
 
 `src/loader/pm_keystate.rs`. `WindowManager::key_state` (`InputState`) holds three things. The physical keyboard by scan code: the GUI thread calls `physical_key` for every SDL key press and release (`track_physical_input` in `sdl_renderer.rs`, before anything else handles the event, so keys for the VIO window count too); `WinGetPhysKeyState` reads 0x8000 down and 0x0001 "pressed since the last call", which the read clears. The synchronous state by virtual key: `pm_input::next_input` calls `read_input` when a thread removes an input event from the system input queue, so a `WM_CHAR` with `KC_VIRTUALKEY` (a repeat — `KC_PREVDOWN` while down — is no new press; `VK_BACKTAB` also sets `VK_TAB`) or a `WM_BUTTONn*` message updates what `WinGetKeyState` reports: the state "at the time that the last message obtained from the queue was posted". It is one table for the process (unverified). The pointer position (`pointer`, desktop coordinates, bottom-left origin), updated by the GUI thread on every mouse event and by `WinSetPointerPos`, which also sends `GUIMessage::SetPointerPos` so the renderer warps the host pointer (not in a scripted session). `sdl_keycode_to_vk` maps Shift, Ctrl, Alt / AltGr, Caps Lock, Pause and Print Screen to their `VK_*`, so these keys reach programs as virtual keys.
@@ -2442,7 +2454,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4421: 4185 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan`) include, among others:
+The unit tests (4444: 4206 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 57 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 2 `gen_gl`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2804,7 +2816,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4421 unit tests (4185 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan), 552 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4444 unit tests (4206 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 57 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 2 gen_gl), 556 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
