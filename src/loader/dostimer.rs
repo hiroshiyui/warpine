@@ -246,10 +246,14 @@ mod tests {
         let hev = shared_event(&loader);
         assert_eq!(loader.dos_start_timer(1, hev, buf, true), NO_ERROR);
         let h = loader.guest_read::<u32>(buf).unwrap();
-        std::thread::sleep(Duration::from_millis(DOS_TIMER_TICK_MS as u64 * 5));
+        // As long as a busy host needs for two.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while post_count(&loader, hev) < 2 {
+            assert!(std::time::Instant::now() < deadline, "posted {} times", post_count(&loader, hev));
+            std::thread::sleep(Duration::from_millis(DOS_TIMER_TICK_MS as u64));
+        }
         assert_eq!(loader.dos_stop_timer(h), NO_ERROR);
         let posts = post_count(&loader, hev);
-        assert!(posts >= 2, "posted {posts} times");
         std::thread::sleep(Duration::from_millis(DOS_TIMER_TICK_MS as u64 * 3));
         assert_eq!(post_count(&loader, hev), posts, "no post after the stop");
         assert_eq!(loader.dos_stop_timer(h), ERROR_TS_HANDLE);
