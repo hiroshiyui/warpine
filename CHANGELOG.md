@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 - `WinPostMsg` to another program's window said that it failed, though the message had arrived, when the message made that program end at once.
 - The Workplace Shell's LaunchPad drew itself again every two seconds, changed or not, so an idle desktop never came to rest. It draws only when a button's icon, or whether its program runs, has changed.
+- `WrpBusOpen` right after the message bus had ended could give back the ended one, and every call on it then failed with `ERROR_BROKEN_PIPE`. It opens a new one.
+- The input bar of a text window could stand at the left of the line, not by the text cursor, when the program wrote its prompt just before it read.
 
 ## [0.4.1] - 2026-12-25
 

@@ -47,10 +47,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_POLL: Duration = Duration::from_millis(10);
 /// How long a request waits for its `Done`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often a wait looks at its `stop` (a killed thread, the process
-/// ending).
+/// The longest a sender whose broker is gone waits for the reader to have
+/// taken in what it had sent.
+const END_TIME: Duration = Duration::from_secs(2);
 /// How long past the broker's hold a held call is waited for.
 const STARTING_MARGIN: Duration = Duration::from_secs(1);
+/// How often a wait looks at its `stop` (a killed thread, the process
+/// ending).
 const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// A wait's way out: true when the waiting thread must stop.
@@ -251,7 +254,10 @@ impl BusLink {
                 cond.notify_all();
                 if arrived && let Some(f) = notify.lock_or_recover().as_ref() { f(); }
             }
+            // Under the lock, so that a thread about to wait for it hears it.
+            let inner = state.0.lock_or_recover();
             lost.store(true, Ordering::Release);
+            drop(inner);
             state.1.notify_all();
             if let Some(f) = notify.lock_or_recover().as_ref() { f(); }
         })?;
@@ -282,7 +288,7 @@ impl BusLink {
         let serial = self.serial();
         let (lock, cond) = &*self.state;
         lock.lock_or_recover().waiting.insert(serial);
-        if self.lost() || self.conn.send(&make(serial).encode(), fd).is_err() {
+        if !self.send_packet(&make(serial), fd) {
             lock.lock_or_recover().waiting.remove(&serial);
             return Outcome::Lost;
         }
@@ -360,7 +366,22 @@ impl BusLink {
 
     /// Send `msg` without waiting (a signal, a reply).
     pub fn send(&self, msg: &ClientMsg) -> bool {
-        !self.lost() && self.conn.send(&msg.encode(), None).is_ok()
+        self.send_packet(msg, None)
+    }
+
+    /// Send `msg`, or say that it was not sent. A broker that is gone is
+    /// told of only once the link's reader has seen the end too: until then
+    /// `lost` said no, and opening the bus again gave back this dead link.
+    /// What the broker sent before its end is taken in meanwhile.
+    fn send_packet(&self, msg: &ClientMsg, fd: Option<std::os::fd::BorrowedFd<'_>>) -> bool {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
+        if self.lost() { return false; }
+        let Err(e) = self.conn.send(&msg.encode(), fd) else { return true };
+        if matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected) {
+            let (lock, cond) = &*self.state;
+            let _ = cond.wait_timeout_while(lock.lock_or_recover(), END_TIME, |_| !self.lost());
+        }
+        false
     }
 
     /// The next call or signal delivered, waiting up to `timeout` (or
@@ -524,6 +545,29 @@ mod tests {
         assert_eq!(a.call(&Target::new("org.example.calc", "/", "org.example.Calc", "Twice"), proto::Args::none(), Duration::from_millis(100), &never),
                    Outcome::TimedOut);
         let _ = Broker::new();
+    }
+
+    /// A request that finds the broker gone ends once the link counts as
+    /// lost, so that opening the bus again makes a new one (CI run
+    /// 51753338452: `WrpBusOpen` gave back the dead link).
+    #[test]
+    fn a_request_to_a_gone_broker_leaves_the_link_lost() {
+        let (ours, broker) = Conn::pair().unwrap();
+        broker.send(&ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: ":1".into(), activates: false }.encode(), None).unwrap();
+        let link = BusLink::handshake(ours, None).unwrap();
+        let call = ServerMsg::Deliver(Delivery {
+            kind: Kind::Call, serial: 1, sender: ":2".into(), path: "/".into(), interface: "org.example.Any".into(), member: "Do".into(),
+            error: String::new(), package: String::new(), args: proto::Args::none(),
+        });
+        // The reader is busy with a call as the broker ends.
+        let (busy, is_busy) = std::sync::mpsc::channel();
+        link.set_notify(Some(Box::new(move || { let _ = busy.send(()); std::thread::sleep(Duration::from_millis(300)); })));
+        let _ = (broker.recv().unwrap(), broker.send(&call.encode(), None).unwrap());
+        is_busy.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(broker);
+        assert_eq!(link.request(|serial| ClientMsg::NameHasOwner { serial, name: "org.example.any".into() }), Outcome::Lost);
+        assert!(link.lost());
+        assert!(link.receive(Duration::ZERO, &never).is_some(), "what came before the end is kept");
     }
 
     /// A link the broker makes for a package's child (ADR-0167 amendment)
