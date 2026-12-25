@@ -167,7 +167,7 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// when it did not start), before this waits for its status (the anchor
 /// settles what `setup` passed and registers its namespace then, step 2).
 pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<std::os::fd::OwnedFd>,
-                  portal: Option<std::os::fd::OwnedFd>,
+                  portal: Option<std::os::fd::OwnedFd>, starts: Option<std::os::fd::OwnedFd>,
                   setup: impl FnOnce(&mut std::process::Command) -> std::io::Result<()>,
                   started: impl FnOnce(Option<u32>)) -> std::io::Result<std::process::ExitStatus> {
     use std::os::fd::AsRawFd;
@@ -190,6 +190,10 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     let portal_raw = portal.as_ref().map(AsRawFd::as_raw_fd);
     cmd.env_remove(crate::loader::portal::PORTAL_FD_ENV);
     if let Some(raw) = portal_raw { cmd.env(crate::loader::portal::PORTAL_FD_ENV, format!("{raw}:{}", std::process::id())); }
+    // Its link for starting other packages (ADR-0200), the same way.
+    let starts_raw = starts.as_ref().map(AsRawFd::as_raw_fd);
+    cmd.env_remove(crate::package_starter::LINK_FD_ENV);
+    if let Some(raw) = starts_raw { cmd.env(crate::package_starter::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
     let anchor = std::process::id();
     // The window's keys beside a data stdin (round eight C3): the variable
     // goes on in the environment, the descriptor with it.
@@ -202,6 +206,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
             if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             if let Some(fd) = relay && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             if let Some(fd) = portal_raw && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            if let Some(fd) = starts_raw && libc::fcntl(fd, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
             enter(&prepared)?;
             // The program ends with its anchor: what ends the anchor
             // (WinTerminateApp, a SAF_STARTCHILDAPP starter's end) ends
@@ -221,6 +226,7 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
     };
     drop(link);
     drop(portal);
+    drop(starts);
     started(Some(child.id()));
     child.wait()
 }

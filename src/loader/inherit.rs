@@ -321,6 +321,8 @@ pub struct Admission {
     /// The child's link to the bus: kept open until the child started, then
     /// this process's copy closes with the admission.
     _bus: Option<std::os::fd::OwnedFd>,
+    /// And its link to its package's anchor (`package_starter::LINK_FD_ENV`).
+    _start: Option<std::os::fd::OwnedFd>,
     /// The child's OS/2 process id (`WARPINE_PID`).
     pub pid: u32,
 }
@@ -359,14 +361,15 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     crate::text_screen::streams_for(cmd);
     // The folders a package's process holds from its guest, for each
     // descendant (one that inherited the variable passes it on unchanged).
-    if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
-    if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
-    if CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(CLIENT_NETWORK_ENV, "1"); }
-    if NO_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_NETWORK_ENV, "1"); }
+    cmd.envs(restrictions());
+    cmd.env_remove(crate::package_starter::FROM_PACKAGE_ENV);
     // A process inside a package's sandbox gets a link the broker made for
     // it, bound to the package's policy (ADR-0167 amendment): it cannot
     // reach the broker's address itself.
     let bus = link_for_child(shared, cmd);
+    // And one to its package's anchor, to start other packages.
+    let start = crate::package_starter::link_for_child();
+    pass_socket(cmd, crate::package_starter::LINK_FD_ENV, start.as_ref());
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -395,7 +398,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
         Some(p) => p.pass_to(cmd),
         None => { cmd.env_remove(super::exit_report::EXIT_FD_ENV); }
     }
-    Ok(Admission { slot, pid, exit, _bus: bus })
+    Ok(Admission { slot, pid, exit, _bus: bus, _start: start })
 }
 
 /// This OS/2 process run again in a package's namespaces (ADR-0169), by
@@ -435,7 +438,7 @@ pub(crate) fn admit_self(shared: &super::SharedState, cmd: &mut std::process::Co
         Some(p) => p.pass_to(cmd),
         None => { cmd.env_remove(super::exit_report::EXIT_FD_ENV); }
     }
-    Some(Admission { slot, pid, exit, _bus: None })
+    Some(Admission { slot, pid, exit, _bus: None, _start: None })
 }
 
 /// The child of `adm` started as host process `pid` (`None`: it did not
@@ -677,15 +680,30 @@ pub fn sound_kept() -> bool {
 /// finds it in `LINK_FD_ENV` (`<fd>:<parent pid>`), the descriptor passed
 /// to it alone (`pre_exec` clears close-on-exec in the forked child).
 fn link_for_child(shared: &super::SharedState, cmd: &mut std::process::Command) -> Option<std::os::fd::OwnedFd> {
+    let link = || shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost());
+    let fd = if guest_read_only() { link().and_then(|l| l.new_link().map_err(|e| warn!("[bus] no link for a child: {e}")).ok()) } else { None };
+    pass_socket(cmd, crate::bus::client::LINK_FD_ENV, fd.as_ref());
+    fd
+}
+
+/// What a package's process, and every one it started, passes to each it
+/// starts: the folders kept from its guest, and what it may not use.
+pub fn restrictions() -> Vec<(&'static str, String)> {
+    let set = |b: &std::sync::atomic::AtomicBool| b.load(std::sync::atomic::Ordering::Acquire).then(|| "1".to_string());
+    [(GUEST_READ_ONLY_ENV, GUEST_READ_ONLY.lock_or_recover().clone()), (NO_SOUND_ENV, set(&NO_SOUND)),
+     (CLIENT_NETWORK_ENV, set(&CLIENT_NETWORK)), (NO_NETWORK_ENV, set(&NO_NETWORK))].into_iter()
+        .filter_map(|(name, value)| Some((name, value?))).collect()
+}
+
+/// Pass `fd`, if any, to the child `cmd` starts, and to it alone, named by
+/// `variable` (`<fd>:<parent pid>`), which is taken away otherwise. The
+/// caller keeps it open until the child started.
+fn pass_socket(cmd: &mut std::process::Command, variable: &str, fd: Option<&std::os::fd::OwnedFd>) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    use crate::bus::client::LINK_FD_ENV;
-    cmd.env_remove(LINK_FD_ENV);
-    if !guest_read_only() { return None; }
-    let link = shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())?;
-    let fd = link.new_link().map_err(|e| warn!("[bus] no link for a child: {e}")).ok()?;
-    let raw = fd.as_raw_fd();
-    cmd.env(LINK_FD_ENV, format!("{raw}:{}", std::process::id()));
+    cmd.env_remove(variable);
+    let Some(raw) = fd.map(AsRawFd::as_raw_fd) else { return };
+    cmd.env(variable, format!("{raw}:{}", std::process::id()));
     // SAFETY: the hook runs in the forked child before `exec` and only
     // calls fcntl (async-signal-safe) on a descriptor the admission keeps
     // open until the child started.
@@ -697,19 +715,25 @@ fn link_for_child(shared: &super::SharedState, cmd: &mut std::process::Command) 
             Ok(())
         });
     }
-    Some(fd)
 }
 
 /// The link to the bus this process's parent passed (`LINK_FD_ENV`): its
 /// descriptor, when the variable names a socket and this process's parent.
 pub fn inherited_bus_link() -> Option<std::os::fd::OwnedFd> {
-    let text = std::env::var(crate::bus::client::LINK_FD_ENV).ok()?;
+    inherited_socket(&std::env::var(crate::bus::client::LINK_FD_ENV).ok()?)
+}
+
+/// The socket a variable's value `text` names, when this process's parent
+/// passed it; no child of this one inherits it.
+pub(crate) fn inherited_socket(text: &str) -> Option<std::os::fd::OwnedFd> {
     // SAFETY: getppid has no preconditions.
     let parent = unsafe { libc::getppid() } as u32;
-    let fd = inherited_link_fd(&text, parent)?;
+    let fd = inherited_link_fd(text, parent)?;
     // SAFETY: fstat writes one stat into `st`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFSOCK { return None; }
+    // SAFETY: fcntl on a descriptor checked open above.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
     // SAFETY: the parent passed this descriptor to this process alone, a
     // socket checked open above; nothing else here owns it.
     Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })

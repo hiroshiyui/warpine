@@ -1890,12 +1890,55 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// The package file is read again inside the namespaces, after its signature
+/// was judged and the user asked: one that is another by then is not
+/// started (ADR-0226 addendum, stage 3).
+#[test]
+fn a_package_changed_since_it_was_judged_is_not_started() {
+    const SAMPLE: &str = "samples/hello/hello.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("HELLO.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.judged\"\nname = \"J\"\nversion = \"1\"\nprogram = \"HELLO.EXE\"\n").unwrap();
+    let wap = dir.path().join("J.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let refused = |vars: &[(&str, &str)], why: &str| {
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).envs(vars.iter().copied()).output().expect("run warpine");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(why), "{why}: {err}");
+    };
+    // As its anchor starts it, the file judged having had another hash.
+    refused(&[("WARPINE_IN_NAMESPACE", "1"), ("WARPINE_PACKAGE_SHA256", &"0".repeat(64))],
+            "the package file changed while it was being started");
+    // As the package starter starts it for a program of the same ID, whose
+    // manifest may hold less (ADR-0200 addendum 2026-12-25).
+    refused(&[("WARPINE_STARTED_FROM_PACKAGE", "1"), ("WARPINE_GUEST_READ_ONLY", "+C:\\WARPINE\\DATA\\org.warpine.tests.judged")],
+            "a package starts its own programs in its own sandbox");
+}
+
 /// Round eight K3: a package may start another, unsigned package of
 /// another ID only once the user allowed it
 /// (`warpine --allow-package-start STARTER TARGET`); refused before, with
-/// the refusal naming that command, and again once taken back.
+/// the refusal naming that command, and again once taken back. In the
+/// namespaces every package has, the other one gets its own by way of the
+/// starter's anchor (ADR-0200 addendum 2026-12-25), never started before.
 #[test]
 fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
+    a_package_starts_an_unsigned_one(true);
+}
+
+/// The same without namespaces.
+#[test]
+fn a_package_without_namespaces_starts_an_unsigned_one_only_when_the_user_allowed_it() {
+    a_package_starts_an_unsigned_one(false);
+}
+
+fn a_package_starts_an_unsigned_one(namespaces: bool) {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1916,16 +1959,18 @@ fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
         c.env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
-            .env("WARPINE_NAMESPACES", "off")
+            .env("WARPINE_NAMESPACES", if namespaces { "on" } else { "off" })
             .env("RUST_LOG", "error")
             .stdin(Stdio::null());
     };
-    // Started by hand once, which makes its folders: another package can
-    // not, nor reach them in its namespaces (doc/TODOs.md).
-    let mut c = Command::new("timeout");
-    c.arg("60").arg(warpine()).arg(drive_c.join("OTHER/STARTED.WAP")).args(["child", "exit", "7"]);
-    env(&mut c);
-    assert_eq!(c.output().expect("run warpine").status.code(), Some(7));
+    // Without namespaces the other one's folders must be there: a package
+    // cannot make them.
+    if !namespaces {
+        let mut c = Command::new("timeout");
+        c.arg("60").arg(warpine()).arg(drive_c.join("OTHER/STARTED.WAP")).args(["child", "exit", "7"]);
+        env(&mut c);
+        assert_eq!(c.output().expect("run warpine").status.code(), Some(7));
+    }
     let run = || {
         let mut c = Command::new("timeout");
         c.arg("60").arg(warpine()).arg(drive_c.join("STARTER.WAP")).args(["child", "runwap", "C:\\OTHER\\STARTED.WAP"]);
@@ -1953,10 +1998,9 @@ fn a_package_starts_an_unsigned_one_only_when_the_user_allowed_it() {
 }
 
 /// A package that starts another signed by a key nobody has seen is
-/// refused, and refused again (ADR-0226, stage 2). Without namespaces: the
-/// started process could not record the key itself, so that a refused start
-/// does not make it known is `package_keys`' test, not this one
-/// (doc/TODOs.md).
+/// refused, and refused again (ADR-0226, stage 2): the first try must not
+/// make the key known, or a package could start one of its own making
+/// under another's ID at the second.
 #[test]
 fn a_package_starts_an_unknown_signers_never() {
     const SAMPLE: &str = "samples/proc_test/proc_test.exe";
@@ -1981,14 +2025,10 @@ fn a_package_starts_an_unknown_signers_never() {
     let run = |package: &std::path::Path, args: &[&str]| {
         let out = Command::new("timeout").arg("60").arg(warpine()).arg(package).args(args).env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied()).env("WARPINE_NAMESPACES", "off").env("RUST_LOG", "error").stdin(Stdio::null()).output().expect("run warpine");
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null()).output().expect("run warpine");
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     };
     let record = dir.path().join("state/warpine-package-keys").join(FRESH);
-    // Its folders are there, as another package cannot make them, and its
-    // key is not known.
-    assert_eq!(run(&fresh, &["child", "exit", "7"]).0, Some(7));
-    std::fs::remove_file(&record).expect("the key was recorded");
     for n in ["first", "second"] {
         let (_, text) = run(&drive_c.join("STARTER.WAP"), &["child", "runwap", "C:\\OTHER\\FRESH.WAP"]);
         assert!(text.contains("--allow-package-start") && !text.contains("code=7") && !record.exists(), "the {n} try:\n{text}");

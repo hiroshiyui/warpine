@@ -45,6 +45,16 @@ pub const REFUSED: u8 = b'N';
 pub const SIGNAL: u8 = b'K';
 pub const EXITED: u8 = b'X';
 pub const INPUT: u8 = b'I';
+/// A request from inside a package's namespaces (ADR-0200 addendum
+/// 2026-12-25), brought by the package's anchor: the descriptor is the
+/// relay's connection, the body the restrictions the package passes on, an
+/// environment block (`NAME=value`, NUL-separated).
+pub const FOR_PACKAGE: u8 = b'U';
+/// On a package's link to its anchor, with a descriptor: another process of
+/// the package has the other end of it as its link (`L`), or a relay as its
+/// connection to the helper (`R`).
+pub const LINK: u8 = b'L';
+pub const RELAY: u8 = b'R';
 /// The longest package ID (`wap::manifest::MAX_ID`).
 const MAX_ID: usize = 64;
 

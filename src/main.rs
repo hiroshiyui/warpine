@@ -322,6 +322,8 @@ fn main() {
     // program and the settings file's values as variables (ADR-0225), and the GPU drivers' shader caches off
     // (ADR-0111 addendum), by running again with what is missing.
     settings::start::take_settings();
+    // A package's process: its link to its anchor, before it starts any.
+    package_starter::take_link();
     init_logging();
     end_on_panic();
     // The pipe a Warpine parent gave for this process's exit code (ADR-0090).
@@ -1557,6 +1559,15 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         && !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref()) {
         package_starter::hand_over(file_path, args);
     }
+    // Started by a program inside a package's namespaces: those are that
+    // package's, so another one starts outside them, by way of the
+    // package's anchor (ADR-0200 addendum 2026-12-25). One of the same ID
+    // stays: its manifest must not widen what the package was given.
+    if namespace::inside() && env::var_os(loader::inherit::PACKAGE_SHA256_ENV).is_none() {
+        let id = loader::vfs_package::PackageBackend::new(data.clone()).ok().and_then(|b| b.manifest().ok()).map(|m| m.id);
+        let from = env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok().and_then(|f| loader::vfs_package::starter_package(&f));
+        if id.is_some() && id != from { package_starter::hand_over(file_path, args); }
+    }
 
     let loader = loader::Loader::new();
     // Another of its programs, when a program of the package started it.
@@ -1581,6 +1592,9 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // program's (code review of group A).
     if !namespace::inside() && confined_starter.is_some() && starter.is_none() {
         fail(format!("{id}: not started: a program confined by a permissions file starts no package"));
+    }
+    if env::var_os(package_starter::FROM_PACKAGE_ENV).is_some() && !namespace::inside() && starter.as_deref().is_none_or(|s| s == id) {
+        fail(format!("{id}: not started: a package starts its own programs in its own sandbox"));
     }
     // Its signer (step 7, ADR-0226): held to the key its ID was first
     // signed with (recorded in Warpine's state directory, outside the
@@ -1901,6 +1915,19 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 .spawn(move || loader::portal::serve(ours, shared, dir, id)).ok()?;
             Some(theirs.into_fd())
         });
+        // And its link for the packages it starts, which run outside its
+        // namespaces, held to what it passes on.
+        let starts = services.clone().filter(|_| !engine).and_then(|services| {
+            let (ours, theirs) = desktop::transport::Conn::pair().map_err(|e| log::warn!("no link for the package's starts: {e}")).ok()?;
+            let mut passes: Vec<_> = loader::inherit::restrictions().into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+            match package.manifest.permissions.network {
+                wap::manifest::Network::Client => passes.push((loader::inherit::CLIENT_NETWORK_ENV.into(), "1".into())),
+                wap::manifest::Network::None | wap::manifest::Network::Loopback => passes.push((loader::inherit::NO_NETWORK_ENV.into(), "1".into())),
+                wap::manifest::Network::Server => {}
+            }
+            std::thread::Builder::new().name("package-link".into()).spawn(move || package_starter::serve_link(ours, services, passes)).ok()?;
+            Some(theirs.into_fd())
+        });
         let started = |pid: Option<u32>| {
             if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
             host.set(pid);
@@ -1911,7 +1938,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             cmd.env(loader::inherit::PACKAGE_SHA256_ENV, &read);
             setup(cmd)
         };
-        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, portal, setup, started) {
+        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, portal, starts, setup, started) {
             Ok(status) => {
                 use std::os::unix::process::ExitStatusExt;
                 let code = match host.get() {
