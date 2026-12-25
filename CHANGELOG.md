@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Packages are signed with OpenPGP** (round sixty-two, ADR-0226 stage 1): `wap sign` has your `gpg` sign, with the key you have, on a smartcard too; `wap verify` and Warpine check it without `gpg` and by strict rules of their own. An expired key, or one that never expires, draws a warning; a revoked one, or a signature that does not hold, refuses the package. Warpine does not record or trust such keys yet: until it does, a package signed so alone counts as unsigned where its ID's key matters.
+
+### Changed
+- `wap sign --key` names a key of `gpg`'s. A key file of `wap keygen` is given with `--old-key`, which adds the old signature to the new one.
+
+### Removed
+- `wap keygen`.
+
 ## [0.4.0] - 2026-12-25
 
 Warpine types Chinese by itself: input methods of its own, for its programs and its desktop, with no help from the host's. Pinyin, Bopomofo, Cangjie 3, Array (30 and 40 keys) and the lookup of any Unicode character are packages; each engine runs in a sandbox of its own, is granted nothing and sees no password. Windows and menus move and fade as they open and close, settings have a file and command line options, and text programs run in windows on the desktop only.

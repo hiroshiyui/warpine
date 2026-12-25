@@ -1,6 +1,6 @@
 # ADR-0226: OpenPGP signatures for packages, and whom the user trusts
 
-- **Status:** Accepted (2026-12-24); not built yet
+- **Status:** Accepted (2026-12-24); stage 1 built (2026-12-25)
 - **Date:** 2026-12-24
 - **Deciders:** the maintainer (OpenPGP as the default trust framework; an expired key warns and does not refuse; no signing with a key that never expires), with Claude (the rest).
 - **Amends:** ADR-0165 (item 8 and step 7: `WAP.SIG`, `wap keygen`, an ID keeps its key)
@@ -117,3 +117,25 @@ Input is bounded before the library sees it (item 2), a panic in it refuses the 
 ## Warpine's choices (unverified)
 
 `WAP.KEY`, `WAP.PGP`, their limits and what is signed; the accepted keys and hashes beyond the RFC's own rules; an expired key, or one that never expires, warned of and not refused, and the certificates kept and added to; trust for a key and an ID together, the three answers and the behaviour where nobody can be asked; the commands' names; the move from `WAP.SIG`.
+
+## Addendum: stage 1, the checker (2026-12-25)
+
+Built: `src/wap/pgp.rs` (the rules), `src/wap/sig.rs` (the package's side of both signatures), `wap sign` over `src/bin/wap/gpg.rs`, `wap verify`, the fuzz target `wap_pgp`, and fixtures GnuPG 2.4 made for each rule (`tests/pgp/make_fixtures.sh`). The digest of one of them is worked out in Python from this record, apart from Warpine's code.
+
+Settled while building:
+
+- **Packets are framed by Warpine,** each given to the library alone: its reader can lose its place after a packet it cannot read. Partial and indeterminate lengths are refused. A subkey or signature that cannot be read is passed over, but an unreadable revocation of a key refuses the certificate, as it might be the one that matters.
+- **A panic of the library** refuses the package only because Warpine's panic hook, which ends the process, asks `pgp::guarding()` first. Without that a crafted package would have ended the Workplace Shell that reads its manifest.
+- **Which self-signature speaks for the primary key:** the newest that holds, over a name not revoked or over the key alone; one over the key alone counts only when it names flags or an expiry date, as adding a designated revoker makes one with neither. A self-signature that expires itself ends the key with it.
+- **A key is read in one spelling only,** the one the library hashes. Otherwise a revoked subkey written with another count of bits is a second subkey, whose old binding holds and which nothing revokes (found in review).
+- **Revocations** count whatever their hash, a weaker rule than for other self-signatures and on the safe side. One that cannot be judged, as the library does not check a weak hash but for RSA, refuses the certificate like an unreadable one. One by a designated revoker cannot be checked, as that key is not in the certificate, and does not count.
+- **`wap sign` picks the key itself** from `gpg`'s list, the newest that signs, is of an accepted kind and has a date to come, and tells `gpg` to use that one alone; with keys of several people it asks for `--key`, and a subkey named there is the one that signs. It checks its own result as Warpine would before it replaces the file.
+- **`wap verify --key FILE`** (not planned) judges a package by a newer copy of the certificate too, so a publisher can see what an extension or a revocation does. A package without an OpenPGP signature fails it.
+- **Limits:** 256 signatures by its own key in a certificate, those by others left out; RSA up to 8192 bits, the library's own limit. Of signatures that say the same one is kept when copies are merged, as anybody can make variants, and a merged certificate over 64 KB is refused.
+- **A certificate's name** is printed without control, invisible and direction-changing characters.
+
+Until stage 2 records OpenPGP keys, Warpine checks such a signature, refuses the package when it does not hold and names the signer in its log. For everything that depends on the ID's key a package signed with OpenPGP alone is as unsigned, and refused where the ID was recorded with an old key. Publishers of such an ID sign with `--old-key` as well.
+
+Left to stage 2, from the review: an old key must not be recorded for an ID whose package has an OpenPGP signer, as anybody can add a `WAP.SIG` to it; a package signed with an old key alone draws the never-expires warning in Warpine as well as in `wap verify`; and what is kept of a certificate that would grow past the limit.
+
+Unverified, beside the list above: the names and order of `wap sign`'s and `wap verify`'s options, and everything under "Settled while building".

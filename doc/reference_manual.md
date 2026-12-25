@@ -664,6 +664,26 @@ Two grants are dangerous by their kind (ADR-0211 decision 5; Warpine's own desig
 
 A grant the user's override took away is not asked about; nor is one the user added by an override.
 
+### Signed packages
+
+A publisher signs a package with their OpenPGP key (ADR-0226; Warpine's own design):
+
+```bash
+wap sign NAME.WAP                  # with the one key of yours that can; else --key NAME-OR-FINGERPRINT
+wap verify NAME.WAP                # who signed it, when, and what is wrong with the key
+wap verify NAME.WAP --key NEW.KEY  # the same, knowing a newer copy of the certificate (gpg --export); fails without an OpenPGP signature
+```
+
+- **`wap sign` runs your `gpg`,** so the secret key stays with its agent or smartcard. Checking needs no `gpg`.
+- **Your certificate goes into the package** (`WAP.KEY`, beside the signature in `WAP.PGP`), and with it the name and mail address in it.
+- **Keys:** Ed25519, RSA of 3072 bits or more, NIST P-256 or P-384, with an expiry date of the key's own or its primary key's. A key without one is not used; `gpg --quick-set-expire FINGERPRINT 2y` gives it one.
+- **An expired key** draws a warning, and the package still runs. A key made longer (`gpg --quick-set-expire`) ends the warning wherever the newer certificate is known.
+- **A revoked key:** as compromised, or without a reason, all its signatures are refused; as superseded or no longer used, those made after the revocation.
+- **A signature that does not hold** stops the package from starting. An unsigned package runs.
+- **Packages signed before** with a key of `wap keygen` (`WAP.SIG`) are still checked, and their ID keeps that key: sign newer versions with `wap sign NAME.WAP --old-key KEYFILE`, which adds the old signature to the OpenPGP one.
+
+Warpine does not record or trust OpenPGP keys yet: it names the signer in its log, and where an ID's key matters a package signed with OpenPGP alone is treated as unsigned. A signature says who published a package, not that it is safe.
+
 ### A program's permissions file
 
 A program outside packages runs with every drive and the whole network. A file beside it narrows that (ADR-0211 decision 6; Warpine's own design): `PROG.PERMISSIONS` (or `prog.permissions`) beside `PROG.EXE` on the host.
@@ -1463,7 +1483,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 11 | `WrpLoadIcon(PCSZ pszName, ULONG cx)` | an icon of Warpine's icon library (ADR-0164, KDE's Breeze Icons) by its Breeze name, such as `folder-documents`, or from a named pack by its prefix, `tango:folder` or `oxygen:folder` (ADR-0194: the Tango and Oxygen themes' own 16- and 32-pel PNGs, scaled at a display scale), as a new pointer (hot spot in the middle) to draw with `WinDrawPointer` or set as an icon; 16 × 16 for `cx` up to 24, else 32 × 32 (0: the system icon size), drawn from a render of its SVG source at a display scale (ADR-0177); free it with `WinDestroyPointer`. NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` for a name the library lacks |
 | 12 | `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)` | a Warpine Application Package's identity from its manifest (ADR-0165), for the Workplace Shell: `szId`, `szName` (process codepage), `szVersion`, `szIcon` (an icon library name, empty for an icon file or none), `szProgram` (its path in the package), `szAssocType` and `szAssocFilter` (its `[file-types]`: the types, and `*.EXT` filters of its extensions, joined by commas in the process codepage; only whole items that fit, an item holding `,` or `;` left out), NUL-terminated and cut to their fields (65, 256, 32, 256, 260, 256, 256 bytes). `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_BAD_FORMAT` for a file that is no package or has no valid manifest, `ERROR_FILENAME_EXCED_RANGE` for a program path `szProgram` cannot hold whole, `ERROR_NOT_ENOUGH_MEMORY` for one over 256 MB, `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer |
 | 13 | `WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx)` → HPOINTER | a new pointer holding a package's icon (ADR-0165 addendum): the icon library's icon its manifest names (16 pels for `cx` up to 24, else 32; 0 the system icon size), or its icon file (`icon-file`, an OS/2 icon or pointer file, the entry of the display's pointer size); freed with `WinDestroyPointer`. NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` when it names none, its icon file is missing or no icon, or the file is no package. The Workplace Shell shows a `.WAP` with it |
-| 14 | `WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb)` | the fingerprint of the key a package is signed with, as `wap verify` shows it (`XXXX XXXX XXXX XXXX`, `WRP_FINGERPRINT_SIZE` 20 bytes with the NUL), empty for an unsigned package (ADR-0165 addendum). `ERROR_BAD_FORMAT` for a file that is no package or whose signature does not hold, `ERROR_BUFFER_OVERFLOW` for a buffer too small, `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer. The Package page of a `.WAP`'s Settings notebook shows it. A signature covers the package's files' names and contents, not its folder entries: an empty folder can be added to or removed from a signed package without breaking it, but no folder can hide or replace a signed file |
+| 14 | `WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb)` | the fingerprint of the key a package is signed with, in the old format, `WAP.SIG`, as `wap verify` shows it (`XXXX XXXX XXXX XXXX`, `WRP_FINGERPRINT_SIZE` 20 bytes with the NUL), empty for a package unsigned or signed with OpenPGP alone (ADR-0165 addendum; ADR-0226). `ERROR_BAD_FORMAT` for a file that is no package or whose signature does not hold, `ERROR_BUFFER_OVERFLOW` for a buffer too small, `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer. The Package page of a `.WAP`'s Settings notebook shows it. A signature covers the package's files' names and contents, not its folder entries: an empty folder can be added to or removed from a signed package without breaking it, but no folder can hide or replace a signed file |
 | 15 | `WrpBusOpen(PHBUS phbus)` | open the process's link to the session's message bus (ADR-0166), starting its broker (`warpine --bus-server`) when none runs; the same handle again when open. A package's process opens it with its manifest's `[bus]` policy; a process a package started without that policy is refused (`ERROR_ACCESS_DENIED`). `ERROR_BROKEN_PIPE` when the bus cannot be reached. After the broker died (every bus call then gives `ERROR_BROKEN_PIPE`) it opens a new link, starting a broker; names and subscriptions are asked for again. A package's process cannot: it is started again (ADR-0223) |
 | 16 | `WrpBusClose(HBUS)` | close the link; the names it owned go |
 | 17, 18 | `WrpBusRequestName` / `WrpBusReleaseName(HBUS, PCSZ pszName)` | own a reverse-DNS bus name, or let it go: `ERROR_DUP_NAME` (another owns it), `ERROR_NOT_OWNER`, `ERROR_ACCESS_DENIED` (a package's name outside its ID, or `org.warpine.*`), `ERROR_INVALID_PARAMETER` (malformed), `ERROR_NOT_ENOUGH_MEMORY` (64 names) |
