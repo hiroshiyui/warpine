@@ -1305,8 +1305,10 @@ impl super::Loader {
         // OPENGL (ADR-0217): its arguments by the kinds of its own table.
         if route == Route::OpenGl {
             let general = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
-            let rax = self.opengl_wide(ordinal - OPENGL_BASE, general, || vcpu.save_fpu_state().ok(), |i| self.we_stack_arg(regs.rsp, i));
-            return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+            return match self.opengl_wide(ordinal - OPENGL_BASE, general, || vcpu.save_fpu_state().ok(), |i| self.we_stack_arg(regs.rsp, i)) {
+                Ok(rax) => self.we_return_raw(vcpu, vcpu_id, ordinal, rax),
+                Err(chain) => self.we_return(vcpu, vcpu_id, ordinal, ApiResult::CallChain(chain)),
+            };
         }
         if route == Route::Egl {
             let general = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];

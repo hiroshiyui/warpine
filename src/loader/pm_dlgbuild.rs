@@ -369,7 +369,7 @@ impl Loader {
         let mut step = CallStep::send_block(c.wnd_proc, c.hwnd, WM_CREATE, c.create.ctl_data, self.create_words(&c.create));
         // Control data in a template in the reservation area: mp1 whole.
         if c.create.ctl_data_wide != 0 && let CallStep::Guest { whole, .. } = &mut step {
-            *whole = Some((2, c.create.ctl_data_wide));
+            *whole = vec![(2, c.create.ctl_data_wide)];
         }
         CallChain::new(tid, vec![step], false, then).positional()
     }

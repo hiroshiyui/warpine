@@ -2970,7 +2970,7 @@ fn continue_call_chain(
                 let mut args = step_args(&args, wide, block_arg, loader.is_we());
                 if loader.is_we() {
                     raise_step_args(&mut args, raised, (words > 0).then_some(block_arg), |v| loader.we_raise(v));
-                    if let Some((i, va)) = whole && let Some(a) = args.get_mut(usize::from(i)) { *a = va; }
+                    for (i, va) in whole { if let Some(a) = args.get_mut(usize::from(i)) { *a = va; } }
                 }
                 let mut regs = vcpu.get_regs().unwrap();
                 set_up_callback(vcpu, loader, &mut regs, callback_stack, u64::from(block_at), proc_addr, &args);
@@ -3727,7 +3727,7 @@ pub(super) mod tests {
         let mut stack = Vec::new();
         let qmsg = vec![9, 0x1001, 0x2345_6789, 0x42, 500, 10, 20, 0];
         let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: qmsg, block_arg: 1,
-                                     stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: None };
+                                     stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new() };
         let mut chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
         chain.qmsg_whole = Some((QMSG_WHOLE_IN_BLOCK, [0x1_2345_6789, 0x7_0000_0042]));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
@@ -3740,7 +3740,7 @@ pub(super) mod tests {
         assert_eq!(chain.qmsg_back, None, "the block is the QMSG: nothing to narrow into");
         // Without whole parameters (a 32-bit program's message): the low halves.
         let step = CallStep::Guest { proc_addr: 0x7000, args: vec![1, 0, 8], block: vec![9, 0x1001, 5, 6, 0, 0, 0, 0],
-                                     block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: None };
+                                     block_arg: 1, stop_on_true: true, window: 0, wide: None, raised: 0, qmsg: Some(1), whole: Vec::new() };
         let chain = Box::new(CallChain::new(0, vec![step], true, ChainThen::ReturnStopped));
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
         let at64 = vcpu.get_regs().unwrap().rsi as u32;

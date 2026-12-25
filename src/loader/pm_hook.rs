@@ -351,10 +351,10 @@ pub(crate) enum CallStep {
         /// a WE procedure gets a 64-bit copy of it below the stack, and its
         /// changes are narrowed back when it returns (round nine W3).
         qmsg: Option<u8>,
-        /// Argument i whole: a pointer of a WE program's that no 32-bit
+        /// These arguments whole: a pointer of a WE program's that no 32-bit
         /// word holds (the reservation area), given to its procedure as
         /// it is (ADR-0213 stage 5b); `args[i]` is 0.
-        whole: Option<(u8, u64)>,
+        whole: Vec<(u8, u64)>,
     },
     /// A message for a window without a guest procedure: handled on the
     /// host (`dispatch_builtin_control`).
@@ -370,7 +370,7 @@ impl CallStep {
     /// A hook call of `proc_addr` with `args` (which stop the chain on TRUE
     /// when `stop_on_true`).
     pub fn hook(proc_addr: u32, args: Vec<u32>, stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: None }
+        CallStep::Guest { proc_addr, args, block: Vec::new(), block_arg: 0, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new() }
     }
 
     /// [`Self::hook`] whose argument `at` points to a 32-bit `QMSG`, given
@@ -393,14 +393,24 @@ impl CallStep {
     /// [`Self::hook`] whose argument `at` is `va` whole for a WE procedure.
     pub fn hook_whole(proc_addr: u32, args: Vec<u32>, at: u8, va: u64, stop_on_true: bool) -> Self {
         let mut step = Self::hook(proc_addr, args, stop_on_true);
-        if let CallStep::Guest { whole, .. } = &mut step { *whole = Some((at, va)); }
+        if let CallStep::Guest { whole, .. } = &mut step { *whole = vec![(at, va)]; }
+        step
+    }
+
+    /// A call of `proc_addr` with values of the program's own (GLU's
+    /// callbacks): a WE procedure gets each whole.
+    pub fn hook_values(proc_addr: u32, args: &[u64]) -> Self {
+        let mut step = Self::hook(proc_addr, args.iter().map(|&a| a as u32).collect(), false);
+        if let CallStep::Guest { whole, .. } = &mut step {
+            *whole = args.iter().enumerate().filter(|a| super::we_exec::is_wide(*a.1)).map(|(i, &a)| (i as u8, a)).collect();
+        }
         step
     }
 
     /// A hook call passing `block` as argument `block_arg`.
     pub fn hook_with_block(proc_addr: u32, args: Vec<u32>, block: Vec<u32>, block_arg: usize,
                            stop_on_true: bool) -> Self {
-        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: None }
+        CallStep::Guest { proc_addr, args, block, block_arg, stop_on_true, window: 0, wide: None, raised: 0, qmsg: None, whole: Vec::new() }
     }
 
     /// Message `msg` sent to `hwnd`: its procedure `wnd_proc`, or the
@@ -411,7 +421,7 @@ impl CallStep {
         } else {
             CallStep::Guest {
                 proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, mp2], block: Vec::new(),
-                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: None,
+                block_arg: 0, stop_on_true: false, window: hwnd, wide: None, raised: 0, qmsg: None, whole: Vec::new(),
             }
         }
     }
@@ -423,7 +433,7 @@ impl CallStep {
     /// procedure (code review of round twelve).
     pub fn send_block(wnd_proc: u32, hwnd: u32, msg: u32, mp1: u32, block: Vec<u32>) -> Self {
         CallStep::Guest { proc_addr: wnd_proc, args: vec![hwnd, msg, mp1, 0], block, block_arg: 3,
-                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None, whole: None }
+                          stop_on_true: false, window: hwnd, wide: None, raised: 1 << 2, qmsg: None, whole: Vec::new() }
     }
 
     /// [`Self::send`] with a WE program's message parameters of 64 bits:
@@ -521,6 +531,9 @@ pub(crate) enum ChainThen {
     /// feed the answer to the sort and ask the next one, or return `ret`
     /// (`keep`: also when the sort could not be applied).
     ContainerSort { hwnd: u32, job: u32, ret: u32, keep: bool },
+    /// GLU's tessellator told the program a part of a polygon, or asked it
+    /// for a corner's data: on with `job` (`glu_calls.rs`).
+    GluJob { job: u32 },
     /// Container `hwnd`'s filter `job` asked its function about every
     /// record: mark the ones it rejected and return TRUE.
     ContainerFilter { hwnd: u32, job: u32 },
@@ -922,6 +935,7 @@ impl Loader {
                 let msg = self.finish_hooked_message(pqmsg);
                 ChainEnd::Return(if peek { 1 } else { (msg != WM_QUIT) as u32 })
             }
+            ChainThen::GluJob { job } => self.glu_job_done(job),
             ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(hwnd, job, ret, keep, chain.last),
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),

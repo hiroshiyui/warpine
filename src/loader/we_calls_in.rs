@@ -184,6 +184,8 @@ pub(crate) static CALLS_IN: &[CallIn] = &[
     made("container's sort procedure", ("pm_container.rs", "fn sort_chain"), "two records, pStorage whole", CNR, "CM_SORTRECORD"),
     made("container's filter procedure", ("pm_container.rs", "STORAGE_ARG_FILTER"), "a record, pStorage whole",
          CNR, "CM_FILTER with a pStorage above 4 GB"),
+    made("GLU's callbacks", ("glu_calls.rs", "CallStep::hook_values"), "values, and the program's own data whole; a new corner's place, the data it is made of at 8 bytes each",
+         "gl_glu_test/gl_glu_test.c", "a corner's data is the program's"),
     made("find-word text given back", ("pm_drawtext.rs", "CallStep::hook_whole"), "the program's text whole",
          PM, "HK_FINDWORD gets the program's text above 4 GB whole"),
 
@@ -552,7 +554,7 @@ mod tests {
     #[test]
     fn the_kinds_stand_as_counted() {
         let count = |f: fn(&We) -> bool| CALLS_IN.iter().filter(|r| f(&r.we)).count();
-        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 79);
+        assert_eq!(count(|w| matches!(w, We::Made(Check::Sample(..)))), 80);
         assert_eq!(count(|w| matches!(w, We::Made(Check::Shared(_)))), 9);
         assert_eq!(count(|w| matches!(w, We::Refused(_))), 7);
         assert_eq!(count(|w| matches!(w, We::NotReached(_))), 2);

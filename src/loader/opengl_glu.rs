@@ -3,7 +3,7 @@
 // GLU by "The OpenGL Graphics System Utility Library" (version 1.3, 1998):
 // matrices, pictures of other sizes with their mipmaps, and quadrics. What
 // it draws it draws with `gl` calls, so it goes into display lists as the
-// program's own does.
+// program's own does. Its tessellator and NURBS are in `glu_calls.rs`.
 
 use std::f64::consts::PI;
 
@@ -16,9 +16,9 @@ use crate::gpu::gl::wire::Message;
 
 const GLU_VERSION: u32 = 100_800;
 const GLU_EXTENSIONS: u32 = 100_801;
-const GLU_INVALID_ENUM: u32 = 100_900;
-const GLU_INVALID_VALUE: u32 = 100_901;
-const GLU_OUT_OF_MEMORY: u32 = 100_902;
+pub(super) const GLU_INVALID_ENUM: u32 = 100_900;
+pub(super) const GLU_INVALID_VALUE: u32 = 100_901;
+pub(super) const GLU_OUT_OF_MEMORY: u32 = 100_902;
 const GLU_INCOMPATIBLE: u32 = 100_903;
 
 const POINT: u32 = 100_010;
@@ -76,7 +76,7 @@ fn look_at(eye: V3, center: V3, up: V3) -> Matrix {
     [s[0], u[0], -f[0], 0.0, s[1], u[1], -f[1], 0.0, s[2], u[2], -f[2], 0.0, 0.0, 0.0, 0.0, 1.0]
 }
 
-fn product(a: &Matrix, b: &Matrix) -> Matrix { std::array::from_fn(|i| (0..4).map(|k| a[k * 4 + i % 4] * b[i / 4 * 4 + k]).sum()) }
+pub(super) fn product(a: &Matrix, b: &Matrix) -> Matrix { std::array::from_fn(|i| (0..4).map(|k| a[k * 4 + i % 4] * b[i / 4 * 4 + k]).sum()) }
 
 fn apply(m: &Matrix, v: [f64; 4]) -> [f64; 4] { std::array::from_fn(|i| (0..4).map(|k| m[k * 4 + i] * v[k]).sum()) }
 
@@ -125,7 +125,14 @@ fn error_text(error: u32) -> Option<&'static str> {
         0x0504 => "stack underflow",
         0x0505 | GLU_OUT_OF_MEMORY => "out of memory",
         GLU_INCOMPATIBLE => "incompatible gl version",
-        _ => return None,
+        100_151 => "gluTessBeginPolygon is missing",
+        100_152 => "gluTessBeginContour is missing",
+        100_153 => "gluTessEndPolygon is missing",
+        100_154 => "gluTessEndContour is missing",
+        100_155 => "a coordinate that is too large",
+        100_156 => "contours that cross need a combine callback",
+        100_157 | 100_158 => "a tessellation error",
+        _ => return super::glu_nurbs::error_text(error),
     })
 }
 
@@ -244,7 +251,7 @@ fn nearest_power(n: usize) -> usize {
 // ── Quadrics ────────────────────────────────────────────────────────────────
 
 /// A `GLUquadric`: how it is drawn.
-pub(super) struct Quadric { style: u32, normals: u32, orientation: u32, texture: bool }
+pub(super) struct Quadric { style: u32, normals: u32, orientation: u32, texture: bool, /** Its `GLU_ERROR`. */ on_error: u32 }
 
 /// One vertex, or a facet's middle.
 #[derive(Clone, Copy, Debug)]
@@ -269,7 +276,7 @@ struct Surface<'a> {
 enum Emit { Begin(u64), End, Normal(V3), Texture([f64; 2]), Vertex(V3) }
 
 impl Quadric {
-    pub(super) fn new() -> Quadric { Quadric { style: FILL, normals: SMOOTH, orientation: OUTSIDE, texture: false } }
+    pub(super) fn new() -> Quadric { Quadric { style: FILL, normals: SMOOTH, orientation: OUTSIDE, texture: false, on_error: 0 } }
 
     fn draw(&self, s: &Surface, emit: &mut dyn FnMut(Emit)) {
         let sign = if self.orientation == INSIDE { -1.0 } else { 1.0 };
@@ -353,7 +360,23 @@ fn disk(inner: f64, outer: f64, slices: usize, loops: usize, start: f64, sweep: 
 // ── The calls ───────────────────────────────────────────────────────────────
 
 impl Loader {
-    pub(super) fn glu_call(&self, name: &str, a: &[u64], program: Program) -> u64 {
+    /// A call of GLU's: its value, or the calls into the program it makes.
+    pub(super) fn glu_call(&self, name: &str, a: &[u64], program: Program) -> (u64, Option<super::pm_hook::CallChain>) {
+        if name.contains("Tess") || name.ends_with("Polygon") || name == "gluNextContour" { return self.glu_tess_call(name, a, program); }
+        const OF_NURBS: [&str; 5] = ["Nurbs", "Curve", "Surface", "Trim", "Sampling"];
+        if OF_NURBS.iter().any(|n| name.contains(n)) { return self.glu_nurbs_call(name, a, program); }
+        match self.glu_drawn(name, a, program) {
+            Ok(v) => (v, None),
+            // A quadric's error is told by its callback.
+            Err(error) => {
+                let at = self.shared.opengl.lock_or_recover().quadrics.get(&(a[0] as u32)).map_or(0, |q| q.on_error);
+                let calls = if at == 0 { Vec::new() } else { vec![super::glu_calls::Call { at, args: vec![u64::from(error)] }] };
+                (0, self.glu_chain(calls, 0))
+            }
+        }
+    }
+
+    fn glu_drawn(&self, name: &str, a: &[u64], program: Program) -> Result<u64, u32> {
         let word = |i: usize| a.get(i).map_or(0, |&v| v as u32);
         let count = |i: usize| i32::try_from(word(i)).ok().map(|v| v as usize).filter(|&v| v > 0);
         let real = |i: usize| a.get(i).map_or(0.0, |&v| f64::from_bits(v));
@@ -367,40 +390,45 @@ impl Loader {
                     ("gluErrorString", error) => error_text(error),
                     _ => None,
                 };
-                return text.map_or(0, |t| self.opengl_text(&mut state, t.into()));
+                return Ok(text.map_or(0, |t| self.opengl_text(&mut state, t.into())));
             }
             "gluNewQuadric" => {
                 state.last_quadric = state.last_quadric.wrapping_add(1).max(1);
                 let id = state.last_quadric;
                 state.quadrics.insert(id, Quadric::new());
-                return u64::from(id);
+                return Ok(u64::from(id));
             }
             "gluDeleteQuadric" => { state.quadrics.remove(&word(0)); }
             "gluQuadricDrawStyle" | "gluQuadricNormals" | "gluQuadricOrientation" | "gluQuadricTexture" => {
-                let Some(q) = state.quadrics.get_mut(&word(0)) else { return 0 };
+                let Some(q) = state.quadrics.get_mut(&word(0)) else { return Ok(0) };
                 match (name, word(1)) {
                     ("gluQuadricDrawStyle", v @ (POINT | LINE | FILL | SILHOUETTE)) => q.style = v,
                     ("gluQuadricNormals", v @ SMOOTH..=NONE) => q.normals = v,
                     ("gluQuadricOrientation", v @ OUTSIDE..=INSIDE) => q.orientation = v,
                     ("gluQuadricTexture", v) => q.texture = v & 0xFF != 0,
-                    _ => {}
+                    _ => return Err(GLU_INVALID_ENUM),
                 }
+            }
+            "gluQuadricCallback" => {
+                let Some(q) = state.quadrics.get_mut(&word(0)) else { return Ok(0) };
+                if word(1) != super::glu_calls::GLU_ERROR { return Err(GLU_INVALID_ENUM); }
+                q.on_error = super::glu_calls::procedure(name, a[2]);
             }
             "gluSphere" | "gluCylinder" | "gluDisk" | "gluPartialDisk" => {
                 let s = if name == "gluCylinder" { 4 } else if name == "gluSphere" { 2 } else { 3 };
-                let (Some(slices), Some(stacks)) = (count(s).filter(|&n| n >= 2), count(s + 1)) else { return 0 };
-                if slices.checked_mul(stacks).is_none_or(|n| n > MAX_VERTICES) { return 0; }
+                let (Some(slices), Some(stacks)) = (count(s).filter(|&n| n >= 2), count(s + 1)) else { return Err(GLU_INVALID_VALUE) };
+                if slices.checked_mul(stacks).is_none_or(|n| n > MAX_VERTICES) { return Err(GLU_OUT_OF_MEMORY); }
                 let (point, is_round, is_flat): (Box<dyn Fn(f64, f64) -> Point>, _, _) = match name {
                     "gluSphere" => {
-                        if real(1) < 0.0 { return 0; }
+                        if real(1) < 0.0 { return Err(GLU_INVALID_VALUE); }
                         (Box::new(sphere(real(1), slices, stacks)), true, false)
                     }
                     "gluCylinder" => {
-                        if real(1) < 0.0 || real(2) < 0.0 || real(3) < 0.0 { return 0; }
+                        if real(1) < 0.0 || real(2) < 0.0 || real(3) < 0.0 { return Err(GLU_INVALID_VALUE); }
                         (Box::new(cylinder(real(1), real(2), real(3), slices, stacks)), true, false)
                     }
                     _ => {
-                        if real(1) < 0.0 || real(2) <= 0.0 || real(1) > real(2) { return 0; }
+                        if real(1) < 0.0 || real(2) <= 0.0 || real(1) > real(2) { return Err(GLU_INVALID_VALUE); }
                         let (start, sweep) = if name == "gluDisk" { (0.0, 360.0) } else { (real(5), real(6).clamp(-360.0, 360.0)) };
                         // A sweep the other way is one from its end.
                         let (start, sweep) = if sweep < 0.0 { (start + sweep, -sweep) } else { (start, sweep) };
@@ -409,8 +437,8 @@ impl Loader {
                 };
                 let surface = Surface { slices, stacks, point: &*point, is_round, is_straight: name != "gluSphere", is_flat };
                 let state = &mut *state;
-                let Some(q) = state.quadrics.get(&word(0)) else { return 0 };
-                let Some(c) = state.current.and_then(|c| state.contexts.get(&c.0)) else { return 0 };
+                let Some(q) = state.quadrics.get(&word(0)) else { return Ok(0) };
+                let Some(c) = state.current.and_then(|c| state.contexts.get(&c.0)) else { return Ok(0) };
                 let floats = |v: &[f64]| -> Vec<u64> { v.iter().map(|&v| u64::from((v as f32).to_bits())).collect() };
                 q.draw(&surface, &mut |e| match e {
                     Emit::Begin(mode) => c.values(o::glBegin, &[mode]),
@@ -426,14 +454,14 @@ impl Loader {
                     all.try_into().ok()
                 };
                 let view = viewport(program, a[5]);
-                let (Some(model), Some(proj), Some(view)) = (matrix(3), matrix(4), view) else { return 0 };
+                let (Some(model), Some(proj), Some(view)) = (matrix(3), matrix(4), view) else { return Ok(0) };
                 let of = if name == "gluProject" { project } else { unproject };
-                let Some(at) = of(v3(0), &model, &proj, view) else { return 0 };
+                let Some(at) = of(v3(0), &model, &proj, view) else { return Ok(0) };
                 for (to, v) in a[6..9].iter().zip(at) { program.write(*to, &v.to_le_bytes()); }
-                return 1;
+                return Ok(1);
             }
             _ => {
-                let Some(c) = state.context() else { return 0 };
+                let Some(c) = state.context() else { return Ok(0) };
                 match name {
                     "gluPerspective" => if let Some(m) = perspective(real(0), real(1), real(2), real(3)) { c.multiply(&m); },
                     "gluOrtho2D" => c.values(o::glOrtho, &[a[0], a[1], a[2], a[3], (-1.0f64).to_bits(), 1.0f64.to_bits()]),
@@ -442,39 +470,39 @@ impl Loader {
                         c.values(o::glTranslated, &v3(0).map(|v| (-v).to_bits()));
                     }
                     "gluPickMatrix" => {
-                        let Some(view) = viewport(program, a[4]) else { return 0 };
+                        let Some(view) = viewport(program, a[4]) else { return Ok(0) };
                         let [x, y, w, h] = view.map(f64::from);
                         let (dx, dy) = (real(2), real(3));
-                        if dx <= 0.0 || dy <= 0.0 { return 0; }
+                        if dx <= 0.0 || dy <= 0.0 { return Ok(0); }
                         let by = [(w - 2.0 * (real(0) - x)) / dx, (h - 2.0 * (real(1) - y)) / dy, 0.0];
                         c.values(o::glTranslated, &by.map(f64::to_bits));
                         c.values(o::glScaled, &[w / dx, h / dy, 1.0].map(f64::to_bits));
                     }
                     "gluScaleImage" => {
-                        let (Some(w), Some(h), Some(to_w), Some(to_h)) = (count(1), count(2), count(5), count(6)) else { return u64::from(GLU_INVALID_VALUE) };
-                        let from = match c.picture(word(0), word(3), w, h, a[4], program) { Ok(p) => p, Err(e) => return u64::from(e) };
+                        let (Some(w), Some(h), Some(to_w), Some(to_h)) = (count(1), count(2), count(5), count(6)) else { return Ok(u64::from(GLU_INVALID_VALUE)) };
+                        let from = match c.picture(word(0), word(3), w, h, a[4], program) { Ok(p) => p, Err(e) => return Ok(u64::from(e)) };
                         // Its place is known to be one before it is made.
-                        if let Err(e) = c.check(word(0), word(7), to_w, to_h) { return u64::from(e); }
+                        if let Err(e) = c.check(word(0), word(7), to_w, to_h) { return Ok(u64::from(e)); }
                         let tight = encode(&from.scaled(to_w, to_h), word(0), word(7));
                         c.put(word(0), word(7), to_w, to_h, &tight, a[8], program);
                     }
                     "gluBuild1DMipmaps" => {
-                        let Some(w) = count(2) else { return u64::from(GLU_INVALID_VALUE) };
-                        return c.mipmaps(true, [word(0), word(1), word(3), word(4)], w, 1, a[5], program);
+                        let Some(w) = count(2) else { return Ok(u64::from(GLU_INVALID_VALUE)) };
+                        return Ok(c.mipmaps(true, [word(0), word(1), word(3), word(4)], w, 1, a[5], program));
                     }
                     "gluBuild2DMipmaps" => {
-                        let (Some(w), Some(h)) = (count(2), count(3)) else { return u64::from(GLU_INVALID_VALUE) };
-                        return c.mipmaps(false, [word(0), word(1), word(4), word(5)], w, h, a[6], program);
+                        let (Some(w), Some(h)) = (count(2), count(3)) else { return Ok(u64::from(GLU_INVALID_VALUE)) };
+                        return Ok(c.mipmaps(false, [word(0), word(1), word(4), word(5)], w, h, a[6], program));
                     }
                     _ => log::debug!("[STUB] {name}"),
                 }
             }
         }
-        0
+        Ok(0)
     }
 }
 
-fn viewport(program: Program, at: u64) -> Option<[i32; 4]> {
+pub(super) fn viewport(program: Program, at: u64) -> Option<[i32; 4]> {
     let all: Vec<i32> = program.read(at, 16)?.as_chunks().0.iter().map(|b| i32::from_le_bytes(*b)).collect();
     all.try_into().ok()
 }

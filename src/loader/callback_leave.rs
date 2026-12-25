@@ -111,7 +111,7 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         // dialog or a tracking ended, a module's load or free finished.
         ChainThen::MultMinMax | ChainThen::MsgInterest { .. } | ChainThen::FindWord { .. } | ChainThen::Playback { .. }
         | ChainThen::WindowParams { .. } | ChainThen::DialogStarted { .. } | ChainThen::DialogItemCreated { .. }
-        | ChainThen::ModalLoop { .. } | ChainThen::StdDialog { .. } | ChainThen::ContainerSort { .. }
+        | ChainThen::ModalLoop { .. } | ChainThen::StdDialog { .. } | ChainThen::ContainerSort { .. } | ChainThen::GluJob { .. }
         | ChainThen::ContainerFilter { .. } | ChainThen::TrackFilter { .. } | ChainThen::TrackFrameInfo { .. } | ChainThen::FilterChecked { .. }
         | ChainThen::MessageInput { .. }
         | ChainThen::LoadModule { .. } | ChainThen::SomFree { .. } | ChainThen::SomConstructed { .. }
@@ -264,6 +264,8 @@ impl Loader {
             }
             // Its buffer freed and its calls' tags forgotten.
             ChainThen::StdDialog { hwnd, buf, .. } => self.std_chain_done(hwnd, buf, &[]),
+            // The program hears no more of the polygon.
+            ChainThen::GluJob { job } => self.glu_job_left(job),
             // The records keep their order and their filtered marks.
             ChainThen::ContainerSort { hwnd, job, .. } | ChainThen::ContainerFilter { hwnd, job } => self.container_job_left(hwnd, job),
             // The caller never got the dialog's handle: it goes.
@@ -422,7 +424,7 @@ mod tests {
         for then in [sent(SentFinish::Reply, modal), sent(SentFinish::MinMax { op: 1, target }, AfterSent::Rerun(1)),
                      ChainThen::HitTest { hwnd: 1, after: modal }, ChainThen::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3, pqmsg: 0 },
                      ChainThen::MsgInterest { buf: 0 }, ChainThen::FindWord { ordinal: 1, buf: 0, len: 0 },
-                     ChainThen::ContainerSort { hwnd: 1, job: 1, ret: 1, keep: false }, ChainThen::SomConstructed { cds: 1 },
+                     ChainThen::ContainerSort { hwnd: 1, job: 1, ret: 1, keep: false }, ChainThen::GluJob { job: 1 }, ChainThen::SomConstructed { cds: 1 },
                      ChainThen::TrackFilter { ordinal: 1 }, ChainThen::FilterChecked { ordinal: 1 },
                      ChainThen::MessageInput { ordinal: 1, buf: 0, modal: None }, ChainThen::MultMinMax] {
             assert_eq!(leave_of(&chain_frame(0, then).kind), Leave::Finish, "{then:?}");

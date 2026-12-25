@@ -267,7 +267,7 @@ modules = ["bus/server.rs", "bus/broker.rs"]
 id = "gpulink"
 zone = "host"
 label = "Vulkan of WE programs (VULKAN), OpenGL of all (OPENGL), OpenGL ES of WE programs through EGL (EGL, GLESV2): calls by tables generated from Khronos' registries, in batches through shared memory to the program's graphics process (ADR-0217)"
-modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "loader/opengl.rs", "loader/opengl_pgl.rs", "loader/opengl_glu.rs", "loader/egl.rs", "loader/egl_configs.rs", "loader/gles.rs", "loader/gles_arrays.rs", "loader/gles_map.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs", "gpu/gl/mod.rs", "gpu/gl/calls.rs", "gpu/gl/pixels.rs", "gpu/gl/sizes.rs", "gpu/gl/tables.rs", "gpu/gl/wire.rs", "gpu/gles/mod.rs", "gpu/gles/draw.rs", "gpu/gles/pixels.rs", "gpu/gles/sizes.rs", "gpu/gles/tables.rs"]
+modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs", "loader/vulkan_pipelines.rs", "loader/opengl.rs", "loader/opengl_pgl.rs", "loader/opengl_glu.rs", "loader/glu_calls.rs", "loader/glu_nurbs.rs", "loader/glu_tess.rs", "loader/egl.rs", "loader/egl_configs.rs", "loader/gles.rs", "loader/gles_arrays.rs", "loader/gles_map.rs", "gpu/mod.rs", "gpu/client.rs", "gpu/proto.rs", "gpu/shared.rs", "gpu/changes.rs", "gpu/layout.rs", "gpu/tables.rs", "gpu/gl/mod.rs", "gpu/gl/calls.rs", "gpu/gl/pixels.rs", "gpu/gl/sizes.rs", "gpu/gl/tables.rs", "gpu/gl/wire.rs", "gpu/gles/mod.rs", "gpu/gles/draw.rs", "gpu/gles/pixels.rs", "gpu/gles/sizes.rs", "gpu/gles/tables.rs"]
 
 [[layer]]
 id = "gpuserver"

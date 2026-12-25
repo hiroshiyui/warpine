@@ -20,6 +20,7 @@ use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::opengl_glu::Quadric;
 use super::opengl_pgl::Shown;
+use super::pm_hook::CallChain;
 use super::{ApiResult, Loader};
 use crate::desktop::pixmap::SharedPixmap;
 use crate::gpu::client::{GpuLink, Reply};
@@ -158,7 +159,7 @@ impl Context {
     pub(super) fn ask(&self, m: Message) -> Option<Reply> { ask(&self.link, m) }
 
     /// The outputs of an answer, those that did not fit into it too.
-    fn outputs(&self, reply: &Reply) -> Option<Vec<u8>> { outputs(&self.link, reply) }
+    pub(super) fn outputs(&self, reply: &Reply) -> Option<Vec<u8>> { outputs(&self.link, reply) }
 
     /// `glGetIntegerv` of one value of the driver's.
     pub(super) fn integer(&self, name: u32) -> Option<i32> {
@@ -178,6 +179,7 @@ pub struct OpenGl {
     pub(super) windows: HashMap<u32, Shown>,
     pub(super) quadrics: HashMap<u32, Quadric>,
     pub(super) last_quadric: u32,
+    pub(super) glu: super::glu_calls::Objects,
     /// The visual configurations, and the strings given, in the program's
     /// memory.
     pub(super) configs: Option<u32>,
@@ -201,7 +203,13 @@ const OTHERS: &[(&str, &str)] = &[
     ("gluUnProject", "dddpppppp"), ("gluErrorString", "i"), ("gluGetString", "i"), ("gluScaleImage", "iiiipiiip"), ("gluBuild1DMipmaps", "iiiiip"),
     ("gluBuild2DMipmaps", "iiiiiip"), ("gluNewQuadric", ""), ("gluDeleteQuadric", "p"), ("gluQuadricDrawStyle", "pi"), ("gluQuadricNormals", "pi"),
     ("gluQuadricOrientation", "pi"), ("gluQuadricTexture", "pi"), ("gluSphere", "pdii"), ("gluCylinder", "pdddii"), ("gluDisk", "pddii"),
-    ("gluPartialDisk", "pddiidd"),
+    ("gluPartialDisk", "pddiidd"), ("gluQuadricCallback", "pip"),
+    ("gluNewTess", ""), ("gluDeleteTess", "p"), ("gluTessCallback", "pip"), ("gluTessProperty", "pid"), ("gluGetTessProperty", "pip"),
+    ("gluTessNormal", "pddd"), ("gluTessBeginPolygon", "pp"), ("gluTessBeginContour", "p"), ("gluTessVertex", "ppp"), ("gluTessEndContour", "p"),
+    ("gluTessEndPolygon", "p"), ("gluBeginPolygon", "p"), ("gluNextContour", "pi"), ("gluEndPolygon", "p"),
+    ("gluNewNurbsRenderer", ""), ("gluDeleteNurbsRenderer", "p"), ("gluNurbsCallback", "pip"), ("gluNurbsProperty", "pif"), ("gluGetNurbsProperty", "pip"),
+    ("gluLoadSamplingMatrices", "pppp"), ("gluBeginCurve", "p"), ("gluEndCurve", "p"), ("gluNurbsCurve", "pipipii"), ("gluBeginSurface", "p"),
+    ("gluEndSurface", "p"), ("gluNurbsSurface", "pipipiipiii"), ("gluBeginTrim", "p"), ("gluEndTrim", "p"), ("gluPwlCurve", "pipii"),
 ];
 
 /// A `gl` call, or the name of one of GLU's or PGL's and its arguments.
@@ -275,18 +283,23 @@ impl Loader {
         let bytes: usize = kinds.iter().map(|k| if *k == b'd' { 8 } else { 4 }).sum();
         let stack = if bytes == 0 { Some(Vec::new()) } else { self.read_bytes_at(GuestPtr::narrow(esp.wrapping_add(4)), bytes) };
         let Some(args) = stack.and_then(|s| narrow_arguments(&kinds, &s)) else { return ApiResult::Normal(0) };
-        ApiResult::Normal(self.opengl_run(ordinal, &asked, &args[..kinds.len()], false) as u32)
+        match self.opengl_run(ordinal, &asked, &args[..kinds.len()], false) {
+            Ok(v) => ApiResult::Normal(v as u32),
+            Err(chain) => ApiResult::CallChain(chain),
+        }
     }
 
     /// Call `ordinal` of a WE program: RAX. `xsave`: its floating point
     /// registers, asked for when the call has such arguments.
-    pub(super) fn opengl_wide(&self, ordinal: u32, general: [u64; GENERAL], xsave: impl FnOnce() -> Option<Vec<u8>>, stack: impl Fn(usize) -> Option<u64>) -> u64 {
-        let Some(asked) = asked(ordinal) else { return 0 };
+    pub(super) fn opengl_wide(&self, ordinal: u32, general: [u64; GENERAL], xsave: impl FnOnce() -> Option<Vec<u8>>, stack: impl Fn(usize) -> Option<u64>) -> Result<u64, Box<CallChain>> {
+        let Some(asked) = asked(ordinal) else { return Ok(0) };
         let kinds = asked.kinds();
-        wide_arguments_of(&kinds, general, xsave, stack).map_or(0, |args| self.opengl_run(ordinal, &asked, &args, true))
+        wide_arguments_of(&kinds, general, xsave, stack).map_or(Ok(0), |args| self.opengl_run(ordinal, &asked, &args, true))
     }
 
-    fn opengl_run(&self, ordinal: u32, asked: &Asked, args: &[u64], is_wide: bool) -> u64 {
+    /// What the call gives, or the calls into the program it makes first,
+    /// after which it gives nothing.
+    fn opengl_run(&self, ordinal: u32, asked: &Asked, args: &[u64], is_wide: bool) -> Result<u64, Box<CallChain>> {
         let program = Program { loader: self, is_wide };
         match asked {
             Asked::Gl(c) => {
@@ -295,15 +308,17 @@ impl Loader {
                     let mut state = self.shared.opengl.lock_or_recover();
                     if matches!(ordinal, o::glViewport | o::glFlush | o::glFinish) { self.opengl_follow_window(&mut state); }
                     if matches!(ordinal, o::glFlush | o::glFinish) && let Some(p) = self.opengl_present(&mut state, None) { p } else {
-                        return self.opengl_call(&mut state, c, args, program);
+                        return Ok(self.opengl_call(&mut state, c, args, program));
                     }
                 };
                 self.opengl_show(&shown);
-                0
+                Ok(0)
             }
             Asked::Other(name, _) => {
                 log::debug!("[gl] {name}({args:x?})");
-                if name.starts_with("pgl") { self.pgl_call(name, args, program) } else { self.glu_call(name, args, program) }
+                if name.starts_with("pgl") { return Ok(self.pgl_call(name, args, program)); }
+                let (value, chain) = self.glu_call(name, args, program);
+                chain.map_or(Ok(value), |c| Err(Box::new(c)))
             }
         }
     }

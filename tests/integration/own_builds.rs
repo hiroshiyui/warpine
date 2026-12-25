@@ -933,6 +933,23 @@ fn check_we_opengl(compiler: &str) {
     assert!(out.contains("skip gl_test: no OpenGL here") && out.contains("gl_test: closed"), "{out}");
 }
 
+/// we_gl_glu_test (ADR-0217): GLU's calls into a WE program built by GCC and
+/// clang, the picture the 32-bit program's (`gui_glu_calls_the_program_back`).
+#[test]
+fn gui_we_glu_calls_the_program_back() {
+    if !can_run_opengl() { return; }
+    let compilers: Vec<_> = [("gcc", "pool"), ("clang", "area")].into_iter().filter(|(c, _)| compiler_available(c)).collect();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let built: Vec<_> = compilers.into_iter().map(|(compiler, memory)| {
+        let to = dir.path().join(compiler);
+        std::fs::create_dir(&to).unwrap();
+        (make_we_sample("we_gl_glu_test", compiler, &to), memory)
+    }).collect();
+    std::thread::scope(|s| {
+        for (exe, memory) in &built { s.spawn(move || check_glu_scene(exe, &[("WARPINE_HIGH_MEMORY", memory)])); }
+    });
+}
+
 /// A program whose graphics process dies keeps running, and gets another
 /// with its next context, on its own and in a package.
 #[test]
