@@ -59,6 +59,14 @@ pub const WE_EXT_AREA_DEFAULT: u64 = 0x10_0000_0000;
 /// tables' part of the slot is laid out for it, used only as far as the
 /// process's area reaches.
 pub const WE_EXT_AREA_MAX: u64 = 0x80_0000_0000;
+/// Where a WE program's mapped graphics memory lies that it shares with
+/// its graphics process (ADR-0217, stage 5): 4 GB of guest-physical
+/// addresses between the first slot's tables and the added frames, a KVM
+/// slot of its own, added when it is first needed. Files are mapped in it,
+/// and the area's entries lead to them.
+pub const WE_SHARED_BASE: u64 = 0x3_0000_0000;
+pub const WE_SHARED_SIZE: u64 = 0x1_0000_0000;
+const _: () = assert!(WE_EXT_TABLES + WE_EXT_TABLES_SIZE as u64 <= WE_SHARED_BASE && WE_SHARED_BASE + WE_SHARED_SIZE <= WE_EXT_MORE_BASE);
 /// A gigabyte, the unit the area's size is set in (one directory each).
 pub const WE_EXT_AREA_UNIT: u64 = 1 << 30;
 /// Its page tables (one 4 KB table for each 2 MB of the area), its

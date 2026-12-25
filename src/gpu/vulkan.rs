@@ -23,6 +23,7 @@ use super::layout::{self, Call, Elem, Kind, Many, Param, Rebuilt, Ret};
 use super::memory::DeviceMemory;
 use super::offered;
 use super::proto::{Handle, MAX_OUTPUTS};
+use super::sharing::{self, How, Pages, Sharing};
 use super::swapchain::{presents, Finished, Swapchain};
 use super::tables;
 
@@ -60,7 +61,8 @@ pub static PRESENT: Call = Call {
 /// another thread may have ended it, which is no error.)
 pub static PRESENTED: Call = Call { ordinal: 2005, name: "presented", ret: Ret::Result, params: &[Param::Value, Param::Value] };
 /// A program's mapped memory (`memory.rs`): its size and whether it is
-/// coherent, two words, or an error when it cannot be mapped.
+/// coherent, two words, or an error when it cannot be mapped. Shared memory
+/// (`sharing.rs`) comes along, each time it is asked for.
 pub static MAP_MEMORY: Call = Call {
     ordinal: 2001, name: "map", ret: Ret::Result,
     params: &[Param::Handle(Kind::DEVICE_MEMORY), Param::Out(Elem::Bytes(16), Many::One)],
@@ -141,6 +143,8 @@ struct Object {
     /// What it belongs to; 0 for an instance.
     parent: Handle,
     writes: Writes,
+    /// An image that keeps to memory no program maps (`sharing.rs`).
+    is_apart: bool,
 }
 
 /// Where a device's work may write, of a buffer or an image that is bound.
@@ -158,6 +162,13 @@ enum Writes {
 const WRITTEN: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
     vk::BufferUsageFlags::TRANSFER_DST.as_raw() | vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
     | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER.as_raw() | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw());
+
+/// What this module keeps of what a call made, beside its handle.
+#[derive(Default)]
+struct Kept {
+    pages: Option<Pages>,
+    is_apart: bool,
+}
 
 /// What a call came to: its result and its outputs.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -179,9 +190,12 @@ pub struct Client {
     /// signals that one was taken.
     signalling: HashMap<Handle, (vk::Queue, u32)>,
     swapchains: HashMap<Handle, Swapchain>,
+    /// The devices whose driver works in memory of this process's.
+    sharing: HashMap<Handle, Sharing>,
     memories: HashMap<Handle, DeviceMemory>,
     next: Handle,
-    /// Memory that goes with the next answer: a swapchain's picture.
+    /// Memory that goes with the next answer: a swapchain's picture, or
+    /// what a program maps.
     pub passing: Option<OwnedFd>,
 }
 
@@ -205,7 +219,7 @@ impl Client {
     pub fn new(first: Handle) -> Client {
         Client {
             objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), families: HashMap::new(), caches: HashSet::new(),
-            signalling: HashMap::new(), swapchains: HashMap::new(), memories: HashMap::new(), next: first.max(1), passing: None,
+            signalling: HashMap::new(), swapchains: HashMap::new(), sharing: HashMap::new(), memories: HashMap::new(), next: first.max(1), passing: None,
         }
     }
 
@@ -275,9 +289,14 @@ impl Client {
 
         if call.name == "vkCreatePipelineCache" { self.check_cache(&r); }
 
-        // SAFETY: `rebuild` made the arguments for this call; the handles
-        // are of the table's, live, and of the device `functions` has.
-        let done = unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
+        let mut kept = Kept::default();
+        let done = match call.name {
+            "vkAllocateMemory" => self.allocate(ordinal, of, &r, &mut kept),
+            "vkCreateBuffer" | "vkCreateImage" => self.create(call, of, &r, &mut kept),
+            // SAFETY: `rebuild` made the arguments for this call; the handles
+            // are of the table's, live, and of the device `functions` has.
+            _ => unsafe { dispatch::run(ordinal, self.functions(of), &r.args) },
+        };
         let given = done.is_none();
         let mut result = match done {
             Some(value) => value,
@@ -298,6 +317,7 @@ impl Client {
             }
         }
         offered::put_right(call.name, &mut r);
+        self.keep_apart(call, &mut r);
         let family = match call.name {
             "vkGetDeviceQueue" => Some(r.args[1] as u32),
             "vkGetDeviceQueue2" => Some(r.input_u32(1, offset_of!(vk::DeviceQueueInfo2, queue_family_index))),
@@ -316,8 +336,80 @@ impl Client {
             (true, true) => raw,
             (true, false) => self.register(kind, raw, &r.named),
         });
-        if made { self.note(call, &r); }
+        if made { self.note(call, &r, kept); }
         Some(Done { value: result, outputs })
+    }
+
+    /// `vkAllocateMemory`: of memory this process has, where that can be.
+    fn allocate(&self, ordinal: u32, of: Handle, r: &Rebuilt, kept: &mut Kept) -> Option<u64> {
+        let info: *mut vk::MemoryAllocateInfo = std::ptr::with_exposed_provenance_mut(r.args[1] as usize);
+        // SAFETY: as in `run`.
+        let run = || unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
+        if let Some(sharing) = self.sharing.get(&of) && !info.is_null() {
+            let held = self.memories.values().filter_map(DeviceMemory::shared).fold((0, 0), |(n, all), bytes| (n + 1, all + bytes));
+            // SAFETY: `rebuild` made the structure and all it names, which
+            // nobody else has now; the device is live.
+            let shared = unsafe { sharing.pages(&*info, held).map(|p| (sharing::importing(info, &p, run), p)) };
+            if let Some((done, pages)) = shared && done.is_some_and(|v| v as i64 >= 0) {
+                kept.pages = Some(pages);
+                return done;
+            }
+        }
+        run()
+    }
+
+    /// `vkCreateBuffer` and `vkCreateImage`: for memory that is shared,
+    /// where that can be.
+    fn create(&self, call: &Call, of: Handle, r: &Rebuilt, kept: &mut Kept) -> Option<u64> {
+        // SAFETY: as in `run`.
+        let run = || unsafe { dispatch::run(call.ordinal, self.functions(of), &r.args) };
+        let is_image = call.name == "vkCreateImage";
+        let how = match self.sharing.get(&of) {
+            None => How::Plain,
+            Some(_) if !is_image => How::Shared,
+            Some(s) => self.how(s, of, std::ptr::with_exposed_provenance(r.args[1] as usize)),
+        };
+        kept.is_apart = how == How::Apart;
+        let info: *mut vk::BaseOutStructure = std::ptr::with_exposed_provenance_mut(r.args[1] as usize);
+        if how != How::Shared || info.is_null() { return run(); }
+        // SAFETY: `rebuild` made the structure and all it names, which
+        // nobody else has now.
+        unsafe { sharing::for_sharing(info, is_image, run) }
+    }
+
+    /// How `device` makes an image of `info`, which `rebuild` made or is
+    /// null.
+    fn how(&self, sharing: &Sharing, device: Handle, info: *const vk::ImageCreateInfo) -> How {
+        let physical = self.objects.get(&device).and_then(|d| self.objects.get(&d.parent)).map_or(0, |p| p.raw);
+        let Some(instance) = self.functions(device).instance.filter(|_| !info.is_null()) else { return How::Plain };
+        // SAFETY: the caller's word; the device's own physical device.
+        unsafe { sharing.image(instance, vk::PhysicalDevice::from_raw(physical), &*info) }
+    }
+
+    /// Images that are kept apart are offered no memory that is shared.
+    fn keep_apart(&self, call: &Call, r: &mut Rebuilt) {
+        use vk::{DeviceImageMemoryRequirements as Asked, MemoryRequirements as Needs, MemoryRequirements2 as Needs2};
+        let Some(&(_, device)) = r.named.first() else { return };
+        let Some(sharing) = self.sharing.get(&device) else { return };
+        let is_apart = match call.name {
+            "vkGetImageMemoryRequirements" | "vkGetImageMemoryRequirements2" => r.named.get(1).and_then(|n| self.objects.get(&n.1)).is_some_and(|o| o.is_apart),
+            "vkGetDeviceImageMemoryRequirements" => {
+                let info = r.input(1).get(offset_of!(Asked, p_create_info) / 8).copied().unwrap_or(0);
+                self.how(sharing, device, std::ptr::with_exposed_provenance(info as usize)) == How::Apart
+            }
+            _ => false,
+        };
+        if !is_apart { return; }
+        let change = |b: &mut [u8], at: usize| if let Some(v) = b.get_mut(at..).and_then(|b| b.first_chunk_mut::<4>()) {
+            *v = sharing.apart(u32::from_le_bytes(*v)).to_le_bytes();
+        };
+        if call.name == "vkGetImageMemoryRequirements" {
+            if let Some(b) = r.output(0) { change(b, offset_of!(Needs, memory_type_bits)); }
+            return;
+        }
+        // (From after its `pNext`.)
+        let at = offset_of!(Needs2, memory_requirements) - 16 + offset_of!(Needs, memory_type_bits);
+        r.filled(|s_type, b| if s_type == vk::StructureType::MEMORY_REQUIREMENTS_2 { change(b, at); });
     }
 
     /// Let a pipeline cache begin with data only when it came from here: a
@@ -363,11 +455,11 @@ impl Client {
     }
 
     /// Keep what the calls on memory need to know of a call that succeeded.
-    fn note(&mut self, call: &Call, r: &Rebuilt) {
+    fn note(&mut self, call: &Call, r: &Rebuilt, kept: Kept) {
         // (What a call made was registered last.)
         let last = self.next.saturating_sub(1);
         match call.name {
-            "vkAllocateMemory" => self.note_memory(last, r),
+            "vkAllocateMemory" => self.note_memory(last, r, kept.pages),
             // Its sets end with that, and it lives on.
             "vkResetDescriptorPool" => if let Some(&(_, pool)) = r.named.get(1) {
                 self.objects.retain(|_, o| o.kind != Kind::DESCRIPTOR_SET || o.parent != pool);
@@ -378,6 +470,7 @@ impl Client {
             }
             "vkCreateImage" => {
                 let flags = vk::ImageCreateFlags::from_raw(r.input_u32(1, offset_of!(vk::ImageCreateInfo, flags)));
+                if let Some(o) = self.objects.get_mut(&last) { o.is_apart = kept.is_apart; }
                 self.writes(last, if flags.contains(vk::ImageCreateFlags::DISJOINT) { Writes::After } else { Writes::Its });
             }
             "vkBindBufferMemory" | "vkBindImageMemory" => self.note_bound(r, &[r.args[3]]),
@@ -395,7 +488,7 @@ impl Client {
         if let Some(o) = self.objects.get_mut(&object) { o.writes = writes; }
     }
 
-    fn note_memory(&mut self, handle: Handle, r: &Rebuilt) {
+    fn note_memory(&mut self, handle: Handle, r: &Rebuilt, pages: Option<Pages>) {
         use vk::MemoryAllocateInfo as Info;
         let Some(&Object { kind: Kind::DEVICE_MEMORY, raw, parent, .. }) = self.objects.get(&handle) else { return };
         let physical = self.objects.get(&parent).and_then(|d| self.objects.get(&d.parent)).map_or(0, |p| p.raw);
@@ -409,7 +502,7 @@ impl Client {
         let size = r.input(1).get(offset_of!(Info, allocation_size) / 8).copied().unwrap_or(0);
         // SAFETY: the device just allocated it, so large and of that type;
         // `forget` drops this.
-        let made = unsafe { DeviceMemory::new(device, vk::DeviceMemory::from_raw(raw), size, flags) };
+        let made = unsafe { DeviceMemory::new(device, vk::DeviceMemory::from_raw(raw), size, flags, pages) };
         self.memories.insert(handle, made);
     }
 
@@ -438,11 +531,10 @@ impl Client {
     fn by_hand(&mut self, call: &Call, r: &mut Rebuilt) -> Option<Result<u64, vk::Result>> {
         Some(match call.name {
             "vkEnumerateInstanceVersion" => {
-                let Some(entry) = entry() else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
-                // SAFETY: a call without arguments of the program's.
-                let version = match unsafe { entry.try_enumerate_instance_version() } {
-                    Ok(v) => v.unwrap_or(vk::API_VERSION_1_0).min(API_CAP),
-                    Err(e) => return Some(Err(e)),
+                let version = match entry().map(loader_version) {
+                    Some(Ok(v)) => v.min(API_CAP),
+                    Some(Err(e)) => return Some(Err(e)),
+                    None => return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)),
                 };
                 r.output(0)?.get_mut(..4)?.copy_from_slice(&version.to_le_bytes());
                 Ok(0)
@@ -467,12 +559,13 @@ impl Client {
                 // SAFETY: `rebuild` made the structure and all it names; the
                 // physical device is that instance's.
                 let made = unsafe { create_device(instance, vk::PhysicalDevice::from_raw(r.args[0]), &*info) };
-                made.map(|d| {
+                made.map(|(d, sharing)| {
                     let raw = d.handle().as_raw();
                     let handle = self.add(Kind::DEVICE, raw, physical);
                     // SAFETY: as above; the device has that queue.
                     if let Some(q) = unsafe { first_queue(&d, &*info) } { self.signalling.insert(handle, q); }
                     self.devices.insert(handle, d);
+                    if let Some(s) = sharing { self.sharing.insert(handle, s); }
                     self.hand_back(r, handle)
                 })
             }
@@ -505,7 +598,7 @@ impl Client {
                 let room = MAX_SWAPCHAIN_BYTES.saturating_sub(self.swapchains.values().map(Swapchain::bytes).sum());
                 // SAFETY: `rebuild` made the structure and all it names; the
                 // device was made from that physical device, of that instance.
-                let made = unsafe { Swapchain::new(instance, vk::PhysicalDevice::from_raw(physical), device, queue, &*info, room) };
+                let made = unsafe { Swapchain::new(instance, vk::PhysicalDevice::from_raw(physical), device, queue, &*info, room, self.sharing.get(&owner)) };
                 made.map(|s| {
                     let handle = self.add(Kind::SWAPCHAIN_KHR, 0, owner);
                     for i in s.images() { self.add(Kind::IMAGE, i.as_raw(), handle); }
@@ -546,8 +639,9 @@ impl Client {
                     Err(e) => Err(e),
                 }
             }
-            "map" => match self.memories.get(&r.named.first()?.1) {
+            "map" => match self.memories.get_mut(&r.named.first()?.1) {
                 Some(m) if m.can_be_mapped() => {
+                    self.passing = m.share();
                     let said = [m.size, u64::from(m.coherent)];
                     r.output(0)?.get_mut(..16)?.copy_from_slice(bytemuck::cast_slice(&said));
                     Ok(0)
@@ -601,7 +695,7 @@ impl Client {
     fn add(&mut self, kind: Kind, raw: u64, parent: Handle) -> Handle {
         let handle = self.next;
         self.next += 1;
-        self.objects.insert(handle, Object { kind, raw, parent, writes: Writes::No });
+        self.objects.insert(handle, Object { kind, raw, parent, writes: Writes::No, is_apart: false });
         handle
     }
 
@@ -642,6 +736,7 @@ impl Client {
                 // run on this thread.
                 let _ = unsafe { device.device_wait_idle() };
                 self.signalling.remove(&handle);
+                self.sharing.remove(&handle);
                 for h in &below {
                     let o = self.objects[h];
                     if o.kind == Kind::QUEUE { self.families.remove(&o.raw); }
@@ -709,25 +804,37 @@ unsafe fn create_instance(asked: &vk::InstanceCreateInfo) -> Result<ash::Instanc
         return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
     }
     let mut application = unsafe { asked.p_application_info.as_ref() }.copied().unwrap_or_default();
-    // (A program that names none, or 0, asks for 1.0.)
-    application.api_version = application.api_version.clamp(vk::API_VERSION_1_0, API_CAP);
+    // (A program that names none, or 0, asks for 1.0. It gets 1.1 where
+    // there is that: `sharing.rs` needs it.)
+    let least = loader_version(entry)?.min(vk::API_VERSION_1_1);
+    application.api_version = application.api_version.clamp(least, API_CAP);
     let info = vk::InstanceCreateInfo { p_next: asked.p_next, ..vk::InstanceCreateInfo::default().application_info(&application) };
     unsafe { entry.create_instance(&info, None) }
+}
+
+/// The Vulkan of the host's loader.
+fn loader_version(entry: &ash::Entry) -> Result<u32, vk::Result> {
+    // SAFETY: a call without arguments.
+    Ok(unsafe { entry.try_enumerate_instance_version() }?.unwrap_or(vk::API_VERSION_1_0))
 }
 
 /// # Safety
 ///
 /// `physical` is one of `instance`'s, `asked` and all it points at valid.
-unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, asked: &vk::DeviceCreateInfo) -> Result<ash::Device, vk::Result> {
+unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, asked: &vk::DeviceCreateInfo) -> Result<(ash::Device, Option<Sharing>), vk::Result> {
     // SAFETY: the caller's word, here and below.
     if !unsafe { all_known(asked.enabled_extension_count, asked.pp_enabled_extension_names, DEVICE_EXTENSIONS) } {
         return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
     }
     // A device's layers are not looked at since Vulkan 1.0.13.
+    let shares = entry().is_some_and(|e| loader_version(e).is_ok_and(|v| v >= vk::API_VERSION_1_1)) && unsafe { Sharing::is_offered(instance, physical) };
+    let names = [sharing::EXTENSION.as_ptr()];
     let info = vk::DeviceCreateInfo {
-        enabled_extension_count: 0, pp_enabled_extension_names: std::ptr::null(), ..*asked
+        enabled_extension_count: u32::from(shares), pp_enabled_extension_names: names.as_ptr(), ..*asked
     };
-    unsafe { instance.create_device(physical, &info, None) }
+    let device = unsafe { instance.create_device(physical, &info, None) }?;
+    let sharing = shares.then(|| unsafe { Sharing::new(instance, physical, &device) });
+    Ok((device, sharing))
 }
 
 /// The first queue `device` was made with that any queue call takes, and its family.

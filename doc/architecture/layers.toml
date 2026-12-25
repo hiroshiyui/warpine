@@ -273,7 +273,7 @@ modules = ["loader/vulkan.rs", "loader/vulkan_wsi.rs", "loader/vulkan_memory.rs"
 id = "gpuserver"
 zone = "gpu"
 label = "Graphics server: the program's calls checked, its handles numbers, run on the host's Vulkan, OpenGL and OpenGL ES drivers (ADR-0217)"
-modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/swapchain.rs", "gpu/dispatch.rs", "gpu/gl/server.rs", "gpu/gl/egl.rs", "gpu/gl/dispatch.rs", "gpu/gles/server.rs", "gpu/gles/host.rs", "gpu/gles/dispatch.rs"]
+modules = ["gpu/server.rs", "gpu/vulkan.rs", "gpu/offered.rs", "gpu/memory.rs", "gpu/sharing.rs", "gpu/swapchain.rs", "gpu/dispatch.rs", "gpu/gl/server.rs", "gpu/gl/egl.rs", "gpu/gl/dispatch.rs", "gpu/gles/server.rs", "gpu/gles/host.rs", "gpu/gles/dispatch.rs"]
 
 [[layer]]
 id = "buslauncher"

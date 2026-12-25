@@ -5,16 +5,21 @@
 //! visible to the device, and what the device may have written goes back
 //! after those that wait for it.
 //!
+//! Where the memory is shared (`sharing.rs`) none of that is needed: the
+//! program maps it itself.
+//!
 //! What a host can see of it is mapped here from its allocation to its end,
 //! and zeroed first: both sides begin by knowing the same, and no program
 //! finds what another left.
 
 use std::ops::Range;
+use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 
 use ash::vk;
 
 use super::changes;
+use super::sharing::Pages;
 
 /// An allocation of a program's.
 pub struct DeviceMemory {
@@ -25,17 +30,20 @@ pub struct DeviceMemory {
     /// What a device may write: where buffers and images a device's work
     /// may write to are bound, or were. Apart, and in order.
     written: Vec<Range<u64>>,
+    /// Its memory where it is this process's own, for the program to map.
+    pages: Option<Pages>,
 }
 
 impl DeviceMemory {
     /// `memory`, `size` bytes of a type with `flags` (as it was offered),
-    /// just allocated.
+    /// just allocated: `pages`, which are zeros, if there are any.
     ///
     /// # Safety
     ///
     /// `memory` is that, of `device`. What is made here is dropped when the
     /// memory is freed, before anything else of it is called.
-    pub unsafe fn new(device: &ash::Device, memory: vk::DeviceMemory, size: u64, flags: vk::MemoryPropertyFlags) -> DeviceMemory {
+    pub unsafe fn new(device: &ash::Device, memory: vk::DeviceMemory, size: u64, flags: vk::MemoryPropertyFlags, pages: Option<Pages>) -> DeviceMemory {
+        if let Some(p) = pages { return DeviceMemory { size, host: Some(p.at()), coherent: true, written: Vec::new(), pages: Some(p) }; }
         let coherent = flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
         let visible = flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
         // SAFETY: the caller's word: new memory, mapped by nobody, of a type
@@ -49,7 +57,18 @@ impl DeviceMemory {
             }
             Some(at)
         });
-        DeviceMemory { size, host, coherent, written: Vec::new() }
+        DeviceMemory { size, host, coherent, written: Vec::new(), pages: None }
+    }
+
+    /// The bytes shared, of memory that is.
+    pub fn shared(&self) -> Option<u64> { self.pages.as_ref().map(Pages::bytes) }
+
+    /// The memory for the program to map, if it is shared. What it writes
+    /// is not heard of from now on.
+    pub fn share(&mut self) -> Option<OwnedFd> {
+        let fd = self.pages.as_ref()?.fd()?;
+        self.is_written(0..self.size);
+        Some(fd)
     }
 
     pub fn can_be_mapped(&self) -> bool { self.host.is_some() }
@@ -138,7 +157,7 @@ mod tests {
 
     /// Memory that is no driver's.
     fn of(bytes: &mut [u8]) -> DeviceMemory {
-        DeviceMemory { size: bytes.len() as u64, host: Some(NonNull::from(bytes).cast()), coherent: true, written: Vec::new() }
+        DeviceMemory { size: bytes.len() as u64, host: Some(NonNull::from(bytes).cast()), coherent: true, written: Vec::new(), pages: None }
     }
 
     #[test]

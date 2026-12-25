@@ -45,7 +45,7 @@ digraph warpine {
   }
   subgraph cluster_gpu {
     label="Graphics process (one per program that uses Vulkan, ADR-0217)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
-    gpuserver [label=<<B>Graphics server: the program's calls<BR/>checked, its handles numbers, run on<BR/>the host's Vulkan, OpenGL and OpenGL<BR/>ES drivers (ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/server.rs, gpu/vulkan.rs, gpu/offered.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/memory.rs, gpu/swapchain.rs, gpu/dispatch.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/gl/server.rs, gpu/gl/egl.rs, gpu/gl/dispatch.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/gles/server.rs, gpu/gles/host.rs, gpu/gles/dispatch.rs</FONT>>, fillcolor="#e0e0e0"];
+    gpuserver [label=<<B>Graphics server: the program's calls<BR/>checked, its handles numbers, run on<BR/>the host's Vulkan, OpenGL and OpenGL<BR/>ES drivers (ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/server.rs, gpu/vulkan.rs, gpu/offered.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/memory.rs, gpu/sharing.rs, gpu/swapchain.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/dispatch.rs, gpu/gl/server.rs, gpu/gl/egl.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/gl/dispatch.rs, gpu/gles/server.rs, gpu/gles/host.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/gles/dispatch.rs</FONT>>, fillcolor="#e0e0e0"];
   }
   subgraph cluster_buslaunch {
     label="Bus launcher process (one per session, unconfined, ADR-0167)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";

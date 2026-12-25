@@ -18,6 +18,7 @@
 
 use super::guest_ptr::GuestPtr;
 use std::collections::BTreeMap;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::Ordering;
 
 use super::constants::*;
@@ -25,6 +26,7 @@ use super::managers::MemoryManager;
 use super::mutex_ext::MutexExt;
 use super::paging::{is_large_pde, large_pde_for, process_pte_phys, pte_access, pte_frame, table_pde, PageAccess};
 use super::vmem::{Change, FaultKind, PageMap, Span};
+use crate::desktop::pixmap::sealed_size;
 
 /// A piece of an access: a frame's memory, or zeros (a committed page no
 /// touch has backed, read).
@@ -107,6 +109,16 @@ fn starts_region(gpa: u64) -> bool {
     gpa.checked_sub(WE_EXT_MORE_BASE).is_some_and(|at| at.is_multiple_of(WE_EXT_MORE_SIZE))
 }
 
+/// A block of the area that is a file's memory ([`super::Loader::ext_alloc_shared`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SharedBlock {
+    /// Its offset in the area.
+    pub off: u64,
+    /// Its place in the region for such memory, and its size.
+    place: u64,
+    size: u64,
+}
+
 /// The area's allocator, page states, frames and commit count, in offsets
 /// from its start.
 pub struct ExtMemory {
@@ -125,6 +137,13 @@ pub struct ExtMemory {
     /// How many frames each 2 MB of the area holds (none: not listed), so
     /// a change walks only the 2 MBs in use, never every page reserved.
     chunk_frames: BTreeMap<u64, u32>,
+    /// The places in the region of shared memory (`WE_SHARED_BASE`), and
+    /// how many of the area's pages lead there: no frames, though 2 MBs
+    /// hold them as such.
+    shared_places: MemoryManager<u64>,
+    shared_pages: u32,
+    /// That region is there, and KVM knows it.
+    has_shared: bool,
 }
 
 impl ExtMemory {
@@ -146,8 +165,8 @@ impl ExtMemory {
             return Err(format!("free frame {f} never handed out"));
         }
         let held: u64 = self.chunk_frames.values().map(|&n| u64::from(n)).sum();
-        if held > u64::from(self.frames.in_use()) || self.chunk_frames.values().any(|&n| n == 0 || n > PAGE_SIZE / 8) {
-            return Err(format!("2 MBs hold {held} frames, {} in use", self.frames.in_use()));
+        if held > u64::from(self.frames.in_use()) + u64::from(self.shared_pages) || self.chunk_frames.values().any(|&n| n == 0 || n > PAGE_SIZE / 8) {
+            return Err(format!("2 MBs hold {held} frames, {} in use and {} pages shared", self.frames.in_use(), self.shared_pages));
         }
         for (base, bytes) in self.pages.spans() {
             match self.alloc.block_size(base) {
@@ -208,6 +227,9 @@ impl ExtMemory {
             frames: Frames { have: FIRST_FRAMES, ..Frames::default() },
             committed: 0,
             chunk_frames: BTreeMap::new(),
+            shared_places: MemoryManager::new(0, WE_SHARED_SIZE),
+            shared_pages: 0,
+            has_shared: false,
         }
     }
 }
@@ -538,21 +560,25 @@ impl super::Loader {
     /// forgotten them, and whether a translation went.
     fn drop_frames(&self, ext: &mut ExtMemory, runs: &[(u64, usize)]) -> (Vec<u32>, bool) {
         let mut frames = Vec::new();
-        let mut lost = false;
+        let (mut lost, mut any) = (false, false);
         for &(first, n) in runs {
             let end = first + n as u64 * PAGE;
             for chunk in ext.chunks_in_use(first, end) {
                 for page in pages_of_chunk(chunk, first, end) {
                     let entry = self.table_entry(pte_at(page)).unwrap_or(0);
                     if entry == 0 { continue; }
-                    if let Some(f) = frame_of(pte_frame(entry)) { frames.push(f); }
+                    any = true;
+                    match frame_of(pte_frame(entry)) {
+                        Some(f) => frames.push(f),
+                        // Shared memory, whose place goes back by itself.
+                        None => ext.shared_pages -= 1,
+                    }
                     self.set_table_entry(pte_at(page), 0);
                     ext.lost(chunk);
                 }
                 lost |= self.settle_chunk(ext, chunk);
             }
         }
-        let any = !frames.is_empty();
         (frames, lost || any)
     }
 
@@ -646,14 +672,7 @@ impl super::Loader {
         // in between cannot see the one without the others.
         let off = {
             let mut ext = self.shared.ext_mem.lock_or_recover();
-            let commit = if flag & PAG_COMMIT != 0 { pages } else { 0 };
-            if !self.frames_for(&mut ext, commit) { return ERROR_NOT_ENOUGH_MEMORY; }
-            let Some(off) = ext.alloc.alloc(cb) else { return ERROR_NOT_ENOUGH_MEMORY };
-            ext.alloc.take_pending();
-            ext.committed += commit;
-            // No entry to write: a block's pages have no frame until a
-            // touch (its last free took every one).
-            let _ = ext.pages.allocate_spans(off, size, flag);
+            let Some(off) = self.take_block(&mut ext, size, pages, flag) else { return ERROR_NOT_ENOUGH_MEMORY };
             ext.checked("DosAllocMem");
             off
         };
@@ -663,6 +682,78 @@ impl super::Loader {
         }
         log::debug!("  -> allocated past 4 GB at {:#x}", area(off));
         NO_ERROR
+    }
+
+    /// A block of `size` bytes, which are `pages` pages, with their states
+    /// and their count.
+    fn take_block(&self, ext: &mut ExtMemory, size: u64, pages: u32, flag: u32) -> Option<u64> {
+        let commit = if flag & PAG_COMMIT != 0 { pages } else { 0 };
+        if !self.frames_for(ext, commit) { return None; }
+        let off = ext.alloc.alloc(size)?;
+        ext.alloc.take_pending();
+        ext.committed += commit;
+        // No entry to write: a block's pages have no frame until a
+        // touch (its last free took every one).
+        let _ = ext.pages.allocate_spans(off, size, flag);
+        Some(off)
+    }
+
+    /// A block of `cb` bytes that is the memory of `fd`, a sealed memfd of
+    /// another process's, from `from` on (ADR-0217, stage 5). It counts as
+    /// committed, though it has no frames. `None`: the file is not so, or
+    /// there is no room.
+    pub(crate) fn ext_alloc_shared(&self, cb: u64, fd: &OwnedFd, from: u64) -> Option<SharedBlock> {
+        if cb == 0 || !self.shared.we_ext.load(Ordering::Acquire) { return None; }
+        let size = cb.checked_next_multiple_of(PAGE)?;
+        if from.checked_add(size)? > sealed_size(fd).ok()? { return None; }
+        let (pages, len) = (u32::try_from(size / PAGE).ok()?, usize::try_from(size).ok()?);
+        let mut ext = self.shared.ext_mem.lock_or_recover();
+        if !ext.has_shared {
+            let r = self.shared.guest_mem.add_region(WE_SHARED_BASE, WE_SHARED_SIZE)?;
+            if let Err(e) = self.vm.register_guest_memory_slot(r.slot, r.base, r.size, r.host_addr()) {
+                log::warn!("WE memory past 4 GB: no place for shared memory: {e}");
+                return None;
+            }
+            ext.has_shared = true;
+        }
+        let place = ext.shared_places.alloc(size)?;
+        ext.shared_places.take_pending();
+        let gpa = WE_SHARED_BASE + place;
+        let block = self.shared.guest_mem.share_phys(gpa, len, fd.as_fd(), from)
+            .then(|| self.take_block(&mut ext, size, pages, PAG_COMMIT | PAG_READ | PAG_WRITE)).flatten();
+        let Some(off) = block else {
+            self.give_place_back(&mut ext, place, size);
+            return None;
+        };
+        let access = ext.pages.access_at(off)?;
+        for at in (0..size).step_by(PAGE as usize) {
+            self.set_table_entry(pte_at(off + at), process_pte_phys(gpa + at, access));
+            ext.gained((off + at) >> LARGE_SHIFT);
+        }
+        ext.shared_pages += pages;
+        // (Nothing was there before: no translation goes.)
+        for chunk in off >> LARGE_SHIFT..=(off + size - 1) >> LARGE_SHIFT { let _ = self.settle_chunk(&ext, chunk); }
+        ext.checked("shared memory");
+        Some(SharedBlock { off, place, size })
+    }
+
+    /// Free `block`, which the program may have done already.
+    pub(crate) fn ext_free_shared(&self, block: SharedBlock) -> u32 {
+        let rc = self.ext_free_mem(block.off);
+        // (One of the program's under way may not have come so far.)
+        if rc != NO_ERROR { self.flush_tlbs(); }
+        let mut ext = self.shared.ext_mem.lock_or_recover();
+        self.give_place_back(&mut ext, block.place, block.size);
+        rc
+    }
+
+    fn give_place_back(&self, ext: &mut ExtMemory, place: u64, size: u64) {
+        if self.shared.guest_mem.unshare_phys(WE_SHARED_BASE + place, size as usize) {
+            ext.shared_places.free(place);
+            ext.shared_places.take_pending();
+        } else {
+            log::warn!("WE memory past 4 GB: {size:#x} bytes of shared memory are not given back");
+        }
     }
 
     /// `DosFreeMem` of the block at offset `off`: its entries emptied,
@@ -893,6 +984,50 @@ mod tests {
     use crate::loader::paging::PageAccess;
 
     const RW: u32 = PAG_READ | PAG_WRITE;
+
+    /// A file's memory is the program's at once, and only until it is
+    /// freed: its place is another's then.
+    #[test]
+    fn a_files_memory_is_a_block_of_the_area() {
+        use std::os::unix::fs::FileExt;
+        let l = we_loader();
+        let fd = crate::desktop::pixmap::sealed_memory(5 << 20).unwrap();
+        let file = std::fs::File::from(fd.try_clone().unwrap());
+        file.write_all_at(b"theirs", 4096).unwrap();
+        let b = l.ext_alloc_shared((4 << 20) + 5, &fd, 4096).expect("a block");
+        assert_eq!(l.ext_read_bytes(b.off, 7).unwrap(), b"theirs ");
+        assert!(l.ext_write_bytes(b.off + (3 << 20), b"ours").is_some());
+        let mut seen = [0; 4];
+        file.read_exact_at(&mut seen, 4096 + (3 << 20)).unwrap();
+        assert_eq!(&seen, b"ours");
+        file.write_all_at(b"late", 4096 + (3 << 20)).unwrap();
+        assert_eq!(l.ext_read_bytes(b.off + (3 << 20), 4).unwrap(), b"late", "without a call");
+        assert!(l.ext_read_bytes(b.off + (4 << 20) + 4096, 1).is_none(), "past it");
+        // Its protection is the program's to change, as any memory's.
+        assert_eq!(l.ext_set_mem(b.off, 4096, PAG_READ), NO_ERROR);
+        assert!(l.ext_write_bytes(b.off, b"x").is_none() && l.ext_read_bytes(b.off, 1).is_some());
+        assert_eq!(l.ext_set_mem(b.off + 4096, 4096, PAG_DECOMMIT), NO_ERROR);
+        let state = |l: &crate::loader::Loader| { let e = l.shared.ext_mem.lock_or_recover(); e.check_invariants().unwrap(); (e.shared_pages, e.committed, e.frames.in_use()) };
+        assert_eq!(state(&l), (1024, 1024, 0));
+        let other = l.ext_alloc_shared(4096, &fd, 0).expect("another");
+        assert_ne!(other.place, b.place);
+        assert_eq!(l.ext_free_shared(b), NO_ERROR);
+        assert_eq!(state(&l), (1, 1, 0));
+        assert_eq!(l.shared.guest_mem.read_bytes_phys(WE_SHARED_BASE + b.place, 6).unwrap(), [0; 6], "the file is gone from there");
+        assert_eq!(entry(&l, b.off), 0);
+        // One the program freed itself.
+        assert_eq!(l.ext_free_mem(other.off), NO_ERROR);
+        assert_eq!(l.ext_free_shared(other), ERROR_INVALID_ADDRESS);
+        assert_eq!(state(&l), (0, 0, 0));
+        // What is no such file, or not so long.
+        assert!(l.ext_alloc_shared(4096, &fd, 5 << 20).is_none() && l.ext_alloc_shared(6 << 20, &fd, 0).is_none() && l.ext_alloc_shared(0, &fd, 0).is_none());
+        assert!(l.ext_alloc_shared(4096, &std::fs::File::open("/dev/null").unwrap().into(), 0).is_none());
+        // Ordinary memory is as before.
+        let mut at = 0;
+        assert_eq!(l.ext_alloc_mem(4096, PAG_COMMIT | RW, |a| { at = a - WE_EXT_AREA; true }), NO_ERROR);
+        assert!(l.ext_write_bytes(at, b"x").is_some());
+        assert_eq!(state(&l), (0, 1, 1));
+    }
 
     /// `ext_reachable`: a span's pages by their states, for reading and
     /// for writing, at its edges, and without backing any page.

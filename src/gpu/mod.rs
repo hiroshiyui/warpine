@@ -20,6 +20,7 @@ pub mod offered;
 pub mod proto;
 pub mod server;
 pub mod shared;
+pub mod sharing;
 pub mod swapchain;
 // Some members it names are deprecated, and programs have them.
 #[allow(deprecated)]

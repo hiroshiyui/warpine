@@ -12,6 +12,11 @@
 //   a fence, a queue, a device, a semaphore, an event) and with
 //   `vkInvalidateMappedMemoryRanges` and `vkMapMemory`.
 //
+// Where the driver works in memory both processes can map, the program maps
+// that itself, past 4 GB, and nothing is copied (`gpu/sharing.rs`). The rest
+// is for a driver that cannot, a program without memory past 4 GB, and
+// allocations past what is shared.
+//
 // `known` is what both sides had when they were last alike. What differs
 // from it was changed, by the program here or by a device there, and that
 // alone is copied, byte by byte: two that write side by side do not undo
@@ -25,10 +30,11 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
-use super::constants::{NO_ERROR, OBJ_ANY, PAG_COMMIT, PAG_READ, PAG_WRITE};
+use super::constants::{NO_ERROR, OBJ_ANY, PAG_COMMIT, PAG_READ, PAG_WRITE, WE_EXT_AREA};
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::vulkan::{result, NATIVE_ARGS};
+use super::we_ext::SharedBlock;
 use super::Loader;
 use crate::gpu::changes::{self, PAGE};
 use crate::gpu::client::GpuLink;
@@ -53,6 +59,8 @@ enum Block {
     Area(u64),
     /// The pool, or below 4 GB: `DosFreeMem`'s address.
     Pool(u32),
+    /// No shadow at all: the memory itself.
+    Shared(SharedBlock),
 }
 
 /// Memory while it is mapped.
@@ -71,6 +79,8 @@ pub(super) struct Mapped {
     device: u64,
     size: u64,
     coherent: bool,
+    /// It comes along when it is asked for.
+    is_shared: bool,
     shadow: Option<Shadow>,
     /// What both sides had last, by page; one that is not here is zeros.
     known: BTreeMap<u64, Box<[u8; PAGE]>>,
@@ -88,6 +98,9 @@ fn end_of(offset: u64, size: u64, whole: u64) -> Option<u64> {
 }
 
 impl Mapped {
+    /// Whether the program has the memory itself.
+    fn is_itself(&self) -> bool { self.shadow.as_ref().is_some_and(|s| matches!(s.block, Block::Shared(_))) }
+
     /// Take `new`, page `page`'s bytes as they are here: what changed goes
     /// into `out`.
     fn learn(&mut self, page: u64, new: &[u8; PAGE], out: &mut Vec<u8>) {
@@ -135,12 +148,13 @@ impl Loader {
             }
             "vkFlushMappedMemoryRanges" => {
                 let Some(ranges) = mapped_ranges(args[1] as u32, args[2], memory) else { return Some(no_memory()) };
+                let is_done = self.vulkan_are_coherent(&ranges);
                 for (handle, offset, size) in ranges { self.vulkan_push(handle, offset, size); }
-                pass()
+                if is_done { 0 } else { pass() }
             }
             "vkInvalidateMappedMemoryRanges" => {
                 let Some(ranges) = mapped_ranges(args[1] as u32, args[2], memory) else { return Some(no_memory()) };
-                let r = pass();
+                let r = if self.vulkan_are_coherent(&ranges) { 0 } else { pass() };
                 if r as i64 >= 0 { for (handle, offset, size) in ranges { self.vulkan_fetch(handle, offset, size); } }
                 r
             }
@@ -167,7 +181,13 @@ impl Loader {
     /// The memory that is mapped and coherent.
     fn vulkan_coherent(&self) -> Vec<u64> {
         let all: Vec<_> = self.shared.vulkan.lock_or_recover().memories.iter().map(|(h, m)| (*h, m.clone())).collect();
-        all.into_iter().filter(|(_, m)| { let m = m.lock_or_recover(); m.coherent && m.shadow.is_some() }).map(|(h, _)| h).collect()
+        all.into_iter().filter(|(_, m)| { let m = m.lock_or_recover(); m.coherent && m.shadow.is_some() && !m.is_itself() }).map(|(h, _)| h).collect()
+    }
+
+    /// Whether all of these are mapped and coherent: the driver has nothing
+    /// to do for them, and does not know shared memory to be mapped.
+    fn vulkan_are_coherent(&self, ranges: &[(u64, u64, u64)]) -> bool {
+        ranges.iter().all(|r| self.vulkan_memory(r.0).is_some_and(|m| { let m = m.lock_or_recover(); m.coherent && m.shadow.is_some() }))
     }
 
     fn vulkan_memory(&self, handle: u64) -> Option<Arc<Mutex<Mapped>>> { self.shared.vulkan.lock_or_recover().memories.get(&handle).cloned() }
@@ -177,14 +197,15 @@ impl Loader {
         let &[device, handle, offset, size, _, to, ..] = args;
         let failed = vk::Result::ERROR_MEMORY_MAP_FAILED;
         let known = self.vulkan_memory(handle);
-        let mapped = match known {
+        let mut file = None;
+        let mapped = match known.filter(|m| !m.lock_or_recover().is_shared) {
             Some(m) => m,
             None => {
                 let answer = Buffer::new(16);
-                let r = self.vulkan_pass(&vulkan::MAP_MEMORY, &[handle, Buffer::BASE], &answer);
+                let r = self.vulkan_made(&vulkan::MAP_MEMORY, &[handle, Buffer::BASE], &answer, |_, _, fd| { file = fd; true });
                 if (r as i64) < 0 { return Err(vk::Result::from_raw(r as i32)); }
                 let said = answer.read(Buffer::BASE, 16).unwrap_or_default();
-                let m = Mapped { device, size: u64_at(&said, 0), coherent: u64_at(&said, 8) != 0, shadow: None, known: BTreeMap::new(), unwritten_at: None };
+                let m = Mapped { device, size: u64_at(&said, 0), coherent: u64_at(&said, 8) != 0, is_shared: file.is_some(), shadow: None, known: BTreeMap::new(), unwritten_at: None };
                 self.shared.vulkan.lock_or_recover().memories.entry(handle).or_insert_with(|| Arc::new(Mutex::new(m))).clone()
             }
         };
@@ -193,8 +214,14 @@ impl Loader {
             // (Mapping it twice is the program's error.)
             let end = end_of(offset, size, m.size).filter(|_| m.shadow.is_none()).ok_or(failed)?;
             let from = offset / PAGE_BYTES * PAGE_BYTES;
-            let shadow = self.vulkan_shadow(from, offset..end).ok_or(failed)?;
-            for (page, bytes) in m.known.range(from / PAGE_BYTES..end.div_ceil(PAGE_BYTES)) {
+            let itself = file.and_then(|f| self.ext_alloc_shared(end - from, &f, from));
+            let itself = itself.map(|b| Shadow { block: Block::Shared(b), at: WE_EXT_AREA + b.off, from, range: offset..end });
+            let is_itself = itself.is_some();
+            let shadow = itself.or_else(|| self.vulkan_shadow(from, offset..end)).ok_or(failed)?;
+            // (What the program had written to the memory itself, `known`
+            // does not have: it is brought below, as a device's.)
+            if m.is_shared { m.unwritten_at = None; }
+            for (page, bytes) in m.known.range(from / PAGE_BYTES..end.div_ceil(PAGE_BYTES)).filter(|_| !is_itself) {
                 let _ = self.write_bytes_at(GuestPtr::wide(shadow.at + (page * PAGE_BYTES - from)), &bytes[..]);
             }
             let at = shadow.at + (offset - from);
@@ -225,7 +252,7 @@ impl Loader {
     }
 
     pub(super) fn vulkan_free_shadow(&self, s: &Shadow) {
-        let rc = match s.block { Block::Area(off) => self.ext_free_mem(off), Block::Pool(low) => self.dos_free_mem(low) };
+        let rc = match s.block { Block::Shared(b) => self.ext_free_shared(b), Block::Area(off) => self.ext_free_mem(off), Block::Pool(low) => self.dos_free_mem(low) };
         // (A program may have freed it itself.)
         if rc != NO_ERROR { log::debug!("[gpu] mapped memory at {:#x} is not freed: {rc}", s.at); }
     }
@@ -252,6 +279,7 @@ impl Loader {
     fn vulkan_push(&self, handle: u64, offset: u64, size: u64) {
         let Some(m) = self.vulkan_memory(handle) else { return };
         let mut m = m.lock_or_recover();
+        if m.is_itself() { return; }
         let Some(link) = self.vulkan_link_of(&vulkan::WRITE_MEMORY, handle) else { return };
         let Some((at, from, range)) = m.shadow.as_ref().map(|s| (s.at, s.from, s.range.clone())) else { return };
         let end = if size == vk::WHOLE_SIZE { range.end } else { offset.saturating_add(size).min(range.end) };
@@ -290,7 +318,7 @@ impl Loader {
         let Some(m) = self.vulkan_memory(handle) else { return };
         let mut m = m.lock_or_recover();
         let bindings = self.shared.vulkan.lock_or_recover().bindings;
-        if m.unwritten_at == Some(bindings) { return; }
+        if m.is_itself() || m.unwritten_at == Some(bindings) { return; }
         let Some((at, base, range)) = m.shadow.as_ref().map(|s| (s.at, s.from, s.range.clone())) else { return };
         let end = if size == vk::WHOLE_SIZE { range.end } else { offset.saturating_add(size).min(range.end) };
         let (start, mut next) = (offset.max(range.start), offset.max(range.start));
@@ -353,7 +381,7 @@ mod tests {
     use super::*;
 
     fn mapped(size: u64) -> Mapped {
-        Mapped { device: 1, size, coherent: true, shadow: None, known: BTreeMap::new(), unwritten_at: None }
+        Mapped { device: 1, size, coherent: true, is_shared: false, shadow: None, known: BTreeMap::new(), unwritten_at: None }
     }
 
     /// Each side hears of what the other changed, once, and of nothing it

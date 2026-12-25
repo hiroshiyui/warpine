@@ -61,29 +61,46 @@ fn invalid(what: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string())
 }
 
+/// A new memfd of `len` zero bytes, sealed against another size.
+pub fn sealed_memory(len: usize) -> std::io::Result<OwnedFd> {
+    // SAFETY: the name is a NUL-terminated literal; memfd_create has no
+    // other preconditions.
+    let raw = unsafe {
+        libc::memfd_create(c"warpine-pixmap".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+    };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: memfd_create returned a new descriptor that nothing else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: plain syscalls on the descriptor owned above.
+    if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, PIXMAP_SEALS) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// The size of a memfd another process made, which is sealed against
+/// another one; anything else is refused.
+pub fn sealed_size(fd: &OwnedFd) -> std::io::Result<u64> {
+    // SAFETY: plain fcntl on an open descriptor.
+    let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
+    let needed = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+    if seals < 0 || seals & needed != needed {
+        return Err(invalid("not a sealed memfd"));
+    }
+    Ok(std::fs::File::from(fd.try_clone()?).metadata()?.len())
+}
+
 impl SharedPixmap {
     /// A new, black `width × height` pixmap, mapped read-write.
     pub fn create(width: u32, height: u32) -> std::io::Result<SharedPixmap> {
         let len = byte_len(width, height).ok_or_else(|| invalid("pixmap size out of range"))?;
-        // SAFETY: the name is a NUL-terminated literal; memfd_create has no
-        // other preconditions.
-        let raw = unsafe {
-            libc::memfd_create(c"warpine-pixmap".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
-        };
-        if raw < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: memfd_create returned a new descriptor that nothing else owns.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        // SAFETY: plain syscalls on the descriptor owned above.
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: as above.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, PIXMAP_SEALS) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Self::map(fd, width, height, len, true)
+        Self::map(sealed_memory(len)?, width, height, len, true)
     }
 
     /// Map a pixmap another process created, read-only, after checking that
@@ -101,14 +118,7 @@ impl SharedPixmap {
 
     fn open_as(fd: OwnedFd, width: u32, height: u32, writable: bool) -> std::io::Result<SharedPixmap> {
         let len = byte_len(width, height).ok_or_else(|| invalid("pixmap size out of range"))?;
-        // SAFETY: plain fcntl on a descriptor this function owns.
-        let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
-        let needed = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
-        if seals < 0 || seals & needed != needed {
-            return Err(invalid("pixmap is not a sealed memfd"));
-        }
-        let size = std::fs::File::from(fd.try_clone()?).metadata()?.len();
-        if size != len as u64 {
+        if sealed_size(&fd)? != len as u64 {
             return Err(invalid("pixmap size does not match"));
         }
         Self::map(fd, width, height, len, writable)
@@ -127,6 +137,9 @@ impl SharedPixmap {
         Ok(SharedPixmap { fd, ptr: raw as *mut u32, width, height, len, writable })
     }
 
+    /// Where a writable one begins here: a driver writes into it by itself
+    /// (`gpu::swapchain`), as another process may.
+    pub fn address(&self) -> Option<std::ptr::NonNull<u8>> { std::ptr::NonNull::new(self.ptr.cast()).filter(|_| self.writable) }
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
 

@@ -63,6 +63,39 @@ static void check_buffers(void)
     end_buffer(&far);
 }
 
+/* A program may look at mapped memory without a call: where both processes
+ * have the same memory, it sees what the device writes. */
+static void check_looking(void)
+{
+    struct buffer a, b;
+    VkBufferCopy one = { 4096, 8192, 4 };
+    volatile uint32_t *pa, *pb;
+    int i;
+
+    make_buffer(&a, 64 * KB, FROM, SEEN);
+    make_buffer(&b, 64 * KB, TO, SEEN);
+    pa = (volatile uint32_t *)map(&a);
+    pb = (volatile uint32_t *)map(&b);
+    if (!pa || !pb) return;
+    pa[1024] = 0x12345678;
+    begin();
+    vkCmdCopyBuffer(commands, a.buffer, b.buffer, 1, &one);
+    for_the_host();
+    submit();
+    for (i = 0; i < 500 && pb[2048] == 0; i++) DosSleep(2);
+    puts(pb[2048] == 0x12345678 ? "mapped memory is the device's" : "mapped memory is a copy");
+    finish();
+    check("after a wait it is there in any case", pb[2048] == 0x12345678);
+    /* Written with no call, unmapped, mapped again. */
+    pb[0] = 7;
+    pb[16383] = 8;
+    vkUnmapMemory(device, b.memory);
+    pb = (volatile uint32_t *)map(&b);
+    check("and once it is mapped again", pb && pb[0] == 7 && pb[2048] == 0x12345678 && pb[16383] == 8);
+    end_buffer(&a);
+    end_buffer(&b);
+}
+
 /* Mapping a part, twice, and what cannot be mapped. */
 static void check_mapping(void)
 {
@@ -362,6 +395,7 @@ int main(void)
     check("a device", make_device(instance, NULL));
     if (!failures) {
         check_buffers();
+        check_looking();
         check_mapping();
         check_large();
         check_images();

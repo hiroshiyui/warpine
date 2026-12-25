@@ -152,9 +152,9 @@ impl Region {
 }
 
 /// Most regions past the low memory (Warpine's bound): a WE process's
-/// pool, its first frames with their tables, and the regions of more
-/// frames.
-pub const MAX_EXTRA_REGIONS: usize = 2 + super::constants::WE_EXT_MORE_REGIONS as usize;
+/// pool, its first frames with their tables, its shared graphics memory,
+/// and the regions of more frames.
+pub const MAX_EXTRA_REGIONS: usize = 3 + super::constants::WE_EXT_MORE_REGIONS as usize;
 /// A region's base and size are multiples of this, so the host can back
 /// the guest's 2 MB pages with large pages of its own.
 const REGION_ALIGN: GuestPhys = 2 << 20;
@@ -501,6 +501,36 @@ impl GuestMemory {
         // through the pointer helpers). MADV_DONTNEED drops the pages, which
         // read as zero when next touched; KVM's mappings of them follow.
         unsafe { libc::madvise(ptr.cast::<libc::c_void>(), len, libc::MADV_DONTNEED) == 0 }
+    }
+
+    /// Put `len` bytes of the file `fd` from `from` on in place of the pages
+    /// at `gpa`, shared: only in the region for that (`WE_SHARED_BASE`), whole
+    /// pages. The caller passes a file that cannot shrink and is so long,
+    /// so that no access can fault. What KVM had mapped there goes with the
+    /// pages; the guest's own translations are the caller's to flush.
+    pub fn share_phys(&self, gpa: GuestPhys, len: usize, fd: std::os::fd::BorrowedFd<'_>, from: u64) -> bool {
+        use std::os::fd::AsRawFd;
+        let Ok(from) = libc::off_t::try_from(from) else { return false };
+        from % 4096 == 0 && self.replace_shared(gpa, len, libc::MAP_SHARED, fd.as_raw_fd(), from)
+    }
+
+    /// Put fresh pages, zero and not reserved, in place of a file's at `gpa`
+    /// ([`Self::share_phys`]).
+    pub fn unshare_phys(&self, gpa: GuestPhys, len: usize) -> bool {
+        self.replace_shared(gpa, len, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0)
+    }
+
+    fn replace_shared(&self, gpa: GuestPhys, len: usize, flags: libc::c_int, fd: libc::c_int, from: libc::off_t) -> bool {
+        const PAGE: GuestPhys = 4096;
+        if len == 0 || !gpa.is_multiple_of(PAGE) || !(len as GuestPhys).is_multiple_of(PAGE) { return false; }
+        if !self.region_of(gpa).is_some_and(|r| r.base == super::constants::WE_SHARED_BASE) { return false; }
+        let Some(at) = self.ptr_at_phys(gpa, len) else { return false };
+        // SAFETY: `at..at + len` lies wholly inside the region's mapping
+        // (`ptr_at_phys`), which this type owns; MAP_FIXED replaces exactly
+        // those pages. No reference into them is held (all accesses copy
+        // through the pointer helpers).
+        let raw = unsafe { libc::mmap(at.cast(), len, libc::PROT_READ | libc::PROT_WRITE, flags | libc::MAP_FIXED, fd, from) };
+        raw != libc::MAP_FAILED
     }
 
     /// Ask the host to back `len` bytes at guest-physical `gpa` with

@@ -756,10 +756,14 @@ fn check_vulkan_samples(compiler: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync", "we_vulkan_compute", "we_vulkan_draw", "we_vulkan_cts"] {
         let exe = make_we_sample(sample, compiler, dir.path());
-        for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
+        for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU_COPIES", "1"), ("WARPINE_GPU", "off")] {
             let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);
             assert!(!out.contains("FAIL") && out.contains(&format!("{sample}: all checks passed")), "{compiler} {env:?}:\n{out}");
             assert_eq!(out.contains("skip: no Vulkan driver"), env.0 == "WARPINE_GPU", "{compiler} {env:?}:\n{out}");
+            // Memory past 4 GB is the device's itself, and any other a copy.
+            if sample == "we_vulkan_memory" && env.0 != "WARPINE_GPU" {
+                assert_eq!(out.contains("mapped memory is the device's"), env.1 == "area", "{compiler} {env:?}:\n{out}");
+            }
             assert_eq!(code, 0, "{compiler} {env:?}:\n{out}");
         }
     }

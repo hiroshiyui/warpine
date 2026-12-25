@@ -2,9 +2,10 @@
 
 //! A swapchain in the graphics process (ADR-0217). Its images are ordinary
 //! ones of the driver's: no window system is asked for anything. Presenting
-//! one waits for the program's semaphores, copies the image into a buffer
-//! the host reads and from there into a picture shared with the program's
-//! process, which draws it into its window. The image is free again then.
+//! one waits for the program's semaphores and copies the image into a
+//! picture shared with the program's process, which draws it into its
+//! window: at once, where the driver can write there (`sharing.rs`), else
+//! by way of a buffer the host reads. The image is free again then.
 //!
 //! Nothing here waits for the GPU for long: what it works on may wait for
 //! what the program does next. The program's side asks whether a copy has
@@ -18,6 +19,7 @@ use std::os::fd::OwnedFd;
 
 use ash::vk;
 
+use super::sharing::Sharing;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
 
 /// The formats a window's picture has: its pels are XRGB words.
@@ -65,7 +67,8 @@ pub struct Swapchain {
     extent: vk::Extent2D,
     buffer: vk::Buffer,
     buffer_memory: vk::DeviceMemory,
-    /// The buffer's memory here, `width × height` words.
+    /// The buffer's memory here, `width × height` words; null: it is the
+    /// picture's.
     mapped: *const u32,
     /// The command buffer that copies, for each queue family that presents.
     copies: HashMap<u32, (vk::CommandPool, vk::CommandBuffer)>,
@@ -114,10 +117,10 @@ impl Swapchain {
     /// # Safety
     ///
     /// `physical` is `instance`'s, `device` was made from it, `queue` is one
-    /// of its with its family, and `info` and the queue families it names
-    /// are valid.
+    /// of its with its family, `sharing` is the device's, and `info` and
+    /// the queue families it names are valid.
     pub unsafe fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, device: &ash::Device, queue: (vk::Queue, u32),
-                      info: &vk::SwapchainCreateInfoKHR, room: u64) -> Result<Swapchain, vk::Result> {
+                      info: &vk::SwapchainCreateInfoKHR, room: u64, sharing: Option<&Sharing>) -> Result<Swapchain, vk::Result> {
         let refused = vk::Result::ERROR_INITIALIZATION_FAILED;
         if !is_allowed(info) { return Err(refused); }
         if bytes(count(info) as usize, info.image_extent) > room { return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY); }
@@ -135,7 +138,7 @@ impl Swapchain {
             mapped: std::ptr::null(), copies: HashMap::new(), fence: vk::Fence::null(), picture, last: 0, under_way: UnderWay::Nothing, broken: false, retired: false,
         };
         // SAFETY: the caller's word.
-        let filled = unsafe { made.fill(instance, physical, device, info, usage).and_then(|()| made.clear(device, queue)) };
+        let filled = unsafe { made.fill(instance, physical, device, info, usage, sharing).and_then(|()| made.clear(device, queue)) };
         if let Err(e) = filled {
             // SAFETY: only `clear` gives the GPU anything of it, as the
             // last that can fail.
@@ -149,7 +152,7 @@ impl Swapchain {
     ///
     /// As [`Self::new`]'s.
     unsafe fn fill(&mut self, instance: &ash::Instance, physical: vk::PhysicalDevice, device: &ash::Device,
-                   info: &vk::SwapchainCreateInfoKHR, usage: vk::ImageUsageFlags) -> Result<(), vk::Result> {
+                   info: &vk::SwapchainCreateInfoKHR, usage: vk::ImageUsageFlags, sharing: Option<&Sharing>) -> Result<(), vk::Result> {
         let vk::Extent2D { width, height } = info.image_extent;
         let none = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
         let image_info = vk::ImageCreateInfo {
@@ -173,6 +176,12 @@ impl Swapchain {
                 device.bind_image_memory(image, of, 0)?;
             }
             let bytes = u64::from(width) * u64::from(height) * 4;
+            self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+            // (The picture outlives them: `destroy` comes first.)
+            if let Some(on) = sharing.zip(self.picture.address()).and_then(|(s, at)| s.buffer_on(device, at, bytes)) {
+                (self.buffer, self.buffer_memory) = (on.buffer, on.memory);
+                return Ok(());
+            }
             self.buffer = device.create_buffer(&vk::BufferCreateInfo::default().size(bytes).usage(vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC), None)?;
             let needs = device.get_buffer_memory_requirements(self.buffer);
             let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
@@ -182,7 +191,6 @@ impl Swapchain {
             self.buffer_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind), None)?;
             device.bind_buffer_memory(self.buffer, self.buffer_memory, 0)?;
             self.mapped = device.map_memory(self.buffer_memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
-            self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
         }
         Ok(())
     }
@@ -199,7 +207,8 @@ impl Swapchain {
         let pels = self.extent.width as usize * self.extent.height as usize;
         // SAFETY: the buffer has room for them, mapped by `fill`, and the
         // GPU does not use it yet.
-        unsafe { std::ptr::write_bytes(self.mapped.cast_mut(), 0, pels); }
+        // (A new picture is black.)
+        if !self.mapped.is_null() { unsafe { std::ptr::write_bytes(self.mapped.cast_mut(), 0, pels); } }
         // SAFETY: the caller's word.
         unsafe {
             let commands = self.commands(device, family)?;
@@ -296,6 +305,7 @@ impl Swapchain {
         }
         let UnderWay::Copying(index) = std::mem::replace(&mut self.under_way, UnderWay::Nothing) else { return Ok(Finished::Nothing) };
         self.images[index].acquired = false;
+        if self.mapped.is_null() { return Ok(Finished::Picture); }
         let width = self.extent.width as usize;
         for y in 0..self.extent.height as usize {
             // SAFETY: the buffer's memory has `width * height` words, which
