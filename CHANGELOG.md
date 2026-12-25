@@ -6,12 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+Programs draw with the host's graphics card: Vulkan 1.3 and OpenGL ES 3.2 for WE programs, OpenGL 1.1 with GLU and PGL for 32-bit ones too, all in Presentation Manager windows. No program loads a graphics driver: it runs in a confined process of its own for each program.
+
 ### Added
 - **Vulkan for WE programs, its first part** (round sixty-five, ADR-0217 stage 1): a program finds the host's graphics card, makes a device on it, and shows what it renders in a PM window, through the standard swapchain and Warpine's own `VK_WRP_pm_surface` (`<wrpvk.h>`).
   - No program loads a graphics driver. It runs in a confined process of its own for each program; when it crashes, that program is told that its device is lost, no other notices, and a new instance starts it again.
   - A package gets Vulkan only when its manifest (now up to format `"6"`) names the device `gpu`; you can allow or deny it as you do `sound`. `WARPINE_GPU=off`, or `graphics.vulkan` in the settings, turns it off for all.
   - `warpine --gpu-check` lists the devices programs would find.
-- **Vulkan's memory, buffers, images and synchronisation for WE programs** (round sixty-six, first half, ADR-0217 stage 2): a program allocates and maps the device's memory, moves pictures between buffers and images, and uses events, queries, timeline semaphores and Vulkan 1.3's barriers, copies and submission. Mapped memory is a copy that Warpine keeps alike with the device's wherever Vulkan has the two meet. Only what changed is sent.
+- **Vulkan's memory, buffers, images and synchronisation for WE programs** (round sixty-six, first half, ADR-0217 stage 2): a program allocates and maps the device's memory, moves pictures between buffers and images, and uses events, queries, timeline semaphores and Vulkan 1.3's barriers, copies and submission.
 - **Drawing and computing with Vulkan** (round sixty-six, second half, ADR-0217 stage 2): shaders, descriptors, compute and graphics pipelines, render passes of Vulkan 1.0 and 1.2, Vulkan 1.3's rendering without them, dynamic state, and direct, indirect and counted draws. `samples/we_vulkan_triangle` turns a triangle in a PM window. 54 chosen cases of Khronos' conformance tests pass (`samples/we_vulkan_cts`), which is not a claim of conformance.
 - **OpenGL 1.1 for 32-bit and WE programs** (round sixty-seven, ADR-0217 stage 3): `OPENGL.DLL` with all its `gl` calls, drawn by the host's graphics card, or by Mesa's software where there is none.
   - PGL ties it to PM windows: configurations, contexts that share lists and textures, one or two buffers, and swaps in the display's rhythm.
@@ -22,11 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The rest of GLU and PGL** (round sixty-eight, ADR-0217 stage 4), for both widths:
   - GLU cuts polygons with holes and crossings into triangles and tells them to the program's callbacks, and draws NURBS curves and surfaces, trimmed too. `samples/gl_glu_test` shows both.
   - GPI and OpenGL draw by turns into one window (`pglWaitGL`, `pglWaitPM`, `pglGrabFrontBitmap`), GPI's fonts become display lists (`pglUseFont`), state goes from one context to another (`pglCopyContext`), and there are accumulation buffers. `samples/gl_pgl_test` shows them.
-- **Vulkan's mapped memory is shared, not copied** (round sixty-nine, ADR-0217 stage 5), where the driver allows it (`VK_EXT_external_memory_host`): a program sees what the device writes without a call, and bringing back 64 MB takes 28 ms where it took 584. A swapchain's pictures lose two copies on their way to the window, and arrive more than twice as fast.
+- **Vulkan's mapped memory is the device's own** (round sixty-nine, ADR-0217 stage 5), where the driver allows it (`VK_EXT_external_memory_host`): a program sees what the device writes without a call. Elsewhere it is a copy that Warpine keeps alike with the device's wherever Vulkan has the two meet. A swapchain's pictures are written straight into memory shared with the program's process.
 - **The Utah teapot** (`samples/we_teapot`, round sixty-seven c): one scene in a PM window, drawn by OpenGL, OpenGL ES or Vulkan, whichever its menu says.
 
 ### Fixed
-- `eglSwapInterval` took the display for the interval, so a WE program that asked for 0 still waited for the screen at each swap.
 - A WE program's blocking call (`DosRead` from a pipe, `WinGetMsg` and others) that a signal interrupted ended early with a result of no meaning when the handler continued. It is made again, as a 32-bit program's is.
 
 ## [0.4.2] - 2026-12-25
