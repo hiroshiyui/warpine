@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The graphics process's messages (ADR-0217): the batches a program's
 //! process puts into the buffer they share, which a hostile one fills as it
-//! likes, and the answers that come back. What decodes encodes back to
-//! itself.
+//! likes. Each call's arguments are rebuilt for the driver: whatever comes,
+//! every pointer in them is null or into memory made for them, and what
+//! goes back is as long as it says.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -10,19 +11,32 @@ use libfuzzer_sys::fuzz_target;
 #[allow(dead_code)]
 #[path = "../../src/gpu"]
 mod gpu {
-    mod wire;
+    pub mod layout;
     pub mod proto;
+    #[allow(deprecated)]
+    pub mod tables;
 }
 
-use gpu::proto::{self, Hello, Reply, Run};
+use gpu::{layout, proto, tables};
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(calls) = proto::calls(data) {
-        let mut batch = Vec::new();
-        for c in &calls { c.add_to(&mut batch); }
-        assert_eq!(batch, data);
+    if let Some(m) = proto::Hello::decode(data) { assert_eq!(m.encode(), data); }
+    if let Some(m) = proto::Answer::decode(data) { assert_eq!(m.encode(), data); }
+    let _ = proto::run_length(data);
+    let Some(calls) = proto::calls(data) else { return };
+    for (ordinal, arguments) in calls {
+        let Some(call) = tables::CALLS.iter().find(|c| c.ordinal == ordinal) else { continue };
+        // Handles below 64 are the client's.
+        let Some(r) = layout::rebuild(call, arguments, &|_, h| (h < 64).then(|| h + 1000)) else { continue };
+        assert_eq!(r.args.len(), call.params.len());
+        let back = layout::answer(call, &r, &mut |_, raw| raw);
+        // The program's side takes it, whatever room it gave.
+        let memory = layout::Buffer::new(64);
+        let mut rest = &back[..];
+        while !rest.is_empty() {
+            let n = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+            rest = &rest[4 + n..];
+        }
+        let _ = layout::scatter(&layout::Outputs::default(), &back, &memory);
     }
-    if let Ok(m) = proto::decode::<Reply>(data) { assert_eq!(proto::encode(&m), data); }
-    if let Ok(m) = proto::decode::<Hello>(data) { assert_eq!(proto::encode(&m), data); }
-    if let Ok(m) = proto::decode::<Run>(data) { assert_eq!(proto::encode(&m), data); }
 });

@@ -227,4 +227,8 @@ while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/rexx_compile/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../sdk ../apps -type f \( -iname '*.cmd' -o -iname '*.rex' \) -size -1024k -print0 2>/dev/null)
 printf '/* */\ndo i = 1 to 3\n  if i // 2 then say i; else nop\nend\nselect\n when x then nop\n otherwise nop\nend\n' > corpus/rexx_compile/seed
+# Batches of Vulkan calls: a vkDestroyFence, a vkQueueSubmit of one empty
+# VkSubmitInfo.
+printf '\x17\0\0\0\x10\0\0\0\x01\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0' > corpus/gpu_proto/destroy
+{ printf '\x13\0\0\0\x66\0\0\0\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\x01\x04\0\0\0'; head -c 68 /dev/zero; printf '\0\0\0\0\xff\x02\0\0\0\0\0\0\0'; } > corpus/gpu_proto/submit
 echo "fuzz/seed.sh: $n programs and DLLs, $m lx-link inputs as seeds"

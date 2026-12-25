@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The graphics process's use of the host's Vulkan (ADR-0217), through
-//! `ash`. The only part of it with `unsafe`: a Vulkan call trusts its
-//! handles and structures. The handles here come from this module's own
-//! table alone, which knows each one's kind; the structures are built here
-//! from checked messages. What a program may still do wrong within
-//! Vulkan's own rules is between it and the driver, in this process, which
-//! holds nothing of a guest's.
+//! `ash`. With [`super::dispatch`], the only part of it with `unsafe`: a
+//! Vulkan call trusts its handles and structures. The handles here come
+//! from this module's own table alone, which knows each one's kind and
+//! owner; the structures are what [`super::layout`] made from the message.
+//! What a program may still do wrong within Vulkan's own rules is between
+//! it and the driver, in this process, which holds nothing of a guest's.
 
-use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::CStr;
 use std::sync::OnceLock;
 
-use ash::vk;
+use ash::vk::{self, Handle as _};
 
-use super::proto::{Call, Handle, NewInstance, Reply};
+use super::dispatch::{self, Functions};
+use super::layout::{self, Call, Elem, Kind, Param, Rebuilt};
+use super::proto::{Answer, Handle};
+use super::tables;
 
 /// The newest Vulkan programs are offered.
 pub const API_CAP: u32 = vk::API_VERSION_1_3;
 /// The most objects one client has at a time.
 const MAX_OBJECTS: usize = 65_536;
+
+/// The extensions a program may name, which are Warpine's to give: none of
+/// them reaches the driver.
+pub const INSTANCE_EXTENSIONS: &[(&CStr, u32)] = &[];
+pub const DEVICE_EXTENSIONS: &[(&CStr, u32)] = &[];
 
 /// The host's Vulkan loader library.
 const LOADER: &CStr = c"libvulkan.so.1";
@@ -50,120 +58,276 @@ fn load() -> Option<ash::Entry> {
     Some(unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr }) })
 }
 
+/// The call at `ordinal`.
+pub fn call(ordinal: u32) -> Option<&'static Call> {
+    tables::CALLS.binary_search_by_key(&ordinal, |c| c.ordinal).ok().map(|i| &tables::CALLS[i])
+}
+
+/// The ordinal of `name`.
+pub fn ordinal(name: &str) -> Option<u32> { tables::CALLS.iter().find(|c| c.name == name).map(|c| c.ordinal) }
+
 /// What a client's handle stands for.
-enum Object {
-    Instance(ash::Instance),
-    PhysicalDevice { instance: Handle, device: vk::PhysicalDevice },
+#[derive(Clone, Copy)]
+struct Object {
+    kind: Kind,
+    /// The driver's handle.
+    raw: u64,
+    /// What it belongs to; 0 for an instance.
+    parent: Handle,
 }
 
 /// One client's objects, by the handles it was given.
-#[derive(Default)]
 pub struct Client {
     objects: BTreeMap<Handle, Object>,
-    last: Handle,
+    instances: HashMap<Handle, ash::Instance>,
+    devices: HashMap<Handle, ash::Device>,
+    next: Handle,
 }
 
-fn failed(e: vk::Result) -> Reply { Reply::Result(e.as_raw()) }
-
-/// The bytes of a structure Vulkan filled.
-fn bytes_of<T: Copy>(v: &T) -> Reply {
-    // SAFETY: `v` is a live value of `size_of::<T>()` bytes. The callers
-    // pass Vulkan's plain output structures, filled over zeroed memory
-    // (`Default`), so their padding is initialized too.
-    Reply::Bytes(unsafe { std::slice::from_raw_parts(std::ptr::from_ref(v).cast::<u8>(), size_of::<T>()) }.to_vec())
+/// Whether a handle of `kind` may be null.
+fn may_be_null(kind: Kind) -> bool {
+    !matches!(kind, Kind::INSTANCE | Kind::PHYSICAL_DEVICE | Kind::DEVICE | Kind::QUEUE | Kind::COMMAND_BUFFER)
 }
+
+fn value(r: vk::Result) -> u64 { r.as_raw() as i64 as u64 }
 
 impl Client {
-    fn add(&mut self, object: Object) -> Handle {
-        self.last += 1;
-        self.objects.insert(self.last, object);
-        self.last
+    /// A client whose handles begin at `first`.
+    pub fn new(first: Handle) -> Client {
+        Client { objects: BTreeMap::new(), instances: HashMap::new(), devices: HashMap::new(), next: first.max(1) }
     }
 
-    fn instance(&self, handle: Handle) -> Option<&ash::Instance> {
-        match self.objects.get(&handle)? { Object::Instance(i) => Some(i), _ => None }
+    fn resolve(&self, kind: Kind, handle: Handle) -> Option<u64> {
+        if handle == 0 { return may_be_null(kind).then_some(0); }
+        self.objects.get(&handle).filter(|o| o.kind == kind).map(|o| o.raw)
     }
 
-    /// A physical device, with its instance.
-    fn physical(&self, handle: Handle) -> Option<(&ash::Instance, vk::PhysicalDevice)> {
-        match self.objects.get(&handle)? {
-            Object::PhysicalDevice { instance, device } => Some((self.instance(*instance)?, *device)),
-            _ => None,
+    /// What `handle` is or belongs to that is of `kind`.
+    fn owner(&self, handle: Handle, kind: Kind) -> Option<Handle> {
+        let mut at = handle;
+        loop {
+            let o = self.objects.get(&at)?;
+            if o.kind == kind { return Some(at); }
+            at = o.parent;
         }
     }
 
-    /// Run `call`; `None` when it names no object of the client's.
-    pub fn run(&mut self, call: Call) -> Option<Reply> {
-        let makes = matches!(call, Call::CreateInstance(_) | Call::PhysicalDevices { .. });
-        if makes && self.objects.len() >= MAX_OBJECTS { return Some(failed(vk::Result::ERROR_TOO_MANY_OBJECTS)); }
-        Some(match call {
-            Call::InstanceVersion => {
-                let Some(entry) = entry() else { return Some(failed(vk::Result::ERROR_INITIALIZATION_FAILED)) };
-                // SAFETY: a call without arguments of the program's.
-                match unsafe { entry.try_enumerate_instance_version() } {
-                    Ok(v) => Reply::Number(v.unwrap_or(vk::API_VERSION_1_0).min(API_CAP)),
-                    Err(e) => failed(e),
-                }
-            }
-            Call::CreateInstance(new) => match create_instance(&new) {
-                Ok(i) => Reply::Handle(self.add(Object::Instance(i))),
-                Err(e) => failed(e),
+    fn functions(&self, of: Handle) -> Functions<'_> {
+        Functions {
+            instance: self.owner(of, Kind::INSTANCE).and_then(|i| self.instances.get(&i)),
+            device: self.owner(of, Kind::DEVICE).and_then(|d| self.devices.get(&d)),
+        }
+    }
+
+    /// Run call `ordinal`; `None` when it is no message of that call, or
+    /// names no object of the client's: the client goes.
+    pub fn run(&mut self, ordinal: u32, arguments: &[u8]) -> Option<Answer> {
+        let call = call(ordinal)?;
+        let mut r = layout::rebuild(call, arguments, &|kind, handle| self.resolve(kind, handle))?;
+        // The objects of one call are all of one device.
+        let of = r.named.first().map_or(0, |n| n.1);
+        let device = self.owner(of, Kind::DEVICE);
+        if r.named.iter().any(|&(_, h)| h != 0 && self.owner(h, Kind::DEVICE) != device) { return None; }
+        let makes = call.params.iter().any(|p| matches!(p, Param::Out(Elem::Handle(_), _)));
+        if makes && self.objects.len() >= MAX_OBJECTS { return Some(self.failed(call, &r, vk::Result::ERROR_TOO_MANY_OBJECTS)); }
+
+        // SAFETY: `rebuild` made the arguments for this call; the handles
+        // are of the table's, live, and of the device `functions` has.
+        let done = unsafe { dispatch::run(ordinal, self.functions(of), &r.args) };
+        let result = match done {
+            Some(value) => value,
+            None => match self.by_hand(call, &mut r)? {
+                Ok(value) => value,
+                Err(e) => return Some(self.failed(call, &r, e)),
             },
-            Call::DestroyInstance { instance } => {
-                self.instance(instance)?;
-                self.destroy_instance(instance);
-                Reply::Result(0)
+        };
+        if call.name == "vkGetPhysicalDeviceProperties" && let Some(p) = r.output(0) { cap_version(p); }
+        for h in std::mem::take(&mut r.ended) { self.forget(h); }
+        // A call that failed made nothing.
+        let made = (result as i64) >= 0;
+        let outputs = layout::answer(call, &r, &mut |kind, raw| if made { self.register(kind, raw, &r.named) } else { 0 });
+        Some(Answer { value: result, next: self.next, outputs })
+    }
+
+    /// `call`'s answer when it did nothing but fail.
+    fn failed(&self, call: &Call, r: &Rebuilt, e: vk::Result) -> Answer {
+        Answer { value: value(e), next: self.next, outputs: layout::answer(call, r, &mut |_, _| 0) }
+    }
+
+    /// The calls that make or end what this module keeps itself. `None`: no
+    /// such call.
+    fn by_hand(&mut self, call: &Call, r: &mut Rebuilt) -> Option<Result<u64, vk::Result>> {
+        Some(match call.name {
+            "vkEnumerateInstanceVersion" => {
+                let Some(entry) = entry() else { return Some(Err(vk::Result::ERROR_INITIALIZATION_FAILED)) };
+                // SAFETY: a call without arguments of the program's.
+                let version = match unsafe { entry.try_enumerate_instance_version() } {
+                    Ok(v) => v.unwrap_or(vk::API_VERSION_1_0).min(API_CAP),
+                    Err(e) => return Some(Err(e)),
+                };
+                r.output(0)?.get_mut(..4)?.copy_from_slice(&version.to_le_bytes());
+                Ok(0)
             }
-            Call::PhysicalDevices { instance } => {
-                // SAFETY: a live instance of this client's.
-                match unsafe { self.instance(instance)?.enumerate_physical_devices() } {
-                    Ok(found) => Reply::Handles(found.into_iter().map(|d| self.physical_handle(instance, d)).collect()),
-                    Err(e) => failed(e),
-                }
+            "vkCreateInstance" => {
+                let info: *const vk::InstanceCreateInfo = std::ptr::with_exposed_provenance(r.args[0] as usize);
+                if info.is_null() { return None; }
+                // SAFETY: `rebuild` made the structure and all it names.
+                let made = unsafe { create_instance(&*info) };
+                made.map(|i| {
+                    let raw = i.handle().as_raw();
+                    let handle = self.add(Kind::INSTANCE, raw, 0);
+                    self.instances.insert(handle, i);
+                    self.hand_back(r, handle)
+                })
             }
-            Call::DeviceProperties { device } => {
-                let (instance, device) = self.physical(device)?;
-                // SAFETY: a physical device of that live instance.
-                bytes_of(&unsafe { instance.get_physical_device_properties(device) })
+            "vkCreateDevice" => {
+                let info: *const vk::DeviceCreateInfo = std::ptr::with_exposed_provenance(r.args[1] as usize);
+                if info.is_null() { return None; }
+                let physical = r.named.first()?.1;
+                let instance = self.functions(physical).instance?;
+                // SAFETY: `rebuild` made the structure and all it names; the
+                // physical device is that instance's.
+                let made = unsafe { create_device(instance, vk::PhysicalDevice::from_raw(r.args[0]), &*info) };
+                made.map(|d| {
+                    let raw = d.handle().as_raw();
+                    let handle = self.add(Kind::DEVICE, raw, physical);
+                    self.devices.insert(handle, d);
+                    self.hand_back(r, handle)
+                })
             }
+            // `forget` does the rest.
+            "vkDestroyInstance" | "vkDestroyDevice" => Ok(0),
+            _ => return None,
         })
     }
 
-    /// The handle of `device`: the same one each time it is asked for.
-    fn physical_handle(&mut self, of: Handle, found: vk::PhysicalDevice) -> Handle {
-        let known = self.objects.iter().find(|(_, o)| matches!(o, Object::PhysicalDevice { instance, device } if *instance == of && *device == found));
-        match known { Some((h, _)) => *h, None => self.add(Object::PhysicalDevice { instance: of, device: found }) }
+    /// Give `handle`, made here, back as the call's last output: a number
+    /// of the client's already.
+    fn hand_back(&self, r: &mut Rebuilt, handle: Handle) -> u64 {
+        if let Some(out) = r.output(0) { out[..8].copy_from_slice(&handle.to_le_bytes()); }
+        0
     }
 
-    /// Destroy an instance and forget its physical devices, which are its.
-    fn destroy_instance(&mut self, handle: Handle) {
-        self.objects.retain(|_, o| !matches!(o, Object::PhysicalDevice { instance, .. } if *instance == handle));
-        if let Some(Object::Instance(i)) = self.objects.remove(&handle) {
-            // SAFETY: a live instance, taken out of the table: nothing
-            // names it, or what it held, again.
-            unsafe { i.destroy_instance(None); }
+    fn add(&mut self, kind: Kind, raw: u64, parent: Handle) -> Handle {
+        let handle = self.next;
+        self.next += 1;
+        self.objects.insert(handle, Object { kind, raw, parent });
+        handle
+    }
+
+    /// The handle of an object a call gave, whose arguments named `named`.
+    fn register(&mut self, kind: Kind, raw: u64, named: &[(Kind, Handle)]) -> Handle {
+        // Registered by who made it.
+        if matches!(kind, Kind::INSTANCE | Kind::DEVICE) { return raw; }
+        let parent = tables::parent(kind).and_then(|p| named.iter().rev().find(|n| n.0 == p)).or(named.first()).map_or(0, |n| n.1);
+        // These are asked for, not made: the same handle each time.
+        if matches!(kind, Kind::PHYSICAL_DEVICE | Kind::QUEUE)
+            && let Some((h, _)) = self.objects.iter().find(|(_, o)| o.kind == kind && o.raw == raw && o.parent == parent) { return *h; }
+        self.add(kind, raw, parent)
+    }
+
+    /// Whether `handle` belongs to `to`.
+    fn belongs(&self, handle: Handle, to: Handle) -> bool {
+        let mut at = handle;
+        while let Some(o) = self.objects.get(&at) {
+            if o.parent == to { return true; }
+            at = o.parent;
         }
+        false
+    }
+
+    /// Take `handle` and all that belongs to it out of the table; a device
+    /// or an instance ends here, with what the program left of it.
+    fn forget(&mut self, handle: Handle) {
+        let Some(object) = self.objects.get(&handle).copied() else { return };
+        let mut below: Vec<Handle> = self.objects.range(handle + 1..).map(|(h, _)| *h).filter(|&h| self.belongs(h, handle)).collect();
+        // The youngest first: nothing outlives what it was made from.
+        below.reverse();
+        match object.kind {
+            Kind::DEVICE => {
+                let Some(device) = self.devices.remove(&handle) else { return };
+                // SAFETY: a live device of this client's, whose calls all
+                // run on this thread.
+                let _ = unsafe { device.device_wait_idle() };
+                for h in &below {
+                    let o = self.objects[h];
+                    let Some(ender) = dispatch::ender(o.kind) else { continue };
+                    let f = Functions { instance: None, device: Some(&device) };
+                    // SAFETY: a live object of the device, which is idle;
+                    // it leaves the table below.
+                    unsafe { dispatch::run(ender, f, &[object.raw, o.raw, 0]); }
+                }
+                // SAFETY: a live device with nothing left of it.
+                unsafe { device.destroy_device(None); }
+            }
+            Kind::INSTANCE => {
+                let devices: Vec<Handle> = below.iter().copied().filter(|h| self.devices.contains_key(h)).collect();
+                for d in devices { self.forget(d); }
+                let Some(instance) = self.instances.remove(&handle) else { return };
+                // SAFETY: a live instance whose devices are gone.
+                unsafe { instance.destroy_instance(None); }
+            }
+            _ => {}
+        }
+        for h in below { self.objects.remove(&h); }
+        self.objects.remove(&handle);
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let instances: Vec<Handle> = self.objects.iter().filter(|(_, o)| matches!(o, Object::Instance(_))).map(|(h, _)| *h).collect();
-        for i in instances { self.destroy_instance(i); }
+        let instances: Vec<Handle> = self.instances.keys().copied().collect();
+        for i in instances { self.forget(i); }
     }
 }
 
-fn create_instance(new: &NewInstance) -> Result<ash::Instance, vk::Result> {
+/// The version of a `VkPhysicalDeviceProperties`, which is its first member.
+fn cap_version(properties: &mut [u8]) {
+    let Some(version) = properties.first_chunk_mut::<4>() else { return };
+    *version = u32::from_le_bytes(*version).min(API_CAP).to_le_bytes();
+}
+
+/// Whether every extension of a list is one of `known`.
+///
+/// # Safety
+///
+/// `list` names `n` strings, or `n` is 0.
+unsafe fn all_known(n: u32, list: *const *const std::ffi::c_char, known: &[(&CStr, u32)]) -> bool {
+    if n == 0 || list.is_null() { return n == 0; }
+    // SAFETY: the caller's word.
+    unsafe { std::slice::from_raw_parts(list, n as usize) }.iter()
+        .all(|&name| !name.is_null() && known.iter().any(|k| k.0 == unsafe { CStr::from_ptr(name) }))
+}
+
+/// # Safety
+///
+/// `asked` and all it points at are valid.
+unsafe fn create_instance(asked: &vk::InstanceCreateInfo) -> Result<ash::Instance, vk::Result> {
     let entry = entry().ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
-    let text = |t: &Option<String>| t.as_ref().map(|t| CString::new(t.replace('\0', "")).unwrap_or_default());
-    let (application, engine) = (text(&new.application), text(&new.engine));
-    let mut info = vk::ApplicationInfo::default().application_version(new.application_version).engine_version(new.engine_version)
-        .api_version(new.api_version.min(API_CAP));
-    if let Some(name) = &application { info = info.application_name(name); }
-    if let Some(name) = &engine { info = info.engine_name(name); }
-    let create = vk::InstanceCreateInfo::default().application_info(&info);
-    // SAFETY: the structures and the texts they point at live past the call.
-    unsafe { entry.create_instance(&create, None) }
+    if asked.enabled_layer_count != 0 { return Err(vk::Result::ERROR_LAYER_NOT_PRESENT); }
+    // SAFETY: the caller's word, here and below.
+    if !unsafe { all_known(asked.enabled_extension_count, asked.pp_enabled_extension_names, INSTANCE_EXTENSIONS) } {
+        return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
+    }
+    let mut application = unsafe { asked.p_application_info.as_ref() }.copied().unwrap_or_default();
+    application.api_version = application.api_version.min(API_CAP);
+    let info = vk::InstanceCreateInfo { p_next: asked.p_next, ..vk::InstanceCreateInfo::default().application_info(&application) };
+    unsafe { entry.create_instance(&info, None) }
+}
+
+/// # Safety
+///
+/// `physical` is one of `instance`'s, `asked` and all it points at valid.
+unsafe fn create_device(instance: &ash::Instance, physical: vk::PhysicalDevice, asked: &vk::DeviceCreateInfo) -> Result<ash::Device, vk::Result> {
+    // SAFETY: the caller's word, here and below.
+    if !unsafe { all_known(asked.enabled_extension_count, asked.pp_enabled_extension_names, DEVICE_EXTENSIONS) } {
+        return Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT);
+    }
+    // A device's layers are not looked at since Vulkan 1.0.13.
+    let info = vk::DeviceCreateInfo {
+        enabled_extension_count: 0, pp_enabled_extension_names: std::ptr::null(), ..*asked
+    };
+    unsafe { instance.create_device(physical, &info, None) }
 }
 
 /// A device in words, for `--gpu-check`, from its `VkPhysicalDeviceProperties`.
@@ -180,9 +344,31 @@ mod tests {
 
     #[test]
     fn a_handle_the_client_was_not_given_is_refused() {
-        let mut c = Client::default();
-        assert_eq!(c.run(Call::DestroyInstance { instance: 0 }), None);
-        assert_eq!(c.run(Call::PhysicalDevices { instance: 1 }), None);
-        assert_eq!(c.run(Call::DeviceProperties { device: u64::MAX }), None);
+        let mut c = Client::new(5);
+        let mut run = |name: &str, handles: &[u64]| {
+            let data: Vec<u8> = handles.iter().flat_map(|h| h.to_le_bytes()).collect();
+            c.run(ordinal(name).unwrap(), &data)
+        };
+        assert_eq!(run("vkDestroyInstance", &[0]), None, "a dispatchable handle is never null");
+        assert_eq!(run("vkDestroyInstance", &[5]), None);
+        assert_eq!(run("vkQueueWaitIdle", &[1]), None);
+        assert_eq!(run("vkDestroyFence", &[1, 0]), None, "no device");
+        assert_eq!(c.run(u32::MAX, &[]), None, "no such call");
+    }
+
+    #[test]
+    fn the_calls_are_found_by_their_ordinals() {
+        assert!(tables::CALLS.is_sorted_by_key(|c| c.ordinal));
+        for c in tables::CALLS { assert_eq!(call(c.ordinal).map(|f| f.name), Some(c.name)); }
+    }
+
+    #[test]
+    fn the_version_is_capped() {
+        let mut p = [0u8; 8];
+        for (host, offered) in [(vk::make_api_version(0, 1, 4, 350), API_CAP), (vk::API_VERSION_1_1, vk::API_VERSION_1_1)] {
+            p[..4].copy_from_slice(&host.to_le_bytes());
+            cap_version(&mut p);
+            assert_eq!(p[..4], offered.to_le_bytes());
+        }
     }
 }

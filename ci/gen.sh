@@ -12,7 +12,8 @@
 # gen-rust-sys (the Rust crate's bindings, with clang): run it after a
 # header of sdk/include changes. The checks are gen_api's check,
 # validate-doc, check-headers, check-we-calls and check-rust-sys, and
-# gen_arch's check. A failing step prints its output; the exit code is
+# gen_arch's and gen_vulkan's checks (the last needs
+# vendor/setup_vulkan_headers.sh once, else it skips). A failing step prints its output; the exit code is
 # the number of failed steps.
 
 set -uo pipefail
@@ -21,7 +22,7 @@ cd "$ROOT" || exit 2
 mode=${1:-check}
 case "$mode" in check|write|render) ;; *) echo "usage: ci/gen.sh [check|write|render]" >&2; exit 2 ;; esac
 
-cargo build -q --bin gen_api --bin gen_arch --bin gen_compat || { echo "FAILED: building the generators"; exit 1; }
+cargo build -q --bin gen_api --bin gen_arch --bin gen_compat --bin gen_vulkan || { echo "FAILED: building the generators"; exit 1; }
 failed=0
 # step BINARY SUBCOMMAND: run it, print its summary line (its last line
 # that says something), or all of its output when it fails.
@@ -40,6 +41,7 @@ step() {
 if [ "$mode" != check ]; then
     step gen_api gen-we-calls
     step gen_api gen-rust-sys
+    [ -e vendor/vulkan/vk.xml ] && step gen_vulkan write
 fi
 if [ "$mode" = render ]; then
     step gen_arch render
@@ -51,5 +53,6 @@ step gen_api check-headers
 step gen_api check-we-calls
 step gen_api check-rust-sys
 step gen_arch check
+step gen_vulkan check
 [ $failed -eq 0 ] && echo "gen.sh: all steps ok" || echo "gen.sh: $failed step(s) failed"
 exit $failed

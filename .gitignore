@@ -8,6 +8,8 @@ samples/rust_we_hello/target/
 /vendor/libcxx/
 # libchewing and its dictionary, fetched and built by vendor/setup_chewing.sh (ADR-0229)
 /vendor/chewing
+# Khronos' Vulkan headers and registry, fetched by vendor/setup_vulkan_headers.sh (ADR-0217)
+/vendor/vulkan/
 # OS/2 build artifacts
 *.exe
 *.dll

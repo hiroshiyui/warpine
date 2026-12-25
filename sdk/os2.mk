@@ -135,6 +135,11 @@ OS2_WE_BASEFLAGS += --target=x86_64-unknown-none
 endif
 OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include -isystem $(OS2_BUILD)/include \
                 -isystem $(shell $(CC) -m64 -print-file-name=include)
+# Vulkan (ADR-0217): Khronos' headers, once ./vendor/setup_vulkan_headers.sh
+# fetched them. Add $(OS2_WE_VULKAN) to $(OS2_WE_CFLAGS); the calls are
+# imports as any others.
+OS2_VULKAN_HEADER = $(WARPINE_SDK)/../vendor/vulkan/include/vulkan/vulkan.h
+OS2_WE_VULKAN = -isystem $(WARPINE_SDK)/../vendor/vulkan/include
 OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
 # A WE DLL (ADR-0198): `$(LX_LINK) --we --dll --export A,B $(OS2_WE_DLL0)
 # <objects> $(OS2_WE_LIBC) -o x.dll`; its _DLL_InitTerm, as $(OS2_DLL0)'s,

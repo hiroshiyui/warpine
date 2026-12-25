@@ -485,6 +485,8 @@ const WIDE_MEMORY_CALLS: &[&str] = &["WrpAllocMem", "WrpSetMem", "WrpQueryMem"];
 pub(crate) enum Route {
     /// TCPIP64's sockets, through its own table (`tcpip64.rs`).
     Socket,
+    /// VULKAN's calls, through theirs (`vulkan.rs`).
+    Vulkan,
     /// [`EXCEPTION_CALLS`]: WE's own records.
     Exception,
     /// [`MEMORY_CALLS`].
@@ -517,6 +519,7 @@ pub(crate) enum Route {
 /// precedence.
 pub(crate) fn route(ordinal: u32) -> Route {
     if ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).is_some() { return Route::Socket; }
+    if ordinal.checked_sub(VULKAN_BASE).and_then(super::vulkan::call).is_some() { return Route::Vulkan; }
     let entry = api_registry::find(ordinal);
     let named = |module: &str, names: &[&str]| entry.is_some_and(|e| e.module == module && names.contains(&e.name));
     if named("DOSCALLS", EXCEPTION_CALLS) { return Route::Exception; }
@@ -1270,6 +1273,23 @@ impl super::Loader {
         let exit_list = route == Route::ExitList;
         let table_call = api_registry::find(ordinal).filter(|_| route == Route::Table)
             .and_then(|e| TABLE_CALLS.iter().find(|t| t.module == e.module && t.name == e.name).map(|t| (e, t)));
+        // VULKAN (ADR-0217): its arguments whole, a `VkResult` widened with
+        // its sign.
+        if let Some(call) = ordinal.checked_sub(VULKAN_BASE).and_then(super::vulkan::call).filter(|_| route == Route::Vulkan) {
+            let mut args = [0u64; super::vulkan::NATIVE_ARGS];
+            args[..super::vulkan::REGISTER_ARGS].copy_from_slice(&[regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]]);
+            for (i, arg) in args.iter_mut().enumerate().take(call.params.len()).skip(super::vulkan::REGISTER_ARGS) {
+                let Some(v) = self.we_stack_arg(regs.rsp, i - super::vulkan::REGISTER_ARGS) else {
+                    // A program without a stack it can return from.
+                    warn!("[VCPU {vcpu_id}] WE {}: a stack argument that cannot be read", call.name);
+                    return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::MAX);
+                };
+                *arg = v;
+            }
+            debug!("[VCPU {vcpu_id}] WE {}({:x?})", call.name, &args[..call.params.len()]);
+            let rax = self.vulkan_native(call.ordinal, args);
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+        }
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).filter(|_| route == Route::Socket) {
@@ -2003,6 +2023,7 @@ mod tests {
         }
         assert_eq!(route(WARPINE_BASE + WRP_START_PROCESS), Route::StartProcess);
         assert_eq!(route(TCPIP64_BASE + super::super::tcpip64::CALLS[0].ordinal), Route::Socket);
+        assert_eq!(route(VULKAN_BASE + 1), Route::Vulkan);
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
         for (module, name) in LOWERED_MPARAM_CALLS {

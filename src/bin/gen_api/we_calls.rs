@@ -78,6 +78,10 @@ pub const MPARAM_TYPES: &[&str] = &["MPARAM"];
 /// calls `tcpip64.rs` reads itself (its own pointer masks and results).
 pub const SOCKET_MODULES: &[&str] = &["SO32DLL", "TCP32DLL", "TCPIP64", "TCPIP32"];
 
+/// Vulkan (ADR-0217): its calls go by tables of their own, which
+/// gen_vulkan makes from Khronos' registry.
+pub const VULKAN_MODULE: &str = "VULKAN";
+
 /// What a C type is, as far as a WE caller is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {

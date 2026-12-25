@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
-                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE,
+                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE,
                        module_base};
 use super::pmspl::SplEnum;
 use super::rexxapi::{Kind, RexxSignal};
@@ -114,6 +114,13 @@ pub fn all() -> &'static [ApiEntry] {
 //
 // INVARIANT: entries must be sorted strictly ascending by `ordinal`.
 // Verified by `test_registry_sorted` below.
+
+/// A row of VULKAN's: a WE program's call goes by its own route
+/// (`we_exec.rs`), so this one answers a 32-bit program.
+const fn vulkan(ordinal: u32, name: &'static str, argc: u8) -> ApiEntry {
+    ApiEntry { ordinal: VULKAN_BASE + ordinal, module: "VULKAN", name, argc,
+               handler: |_l,_v,_i,_a| ApiResult::Normal(super::vulkan::NOT_FOR_32_BIT) }
+}
 
 static REGISTRY: &[ApiEntry] = &[
     // ── 16-bit shim ordinals (DOSCALLS) ──────────────────────────────────
@@ -1810,6 +1817,45 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| ApiResult::Normal(l.im_call(i, 148, a)) },
     ApiEntry { ordinal: OS2IM_BASE + 149, module: "OS2IM", name: "ImGetStatusString", argc: 4,
                handler: |l,_v,i,a| ApiResult::Normal(l.im_call(i, 149, a)) },
+    // ── VULKAN — WE programs' Vulkan (ADR-0217, vulkan.rs; Warpine's own ordinals) ──
+    vulkan(1, "vkCreateInstance", 3),
+    vulkan(2, "vkDestroyInstance", 2),
+    vulkan(3, "vkEnumeratePhysicalDevices", 3),
+    vulkan(4, "vkGetPhysicalDeviceFeatures", 2),
+    vulkan(5, "vkGetPhysicalDeviceFormatProperties", 3),
+    vulkan(6, "vkGetPhysicalDeviceProperties", 2),
+    vulkan(7, "vkGetPhysicalDeviceQueueFamilyProperties", 3),
+    vulkan(8, "vkGetPhysicalDeviceMemoryProperties", 2),
+    vulkan(9, "vkGetInstanceProcAddr", 2),
+    vulkan(10, "vkGetDeviceProcAddr", 2),
+    vulkan(11, "vkCreateDevice", 4),
+    vulkan(12, "vkDestroyDevice", 2),
+    vulkan(13, "vkEnumerateInstanceVersion", 1),
+    vulkan(14, "vkEnumerateInstanceExtensionProperties", 3),
+    vulkan(15, "vkEnumerateInstanceLayerProperties", 2),
+    vulkan(16, "vkEnumerateDeviceExtensionProperties", 4),
+    vulkan(17, "vkEnumerateDeviceLayerProperties", 3),
+    vulkan(18, "vkGetDeviceQueue", 4),
+    vulkan(19, "vkQueueSubmit", 4),
+    vulkan(20, "vkQueueWaitIdle", 1),
+    vulkan(21, "vkDeviceWaitIdle", 1),
+    vulkan(22, "vkCreateFence", 4),
+    vulkan(23, "vkDestroyFence", 3),
+    vulkan(24, "vkResetFences", 3),
+    vulkan(25, "vkGetFenceStatus", 2),
+    vulkan(26, "vkWaitForFences", 5),
+    vulkan(27, "vkCreateSemaphore", 4),
+    vulkan(28, "vkDestroySemaphore", 3),
+    vulkan(29, "vkCreateCommandPool", 4),
+    vulkan(30, "vkDestroyCommandPool", 3),
+    vulkan(31, "vkResetCommandPool", 3),
+    vulkan(32, "vkAllocateCommandBuffers", 3),
+    vulkan(33, "vkFreeCommandBuffers", 4),
+    vulkan(34, "vkBeginCommandBuffer", 2),
+    vulkan(35, "vkEndCommandBuffer", 1),
+    vulkan(36, "vkResetCommandBuffer", 2),
+    vulkan(37, "vkCmdPipelineBarrier", 10),
+    vulkan(38, "vkCmdClearColorImage", 6),
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

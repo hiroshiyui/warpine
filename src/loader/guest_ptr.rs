@@ -440,7 +440,7 @@ impl super::Loader {
     /// that runs into such memory, or past [`THROUGH_LOW_STRING_MAX`],
     /// before its NUL is what was readable, at most
     /// [`STRING_PREFIX_MAX`] bytes, ended with a NUL.
-    fn string_bytes_at(&self, p: GuestPtr) -> Option<Vec<u8>> {
+    pub(crate) fn string_bytes_at(&self, p: GuestPtr) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let mut at = p;
         while out.len() < THROUGH_LOW_STRING_MAX {

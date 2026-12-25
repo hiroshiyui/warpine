@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* we_vulkan_test - Vulkan from a WE program (ADR-0217): the calls go to the
+ * session's graphics process, which runs them on the host's driver. Every
+ * line says ok or FAIL; without a driver (or with WARPINE_GPU=off) the
+ * first says so and the program ends well. */
+
+#define INCL_DOS
+#include <os2.h>
+#include <stdio.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+
+static int failures;
+
+static void check(const char *what, int ok)
+{
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) failures++;
+}
+
+/* What needs no driver: lists by two calls, functions by name. */
+static void check_lists(void)
+{
+    uint32_t n = 77;
+    VkInstance none = VK_NULL_HANDLE;
+
+    check("no layers", vkEnumerateInstanceLayerProperties(&n, NULL) == VK_SUCCESS && n == 0);
+    check("a layer's extensions are none", vkEnumerateInstanceExtensionProperties("VK_LAYER_x", &n, NULL) == VK_SUCCESS && n == 0);
+    check("vkGetInstanceProcAddr gives what a program links",
+          vkGetInstanceProcAddr(none, "vkCreateInstance") == (PFN_vkVoidFunction)vkCreateInstance);
+    check("and without an instance nothing that needs one", vkGetInstanceProcAddr(none, "vkCreateDevice") == NULL);
+}
+
+static VkInstance make_instance(void)
+{
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "we_vulkan_test", 1, NULL, 0, VK_API_VERSION_1_1 };
+    VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 0, NULL };
+    const char *unknown[] = { "VK_EXT_no_such_thing" };
+    VkInstance instance = VK_NULL_HANDLE;
+    VkResult r = vkCreateInstance(&info, NULL, &instance);
+    VkInstance other;
+
+    if (r == VK_ERROR_INITIALIZATION_FAILED || r == VK_ERROR_INCOMPATIBLE_DRIVER) return VK_NULL_HANDLE;
+    check("vkCreateInstance", r == VK_SUCCESS && instance != VK_NULL_HANDLE);
+    info.enabledExtensionCount = 1;
+    info.ppEnabledExtensionNames = unknown;
+    check("an unknown extension is refused", vkCreateInstance(&info, NULL, &other) == VK_ERROR_EXTENSION_NOT_PRESENT);
+    info.enabledExtensionCount = 0;
+    info.enabledLayerCount = 1;
+    info.ppEnabledLayerNames = unknown;
+    check("and a layer", vkCreateInstance(&info, NULL, &other) == VK_ERROR_LAYER_NOT_PRESENT);
+    return instance;
+}
+
+/* The first device, and a queue family of it that draws. */
+static VkPhysicalDevice find_device(VkInstance instance, uint32_t *family)
+{
+    VkPhysicalDevice list[8], again[8];
+    VkPhysicalDeviceProperties p;
+    VkPhysicalDeviceMemoryProperties m;
+    VkPhysicalDeviceFeatures f;
+    VkFormatProperties format;
+    VkQueueFamilyProperties families[16];
+    uint32_t n = 0, few = 0, i;
+
+    check("vkEnumeratePhysicalDevices counts them", vkEnumeratePhysicalDevices(instance, &n, NULL) == VK_SUCCESS && n > 0);
+    if (n == 0) return VK_NULL_HANDLE;
+    check("and with room for none says so", vkEnumeratePhysicalDevices(instance, &few, list) == VK_INCOMPLETE && few == 0);
+    n = 8;
+    check("vkEnumeratePhysicalDevices lists them", vkEnumeratePhysicalDevices(instance, &n, list) >= 0 && list[0] != VK_NULL_HANDLE);
+    few = 8;
+    vkEnumeratePhysicalDevices(instance, &few, again);
+    check("the same ones each time", few == n && memcmp(list, again, n * sizeof list[0]) == 0);
+
+    memset(&p, 0, sizeof p);
+    vkGetPhysicalDeviceProperties(list[0], &p);
+    fprintf(stderr, "device: %s\n", p.deviceName);
+    check("vkGetPhysicalDeviceProperties", p.deviceName[0] != '\0' && p.limits.maxImageDimension2D >= 4096);
+    check("no newer than Vulkan 1.3", p.apiVersion >= VK_API_VERSION_1_0 && p.apiVersion < VK_MAKE_API_VERSION(0, 1, 4, 0));
+    vkGetPhysicalDeviceMemoryProperties(list[0], &m);
+    check("vkGetPhysicalDeviceMemoryProperties", m.memoryHeapCount > 0 && m.memoryHeaps[0].size > 0);
+    memset(&f, 0xFF, sizeof f);
+    vkGetPhysicalDeviceFeatures(list[0], &f);
+    check("vkGetPhysicalDeviceFeatures", f.robustBufferAccess <= VK_TRUE && f.inheritedQueries <= VK_TRUE);
+    vkGetPhysicalDeviceFormatProperties(list[0], VK_FORMAT_B8G8R8A8_UNORM, &format);
+    check("vkGetPhysicalDeviceFormatProperties", (format.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0);
+
+    n = 16;
+    vkGetPhysicalDeviceQueueFamilyProperties(list[0], &n, families);
+    for (i = 0; i < n && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT); i++) ;
+    check("a queue family that draws", i < n);
+    *family = i;
+    return i < n ? list[0] : VK_NULL_HANDLE;
+}
+
+/* A queue runs a command buffer and signals a fence. */
+static void check_queue(VkPhysicalDevice physical, uint32_t family)
+{
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queues = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, family, 1, &priority };
+    VkDeviceCreateInfo info = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &queues, 0, NULL, 0, NULL, NULL };
+    VkCommandPoolCreateInfo pool_info = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
+                                          VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family };
+    VkCommandBufferAllocateInfo buffers_info = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, VK_NULL_HANDLE,
+                                                 VK_COMMAND_BUFFER_LEVEL_PRIMARY, 2 };
+    VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL };
+    VkFenceCreateInfo fence_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0 };
+    VkSemaphoreCreateInfo semaphore_info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0 };
+    VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT };
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE, same = VK_NULL_HANDLE;
+    VkCommandPool pool;
+    VkCommandBuffer buffers[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    VkSemaphore semaphore;
+    VkFence fence;
+    VkSubmitInfo submits[2];
+    int i, ok = 1;
+
+    check("vkCreateDevice", vkCreateDevice(physical, &info, NULL, &device) == VK_SUCCESS && device != VK_NULL_HANDLE);
+    if (device == VK_NULL_HANDLE) return;
+    vkGetDeviceQueue(device, family, 0, &queue);
+    vkGetDeviceQueue(device, family, 0, &same);
+    check("vkGetDeviceQueue", queue != VK_NULL_HANDLE && queue == same);
+    check("vkCreateCommandPool", vkCreateCommandPool(device, &pool_info, NULL, &pool) == VK_SUCCESS);
+    buffers_info.commandPool = pool;
+    check("vkAllocateCommandBuffers", vkAllocateCommandBuffers(device, &buffers_info, buffers) == VK_SUCCESS
+          && buffers[0] != VK_NULL_HANDLE && buffers[1] != VK_NULL_HANDLE && buffers[0] != buffers[1]);
+    check("vkCreateFence", vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
+    check("vkCreateSemaphore", vkCreateSemaphore(device, &semaphore_info, NULL, &semaphore) == VK_SUCCESS);
+    check("the fence is not signalled", vkGetFenceStatus(device, fence) == VK_NOT_READY);
+    check("and a wait for it ends in time", vkWaitForFences(device, 1, &fence, VK_TRUE, 20000000) == VK_TIMEOUT);
+
+    for (i = 0; i < 2; i++) {
+        ok = ok && vkBeginCommandBuffer(buffers[i], &begin) == VK_SUCCESS;
+        vkCmdPipelineBarrier(buffers[i], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+        ok = ok && vkEndCommandBuffer(buffers[i]) == VK_SUCCESS;
+    }
+    check("two command buffers recorded", ok);
+    /* The second waits for the first. */
+    memset(submits, 0, sizeof submits);
+    submits[0].sType = submits[1].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submits[0].commandBufferCount = submits[1].commandBufferCount = 1;
+    submits[0].pCommandBuffers = &buffers[0];
+    submits[1].pCommandBuffers = &buffers[1];
+    submits[0].signalSemaphoreCount = submits[1].waitSemaphoreCount = 1;
+    submits[0].pSignalSemaphores = submits[1].pWaitSemaphores = &semaphore;
+    submits[1].pWaitDstStageMask = &stage;
+    check("vkQueueSubmit", vkQueueSubmit(queue, 2, submits, fence) == VK_SUCCESS);
+    check("vkWaitForFences", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+    check("vkResetFences", vkResetFences(device, 1, &fence) == VK_SUCCESS && vkGetFenceStatus(device, fence) == VK_NOT_READY);
+    check("vkQueueWaitIdle", vkQueueWaitIdle(queue) == VK_SUCCESS);
+    vkDestroySemaphore(device, semaphore, NULL);
+    vkDestroyFence(device, fence, NULL);
+    vkDestroyFence(device, VK_NULL_HANDLE, NULL);
+    vkFreeCommandBuffers(device, pool, 1, buffers);
+    check("vkResetCommandPool", vkResetCommandPool(device, pool, 0) == VK_SUCCESS);
+    vkDestroyCommandPool(device, pool, NULL);
+    check("vkDeviceWaitIdle", vkDeviceWaitIdle(device) == VK_SUCCESS);
+    vkDestroyDevice(device, NULL);
+}
+
+int main(void)
+{
+    VkInstance instance;
+    VkPhysicalDevice physical;
+    uint32_t family = 0;
+
+    check_lists();
+    instance = make_instance();
+    if (instance == VK_NULL_HANDLE) {
+        puts("skip: no Vulkan driver here");
+    } else {
+        physical = find_device(instance, &family);
+        if (physical != VK_NULL_HANDLE) check_queue(physical, family);
+        vkDestroyInstance(instance, NULL);
+    }
+    puts(failures ? "we_vulkan_test: FAILED" : "we_vulkan_test: all checks passed");
+    return failures != 0;
+}

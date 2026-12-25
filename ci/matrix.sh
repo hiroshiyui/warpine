@@ -117,6 +117,10 @@ case "$MODE" in
         # Bopomofo engine do not skip.
         step "libchewing (pinned commits)"
         ./vendor/setup_chewing.sh
+        # Khronos' Vulkan headers (pinned commit), so that Vulkan's tests do
+        # not skip.
+        step "Vulkan headers (pinned commit)"
+        ./vendor/setup_vulkan_headers.sh
         step "integration tests that build their own programs"
         cargo test --test integration -- --test-threads="$JOBS" "$OWN_BUILDS"
         ;;
@@ -135,6 +139,9 @@ case "$MODE" in
         cargo run -q --bin gen_api -- validate-doc
         cargo run -q --bin gen_api -- check-headers
         cargo run -q --bin gen_arch -- check
+        # Khronos' registry (pinned commit), which the Vulkan tables follow.
+        ./vendor/setup_vulkan_headers.sh
+        cargo run -q --bin gen_vulkan -- check
         # The whole dependency policy of deny.toml, advisories included
         # (the pre-commit hook checks only what needs no network).
         step "dependency policy (cargo deny, with advisories)"

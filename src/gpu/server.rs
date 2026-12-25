@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::client::{ADDRESS, LOCK_NAME};
-use super::proto::{self, Hello, Reply, Run, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
+use super::proto::{self, Answer, Hello, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
 use super::vulkan::Client;
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::transport::{own_uid, Conn, Listener};
@@ -104,19 +104,18 @@ fn serve(conn: &Conn) -> Option<()> {
     conn.set_recv_timeout(Some(HELLO_TIMEOUT)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
     // Its version is told to one of another, which goes then.
-    let hello: Hello = proto::decode(&packet).ok()?;
-    conn.send(&proto::encode(&Hello { version: proto::VERSION }), None).ok()?;
+    let hello = Hello::decode(&packet)?;
+    conn.send(&Hello { version: proto::VERSION, ..hello }.encode(), None).ok()?;
     if hello.version != proto::VERSION { return None; }
     let buffer = SharedPixmap::open(fd?, BUFFER_COLUMNS, BUFFER_ROWS).ok()?;
     conn.set_recv_timeout(None).ok()?;
-    let mut client = Client::default();
+    let mut client = Client::new(hello.first);
     loop {
         let (packet, _) = conn.recv().ok()??;
-        let run: Run = proto::decode(&packet).ok()?;
-        let batch = copy_out(&buffer, run.bytes as usize)?;
-        let mut reply = Reply::Result(0);
-        for call in proto::calls(&batch).ok()? { reply = client.run(call)?; }
-        conn.send(&proto::encode(&reply), None).ok()?;
+        let batch = copy_out(&buffer, proto::run_length(&packet)?)?;
+        let mut answer = Answer::default();
+        for (ordinal, arguments) in proto::calls(&batch)? { answer = client.run(ordinal, arguments)?; }
+        conn.send(&answer.encode(), None).ok()?;
     }
 }
 
@@ -148,17 +147,21 @@ mod tests {
     /// let go; none of it needs a driver.
     #[test]
     fn a_client_that_breaks_the_rules_goes() {
-        let hello = proto::encode(&Hello { version: proto::VERSION });
+        let hello = Hello { version: proto::VERSION, first: 1 }.encode();
+        // vkDestroyInstance(1), which this client never made.
+        let mut stranger = Vec::new();
+        proto::add(&mut stranger, 2, &1u64.to_le_bytes());
+        let words = |b: &[u8]| b.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<u32>>();
         let (conn, _, served) = client();
         conn.send(&hello, None).unwrap();
         assert_eq!(conn.recv().unwrap().map(|p| p.0), Some(hello.clone()));
         served.join().unwrap();
-        for (bytes, batch) in [(MAX_BATCH as u32 + 1, vec![]), (4, vec![0xFFFF_FFFFu32]), (9, vec![3 | 7 << 8, 0, 0])] {
+        for (bytes, batch) in [(MAX_BATCH + 1, vec![]), (4, vec![1u32]), (8, vec![u32::MAX, 0]), (stranger.len(), words(&stranger))] {
             let (conn, buffer, served) = client();
             conn.send(&hello, buffer.fd()).unwrap();
             conn.recv().unwrap();
             assert!(buffer.write_row(0, 0, &batch));
-            conn.send(&proto::encode(&Run { bytes }), None).unwrap();
+            conn.send(&proto::run(bytes), None).unwrap();
             served.join().unwrap();
             assert!(!matches!(conn.recv(), Ok(Some(_))), "{bytes} bytes were answered");
         }

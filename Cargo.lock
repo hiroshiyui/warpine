@@ -2238,6 +2238,7 @@ dependencies = [
  "pgp",
  "png",
  "resvg",
+ "roxmltree",
  "sdl3",
  "seccompiler",
  "serde_json",

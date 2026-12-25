@@ -2,23 +2,30 @@
 
 //! Vulkan through a process of its own (ADR-0217): no process that runs a
 //! guest loads a graphics driver. A guest's process sends its calls
-//! ([`proto`], [`client`]) to the session's graphics process ([`server`]),
-//! which alone opens the GPU and runs them on the host's driver
-//! ([`vulkan`]). A driver that crashes or hangs takes that process with it
+//! ([`layout`], [`proto`], [`client`]) to the session's graphics process
+//! ([`server`]), which alone opens the GPU and runs them on the host's
+//! driver ([`vulkan`]). What each call passes is generated from Khronos'
+//! registry ([`tables`], [`dispatch`]). A driver that crashes or hangs takes that process with it
 //! and no guest: its calls answer `VK_ERROR_DEVICE_LOST`, and the next
 //! instance starts a new one.
 
 pub mod client;
+pub mod dispatch;
+pub mod layout;
 pub mod proto;
 pub mod server;
+// Some members it names are deprecated, and programs have them.
+#[allow(deprecated)]
+pub mod tables;
 pub mod vulkan;
-mod wire;
 
 /// `warpine --gpu-server <services dir> <address>`: the session's graphics process.
 pub const SERVER_SWITCH: &str = "--gpu-server";
 /// `warpine --gpu-check`: what a program finds here, one device a line,
 /// confined as a program without drives is.
 pub const CHECK_SWITCH: &str = "--gpu-check";
+/// The most devices [`check`] lists.
+const MOST_LISTED: u32 = 32;
 /// `off`: programs get no Vulkan.
 pub const GPU_ENV: &str = "WARPINE_GPU";
 
@@ -34,7 +41,7 @@ pub fn check(dir: &std::path::Path) -> i32 {
         eprintln!("warpine: no Vulkan: {GPU_ENV}=off");
         return 1;
     }
-    match client::open(dir).and_then(|link| devices(&link)) {
+    match client::open(dir, 1).and_then(|link| devices(&link)) {
         Ok(devices) => {
             for d in &devices { println!("{d}"); }
             i32::from(devices.is_empty())
@@ -46,23 +53,34 @@ pub fn check(dir: &std::path::Path) -> i32 {
     }
 }
 
+/// The devices, by the calls a program would make, whose memory is a
+/// buffer here.
 fn devices(link: &client::GpuLink) -> std::io::Result<Vec<String>> {
-    use proto::{Call, Reply};
-    let failed = |what: &str, reply: Reply| std::io::Error::other(format!("{what}: {reply:?}"));
-    let instance = match link.call(Call::CreateInstance(proto::NewInstance { api_version: vulkan::API_CAP, ..Default::default() })) {
-        Reply::Handle(h) => h,
-        other => return Err(failed("vkCreateInstance", other)),
+    use layout::{Buffer, Memory};
+    let memory = Buffer::new(8192);
+    let call = |name: &str, args: &[u64]| -> std::io::Result<()> {
+        let gone = || std::io::Error::other(format!("{name}: the graphics process is gone"));
+        let call = vulkan::ordinal(name).and_then(vulkan::call).ok_or_else(gone)?;
+        let (data, outputs) = layout::gather(call, args, &memory).ok_or_else(gone)?;
+        let answer = link.call(call.ordinal, &data).ok_or_else(gone)?;
+        if (answer.value as i64) < 0 { return Err(std::io::Error::other(format!("{name}: VkResult {}", answer.value as i64))); }
+        layout::scatter(&outputs, &answer.outputs, &memory).ok_or_else(gone)
     };
-    let found = match link.call(Call::PhysicalDevices { instance }) {
-        Reply::Handles(found) => found,
-        other => return Err(failed("vkEnumeratePhysicalDevices", other)),
-    };
-    let names = found.into_iter().map(|device| match link.call(Call::DeviceProperties { device }) {
-        Reply::Bytes(b) => vulkan::describe(&b).ok_or_else(|| std::io::Error::other("no VkPhysicalDeviceProperties")),
-        other => Err(failed("vkGetPhysicalDeviceProperties", other)),
-    }).collect();
-    link.call(Call::DestroyInstance { instance });
-    names
+    // Where things are in it: a VkInstanceCreateInfo (or a device's
+    // properties), a handle, a number, an array of handles.
+    let [info, handle, count, list] = [0x1000, 0x2000, 0x2010, 0x2020].map(|a| a + Buffer::BASE - 0x1000);
+    let read = |at: u64| memory.read(at, 8).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
+    memory.write(info, &(ash::vk::StructureType::INSTANCE_CREATE_INFO.as_raw() as u64).to_le_bytes());
+    call("vkCreateInstance", &[info, 0, handle])?;
+    let instance = read(handle);
+    memory.write(count, &MOST_LISTED.to_le_bytes());
+    call("vkEnumeratePhysicalDevices", &[instance, count, list])?;
+    let mut found = Vec::new();
+    for i in 0..(read(count) as u32).min(MOST_LISTED) {
+        call("vkGetPhysicalDeviceProperties", &[read(list + 8 * u64::from(i)), info])?;
+        found.extend(memory.read(info, size_of::<ash::vk::PhysicalDeviceProperties>()).and_then(|p| vulkan::describe(&p)));
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

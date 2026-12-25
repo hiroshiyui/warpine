@@ -32,7 +32,7 @@ digraph warpine {
     textdisplay [label=<<B>Text-mode display: VIO window and<BR/>full-screen text (ADR-0013)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gui/text_cells.rs, gui/vio_window.rs, gui/vio_view.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gui/vio_keys.rs</FONT>>, fillcolor="#bbdefb"];
     debug [label=<<B>Debugging: GDB stub, crash dumps and<BR/>the crash box (ADR-0151)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">loader/gdb_stub.rs, loader/crash_dump.rs, loader/crash_box.rs</FONT>>, fillcolor="#bbdefb"];
     buslink [label=<<B>Bus link: WrpBus* calls<BR/>(WARPINE.15–27), values as CDR<BR/>checked against their TypeCodes, the<BR/>link to the session's broker<BR/>(ADR-0166)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">loader/bus_api.rs, bus/mod.rs, bus/client.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bus/proto.rs, bus/types.rs</FONT>>, fillcolor="#bbdefb"];
-    gpulink [label=<<B>Graphics link: Vulkan calls in<BR/>batches through shared memory to the<BR/>session's graphics process<BR/>(ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/mod.rs, gpu/client.rs, gpu/proto.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/wire.rs</FONT>>, fillcolor="#bbdefb"];
+    gpulink [label=<<B>Vulkan of WE programs (VULKAN):<BR/>calls by tables generated from<BR/>Khronos' registry, in batches<BR/>through shared memory to the<BR/>session's graphics process<BR/>(ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">loader/vulkan.rs, gpu/mod.rs, gpu/client.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/proto.rs, gpu/layout.rs, gpu/tables.rs</FONT>>, fillcolor="#bbdefb"];
   }
   subgraph cluster_server {
     label="Desktop server process (one per session, ADR-0052)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
@@ -45,7 +45,7 @@ digraph warpine {
   }
   subgraph cluster_gpu {
     label="Graphics process (one per session, ADR-0217)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
-    gpuserver [label=<<B>Graphics server: each program's<BR/>calls checked, its handles its own,<BR/>run on the host's Vulkan driver<BR/>(ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/server.rs, gpu/vulkan.rs</FONT>>, fillcolor="#e0e0e0"];
+    gpuserver [label=<<B>Graphics server: each program's<BR/>calls checked, its handles its own,<BR/>run on the host's Vulkan driver<BR/>(ADR-0217)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gpu/server.rs, gpu/vulkan.rs, gpu/dispatch.rs</FONT>>, fillcolor="#e0e0e0"];
   }
   subgraph cluster_buslaunch {
     label="Bus launcher process (one per session, unconfined, ADR-0167)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
@@ -69,7 +69,7 @@ digraph warpine {
   }
   subgraph cluster_build {
     label="Build tools (separate programs)"; style="rounded,filled"; fillcolor="#f1f8e9"; color="#90a4ae";
-    tools [label=<<B>Build tools: lx-link, os2rc, os2msg,<BR/>somidl (with the shared C<BR/>preprocessor), wap (packages and<BR/>their signatures), gen_api,<BR/>gen_arch, gen_compat (ADR-0006,<BR/>ADR-0015, ADR-0021, ADR-0033,<BR/>ADR-0099, ADR-0105, ADR-0122,<BR/>ADR-0145, ADR-0165)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">somidl/emit_c.rs, somidl/emit_c/bus.rs, somidl/ir.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/gen_api.rs, bin/gen_api/we_calls.rs, bin/gen_api/rust_sys.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/gen_arch.rs, bin/gen_compat.rs, bin/wap.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/wap/gpg.rs, wap/mod.rs, wap/zip.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">wap/manifest.rs, wap/imports.rs, wap/sig.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">wap/pgp.rs</FONT>>, fillcolor="#dcedc8"];
+    tools [label=<<B>Build tools: lx-link, os2rc, os2msg,<BR/>somidl (with the shared C<BR/>preprocessor), wap (packages and<BR/>their signatures), gen_api,<BR/>gen_arch, gen_compat (ADR-0006,<BR/>ADR-0015, ADR-0021, ADR-0033,<BR/>ADR-0099, ADR-0105, ADR-0122,<BR/>ADR-0145, ADR-0165)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">somidl/emit_c.rs, somidl/emit_c/bus.rs, somidl/ir.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/gen_api.rs, bin/gen_api/we_calls.rs, bin/gen_api/rust_sys.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/gen_arch.rs, bin/gen_compat.rs, bin/gen_vulkan.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bin/wap.rs, bin/wap/gpg.rs, wap/mod.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">wap/zip.rs, wap/manifest.rs, wap/imports.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">wap/sig.rs, wap/pgp.rs</FONT>>, fillcolor="#dcedc8"];
   }
   { rank=min; program; thunks; }
   { rank=max; kvm; sdl; hostfs; network; children; gdb; hostdbus; systemd; }

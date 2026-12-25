@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::proto::{self, Call, Hello, Reply, Run, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
+use super::proto::{self, Answer, Handle, Hello, BUFFER_COLUMNS, BUFFER_ROWS, MAX_BATCH};
 use crate::desktop::address::Address;
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::transport::{join_running, Conn};
@@ -17,8 +17,6 @@ use crate::loader::mutex_ext::MutexExt;
 pub const ADDRESS: Address = Address { file: "gpu.address", prefix: "warpine-gpu-" };
 /// The lock held while it is started, and while it ends.
 pub const LOCK_NAME: &str = "gpu.lock";
-/// `VK_ERROR_DEVICE_LOST`: what every call answers once the link is gone.
-pub const DEVICE_LOST: i32 = -4;
 /// How long a new process may take to listen, and to say hello.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_POLL: Duration = Duration::from_millis(10);
@@ -26,6 +24,8 @@ const START_POLL: Duration = Duration::from_millis(10);
 /// The link to the graphics process. Its calls run one after the other,
 /// whichever thread makes them.
 pub struct GpuLink {
+    /// Its first handle: a smaller one is of a process that is gone.
+    pub first: Handle,
     inner: Mutex<Inner>,
 }
 
@@ -35,11 +35,14 @@ struct Inner {
     /// The calls that wait for one with an answer.
     batch: Vec<u8>,
     lost: bool,
+    /// Past every handle the process gave out.
+    next: Handle,
 }
 
 /// The link to the graphics process of services directory `dir`, started
-/// if none runs.
-pub fn open(dir: &Path) -> std::io::Result<GpuLink> {
+/// if none runs; its handles begin at `first`.
+pub fn open(dir: &Path, first: Handle) -> std::io::Result<GpuLink> {
+    let hello = |conn| hello(conn, first);
     let connect = || Conn::connect_abstract(&ADDRESS.read(dir)?);
     if let Ok(link) = connect().and_then(hello) { return Ok(link); }
     let _lock = crate::bus::client::BusLock::take_named(dir, LOCK_NAME)?;
@@ -57,17 +60,18 @@ pub fn open(dir: &Path) -> std::io::Result<GpuLink> {
     }
 }
 
-fn hello(conn: Conn) -> std::io::Result<GpuLink> {
+fn hello(conn: Conn, first: Handle) -> std::io::Result<GpuLink> {
     use std::io::{Error, ErrorKind};
     let buffer = SharedPixmap::create(BUFFER_COLUMNS, BUFFER_ROWS)?;
-    conn.send(&proto::encode(&Hello { version: proto::VERSION }), buffer.fd())?;
+    let said = Hello { version: proto::VERSION, first };
+    conn.send(&said.encode(), buffer.fd())?;
     conn.set_recv_timeout(Some(START_TIMEOUT))?;
     let (packet, _) = conn.recv()?.ok_or_else(|| Error::new(ErrorKind::ConnectionReset, "the graphics process closed the link"))?;
-    if proto::decode::<Hello>(&packet).ok() != Some(Hello { version: proto::VERSION }) {
+    if Hello::decode(&packet) != Some(said) {
         return Err(Error::new(ErrorKind::InvalidData, "the graphics process is of another version"));
     }
     conn.set_recv_timeout(None)?;
-    Ok(GpuLink { inner: Mutex::new(Inner { conn, buffer, batch: Vec::new(), lost: false }) })
+    Ok(GpuLink { first, inner: Mutex::new(Inner { conn, buffer, batch: Vec::new(), lost: false, next: first }) })
 }
 
 /// Start `warpine --gpu-server <dir> <address>`, reaped by a thread of this process.
@@ -86,29 +90,51 @@ fn start(dir: &Path, address: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The most a batch holds of the calls that wait: then they are sent.
+const FULL_BATCH: usize = MAX_BATCH / 4;
+
 impl GpuLink {
-    /// Run `call`, after those that wait, and hear what it came to.
-    pub fn call(&self, call: Call) -> Reply {
+    /// Run call `ordinal`, after those that wait, and hear what it came
+    /// to; `None` once the process is gone, its driver with it.
+    pub fn call(&self, ordinal: u32, arguments: &[u8]) -> Option<Answer> {
         let mut inner = self.inner.lock_or_recover();
-        call.add_to(&mut inner.batch);
+        inner.add(ordinal, arguments);
         inner.run()
     }
 
-    /// Whether the process is gone, and its driver with it.
+    /// Have call `ordinal` run before the next one that has an answer.
+    pub fn queue(&self, ordinal: u32, arguments: &[u8]) {
+        let mut inner = self.inner.lock_or_recover();
+        inner.add(ordinal, arguments);
+        if inner.batch.len() >= FULL_BATCH { inner.run(); }
+    }
+
+    /// Where the handles of the next process begin.
+    pub fn next(&self) -> Handle { self.inner.lock_or_recover().next }
+
     pub fn lost(&self) -> bool { self.inner.lock_or_recover().lost }
 }
 
 impl Inner {
-    fn run(&mut self) -> Reply {
-        let batch = std::mem::take(&mut self.batch);
-        if !self.lost && batch.len() <= MAX_BATCH && let Some(reply) = self.exchange(&batch) { return reply; }
-        // One too long for the buffer has lost calls: the link is no use.
-        self.lost = true;
-        self.conn.shutdown();
-        Reply::Result(DEVICE_LOST)
+    fn add(&mut self, ordinal: u32, arguments: &[u8]) {
+        // With one that does not fit, those that wait go first.
+        if self.batch.len() + arguments.len() + 8 > MAX_BATCH { self.run(); }
+        if !self.lost { proto::add(&mut self.batch, ordinal, arguments); }
     }
 
-    fn exchange(&self, batch: &[u8]) -> Option<Reply> {
+    fn run(&mut self) -> Option<Answer> {
+        let batch = std::mem::take(&mut self.batch);
+        if !self.lost && let Some(answer) = self.exchange(&batch) {
+            self.next = self.next.max(answer.next);
+            return Some(answer);
+        }
+        self.lost = true;
+        self.conn.shutdown();
+        None
+    }
+
+    fn exchange(&self, batch: &[u8]) -> Option<Answer> {
+        if batch.len() > MAX_BATCH { return None; }
         for (row, bytes) in batch.chunks(BUFFER_COLUMNS as usize * 4).enumerate() {
             let words: Vec<u32> = bytes.chunks(4).map(|c| {
                 let mut word = [0; 4];
@@ -117,8 +143,8 @@ impl Inner {
             }).collect();
             if !self.buffer.write_row(0, row as i64, &words) { return None; }
         }
-        self.conn.send(&proto::encode(&Run { bytes: u32::try_from(batch.len()).ok()? }), None).ok()?;
+        self.conn.send(&proto::run(batch.len()), None).ok()?;
         let (packet, _) = self.conn.recv().ok()??;
-        proto::decode(&packet).ok()
+        Answer::decode(&packet)
     }
 }

@@ -51,7 +51,8 @@ pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     match module {
         "SOM" => SOM_ORDINALS,
         "DOSCALLS" => DOSCALLS_LAST,
-        "OS2IM" => STUB_AREA_SIZE - 1 - OS2IM_BASE,
+        "OS2IM" => VULKAN_BASE - 1 - OS2IM_BASE,
+        "VULKAN" => STUB_AREA_SIZE - 1 - VULKAN_BASE,
         _ => MODULE_ORDINALS,
     }
 }

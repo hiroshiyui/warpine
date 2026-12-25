@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! How a Vulkan call goes from the program to the graphics process and
+//! back (ADR-0217). Vulkan's structures are the same in WE code and in the
+//! host's x86-64 code, so their bytes go as they are; what cannot, the
+//! pointers and the handles in them, the generated tables
+//! ([`super::tables`], from Khronos' registry) name.
+//!
+//! **There** ([`gather`]): each argument in order. A value or a handle is
+//! 8 bytes. What a pointer names is a byte 1 and then its elements' bytes,
+//! followed by what the pointers of each element name, in the same way; a
+//! null pointer is a byte 0. How many elements there are is not sent: the
+//! reader counts as the writer did, by a value or a member that is.
+//!
+//! **In the graphics process** ([`rebuild`]) everything is copied into
+//! memory of its own. Every pointer is replaced by one into that memory and
+//! every handle by the driver's, so no address of the program's and no
+//! handle it was not given reaches a driver. An extension of a structure
+//! (`pNext`) that the tables do not have is left out by the program's side,
+//! as the specification lets an implementation do.
+//!
+//! **Back** ([`answer`], [`scatter`]): for each output its elements.
+
+use ash::vk;
+
+pub use vk::ObjectType as Kind;
+
+/// What an array is made of.
+#[derive(Debug)]
+pub enum Elem {
+    /// So many bytes, no pointer or handle among them.
+    Bytes(usize),
+    Handle(Kind),
+    Struct(&'static Struct),
+    /// A string the program ended with a NUL.
+    Text,
+}
+
+/// How many elements a member's pointer names.
+#[derive(Debug)]
+pub enum Count {
+    One,
+    /// The `uint32_t` at this offset of the same structure.
+    U32(usize),
+}
+
+/// A member that does not go as it is.
+#[derive(Debug)]
+pub enum Member {
+    Handle(Kind),
+    /// A `VkImageLayout`.
+    Layout,
+    /// A structure with such members itself.
+    Here(&'static Struct),
+    Pointer(Elem, Count),
+}
+
+#[derive(Debug)]
+pub struct Struct {
+    pub name: &'static str,
+    pub size: usize,
+    /// Its `sType`; it begins with that and `pNext` then.
+    pub s_type: Option<vk::StructureType>,
+    /// The members that do not go as they are, by their offsets.
+    pub members: &'static [(usize, Member)],
+    /// The structures that may extend it.
+    pub chain: &'static [&'static Struct],
+}
+
+/// How many elements an argument's pointer names.
+#[derive(Debug, Clone, Copy)]
+pub enum Many {
+    One,
+    /// As this argument before it says.
+    Argument(usize),
+    /// As the number that argument, a [`Param::Count`], points at.
+    Counted(usize),
+    /// As the `uint32_t` at this offset of the structure that argument
+    /// points at.
+    Member(usize, usize),
+}
+
+/// One argument of a call.
+#[derive(Debug)]
+pub enum Param {
+    Value,
+    /// A `VkImageLayout`.
+    Layout,
+    Handle(Kind),
+    /// A handle the call ends.
+    Ends(Kind),
+    In(Elem, Many),
+    /// Handles the call ends.
+    EndsMany(Kind, Many),
+    Out(Elem, Many),
+    /// A `uint32_t`: the room of the array after it, and how many came.
+    Count,
+    /// Not passed on (the program's allocator).
+    Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ret {
+    /// `void`.
+    Nothing,
+    /// A `VkResult`.
+    Result,
+    /// A function's address, or a value.
+    Value,
+}
+
+#[derive(Debug)]
+pub struct Call {
+    /// Its ordinal in `VULKAN`.
+    pub ordinal: u32,
+    pub name: &'static str,
+    pub params: &'static [Param],
+    pub ret: Ret,
+}
+
+impl Call {
+    /// Whether the program waits for nothing of it: it goes with the next
+    /// call that has an answer.
+    pub fn is_silent(&self) -> bool {
+        self.ret == Ret::Nothing && !self.params.iter().any(|p| matches!(p, Param::Out(..) | Param::Count))
+    }
+}
+
+/// Where `pNext` is, and the size of a pointer or a handle.
+const NEXT: usize = 8;
+const WORD: usize = 8;
+/// The most structures that extend one.
+const MAX_CHAIN: usize = 32;
+/// The most bytes an array sent has, and one that comes back: what the
+/// buffer both sides share and a packet hold.
+const MAX_IN: usize = super::proto::MAX_BATCH;
+const MAX_OUT: usize = 64 * 1024;
+/// The longest string.
+const MAX_TEXT: usize = 4096;
+/// Ends the list of a structure's extensions.
+const NO_MORE: u8 = u8::MAX;
+
+/// `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR`, a layout only the program has: its
+/// swapchain's images are ordinary ones in the graphics process.
+const PRESENT_SRC: i32 = vk::ImageLayout::PRESENT_SRC_KHR.as_raw();
+
+impl Elem {
+    fn size(&self) -> usize {
+        match self { Elem::Bytes(n) => *n, Elem::Handle(_) | Elem::Text => WORD, Elem::Struct(s) => s.size }
+    }
+    /// The bytes of `n` elements, if so many are taken.
+    fn bytes(&self, n: usize, most: usize) -> Option<usize> { n.checked_mul(self.size()).filter(|&b| b <= most) }
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?)) }
+fn u64_at(b: &[u8], at: usize) -> Option<u64> { Some(u64::from_le_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?)) }
+
+// ── The program's side ───────────────────────────────────────────────────────
+
+/// The program's memory.
+pub trait Memory {
+    fn read(&self, at: u64, len: usize) -> Option<Vec<u8>>;
+    /// The string at `at`, without its NUL.
+    fn text(&self, at: u64) -> Option<Vec<u8>>;
+    fn write(&self, at: u64, bytes: &[u8]) -> bool;
+}
+
+/// Memory of one buffer, as a program's: for the calls Warpine makes
+/// itself, and for tests.
+pub struct Buffer(std::cell::RefCell<Vec<u8>>);
+
+impl Buffer {
+    /// The address of its first byte.
+    pub const BASE: u64 = 0x1000;
+    pub fn new(bytes: usize) -> Buffer { Buffer(std::cell::RefCell::new(vec![0; bytes])) }
+    fn range(at: u64, len: usize) -> Option<std::ops::Range<usize>> {
+        let start = usize::try_from(at.checked_sub(Self::BASE)?).ok()?;
+        Some(start..start.checked_add(len)?)
+    }
+}
+
+impl Memory for Buffer {
+    fn read(&self, at: u64, len: usize) -> Option<Vec<u8>> { Some(self.0.borrow().get(Self::range(at, len)?)?.to_vec()) }
+    fn text(&self, at: u64) -> Option<Vec<u8>> {
+        let all = self.0.borrow();
+        let from = all.get(Self::range(at, 0)?.start..)?;
+        Some(from[..from.iter().position(|&b| b == 0)?].to_vec())
+    }
+    fn write(&self, at: u64, bytes: &[u8]) -> bool {
+        let Some(range) = Self::range(at, bytes.len()) else { return false };
+        self.0.borrow_mut().get_mut(range).map(|to| to.copy_from_slice(bytes)).is_some()
+    }
+}
+
+/// Where a call's outputs go: the program's pointers and the bytes each has
+/// room for.
+#[derive(Debug, Default)]
+pub struct Outputs(Vec<(u64, usize)>);
+
+/// The arguments `args` of `call` as they are sent; `None` when a pointer
+/// is no memory of the program's, or names more than can be sent.
+pub fn gather(call: &Call, args: &[u64], memory: &dyn Memory) -> Option<(Vec<u8>, Outputs)> {
+    let (mut out, mut outputs) = (Vec::with_capacity(64), Outputs::default());
+    for (param, &arg) in call.params.iter().zip(args) {
+        // As the reader does it (`rebuild`), but of the program's memory.
+        let many = |many: &Many| match *many {
+            Many::One => Some(1),
+            Many::Argument(i) => Some(args[i] as u32 as usize),
+            Many::Counted(i) => u32_at(&memory.read(args[i], 4)?, 0).map(|n| n as usize),
+            Many::Member(i, at) => u32_at(&memory.read(args[i].checked_add(at as u64)?, 4)?, 0).map(|n| n as usize),
+        };
+        match param {
+            Param::Nothing => {}
+            Param::Value | Param::Layout | Param::Handle(_) | Param::Ends(_) => out.extend_from_slice(&arg.to_le_bytes()),
+            Param::In(elem, m) => gather_array(elem, many(m)?, arg, memory, &mut out)?,
+            Param::EndsMany(kind, m) => gather_array(&Elem::Handle(*kind), many(m)?, arg, memory, &mut out)?,
+            Param::Out(elem, m) => {
+                out.push(u8::from(arg != 0));
+                let room = if arg == 0 { 0 } else { elem.size().checked_mul(many(m)?)? };
+                outputs.0.push((arg, room));
+            }
+            Param::Count => {
+                out.push(u8::from(arg != 0));
+                if arg != 0 { out.extend_from_slice(&memory.read(arg, 4)?); }
+                outputs.0.push((arg, 4));
+            }
+        }
+    }
+    Some((out, outputs))
+}
+
+fn gather_array(elem: &Elem, n: usize, at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+    if at == 0 || n == 0 { out.push(0); return Some(()); }
+    out.push(1);
+    if let Elem::Text = elem {
+        // One string, or an array of pointers to them (`gather_struct`).
+        return gather_text(at, memory, out);
+    }
+    let bytes = memory.read(at, elem.bytes(n, MAX_IN)?)?;
+    out.extend_from_slice(&bytes);
+    if let Elem::Struct(s) = elem {
+        for one in bytes.chunks(s.size) { gather_struct(s, one, memory, out)?; }
+    }
+    (out.len() <= MAX_IN).then_some(())
+}
+
+fn gather_text(at: u64, memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+    let text = memory.text(at).filter(|t| t.len() <= MAX_TEXT)?;
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(&text);
+    Some(())
+}
+
+/// What the members of structure `s`, whose bytes went before, point at.
+fn gather_struct(s: &Struct, bytes: &[u8], memory: &dyn Memory, out: &mut Vec<u8>) -> Option<()> {
+    if s.s_type.is_some_and(|t| u32_at(bytes, 0) != Some(t.as_raw() as u32)) { return None; }
+    for (at, member) in s.members {
+        match member {
+            Member::Handle(_) | Member::Layout => {}
+            Member::Here(inner) => gather_struct(inner, bytes.get(*at..at + inner.size)?, memory, out)?,
+            Member::Pointer(Elem::Text, Count::U32(count)) => {
+                let (n, list) = (u32_at(bytes, *count)? as usize, u64_at(bytes, *at)?);
+                if n == 0 || list == 0 { out.push(0); continue; }
+                out.push(1);
+                for p in memory.read(list, Elem::Text.bytes(n, MAX_IN)?)?.chunks(WORD) { gather_text(u64_at(p, 0)?, memory, out)?; }
+            }
+            Member::Pointer(elem, count) => {
+                let n = match count { Count::One => 1, Count::U32(at) => u32_at(bytes, *at)? as usize };
+                gather_array(elem, n, u64_at(bytes, *at)?, memory, out)?;
+            }
+        }
+    }
+    if s.s_type.is_none() { return Some(()); }
+    let mut next = u64_at(bytes, NEXT)?;
+    for _ in 0..MAX_CHAIN {
+        if next == 0 { break; }
+        let head = memory.read(next, NEXT + WORD)?;
+        let known = s.chain.iter().position(|c| c.s_type.map(|t| t.as_raw() as u32) == u32_at(&head, 0));
+        match known {
+            Some(i) => {
+                let bytes = memory.read(next, s.chain[i].size)?;
+                out.push(i as u8);
+                out.extend_from_slice(&bytes);
+                // Its own list goes on where this one does.
+                let mut alone = bytes;
+                alone[NEXT..NEXT + WORD].fill(0);
+                gather_struct(s.chain[i], &alone, memory, out)?;
+            }
+            None => log::debug!("[gpu] {}: an extension with sType {:?} is left out", s.name, u32_at(&head, 0)),
+        }
+        next = u64_at(&head, NEXT)?;
+    }
+    out.push(NO_MORE);
+    Some(())
+}
+
+/// Put what came back (`data`) where the program wants it.
+pub fn scatter(outputs: &Outputs, mut data: &[u8], memory: &dyn Memory) -> Option<()> {
+    for &(at, room) in &outputs.0 {
+        let n = u32_at(data, 0)? as usize;
+        let bytes = data.get(4..4usize.checked_add(n)?)?;
+        data = &data[4 + n..];
+        if at != 0 && n != 0 && !memory.write(at, &bytes[..n.min(room)]) { return None; }
+    }
+    data.is_empty().then_some(())
+}
+
+// ── The graphics process's side ──────────────────────────────────────────────
+
+/// A call's arguments as the driver takes them, and the memory they point
+/// into.
+#[derive(Default)]
+pub struct Rebuilt {
+    pub args: Vec<u64>,
+    /// The client's handles among them, in the order they came.
+    pub named: Vec<(Kind, u64)>,
+    /// The client's handles the call ends.
+    pub ended: Vec<u64>,
+    /// 8-byte words, as aligned as any structure of Vulkan's.
+    blocks: Vec<Vec<u64>>,
+    /// The block of each output, in order; `None` for a null pointer.
+    outputs: Vec<Option<usize>>,
+}
+
+/// A handle of the client's as the driver's; `None`: it has none such.
+pub type Resolve<'a> = &'a dyn Fn(Kind, u64) -> Option<u64>;
+
+fn take<'a>(from: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (head, rest) = from.split_at_checked(n)?;
+    *from = rest;
+    Some(head)
+}
+fn flag(from: &mut &[u8]) -> Option<bool> { match take(from, 1)? { [0] => Some(false), [1] => Some(true), _ => None } }
+fn put(b: &mut [u8], at: usize, v: u64) -> Option<()> { b.get_mut(at..at.checked_add(8)?)?.copy_from_slice(&v.to_le_bytes()); Some(()) }
+
+/// The arguments of `call` from what [`gather`] sent; `None` when it is
+/// nothing that function sends, or names a handle the client has not.
+pub fn rebuild(call: &Call, mut from: &[u8], resolve: Resolve) -> Option<Rebuilt> {
+    let mut r = Rebuilt::default();
+    let mut structs: Vec<Option<usize>> = Vec::new();
+    for param in call.params {
+        let mut block = None;
+        let many = |r: &Rebuilt, many: &Many| match *many {
+            Many::One => Some(1),
+            Many::Argument(i) => Some(*r.args.get(i)? as u32 as usize),
+            Many::Counted(i) | Many::Member(i, _) => {
+                let at = if let Many::Member(_, at) = *many { at } else { 0 };
+                let block = (*structs.get(i)?)?;
+                u32_at(bytemuck::cast_slice(&r.blocks[block]), at).map(|n| n as usize)
+            }
+        };
+        let arg = match param {
+            Param::Nothing => 0,
+            Param::Value => u64_at(take(&mut from, 8)?, 0)?,
+            Param::Layout => layout(u64_at(take(&mut from, 8)?, 0)? as u32 as i32) as u32 as u64,
+            Param::Handle(kind) | Param::Ends(kind) => {
+                let h = u64_at(take(&mut from, 8)?, 0)?;
+                if let Param::Ends(_) = param { r.ended.push(h); }
+                r.handle(*kind, h, resolve)?
+            }
+            Param::In(elem, m) => { let n = many(&r, m)?; block = r.array(elem, n, &mut from, resolve)?; r.address(block) }
+            Param::EndsMany(kind, m) => {
+                let (n, before) = (many(&r, m)?, r.named.len());
+                block = r.array(&Elem::Handle(*kind), n, &mut from, resolve)?;
+                let ended: Vec<u64> = r.named[before..].iter().map(|h| h.1).collect();
+                r.ended.extend(ended);
+                r.address(block)
+            }
+            Param::Out(elem, m) => {
+                if flag(&mut from)? {
+                    let n = many(&r, m)?;
+                    block = Some(r.block(elem.bytes(n, MAX_OUT)?));
+                }
+                r.outputs.push(block);
+                r.address(block)
+            }
+            Param::Count => {
+                if flag(&mut from)? {
+                    let room = u32_at(take(&mut from, 4)?, 0)?;
+                    let b = r.block(4);
+                    // No more than an answer holds: the driver says
+                    // VK_INCOMPLETE then, by its own rules.
+                    r.blocks[b][0] = u64::from(room.min(room_of_next(call, structs.len())));
+                    block = Some(b);
+                }
+                r.outputs.push(block);
+                r.address(block)
+            }
+        };
+        structs.push(block);
+        r.args.push(arg);
+    }
+    from.is_empty().then_some(r)
+}
+
+/// How many elements of the array that argument `i` counts come back.
+fn room_of_next(call: &Call, i: usize) -> u32 {
+    call.params.iter().find_map(|p| match p {
+        Param::Out(elem, Many::Counted(c)) if *c == i => Some((MAX_OUT / elem.size()) as u32),
+        _ => None,
+    }).unwrap_or(0)
+}
+
+/// A layout as the driver knows it.
+fn layout(raw: i32) -> i32 { if raw == PRESENT_SRC { vk::ImageLayout::GENERAL.as_raw() } else { raw } }
+
+impl Rebuilt {
+    /// A new block of `bytes` zeroed bytes.
+    fn block(&mut self, bytes: usize) -> usize {
+        self.blocks.push(vec![0; bytes.div_ceil(WORD).max(1)]);
+        self.blocks.len() - 1
+    }
+
+    /// The address of a block, for the driver.
+    fn address(&mut self, block: Option<usize>) -> u64 {
+        block.map_or(0, |b| self.blocks[b].as_mut_ptr().expose_provenance() as u64)
+    }
+
+    fn handle(&mut self, kind: Kind, h: u64, resolve: Resolve) -> Option<u64> {
+        let raw = resolve(kind, h)?;
+        self.named.push((kind, h));
+        Some(raw)
+    }
+
+    /// The bytes of the call's output `i`, `None` for a null pointer.
+    pub fn output(&mut self, i: usize) -> Option<&mut [u8]> {
+        let block = (*self.outputs.get(i)?)?;
+        Some(bytemuck::cast_slice_mut(&mut self.blocks[block]))
+    }
+
+    /// The elements of a pointer: `Some(None)` for a null one.
+    fn array(&mut self, elem: &Elem, n: usize, from: &mut &[u8], resolve: Resolve) -> Option<Option<usize>> {
+        if !flag(from)? { return Some(None); }
+        if n == 0 { return None; }
+        if let Elem::Text = elem { return self.text(from).map(Some); }
+        let mut bytes = take(from, elem.bytes(n, MAX_IN)?)?.to_vec();
+        match elem {
+            Elem::Handle(kind) => for one in bytes.chunks_mut(WORD) {
+                let raw = self.handle(*kind, u64_at(one, 0)?, resolve)?;
+                put(one, 0, raw)?;
+            },
+            Elem::Struct(s) => for one in bytes.chunks_mut(s.size) { self.members(s, one, from, resolve)?; },
+            Elem::Bytes(_) | Elem::Text => {}
+        }
+        Some(Some(self.keep(&bytes)))
+    }
+
+    /// `bytes` in a block of its own.
+    fn keep(&mut self, bytes: &[u8]) -> usize {
+        let b = self.block(bytes.len());
+        bytemuck::cast_slice_mut::<u64, u8>(&mut self.blocks[b])[..bytes.len()].copy_from_slice(bytes);
+        b
+    }
+
+    fn text(&mut self, from: &mut &[u8]) -> Option<usize> {
+        let n = u32_at(take(from, 4)?, 0)? as usize;
+        let text = take(from, n).filter(|t| n <= MAX_TEXT && !t.contains(&0))?;
+        Some(self.keep(&[text, &[0]].concat()))
+    }
+
+    /// Make the members of one structure of the client's the driver's.
+    fn members(&mut self, s: &Struct, bytes: &mut [u8], from: &mut &[u8], resolve: Resolve) -> Option<()> {
+        if s.s_type.is_some_and(|t| u32_at(bytes, 0) != Some(t.as_raw() as u32)) { return None; }
+        for (at, member) in s.members {
+            match member {
+                Member::Handle(kind) => { let raw = self.handle(*kind, u64_at(bytes, *at)?, resolve)?; put(bytes, *at, raw)?; }
+                Member::Layout => {
+                    let known = layout(u32_at(bytes, *at)? as i32);
+                    bytes.get_mut(*at..at + 4)?.copy_from_slice(&known.to_le_bytes());
+                }
+                Member::Here(inner) => self.members(inner, bytes.get_mut(*at..at + inner.size)?, from, resolve)?,
+                Member::Pointer(Elem::Text, Count::U32(count)) => {
+                    let n = u32_at(bytes, *count)? as usize;
+                    let mut list = None;
+                    if flag(from)? {
+                        if n == 0 || n > from.len() { return None; }
+                        let mut texts = Vec::with_capacity(n * WORD);
+                        for _ in 0..n { let t = self.text(from)?; texts.extend_from_slice(&self.address(Some(t)).to_le_bytes()); }
+                        list = Some(self.keep(&texts));
+                    }
+                    let address = self.address(list);
+                    put(bytes, *at, address)?;
+                }
+                Member::Pointer(elem, count) => {
+                    let n = match count { Count::One => 1, Count::U32(at) => u32_at(bytes, *at)? as usize };
+                    let block = self.array(elem, n, from, resolve)?;
+                    let address = self.address(block);
+                    put(bytes, *at, address)?;
+                }
+            }
+        }
+        if s.s_type.is_none() { return Some(()); }
+        let mut chain = Vec::new();
+        loop {
+            let i = take(from, 1)?[0];
+            if i == NO_MORE { break; }
+            let ext = s.chain.get(usize::from(i)).filter(|_| chain.len() < MAX_CHAIN)?;
+            let mut one = take(from, ext.size)?.to_vec();
+            put(&mut one, NEXT, 0)?;
+            self.members(ext, &mut one, from, resolve)?;
+            chain.push(one);
+        }
+        // From the last one, each names the one after it.
+        let mut next = None;
+        for mut one in chain.into_iter().rev() {
+            let address = self.address(next);
+            put(&mut one, NEXT, address)?;
+            next = Some(self.keep(&one));
+        }
+        let address = self.address(next);
+        put(bytes, NEXT, address)
+    }
+}
+
+/// What `call` gave, as it goes back: each output's bytes after their
+/// number. `register` makes a new handle of the driver's the client's.
+pub fn answer(call: &Call, r: &Rebuilt, register: &mut dyn FnMut(Kind, u64) -> u64) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut outputs = r.outputs.iter();
+    let bytes = |block: usize| bytemuck::cast_slice::<u64, u8>(&r.blocks[block]);
+    // Of an array that a number counts, only so many came.
+    let mut came = vec![None; call.params.len()];
+    for (i, param) in call.params.iter().enumerate() {
+        let block = match param { Param::Out(..) | Param::Count => outputs.next().copied().flatten(), _ => continue };
+        let Some(block) = block else { data.extend_from_slice(&0u32.to_le_bytes()); continue };
+        let whole = bytes(block);
+        let part = match param {
+            Param::Count => { came[i] = u32_at(whole, 0); whole[..4].to_vec() }
+            Param::Out(elem, many) => {
+                let n = match many {
+                    Many::Counted(c) => came[*c].unwrap_or(0) as usize,
+                    Many::Argument(a) => r.args[*a] as u32 as usize,
+                    _ => usize::MAX,
+                };
+                let n = if let Many::One = many { 1 } else { n.min(whole.len() / elem.size()) };
+                let part = &whole[..n * elem.size()];
+                match elem {
+                    Elem::Handle(kind) => part.chunks(WORD).flat_map(|h| {
+                        let raw = u64_at(h, 0).unwrap_or(0);
+                        if raw == 0 { 0 } else { register(*kind, raw) }.to_le_bytes()
+                    }).collect(),
+                    _ => part.to_vec(),
+                }
+            }
+            _ => continue,
+        };
+        data.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        data.extend_from_slice(&part);
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::tables;
+    use std::ffi::{CStr, c_char};
+    use std::mem::offset_of;
+
+    fn call(name: &str) -> &'static Call { tables::CALLS.iter().find(|c| c.name == name).unwrap() }
+    fn word(v: u64) -> [u8; 8] { v.to_le_bytes() }
+
+    /// Handles of a test: the driver's is the client's times 16.
+    fn times_16(_: Kind, h: u64) -> Option<u64> { (h < 100).then_some(h * 16) }
+
+    /// A submission of two batches, one with an extension: structures in
+    /// structures, handles and strings arrive, addresses of the driver's
+    /// side in place of the program's.
+    #[test]
+    fn a_submission_arrives_whole() {
+        let m = Buffer::new(4096);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        let put = |offset: usize, bytes: &[u8]| assert!(m.write(at(offset), bytes));
+        // Two semaphores, their stages, three command buffers.
+        put(0x400, &[word(5), word(6)].concat());
+        put(0x420, &[1u32.to_le_bytes(), 2u32.to_le_bytes()].concat());
+        put(0x440, &[word(7), word(8), word(9)].concat());
+        let first = 0;
+        put(first, &vk::StructureType::SUBMIT_INFO.as_raw().to_le_bytes());
+        put(first + offset_of!(vk::SubmitInfo, wait_semaphore_count), &2u32.to_le_bytes());
+        put(first + offset_of!(vk::SubmitInfo, p_wait_semaphores), &word(at(0x400)));
+        put(first + offset_of!(vk::SubmitInfo, p_wait_dst_stage_mask), &word(at(0x420)));
+        let second = size_of::<vk::SubmitInfo>();
+        put(second, &vk::StructureType::SUBMIT_INFO.as_raw().to_le_bytes());
+        put(second + NEXT, &word(at(0x600)));
+        put(second + offset_of!(vk::SubmitInfo, command_buffer_count), &3u32.to_le_bytes());
+        put(second + offset_of!(vk::SubmitInfo, p_command_buffers), &word(at(0x440)));
+        // An extension nobody knows, then a known one.
+        put(0x600, &word(0x7FFF_0000));
+        put(0x608, &word(at(0x620)));
+        put(0x620, &vk::StructureType::PROTECTED_SUBMIT_INFO.as_raw().to_le_bytes());
+        put(0x620 + offset_of!(vk::ProtectedSubmitInfo, protected_submit), &1u32.to_le_bytes());
+
+        let (data, _) = gather(call("vkQueueSubmit"), &[3, 2, at(0), 4], &m).unwrap();
+        let r = rebuild(call("vkQueueSubmit"), &data, &times_16).unwrap();
+        assert_eq!((r.args[0], r.args[1], r.args[3]), (48, 2, 64));
+        assert_eq!(r.named.iter().map(|n| n.1).collect::<Vec<_>>(), [3, 5, 6, 7, 8, 9, 4]);
+        // SAFETY: what `rebuild` made for the call, `r` alive.
+        unsafe {
+            let s = std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<vk::SubmitInfo>(r.args[2] as usize), 2);
+            let raw = |h: vk::Semaphore| vk::Handle::as_raw(h);
+            assert_eq!((raw(*s[0].p_wait_semaphores), raw(*s[0].p_wait_semaphores.add(1))), (80, 96));
+            assert_eq!((*s[0].p_wait_dst_stage_mask.add(1)).as_raw(), 2);
+            assert!(s[0].p_next.is_null() && s[0].p_command_buffers.is_null());
+            assert_eq!(vk::Handle::as_raw(*s[1].p_command_buffers.add(2)), 144);
+            let ext = &*s[1].p_next.cast::<vk::ProtectedSubmitInfo>();
+            assert_eq!((ext.s_type, ext.protected_submit, ext.p_next.is_null()), (vk::StructureType::PROTECTED_SUBMIT_INFO, 1, true));
+        }
+        // Every shorter message, and a handle the client has not, is refused.
+        for n in 0..data.len() { assert!(rebuild(call("vkQueueSubmit"), &data[..n], &times_16).is_none(), "{n} bytes"); }
+        assert!(rebuild(call("vkQueueSubmit"), &data, &|_, h| (h != 9).then_some(h)).is_none());
+        // A pointer that is no memory, or a structure of another type, is not sent.
+        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(5000), 4], &m).is_none());
+        put(second, &word(0));
+        assert!(gather(call("vkQueueSubmit"), &[3, 2, at(0), 4], &m).is_none());
+    }
+
+    #[test]
+    fn strings_arrive() {
+        let m = Buffer::new(4096);
+        let at = |offset: usize| Buffer::BASE + offset as u64;
+        let put = |offset: usize, bytes: &[u8]| assert!(m.write(at(offset), bytes));
+        put(0, &vk::StructureType::INSTANCE_CREATE_INFO.as_raw().to_le_bytes());
+        put(offset_of!(vk::InstanceCreateInfo, p_application_info), &word(at(0x100)));
+        put(offset_of!(vk::InstanceCreateInfo, enabled_extension_count), &2u32.to_le_bytes());
+        put(offset_of!(vk::InstanceCreateInfo, pp_enabled_extension_names), &word(at(0x200)));
+        put(0x100 + offset_of!(vk::ApplicationInfo, p_application_name), &word(at(0x300)));
+        put(0x200, &[word(at(0x300)), word(at(0x310))].concat());
+        put(0x300, b"one\0");
+        put(0x310, b"two\0");
+        // (VK_STRUCTURE_TYPE_APPLICATION_INFO is 0.)
+        put(0x100, &[1]);
+        let c = call("vkCreateInstance");
+        assert!(gather(c, &[at(0), 0, at(0x400)], &m).is_none(), "a VkApplicationInfo without its sType");
+        let (data, _) = gather(c, &[at(0), 0xBAD, at(0x400)], &{ put(0x100, &[0; 4]); m }).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        assert_eq!((r.args[1], r.output(0).unwrap().len()), (0, 8), "no allocator of the program's");
+        // SAFETY: as above.
+        unsafe {
+            let info = &*std::ptr::with_exposed_provenance::<vk::InstanceCreateInfo>(r.args[0] as usize);
+            let text = |p: *const c_char| CStr::from_ptr(p).to_str().unwrap();
+            assert_eq!(text((*info.p_application_info).p_application_name), "one");
+            assert_eq!(text(*info.pp_enabled_extension_names.add(1)), "two");
+        }
+    }
+
+    /// The two-call idiom: the room goes there, what came goes back, no
+    /// more than there was room for; handles are the client's own.
+    #[test]
+    fn an_array_comes_back() {
+        let m = Buffer::new(256);
+        let (count, list) = (Buffer::BASE, Buffer::BASE + 8);
+        let c = call("vkEnumeratePhysicalDevices");
+        m.write(count, &2u32.to_le_bytes());
+        let (data, outputs) = gather(c, &[1, count, list], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        assert_eq!(r.output(1).unwrap().len(), 16);
+        r.output(1).unwrap()[8..].copy_from_slice(&word(77));
+        let back = answer(c, &r, &mut |kind, raw| { assert_eq!((kind, raw), (Kind::PHYSICAL_DEVICE, 77)); 5 });
+        scatter(&outputs, &back, &m).unwrap();
+        assert_eq!(m.read(list, 16).unwrap(), [word(0), word(5)].concat());
+        // Only asked how many: no array.
+        let (data, outputs) = gather(c, &[1, count, 0], &m).unwrap();
+        let mut r = rebuild(c, &data, &times_16).unwrap();
+        assert_eq!((r.args[2], r.output(1).is_none()), (0, true));
+        r.output(0).unwrap()[0] = 9;
+        scatter(&outputs, &answer(c, &r, &mut |_, _| 0), &m).unwrap();
+        assert_eq!(m.read(count, 4).unwrap(), 9u32.to_le_bytes());
+        // A program that asks for more than an answer holds gets that many.
+        m.write(count, &u32::MAX.to_le_bytes());
+        assert!(gather(c, &[1, count, list], &m).is_some_and(|(d, _)| rebuild(c, &d, &times_16).unwrap().output(1).unwrap().len() == MAX_OUT));
+    }
+
+    #[test]
+    fn the_layout_of_a_presented_image_is_the_drivers() {
+        let r = rebuild(call("vkCmdClearColorImage"), &[&word(1)[..], &word(2), &word(PRESENT_SRC as u64), &[0], &word(0), &[0]].concat(), &times_16).unwrap();
+        assert_eq!(r.args[2], vk::ImageLayout::GENERAL.as_raw() as u64);
+    }
+}

@@ -187,6 +187,7 @@ pub mod netif;
 pub mod netstat;
 pub mod tcpip_addrinfo;
 pub mod tcpip64;
+pub mod vulkan;
 pub mod tcpip32;
 pub mod resolver;
 pub mod npipe;
@@ -564,6 +565,9 @@ pub struct SharedState {
     pub far16_tile_declined: std::sync::atomic::AtomicBool,
     /// The process's link to the session's message bus (ADR-0166).
     pub bus: Mutex<bus_api::BusState>,
+    /// The process's link to the session's graphics process (ADR-0217): a
+    /// leaf lock, held while that process starts.
+    pub vulkan: Mutex<vulkan::VulkanState>,
     pub process_mgr: Mutex<ProcessManager>,
     /// Decoded wallpapers and their layouts (ADR-0208, `pm_wallpaper.rs`):
     /// a leaf lock, never held while another is taken.
@@ -877,6 +881,7 @@ impl Loader {
                 link: inherit::inherited_bus_link().and_then(|fd| crate::bus::client::BusLink::from_fd(fd).ok()),
                 ..Default::default()
             }),
+            vulkan: Mutex::default(),
             process_mgr: Mutex::new(process_mgr),
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),
@@ -1033,6 +1038,7 @@ impl Loader {
             desktop_link: std::sync::OnceLock::new(),
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             bus: Mutex::default(),
+            vulkan: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
             wallpapers: Mutex::default(),
             user_presparams: Mutex::default(),

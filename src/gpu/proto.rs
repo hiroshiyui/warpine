@@ -6,19 +6,22 @@
 //! **The link** is a `SOCK_SEQPACKET` socket. The client says [`Hello`]
 //! with the descriptor of a buffer in shared memory (a sealed memfd of
 //! [`BUFFER_COLUMNS`] × [`BUFFER_ROWS`] words), and is answered by a
-//! [`Hello`]. It writes a batch of [`Call`]s there, one after the other,
-//! and sends a [`Run`] with its length; the server copies the batch out
-//! before it reads any of it, runs the calls in order and answers with the
-//! last one's [`Reply`]. One batch is under way at a time, so neither side
-//! trusts a position the other keeps in shared memory.
+//! [`Hello`]. It writes a batch of calls there, one after the other, and
+//! sends the batch's length; the server copies the batch out before it
+//! reads any of it, runs the calls in order and answers with the last one's
+//! [`Answer`]. One batch is under way at a time, so neither side trusts a
+//! position the other keeps in shared memory.
+//!
+//! **A call** is its ordinal in `VULKAN`, its length and its arguments as
+//! [`super::layout`] writes them.
 //!
 //! **Handles** are numbers the server gives out, its own for each client:
 //! none is a pointer, and one that names nothing, or something else than
-//! the call wants, ends the client's link, as a broken message does.
+//! the call wants, ends the client's link, as a broken message does. They
+//! begin at the number the client's `Hello` asks for, so that a handle of a
+//! process that is gone never names an object of the next one.
 
-use super::wire::{self, message, Malformed, Wire};
-
-/// Raised with every change of the messages.
+/// Raised with every change of the messages or the tables' meaning.
 pub const VERSION: u32 = 1;
 
 /// The buffer's size, as a pixmap's (`desktop::pixmap`): 1 MB.
@@ -27,88 +30,87 @@ pub const BUFFER_ROWS: u32 = 32;
 /// The longest batch, in bytes.
 pub const MAX_BATCH: usize = BUFFER_COLUMNS as usize * BUFFER_ROWS as usize * 4;
 
-/// A Vulkan handle, as the server numbers it; 0 is `VK_NULL_HANDLE`.
+/// A handle as the server numbers it; 0 is `VK_NULL_HANDLE`.
 pub type Handle = u64;
 
-message! {
-    /// Both sides' first packet.
-    struct Hello { version: u32 }
+fn u32_of(b: &[u8]) -> Option<u32> { Some(u32::from_le_bytes(b.try_into().ok()?)) }
+fn u64_of(b: &[u8]) -> Option<u64> { Some(u64::from_le_bytes(b.try_into().ok()?)) }
+
+/// Both sides' first packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hello {
+    pub version: u32,
+    /// The client's first handle; the server's answer repeats it.
+    pub first: Handle,
 }
 
-message! {
-    /// A batch of `bytes` bytes of calls is in the buffer.
-    struct Run { bytes: u32 }
-}
-
-message! {
-    /// `VkInstanceCreateInfo` with its `VkApplicationInfo`.
-    struct NewInstance {
-        application: Option<String>,
-        application_version: u32,
-        engine: Option<String>,
-        engine_version: u32,
-        api_version: u32,
+impl Hello {
+    pub fn encode(&self) -> Vec<u8> { [&self.version.to_le_bytes()[..], &self.first.to_le_bytes()].concat() }
+    pub fn decode(b: &[u8]) -> Option<Hello> {
+        let (version, first) = b.split_at_checked(4)?;
+        Some(Hello { version: u32_of(version)?, first: u64_of(first)? })
     }
 }
 
-message! {
-    /// A call, named as Vulkan names it.
-    enum Call {
-        1 = InstanceVersion,
-        2 = CreateInstance(NewInstance),
-        3 = DestroyInstance { instance: Handle },
-        4 = PhysicalDevices { instance: Handle },
-        5 = DeviceProperties { device: Handle },
-    }
+/// The packet that says a batch of `bytes` bytes is in the buffer.
+pub fn run(bytes: usize) -> Vec<u8> { (bytes as u64).to_le_bytes().to_vec() }
+pub fn run_length(packet: &[u8]) -> Option<usize> { usize::try_from(u64_of(packet)?).ok().filter(|&n| n <= MAX_BATCH) }
+
+/// Add call `ordinal` to `batch`.
+pub fn add(batch: &mut Vec<u8>, ordinal: u32, arguments: &[u8]) {
+    batch.extend_from_slice(&ordinal.to_le_bytes());
+    batch.extend_from_slice(&(arguments.len() as u32).to_le_bytes());
+    batch.extend_from_slice(arguments);
 }
 
-message! {
-    /// What a call came to.
-    enum Reply {
-        /// A `VkResult`: `VK_SUCCESS` for a call that has none.
-        1 = Result(i32),
-        2 = Number(u32),
-        3 = Handle(Handle),
-        4 = Handles(Vec<Handle>),
-        /// A Vulkan structure without pointers, or several, as the
-        /// program's own compiler lays them out: both are x86-64's.
-        5 = Bytes(Vec<u8>),
-    }
-}
-
-impl Call {
-    /// Add this call to `batch`.
-    pub fn add_to(&self, batch: &mut Vec<u8>) { self.put(batch); }
-}
-
-/// The calls of `batch`.
-pub fn calls(mut batch: &[u8]) -> Result<Vec<Call>, Malformed> {
+/// The calls of `batch`: their ordinals and arguments.
+pub fn calls(mut batch: &[u8]) -> Option<Vec<(u32, &[u8])>> {
     let mut calls = Vec::new();
-    while !batch.is_empty() { calls.push(Call::get(&mut batch)?); }
-    Ok(calls)
+    while !batch.is_empty() {
+        let (ordinal, rest) = batch.split_at_checked(4)?;
+        let (length, rest) = rest.split_at_checked(4)?;
+        let (arguments, rest) = rest.split_at_checked(u32_of(length)? as usize)?;
+        calls.push((u32_of(ordinal)?, arguments));
+        batch = rest;
+    }
+    Some(calls)
 }
 
-pub fn encode<T: Wire>(v: &T) -> Vec<u8> { wire::encode(v) }
-pub fn decode<T: Wire>(bytes: &[u8]) -> Result<T, Malformed> { wire::decode(bytes) }
+/// What a call came to: its result (a `VkResult` sign-extended) and its
+/// outputs ([`super::layout::answer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Answer {
+    pub value: u64,
+    /// Past every handle given out so far.
+    pub next: Handle,
+    pub outputs: Vec<u8>,
+}
+
+impl Answer {
+    pub fn encode(&self) -> Vec<u8> { [&self.value.to_le_bytes()[..], &self.next.to_le_bytes(), &self.outputs].concat() }
+    pub fn decode(b: &[u8]) -> Option<Answer> {
+        let (value, rest) = b.split_at_checked(8)?;
+        let (next, outputs) = rest.split_at_checked(8)?;
+        Some(Answer { value: u64_of(value)?, next: u64_of(next)?, outputs: outputs.to_vec() })
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_batch_comes_back_as_it_was() {
-        let sent = vec![
-            Call::InstanceVersion,
-            Call::CreateInstance(NewInstance { application: Some("a".into()), application_version: 1, engine: None, engine_version: 2, api_version: 3 }),
-            Call::PhysicalDevices { instance: 1 }, Call::DeviceProperties { device: 2 }, Call::DestroyInstance { instance: u64::MAX },
-        ];
+    fn a_batch_comes_back_as_it_was_and_a_damaged_one_does_not() {
         let mut batch = Vec::new();
-        for c in &sent { c.add_to(&mut batch); }
-        assert_eq!(calls(&batch), Ok(sent));
-        assert_eq!(calls(&batch[..batch.len() - 1]), Err(Malformed));
-        assert_eq!(calls(&[0xFF]), Err(Malformed), "no such call");
-        for r in [Reply::Result(-4), Reply::Number(7), Reply::Handle(9), Reply::Handles(vec![1, 2]), Reply::Bytes(vec![3; 9])] {
-            assert_eq!(decode(&encode(&r)), Ok(r));
-        }
+        for (o, a) in [(1, &b"abc"[..]), (7, b""), (u32::MAX, b"z")] { add(&mut batch, o, a); }
+        assert_eq!(calls(&batch), Some(vec![(1, &b"abc"[..]), (7, b""), (u32::MAX, b"z")]));
+        assert_eq!(calls(&batch[..batch.len() - 1]), None);
+        assert_eq!(calls(&[1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]), None, "longer than what is there");
+        let hello = Hello { version: 3, first: 9 };
+        assert_eq!(Hello::decode(&hello.encode()), Some(hello));
+        assert_eq!(Hello::decode(&hello.encode()[1..]), None);
+        let answer = Answer { value: -4i64 as u64, next: 7, outputs: vec![1, 2] };
+        assert_eq!(Answer::decode(&answer.encode()), Some(answer));
+        assert_eq!((run_length(&run(MAX_BATCH)), run_length(&run(MAX_BATCH + 1))), (Some(MAX_BATCH), None));
     }
 }

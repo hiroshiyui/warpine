@@ -719,6 +719,50 @@ fn we_structures_from_gcc_and_clang() {
     }
 }
 
+/// Mesa's software Vulkan, which every host with Mesa has and CI's image
+/// pins: the same device, and picture, everywhere.
+const LAVAPIPE: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
+
+/// Whether the Vulkan tests can run here. With `WARPINE_REQUIRE_VULKAN` set
+/// (CI, `ci/matrix.sh`), what they lack fails them.
+fn can_run_vulkan() -> bool {
+    let missing = [LAVAPIPE, "vendor/vulkan/include/vulkan/vulkan.h"].into_iter().find(|p| !Path::new(p).exists());
+    let Some(missing) = missing else { return kvm_available() };
+    assert!(std::env::var_os("WARPINE_REQUIRE_VULKAN").is_none(), "no {missing}, and it is required");
+    eprintln!("skipping: no {missing}");
+    false
+}
+
+/// we_vulkan_test (ADR-0217): a WE program's Vulkan through the session's
+/// graphics process, on lavapipe: instance, devices, a queue that runs
+/// command buffers, fences and semaphores; its own memory in the
+/// reservation area too; and with Vulkan off the program goes without. GCC
+/// and clang.
+#[test]
+fn we_vulkan_from_gcc_and_clang() {
+    if !can_run_vulkan() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = make_we_sample("we_vulkan_test", compiler, dir.path());
+        for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
+            let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);
+            assert!(!out.contains("FAIL") && out.contains("we_vulkan_test: all checks passed"), "{compiler} {env:?}:\n{out}");
+            assert_eq!(out.contains("skip: no Vulkan driver"), env.0 == "WARPINE_GPU", "{compiler} {env:?}:\n{out}");
+            assert_eq!(code, 0, "{compiler} {env:?}:\n{out}");
+        }
+    }
+}
+
+/// Build WE sample `name` in `dir` with `compiler`: its program's path.
+fn make_we_sample(name: &str, compiler: &str, dir: &Path) -> String {
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.join("sdk").display()),
+                format!("BUILD={}", dir.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", &format!("samples/{name}")]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make {name} ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    dir.join(name).with_extension("exe").to_string_lossy().into_owned()
+}
+
 /// we_vio_test (ADR-0180 addendum, part 17): a WE program's VIO, KBD and
 /// MOU calls through os2/sub.h, arguments in WE's order reaching the
 /// subsystems as Pascal stack slots: VioGetMode with the 64-bit

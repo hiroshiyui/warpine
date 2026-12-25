@@ -114,6 +114,7 @@ const GROUPS: &[(&str, Rows)] = &[
     ("Direct video (DIVE)", Rows::Modules(&["DIVE"])),
     ("Locales (LIBUNI)", Rows::Modules(&["LIBUNI"])),
     ("OpenGL", Rows::Modules(&["OPENGL"])),
+    ("Vulkan (WE programs)", Rows::Modules(&["VULKAN"])),
     ("TCP/IP sockets", Rows::Modules(&["SO32DLL", "TCP32DLL", "TCPIP64", "TCPIP32"])),
     ("16-bit Control Program", Rows::Far16(&["DOSCALLS", "QUECALLS", "SESMGR", "NLS", "BDCALLS"])),
     ("16-bit video, kbd, mouse", Rows::Far16(&["VIOCALLS", "KBDCALLS", "MOUCALLS"])),
