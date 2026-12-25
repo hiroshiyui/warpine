@@ -741,22 +741,26 @@ fn can_run_vulkan() -> bool {
 /// and images. we_vulkan_sync: events, queries, timeline semaphores, a
 /// thread waiting for a queue while another ends that. we_vulkan_compute:
 /// shaders, pipelines and descriptors. we_vulkan_draw: render passes and
-/// rendering without them, by the pels they leave.
+/// rendering without them, by the pels they leave. we_vulkan_cts: chosen
+/// cases of Khronos' conformance tests.
 /// GCC and clang.
 #[test]
-fn we_vulkan_from_gcc_and_clang() {
-    if !can_run_vulkan() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync", "we_vulkan_compute", "we_vulkan_draw"] {
-            let exe = make_we_sample(sample, compiler, dir.path());
-            for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
-                let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);
-                assert!(!out.contains("FAIL") && out.contains(&format!("{sample}: all checks passed")), "{compiler} {env:?}:\n{out}");
-                assert_eq!(out.contains("skip: no Vulkan driver"), env.0 == "WARPINE_GPU", "{compiler} {env:?}:\n{out}");
-                assert_eq!(code, 0, "{compiler} {env:?}:\n{out}");
-            }
+fn we_vulkan_from_gcc() { check_vulkan_samples("gcc"); }
+
+/// The same from clang.
+#[test]
+fn we_vulkan_from_clang() { check_vulkan_samples("clang"); }
+
+fn check_vulkan_samples(compiler: &str) {
+    if !can_run_vulkan() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    for sample in ["we_vulkan_test", "we_vulkan_memory", "we_vulkan_sync", "we_vulkan_compute", "we_vulkan_draw", "we_vulkan_cts"] {
+        let exe = make_we_sample(sample, compiler, dir.path());
+        for env in [("WARPINE_HIGH_MEMORY", "pool"), ("WARPINE_HIGH_MEMORY", "area"), ("WARPINE_GPU", "off")] {
+            let (out, code) = run_sample_args(&exe, &[], 60, &[("VK_DRIVER_FILES", LAVAPIPE), ("WARPINE_CRASH_DIALOG", "off"), env]);
+            assert!(!out.contains("FAIL") && out.contains(&format!("{sample}: all checks passed")), "{compiler} {env:?}:\n{out}");
+            assert_eq!(out.contains("skip: no Vulkan driver"), env.0 == "WARPINE_GPU", "{compiler} {env:?}:\n{out}");
+            assert_eq!(code, 0, "{compiler} {env:?}:\n{out}");
         }
     }
 }

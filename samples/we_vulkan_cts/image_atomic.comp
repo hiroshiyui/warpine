@@ -1,0 +1,19 @@
+#version 310 es
+// SPDX-License-Identifier: Apache-2.0
+// From the Vulkan Conformance Tests (README.md), changed: the sizes are
+// specialisation constants.
+// Copyright (c) 2019 The Khronos Group Inc., The Android Open Source Project
+#extension GL_OES_shader_image_atomic : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(binding = 1, r32ui) coherent uniform highp uimage2D u_dstImg;
+layout(binding = 0) readonly buffer Input { uint values[]; } sb_in;
+void main (void) {
+    uint stride = gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    uint value  = sb_in.values[gl_GlobalInvocationID.y*stride + gl_GlobalInvocationID.x];
+
+    if (gl_LocalInvocationIndex == 0u)
+        imageStore(u_dstImg, ivec2(gl_WorkGroupID.xy), uvec4(0));
+    memoryBarrierImage();
+    barrier();
+    imageAtomicAdd(u_dstImg, ivec2(gl_WorkGroupID.xy), value);
+}

@@ -1,0 +1,13 @@
+#version 310 es
+// SPDX-License-Identifier: Apache-2.0
+// From the Vulkan Conformance Tests (README.md), changed: the sizes are
+// specialisation constants.
+// Copyright (c) 2019 The Khronos Group Inc., The Android Open Source Project
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(binding = 1, r32ui) readonly uniform highp uimage2D u_srcImg;
+layout(binding = 0) writeonly buffer Output { uint values[]; } sb_out;
+void main (void) {
+    uint stride = gl_NumWorkGroups.x*gl_WorkGroupSize.x;
+    uint value  = imageLoad(u_srcImg, ivec2(gl_GlobalInvocationID.xy)).x;
+    sb_out.values[gl_GlobalInvocationID.y*stride + gl_GlobalInvocationID.x] = value;
+}

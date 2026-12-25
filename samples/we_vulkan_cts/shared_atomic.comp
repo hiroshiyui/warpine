@@ -1,0 +1,19 @@
+#version 310 es
+// SPDX-License-Identifier: Apache-2.0
+// From the Vulkan Conformance Tests (README.md), changed: the sizes are
+// specialisation constants.
+// Copyright (c) 2019 The Khronos Group Inc., The Android Open Source Project
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(binding = 0) writeonly buffer Output { uint values[]; } sb_out;
+shared uint count;
+void main (void) {
+    uint localSize  = gl_WorkGroupSize.x*gl_WorkGroupSize.y*gl_WorkGroupSize.z;
+    uint globalNdx  = gl_NumWorkGroups.x*gl_NumWorkGroups.y*gl_WorkGroupID.z + gl_NumWorkGroups.x*gl_WorkGroupID.y + gl_WorkGroupID.x;
+    uint globalOffs = localSize*globalNdx;
+
+    count = 0u;
+    memoryBarrierShared();
+    barrier();
+    uint oldVal = atomicAdd(count, 1u);
+    sb_out.values[globalOffs+oldVal] = oldVal+1u;
+}
