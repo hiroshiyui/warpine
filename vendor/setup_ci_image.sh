@@ -22,7 +22,8 @@
 # Builds localhost/warpine-ci:<SUITE>-<SNAPSHOT>: the Debian base and the
 # snapshot.debian.org timestamp of vendor/setup_compilers.sh (the same
 # pinned gcc, g++ and clang), plus what building and testing Warpine
-# needs (SDL3, pkg-config, GDB, curl for Open Watcom's snapshot), and
+# needs (SDL3, pkg-config, GDB, a software Vulkan, curl for Open Watcom's
+# snapshot), and
 # Rust: rustup-init of a fixed version checked against its SHA-256, which
 # installs the toolchain rust-toolchain.toml names. ci/matrix.sh runs in it.
 #
@@ -63,7 +64,8 @@ CARGO_DENY_SHA256="3bd58b784e83715b86ddbc9deac591890372ec77fda5741bb0826970b9585
 # above do not show (its package list): a new tag builds a new image.
 # 2: git, which cargo-deny runs to fetch the advisory database.
 # 3: gpg and its agent, with which `wap sign` signs (ADR-0226).
-IMAGE_REVISION=3
+# 4: the Vulkan loader and Mesa's drivers, lavapipe among them (ADR-0217).
+IMAGE_REVISION=4
 IMAGE="localhost/warpine-ci:${SUITE}-${SNAPSHOT}-rust${RUST_TOOLCHAIN}-deny${CARGO_DENY_VERSION}-fuzz${FUZZ_TOOLCHAIN}-${FUZZ_COMPONENTS}-r${IMAGE_REVISION}"
 
 TAG=${IMAGE#localhost/warpine-ci:}
@@ -153,7 +155,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \\
       echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${SNAPSHOT} ${SUITE}-security main'; } > /etc/apt/sources.list \\
  && apt-get -o Acquire::Retries=5 update \\
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \\
-      gcc g++ clang binutils make libsdl3-dev pkg-config gdb ca-certificates curl xz-utils procps git gpg gpg-agent \\
+      gcc g++ clang binutils make libsdl3-dev pkg-config gdb ca-certificates curl xz-utils procps git gpg gpg-agent libvulkan1 mesa-vulkan-drivers \\
  && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:\$PATH
 RUN curl --retry 5 --retry-all-errors --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init \\

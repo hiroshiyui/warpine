@@ -44,7 +44,7 @@ STRACE=$(command -v strace || true)
 # windowed check's window is taken (its content drawn, before it quits).
 SHOT_TOOL=""
 [ -n "${CHECK_SHOTS:-}" ] && SHOT_TOOL=$(command -v spectacle || true)
-declare -A SHOT_AT=([pm-window]=3.5 [pkg-local]=3.5 [vio-window]=2 [wps-taskbar]=5.5)
+declare -A SHOT_AT=([pm-window]=3.5 [pkg-local]=3.5 [vio-window]=2 [wps-taskbar]=5.5 [vulkan]=5 [pkg-vulkan]=5)
 if [ -n "${CHECK_SHOTS:-}" ] && [ -z "$SHOT_TOOL" ]; then
     echo "check_desktop.sh: CHECK_SHOTS needs spectacle (KDE); no screenshots taken" >&2
 fi
@@ -81,6 +81,12 @@ WPS="$OUT/wps"
 # and dumps it again, then shuts the session down from the bar's Warpine
 # menu. The dumps must show the bar on top, the maximized frame below it
 # and the Window List over the bar.
+#
+# vulkan, pkg-vulkan (ADR-0217): we_vulkan_window, built by GCC, draws into
+# its window with the host's own Vulkan driver, in the graphics process
+# (confined by its own policy); pkg-vulkan as a package with the `gpu`
+# grant. The window turns from red to green, then orange. A "skip" line in
+# their logs means the driver was not found.
 PKG="$OUT/pkg"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
@@ -92,6 +98,8 @@ CHECKS=(
     "wps-taskbar|$WPS/wpshell.exe||wpshell: stopped"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
+    "vulkan|$WPS/we_vulkan_window.exe|7000 key alt+f4|we_vulkan_window: closed, and Vulkan with it"
+    "pkg-vulkan|$PKG/VULKAN.WAP|7000 key alt+f4|we_vulkan_window: closed, and Vulkan with it"
 )
 
 # The pkg-* packages, packed by wap.
@@ -124,6 +132,21 @@ build_wps() {
 }
 rm -rf "$WPS"
 build_wps
+
+# we_vulkan_window, alone and packed.
+build_vulkan() {
+    command -v gcc >/dev/null || return
+    vendor/setup_vulkan_headers.sh > "$OUT/vulkan-build.log" 2>&1 \
+        && make -s -C samples/we_vulkan_window CC=gcc BUILD="$WPS" OS2_BUILD="$WPS/sdk" \
+            LX_LINK="$ROOT/target/debug/lx_link" >> "$OUT/vulkan-build.log" 2>&1 \
+        || { echo "check_desktop.sh: building we_vulkan_window failed (see $OUT/vulkan-build.log)" >&2; rm -f "$WPS/we_vulkan_window.exe"; return; }
+    mkdir -p "$PKG/vulkan"
+    cp "$WPS/we_vulkan_window.exe" "$PKG/vulkan/VULKAN.EXE"
+    printf '[package]\nformat = "6"\nid = "org.warpine.check.vulkan"\nname = "Vulkan"\nversion = "1"\nprogram = "VULKAN.EXE"\n[permissions]\ndevices = ["gpu"]\n' \
+        > "$PKG/vulkan/WAP.TOML"
+    "$ROOT/target/debug/wap" build "$PKG/vulkan" -o "$PKG/VULKAN.WAP" > /dev/null
+}
+build_vulkan
 command -v script >/dev/null || { echo "check_desktop.sh: script(1) (util-linux) is needed for the VIO checks" >&2; exit 1; }
 
 # The wps-shell session: drive C and the pipes in a directory of their own
@@ -314,6 +337,10 @@ run() {
 # `sandbox::nvidia_display_devices`) and drawing goes on. A run passing
 # here can still draw nothing: look at pkg-local's window.
 EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe) '
+# The graphics process's (ADR-0217), in its own checks only: the driver
+# looks for a display, which it never gets, for layers in the home
+# directory, a way to share memory with one, and its application's file.
+EXPECTED_GPU='^(connect /tmp/\.X11-unix/X[0-9]+|openat (/dev/udmabuf|[^ ]*/\.local/share/vulkan/[^ ]*|[^ ]*/target/debug/warpine)) '
 
 # The number of colours in a picture (0 when it cannot be read).
 colours() { magick "$1" -format %k info: 2>/dev/null || echo 0; }
@@ -413,8 +440,10 @@ for check in "${CHECKS[@]}"; do
         refusals "$OUT/$name.open.strace" > "$OUT/$name.open.refused"
         refusals "$OUT/$name.confined.strace" > "$OUT/$name.confined.refused"
         comm -13 "$OUT/$name.open.refused" "$OUT/$name.confined.refused" > "$OUT/$name.refused-diff"
-        grep -E "$EXPECTED" "$OUT/$name.refused-diff" > "$OUT/$name.expected" || true
-        grep -vE "$EXPECTED" "$OUT/$name.refused-diff" > "$OUT/$name.blocked" || true
+        expected=$EXPECTED
+        [[ $name == *vulkan ]] && expected="$EXPECTED|$EXPECTED_GPU"
+        grep -E "$expected" "$OUT/$name.refused-diff" > "$OUT/$name.expected" || true
+        grep -vE "$expected" "$OUT/$name.refused-diff" > "$OUT/$name.blocked" || true
         [ -s "$OUT/$name.blocked" ] && flag "calls refused only when confined"
     fi
     [ "$verdict" = PASS ] || failed=1

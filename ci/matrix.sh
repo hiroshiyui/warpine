@@ -38,6 +38,9 @@ export WARPINE_REQUIRE_IPV6=1
 # WE programs' high memory (ADR-0187, ADR-0203): its checks skip where the
 # host refuses the reservation (strict overcommit); here they fail instead.
 export WARPINE_REQUIRE_HIGH_MEMORY=1
+# Vulkan (ADR-0217): the image has lavapipe, own-builds fetches the headers.
+# (`push` takes the working tree as it is, headers or none.)
+[ "$MODE" = push ] || export WARPINE_REQUIRE_VULKAN=1
 # Drive C and the session directories: a fresh place, never a home's.
 SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT
