@@ -606,7 +606,7 @@ A manifest with `format = "4"` (ADR-0211 decision 2) adds to the default:
 | `files` | A list of places, each with an optional access suffix. A place is a named folder (`desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`: `C:\Desktop`, `C:\Documents` …), optionally with a sub-path written with `/` (`documents/Notes`); an OS/2 folder (`D:\DATA`); or a whole drive (`D:`). The suffix is `:ro` (read-only, also when there is none), `:rw` (read-write) or `:create` (read-write, the folder made when missing; not for a whole drive). |
 | `read`, `write` | Lists of OS/2 folders and drives, as in formats 1 to 3: `path:ro` and `path:rw`. |
 | `network` | `"none"` (the default), `"loopback"` (127.0.0.1 and `::1` only), `"client"` (connections out, no listener, no chosen port) or `"server"`. |
-| `devices` | `"sound"`; `"serial"` and `"printer"` are reserved. |
+| `devices` | `"sound"`; from format `"6"` `"gpu"`, the graphics card through Vulkan (ADR-0217); `"serial"` and `"printer"` are reserved. |
 
 Never granted, whatever the manifest says: `C:\OS2` and `C:\WARPINE` with what is in them (the package's own data folder needs no grant), and `C:\CONFIG.SYS`, which a package reads and never changes, even with drive C granted whole. A place that does not exist is left out, unless it is `:create`. `"loopback"` needs the package's own network namespace: run without namespaces, it is no network.
 
@@ -726,7 +726,7 @@ devices = ["sound"]
 execute-protection = false
 ```
 
-- **The keys** are a manifest's format `"4"` `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`), with the same places never granted. A write grant may not reach the program's own folder, where the file lies. A key left out grants nothing: no files, no network, no sound.
+- **The keys** are a manifest's `[permissions]` keys (`files`, `read`, `write`, `network`, `devices`, with `"gpu"`), with the same places never granted. A write grant may not reach the program's own folder, where the file lies. A key left out grants nothing: no files, no network, no sound, no Vulkan.
 - **`execute-protection = false`** runs a 32-bit program without no-execute memory, as `WARPINE_NX=off` does for every program (for one that runs code from its data). A WE program always has it.
 - **The program is confined as a package is:** its grants in place of the drives, `C:\OS2` and `C:\WARPINE` kept from it, no bus (`WrpBusOpen` gives `ERROR_ACCESS_DENIED`), no calls to the Workplace Shell's pipe, other programs' windows out of reach. It keeps the user's profile and its current directory. What it starts is confined alike, and it starts no package.
 - **`network = "loopback"`** gives no network here: a plain program runs in no namespaces.
@@ -1861,7 +1861,8 @@ Counts are taken from the static registry (`api_registry.rs`, 769 entries) and t
 | TCPIP32 (TCP/IP 4.21's socket module) | registry | 16 | 0 | 16 |
 | TCPIP64 (WE programs' sockets) | registry | 28 | 0 | 28 |
 | OS2IM (input method calls) | registry | 40 | 7 | 47 |
-| **Total** | | **1250** | **29** | **1279** |
+| VULKAN (WE programs' Vulkan) | registry | 49 | 0 | 49 |
+| **Total** | | **1299** | **29** | **1328** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -1911,7 +1912,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`) and TCPIP64's. Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1053 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's and Vulkan's (*Vulkan*, below). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 
@@ -2040,6 +2041,16 @@ ADR-0198. `lx-link --we --dll` links one (`$(OS2_WE_DLL0)` first, the SDK's star
 ### The console
 
 Started on a terminal, a WE program opens in a VIO window of its own, as a 32-bit text program does (`WARPINE_HEADLESS`, or a standard output that is no terminal: none), and reaches it through `DosRead` / `DosWrite` on handles 0–2 and the VIO, KBD and MOU calls (`samples/we_vio_test`). Their pointers may lie anywhere in the program's memory: one into the reservation area reaches the subsystem as a copy below 4 GB as long as the call reads or writes there, written back after it (ADR-0213 addendum 2026-12-20).
+
+### Vulkan
+
+ADR-0217, stage 1. A WE program calls the host's Vulkan, 1.3 at most, through the module `VULKAN`: linked by name (`$(OS2_WE_VULKAN)` in `sdk/os2.mk`, after `./vendor/setup_vulkan_headers.sh`), or found by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`. A 32-bit program that calls it gets an error. `samples/we_vulkan_test`, `samples/we_vulkan_window`.
+
+- **What there is:** instances, physical devices and their properties, devices, queues, fences, semaphores, command pools and buffers, `vkCmdPipelineBarrier`, `vkCmdClearColorImage`, and the surface and swapchain calls. Buffers, images, memory, shaders and pipelines are not there yet; `vkGetDeviceProcAddr` answers NULL for a call Warpine does not have.
+- **Extensions:** `VK_KHR_surface` and `VK_WRP_pm_surface` for an instance, `VK_KHR_swapchain` (revision 68) for a device; no layers. Timeline semaphores are not there yet. An extension not listed is refused with `VK_ERROR_EXTENSION_NOT_PRESENT`. A structure in a `pNext` chain that Warpine does not know is left out, with a line in the log (`RUST_LOG=debug`).
+- **Windows:** `vkCreatePMSurfaceWRP` (`<wrpvk.h>`) makes a surface of a window of the program's own, commonly the client. The surface has the window's size. A window of another size than the swapchain shows its pictures from the top left, and `vkAcquireNextImageKHR` and `vkQueuePresentKHR` say `VK_SUBOPTIMAL_KHR`: make a new swapchain. A window that was destroyed is `VK_ERROR_SURFACE_LOST_KHR`.
+- **A lost device:** the driver runs in a process of its own for each program. When it ends, or a call takes longer than 60 s, every call of objects made there answers `VK_ERROR_DEVICE_LOST`; make a new instance, which starts it again. A call given a handle that names nothing has the same end, and one that breaks Vulkan's rules may have it.
+- **Without Vulkan** (no driver, `WARPINE_GPU=off`, or a package without the `gpu` grant), `vkCreateInstance` answers `VK_ERROR_INITIALIZATION_FAILED`. `warpine --gpu-check` lists the devices there are.
 
 ### What is not there
 

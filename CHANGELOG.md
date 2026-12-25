@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Vulkan for WE programs, its first part** (round sixty-five, ADR-0217 stage 1): a program finds the host's graphics card, makes a device on it, and shows what it renders in a PM window, through the standard swapchain and Warpine's own `VK_WRP_pm_surface` (`<wrpvk.h>`). So far it can clear pictures, not draw: pipelines, buffers and images come next.
+  - No program loads a graphics driver. It runs in a confined process of its own for each program; when it crashes, that program is told that its device is lost, no other notices, and a new instance starts it again.
+  - A package gets Vulkan only when its manifest (now up to format `"6"`) names the device `gpu`; you can allow or deny it as you do `sound`. `WARPINE_GPU=off`, or `graphics.vulkan` in the settings, turns it off for all.
+  - `warpine --gpu-check` lists the devices programs would find.
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed

@@ -161,7 +161,13 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
-- [ ] **OpenGL and Vulkan** (ADR-0217, accepted 2026-12-24: a GPU process per session, in five stages, each its own round; Vulkan for WE programs first; 🚧 PGL alone waits for public documentation): GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
+- [ ] **OpenGL and Vulkan** (ADR-0217; stage 1, the graphics process and a swapchain in a PM window, is built, addendum 2026-12-25):
+  - [ ] **Vulkan's drawing** (stage 2): buffers, images, memory, shaders, pipelines, descriptors, render passes. The tables first need arrays whose type another member names (`VkWriteDescriptorSet`), computed lengths (`codeSize / 4`, `pSampleMask`), `pNext` chains that are written (the `…2` calls), floating point arguments (in XMM registers), and members that count only sometimes (`VkCommandBufferBeginInfo.pInheritanceInfo` of a primary buffer).
+  - [ ] **A program that a package or a confined program starts** gets no link to the graphics process, though the grant is its starter's; and without namespaces a link lost is not replaced.
+  - [ ] **Timeline semaphores**: a wait may come before the call that signals it, so `vkQueueWaitIdle` and `vkDeviceWaitIdle` have to be asked in parts first; until then `VkSemaphoreTypeCreateInfo` is left out.
+  - [ ] `VK_KHR_swapchain` past revision 68 (`vkAcquireNextImage2KHR`, device groups).
+  - [ ] **OpenGL 1.x** for both widths (stage 3): forwarded to the host's compatibility profile, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture. 🚧 PGL alone (stage 4) waits for public documentation.
+  - [ ] Presentation without copies, and mapped memory (stage 5).
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)

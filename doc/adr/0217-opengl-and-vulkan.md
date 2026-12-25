@@ -1,6 +1,6 @@
 # ADR-0217: OpenGL and Vulkan through a GPU process
 
-- **Status:** Accepted (2026-12-24); not built yet
+- **Status:** Accepted (2026-12-24); stage 1 built (addendum 2026-12-25)
 - **Date:** 2026-12-21
 - **Deciders:** the maintainer, with Claude.
 - **Extends:** ADR-0161 (the desktop server's GPU composition), ADR-0124 (seccomp roles), ADR-0111 (Landlock), ADR-0211 (application permissions), ADR-0123 (ordinals)
@@ -85,3 +85,31 @@ The design is the one virtual machines use (Venus, virglrenderer): the guest's c
   - a sample's presented picture compared with a golden one, skipped where the host has no Vulkan;
   - CI runs Mesa's software Vulkan (lavapipe) and OpenGL (llvmpipe), so the tests cannot skip there.
 - **Warpine's own (unverified):** the GPU process and its protocol; `VK_WRP_pm_surface`; `VULKAN`'s ordinals; the 1.3 cap and the allow-list; copies for mapped memory; `WARPINE_GPU` and the `gpu` grant (`doc/unverified.md`).
+
+## Addendum 2026-12-25: stage 1 as built (round sixty-five)
+
+WE programs have Vulkan's instance, device, queue, fence, semaphore and command buffer calls, two commands (`vkCmdPipelineBarrier`, `vkCmdClearColorImage`), and a swapchain in a PM window: 49 calls. `samples/we_vulkan_test` makes them, `samples/we_vulkan_window` clears and presents pictures.
+
+**The process** (`warpine --gpu-server`, `src/gpu/`; [twelve-factor VI, VIII and IX](https://12factor.net/): it keeps nothing, is one more process type, and may end at any time):
+- **One for each program, not one a session** as decision 1 had it, and as it was first built. The round's review showed why: a driver does not check what it is asked, so a pool freed twice or a null pointer corrupts or ends its process, and in a shared one that is every other program's device too. Checking each rule of Vulkan's in Warpine would be a validation layer of our own. The price is a driver loaded for each program that uses Vulkan.
+- A program's process starts it when it makes an instance, and passes it one end of a socket pair as its standard input: there is no address to find or guard. It ends at once when the program does, even during a call that never returns. A call that takes longer than 60 s counts as a hung driver, and the device as lost.
+- Its Landlock policy has the graphics devices and the system's files; no drive, nothing of the home directory and nothing of the session's. Its seccomp role is `Gpu`. Vulkan's layers are off (`VK_LOADER_LAYERS_DISABLE=~all~`): they come from the environment and from files anyone may have put there.
+- The loader library is opened by name at run time (`dlopen`), so Warpine has no build or start dependency on it. `ash` (MIT or Apache-2.0) gives the types.
+
+**The messages:** no ring. A program's calls are written one after the other into 1 MB of shared memory, and the server copies the batch out before it reads any of it, so nothing it has checked can change. Calls without an answer wait for the next that has one.
+
+**The tables** (decision 2): `gen_vulkan` makes them from Khronos' registry and `targets/os2api.def`: what each call passes, what may extend which structure, and the call on the driver. It refuses to generate what the tables cannot say. A call is added by its line in the `.def`.
+- A structure in a `pNext` chain the tables do not know is left out, and the program's log (at `debug`) says so.
+- Handles are the server's numbers, for dispatchable objects too. A handle that names nothing ends the program's link, and it hears that its device is lost.
+
+**The window** (decision 3): the swapchain's images are the server's. A present copies one to memory shared with the program's process, which draws it into the window's surface like anything else drawn there. A new swapchain's images are cleared, since their memory may hold another program's pictures, and a program's swapchains take 4 GB at most; FIFO is paced by the display's period.
+
+**A package** (decision 6) names the device `gpu` in a manifest of format 6. A graphics process its own process started would be inside the sandbox, without the GPU, so its anchor outside the namespaces starts one each time it asks, at most four at a time. A package it starts in turn gets no more than it has. A program confined by a permissions file, and a package without namespaces, get one graphics process before their sandbox closes, and no second one after a crash.
+
+**Changed from the decision:** the "render node alone" of decision 1 became the graphics devices, since NVIDIA's driver has several files of its own; `vkGetInstanceProcAddr` is joined by ordinals for every call, so that a program may link them.
+
+**Left for the next stages:**
+- Drawing itself: buffers, images, memory, pipelines, descriptors (stage 2). The tables then need arrays whose type another member names (`VkWriteDescriptorSet`), lengths that are computed (`codeSize / 4`), chains that are written (the `…2` calls) and floating point arguments.
+- Khronos' swapchain revision 69 and later (`vkAcquireNextImage2KHR`, device groups).
+- A program a package starts gets no link of its own.
+- Timeline semaphores: a program may wait for a queue before the call that signals it, so those waits have to be asked in parts first. `VkSemaphoreTypeCreateInfo` is left out like a structure Warpine does not know.

@@ -137,14 +137,14 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 - **Applications** — a Text Editor, System Setup and a few tools so far ([apps/README.md](apps/README.md)).
 - **More GPI** — palettes, pattern sets, glyphs and blits, elliptic and polygon regions.
 - **HiDPI** — the pointer and small icons are still enlarged pels.
-- **Games and video** — no DIVE or OpenGL; printing makes PDF files only.
+- **Games and video** — Vulkan for WE programs can only clear a window so far; no DIVE or OpenGL. Printing makes PDF files only.
 
 _Captured between 2026-12-13 and 2026-12-25._
 <!-- screenshots:end -->
 
 ## Key features
 
-- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1279 API entry points (`warpine --compat`).
+- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 1328 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
@@ -212,7 +212,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4369 unit tests and 545 integration tests (these need /dev/kvm)
+cargo test                                  # 4396 unit tests and 550 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
