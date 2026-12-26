@@ -239,4 +239,5 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0231](0231-process-manager.md) | A process manager in the desktop server | Accepted | 2026-12-25 |
 | [0232](0232-package-updates.md) | A newer package replaces the installed one | Accepted | 2026-12-26 |
 | [0233](0233-language-and-region-apart.md) | Language and region are separate settings | Accepted | 2026-12-26 |
-| [0234](0234-libuni-on-icu4x-and-cldr.md) | LIBUNI on ICU4X, with CLDR's texts | Accepted | 2026-12-26 |
+| [0234](0234-libuni-on-icu4x-and-cldr.md) | LIBUNI on ICU4X, with CLDR's texts | Accepted; decision 7 changed by 0235 | 2026-12-26 |
+| [0235](0235-dates-money-sorting-and-locale-h.md) | Dates, money and sorting in LIBUNI, and `<locale.h>` | Accepted | 2026-12-26 |
