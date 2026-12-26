@@ -61,7 +61,12 @@ impl super::Loader {
             // One handler takes both widths' arguments (ADR-0234).
             let mut words = [0u64; super::libuni::ARGS];
             for (word, arg) in words.iter_mut().zip(args) { *word = u64::from(arg); }
-            ApiResult::Normal(self.libuni(ordinal, words) as u32)
+            // UniStrfmon's, after its four words.
+            let amount = |i: usize| {
+                let at = u32::try_from(i.checked_mul(8)?).ok()?.checked_add(4 * (1 + 4))?.checked_add(esp as u32)?;
+                self.guest_read::<f64>(at)
+            };
+            ApiResult::Normal(self.libuni(ordinal, words, &amount) as u32)
         } else if let Some(entry) = entry {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
@@ -254,7 +259,7 @@ mod tests {
         let mut vcpu = MockVcpu::new();
         setup_stack(&loader, &mut vcpu, 0x1000, &[0; 6]);
         let mut call = |ordinal: u32| match loader.handle_api_call_ex(&mut vcpu, 0, ordinal) { ApiResult::Normal(v) => v, _ => panic!("no result") };
-        for n in [50, 51, 52, 152, 153, 154, 155] { assert_eq!(call(LIBUNI_BASE + n), ULS_NOTIMPLEMENTED, "LIBUNI.{n}"); }
+        for n in [152, 153, 154, 155] { assert_eq!(call(LIBUNI_BASE + n), ULS_NOTIMPLEMENTED, "LIBUNI.{n}"); }
         assert_eq!([call(LIBUNI_BASE + 35), call(STUB_AREA_SIZE - 1)], [0, 0]);
     }
 }

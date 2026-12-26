@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! LIBUNI's calls that write and read dates (ADR-0235).
+//! LIBUNI's calls that write and read dates, numbers and money (ADR-0235).
 
-use super::{MAX_TEXT, UNIT};
+use super::{MAX_TEXT, UNIT, int};
 use super::locales::variable;
 use crate::loader::guest_ptr::GuestPtr;
+use crate::loader::uconv::{ULS_BADOBJECT, ULS_INVALID, ULS_SUCCESS};
 use crate::uls::dates::{TM_BYTES, Tm, strftime, strptime};
+use crate::uls::numbers::{BASES, is_out_of_range, strfmon, strtod, strtol};
+
+pub(super) const ULS_RANGE: u32 = 0x0002_0400 | 19;
+/// `UniStrfmon`'s, where its text does not fit.
+const NOT_WRITTEN: i32 = -1;
 
 impl crate::loader::Loader {
     fn uni_tm(&self, at: GuestPtr) -> Option<Tm> {
@@ -23,6 +29,47 @@ impl crate::loader::Loader {
         text.push(0);
         if out.is_null() || self.write_bytes_at(out, &super::to_bytes(&text)).is_none() { return 0; }
         text.len() as u64 - 1
+    }
+
+    /// `UniStrfmon`: how many characters it wrote before the NUL. The amounts
+    /// are `double`'s, from 0 on.
+    pub(super) fn uni_strfmon(&self, object: u64, out: GuestPtr, room: u64, format: GuestPtr, double: &dyn Fn(usize) -> Option<f64>) -> u64 {
+        let failed = int(NOT_WRITTEN);
+        let Some((locale, format)) = self.uni_locale(object).zip(self.uni_text(format)) else { return failed };
+        let Some(room) = room.min(MAX_TEXT).checked_sub(1) else { return failed };
+        let mut amounts = 0..;
+        let Some(mut text) = strfmon(&locale, &format, &mut || double(amounts.next()?), room as usize) else { return failed };
+        text.push(0);
+        if out.is_null() || self.write_bytes_at(out, &super::to_bytes(&text)).is_none() { return failed; }
+        text.len() as u64 - 1
+    }
+
+    /// What `UniStrtod` and the two for integers store: the address of what
+    /// they did not read, if the program wants it, and the number.
+    fn uni_put_number(&self, text_at: u64, taken: usize, end: GuestPtr, result: GuestPtr, number: &[u8], fits: bool) -> u32 {
+        let rest = text_at + taken as u64 * UNIT;
+        if !end.is_null() && self.uni_put_word(end, rest).is_none() || self.write_bytes_at(result, number).is_none() { return ULS_INVALID; }
+        if fits { ULS_SUCCESS } else { ULS_RANGE }
+    }
+
+    pub(super) fn uni_strtod(&self, object: u64, text_at: u64, end: GuestPtr, result: GuestPtr) -> u32 {
+        let Some(locale) = self.uni_locale(object) else { return ULS_BADOBJECT };
+        let Some(text) = self.uni_text(self.uni_pointer(text_at)).filter(|_| !result.is_null()) else { return ULS_INVALID };
+        let (value, taken) = strtod(&text, &locale.conventions().decimal_point);
+        self.uni_put_number(text_at, taken, end, result, &value.to_le_bytes(), !is_out_of_range(value, &text[..taken]))
+    }
+
+    /// `UniStrtol`, or `UniStrtoul` if not `is_signed`: a `long` is as wide
+    /// as the program's addresses.
+    pub(super) fn uni_strtol(&self, object: u64, text_at: u64, end: GuestPtr, base: u32, result: GuestPtr, is_signed: bool) -> u32 {
+        if self.uni_locale(object).is_none() { return ULS_BADOBJECT; }
+        if base != 0 && !BASES.contains(&base) || result.is_null() { return ULS_INVALID; }
+        let Some(text) = self.uni_text(self.uni_pointer(text_at)) else { return ULS_INVALID };
+        let (number, taken) = strtol(&text, base);
+        let bytes = self.uni_word_bytes();
+        let bits = 8 * bytes as u32;
+        let (value, fits) = if is_signed { let (v, fits) = number.signed(bits); (v as u64, fits) } else { number.unsigned(bits) };
+        self.uni_put_number(text_at, taken, end, result, &value.to_le_bytes()[..bytes], fits)
     }
 
     /// `UniStrptime`: the address of what it did not read, or NULL.

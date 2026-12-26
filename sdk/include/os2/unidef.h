@@ -10,7 +10,7 @@
  * them back and does not look into them. What a call hands out (an item, a
  * name) goes back with UniFreeMem, a UniLconv with UniFreeLocaleInfo.
  *
- * Numbers, sorting and a user's own locales are not there yet. */
+ * Sorting and a user's own locales are not there yet. */
 #ifndef WARPINE_OS2_UNIDEF_H
 #define WARPINE_OS2_UNIDEF_H
 
@@ -230,6 +230,15 @@ int APIENTRY UniQueryCountryName(UniChar *country, UniChar *isolang, UniChar **n
  * NULL when the text is not as the format says. */
 size_t APIENTRY UniStrftime(const LocaleObject locale, UniChar *out, size_t n, const UniChar *format, const struct tm *tm);
 UniChar * APIENTRY UniStrptime(const LocaleObject locale, const UniChar *s, const UniChar *format, struct tm *tm);
+
+/* Numbers, with the locale's decimal sign. *end is what follows the number,
+ * the beginning when there is none (then 0). */
+int APIENTRY UniStrtod(const LocaleObject locale, const UniChar *s, UniChar **end, double *result);
+int APIENTRY UniStrtol(const LocaleObject locale, const UniChar *s, UniChar **end, int base, long *result);
+int APIENTRY UniStrtoul(const LocaleObject locale, const UniChar *s, UniChar **end, int base, unsigned long *result);
+/* Money: a double for each %n and %i, as POSIX's strfmon has them. The
+ * characters before the NUL, or -1. */
+int APIENTRY UniStrfmon(const LocaleObject locale, UniChar *out, size_t n, const UniChar *format, ...);
 
 /* Characters. A NULL locale is every one. */
 int APIENTRY UniQueryChar(UniChar c, ULONG attribute);

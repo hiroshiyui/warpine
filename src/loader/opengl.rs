@@ -41,7 +41,7 @@ pub(super) const OUT_OF_MEMORY: u32 = 0x0505;
 const MAX_ARGS: usize = 16;
 /// The integer registers and the floating point ones of a WE call.
 pub(super) const GENERAL: usize = 6;
-const XMMS: usize = 8;
+pub(super) const XMMS: usize = 8;
 /// XMM0 in an XSAVE area, and the bytes of each.
 const XMM0: usize = 160;
 const XMM_SIZE: usize = 16;
@@ -253,6 +253,13 @@ pub(super) fn wide_arguments_of(kinds: &[u8], general: [u64; GENERAL], xsave: im
     let has_floats = kinds.iter().any(|k| matches!(k, b'f' | b'd'));
     let xsave = if has_floats { xsave().unwrap_or_default() } else { Vec::new() };
     wide_arguments(kinds, general, xsave.get(XMM0..).unwrap_or_default(), stack).map(|a| a[..kinds.len()].to_vec())
+}
+
+/// The floating point argument in register `i` (of [`XMMS`]) by what
+/// `save_fpu_state` gave.
+pub(super) fn register_double(xsave: &[u8], i: usize) -> Option<f64> {
+    if i >= XMMS { return None; }
+    xsave.get(XMM0 + i * XMM_SIZE..)?.first_chunk().map(|b| f64::from_le_bytes(*b))
 }
 
 /// The arguments on a 32-bit program's `stack`: a double takes two words.

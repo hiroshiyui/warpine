@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LIBUNI's texts from a program (ADR-0234): the names of locales, lists of
 //! attributes, names of transforms, and any UTF-16, whole or not, through
-//! the transforms. The same text as a format of dates and as a date by it
-//! (ADR-0235).
+//! the transforms. The same text as a format of dates, a date by it, a format
+//! of money and a number (ADR-0235).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -30,6 +30,7 @@ mod uls;
 use uls::chars::Attribute;
 use uls::dates::{Tm, strftime, strptime};
 use uls::locale::Locale;
+use uls::numbers::{strfmon, strtod, strtol};
 use uls::transform::{Casing, Transform};
 
 const TRANSFORMS: [&str; 8] = ["upper", "lower", "compose", "decompose", "hiragana", "katakana", "kana", "nonsense"];
@@ -66,6 +67,14 @@ fuzz_target!(|data: &[u8]| {
     }
     let half = units.len() / 2;
     if let Some(taken) = strptime(&locale, &units[..half], &units[half..], &mut tm) { assert!(taken <= half); }
+
+    // As a number, and as a format of money.
+    assert!(strtod(&units, ",").1 <= units.len() && strtod(&units, ".").1 <= units.len());
+    let base = match pick % 36 { 0 => 0, n => u32::from(n) + 1 };
+    let (number, taken) = strtol(&units, base);
+    assert!(taken <= units.len() && (!number.signed(32).1 || number.signed(64).1));
+    let mut amounts = rest.as_chunks::<8>().0.iter().map(|b| f64::from_le_bytes(*b)).chain([-1234.5; 4]);
+    if let Some(text) = strfmon(&locale, &units, &mut || amounts.next(), usize::from(room) * 16) { assert!(text.len() <= usize::from(room) * 16); }
 
     let casing = Casing::of_language(if pick & 0x80 == 0 { "en" } else { "tr" });
     let Some(transform) = Transform::named(TRANSFORMS[usize::from(pick) % TRANSFORMS.len()], casing) else { return };

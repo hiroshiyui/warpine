@@ -100,6 +100,8 @@ printf '\005\003xxxx\113\060\231\060\176\377\236\377' > corpus/uls_text/kana
 for l in a A b B C d e G H I j m M p r S U V W x X y Y Z; do printf '%%\000%s\000 \000' "$l"; done > corpus/uls_text/formats.tmp
 { printf '\001\377xxxx'; cat corpus/uls_text/formats.tmp; } > corpus/uls_text/date
 rm corpus/uls_text/formats.tmp
+printf '\002\377xxxx%%\000n\000%%\000=\000*\000#\0005\000n\000%%\000-\0009\000.\0001\000i\000%%\000(\000!\000n\000' > corpus/uls_text/money
+printf '\020\377xxxx-\0001\000,\0002\0005\000e\0002\000' > corpus/uls_text/number
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\nscale = 1.5\nshared = false\n[fonts]\ndirectories = ["/a", "/b"]\n[locale]\ncountry = 81\n[log]\nlevel = "warn,warpine::loader=debug"\n[sound]\nenabled = false\n[high-memory]\narea = "128G"\nframes = "8G"\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full

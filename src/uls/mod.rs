@@ -11,5 +11,6 @@ pub mod chars;
 pub mod dates;
 pub mod items;
 pub mod locale;
+pub mod numbers;
 pub mod texts;
 pub mod transform;

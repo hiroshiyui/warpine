@@ -242,6 +242,34 @@ static void dates( void )
     UniFreeLocaleObject( pl );
 }
 
+static void numbers( void )
+{
+    LocaleObject  zh = locale_of( "zh_TW" ), ja = locale_of( "ja_JP" ), de = locale_of( "de_DE" );
+    UniChar       out[100], *text, *end;
+    double        d = 0;
+    long          l = 0;
+    unsigned long ul = 0;
+
+    check( "yen", UniStrfmon( ja, out, 100, u( "%n|%i" ), 1234567.0, -89.0 ) == 18 && is( out, "¥1,234,567|-JPY 89" ) );
+    check( "New Taiwan dollars", UniStrfmon( zh, out, 100, u( "%n" ), 1234.5 ) == 11 && is( out, "NT$1,234.50" ) );
+    check( "euros", UniStrfmon( de, out, 100, u( "%n|%(#6n" ), 1234.5, -89.99 ) == 25 && is( out, "1.234,50 €|(     89,99 €)" ) );
+    check( "more amounts than registers", UniStrfmon( de, out, 100, u( "%!.0n %!.0n %!.0n %!.0n %!.0n %!.0n %!.0n %!.0n %!.0n %!.1n" ),
+                  1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.5 ) == 22 && is( out, "1 2 3 4 5 6 7 8 9 10,5" ) );
+    check( "into too little room", UniStrfmon( ja, out, 4, u( "%n" ), 1234.0 ) == -1 && UniStrfmon( ja, out, 7, u( "%n" ), 1234.0 ) == 6 );
+
+    text = u( " -1,25e2 km" );
+    check( "a number with a comma", UniStrtod( de, text, &end, &d ) == ULS_SUCCESS && d == -125.0 && end == text + 8 );
+    check( "with a point", UniStrtod( ja, text, &end, &d ) == ULS_SUCCESS && d == -1.0 && end == text + 3 );
+    check( "one too large", UniStrtod( NULL, u( "1e999" ), NULL, &d ) == ULS_RANGE );
+    text = u( "-0x7Fz" );
+    check( "integers", UniStrtol( NULL, text, &end, 0, &l ) == ULS_SUCCESS && l == -127 && end == text + 5
+        && UniStrtoul( NULL, u( "777" ), NULL, 8, &ul ) == ULS_SUCCESS && ul == 511 && UniStrtol( NULL, u( "1" ), NULL, 1, &l ) == ULS_INVALID );
+    check( "the largest long", UniStrtol( NULL, u( "99999999999999999999" ), NULL, 10, &l ) == ULS_RANGE && l == (long)( ~0UL >> 1 ) );
+    UniFreeLocaleObject( zh );
+    UniFreeLocaleObject( ja );
+    UniFreeLocaleObject( de );
+}
+
 int main( void )
 {
     static UniChar name[] = { 'U', 'T', 'F', '-', '8', 0 };
@@ -253,6 +281,7 @@ int main( void )
     characters();
     strings();
     dates();
+    numbers();
     UniFreeUconvObject( utf8 );
 
     sprintf( line, "uni_test: done %d/%d\r\n", n_passed, n_checks );

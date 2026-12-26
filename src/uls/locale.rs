@@ -176,9 +176,9 @@ pub struct Conventions {
 
 /// `grouping`'s end: no more groups. Also a number UNIV does not have, as
 /// C's `CHAR_MAX`.
-const NONE: i16 = -1;
+pub(super) const NONE: i16 = -1;
 /// `grouping`'s end: the last group again and again.
-const AGAIN: i16 = 0;
+pub(super) const AGAIN: i16 = 0;
 /// `p_sign_posn`, `n_sign_posn`: the sign before the amount and the symbol.
 const SIGN_FIRST: i16 = 1;
 

@@ -908,7 +908,7 @@ fn check_uni_test(exe: &Path, env: &[(&str, &str)]) {
         .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied()).envs(env.iter().copied())
         .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
-    for line in ["中文, 日本: 土曜日, %Y年%m月%d日, ¥", "uni_test: done 49/49"] {
+    for line in ["中文, 日本: 土曜日, %Y年%m月%d日, ¥", "uni_test: done 59/59"] {
         assert!(text.contains(line), "{line}: {text}{}", String::from_utf8_lossy(&out.stderr));
     }
 }

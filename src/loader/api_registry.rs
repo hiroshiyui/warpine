@@ -2915,6 +2915,8 @@ static REGISTRY: &[ApiEntry] = &[
     libuni(34, "UniStrcmpi", 3),
     libuni(36, "UniStrcpy", 2),
     libuni(37, "UniStrcspn", 2),
+    // And as many doubles as its format asks for.
+    libuni(38, "UniStrfmon", 4),
     libuni(39, "UniStrftime", 5),
     libuni(40, "UniStrlen", 1),
     libuni(41, "UniStrncat", 3),
@@ -2926,6 +2928,9 @@ static REGISTRY: &[ApiEntry] = &[
     libuni(47, "UniStrrchr", 2),
     libuni(48, "UniStrspn", 2),
     libuni(49, "UniStrstr", 2),
+    libuni(50, "UniStrtod", 4),
+    libuni(51, "UniStrtol", 5),
+    libuni(52, "UniStrtoul", 5),
     libuni(54, "UniLocaleStrToToken", 3),
     libuni(55, "UniLocaleTokenToStr", 3),
     libuni(56, "UniTransformStr", 5),

@@ -450,7 +450,7 @@
 <text xml:space="preserve" text-anchor="start" x="1093.75" y="-1579.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/uconv.rs, loader/libuni.rs, loader/libuni/formats.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1109.88" y="-1571.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/libuni/locales.rs, uls/mod.rs, uls/chars.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1126.75" y="-1563.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">uls/dates.rs, uls/items.rs, uls/locale.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1143.25" y="-1555.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">uls/texts.rs, uls/transform.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1114.75" y="-1555.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">uls/numbers.rs, uls/texts.rs, uls/transform.rs</text>
 </g>
 <!-- kernel&#45;&gt;nls -->
 <g id="edge17" class="edge">

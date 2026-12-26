@@ -104,9 +104,9 @@ fn compared(a: &[u16], b: &[u16]) -> i32 {
 
 fn to_bytes(units: &[u16]) -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() }
 
-/// The calls not built yet that give a return code: `UniStrtod`,
-/// `UniStrtol`, `UniStrtoul` and the four for a user's own locales.
-const UNBUILT_WITH_A_CODE: [u32; 7] = [50, 51, 52, 152, 153, 154, 155];
+/// The calls not built that give a return code: the four for a user's own
+/// locales (ADR-0235).
+const UNBUILT_WITH_A_CODE: [u32; 4] = [152, 153, 154, 155];
 
 /// What a call at `ordinal` (in the stub area) that nobody built gives: 0,
 /// a failure for one that gives a count or a pointer, but a success for one
@@ -153,15 +153,16 @@ fn find_part(text: &[u16], part: &[u16]) -> Option<usize> {
 
 impl super::Loader {
     /// LIBUNI's call at `ordinal` (in the stub area) with its arguments as
-    /// the program passed them.
-    pub(super) fn libuni(&self, ordinal: u32, args: [u64; ARGS]) -> u64 {
+    /// the program passed them. `double` gives those that follow them, which
+    /// one call takes.
+    pub(super) fn libuni(&self, ordinal: u32, args: [u64; ARGS], double: &dyn Fn(usize) -> Option<f64>) -> u64 {
         let Some(entry) = super::api_registry::find(ordinal) else { return 0 };
         tracing::debug!("LIBUNI.{} {}({:x?})", ordinal - LIBUNI_BASE, entry.name, &args[..usize::from(entry.argc)]);
-        self.uni_call(entry.name, args).unwrap_or(0)
+        self.uni_call(entry.name, args, double).unwrap_or(0)
     }
 
     /// `None` for a name that is no row's.
-    fn uni_call(&self, name: &str, a: [u64; ARGS]) -> Option<u64> {
+    fn uni_call(&self, name: &str, a: [u64; ARGS], double: &dyn Fn(usize) -> Option<f64>) -> Option<u64> {
         let p = |i: usize| self.uni_pointer(a[i]);
         let unit = |i: usize| a[i] as u16;
         let size = |i: usize| if self.is_we() { a[i] } else { a[i] & u64::from(u32::MAX) };
@@ -224,6 +225,10 @@ impl super::Loader {
             "UniQueryCountryName" => code(self.uni_called(p(0), p(1), p(2), country_name)),
 
             "UniStrftime" => self.uni_strftime(a[0], p(1), size(2), p(3), p(4)),
+            "UniStrfmon" => self.uni_strfmon(a[0], p(1), size(2), p(3), double),
+            "UniStrtod" => code(self.uni_strtod(a[0], a[1], p(2), p(3))),
+            "UniStrtol" => code(self.uni_strtol(a[0], a[1], p(2), a[3] as u32, p(4), true)),
+            "UniStrtoul" => code(self.uni_strtol(a[0], a[1], p(2), a[3] as u32, p(4), false)),
             "UniStrptime" => self.uni_strptime(a[0], a[1], p(2), p(3)),
 
             "UniStrlen" => self.uni_text(p(0)).map_or(0, |t| t.len() as u64),
@@ -478,6 +483,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::formats::ULS_RANGE;
     use crate::loader::Loader;
 
     /// A program's memory, a call at a time.
@@ -504,7 +510,7 @@ mod tests {
         fn call(&self, name: &str, args: &[u64]) -> u64 {
             let mut a = [0; ARGS];
             a[..args.len()].copy_from_slice(args);
-            self.l.uni_call(name, a).expect(name)
+            self.l.uni_call(name, a, &|_| None).expect(name)
         }
         fn text(&self, at: u64) -> String { String::from_utf16_lossy(&self.l.uni_text(GuestPtr::narrow(at as u32)).expect("a string")) }
         fn word(&self, at: u64) -> u32 { self.l.guest_read::<u32>(at as u32).expect("a word") }
@@ -516,10 +522,10 @@ mod tests {
         let rows: Vec<_> = (0..1024).filter_map(|n| super::super::api_registry::find(LIBUNI_BASE + n)).collect();
         assert!(rows.len() >= 61, "{}", rows.len());
         for row in rows {
-            assert!(l.uni_call(row.name, [0; ARGS]).is_some(), "{} has no arm", row.name);
+            assert!(l.uni_call(row.name, [0; ARGS], &|_| None).is_some(), "{} has no arm", row.name);
             assert!(usize::from(row.argc) <= ARGS);
         }
-        assert_eq!(l.uni_call("UniMakeKey", [0; ARGS]), None);
+        assert_eq!(l.uni_call("UniMakeKey", [0; ARGS], &|_| None), None);
     }
 
     #[test]
@@ -918,6 +924,44 @@ mod tests {
         for args in [[locale, format, format, tm], [locale, 0, format, tm], [locale, text, 0, tm], [locale, text, format, 0], [9, text, format, tm]] {
             assert_eq!(p.call("UniStrptime", &args), 0, "{args:?}");
         }
+    }
+
+    #[test]
+    fn numbers_are_read_at_the_programs_width() {
+        let mut p = Program::new();
+        let german = p.locale("de_DE");
+        let (text, end, result) = (p.put(" 1.234,5 Euro"), p.put("------"), p.put("------"));
+        assert_eq!(p.call("UniStrtod", &[german, text, end, result]), 0);
+        // No separators of thousands, as in C.
+        assert_eq!((p.l.guest_read::<f64>(result as u32), p.word(end)), (Some(1.0), text as u32 + 4));
+        assert_eq!(p.call("UniStrtod", &[german, text + 6, 0, result]), 0);
+        assert_eq!(p.l.guest_read::<f64>(result as u32), Some(234.5));
+        let huge = p.put("-1e999");
+        assert_eq!((p.call("UniStrtod", &[0, huge, 0, result]), p.l.guest_read::<f64>(result as u32)), (ULS_RANGE.into(), Some(f64::NEG_INFINITY)));
+        let bad = |p: &Program, args: &[u64]| ["UniStrtol", "UniStrtoul"].map(|name| p.call(name, args) as u32);
+        assert_eq!(bad(&p, &[9, text, end, 10, result]), [ULS_BADOBJECT; 2]);
+        for args in [[0, text, end, 10, 0], [0, 0, end, 10, result], [0, text, end, 1, result], [0, text, end, 37, result], [0, text, end, u64::from(u32::MAX), result]] {
+            assert_eq!(bad(&p, &args), [ULS_INVALID; 2], "{args:x?}");
+        }
+
+        let number = p.put("-3000000000");
+        assert_eq!((p.call("UniStrtol", &[0, number, end, 10, result]), p.word(result), p.word(result + 4)), (ULS_RANGE.into(), 0x8000_0000, 0xFFF0_0000), "a long is 4 bytes, the rest the infinity's");
+        assert_eq!((p.call("UniStrtoul", &[0, number, end, 10, result]), p.word(result)), (0, 3_000_000_000u32.wrapping_neg()));
+        p.l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((p.call("UniStrtol", &[0, number, end, 10, result]), p.l.guest_read::<i64>(result as u32)), (0, Some(-3_000_000_000)), "and 8 in WE");
+        assert_eq!(p.l.guest_read::<u64>(end as u32), Some(number + 22));
+    }
+
+    #[test]
+    fn money_takes_as_many_amounts_as_asked() {
+        let mut p = Program::new();
+        let (taiwan, format, out) = (p.locale("zh_TW"), p.put("%n + %n"), p.put(""));
+        let of = |p: &Program, room: u64, amounts: &[f64]| p.l.uni_call("UniStrfmon", [taiwan, out, room, format, 0, 0], &|i| amounts.get(i).copied());
+        let both = [1.0, -2.5];
+        assert_eq!(of(&p, 100, &both), Some(18));
+        assert_eq!(p.text(out), "NT$1.00 + -NT$2.50");
+        let failed = Some(u64::MAX);
+        assert_eq!([of(&p, 100, &both[..1]), of(&p, 0, &both), of(&p, 18, &both), of(&p, 19, &both)], [failed, failed, failed, Some(18)]);
     }
 
     #[test]

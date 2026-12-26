@@ -1318,10 +1318,16 @@ impl super::Loader {
             let rax = self.egl_wide(ordinal, vcpu_id, general, || vcpu.save_fpu_state().ok(), |i| self.we_stack_arg(regs.rsp, i));
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
-        // LIBUNI (ADR-0234): no call has more arguments than registers.
+        // LIBUNI (ADR-0234): no call has more arguments than registers, but
+        // for the doubles of UniStrfmon, the first eight in theirs.
         if route == Route::LibUni {
             const _: () = assert!(super::libuni::ARGS == 6);
-            let rax = self.libuni(ordinal, [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]]);
+            let xsave = std::cell::OnceCell::new();
+            let amount = |i: usize| match i.checked_sub(super::opengl::XMMS) {
+                Some(on_stack) => self.we_stack_arg(regs.rsp, on_stack).map(f64::from_bits),
+                None => super::opengl::register_double(xsave.get_or_init(|| vcpu.save_fpu_state().unwrap_or_default()), i),
+            };
+            let rax = self.libuni(ordinal, [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]], &amount);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
