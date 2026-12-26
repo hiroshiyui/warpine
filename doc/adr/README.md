@@ -241,3 +241,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0233](0233-language-and-region-apart.md) | Language and region are separate settings | Accepted | 2026-12-26 |
 | [0234](0234-libuni-on-icu4x-and-cldr.md) | LIBUNI on ICU4X, with CLDR's texts | Accepted; decision 7 changed by 0235 | 2026-12-26 |
 | [0235](0235-dates-money-sorting-and-locale-h.md) | Dates, money and sorting in LIBUNI, and `<locale.h>` | Accepted | 2026-12-26 |
+| [0236](0236-programs-in-the-users-languages.md) | Programs in the user's languages | Accepted | 2026-12-26 |
