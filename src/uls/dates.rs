@@ -206,7 +206,7 @@ pub fn strptime(locale: &Locale, text: &[u16], format: &[u16], tm: &mut Tm) -> O
     let mut reader = Reader { locale, texts: texts(locale.of(Aspect::Time)), text, at: 0, tm: *tm, seen: Seen::default() };
     reader.read(format)?;
     let taken = reader.at;
-    *tm = reader.finished();
+    *tm = reader.finished()?;
     Some(taken)
 }
 
@@ -250,8 +250,9 @@ impl Reader<'_> {
     }
 
     /// The place, in its list, of the longest name the text goes on with,
-    /// in any case.
+    /// in any case, spaces before it.
     fn name(&mut self, lists: &[&[&str]]) -> Option<usize> {
+        self.skip_spaces();
         let same = |name: &str| {
             let mut rest = char::decode_utf16(self.text[self.at..].iter().copied());
             let lower = |c: char| Casing::Unicode.lower(c);
@@ -294,7 +295,8 @@ impl Reader<'_> {
         Some(())
     }
 
-    fn finished(self) -> Tm {
+    /// The time, or `None` for a day its year does not have.
+    fn finished(self) -> Option<Tm> {
         let (mut tm, seen) = (self.tm, self.seen);
         if seen.has_12_hours && seen.is_pm == Some(true) { tm.hour += 12; }
         let year = match (seen.century, seen.short_year) {
@@ -303,20 +305,22 @@ impl Reader<'_> {
             (None, None) => None,
         };
         if let Some(year) = year { tm.year = (year - YEAR_0) as i32; }
-        if !seen.has_year && year.is_none() { return tm; }
+        if !seen.has_year && year.is_none() { return Some(tm); }
         let year = tm.full_year();
         if seen.month && seen.day {
+            if i64::from(tm.mday) > days_of(year, tm.mon as usize) { return None; }
             tm.yday = ((0..tm.mon as usize).map(|m| days_of(year, m)).sum::<i64>() + i64::from(tm.mday) - 1) as i32;
         } else if seen.day_of_year {
             let (mut month, mut day) = (0, i64::from(tm.yday));
             while month < 11 && day >= days_of(year, month) { day -= days_of(year, month); month += 1; }
+            if day >= days_of(year, month) { return None; }
             (tm.mon, tm.mday) = (month as i32, day as i32 + 1);
-        } else { return tm; }
+        } else { return Some(tm); }
         // January 1 of year 1 was a Monday.
         let before = year - 1;
         let days = before * 365 + before.div_euclid(4) - before.div_euclid(100) + before.div_euclid(400) + i64::from(tm.yday);
         tm.wday = (days + 1).rem_euclid(7) as i32;
-        tm
+        Some(tm)
     }
 }
 
@@ -403,6 +407,23 @@ mod tests {
         let mut tm = MONDAY;
         assert_eq!(strptime(&Locale::default(), &units("12:x"), &units("%H:%M"), &mut tm), None);
         assert_eq!(tm, MONDAY, "a failure changes nothing");
+    }
+
+    /// IBM's example of the call (its day of the week is not October 23's),
+    /// and the C library's `%r`, which has a space.
+    #[test]
+    fn names_may_have_spaces_before_them() {
+        let (tm, taken) = read("en_US", "Wednesday Oct 23 03:07:00 PM 1995", "%A %b %d %r %Y").expect("IBM's example");
+        assert_eq!((tm, taken), (Tm { sec: 0, min: 7, hour: 15, mday: 23, mon: 9, year: 95, wday: 1, yday: 295, isdst: 0 }, 33));
+        assert_eq!(read("UNIV", "09:07:03 AM", "%r").map(|(tm, n)| (tm.hour, n)), Some((9, 11)));
+    }
+
+    #[test]
+    fn a_day_that_is_not_there_is_no_date() {
+        let day = |text, format| read("UNIV", text, format).map(|(tm, _)| (tm.mon, tm.mday));
+        assert_eq!([day("2023 366", "%Y %j"), day("2024 366", "%Y %j"), day("2026-02-29", "%F"), day("2024-02-29", "%F"), day("2026-04-31", "%F")], [None, Some((11, 31)), None, Some((1, 29)), None]);
+        // Without a year nobody can tell.
+        assert_eq!(day("02/29", "%m/%d"), Some((1, 29)));
     }
 
     /// Every locale reads the date and time it writes.

@@ -2515,11 +2515,13 @@ fn test_c_locale(compiler: &str) {
     assert!(out.status.success(), "make -C samples/c_locale_test ({compiler}):\n{}{}",
             String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     for (name, area) in [("c_locale_test.exe", None), ("c_locale_test_we.exe", None), ("c_locale_test_we.exe", Some(("WARPINE_HIGH_MEMORY", "area")))] {
-        let out = Command::new("timeout").arg("60").arg(warpine()).args(["--language=zh_TW", "--country=JP", "--codepage=1208"]).arg(dir.path().join(name))
-            .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied()).envs(area)
-            .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("c_locale_test: done 25/25"), "{compiler} {name}: {text}{}", String::from_utf8_lossy(&out.stderr));
+        for (codepage, mode, done) in [("--codepage=1208", None, "done 27/27"), ("--codepage=932", Some("932"), "done 4/4")] {
+            let out = Command::new("timeout").arg("60").arg(warpine()).args(["--language=zh_TW", "--country=JP", codepage]).arg(dir.path().join(name)).args(mode)
+                .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied()).envs(area)
+                .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains(done), "{compiler} {name} {codepage}: {text}{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }
 

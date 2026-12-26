@@ -4,6 +4,7 @@
  * Chinese, Japanese and German by their names. Run it with a UTF-8 code
  * page, in the locales of a reader of Chinese who lives in Japan:
  *   warpine --language=zh_TW --country=JP --codepage=1208 c_locale_test.exe
+ * or, in Japan's code page, --codepage=932 c_locale_test.exe 932.
  * Every check prints ok or FAIL. */
 #include <locale.h>
 #include <limits.h>
@@ -99,11 +100,45 @@ static void german(void)
     check(setlocale(LC_ALL, "POSIX") && !strcmp(setlocale(LC_ALL, NULL), "C") && written("%A", &monday, "Monday") && strcoll("Ä", "B") > 0, "and all of it");
 }
 
-int main(void)
+/* Texts the code page has no character for (a byte that begins none): they
+ * have a place in one order with the others. */
+static void broken(void)
 {
+    static const char *const texts[] = { "a\xFF", "b", "B", "a", "\xC3" };
+    char keys[5][64], out[16];
+    int ok = setlocale(LC_ALL, "de_DE") != NULL, i, j, k;
+
+    for (i = 0; i < 5; i++) ok = ok && strxfrm(keys[i], texts[i], sizeof keys[i]) < sizeof keys[i];
+    for (i = 0; i < 5; i++) for (j = 0; j < 5; j++) {
+        int by_text = strcoll(texts[i], texts[j]), by_key = strcmp(keys[i], keys[j]);
+        ok = ok && (by_text < 0) == (by_key < 0) && (by_text > 0) == (by_key > 0);
+        for (k = 0; k < 5; k++) if (by_text < 0 && strcoll(texts[j], texts[k]) < 0) ok = ok && strcoll(texts[i], texts[k]) < 0;
+    }
+    check(ok, "texts with a broken character are sorted too");
+    check(strftime(out, sizeof out, "%H\xFF%M", &monday) == 7 && !strncmp(out, "09", 2) && !strcmp(out + 5, "07"), "and written");
+    setlocale(LC_ALL, "C");
+}
+
+/* With --codepage=932: the currencies as Japan's code page can write them. */
+static void japans_codepage(void)
+{
+    check(setlocale(LC_ALL, "ja_JP") && !strcmp(localeconv()->currency_symbol, "\x81\x8F"), "a wide yen sign in code page 932");
+    check(setlocale(LC_ALL, "ko_KR") && !strcmp(localeconv()->currency_symbol, "KRW"), "no won sign");
+    check(setlocale(LC_ALL, "de_DE") && !strcmp(localeconv()->currency_symbol, "EUR"), "no euro sign");
+    check(written("%B", &monday, "Januar"), "a month");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "932")) {
+        japans_codepage();
+        printf("c_locale_test: done %d/%d\n", passed, checks);
+        return passed == checks ? 0 : 1;
+    }
     c_locale();
     the_users();
     german();
+    broken();
     printf("c_locale_test: done %d/%d\n", passed, checks);
     return passed == checks ? 0 : 1;
 }

@@ -780,7 +780,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **LIBUNI** (ADR-0234, 0235, `uls/`, `loader/libuni.rs`):
   - locales: the form of a token and of the name of all categories; the category each item follows; `UNIV`'s values; the items that are empty or 0; numbers read as Windows has them (paper, first week, negative amounts); the texts of the Unicode CLDR 49.1, where Warp's locale files had their own; days and months named as they stand alone, not as inside a date; the form of `UniQueryLocaleList`'s list;
   - characters: which have an attribute IBM only names, and the numbers `UniQueryAttr` gives; the value of characters that are no digits (`UniQueryNumericValue`); the three Japanese transforms;
-  - dates: POSIX's conversions beside IBM's; `?` for a name out of range; `%Z` from `TZ`; `UniStrptime`'s two-digit years (1969 to 2068), and the days of the week and of the year it works out;
+  - dates: POSIX's conversions beside IBM's; `?` for a name out of range; `%Z` from `TZ`; `UniStrptime`'s two-digit years (1969 to 2068), the days of the week and of the year it works out, and its refusal of a day the year does not have;
   - numbers and money: success and 0 where there is no number; `ULS_RANGE` for one that becomes 0; -1 for an amount that does not fit; `UniStrfmon`'s details as in POSIX's `strfmon`;
   - sorting: CLDR's order, not Warp's tables; two bytes of ICU's sort key to a character of `UniStrxfrm`'s; 0 for texts that cannot be read;
   - calls: `UniTransformStr`'s sizes for a string to its NUL and at a full buffer; a failure's value where OS/2 would end the program; names of languages and countries in the reader's own Chinese characters.

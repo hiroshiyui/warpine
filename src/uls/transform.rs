@@ -225,6 +225,17 @@ impl FromIterator<Half> for String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn many_marks_on_a_letter_end_soon() {
+        for name in ["compose", "decompose"] {
+            let text: Vec<u16> = format!("a{}", "\u{301}\u{316}".repeat(100_000)).encode_utf16().collect();
+            let start = std::time::Instant::now();
+            let transform = Transform::named(name, Casing::Unicode).expect(name);
+            assert_eq!(transform.apply(&text, usize::MAX).taken, text.len());
+            assert!(start.elapsed().as_secs() < 5, "{name}: {:?}", start.elapsed());
+        }
+    }
+
     fn units(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
     fn run(name: &str, text: &str) -> String {
         let text = units(text);

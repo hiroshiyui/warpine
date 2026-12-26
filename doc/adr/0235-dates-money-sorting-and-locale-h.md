@@ -76,13 +76,17 @@ LIBUNI tells a program what a locale is like, but does not yet write a date or s
 
 ## Addendum 2026-12-26: as built in round seventy-three
 
-Eight calls more, 69 in all, at both widths, and `<locale.h>` with `<clocale>`. `samples/uni_test` has 64 checks now, in Chinese, Japanese and German; `samples/c_locale_test` 25, built by GCC and clang for both widths. The fuzz target `uls_text` takes its text as a format of dates, of money, as a number, and as two texts to sort, whose keys must have the order the texts have.
+Eight calls more, 69 in all, at both widths, and `<locale.h>` with `<clocale>`. `samples/uni_test` has 64 checks now, in Chinese, Japanese and German; `samples/c_locale_test` 27, and 4 in code page 932, built by GCC and clang for both widths. The fuzz target `uls_text` takes its text as a format of dates, of money, as a number, and as two texts to sort, whose keys must have the order the texts have.
 
 **What the building decided** (Warpine's own, unverified, where the sources are silent):
 
 - **`UniStrfmon`'s `+`** fails for a locale without signs (`UNIV`), as POSIX has it; without the flag a negative amount gets a `-` there.
 - **A sort key's last byte,** when it has no partner, stands before a 0. The C library's `strxfrm` takes the bytes apart again, so its keys are ICU's own.
 - **In Japanese** hiragana and katakana of one sound are equal to `UniStrcoll`: CLDR tells them apart at the fourth level only.
+- **A run of more than 30 marks** on one letter is cut for sorting, as Unicode's [Stream-Safe Text Format](https://www.unicode.org/reports/tr15/#Stream_Safe_Text_Format) has it: the collator's time grows with the square of the run, and a program chooses its length.
+- **A day its year does not have** (February 30, day 366 of 2023) is no date to `UniStrptime`. Spaces before a name are skipped, as before a number: IBM's own example needs it.
+- **`localeconv`'s currency** where the code page lacks the sign: the wide yen or won sign, else the three letters, as `COUNTRYINFO` has it.
+- **A byte that is no character** in the code page is sorted and written by the C library as Unicode's replacement character, so that every text has its place in one order.
 - **`%z`** is not in IBM's list. The C library puts in its own before LIBUNI sees the format.
 - **The C library's `strftime` in the C locale** lacked eighteen of C99's conversions. They are there now, as a program would otherwise get them only after `setlocale`.
 - **A program and each DLL** with the C library in it have a locale each, because each has a copy of the library.

@@ -49,7 +49,7 @@ pub fn is_out_of_range(value: f64, text: &[u16]) -> bool {
     value.is_infinite() || value == 0.0 && mantissa().any(|c| ('1'..='9').contains(&c))
 }
 
-/// An integer without its sign, at most `u64::MAX`.
+/// An integer without its sign, `u64::MAX` where it does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Integer { pub is_negative: bool, pub amount: u64, pub fits: bool }
 
@@ -90,7 +90,7 @@ pub fn strtol(text: &[u16], base: u32) -> (Integer, usize) {
     let digits = ascii(text, at).map_while(|c| char::from(c).to_digit(base)).inspect(|d| {
         match all.amount.checked_mul(base.into()).and_then(|v| v.checked_add(u64::from(*d))) {
             Some(v) => all.amount = v,
-            None => all.fits = false,
+            None => (all.amount, all.fits) = (u64::MAX, false),
         }
     }).count();
     if digits == 0 { (Integer { is_negative: false, amount: 0, fits: true }, 0) } else { (all, at + digits) }
@@ -320,5 +320,8 @@ mod tests {
                    [(0xFFFF_FFFF, true), (0xFFFF_FFFF, false), (0xFFFF_FFFF, true), (u64::MAX, false), (u64::MAX, true)]);
         assert_eq!([number("-9223372036854775808").signed(64), number("99999999999999999999").signed(64), number("-99999999999999999999").signed(64)],
                    [(i64::MIN, true), (i64::MAX, false), (i64::MIN, false)]);
+        // What has been read before the digit too many is far below the most.
+        assert_eq!([number("20000000000000000000").signed(64), number("-20000000000000000000").signed(64), strtol(&units("0x10000000000000000"), 0).0.signed(64)],
+                   [(i64::MAX, false), (i64::MIN, false), (i64::MAX, false)]);
     }
 }

@@ -22,29 +22,38 @@ static LocaleObject  object;      /* the six; NULL when all are "C" */
 static UconvObject   codepage;    /* the process's, once there is an object */
 static struct libc_locale functions;
 
-/* The text in Unicode, for free(); NULL without memory, or when it is none
- * in the code page. No code page needs more units than bytes. */
+#define REPLACEMENT_CHARACTER 0xFFFD
+
+/* The text in Unicode, for free(); NULL without memory. A byte that is no
+ * character in the code page becomes the replacement character, so that
+ * every text has its place in one order. No code page needs more units
+ * than bytes. */
 static UniChar *to_unicode(const char *s)
 {
     size_t left = strlen(s), room = left, lost = 0;
     UniChar *text = malloc((left + 1) * sizeof *text), *to = text;
     void *from = (void *)s;
     if (!text) return NULL;
-    if (left && (UniUconvToUcs(codepage, &from, &left, &to, &room, &lost) != ULS_SUCCESS || left)) {
-        free(text);
-        return NULL;
+    while (left && (UniUconvToUcs(codepage, &from, &left, &to, &room, &lost) != ULS_SUCCESS || left)) {
+        if (!left || !room) break;
+        *to++ = REPLACEMENT_CHARACTER;
+        room--;
+        from = (char *)from + 1;
+        left--;
     }
     *to = 0;
     return text;
 }
 
-/* The text in the code page with its NUL, if `size` bytes hold it. */
-static int from_unicode(const UniChar *s, char *out, size_t size)
+/* The text in the code page with its NUL, if `size` bytes hold it; *lost is
+ * how many characters it has not. */
+static int from_unicode(const UniChar *s, char *out, size_t size, size_t *lost)
 {
-    size_t left = UniStrlen(s), room = size, lost = 0;
+    size_t left = UniStrlen(s), room = size;
+    *lost = 0;
     UniChar *from = (UniChar *)s;
     void *to = out;
-    if (left && (UniUconvFromUcs(codepage, &from, &left, &to, &room, &lost) != ULS_SUCCESS || left)) return 0;
+    if (left && (UniUconvFromUcs(codepage, &from, &left, &to, &room, lost) != ULS_SUCCESS || left)) return 0;
     if (!room) return 0;
     *(char *)to = '\0';
     return 1;
@@ -73,9 +82,9 @@ static size_t locale_strftime(char *buf, size_t size, const char *fmt, const str
     format[n] = '\0';
 
     /* A text has no more characters than bytes. */
-    size_t room = n < size / LONGEST_CONVERSION ? n * LONGEST_CONVERSION + 1 : size, written = 0;
+    size_t room = n < size / LONGEST_CONVERSION ? n * LONGEST_CONVERSION + 1 : size, written = 0, lost;
     UniChar *pattern = to_unicode(format), *text = malloc((room + 1) * sizeof *text);
-    if (pattern && text && UniStrftime(object, text, room, pattern, tm) && from_unicode(text, buf, size)) written = strlen(buf);
+    if (pattern && text && UniStrftime(object, text, room, pattern, tm) && from_unicode(text, buf, size, &lost)) written = strlen(buf);
     else buf[0] = '\0';
     free(text);
     free(pattern);
@@ -147,8 +156,9 @@ static char point_of(LocaleObject from)
 {
     UniChar *text;
     char point[2] = ".";
+    size_t lost;
     if (UniQueryLocaleItem(from, LOCI_sDecimal, &text) == ULS_SUCCESS) {
-        if (!from_unicode(text, point, sizeof point) || !point[0]) point[0] = '.';
+        if (!from_unicode(text, point, sizeof point, &lost) || lost || !point[0]) point[0] = '.';
         UniFreeMem(text);
     }
     return point[0];
@@ -222,6 +232,23 @@ static char *groups_of(const short *from, char *to)
     return to;
 }
 
+/* The currency's sign as the code page has it: a wide yen or won sign where
+ * the usual one is missing, or the currency's three letters. */
+static int currency_of(const UniChar *sign, const UniChar *letters, char *out)
+{
+    static const UniChar wide[][2] = { { 0xA5, 0xFFE5 }, { 0x20A9, 0xFFE6 } };
+    size_t lost;
+    if (from_unicode(sign, out, CONV_BYTES, &lost) && !lost) return 1;
+    for (size_t i = 0; i < sizeof wide / sizeof wide[0]; i++) {
+        const UniChar other[] = { wide[i][1], 0 };
+        if (sign[0] == wide[i][0] && !sign[1] && from_unicode(other, out, CONV_BYTES, &lost) && !lost) return 1;
+    }
+    if (!from_unicode(letters, out, CONV_BYTES, &lost)) return 0;
+    size_t len = strlen(out);
+    if (len && out[len - 1] == ' ') out[len - 1] = '\0';
+    return 1;
+}
+
 static char number_of(short n) { return n < 0 ? CHAR_MAX : (char)n; }
 
 struct lconv *localeconv(void)
@@ -240,7 +267,11 @@ struct lconv *localeconv(void)
                                        from->mon_decimal_point, from->mon_thousands_sep, from->positive_sign, from->negative_sign };
     char **places[CONV_TEXTS] = { &conv.decimal_point, &conv.thousands_sep, &conv.int_curr_symbol, &conv.currency_symbol,
                                   &conv.mon_decimal_point, &conv.mon_thousands_sep, &conv.positive_sign, &conv.negative_sign };
-    for (int i = 0; i < CONV_TEXTS; i++) if (from_unicode(all[i], texts[i], CONV_BYTES)) *places[i] = texts[i];
+    for (int i = 0; i < CONV_TEXTS; i++) {
+        size_t lost;
+        int fits = places[i] == &conv.currency_symbol ? currency_of(all[i], from->int_curr_symbol, texts[i]) : from_unicode(all[i], texts[i], CONV_BYTES, &lost);
+        if (fits) *places[i] = texts[i];
+    }
     conv.grouping = groups_of(from->grouping, groups[0]);
     conv.mon_grouping = groups_of(from->mon_grouping, groups[1]);
     conv.int_frac_digits = number_of(from->int_frac_digits);

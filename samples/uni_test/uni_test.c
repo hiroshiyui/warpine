@@ -264,7 +264,7 @@ static void numbers( void )
     text = u( "-0x7Fz" );
     check( "integers", UniStrtol( NULL, text, &end, 0, &l ) == ULS_SUCCESS && l == -127 && end == text + 5
         && UniStrtoul( NULL, u( "777" ), NULL, 8, &ul ) == ULS_SUCCESS && ul == 511 && UniStrtol( NULL, u( "1" ), NULL, 1, &l ) == ULS_INVALID );
-    check( "the largest long", UniStrtol( NULL, u( "99999999999999999999" ), NULL, 10, &l ) == ULS_RANGE && l == (long)( ~0UL >> 1 ) );
+    check( "the largest long", UniStrtol( NULL, u( "20000000000000000000" ), NULL, 10, &l ) == ULS_RANGE && l == (long)( ~0UL >> 1 ) );
     UniFreeLocaleObject( zh );
     UniFreeLocaleObject( ja );
     UniFreeLocaleObject( de );
