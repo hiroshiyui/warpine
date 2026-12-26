@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4529 unit tests (4289 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl) + 571 integration tests
+cargo test                                 # 4529 unit tests (4289 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl) + 615 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -28,7 +28,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 
 - **Helper scripts** (developer guide): `samples/build_we.sh` (every WE sample and app), `tools/quiet.sh CMD` (errors and warnings only), `tools/run_sample.sh PROGRAM` (summary, processes left), `tools/layout.sh TYPE` (offsets at both widths), `ci/gen.sh [check|write]`, `tools/test_counts.sh --check|--write`, `tools/patch.py SPEC.py` (replacements, all or none).
 - **Prerequisites:** Linux with `/dev/kvm` on x86_64; Rust 1.100.1 (`rust-toolchain.toml`); `libsdl3-dev`.
-- **Integration tests** skip when KVM or a sample is missing: guard with `can_run(sample)`; name samples via `sample_path` / `sample_exists`. GUI tests run on SDL's `dummy` driver under scripts (`WARPINE_GUI_SCRIPT`, `src/gui/gui_script.rs`) and compare dumps with `tests/golden/*.sig`. A test that builds its program itself (make, GCC, clang, Rust) goes into `tests/integration/own_builds.rs`.
+- **Integration tests** skip when KVM or a sample is missing: guard with `can_run(sample)`; name samples via `sample_path` / `sample_exists`. GUI tests run on SDL's `dummy` driver under scripts (`WARPINE_GUI_SCRIPT`, `src/gui/gui_script.rs`) and compare dumps with `tests/golden/*.sig`. A test that builds its program itself (make, GCC, clang, Rust) goes into `tests/integration/own_builds.rs`, with the SDK of `shared_sdk.rs`.
 - **Samples:** Open Watcom: `./vendor/setup_watcom.sh` once, then `make -C samples/<name>`. GCC / clang (ADR-0101): `samples/build_sdk.sh gcc|clang [sample...]`, tested by `WARPINE_SAMPLES=gcc cargo test --test integration`.
 - **Rust guests:** `crates/` and `samples/rust_*`, outside the workspace, on `nightly-2026-11-15`; edition 2024 everywhere. Build command and linker: developer guide.
 - **The C SDK** (ADR-0096–0101): `make -C sdk`; a Makefile includes `sdk/os2.mk`. Every declared call is in `targets/os2api.def`; every integer `#define` equals Warpine's constant of that name; structure layouts match Open Watcom's (`tests/sdk_layout`: a new shared structure goes into `fields.inc`). Tools: `lx-link`, `os2rc`, `somidl`, `os2msg`, `wap`; the Workplace Shell classes are `sdk/wps/`.

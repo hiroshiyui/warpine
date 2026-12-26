@@ -8,11 +8,15 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The tests that build the programs they run.
 #[path = "integration/own_builds.rs"]
 mod own_builds;
+/// The C SDK those tests share.
+#[path = "integration/shared_sdk.rs"]
+mod shared_sdk;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -6987,6 +6991,19 @@ fn assert_same_effect(textures: &[u8], cpu: &[u8], what: &str) {
     assert!(apart(1) * 200 < cpu.len(), "{what}: {} of {} values more than one level apart", apart(1), cpu.len());
 }
 
+/// `session`'s pictures by the software compositor in-process, taken once
+/// for all the paths compared with them (which come one after another).
+fn software_shots(session: EffectSession, scale: &'static str) -> Arc<Vec<Vec<u8>>> {
+    type Shots = Vec<((&'static str, &'static str), Arc<Vec<Vec<u8>>>)>;
+    static TAKEN: std::sync::Mutex<Shots> = std::sync::Mutex::new(Vec::new());
+    let taken = || TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let of = (session.0, scale);
+    if let Some((_, shots)) = taken().iter().find(|(s, _)| *s == of) { return shots.clone(); }
+    let shots = Arc::new(effect_shots(session, EFFECTS_ON, scale, "on"));
+    taken().push((of, shots.clone()));
+    shots
+}
+
 /// The compositor `env` names draws the effects as the software compositor
 /// in-process does, by `same`, and what is at rest as without them.
 fn check_effects_against_software(env: &[(&str, &str)], same: fn(&[u8], &[u8], &str)) {
@@ -7006,8 +7023,8 @@ fn check_effect_session(session: EffectSession, env: &[(&str, &str)], same: fn(&
     let (sample, _, count, scales) = session;
     let rest = count - 1;
     for &scale in scales {
-        let (cpu, on, off) = (effect_shots(session, EFFECTS_ON, scale, "on"), effect_shots(session, env, scale, "on"),
-                              effect_shots(session, env, scale, "off"));
+        let cpu = software_shots(session, scale);
+        let (on, off) = (effect_shots(session, env, scale, "on"), effect_shots(session, env, scale, "off"));
         for i in 0..rest {
             let what = format!("{sample}: picture {i} at scale {scale}");
             assert!(on[i] != off[i], "{what}: in no effect");
@@ -8924,7 +8941,7 @@ fn gui_pm_xdrag_test_drags_between_widths() {
     if !kvm_available() || !has_make || !sample_exists(SAMPLE) { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let build = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", build.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/pm_xdrag_test", "we"]).args(&vars).output().expect("run make");

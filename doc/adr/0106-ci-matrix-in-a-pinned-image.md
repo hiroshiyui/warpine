@@ -115,3 +115,17 @@ A run took as long as its slowest entry, `watcom`, about 30 minutes; `gcc` and `
 - `push`, the pre-push hook's entry, runs every test, as before.
 
 **Consequences.** Every test still runs on each push to GitHub, those 83 once instead of three times. Seven of them also start a prebuilt sample beside their own program (`pm_font_test`, `hello`, `pm_background_test`): on CI that is Open Watcom's build only now. The first run took 20 minutes in place of 27 (50945589775): `own-builds` 20, the fuzz entries 16, `watcom` 10, `gcc` and `clang` under 8. `own-builds` decides how long a run takes now, and can be split as the fuzz entries are.
+
+## Addendum (2026-12-26): one SDK for all the tests, and a test for each compiler
+
+**Context.** The integration tests took 13 minutes of a push's 15 (12 threads, each test's time taken with `--report-time`). 131 tests that build their own programs had 74 % of it, and most of those built the C SDK for themselves first: 11 s, for a program that then took one. 36 went through GCC and clang one after the other in one test, so that the longest, of 5 minutes, ran alone at the end.
+
+**Decision.**
+- `tests/integration/shared_sdk.rs` builds the SDK once for each compiler, all targets in parallel (6 s), in `target/tmp`. Its folder is named after a hash of the SDK's sources, the tools and the compiler's version, so it is used again only while all of these are the same.
+- Nobody writes in it: `OS2_SDK_READY=1` takes the rules that build the SDK out of `sdk/os2.mk`. Those rules have a test of their own, `os2_mk_builds_each_part_of_the_sdk`.
+- Each such loop is a test for each compiler, and System Setup's for each width too. The checked Workplace Shell classes are a test apart from the others.
+- The window effects' three tests take the software compositor's pictures, which all compare with, once.
+
+**Warpine's choices (unverified):** a hash of the contents and not make's timestamps, which a fresh checkout or a switched branch gets wrong.
+
+**Consequences.** All integration tests take 6 and a half minutes on the same machine (383 s in place of 771 to 851). Nothing is tested less, but one thing is tested once and not many times: that a makefile gets the SDK built when it is missing. What is left is mostly waiting, for scripted sessions that run by the clock.

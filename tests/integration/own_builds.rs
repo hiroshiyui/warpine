@@ -14,6 +14,12 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// Tests of their own for what differs in the compiler or the program's
+/// width alone: run side by side, and named when one fails.
+macro_rules! tests {
+    ($($(#[$doc:meta])* $name:ident: $check:expr;)*) => { $($(#[$doc])* #[test] fn $name() { $check })* };
+}
+
 /// rust_hello: Rust guest binary built with the warpine-os2 crate family,
 /// linked by this build's `lx-link` (with `--gc-sections`, as rustc asks).
 ///
@@ -237,29 +243,31 @@ fn compile_c_hello(compiler: &str, flags: &[&str], dir: &Path) -> Vec<std::path:
 /// objects and linked by this build's lx-link, with and without
 /// --gc-sections: string sections, data tables, .bss, a common symbol, a
 /// constructor and a destructor, two objects with same-named sections.
-#[test]
-fn test_c_hello_from_gcc_and_clang() {
+fn test_c_hello(compiler: &str) {
     if !kvm_available() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_hello with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let objects = compile_c_hello(compiler, &c_hello_flags(compiler), dir.path());
-        for gc in [true, false] {
-            let exe = dir.path().join(format!("c_hello_{gc}.exe"));
-            let mut link = Command::new(env!("CARGO_BIN_EXE_lx_link"));
-            if gc { link.arg("--gc-sections"); }
-            let out = link.args(&objects).arg("-o").arg(&exe).output().expect("run lx-link");
-            assert!(out.status.success(), "lx-link ({compiler}, gc {gc}):\n{}", String::from_utf8_lossy(&out.stderr));
-            let (out, code) = run_sample(exe.to_str().unwrap(), 15);
-            assert!(!out.contains("FAIL"), "{compiler}, gc {gc}:\n{out}");
-            assert!(out.contains("Hello from C on Warpine!") && out.contains("c_hello: done 7/7"), "{compiler}, gc {gc}:\n{out}");
-            assert!(out.contains("c_hello: the destructor ran"), "{compiler}, gc {gc}:\n{out}");
-            assert_eq!(code, 0, "{compiler}, gc {gc}:\n{out}");
-        }
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_hello with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let objects = compile_c_hello(compiler, &c_hello_flags(compiler), dir.path());
+    for gc in [true, false] {
+        let exe = dir.path().join(format!("c_hello_{gc}.exe"));
+        let mut link = Command::new(env!("CARGO_BIN_EXE_lx_link"));
+        if gc { link.arg("--gc-sections"); }
+        let out = link.args(&objects).arg("-o").arg(&exe).output().expect("run lx-link");
+        assert!(out.status.success(), "lx-link ({compiler}, gc {gc}):\n{}", String::from_utf8_lossy(&out.stderr));
+        let (out, code) = run_sample(exe.to_str().unwrap(), 15);
+        assert!(!out.contains("FAIL"), "{compiler}, gc {gc}:\n{out}");
+        assert!(out.contains("Hello from C on Warpine!") && out.contains("c_hello: done 7/7"), "{compiler}, gc {gc}:\n{out}");
+        assert!(out.contains("c_hello: the destructor ran"), "{compiler}, gc {gc}:\n{out}");
+        assert_eq!(code, 0, "{compiler}, gc {gc}:\n{out}");
+    }
+}
+
+tests! {
+    test_c_hello_from_gcc: test_c_hello("gcc");
+    test_c_hello_from_clang: test_c_hello("clang");
 }
 
 /// WE (ADR-0179 / ADR-0180): samples/we_hello built by GCC and by clang
@@ -269,135 +277,137 @@ fn test_c_hello_from_gcc_and_clang() {
 /// printf's output flushed at exit, its exit code 7. Then LX and WE side
 /// by side: we_exec_lx.exe (32-bit) sees WRP_FAPPTYP_WE, starts we_hello,
 /// which starts it back.
-#[test]
-fn test_we_hello_from_gcc_and_clang() {
+fn test_we_hello(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping we_hello with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_hello"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make -C samples/we_hello ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_hello.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
-        assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 27, "{compiler}:\n{out}");
-        assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
-                && out.contains("we_hello: done"), "{compiler}:\n{out}");
-        // Its exit routine ran at the end, with TC_EXIT (0), after main.
-        let done = out.find("we_hello: done").unwrap_or(usize::MAX);
-        assert!(out.find("we_hello: exit routine, termination code 0").is_some_and(|i| i > done), "{compiler}:\n{out}");
-        assert_eq!(code, 7, "{compiler}:\n{out}");
-        // Linked with --stack 1M --stack-commit 64K (ADR-0180 addendum
-        // part 14): the stack's size, its committed top, deep recursion.
-        let deep = dir.path().join("we_deep.exe");
-        let (out, _) = run_sample_args(deep.to_str().unwrap(), &["deep"], 15, &[]);
-        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
-        // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
-        // passed to calls, a guard page there; 2.25 GB of it reserved, past
-        // the 2 GB pool ADR-0187 gave; OBJ_ANY with the pool full in the area;
-        // 1 GB more past 4 GB of guest memory, asked for with WRP_OBJ_AREA
-        // (ADR-0213 addendum), used, queried, changed, written to a file and read back
-        // from it, and freed (ADR-0203
-        // addenda); 32 GB reserved in the reservation area, a page of each
-        // block touched, a commit past the frames refused; a name and a
-        // buffer past 4 GB copied below it for DosOpen, DosQueryPathInfo
-        // and DosDelete by the generated marks, and a DATETIME, DosOpen's
-        // handle and action and DosQueryCurrentDisk's values written there
-        // by the sizes their types give (ADR-0210); DOSCALLS' arrays there,
-        // copied by their lengths, and DosExecPgm's lists of strings
-        // (ADR-0210 addendum 2026-12-19); native calls with their memory
-        // there: counts, find buffers, names, a pipe's transaction
-        // (ADR-0213 stages 1 and 2); a pool there with its blocks, a
-        // queue's element, DosMapCase's string and DosLoadModule's name
-        // (stage 3b, round twenty).
-        // A host that refuses the memory gives skip lines (ADR-0203
-        // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
-        // they fail the test, so a green run shows the checks ran.
-        let required = std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_some();
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL"), "{compiler} high:\n{out}");
-        assert_eq!(code, 0, "{compiler} high:\n{out}");
-        if out.contains("skip ") {
-            assert!(!required, "no high memory here, and it is required:\n{out}");
-            eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
-        } else {
-            assert_eq!(out.matches("ok   ").count(), 69, "{compiler} high:\n{out}");
-        }
-        // The pool alone and no high memory, as such a host gives them
-        // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
-                                          &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
-        assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
-        assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 20
-                || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
-                                          &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
-        assert!(!out.contains("FAIL") && code == 0 && out.contains("skip high memory") && !out.contains("ok   "),
-                "{compiler} no high memory:\n{out}");
-        // The reservation area's size is the host's setting (ADR-0210
-        // addendum): 64 GB by default, sixteen blocks of nearly 4 GB; the
-        // variable's and the settings file's sizes, the variable first.
-        let settings = dir.path().join("area-settings.toml");
-        std::fs::write(&settings, "[settings]\nformat = \"1\"\n[high-memory]\narea = \"16G\"\n").unwrap();
-        let blocks = |env: &[(&str, &str)]| {
-            let (out, code) = run_sample_args(exe.to_str().unwrap(), &["area"], 15, env);
-            assert_eq!(code, 0, "{compiler} area:\n{out}");
-            out.lines().find_map(|l| l.strip_prefix("the area holds ")?.strip_suffix(" blocks of 4 GB")?.parse::<u32>().ok())
-                .unwrap_or_else(|| panic!("{compiler} area:\n{out}"))
-        };
-        let file = [("WARPINE_SETTINGS_FILE", settings.to_str().unwrap())];
-        let both = [file[0], ("WARPINE_HIGH_MEMORY_AREA", "128G")];
-        let got = (blocks(&[]), blocks(&file), blocks(&both), blocks(&[("WARPINE_HIGH_MEMORY_AREA", "512G")]));
-        if got.0 == 0 {
-            assert!(!required, "no memory past 4 GB here, and it is required");
-        } else {
-            assert_eq!(got, (16, 4, 32, 128), "{compiler}: the default, the file's 16 GB, the variable's 128 GB, 512 GB");
-            // As a package in its namespaces, where the settings file is
-            // not seen: its anchor passes the size in (`settings::pass_to`).
-            let (home, state, run) = (dir.path().join("pkg-home"), dir.path().join("pkg-state"), dir.path().join("pkg-run"));
-            let pkg = dir.path().join("area-pkg");
-            for d in [home.join("warpine/drive_c"), state.clone(), run.clone(), pkg.clone()] { std::fs::create_dir_all(d).unwrap(); }
-            std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-            std::fs::copy(&exe, pkg.join("AREA.EXE")).unwrap();
-            std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.area\"\nname = \"Area\"\nversion = \"1\"\n\
-                program = \"AREA.EXE\"\n").unwrap();
-            let wap = home.join("warpine/drive_c/AREA.WAP");
-            let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
-            assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).arg("area")
-                .env("WARPINE_NAMESPACES", "on").env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
-                .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "warn")
-                .stdin(Stdio::null()).output().expect("run warpine");
-            let (text, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
-            if err.contains("no namespaces here") {
-                assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
-            } else {
-                assert!(text.contains("the area holds 4 blocks of 4 GB"), "{compiler}: the file's 16 GB inside the package\n{text}{err}");
-            }
-        }
-        // Side by side (ADR-0180 addendum): an LX program starts the WE one,
-        // which starts the LX one back; both on drive C.
-        let drive_c = dir.path().join("home/warpine/drive_c");
-        std::fs::create_dir_all(&drive_c).unwrap();
-        std::fs::copy(&exe, drive_c.join("WE_HELLO.EXE")).expect("we_hello.exe built");
-        std::fs::copy(dir.path().join("we_exec_lx.exe"), drive_c.join("WE_EXEC_LX.EXE")).expect("we_exec_lx.exe built");
-        let home = dir.path().join("home");
-        let (out, code) = run_sample_env(drive_c.join("WE_EXEC_LX.EXE").to_str().unwrap(), 30,
-                                         &[("XDG_DATA_HOME", home.to_str().unwrap())]);
-        assert!(!out.contains("FAIL") && out.contains("we_exec_lx: done 6/6"), "{compiler}:\n{out}");
-        assert!(out.contains("we_hello: child, its LX grandchild ended with 11"), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping we_hello with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_hello"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/we_hello ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_hello.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
+    assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
+    assert_eq!(out.matches("ok   ").count(), 27, "{compiler}:\n{out}");
+    assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
+            && out.contains("we_hello: done"), "{compiler}:\n{out}");
+    // Its exit routine ran at the end, with TC_EXIT (0), after main.
+    let done = out.find("we_hello: done").unwrap_or(usize::MAX);
+    assert!(out.find("we_hello: exit routine, termination code 0").is_some_and(|i| i > done), "{compiler}:\n{out}");
+    assert_eq!(code, 7, "{compiler}:\n{out}");
+    // Linked with --stack 1M --stack-commit 64K (ADR-0180 addendum
+    // part 14): the stack's size, its committed top, deep recursion.
+    let deep = dir.path().join("we_deep.exe");
+    let (out, _) = run_sample_args(deep.to_str().unwrap(), &["deep"], 15, &[]);
+    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 4, "{compiler} deep:\n{out}");
+    // Memory above 4 GB (ADR-0187): DosAllocMem(OBJ_ANY), used and
+    // passed to calls, a guard page there; 2.25 GB of it reserved, past
+    // the 2 GB pool ADR-0187 gave; OBJ_ANY with the pool full in the area;
+    // 1 GB more past 4 GB of guest memory, asked for with WRP_OBJ_AREA
+    // (ADR-0213 addendum), used, queried, changed, written to a file and read back
+    // from it, and freed (ADR-0203
+    // addenda); 32 GB reserved in the reservation area, a page of each
+    // block touched, a commit past the frames refused; a name and a
+    // buffer past 4 GB copied below it for DosOpen, DosQueryPathInfo
+    // and DosDelete by the generated marks, and a DATETIME, DosOpen's
+    // handle and action and DosQueryCurrentDisk's values written there
+    // by the sizes their types give (ADR-0210); DOSCALLS' arrays there,
+    // copied by their lengths, and DosExecPgm's lists of strings
+    // (ADR-0210 addendum 2026-12-19); native calls with their memory
+    // there: counts, find buffers, names, a pipe's transaction
+    // (ADR-0213 stages 1 and 2); a pool there with its blocks, a
+    // queue's element, DosMapCase's string and DosLoadModule's name
+    // (stage 3b, round twenty).
+    // A host that refuses the memory gives skip lines (ADR-0203
+    // addendum, hardening); with `WARPINE_REQUIRE_HIGH_MEMORY` set (CI)
+    // they fail the test, so a green run shows the checks ran.
+    let required = std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_some();
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL"), "{compiler} high:\n{out}");
+    assert_eq!(code, 0, "{compiler} high:\n{out}");
+    if out.contains("skip ") {
+        assert!(!required, "no high memory here, and it is required:\n{out}");
+        eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
+    } else {
+        assert_eq!(out.matches("ok   ").count(), 69, "{compiler} high:\n{out}");
+    }
+    // The pool alone and no high memory, as such a host gives them
+    // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
+                                      &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "pool")]);
+    assert!(!out.contains("FAIL") && code == 0, "{compiler} pool alone:\n{out}");
+    assert!(out.contains("skip memory past 4 GB") && out.matches("ok   ").count() == 20
+            || !required && out.contains("skip high memory"), "{compiler} pool alone:\n{out}");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["high"], 15,
+                                      &[("WARPINE_CRASH_DIALOG", "off"), ("WARPINE_HIGH_MEMORY", "off")]);
+    assert!(!out.contains("FAIL") && code == 0 && out.contains("skip high memory") && !out.contains("ok   "),
+            "{compiler} no high memory:\n{out}");
+    // The reservation area's size is the host's setting (ADR-0210
+    // addendum): 64 GB by default, sixteen blocks of nearly 4 GB; the
+    // variable's and the settings file's sizes, the variable first.
+    let settings = dir.path().join("area-settings.toml");
+    std::fs::write(&settings, "[settings]\nformat = \"1\"\n[high-memory]\narea = \"16G\"\n").unwrap();
+    let blocks = |env: &[(&str, &str)]| {
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["area"], 15, env);
+        assert_eq!(code, 0, "{compiler} area:\n{out}");
+        out.lines().find_map(|l| l.strip_prefix("the area holds ")?.strip_suffix(" blocks of 4 GB")?.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("{compiler} area:\n{out}"))
+    };
+    let file = [("WARPINE_SETTINGS_FILE", settings.to_str().unwrap())];
+    let both = [file[0], ("WARPINE_HIGH_MEMORY_AREA", "128G")];
+    let got = (blocks(&[]), blocks(&file), blocks(&both), blocks(&[("WARPINE_HIGH_MEMORY_AREA", "512G")]));
+    if got.0 == 0 {
+        assert!(!required, "no memory past 4 GB here, and it is required");
+    } else {
+        assert_eq!(got, (16, 4, 32, 128), "{compiler}: the default, the file's 16 GB, the variable's 128 GB, 512 GB");
+        // As a package in its namespaces, where the settings file is
+        // not seen: its anchor passes the size in (`settings::pass_to`).
+        let (home, state, run) = (dir.path().join("pkg-home"), dir.path().join("pkg-state"), dir.path().join("pkg-run"));
+        let pkg = dir.path().join("area-pkg");
+        for d in [home.join("warpine/drive_c"), state.clone(), run.clone(), pkg.clone()] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        std::fs::copy(&exe, pkg.join("AREA.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.area\"\nname = \"Area\"\nversion = \"1\"\n\
+            program = \"AREA.EXE\"\n").unwrap();
+        let wap = home.join("warpine/drive_c/AREA.WAP");
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap).arg("area")
+            .env("WARPINE_NAMESPACES", "on").env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "warn")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        let (text, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        if err.contains("no namespaces here") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+        } else {
+            assert!(text.contains("the area holds 4 blocks of 4 GB"), "{compiler}: the file's 16 GB inside the package\n{text}{err}");
+        }
+    }
+    // Side by side (ADR-0180 addendum): an LX program starts the WE one,
+    // which starts the LX one back; both on drive C.
+    let drive_c = dir.path().join("home/warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(&exe, drive_c.join("WE_HELLO.EXE")).expect("we_hello.exe built");
+    std::fs::copy(dir.path().join("we_exec_lx.exe"), drive_c.join("WE_EXEC_LX.EXE")).expect("we_exec_lx.exe built");
+    let home = dir.path().join("home");
+    let (out, code) = run_sample_env(drive_c.join("WE_EXEC_LX.EXE").to_str().unwrap(), 30,
+                                     &[("XDG_DATA_HOME", home.to_str().unwrap())]);
+    assert!(!out.contains("FAIL") && out.contains("we_exec_lx: done 6/6"), "{compiler}:\n{out}");
+    assert!(out.contains("we_hello: child, its LX grandchild ended with 11"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_we_hello_from_gcc: test_we_hello("gcc");
+    test_we_hello_from_clang: test_we_hello("clang");
 }
 
 /// WE DLLs (ADR-0198): samples/we_dll_test built by GCC and by clang (each
@@ -412,39 +422,41 @@ fn test_we_hello_from_gcc_and_clang() {
 /// WinDeleteLibrary of the same DLL (round seven W4), and a 32-bit DLL
 /// refused with ERROR_BAD_EXE_FORMAT; then a 32-bit program refused the
 /// WE DLL.
-#[test]
-fn test_we_dlls_from_gcc_and_clang() {
+fn test_we_dlls(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping we_dll_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_dll_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make -C samples/we_dll_test ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_dll_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[]);
-        assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 23, "{compiler}:\n{out}");
-        assert!(out.contains("we_dll_test: done"), "{compiler}:\n{out}");
-        // WE_DYN's termination ran in DosFreeModule, with its handle.
-        let term = out.find("we_dyn: terminated, its handle as at initialization").unwrap_or(usize::MAX);
-        assert!(out.find("ok   DosFreeModule").is_some_and(|i| i > term), "{compiler}:\n{out}");
-        // And again in WinDeleteLibrary (round seven W4).
-        let again = out.rfind("we_dyn: terminated, its handle as at initialization").unwrap_or(0);
-        assert!(again > term && out.find("ok   WinDeleteLibrary").is_some_and(|i| i > again), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
-        let lx = dir.path().join("we_dll_lx.exe");
-        let (out, code) = run_sample_args(lx.to_str().unwrap(), &[], 15, &[]);
-        assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 2 && out.contains("we_dll_lx: done"), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping we_dll_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_dll_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/we_dll_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_dll_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[]);
+    assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
+    assert_eq!(out.matches("ok   ").count(), 23, "{compiler}:\n{out}");
+    assert!(out.contains("we_dll_test: done"), "{compiler}:\n{out}");
+    // WE_DYN's termination ran in DosFreeModule, with its handle.
+    let term = out.find("we_dyn: terminated, its handle as at initialization").unwrap_or(usize::MAX);
+    assert!(out.find("ok   DosFreeModule").is_some_and(|i| i > term), "{compiler}:\n{out}");
+    // And again in WinDeleteLibrary (round seven W4).
+    let again = out.rfind("we_dyn: terminated, its handle as at initialization").unwrap_or(0);
+    assert!(again > term && out.find("ok   WinDeleteLibrary").is_some_and(|i| i > again), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+    let lx = dir.path().join("we_dll_lx.exe");
+    let (out, code) = run_sample_args(lx.to_str().unwrap(), &[], 15, &[]);
+    assert!(!out.contains("FAIL") && out.matches("ok   ").count() == 2 && out.contains("we_dll_lx: done"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_we_dlls_from_gcc: test_we_dlls("gcc");
+    test_we_dlls_from_clang: test_we_dlls("clang");
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
@@ -668,31 +680,33 @@ fn a_we_program_runs_from_its_package() {
 /// it, signals to a handler (part 9) — then a fault with no handler left
 /// ending it as a trap; and a raise nobody handles running the exit list.
 /// GCC and clang.
-#[test]
-fn we_exception_handlers_from_gcc_and_clang() {
+fn we_exception_handlers(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_xcpt_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_xcpt_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 29/29"), "{compiler}:\n{out}");
-        // Its records off the stack lie in the reservation area.
-        if out.contains("no reservation area") {
-            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
-        }
-        assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
-        // A raise nobody handles: the exit list runs, given TC_EXCEPTION.
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["raise"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("the exit list ran with TC_EXCEPTION: ok"), "{compiler} raise:\n{out}");
-        assert_ne!(code, 0, "{compiler}: an unhandled raise ends the program:\n{out}");
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_xcpt_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_xcpt_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 29/29"), "{compiler}:\n{out}");
+    // Its records off the stack lie in the reservation area.
+    if out.contains("no reservation area") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
     }
+    assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
+    // A raise nobody handles: the exit list runs, given TC_EXCEPTION.
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["raise"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("the exit list ran with TC_EXCEPTION: ok"), "{compiler} raise:\n{out}");
+    assert_ne!(code, 0, "{compiler}: an unhandled raise ends the program:\n{out}");
+}
+
+tests! {
+    we_exception_handlers_from_gcc: we_exception_handlers("gcc");
+    we_exception_handlers_from_clang: we_exception_handlers("clang");
 }
 
 /// we_struct_test (ADR-0180 addendum, robustness part 11): structures a WE
@@ -700,23 +714,25 @@ fn we_exception_handlers_from_gcc_and_clang() {
 /// DosCreateDir, DosQueryPathInfo and DosSetPathInfo, FILELOCKL, LISTIO
 /// and LISTIOL arrays, PRFPROFILE — converted for the handlers and back;
 /// an EAOP2 pointer above 4 GB refused. GCC and clang.
-#[test]
-fn we_structures_from_gcc_and_clang() {
+fn we_structures(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_struct_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_struct_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_struct_test: done 19/19"), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_struct_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_struct_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_struct_test: done 19/19"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_structures_from_gcc: we_structures("gcc");
+    we_structures_from_clang: we_structures("clang");
 }
 
 /// Mesa's software Vulkan, which every host with Mesa has and CI's image
@@ -1029,7 +1045,7 @@ fn check_we_opengl_es(compiler: &str) {
 
 /// Build WE sample `name` in `dir` with `compiler`: its program's path.
 fn make_we_sample(name: &str, compiler: &str, dir: &Path) -> String {
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                 format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
     let out = Command::new("make").args(["-s", "-C", &format!("samples/{name}")]).args(&vars).output().expect("run make");
@@ -1044,29 +1060,31 @@ fn make_we_sample(name: &str, compiler: &str, dir: &Path) -> String {
 /// memory above 4 GB and with every pointer in the reservation area
 /// (ADR-0213 addendum 2026-12-20), KbdGetStatus, KbdCharIn, the mouse. GCC
 /// and clang.
-#[test]
-fn we_vio_kbd_mou_from_gcc_and_clang() {
+fn we_vio_kbd_mou(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_vio_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_vio_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 20/20"), "{compiler}:\n{out}");
-        // Every pointer of a call in the reservation area (round twenty-two).
-        for line in ["VioGetMode's VIOMODEINFO in the area", "VioWrtCharStrAtt and VioReadCellStr with everything in the area",
-                     "VioReadCharStr with its count below 4 GB and its buffer in the area", "VioWrtTTY from the area",
-                     "an answer into the area where no memory is fails the call", "a call reads from a read-only page of the area"] {
-            assert!(out.contains(&format!("we_vio_test: {line}: ok")), "{compiler}: {line}\n{out}");
-        }
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_vio_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_vio_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 20/20"), "{compiler}:\n{out}");
+    // Every pointer of a call in the reservation area (round twenty-two).
+    for line in ["VioGetMode's VIOMODEINFO in the area", "VioWrtCharStrAtt and VioReadCellStr with everything in the area",
+                 "VioReadCharStr with its count below 4 GB and its buffer in the area", "VioWrtTTY from the area",
+                 "an answer into the area where no memory is fails the call", "a call reads from a read-only page of the area"] {
+        assert!(out.contains(&format!("we_vio_test: {line}: ok")), "{compiler}: {line}\n{out}");
     }
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_vio_kbd_mou_from_gcc: we_vio_kbd_mou("gcc");
+    we_vio_kbd_mou_from_clang: we_vio_kbd_mou("clang");
 }
 
 /// we_pm_test (ADR-0188): a WE PM program whose window procedure is 64-bit
@@ -1082,66 +1100,68 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
 /// OBJCLASS at 64 bits; last (ADR-0188
 /// addendum 7) refused calls: PM's fail with 0 and PMERR_INVALID_PARAMETERS,
 /// a DOS call with ERROR_INVALID_PARAMETER. GCC and clang.
-#[test]
-fn we_pm_program_from_gcc_and_clang() {
+fn we_pm_program(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_pm_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_pm_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        // The strings past 4 GB (ADR-0210 stage 6) need the host's high
-        // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
-        let done = if out.contains("skipped: no memory past 4 GB") {
-            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-            "we_pm_test: done 56/56"
-        } else {
-            for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
-                         "WinCreateStdWindow with them there",
-                         "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
-                         "a string in memory not committed answers as one below 4 GB does",
-                         "WinCalcFrameRect through a subclass, its rectangle past 4 GB",
-                         "WinQueryWindowText on a subclassed control, its buffer past 4 GB",
-                         "GpiMove and GpiQueryCurrentPosition with their points past 4 GB",
-                         "GpiQueryTextBox with its string and its points past 4 GB",
-                         "PrfQueryProfileString with its names, default and buffer past 4 GB",
-                         "DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
-                         "WinPeekMsg with its QMSG past 4 GB, its message parameters whole",
-                         "a notebook page's BOOKPAGEINFO and its strings past 4 GB",
-                         "a spin button's array and its strings past 4 GB",
-                         "an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB",
-                         "a slider's scale text, a circular slider's SHORTs and CSBITMAPDATA past 4 GB",
-                         "WinBroadcastMsg(BMSG_SEND) gives a built-in window its pointer past 4 GB",
-                         "WinQueryClassInfo with its CLASSINFO past 4 GB",
-                         "WinDispatchMsg with its QMSG past 4 GB, its message parameters whole",
-                         "DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
-                         "SplQmOpen with them there: no queue",
-                         "... and the PDF printer's queue opens, named there",
-                         "PrfQueryProfile with its PRFPROFILE and its buffers past 4 GB",
-                         "GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
-                         "WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
-                         "WinSetFileIcon with its ICONINFO past 4 GB", "... and its icon file's name read there: no such file",
-                         "WinCreateWindow with its control data and presentation parameters past 4 GB, whole in WM_CREATE",
-                         "... the presentation parameters read there", "... and a scroll bar's SBCDATA and colour read there",
-                         "WinFileDlg with its FILEDLG and its title past 4 GB",
-                         "WinFontDlg with its FONTDLG past 4 GB, the family written there",
-                         "... its client's handle written past 4 GB after WM_CREATE ran",
-                         "... and the record its procedure asked for from inside the call",
-                         "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
-                         "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
-                assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
-            }
-            "we_pm_test: done 94/94"
-        };
-        assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_pm_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_pm_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    // The strings past 4 GB (ADR-0210 stage 6) need the host's high
+    // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
+    let done = if out.contains("skipped: no memory past 4 GB") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+        "we_pm_test: done 56/56"
+    } else {
+        for line in ["WinRegisterClass with its name past 4 GB", "WinCreateWindow with its class and text past 4 GB, the text in its CREATESTRUCT",
+                     "WinCreateStdWindow with them there",
+                     "... and its procedure's own call with a string there, inside it", "WinSetWindowText from the area",
+                     "a string in memory not committed answers as one below 4 GB does",
+                     "WinCalcFrameRect through a subclass, its rectangle past 4 GB",
+                     "WinQueryWindowText on a subclassed control, its buffer past 4 GB",
+                     "GpiMove and GpiQueryCurrentPosition with their points past 4 GB",
+                     "GpiQueryTextBox with its string and its points past 4 GB",
+                     "PrfQueryProfileString with its names, default and buffer past 4 GB",
+                     "DrgAddStrHandle and DrgQueryStrName with their strings past 4 GB",
+                     "WinPeekMsg with its QMSG past 4 GB, its message parameters whole",
+                     "a notebook page's BOOKPAGEINFO and its strings past 4 GB",
+                     "a spin button's array and its strings past 4 GB",
+                     "an MLE's transfer buffer, IPT, count and MLE_SEARCHDATA past 4 GB",
+                     "a slider's scale text, a circular slider's SHORTs and CSBITMAPDATA past 4 GB",
+                     "WinBroadcastMsg(BMSG_SEND) gives a built-in window its pointer past 4 GB",
+                     "WinQueryClassInfo with its CLASSINFO past 4 GB",
+                     "WinDispatchMsg with its QMSG past 4 GB, its message parameters whole",
+                     "DevOpenDC with its open data and its strings past 4 GB: another queue is not found",
+                     "SplQmOpen with them there: no queue",
+                     "... and the PDF printer's queue opens, named there",
+                     "PrfQueryProfile with its PRFPROFILE and its buffers past 4 GB",
+                     "GpiPolygons with its POLYGON and its points past 4 GB fills the triangle",
+                     "WinCreateHelpInstance with its HELPINIT and its strings past 4 GB",
+                     "WinSetFileIcon with its ICONINFO past 4 GB", "... and its icon file's name read there: no such file",
+                     "WinCreateWindow with its control data and presentation parameters past 4 GB, whole in WM_CREATE",
+                     "... the presentation parameters read there", "... and a scroll bar's SBCDATA and colour read there",
+                     "WinFileDlg with its FILEDLG and its title past 4 GB",
+                     "WinFontDlg with its FONTDLG past 4 GB, the family written there",
+                     "... its client's handle written past 4 GB after WM_CREATE ran",
+                     "... and the record its procedure asked for from inside the call",
+                     "WinQueryWindowRect and WinQueryWindowPos write records past 4 GB",
+                     "WinSetRect and WinInflateRect change one there", "WinQueryWindowText writes a buffer there, as long as the call says"] {
+            assert!(out.contains(&format!("we_pm_test: {line}: ok")), "{compiler}: {line}\n{out}");
+        }
+        "we_pm_test: done 94/94"
+    };
+    assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_pm_program_from_gcc: we_pm_program("gcc");
+    we_pm_program_from_clang: we_pm_program("clang");
 }
 
 /// we_xproc_test (round eight W4, ADR-0188 addendum 10): two WE programs
@@ -1150,24 +1170,26 @@ fn we_pm_program_from_gcc_and_clang() {
 /// parameters past 32 bits whole (desktop protocol 30), and the child's
 /// MRESULT past 32 bits comes back whole (round nine W2, protocol 31).
 /// GCC and clang.
-#[test]
-fn we_programs_pass_whole_mparams_to_each_other() {
+fn we_programs_pass_whole_mparams_to_each_other(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_xproc_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_xproc_test.exe");
-        let script = dir.path().join("session.script");
-        std::fs::write(&script, "20000 quit\n").unwrap();
-        let out = run_gui_script_env(exe.to_str().unwrap(), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 7/7"), "{compiler}:\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_xproc_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_xproc_test.exe");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "20000 quit\n").unwrap();
+    let out = run_gui_script_env(exe.to_str().unwrap(), &script, true, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_xproc_test: done 7/7"), "{compiler}:\n{out}");
+}
+
+tests! {
+    we_programs_pass_whole_mparams_to_each_other_from_gcc: we_programs_pass_whole_mparams_to_each_other("gcc");
+    we_programs_pass_whole_mparams_to_each_other_from_clang: we_programs_pass_whole_mparams_to_each_other("clang");
 }
 
 /// we_callin_test (round thirty): the calls Warpine makes into a WE program
@@ -1182,29 +1204,31 @@ fn we_programs_pass_whole_mparams_to_each_other() {
 /// WM_DDE_INITIATE / WM_DDE_INITIATEACK with a DDEINIT at 64
 /// bits (it was the 32-bit one), a notebook's BKN_PAGESELECTED and a user
 /// button's BN_PAINT. GCC and clang.
-#[test]
-fn we_program_is_called_with_its_structures_at_64_bits() {
+fn we_program_is_called_with_its_structures_at_64_bits(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_callin_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_callin_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_callin_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_callin_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_callin_test: done 29/29"), "{compiler} (exit {code:?}):\n{out}");
+}
+
+tests! {
+    we_program_is_called_with_its_structures_at_64_bits_from_gcc: we_program_is_called_with_its_structures_at_64_bits("gcc");
+    we_program_is_called_with_its_structures_at_64_bits_from_clang: we_program_is_called_with_its_structures_at_64_bits("clang");
 }
 
 /// The test engine (ADR-0215), built in `dir`; `None` where it cannot be.
 fn test_engine(dir: &Path) -> Option<PathBuf> {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make || !compiler_available("gcc") { return None; }
-    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+    let vars = [shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("BUILD={}", dir.display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/we_test_engine", "CC=gcc"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1427,7 +1451,7 @@ fn an_input_method_engines_package_can_tell_nobody() {
     // DLL that exports no engine, a 32-bit program.
     const NO_ENGINE: &str = "an input method engine is a WE DLL";
     heard(dir.path(), &engine.with_extension("exe"), None, "engine\n", NO_ENGINE);
-    let sdk = |file: &str| dir.path().join("sdk/we").join(file);
+    let sdk = |file: &str| shared_sdk::folder("gcc").join("we").join(file);
     let bare = dir.path().join("bare.dll");
     let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).args(["--we", "--dll", "--export", "check"]).arg(sdk("dll0.o"))
         .arg(dir.path().join("we_test_engine.o")).arg(sdk("libos2c.a")).arg("-o").arg(&bare).output().expect("run lx-link");
@@ -1811,21 +1835,23 @@ fn a_killed_input_service_starts_again_and_all_end_with_the_desktop() {
 /// control makes. The drags' images, a slider's, a value set's and a
 /// picture button's control data and a menu's template lie in the
 /// reservation area. GCC and clang.
-#[test]
-fn gui_we_program_is_called_by_the_users_input() {
+fn gui_we_program_is_called_by_the_users_input(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_input_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_input_test.exe");
-        assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 32, WE_INPUT_STEPS);
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_input_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_input_test.exe");
+    assert_scripted_checks_pass(exe.to_str().unwrap(), "we_input_test", 32, WE_INPUT_STEPS);
+}
+
+tests! {
+    gui_we_program_is_called_by_the_users_input_from_gcc: gui_we_program_is_called_by_the_users_input("gcc");
+    gui_we_program_is_called_by_the_users_input_from_clang: gui_we_program_is_called_by_the_users_input("clang");
 }
 
 /// we_big_test (round thirty-three, ADR-0210 addendum 2026-12-20): a
@@ -1837,32 +1863,34 @@ fn gui_we_program_is_called_by_the_users_input() {
 /// of 8 GB; the calls at the places DosAllocMem has. GCC and clang.
 /// Skipped by the sample without the host's memory past 4 GB, required
 /// with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
-#[test]
-fn we_program_holds_a_memory_object_of_more_than_4_gb() {
+fn we_program_holds_a_memory_object_of_more_than_4_gb(compiler: &str) {
     /// The checks of its "buffers" run.
     const BUFFER_CHECKS: usize = 20;
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_big_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_big_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        if out.contains("skipped: no memory past 4 GB") {
-            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-            continue;
-        }
-        assert!(!out.contains("FAIL") && out.contains("we_big_test: done 32/32"), "{compiler} (exit {code:?}):\n{out}");
-        // Calls given more than 1 MB of the area at once (round forty-two).
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["buffers"], 60, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_big_test: buffers, all ok") && out.matches(": ok").count() == BUFFER_CHECKS && code == 0,
-                "{compiler} (exit {code}):\n{out}");
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_big_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_big_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    if out.contains("skipped: no memory past 4 GB") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+        return;
     }
+    assert!(!out.contains("FAIL") && out.contains("we_big_test: done 32/32"), "{compiler} (exit {code:?}):\n{out}");
+    // Calls given more than 1 MB of the area at once (round forty-two).
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["buffers"], 60, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_big_test: buffers, all ok") && out.matches(": ok").count() == BUFFER_CHECKS && code == 0,
+            "{compiler} (exit {code}):\n{out}");
+}
+
+tests! {
+    we_program_holds_a_memory_object_of_more_than_4_gb_from_gcc: we_program_holds_a_memory_object_of_more_than_4_gb("gcc");
+    we_program_holds_a_memory_object_of_more_than_4_gb_from_clang: we_program_holds_a_memory_object_of_more_than_4_gb("clang");
 }
 
 /// we_big_test with "commit" and "touch" (round thirty-nine, ADR-0210
@@ -1881,7 +1909,7 @@ fn we_program_uses_more_memory_than_the_first_frames() {
     if !kvm_available() || !has_make { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/we_big_test"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1946,7 +1974,7 @@ fn dde_initiate_between_a_32_bit_program_and_a_we_one() {
     if !kvm_available() || !has_make { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let build = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", build.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/dde_width_test"]).args(&vars).output().expect("run make");
@@ -1977,24 +2005,26 @@ fn dde_initiate_between_a_32_bit_program_and_a_we_one() {
 /// bits whole through a broadcast within the program and a send to another
 /// thread's window (ADR-0188 addendum 5), whose MRESULT past 32 bits
 /// comes back whole (round seven W2). GCC and clang.
-#[test]
-fn we_pm_controls_from_gcc_and_clang() {
+fn we_pm_controls(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_pm_controls"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_pm_controls.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 27/27"), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_pm_controls"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_pm_controls.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 27/27"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_pm_controls_from_gcc: we_pm_controls("gcc");
+    we_pm_controls_from_clang: we_pm_controls("clang");
 }
 
 /// we_cnr_test (round seven W3, ADR-0188 addendum): a container in a WE
@@ -2006,39 +2036,41 @@ fn we_pm_controls_from_gcc_and_clang() {
 /// calling the program's comparison and CM_FILTER the filter, a pStorage
 /// above 4 GB given back whole (round eight W3).
 /// GCC and clang.
-#[test]
-fn we_cnr_test_from_gcc_and_clang() {
+fn we_cnr_test(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_cnr_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_cnr_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        // The structures past 4 GB (round thirty-four) need the
-        // reservation area.
-        let done = if out.contains("skipped: no reservation area") {
-            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
-            "we_cnr_test: done 23/23"
-        } else {
-            for line in ["CM_SETCNRINFO and CM_INSERTRECORD with their structures past 4 GB",
-                         "CM_SEARCHSTRING with its SEARCHSTRING past 4 GB",
-                         "CM_QUERYRECORDRECT and CM_QUERYRECORDFROMRECT with their structures past 4 GB",
-                         "CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB",
-                         // Stand-ins released with their containers (round thirty-six).
-                         "70000 titles past 4 GB on containers made and destroyed: none refused"] {
-                assert!(out.contains(&format!("we_cnr_test: {line}: ok")), "{compiler}: {line}\n{out}");
-            }
-            "we_cnr_test: done 28/28"
-        };
-        assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
-    }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_cnr_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_cnr_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    // The structures past 4 GB (round thirty-four) need the
+    // reservation area.
+    let done = if out.contains("skipped: no reservation area") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no reservation area, and it is required:\n{out}");
+        "we_cnr_test: done 23/23"
+    } else {
+        for line in ["CM_SETCNRINFO and CM_INSERTRECORD with their structures past 4 GB",
+                     "CM_SEARCHSTRING with its SEARCHSTRING past 4 GB",
+                     "CM_QUERYRECORDRECT and CM_QUERYRECORDFROMRECT with their structures past 4 GB",
+                     "CM_INVALIDATERECORD and CM_REMOVERECORD with their array past 4 GB",
+                     // Stand-ins released with their containers (round thirty-six).
+                     "70000 titles past 4 GB on containers made and destroyed: none refused"] {
+            assert!(out.contains(&format!("we_cnr_test: {line}: ok")), "{compiler}: {line}\n{out}");
+        }
+        "we_cnr_test: done 28/28"
+    };
+    assert!(!out.contains("FAIL") && out.contains(done), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_cnr_test_from_gcc: we_cnr_test("gcc");
+    we_cnr_test_from_clang: we_cnr_test("clang");
 }
 
 /// WE samples with their `OBJ_ANY` memory from the reservation area first
@@ -2056,7 +2088,7 @@ fn we_samples_with_memory_from_the_area_first() {
     if !kvm_available() || !has_make { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                 format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg")),
@@ -2105,36 +2137,38 @@ fn we_samples_with_memory_from_the_area_first() {
 /// past them. DOSCALLS' calls, then PMWIN's and PMGPI's with a message
 /// queue and a window. Enough of them succeed that the comparison is of
 /// calls doing their work, not only of calls failing alike. GCC and clang.
-#[test]
-fn we_calls_answer_alike_at_three_places() {
+fn we_calls_answer_alike_at_three_places(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_places"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("we_places.exe");
-        // (arguments, the calls made, the fewest that succeed)
-        for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
-            let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
-            if out.contains("skip the three places") {
-                assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-                continue;
-            }
-            assert!(!out.contains("FAIL") && code == 0, "{compiler} {args:?} (exit {code}):\n{out}");
-            // (A VIO call that writes to the screen puts its escape
-            // sequences before its own line.)
-            assert_eq!(out.lines().filter(|l| l.contains("ok   ") && l.ends_with("at the three places")).count(), calls, "{compiler} {args:?}:\n{out}");
-            let done = out.lines().find_map(|l| l.strip_prefix("we_places: done, ")).unwrap_or_else(|| panic!("{compiler} {args:?}: not done\n{out}"));
-            let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
-            assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
-            assert!(numbers[1] >= succeed, "{compiler} {args:?}: {} calls succeeded, fewer than {succeed}\n{out}", numbers[1]);
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_places"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("we_places.exe");
+    // (arguments, the calls made, the fewest that succeed)
+    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 139), (&["pm"][..], WE_PLACES_PM_CALLS, 165)] {
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
+        if out.contains("skip the three places") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+            continue;
         }
+        assert!(!out.contains("FAIL") && code == 0, "{compiler} {args:?} (exit {code}):\n{out}");
+        // (A VIO call that writes to the screen puts its escape
+        // sequences before its own line.)
+        assert_eq!(out.lines().filter(|l| l.contains("ok   ") && l.ends_with("at the three places")).count(), calls, "{compiler} {args:?}:\n{out}");
+        let done = out.lines().find_map(|l| l.strip_prefix("we_places: done, ")).unwrap_or_else(|| panic!("{compiler} {args:?}: not done\n{out}"));
+        let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+        assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
+        assert!(numbers[1] >= succeed, "{compiler} {args:?}: {} calls succeeded, fewer than {succeed}\n{out}", numbers[1]);
     }
+}
+
+tests! {
+    we_calls_answer_alike_at_three_places_from_gcc: we_calls_answer_alike_at_three_places("gcc");
+    we_calls_answer_alike_at_three_places_from_clang: we_calls_answer_alike_at_three_places("clang");
 }
 
 /// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
@@ -2432,36 +2466,35 @@ fn test_lx_link_refuses_position_independent_code() {
 /// Pascal-order VIO calls and the small C runtime — by GCC and by clang
 /// (each when installed), through the SDK's own Makefiles into a temporary
 /// directory, then run with two arguments.
-#[test]
-fn test_c_sdk_from_gcc_and_clang() {
+fn test_c_sdk(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_sdk_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sdk_build = dir.path().join("sdk");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", sdk_build.display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        for target in ["sdk", "samples/c_sdk_test"] {
-            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} ({compiler}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        let exe = dir.path().join("c_sdk_test.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["alpha", "\"beta gamma\""], 30, &[]);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-        assert!(out.contains(&format!("c_sdk_test: built by {compiler}")), "{compiler}:\n{out}");
-        let done = out.lines().find_map(|l| l.strip_prefix("c_sdk_test: done ")).unwrap_or("");
-        let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
-        assert!(total.parse::<u32>().is_ok_and(|t| t >= 50) && passed == total,
-                "{compiler}: done {done}\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_sdk_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_sdk_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_sdk_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("c_sdk_test.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["alpha", "\"beta gamma\""], 30, &[]);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
+    assert!(out.contains(&format!("c_sdk_test: built by {compiler}")), "{compiler}:\n{out}");
+    let done = out.lines().find_map(|l| l.strip_prefix("c_sdk_test: done ")).unwrap_or("");
+    let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
+    assert!(total.parse::<u32>().is_ok_and(|t| t >= 50) && passed == total,
+            "{compiler}: done {done}\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_c_sdk_from_gcc: test_c_sdk("gcc");
+    test_c_sdk_from_clang: test_c_sdk("clang");
 }
 
 /// A package's temporary folder (round nine follow-ups, ADR-0165 addendum
@@ -2475,12 +2508,11 @@ fn a_package_has_a_temporary_folder_of_its_own() {
     if !kvm_available() || !has_make { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let build = dir.path().join("build");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.join("sdk").display()),
+    std::fs::create_dir(&build).unwrap();
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", build.display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-    for target in ["sdk", "samples/c_sdk_test"] {
-        let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make -C {target}:\n{}", String::from_utf8_lossy(&out.stderr));
-    }
+    let out = Command::new("make").args(["-s", "-C", "samples/c_sdk_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_sdk_test:\n{}", String::from_utf8_lossy(&out.stderr));
     let (home, state, run) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"));
     let drive_c = home.join("warpine/drive_c");
     for d in [drive_c.clone(), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
@@ -2510,127 +2542,128 @@ fn a_package_has_a_temporary_folder_of_its_own() {
 /// ADR-0123: samples/c_socket_test, built with the SDK's socket headers by
 /// GCC and by clang (each when installed) and linked by name, runs the
 /// TCP/IP calls over loopback.
-#[test]
-fn test_c_socket_headers_from_gcc_and_clang() {
+fn test_c_socket_headers(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_socket_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        for target in ["sdk", "samples/c_socket_test"] {
-            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} ({compiler}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        let exe = dir.path().join("c_socket_test.exe");
-        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-        assert!(out.contains("c_socket_test: done 24/24"), "{compiler}:\n{out}");
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_socket_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_socket_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_socket_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("c_socket_test.exe");
+    let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
+    assert!(out.contains("c_socket_test: done 24/24"), "{compiler}:\n{out}");
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    test_c_socket_headers_from_gcc: test_c_socket_headers("gcc");
+    test_c_socket_headers_from_clang: test_c_socket_headers("clang");
 }
 
 /// ADR-0181: samples/we_socket_test, a WE program built by GCC and clang,
 /// networks through TCPIP64: getaddrinfo's 64-bit records, a TCP exchange
 /// over 127.0.0.1 (and ::1 where the host has it) with poll, a 64-bit
 /// timeval for SO_RCVTIMEO and select, sock_errno's E* numbers.
-#[test]
-fn we_sockets_through_tcpip64_from_gcc_and_clang() {
+fn we_sockets_through_tcpip64(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping we_socket_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/we_socket_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make -C samples/we_socket_test ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let (out, code) = run_sample(dir.path().join("we_socket_test.exe").to_str().unwrap(), 30);
-        assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        let done = out.lines().find_map(|l| l.strip_prefix("we_socket_test: done ")).unwrap_or("");
-        let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
-        assert!(total.parse::<u32>().is_ok_and(|t| t >= 17) && passed == total, "{compiler}: done {done}\n{out}");
-        // Buffers past 4 GB (ADR-0210 stage 6), where the host gives the
-        // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
-        if out.contains("skipped: no memory past 4 GB") {
-            assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
-        } else {
-            for line in ["send and recv with buffers past 4 GB", "sendto and recvfrom with buffers past 4 GB",
-                         "a receive of 2 MB past 4 GB takes what there is",
-                         "bind, getsockname and connect with addresses past 4 GB",
-                         "setsockopt and getsockopt with values past 4 GB", "poll with its records past 4 GB",
-                         "recvfrom gives the sender's address past 4 GB",
-                         "inet_pton and inet_ntop past 4 GB, the result the program's pointer",
-                         "getnameinfo and gethostname past 4 GB", "interface names past 4 GB",
-                         // Round twenty-one (ADR-0213 stage 4): the calls
-                         // that refused memory there.
-                         "select with its set and timeout past 4 GB", "ioctl(FIONREAD) writes its int past 4 GB",
-                         "SIOCGIFCONF with its record and list past 4 GB", "SIOCGIFFLAGS with its record past 4 GB",
-                         "getaddrinfo with its names, hints and result's place past 4 GB",
-                         "a result's place that is no memory fails the call"] {
-                assert!(out.contains(&format!("PASS  {line}")), "{compiler}: {line}\n{out}");
-            }
-        }
-        if have_ipv6_loopback() {
-            assert!(out.contains("PASS  IPv6: accept, send, recv (ssize_t)"), "{compiler}: the host has ::1\n{out}");
-        }
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping we_socket_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/we_socket_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/we_socket_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let (out, code) = run_sample(dir.path().join("we_socket_test.exe").to_str().unwrap(), 30);
+    assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
+    let done = out.lines().find_map(|l| l.strip_prefix("we_socket_test: done ")).unwrap_or("");
+    let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
+    assert!(total.parse::<u32>().is_ok_and(|t| t >= 17) && passed == total, "{compiler}: done {done}\n{out}");
+    // Buffers past 4 GB (ADR-0210 stage 6), where the host gives the
+    // memory; required with `WARPINE_REQUIRE_HIGH_MEMORY` (CI).
+    if out.contains("skipped: no memory past 4 GB") {
+        assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");
+    } else {
+        for line in ["send and recv with buffers past 4 GB", "sendto and recvfrom with buffers past 4 GB",
+                     "a receive of 2 MB past 4 GB takes what there is",
+                     "bind, getsockname and connect with addresses past 4 GB",
+                     "setsockopt and getsockopt with values past 4 GB", "poll with its records past 4 GB",
+                     "recvfrom gives the sender's address past 4 GB",
+                     "inet_pton and inet_ntop past 4 GB, the result the program's pointer",
+                     "getnameinfo and gethostname past 4 GB", "interface names past 4 GB",
+                     // Round twenty-one (ADR-0213 stage 4): the calls
+                     // that refused memory there.
+                     "select with its set and timeout past 4 GB", "ioctl(FIONREAD) writes its int past 4 GB",
+                     "SIOCGIFCONF with its record and list past 4 GB", "SIOCGIFFLAGS with its record past 4 GB",
+                     "getaddrinfo with its names, hints and result's place past 4 GB",
+                     "a result's place that is no memory fails the call"] {
+            assert!(out.contains(&format!("PASS  {line}")), "{compiler}: {line}\n{out}");
+        }
+    }
+    if have_ipv6_loopback() {
+        assert!(out.contains("PASS  IPv6: accept, send, recv (ssize_t)"), "{compiler}: the host has ::1\n{out}");
+    }
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    we_sockets_through_tcpip64_from_gcc: we_sockets_through_tcpip64("gcc");
+    we_sockets_through_tcpip64_from_clang: we_sockets_through_tcpip64("clang");
 }
 
 /// ADR-0181: samples/c_socket6_test, built with the SDK's headers by GCC
 /// and clang: inet_pton / inet_ntop, getaddrinfo / getnameinfo, and (where
 /// the host has an IPv6 loopback) AF_INET6 over ::1 and a v4-mapped sender.
-#[test]
-fn ipv6_and_getaddrinfo_from_gcc_and_clang() {
+fn ipv6_and_getaddrinfo(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_socket6_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        for target in ["sdk", "samples/c_socket6_test"] {
-            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} ({compiler}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        let exe = dir.path().join("c_socket6_test.exe");
-        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-        let done = out.lines().find_map(|l| l.strip_prefix("c_socket6_test: done ")).unwrap_or("");
-        let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
-        assert!(total.parse::<u32>().is_ok_and(|t| t >= 14) && passed == total, "{compiler}: done {done}\n{out}");
-        if have_ipv6_loopback() {
-            assert!(out.contains("PASS  data over IPv6"), "{compiler}: the host has ::1\n{out}");
-        }
-        assert_eq!(code, 0, "{compiler}:\n{out}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_socket6_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_socket6_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_socket6_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("c_socket6_test.exe");
+    let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
+    let done = out.lines().find_map(|l| l.strip_prefix("c_socket6_test: done ")).unwrap_or("");
+    let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
+    assert!(total.parse::<u32>().is_ok_and(|t| t >= 14) && passed == total, "{compiler}: done {done}\n{out}");
+    if have_ipv6_loopback() {
+        assert!(out.contains("PASS  data over IPv6"), "{compiler}: the host has ::1\n{out}");
+    }
+    assert_eq!(code, 0, "{compiler}:\n{out}");
+}
+
+tests! {
+    ipv6_and_getaddrinfo_from_gcc: ipv6_and_getaddrinfo("gcc");
+    ipv6_and_getaddrinfo_from_clang: ipv6_and_getaddrinfo("clang");
 }
 
 /// ADR-0101: every structure the C SDK declares that Open Watcom's headers
 /// declare too has the same size and field offsets: tests/sdk_layout/
 /// layout.c prints them, built by Open Watcom with its headers and by GCC
 /// and clang with the SDK's, and the three outputs must match.
-#[test]
-fn sdk_structure_layouts_match_open_watcom() {
+fn sdk_structure_layouts_match_open_watcom(compiler: &str) {
     let watcom = std::env::current_dir().unwrap().join("vendor/watcom");
     let wcl = watcom.join("binl64/wcl386");
     if !kvm_available() || !wcl.exists() { return; }
@@ -2649,33 +2682,33 @@ fn sdk_structure_layouts_match_open_watcom() {
     assert_eq!(code, 0);
     let reference = reference.replace('\r', "");
     assert!(reference.lines().count() > 1000, "every structure printed:\n{reference}");
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let sdk_build = dir.path().join(format!("sdk-{compiler}"));
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", sdk_build.display())];
-        let out = Command::new("make").args(["-s", "-C", "sdk"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "{compiler}: {}", String::from_utf8_lossy(&out.stderr));
-        let include = String::from_utf8(Command::new(compiler).args(["-m32", "-print-file-name=include"]).output()
-                                        .expect("compiler").stdout).unwrap();
-        let obj = dir.path().join(format!("layout_{compiler}.o"));
-        let mut cc = Command::new(compiler);
-        cc.args(["-m32", "-O1", "-ffreestanding", "-fno-pic", "-fno-stack-protector", "-nostdinc", "-w",
-                 "-isystem", "sdk/include", "-isystem", include.trim(), "-c", "tests/sdk_layout/layout.c", "-o"]).arg(&obj);
-        if compiler == "clang" { cc.arg("--target=i386-unknown-none"); }
-        let out = cc.output().expect("compile");
-        assert!(out.status.success(), "{compiler}: {}", String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join(format!("layout_{compiler}.exe"));
-        let out = Command::new(env!("CARGO_BIN_EXE_lx_link"))
-            .arg("--gc-sections").arg(sdk_build.join("crt0.o")).arg(&obj).arg(sdk_build.join("libos2c.a"))
-            .arg("-o").arg(&exe).output().expect("lx-link");
-        assert!(out.status.success(), "{compiler}: {}", String::from_utf8_lossy(&out.stderr));
-        let (got, code) = run_sample(exe.to_str().unwrap(), 30);
-        assert_eq!(code, 0);
-        let differ: Vec<String> = reference.lines().zip(got.lines()).filter(|(a, b)| a != b)
-            .map(|(a, b)| format!("Open Watcom {a} / {compiler} {b}")).collect();
-        assert!(differ.is_empty() && reference.lines().count() == got.lines().count(),
-                "{compiler}: layouts differ from Open Watcom's:\n{}", differ.join("\n"));
-    }
+    if !compiler_available(compiler) { return; }
+    let sdk_build = shared_sdk::folder(compiler);
+    let include = String::from_utf8(Command::new(compiler).args(["-m32", "-print-file-name=include"]).output()
+                                    .expect("compiler").stdout).unwrap();
+    let obj = dir.path().join(format!("layout_{compiler}.o"));
+    let mut cc = Command::new(compiler);
+    cc.args(["-m32", "-O1", "-ffreestanding", "-fno-pic", "-fno-stack-protector", "-nostdinc", "-w",
+             "-isystem", "sdk/include", "-isystem", include.trim(), "-c", "tests/sdk_layout/layout.c", "-o"]).arg(&obj);
+    if compiler == "clang" { cc.arg("--target=i386-unknown-none"); }
+    let out = cc.output().expect("compile");
+    assert!(out.status.success(), "{compiler}: {}", String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join(format!("layout_{compiler}.exe"));
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link"))
+        .arg("--gc-sections").arg(sdk_build.join("crt0.o")).arg(&obj).arg(sdk_build.join("libos2c.a"))
+        .arg("-o").arg(&exe).output().expect("lx-link");
+    assert!(out.status.success(), "{compiler}: {}", String::from_utf8_lossy(&out.stderr));
+    let (got, code) = run_sample(exe.to_str().unwrap(), 30);
+    assert_eq!(code, 0);
+    let differ: Vec<String> = reference.lines().zip(got.lines()).filter(|(a, b)| a != b)
+        .map(|(a, b)| format!("Open Watcom {a} / {compiler} {b}")).collect();
+    assert!(differ.is_empty() && reference.lines().count() == got.lines().count(),
+            "{compiler}: layouts differ from Open Watcom's:\n{}", differ.join("\n"));
+}
+
+tests! {
+    sdk_structure_layouts_match_open_watcom_from_gcc: sdk_structure_layouts_match_open_watcom("gcc");
+    sdk_structure_layouts_match_open_watcom_from_clang: sdk_structure_layouts_match_open_watcom("clang");
 }
 
 /// ADR-0103 addendum (round eight T5): samples/libcxx_test, LLVM's libc++
@@ -2779,48 +2812,51 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// of WM_DESTROY around WinDestroyWindow, the windows gone (ADR-0207
 /// addenda 2026-12-18). As a WE program too
 /// (`make we`, round nine follow-ups).
-#[test]
-fn cxx_exceptions_leave_calls_into_the_program() {
+fn cxx_exceptions_leave_calls_into_the_program(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for (compiler, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
-        if !compiler_available(compiler) || !compiler_available(cxx) {
-            eprintln!("skipping cxx_callback_test with {cxx}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        // The 32-bit program, then the WE one (round nine follow-ups).
-        for (target, goal) in [("sdk", "all"), ("samples/cxx_callback_test", "all"), ("sdk", "we"), ("samples/cxx_callback_test", "we")] {
-            let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} {goal} ({cxx}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        for name in ["cxx_callback_test.exe", "cxx_callback_test_we.exe"] {
-            let exe = dir.path().join(name);
-            let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-            let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-            assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-            assert!(out.contains("cxx_callback_test: done 40/40"), "{cxx} {name}:\n{out}");
-            assert_eq!(code, 0, "{cxx} {name}:\n{out}");
-
-            // The refused kind: the pointer moves over the window (PM's
-            // (0, 0) to (600, 400), the screen's bottom left) while it drags.
-            let script = dir.path().join("drag.script");
-            // The moves go on for a while: a slow start still gets some.
-            let moves: String = (0..40).map(|i| format!("{} move {} {}\n", 1000 + 200 * i, 100 + 5 * (i % 8), 700 - 5 * (i % 8))).collect();
-            std::fs::write(&script, format!("{moves}12000 quit\n")).unwrap();
-            let out = run_gui_script_args(exe.to_str().unwrap(), &["refused"], &script, true, &[]);
-            assert!(out.contains("cxx_callback_test: throwing from DM_DRAGOVER"), "{cxx} {name}:\n{out}");
-            assert!(out.contains("cxx_callback_test: std::terminate"), "{cxx} {name}: its terminate handler ran\n{out}");
-            // Not caught around DrgDrag, which never returns either
-            // (each would print a FAIL line).
-            assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
-        }
+    let cxx = if compiler == "gcc" { "g++" } else { "clang++" };
+    if !compiler_available(compiler) || !compiler_available(cxx) {
+        eprintln!("skipping cxx_callback_test with {cxx}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    // The 32-bit program, then the WE one (round nine follow-ups).
+    for (target, goal) in [("samples/cxx_callback_test", "all"), ("samples/cxx_callback_test", "we")] {
+        let out = Command::new("make").args(["-s", "-C", target, goal]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make -C {target} {goal} ({cxx}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    for name in ["cxx_callback_test.exe", "cxx_callback_test_we.exe"] {
+        let exe = dir.path().join(name);
+        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+        assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
+        assert!(out.contains("cxx_callback_test: done 40/40"), "{cxx} {name}:\n{out}");
+        assert_eq!(code, 0, "{cxx} {name}:\n{out}");
+
+        // The refused kind: the pointer moves over the window (PM's
+        // (0, 0) to (600, 400), the screen's bottom left) while it drags.
+        let script = dir.path().join("drag.script");
+        // The moves go on for a while: a slow start still gets some.
+        let moves: String = (0..40).map(|i| format!("{} move {} {}\n", 1000 + 200 * i, 100 + 5 * (i % 8), 700 - 5 * (i % 8))).collect();
+        std::fs::write(&script, format!("{moves}12000 quit\n")).unwrap();
+        let out = run_gui_script_args(exe.to_str().unwrap(), &["refused"], &script, true, &[]);
+        assert!(out.contains("cxx_callback_test: throwing from DM_DRAGOVER"), "{cxx} {name}:\n{out}");
+        assert!(out.contains("cxx_callback_test: std::terminate"), "{cxx} {name}: its terminate handler ran\n{out}");
+        // Not caught around DrgDrag, which never returns either
+        // (each would print a FAIL line).
+        assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
+    }
+}
+
+tests! {
+    cxx_exceptions_leave_calls_into_the_program_from_gcc: cxx_exceptions_leave_calls_into_the_program("gcc");
+    cxx_exceptions_leave_calls_into_the_program_from_clang: cxx_exceptions_leave_calls_into_the_program("clang");
 }
 
 /// ADR-0103: samples/cxx_test, C++ built by g++ and by clang++ with the
@@ -2831,39 +2867,40 @@ fn cxx_exceptions_leave_calls_into_the_program() {
 /// thread, and an OS/2 exception handler leaving the chain when an
 /// exception passes its frame. An uncaught exception ends the program
 /// through std::terminate with exit code 3.
-#[test]
-fn test_cxx_from_gcc_and_clang() {
+fn test_cxx(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for (compiler, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
-        if !compiler_available(compiler) || !compiler_available(cxx) {
-            eprintln!("skipping cxx_test with {cxx}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        for target in ["sdk", "samples/cxx_test"] {
-            let out = Command::new("make").args(["-s", "-C", target]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make -C {target} ({cxx}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        let exe = dir.path().join("cxx_test.exe");
-        let (out, code) = run_sample(exe.to_str().unwrap(), 30);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-        assert!(out.contains(&format!("cxx_test: built by {cxx}")), "{cxx}:\n{out}");
-        let done = out.lines().find_map(|l| l.strip_prefix("cxx_test: done ")).unwrap_or("");
-        let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
-        assert!(total.parse::<u32>().is_ok_and(|t| t >= 40) && passed == total, "{cxx}: done {done}\n{out}");
-        assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
-        assert_eq!(code, 0, "{cxx}:\n{out}");
-
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[]);
-        assert!(out.contains("cxx_test: throwing with no handler"), "{cxx}:\n{out}");
-        assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+    let cxx = if compiler == "gcc" { "g++" } else { "clang++" };
+    if !compiler_available(compiler) || !compiler_available(cxx) {
+        eprintln!("skipping cxx_test with {cxx}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/cxx_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/cxx_test ({cxx}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("cxx_test.exe");
+    let (out, code) = run_sample(exe.to_str().unwrap(), 30);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
+    assert!(out.contains(&format!("cxx_test: built by {cxx}")), "{cxx}:\n{out}");
+    let done = out.lines().find_map(|l| l.strip_prefix("cxx_test: done ")).unwrap_or("");
+    let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
+    assert!(total.parse::<u32>().is_ok_and(|t| t >= 40) && passed == total, "{cxx}: done {done}\n{out}");
+    assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
+    assert_eq!(code, 0, "{cxx}:\n{out}");
+
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[]);
+    assert!(out.contains("cxx_test: throwing with no handler"), "{cxx}:\n{out}");
+    assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+}
+
+tests! {
+    test_cxx_from_gcc: test_cxx("gcc");
+    test_cxx_from_clang: test_cxx("clang");
 }
 
 /// C++ for WE programs (ADR-0109 addendum 2026-12-11): samples/cxx_test
@@ -2875,33 +2912,36 @@ fn test_cxx_from_gcc_and_clang() {
 /// handlers' 64-bit records left when an exception passes them, an access
 /// violation thrown as a C++ exception from a handler; an uncaught one
 /// ends it through std::terminate with exit code 3.
-#[test]
-fn test_cxx_we_from_gcc_and_clang() {
+fn test_cxx_we(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for (compiler, cxx) in [("gcc", "g++"), ("clang", "clang++")] {
-        if !compiler_available(compiler) || !compiler_available(cxx) {
-            eprintln!("skipping cxx_test (WE) with {cxx}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/cxx_test", "we"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make we ({cxx}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("cxx_test_we.exe");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
-        assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-        assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 50/50"), "{cxx}:\n{out}");
-        assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
-        assert_eq!(code, 0, "{cxx}:\n{out}");
-        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(out.contains("cxx_test: throwing with no handler"), "{cxx}:\n{out}");
-        assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+    let cxx = if compiler == "gcc" { "g++" } else { "clang++" };
+    if !compiler_available(compiler) || !compiler_available(cxx) {
+        eprintln!("skipping cxx_test (WE) with {cxx}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/cxx_test", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make we ({cxx}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("cxx_test_we.exe");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
+    assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 50/50"), "{cxx}:\n{out}");
+    assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
+    assert_eq!(code, 0, "{cxx}:\n{out}");
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(out.contains("cxx_test: throwing with no handler"), "{cxx}:\n{out}");
+    assert_eq!(code, 3, "{cxx}: std::terminate ends the program with abort's code\n{out}");
+}
+
+tests! {
+    test_cxx_we_from_gcc: test_cxx_we("gcc");
+    test_cxx_we_from_clang: test_cxx_we("clang");
 }
 
 /// ADR-0097: samples/c_pm_test — a PM program built with the SDK's pm.h by
@@ -2909,27 +2949,29 @@ fn test_cxx_we_from_gcc_and_clang() {
 /// loop, window procedures called back by Warpine, sent and posted
 /// messages, a timer, window words and text, rectangles, atoms, and GPI
 /// drawing read back. It ends itself; the script only bounds it.
-#[test]
-fn gui_c_pm_from_gcc_and_clang() {
+fn gui_c_pm(compiler: &str) {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_make { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_pm_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/c_pm_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let exe = dir.path().join("c_pm_test.exe");
-        assert!(assert_scripted_checks_pass_env(exe.to_str().unwrap(), "c_pm_test", 54, "15000 quit\n", &[]),
-                "{compiler}: c_pm_test did not run");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_pm_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_pm_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("c_pm_test.exe");
+    assert!(assert_scripted_checks_pass_env(exe.to_str().unwrap(), "c_pm_test", 54, "15000 quit\n", &[]),
+            "{compiler}: c_pm_test did not run");
+}
+
+tests! {
+    gui_c_pm_from_gcc: gui_c_pm("gcc");
+    gui_c_pm_from_clang: gui_c_pm("clang");
 }
 
 /// A GDB stop request (the interrupt byte, Ctrl-C) stops a program that
@@ -2942,7 +2984,7 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
     let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has("make") || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = ["CC=gcc".to_string(), shared_sdk::build("gcc"), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/c_gdb_test"]).args(&vars).output().expect("run make");
@@ -3019,126 +3061,130 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
 /// `symbol-file`, stops on a function by name, shows its source line and
 /// arguments, prints a structure through a pointer, finishes the call for
 /// its return value, and reads a global, all from the running program.
-#[test]
-fn gdb_debugs_a_c_program_at_the_source_level() {
+fn gdb_debugs_a_c_program_at_the_source_level(compiler: &str) {
     let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has("make") || !has("gdb") { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_gdb_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/c_gdb_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let (exe, dbg) = (dir.path().join("c_gdb_test.exe"), dir.path().join("c_gdb_test.dbg"));
-        assert!(dbg.exists(), "{compiler}: lx-link wrote no debug companion");
-
-        // A free port: bind to 0, note it, release it for warpine. GDB
-        // retries the connection until the stub listens (tcp auto-retry).
-        // A socket of the test's own: a TCP port picked, let go and given
-        // on could be taken by another test meanwhile.
-        let sock = dir.path().join("gdb.sock");
-        let mut child = Command::new(warpine())
-            .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .spawn().expect("spawn warpine");
-        let gdb = Command::new("timeout")
-            .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
-            .args(["-ex", &format!("symbol-file {}", dbg.display())])
-            .args(["-ex", &format!("target remote {}", sock.display())])
-            // The DLLs' companions come from the stub's library list
-            // (ADR-0104): gdbdll.dll's at the first stop, gdbdyn.dll's when
-            // DosLoadModule loads it, which the pending breakpoint waits for.
-            // `sharedlibrary`: GDB 16 lists the first list's libraries
-            // without reading their symbols until asked.
-            .args(["-ex", "sharedlibrary", "-ex", "info sharedlibrary", "-ex", "set breakpoint pending on",
-                   "-ex", "break add_points", "-ex", "break scale_point", "-ex", "break dyn_twice",
-                   "-ex", "continue", "-ex", "print *b",
-                   "-ex", "finish", "-ex", "print counter", "-ex", "print greeting",
-                   "-ex", "continue", "-ex", "print *p", "-ex", "continue", "-ex", "print v", "-ex", "continue"])
-            .output().expect("run gdb");
-        let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
-        // Bounded: a stub that never got its client would wait forever.
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        let status = loop {
-            if let Some(st) = child.try_wait().expect("try_wait") { break st; }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                panic!("{compiler}: warpine did not end after the gdb session:\n{text}");
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let mut program_out = String::new();
-        use std::io::Read;
-        child.stdout.take().unwrap().read_to_string(&mut program_out).ok();
-        for want in ["gdbdll.dbg",
-                     "Breakpoint 1, add_points (a=", "c_gdb_test.c:31",
-                     "a->x += b->x;",
-                     "$1 = {x = 30, y = 40}",
-                     "Value returned is $2 = 73",
-                     "$3 = 1",
-                     "$4 = \"debugging\"",
-                     "Breakpoint 2, scale_point (p=", "gdbdll.c:13", "int before = p->x;",
-                     "$5 = {x = 31, y = 42}",
-                     "Breakpoint 3, dyn_twice (v=21) at ", "gdbdyn.c:11",
-                     "$6 = 21",
-                     "unloaded shared library"] {
-            assert!(text.contains(want), "{compiler}: gdb did not show {want:?}:\n{text}");
-        }
-        assert!(program_out.contains("c_gdb_test: debugging, sum 73, counter 1"), "{compiler}: {program_out}");
-        assert!(program_out.contains("c_gdb_test: scaled by 62, twice 42"), "{compiler}: {program_out}");
-        assert_eq!(status.code(), Some(0), "{compiler}: the program ends normally after the session");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_gdb_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_gdb_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let (exe, dbg) = (dir.path().join("c_gdb_test.exe"), dir.path().join("c_gdb_test.dbg"));
+    assert!(dbg.exists(), "{compiler}: lx-link wrote no debug companion");
+
+    // A free port: bind to 0, note it, release it for warpine. GDB
+    // retries the connection until the stub listens (tcp auto-retry).
+    // A socket of the test's own: a TCP port picked, let go and given
+    // on could be taken by another test meanwhile.
+    let sock = dir.path().join("gdb.sock");
+    let mut child = Command::new(warpine())
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(&exe)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let gdb = Command::new("timeout")
+        .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
+        .args(["-ex", &format!("symbol-file {}", dbg.display())])
+        .args(["-ex", &format!("target remote {}", sock.display())])
+        // The DLLs' companions come from the stub's library list
+        // (ADR-0104): gdbdll.dll's at the first stop, gdbdyn.dll's when
+        // DosLoadModule loads it, which the pending breakpoint waits for.
+        // `sharedlibrary`: GDB 16 lists the first list's libraries
+        // without reading their symbols until asked.
+        .args(["-ex", "sharedlibrary", "-ex", "info sharedlibrary", "-ex", "set breakpoint pending on",
+               "-ex", "break add_points", "-ex", "break scale_point", "-ex", "break dyn_twice",
+               "-ex", "continue", "-ex", "print *b",
+               "-ex", "finish", "-ex", "print counter", "-ex", "print greeting",
+               "-ex", "continue", "-ex", "print *p", "-ex", "continue", "-ex", "print v", "-ex", "continue"])
+        .output().expect("run gdb");
+    let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
+    // Bounded: a stub that never got its client would wait forever.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(st) = child.try_wait().expect("try_wait") { break st; }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("{compiler}: warpine did not end after the gdb session:\n{text}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut program_out = String::new();
+    use std::io::Read;
+    child.stdout.take().unwrap().read_to_string(&mut program_out).ok();
+    for want in ["gdbdll.dbg",
+                 "Breakpoint 1, add_points (a=", "c_gdb_test.c:31",
+                 "a->x += b->x;",
+                 "$1 = {x = 30, y = 40}",
+                 "Value returned is $2 = 73",
+                 "$3 = 1",
+                 "$4 = \"debugging\"",
+                 "Breakpoint 2, scale_point (p=", "gdbdll.c:13", "int before = p->x;",
+                 "$5 = {x = 31, y = 42}",
+                 "Breakpoint 3, dyn_twice (v=21) at ", "gdbdyn.c:11",
+                 "$6 = 21",
+                 "unloaded shared library"] {
+        assert!(text.contains(want), "{compiler}: gdb did not show {want:?}:\n{text}");
+    }
+    assert!(program_out.contains("c_gdb_test: debugging, sum 73, counter 1"), "{compiler}: {program_out}");
+    assert!(program_out.contains("c_gdb_test: scaled by 62, twice 42"), "{compiler}: {program_out}");
+    assert_eq!(status.code(), Some(0), "{compiler}: the program ends normally after the session");
+}
+
+tests! {
+    gdb_debugs_a_c_program_at_the_source_level_from_gcc: gdb_debugs_a_c_program_at_the_source_level("gcc");
+    gdb_debugs_a_c_program_at_the_source_level_from_clang: gdb_debugs_a_c_program_at_the_source_level("clang");
 }
 
 /// DosGetMessage with Warpine's message files (ADR-0105): `os2msg`
 /// compiles `app.txt` and `dsk.txt`; `lx-link` binds `app.msg` into
 /// `c_msg_test.exe`; `DSK.MSG` lies in `C:\MSGS`, on CONFIG.SYS's DPATH.
-#[test]
-fn dos_get_message_reads_bound_and_drive_message_files() {
+fn dos_get_message_reads_bound_and_drive_message_files(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_msg_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/c_msg_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let drive_c = dir.path().join("warpine").join("drive_c");
-        std::fs::create_dir_all(drive_c.join("MSGS")).expect("mkdir");
-        std::fs::copy(dir.path().join("dsk.msg"), drive_c.join("MSGS").join("DSK.MSG")).expect("copy");
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET DPATH=C:\\MSGS;C:\\OS2\r\n").expect("config.sys");
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("c_msg_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("c_msg_test: done 12/12"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_msg_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_msg_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    std::fs::create_dir_all(drive_c.join("MSGS")).expect("mkdir");
+    std::fs::copy(dir.path().join("dsk.msg"), drive_c.join("MSGS").join("DSK.MSG")).expect("copy");
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET DPATH=C:\\MSGS;C:\\OS2\r\n").expect("config.sys");
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("c_msg_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("c_msg_test: done 12/12"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    dos_get_message_reads_bound_and_drive_message_files_from_gcc: dos_get_message_reads_bound_and_drive_message_files("gcc");
+    dos_get_message_reads_bound_and_drive_message_files_from_clang: dos_get_message_reads_bound_and_drive_message_files("clang");
 }
 
 /// Warpine Application Packages, step 1 (ADR-0165): samples/wap_hello's
@@ -3147,314 +3193,316 @@ fn dos_get_message_reads_bound_and_drive_message_files() {
 /// in LIB/; `wap verify` and `wap list` read the package; a second build
 /// gives the same bytes; a package missing the DLL its program imports is
 /// refused, as is a manifest with an unknown key.
-#[test]
-fn wap_packages_built_by_gcc_and_clang_verify() {
+fn wap_packages_verify(compiler: &str) {
     if Command::new("make").arg("--version").output().is_err() { return; }
     let wap = env!("CARGO_BIN_EXE_wap");
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping wap_hello with {compiler}: not installed");
-            continue;
+    if !compiler_available(compiler) {
+        eprintln!("skipping wap_hello with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_WAP={wap}")];
+    let out = Command::new("make").args(["-s", "-C", "samples/wap_hello", "all", "package"]).args(&vars)
+        .output().expect("run make");
+    let made = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "make ({compiler}):\n{made}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(made.contains("a valid package") && made.contains("org.warpine.samples.hello")
+            && made.contains("utilities-terminal (icon library)") && made.contains("signature:   unsigned"), "{made}");
+    if kvm_available() {
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wap_hello.exe"))
+            .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("wap_hello: done 2/2"), "{compiler}:\n{text}");
+    }
+    let package = dir.path().join("wap_hello.wap");
+    // Step 2b: run from the package, in place, with nothing unpacked.
+    // Step 6: where Landlock confines (`--sandbox-check`), its
+    // manifest's permissions are checked too.
+    if kvm_available() {
+        let landlock = Command::new(warpine()).arg("--sandbox-check").arg(dir.path()).env("RUST_LOG", "error")
+            .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
+            .unwrap_or(false);
+        let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
+        let done = if landlock { "wap_hello: done 36/36" } else { "wap_hello: done 33/33" };
+        // The runtime and state directories (read-write for every
+        // process) apart from drive C, so the grants alone decide.
+        let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
+        for d in [&state, &runtime] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_WAP={wap}")];
-        let out = Command::new("make").args(["-s", "-C", "samples/wap_hello", "all", "package"]).args(&vars)
-            .output().expect("run make");
-        let made = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "make ({compiler}):\n{made}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(made.contains("a valid package") && made.contains("org.warpine.samples.hello")
-                && made.contains("utilities-terminal (icon library)") && made.contains("signature:   unsigned"), "{made}");
-        if kvm_available() {
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wap_hello.exe"))
-                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains("wap_hello: done 2/2"), "{compiler}:\n{text}");
+        let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).args(mode)
+            .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        // A program outside the package, which the package's program
+        // starts to write in C:\OS2 (kept from it and from what it
+        // starts, ADR-0165 addendum).
+        let tools = dir.path().join("warpine/drive_c/TOOLS");
+        std::fs::create_dir_all(&tools).unwrap();
+        for f in ["wap_hello.exe", "wapgreet.dll"] {
+            std::fs::copy(dir.path().join(f), tools.join(f.to_ascii_uppercase())).unwrap();
         }
-        let package = dir.path().join("wap_hello.wap");
-        // Step 2b: run from the package, in place, with nothing unpacked.
-        // Step 6: where Landlock confines (`--sandbox-check`), its
-        // manifest's permissions are checked too.
-        if kvm_available() {
-            let landlock = Command::new(warpine()).arg("--sandbox-check").arg(dir.path()).env("RUST_LOG", "error")
-                .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
-                .unwrap_or(false);
-            let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
-            let done = if landlock { "wap_hello: done 36/36" } else { "wap_hello: done 33/33" };
-            // The runtime and state directories (read-write for every
-            // process) apart from drive C, so the grants alone decide.
-            let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
-            for d in [&state, &runtime] {
-                std::fs::create_dir_all(d).unwrap();
-                std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let os2 = dir.path().join("warpine/drive_c/OS2");
+        // Another package's data, which this one may not even read.
+        let other = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.tests.other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("SECRET.TXT"), b"other's").unwrap();
+        // ADR-0009 addendum 2026-12-13: named from outside its package,
+        // the starter passes the file's identity; another file at the
+        // path (a link swapped in after its check) is refused unread.
+        let refused = Command::new("timeout").arg("30").arg(warpine()).arg(&package)
+            .env("WARPINE_PACKAGE_IDENTITY", "0:0")
+            .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+            .output().expect("run warpine");
+        assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("not the package file its starter checked"),
+                "{compiler}: {}", String::from_utf8_lossy(&refused.stderr));
+        let out = run(&package);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),
+                "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+        let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
+        assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
+        for planted in ["PLANTED.DLL", "NEW", "CHILD.TXT", "CHILD2.TXT"] {
+            assert!(!os2.join(planted).exists(), "C:\\OS2\\{planted} was made");
+        }
+        // Kept from C:\WARPINE, Warpine's profiles and the session's
+        // choice of user profile; its own user profile in its data
+        // folder (ADR-0165 addenda).
+        let c = dir.path().join("warpine/drive_c");
+        assert!(!c.join("WARPINE/PLANTED.EXE").exists() && !c.join("HOME.INI").exists());
+        assert!(!std::fs::read(os2.join("OS2SYS.INI")).unwrap_or_default().windows(8).any(|w| w == b"WapHello"));
+        assert!(std::fs::read(c.join("WARPINE/DATA/org.warpine.samples.hello/OS2.INI")).unwrap_or_default()
+                .windows(8).any(|w| w == b"WapHello"), "its own user profile");
+        // The default sandbox as one set (ADR-0211 decision 1): the
+        // same program packed with a manifest that grants nothing.
+        if landlock {
+            let bare = dir.path().join("bare");
+            for sub in ["LIB", "BIN"] { std::fs::create_dir_all(bare.join(sub)).unwrap(); }
+            for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
+                std::fs::copy(dir.path().join("pkg").join(f), bare.join(f)).unwrap();
             }
-            let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).args(mode)
-                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            // A program outside the package, which the package's program
-            // starts to write in C:\OS2 (kept from it and from what it
-            // starts, ADR-0165 addendum).
-            let tools = dir.path().join("warpine/drive_c/TOOLS");
-            std::fs::create_dir_all(&tools).unwrap();
-            for f in ["wap_hello.exe", "wapgreet.dll"] {
-                std::fs::copy(dir.path().join(f), tools.join(f.to_ascii_uppercase())).unwrap();
-            }
-            let os2 = dir.path().join("warpine/drive_c/OS2");
-            // Another package's data, which this one may not even read.
-            let other = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.tests.other");
-            std::fs::create_dir_all(&other).unwrap();
-            std::fs::write(other.join("SECRET.TXT"), b"other's").unwrap();
-            // ADR-0009 addendum 2026-12-13: named from outside its package,
-            // the starter passes the file's identity; another file at the
-            // path (a link swapped in after its check) is refused unread.
-            let refused = Command::new("timeout").arg("30").arg(warpine()).arg(&package)
-                .env("WARPINE_PACKAGE_IDENTITY", "0:0")
-                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
-                .output().expect("run warpine");
-            assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("not the package file its starter checked"),
-                    "{compiler}: {}", String::from_utf8_lossy(&refused.stderr));
-            let out = run(&package);
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),
-                    "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-            let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
-            assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
-            for planted in ["PLANTED.DLL", "NEW", "CHILD.TXT", "CHILD2.TXT"] {
-                assert!(!os2.join(planted).exists(), "C:\\OS2\\{planted} was made");
-            }
-            // Kept from C:\WARPINE, Warpine's profiles and the session's
-            // choice of user profile; its own user profile in its data
-            // folder (ADR-0165 addenda).
-            let c = dir.path().join("warpine/drive_c");
-            assert!(!c.join("WARPINE/PLANTED.EXE").exists() && !c.join("HOME.INI").exists());
-            assert!(!std::fs::read(os2.join("OS2SYS.INI")).unwrap_or_default().windows(8).any(|w| w == b"WapHello"));
-            assert!(std::fs::read(c.join("WARPINE/DATA/org.warpine.samples.hello/OS2.INI")).unwrap_or_default()
-                    .windows(8).any(|w| w == b"WapHello"), "its own user profile");
-            // The default sandbox as one set (ADR-0211 decision 1): the
-            // same program packed with a manifest that grants nothing.
-            if landlock {
-                let bare = dir.path().join("bare");
-                for sub in ["LIB", "BIN"] { std::fs::create_dir_all(bare.join(sub)).unwrap(); }
-                for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
-                    std::fs::copy(dir.path().join("pkg").join(f), bare.join(f)).unwrap();
-                }
-                std::fs::write(bare.join("WAP.TOML"), "[package]\nformat = \"1\"\nid = \"org.warpine.tests.bare\"\nname = \"Bare\"\n\
-                                                       version = \"1.0.0\"\nprogram = \"WAP_HELLO.EXE\"\n").unwrap();
-                let bare_wap = dir.path().join("bare.wap");
-                let built = Command::new(wap).arg("build").arg(&bare).arg("-o").arg(&bare_wap).output().expect("run wap");
-                assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
-                std::fs::write(c.join("OUTSIDE.TXT"), b"outside").unwrap();
-                // Also with the state directory in the data directory: the
-                // crash reports' folder then holds drive C, and a package may
-                // write reports, not reach the drive (round fifty-nine).
-                for state in [state.as_path(), dir.path()] {
-                    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&bare_wap).arg("default")
-                        .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", state).env("XDG_RUNTIME_DIR", &runtime)
-                        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
-                        .output().expect("run warpine");
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: default sandbox 10/10"),
-                            "{compiler}: the default sandbox, state in {}:\n{text}{}", state.display(), String::from_utf8_lossy(&out.stderr));
-                }
-                assert!(!c.join("MADE.TXT").exists() && !os2.join("MADE.TXT").exists(), "{compiler}: nothing made outside");
-                let data = c.join("WARPINE/DATA/org.warpine.tests.bare");
-                assert!(data.join("DEFAULT.TXT").exists() && data.join("TMP/T.TMP").exists(), "{compiler}: its data folder and TMP");
-                assert!(std::fs::read(data.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: its own user profile");
-                assert!(!std::fs::read(os2.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: not the user's");
-            }
-            // Format 4's grants (ADR-0211 decision 2): a named folder made
-            // by `:create`, a read-only one, and the loopback network.
-            if landlock {
-                let four = dir.path().join("four");
-                for sub in ["LIB", "BIN"] { std::fs::create_dir_all(four.join(sub)).unwrap(); }
-                for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
-                    std::fs::copy(dir.path().join("pkg").join(f), four.join(f)).unwrap();
-                }
-                std::fs::copy("samples/wap_hello/pkg4/WAP.TOML", four.join("WAP.TOML")).unwrap();
-                let four_wap = dir.path().join("four.wap");
-                let built = Command::new(wap).arg("build").arg(&four).arg("-o").arg(&four_wap).output().expect("run wap");
-                assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
-                std::fs::create_dir_all(c.join("Pictures")).unwrap();
-                std::fs::write(c.join("Pictures/P.TXT"), b"picture").unwrap();
-                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("format4")
-                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
-                    .output().expect("run warpine");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: format 4 9/9"),
-                        "{compiler}: format 4:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-                assert!(c.join("Documents/WapHello/MADE.TXT").exists() && !c.join("Documents/ABOVE.TXT").exists()
-                        && !c.join("Pictures/NEW.TXT").exists(), "{compiler}: the grants' reach on the host");
-                // The user's overrides (decision 4), from the host's
-                // settings: a denial wins over the manifest, and what is
-                // allowed is added.
-                let settings = dir.path().join("overrides.toml");
-                std::fs::write(&settings, "[package-1]\nid = \"org.warpine.tests.four\"\ndeny = [\"pictures\", \"network\"]\n\
-                                           allow = [\"C:\\\\EXTRA:rw\"]\n").unwrap();
-                std::fs::create_dir_all(c.join("EXTRA")).unwrap();
-                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("overrides")
-                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                    .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "error").stdin(Stdio::null())
-                    .output().expect("run warpine");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: overrides 5/5"),
-                        "{compiler}: overrides:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-                assert!(c.join("EXTRA/E.TXT").exists(), "{compiler}: the allowed folder on the host");
-                // A program outside packages with a permissions file
-                // beside it (decision 6): its grants in place of the
-                // drives. Without the file it reaches the drive.
-                let plain = dir.path().join("plain");
-                std::fs::create_dir_all(&plain).unwrap();
-                for f in ["WAP_HELLO.EXE", "LIB/WAPGREET.DLL"] {
-                    std::fs::copy(dir.path().join("pkg").join(f), plain.join(std::path::Path::new(f).file_name().unwrap())).unwrap();
-                }
-                let run_plain_in = |state: &Path, mode: &str| Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("WAP_HELLO.EXE")).arg(mode)
+            std::fs::write(bare.join("WAP.TOML"), "[package]\nformat = \"1\"\nid = \"org.warpine.tests.bare\"\nname = \"Bare\"\n\
+                                                   version = \"1.0.0\"\nprogram = \"WAP_HELLO.EXE\"\n").unwrap();
+            let bare_wap = dir.path().join("bare.wap");
+            let built = Command::new(wap).arg("build").arg(&bare).arg("-o").arg(&bare_wap).output().expect("run wap");
+            assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
+            std::fs::write(c.join("OUTSIDE.TXT"), b"outside").unwrap();
+            // Also with the state directory in the data directory: the
+            // crash reports' folder then holds drive C, and a package may
+            // write reports, not reach the drive (round fifty-nine).
+            for state in [state.as_path(), dir.path()] {
+                let out = Command::new("timeout").arg("30").arg(warpine()).arg(&bare_wap).arg("default")
                     .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
                     .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", state).env("XDG_RUNTIME_DIR", &runtime)
                     .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
                     .output().expect("run warpine");
-                let run_plain = |mode: &str| run_plain_in(&state, mode);
-                let permissions = plain.join("WAP_HELLO.PERMISSIONS");
-                std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\PermGrant:create\"]\nnetwork = \"none\"\n").unwrap();
-                let checked = Command::new(wap).arg("verify").arg(&permissions).output().expect("run wap");
-                let text = String::from_utf8_lossy(&checked.stdout);
-                assert!(checked.status.success() && text.contains("a valid permissions file") && text.contains("C:\\PermGrant"),
-                        "{compiler}: wap verify of a permissions file:\n{text}{}", String::from_utf8_lossy(&checked.stderr));
-                // A package in its granted folder, which it tries to start.
-                std::fs::create_dir_all(c.join("PermGrant")).unwrap();
-                std::fs::copy(&four_wap, c.join("PermGrant/FOUR.WAP")).unwrap();
-                let _ = std::fs::remove_file(c.join("Documents/WapHello/MADE.TXT"));
-                let out = run_plain("program");
                 let text = String::from_utf8_lossy(&out.stdout);
-                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
-                        "{compiler}: a program's permissions file:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-                assert!(!text.contains("format 4") && !c.join("Documents/WapHello/MADE.TXT").exists()
-                        && String::from_utf8_lossy(&out.stderr).contains("a program confined by a permissions file starts no package"),
-                        "{compiler}: a program with a permissions file starts no package:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-                // With the state directory in the data directory, as above.
-                let out = run_plain_in(dir.path(), "program");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
-                        "{compiler}: a program's permissions file, one directory for all:\n{text}{}", String::from_utf8_lossy(&out.stderr));
-                std::fs::remove_file(c.join("PermGrant/FOUR.WAP")).unwrap();
-                assert!(c.join("PermGrant/NEW.TXT").exists() && !c.join("NEWOUT.TXT").exists() && !c.join("OS2/PROGDIR").exists(),
-                        "{compiler}: the file's reach on the host");
-                // A file that does not parse: the program is not started.
-                std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\OS2:rw\"]\n").unwrap();
-                let out = run_plain("program");
-                assert!(out.status.code() == Some(1) && out.stdout.is_empty()
-                        && String::from_utf8_lossy(&out.stderr).contains("the program is not started"),
-                        "{compiler}: a bad permissions file: {out:?}");
-                // No file: a program as any other, which reaches its drive.
-                std::fs::remove_file(&permissions).unwrap();
-                let out = run_plain("program");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(text.contains("a file outside the grants is not readable: FAIL") && text.contains("nor is one made there: FAIL"),
-                        "{compiler}: without the file the drive is reached:\n{text}");
-                let _ = std::fs::remove_file(c.join("NEWOUT.TXT"));
+                assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: default sandbox 10/10"),
+                        "{compiler}: the default sandbox, state in {}:\n{text}{}", state.display(), String::from_utf8_lossy(&out.stderr));
             }
-            // Under a debugger its network stays narrowed (ADR-0165
-            // addendum): the stub's socket is bound first, and the run
-            // passes every check, "has no network" among them.
-            {
-                use std::io::{Read, Write};
-                let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-                let mut child = Command::new("timeout").arg("60").arg(warpine()).env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()])
-                    .arg(&package).args(mode)
-                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
-                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
-                    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-                    .spawn().expect("spawn warpine");
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                let mut conn = loop {
-                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
-                        Ok(c) => break c,
-                        Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-                        Err(e) => { let _ = child.kill(); panic!("{compiler}: no stub on port {port}: {e}"); }
-                    }
-                };
-                conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-                let send = |conn: &mut std::net::TcpStream, body: &str| {
-                    let sum = body.bytes().fold(0u8, |a, b| a.wrapping_add(b));
-                    conn.write_all(format!("${body}#{sum:02x}").as_bytes()).unwrap();
-                };
-                send(&mut conn, "?");
-                // Acknowledge whatever the stub sends while the program runs.
-                send(&mut conn, "c");
-                let until = std::time::Instant::now() + Duration::from_secs(45);
-                while std::time::Instant::now() < until && child.try_wait().ok().flatten().is_none() {
-                    let mut chunk = [0u8; 512];
-                    if matches!(conn.read(&mut chunk), Ok(n) if n > 0 && chunk[..n].contains(&b'#')) { let _ = conn.write_all(b"+"); }
-                }
-                let out = child.wait_with_output().expect("warpine output");
-                let text = String::from_utf8_lossy(&out.stdout);
-                assert!(!text.contains("FAIL") && text.contains(done), "{compiler}, under --gdb:\n{text}");
-            }
-            // Step 4: the data folder holds what the program wrote, and is
-            // used again at the next start.
-            let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
-            assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
-            let out = run(&package);
-            assert!(String::from_utf8_lossy(&out.stdout).contains(done), "a second start");
-            // CMD.EXE starts a package by its bare name, found along PATH
-            // after .EXE and .CMD (ADR-0165 addendum): C:\WARPINE\BIN.
-            let bin = dir.path().join("warpine/drive_c/WARPINE/BIN");
-            std::fs::create_dir_all(&bin).unwrap();
-            std::fs::copy(&package, bin.join("WAP_HELLO.WAP")).unwrap();
-            let line = format!("wap_hello {}", mode.join(" "));
-            let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", &line])
-                .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .env_remove("WARPINE_VIO")
-                .stdin(Stdio::null())
-                .output().expect("run CMD.EXE");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains(done), "CMD.EXE starting the package by name:\n{text}{}",
-                    String::from_utf8_lossy(&out.stderr));
-            // Not a package: refused before anything runs.
-            let junk = dir.path().join("junk.wap");
-            std::fs::write(&junk, b"not a zip").unwrap();
-            let out = run(&junk);
-            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package"),
-                    "{}", String::from_utf8_lossy(&out.stderr));
-            signed_packages(dir.path(), &package, &|p| run(p), done);
+            assert!(!c.join("MADE.TXT").exists() && !os2.join("MADE.TXT").exists(), "{compiler}: nothing made outside");
+            let data = c.join("WARPINE/DATA/org.warpine.tests.bare");
+            assert!(data.join("DEFAULT.TXT").exists() && data.join("TMP/T.TMP").exists(), "{compiler}: its data folder and TMP");
+            assert!(std::fs::read(data.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: its own user profile");
+            assert!(!std::fs::read(os2.join("OS2.INI")).unwrap_or_default().windows(7).any(|w| w == b"WapBare"), "{compiler}: not the user's");
         }
-        let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
-        let listed = String::from_utf8_lossy(&listed.stdout);
-        assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "BIN/OTHER.EXE", "4 entries"].iter().all(|w| listed.contains(w)), "{listed}");
-        // Reproducible: the same directory gives the same bytes.
-        let again = dir.path().join("again.wap");
-        assert!(Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).status().expect("wap build").success());
-        assert_eq!(std::fs::read(&package).unwrap(), std::fs::read(&again).unwrap(), "{compiler}: reproducible");
-        // The DLL the program imports left out: refused, naming it.
-        std::fs::remove_file(dir.path().join("pkg/LIB/WAPGREET.DLL")).unwrap();
-        let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("imports WAPGREET"),
+        // Format 4's grants (ADR-0211 decision 2): a named folder made
+        // by `:create`, a read-only one, and the loopback network.
+        if landlock {
+            let four = dir.path().join("four");
+            for sub in ["LIB", "BIN"] { std::fs::create_dir_all(four.join(sub)).unwrap(); }
+            for f in ["WAP_HELLO.EXE", "BIN/OTHER.EXE", "LIB/WAPGREET.DLL"] {
+                std::fs::copy(dir.path().join("pkg").join(f), four.join(f)).unwrap();
+            }
+            std::fs::copy("samples/wap_hello/pkg4/WAP.TOML", four.join("WAP.TOML")).unwrap();
+            let four_wap = dir.path().join("four.wap");
+            let built = Command::new(wap).arg("build").arg(&four).arg("-o").arg(&four_wap).output().expect("run wap");
+            assert!(built.status.success(), "{compiler}: wap build: {}", String::from_utf8_lossy(&built.stderr));
+            std::fs::create_dir_all(c.join("Pictures")).unwrap();
+            std::fs::write(c.join("Pictures/P.TXT"), b"picture").unwrap();
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("format4")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                .output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: format 4 9/9"),
+                    "{compiler}: format 4:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(c.join("Documents/WapHello/MADE.TXT").exists() && !c.join("Documents/ABOVE.TXT").exists()
+                    && !c.join("Pictures/NEW.TXT").exists(), "{compiler}: the grants' reach on the host");
+            // The user's overrides (decision 4), from the host's
+            // settings: a denial wins over the manifest, and what is
+            // allowed is added.
+            let settings = dir.path().join("overrides.toml");
+            std::fs::write(&settings, "[package-1]\nid = \"org.warpine.tests.four\"\ndeny = [\"pictures\", \"network\"]\n\
+                                       allow = [\"C:\\\\EXTRA:rw\"]\n").unwrap();
+            std::fs::create_dir_all(c.join("EXTRA")).unwrap();
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(&four_wap).arg("overrides")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings).env("RUST_LOG", "error").stdin(Stdio::null())
+                .output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: overrides 5/5"),
+                    "{compiler}: overrides:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(c.join("EXTRA/E.TXT").exists(), "{compiler}: the allowed folder on the host");
+            // A program outside packages with a permissions file
+            // beside it (decision 6): its grants in place of the
+            // drives. Without the file it reaches the drive.
+            let plain = dir.path().join("plain");
+            std::fs::create_dir_all(&plain).unwrap();
+            for f in ["WAP_HELLO.EXE", "LIB/WAPGREET.DLL"] {
+                std::fs::copy(dir.path().join("pkg").join(f), plain.join(std::path::Path::new(f).file_name().unwrap())).unwrap();
+            }
+            let run_plain_in = |state: &Path, mode: &str| Command::new("timeout").arg("30").arg(warpine()).arg(plain.join("WAP_HELLO.EXE")).arg(mode)
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                .output().expect("run warpine");
+            let run_plain = |mode: &str| run_plain_in(&state, mode);
+            let permissions = plain.join("WAP_HELLO.PERMISSIONS");
+            std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\PermGrant:create\"]\nnetwork = \"none\"\n").unwrap();
+            let checked = Command::new(wap).arg("verify").arg(&permissions).output().expect("run wap");
+            let text = String::from_utf8_lossy(&checked.stdout);
+            assert!(checked.status.success() && text.contains("a valid permissions file") && text.contains("C:\\PermGrant"),
+                    "{compiler}: wap verify of a permissions file:\n{text}{}", String::from_utf8_lossy(&checked.stderr));
+            // A package in its granted folder, which it tries to start.
+            std::fs::create_dir_all(c.join("PermGrant")).unwrap();
+            std::fs::copy(&four_wap, c.join("PermGrant/FOUR.WAP")).unwrap();
+            let _ = std::fs::remove_file(c.join("Documents/WapHello/MADE.TXT"));
+            let out = run_plain("program");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
+                    "{compiler}: a program's permissions file:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(!text.contains("format 4") && !c.join("Documents/WapHello/MADE.TXT").exists()
+                    && String::from_utf8_lossy(&out.stderr).contains("a program confined by a permissions file starts no package"),
+                    "{compiler}: a program with a permissions file starts no package:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            // With the state directory in the data directory, as above.
+            let out = run_plain_in(dir.path(), "program");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: program 6/6"),
+                    "{compiler}: a program's permissions file, one directory for all:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            std::fs::remove_file(c.join("PermGrant/FOUR.WAP")).unwrap();
+            assert!(c.join("PermGrant/NEW.TXT").exists() && !c.join("NEWOUT.TXT").exists() && !c.join("OS2/PROGDIR").exists(),
+                    "{compiler}: the file's reach on the host");
+            // A file that does not parse: the program is not started.
+            std::fs::write(&permissions, "[permissions]\nfiles = [\"C:\\\\OS2:rw\"]\n").unwrap();
+            let out = run_plain("program");
+            assert!(out.status.code() == Some(1) && out.stdout.is_empty()
+                    && String::from_utf8_lossy(&out.stderr).contains("the program is not started"),
+                    "{compiler}: a bad permissions file: {out:?}");
+            // No file: a program as any other, which reaches its drive.
+            std::fs::remove_file(&permissions).unwrap();
+            let out = run_plain("program");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("a file outside the grants is not readable: FAIL") && text.contains("nor is one made there: FAIL"),
+                    "{compiler}: without the file the drive is reached:\n{text}");
+            let _ = std::fs::remove_file(c.join("NEWOUT.TXT"));
+        }
+        // Under a debugger its network stays narrowed (ADR-0165
+        // addendum): the stub's socket is bound first, and the run
+        // passes every check, "has no network" among them.
+        {
+            use std::io::{Read, Write};
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let mut child = Command::new("timeout").arg("60").arg(warpine()).env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()])
+                .arg(&package).args(mode)
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn().expect("spawn warpine");
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut conn = loop {
+                match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(c) => break c,
+                    Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                    Err(e) => { let _ = child.kill(); panic!("{compiler}: no stub on port {port}: {e}"); }
+                }
+            };
+            conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let send = |conn: &mut std::net::TcpStream, body: &str| {
+                let sum = body.bytes().fold(0u8, |a, b| a.wrapping_add(b));
+                conn.write_all(format!("${body}#{sum:02x}").as_bytes()).unwrap();
+            };
+            send(&mut conn, "?");
+            // Acknowledge whatever the stub sends while the program runs.
+            send(&mut conn, "c");
+            let until = std::time::Instant::now() + Duration::from_secs(45);
+            while std::time::Instant::now() < until && child.try_wait().ok().flatten().is_none() {
+                let mut chunk = [0u8; 512];
+                if matches!(conn.read(&mut chunk), Ok(n) if n > 0 && chunk[..n].contains(&b'#')) { let _ = conn.write_all(b"+"); }
+            }
+            let out = child.wait_with_output().expect("warpine output");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains(done), "{compiler}, under --gdb:\n{text}");
+        }
+        // Step 4: the data folder holds what the program wrote, and is
+        // used again at the next start.
+        let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
+        assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
+        let out = run(&package);
+        assert!(String::from_utf8_lossy(&out.stdout).contains(done), "a second start");
+        // CMD.EXE starts a package by its bare name, found along PATH
+        // after .EXE and .CMD (ADR-0165 addendum): C:\WARPINE\BIN.
+        let bin = dir.path().join("warpine/drive_c/WARPINE/BIN");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(&package, bin.join("WAP_HELLO.WAP")).unwrap();
+        let line = format!("wap_hello {}", mode.join(" "));
+        let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", &line])
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env_remove("WARPINE_VIO")
+            .stdin(Stdio::null())
+            .output().expect("run CMD.EXE");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains(done), "CMD.EXE starting the package by name:\n{text}{}",
+                String::from_utf8_lossy(&out.stderr));
+        // Not a package: refused before anything runs.
+        let junk = dir.path().join("junk.wap");
+        std::fs::write(&junk, b"not a zip").unwrap();
+        let out = run(&junk);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package"),
                 "{}", String::from_utf8_lossy(&out.stderr));
-        // An unknown key in the manifest: refused with its line.
-        std::fs::write(dir.path().join("pkg/WAP.TOML"), "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"WAP_HELLO.EXE\"\nsize = \"big\"\n").unwrap();
-        let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("WAP.TOML line 6: unknown key"),
-                "{}", String::from_utf8_lossy(&out.stderr));
+        signed_packages(dir.path(), &package, &|p| run(p), done);
     }
+    let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "BIN/OTHER.EXE", "4 entries"].iter().all(|w| listed.contains(w)), "{listed}");
+    // Reproducible: the same directory gives the same bytes.
+    let again = dir.path().join("again.wap");
+    assert!(Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).status().expect("wap build").success());
+    assert_eq!(std::fs::read(&package).unwrap(), std::fs::read(&again).unwrap(), "{compiler}: reproducible");
+    // The DLL the program imports left out: refused, naming it.
+    std::fs::remove_file(dir.path().join("pkg/LIB/WAPGREET.DLL")).unwrap();
+    let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("imports WAPGREET"),
+            "{}", String::from_utf8_lossy(&out.stderr));
+    // An unknown key in the manifest: refused with its line.
+    std::fs::write(dir.path().join("pkg/WAP.TOML"), "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"WAP_HELLO.EXE\"\nsize = \"big\"\n").unwrap();
+    let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("WAP.TOML line 6: unknown key"),
+            "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+tests! {
+    wap_packages_built_by_gcc_verify: wap_packages_verify("gcc");
+    wap_packages_built_by_clang_verify: wap_packages_verify("clang");
 }
 
 /// A home of `gpg`'s own for a test, whose agent ends with it.
@@ -3665,78 +3713,85 @@ fn signed_packages(dir: &Path, package: &Path, run: &dyn Fn(&Path) -> std::proce
 /// out, somidl's bindings, apply stubs reading a System V va_list,
 /// somDispatch / somApply / somVaBuf, somDispatchD, exceptions. GCC and
 /// clang.
-#[test]
-fn som_in_we_programs_from_gcc_and_clang() {
+fn som_in_we_programs(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) { continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 80/80"),
-                                    ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 73/73")] {
-            let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).output().expect("run make");
-            assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            let (out, code) = run_sample_args(dir.path().join(exe).to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-            assert!(!out.contains("FAIL") && out.contains(done), "{sample} ({compiler}):\n{out}");
-            assert_eq!(code, 0, "{sample} ({compiler}):\n{out}");
-        }
-        // The SDK's class libraries as x86-64 code: the Interface
-        // Repository reading SOMIR files, and the Workplace Shell's objects
-        // stored by one process and found by the next.
-        for sample in ["som_ir_test", "wps_object_test", "bus_test", "wps_dll_test"] {
-            let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars)
-                .arg(format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))).output().expect("run make");
-            assert!(out.status.success(), "make {sample} we ({compiler}):\n{}{}",
-                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        }
-        let drive_c = dir.path().join("warpine/drive_c");
-        std::fs::create_dir_all(&drive_c).unwrap();
-        std::fs::copy(dir.path().join("som.ir"), drive_c.join("SOM.IR")).unwrap();
-        std::fs::copy(dir.path().join("zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
-        // The WE SOMIR.DLL, on the LIBPATH for som_ir_dyn_we alone (round
-        // seven W5): som_ir_test_we checks that no class is found without it.
-        std::fs::create_dir_all(drive_c.join("WEDLL")).unwrap();
-        std::fs::copy(dir.path().join("we/dll/somir.dll"), drive_c.join("WEDLL/SOMIR.DLL")).unwrap();
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
-        // And the message bus's any values at the pointer's width: a long, a
-        // struct with a string and a sequence, errors, a signal.
-        // The checked WE classes too (round four): their invariants hold.
-        // WPSCLS.DLL and SOMIR.DLL as WE DLLs (round seven W5): a class
-        // registered from a WE DLL's SOMInitModule over the WE WPSCLS.DLL,
-        // and the Interface Repository's classes from the WE SOMIR.DLL.
-        let runs: [(&str, &[&str], &str); 8] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
-                                                 ("som_ir_dyn_we.exe", &[], "som_ir_dyn: done 5/5"),
-                                                 ("we/wps_dll_test.exe", &[], "wps_dll_test: done 8/8"),
-                                                 ("wps_object_test_we.exe", &["save"], "wps_object_test: done 2/2"),
-                                                 ("wps_object_test_we.exe", &["load"], "wps_object_test: done 4/4"),
-                                                 ("wps_object_test_we_checked.exe", &["save"], "wps_object_test: done 2/2"),
-                                                 ("wps_object_test_we_checked.exe", &["load"], "wps_object_test: done 4/4"),
-                                                 ("bus_test_we.exe", &[], "bus_test: done 17/17")];
-        for (exe, args, done) in runs {
-            let libpath = if exe == "som_ir_dyn_we.exe" { "LIBPATH=C:\\WEDLL\r\n" } else { "" };
-            std::fs::write(drive_c.join("CONFIG.SYS"), format!("SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n{libpath}")).unwrap();
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(exe)).args(args)
-                .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path())
-                .env("XDG_STATE_HOME", dir.path())
-                .env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .env("WARPINE_DESKTOP", "local")
-                .env("SDL_VIDEODRIVER", "dummy")
-                .env("SDL_AUDIODRIVER", "dummy")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains(done), "{exe} {args:?} ({compiler}):\n{text}\n{}",
-                    String::from_utf8_lossy(&out.stderr));
-            assert_eq!(out.status.code(), Some(0), "{exe} {args:?} ({compiler}):\n{text}");
-        }
+    if !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+    // Each in a folder of its own: several name an object `we_main.o`.
+    let build = |sample: &str| {
+        let folder = dir.path().join(sample);
+        std::fs::create_dir(&folder).unwrap();
+        format!("BUILD={}", folder.display())
+    };
+    for (sample, exe, done) in [("c_som_test", "c_som_test_we.exe", "c_som_test: done 80/80"),
+                                ("som_idl_test", "som_idl_test_we.exe", "som_idl_test: done 73/73")] {
+        let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).arg(build(sample)).output().expect("run make");
+        assert!(out.status.success(), "make {sample} ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let (out, code) = run_sample_args(dir.path().join(sample).join(exe).to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains(done), "{sample} ({compiler}):\n{out}");
+        assert_eq!(code, 0, "{sample} ({compiler}):\n{out}");
     }
+    // The SDK's class libraries as x86-64 code: the Interface
+    // Repository reading SOMIR files, and the Workplace Shell's objects
+    // stored by one process and found by the next.
+    for sample in ["som_ir_test", "wps_object_test", "bus_test", "wps_dll_test"] {
+        let out = Command::new("make").args(["-s", "-C", &format!("samples/{sample}"), "we"]).args(&vars).arg(build(sample))
+            .arg(format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))).output().expect("run make");
+        assert!(out.status.success(), "make {sample} we ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(dir.path().join("som_ir_test/som.ir"), drive_c.join("SOM.IR")).unwrap();
+    std::fs::copy(dir.path().join("som_ir_test/zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
+    // The WE SOMIR.DLL, on the LIBPATH for som_ir_dyn_we alone (round
+    // seven W5): som_ir_test_we checks that no class is found without it.
+    std::fs::create_dir_all(drive_c.join("WEDLL")).unwrap();
+    std::fs::copy(dir.path().join("som_ir_test/we/dll/somir.dll"), drive_c.join("WEDLL/SOMIR.DLL")).unwrap();
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
+    // And the message bus's any values at the pointer's width: a long, a
+    // struct with a string and a sequence, errors, a signal.
+    // The checked WE classes too (round four): their invariants hold.
+    // WPSCLS.DLL and SOMIR.DLL as WE DLLs (round seven W5): a class
+    // registered from a WE DLL's SOMInitModule over the WE WPSCLS.DLL,
+    // and the Interface Repository's classes from the WE SOMIR.DLL.
+    let runs: [(&str, &[&str], &str); 8] = [("som_ir_test/som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
+                                             ("som_ir_test/som_ir_dyn_we.exe", &[], "som_ir_dyn: done 5/5"),
+                                             ("wps_dll_test/we/wps_dll_test.exe", &[], "wps_dll_test: done 8/8"),
+                                             ("wps_object_test/wps_object_test_we.exe", &["save"], "wps_object_test: done 2/2"),
+                                             ("wps_object_test/wps_object_test_we.exe", &["load"], "wps_object_test: done 4/4"),
+                                             ("wps_object_test/wps_object_test_we_checked.exe", &["save"], "wps_object_test: done 2/2"),
+                                             ("wps_object_test/wps_object_test_we_checked.exe", &["load"], "wps_object_test: done 4/4"),
+                                             ("bus_test/bus_test_we.exe", &[], "bus_test: done 17/17")];
+    for (exe, args, done) in runs {
+        let libpath = if exe == "som_ir_test/som_ir_dyn_we.exe" { "LIBPATH=C:\\WEDLL\r\n" } else { "" };
+        std::fs::write(drive_c.join("CONFIG.SYS"), format!("SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n{libpath}")).unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(exe)).args(args)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains(done), "{exe} {args:?} ({compiler}):\n{text}\n{}",
+                String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{exe} {args:?} ({compiler}):\n{text}");
+    }
+}
+
+tests! {
+    som_in_we_programs_from_gcc: som_in_we_programs("gcc");
+    som_in_we_programs_from_clang: som_in_we_programs("clang");
 }
 
 /// c_som_test (ADR-0122): SOM from GCC and clang with the SDK's som.h —
@@ -3744,35 +3799,37 @@ fn som_in_we_programs_from_gcc_and_clang() {
 /// protocol over a diamond, a class that inherits its initializer and a
 /// multiple-inheritance merge; then TypeCodes (ADR-0128), sized against
 /// each compiler's own `sizeof` and `__alignof__`.
-#[test]
-fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
+fn som_runs_the_initializer_protocol(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping c_som_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/c_som_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("c_som_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("c_som_test: done 80/80"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_som_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_som_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("c_som_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("c_som_test: done 80/80"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    som_from_gcc_runs_the_initializer_protocol: som_runs_the_initializer_protocol("gcc");
+    som_from_clang_runs_the_initializer_protocol: som_runs_the_initializer_protocol("clang");
 }
 
 /// A notification `Notify` carried: its application name, summary and
@@ -3985,7 +4042,7 @@ fn notifications_reach_the_hosts_desktop() {
     let compiler = ["gcc", "clang"].into_iter().find(|c| compiler_available(c));
     let Some(compiler) = compiler else { eprintln!("skipping host_notify_test: no compiler"); return };
     let build = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", build.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/host_notify_test"]).args(&vars).output().expect("run make");
@@ -4053,208 +4110,210 @@ fn notifications_reach_the_hosts_desktop() {
 /// sequence), gets its error by name, times out on a call it does not
 /// answer, hears its signal and sees it end; the broker the first call
 /// started stops by itself once both have left.
-#[test]
-fn programs_talk_over_the_session_bus() {
+fn programs_talk_over_the_session_bus(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping bus_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let settings = dir.path().join("settings.toml");
-        std::fs::write(&settings, "[sound]\nenabled = false\n").unwrap();
-        let out = Command::new("timeout").arg("60").arg(warpine()).args(["--cgroup", "off"]).arg(dir.path().join("bus_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            // bus_test imports PMWIN (its `settings` mode), so it is a PM
-            // program with a desktop server: never the user's display.
-            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("WARPINE_SETTINGS_FILE", &settings).env("WARPINE_NAMESPACES", "on")
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        // The launcher the confined program started has the settings it
-        // cannot read, and the user's variables, but not the protection
-        // switched off for that run (ADR-0225; code review 2026-12-23).
-        let marker = dir.path().display().to_string();
-        let environment = std::fs::read_dir("/proc").expect("/proc").flatten().find_map(|e| {
-            let cmd = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).into_owned();
-            (cmd.contains("--bus-launcher") && cmd.contains(&marker)).then(|| std::fs::read(e.path().join("environ")).expect("its environment"))
-        }).expect("the launcher runs on for a while");
-        let environment = String::from_utf8_lossy(&environment).replace('\0', "\n");
-        assert!(environment.contains("WARPINE_PASSED_SETTINGS=") && environment.contains("[sound]\nenabled = false\n")
-                && environment.contains("WARPINE_NAMESPACES=on\n"), "{compiler}:\n{environment}");
-        assert!(!environment.contains("WARPINE_CGROUP=") && !environment.contains("WARPINE_RUN_ONLY="), "{compiler}:\n{environment}");
-        // The broker ends on its own within its idle grace; its address
-        // file is in the session's services directory
-        // (ADR-0167 amendment), `warpine-pipes-<uid>-services`, and goes
-        // when the broker stops.
-        let uid = { use std::os::unix::fs::MetadataExt; std::fs::metadata(dir.path()).unwrap().uid() };
-        let services = dir.path().join(format!("warpine-pipes-{uid}-services"));
+    if !compiler_available(compiler) {
+        eprintln!("skipping bus_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(&settings, "[sound]\nenabled = false\n").unwrap();
+    let out = Command::new("timeout").arg("60").arg(warpine()).args(["--cgroup", "off"]).arg(dir.path().join("bus_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        // bus_test imports PMWIN (its `settings` mode), so it is a PM
+        // program with a desktop server: never the user's display.
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("WARPINE_SETTINGS_FILE", &settings).env("WARPINE_NAMESPACES", "on")
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    // The launcher the confined program started has the settings it
+    // cannot read, and the user's variables, but not the protection
+    // switched off for that run (ADR-0225; code review 2026-12-23).
+    let marker = dir.path().display().to_string();
+    let environment = std::fs::read_dir("/proc").expect("/proc").flatten().find_map(|e| {
+        let cmd = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).into_owned();
+        (cmd.contains("--bus-launcher") && cmd.contains(&marker)).then(|| std::fs::read(e.path().join("environ")).expect("its environment"))
+    }).expect("the launcher runs on for a while");
+    let environment = String::from_utf8_lossy(&environment).replace('\0', "\n");
+    assert!(environment.contains("WARPINE_PASSED_SETTINGS=") && environment.contains("[sound]\nenabled = false\n")
+            && environment.contains("WARPINE_NAMESPACES=on\n"), "{compiler}:\n{environment}");
+    assert!(!environment.contains("WARPINE_CGROUP=") && !environment.contains("WARPINE_RUN_ONLY="), "{compiler}:\n{environment}");
+    // The broker ends on its own within its idle grace; its address
+    // file is in the session's services directory
+    // (ADR-0167 amendment), `warpine-pipes-<uid>-services`, and goes
+    // when the broker stops.
+    let uid = { use std::os::unix::fs::MetadataExt; std::fs::metadata(dir.path()).unwrap().uid() };
+    let services = dir.path().join(format!("warpine-pipes-{uid}-services"));
+    let gone = (0..150).any(|_| {
+        if !services.join("bus.address").exists() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(gone, "the broker did not stop ({compiler})");
+
+    // Step 2: the program in a package whose [bus] (format 2) talks to
+    // org.example.calc only, against the service run outside it.
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(dir.path().join("bus_test.exe"), pkg.join("BUS_TEST.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.client\"\nname = \"Bus client\"\n\
+        version = \"1\"\nprogram = \"BUS_TEST.EXE\"\n[permissions]\nread = [\"C:\\\\TOOLS\"]\n[bus]\ntalk = [\"org.example.calc\"]\n").unwrap();
+    let client = dir.path().join("client.wap");
+    let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&client).output().expect("wap build");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The probe the package starts, outside it.
+    let tools = dir.path().join("warpine/drive_c/TOOLS");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::copy(dir.path().join("bus_test.exe"), tools.join("BUS_TEST.EXE")).unwrap();
+    let run_env = |what: &std::path::Path, arg: &str, (var, value): (&str, &str)| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
+        .env(var, value)
+        .env("WARPINE_HEADLESS", "1")
+        // bus_test imports PMWIN (its `settings` mode), so it is a PM
+        // program with a desktop server: never the user's display.
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn().expect("run warpine");
+    let run = |what: &std::path::Path, arg: &str| run_env(what, arg, ("WARPINE_BUS_LAUNCHER", "on"));
+    // Wait until the session's broker stopped (its address file gone),
+    // so the next client starts a new one.
+    let wait_for_broker_to_stop = |services: &std::path::Path| {
         let gone = (0..150).any(|_| {
             if !services.join("bus.address").exists() { return true; }
             std::thread::sleep(std::time::Duration::from_millis(100));
             false
         });
-        assert!(gone, "the broker did not stop ({compiler})");
+        assert!(gone, "the broker did not stop");
+    };
+    let mut service = run(&dir.path().join("bus_test.exe"), "serve");
+    let out = run(&client, "package").wait_with_output().expect("the package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("bus_test: done 8/8"), "{compiler}:\n{text}");
+    assert!(service.wait().expect("the service").success(), "the service ended badly ({compiler})");
+    let gone = (0..150).any(|_| {
+        if !services.join("bus.address").exists() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(gone, "the second broker did not stop ({compiler})");
 
-        // Step 2: the program in a package whose [bus] (format 2) talks to
-        // org.example.calc only, against the service run outside it.
-        let pkg = dir.path().join("pkg");
-        std::fs::create_dir_all(&pkg).unwrap();
-        std::fs::copy(dir.path().join("bus_test.exe"), pkg.join("BUS_TEST.EXE")).unwrap();
-        std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.client\"\nname = \"Bus client\"\n\
-            version = \"1\"\nprogram = \"BUS_TEST.EXE\"\n[permissions]\nread = [\"C:\\\\TOOLS\"]\n[bus]\ntalk = [\"org.example.calc\"]\n").unwrap();
-        let client = dir.path().join("client.wap");
-        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&client).output().expect("wap build");
-        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        // The probe the package starts, outside it.
-        let tools = dir.path().join("warpine/drive_c/TOOLS");
-        std::fs::create_dir_all(&tools).unwrap();
-        std::fs::copy(dir.path().join("bus_test.exe"), tools.join("BUS_TEST.EXE")).unwrap();
-        let run_env = |what: &std::path::Path, arg: &str, (var, value): (&str, &str)| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
-            .env(var, value)
-            .env("WARPINE_HEADLESS", "1")
-            // bus_test imports PMWIN (its `settings` mode), so it is a PM
-            // program with a desktop server: never the user's display.
-            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn().expect("run warpine");
-        let run = |what: &std::path::Path, arg: &str| run_env(what, arg, ("WARPINE_BUS_LAUNCHER", "on"));
-        // Wait until the session's broker stopped (its address file gone),
-        // so the next client starts a new one.
-        let wait_for_broker_to_stop = |services: &std::path::Path| {
-            let gone = (0..150).any(|_| {
-                if !services.join("bus.address").exists() { return true; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                false
-            });
-            assert!(gone, "the broker did not stop");
-        };
+    // Step 4: the desktop server's org.warpine.Settings, for a PM
+    // program on SDL's dummy driver.
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("settings")
+        .env_remove("WARPINE_HEADLESS")
+        .env_remove("WARPINE_DESKTOP")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "settings ({compiler}):\n{text}");
+
+    // Step 5: a package installed in C:\WARPINE\APPS that provides
+    // org.example.calc, started by a call to it.
+    let svc = dir.path().join("svc");
+    std::fs::create_dir_all(&svc).unwrap();
+    std::fs::copy(dir.path().join("bus_test.exe"), svc.join("CALCSVC.EXE")).unwrap();
+    std::fs::write(svc.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.calc\"\nname = \"Calculator service\"\n\
+        version = \"1\"\nprogram = \"CALCSVC.EXE\"\n[bus]\nprovides = [\"org.example.calc\"]\n\
+        allow = [\"org.example.client\"]\n").unwrap();
+    let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&svc).arg("-o").arg(apps.join("CALC.WAP")).output().expect("wap build");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate ({compiler}):\n{text}");
+    // The fallback, without a launcher (the next broker started so): the
+    // caller starts it.
+    wait_for_broker_to_stop(&services);
+    let out = run_env(&dir.path().join("bus_test.exe"), "activate", ("WARPINE_BUS_LAUNCHER", "off")).wait_with_output().expect("activate");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate without a launcher ({compiler}):\n{text}");
+    // ADR-0167 step 2: a package's call starts the provider through the
+    // broker's launcher (the package may start none itself).
+    wait_for_broker_to_stop(&services);
+    let out = run(&client, "pkgcall").wait_with_output().expect("pkgcall");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "a package's call ({compiler}):\n{text}");
+    // ADR-0169 step 2: a process in a mount namespace nobody
+    // registered (made by unshare(1), user and mount namespaces) is
+    // refused by the broker the service outside keeps running.
+    let unshare_works = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "true"])
+        .status().is_ok_and(|s| s.success());
+    if unshare_works {
+        wait_for_broker_to_stop(&services);
         let mut service = run(&dir.path().join("bus_test.exe"), "serve");
-        let out = run(&client, "package").wait_with_output().expect("the package");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("bus_test: done 8/8"), "{compiler}:\n{text}");
-        assert!(service.wait().expect("the service").success(), "the service ended badly ({compiler})");
-        let gone = (0..150).any(|_| {
-            if !services.join("bus.address").exists() { return true; }
+        let up = (0..150).any(|_| {
+            if services.join("bus.address").exists() { return true; }
             std::thread::sleep(std::time::Duration::from_millis(100));
             false
         });
-        assert!(gone, "the second broker did not stop ({compiler})");
-
-        // Step 4: the desktop server's org.warpine.Settings, for a PM
-        // program on SDL's dummy driver.
-        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("settings")
-            .env_remove("WARPINE_HEADLESS")
-            .env_remove("WARPINE_DESKTOP")
-            .env("SDL_VIDEODRIVER", "dummy")
-            .env("SDL_AUDIODRIVER", "dummy")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
+        assert!(up, "the service's broker did not start ({compiler})");
+        let out = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "--"])
+            .arg("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("nsprobe")
+            .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+            .output().expect("unshare");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "settings ({compiler}):\n{text}");
-
-        // Step 5: a package installed in C:\WARPINE\APPS that provides
-        // org.example.calc, started by a call to it.
-        let svc = dir.path().join("svc");
-        std::fs::create_dir_all(&svc).unwrap();
-        std::fs::copy(dir.path().join("bus_test.exe"), svc.join("CALCSVC.EXE")).unwrap();
-        std::fs::write(svc.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.calc\"\nname = \"Calculator service\"\n\
-            version = \"1\"\nprogram = \"CALCSVC.EXE\"\n[bus]\nprovides = [\"org.example.calc\"]\n\
-            allow = [\"org.example.client\"]\n").unwrap();
-        let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
-        std::fs::create_dir_all(&apps).unwrap();
-        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&svc).arg("-o").arg(apps.join("CALC.WAP")).output().expect("wap build");
-        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 1/1"), "nsprobe ({compiler}):\n{text}{}",
+                String::from_utf8_lossy(&out.stderr));
+        // The service still serves: a call from outside ends it.
         let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate ({compiler}):\n{text}");
-        // The fallback, without a launcher (the next broker started so): the
-        // caller starts it.
-        wait_for_broker_to_stop(&services);
-        let out = run_env(&dir.path().join("bus_test.exe"), "activate", ("WARPINE_BUS_LAUNCHER", "off")).wait_with_output().expect("activate");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate without a launcher ({compiler}):\n{text}");
-        // ADR-0167 step 2: a package's call starts the provider through the
-        // broker's launcher (the package may start none itself).
-        wait_for_broker_to_stop(&services);
-        let out = run(&client, "pkgcall").wait_with_output().expect("pkgcall");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "a package's call ({compiler}):\n{text}");
-        // ADR-0169 step 2: a process in a mount namespace nobody
-        // registered (made by unshare(1), user and mount namespaces) is
-        // refused by the broker the service outside keeps running.
-        let unshare_works = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "true"])
-            .status().is_ok_and(|s| s.success());
-        if unshare_works {
-            wait_for_broker_to_stop(&services);
-            let mut service = run(&dir.path().join("bus_test.exe"), "serve");
-            let up = (0..150).any(|_| {
-                if services.join("bus.address").exists() { return true; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                false
-            });
-            assert!(up, "the service's broker did not start ({compiler})");
-            let out = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "--"])
-                .arg("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("nsprobe")
-                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
-                .output().expect("unshare");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains("bus_test: done 1/1"), "nsprobe ({compiler}):\n{text}{}",
-                    String::from_utf8_lossy(&out.stderr));
-            // The service still serves: a call from outside ends it.
-            let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "after nsprobe ({compiler}):\n{text}");
-            assert!(service.wait().expect("the service").success());
-        } else {
-            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "unshare(1) cannot make namespaces here");
-            eprintln!("skipping the namespace probe: unshare(1) cannot make namespaces here");
-        }
-        // A provider that ends at its first start while the call waits
-        // (LAUNCH_ENDED): the broker has its launcher start it again.
-        let late = dir.path().join("late");
-        std::fs::create_dir_all(&late).unwrap();
-        std::fs::copy(dir.path().join("bus_test.exe"), late.join("LATESVC.EXE")).unwrap();
-        std::fs::write(late.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.late\"\nname = \"Late service\"\n\
-            version = \"1\"\nprogram = \"LATESVC.EXE\"\n[bus]\nprovides = [\"org.example.late\"]\n").unwrap();
-        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&late).arg("-o").arg(apps.join("LATE.WAP")).output().expect("wap build");
-        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        wait_for_broker_to_stop(&services);
-        let out = run(&dir.path().join("bus_test.exe"), "relaunch").wait_with_output().expect("relaunch");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("bus_test: done 3/3"), "a provider started again ({compiler}):\n{text}");
-        assert!(dir.path().join("warpine/drive_c/WARPINE/DATA/org.example.late/STARTED").exists(), "its first start ran ({compiler})");
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "after nsprobe ({compiler}):\n{text}");
+        assert!(service.wait().expect("the service").success());
+    } else {
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "unshare(1) cannot make namespaces here");
+        eprintln!("skipping the namespace probe: unshare(1) cannot make namespaces here");
     }
+    // A provider that ends at its first start while the call waits
+    // (LAUNCH_ENDED): the broker has its launcher start it again.
+    let late = dir.path().join("late");
+    std::fs::create_dir_all(&late).unwrap();
+    std::fs::copy(dir.path().join("bus_test.exe"), late.join("LATESVC.EXE")).unwrap();
+    std::fs::write(late.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.late\"\nname = \"Late service\"\n\
+        version = \"1\"\nprogram = \"LATESVC.EXE\"\n[bus]\nprovides = [\"org.example.late\"]\n").unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&late).arg("-o").arg(apps.join("LATE.WAP")).output().expect("wap build");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    wait_for_broker_to_stop(&services);
+    let out = run(&dir.path().join("bus_test.exe"), "relaunch").wait_with_output().expect("relaunch");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 3/3"), "a provider started again ({compiler}):\n{text}");
+    assert!(dir.path().join("warpine/drive_c/WARPINE/DATA/org.example.late/STARTED").exists(), "its first start ran ({compiler})");
+}
+
+tests! {
+    programs_talk_over_the_session_bus_from_gcc: programs_talk_over_the_session_bus("gcc");
+    programs_talk_over_the_session_bus_from_clang: programs_talk_over_the_session_bus("clang");
 }
 
 /// The bus killed while programs use it (ADR-0223), at both widths: with a
@@ -4267,7 +4326,7 @@ fn a_killed_bus_gives_errors_and_starts_again() {
     use std::io::{BufRead, Write};
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = ["CC=gcc".to_string(), shared_sdk::build("gcc"), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/bus_test", "all", "we"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -4326,7 +4385,7 @@ fn the_bus_works_with_a_session_directory_elsewhere() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
@@ -4362,26 +4421,55 @@ fn the_bus_works_with_a_session_directory_elsewhere() {
     assert!(gone, "the broker did not stop ({compiler})");
 }
 
-/// Text Editor (apps/textedit, ADR-0148), built by GCC and clang: opened
-/// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
-/// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text
-/// at once; a second run types at the start, and Alt+F4's "save the
-/// changes?" box saves on Enter (Yes). Then `make install` puts it on
-/// drive C with its help library, and F1 shows a help panel (golden
-/// picture `textedit_help`).
+/// A makefile that includes `sdk/os2.mk` gets every part of the SDK built
+/// that its rules name, in a folder of its own: the other tests share one
+/// that is there already ([`shared_sdk`]), without those rules.
 #[test]
-fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
-    text_editor_session(false);
+fn os2_mk_builds_each_part_of_the_sdk() {
+    const PARTS: [&str; 17] = ["OS2_LIBC", "OS2_CRT0", "OS2_DLL0", "OS2_LIBCXX", "OS2_LIBWPS", "OS2_WPS_DLL", "OS2_LIBWPS_CHECKED",
+                               "OS2_LIBSOMIR", "OS2_SOM_IR", "OS2_SOMIR_DLL", "OS2_WE_LIBC", "OS2_WE_LIBCXX", "OS2_WE_LIBWPS",
+                               "OS2_WE_LIBWPS_CHECKED", "OS2_WE_LIBSOMIR", "OS2_WE_WPS_DLL", "OS2_WE_SOMIR_DLL"];
+    if Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parts = PARTS.map(|p| format!("$({p})")).join(" ");
+    let makefile = dir.path().join("Makefile");
+    let sdk = std::env::current_dir().unwrap().join("sdk");
+    std::fs::write(&makefile, format!("WARPINE_SDK = {}\nall: parts\ninclude $(WARPINE_SDK)/os2.mk\n\
+                                       parts: {parts}\n\t@echo built $(words $(wildcard $^))\n", sdk.display())).unwrap();
+    let make = |more: &[&str]| {
+        let out = Command::new("make").args(["-s", "--no-print-directory", "-C"]).arg(dir.path())
+            .args(["CC=gcc", &format!("OS2_BUILD={}", dir.path().join("sdk").display())])
+            .args([format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))])
+            .args(more).env("LC_ALL", "C").output().expect("run make");
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    // Told that it is ready, make builds none of it and says what is missing.
+    let (built, text) = make(&[shared_sdk::READY]);
+    assert!(!built && text.contains("No rule to make target"), "{text}");
+    let (built, text) = make(&[]);
+    assert!(built && text.contains(&format!("built {}", PARTS.len())), "{text}");
 }
 
-/// The Text Editor built as a WE program (`make we`, ADR-0148 addendum),
-/// by GCC and clang: the same sessions as the 32-bit build's, the same
-/// files saved and the same golden pictures (the help panel through the
-/// 64-bit HELPINIT, the owner-drawn Edit menu); installed by
-/// `make install-we`. The package step stays 32-bit's.
-#[test]
-fn text_editor_built_as_we_by_gcc_and_clang_edits_and_saves() {
-    text_editor_session(true);
+tests! {
+    /// Text Editor (apps/textedit, ADR-0148), built by GCC and clang: opened
+    /// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
+    /// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text
+    /// at once; a second run types at the start, and Alt+F4's "save the
+    /// changes?" box saves on Enter (Yes). Then `make install` puts it on
+    /// drive C with its help library, and F1 shows a help panel (golden
+    /// picture `textedit_help`).
+    text_editor_built_by_gcc_edits_and_saves: text_editor_session("gcc", false);
+    text_editor_built_by_clang_edits_and_saves: text_editor_session("clang", false);
+}
+
+tests! {
+    /// The Text Editor built as a WE program (`make we`, ADR-0148 addendum),
+    /// by GCC and clang: the same sessions as the 32-bit build's, the same
+    /// files saved and the same golden pictures (the help panel through the
+    /// 64-bit HELPINIT, the owner-drawn Edit menu); installed by
+    /// `make install-we`. The package step stays 32-bit's.
+    text_editor_built_as_we_by_gcc_edits_and_saves: text_editor_session("gcc", true);
+    text_editor_built_as_we_by_clang_edits_and_saves: text_editor_session("clang", true);
 }
 
 /// System Setup (`apps/config`, ADR-0204), built by GCC and clang at both
@@ -4396,337 +4484,339 @@ fn text_editor_built_as_we_by_gcc_and_clang_edits_and_saves() {
 ///   it at a session's start), and a desktop server the next program
 ///   starts draws the desktop in it without either;
 /// - the installed Text Editor package's permissions are listed.
-#[test]
-fn system_setup_built_by_gcc_and_clang_shows_and_saves_settings() {
+fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for (compiler, we) in [("gcc", false), ("clang", false), ("gcc", true), ("clang", true)] {
-        if !compiler_available(compiler) { eprintln!("skipping config with {compiler}: not installed"); continue; }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
-        let out = Command::new("make").args(["-s", "-C", "apps/config", target]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}, we {we}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let home = dir.path().join("home");
-        let drive_d = dir.path().join("drive_d");
-        let apps = home.join("warpine/drive_c/WARPINE/APPS");
-        std::fs::create_dir_all(&apps).unwrap();
-        std::fs::create_dir_all(&drive_d).unwrap();
-        let package = std::path::Path::new("apps/textedit/textedit.wap");
-        if package.exists() { std::fs::copy(package, apps.join("TEXTEDIT.WAP")).unwrap(); }
-        // A package with a dangerous grant (ADR-0211 decision 5), marked on
-        // the Packages page: this program itself, packed.
-        let risky = dir.path().join("risky");
-        std::fs::create_dir_all(&risky).unwrap();
-        std::fs::copy(dir.path().join(program), risky.join("RISKY.EXE")).unwrap();
-        std::fs::write(risky.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.risky\"\nname = \"Risky\"\nversion = \"1\"\n\
-                                                program = \"RISKY.EXE\"\n[permissions]\nwrite = [\"D:\"]\nnetwork = \"server\"\n").unwrap();
-        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&risky).arg("-o").arg(apps.join("RISKY.WAP")).output().expect("wap build");
-        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-        let settings = dir.path().join("settings.toml");
-        std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\nlabel = \"DATA\"\nread-only = true\n\
-                                           [desktop]\nsize = \"800x600\"\n", drive_d.display())).unwrap();
-        let run = |args: &[&str], steps: Option<&str>| {
-            let mut cmd = Command::new("timeout");
-            cmd.arg("30").arg(warpine()).arg(dir.path().join(program)).args(args)
-                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
-                // The country and code page come from CONFIG.SYS here.
-                .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE")))
-                .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE")
-                .env("WARPINE_SETTINGS_FILE", &settings)
-                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-                .env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")
-                .env_remove("WARPINE_HEADLESS").stdin(Stdio::null()).stderr(Stdio::null());
-            if let Some(steps) = steps {
-                let script = dir.path().join("session.script");
-                std::fs::write(&script, steps).unwrap();
-                cmd.env("WARPINE_GUI_SCRIPT", &script);
-            }
-            let out = cmd.output().expect("run warpine");
-            assert_eq!(out.status.code(), Some(0), "{compiler} (we {we}): CONFIG {args:?} ended by itself");
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let what = format!("{compiler} (we {we})");
-        // The user's overrides of a package's grants (ADR-0211 decision
-        // 4), written by the host's command alone and shown on the
-        // Packages page.
-        for (change, said) in [(["deny-grant", "org.warpine.textedit", "sound"], "sound is denied"),
-                               (["allow-grant", "org.warpine.textedit", "pictures:rw"], "pictures:rw is allowed"),
-                               (["deny-grant", "org.warpine.textedit", "D:"], "D: is denied"),
-                               (["forget-grant", "org.warpine.textedit", "D:"], "the override D: is forgotten")] {
-            let out = Command::new(warpine()).arg("--settings").args(change)
-                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings)
-                .output().expect("warpine --settings");
-            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(said),
-                    "{what}: {change:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !compiler_available(compiler) { eprintln!("skipping config with {compiler}: not installed"); return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
+    let out = Command::new("make").args(["-s", "-C", "apps/config", target]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}, we {we}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let home = dir.path().join("home");
+    let drive_d = dir.path().join("drive_d");
+    let apps = home.join("warpine/drive_c/WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::create_dir_all(&drive_d).unwrap();
+    let package = std::path::Path::new("apps/textedit/textedit.wap");
+    if package.exists() { std::fs::copy(package, apps.join("TEXTEDIT.WAP")).unwrap(); }
+    // A package with a dangerous grant (ADR-0211 decision 5), marked on
+    // the Packages page: this program itself, packed.
+    let risky = dir.path().join("risky");
+    std::fs::create_dir_all(&risky).unwrap();
+    std::fs::copy(dir.path().join(program), risky.join("RISKY.EXE")).unwrap();
+    std::fs::write(risky.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.risky\"\nname = \"Risky\"\nversion = \"1\"\n\
+                                            program = \"RISKY.EXE\"\n[permissions]\nwrite = [\"D:\"]\nnetwork = \"server\"\n").unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&risky).arg("-o").arg(apps.join("RISKY.WAP")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(&settings, format!("[drive-D]\npath = \"{}\"\nlabel = \"DATA\"\nread-only = true\n\
+                                       [desktop]\nsize = \"800x600\"\n", drive_d.display())).unwrap();
+    let run = |args: &[&str], steps: Option<&str>| {
+        let mut cmd = Command::new("timeout");
+        cmd.arg("30").arg(warpine()).arg(dir.path().join(program)).args(args)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            // The country and code page come from CONFIG.SYS here.
+            .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE")))
+            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE")
+            .env("WARPINE_SETTINGS_FILE", &settings)
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")
+            .env_remove("WARPINE_HEADLESS").stdin(Stdio::null()).stderr(Stdio::null());
+        if let Some(steps) = steps {
+            let script = dir.path().join("session.script");
+            std::fs::write(&script, steps).unwrap();
+            cmd.env("WARPINE_GUI_SCRIPT", &script);
         }
-        let refused = Command::new(warpine()).args(["--settings", "allow-grant", "org.warpine.textedit", "C:\\WARPINE"])
-            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings).output().expect("warpine --settings");
-        assert_eq!(refused.status.code(), Some(2), "{what}: Warpine's own folder is never allowed");
-        let list = run(&["/LIST"], None);
-        // Each drive's file system, from DosQueryFSAttach's FSQBUFFER2.
-        assert!(list.contains("config: drive C: OS2 (HPFS)") && list.contains("config: drive D: DATA (HPFS)"), "{what}:\n{list}");
-        assert!(list.contains("config: package org.warpine.tests.risky") && list.contains("config:   ! Dangerous: write D:")
-                && list.contains("config:   ! Dangerous: network server"), "{what}: its dangerous grants marked:\n{list}");
-        if package.exists() {
-            assert!(list.contains("config:   Changed by the user:") && list.contains("config:     deny sound")
-                    && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
-        }
-        assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
-        assert!(list.contains("config: input methods host next CTRL+SHIFT bar FLOATING") && !list.contains("config: input engine"), "{what}:\n{list}");
-        if package.exists() {
-            assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
-        }
-        let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
-        let config_sys = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
-        assert!(config_sys.contains("COUNTRY=049,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=850\r\n"), "{what}:\n{config_sys}");
-        let list = run(&["/LIST"], None);
-        assert!(list.contains("config: country 49 codepage 850"), "{what}: CONFIG.SYS's country for the next program:\n{list}");
-        // A country the settings file gives wins, and the page says so
-        // (ADR-0225).
-        let kept = std::fs::read_to_string(&settings).unwrap();
-        std::fs::write(&settings, format!("{kept}\n[locale]\ncountry = 81\n")).unwrap();
-        let out = run(&["/PAGE", "COUNTRY"], Some("2600 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: The host's settings decide the country."), "{what}:\n{out}");
-        assert!(run(&["/LIST"], None).contains("config: country 81 codepage 850"), "{what}");
-        std::fs::write(&settings, kept).unwrap();
-        // A CONFIG.SYS past what it reads whole (256 KB) is left as it is,
-        // not written back as the two lines alone (code review 2026-12-16).
-        let big = format!("REM {}\r\n", "x".repeat(300 * 1024));
-        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &big).unwrap();
-        let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 33\n1700 key tab\n1800 text 437\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: country not saved"), "{what}:\n{out}");
-        assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), big, "{what}: CONFIG.SYS kept");
-        // A second code page is kept behind the new first one (round nine
-        // S1: CODEPAGE=ppp,sss lost its sss).
-        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "REM kept\r\nCODEPAGE=437,850\r\n").unwrap();
-        let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
-        let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
-        assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
-        // The Keyboard page: a layout typed and saved replaces CONFIG.SYS's
-        // keyboard DEVINFO statement, another device's kept; a code alone
-        // is taken, one Warpine has no table for is not.
-        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
-                       format!("{config_sys}DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\ndevinfo = kbd, us, C:\\OS2\\KEYBOARD.DCP\r\n")).unwrap();
-        assert!(run(&["/LIST"], None).contains("config: keyboard US"), "{what}");
-        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text fr189\n1700 key enter\n2600 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved keyboard FR189"), "{what}:\n{out}");
-        let kbd = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
-        assert!(kbd.contains("DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\n") && kbd.ends_with("DEVINFO=KBD,FR189,C:\\OS2\\KEYBOARD.DCP\r\n")
-                && !kbd.to_ascii_lowercase().contains("kbd, us") && kbd.contains("COUNTRY=049"), "{what}:\n{kbd}");
-        assert!(run(&["/LIST"], None).contains("config: keyboard FR189"), "{what}");
-        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text gr\n1700 key enter\n2400 text zz\n2600 key enter\n3300 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved keyboard GR") && out.contains("config: keyboard not saved (no such layout)"), "{what}:\n{out}");
-        assert!(run(&["/LIST"], None).contains("config: keyboard GR"), "{what}");
-        // The list of layouts (a container, the name and the country in
-        // columns): a row chosen with the keys, Enter on it saves it.
-        let out = run(&["/PAGE", "KEYBOARD"], Some("1500 key tab\n1700 key tab\n1900 key down\n2100 key down\n2500 key enter\n3300 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved keyboard UK166"), "{what}:\n{out}");
-        // The Pointer page: a double-click time typed, the buttons swapped
-        // (Tab to the check box, Space) and saved in the user profile; the
-        // next program has them as its system values. A time out of range
-        // is not saved.
-        assert!(run(&["/LIST"], None).contains("config: pointer swap 0 double-click 500"), "{what}");
-        let out = run(&["/PAGE", "POINTER"], Some("1500 text 750\n1700 key tab\n1900 key space\n2100 key enter\n2800 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: saved pointer swap 1 double-click 750"), "{what}:\n{out}");
-        assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: the next program's system values");
-        let out = run(&["/PAGE", "POINTER"], Some("1500 text 50\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: pointer not saved (the double-click time)"), "{what}:\n{out}");
-        assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: kept");
-        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
-        let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
-        assert!(out.contains("config: colours saved"), "{what}:\n{out}");
-        let list = run(&["/APPLY", "/LIST"], None);
-        assert!(list.contains("config: colours saved") && list.contains("config: colour -24 102030"), "{what}:\n{list}");
-        // Without the Workplace Shell's desktop: a desktop server the next
-        // program starts takes the saved colours, and draws its desktop in
-        // the saved SYSCLR_BACKGROUND (round nine follow-ups).
-        if !we {
-            let shot = dir.path().join("desktop.ppm");
-            let script = dir.path().join("server.script");
-            std::fs::write(&script, format!("2500 dump {}\n2700 key alt+f4\n20000 quit\n", shot.display())).unwrap();
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program)).args(["/PAGE", "DRIVES"])
-                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
-                .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings)
-                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-                .env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS").env("RUST_LOG", "error")
-                .env("WARPINE_GUI_SCRIPT", &script)
-                .stdin(Stdio::null()).stderr(Stdio::null()).output().expect("run warpine");
-            assert_eq!(out.status.code(), Some(0), "{what}: CONFIG on the desktop server");
-            let (w, _h, rgb) = parse_ppm(&std::fs::read(&shot).expect("the desktop dump"));
-            let i = (5 * w + (w - 5)) * 3;
-            assert_eq!((rgb[i], rgb[i + 1], rgb[i + 2]), (0x10, 0x20, 0x30), "{what}: the saved desktop colour");
-        }
-        assert!(!drive_d.read_dir().unwrap().any(|_| true), "{what}: nothing written to the read-only drive");
+        let out = cmd.output().expect("run warpine");
+        assert_eq!(out.status.code(), Some(0), "{compiler} (we {we}): CONFIG {args:?} ended by itself");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let what = format!("{compiler} (we {we})");
+    // The user's overrides of a package's grants (ADR-0211 decision
+    // 4), written by the host's command alone and shown on the
+    // Packages page.
+    for (change, said) in [(["deny-grant", "org.warpine.textedit", "sound"], "sound is denied"),
+                           (["allow-grant", "org.warpine.textedit", "pictures:rw"], "pictures:rw is allowed"),
+                           (["deny-grant", "org.warpine.textedit", "D:"], "D: is denied"),
+                           (["forget-grant", "org.warpine.textedit", "D:"], "the override D: is forgotten")] {
+        let out = Command::new(warpine()).arg("--settings").args(change)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings)
+            .output().expect("warpine --settings");
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(said),
+                "{what}: {change:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
+    let refused = Command::new(warpine()).args(["--settings", "allow-grant", "org.warpine.textedit", "C:\\WARPINE"])
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("WARPINE_SETTINGS_FILE", &settings).output().expect("warpine --settings");
+    assert_eq!(refused.status.code(), Some(2), "{what}: Warpine's own folder is never allowed");
+    let list = run(&["/LIST"], None);
+    // Each drive's file system, from DosQueryFSAttach's FSQBUFFER2.
+    assert!(list.contains("config: drive C: OS2 (HPFS)") && list.contains("config: drive D: DATA (HPFS)"), "{what}:\n{list}");
+    assert!(list.contains("config: package org.warpine.tests.risky") && list.contains("config:   ! Dangerous: write D:")
+            && list.contains("config:   ! Dangerous: network server"), "{what}: its dangerous grants marked:\n{list}");
+    if package.exists() {
+        assert!(list.contains("config:   Changed by the user:") && list.contains("config:     deny sound")
+                && list.contains("config:     allow pictures:rw") && !list.contains("deny D:"), "{what}:\n{list}");
+    }
+    assert!(list.contains("config: desktop 800x600") && list.contains("config: colours not saved"), "{what}:\n{list}");
+    assert!(list.contains("config: input methods host next CTRL+SHIFT bar FLOATING") && !list.contains("config: input engine"), "{what}:\n{list}");
+    if package.exists() {
+        assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
+    }
+    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+    let config_sys = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+    assert!(config_sys.contains("COUNTRY=049,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=850\r\n"), "{what}:\n{config_sys}");
+    let list = run(&["/LIST"], None);
+    assert!(list.contains("config: country 49 codepage 850"), "{what}: CONFIG.SYS's country for the next program:\n{list}");
+    // A country the settings file gives wins, and the page says so
+    // (ADR-0225).
+    let kept = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(&settings, format!("{kept}\n[locale]\ncountry = 81\n")).unwrap();
+    let out = run(&["/PAGE", "COUNTRY"], Some("2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: The host's settings decide the country."), "{what}:\n{out}");
+    assert!(run(&["/LIST"], None).contains("config: country 81 codepage 850"), "{what}");
+    std::fs::write(&settings, kept).unwrap();
+    // A CONFIG.SYS past what it reads whole (256 KB) is left as it is,
+    // not written back as the two lines alone (code review 2026-12-16).
+    let big = format!("REM {}\r\n", "x".repeat(300 * 1024));
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &big).unwrap();
+    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 33\n1700 key tab\n1800 text 437\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: country not saved"), "{what}:\n{out}");
+    assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), big, "{what}: CONFIG.SYS kept");
+    // A second code page is kept behind the new first one (round nine
+    // S1: CODEPAGE=ppp,sss lost its sss).
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "REM kept\r\nCODEPAGE=437,850\r\n").unwrap();
+    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+    let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+    assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
+    // The Keyboard page: a layout typed and saved replaces CONFIG.SYS's
+    // keyboard DEVINFO statement, another device's kept; a code alone
+    // is taken, one Warpine has no table for is not.
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
+                   format!("{config_sys}DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\ndevinfo = kbd, us, C:\\OS2\\KEYBOARD.DCP\r\n")).unwrap();
+    assert!(run(&["/LIST"], None).contains("config: keyboard US"), "{what}");
+    let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text fr189\n1700 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved keyboard FR189"), "{what}:\n{out}");
+    let kbd = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+    assert!(kbd.contains("DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\n") && kbd.ends_with("DEVINFO=KBD,FR189,C:\\OS2\\KEYBOARD.DCP\r\n")
+            && !kbd.to_ascii_lowercase().contains("kbd, us") && kbd.contains("COUNTRY=049"), "{what}:\n{kbd}");
+    assert!(run(&["/LIST"], None).contains("config: keyboard FR189"), "{what}");
+    let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text gr\n1700 key enter\n2400 text zz\n2600 key enter\n3300 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved keyboard GR") && out.contains("config: keyboard not saved (no such layout)"), "{what}:\n{out}");
+    assert!(run(&["/LIST"], None).contains("config: keyboard GR"), "{what}");
+    // The list of layouts (a container, the name and the country in
+    // columns): a row chosen with the keys, Enter on it saves it.
+    let out = run(&["/PAGE", "KEYBOARD"], Some("1500 key tab\n1700 key tab\n1900 key down\n2100 key down\n2500 key enter\n3300 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved keyboard UK166"), "{what}:\n{out}");
+    // The Pointer page: a double-click time typed, the buttons swapped
+    // (Tab to the check box, Space) and saved in the user profile; the
+    // next program has them as its system values. A time out of range
+    // is not saved.
+    assert!(run(&["/LIST"], None).contains("config: pointer swap 0 double-click 500"), "{what}");
+    let out = run(&["/PAGE", "POINTER"], Some("1500 text 750\n1700 key tab\n1900 key space\n2100 key enter\n2800 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved pointer swap 1 double-click 750"), "{what}:\n{out}");
+    assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: the next program's system values");
+    let out = run(&["/PAGE", "POINTER"], Some("1500 text 50\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: pointer not saved (the double-click time)"), "{what}:\n{out}");
+    assert!(run(&["/LIST"], None).contains("config: pointer swap 1 double-click 750"), "{what}: kept");
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
+    let out = run(&["/PAGE", "COLORS"], Some("1500 text 102030\n1700 key enter\n2400 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: colours saved"), "{what}:\n{out}");
+    let list = run(&["/APPLY", "/LIST"], None);
+    assert!(list.contains("config: colours saved") && list.contains("config: colour -24 102030"), "{what}:\n{list}");
+    // Without the Workplace Shell's desktop: a desktop server the next
+    // program starts takes the saved colours, and draws its desktop in
+    // the saved SYSCLR_BACKGROUND (round nine follow-ups).
+    if !we {
+        let shot = dir.path().join("desktop.ppm");
+        let script = dir.path().join("server.script");
+        std::fs::write(&script, format!("2500 dump {}\n2700 key alt+f4\n20000 quit\n", shot.display())).unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program)).args(["/PAGE", "DRIVES"])
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_SETTINGS_FILE", &settings)
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS").env("RUST_LOG", "error")
+            .env("WARPINE_GUI_SCRIPT", &script)
+            .stdin(Stdio::null()).stderr(Stdio::null()).output().expect("run warpine");
+        assert_eq!(out.status.code(), Some(0), "{what}: CONFIG on the desktop server");
+        let (w, _h, rgb) = parse_ppm(&std::fs::read(&shot).expect("the desktop dump"));
+        let i = (5 * w + (w - 5)) * 3;
+        assert_eq!((rgb[i], rgb[i + 1], rgb[i + 2]), (0x10, 0x20, 0x30), "{what}: the saved desktop colour");
+    }
+    assert!(!drive_d.read_dir().unwrap().any(|_| true), "{what}: nothing written to the read-only drive");
+}
+
+tests! {
+    system_setup_built_by_gcc_shows_and_saves_settings: system_setup_shows_and_saves_settings("gcc", false);
+    system_setup_built_by_clang_shows_and_saves_settings: system_setup_shows_and_saves_settings("clang", false);
+    system_setup_built_as_we_by_gcc_shows_and_saves_settings: system_setup_shows_and_saves_settings("gcc", true);
+    system_setup_built_as_we_by_clang_shows_and_saves_settings: system_setup_shows_and_saves_settings("clang", true);
 }
 
 /// The Text Editor's sessions, for its 32-bit build or (`we`) its WE one.
-fn text_editor_session(we: bool) {
+fn text_editor_session(compiler: &str, we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
     let (target, program, install) = if we { ("we", "textedit_we.exe", "install-we") }
                                      else { ("all", "textedit.exe", "install") };
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping textedit with {compiler}: not installed");
-            continue;
-        }
-        let compiler_name = compiler;
-        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "apps/textedit", target]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let home = dir.path().join("home");
-        let drive_c = home.join("warpine").join("drive_c");
-        std::fs::create_dir_all(&drive_c).unwrap();
-        std::fs::write(drive_c.join("NOTE.TXT"), b"First line\r\nSecond line\r\n").unwrap();
-        let run_with = |args: &[&str], steps: &str| {
-            let script = dir.path().join("session.script");
-            std::fs::write(&script, steps).unwrap();
-            let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program))
-                .args(args)
-                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
-                .envs(PINNED_ENV.iter().copied())
-                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-                .env("WARPINE_DESKTOP", "local").env("WARPINE_GUI_SCRIPT", &script).env("RUST_LOG", "error")
-                .env_remove("WARPINE_HEADLESS")
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-                .status().expect("run warpine");
-            assert_eq!(status.code(), Some(0), "{compiler}: the editor ended by itself");
-        };
-        let run = |steps: &str| run_with(&["C:\\NOTE.TXT"], steps);
-        run("1200 key ctrl+end\n1400 text Third line\n1800 key ctrl+s\n2200 key ctrl+home\n2400 key ctrl+f\n\
-             3000 text second\n3300 key enter\n3900 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap(), b"First line\r\nSecond line\r\nThird line",
-                   "{compiler}: appended and saved");
-        run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
-        // The toolbar (ADR-0148 addendum; screen y 362, Save x 133, Undo
-        // 168, Redo 198): typed text taken back by Undo, put back by Redo,
-        // saved by Save; then Undo once more and Save keep it taken back.
-        std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
-        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1800 click 168 362\n2100 click 198 362\n\
-                                      2400 click 133 362\n2800 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: undone, redone, saved");
-        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
-                                      2500 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
-        // The File and Edit menus are owner-drawn (ADR-0148 addendum); their
-        // mnemonics still choose: Edit > Select all, then Edit > Cut.
-        std::fs::write(drive_c.join("TOOL.TXT"), b"gone").unwrap();
-        run_with(&["C:\\TOOL.TXT"], "1200 key f10\n1300 text e\n1500 text a\n1800 key f10\n1900 text e\n2100 text t\n\
-                                      2500 key ctrl+s\n2900 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"", "{compiler}: selected all and cut");
-        // The undo history (ADR-0174): typing (one change) and a Backspace
-        // (another), both undone by two Ctrl+Z, the first redone by Ctrl+Y.
-        std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
-        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1700 key backspace\n1900 key ctrl+z\n\
-                                      2100 key ctrl+z\n2300 key ctrl+y\n2600 key ctrl+s\n3000 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: two undone, one redone");
-        // Edit > Replace (Ctrl+H, ADR-0148 addendum): Replace all (Alt+A)
-        // changes every match, any case ("Cat" too), then reports how many
-        // (Enter closes the message); one Undo takes all of it back.
-        std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
-        let replace_all = "1200 key ctrl+h\n1600 text cat\n1800 key tab\n2000 text bird\n2300 key alt+a\n\
-                           2900 key enter\n3200 key esc\n";
-        run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+s\n4000 key alt+f4\n20000 quit\n"));
-        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"bird bird dog bird", "{compiler}: replaced all");
-        std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
-        run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+z\n3900 key ctrl+s\n4300 key alt+f4\n20000 quit\n"));
-        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"cat cat dog Cat", "{compiler}: one Undo");
-        // Find next (Enter) selects the first match, Replace (Alt+R)
-        // changes it and selects the next; Match case (Alt+M) keeps "A".
-        std::fs::write(drive_c.join("REPL.TXT"), b"a A b a").unwrap();
-        run_with(&["C:\\REPL.TXT"], "1200 key ctrl+h\n1600 text a\n1800 key tab\n2000 text x\n2200 key alt+m\n\
-                                      2500 key enter\n2900 key alt+r\n3300 key esc\n3700 key ctrl+s\n4100 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"x A b a", "{compiler}: replaced one, case kept");
-        // File > Print (ADR-0202): the text as a PDF job in C:\SPOOL, named
-        // after the file; Enter closes the message naming the job.
-        run_with(&["C:\\REPL.TXT"], "1200 key f10\n1400 text f\n1600 text p\n2600 key enter\n3000 key alt+f4\n20000 quit\n");
-        let spooled: Vec<_> = std::fs::read_dir(drive_c.join("SPOOL")).map(|d| d.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        assert!(spooled.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("REPL_TXT-"))
-                                     && std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-1.4\n"))),
-                "{compiler}: printed into C:\\SPOOL: {spooled:?}");
-        let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
-        assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
-                "{compiler}: saved through the prompt");
-        // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8
-        // file opens through UCONV into the process codepage (437) and is
-        // saved back as UTF-8. Then the File menu's first recent file (~1)
-        // opens it again, and saved in the process codepage its ü and ß
-        // are 437's bytes: the text was decoded from UTF-8.
-        std::fs::write(drive_c.join("UTF8.TXT"), "Grüße\r\n").unwrap();
-        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
-        run_with(&["C:\\UTF8.TXT"], "1200 key ctrl+end\n1400 text !\n1800 key ctrl+s\n2400 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read_to_string(drive_c.join("UTF8.TXT")).unwrap(), "Grüße\r\n!",
-                   "{compiler}: read and written as UTF-8");
-        run_with(&[], "1200 key f10\n1400 text f\n1600 text 1\n2200 key ctrl+end\n2400 text ?\n\
-                       2600 key f10\n2800 text o\n3000 text e\n3200 text p\n3600 key ctrl+s\n\
-                       4000 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("UTF8.TXT")).unwrap(), b"Gr\x81\xE1e\r\n!?",
-                   "{compiler}: opened from the recent files, saved in codepage 437");
-        // Windows-1252: its é (0xE9) is 437's 0x82 once saved in the
-        // process codepage.
-        std::fs::write(drive_c.join("W1252.TXT"), b"caf\xE9\r\n").unwrap();
-        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text w\n2400 key alt+f4\n20000 quit\n");
-        run_with(&["C:\\W1252.TXT"], "1200 key f10\n1400 text o\n1600 text e\n1800 text p\n2200 key ctrl+s\n\
-                                       2800 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n",
-                   "{compiler}: read as Windows-1252, saved in codepage 437");
-        // A file that is not UTF-8, opened as UTF-8, is refused with a
-        // message (Enter closes it) rather than opened with '?'s; the
-        // untouched editor then closes at once.
-        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
-        run_with(&["C:\\W1252.TXT"], "1500 key enter\n2200 key alt+f4\n20000 quit\n");
-        assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n", "{compiler}: left as it was");
-        // ADR-0150: installed on drive C with its help library, F1 on the
-        // text shows the help table's panel for it (Editing text).
-        let out = Command::new("make").args(["-s", "-C", "apps/textedit", install]).args(&vars)
-            .arg(format!("DRIVE_C={}", drive_c.display())).output().expect("run make install");
-        assert!(out.status.success(), "make install ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
-        let installed = drive_c.join("WARPINE/APPS/TEXTEDIT");
-        assert!(installed.join("TEXTEDIT.HLP").is_file(), "{compiler}: the help library beside the program");
-        let exe = installed.join("TEXTEDIT.EXE");
-        let home = home.to_str().unwrap();
-        let writes = compiler == "gcc";
-        check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
-                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
-        // The Edit menu drawn by the editor: each command's picture, the
-        // mnemonics underlined, Undo and Redo greyed, Paste highlighted.
-        check_gui_golden_with("textedit_edit_menu", exe.to_str().unwrap(),
-                              "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
-                               2400 dump {dump}\n2500 quit\n",
-                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
-        if we { continue; }
-        // ADR-0165, step 8: built as a package, run in place, the same help
-        // panel from the help library inside it.
-        let out = Command::new("make").args(["-s", "-C", "apps/textedit", "package"]).args(&vars)
-            .arg(format!("OS2_WAP={}", env!("CARGO_BIN_EXE_wap"))).output().expect("run make package");
-        assert!(out.status.success(), "make package ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
-        let listed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("list").arg(dir.path().join("textedit.wap")).output().expect("wap list");
-        let listed = String::from_utf8_lossy(&listed.stdout);
-        assert!(["WAP.TOML", "TEXTEDIT.EXE", "TEXTEDIT.HLP"].iter().all(|w| listed.contains(w)), "{listed}");
-        // It asks for drive C whole, to write: a dangerous grant (ADR-0211
-        // decision 5), which `wap verify` names and the user allows once.
-        let verified = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(dir.path().join("textedit.wap")).output().expect("wap verify");
-        assert!(String::from_utf8_lossy(&verified.stdout).contains("dangerous:   write C:"), "{verified:?}");
-        let allowed = Command::new(warpine()).arg("--allow-grants").arg(dir.path().join("textedit.wap"))
-            .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).envs(PINNED_ENV.iter().copied()).output().expect("allow grants");
-        assert!(allowed.status.success(), "--allow-grants ({compiler}): {allowed:?}");
-        check_gui_golden_with("textedit_help", dir.path().join("textedit.wap").to_str().unwrap(),
-                              "1500 key f1\n3000 dump {dump}\n3100 quit\n",
-                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], false);
+    if !compiler_available(compiler) {
+        eprintln!("skipping textedit with {compiler}: not installed");
+        return;
     }
+    let compiler_name = compiler;
+    let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler_name}"), shared_sdk::build(compiler_name), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "apps/textedit", target]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let home = dir.path().join("home");
+    let drive_c = home.join("warpine").join("drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::write(drive_c.join("NOTE.TXT"), b"First line\r\nSecond line\r\n").unwrap();
+    let run_with = |args: &[&str], steps: &str| {
+        let script = dir.path().join("session.script");
+        std::fs::write(&script, steps).unwrap();
+        let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program))
+            .args(args)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .envs(PINNED_ENV.iter().copied())
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env("WARPINE_DESKTOP", "local").env("WARPINE_GUI_SCRIPT", &script).env("RUST_LOG", "error")
+            .env_remove("WARPINE_HEADLESS")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status().expect("run warpine");
+        assert_eq!(status.code(), Some(0), "{compiler}: the editor ended by itself");
+    };
+    let run = |steps: &str| run_with(&["C:\\NOTE.TXT"], steps);
+    run("1200 key ctrl+end\n1400 text Third line\n1800 key ctrl+s\n2200 key ctrl+home\n2400 key ctrl+f\n\
+         3000 text second\n3300 key enter\n3900 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap(), b"First line\r\nSecond line\r\nThird line",
+               "{compiler}: appended and saved");
+    run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
+    // The toolbar (ADR-0148 addendum; screen y 362, Save x 133, Undo
+    // 168, Redo 198): typed text taken back by Undo, put back by Redo,
+    // saved by Save; then Undo once more and Save keep it taken back.
+    std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
+    run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1800 click 168 362\n2100 click 198 362\n\
+                                  2400 click 133 362\n2800 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: undone, redone, saved");
+    run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
+                                  2500 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
+    // The File and Edit menus are owner-drawn (ADR-0148 addendum); their
+    // mnemonics still choose: Edit > Select all, then Edit > Cut.
+    std::fs::write(drive_c.join("TOOL.TXT"), b"gone").unwrap();
+    run_with(&["C:\\TOOL.TXT"], "1200 key f10\n1300 text e\n1500 text a\n1800 key f10\n1900 text e\n2100 text t\n\
+                                  2500 key ctrl+s\n2900 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"", "{compiler}: selected all and cut");
+    // The undo history (ADR-0174): typing (one change) and a Backspace
+    // (another), both undone by two Ctrl+Z, the first redone by Ctrl+Y.
+    std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
+    run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1700 key backspace\n1900 key ctrl+z\n\
+                                  2100 key ctrl+z\n2300 key ctrl+y\n2600 key ctrl+s\n3000 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: two undone, one redone");
+    // Edit > Replace (Ctrl+H, ADR-0148 addendum): Replace all (Alt+A)
+    // changes every match, any case ("Cat" too), then reports how many
+    // (Enter closes the message); one Undo takes all of it back.
+    std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
+    let replace_all = "1200 key ctrl+h\n1600 text cat\n1800 key tab\n2000 text bird\n2300 key alt+a\n\
+                       2900 key enter\n3200 key esc\n";
+    run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+s\n4000 key alt+f4\n20000 quit\n"));
+    assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"bird bird dog bird", "{compiler}: replaced all");
+    std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
+    run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+z\n3900 key ctrl+s\n4300 key alt+f4\n20000 quit\n"));
+    assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"cat cat dog Cat", "{compiler}: one Undo");
+    // Find next (Enter) selects the first match, Replace (Alt+R)
+    // changes it and selects the next; Match case (Alt+M) keeps "A".
+    std::fs::write(drive_c.join("REPL.TXT"), b"a A b a").unwrap();
+    run_with(&["C:\\REPL.TXT"], "1200 key ctrl+h\n1600 text a\n1800 key tab\n2000 text x\n2200 key alt+m\n\
+                                  2500 key enter\n2900 key alt+r\n3300 key esc\n3700 key ctrl+s\n4100 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"x A b a", "{compiler}: replaced one, case kept");
+    // File > Print (ADR-0202): the text as a PDF job in C:\SPOOL, named
+    // after the file; Enter closes the message naming the job.
+    run_with(&["C:\\REPL.TXT"], "1200 key f10\n1400 text f\n1600 text p\n2600 key enter\n3000 key alt+f4\n20000 quit\n");
+    let spooled: Vec<_> = std::fs::read_dir(drive_c.join("SPOOL")).map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(spooled.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("REPL_TXT-"))
+                                 && std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-1.4\n"))),
+            "{compiler}: printed into C:\\SPOOL: {spooled:?}");
+    let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
+    assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
+            "{compiler}: saved through the prompt");
+    // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8
+    // file opens through UCONV into the process codepage (437) and is
+    // saved back as UTF-8. Then the File menu's first recent file (~1)
+    // opens it again, and saved in the process codepage its ü and ß
+    // are 437's bytes: the text was decoded from UTF-8.
+    std::fs::write(drive_c.join("UTF8.TXT"), "Grüße\r\n").unwrap();
+    run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
+    run_with(&["C:\\UTF8.TXT"], "1200 key ctrl+end\n1400 text !\n1800 key ctrl+s\n2400 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read_to_string(drive_c.join("UTF8.TXT")).unwrap(), "Grüße\r\n!",
+               "{compiler}: read and written as UTF-8");
+    run_with(&[], "1200 key f10\n1400 text f\n1600 text 1\n2200 key ctrl+end\n2400 text ?\n\
+                   2600 key f10\n2800 text o\n3000 text e\n3200 text p\n3600 key ctrl+s\n\
+                   4000 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("UTF8.TXT")).unwrap(), b"Gr\x81\xE1e\r\n!?",
+               "{compiler}: opened from the recent files, saved in codepage 437");
+    // Windows-1252: its é (0xE9) is 437's 0x82 once saved in the
+    // process codepage.
+    std::fs::write(drive_c.join("W1252.TXT"), b"caf\xE9\r\n").unwrap();
+    run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text w\n2400 key alt+f4\n20000 quit\n");
+    run_with(&["C:\\W1252.TXT"], "1200 key f10\n1400 text o\n1600 text e\n1800 text p\n2200 key ctrl+s\n\
+                                   2800 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n",
+               "{compiler}: read as Windows-1252, saved in codepage 437");
+    // A file that is not UTF-8, opened as UTF-8, is refused with a
+    // message (Enter closes it) rather than opened with '?'s; the
+    // untouched editor then closes at once.
+    run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
+    run_with(&["C:\\W1252.TXT"], "1500 key enter\n2200 key alt+f4\n20000 quit\n");
+    assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n", "{compiler}: left as it was");
+    // ADR-0150: installed on drive C with its help library, F1 on the
+    // text shows the help table's panel for it (Editing text).
+    let out = Command::new("make").args(["-s", "-C", "apps/textedit", install]).args(&vars)
+        .arg(format!("DRIVE_C={}", drive_c.display())).output().expect("run make install");
+    assert!(out.status.success(), "make install ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+    let installed = drive_c.join("WARPINE/APPS/TEXTEDIT");
+    assert!(installed.join("TEXTEDIT.HLP").is_file(), "{compiler}: the help library beside the program");
+    let exe = installed.join("TEXTEDIT.EXE");
+    let home = home.to_str().unwrap();
+    let writes = compiler == "gcc";
+    check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
+                          &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
+    // The Edit menu drawn by the editor: each command's picture, the
+    // mnemonics underlined, Undo and Redo greyed, Paste highlighted.
+    check_gui_golden_with("textedit_edit_menu", exe.to_str().unwrap(),
+                          "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
+                           2400 dump {dump}\n2500 quit\n",
+                          &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
+    if we { return; }
+    // ADR-0165, step 8: built as a package, run in place, the same help
+    // panel from the help library inside it.
+    let out = Command::new("make").args(["-s", "-C", "apps/textedit", "package"]).args(&vars)
+        .arg(format!("OS2_WAP={}", env!("CARGO_BIN_EXE_wap"))).output().expect("run make package");
+    assert!(out.status.success(), "make package ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+    let listed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("list").arg(dir.path().join("textedit.wap")).output().expect("wap list");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(["WAP.TOML", "TEXTEDIT.EXE", "TEXTEDIT.HLP"].iter().all(|w| listed.contains(w)), "{listed}");
+    // It asks for drive C whole, to write: a dangerous grant (ADR-0211
+    // decision 5), which `wap verify` names and the user allows once.
+    let verified = Command::new(env!("CARGO_BIN_EXE_wap")).arg("verify").arg(dir.path().join("textedit.wap")).output().expect("wap verify");
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("dangerous:   write C:"), "{verified:?}");
+    let allowed = Command::new(warpine()).arg("--allow-grants").arg(dir.path().join("textedit.wap"))
+        .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).envs(PINNED_ENV.iter().copied()).output().expect("allow grants");
+    assert!(allowed.status.success(), "--allow-grants ({compiler}): {allowed:?}");
+    check_gui_golden_with("textedit_help", dir.path().join("textedit.wap").to_str().unwrap(),
+                          "1500 key f1\n3000 dump {dump}\n3100 quit\n",
+                          &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], false);
 }
 
 /// Whether the guest crates' pinned nightly is installed (the Rust tools
@@ -5045,154 +5135,172 @@ fn ping_session(we: bool) {
     }
 }
 
-#[test]
-fn wps_object_classes_built_by_gcc_and_clang_run() {
-    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    let Some(publisher) = GpgHome::new() else { return };
+/// `samples/wps_object_test` built by `compiler`, with a home (`XDG_DATA_HOME`)
+/// in the same folder whose drive C holds the packages its checks open.
+fn wps_object_test(compiler: &str) -> Option<tempfile::TempDir> {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return None; }
+    let publisher = GpgHome::new()?;
     publisher.gpg(&["--batch", "--quick-gen-key", "A Publisher", "ed25519", "cert,sign", "1y"], "");
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping wps_object_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/wps_object_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        // A package on drive C for the icon checks (ADR-0165, step 5).
-        let pkg = dir.path().join("pkg");
-        std::fs::create_dir_all(&pkg).unwrap();
-        std::fs::copy(dir.path().join("wps_object_test.exe"), pkg.join("APP.EXE")).unwrap();
-        std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.icons\"\nname = \"Icons\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon = \"utilities-terminal\"\n").unwrap();
-        std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
-        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
-            .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
-        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
-        // Signed, for its Settings notebook's Package page, which shows the
-        // old signature (ADR-0165 addendum).
-        let wap = |args: &[&std::ffi::OsStr]| {
-            let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).env("GNUPGHOME", publisher.path()).output().expect("wap");
-            assert!(out.status.success(), "wap {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        };
-        let key = dir.path().join("test.key");
-        std::fs::write(&key, format!("WARPINE WAP KEY 1\n{}\n", "5".repeat(64))).unwrap();
-        wap(&["sign".as_ref(), dir.path().join("warpine/drive_c/PKG.WAP").as_os_str(), "--old-key".as_ref(), key.as_os_str()]);
-        // A package with an icon file of its own (icon-file).
-        let own = dir.path().join("own");
-        std::fs::create_dir_all(&own).unwrap();
-        std::fs::copy(dir.path().join("wps_object_test.exe"), own.join("APP.EXE")).unwrap();
-        std::fs::copy("samples/pm_pointer_test/cross.ptr", own.join("APP.ICO")).unwrap();
-        // A program file with an icon of its own on drive C: its program
-        // object and the file show it (the program itself runs from
-        // outside the drives).
-        std::fs::copy(dir.path().join("wps_object_test.exe"), dir.path().join("warpine/drive_c/APPICON.EXE")).unwrap();
-        std::fs::write(own.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ownicon\"\nname = \"Own icon\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon-file = \"APP.ICO\"\n").unwrap();
-        wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
-        // A package of a later format (ADR-0165 addendum), which `wap build`
-        // refuses: written by hand, to be refused when opened.
-        let newer = "[package]\nformat = \"5\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
-        let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
-        std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
-                       stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();
-        // The checked program (libwps with its invariants checked after
-        // every change of a list, ADR-0191 addendum) runs the same checks in
-        // a session of its own: a copy of drive C as prepared.
-        let checked_home = dir.path().join("checked");
-        copy_tree(&dir.path().join("warpine"), &checked_home.join("warpine"));
-        // The checked program checks every list after every change (its
-        // threads check makes hundreds), so it gets longer than the other:
-        // about 2 minutes on CI's runners, past 3 on a loaded one (the gcc
-        // entry of 2026-12-17 stopped at 619 of 621 checks at 180 s).
-        let out = Command::new("timeout").arg("400").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
-            .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
-            .env("XDG_RUNTIME_DIR", &checked_home).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
-            .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null()).output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 666/666"), "{compiler}, checked libwps:\n{text}");
-        // And it stops at a break: an object listed as holding a lock it
-        // was never given.
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
-            .arg("brokencheck")
-            .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", &checked_home).env("XDG_STATE_HOME", &checked_home)
-            .env("XDG_RUNTIME_DIR", &checked_home).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
-            .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null()).output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("libwps: wpAddToContent (locked) broke an invariant: listings hold more locks than the object has"),
-                "{compiler}, checked libwps on a break:\n{text}");
-        assert_eq!(out.status.code(), Some(3), "{compiler}: the checked libwps ends the program");
-        let out = Command::new("timeout").arg("90").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
+    if !compiler_available(compiler) {
+        eprintln!("skipping wps_object_test with {compiler}: not installed");
+        return None;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/wps_object_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // A package on drive C for the icon checks (ADR-0165, step 5).
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(dir.path().join("wps_object_test.exe"), pkg.join("APP.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.icons\"\nname = \"Icons\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon = \"utilities-terminal\"\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
+        .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    // Signed, for its Settings notebook's Package page, which shows the
+    // old signature (ADR-0165 addendum).
+    let wap = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).env("GNUPGHOME", publisher.path()).output().expect("wap");
+        assert!(out.status.success(), "wap {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let key = dir.path().join("test.key");
+    std::fs::write(&key, format!("WARPINE WAP KEY 1\n{}\n", "5".repeat(64))).unwrap();
+    wap(&["sign".as_ref(), dir.path().join("warpine/drive_c/PKG.WAP").as_os_str(), "--old-key".as_ref(), key.as_os_str()]);
+    // A package with an icon file of its own (icon-file).
+    let own = dir.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::copy(dir.path().join("wps_object_test.exe"), own.join("APP.EXE")).unwrap();
+    std::fs::copy("samples/pm_pointer_test/cross.ptr", own.join("APP.ICO")).unwrap();
+    // A program file with an icon of its own on drive C: its program
+    // object and the file show it (the program itself runs from
+    // outside the drives).
+    std::fs::copy(dir.path().join("wps_object_test.exe"), dir.path().join("warpine/drive_c/APPICON.EXE")).unwrap();
+    std::fs::write(own.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ownicon\"\nname = \"Own icon\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon-file = \"APP.ICO\"\n").unwrap();
+    wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
+    // A package of a later format (ADR-0165 addendum), which `wap build`
+    // refuses: written by hand, to be refused when opened.
+    let newer = "[package]\nformat = \"5\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
+    let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
+    std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
+                   stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();
+    Some(dir)
+}
+
+/// The checked program (libwps with its invariants checked after every
+/// change of a list, ADR-0191 addendum) makes the same checks as
+/// [`wps_object_classes_run`]'s, which take it far longer.
+fn checked_wps_classes_keep_their_invariants(compiler: &str) {
+    let Some(dir) = wps_object_test(compiler) else { return };
+    // The checked program checks every list after every change (its
+    // threads check makes hundreds), so it gets longer than the other:
+    // about 2 minutes on CI's runners, past 3 on a loaded one (the gcc
+    // entry of 2026-12-17 stopped at 619 of 621 checks at 180 s).
+    let out = Command::new("timeout").arg("400").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
+    assert!(text.contains("wps_object_test: done 666/666"), "{compiler}, checked libwps:\n{text}");
+    // And it stops at a break: an object listed as holding a lock it
+    // was never given.
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
+        .arg("brokencheck")
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("libwps: wpAddToContent (locked) broke an invariant: listings hold more locks than the object has"),
+            "{compiler}, checked libwps on a break:\n{text}");
+    assert_eq!(out.status.code(), Some(3), "{compiler}: the checked libwps ends the program");
+}
+
+tests! {
+    checked_wps_classes_built_by_gcc_keep_their_invariants: checked_wps_classes_keep_their_invariants("gcc");
+    checked_wps_classes_built_by_clang_keep_their_invariants: checked_wps_classes_keep_their_invariants("clang");
+}
+
+/// The Workplace Shell classes' own checks, objects stored by one process
+/// and found by the next, and two programs making objects at once.
+fn wps_object_classes_run(compiler: &str) {
+    let Some(dir) = wps_object_test(compiler) else { return };
+    let out = Command::new("timeout").arg("90").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        // The view checks open PM windows: SDL's dummy drivers, and
+        // the desktop in-process, so no server outlives the test.
+        .env("WARPINE_DESKTOP", "local")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("wps_object_test: done 666/666"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
+    assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
+    assert!(!data.join("org.warpine.tests.newer").exists(), "{compiler}: the later format ran");
+    // One process stores an object, the next finds it by its ID.
+    for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).arg(mode)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
             .env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
             .env("RUST_LOG", "error")
-            // The view checks open PM windows: SDL's dummy drivers, and
-            // the desktop in-process, so no server outlives the test.
             .env("WARPINE_DESKTOP", "local")
             .env("SDL_VIDEODRIVER", "dummy")
             .env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 666/666"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
-        assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
-        assert!(!data.join("org.warpine.tests.newer").exists(), "{compiler}: the later format ran");
-        // One process stores an object, the next finds it by its ID.
-        for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).arg(mode)
-                .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path())
-                .env("XDG_STATE_HOME", dir.path())
-                .env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .env("WARPINE_DESKTOP", "local")
-                .env("SDL_VIDEODRIVER", "dummy")
-                .env("SDL_AUDIODRIVER", "dummy")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains(want), "{compiler} {mode}:\n{text}");
-            assert_eq!(out.status.code(), Some(0), "{compiler} {mode}:\n{text}");
-        }
-        // Two independent programs making objects at once (ADR-0130
-        // addendum): every object under a handle of its own, every record
-        // kept, as the user profile's lock serializes their writes.
-        let racer = |args: &[&str]| Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).args(args)
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .env("WARPINE_DESKTOP", "local")
-            .env("SDL_VIDEODRIVER", "dummy")
-            .env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn().expect("run warpine");
-        let (a, b) = (racer(&["race", "A"]), racer(&["race", "B"]));
-        for (tag, child) in [("A", a), ("B", b)] {
-            let out = child.wait_with_output().expect("a racer");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} race {tag}:\n{text}");
-        }
-        let out = racer(&["racecheck"]).wait_with_output().expect("the check");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} racecheck:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains(want), "{compiler} {mode}:\n{text}");
+        assert_eq!(out.status.code(), Some(0), "{compiler} {mode}:\n{text}");
     }
+    // Two independent programs making objects at once (ADR-0130
+    // addendum): every object under a handle of its own, every record
+    // kept, as the user profile's lock serializes their writes.
+    let racer = |args: &[&str]| Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).args(args)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn().expect("run warpine");
+    let (a, b) = (racer(&["race", "A"]), racer(&["race", "B"]));
+    for (tag, child) in [("A", a), ("B", b)] {
+        let out = child.wait_with_output().expect("a racer");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} race {tag}:\n{text}");
+    }
+    let out = racer(&["racecheck"]).wait_with_output().expect("the check");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("done 1/1"), "{compiler} racecheck:\n{text}");
+}
+
+tests! {
+    wps_object_classes_built_by_gcc_run: wps_object_classes_run("gcc");
+    wps_object_classes_built_by_clang_run: wps_object_classes_run("clang");
 }
 
 /// wps_dll_test (ADR-0162): a Workplace class in a DLL of its own. The
@@ -5200,40 +5308,42 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
 /// WPSCLS.DLL, the SDK's classes as a DLL; the program registers Memo,
 /// creates one and asks for it, so libwps loads the class from its DLL and
 /// its parent is the program's own WPAbstract. Built by GCC and clang.
-#[test]
-fn wps_class_dll_built_by_gcc_and_clang_loads() {
+fn wps_class_dll_loads(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping wps_dll_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
-                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/wps_dll_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_dll_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .env("WARPINE_DESKTOP", "local")
-            .env("SDL_VIDEODRIVER", "dummy")
-            .env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("wps_dll_test: done 8/8"), "{compiler}:\n{text}\n{}",
-                String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping wps_dll_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/wps_dll_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_dll_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_dll_test: done 8/8"), "{compiler}:\n{text}\n{}",
+            String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    wps_class_dll_built_by_gcc_loads: wps_class_dll_loads("gcc");
+    wps_class_dll_built_by_clang_loads: wps_class_dll_loads("clang");
 }
 
 /// wps_shell_test (ADR-0162): the Workplace Shell process. WPSHELL.EXE
@@ -5266,7 +5376,7 @@ fn workplace_shell_process_as_a_we_program() {
 fn workplace_shell_process(we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = ["CC=gcc".to_string(), shared_sdk::build("gcc"), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                 format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
@@ -5878,123 +5988,127 @@ fn workplace_shell_process(we: bool) {
 /// `somLocateClassFile` reading the `dllname` modifier, and (som_ir_dyn,
 /// without libsomir) the classes from SOMIR.DLL on the LIBPATH,
 /// and a definition both files hold seen once.
-#[test]
-fn som_interface_repository_built_by_gcc_and_clang_runs() {
+fn som_interface_repository_runs(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping som_ir_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/som_ir_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        // The repository files on drive C, listed by CONFIG.SYS.
-        let drive_c = dir.path().join("warpine/drive_c");
-        std::fs::create_dir_all(&drive_c).unwrap();
-        std::fs::copy(dir.path().join("som.ir"), drive_c.join("SOM.IR")).unwrap();
-        std::fs::copy(dir.path().join("zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("som_ir_test: done 38/38"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        // Without libsomir: SOMIR.DLL on the LIBPATH.
-        std::fs::copy(dir.path().join("dll/somir.dll"), drive_c.join("SOMIR.DLL")).unwrap();
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\nLIBPATH=C:\\\r\n").unwrap();
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_dyn.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("som_ir_dyn: done 5/5"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        // Malformed files (the program writes them): modules holding each
-        // other, or themselves (code review 2026-12-04); a file cut short
-        // and one whose record count runs past its end (ADR-0191).
-        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\LOOP.IR;C:\\SELF.IR;C:\\CUT.IR;C:\\JUNK.IR\r\n").unwrap();
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe")).arg("loops")
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 6/6"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping som_ir_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/som_ir_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // The repository files on drive C, listed by CONFIG.SYS.
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::copy(dir.path().join("som.ir"), drive_c.join("SOM.IR")).unwrap();
+    std::fs::copy(dir.path().join("zoo.ir"), drive_c.join("ZOO.IR")).unwrap();
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("som_ir_test: done 38/38"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    // Without libsomir: SOMIR.DLL on the LIBPATH.
+    std::fs::copy(dir.path().join("dll/somir.dll"), drive_c.join("SOMIR.DLL")).unwrap();
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\nLIBPATH=C:\\\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_dyn.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("som_ir_dyn: done 5/5"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    // Malformed files (the program writes them): modules holding each
+    // other, or themselves (code review 2026-12-04); a file cut short
+    // and one whose record count runs past its end (ADR-0191).
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\LOOP.IR;C:\\SELF.IR;C:\\CUT.IR;C:\\JUNK.IR\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe")).arg("loops")
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 6/6"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    som_interface_repository_built_by_gcc_runs: som_interface_repository_runs("gcc");
+    som_interface_repository_built_by_clang_runs: som_interface_repository_runs("clang");
 }
 
 /// file_thread_test (ADR-0168): one thread waits in DosRead on a host FIFO
 /// in drive C, fed a byte only 3 s later, while the other creates, writes,
 /// reads, queries and deletes a file, all before the byte comes: file I/O
 /// runs without the drive manager's lock. GCC and clang.
-#[test]
-fn a_threads_slow_read_holds_up_no_other_file_call() {
+fn a_threads_slow_read_holds_up_no_other_file_call(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping file_thread_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/file_thread_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let drive_c = dir.path().join("warpine/drive_c");
-        std::fs::create_dir_all(&drive_c).unwrap();
-        let fifo = drive_c.join("SLOW.FIF");
-        assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
-        // FIFOs whose other end never comes: a killed thread's wait on
-        // them ends (ADR-0035 addendum).
-        for name in ["IDLE.FIF", "DEAF.FIF"] {
-            assert!(Command::new("mkfifo").arg(drive_c.join(name)).status().expect("mkfifo").success());
-        }
-        // The writer: opens when the program does, gives the byte 3 s on.
-        let writer = std::thread::spawn(move || {
-            let mut f = std::fs::OpenOptions::new().write(true).open(&fifo).expect("open the FIFO");
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            std::io::Write::write_all(&mut f, b"x").expect("feed the FIFO");
-        });
-        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("file_thread_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        writer.join().expect("the writer");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("file_thread_test: done 12/12"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping file_thread_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/file_thread_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    let fifo = drive_c.join("SLOW.FIF");
+    assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+    // FIFOs whose other end never comes: a killed thread's wait on
+    // them ends (ADR-0035 addendum).
+    for name in ["IDLE.FIF", "DEAF.FIF"] {
+        assert!(Command::new("mkfifo").arg(drive_c.join(name)).status().expect("mkfifo").success());
+    }
+    // The writer: opens when the program does, gives the byte 3 s on.
+    let writer = std::thread::spawn(move || {
+        let mut f = std::fs::OpenOptions::new().write(true).open(&fifo).expect("open the FIFO");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::io::Write::write_all(&mut f, b"x").expect("feed the FIFO");
+    });
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("file_thread_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    writer.join().expect("the writer");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("file_thread_test: done 12/12"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    a_threads_slow_read_holds_up_no_other_file_call_from_gcc: a_threads_slow_read_holds_up_no_other_file_call("gcc");
+    a_threads_slow_read_holds_up_no_other_file_call_from_clang: a_threads_slow_read_holds_up_no_other_file_call("clang");
 }
 
 /// wrp_aio_test (ADR-0185): asynchronous I/O through a completion queue —
@@ -6002,35 +6116,37 @@ fn a_threads_slow_read_holds_up_no_other_file_call() {
 /// write, a loopback receive and send — the queue's event semaphore waking
 /// DosWaitMuxWaitSem, and a waiting read cancelled by closing its queue.
 /// GCC and clang.
-#[test]
-fn asynchronous_io_completes_through_a_queue() {
+fn asynchronous_io_completes_through_a_queue(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping wrp_aio_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/wrp_aio_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
-        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wrp_aio_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 29/29"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    if !compiler_available(compiler) {
+        eprintln!("skipping wrp_aio_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/wrp_aio_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wrp_aio_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 29/29"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+}
+
+tests! {
+    asynchronous_io_completes_through_a_queue_from_gcc: asynchronous_io_completes_through_a_queue("gcc");
+    asynchronous_io_completes_through_a_queue_from_clang: asynchronous_io_completes_through_a_queue("clang");
 }
 
 /// som_bus_test (ADR-0166, step 3): an IDL interface over the bus through
@@ -6039,40 +6155,42 @@ fn asynchronous_io_completes_through_a_queue() {
 /// and a sequence, a struct result, an enum, an exception, a `nobus`
 /// method, arguments of the wrong type, and a signal into an object of
 /// the caller's; then all of it again in C++ (`somidl -s xbus`).
-#[test]
-fn som_interfaces_cross_the_bus_through_somidl_bindings() {
+fn som_interfaces_cross_the_bus_through_somidl_bindings(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping som_bus_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/som_bus_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        // The C program, then the same in C++ (`somidl -s xbus`: the
-        // skeleton calling member functions, the proxy class).
-        for exe in ["som_bus_test", "som_bus_cxx"] {
-            let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join(format!("{exe}.exe")))
-                .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path())
-                .env("XDG_STATE_HOME", dir.path())
-                .env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(!text.contains("FAIL"), "{compiler} {exe}:\n{text}");
-            assert!(text.contains(&format!("{exe}: done 13/13")), "{compiler} {exe}:\n{text}");
-            assert_eq!(out.status.code(), Some(0), "{compiler} {exe}:\n{text}");
-        }
+    if !compiler_available(compiler) {
+        eprintln!("skipping som_bus_test with {compiler}: not installed");
+        return;
     }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/som_bus_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // The C program, then the same in C++ (`somidl -s xbus`: the
+    // skeleton calling member functions, the proxy class).
+    for exe in ["som_bus_test", "som_bus_cxx"] {
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join(format!("{exe}.exe")))
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL"), "{compiler} {exe}:\n{text}");
+        assert!(text.contains(&format!("{exe}: done 13/13")), "{compiler} {exe}:\n{text}");
+        assert_eq!(out.status.code(), Some(0), "{compiler} {exe}:\n{text}");
+    }
+}
+
+tests! {
+    som_interfaces_cross_the_bus_through_somidl_bindings_from_gcc: som_interfaces_cross_the_bus_through_somidl_bindings("gcc");
+    som_interfaces_cross_the_bus_through_somidl_bindings_from_clang: som_interfaces_cross_the_bus_through_somidl_bindings("clang");
 }
 
 /// som_idl_test (ADR-0122): classes declared in SOM IDL, bound by somidl's
@@ -6083,23 +6201,42 @@ fn som_interfaces_cross_the_bus_through_somidl_bindings() {
 /// S4's exceptions in the Environment, a union and an any; and Open Watcom's
 /// hello and animals (metaclasses, attributes, sequences, module-scoped
 /// names), their C sources unchanged.
-#[test]
-fn som_idl_classes_built_by_gcc_and_clang_run() {
+fn som_idl_classes_run(compiler: &str) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
-    for compiler in ["gcc", "clang"] {
-        if !compiler_available(compiler) {
-            eprintln!("skipping som_idl_test with {compiler}: not installed");
-            continue;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
-                    format!("BUILD={}", dir.path().display()),
-                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
-        let out = Command::new("make").args(["-s", "-C", "samples/som_idl_test"]).args(&vars).output().expect("run make");
-        assert!(out.status.success(), "make ({compiler}):\n{}{}",
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_idl_test.exe"))
+    if !compiler_available(compiler) {
+        eprintln!("skipping som_idl_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/som_idl_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_idl_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+    assert!(text.contains("som_idl_test: done 73/73"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    // Open Watcom's hello and animals, their sources unchanged, from
+    // generated bindings (built when Open Watcom's tree is there).
+    for (exe, want) in [("ow_hello.exe", "Hello, World from SOM (C version)"),
+                        ("ow_hellocpp.exe", "Hello, World from SOM (C++ version)"),
+                        ("ow_animals.exe", "Its breed is French Poodle and its color is black.\n\nThe animal named Lassie"),
+                        ("ow_animals.exe", "Total animal population is currently 9.")] {
+        let path = dir.path().join(exe);
+        if !path.exists() { continue; }
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(&path)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
@@ -6109,31 +6246,14 @@ fn som_idl_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("som_idl_test: done 73/73"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        // Open Watcom's hello and animals, their sources unchanged, from
-        // generated bindings (built when Open Watcom's tree is there).
-        for (exe, want) in [("ow_hello.exe", "Hello, World from SOM (C version)"),
-                            ("ow_hellocpp.exe", "Hello, World from SOM (C++ version)"),
-                            ("ow_animals.exe", "Its breed is French Poodle and its color is black.\n\nThe animal named Lassie"),
-                            ("ow_animals.exe", "Total animal population is currently 9.")] {
-            let path = dir.path().join(exe);
-            if !path.exists() { continue; }
-            let out = Command::new("timeout").arg("30").arg(warpine()).arg(&path)
-                .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path())
-                .env("XDG_STATE_HOME", dir.path())
-                .env("XDG_RUNTIME_DIR", dir.path())
-                .envs(PINNED_ENV.iter().copied())
-                .env("RUST_LOG", "error")
-                .stdin(Stdio::null())
-                .output().expect("run warpine");
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains(want), "{compiler} {exe}:\n{text}");
-            assert_eq!(out.status.code(), Some(0), "{compiler} {exe}:\n{text}");
-        }
+        assert!(text.contains(want), "{compiler} {exe}:\n{text}");
+        assert_eq!(out.status.code(), Some(0), "{compiler} {exe}:\n{text}");
     }
+}
+
+tests! {
+    som_idl_classes_built_by_gcc_run: som_idl_classes_run("gcc");
+    som_idl_classes_built_by_clang_run: som_idl_classes_run("clang");
 }
 
 /// A WE program opens in a VIO window as a 32-bit text program does
@@ -6184,7 +6304,7 @@ fn gui_pm_profile_test_runs_as_a_we_program() {
     if !kvm_available() || !has_make { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/pm_profile_test", "we"]).args(&vars).output().expect("run make");
@@ -6209,7 +6329,7 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
     if !kvm_available() || !has_make { return; }
     let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
     let dir = tempfile::tempdir().expect("tempdir");
-    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.path().display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/pm_extras_test", "we"]).args(&vars).output().expect("run make");
@@ -6375,7 +6495,7 @@ fn install_the_shell(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 /// [`install_the_shell`] with WPSHELL.EXE and WPSCLS.DLL built as WE
 /// modules when `we` (round eight W5).
 fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path::PathBuf) {
-    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.join("sdk").display()),
+    let vars = ["CC=gcc".to_string(), shared_sdk::build("gcc"), shared_sdk::READY.to_string(),
                 format!("BUILD={}", dir.display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                 format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
@@ -6389,9 +6509,9 @@ fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path:
     let drive_c = home.join("warpine/drive_c");
     let shell_dir = drive_c.join("WARPINE/SHELL");
     std::fs::create_dir_all(&shell_dir).unwrap();
-    let (exe, dll) = if we { ("we/wpshell.exe", "sdk/we/wpscls.dll") } else { ("wpshell.exe", "sdk/wpscls.dll") };
+    let (exe, dll) = if we { ("we/wpshell.exe", "we/wpscls.dll") } else { ("wpshell.exe", "wpscls.dll") };
     std::fs::copy(dir.join(exe), shell_dir.join("WPSHELL.EXE")).unwrap();
-    std::fs::copy(dir.join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
+    std::fs::copy(shared_sdk::folder("gcc").join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     // The desktop's default picture, as `make install` puts it (ADR-0208).
     std::fs::create_dir_all(drive_c.join("WARPINE/WALLPAPERS")).unwrap();
@@ -6566,7 +6686,7 @@ fn a_killed_shell_gives_errors_and_starts_again() {
     std::thread::scope(|s| for we in [false, true] { s.spawn(move || {
         let dir = tempfile::tempdir().expect("tempdir");
         let (home, _) = install_the_shell_at(dir.path(), we);
-        let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+        let vars = ["CC=gcc".to_string(), shared_sdk::build("gcc"), shared_sdk::READY.to_string(),
                     format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
         let out = Command::new("make").args(["-s", "-C", "samples/wps_shell_test"]).args(&vars).output().expect("run make");
@@ -7553,7 +7673,7 @@ fn gui_pm_ime_test_ctrl_space_switches_the_engine() {
 fn setup_with_cangjie(dir: &Path, we: bool) -> Option<PathBuf> {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the table engine") { return None; }
     let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
-    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+    let vars = [shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("BUILD={}", dir.display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
     let out = Command::new("make").args(["-s", "-C", "apps/config", "CC=gcc", target]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -7682,7 +7802,7 @@ fn gui_system_setup_clears_what_an_engine_learned() {
 /// im_test at both widths, and the test engine, in `dir`.
 fn im_test(dir: &Path) -> Option<[PathBuf; 2]> {
     test_engine(dir)?;
-    let vars = [format!("OS2_BUILD={}", dir.join("sdk").display()), format!("BUILD={}", dir.display()),
+    let vars = [shared_sdk::build("gcc"), shared_sdk::READY.to_string(), format!("BUILD={}", dir.display()),
                 format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
     let out = Command::new("make").args(["-s", "-C", "samples/im_test", "CC=gcc"]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

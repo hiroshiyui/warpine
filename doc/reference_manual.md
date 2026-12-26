@@ -767,7 +767,7 @@ warpine --settings                                          # shows them
 
 A denial wins over the manifest, over a file kept through the file portal, and over what is allowed. Denying a place inside a granted folder takes the whole grant away: nothing can be cut out of a granted folder. `forget-grant` with a file's name also takes back a file granted through the portal. Changes hold from the package's next start. System Setup's Packages page lists them under each package's manifest grants.
 
-`wap_packages_built_by_gcc_and_clang_verify` holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
+`wap_packages_built_by_gcc_verify` (and `_clang`) holds the Files, Network and Profile rows as one set: `samples/wap_hello` packed with a manifest that grants nothing, started with `default`, probes each. The Bus and Windows rows are held by their own tests (`bus_test`'s package runs, the desktop link's confinement tests).
 
 ## Logging and Tracing
 

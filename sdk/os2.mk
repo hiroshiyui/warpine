@@ -182,7 +182,9 @@ OS2_WE_SOMIR_DLL = $(OS2_BUILD)/we/somir.dll
 OS2_WE_LIBWPS_CHECKED = $(OS2_BUILD)/we/libwps-checked.a
 OS2_WE_LIBSOMIR = $(OS2_BUILD)/we/libsomir.a
 
-ifndef WARPINE_SDK_BUILDING
+# A make given OS2_SDK_READY=1 uses the SDK in $(OS2_BUILD) as it is: these
+# rules are not there, so nothing writes in a folder many makes share.
+ifeq ($(WARPINE_SDK_BUILDING)$(OS2_SDK_READY),)
 $(OS2_WE_CRT0) $(OS2_WE_DLL0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) we
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
