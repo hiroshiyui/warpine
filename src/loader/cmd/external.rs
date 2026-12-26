@@ -547,7 +547,7 @@ impl CmdShell {
                 Ok(None) => {}
             }
             let stop = crate::loader::interrupt::call_interrupted(&self.shared)
-                || self.shared.exit_requested.load(Ordering::Relaxed);
+                || self.ending();
             if stop && asked.is_none() {
                 if let Ok(pid) = i32::try_from(child.id()) {
                     // SAFETY: kill(2) on the pid of a child this shell

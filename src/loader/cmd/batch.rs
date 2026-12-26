@@ -84,7 +84,7 @@ impl CmdShell {
 
         let mut exit = None;
         loop {
-            if self.shared.exit_requested.load(Ordering::Relaxed) { break; }
+            if self.ending() { break; }
             let line = {
                 let mut batch = self.batch.borrow_mut();
                 let Some(b) = batch.as_mut() else { break };
@@ -283,7 +283,7 @@ impl CmdShell {
         let outer_feeds = self.feeds_next.replace(false);
         let mut exit = None;
         for item in items {
-            if self.shared.exit_requested.load(Ordering::Relaxed) || self.jumped() { break; }
+            if self.ending() || self.jumped() { break; }
             let command = cmd.command.replace(&var, &item);
             exit = self.execute_nested(&command);
             if exit.is_some() { break; }

@@ -224,6 +224,16 @@ impl CmdShell {
     /// (`args[0]` = program name, `args[1]` = optional flag string).
     /// Returns the shell exit code.
     fn run(&mut self, raw_args: &[String]) -> u32 {
+        let code = self.run_commands(raw_args);
+        // As any program that `XCPT_SIGNAL_KILLPROC` ends.
+        if self.ending() { super::signals::SIGNAL_EXIT_CODE } else { code }
+    }
+
+    /// Whether the shell is to stop: its process ends or was asked to (its
+    /// window or the desktop closed, `DosKillProcess`, `SIGTERM`).
+    fn ending(&self) -> bool { super::signals::asked_to_end(&self.shared) }
+
+    fn run_commands(&mut self, raw_args: &[String]) -> u32 {
         let (run_once, initial_cmd) = parse_shell_flags(raw_args);
 
         if let Some(cmd) = initial_cmd {
@@ -242,7 +252,7 @@ impl CmdShell {
 
     fn interactive_loop(&mut self) -> u32 {
         loop {
-            if self.shared.exit_requested.load(Ordering::Relaxed) {
+            if self.ending() {
                 return 0;
             }
             // A Ctrl+C the last command's program took is not the next
@@ -446,8 +456,8 @@ impl CmdShell {
     /// `||`, each a pipeline. A group `( … )` comes back here for its inside.
     fn execute_commands(&mut self, line: &str) -> Option<u32> {
         for (link, command) in split_chain(line) {
-            // GOTO leaves the rest of its line.
-            if self.jumped() { break; }
+            // GOTO leaves the rest of its line, and so does the shell's end.
+            if self.jumped() || self.ending() { break; }
             let run = match link {
                 Chain::Then => true,
                 Chain::And => self.last_rc.get() == 0,
@@ -1155,6 +1165,32 @@ mod tests {
             OutputSink::Buffer(b) => String::from_utf8_lossy(b).into_owned(),
             _ => unreachable!("the test set a buffer"),
         }
+    }
+
+    /// Asked to end from outside, the shell ends by itself, with the exit
+    /// code of a program that `XCPT_SIGNAL_KILLPROC` ends: at its prompt,
+    /// and before the next command of a line, of a script or of a FOR
+    /// (investigated 2026-12-27: it was ended after `KILL_GRACE` only).
+    #[test]
+    fn a_shell_asked_to_end_ends_by_itself() {
+        use super::super::signals::{end_session, SIGNAL_EXIT_CODE};
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        let shared = Arc::clone(&loader.shared);
+        let at_its_prompt = std::thread::spawn(move || CmdShell::new(shared, Vec::new()).run(&["CMD.EXE".into()]));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!at_its_prompt.is_finished(), "it waits for a line");
+        let asked = std::time::Instant::now();
+        end_session(&loader.shared);
+        assert_eq!(at_its_prompt.join().unwrap(), SIGNAL_EXIT_CODE);
+        assert!(asked.elapsed() < super::super::signals::KILL_GRACE / 2, "at once: {:?}", asked.elapsed());
+
+        let (loader, drive, mut shell) = shell_with(&[("S.CMD", "@md C:\\D3\r\n")]);
+        shell.execute_line("md C:\\D1");
+        end_session(&loader.shared);
+        for line in ["md C:\\D2 & md C:\\D4", "C:\\S.CMD", "for %i in (5 6) do md C:\\D%i"] { shell.execute_line(line); }
+        let made = |n: u8| drive.path().join(format!("D{n}")).exists();
+        assert_eq!((1..=6).filter(|&n| made(n)).collect::<Vec<_>>(), [1]);
     }
 
     /// A built-in leaves 0, or 1 after an error; `&&` and `||` follow it;

@@ -54,7 +54,8 @@
 //!   or exit list. A parent's `DosKillProcess` also ends the child's host
 //!   process (`SIGKILL` through a pidfd) if it is still there
 //!   `KILL_GRACE_PARENT_MARGIN` later. A second request to end a session
-//!   ends it at once;
+//!   ends it at once. The built-in `CMD.EXE` is no guest code: it looks at
+//!   [`asked_to_end`] itself, asks the program it runs to end, and ends;
 //! - `DosKillProcess(DKP_PROCESSTREE)` on a child is passed on by that
 //!   child to its own children before it handles its own signal; a
 //!   grandchild cannot be named (`ERROR_INVALID_PROCID`), so
@@ -335,6 +336,14 @@ impl KillTable {
     pub fn begin_ending(&mut self) -> bool {
         !std::mem::replace(&mut self.ending, true)
     }
+}
+
+/// Whether the process ends, or was asked to from outside ([`end_session`]):
+/// for the built-in `CMD.EXE`, which has no thread 1 in guest code to get
+/// the signal, so that it stops by itself instead of being ended after
+/// [`KILL_GRACE`].
+pub(crate) fn asked_to_end(shared: &SharedState) -> bool {
+    shared.exit_requested.load(Ordering::Relaxed) || shared.kills.lock_or_recover().ending
 }
 
 /// The character Ctrl+C gives (ASCII ETX).

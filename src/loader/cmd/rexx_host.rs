@@ -60,7 +60,7 @@ impl Host for ShellHost<'_> {
     }
 
     fn interrupted(&self) -> bool {
-        self.shell.shared.exit_requested.load(Ordering::Relaxed)
+        self.shell.ending()
             || crate::loader::interrupt::call_interrupted(&self.shell.shared)
             // Ctrl+C at a terminal, at a PULL or not.
             || self.shell.interrupted.get()

@@ -5968,6 +5968,27 @@ fn vio_window_cmd_cls_and_redirection() {
     }
 }
 
+/// A command window ends as soon as its session does, at its prompt and
+/// with a program running in it, which is asked to end and runs its exit
+/// list. Before, the built-in CMD.EXE was ended five seconds later
+/// (`signals::KILL_GRACE`), it and the desktop waiting for nothing.
+#[test]
+fn vio_window_cmd_ends_with_its_session() {
+    const LIMIT: Duration = Duration::from_millis(4500);
+    let ended_after = |dir: &tempfile::TempDir| {
+        let asked = std::fs::metadata(dir.path().join("screen0.ppm")).and_then(|m| m.modified()).expect("the dump before the quit");
+        asked.elapsed().expect("the dump is older than now")
+    };
+    let Some((_, _, dir)) = run_cmd_windowed("1500 dump {dump0}\n1510 quit\n", 1) else { return };
+    let took = ended_after(&dir);
+    assert!(took < LIMIT, "at its prompt: {took:?}");
+    let steps = "1500 text kill_test child win\n1600 key enter\n3500 dump {dump0}\n3510 quit\n";
+    let Some((_, drive_c, dir)) = run_cmd_windowed_with(steps, 1, &[KILL_TEST]) else { return };
+    let took = ended_after(&dir);
+    assert!(took < LIMIT, "with a program: {took:?}");
+    assert_eq!(std::fs::read_to_string(drive_c.join("KT_WIN.OUT")).ok().as_deref(), Some("tc=3;"), "the program ran its exit list");
+}
+
 /// Mark a rectangle with the mouse (shown inverted, title "Marking: "),
 /// Copy it, and Paste it: the marked `md Zk4` runs.
 #[test]

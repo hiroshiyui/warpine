@@ -19,7 +19,7 @@ impl CmdShell {
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             let mut queue = self.shared.kbd_queue.lock().unwrap();
             loop {
-                if self.shared.exit_requested.load(Ordering::Relaxed) {
+                if self.ending() {
                     return None;
                 }
                 if let Some(ki) = crate::loader::key_relay::take_key(&self.shared, &mut queue) {
@@ -40,7 +40,7 @@ impl CmdShell {
             // ends the shell.
             let since = std::time::Instant::now();
             loop {
-                if self.shared.exit_requested.load(Ordering::Relaxed) {
+                if self.ending() {
                     return None;
                 }
                 if crate::loader::host_signal::take_interrupt() {
