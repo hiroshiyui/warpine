@@ -27,6 +27,7 @@
 #   REXX      base 26624    (MAGIC_API_BASE + 26624 + ordinal)
 #   REXXAPI   base 27648    (MAGIC_API_BASE + 27648 + ordinal)
 #   OS2IM     base 31744    (MAGIC_API_BASE + 31744 + ordinal) — the DBCS editions' input method calls (ADR-0215)
+#   LIBUNI    base 36864    (MAGIC_API_BASE + 36864 + ordinal) — locales and characters (ADR-0234)
 #   PMWP      base 28672    (MAGIC_API_BASE + 28672 + ordinal) — window positions and Workplace objects so far
 
 # ── DOSCALLS ─────────────────────────────────────────────────────────────────
@@ -2492,3 +2493,54 @@ GLESV2.355   glGetSamplerParameterIuiv   # NOTE: Warpine's own ordinal (ADR-0217
 GLESV2.356   glTexBuffer   # NOTE: Warpine's own ordinal (ADR-0217)
 GLESV2.357   glTexBufferRange   # NOTE: Warpine's own ordinal (ADR-0217)
 GLESV2.358   glTexStorage3DMultisample   # NOTE: Warpine's own ordinal (ADR-0217)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LIBUNI: locales and characters (ADR-0234). Ordinals from Open Watcom lib386/os2/libuls.lib.
+# ─────────────────────────────────────────────────────────────────────────────
+LIBUNI.1     UniQueryXdigit
+LIBUNI.2     UniQuerySpace
+LIBUNI.3     UniQueryPrint
+LIBUNI.4     UniQueryGraph
+LIBUNI.5     UniQueryCntrl
+LIBUNI.6     UniQueryAlpha
+LIBUNI.7     UniFreeAttrObject
+LIBUNI.8     UniQueryCharAttr
+LIBUNI.9     UniQueryUpper
+LIBUNI.10    UniQueryPunct
+LIBUNI.11    UniQueryLower
+LIBUNI.12    UniQueryDigit
+LIBUNI.13    UniQueryBlank
+LIBUNI.14    UniQueryAlnum
+LIBUNI.15    UniScanForAttr
+LIBUNI.16    UniCreateAttrObject
+LIBUNI.17    UniCreateTransformObject
+LIBUNI.18    UniFreeTransformObject
+LIBUNI.31    UniStrcat
+LIBUNI.32    UniStrchr
+LIBUNI.33    UniStrcmp
+LIBUNI.34    UniStrcmpi
+LIBUNI.36    UniStrcpy
+LIBUNI.37    UniStrcspn
+LIBUNI.40    UniStrlen
+LIBUNI.41    UniStrncat
+LIBUNI.42    UniStrncmp
+LIBUNI.43    UniStrncmpi
+LIBUNI.44    UniStrncpy
+LIBUNI.45    UniStrpbrk
+LIBUNI.47    UniStrrchr
+LIBUNI.48    UniStrspn
+LIBUNI.49    UniStrstr
+LIBUNI.56    UniTransformStr
+LIBUNI.57    UniTransLower
+LIBUNI.58    UniTransUpper
+LIBUNI.59    UniTolower
+LIBUNI.60    UniToupper
+LIBUNI.61    UniStrupr
+LIBUNI.62    UniStrlwr
+LIBUNI.63    UniStrtok
+LIBUNI.71    UniQueryChar
+LIBUNI.74    UniQueryAttr
+LIBUNI.75    UniQueryStringType
+LIBUNI.76    UniQueryCharType
+LIBUNI.77    UniQueryNumericValue
+LIBUNI.78    UniQueryCharTypeTable

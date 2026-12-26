@@ -222,6 +222,7 @@ pub mod profile_text;
 pub mod pmshapi;
 pub mod helpmgr;
 pub mod im32;
+pub mod libuni;
 pub mod help_table;
 mod metafile_codec;
 mod pm_metafile;
@@ -632,6 +633,8 @@ pub struct SharedState {
     /// `dll_mgr` lock).
     pub module_ready: std::sync::Condvar,
     pub uconv_mgr: Mutex<uconv::UconvManager>,
+    /// LIBUNI's objects and what it gave the program (`libuni.rs`).
+    pub libuni: Mutex<libuni::LibUni>,
     pub socket_mgr: Mutex<tcpip::SocketManager>,
     /// Named pipes served by this process and the session's pipe directory.
     pub npipes: Mutex<npipe::NamedPipes>,
@@ -926,6 +929,7 @@ impl Loader {
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
+            libuni: Mutex::default(),
             socket_mgr: Mutex::new(tcpip::SocketManager::new()),
             npipes: Mutex::new(named_pipes),
             wps_shell: Default::default(),
@@ -1082,6 +1086,7 @@ impl Loader {
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
             uconv_mgr:    Mutex::new(uconv::UconvManager::new()),
+            libuni:       Mutex::default(),
             socket_mgr:   Mutex::new(tcpip::SocketManager::new()),
             npipes:       Default::default(),
             wps_shell:    Default::default(),

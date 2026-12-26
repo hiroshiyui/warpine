@@ -79,8 +79,9 @@ pub const MPARAM_TYPES: &[&str] = &["MPARAM"];
 pub const SOCKET_MODULES: &[&str] = &["SO32DLL", "TCP32DLL", "TCPIP64", "TCPIP32"];
 
 /// Vulkan and OpenGL (ADR-0217): their calls go by tables of their own,
-/// which gen_vulkan and gen_gl make from Khronos' registries.
-pub const OWN_TABLES: &[&str] = &["VULKAN", "OPENGL", "EGL", "GLESV2"];
+/// which gen_vulkan and gen_gl make from Khronos' registries. LIBUNI's go
+/// to one handler, which takes them at either width (ADR-0234).
+pub const OWN_TABLES: &[&str] = &["VULKAN", "OPENGL", "EGL", "GLESV2", "LIBUNI"];
 
 /// What a C type is, as far as a WE caller is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]

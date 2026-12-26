@@ -56,7 +56,12 @@ impl super::Loader {
             debug!("{}", call_str);
         }
 
-        let result = if let Some(entry) = api_registry::find(ordinal) {
+        let result = if ordinal >= LIBUNI_BASE {
+            // One handler takes both widths' arguments (ADR-0234).
+            let mut words = [0u64; super::libuni::ARGS];
+            for (word, arg) in words.iter_mut().zip(args) { *word = u64::from(arg); }
+            ApiResult::Normal(self.libuni(ordinal, words) as u32)
+        } else if let Some(entry) = api_registry::find(ordinal) {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
             }

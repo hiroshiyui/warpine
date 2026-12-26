@@ -23,6 +23,7 @@ pub mod package_starter;
 pub mod wap;
 pub mod services;
 pub mod settings;
+pub mod uls;
 pub mod permission_store;
 pub mod package_trust;
 pub mod package_update;

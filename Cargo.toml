@@ -47,6 +47,12 @@ ash = { version = "=0.38.0", default-features = false, features = ["debug", "std
 # gen_vulkan's reading of Khronos' registry (ADR-0217); already in the tree
 # through resvg.
 roxmltree = "=0.21.2"
+# What Unicode says about characters, for LIBUNI (src/uls, ADR-0234): the
+# properties, the other case, and the composed and decomposed forms, with the
+# data built in. Pinned, as programs' own text goes through them.
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data", "utf16_iter"] }
 # gen_api's reading of clang's syntax tree, for the Rust guest crates'
 # bindings (gen-rust-sys); already in the tree through tracing-subscriber.
 serde_json = "=1.0.157"

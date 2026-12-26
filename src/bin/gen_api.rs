@@ -72,8 +72,9 @@ const MODULES: &[(&str, u32)] = &[
     ("OPENGL",   33792),
     ("EGL",      34816),
     ("GLESV2",   35840),
+    ("LIBUNI",   36864),
 ];
-const STUB_AREA_SIZE: u32 = 36864; // GLESV2_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
+const STUB_AREA_SIZE: u32 = 37888; // LIBUNI_BASE + 1024 (SOM is SOM_ORDINALS = 4096 wide, ADR-0070)
 
 // Rust constant name used for each module's base in generated code.
 // Must match src/loader/constants.rs exactly.
@@ -110,6 +111,7 @@ fn base_const(module: &str) -> &'static str {
         "OPENGL"   => "OPENGL_BASE",
         "EGL"      => "EGL_BASE",
         "GLESV2"   => "GLESV2_BASE",
+        "LIBUNI"   => "LIBUNI_BASE",
         _          => "?",
     }
 }
@@ -147,7 +149,8 @@ fn upper_const(module: &str) -> &'static str {
         "VULKAN"   => "OPENGL_BASE",
         "OPENGL"   => "EGL_BASE",
         "EGL"      => "GLESV2_BASE",
-        "GLESV2"   => "STUB_AREA_SIZE",
+        "GLESV2"   => "LIBUNI_BASE",
+        "LIBUNI"   => "STUB_AREA_SIZE",
         _          => "?",
     }
 }
@@ -357,6 +360,7 @@ fn resolve_const(name: &str) -> u32 {
         "OPENGL_BASE"   => 33792,
         "EGL_BASE"      => 34816,
         "GLESV2_BASE"   => 35840,
+        "LIBUNI_BASE"   => 36864,
         "STUB_AREA_SIZE"=> 36864,
         other => other.parse().unwrap_or(0),
     }
@@ -1564,7 +1568,8 @@ mod tests {
         assert_eq!(module_upper("VULKAN"),    33792); // OPENGL_BASE
         assert_eq!(module_upper("OPENGL"),    34816); // EGL_BASE
         assert_eq!(module_upper("EGL"),       35840); // GLESV2_BASE
-        assert_eq!(module_upper("GLESV2"),    STUB_AREA_SIZE);
+        assert_eq!(module_upper("GLESV2"),    36864); // LIBUNI_BASE
+        assert_eq!(module_upper("LIBUNI"),    STUB_AREA_SIZE);
     }
 
     #[test]
@@ -1655,7 +1660,8 @@ mod tests {
         assert_eq!(upper_const("VULKAN"),    "OPENGL_BASE");
         assert_eq!(upper_const("OPENGL"),    "EGL_BASE");
         assert_eq!(upper_const("EGL"),       "GLESV2_BASE");
-        assert_eq!(upper_const("GLESV2"),    "STUB_AREA_SIZE");
+        assert_eq!(upper_const("GLESV2"),    "LIBUNI_BASE");
+        assert_eq!(upper_const("LIBUNI"),    "STUB_AREA_SIZE");
     }
 
     #[test]

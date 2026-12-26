@@ -489,6 +489,8 @@ pub(crate) enum Route {
     Vulkan,
     /// EGL's and GLESV2's calls, through theirs (`egl.rs`, `gles.rs`).
     Egl,
+    /// LIBUNI's, by its own handler at either width (`libuni.rs`).
+    LibUni,
     /// OPENGL's calls, through theirs (`opengl.rs`).
     OpenGl,
     /// [`EXCEPTION_CALLS`]: WE's own records.
@@ -525,7 +527,8 @@ pub(crate) fn route(ordinal: u32) -> Route {
     if ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).is_some() { return Route::Socket; }
     if ordinal.checked_sub(VULKAN_BASE).and_then(super::vulkan::call).is_some() { return Route::Vulkan; }
     if (OPENGL_BASE..EGL_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::OpenGl; }
-    if (EGL_BASE..STUB_AREA_SIZE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::Egl; }
+    if (EGL_BASE..LIBUNI_BASE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::Egl; }
+    if (LIBUNI_BASE..STUB_AREA_SIZE).contains(&ordinal) && api_registry::find(ordinal).is_some() { return Route::LibUni; }
     let entry = api_registry::find(ordinal);
     let named = |module: &str, names: &[&str]| entry.is_some_and(|e| e.module == module && names.contains(&e.name));
     if named("DOSCALLS", EXCEPTION_CALLS) { return Route::Exception; }
@@ -1315,6 +1318,12 @@ impl super::Loader {
             let rax = self.egl_wide(ordinal, vcpu_id, general, || vcpu.save_fpu_state().ok(), |i| self.we_stack_arg(regs.rsp, i));
             return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
         }
+        // LIBUNI (ADR-0234): no call has more arguments than registers.
+        if route == Route::LibUni {
+            const _: () = assert!(super::libuni::ARGS == 6);
+            let rax = self.libuni(ordinal, [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]]);
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, rax);
+        }
         // TCPIP64 (ADR-0181): POSIX results, an int or ssize_t widened with
         // its sign, a pointer without.
         if let Some(call) = ordinal.checked_sub(TCPIP64_BASE).and_then(super::tcpip64::call).filter(|_| route == Route::Socket) {
@@ -2057,6 +2066,7 @@ mod tests {
         assert_eq!(route(VULKAN_BASE + 1), Route::Vulkan);
         assert_eq!(route(OPENGL_BASE + 1), Route::OpenGl);
         assert_eq!([route(EGL_BASE + 1), route(GLESV2_BASE + 1), route(GLESV2_BASE - 1)], [Route::Egl, Route::Egl, Route::Unavailable]);
+        assert_eq!([route(LIBUNI_BASE + 1), route(LIBUNI_BASE + 1000)], [Route::LibUni, Route::Unavailable]);
         // The lists that shape a routed call's arguments name rows.
         for (module, name, _) in STRUCT_CALLS { assert!(row(module, name), "STRUCT_CALLS: {module}.{name} is no row"); }
         for (module, name) in LOWERED_MPARAM_CALLS {

@@ -443,17 +443,18 @@
 <!-- nls -->
 <g id="node10" class="node">
 <title>nls</title>
-<path fill="#bbdefb" stroke="black" d="M1299.55,-1601.99C1299.55,-1601.99 1084.45,-1601.99 1084.45,-1601.99 1078.45,-1601.99 1072.45,-1595.99 1072.45,-1589.99 1072.45,-1589.99 1072.45,-1564.47 1072.45,-1564.47 1072.45,-1558.47 1078.45,-1552.47 1084.45,-1552.47 1084.45,-1552.47 1299.55,-1552.47 1299.55,-1552.47 1305.55,-1552.47 1311.55,-1558.47 1311.55,-1564.47 1311.55,-1564.47 1311.55,-1589.99 1311.55,-1589.99 1311.55,-1595.99 1305.55,-1601.99 1299.55,-1601.99"/>
-<text xml:space="preserve" text-anchor="start" x="1097.12" y="-1586.78" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">NLS and codepages: Unicode inside</text>
-<text xml:space="preserve" text-anchor="start" x="1133.12" y="-1575.78" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0008, ADR&#45;0016)</text>
-<text xml:space="preserve" text-anchor="start" x="1083.25" y="-1567.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/codepage.rs, loader/locale.rs, loader/locale_formats.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1164.62" y="-1559.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/uconv.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1299.55,-1605.99C1299.55,-1605.99 1084.45,-1605.99 1084.45,-1605.99 1078.45,-1605.99 1072.45,-1599.99 1072.45,-1593.99 1072.45,-1593.99 1072.45,-1560.47 1072.45,-1560.47 1072.45,-1554.47 1078.45,-1548.47 1084.45,-1548.47 1084.45,-1548.47 1299.55,-1548.47 1299.55,-1548.47 1305.55,-1548.47 1311.55,-1554.47 1311.55,-1560.47 1311.55,-1560.47 1311.55,-1593.99 1311.55,-1593.99 1311.55,-1599.99 1305.55,-1605.99 1299.55,-1605.99"/>
+<text xml:space="preserve" text-anchor="start" x="1097.12" y="-1590.78" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">NLS and codepages: Unicode inside</text>
+<text xml:space="preserve" text-anchor="start" x="1133.12" y="-1579.78" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0008, ADR&#45;0016)</text>
+<text xml:space="preserve" text-anchor="start" x="1083.25" y="-1571.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/codepage.rs, loader/locale.rs, loader/locale_formats.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1115.88" y="-1563.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/uconv.rs, loader/libuni.rs, uls/mod.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1141.75" y="-1555.63" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">uls/chars.rs, uls/transform.rs</text>
 </g>
 <!-- kernel&#45;&gt;nls -->
 <g id="edge17" class="edge">
 <title>kernel&#45;&gt;nls</title>
-<path fill="none" stroke="#455a64" d="M1282.83,-1774.77C1254.78,-1714.07 1225.43,-1650.57 1207.94,-1612.71"/>
-<polygon fill="#455a64" stroke="#455a64" points="1211.12,-1611.26 1203.75,-1603.65 1204.77,-1614.2 1211.12,-1611.26"/>
+<path fill="none" stroke="#455a64" d="M1282.83,-1774.77C1255.67,-1716.01 1227.31,-1654.63 1209.65,-1616.42"/>
+<polygon fill="#455a64" stroke="#455a64" points="1212.97,-1615.26 1205.6,-1607.66 1206.62,-1618.2 1212.97,-1615.26"/>
 </g>
 <!-- vfs -->
 <g id="node11" class="node">

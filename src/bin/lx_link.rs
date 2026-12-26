@@ -69,6 +69,7 @@ const VULKAN_BASE: u32 = OS2IM_BASE + 1024;
 const OPENGL_BASE: u32 = VULKAN_BASE + 1024;
 const EGL_BASE: u32 = OPENGL_BASE + 1024;
 const GLESV2_BASE: u32 = EGL_BASE + 1024;
+const LIBUNI_BASE: u32 = GLESV2_BASE + 1024;
 
 /// Base virtual address of the code (text) object: the start of Warpine's
 /// program area (`EXE_AREA_START`, ADR-0094). The data object follows on
@@ -2128,6 +2129,7 @@ fn resolve_import(module: &str, ordinal: u32) -> Option<u32> {
         "OPENGL"   => OPENGL_BASE,
         "EGL"      => EGL_BASE,
         "GLESV2"   => GLESV2_BASE,
+        "LIBUNI"   => LIBUNI_BASE,
         _ => return None,
     };
     Some(MAGIC_API_BASE + base + ordinal)

@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
-                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE,
+                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE, LIBUNI_BASE,
                        module_base};
 use super::pmspl::SplEnum;
 use super::rexxapi::{Kind, RexxSignal};
@@ -129,6 +129,12 @@ const fn egl(ordinal: u32, name: &'static str, argc: u8) -> ApiEntry {
 }
 const fn gles(ordinal: u32, name: &'static str, argc: u8) -> ApiEntry {
     ApiEntry { ordinal: GLESV2_BASE + ordinal, module: "GLESV2", name, argc, handler: |_l,_v,_i,_a| ApiResult::Normal(0) }
+}
+
+/// A row of LIBUNI's (ADR-0234): both kinds of programs' calls go to one
+/// handler, which knows the call by its name (`libuni.rs`).
+const fn libuni(ordinal: u32, name: &'static str, argc: u8) -> ApiEntry {
+    ApiEntry { ordinal: LIBUNI_BASE + ordinal, module: "LIBUNI", name, argc, handler: |_l,_v,_i,_a| ApiResult::Normal(0) }
 }
 
 /// A row of OPENGL's: both kinds of programs' calls are taken before
@@ -2876,6 +2882,55 @@ static REGISTRY: &[ApiEntry] = &[
     gles(356, "glTexBuffer", 3),
     gles(357, "glTexBufferRange", 5),
     gles(358, "glTexStorage3DMultisample", 7),
+
+    // ── LIBUNI — locales and characters (ADR-0234, libuni.rs) ────────────
+    libuni(1, "UniQueryXdigit", 2),
+    libuni(2, "UniQuerySpace", 2),
+    libuni(3, "UniQueryPrint", 2),
+    libuni(4, "UniQueryGraph", 2),
+    libuni(5, "UniQueryCntrl", 2),
+    libuni(6, "UniQueryAlpha", 2),
+    libuni(7, "UniFreeAttrObject", 1),
+    libuni(8, "UniQueryCharAttr", 2),
+    libuni(9, "UniQueryUpper", 2),
+    libuni(10, "UniQueryPunct", 2),
+    libuni(11, "UniQueryLower", 2),
+    libuni(12, "UniQueryDigit", 2),
+    libuni(13, "UniQueryBlank", 2),
+    libuni(14, "UniQueryAlnum", 2),
+    libuni(15, "UniScanForAttr", 5),
+    libuni(16, "UniCreateAttrObject", 3),
+    libuni(17, "UniCreateTransformObject", 3),
+    libuni(18, "UniFreeTransformObject", 1),
+    libuni(31, "UniStrcat", 2),
+    libuni(32, "UniStrchr", 2),
+    libuni(33, "UniStrcmp", 2),
+    libuni(34, "UniStrcmpi", 3),
+    libuni(36, "UniStrcpy", 2),
+    libuni(37, "UniStrcspn", 2),
+    libuni(40, "UniStrlen", 1),
+    libuni(41, "UniStrncat", 3),
+    libuni(42, "UniStrncmp", 3),
+    libuni(43, "UniStrncmpi", 4),
+    libuni(44, "UniStrncpy", 3),
+    libuni(45, "UniStrpbrk", 2),
+    libuni(47, "UniStrrchr", 2),
+    libuni(48, "UniStrspn", 2),
+    libuni(49, "UniStrstr", 2),
+    libuni(56, "UniTransformStr", 5),
+    libuni(57, "UniTransLower", 2),
+    libuni(58, "UniTransUpper", 2),
+    libuni(59, "UniTolower", 1),
+    libuni(60, "UniToupper", 1),
+    libuni(61, "UniStrupr", 1),
+    libuni(62, "UniStrlwr", 1),
+    libuni(63, "UniStrtok", 2),
+    libuni(71, "UniQueryChar", 2),
+    libuni(74, "UniQueryAttr", 1),
+    libuni(75, "UniQueryStringType", 4),
+    libuni(76, "UniQueryCharType", 1),
+    libuni(77, "UniQueryNumericValue", 1),
+    libuni(78, "UniQueryCharTypeTable", 2),
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

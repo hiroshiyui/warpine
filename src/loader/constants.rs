@@ -167,7 +167,9 @@ pub const OPENGL_BASE: u32   = VULKAN_BASE + 1024; // 33792
 /// EGL and GLESV2, WE programs' OpenGL ES (ADR-0217, `egl.rs`, `gles.rs`).
 pub const EGL_BASE: u32      = OPENGL_BASE + 1024; // 34816
 pub const GLESV2_BASE: u32   = EGL_BASE + 1024; // 35840
-pub const STUB_AREA_SIZE: u32 = GLESV2_BASE + 1024; // 36864
+/// LIBUNI, locales and characters (ADR-0234, `libuni.rs`).
+pub const LIBUNI_BASE: u32   = GLESV2_BASE + 1024; // 36864
+pub const STUB_AREA_SIZE: u32 = LIBUNI_BASE + 1024; // 37888
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -220,6 +222,7 @@ pub fn module_base(module: &str) -> Option<u32> {
         "OPENGL"   => OPENGL_BASE,
         "EGL"      => EGL_BASE,
         "GLESV2"   => GLESV2_BASE,
+        "LIBUNI"   => LIBUNI_BASE,
         _ => return None,
     })
 }
@@ -244,7 +247,8 @@ const _: () = assert!(OS2IM_BASE + 1024 <= VULKAN_BASE);
 const _: () = assert!(VULKAN_BASE + 1024 <= OPENGL_BASE);
 const _: () = assert!(OPENGL_BASE + 1024 <= EGL_BASE);
 const _: () = assert!(EGL_BASE + 1024 <= GLESV2_BASE);
-const _: () = assert!(GLESV2_BASE + 1024 <= STUB_AREA_SIZE);
+const _: () = assert!(GLESV2_BASE + 1024 <= LIBUNI_BASE);
+const _: () = assert!(LIBUNI_BASE + 1024 <= STUB_AREA_SIZE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // A Far16 call addresses its stub with a 16-bit offset.
