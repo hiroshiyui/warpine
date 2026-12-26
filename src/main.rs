@@ -352,132 +352,126 @@ fn main() {
     // One of Warpine's own commands, or a process of its own.
     if let Some(code) = commands::run(&args) { std::process::exit(code); }
 
-    // A process started past the nesting limit runs no guest code
-    // (loader::inherit, process nesting guard).
-    let depth = loader::inherit::own_depth();
-    if !loader::inherit::depth_allowed(depth) {
-        eprintln!("warpine: process nesting limit ({}) exceeded; not starting {}",
-                  loader::inherit::MAX_PROCESS_DEPTH,
-                  args[1..].iter().find(|a| *a != settings::start::END_OF_OPTIONS).map_or("it", String::as_str));
-        std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
-    }
+    refuse_past_the_nesting_limit(&args);
 
-    // Parse the optional --gdb unix:PATH / <port> flag, the one option
-    // left here (`settings/start.rs`). Warpine's own options come
-    // before the program; everything from the program's path on is the
-    // guest's (a guest argument "--gdb 4444", passed on by DosExecPgm or
-    // CMD.EXE, must not open a debugger port; code review 2026-12-03).
-    let mut gdb_port: Option<loader::gdb_stub::GdbAddress> = None;
-    let mut remaining_args: Vec<&str> = Vec::new();
-    let mut i = 1;
-    while i < args.len() {
-        if !remaining_args.is_empty() {
-            remaining_args.push(&args[i]);
-        } else if args[i] == settings::start::END_OF_OPTIONS {
-            remaining_args.extend(args[i + 1..].iter().map(String::as_str));
-            break;
-        } else if args[i] == "--gdb" || args[i].starts_with("--gdb=") {
-            let inline = args[i].strip_prefix("--gdb=");
-            if inline.is_none() { i += 1; }
-            let Some(text) = inline.or(args.get(i).map(String::as_str)) else {
-                eprintln!("--gdb requires unix:PATH or a port number");
-                std::process::exit(1);
-            };
-            let addr = loader::gdb_stub::GdbAddress::parse(text).unwrap_or_else(|| {
-                eprintln!("Invalid GDB port or socket (a port, or unix:PATH): {text}");
-                std::process::exit(1);
-            });
-            // A TCP port only when the user asks for it (ADR-0102 addendum
-            // 2026-12-13): a package's process could reach it.
-            let tcp = env::var(loader::gdb_stub::GDB_TCP_ENV).is_ok_and(|v| v == "1");
-            if let Err(why) = addr.allowed(tcp) {
-                eprintln!("warpine: {why}");
-                std::process::exit(1);
-            }
-            gdb_port = Some(addr);
-        } else {
-            remaining_args.push(&args[i]);
-        }
-        i += 1;
-    }
-
-    if remaining_args.is_empty() {
+    // A TCP port only when the user asks for it (ADR-0102 addendum
+    // 2026-12-13): a package's process could reach it.
+    let tcp = env::var(loader::gdb_stub::GDB_TCP_ENV).is_ok_and(|v| v == "1");
+    let (gdb_port, program) = program_and_debugger(&args[1..], tcp).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1);
+    });
+    let [file_path, program_args @ ..] = &program[..] else {
         eprint!("{}", usage(&args[0]));
         std::process::exit(1);
-    }
-
-    let file_path = remaining_args[0];
+    };
 
     // A session's first process puts the session into a cgroup of its own
     // (ADR-0116), before it starts anything the session will hold.
     cgroup::enter_session_scope();
 
-    // Intercept CMD.EXE / OS2SHELL.EXE directly from the command line.
-    // In a window or on its standard streams, as any text program
-    // (`text_screen.rs`, ADR-0221).
-    {
-        let base = std::path::Path::new(file_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(file_path)
-            .to_ascii_uppercase();
-        if base == "CMD.EXE" || base == "OS2SHELL.EXE" {
-            use std::sync::Arc;
+    if is_command_shell(file_path) {
+        run_command_shell(program_args);
+    } else if is_package(file_path) {
+        run_package(file_path, gdb_port, program_args);
+    } else {
+        run_executable(file_path, gdb_port, program_args);
+    }
+}
 
-            let host_args: Vec<String> = remaining_args[1..].iter()
-                .map(|s| s.to_string()).collect();
+/// A process started past the nesting limit runs no guest code
+/// (`loader::inherit`, process nesting guard).
+fn refuse_past_the_nesting_limit(args: &[String]) {
+    if loader::inherit::depth_allowed(loader::inherit::own_depth()) { return; }
+    eprintln!("warpine: process nesting limit ({}) exceeded; not starting {}",
+              loader::inherit::MAX_PROCESS_DEPTH,
+              args[1..].iter().find(|a| *a != settings::start::END_OF_OPTIONS).map_or("it", String::as_str));
+    std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
+}
 
-            if text_screen::on_streams() {
-                let mut loader = loader::Loader::new();
-                join_thread_session(&loader);
-                start_session_services(&loader, None);
-                confine(&loader, None);
-                let args: Vec<&str> = host_args.iter().map(|s| s.as_str()).collect();
-                loader.run_builtin_cmd_main(&args);
-            } else {
-                let loader = Arc::new(loader::Loader::new());
-                join_thread_session(&loader);
-                start_session_services(&loader, None);
-                confine(&loader, None);
-                let shared = loader.get_shared();
-                *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
-                let responder: Arc<dyn desktop::client::Responder> = loader.clone();
-                run_vio_session(shared, "Warpine — CMD.EXE", responder, move || {
-                    std::thread::spawn(move || loader.run_builtin_cmd_sdl(host_args));
-                });
+/// The debugger's address from `--gdb unix:PATH` / `--gdb PORT` (a port only
+/// where `tcp` allows one), the one option left here (`settings/start.rs`
+/// takes the others), and the program with its arguments. `args` are
+/// Warpine's without its name; the error is what to tell the user.
+///
+/// Warpine's own options come before the program; everything from the
+/// program's path on is the guest's (a guest argument "--gdb 4444", passed on
+/// by DosExecPgm or CMD.EXE, must not open a debugger port; code review
+/// 2026-12-03).
+fn program_and_debugger(args: &[String], tcp: bool) -> Result<(Option<loader::gdb_stub::GdbAddress>, Vec<&str>), String> {
+    let mut gdb = None;
+    let mut rest = args;
+    while let [word, after @ ..] = rest {
+        if word == settings::start::END_OF_OPTIONS {
+            rest = after;
+            break;
+        }
+        let (address, after) = match word.strip_prefix("--gdb=") {
+            Some(inline) => (inline, after),
+            None if word == "--gdb" => {
+                let [address, after @ ..] = after else { return Err("--gdb requires unix:PATH or a port number".into()) };
+                (address.as_str(), after)
             }
-            return;
-        }
+            None => break,
+        };
+        let address = loader::gdb_stub::GdbAddress::parse(address)
+            .ok_or_else(|| format!("Invalid GDB port or socket (a port, or unix:PATH): {address}"))?;
+        address.allowed(tcp).map_err(|why| format!("warpine: {why}"))?;
+        gdb = Some(address);
+        rest = after;
     }
+    Ok((gdb, rest.iter().map(String::as_str).collect()))
+}
 
-    if is_package(file_path) {
-        run_package(file_path, gdb_port, &remaining_args[1..]);
-        return;
+/// Whether `file_path` names Warpine's built-in shell, CMD.EXE or
+/// OS2SHELL.EXE, wherever it says it lies.
+fn is_command_shell(file_path: &str) -> bool {
+    let base = std::path::Path::new(file_path).file_name().and_then(|n| n.to_str()).unwrap_or(file_path);
+    ["CMD.EXE", "OS2SHELL.EXE"].iter().any(|shell| base.eq_ignore_ascii_case(shell))
+}
+
+/// Run the built-in shell in a window or on its standard streams, as any
+/// text program (`text_screen.rs`, ADR-0221).
+fn run_command_shell(args: &[&str]) {
+    if text_screen::on_streams() {
+        let mut loader = loader::Loader::new();
+        join_thread_session(&loader);
+        start_session_services(&loader, None);
+        confine(&loader, None);
+        loader.run_builtin_cmd_main(args);
+    } else {
+        let host_args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let loader = Arc::new(loader::Loader::new());
+        join_thread_session(&loader);
+        start_session_services(&loader, None);
+        confine(&loader, None);
+        let shared = loader.get_shared();
+        *shared.exe_name.lock_or_recover() = "CMD.EXE".to_string();
+        let responder: Arc<dyn desktop::client::Responder> = loader.clone();
+        run_vio_session(shared, "Warpine — CMD.EXE", responder, move || {
+            std::thread::spawn(move || loader.run_builtin_cmd_sdl(host_args));
+        });
     }
-    let format = match detect_format(file_path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("Cannot run '{}': {}", file_path, e);
-            std::process::exit(1);
-        }
-    };
+}
 
-    // Execute protection (ADR-0131). `WARPINE_NX=off` turns it off for
-    // 32-bit programs only: a WE program always has it (long mode
-    // has no segments to fall back on).
+/// Run the LX or WE program `file_path`.
+fn run_executable(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {
+    let format = detect_format(file_path).unwrap_or_else(|e| {
+        eprintln!("Cannot run '{file_path}': {e}");
+        std::process::exit(1);
+    });
     // Its permissions file, if one lies beside it (ADR-0211 decision 6):
     // `execute-protection = false` is `WARPINE_NX=off` for this program.
     let permissions = program_permissions(file_path);
+    // Execute protection (ADR-0131). `WARPINE_NX=off` turns it off for
+    // 32-bit programs only: a WE program always has it (long mode
+    // has no segments to fall back on).
     let nx = nx_for(&format)
         && (format == ExeFormat::WE || permissions.as_ref().is_none_or(|p| p.execute_protection));
     loader::paging::set_nx_enforced(nx);
-    let permissions = permissions.as_ref();
-    match format {
-        ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false, permissions),
-        // Warpine's 64-bit programs (ADR-0179, ADR-0180); the debugger
-        // speaks x86-64 to them (ADR-0180 addendum).
-        ExeFormat::WE => run_lx(file_path, gdb_port, &remaining_args[1..], true, permissions),
-    }
+    // Warpine's 64-bit programs are WE (ADR-0179, ADR-0180); the debugger
+    // speaks x86-64 to them (ADR-0180 addendum).
+    run_lx(file_path, gdb_port, args, format == ExeFormat::WE, permissions.as_ref());
 }
 
 /// Most entries of a program's folder looked at for its permissions file.
@@ -1948,7 +1942,38 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_about_dangerous, format_of, license_notices, needs_early_desktop, ExeFormat};
+    use super::{asks_about_dangerous, format_of, is_command_shell, license_notices, loader, needs_early_desktop, program_and_debugger, ExeFormat};
+
+    /// Only what stands before the program is Warpine's.
+    #[test]
+    fn the_debugger_is_asked_for_before_the_program() {
+        use loader::gdb_stub::GdbAddress;
+        let words = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let socket = || GdbAddress::parse("unix:/s");
+        for (line, gdb, program) in [
+            ("", None, ""), ("a.exe b", None, "a.exe b"), ("-- a.exe", None, "a.exe"), ("--", None, ""),
+            ("--gdb unix:/s a.exe b", socket(), "a.exe b"), ("--gdb=unix:/s -- a.exe", socket(), "a.exe"),
+            ("--gdb unix:/x --gdb unix:/s a.exe", socket(), "a.exe"), ("--gdb unix:/s", socket(), ""),
+            // The program's own.
+            ("a.exe --gdb 4444", None, "a.exe --gdb 4444"), ("a.exe -- --gdb=x", None, "a.exe -- --gdb=x"),
+            ("-- --gdb unix:/s", None, "--gdb unix:/s"),
+        ] {
+            let args = words(line);
+            let (found, rest) = program_and_debugger(&args, false).expect(line);
+            assert_eq!((found, rest.join(" ").as_str()), (gdb, program), "{line:?}");
+        }
+        let refused = |line: &str, tcp| program_and_debugger(&words(line), tcp).err();
+        assert_eq!(refused("--gdb", false).unwrap(), "--gdb requires unix:PATH or a port number");
+        assert_eq!(refused("--gdb a.exe", false).unwrap(), "Invalid GDB port or socket (a port, or unix:PATH): a.exe");
+        assert!(refused("--gdb 4444 a.exe", false).unwrap().starts_with("warpine: --gdb 4444: "));
+        assert_eq!(refused("--gdb 4444 a.exe", true), None, "the user allows a port");
+    }
+
+    #[test]
+    fn the_built_in_shell_is_known_by_its_name() {
+        for name in ["CMD.EXE", "cmd.exe", "/x/Cmd.Exe", "OS2SHELL.EXE", "./os2shell.exe"] { assert!(is_command_shell(name), "{name}"); }
+        for name in ["CMD", "CMD.EXE.WAP", "/CMD.EXE/A.EXE", "MYCMD.EXE", ""] { assert!(!is_command_shell(name), "{name}"); }
+    }
 
     /// A package's dangerous grants are asked about at its first process,
     /// and at a program of its own ID the package starter runs afresh
