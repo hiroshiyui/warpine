@@ -238,3 +238,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0230](0230-pinyin-by-androids-word-list.md) | Pinyin by the word list of Android's PinyinIME | Accepted | 2026-12-25 |
 | [0231](0231-process-manager.md) | A process manager in the desktop server | Accepted | 2026-12-25 |
 | [0232](0232-package-updates.md) | A newer package replaces the installed one | Accepted | 2026-12-26 |
+| [0233](0233-language-and-region-apart.md) | Language and region are separate settings | Proposed | 2026-12-26 |
