@@ -164,3 +164,5 @@ The three steps are built: `src/settings/table.rs` (the rows), `start.rs` (the o
 **Warpine's own (unverified):** as decided above, and `WrpQueryHostLocale`.
 
 Tests: `settings::table`, `settings::start`, `settings::file` (unit); `the_settings_file_s_values_reach_a_program`, `options_come_before_the_program_s_name`, `a_child_program_keeps_the_settings_drives`, `gui_an_option_too_late_for_the_session_s_desktop_is_told`, `system_setup_built_by_gcc_and_clang_shows_and_saves_settings`; the fuzz targets `host_settings` and `wap_manifest`.
+
+**Amended by ADR-0233 (2026-12-26):** the locale has seven settings instead of two: a language, a region (`locale.country`, now also by two letters), four single aspects and the code page. The region alone no longer decides the code page. System Setup's Country page is its Language page.

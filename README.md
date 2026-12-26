@@ -94,9 +94,9 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono.
 
-![System Setup's Keyboard page: a list of layouts in a notebook with tabs for drives, country, colours, screen and packages](doc/screenshots/system_setup.png)
+![System Setup's Language page: Chinese (Taiwan) as the language, Japan as the region, and a line showing a date, a time, a number and an amount in yen](doc/screenshots/system_setup.png)
 
-**System Setup** (`apps/config`, ADR-0204): drives, country, colours, packages' permissions, keyboard and pointer.
+**System Setup** (`apps/config`, ADR-0204): drives, colours, packages' permissions, keyboard, pointer, and a language and a region apart (ADR-0233): here Taiwanese Mandarin with Japan's dates and yen.
 
 ![The Text Editor with a Pinyin sentence being typed, its candidates listed below it and the input bar above the window](doc/screenshots/input_pinyin.png)
 
@@ -152,7 +152,7 @@ _Captured between 2026-12-13 and 2026-12-26._
 
 ## Key features
 
-- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 2312 API entry points (`warpine --compat`).
+- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 2315 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Graphics:** OpenGL 1.1 with GLU and PGL, and for WE programs Vulkan 1.3 and OpenGL ES up to 3.2, in Presentation Manager windows; the driver runs in a confined process of its own.
@@ -214,14 +214,14 @@ cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 
 - **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List, or Ctrl+Shift+Esc for the process manager, which closes a program that hangs. **Shut down** is in the desktop's pop-up menu.
 - **As a login session:** with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen ([ADR-0206](doc/adr/0206-login-session-level-one.md)).
-- **Settings:** in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the country, a package's permissions, ...), as environment variables, or as options for one run: `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
+- **Settings:** in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the language, the region, a package's permissions, ...), as environment variables, or as options for one run: `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
 
 Other toolchains, debugging, tracing and the environment variables are in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
 
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4561 unit tests and 621 integration tests (these need /dev/kvm)
+cargo test                                  # 4577 unit tests and 624 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

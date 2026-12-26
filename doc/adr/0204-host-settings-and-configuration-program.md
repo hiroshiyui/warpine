@@ -134,3 +134,5 @@ Warpine's own (unverified): the record and when it is read. `/LIST` prints both 
 ## Addendum 2026-12-22: the high-memory frames
 
 The same table gains `frames = "NG"` (1 to 48): how much memory may lie behind that area (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-frames NG|default`, overridden by `WARPINE_HIGH_MEMORY_FRAMES`, and lowered to what the session's memory limit leaves one program.
+
+**Amended by ADR-0233 (2026-12-26):** System Setup's Country page is its Language page, with a language and a region apart; it writes `SET LANG=` and `SET LC_…=` beside `COUNTRY=` and `CODEPAGE=`, and calls `WrpSetSessionLocale`.

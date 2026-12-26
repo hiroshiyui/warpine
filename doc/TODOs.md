@@ -68,7 +68,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WPProgramFile` associations, its DOS / WIN-OS/2 types; menu items other than programs on a data file's Menu page, and a folder's own menu items on its Menu page (round eight S9 gave it the menu bar's choices; ADR-0144 addendum 2026-12-16).
   - [ ] The other settings pages (Include criteria over dates, sizes, names, titles, a class's own fields since round eight S2, and a file's type and attributes since round nine S5; the tree and details View pages, `ICONVIEW=INVISIBLE` and the views' fonts since S3; the File pages' key phrases and history, an icon file on the General page and page numbers since S4; `.HISTORY` entries added since round nine S5; open: editing an icon's pels); JPEG folder backgrounds (`.BMP`, RLE4 and RLE8 since round eight S5, PNG and the filling mode since ADR-0208, which draws them on the host; JPEG under *Backgrounds and wallpapers* below).
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
-  - [ ] `org.warpine.Settings` signals colour and country changes (round nine S6): fonts and the code page do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
+  - [ ] `org.warpine.Settings` signals colour, country and locale changes (round nine S6, ADR-0233): fonts and the code page do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
   - [ ] Each package start reads every file in `C:\WARPINE\APPS` whole, twice, for the installed versions (ADR-0232): read only the archive's directory and manifest.
@@ -208,13 +208,13 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Touch input** (an ADR first): fingers as pointers, gestures, targets large enough; the on-screen keyboard needs it on a device without a pointer.
 
 **Host and session**
-- [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, country and code page in CONFIG.SYS, colours in the user profile)
+- [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, language, region and code page in CONFIG.SYS, colours in the user profile)
   - [ ] The user's fonts on a page of their own.
   - [ ] The pointer settings for the programs already running, and for packages: a saved change reaches a program at its first message queue (`WrpPM:Pointer`), so running programs keep theirs until restarted, and a package's process reads its own profile and keeps the defaults.
   - [ ] Changing a package's permissions; it shows them only, as they are the signed manifest's.
-  - [ ] A code page change for the programs already running: since round nine S6 a country change reaches them (`WrpSetSessionCountry`), but their strings stay in the code page they started with.
+  - [ ] A code page change for the programs already running: the formats of a new region reach them (`WrpSetSessionLocale`, ADR-0233), but their strings stay in the code page they started with.
   - [ ] A drive's read-only state on the Drives page (its file system is shown since 2026-12-21): no call the Control Program Reference documents reports it (`DosQueryFSAttach`'s `FSQBUFFER2` and `DosQueryFSInfo` carry none), so it needs a Warpine call of its own or a setting read from the host.
-- [ ] **Options for a package that a program starts** (ADR-0225 addendum): it gets the country, the code page and how it is shown; its other options are those of the session's first program.
+- [ ] **Options for a package that a program starts** (ADR-0225 addendum): it gets the locale, the code page and how it is shown; its other options are those of the session's first program.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts** (ADR-0205, round eight D2; fontconfig's `<dir>` / `<include>` and a listing per face since round nine D1): fontconfig's aliases, substitutions and `<selectfont>` rejections; non-ASCII family names; hinting host faces; `GpiLoadFonts`' private fonts.
@@ -273,14 +273,10 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 Preparing Warpine for any language and region (I18N), programs that use several languages (M17N), and the texts and formats of each (L10N). In this order, rounds seventy-two to seventy-three d; the test case throughout is messages in Taiwanese Mandarin with Japan's dates and yen.
 
-- [ ] **Language and region apart** (round seventy-two, ADR first; 2026-12-26): a region is not a language. Somebody from Taiwan who works in Japan uses yen and Japanese dates, and reads messages in Taiwanese Mandarin. Today one value decides all: `Os2Locale::from_host_and_config` takes the first of `LC_ALL`, `LC_CTYPE` and `LANG`, and derives the country, the date and time formats, the currency and the code page from it.
-  - [ ] Each aspect is the user's to set alone, after POSIX's locale categories: messages (`LC_MESSAGES`), dates and times (`LC_TIME`), money (`LC_MONETARY`), numbers (`LC_NUMERIC`), sorting (`LC_COLLATE`), characters (`LC_CTYPE`). `LC_ALL` wins over a category, and a category over `LANG`; Warpine's own settings come before the host's.
-  - [ ] The code page is a setting of its own that follows the language unless set, not the region: with country 81 and Chinese messages it stays 950.
-  - [ ] The regional shapes of Han characters follow the language too: `CjkRegion::from_codepage` gives a UTF-8 program (1208) the Japanese ones, for Chinese text as well.
-  - [ ] The host's number separators: `read_lconv` asks `localeconv()`, but nothing in Warpine calls `setlocale` first, so it probably always gets the C locale's.
-  - [ ] Running programs hear of every aspect's change, not of the country alone (`WrpSetSessionCountry`, the desktop protocol's `Country`).
-  - [ ] System Setup asks for a language and a region, with every aspect to override.
-  - [ ] `DosQueryCtryInfo` has one country code beside its formats: the code from the region, each format from its own aspect.
+- [ ] **What the locale leaves open** (ADR-0233, built in round seventy-two)
+  - [ ] `DosQueryCtryInfo` ignores a `COUNTRYCODE.country` that is not 0 and always answers for the user's region; IBM's answers for the country asked.
+  - [ ] Sorting follows the language only in what programs are told: `DosQueryCollate` has one table for all.
+  - [ ] A territory where two languages have formats of their own (Switzerland, Belgium, Canada) is told apart by the language alone; System Setup lists each territory once.
 - [ ] **Locales: LIBUNI** (rounds seventy-two b and seventy-three, ADR first; 2026-12-21): the compatibility chart's *Locales (LIBUNI)* row is 0 of 78 exports. LIBUNI is the locale half of Warp 4's Universal Language Support (UCONV, the conversion half, is built): locale objects and their items (`UniCreateLocaleObject`, `UniQueryLocaleItem`), formatting (`UniStrftime`, numbers, money), comparing and sorting (`UniStrcoll`, `UniStrxfrm`), character types and case (`UniQueryCharType`, `UniTolower`, `UniToupper`), and Unicode string functions. Sources: IBM's *Unicode Programming Reference* (`doc/compat/SOURCES.md` S45) and Open Watcom's `libuls.lib` for the ordinals (S69).
   - [ ] **The ADR:** ICU4X (the Unicode Consortium's Rust ICU, Unicode-3.0, already allowed by `deny.toml`) as the base, not ICU4C: plain Rust in the host process instead of a C++ library through `unsafe`, and its data built in, so every host gives the same answers; the locales of Warpine's country settings built in, in any mix of language and region; how a host locale (`ja_JP.UTF-8`) maps to an OS/2 locale name; what is Warpine's own (`UniStrftime` over CLDR's names, as ICU4X has no `strftime`; currency formatting, incomplete in ICU4X); CLDR's values differing from Warp's own data, marked unverified.
   - [ ] Round seventy-two b: locale objects and their items, character types and case. Round seventy-three: formatting dates, numbers and money, comparing and sorting, tested with Chinese, Japanese and German. Each with a sample and tests at both widths.
@@ -291,7 +287,7 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] A call that tells a program the user's languages. The SDK's samples and templates for new WE programs turn UTF-8 on (codepage 1208, ADR-0184), so that they can show several languages at once; existing programs keep their code page.
   - [ ] The code page of an older 32-bit program follows the language chosen for it.
   - [ ] A sample in English, Taiwanese Mandarin and Japanese, at both widths.
-- [ ] **Translations** (round seventy-three c): Warpine's own text (system menus, message boxes, standard dialogs, the process manager, CMD's messages, System Setup, the Shell, the Text Editor) in other languages, chosen by the message language, never by the country (*Language and region apart*, above).
+- [ ] **Translations** (round seventy-three c): Warpine's own text (system menus, message boxes, standard dialogs, the process manager, CMD's messages, System Setup, the Shell, the Text Editor) in other languages, chosen by the message language, never by the country (ADR-0233).
   - [ ] Taiwanese Mandarin and Japanese first; another language when somebody who reads it can check it.
   - [ ] A test that fails when a text has no translation.
 - [ ] **Right-to-left and complex scripts** (round seventy-three d, on hold until somebody can check the result): Arabic, Hebrew and the Indic scripts need shaping, reordering and fonts; text is drawn a character at a time today.

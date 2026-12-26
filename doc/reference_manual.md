@@ -109,7 +109,7 @@ A setting is taken from the first of these that gives it (ADR-0225):
 1. its **option**, before the program's name: `warpine --scale 1.5 --country=81 prog.exe args`;
 2. its **environment variable**;
 3. **`settings.toml`**, in `$XDG_CONFIG_HOME/warpine` (`~/.config/warpine` without it);
-4. `C:\CONFIG.SYS`, for the country, the code page and the thread limit;
+4. `C:\CONFIG.SYS`, for the language, the region, the code page and the thread limit;
 5. the host (its locale, its display), or Warpine's default.
 
 The file is TOML, each key in its table:
@@ -130,7 +130,7 @@ directories = ["/home/me/fonts"]
 - `warpine --help` lists the options.
 - A setting marked *(session)* is fixed when the session's desktop starts. As an option of a program that joins a running desktop it has no effect, and Warpine says so.
 - One marked *for one run only* is refused in the file: a protection switched off there would be forgotten.
-- A country, code page or thread limit in the file wins over `C:\CONFIG.SYS`, so over what System Setup saves.
+- A language, region, code page or thread limit in the file wins over `C:\CONFIG.SYS`, so over what System Setup saves.
 
 <!-- settings:begin (generated: WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table) -->
 | Setting | In `settings.toml` | Option | Variable | Takes | Without it |
@@ -218,8 +218,8 @@ What the settings' variables do in detail, and the variables that are no setting
 | `WARPINE_SERVICES` | `off` | on | A program started from outside Warpine starts the session's service manager (ADR-0186) when the session has services to start with it; `off` never |
 | `WARPINE_NAMESPACES` | `off` | on | Packages in namespaces of their own (ADR-0169): a package's process runs in user and mount namespaces holding only what its grants name, with the desktop's sockets by grant and an empty network for `network = "none"`; `off` (or `WARPINE_SANDBOX=off`) runs it without them, confined by Landlock and seccomp alone. Where the host allows no unprivileged user namespaces, a package is refused, naming the setting at fault and this opt-out (ADR-0169 addendum 2026-12-15), but one a confined Warpine program starts (CMD.EXE, `DosExecPgm`, `WinStartApp`), which the session's package starter starts in them (ADR-0200), or without them when none answers |
 | `WARPINE_PACKAGE_STARTER` | `off` | on | The package starter (ADR-0200): a program the host starts runs (or joins) an unconfined helper per login session before it confines itself, which starts in their namespaces the packages confined programs start (CMD.EXE, `DosExecPgm`, `WinStartApp`, the Workplace Shell), the confined child relaying their exit code, handles and signals; `off` starts and asks none, and such packages run without namespaces |
-| `WARPINE_COUNTRY` | OS/2 country code (`1`, `49`, `81`, …) | CONFIG.SYS's `COUNTRY=`, else from the host locale | Country reported by `DosQueryCtryInfo`. Without it, `COUNTRY=nnn,…` in `C:\CONFIG.SYS` (ADR-0204; System Setup writes it; `CODEPAGE=ppp[,sss]`'s first code page likewise stands in for `WARPINE_CODEPAGE`); without either, the host locale (`LC_ALL`, `LC_CTYPE`, `LANG`) chooses, like an OS/2 installation in that language: `ja_JP` → 81, `de_DE` → 49, `C` / unset → 1. A country it names also decides the formats (date order and separator, clock, currency) and, without `WARPINE_CODEPAGE`, the codepage, whatever the host locale |
-| `WARPINE_CODEPAGE` | A supported codepage (`437`, `850`, `852`, `866`, `932`, `936`, `942`, `943`, `949`, `950`, `1381`, `1386`, `1250`–`1258`), or `1208`: UTF-8, which opts the run in to it as a process codepage (ADR-0184; VIO, the keyboard and PM follow it). A program linked with `lx-link --utf8`, or a package whose manifest says `codepage = "utf-8"`, opts in by itself, whatever this says | from the host locale | The process codepage a program starts with (`DosQueryCp`; also the VIO screen's and new message queues' codepage). Without it the host locale chooses: Japanese → 932, Simplified / Traditional Chinese → 936 / 950, Korean → 949, Cyrillic → 866, Central European → 852, US English and `C` → 437, other languages → 850. `DosSetProcessCp` still changes it at run time; an unsupported value is ignored with a warning |
+| `WARPINE_COUNTRY` | An ISO 3166 code (`JP`) or an OS/2 country code (`1`, `49`, `81`, …) | CONFIG.SYS's `COUNTRY=`, else from the host locale | The region: the country `DosQueryCtryInfo` reports and its dates, money and numbers. It changes neither the language nor the code page (*Locale*, below) |
+| `WARPINE_CODEPAGE` | A supported codepage (`437`, `850`, `852`, `866`, `932`, `936`, `942`, `943`, `949`, `950`, `1381`, `1386`, `1250`–`1258`), or `1208`: UTF-8, which opts the run in to it as a process codepage (ADR-0184; VIO, the keyboard and PM follow it). A program linked with `lx-link --utf8`, or a package whose manifest says `codepage = "utf-8"`, opts in by itself, whatever this says | CONFIG.SYS's `CODEPAGE=`, else the language's | The process codepage a program starts with (`DosQueryCp`; also the VIO screen's and new message queues' codepage). Without it the language chooses (`LC_CTYPE`; *Locale*, below), never the region: Japanese → 932, Simplified / Traditional Chinese → 936 / 950, Korean → 949, Cyrillic → 866, Central European → 852, US English and `C` → 437, other languages → 850. `DosSetProcessCp` still changes it at run time; an unsupported value is ignored with a warning |
 | `WARPINE_INPUT_ENGINE` | an installed engine package's ID, or a host path with a `/` | the settings file's `[input] engine`, else those chosen in System Setup | The one input method engine the desktop started now uses in PM text fields and text windows (ADR-0215), in place of the host's input method. Ctrl+Space, or a click on the mode shown in the Task Bar (the lower right corner without one), switches it off and on; in a text window whose program reads single keys it is off until switched on there. An engine sees all that is typed there but passwords. A package's can tell nobody; a plain `.DLL`, which only a path here names, has a program's sandbox only and is for trying one out. Not in an in-process desktop, nor from a package |
 | `WARPINE_GUI_SCRIPT` | Path to a script file | _(unset)_ | Replay a scripted PM session (`click`, `move`, `rclick`, `drag`, `rdrag`, `wheel`, `drop`, `key`, `dragkey`, `text`, `dump`, `quit` steps) for testing; combine with `SDL_VIDEODRIVER=dummy` to run without a display. On a real display, host mouse and keyboard input is ignored while the script runs. See the developer guide, "GUI regression tests" |
 | `WARPINE_SESSION_TITLE` | text | _(unset)_ | Set by CMD's `START "title"` for the session it starts (round eight C1): the title of its VIO window, control characters dropped, at most 60 characters; not passed on to the session's own children |
@@ -243,15 +243,35 @@ The default C: drive maps to `$XDG_DATA_HOME/warpine/drive_c/` and is created au
 
 ### Locale
 
-Warpine reads the host locale to populate OS/2 `COUNTRYINFO` fields:
+A language and a region are two choices (ADR-0233): somebody from Taiwan who works in Japan reads Taiwanese Mandarin, writes Japanese dates and pays in yen. Six aspects can be set, each named as POSIX names it:
 
-| Variable | Priority |
-|----------|----------|
-| `LC_ALL` | 1 (highest) |
-| `LC_CTYPE` | 2 |
-| `LANG` | 3 (lowest) |
+| Aspect | Filled by | What it decides |
+|--------|-----------|-----------------|
+| `LC_MESSAGES` | the language | the language of programs' texts |
+| `LC_CTYPE` | the language | the code page, unless that is set, and the regional shapes of Han characters |
+| `LC_COLLATE` | the language | sorting (programs are told; `DosQueryCollate` has one table) |
+| `LC_TIME` | the region | dates and times |
+| `LC_MONETARY` | the region | the currency and how an amount is written |
+| `LC_NUMERIC` | the region | the thousands and decimal separators |
 
-The language/territory is parsed (e.g. `ja_JP.UTF-8` → country=Japan) and mapped to OS/2 date format, time format, separators, and currency symbol. Date format: MDY for `en_US`, YMD for `ja`/`ko`/`zh`/`hu`/`sv`/`fi`, DMY for all others. Time format: 12-hour for `en_*`, 24-hour for all others.
+For each aspect the first of these that says something about it wins; within one, the aspect's own value comes before the language's or the region's:
+
+1. **Warpine's settings** (`locale.language`, `locale.country`, `locale.time` …, as options, variables or in `settings.toml`);
+2. **`C:\CONFIG.SYS`:** `SET LC_ALL=`, `SET LC_…=`, `COUNTRY=` for the region, `SET LANG=`, and `CODEPAGE=`. System Setup writes these. What it changed in this session stands in their place for running programs;
+3. **the host:** `LC_ALL`, `LC_…`, `LANG`. Its region is `LC_MONETARY`'s territory;
+4. US English and code page 437.
+
+```bash
+warpine --language zh_TW --country JP prog.exe     # Taiwanese Mandarin, code page 950, yen and Japanese dates
+```
+
+What a program sees:
+
+- **`DosQueryCtryInfo`:** the country code is the region's, and each format comes from its own aspect. The currency is written in the code page asked for; where that has no such sign, its ISO 4217 code stands in (`JPY`).
+- **Its environment:** `LANG`, and each `LC_…` that differs from it, unless its parent gave it others.
+- **`WrpQueryLocale`** (`WARPINE.DLL`): an aspect's locale as it is now. A running program gets new formats when the user changes them; its language, code page and environment stay as it started.
+
+The formats come from a table of Warpine's own, taken from the Unicode CLDR, for the regions System Setup lists.
 
 ---
 
@@ -505,7 +525,7 @@ Other drives (A:–B:, D:–Z:) are not mounted by default.
 
 ### CONFIG.SYS: THREADS=
 
-Warpine reads `C:\CONFIG.SYS` (on drive C as mapped above) when a process starts; it never writes or creates the file. It uses six statements: `RUN=program arguments` (a session service, below), `DEVINFO=KBD,layout,file` (the keyboard layout `KbdXlate` starts with, ADR-0139; the file is not read), `THREADS=` here, [`LIBPATH=` and `SET`](#configsys-libpath-and-set) below (`SET DPATH=` gives the data-file path `DosGetMessage` and `DosSearchPath` search), and `MAXWAIT=n`, the seconds a ready thread waits before OS/2 raises its priority: Warpine's threads are host threads, so it is only reported, by `DosQuerySysInfo(QSV_MAX_WAIT)` (1 to 255, 3 seconds without the statement, as the OS/2 Warp Command Reference says; clamping is unverified). `THREADS=n` is the most threads the whole session runs at once, counted over all its processes (the first one and every process started by `DosExecPgm`, `WinStartApp` or CMD.EXE; each needs one thread for its thread 1). The session is the user's login: programs started on their own count together, unless `WARPINE_SESSION=private` gives one a session of its own (ADR-0163 addendum 2026-12-11).
+Warpine reads `C:\CONFIG.SYS` (on drive C as mapped above) when a process starts; it never writes or creates the file itself (System Setup does). It uses `COUNTRY=nnn` and `CODEPAGE=ppp[,sss]` ([*Locale*](#locale); the path behind the country and the second code page are not used), `RUN=program arguments` (a session service, below), `DEVINFO=KBD,layout,file` (the keyboard layout `KbdXlate` starts with, ADR-0139; the file is not read), `THREADS=` here, [`LIBPATH=` and `SET`](#configsys-libpath-and-set) below (`SET DPATH=` gives the data-file path `DosGetMessage` and `DosSearchPath` search), and `MAXWAIT=n`, the seconds a ready thread waits before OS/2 raises its priority: Warpine's threads are host threads, so it is only reported, by `DosQuerySysInfo(QSV_MAX_WAIT)` (1 to 255, 3 seconds without the statement, as the OS/2 Warp Command Reference says; clamping is unverified). `THREADS=n` is the most threads the whole session runs at once, counted over all its processes (the first one and every process started by `DosExecPgm`, `WinStartApp` or CMD.EXE; each needs one thread for its thread 1). The session is the user's login: programs started on their own count together, unless `WARPINE_SESSION=private` gives one a session of its own (ADR-0163 addendum 2026-12-11).
 
 | | |
 |---|---|
@@ -551,6 +571,8 @@ Each directory is an OS/2 path on a mounted drive, with `.` meaning the current 
 - a later statement replaces an earlier one;
 - an empty value removes the variable;
 - `%name%` is left as written.
+
+`LANG` and each `LC_…` that differs from it are there too, as the user's [locale](#locale) decides them, unless a `SET` statement gives them.
 
 A program started by another gets its parent's environment, as before.
 
@@ -1098,7 +1120,7 @@ Each element is the writer's address and count, given to the reader as they are 
 
 DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryCollate (NLS 8) — the 32-bit NLS calls at the ordinals of `<bseord.h>` and Open Watcom's `os2386.lib`.
 
-- The `COUNTRYCODE` codepage selects the codepage when it is not 0, else the process codepage is used; the country is not used (country data comes from the host locale). `DosQueryCtryInfo` reports that codepage in `COUNTRYINFO.codepage`, and `*pcbActual` is the number of bytes it wrote (at most `cb`, at most 44).
+- The `COUNTRYCODE` codepage selects the codepage when it is not 0, else the process codepage is used; the country is not used: the data is always the user's region's (*Locale*). `DosQueryCtryInfo` reports that codepage in `COUNTRYINFO.codepage`, and `*pcbActual` is the number of bytes it wrote (at most `cb`, at most 44).
 - A buffer that is too small gets as much of the table as fits, in order, and the call returns `ERROR_NLS_TABLE_TRUNCATED` (399). The reference lists that code without saying when it is returned, so this is Warpine's choice.
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
@@ -1617,19 +1639,22 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 41 | `WrpBusEmitTo(HBUS, PCSZ pszDestination, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember, any *pArgs)` | as `WrpBusEmit`, to the client owning `pszDestination` alone (a unique name such as `:3`, a caller's `WRPBUSMSG.szSender`, or a name it owns), when it subscribes to the interface and may hear the sender; nobody when no client owns the name (ADR-0171 addendum): what one caller may hear and another must not, as the Workplace Shell's `NotifyEx` events. `ERROR_INVALID_PARAMETER` for a malformed name; `somidl -s bus` writes `<Class>_BusEmitTo_<op>` for each `oneway` operation |
 | 42 | `WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp)` | for the C++ unwinder (ADR-0207): the return address and stack pointer of the API caller of the call Warpine made into the program whose frame has CFA `ulCfa` (the stack pointer past its `CALLBACK_RET_TRAP`); `ERROR_INVALID_PARAMETER` when no call is there, `ERROR_NOT_SUPPORTED` when an exception cannot leave it (its API has work left) or, for a WE program, the frame lies past 4 GB; both widths (ADR-0207 addendum) |
 | 43 | `WrpLeaveCallback(ULONG ulCfa)` | the program leaves that call and every call made inside it, as if the API had returned: their frames dropped, a message another program sent answered as failed, a `DosLoadModule` whose `_DLL_InitTerm` is left failing with no handle (`*phmod` 0), a `DosFreeModule` or `WinDeleteLibrary` whose termination is left freeing the module but keeping its objects until the process ends, a `WinDestroyWindow` whose `WM_DESTROY` or destroy-window hook is left removing the windows with no more calls; the call is the one whose procedure's CFA is `ulCfa` exactly; the same errors, and nothing dropped then |
-| 44 | `WrpSetSessionCountry(ULONG ulCountry)` | the session's country for its running programs (round nine S6): the caller's `DosQueryCtryInfo` gives `ulCountry` at once with the formats it implies (date order and separator, clock, list separator, currency; an unknown country only its code), the code page and the host's number separators kept; through the desktop server (protocol 32, `Country`) every other program takes it as its message arrives, a program connecting later gets it too, and `org.warpine.Settings` signals `CountryChanged`. System Setup's Country page calls it when it saves. A program without a desktop link (a text-mode one outside the VIO window) started afterwards reads `CONFIG.SYS`, so a caller that does not save it there changes only the running programs. `ERROR_INVALID_PARAMETER` for 0 or past 999; `ERROR_ACCESS_DENIED` in a package's process. Sample: `pm_xcountry_test` |
+| 44 | `WrpSetSessionCountry(ULONG ulCountry)` | the session's region for its running programs (round nine S6), the language and the code page kept: the caller's `DosQueryCtryInfo` gives `ulCountry` at once with its dates, clock, currency and number separators (an unknown country only its code); through the desktop server every other program takes it as its message arrives, a program connecting later gets it too, and `org.warpine.Settings` signals `CountryChanged` and `LocaleChanged`. `WrpSetSessionLocale` (57) sets every aspect. A program without a desktop link (a text-mode one outside the VIO window) started afterwards reads `CONFIG.SYS`, so a caller that does not save it there changes only the running programs. `ERROR_INVALID_PARAMETER` for 0 or past 999; `ERROR_ACCESS_DENIED` in a package's process. Sample: `pm_xcountry_test` |
 | 45 | `WrpIoSubmit2(HIOQ, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted)` | `WrpIoSubmit` with `WRPIOREQ2` records (32 bytes: a `WRPIOREQ`, then `ulBufferHigh` and `ulReserved`, 0), whose buffer address has an upper half, set with `WRPIO_SET_BUFFER`: a WE program's memory above 4 GB, the pool's or the reservation area's (a read's buffer there must be committed and writable when submitted). A 32-bit program's upper half is 0. ADR-0185 addendum |
 | 46 | `WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl)` | the file portal's grant (ADR-0211 decision 3): file `pszFile` (fully qualified) recorded for package `pszPackage` in the permission store, to write too with `WRP_GRANT_WRITE`, for its later runs too with `WRP_GRANT_KEEP`; only the installed Workplace Shell (`ERROR_ACCESS_DENIED`), `ERROR_INVALID_PARAMETER` for a name that is no file's, no package ID, or a file of `C:\OS2` or `C:\WARPINE` |
 | 47 | `WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf)` | what System Setup shows of package file `pszPackage` beside its manifest's grants (ADR-0211 decisions 4 and 5), as lines: `dangerous NAME` (with ` (allowed)` once the user allowed it), `deny GRANT` / `allow GRANT` (the host settings' overrides), then `keep rw|ro FILE` / `once rw|ro FILE` (the file portal's); `ERROR_ACCESS_DENIED` in a package's process, `ERROR_BAD_FORMAT` for a file that is no package, `ERROR_BUFFER_OVERFLOW` |
 | 48 | `WrpAllocMem(PPVOID ppb, PULONGLONG pcb, ULONG flag)` | `DosAllocMem` with a 64-bit size (ADR-0210 addendum 2026-12-20): `*pcb` bytes, the size given (whole pages) written back. The block lies where `DosAllocMem`'s flags put it; a size of 4 GB or more is given only in a WE program's reservation area (`WRP_OBJ_AREA` or `OBJ_ANY`), else `ERROR_NOT_ENOUGH_MEMORY` (a 32-bit program's always; a size larger than the area too). Freed with `DosFreeMem`. `ERROR_INVALID_PARAMETER` for a size of 0, a place that cannot be read or written, or one place for the size and the address |
 | 49 | `WrpSetMem(PVOID pb, PULONGLONG pcb, ULONG flag)` | `DosSetMem` on `*pcb` bytes at `pb`. A range past its block's end, or a size past 4 GB on a block below it, is `ERROR_INVALID_ADDRESS`; a commit past the area's frames `ERROR_NOT_ENOUGH_MEMORY` |
 | 50 | `WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag)` | `DosQueryMem`: at most `*pcb` bytes looked at, `*pcb` the run of pages in one state, whole where `DosQueryMem` answers at most `0xFFFFF000`; free memory in the area up to the next block. `ERROR_INVALID_ADDRESS` for an address that is no memory |
-| 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), `WRP_HOST_ENGINE` (4), or several; `COUNTRY=` or `CODEPAGE=` in `C:\CONFIG.SYS`, or the input methods in the user profile, then have no effect. System Setup's Country page asks it, and says so when it saves |
+| 51 | `WrpQueryHostLocale(VOID)` | what the host's settings give (*Settings*; ADR-0225): `WRP_HOST_COUNTRY` (1), `WRP_HOST_CODEPAGE` (2), `WRP_HOST_ENGINE` (4), `WRP_HOST_LANGUAGE` (8; a language decides the code page too, so 2 is set with it), or several; `COUNTRY=`, `CODEPAGE=` or `SET LANG=` in `C:\CONFIG.SYS`, or the input methods in the user profile, then have no effect. System Setup's Language page asks it, and says so when it saves |
 | 52 | `WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl)` | where the Workplace Shell's Task Bar shows the button of frame `hwndFrame`, any program's, in the coordinates of the Task Bar's frame: a minimized window shrinks into it (ADR-0216). For the Task Bar's own frame it is the place of the input method's mode indicator (ADR-0215). NULL forgets it. Only the installed Shell with a Task Bar may (else `ERROR_ACCESS_DENIED`); frame 0 `ERROR_INVALID_HANDLE`; an empty rectangle, or a coordinate below 0 or past 32767, `ERROR_INVALID_PARAMETER`; past 128 buttons `ERROR_NOT_ENOUGH_MEMORY` |
 | 53 | `WrpSetWindowInputType(HWND hwnd, ULONG ulType)` | what window `hwnd` of this process takes of the input method (ADR-0215): `WRP_INPUT_DEFAULT` (as Warpine sees it), `WRP_INPUT_NONE`, `WRP_INPUT_TEXT` (without a text cursor composed on the window's bottom line), `WRP_INPUT_PASSWORD` (reaches no engine; the host's input method is told), `WRP_INPUT_DIGITS`, `WRP_INPUT_KEYS` (off until the user switches it on there). An `ES_UNREADABLE` field stays a password field. `ERROR_INVALID_HANDLE`, `ERROR_INVALID_PARAMETER` |
 | 54 | `WrpApplyInputMethods(VOID)` | the session uses the input methods the user profile names now (*Choosing input methods*), the first at once; for System Setup. `ERROR_ACCESS_DENIED` in a package's process, `ERROR_NOT_SUPPORTED` without the shared desktop |
 | 55 | `WrpClearEngineData(PCSZ pszPackageID)` | deletes what input method engine `pszPackageID` learned (ADR-0227), installed or not; one that runs starts again with nothing. `ERROR_INVALID_PARAMETER` for what is no package ID; the rest as 54, and `ERROR_NOT_SUPPORTED` too when it could not be deleted |
 | 56 | `WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG cb)` | the languages the input method engine in package file `pszPackage` types, from its manifest, `, ` between two; empty when it names none. `ERROR_NOT_SUPPORTED` for a package that is no engine, `ERROR_BUFFER_OVERFLOW`, the rest as `WrpQueryPackageInfo` |
+| 57 | `WrpSetSessionLocale(PCSZ pszLocale)` | what the user chose of the [locale](#locale), for the session's running programs, all in one (ADR-0233): `COUNTRY=`, `LANG=` and `LC_…=` with `;` between two, such as `COUNTRY=JP;LANG=zh_TW;LC_NUMERIC=de_DE`, at most 256 characters. It replaces what was set before, and stands for `C:\CONFIG.SYS`, where the caller saves it too (System Setup does). A program's formats follow at once; its code page and environment do not. `ERROR_INVALID_PARAMETER` when a part is unknown, and nothing changes; `ERROR_ACCESS_DENIED` in a package's process. Sample: `locale_test` |
+| 58 | `WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb)` | the locale (`zh_TW`) that decides `ulCategory` now: `WRP_LC_MESSAGES` (0), `WRP_LC_CTYPE`, `WRP_LC_COLLATE`, `WRP_LC_TIME`, `WRP_LC_MONETARY`, `WRP_LC_NUMERIC` (5). `ERROR_INVALID_PARAMETER`, `ERROR_BUFFER_OVERFLOW` |
+| 59 | `WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb)` | the `COUNTRYINFO` that `DosQueryCtryInfo` would give after `WrpSetSessionLocale(pszLocale)` (NULL: gives now), the currency in code page `ulCodePage` (0: the process's); nothing changes. `cb` is the structure's size (44). `ERROR_INVALID_PARAMETER`, `ERROR_INVALID_CODE_PAGE` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1915,7 +1940,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1802 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 1805 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1934,7 +1959,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1802 entries) and 
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no queues) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 56 | 0 | 56 |
+| WARPINE (Warpine's own extensions) | registry | 59 | 0 | 59 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1949,7 +1974,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1802 entries) and 
 | OPENGL (OpenGL 1.1, GLU, PGL) | registry | 405 | 5 | 410 |
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
-| **Total** | | **2241** | **71** | **2312** |
+| **Total** | | **2244** | **71** | **2315** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

@@ -899,3 +899,7 @@ A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so
 ## Addendum 2026-12-26: regions of a shape and DosSysCtl (round seventy)
 
 `REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 715 (711): `GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion` and `DosSysCtl` (ADR-0218).
+
+## Addendum 2026-12-26: the locale's calls (round seventy-two)
+
+`REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 718 (715): `WrpSetSessionLocale`, `WrpQueryLocale` and `WrpQueryLocaleInfo` (ADR-0233).

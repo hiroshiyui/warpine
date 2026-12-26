@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **A language and a region are two choices** (round seventy-two, ADR-0233). Somebody from Taiwan who works in Japan can read Taiwanese Mandarin and have Japanese dates and yen: `warpine --language zh_TW --country JP`.
+  - Each aspect can be set alone, as POSIX has it: dates and times, money, numbers, sorting (`--locale-time`, `--locale-money`, `--locale-numbers`, `--locale-sorting`).
+  - `CONFIG.SYS`'s `SET LANG=` and `SET LC_…=` and the host's `LC_…` variables count, each for its own aspect.
+  - System Setup's *Country* page is a *Language* page: lists of languages and regions, a line that shows how a date, a time, a number and an amount will look, and the single aspects.
+  - Programs find `LANG` and `LC_…` in their environment. `WrpQueryLocale`, `WrpQueryLocaleInfo` and `WrpSetSessionLocale` are for 32-bit and WE programs; `samples/locale_test` shows them.
+
+### Changed
+- **The country no longer decides the code page.** `--country 81` alone changes dates, money and numbers; the code page follows the language. Say `--language ja_JP`, or `--codepage 932`.
+- **Each of the host's locale variables decides its own aspect,** so a host whose variables differ from each other gives programs other formats, or another code page, than before.
+- **Formats come from the Unicode CLDR,** the number separators included, and are the same on every host. The currency is written in the program's code page, or as `JPY` where that has no sign for it.
+- **The regional shapes of Han characters** in UTF-8 programs follow the language; they were always Japanese.
+
+### Fixed
+- **A closed dialog or message box gives the keyboard focus back** to the control that had it. The keys went to no control before.
+
 ## [0.6.0] - 2026-12-26
 
 A program that hangs can be closed from Warpine itself: Ctrl+Shift+Esc opens a process manager on the desktop. Packages can be updated in place, with their data kept.

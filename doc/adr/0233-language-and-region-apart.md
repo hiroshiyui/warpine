@@ -110,3 +110,15 @@ Input methods, the keyboard and the time zone follow neither. A choice for a sin
 2. The environment, the code page and the Han shapes.
 3. Running programs: the two calls, the protocol, the record, the signal; a sample at both widths, with messages in Taiwanese Mandarin and Japan's dates and yen.
 4. System Setup's page.
+
+## Addendum 2026-12-26: as built (round seventy-two)
+
+- **A third call:** `WrpQueryLocaleInfo` gives the `COUNTRYINFO` a choice would bring, before it is saved. System Setup's preview needs it, and so has no table of formats of its own.
+- **What the session says stands in CONFIG.SYS's place,** after Warpine's settings and before the host. System Setup saves the same choice there, so a choice taken back does not return from the file read at a program's start.
+- **CONFIG.SYS gets an `LC_…` line only for an aspect that differs** from its region's or its language's, and for the formats of a region whose country code belongs to another first (Argentina and Mexico are both 3). `CODEPAGE=` is written only when the user names one: a code page kept from before would beat the new language's.
+- **The page is called *Language*,** as a tab has little room; `CONFIG /PAGE COUNTRY` still opens it. A region is listed once, its formats in the language most spoken there.
+- **A language in the settings decides the code page too,** so `WrpQueryHostLocale` reports both.
+- **Sorting** is told to programs (`LC_COLLATE`, `WrpQueryLocale`) and changes nothing in `DosQueryCollate`, which has one table.
+- **Some formats changed** where CLDR and Warpine's guesses differed: the euro in Bulgaria, for one.
+
+Tests: `settings::locale_names`, `loader::locale`, `loader::locale_formats` (unit); `a_language_and_a_region_reach_a_program_apart`, `a_program_speaks_one_language_and_counts_in_another_region`, `locale_test_runs_as_a_we_program`, `gui_pm_xcountry_test_running_programs_follow_the_sessions_country`, `system_setup_built_by_…_shows_and_saves_settings`; the fuzz targets `host_settings`, `config_sys`, `desktop_proto` and `desktop_state`.
