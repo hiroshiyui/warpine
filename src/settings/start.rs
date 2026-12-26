@@ -62,6 +62,14 @@ struct Options {
     args: Vec<OsString>,
 }
 
+/// The program that `words` (a command line without its first word) run.
+pub fn program_of<S: AsRef<str>>(words: &[S]) -> Option<String> {
+    let args: Vec<OsString> = std::iter::once("").chain(words.iter().map(AsRef::as_ref)).map(OsString::from).collect();
+    let mut args = parse(&args).ok()?.args.into_iter();
+    args.by_ref().find(|w| w == END_OF_OPTIONS)?;
+    args.next()?.into_string().ok()
+}
+
 /// Read the options of `args` (the first is this program's own name).
 fn parse(args: &[OsString]) -> Result<Options, String> {
     let mut given = Vec::new();

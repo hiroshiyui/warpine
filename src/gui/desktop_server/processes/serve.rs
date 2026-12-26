@@ -38,6 +38,8 @@ pub struct Processes {
     /// With its number: what an earlier one said still comes after it.
     keeper: Option<(u32, Keeper)>,
     keepers: u32,
+    /// A thread asks for another one.
+    starting: bool,
     /// The list was asked for and has not come, and when it is asked for next.
     asked: bool,
     due: Instant,
@@ -50,7 +52,7 @@ pub struct Processes {
 
 impl Default for Processes {
     fn default() -> Processes {
-        Processes { manager: Manager::default(), keeper: None, keepers: 0, asked: false, due: Instant::now(), ending: HashMap::new(), given: None, pictures: Vec::new(), last_id: 0 }
+        Processes { manager: Manager::default(), keeper: None, keepers: 0, starting: false, asked: false, due: Instant::now(), ending: HashMap::new(), given: None, pictures: Vec::new(), last_id: 0 }
     }
 }
 
@@ -61,8 +63,12 @@ impl Processes {
     /// The user's press or key goes to program `slot`.
     pub fn given_to(&mut self, slot: u32) { self.given = Some((slot, Instant::now())); }
 
-    /// Whether program `slot` may just have been told to show the window.
-    fn chosen_in(&self, slot: u32) -> bool { self.given.is_some_and(|(s, at)| s == slot && at.elapsed() <= CHOSEN_WITHIN) }
+    /// Whether the user may just have told program `slot` to show the
+    /// window. Only the user opens it: the program is no package's
+    /// (`confined`), the active one, and was given a press or key just now.
+    fn chosen_in(&self, slot: u32, confined: bool, active: bool, now: Instant) -> bool {
+        !confined && active && self.given.is_some_and(|(s, at)| s == slot && now.saturating_duration_since(at) <= CHOSEN_WITHIN)
+    }
 
     pub fn placed(&self) -> impl Iterator<Item = Placed<'_>> { self.pictures.iter().map(Picture::placed) }
 }
@@ -78,6 +84,8 @@ impl Server {
     pub fn manage(&mut self, input: &Input) -> bool {
         if let Input::Key { down: true, scancode, mods, repeat, .. } = *input && is_key(scancode, mods) {
             self.processes.manager.took_key(scancode);
+            // The two keys with it are no change of the input method.
+            self.typing.chord_used();
             if !repeat { self.show_processes(); }
             return true;
         }
@@ -91,6 +99,7 @@ impl Server {
         }
         match outcome {
             Outcome::Ask(who) => self.ask_to_end(who),
+            Outcome::AskToEnd(who) => self.end_process(who, How::Asked),
             Outcome::End(all) => for who in all { self.end_process(who, How::Forced); },
             Outcome::Taken | Outcome::Passed => {}
         }
@@ -101,31 +110,37 @@ impl Server {
     pub fn show_processes(&mut self) {
         if self.quitting.is_some() { return; }
         let (w, h) = self.comp.size();
-        if self.processes.manager.show((w as i32, h as i32)) { self.processes.due = Instant::now(); }
-        self.typing.focus_lost();
-        if self.processes.keeper.is_none() {
-            // The one there was ended: only the session's package starter
-            // has another now.
-            let keeper = Keeper::start(&self.dir, true);
-            self.set_keeper(keeper);
+        if self.processes.manager.show((w as i32, h as i32)) {
+            self.processes.due = Instant::now();
+            // What was so when it was last open.
+            for c in self.clients.values_mut() { c.unread = Duration::ZERO; }
         }
-        let there = self.processes.keeper.is_some();
-        if let Some(w) = self.processes.manager.window_mut().filter(|_| !there) { w.note = Some(NO_KEEPER); }
+        self.typing.focus_lost();
+        if self.processes.keeper.is_none() && !self.processes.starting {
+            // The one there was ended: only the session's package starter
+            // has another now, and may take its time.
+            let (dir, tx, wake) = (self.dir.clone(), self.tx.clone(), self.wake.clone());
+            let ask = move || { if tx.send(Incoming::Keeper(Keeper::start(&dir, true))).is_ok() { wake.wake(); } };
+            self.processes.starting = std::thread::Builder::new().name("keeper-start".into()).spawn(ask).is_ok();
+        }
     }
 
     /// Program `slot` says that the user chose the process manager in one
-    /// of its system menus. Only the user opens it: the program is the
-    /// active one, was given a press or key just now, and is no package.
+    /// of its system menus.
     pub fn processes_chosen(&mut self, slot: u32) {
-        if !self.is_confined(slot) && self.is_active(slot) && self.processes.chosen_in(slot) { self.show_processes(); }
+        if self.processes.chosen_in(slot, self.is_confined(slot), self.is_active(slot), Instant::now()) { self.show_processes(); }
     }
 
     /// Hear `keeper` from now on.
     pub fn set_keeper(&mut self, keeper: Option<Keeper>) {
         let p = &mut self.processes;
+        p.starting = false;
         p.keepers = p.keepers.wrapping_add(1);
         p.asked = false;
         p.keeper = keeper.filter(|k| hear(k.clone(), p.keepers, self.tx.clone(), self.wake.clone())).map(|k| (p.keepers, k));
+        p.due = Instant::now();
+        let there = p.keeper.is_some();
+        if let Some(w) = p.manager.window_mut().filter(|_| !there) { (w.note, p.manager.dirty) = (Some(NO_KEEPER), true); }
     }
 
     /// The keeper numbered `n` listed the processes, or has ended.
@@ -199,4 +214,23 @@ fn hear(keeper: Keeper, n: u32, tx: Sender<Incoming>, wake: Arc<GuiWake>) -> boo
         wake.wake();
         if last { return; }
     }).inspect_err(|e| warn!("[desktop] nothing reads the process keeper: {e}")).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program could say at any time that the user chose the window.
+    #[test]
+    fn a_program_opens_it_only_when_the_user_just_chose_it_there() {
+        let mut p = Processes::default();
+        let t = Instant::now();
+        assert!(!p.chosen_in(1, false, true, t), "it was given nothing");
+        p.given = Some((1, t));
+        assert!(p.chosen_in(1, false, true, t + CHOSEN_WITHIN));
+        assert!(!p.chosen_in(1, false, true, t + CHOSEN_WITHIN + Duration::from_millis(1)), "too long ago");
+        assert!(!p.chosen_in(1, true, true, t), "a package's");
+        assert!(!p.chosen_in(1, false, false, t), "not the active one");
+        assert!(!p.chosen_in(2, false, true, t), "another was given the input");
+    }
 }

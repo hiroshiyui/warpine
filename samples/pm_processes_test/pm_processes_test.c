@@ -9,6 +9,8 @@
  *     in this order, and prints which of them ends, until all have.
  *   - "family": a package's program: starts "quiet" and is "refuse".
  *   - "parent X": no window; starts "kid X" and sleeps.
+ *   - "starter": no window; starts the package C:\FAMILY.WAP, which has this
+ *     program, as "family", and sleeps.
  *   - "quiet" and "kid X": no window; sleep. Their exit list says that they
  *     ended in order, which a program ended by force does not. A kid leaves
  *     a file KID_X.TXT too: its output goes by way of its parent, which may
@@ -58,18 +60,23 @@ static void append_number( char *to, ULONG n )
     strcat( to, p );
 }
 
-static PID start_self( const char *args )
+static PID start( const char *program, const char *args )
 {
     char        line[CCHMAXPATH + 40], failed[CCHMAXPATH];
     RESULTCODES codes;
     memset( line, 0, sizeof( line ) );
-    strcpy( line, exe_path );
+    strcpy( line, program );
     strcpy( line + strlen( line ) + 1, args );
-    if( DosExecPgm( failed, sizeof( failed ), EXEC_ASYNCRESULT, line, NULL, &codes, exe_path ) != NO_ERROR ) {
+    if( DosExecPgm( failed, sizeof( failed ), EXEC_ASYNCRESULT, line, NULL, &codes, program ) != NO_ERROR ) {
         say( args, ": FAIL not started" );
         return 0;
     }
     return codes.codeTerminate;
+}
+
+static PID start_self( const char *args )
+{
+    return start( exe_path, args );
 }
 
 static void sleep_on( void )
@@ -195,6 +202,10 @@ int main( void )
     if( *mode == '\0' ) return start_main();
     if( strncmp( mode, "parent", 6 ) == 0 ) parent_main();
     if( strcmp( mode, "quiet" ) == 0 || strncmp( mode, "kid", 3 ) == 0 ) quiet_main();
+    if( strcmp( mode, "starter" ) == 0 ) {
+        start( "C:\\FAMILY.WAP", "family" );
+        quiet_main();
+    }
     if( strcmp( mode, "family" ) == 0 ) start_self( "quiet" );
     window_main( strcmp( mode, "hang" ) == 0 ? hang_proc : refuse_proc, strcmp( mode, "hang" ) == 0 );
     return 0;

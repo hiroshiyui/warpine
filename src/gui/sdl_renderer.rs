@@ -2697,8 +2697,8 @@ impl SdlRenderer {
                     // As its Close: the program is asked to end.
                     if self.vio.is_some() { return false; }
                     let frames = shared.window_mgr.lock_or_recover().closable_frames();
-                    if frames.is_empty() { crate::loader::signals::post_signal(shared, crate::loader::constants::XCPT_SIGNAL_KILLPROC); }
-                    for frame in frames { push_msg(shared, frame, WM_SYSCOMMAND, SC_CLOSE, CMDSRC_MENU); }
+                    if frames.is_none() { crate::loader::signals::post_signal(shared, crate::loader::constants::XCPT_SIGNAL_KILLPROC); }
+                    for frame in frames.unwrap_or_default() { push_msg(shared, frame, WM_SYSCOMMAND, SC_CLOSE, CMDSRC_MENU); }
                 }
                 // Calls and answers are handled by the link's reader thread.
                 ServerMsg::Welcome { .. } | ServerMsg::Called { .. } | ServerMsg::Answered { .. } => {}

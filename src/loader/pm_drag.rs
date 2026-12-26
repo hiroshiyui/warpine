@@ -1769,6 +1769,7 @@ impl Loader {
     /// the dragging thread.
     fn drag_wait(&self, tid: u32, button: u8) -> FeedStep {
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid);
+        let _reading = self.reading_of(hmq);
         let ch = &self.shared.drag_channel;
         let mut f = ch.feed.lock_or_recover();
         loop {
@@ -1785,6 +1786,13 @@ impl Loader {
             }
             f = ch.cond.wait_timeout(f, FEED_WAIT).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
         }
+    }
+
+    /// The thread of queue `hmq` waits in a drag: its messages wait for
+    /// that, and the program answers (ADR-0231).
+    fn reading_of(&self, hmq: Option<u32>) -> Option<super::pm_answering::Reading> {
+        let queue = hmq.and_then(|h| self.shared.window_mgr.lock_or_recover().get_mq(h))?;
+        Some(super::pm_answering::Reading::of(&queue))
     }
 
     /// How the window under the pointer takes part: its procedure is
@@ -2110,6 +2118,7 @@ impl Loader {
             })
         };
         let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(tid);
+        let _reading = self.reading_of(hmq);
         loop {
             let (waiting, next) = {
                 let mut wm = self.shared.window_mgr.lock_or_recover();

@@ -63,22 +63,24 @@ fn gui_the_user_ends_programs_in_the_process_manager() {
     let home = tempfile::tempdir().expect("tempdir");
     // The rows: the sample; parent A, kid A; parent B, kid B; quiet; hang;
     // refuse; and Warpine's own.
+    // A picture may take 3 s, as the server waits for the one that hangs;
+    // the steps behind it wait too.
     let steps = format!("3000 dump {{dump0}}
-        3500 {KEY}
-        4500 dump {{dump1}}
+        6500 {KEY}
+        7500 dump {{dump1}}
         {}
-        5500 key alt+c
-        6500 key alt+f\n 6700 key enter\n 6900 key alt+f\n 7100 key f
-        8800 key up
-        11500 key alt+f\n 11700 key f
-        13200 key up\n 13400 key alt+c
-        14900 key up\n 15100 key up\n 15300 key alt+f\n 15500 key w
-        17000 key up\n 17200 key up\n 17400 key alt+f\n 17600 key f
-        19200 key home\n 19400 key alt+c
-        21000 dump {{dump2}}
-        21200 key esc
-        21400 quit",
-        (0..7).map(|i| format!("{} key down\n", 4700 + 80 * i)).collect::<String>());
+        11500 key alt+c
+        12500 key alt+f\n 12700 key enter\n 12900 key alt+f\n 13100 key f
+        14800 key up
+        17500 key alt+f\n 17700 key f
+        19200 key up\n 19400 key alt+c
+        20900 key up\n 21100 key up\n 21300 key alt+f\n 21500 key w
+        23000 key up\n 23200 key up\n 23400 key alt+f\n 23600 key f
+        25200 key home\n 25400 key alt+c
+        27000 dump {{dump2}}
+        30200 key esc
+        30400 quit",
+        (0..7).map(|i| format!("{} key down\n", 10700 + 80 * i)).collect::<String>());
     let (said, log, pictures) = scripted(home.path(), &sample_path(SAMPLE), &[], &steps, 3);
     let left = programs(home.path());
     end_session(home.path());
@@ -99,19 +101,79 @@ fn gui_the_user_ends_programs_in_the_process_manager() {
     assert_eq!(left, [], "programs left");
 }
 
+/// The sample as FAMILY.WAP in `folder`.
+fn family_package(home: &Path, folder: &Path) -> std::path::PathBuf {
+    let pkg = home.join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("FAMILY.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.family\"\nname = \"Family\"\nversion = \"1\"\nprogram = \"FAMILY.EXE\"\n").unwrap();
+    let wap = folder.join("FAMILY.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    wap
+}
+
+/// A package that a program started is listed once, below that program:
+/// *Close* there asks its window, and does not end the process that waits
+/// for it in the program's place.
+#[test]
+fn gui_a_package_a_program_started_is_asked_to_close() {
+    if !can_run(SAMPLE) { return; }
+    let home = tempfile::tempdir().expect("tempdir");
+    let drive_c = home.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    family_package(home.path(), &drive_c);
+    // The second row is the package's first program, the third its child;
+    // then the starter is alone.
+    let steps = format!("6000 {KEY}\n 8000 key down\n 8200 key alt+c\n 9500 key alt+f\n 9800 key f\n 12000 key home\n 12200 key alt+c\n 14500 key esc\n 14700 quit");
+    let (said, log, _) = scripted(home.path(), &sample_path(SAMPLE), &["starter"], &steps, 0);
+    let left = programs(home.path());
+    end_session(home.path());
+    let at = |line: &str| said.find(line).unwrap_or_else(|| panic!("no {line:?} in:\n{said}\n{log}"));
+    assert!(at("family: asked to close, and does not") < at("starter: ended in order, as asked"), "{said}");
+    assert!(!said.contains("quiet:"), "the package ended whole, by force:\n{said}");
+    assert_eq!(left, [], "programs left:\n{log}");
+}
+
+/// The process keeper ended while the window was closed: the window asks
+/// for another when it opens.
+#[test]
+fn gui_the_process_list_outlives_its_keeper() {
+    const MENU: &str = "samples/pm_sysmenu_test/pm_sysmenu_test.exe";
+    if !can_run(MENU) { return; }
+    let home = tempfile::tempdir().expect("tempdir");
+    let marker = home.path().display().to_string();
+    let ended = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            let keeper = std::fs::read_dir("/proc").expect("/proc").flatten().find_map(|e| {
+                let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+                let line = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).into_owned();
+                (line.contains("--process-keeper") && line.contains(&marker)).then_some(pid)
+            });
+            if let Some(pid) = keeper {
+                // SAFETY: kill(2) on the keeper of this test's session.
+                return unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    });
+    let steps = format!("3500 {KEY}\n 6000 dump {{dump0}}\n 6200 key esc\n 6400 quit");
+    let (_, log, pictures) = scripted(home.path(), &sample_path(MENU), &[], &steps, 1);
+    end_session(home.path());
+    assert!(ended.join().unwrap(), "no keeper to end");
+    // The first row, selected, has its grey over the list's white.
+    assert!(shows_the_window(&pictures[0]) && gui_pixel(&pictures[0], 370, 268) != gui_pixel(&pictures[0], 370, 480), "no list:\n{log}");
+}
+
 /// A package's program and the one it started end together, whichever the
 /// user chose; and the package opens nothing.
 #[test]
 fn gui_the_process_manager_ends_a_package_whole() {
     if !can_run(SAMPLE) { return; }
     let home = tempfile::tempdir().expect("tempdir");
-    let pkg = home.path().join("pkg");
-    std::fs::create_dir(&pkg).unwrap();
-    std::fs::copy(sample_path(SAMPLE), pkg.join("FAMILY.EXE")).unwrap();
-    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.family\"\nname = \"Family\"\nversion = \"1\"\nprogram = \"FAMILY.EXE\"\n").unwrap();
-    let wap = home.path().join("FAMILY.WAP");
-    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
-    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let wap = family_package(home.path(), home.path());
     // A picture waits its full time for the process outside the package's
     // namespaces, which shows nothing and answers nothing.
     let steps = format!("4000 dump {{dump0}}\n 9500 {KEY}\n 11000 key down\n 11200 key alt+f\n 11500 dump {{dump1}}\n 17000 key f\n 18500 key esc\n 18700 quit");

@@ -253,6 +253,8 @@ enum Incoming {
     InputOver,
     /// Process keeper number so listed the processes, or ended (ADR-0231).
     Processes(u32, Option<Vec<crate::keeper::proto::Row>>),
+    /// The package starter has another process keeper, or none.
+    Keeper(Option<crate::keeper::client::Keeper>),
 }
 
 /// Where a notification's events go: the client's slot, its window and
@@ -1373,6 +1375,7 @@ impl Server {
                 self.typing.answer(seq, answer, &mut self.queue, Instant::now());
             }
             Incoming::Processes(n, rows) => self.processes_heard(n, rows),
+            Incoming::Keeper(keeper) => self.set_keeper(keeper),
             Incoming::Gone { slot } => {
                 self.watched.forget(|t| t.0 == slot);
                 self.remove_client(slot);

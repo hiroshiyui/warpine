@@ -195,9 +195,10 @@ enum Over {
 enum Chosen { Candidate(u16), Switch, Next, Dock }
 
 /// How far Ctrl+Shift has come: which of the two are down, and whether both
-/// were with nothing else pressed since.
+/// were with nothing else pressed since. `used`: a key the server kept was
+/// pressed with them, which is not among what the programs get.
 #[derive(Debug, Default)]
-struct Chord { ctrl: bool, shift: bool, whole: bool }
+struct Chord { ctrl: bool, shift: bool, whole: bool, used: bool }
 
 #[derive(Debug)]
 struct Asked {
@@ -378,6 +379,10 @@ impl Typing {
     /// says so: that is no choice of the user's.
     pub fn focus_lost(&mut self) { self.chord.whole = false; }
 
+    /// Ctrl+Shift, down now or still on the way to its program, was pressed
+    /// for a key of the server's own.
+    pub fn chord_used(&mut self) { self.chord.used = true; }
+
     /// `input` goes to its program: whether it is, or ends, Ctrl+Shift.
     pub fn saw(&mut self, input: &Input, queue: &mut VecDeque<Input>) {
         let c = &mut self.chord;
@@ -390,7 +395,8 @@ impl Typing {
                 // Held down it repeats, and that is no other key.
                 if down && *held { return; }
                 *held = down;
-                let ended = !down && std::mem::take(&mut c.whole);
+                let ended = !down && std::mem::take(&mut c.whole) && !c.used;
+                if !down && !c.ctrl && !c.shift { c.used = false; }
                 if down { c.whole = c.ctrl && c.shift && !with_others(mods); }
                 if ended && self.next == NextKey::CtrlShift { self.go_to_next(queue); }
             }
@@ -1073,6 +1079,9 @@ mod tests {
         assert_eq!(d.sees([held(LCtrl, true), held(LShift, true)]), 0);
         d.t.focus_lost();
         assert_eq!(d.sees([held(LShift, false), held(LCtrl, false)]), 0, "the host let go of them");
+        d.t.chord_used();
+        assert_eq!(d.sees(chord.clone()), 0, "used for a key of the server's before the program got them");
+        assert_eq!(d.sees(chord.clone()), 1, "and the next time not");
         for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1 }] {
             assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), between, held(LShift, false), held(LCtrl, false)]), 0, "a shortcut");
         }

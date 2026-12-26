@@ -141,7 +141,7 @@ fn cells(shown: &Shown) -> [String; COLUMNS.len()] {
     let program = row.kind == Kind::Program;
     let number = |n: u32| if program { n.to_string() } else { String::new() };
     let state = match shown.state { State::Running => "Running", State::NotAnswering => "Not answering", State::Ending => "Ending" };
-    [row.name.clone(), number(row.os2pid), state.into(), format!("{:.1} MB", row.memory as f64 / 1024.0), format!("{} %", (row.cpu + 5) / 10),
+    [row.name.clone(), number(row.os2pid), state.into(), format!("{:.1} MB", row.memory as f64 / 1024.0), format!("{} %", row.cpu.saturating_add(5) / 10),
      number(row.threads), row.package.clone()]
 }
 

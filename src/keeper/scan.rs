@@ -23,6 +23,8 @@ const MAX_PROCESSES: usize = 4096;
 const MAX_PROC_FILE: u64 = 64 * 1024;
 /// `/proc`'s clock ticks in a second (`USER_HZ`, fixed on x86-64).
 const TICKS: u64 = 100;
+/// How a package file's name ends, as [`Row::name`] has it.
+const PACKAGE_FILE: &str = ".WAP";
 /// What `/proc` puts after the path of an executable that was replaced.
 const DELETED: &str = " (deleted)";
 
@@ -77,16 +79,7 @@ fn parse_command(line: &[u8]) -> Command {
     if let Some(first) = words.first().filter(|w| crate::settings::start::is_command(w.as_ref().as_ref())) {
         return Command::Own { switch: first.to_string(), dir: words.get(1).map(|d| PathBuf::from(d.as_ref())).unwrap_or_default() };
     }
-    let end = crate::settings::start::END_OF_OPTIONS;
-    let mut words = words.iter();
-    let program = loop {
-        match words.next() {
-            Some(w) if w == end => break words.next(),
-            Some(w) if w.starts_with(end) => {}
-            w => break w,
-        }
-    };
-    let path = program.map_or("", |p| p.as_ref());
+    let path = crate::settings::start::program_of(&words).unwrap_or_default();
     Command::Program(path.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().to_uppercase())
 }
 
@@ -207,12 +200,28 @@ fn name_packages(rows: &mut [Row]) {
     }
 }
 
-/// `rows` without the processes that only wait for the one that runs their
-/// program: a package's starts outside its namespaces, and what runs inside
-/// has its OS/2 process ID. What that started takes its place. A program of
-/// no package cannot pass for one, whatever it writes into the session's
-/// records: they do not tell the packages.
+/// `rows`, in the order they started, without the processes that only wait
+/// for the one that runs their program, which has their OS/2 process ID and
+/// takes their place:
+/// - a package's first, outside its namespaces, by whatever name;
+/// - the one a program started for a package: it had the package starter
+///   start that (ADR-0200), so the two are told together by the ID and by
+///   the package file on the command line, which no guest writes.
+///
+/// A program of no package cannot pass for one of these, whatever it writes
+/// into the session's records: they do not tell the packages.
 fn without_waiting(mut rows: Vec<Row>) -> Vec<Row> {
+    let mut relays: HashMap<u32, u32> = HashMap::new();
+    for i in 0..rows.len() {
+        let r = &rows[i];
+        if r.kind != Kind::Program || r.os2pid == 0 || !r.name.ends_with(PACKAGE_FILE) { continue; }
+        let Some(k) = rows.iter().skip(i + 1).position(|p| p.kind == Kind::Program && p.os2pid == r.os2pid && !p.package.is_empty() && p.run != r.run) else { continue };
+        // The first in a row of them was started by a program.
+        let (relay, parent, runs) = (r.who.pid, r.parent, i + 1 + k);
+        if !relays.values().any(|&pid| pid == rows[runs].who.pid) { rows[runs].parent = parent; }
+        relays.insert(relay, rows[runs].who.pid);
+    }
+    rows.retain(|r| !relays.contains_key(&r.who.pid));
     let inside: HashSet<(u32, u32)> = rows.iter().filter(|r| r.kind == Kind::Program && !r.package.is_empty()).map(|r| (r.parent, r.os2pid)).collect();
     let outside: HashMap<u32, u32> = rows.iter().filter(|r| r.kind == Kind::Program && r.package.is_empty() && inside.contains(&(r.who.pid, r.os2pid)))
         .map(|r| (r.who.pid, r.parent)).collect();
@@ -261,6 +270,7 @@ mod tests {
         assert_eq!(program(b"warpine\0--\0C:\\APPS\\Edit.exe\0--desktop-server\0"), "EDIT.EXE");
         assert_eq!(program(b"/x/warpine\0samples/hello/hello.exe\0"), "HELLO.EXE");
         assert_eq!(program(b"warpine\0--gdb=unix:x\0--\0--odd\0"), "--ODD");
+        assert_eq!(program(b"warpine\0--gdb\0unix:/tmp/s\0--sound\0off\0a.exe\0b\0"), "A.EXE", "options with their values apart");
         assert_eq!(program(b"warpine\0a\nb.exe\0"), "AB.EXE", "one line of text");
         assert_eq!((program(b"warpine\0"), program(b"")), (String::new(), String::new()));
         assert_eq!(parse_command(b"warpine\0--desktop-server\0/run/s\0"), Command::Own { switch: "--desktop-server".into(), dir: "/run/s".into() });
@@ -323,6 +333,28 @@ mod tests {
         let rows = without_waiting(rows);
         let told: Vec<_> = rows.iter().map(|r| (r.who.pid, r.parent, r.package.as_str(), r.run)).collect();
         assert_eq!(told, [(11, 1, "org.a", 900), (12, 11, "org.a", 900), (13, 1, "org.a", 900), (20, 1, "org.b", 20), (21, 20, "org.b", 20), (30, 1, "", 0), (31, 30, "", 0)]);
+    }
+
+    /// A program that starts a package has a child that waits for it, while
+    /// the package starter has the package's.
+    #[test]
+    fn a_package_is_below_the_program_that_started_it() {
+        let row = |pid, parent, os2pid, run, name: &str, package: &str| Row { who: Identity { pid, start: pid.into() }, parent, kind: Kind::Program, os2pid, threads: 1, memory: 0, cpu: 0,
+                                                                              name: name.into(), package: package.into(), run };
+        let starter = |pid, parent| Row { kind: Kind::Service, ..row(pid, parent, 0, 0, "Package starter", "") };
+        // With namespaces, another process waits outside of them; the
+        // package then starts another package the same way.
+        let mut rows = vec![row(10, 1, 42, 0, "A.EXE", ""), starter(11, 10), row(12, 10, 43, 0, "X.WAP", ""), row(13, 11, 43, 0, "X.WAP", ""), row(14, 13, 43, 900, "X.WAP", "org.x"),
+                            row(15, 14, 44, 900, "Y.WAP", ""), row(16, 11, 44, 0, "Y.WAP", ""), row(17, 16, 44, 901, "Y.WAP", "org.y"),
+                            row(18, 14, 45, 900, "X.WAP", ""), row(19, 1, 45, 0, "B.EXE", "")];
+        name_packages(&mut rows);
+        let told = |rows: Vec<Row>| without_waiting(rows).iter().filter(|r| r.kind == Kind::Program).map(|r| (r.who.pid, r.parent, r.package.clone())).collect::<Vec<_>>();
+        let expect = |list: &[(u32, u32, &str)]| list.iter().map(|&(a, b, p)| (a, b, p.to_string())).collect::<Vec<_>>();
+        assert_eq!(told(rows), expect(&[(10, 1, ""), (14, 10, "org.x"), (17, 14, "org.y"), (18, 14, "org.x"), (19, 1, "")]));
+        // Without them.
+        let mut rows = vec![row(10, 1, 42, 0, "A.EXE", ""), starter(11, 10), row(12, 10, 43, 0, "X.WAP", ""), row(13, 11, 43, 13, "X.WAP", "org.x")];
+        name_packages(&mut rows);
+        assert_eq!(told(rows), expect(&[(10, 1, ""), (13, 10, "org.x")]));
     }
 
     #[test]

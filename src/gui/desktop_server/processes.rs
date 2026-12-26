@@ -69,8 +69,11 @@ pub enum Outcome {
     Passed,
     /// Taken; the window may look different now.
     Taken,
-    /// Ask this process to end, or end these.
+    /// Ask this process's windows to close, or it to end when it has none.
     Ask(Identity),
+    /// Ask this process itself to end: the Shell, whose windows are not it.
+    AskToEnd(Identity),
+    /// End these at once.
     End(Vec<Identity>),
 }
 
@@ -110,7 +113,11 @@ pub struct Window {
     /// The keeper has not said anything yet, or there is none.
     pub note: Option<&'static str>,
     shell: Option<Identity>,
+    /// None once the one selected has ended, until the user chooses again:
+    /// a button must not end another in its place.
     selected: Option<Identity>,
+    /// Where in the list the selection is, or was.
+    place: usize,
     top: usize,
     focus: Focus,
     /// Whether the keys come here.
@@ -134,6 +141,12 @@ pub struct Manager {
     pub dirty: bool,
 }
 
+/// Whether the key of `scancode` moves the selection or the window.
+fn moves(scancode: i32) -> bool {
+    use Scancode::*;
+    [Up, Down, Left, Right, PageUp, PageDown].iter().any(|&k| k as i32 == scancode)
+}
+
 fn bit(button: u8) -> u32 { 1u32.checked_shl(u32::from(button)).unwrap_or(0) }
 
 /// Whether `scancode` with `mods` is Ctrl+Shift+Esc, which opens it.
@@ -151,7 +164,11 @@ impl Manager {
     /// Show it, with the keyboard: true if it was not open.
     pub fn show(&mut self, screen: (i32, i32)) -> bool {
         self.dirty = true;
-        if let Some(w) = &mut self.window { w.active = true; return false; }
+        if let Some(w) = &mut self.window {
+            // What is typed next may have been meant for another window.
+            if !w.active { (w.active, w.question, w.held, w.focus) = (true, None, Held::Nothing, Focus::List); }
+            return false;
+        }
         self.window = Some(Window::new(screen));
         true
     }
@@ -178,6 +195,9 @@ impl Manager {
                 return match &mut self.window { Some(_) if button == BUTTON_1 => self.act(|w| w.release(x, y)), _ => Outcome::Taken };
             }
             Input::Button { down: false, button, .. } => { self.elsewhere &= !bit(button); return Outcome::Passed; }
+            // Held down, a key stays where it was pressed.
+            Input::Key { repeat: true, scancode, .. } if !self.keys.contains(&scancode) => return Outcome::Passed,
+            Input::Key { repeat: true, .. } if !self.is_active() => return Outcome::Taken,
             _ => {}
         }
         let Some(w) = &mut self.window else {
@@ -185,8 +205,10 @@ impl Manager {
             return Outcome::Passed;
         };
         match input {
-            Input::Key { scancode, keycode, mods, .. } if w.active => {
+            Input::Key { scancode, keycode, mods, repeat, .. } if w.active => {
                 self.keys.insert(*scancode);
+                // Held down, a key goes on moving, and chooses nothing.
+                if *repeat && !moves(*scancode) { return Outcome::Taken; }
                 let (scancode, keycode, mods) = (*scancode, *keycode, Mod::from_bits_truncate(*mods));
                 self.act(|w| w.key(scancode, keycode, mods))
             }
@@ -234,7 +256,7 @@ enum Step { Stay, Shut, Do(Outcome) }
 
 impl Window {
     fn new(screen: (i32, i32)) -> Window {
-        let mut w = Window { at: (0, 0), screen, rows: Vec::new(), note: Some("Looking for the processes..."), shell: None, selected: None, top: 0, focus: Focus::List,
+        let mut w = Window { at: (0, 0), screen, rows: Vec::new(), note: Some("Looking for the processes..."), shell: None, selected: None, place: 0, top: 0, focus: Focus::List,
                              active: true, question: None, held: Held::Nothing, moving: None };
         let (cx, cy) = w.layout().size;
         w.at = ((screen.0 - cx) / 2, (screen.1 - cy) / 2);
@@ -279,16 +301,22 @@ impl Window {
         if let Some(from) = self.moving.take() { self.at = from; }
     }
 
-    /// The list as it is now. The one selected stays so, or else the one in
-    /// its place.
+    /// The list as it is now. The one selected stays so; after it has ended
+    /// none is, and at first the first.
     /// `shell`: the process whose Task Bar is the session's.
     pub fn set_rows(&mut self, rows: Vec<Row>, shell: Option<Identity>, state: impl Fn(&Row) -> State) {
         self.shell = shell;
-        let before = self.index();
+        let first = self.rows.is_empty() && self.selected.is_none();
         self.note = None;
         self.rows = arranged(rows).into_iter().map(|(row, depth)| { let state = state(&row); Shown { row, state, depth } }).collect();
-        if self.index().is_none() {
-            self.selected = self.rows.get(before.unwrap_or(0).min(self.rows.len().saturating_sub(1))).map(|r| r.row.who);
+        if first { self.select(0); }
+        match self.index() {
+            Some(i) => self.place = i,
+            None => {
+                self.selected = None;
+                self.place = self.place.min(self.rows.len().saturating_sub(1));
+                if self.question.is_none() && matches!(self.held, Held::Button(..)) { self.held = Held::Nothing; }
+            }
         }
         self.scroll_to(self.top as i32);
         // What the question is about has ended by itself.
@@ -309,6 +337,7 @@ impl Window {
         let Some(row) = self.rows.get(i.min(self.rows.len().saturating_sub(1))) else { return };
         self.selected = Some(row.row.who);
         let (i, visible) = (self.index().unwrap_or(0), self.layout().visible);
+        self.place = i;
         if i < self.top { self.top = i; } else if i >= self.top + visible { self.top = i + 1 - visible; }
     }
 
@@ -331,7 +360,9 @@ impl Window {
         if alt {
             return match letter { Some('c') => self.choose(Act::Close), Some('f') => self.choose(Act::ForceClose), _ => Step::Stay };
         }
-        let i = self.index().unwrap_or(0);
+        // From where the selection was, the keys choose again.
+        let i = self.place;
+        let next = if self.selected.is_some() { i + 1 } else { i };
         let page = self.layout().visible.saturating_sub(1).max(1);
         match () {
             _ if is(Scancode::Escape) => return Step::Shut,
@@ -348,7 +379,7 @@ impl Window {
             _ if is(Scancode::Left) && self.focus == Focus::ForceClose => self.focus = Focus::Close,
             _ if is(Scancode::Right) && self.focus == Focus::Close => self.focus = Focus::ForceClose,
             _ if is(Scancode::Up) => self.select(i.saturating_sub(1)),
-            _ if is(Scancode::Down) => self.select(i + 1),
+            _ if is(Scancode::Down) => self.select(next),
             _ if is(Scancode::PageUp) => self.select(i.saturating_sub(page)),
             _ if is(Scancode::PageDown) => self.select(i + page),
             _ if is(Scancode::Home) => self.select(0),
@@ -468,7 +499,10 @@ impl Window {
         let name = &row.name;
         let mut text = vec![if act == Act::Close { format!("Close {name}?") } else { format!("Force {name} to close?") }];
         if alone > 1 { text.push(format!("The {alone} processes of its package end.")); }
-        if act != Act::Close { text.push("What it has not saved is lost.".into()); }
+        if act != Act::Close {
+            text.push("What it has not saved is lost.".into());
+            match all - alone { 0 => {} 1 => text.push("It started 1 other program.".into()), n => text.push(format!("It started {n} other programs.")) }
+        }
         if shell {
             text.push("It is the Workplace Shell: the desktop's objects and the Task Bar".into());
             text.push("go with it. In a login session, the session ends.".into());
@@ -488,13 +522,14 @@ impl Window {
         let Some(q) = self.question.take() else { return Step::Stay };
         match q.buttons.get(k).and_then(|b| b.1) {
             None => Step::Stay,
-            Some(Act::Close) => Step::Do(Outcome::Ask(q.target)),
+            Some(Act::Close) => Step::Do(Outcome::AskToEnd(q.target)),
             Some(act) => Step::Do(Outcome::End(self.ended_with(q.target, act == Act::ForceCloseAll))),
         }
     }
 
     /// The programs that end with `who`: with `started` all that it or any
-    /// of them started, and of a package always the whole run.
+    /// of them started, and of a package always the whole run. What
+    /// Warpine's own processes started, they did for others too.
     fn ended_with(&self, who: Identity, started: bool) -> Vec<Identity> {
         let Some(target) = self.rows.iter().map(|r| &r.row).find(|r| r.who == who) else { return Vec::new() };
         let mut runs: HashSet<u64> = HashSet::from([target.run]);
@@ -502,7 +537,7 @@ impl Window {
         loop {
             // 0 is no package's.
             let goes = |r: &Row| (r.run != 0 && runs.contains(&r.run)) || (started && ends.contains(&r.parent));
-            let more: Vec<(u32, u64)> = self.rows.iter().map(|r| &r.row).filter(|r| !ends.contains(&r.who.pid) && goes(r)).map(|r| (r.who.pid, r.run)).collect();
+            let more: Vec<(u32, u64)> = self.rows.iter().map(|r| &r.row).filter(|r| r.kind == Kind::Program && !ends.contains(&r.who.pid) && goes(r)).map(|r| (r.who.pid, r.run)).collect();
             if more.is_empty() { break; }
             ends.extend(more.iter().map(|m| m.0));
             runs.extend(more.iter().map(|m| m.1));
@@ -519,17 +554,10 @@ fn is_shell(row: &Row) -> bool { row.name == "WPSHELL.EXE" && row.package.is_emp
 /// above it, then Warpine's own processes.
 fn arranged(rows: Vec<Row>) -> Vec<(Row, usize)> {
     let (programs, services): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.kind == Kind::Program);
-    let parents: HashMap<u32, u32> = programs.iter().chain(&services).map(|r| (r.who.pid, r.parent)).collect();
     let is_program: HashSet<u32> = programs.iter().map(|r| r.who.pid).collect();
-    // By way of a process of Warpine's own between them.
-    let starter = |row: &Row| {
-        let mut at = row.parent;
-        for _ in 0..parents.len() {
-            if is_program.contains(&at) { return Some(at); }
-            at = *parents.get(&at)?;
-        }
-        None
-    };
+    // Not by way of a process of Warpine's own: whichever program came first
+    // started that, for all.
+    let starter = |row: &Row| is_program.contains(&row.parent).then_some(row.parent);
     let mut below: HashMap<Option<u32>, Vec<Row>> = HashMap::new();
     for row in programs { below.entry(starter(&row)).or_default().push(row); }
     let mut out = Vec::new();

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::constants::{FCF_SYSMENU, FCF_TITLEBAR, HWND_DESKTOP, WS_DISABLED};
 use super::mutex_ext::MutexExt;
-use super::pm_types::{PM_MsgQueue, WindowManager};
+use super::pm_types::{PM_MsgQueue, OS2Window, WindowManager};
 
 /// A thread is looking for a message in its queue, for as long as this lives.
 pub struct Reading(Arc<Mutex<PM_MsgQueue>>);
@@ -51,14 +51,19 @@ impl WindowManager {
         seen.0.values().map(|(_, since)| now.saturating_duration_since(*since)).max().unwrap_or_default()
     }
 
-    /// The frames the user could close now: on the desktop, enabled, with a
-    /// title bar or a system menu, and Close not greyed in it.
-    pub fn closable_frames(&self) -> Vec<u32> {
+    /// The frames to ask to close, of those with a title bar or a system
+    /// menu: those enabled now, Close not greyed; when none is to be seen,
+    /// the hidden ones. `None` for a program with no such frame; empty when
+    /// it has some, and takes no Close now.
+    pub fn closable_frames(&self) -> Option<Vec<u32>> {
+        let on_desktop = |w: &&OS2Window| w.parent == HWND_DESKTOP && w.frame_flags & (FCF_TITLEBAR | FCF_SYSMENU) != 0 && self.is_frame(w.handle);
+        if !self.windows().any(|w| on_desktop(&w)) { return None; }
+        let shown = self.windows().any(|w| on_desktop(&w) && w.visible);
         let mut frames: Vec<u32> = self.windows()
-            .filter(|w| w.visible && w.parent == HWND_DESKTOP && w.style & WS_DISABLED == 0 && w.frame_flags & (FCF_TITLEBAR | FCF_SYSMENU) != 0)
+            .filter(|w| on_desktop(w) && w.visible == shown && w.style & WS_DISABLED == 0)
             .map(|w| w.handle).filter(|&h| !self.close_disabled(h)).collect();
         frames.sort_unstable();
-        frames
+        Some(frames)
     }
 }
 
@@ -73,10 +78,17 @@ mod tests {
     fn with_frame(flags: u32) -> (WindowManager, u32, u32) {
         let mut wm = WindowManager::new();
         let hmq = wm.create_mq(437);
+        let frame = frame_of(&mut wm, hmq, flags);
+        (wm, hmq, frame)
+    }
+
+    fn frame_of(wm: &mut WindowManager, hmq: u32, flags: u32) -> u32 {
         let frame = wm.create_window("WC_FRAME".into(), HWND_DESKTOP, hmq);
+        let client = wm.create_window("CLIENT".into(), frame, hmq);
+        wm.frame_to_client.insert(frame, client);
         let w = wm.get_window_mut(frame).unwrap();
         (w.visible, w.frame_flags, w.parent) = (true, flags, HWND_DESKTOP);
-        (wm, hmq, frame)
+        frame
     }
 
     #[test]
@@ -104,14 +116,19 @@ mod tests {
 
     #[test]
     fn only_a_window_the_user_could_close_is_asked_to() {
-        let (mut wm, _, frame) = with_frame(FCF_TITLEBAR | FCF_SYSMENU);
-        assert_eq!(wm.closable_frames(), [frame]);
+        let (mut wm, hmq, frame) = with_frame(FCF_TITLEBAR | FCF_SYSMENU);
+        assert_eq!(wm.closable_frames(), Some(vec![frame]));
         wm.get_window_mut(frame).unwrap().style |= WS_DISABLED;
-        assert_eq!(wm.closable_frames(), [0; 0], "a dialog is open over it");
-        let (mut wm, _, frame) = with_frame(0);
-        assert_eq!(wm.closable_frames(), [0; 0], "nothing to close it by");
-        let w = wm.get_window_mut(frame).unwrap();
+        assert_eq!(wm.closable_frames(), Some(vec![]), "a dialog is open over it: not ended for that");
+        let (mut wm2, _, bare) = with_frame(0);
+        assert_eq!(wm2.closable_frames(), None, "nothing to close it by, ever");
+        let w = wm2.get_window_mut(bare).unwrap();
         (w.frame_flags, w.visible) = (FCF_TITLEBAR, false);
-        assert_eq!(wm.closable_frames(), [0; 0]);
+        assert_eq!(wm2.closable_frames(), Some(vec![bare]), "hidden, and the only one");
+        // A hidden one is not asked while another is to be seen.
+        let hidden = frame_of(&mut wm, hmq, FCF_TITLEBAR);
+        wm.get_window_mut(hidden).unwrap().visible = false;
+        assert_eq!(wm.closable_frames(), Some(vec![]));
+        assert_eq!(WindowManager::new().closable_frames(), None);
     }
 }

@@ -63,8 +63,9 @@ fn a_program_is_below_the_one_that_started_it() {
     let m = open();
     let shown: Vec<(u32, usize)> = m.window().unwrap().rows.iter().map(|r| (r.row.who.pid, r.depth)).collect();
     assert_eq!(shown, [(10, 0), (12, 1), (13, 2), (20, 1), (21, 2), (22, 3), (30, 1), (90, 0)]);
-    // A process that started itself, or two each other, are still listed.
-    assert_eq!(arranged(vec![service(1, 2), service(2, 1), row(3, 1, "A", "")]).len(), 3);
+    // What a process of Warpine's own started is below none.
+    let shown: Vec<_> = arranged(vec![row(1, 0, "FIRST.EXE", ""), service(2, 1), row(3, 2, "X.WAP", "org.x")]).iter().map(|(r, depth)| (r.who.pid, *depth)).collect();
+    assert_eq!(shown, [(1, 0), (3, 0), (2, 0)]);
 }
 
 #[test]
@@ -109,7 +110,7 @@ fn the_shell_has_a_question_of_its_own_and_a_service_none() {
     select(&mut m, 10);
     assert_eq!(letter(&mut m, 'c', Mod::LALTMOD), Outcome::Taken);
     assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.contains("Workplace Shell")));
-    assert_eq!(letter(&mut m, 'c', Mod::empty()), Outcome::Ask(who(10)));
+    assert_eq!(letter(&mut m, 'c', Mod::empty()), Outcome::AskToEnd(who(10)));
     // Whoever has the Task Bar is it, by whatever name.
     m.window_mut().unwrap().set_rows(rows(), Some(who(12)), |_| State::Running);
     select(&mut m, 12);
@@ -128,6 +129,74 @@ fn with_what_it_started_leaves_warpines_own() {
     let Outcome::End(all) = letter(&mut m, 'w', Mod::empty()) else { panic!() };
     assert_eq!(all.len(), 7);
     assert!(!all.contains(&who(90)));
+    // Nor what those started, for whichever program.
+    let mut with = rows();
+    with.push(of_run(row(40, 90, "X.WAP", "org.x"), 4));
+    m.window_mut().unwrap().set_rows(with, None, |_| State::Running);
+    letter(&mut m, 'f', Mod::LALTMOD);
+    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.contains("started 6 other")));
+    let Outcome::End(all) = letter(&mut m, 'w', Mod::empty()) else { panic!() };
+    assert!(!all.contains(&who(40)) && all.len() == 7);
+}
+
+/// A button never ends the one that took the ended one's place.
+#[test]
+fn after_the_one_selected_has_ended_the_user_chooses_again() {
+    let without = rows().into_iter().filter(|r| ![12, 13].contains(&r.who.pid)).collect::<Vec<_>>();
+    let mut m = open();
+    let (area, l) = (m.window().unwrap().area(), m.window().unwrap().layout());
+    let (x, y) = middle(l.buttons[0].offset(area.x0, area.y0));
+    select(&mut m, 12);
+    m.input(&button(true, x, y));
+    m.window_mut().unwrap().set_rows(without, None, |_| State::Running);
+    assert_eq!(m.input(&button(false, x, y)), Outcome::Taken, "let go after it had ended");
+    assert_eq!(click(&mut m, (x, y)), Outcome::Taken, "pressed again");
+    assert_eq!(letter(&mut m, 'c', Mod::LALTMOD), Outcome::Taken);
+    // The keys go on from its place.
+    let then = m.window().unwrap().rows[1].row.who;
+    key(&mut m, Scancode::Down, Mod::empty());
+    assert_eq!(m.window().unwrap().selected, Some(then));
+    assert_eq!(letter(&mut m, 'c', Mod::LALTMOD), Outcome::Ask(then));
+}
+
+#[test]
+fn a_key_held_down_chooses_once_and_stays_where_it_was_pressed() {
+    let mut m = open();
+    let event = |s: Scancode, down, repeat| Input::Key { down, scancode: s as i32, keycode: 0, mods: 0, repeat };
+    key(&mut m, Scancode::Down, Mod::empty());
+    key(&mut m, Scancode::Tab, Mod::empty());
+    assert_eq!(m.input(&event(Scancode::Return, true, false)), Outcome::Ask(who(12)));
+    assert_eq!(m.input(&event(Scancode::Return, true, true)), Outcome::Taken);
+    m.input(&event(Scancode::Return, false, false));
+    // The arrows go on.
+    m.input(&event(Scancode::Down, true, false));
+    m.input(&event(Scancode::Down, true, true));
+    assert_eq!(selected(&m), 20);
+    m.input(&event(Scancode::Down, false, false));
+    // Pressed in a program: that has the rest of it.
+    assert_eq!(m.input(&event(Scancode::Return, true, true)), Outcome::Passed);
+    assert_eq!(m.input(&event(Scancode::Return, false, false)), Outcome::Passed);
+    // Esc closes the window, and nothing below it.
+    m.input(&event(Scancode::Escape, true, false));
+    assert!(m.window().is_none());
+    assert_eq!(m.input(&event(Scancode::Escape, true, true)), Outcome::Taken);
+    assert_eq!(m.input(&event(Scancode::Escape, false, false)), Outcome::Taken);
+}
+
+/// A program that says the user chose it while another window is typed into
+/// must not turn that typing into an answer.
+#[test]
+fn a_question_left_open_is_gone_when_the_keys_come_back() {
+    let mut m = open();
+    letter(&mut m, 'f', Mod::LALTMOD);
+    m.window_mut().unwrap().focus = Focus::ForceClose;
+    m.input(&button(true, 1000, 760));
+    m.input(&button(false, 1000, 760));
+    assert!(!m.is_active() && m.window().unwrap().question.is_some());
+    assert!(!m.show(SCREEN));
+    assert!(m.is_active() && m.window().unwrap().question.is_none());
+    assert_eq!(key(&mut m, Scancode::Return, Mod::empty()), Outcome::Taken);
+    assert!(m.window().unwrap().question.is_none(), "the list has the focus");
 }
 
 #[test]
@@ -204,12 +273,12 @@ fn the_list_changes_under_the_selection() {
     let w = m.window_mut().unwrap();
     w.set_rows(rows().into_iter().filter(|r| r.who.pid != 13).collect(), None, |_| State::Running);
     assert!(w.question.is_none(), "what it was about has ended");
-    assert_eq!(w.selected, Some(who(20)), "the one in its place");
+    assert_eq!(w.selected, None);
     // Another process of the same number is another.
     select(&mut m, 12);
     let again = rows().into_iter().map(|r| if r.who.pid == 12 { Row { who: Identity { pid: 12, start: 999 }, ..r } } else { r }).collect();
     m.window_mut().unwrap().set_rows(again, None, |_| State::Running);
-    assert_ne!(m.window().unwrap().index(), None);
+    assert_eq!(m.window().unwrap().selected, None);
     m.window_mut().unwrap().set_rows(Vec::new(), None, |_| State::Running);
     assert_eq!(letter(&mut m, 'f', Mod::LALTMOD), Outcome::Taken);
     assert!(m.window().unwrap().question.is_none());
