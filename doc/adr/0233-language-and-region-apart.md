@@ -1,6 +1,6 @@
 # ADR-0233: Language and region are separate settings
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26)
 - **Date:** 2026-12-26
 - **Deciders:** the maintainer (that a region is not a language, and that users set every aspect themselves, as with POSIX), with Claude (the choices below)
 - **Amends:** ADR-0016 (country and code page from the host's locale), ADR-0204 (System Setup), ADR-0225 (the settings' table)
