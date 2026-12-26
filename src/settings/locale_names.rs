@@ -91,9 +91,26 @@ impl LocaleName {
         Self { language: self.language.clone(), territory: territory.unwrap_or("").into() }
     }
 
-    /// Its territory's country code; the United States' for one without.
+    /// Its territory's country code; its language's for a territory Warpine
+    /// does not know (Germany's for `de_LU`), else the United States'.
     pub fn country(&self) -> u32 {
-        Region::of_territory(&self.full().territory).map_or(1, |r| r.country)
+        Region::of_territory(&self.in_table().territory).map_or(1, |r| r.country)
+    }
+
+    /// Itself, or its language where that is mostly spoken when Warpine does
+    /// not know its territory.
+    fn in_table(&self) -> Self {
+        let full = self.full();
+        if full.is_known() { return full; }
+        let main = Self { territory: String::new(), ..full.clone() }.full();
+        if main.territory.is_empty() { full } else { main }
+    }
+
+    /// Whose numbers and money it has: a language's of its territory. One
+    /// not spoken there (`en_DK`) has the territory's own.
+    pub fn in_its_territory(&self) -> Self {
+        let name = self.in_table();
+        Region::of_territory(&name.territory).and_then(|r| r.locale(&name.language)).unwrap_or(name)
     }
 }
 
@@ -254,6 +271,15 @@ mod tests {
         assert!(!LocaleName::parse("ja_XX").unwrap().is_known());
     }
 
+    #[test]
+    fn a_name_the_table_lacks_is_its_language_s_or_its_territory_s() {
+        let of = |t: &str| { let n = LocaleName::parse(t).unwrap(); (n.in_its_territory().to_string(), n.country()) };
+        for (t, own, country) in [("ja_JP", "ja_JP", 81), ("de_LU", "de_DE", 49), ("fr_LU", "fr_FR", 33), ("es_US", "en_US", 1), ("en_DK", "da_DK", 45),
+                                  ("fr_CH", "fr_CH", 41), ("de", "de_DE", 49), ("C", "en_US", 1), ("xx_YY", "xx_YY", 1)] {
+            assert_eq!(of(t), (own.into(), country), "{t}");
+        }
+    }
+
     /// System Setup's lists (`apps/config/config.c`): every region here and
     /// no other, by the same country code and the same first of a code; and
     /// only languages whose names are read.
@@ -270,6 +296,12 @@ mod tests {
         listed.sort();
         known.sort();
         assert_eq!(listed, known);
+        let mut spoken: Vec<(String, String)> = table("also_spoken[] = {").split('{').skip(1)
+            .map(|row| { let f: Vec<&str> = row.split('"').collect(); (f[1].into(), f[3].into()) }).collect();
+        let mut also: Vec<(String, String)> = ALSO_SPOKEN.iter().map(|(l, t)| (l.to_string(), t.to_string())).collect();
+        spoken.sort();
+        also.sort();
+        assert_eq!(spoken, also);
         let languages = table("LANGUAGE languages[] = {");
         let names: Vec<&str> = languages.split('{').skip(1).map(|row| row.split('"').nth(1).unwrap()).collect();
         assert!(names.len() > 30);

@@ -189,7 +189,7 @@ impl WindowManager {
         // An item that took the focus in its WM_CREATE keeps it.
         let taken = Some(self.focus_hwnd).filter(|&h| h != dialog && self.is_same_or_descendant(h, dialog) && self.can_take_focus(h));
         let focus = taken.or_else(|| self.initial_dialog_focus(dialog, preferred)).unwrap_or(0);
-        self.focus_new_dialog(dialog, focus);
+        self.focus_new_dialog(focus);
         // The compositor reads position and size from the window; the
         // surface is allocated on the first draw (sized from cx × cy).
         focus

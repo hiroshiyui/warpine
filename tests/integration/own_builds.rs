@@ -4588,15 +4588,37 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     let one = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert_eq!(one, format!("{config_sys}SET LC_NUMERIC=de_DE\r\n"), "{what}");
     assert!(run(&["/LIST"], None).contains("config: locales zh_TW zh_TW zh_TW ja_JP ja_JP de_DE"), "{what}");
-    // A region that shares its country code (Argentina, 3) is told by its
-    // aspects, and read back as that region; the old lines go.
+    // One aspect of another region of the country's code (3) stays that one
+    // aspect; the old lines go.
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
                    "SET LC_ALL_X=1\r\nset lang = de_DE.UTF-8\r\nSET LC_TIME=es_AR\r\ncountry=3\r\nREM kept").unwrap();
     let out = run(&["/PAGE", "COUNTRY"], Some("1700 key alt+s\n2400 key alt+f4\n20000 quit\n"));
-    assert!(out.contains("config: saved locale COUNTRY=AR;LANG=de_DE codepage 0 (0)"), "{what}: the page's old name too:\n{out}");
+    assert!(out.contains("config: saved locale COUNTRY=MX;LANG=de_DE;LC_TIME=es_AR codepage 0 (0)"), "{what}: the page's old name too:\n{out}");
     let shared = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert_eq!(shared, "SET LC_ALL_X=1\r\nREM kept\r\nCOUNTRY=003,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nSET LANG=de_DE\r\n\
-                        SET LC_TIME=es_AR\r\nSET LC_MONETARY=es_AR\r\nSET LC_NUMERIC=es_AR\r\n", "{what}");
+                        SET LC_TIME=es_AR\r\n", "{what}");
+    // What CONFIG.SYS holds, saved as it is: the text the session gets, and
+    // the file unchanged. A region of a shared code is told by its aspects;
+    // a language's own in its region (fr_CH) is no aspect apart; messages
+    // in another language than the rest stay so; and a locale Warpine does
+    // not know is kept in the file and left out of the session's.
+    for (lines, text) in [
+        ("COUNTRY=003|SET LANG=de_DE|SET LC_TIME=es_AR|SET LC_MONETARY=es_AR|SET LC_NUMERIC=es_AR", "COUNTRY=AR;LANG=de_DE"),
+        ("COUNTRY=003|SET LANG=es_AR|SET LC_TIME=es_CL|SET LC_MONETARY=es_AR|SET LC_NUMERIC=es_AR", "COUNTRY=AR;LANG=es_AR;LC_TIME=es_CL"),
+        ("COUNTRY=007|SET LANG=ru_RU|SET LC_TIME=ru_KZ|SET LC_MONETARY=ru_KZ|SET LC_NUMERIC=ru_KZ", "COUNTRY=KZ;LANG=ru_RU"),
+        ("COUNTRY=041|SET LANG=fr_CH|SET LC_TIME=de_CH", "COUNTRY=CH;LANG=fr_CH;LC_TIME=de_CH"),
+        ("COUNTRY=049|SET LANG=ja_JP|SET LC_COLLATE=en_US", "COUNTRY=DE;LANG=ja_JP;LC_COLLATE=en_US"),
+        ("COUNTRY=049|SET LANG=de_LU|SET LC_COLLATE=et_EE", "COUNTRY=DE")] {
+        let country = |l: &str| l.strip_prefix("COUNTRY=").map_or_else(|| format!("{l}\r\n"), |c| format!("COUNTRY={c},C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\n"));
+        let file: String = lines.split('|').map(country).collect();
+        std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &file).unwrap();
+        let out = run(&["/PAGE", "LANGUAGE"], Some("1700 key alt+s\n2400 key alt+f4\n20000 quit\n"));
+        assert!(out.contains(&format!("config: saved locale {text} codepage 0 (0)")), "{what}: {lines}:\n{out}");
+        assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), file, "{what}: {lines}");
+    }
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "SET LANG=en_US\r\nSET LC_MESSAGES=ja_JP\r\n").unwrap();
+    let out = run(&["/PAGE", "LANGUAGE"], Some("1700 key alt+s\n2400 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved locale LANG=ja_JP;LC_TIME=en_US;LC_MONETARY=en_US;LC_NUMERIC=en_US;LC_COLLATE=en_US;LC_CTYPE=en_US codepage 0 (0)"), "{what}:\n{out}");
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
     // A country the settings file gives wins, and the page says so
     // (ADR-0225).

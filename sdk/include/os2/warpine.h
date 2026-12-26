@@ -472,13 +472,15 @@ APIRET APIENTRY WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINF
 
 /* What the host's settings give of the locale (ADR-0225, Warpine's own
  * call): WRP_HOST_COUNTRY, WRP_HOST_CODEPAGE and WRP_HOST_LANGUAGE, whose
- * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect; and
+ * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect;
+ * WRP_HOST_ASPECTS for a SET LC_...= or several; and
  * WRP_HOST_ENGINE for the input method engine, which stands above those the
  * user profile names. */
 #define WRP_HOST_COUNTRY   0x00000001
 #define WRP_HOST_CODEPAGE  0x00000002
 #define WRP_HOST_ENGINE    0x00000004
 #define WRP_HOST_LANGUAGE  0x00000008
+#define WRP_HOST_ASPECTS   0x00000010  /* dates, money, numbers or sorting, alone */
 ULONG  APIENTRY WrpQueryHostLocale(VOID);
 
 /* The user's input methods (ADR-0215 stage 5, Warpine's own calls). They

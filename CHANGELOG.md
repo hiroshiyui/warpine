@@ -16,7 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Changed
 - **The country no longer decides the code page.** `--country 81` alone changes dates, money and numbers; the code page follows the language. Say `--language ja_JP`, or `--codepage 932`.
 - **Each of the host's locale variables decides its own aspect,** so a host whose variables differ from each other gives programs other formats, or another code page, than before.
-- **Formats come from the Unicode CLDR,** the number separators included, and are the same on every host. The currency is written in the program's code page, or as `JPY` where that has no sign for it.
+- **Formats come from the Unicode CLDR:** separators, dates, clocks and the currency's place. They are the same on every host, and some differ from before (`26/12/2026` in Britain and France). The currency is written in the program's code page, or as `JPY` where that has no sign for it.
+- **A region or language in Warpine's settings wins over the session's:** `WrpSetSessionCountry` then changes only the other aspects.
+- **Programs that `WinStartApp` starts,** as the Workplace Shell does, get the language and formats as they are at that moment. A child of `DosExecPgm` still inherits its parent's.
 - **The regional shapes of Han characters** in UTF-8 programs follow the language; they were always Japanese.
 
 ### Fixed

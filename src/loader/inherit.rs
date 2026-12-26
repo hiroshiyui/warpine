@@ -1100,6 +1100,12 @@ impl super::Loader {
         process_block(&env, os2_exe.as_bytes(), &arg0, &st.args)
     }
 
+    /// This program's environment as it is now (`pib_pchenv`).
+    pub(crate) fn own_environment(&self) -> Vec<Vec<u8>> {
+        use super::constants::{PIB_BASE, PIB_ENV_OFFSET};
+        match self.guest_read::<u32>(PIB_BASE + PIB_ENV_OFFSET) { None | Some(0) => Vec::new(), Some(env) => self.read_env_block(env) }
+    }
+
     /// Read an environment block from guest memory (bounded).
     pub(crate) fn read_env_block(&self, ptr: u32) -> Vec<Vec<u8>> {
         let mut block = Vec::new();

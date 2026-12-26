@@ -25,6 +25,10 @@ mod shared_sdk;
 
 /// Return the path to the compiled warpine binary.  Cargo sets
 /// CARGO_BIN_EXE_warpine automatically when building integration tests.
+/// After [`PINNED_ENV`]: a region and a language the session may change, as
+/// Warpine's settings win over it (ADR-0233). An empty variable is none.
+const NO_PINNED_LOCALE: &[(&str, &str)] = &[("WARPINE_COUNTRY", ""), ("WARPINE_LANGUAGE", "")];
+
 /// Country and codepage for every run: Warpine takes them from the host
 /// locale, so tests pin the US defaults to stay reproducible on any machine.
 /// Pinned for every GUI run: the US country and codepage, and no crash box
@@ -875,8 +879,14 @@ fn a_program_speaks_one_language_and_counts_in_another_region() {
 /// locale_test's checks, whatever built `exe`.
 fn check_locale_test(exe: &Path) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let out = Command::new("timeout").arg("30").arg(warpine()).args(["--language=zh_TW", "--country=JP", "--codepage=1208"]).arg(exe)
-        .envs(PINNED_ENV.iter().copied()).env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
+    // By CONFIG.SYS, whose place the session's locale takes: Warpine's
+    // settings would win over what the program sets (ADR-0233).
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).expect("drive C");
+    std::fs::write(drive_c.join("CONFIG.SYS"), "COUNTRY=081,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nSET LANG=zh_TW\r\n").expect("CONFIG.SYS");
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("--codepage=1208").arg(exe)
+        .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied())
+        .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     for line in ["今天是 2026/12/26，餘額 ¥98,765。", "本日は26.12.2026、残高は¥98.765です。", "locale_test: done 21/21"] {
         assert!(text.contains(line), "{line}: {text}{}", String::from_utf8_lossy(&out.stderr));
@@ -8886,7 +8896,7 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
 /// input: the script only ends a stuck run.
 #[test]
 fn gui_pm_xcountry_test_running_programs_follow_the_sessions_country() {
-    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 15, "20000 quit\n");
+    assert_scripted_checks_pass_env("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 17, "20000 quit\n", NO_PINNED_LOCALE);
 }
 
 /// pm_password_test (ADR-0197 addendum 2026-12-16): the host's input

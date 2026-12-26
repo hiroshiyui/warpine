@@ -1216,10 +1216,10 @@ With the old table the start-up call got a COUNTRYINFO instead, whose first byte
 A language and a region are two choices (ADR-0233), in three modules:
 
 - **`settings/locale_names.rs`** is pure (shared with fuzz targets by `#[path]`): `LocaleName` reads the names people write (`ja_JP.UTF-8`, `zh-Hant-TW`), `Region` the ISO 3166 and OS/2 country codes (`TERRITORIES`; the first of a shared code is the one the code alone means), `Aspect` names the six POSIX categories, and `Said` is what one source says about them, read from variables (`by_variables`) or from a text (`parse`, `Display`: what `WrpSetSessionLocale` and the desktop protocol carry).
-- **`loader/locale_formats.rs`** has the formats, by locale: `TimeFormat`, `MoneyFormat` and `NumberFormat`, from the Unicode CLDR.
-- **`loader/locale.rs`**: `Os2Locale::from_host_and_config` keeps what the settings, CONFIG.SYS and the host said (`start`) and what the session said (`session`, in CONFIG.SYS's place), and `resolve` takes each aspect from the first that knows it. `country_info` builds the `COUNTRYINFO`, `environment` the `LANG` and `LC_…` of a new program, `han_region` the regional shapes of Han characters.
+- **`loader/locale_formats.rs`** has the formats, by locale: `TimeFormat`, `MoneyFormat` and `NumberFormat`, from the Unicode CLDR; its comments name where it departs from it.
+- **`loader/locale.rs`**: `Os2Locale::from_host_and_config` keeps what the settings, CONFIG.SYS and the host said (`said`); what the session says replaces CONFIG.SYS's (`with_session`), and `resolve` takes each aspect from the first that knows it. `for_new_program` renews `LANG` and `LC_…` in an environment for `WinStartApp`. `country_info` builds the `COUNTRYINFO`, `environment` the `LANG` and `LC_…` of a new program, `han_region` the regional shapes of Han characters.
 
-The code page follows `LC_CTYPE` (`usual_codepage`: `ja` → 932, `zh_TW` → 950, `C` → 437), never the region; `WARPINE_CODEPAGE` and CONFIG.SYS's `CODEPAGE=` override it. `Loader::new` starts `SharedState::active_codepage`, the VIO screen's codepage and the PM CJK face preference from it, as `DosSetProcessCp` does later; `Loader::new_mock` pins the United States and 437, so unit tests do not depend on the host. The integration tests and the screenshot helper pin `WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_LANGUAGE=en_US` (`PINNED_ENV`). System Setup has its own list of regions (`apps/config/config.c`); a unit test in `locale_names.rs` keeps the two alike. The country codes (dialling codes, 88 for Taiwan, 42 for the Czech Republic and Slovakia) are not checked against an IBM source.
+The code page follows `LC_CTYPE` (`usual_codepage`: `ja` → 932, `zh_TW` → 950, `C` → 437), never the region; `WARPINE_CODEPAGE` and CONFIG.SYS's `CODEPAGE=` override it. `Loader::new` starts `SharedState::active_codepage`, the VIO screen's codepage and the PM CJK face preference from it, as `DosSetProcessCp` does later; `Loader::new_mock` pins the United States and 437, so unit tests do not depend on the host. The integration tests and the screenshot helper pin `WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_LANGUAGE=en_US` (`PINNED_ENV`); a test whose program changes the session's locale takes `NO_PINNED_LOCALE` too, as the settings win. System Setup has its own list of regions (`apps/config/config.c`); a unit test in `locale_names.rs` keeps the two alike. The country codes (dialling codes, 88 for Taiwan, 42 for the Czech Republic and Slovakia) are not checked against an IBM source.
 
 ### PM codepages
 
@@ -2209,7 +2209,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (4577: 4337 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl`) include, among others:
+The unit tests (4581: 4341 warpine + 41 `gen_api` + 56 `lx_link` + 16 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2581,7 +2581,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4577 unit tests (4337 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl), 621 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4581 unit tests (4341 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl), 624 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

@@ -302,7 +302,7 @@ impl super::Loader {
     /// decision 5): what System Setup saved of the locale, for the
     /// session's running programs, all in one: `COUNTRY=`, `LANG=` and
     /// `LC_...=` as in CONFIG.SYS, `;` between two ([`Said::parse`]). As
-    /// `WrpSetSessionCountry` otherwise; `org.warpine.Settings` signals
+    /// `WrpSetSessionCountry` otherwise, and after Warpine's settings; `org.warpine.Settings` signals
     /// `LocaleChanged` too. `ERROR_INVALID_PARAMETER` when a part of it is
     /// unknown, and nothing changes (TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_set_session_locale(&self, psz: u32) -> u32 {

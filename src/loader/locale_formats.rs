@@ -2,11 +2,13 @@
 //! The formats of `COUNTRYINFO`, by locale (ADR-0233): one table for every
 //! host, instead of what the host's C library says.
 //!
-//! - The number separators, the place of the currency symbol and the
-//!   decimals of an amount are CLDR 49.1's (`cldr-numbers-full`,
-//!   `currencyData.json`; Unicode-3.0): <https://github.com/unicode-org/cldr-json>.
-//! - The order and separators of a date, the clock and the list separator
-//!   are Warpine's own table (**unverified** against COUNTRY.SYS).
+//! - The number separators, the place of the currency symbol, the decimals of
+//!   an amount, and the order and separators of short dates and times are
+//!   CLDR 49.1's (`cldr-numbers-full`, `currencyData.json`,
+//!   `cldr-dates-full`; Unicode-3.0): <https://github.com/unicode-org/cldr-json>.
+//!   Where it departs from them, a comment says so.
+//! - The list separator is Warpine's own. All is **unverified** against
+//!   COUNTRY.SYS.
 
 use super::codepage::cp_encode_counted;
 use crate::settings::locale_names::LocaleName;
@@ -61,26 +63,35 @@ impl TimeFormat {
         let (lang, territory) = (name.language(), name.territory());
         let date_fmt = match (lang, territory) {
             ("en", "US") => MONTH_FIRST,
-            ("ja" | "ko" | "zh" | "hu" | "sv" | "fi", _) => YEAR_FIRST,
+            ("zh", "HK" | "MO" | "SG") => DAY_FIRST,
+            ("ja" | "ko" | "zh" | "hu", _) | ("en" | "fr", "CA") | ("sv" | "en", "SE") => YEAR_FIRST,
+            // What people choose it for, though CLDR says otherwise.
+            ("en", "DK") => YEAR_FIRST,
             _ => DAY_FIRST,
         };
         let date_sep = match (lang, territory) {
-            ("en", "GB" | "AU") => b'.',
-            ("ja" | "ko" | "zh", _) => b'/',
-            ("de" | "nl" | "fr" | "it" | "es" | "pt" | "ru" | "uk" | "pl" | "cs" | "sk" | "hu" | "tr" | "el" | "da" | "no" | "nb" | "nn" | "sv" | "fi", _) => b'.',
+            // CLDR has '/' for the United States; DOS and OS/2 write '-'.
+            ("en", "US" | "CA" | "DK" | "SE") | ("fr", "CA") | ("es", "CL") | ("nl", "NL") | ("sv", "SE") => b'-',
+            ("fr" | "it", "CH") => b'.',
+            ("ja" | "ko" | "zh" | "el" | "en" | "es" | "fr" | "it" | "nl" | "pt", _) => b'/',
+            ("de" | "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "pl" | "cs" | "sk" | "hu" | "sl" | "hr" | "sr" | "bs" | "ro" | "tr" | "da" | "no" | "nb" | "nn"
+                | "sv" | "fi" | "is", _) => b'.',
             _ => b'-',
         };
+        // Korean and Chinese write the half of the day first, which
+        // COUNTRYINFO cannot say: 24 hours there.
+        let halves = matches!((lang, territory), ("en", "US" | "AU" | "CA" | "IN" | "NZ" | "SG") | ("el", _) | ("es", "CO" | "MX" | "PE" | "VE" | "US"));
         Self {
             date_fmt, date_sep,
-            time_fmt: if matches!((lang, territory), ("en", "US" | "AU")) { HOURS_12 } else { HOURS_24 },
-            time_sep: if lang == "fi" { b'.' } else { b':' },
+            time_fmt: if halves { HOURS_12 } else { HOURS_24 },
+            time_sep: if lang == "fi" || matches!((lang, territory), ("da" | "en", "DK") | ("sv", "FI")) { b'.' } else { b':' },
         }
     }
 }
 
 impl MoneyFormat {
     pub fn of(name: &LocaleName) -> Self {
-        let name = name.full();
+        let name = name.in_its_territory();
         let (lang, territory) = (name.language(), name.territory());
         // A symbol's wide form is the one East Asian code pages have.
         let symbols: &[&str] = match territory {
@@ -134,7 +145,7 @@ impl MoneyFormat {
 
 impl NumberFormat {
     pub fn of(name: &LocaleName) -> Self {
-        let name = name.full();
+        let name = name.in_its_territory();
         let (lang, territory) = (name.language(), name.territory());
         let comma = decimal_comma(lang, territory);
         let thousands_sep = match (lang, territory) {
@@ -172,8 +183,12 @@ mod tests {
         assert_eq!(of("C"), of("en_US"), "no locale is OS/2's default");
         assert_eq!(of("ja_JP"), (2, b'/', 1, b':'));
         assert_eq!(of("de"), (1, b'.', 1, b':'));
-        assert_eq!(of("fi_FI"), (2, b'.', 1, b'.'));
-        assert_eq!(of("en_GB"), (1, b'.', 1, b':'));
+        assert_eq!(of("fi_FI"), (1, b'.', 1, b'.'));
+        for (t, want) in [("en_GB", (1, b'/', 1, b':')), ("fr_FR", (1, b'/', 1, b':')), ("sv_SE", (2, b'-', 1, b':')), ("sv_FI", (1, b'.', 1, b'.')),
+                          ("en_CA", (2, b'-', 0, b':')), ("zh_HK", (1, b'/', 1, b':')), ("nl_NL", (1, b'-', 1, b':')), ("nl_BE", (1, b'/', 1, b':')),
+                          ("de_LU", (1, b'.', 1, b':')), ("en_DK", (2, b'-', 1, b'.'))] {
+            assert_eq!(of(t), want, "{t}");
+        }
     }
 
     #[test]
@@ -181,7 +196,7 @@ mod tests {
         let of = |t: &str| { let f = NumberFormat::of(&name(t)); [f.thousands_sep, f.decimal_sep, f.data_sep] };
         for (t, want) in [("en_US", b",.,"), ("ja_JP", b",.,"), ("zh_TW", b",.,"), ("de_DE", b".,;"), ("de_AT", b" ,;"), ("de_CH", b"'.,"),
                           ("fr_CH", b"',;"), ("fr_FR", b" ,;"), ("it_IT", b".,;"), ("es_ES", b".,;"), ("es_MX", b",.,"), ("pt_BR", b".,;"),
-                          ("pt_PT", b" ,;"), ("pl_PL", b" ,;"), ("nl_BE", b".,;"), ("eo", b",.,")] {
+                          ("pt_PT", b" ,;"), ("pl_PL", b" ,;"), ("nl_BE", b".,;"), ("de_LU", b".,;"), ("es_US", b",.,"), ("en_DK", b".,;"), ("eo", b",.,")] {
             assert_eq!(&of(t), want, "{t}");
         }
     }
@@ -197,6 +212,9 @@ mod tests {
         assert_eq!(of("hu_HU"), ("Ft", 3, 0));
         assert_eq!(of("fr_CH"), ("CHF", 3, 2));
         assert_eq!(of("en_IE"), ("€", 0, 2));
+        assert_eq!(of("fr_LU"), of("fr_FR"), "no territory of Warpine's: its language's");
+        assert_eq!(of("es_US"), ("$", 0, 2));
+        assert_eq!(of("en_DK"), of("da_DK"));
     }
 
     /// The yen sign was code page 437's byte whatever the code page: 9D

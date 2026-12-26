@@ -303,7 +303,8 @@ impl super::Loader {
         };
         let child_pid = slot.pid;
         prog_path.command_arg(&mut cmd);
-        self.set_child_startup(&mut cmd, p_arg, p_env);
+        let env = if p_env != 0 { self.read_env_block(p_env) } else { self.own_environment() };
+        self.set_child_startup(&mut cmd, p_arg, &env);
         // Pipe handles the child inherits; kept open until it has started.
         let child_handles = self.child_handles();
         child_handles.apply(&mut cmd);
@@ -642,25 +643,25 @@ impl super::Loader {
     /// this session that is no program's child (ADR-0162 addendum: the
     /// Workplace Shell started on demand), as [`start_session_process`]
     /// does, with what a `DosExecPgm` child gets from this program: its
-    /// environment, current directories and the session's pipe directory.
+    /// environment (its `LANG` and `LC_...` as the user has them now), current
+    /// directories and the session's pipe directory.
     pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        start_session_process(&self.shared, os2_path, |cmd| self.set_child_startup(cmd, 0, 0))
+        let env = self.shared.locale().for_new_program(self.own_environment());
+        start_session_process(&self.shared, os2_path, |cmd| self.set_child_startup(cmd, 0, &env))
     }
 
     /// Give the child of `DosExecPgm` its command line (`pArg`'s two
     /// strings), its environment (`pEnv`, or this process's own for NULL —
     /// "the child process will inherit the environment of its parent", CP
     /// Reference) and the session's pipe directory.
-    fn set_child_startup(&self, cmd: &mut Command, p_arg: u32, p_env: u32) {
+    fn set_child_startup(&self, cmd: &mut Command, p_arg: u32, env: &[Vec<u8>]) {
         use super::inherit::{escape, join_env, ARG0_ENV, ARGS_ENV, ENV_ENV};
         let (arg0, args) = self.read_arg_block(p_arg);
         cmd.env(ARG0_ENV, escape(&arg0));
         cmd.env(ARGS_ENV, escape(&args));
         // WinStartApp's options are for that program only.
         cmd.env_remove(super::pm_startapp::START_ENV);
-        let env_ptr = if p_env != 0 { p_env } else { self.guest_read::<u32>(PIB_BASE + 0x10).unwrap_or(0) };
-        let env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
-        let mut block = join_env(&env);
+        let mut block = join_env(env);
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(ENV_ENV, escape(&block));
         match self.shared.npipes.lock_or_recover().dir.path() {
@@ -1062,7 +1063,7 @@ mod tests {
         loader.guest_write_bytes(0x3000, b"C:\\FIND.EXE\0\"Warp\" x\0\0").unwrap();
         loader.guest_write_bytes(0x3100, b"A=1\0B=\x01\0\0").unwrap();
         let mut cmd = std::process::Command::new("true");
-        loader.set_child_startup(&mut cmd, 0x3000, 0x3100);
+        loader.set_child_startup(&mut cmd, 0x3000, &loader.read_env_block(0x3100));
         let envs: std::collections::HashMap<_, _> = cmd.get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), unescape(v)))).collect();
         assert_eq!(envs[ARG0_ENV], b"C:\\FIND.EXE");
@@ -1070,9 +1071,9 @@ mod tests {
         assert_eq!(envs[ENV_ENV], b"A=1\0B=\x01\0");
         // NULL pEnv: the parent's environment from its PIB.
         loader.guest_write_bytes(0x3200, b"P=2\0\0").unwrap();
-        loader.guest_write::<u32>(super::super::constants::PIB_BASE + 0x10, 0x3200).unwrap();
+        loader.guest_write::<u32>(super::super::constants::PIB_BASE + super::super::constants::PIB_ENV_OFFSET, 0x3200).unwrap();
         let mut cmd = std::process::Command::new("true");
-        loader.set_child_startup(&mut cmd, 0, 0);
+        loader.set_child_startup(&mut cmd, 0, &loader.own_environment());
         let env = cmd.get_envs().find(|(k, _)| *k == ENV_ENV).and_then(|(_, v)| v).map(unescape);
         assert_eq!(env.as_deref(), Some(&b"P=2\0"[..]));
     }

@@ -176,7 +176,7 @@ impl WindowManager {
             }
             if self.is_frame(h) && self.focus_hwnd != 0 && self.is_same_or_descendant(self.focus_hwnd, h) {
                 let parent = self.get_window(h).map_or(0, |w| w.parent);
-                self.set_focus(if self.is_window(parent) { parent } else { 0 });
+                self.set_focus(if self.is_window(parent) { parent } else { self.saved_focus() });
             }
             chain.current = h;
             chain.sent.push(h);
@@ -515,6 +515,32 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+    }
+
+    /// A window closed by `WinDestroyWindow`, not dismissed: the frame that
+    /// is active then has the focus where it was.
+    #[test]
+    fn a_destroyed_window_gives_the_focus_back() {
+        let loader = Loader::new_mock();
+        let (frame, client, ..) = tree(&loader);
+        let (dialog, field) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let field = wm.create_window("WC_ENTRYFIELD".to_string(), client, hmq);
+            let dialog = wm.create_window("WC_FRAME".to_string(), HWND_DESKTOP, hmq);
+            let inside = wm.create_window("App".to_string(), dialog, hmq);
+            wm.frame_to_client.insert(dialog, inside);
+            wm.z_push_top(dialog);
+            for h in [frame, client, field, dialog, inside] { wm.get_window_mut(h).unwrap().visible = true; }
+            wm.focus_hwnd = field;
+            wm.focused_hwnd = dialog;
+            wm.set_focus(inside);
+            (dialog, field)
+        };
+        let first = loader.win_destroy_window(0, dialog);
+        drive(&loader, first, |_| {});
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!((wm.focused_hwnd, wm.focus_hwnd), (frame, field));
     }
 
     /// Round nine P2: a frame not subclassed takes its messages in its

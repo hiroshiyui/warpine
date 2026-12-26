@@ -119,6 +119,8 @@ Input methods, the keyboard and the time zone follow neither. A choice for a sin
 - **The page is called *Language*,** as a tab has little room; `CONFIG /PAGE COUNTRY` still opens it. A region is listed once, its formats in the language most spoken there.
 - **A language in the settings decides the code page too,** so `WrpQueryHostLocale` reports both.
 - **Sorting** is told to programs (`LC_COLLATE`, `WrpQueryLocale`) and changes nothing in `DosQueryCollate`, which has one table.
+- **Programs that `WinStartApp` starts take the locale of that moment** (the Workplace Shell's, so a language chosen in System Setup shows in the next program opened); `DosExecPgm`'s children inherit the environment, as IBM documents. An environment somebody changed is left alone.
+- **Dates and clocks are CLDR's too,** after the review; the departures are in the manual's *Locale*.
 - **Some formats changed** where CLDR and Warpine's guesses differed: the euro in Bulgaria, for one.
 
 Tests: `settings::locale_names`, `loader::locale`, `loader::locale_formats` (unit); `a_language_and_a_region_reach_a_program_apart`, `a_program_speaks_one_language_and_counts_in_another_region`, `locale_test_runs_as_a_we_program`, `gui_pm_xcountry_test_running_programs_follow_the_sessions_country`, `system_setup_built_by_…_shows_and_saves_settings`; the fuzz targets `host_settings`, `config_sys`, `desktop_proto` and `desktop_state`.

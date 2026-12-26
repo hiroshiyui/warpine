@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5705;
+const MAGIC: u32 = 0x5344_5706;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -175,7 +175,9 @@ impl SessionState {
         w.u32(self.scale.1);
         w.u32(self.size.0);
         w.u32(self.size.1);
-        w.text_max(self.locale.as_deref().unwrap_or(""), MAX_NAME);
+        // One that says nothing is a choice too.
+        w.bool(self.locale.is_some());
+        if let Some(l) = &self.locale { w.text_max(l, MAX_NAME); }
         w.bool(self.colors.is_some());
         for c in self.colors.iter().flatten() { w.u32(*c); }
         w.u32(self.clipboard.0);
@@ -236,7 +238,7 @@ impl SessionState {
         s.scale = (r.u32()?, r.u32()?);
         s.size = (r.u32()?, r.u32()?);
         if s.size != (0, 0) && !(1..=MAX_SIDE).contains(&s.size.0.min(s.size.1)) || s.size.0.max(s.size.1) > MAX_SIDE { return Err(bad); }
-        s.locale = Some(r.text_max(MAX_NAME)?).filter(|t| !t.is_empty());
+        if r.bool()? { s.locale = Some(r.text_max(MAX_NAME)?); }
         if r.bool()? {
             s.colors = Some((0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?);
         }

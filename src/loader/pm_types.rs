@@ -199,9 +199,9 @@ pub struct OS2Window {
     /// While a system-modal message box runs: the other frames it
     /// disabled, enabled again when it ends.
     pub modal_disabled: Vec<u32>,
-    /// A dialog: the window that had the focus when the dialog took it,
-    /// which gets it back when the dialog closes.
-    pub focus_before: u32,
+    /// A frame or dialog: the window in it that had the focus when it went
+    /// to another frame's, which gets it back when that one closes.
+    pub focus_saved: u32,
     /// Destroy the dialog when its modal loop ends (WinDlgBox; a dialog run
     /// by WinProcessDlg stays until the program destroys it).
     pub destroy_on_dismiss: bool,
@@ -1365,7 +1365,7 @@ impl WindowManager {
             dialog_result: 0,
             modal_owner: 0,
             modal_disabled: Vec::new(),
-            focus_before: 0,
+            focus_saved: 0,
             destroy_on_dismiss: false,
             frame_flags: 0,
             resource_module: super::managers::EXE_RESOURCE_MODULE,
@@ -2206,6 +2206,7 @@ impl WindowManager {
     pub fn change_focus(&mut self, hwnd: u32) -> (u32, Vec<FocusNote>) {
         let hwnd = self.focus_window_for(hwnd);
         let old = std::mem::replace(&mut self.focus_hwnd, hwnd);
+        self.save_focus(old);
         // A control taking the focus shows its caret at once.
         if let Some(w) = self.windows.get_mut(&hwnd) {
             w.caret_off = false;
@@ -2970,7 +2971,7 @@ impl WindowManager {
         for w in self.windows.values_mut() {
             if gone(&w.owner) { w.owner = 0; }
             if gone(&w.modal_owner) { w.modal_owner = 0; }
-            if gone(&w.focus_before) { w.focus_before = 0; }
+            if gone(&w.focus_saved) { w.focus_saved = 0; }
         }
         self.frame_to_client.retain(|_, c| !gone(c));
         // The Task Bar's strip goes with it (code review 2026-12-12: an
@@ -3116,14 +3117,27 @@ impl WindowManager {
         Ok(())
     }
 
-    /// A new dialog's first focus, on `focus` (0: where it is): the window
-    /// that had it is remembered for [`Self::give_focus_back`].
-    pub fn focus_new_dialog(&mut self, dialog: u32, focus: u32) {
+    /// A new dialog's first focus, on `focus` (0: where it is).
+    pub fn focus_new_dialog(&mut self, focus: u32) {
         if focus == 0 { return; }
         let before = std::mem::replace(&mut self.focus_hwnd, focus);
-        if self.find_frame_for_hwnd(before) != dialog && let Some(d) = self.windows.get_mut(&dialog) {
-            d.focus_before = before;
-        }
+        self.save_focus(before);
+    }
+
+    /// The focus has left `before`: when it went to another frame, the one
+    /// of `before` remembers it for [`Self::saved_focus`].
+    fn save_focus(&mut self, before: u32) {
+        let frame = self.find_frame_for_hwnd(before);
+        if frame != self.find_frame_for_hwnd(self.focus_hwnd) && let Some(f) = self.windows.get_mut(&frame) { f.focus_saved = before; }
+    }
+
+    /// The window of the active frame that had the focus when it left that
+    /// frame, if it can be typed into now; else 0.
+    pub fn saved_focus(&self) -> u32 {
+        let frame = self.focused_hwnd;
+        let saved = self.windows.get(&frame).map_or(0, |f| f.focus_saved);
+        let takes = self.windows.get(&saved).is_some_and(|w| w.visible && w.style & super::constants::WS_DISABLED == 0);
+        if takes && self.find_frame_for_hwnd(saved) == frame && !self.frame_disabled(frame) { saved } else { 0 }
     }
 
     /// Start the modal loop of `dialog`: its owner's frame is disabled while
@@ -3203,19 +3217,15 @@ impl WindowManager {
             }
         }
         // Its owner is enabled: the focus may go back into it.
-        self.give_focus_back(dialog);
+        self.give_focus_back();
         (if dismissed { result } else { DID_CANCEL }, destroy)
     }
 
-    /// `dialog` is closed ([`Self::close_dialog`]) and had the focus: it goes
-    /// back to the window that had it before, when that one is in the frame
-    /// active now and can be typed into; else to none. As quietly as the
+    /// A dialog is closed ([`Self::close_dialog`]): the focus it had goes to
+    /// the frame active now ([`Self::saved_focus`]), as quietly as the
     /// dialog took it ([`Self::focus_new_dialog`]).
-    pub fn give_focus_back(&mut self, dialog: u32) {
-        let before = self.windows.get_mut(&dialog).map_or(0, |d| std::mem::take(&mut d.focus_before));
-        let takes = self.windows.get(&before).is_some_and(|w| w.visible && w.style & super::constants::WS_DISABLED == 0);
-        let frame = self.find_frame_for_hwnd(before);
-        if takes && self.focus_hwnd == 0 && frame == self.focused_hwnd && !self.frame_disabled(frame) { self.focus_hwnd = before; }
+    pub fn give_focus_back(&mut self) {
+        if self.focus_hwnd == 0 { self.focus_hwnd = self.saved_focus(); }
     }
 
     /// Take a dismissed dialog off the screen: out of the Z-order (the
@@ -3230,8 +3240,6 @@ impl WindowManager {
         self.z_remove(dialog);
         if self.find_frame_for_hwnd(self.focus_hwnd) == dialog {
             self.focus_hwnd = 0;
-        } else if let Some(d) = self.windows.get_mut(&dialog) {
-            d.focus_before = 0;
         }
         if self.find_frame_for_hwnd(self.pressed_control) == dialog {
             self.pressed_control = 0;
@@ -3643,7 +3651,7 @@ mod tests {
             wm.get_window_mut(dlg).unwrap().owner = owner;
             wm.z_push_top(dlg);
             wm.focused_hwnd = dlg;
-            wm.focus_new_dialog(dlg, button);
+            wm.focus_new_dialog(button);
             wm.begin_modal_dialog(dlg, true);
             (dlg, button)
         }
@@ -3669,9 +3677,22 @@ mod tests {
         wm.focus_hwnd = entry;
         let (dlg, _) = opened(&mut wm, hmq, frame);
         wm.destroy_window(entry);
-        assert_eq!(wm.get_window(dlg).unwrap().focus_before, 0, "gone meanwhile");
+        assert_eq!(wm.get_window(frame).unwrap().focus_saved, 0, "gone meanwhile");
         wm.finish_modal_dialog(dlg);
         assert_eq!(wm.focus_hwnd, 0);
+        // Beside a modeless dialog the user goes to and fro.
+        let fields = [(); 2].map(|()| {
+            let h = wm.create_window("WC_ENTRYFIELD".to_string(), frame, hmq);
+            wm.get_window_mut(h).unwrap().visible = true;
+            h
+        });
+        wm.focus_hwnd = fields[0];
+        let (dlg, button) = opened(&mut wm, hmq, frame);
+        wm.get_window_mut(frame).unwrap().style &= !WS_DISABLED;
+        wm.set_focus(fields[1]);
+        wm.set_focus(button);
+        wm.finish_modal_dialog(dlg);
+        assert_eq!(wm.focus_hwnd, fields[1], "the last one, not the first");
     }
 
     #[test]

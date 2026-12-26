@@ -150,8 +150,6 @@ impl StartOptions {
     }
 }
 
-/// `pib_pchenv`: offset of the environment pointer in the PIB.
-const PIB_ENV_OFFSET: u32 = 0x10;
 /// Longest executable path or start-up directory taken.
 const MAX_APP_PATH: usize = 260;
 /// How often the watcher looks whether the program ended.
@@ -466,9 +464,7 @@ impl super::Loader {
         cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));
-        let own_env_ptr = self.guest_read::<u32>(PIB_BASE + PIB_ENV_OFFSET).unwrap_or(0);
-        let own_env = if own_env_ptr != 0 { self.read_env_block(own_env_ptr) } else { Vec::new() };
-        let mut block = inherit::join_env(&merge_env(own_env, extra_env));
+        let mut block = inherit::join_env(&merge_env(self.shared.locale().for_new_program(self.own_environment()), extra_env));
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(inherit::ENV_ENV, inherit::escape(&block));
         match self.shared.npipes.lock_or_recover().dir.path() {

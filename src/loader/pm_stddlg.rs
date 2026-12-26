@@ -512,7 +512,7 @@ impl Loader {
             }
             wm.z_push_top(hwnd);
             wm.focused_hwnd = hwnd;
-            wm.focus_new_dialog(hwnd, focus);
+            wm.focus_new_dialog(focus);
             if !modeless {
                 wm.begin_modal_dialog(hwnd, true);
             }
@@ -575,7 +575,7 @@ impl Loader {
         let modeless = wm.get_window(hwnd).is_some_and(|w| !w.destroy_on_dismiss);
         if modeless {
             wm.close_dialog(hwnd);
-            wm.give_focus_back(hwnd);
+            wm.give_focus_back();
             if let Some(w) = wm.get_window_mut(hwnd) {
                 w.visible = false;
             }

@@ -11,7 +11,9 @@
  * its formats (day-month-year, '.' between the date's parts), and a
  * second child started afterwards gets it too, from the desktop server.
  * Then the parent sets a locale of several aspects at once
- * (WrpSetSessionLocale, WARPINE.57, ADR-0233): France, with Japan's dates.
+ * (WrpSetSessionLocale, WARPINE.57, ADR-0233): France, with Japan's dates;
+ * a program it starts by WinStartApp has that in its LANG and LC_TIME, not
+ * what the parent's own environment says.
  *
  * Each check is written to stdout:
  *
@@ -50,13 +52,15 @@ typedef struct {
     LONG late_country;          /* what the late child saw */
     LONG mixed_country;         /* what the first saw of the several aspects */
     LONG mixed_date_fmt;
+    LONG app_seen;              /* the WinStartApp program wrote these */
+    char app_lang[16], app_time[16];
     LONG stop;
 } SHARED;
 
 static HAB     hab;
 static HWND    frame, client;
 static SHARED *sh;
-static int     role;            /* 0 parent, 1 first child, 2 late child */
+static int     role;            /* 0 parent, 1 first child, 2 late child, 3 by WinStartApp */
 static int     step = 0;
 static int     waited = 0;
 static int     n_checks = 0, n_passed = 0;
@@ -105,6 +109,29 @@ static APIRET start_child( const char *arg )
     n = strlen( me ) + 1;
     strcpy( args + n, arg );
     return DosExecPgm( NULL, 0, EXEC_ASYNC, (PSZ)args, NULL, &res, (PSZ)me );
+}
+
+static HAPP start_app( const char *arg )
+{
+    PTIB        ptib;
+    PPIB        ppib;
+    char        me[CCHMAXPATH];
+    PROGDETAILS pd;
+
+    DosGetInfoBlocks( &ptib, &ppib );
+    if( DosQueryModuleName( ppib->pib_hmte, sizeof( me ), me ) != NO_ERROR ) return NULLHANDLE;
+    memset( &pd, 0, sizeof( pd ) );
+    pd.Length = sizeof( pd );
+    pd.progt.progc = PROG_PM;
+    pd.pszExecutable = (PSZ)me;
+    return WinStartApp( NULLHANDLE, &pd, (PSZ)arg, NULL, SAF_BACKGROUND );
+}
+
+static void env_copy( const char *name, char *out, size_t cb )
+{
+    PSZ value = NULL;
+    out[0] = 0;
+    if( DosScanEnv( (PSZ)name, (PVOID)&value ) == NO_ERROR ) strncat( out, (const char *)value, cb - 1 );
 }
 
 /* The country DosQueryCtryInfo gives now, its date format and separator. */
@@ -168,12 +195,19 @@ static void parent_poll( void )
         check( "WrpSetSessionLocale, France with Japan's dates",
                DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
                && DosQueryProcAddr( hmod, 0, "WrpSetSessionLocale", (PFN *)&set_locale ) == NO_ERROR
-               && set_locale( "COUNTRY=FR;LC_TIME=ja_JP" ) == NO_ERROR, TRUE );
+               && set_locale( "COUNTRY=FR;LANG=fr_FR;LC_TIME=ja_JP" ) == NO_ERROR, TRUE );
         step = 3; waited = 0;
         return;
     case 3:
         if( sh->mixed_country != FRANCE ) break;
         check( "  reaches the running program with all it says", sh->mixed_date_fmt, YMD );
+        check( "WinStartApp", start_app( "app" ) != NULLHANDLE, TRUE );
+        step = 4; waited = 0;
+        return;
+    case 4:
+        if( !sh->app_seen ) break;
+        check( "  its program has the locale of now in its environment",
+               !strcmp( sh->app_lang, "fr_FR" ) && !strcmp( sh->app_time, "ja_JP" ), TRUE );
         finish();
         return;
     default:
@@ -219,13 +253,19 @@ int main( void )
     char  line[64];
     const char *arg = arguments();
 
-    role = !strcmp( arg, "child" ) ? 1 : !strcmp( arg, "late" ) ? 2 : 0;
+    role = !strcmp( arg, "child" ) ? 1 : !strcmp( arg, "late" ) ? 2 : !strcmp( arg, "app" ) ? 3 : 0;
     if( role == 0 ) {
         if( DosAllocSharedMem( (PPVOID)&sh, SHARED_NAME, sizeof( SHARED ),
                                PAG_COMMIT | PAG_READ | PAG_WRITE ) != NO_ERROR ) return 1;
         memset( sh, 0, sizeof( SHARED ) );
     } else if( DosGetNamedSharedMem( (PPVOID)&sh, SHARED_NAME, PAG_READ | PAG_WRITE ) != NO_ERROR ) {
         return 1;
+    }
+    if( role == 3 ) {
+        env_copy( "LANG", sh->app_lang, sizeof( sh->app_lang ) );
+        env_copy( "LC_TIME", sh->app_time, sizeof( sh->app_time ) );
+        sh->app_seen = 1;
+        return 0;
     }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );

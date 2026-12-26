@@ -938,6 +938,8 @@ pub const CFI_HANDLE: u32 = 0x0200;
 // (ADR-0094); 16-bit code reaches them through the tiled selectors.
 pub const TIB_BASE: u32 = SYSTEM_AREA_BASE + 0x1_0000;
 pub const PIB_BASE: u32 = SYSTEM_AREA_BASE + 0x1_1000;
+/// `pib_pchenv`: offset of the environment pointer in the PIB.
+pub const PIB_ENV_OFFSET: u32 = 0x10;
 pub const ENV_ADDR: u32 = SYSTEM_AREA_BASE + 0x1_2000;
 /// The thread-local memory page (`paging.rs`, ADR-0088): the same linear
 /// address in every 32-bit thread, each thread's page tables mapping it to

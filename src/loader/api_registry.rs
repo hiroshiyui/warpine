@@ -1060,7 +1060,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: WARPINE_BASE + 50, module: "WARPINE", name: "WrpQueryMem", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_mem(a[0],a[1],a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 51, module: "WARPINE", name: "WrpQueryHostLocale", argc: 0,
-               handler: |_l,_v,_i,_a| ApiResult::Normal(super::locale::host_given(&|n| std::env::var_os(n).is_some())) },
+               handler: |_l,_v,_i,_a| ApiResult::Normal(super::locale::host_given(&|n| std::env::var_os(n).is_some_and(|v| !v.is_empty()))) },
 
     // Where the Shell's Task Bar shows a frame's button (ADR-0216).
     ApiEntry { ordinal: WARPINE_BASE + 52, module: "WARPINE", name: "WrpSetTaskbarButtonRect", argc: 2,
