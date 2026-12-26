@@ -289,9 +289,11 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] The parameters `WinStartApp` gives a program are in its starter's code page. A program in another one, as a program object with its own language may be, reads a name in Han characters wrongly; UTF-8 programs have had the same gap.
   - [ ] A running program keeps its languages; it has to be started again after the user chooses others.
   - [ ] The Rust crates have the call `WrpQueryLanguages` in `warpine-os2-sys` only, and no build of `LANG` folders.
-- [ ] **Translations** (round seventy-three c): Warpine's own text (system menus, message boxes, standard dialogs, the process manager, CMD's messages, System Setup, the Shell, the Text Editor) in other languages, chosen by the message language, never by the country (ADR-0233).
-  - [ ] Taiwanese Mandarin and Japanese first; another language when somebody who reads it can check it.
-  - [ ] A test that fails when a text has no translation.
+- [ ] **What Warpine's own translations leave open** (ADR-0237, built in round seventy-three c)
+  - [ ] Somebody has to read them: both, into Taiwanese Mandarin and Japanese, are by Claude. Another language when somebody who reads it can check it.
+  - [ ] The help files, and the names in packages' manifests (an application's name in the LaunchPad, an input method's).
+  - [ ] The Settings pages show dates in one form, not in the user's.
+  - [ ] The C library's `stricmp` compares the second bytes of double-byte characters as if they were letters, and Warpine's C programs look for a path's last `\` byte by byte (`strrchr`): in Shift-JIS and Big5 that byte can be the second half of a character.
 - [ ] **Right-to-left and complex scripts** (round seventy-three d, on hold until somebody can check the result): Arabic, Hebrew and the Indic scripts need shaping, reordering and fonts; text is drawn a character at a time today.
 
 ## WE (Warpine Executable), a 64-bit platform with an OS/2-style API

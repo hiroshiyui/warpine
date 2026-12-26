@@ -308,7 +308,11 @@ LANG\ja\APP.MSG          the message file APP.MSG in Japanese
 - **What stays as it was:** texts in the program's code, pictures and other resources, help files, and REXX's `SysGetMessage`. A program that compares a string with its own copy needs that string left out of the translation.
 - **Limits:** 16 MB for all files of resources of one module, and for its translated ones; 1 MB for a resource. A damaged file is passed over with a warning.
 
+- **From one script:** `os2rc --po ja.po app.rc -o LANG/ja/APP.RES` compiles the program's own script with the texts of a PO file in their places, in UTF-8, so ids and layout are the program's. The key is the English text. A text without a translation is named with its line; `fuzzy` entries count as missing, and plural forms and contexts are refused.
+
 Sample: `c_lang_test`, at both widths and as a package.
+
+**Warpine's own texts** (ADR-0237) are in Taiwanese Mandarin and Japanese: the windows Warpine draws for every program (system menus, message boxes, the file and font dialogs, the help window) in the program's languages, the process manager in the session's, `CMD.EXE`'s messages as far as the code page can write them, and the applications and the Workplace Shell. What scripts and logs read stays English. The Shell shows its own folders and drives under a translated title; on the disk they keep their names.
 
 ---
 

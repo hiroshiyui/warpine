@@ -25,6 +25,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - Each string, message, menu and dialog falls back alone: to the user's next language, and to the program's own text last. A text that the program's code page cannot write counts as missing.
   - One program can be in another language than the rest: a program object has a *Language* field, and `SET LANG=` works in a command window.
   - `WrpQueryLanguages` (WARPINE.60) tells a program its user's languages, or which of those it offers suit them. `samples/c_lang_test` is a program in three languages.
+- **Warpine itself in Taiwanese Mandarin and Japanese** (round seventy-three c, ADR-0237): the Workplace Shell with its folders and Settings, System Setup, the Text Editor, the process manager, `CMD.EXE`'s messages, and the system menus, message boxes and standard dialogs of every program.
+  - The language is the user's choice, never the region's, and each text falls back alone to the user's next language.
+  - Folders keep their names on the disk: `C:\Desktop\System` is shown as システム or 系統.
+  - The translations are PO files in `texts/`. They wait for readers; corrections and other languages are welcome.
+  - `os2rc --po FILE.po` makes a translation of any program's resources from its own script, so ids and layout cannot drift apart.
 
 ### Changed
 - **The host's `LANGUAGE` counts** for the language of programs, before its `LANG` and `LC_MESSAGES`, as in other programs of the host.
@@ -36,6 +41,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The regional shapes of Han characters** in UTF-8 programs follow the language; they were always Japanese.
 
 ### Fixed
+- **`WinCompareStrings` tells double-byte characters apart** whose second bytes differ as a small and a capital letter do. Two different names in Chinese or Japanese could count as the same.
+- **`MM_QUERYITEMTEXT` gives the text of a menu item its owner draws,** when it has one.
+- **The Settings pages of the Workplace Shell:** the flags of a file no longer lie over the notebook's bottom line, and three labels are no longer cut.
+- **System Setup is called so in the Workplace Shell,** not `CONFIG`.
 - **The C library's `strftime`** has every conversion of C99: eighteen of them, such as `%F`, `%T` and `%x`, came out as they were written. `%c` has a space before a day of one digit, not a zero.
 - **A notebook without a status line has its bottom line again,** as in System Setup: the page window lay over it.
 - **A closed dialog or message box gives the keyboard focus back** to the control that had it. The keys went to no control before.

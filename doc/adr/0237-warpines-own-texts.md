@@ -93,3 +93,18 @@ A second test fails when a text has no translation, or when a PO file has one th
 4. `os2rc --po`, and the Text Editor.
 5. System Setup.
 6. The Workplace Shell's classes and the Shell.
+
+## Addendum 2026-12-27: as built in round seventy-three c
+
+All six steps are done, in Taiwanese Mandarin and Japanese. What the work showed, and where it differs from the decision:
+
+- **The classes look a text up by its English** (`TR( "~Open" )`, `sdk/wps/wptexts.c`). The same code is linked into programs that have no translations, and shows its English there. The list is `sdk/wps/wptexts.def`, the resource script `sdk/wps/wpscls.rc`.
+- **The classes find their resources by the name `WPSCLS`,** not by an address of their code (decision 3).
+- **Which titles are translated:** the system folders and the find folder by their place, drives and Trash Bins by their class, programs of Warpine's own by the object ID the Shell gave them; each only while it has the title Warpine gave it. A user's own folder "System" elsewhere stays "System". A shadow shows its object's title. The titles of classes are not translated, as they name new files.
+- **A shown title never becomes a name.** The title field of the Settings is saved only after the user changed it. Lists are sorted by the shown titles, and the patterns of a folder's *Include* page match either title. Its criteria name the columns in English, in every language.
+- **More room was needed.** Some buttons became wider, and some translations shorter; a test measures the dialogs and the Settings pages. It found three English labels that were cut before, now shorter too.
+- **English stays,** besides decision 6: the file types of `.TYPE`, the first line that `WPSHELL` prints, and the reasons it gives a package for a refusal.
+- **An item drawn by its owner gives its text** to `MM_QUERYITEMTEXT`: the Text Editor's File menu had to show its labels from the resource.
+- **Big5 was compared by bytes:** `WinCompareStrings` took two characters for equal whose second bytes differ as a small and a capital letter do. Fixed in this round.
+
+**Left open:** help files; the names in packages' manifests; dates in the Settings pages, in one form for all; the C library's `stricmp`, which has the same fault with the second bytes, and code that looks for `\` byte by byte in a Shift-JIS path.

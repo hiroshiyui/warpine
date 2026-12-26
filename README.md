@@ -96,7 +96,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 ![System Setup's Language page: Chinese (Taiwan), Japanese and English (United States) as the languages in order, Japan as the region, and a line showing a date, a time, a number and an amount in yen](doc/screenshots/system_setup.png)
 
-**System Setup** (`apps/config`, ADR-0204): drives, colours, packages' permissions, keyboard, pointer, and a language and a region apart (ADR-0233): here Taiwanese Mandarin, then Japanese, then English, with Japan's dates and yen. A translated program shows each text in the first of them it has (ADR-0236).
+**System Setup** (`apps/config`, ADR-0204): drives, colours, packages' permissions, keyboard, pointer, and a language and a region apart (ADR-0233): here Taiwanese Mandarin, then Japanese, then English, with Japan's dates and yen. A translated program shows each text in the first of them it has (ADR-0236), and so do Warpine itself and the Workplace Shell (ADR-0237).
 
 ![The Text Editor with a Pinyin sentence being typed, its candidates listed below it and the input bar above the window](doc/screenshots/input_pinyin.png)
 
@@ -113,6 +113,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 ![A box over the darkened desktop asking about a package's signer, with its key's fingerprint and the buttons Trust, Run once and Do not run](doc/screenshots/wps_package_signer.webp)
 
 **A package's signer** (ADR-0226): packages are signed with OpenPGP, and a key you have not trusted yet is asked about. No package's window can darken the Task Bar, so the question is Warpine's own.
+
+![The Workplace Shell in Taiwanese Mandarin: the desktop, the System folder with its menu open, and its Settings](doc/screenshots/wps_mandarin.webp)
+
+**Warpine in your language** (ADR-0237): the Workplace Shell in Taiwanese Mandarin; Japanese is there too. The folders keep their names on the disk.
 
 ![A folder's tree view beside its Settings notebook's View page](doc/screenshots/wps_tree_view_page.png)
 
@@ -221,7 +225,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4687 unit tests and 631 integration tests (these need /dev/kvm)
+cargo test                                  # 4708 unit tests and 640 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
