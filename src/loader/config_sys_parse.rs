@@ -48,6 +48,9 @@ fn first_number(value: &[u8]) -> Option<u32> {
 /// The environment before CONFIG.SYS's `SET` statements (Warpine's).
 pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\;C:\\WARPINE\\BIN", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
 
+/// POSIX's variables of a locale.
+const LOCALE_VARIABLES: [&[u8]; 8] = [b"LANG", b"LC_ALL", b"LC_MESSAGES", b"LC_CTYPE", b"LC_COLLATE", b"LC_TIME", b"LC_MONETARY", b"LC_NUMERIC"];
+
 /// The folder [`BASE_ENVIRONMENT`]'s `TMP` names, made on drive C when it
 /// is mounted (`DriveManager::make_temp_folder`, round nine T3): a C
 /// runtime's `tmpfile` puts its files there.
@@ -132,11 +135,12 @@ impl ConfigSys {
 
     /// The environment a program starts with when no parent gives it one:
     /// [`BASE_ENVIRONMENT`] with the `SET` statements applied, within
-    /// `inherit::MAX_ENV_BLOCK`.
-    pub fn environment(&self) -> Vec<Vec<u8>> {
-        let mut env: Vec<Vec<u8>> = BASE_ENVIRONMENT.iter().map(|s| s.to_vec()).collect();
+    /// `inherit::MAX_ENV_BLOCK`, and `locale`: its `LANG` and `LC_`
+    /// variables, which these statements only had a say in (ADR-0233).
+    pub fn environment(&self, locale: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let mut env: Vec<Vec<u8>> = BASE_ENVIRONMENT.iter().map(|s| s.to_vec()).chain(locale).collect();
         let name_of = |s: &[u8]| s.split(|&b| b == b'=').next().unwrap_or(&[]).to_ascii_uppercase();
-        for (name, value) in &self.set {
+        for (name, value) in self.set.iter().filter(|(name, _)| !LOCALE_VARIABLES.contains(&name.as_slice())) {
             let pos = env.iter().position(|s| name_of(s) == *name);
             if value.is_empty() {
                 if let Some(i) = pos { env.remove(i); }

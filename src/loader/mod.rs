@@ -862,6 +862,7 @@ impl Loader {
         console_mgr.key_relay = key_relay::from_env();
         if console_mgr.key_relay { kbd_reading::from_env(); }
         crate::gui::font::set_active_codepage(locale.codepage);
+        crate::gui::font::set_user_region(locale.han_region());
 
         // The command line, environment and process id a parent passed.
         let startup = inherit::StartupInfo::from_env();

@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
     let dirs = cfg.libpath_dirs();
     assert!(dirs.len() <= MAX_LIBPATH_ENTRIES);
     assert!(dirs.iter().all(|d| !d.is_empty() && d.len() <= MAX_LIBPATH_DIR));
-    let env = cfg.environment();
+    let env = cfg.environment(vec![b"LANG=zh_TW".to_vec(), b"LC_TIME=ja_JP".to_vec()]);
     assert!(env.iter().map(|s| s.len() + 1).sum::<usize>() <= inherit::MAX_ENV_BLOCK, "one environment block");
     let limit = threads_limit(Some(data), None);
     assert!((MIN_THREADS..=MAX_THREADS).contains(&limit));

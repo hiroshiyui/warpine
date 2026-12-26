@@ -877,14 +877,26 @@ fn a_language_and_a_region_reach_a_program_apart() {
         let mut cmd = Command::new("timeout");
         cmd.arg("30").arg(warpine()).args(options).arg(sample_path(SAMPLE)).envs(PINNED_ENV.iter().copied())
             .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null());
-        for v in ["WARPINE_COUNTRY", "WARPINE_CODEPAGE", "WARPINE_LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_MONETARY", "LC_NUMERIC"] {
-            cmd.env_remove(v);
-        }
-        let out = cmd.envs(host.iter().copied()).output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        let output = |cmd: &mut Command| {
+            for v in ["WARPINE_COUNTRY", "WARPINE_CODEPAGE", "WARPINE_LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_MONETARY", "LC_NUMERIC"] {
+                cmd.env_remove(v);
+            }
+            let out = cmd.envs(host.iter().copied()).output().expect("run warpine");
+            String::from_utf8_lossy(&out.stdout).replace('\r', "")
+        };
+        let text = output(&mut cmd);
         for line in ["codepage[0]=950\n", "country=81\n", "fsDateFmt=2\n", "currency in 950: A2 44\n", "All tests PASSED!"] {
             assert!(text.contains(line), "{options:?} {line}{text}");
         }
+        // The environment programs start with says it too.
+        let mut cmd = Command::new("timeout");
+        cmd.arg("30").arg(warpine()).args(options).args(["--headless=on", "CMD.EXE", "/C", "SET"]).envs(PINNED_ENV.iter().copied())
+            .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null());
+        let text = output(&mut cmd);
+        for line in ["LANG=zh_TW\n", "LC_TIME=ja_JP\n", "LC_MONETARY=ja_JP\n", "LC_NUMERIC=ja_JP\n"] {
+            assert!(text.contains(line), "{options:?} {line}{text}");
+        }
+        assert!(!text.contains("UTF-8") && !text.contains("LC_CTYPE"), "{text}");
     }
 }
 

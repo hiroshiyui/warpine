@@ -203,6 +203,28 @@ impl Os2Locale {
         Self { country, codepage, names, kept, time, money, numbers }
     }
 
+    /// The locale of a process that runs no program (the desktop server),
+    /// from the session's drive C.
+    pub fn of_session() -> Self {
+        Self::from_host_and_config(&super::config_sys::load(&super::vfs::DriveManager::of_session()))
+    }
+
+    /// What a program's environment says of it, for POSIX's precedence:
+    /// `LANG`, and each category that is not `LANG`'s. These are Warpine's
+    /// names, whatever the host's variables hold.
+    pub fn environment(&self) -> Vec<Vec<u8>> {
+        let lang = self.name(Aspect::Messages);
+        std::iter::once(format!("LANG={lang}"))
+            .chain(Aspect::ALL.into_iter().filter(|a| self.name(*a) != lang).map(|a| format!("{}={}", a.category(), self.name(a))))
+            .map(String::into_bytes).collect()
+    }
+
+    /// How its reader has Han characters drawn, where no code page says it.
+    pub fn han_region(&self) -> crate::gui::font::CjkRegion {
+        let name = self.name(Aspect::Characters);
+        crate::gui::font::CjkRegion::of_locale(name.language(), name.territory())
+    }
+
     /// The locale of `aspect`.
     pub fn name(&self, aspect: Aspect) -> &LocaleName { &self.names[aspect as usize] }
 
@@ -323,6 +345,17 @@ mod tests {
             assert_eq!((l.country, l.codepage), (81, 950), "Japan's country, Chinese's code page");
             assert_eq!((l.time.date_fmt, l.money.symbols[0], l.money.decimal_places), (2, "¥", 0));
         }
+    }
+
+    #[test]
+    fn a_program_s_environment_says_it() {
+        let env = |l: &Os2Locale| l.environment().into_iter().map(|s| String::from_utf8(s).unwrap()).collect::<Vec<_>>().join(" ");
+        assert_eq!(env(&Os2Locale::default()), "LANG=en_US");
+        let l = locale(&[(LANGUAGE_VAR, "zh_TW"), (COUNTRY_VAR, "JP"), (NUMBERS_VAR, "zh_TW")], "", &[]);
+        assert_eq!(env(&l), "LANG=zh_TW LC_TIME=ja_JP LC_MONETARY=ja_JP");
+        assert_eq!(l.han_region(), crate::gui::font::CjkRegion::TraditionalChinese);
+        // Never the host's text: its name, read and written anew.
+        assert_eq!(env(&locale(&[], "", &[("LANG", "de_AT.UTF-8@euro")])), "LANG=de_AT");
     }
 
     #[test]

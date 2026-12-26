@@ -277,7 +277,7 @@ pub fn run(dir: &Path, session: &Path, start: Option<&str>, runs: Option<(&str, 
         std::thread::sleep(LOCK_RETRY);
     };
     let mut log = Log::open();
-    let mut drives = drive_c();
+    let mut drives = crate::loader::vfs::DriveManager::of_session();
     let services = load_services(&mut drives, &mut |m| log.line(m));
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let (tx, rx) = mpsc::channel();
@@ -693,18 +693,6 @@ fn take_lock(dir: &Path) -> Option<std::fs::File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(dir.join(LOCK_NAME)).ok()?;
     // SAFETY: flock on a descriptor this function owns.
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
-}
-
-/// A drive manager with the session's drive C (`C:\WARPINE\SERVICES`,
-/// `CONFIG.SYS`, the programs).
-fn drive_c() -> crate::loader::vfs::DriveManager {
-    let path = crate::loader::vfs::DriveManager::default_drive_c_path();
-    let mut drives = crate::loader::vfs::DriveManager::with_drive_c(path.clone());
-    match crate::loader::vfs_hostdir::HostDirBackend::new(path) {
-        Ok(backend) => drives.mount(2, Box::new(backend)),
-        Err(e) => log::warn!("[services] no drive C: {e}"),
-    }
-    drives
 }
 
 /// The manager's log: lines with the time, appended.

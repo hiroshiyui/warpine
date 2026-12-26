@@ -1215,6 +1215,18 @@ impl DriveManager {
         base_dir.join("warpine/drive_c")
     }
 
+    /// A drive manager with the session's drive C, for a process that runs
+    /// no program: its `CONFIG.SYS`, `C:\WARPINE\SERVICES`, the programs.
+    pub fn of_session() -> Self {
+        let path = Self::default_drive_c_path();
+        let mut drives = Self::with_drive_c(path.clone());
+        match super::vfs_hostdir::HostDirBackend::new(path) {
+            Ok(backend) => drives.mount(2, Box::new(backend)),
+            Err(e) => log::warn!("[vfs] no drive C: {e}"),
+        }
+        drives
+    }
+
     /// A drive manager whose C: is the host directory `drive_c_path`
     /// (created if missing), the current drive.
     pub fn with_drive_c(drive_c_path: PathBuf) -> Self {

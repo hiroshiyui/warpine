@@ -366,6 +366,9 @@ fn main() {
         // So is the process keeper (ADR-0231), which looks at processes
         // this one cannot.
         let keeper = keeper::client::Keeper::start(std::path::Path::new(dir), false);
+        // Its own texts (the input methods' candidates) are for the user's
+        // language; drive C is out of its reach once it is confined.
+        gui::font::set_user_region(loader::locale::Os2Locale::of_session().han_region());
         // The server reaches the session and the display only (ADR-0111):
         // its services directory granted by name, as it may lie outside
         // the runtime directory (`WARPINE_PIPE_DIR`).

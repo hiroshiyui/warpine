@@ -160,13 +160,36 @@ pub enum CjkRegion {
 }
 
 impl CjkRegion {
-    /// Region for a guest codepage; non-DBCS codepages map to Japanese, the
-    /// face with the broadest coverage.
+    /// Region for a guest codepage: the one it is made for, else (UTF-8,
+    /// code pages without Han characters) the user's ([`set_user_region`]).
     pub fn from_codepage(cp: u32) -> CjkRegion {
+        Self::of_codepage(cp).unwrap_or_else(|| match USER_REGION.load(Ordering::Relaxed) {
+            1 => CjkRegion::Korean,
+            2 => CjkRegion::TraditionalChinese,
+            3 => CjkRegion::SimplifiedChinese,
+            _ => CjkRegion::Japanese,
+        })
+    }
+
+    /// The region codepage `cp` is made for.
+    fn of_codepage(cp: u32) -> Option<CjkRegion> {
         match cp {
-            949 | 1361 => CjkRegion::Korean,
-            950 | 938 | 948 => CjkRegion::TraditionalChinese,
-            936 | 1381 | 1386 => CjkRegion::SimplifiedChinese,
+            932 | 942 | 943 => Some(CjkRegion::Japanese),
+            949 | 1361 => Some(CjkRegion::Korean),
+            950 | 938 | 948 => Some(CjkRegion::TraditionalChinese),
+            936 | 1381 | 1386 => Some(CjkRegion::SimplifiedChinese),
+            _ => None,
+        }
+    }
+
+    /// The region of a locale: how Han characters are drawn for a reader of
+    /// `language` in `territory`. Japanese for a language without them, its
+    /// face having the broadest coverage.
+    pub fn of_locale(language: &str, territory: &str) -> CjkRegion {
+        match (language, territory) {
+            ("ko", _) => CjkRegion::Korean,
+            ("zh", "TW" | "HK" | "MO") => CjkRegion::TraditionalChinese,
+            ("zh", _) => CjkRegion::SimplifiedChinese,
             _ => CjkRegion::Japanese,
         }
     }
@@ -328,6 +351,21 @@ fn host_family(facename: &str) -> Option<(u16, bool, bool)> {
 
 /// Active guest codepage, used only to order the CJK fallback faces.
 static CJK_CODEPAGE: AtomicU32 = AtomicU32::new(0);
+
+/// The region of the user's locale, as [`CjkRegion::from_codepage`] numbers
+/// them.
+static USER_REGION: AtomicU32 = AtomicU32::new(0);
+
+/// How Han characters are drawn where no code page says it: as the user's
+/// language does (ADR-0233 decision 4).
+pub fn set_user_region(region: CjkRegion) {
+    USER_REGION.store(match region {
+        CjkRegion::Korean => 1,
+        CjkRegion::TraditionalChinese => 2,
+        CjkRegion::SimplifiedChinese => 3,
+        CjkRegion::Japanese | CjkRegion::Auto => 0,
+    }, Ordering::Relaxed);
+}
 
 /// Tell the font layer which codepage the guest process uses, so that text
 /// drawn with [`CjkRegion::Auto`] uses the matching regional face (Japanese
@@ -1292,12 +1330,17 @@ mod tests {
         // A shared Han ideograph follows the codepage's regional face. The
         // Korean face carries no Hanja, so CP949 falls through to the next one.
         for (cp, first, han) in [(932, FACE_JP, FACE_JP), (936, FACE_SC, FACE_SC),
-                                 (950, FACE_TC, FACE_TC), (949, FACE_KR, FACE_JP),
-                                 (850, FACE_JP, FACE_JP)] {
-            let region = CjkRegion::from_codepage(cp);
+                                 (950, FACE_TC, FACE_TC), (949, FACE_KR, FACE_JP)] {
+            let region = CjkRegion::of_codepage(cp).unwrap();
             assert_eq!(cjk_order(region)[0], first);
             assert!(matches!(resolve('中', FontSpec { cjk: region, ..spec }),
                              GlyphSource::Outline { face, .. } if face == han), "cp {cp}");
+        }
+        // The others leave it to the user's language.
+        assert_eq!([437, 850, 1208].map(CjkRegion::of_codepage), [None; 3]);
+        for (l, t, want) in [("zh", "TW", CjkRegion::TraditionalChinese), ("zh", "HK", CjkRegion::TraditionalChinese), ("zh", "CN", CjkRegion::SimplifiedChinese),
+                             ("zh", "", CjkRegion::SimplifiedChinese), ("ko", "KR", CjkRegion::Korean), ("ja", "JP", CjkRegion::Japanese), ("en", "US", CjkRegion::Japanese)] {
+            assert_eq!(CjkRegion::of_locale(l, t), want, "{l}_{t}");
         }
         // An explicit region is fixed when the spec is built: it does not
         // follow later changes of the process codepage, unlike `Auto`.
