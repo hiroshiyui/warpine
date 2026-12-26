@@ -61,9 +61,16 @@
 //! bits the user set (`flStyleMask`; the style list's always); `clrFore`
 //! may be `CLR_NOINDEX` (the default text colour).
 //!
-//! Not supported: colour choices
-//! (`FNTM_COLORCHANGED`: no public description at hand of when it is
-//! sent), printer fonts (`hpsPrinter`, `FNTS_*FILTER`), and
+//! The sample's colours are chosen as any window's are: a colour of the
+//! Shell's Color Palette dropped on the sample (with Ctrl the text's), or
+//! applied to it by the keyboard (`pm_userpres.rs`). It is a choice of the
+//! dialog, not kept for the program: the sample shows it, the dialog
+//! procedure is sent `FNTM_COLORCHANGED` (mp1 the colour, mp2
+//! `CLRC_FOREGROUND` or `CLRC_BACKGROUND`) then `FNTM_UPDATEPREVIEW`, OK and
+//! Apply write `clrFore` / `clrBack`, and Reset takes it back. Which act
+//! sends the message is Warpine's own reading (ADR-0218, unverified).
+//!
+//! Not supported: printer fonts (`hpsPrinter`, `FNTS_*FILTER`), and
 //! `FNTS_BITMAPONLY` (all of Warpine's fonts are outline fonts that scale
 //! to any size, so the filter is ignored rather than leaving nothing).
 
@@ -73,6 +80,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_presparam::{MAX_FONT_POINTS, PP_BACKGROUNDCOLOR, PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR};
 use super::pm_button::{CHECK_INDETERMINATE, CHECK_ON};
+use super::pm_records::PaletteItem;
 use super::pm_stddlg::*;
 use super::{ApiResult, Loader};
 
@@ -120,6 +128,9 @@ pub const FNTM_STYLECHANGED: u32 = WM_USER + 52;
 pub const FNTM_COLORCHANGED: u32 = WM_USER + 53;
 pub const FNTM_UPDATEPREVIEW: u32 = WM_USER + 54;
 pub const FNTM_FILTERLIST: u32 = WM_USER + 55;
+/// `FNTM_COLORCHANGED`'s mp2: whose colour changed (`<pmstddlg.h>`).
+pub const CLRC_FOREGROUND: u32 = 1;
+pub const CLRC_BACKGROUND: u32 = 2;
 /// Font-type bits of `FNTM_FILTERLIST` (`<pmstddlg.h>`).
 pub const FNTI_VECTORFONT: u32 = 0x0002;
 pub const FNTI_FIXEDWIDTHFONT: u32 = 0x0004;
@@ -400,8 +411,10 @@ pub struct FontDlgState {
     pub choice: FontChoice,
     /// The choice the dialog started with (Reset).
     pub initial: FontChoice,
-    /// The sample's colours (RGB).
-    pub colors: (u32, u32),
+    /// The sample's text and background colours.
+    pub colors: SampleColors,
+    /// [`Self::colors`] as the dialog started (Reset).
+    pub initial_colors: SampleColors,
     pub committed: bool,
     pub modeless: bool,
     /// With `FNTS_OWNERDRAWPREVIEW`: the emphasis bits the user set or
@@ -409,6 +422,48 @@ pub struct FontDlgState {
     pub mask: u16,
     /// [`Self::mask`] as the dialog started (Reset).
     pub initial_mask: u16,
+}
+
+/// The sample's text and background colours, text first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleColors {
+    /// As `clrFore` / `clrBack` hold them: `CLR_*` or RGB.
+    pub clr: (u32, u32),
+    /// As the sample shows them.
+    pub rgb: (u32, u32),
+}
+
+impl SampleColors {
+    /// The colours `clrFore` / `clrBack` ask for.
+    fn new(fore: u32, back: u32) -> Self {
+        SampleColors { clr: (fore, back), rgb: sample_colors(fore, back) }
+    }
+
+    /// The user chose `rgb` for the text or the background, or, with
+    /// `None`, took back the choice there (`initial`).
+    fn pick(&mut self, foreground: bool, rgb: Option<u32>, initial: &SampleColors) {
+        // Two alike, as in a structure left zero, are shown black on white:
+        // the one not chosen is written back as it is shown.
+        if self == initial && super::pm_types::default_color(self.clr.0) == super::pm_types::default_color(self.clr.1) {
+            self.clr = (color_value(self.rgb.0), color_value(self.rgb.1));
+        }
+        let (clr, shown) = match rgb {
+            Some(rgb) => (color_value(rgb), rgb),
+            None if foreground => (initial.clr.0, initial.rgb.0),
+            None => (initial.clr.1, initial.rgb.1),
+        };
+        if foreground { (self.clr.0, self.rgb.0) = (clr, shown) } else { (self.clr.1, self.rgb.1) = (clr, shown) }
+    }
+}
+
+/// `rgb` as a `clrFore` that means it in either colour mode: the `CLR_*`
+/// value of the default colour table's colours (black as RGB is 0, which is
+/// `CLR_BACKGROUND`), else the RGB value.
+fn color_value(rgb: u32) -> u32 {
+    /// The first of the default table's colours after `CLR_BACKGROUND`.
+    const CLR_BLUE: i32 = 1;
+    [CLR_BLACK, CLR_WHITE].into_iter().chain(CLR_BLUE..=CLR_PALEGRAY).map(|c| c as u32)
+        .find(|&c| super::pm_types::default_color(c) == rgb).unwrap_or(rgb)
 }
 
 impl FontDlgState {
@@ -549,7 +604,8 @@ impl Loader {
         let state = FontDlgState {
             pfontdlg: pfntd, program, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
             sizes: sizes.clone(), choice,
-            initial: choice, colors: sample_colors(fd.clr_fore, fd.clr_back), committed: false, modeless,
+            initial: choice, colors: SampleColors::new(fd.clr_fore, fd.clr_back),
+            initial_colors: SampleColors::new(fd.clr_fore, fd.clr_back), committed: false, modeless,
             mask: fd.fl_style_mask as u16 & EMPHASIS, initial_mask: fd.fl_style_mask as u16 & EMPHASIS,
         };
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::Font(Box::new(state)));
@@ -619,7 +675,7 @@ impl Loader {
     fn font_dlg_preview(&self, hwnd: u32) {
         let sample = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let Some((choice, (fore, back))) = wm.std_dialogs.font(hwnd).map(|s| (s.choice, s.colors)) else { return };
+            let Some((choice, (fore, back))) = wm.std_dialogs.font(hwnd).map(|s| (s.choice, s.colors.rgb)) else { return };
             let Some(h) = wm.find_child_by_id(hwnd, DID_SAMPLE) else { return };
             let Some(w) = wm.get_window_mut(h) else { return };
             w.pres_params.set(PP_FONTNAMESIZE, &choice.pres_param());
@@ -690,6 +746,44 @@ impl Loader {
         if changed {
             self.font_dlg_preview(hwnd);
         }
+    }
+
+    /// The font dialog whose sample `hwnd` is.
+    pub(super) fn font_sample_dialog(&self, hwnd: u32) -> Option<u32> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(hwnd).filter(|w| w.id == DID_SAMPLE)?;
+        wm.std_dialogs.font(w.parent).map(|_| w.parent)
+    }
+
+    /// The user gave the sample of font dialog `hwnd` a palette's `item`,
+    /// for its text with `foreground`: the messages for the dialog procedure
+    /// are queued ([`Self::std_flush`] sends them). Whether it was a colour.
+    pub(super) fn font_dlg_color(&self, hwnd: u32, item: &PaletteItem, foreground: bool) -> bool {
+        let rgb = match item {
+            PaletteItem::Color(rgb) => Some(*rgb),
+            PaletteItem::Default { wallpaper: false } => None,
+            _ => return false,
+        };
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let has_proc = wm.get_window(hwnd).is_some_and(|w| w.pfn_wp != 0);
+            let sample = wm.find_child_by_id(hwnd, DID_SAMPLE).unwrap_or(0);
+            let Some(s) = wm.std_dialogs.font_mut(hwnd) else { return false };
+            let (before, initial) = (s.colors, s.initial_colors);
+            s.colors.pick(foreground, rgb, &initial);
+            let after = s.colors;
+            if after == before { return true; }
+            let (clr, whose) = if foreground { (after.clr.0, CLRC_FOREGROUND) } else { (after.clr.1, CLRC_BACKGROUND) };
+            if has_proc {
+                for (msg, mp1, mp2) in [(FNTM_COLORCHANGED, clr, whose), (FNTM_UPDATEPREVIEW, sample, 0)] {
+                    wm.std_dialogs.queue(hwnd, StdSend {
+                        msg, mp1: StdArg::Value(mp1), mp2: StdArg::Value(mp2), tag: StdTag::Notify,
+                    });
+                }
+            }
+        }
+        self.font_dlg_preview(hwnd);
+        true
     }
 
     /// The dialog procedure refused `items` (`FNTM_FILTERLIST`): take them
@@ -787,6 +881,7 @@ impl Loader {
                         if let Some(st) = self.shared.window_mgr.lock_or_recover().std_dialogs.font_mut(hwnd) {
                             st.choice = st.initial;
                             st.mask = st.initial_mask;
+                            st.colors = st.initial_colors;
                         }
                         self.font_dlg_show(hwnd, &s.initial);
                     }
@@ -856,6 +951,8 @@ impl Loader {
             self.write_out::<u32>(p.wrapping_add(FN_FL_STYLE_MASK), mask);
         }
         self.write_out::<u32>(p.wrapping_add(FN_FL_TYPE), if c.italic { FTYPE_ITALIC } else { 0 });
+        self.write_out::<u32>(p.wrapping_add(FN_CLR_FORE as u32), s.colors.clr.0);
+        self.write_out::<u32>(p.wrapping_add(FN_CLR_BACK as u32), s.colors.clr.1);
         self.write_out::<u32>(p.wrapping_add(FN_FL_FLAGS), FNTF_SCREENFONTSELECTED);
         self.write_out::<i32>(p.wrapping_add(FN_LEM_HEIGHT), m.line_height);
         self.write_out::<i32>(p.wrapping_add(FN_LX_HEIGHT), m.x_height);
@@ -1017,6 +1114,9 @@ mod tests {
 
     use crate::loader::mutex_ext::MutexExt;
 
+    const CLR_BLUE: u32 = 1;
+    const CLR_RED: u32 = 2;
+    const CLR_YELLOW: u32 = 6;
     const FD: u32 = 0x0008_0000;
     const FAMILY: u32 = 0x0008_1000;
     const FAMILY_LEN: u16 = 64;
@@ -1102,7 +1202,7 @@ mod tests {
         l.guest_write::<u32>(FD + FN_FL_STYLE_MASK, u32::from(FATTR_SEL_UNDERSCORE)).unwrap();
         l.guest_write::<i32>(FD + FN_CLR_FORE as u32, CLR_NOINDEX).unwrap();
         let dlg = open(&l, frame);
-        assert_eq!(l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().colors.0, 0x000000,
+        assert_eq!(l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().colors.rgb.0, 0x000000,
                    "CLR_NOINDEX: the default text colour");
         assert_eq!(l.std_check_state(dlg, DID_UNDERSCORE), CHECK_ON);
         assert_eq!(l.std_check_state(dlg, DID_STRIKEOUT), CHECK_INDETERMINATE, "left as it is");
@@ -1275,6 +1375,84 @@ mod tests {
         assert_eq!(l.read_guest_string(s[0][2]), "17");
         // The default procedure's answers.
         assert!(matches!(l.font_dlg_message(dlg, FNTM_FILTERLIST, 0, 0), ApiResult::Normal(1)));
+    }
+
+    /// ADR-0218: a palette's colour on the sample is told to the dialog
+    /// procedure, shown, written back by OK, taken back by "DEFAULT" and by
+    /// Reset, and not kept for the program.
+    #[test]
+    fn a_palettes_colour_on_the_sample_is_the_dialogs() {
+        use super::super::pm_presparam::PP_BACKGROUNDCOLOR;
+        use super::super::pm_userpres::{WM_WRPAPPLYPALETTE, WRP_PALETTE_FOREGROUND};
+        const PROC: u32 = 0x0002_0000;
+        let (l, frame) = session();
+        fontdlg(&l, FNTS_RESETBUTTON, "Courier", 12, 0);
+        // Colours left zero: black on white.
+        l.guest_write::<u32>(FD + FN_CLR_FORE as u32, 0).unwrap();
+        l.guest_write::<u32>(FD + FN_CLR_BACK as u32, 0).unwrap();
+        l.guest_write::<u32>(FD + FN_PFN_DLG_PROC as u32, PROC).unwrap();
+        let dlg = open(&l, frame);
+        // The calls a message makes, each answered 1.
+        let sends = |r: ApiResult| -> Vec<[u32; 4]> {
+            let ApiResult::CallChain(mut chain) = r else { return Vec::new() };
+            let calls: Vec<[u32; 4]> = chain.steps.iter().map(|s| match s {
+                super::super::pm_hook::CallStep::Guest { proc_addr: PROC, args, .. } => [args[0], args[1], args[2], args[3]],
+                other => panic!("{other:?}"),
+            }).collect();
+            for _ in &calls { chain.returned(1, false); }
+            chain.steps.clear();
+            l.finish_chain(&chain);
+            calls
+        };
+        assert!(!sends(l.std_flush(dlg, ApiResult::Normal(0))).is_empty(), "FNTM_FILTERLIST");
+        let sample = l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_SAMPLE).unwrap();
+        let shown = || {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let get = |id: u32| wm.pres_color(sample, id, true).unwrap();
+            (get(PP_FOREGROUNDCOLOR), get(PP_BACKGROUNDCOLOR))
+        };
+        let apply = |text: &[u8], flags: u32| -> Vec<[u32; 4]> {
+            let item = l.shared.window_mgr.lock_or_recover().drag.strings.add(text).expect("handle");
+            sends(l.palette_apply_message(sample, WM_WRPAPPLYPALETTE, item, flags).expect("a palette's message"))
+        };
+        assert_eq!(apply(b"DRF_WRPCOLOR|#123456", 0),
+                   [[dlg, FNTM_COLORCHANGED, 0x123456, CLRC_BACKGROUND], [dlg, FNTM_UPDATEPREVIEW, sample, 0]]);
+        assert_eq!(shown(), (0x000000, 0x123456));
+        // A colour of the default table by its index.
+        assert_eq!(apply(b"DRF_WRPCOLOR|#FF0000", WRP_PALETTE_FOREGROUND)[0],
+                   [dlg, FNTM_COLORCHANGED, CLR_RED, CLRC_FOREGROUND]);
+        assert_eq!(shown(), (0xFF0000, 0x123456));
+        assert!(apply(b"DRF_WRPCOLOR|#FF0000", WRP_PALETTE_FOREGROUND).is_empty(), "no change, no message");
+        assert!(apply(b"DRF_WRPWALLPAPER|DEFAULT", 0).is_empty(), "no wallpaper");
+        // A change of the font keeps them; a "DEFAULT" takes one back.
+        l.font_dlg_change(dlg, |c| c.points = 20);
+        assert_eq!(shown(), (0xFF0000, 0x123456));
+        assert_eq!(apply(b"DRF_WRPCOLOR|DEFAULT", WRP_PALETTE_FOREGROUND).len(), 2 + 2, "with the font's two, still queued");
+        assert_eq!(shown(), (0x000000, 0x123456));
+        assert!(l.shared.user_presparams.lock_or_recover().windows.is_empty(), "nothing kept for the program");
+        let written = || (l.guest_read::<u32>(FD + FN_CLR_FORE as u32).unwrap(), l.guest_read::<u32>(FD + FN_CLR_BACK as u32).unwrap());
+        apply(b"DRF_WRPCOLOR|#0000FF", WRP_PALETTE_FOREGROUND);
+        l.font_dlg_message(dlg, WM_COMMAND, DID_APPLY_BUTTON, 0);
+        assert_eq!(written(), (CLR_BLUE, 0x123456), "Apply");
+        l.font_dlg_message(dlg, WM_COMMAND, DID_RESET_BUTTON, 0);
+        assert_eq!(shown(), (0x000000, 0xFF_FFFF));
+        l.font_dlg_commit(dlg, DID_OK);
+        assert_eq!(written(), (0, 0), "as the program gave them");
+    }
+
+    /// The one colour chosen of two left alike: the other is written back as
+    /// it was shown.
+    #[test]
+    fn a_colour_chosen_of_two_alike_keeps_the_other_as_shown() {
+        let initial = SampleColors::new(0, 0);
+        let mut c = initial;
+        c.pick(false, Some(0xFFFF00), &initial);
+        assert_eq!(c, SampleColors { clr: (CLR_BLACK as u32, CLR_YELLOW), rgb: (0, 0xFFFF00) });
+        // Alike by choice: shown as chosen.
+        c.pick(true, Some(0xFFFF00), &initial);
+        assert_eq!(c.rgb, (0xFFFF00, 0xFFFF00));
+        assert_eq!((color_value(0), color_value(0xFF_FFFF), color_value(0xC0C0C0), color_value(0xC0C0C1)),
+                   (CLR_BLACK as u32, CLR_WHITE as u32, CLR_PALEGRAY as u32, 0xC0C0C1));
     }
 
     #[test]

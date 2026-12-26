@@ -9,6 +9,9 @@
  *   - WinDrawBorder's DB_RAISED and DB_DEPRESSED: a border lit from the top
  *     left, and one lit from the bottom right.
  *   - DosSysCtl: the process is not being debugged.
+ *   - The font dialog's FNTM_COLORCHANGED: its procedure applies colours to
+ *     the sample as the Shell's Color Palette does (WM_WRPAPPLYPALETTE),
+ *     hears of each, and OK writes them back.
  *
  * Each check is written to stdout:
  *
@@ -20,6 +23,8 @@
  */
 #define INCL_WIN
 #define INCL_GPI
+#define INCL_WINSTDFONT
+#define INCL_WINSTDDRAG
 #define INCL_DOSFILEMGR
 #define INCL_DOSERRORS
 #define INCL_ERRORS
@@ -45,6 +50,16 @@ HRGN APIENTRY GpiCreatePolygonRegion( HPS hps, ULONG ulCount, PPOLYGON paplgn, U
 #define DOSSYSCTL_AM_I_DEBUGGED 2
 APIRET APIENTRY DosSysCtl( ULONG ulFunction, PVOID pvData );
 #endif
+
+#ifdef __WATCOMC__
+/* Warpine's own (os2/warpine.h). */
+#define WM_WRPAPPLYPALETTE     0x0FB8
+#define WRP_PALETTE_FOREGROUND 1
+#else
+#include <os2/warpine.h>
+#endif
+
+#define WM_DIALOGS ( WM_USER + 1 )    /* to the client: open the dialogs */
 
 #define GRID_W 90      /* the pels compared, from the window's origin */
 #define GRID_H 60
@@ -262,30 +277,98 @@ static void draw_picture( HPS hps, PRECTL prcl )
     WinDrawBorder( hps, &rc, 12, 8, 0, CLR_WHITE, DB_RAISED | DB_INTERIOR );
 }
 
+/* ---------- the font dialog's colours ---------- */
+
+static LONG font_told[4];     /* FNTM_COLORCHANGED's parameters, twice */
+static int  n_font_told = 0;
+static LONG previews = 0;
+
+/* What the Color Palette's Apply to... posts. */
+static void apply_color( HWND hwnd, PSZ item, ULONG flags )
+{
+    WinPostMsg( hwnd, WM_WRPAPPLYPALETTE, MPFROMLONG( DrgAddStrHandle( item ) ), MPFROMLONG( flags ) );
+}
+
+MRESULT EXPENTRY FontProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    HWND sample;
+
+    switch( msg ) {
+    case WM_INITDLG:
+        sample = WinWindowFromID( hwnd, DID_SAMPLE );
+        apply_color( sample, "DRF_WRPCOLOR|#FF0000", WRP_PALETTE_FOREGROUND );
+        apply_color( sample, "DRF_WRPCOLOR|#102030", 0 );
+        break;
+    case FNTM_COLORCHANGED:
+        if( n_font_told < 4 ) {
+            font_told[n_font_told++] = LONGFROMMP( mp1 );
+            font_told[n_font_told++] = LONGFROMMP( mp2 );
+        }
+        /* Both heard of: OK. */
+        if( n_font_told == 4 ) WinPostMsg( hwnd, WM_COMMAND, MPFROMSHORT( DID_OK ), 0 );
+        return 0;
+    case FNTM_UPDATEPREVIEW:
+        previews++;
+        break;
+    }
+    return WinDefFontDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+static void font_checks( HWND owner )
+{
+    FONTDLG fd;
+    char    family[FACESIZE];
+
+    memset( &fd, 0, sizeof( fd ) );
+    strcpy( family, "IBM Plex Sans" );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FNTS_CENTER;
+    fd.pfnDlgProc = (PFNWP)FontProc;
+    fd.pszFamilyname = family;
+    fd.usFamilyBufLen = sizeof( family );
+    fd.fxPointSize = MAKEFIXED( 12, 0 );
+    fd.clrFore = CLR_BLACK;
+    fd.clrBack = CLR_WHITE;
+    check( "WinFontDlg", WinFontDlg( HWND_DESKTOP, owner, &fd ) != NULLHANDLE, TRUE );
+    check( "-> DID_OK", fd.lReturn, DID_OK );
+    check( "FNTM_COLORCHANGED, twice", n_font_told, 4 );
+    check( "mp1: the text's colour", font_told[0], CLR_RED );
+    check( "mp2: CLRC_FOREGROUND", font_told[1], CLRC_FOREGROUND );
+    check( "mp1: the background's colour", font_told[2], 0x102030 );
+    check( "mp2: CLRC_BACKGROUND", font_told[3], CLRC_BACKGROUND );
+    check( "FNTM_UPDATEPREVIEW with it", previews >= 1, TRUE );
+    check( "OK writes clrFore", fd.clrFore, CLR_RED );
+    check( "and clrBack", fd.clrBack, 0x102030 );
+}
+
 /* ---------- the window ---------- */
 
 MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     HPS   hps;
     RECTL rc;
+    char  line[64];
 
     switch( msg ) {
     case WM_PAINT:
         hps = WinBeginPaint( hwnd, NULLHANDLE, NULL );
         if( !checked ) {
-            char line[64];
             checked = TRUE;
             /* A TRUE here would be ERROR_INVALID_FUNCTION's value, 1. */
             check( "DosSysCtl: not being debugged", (LONG)DosSysCtl( DOSSYSCTL_AM_I_DEBUGGED, NULL ), FALSE );
             check( "DosSysCtl: another function", (LONG)DosSysCtl( 3, NULL ), ERROR_INVALID_FUNCTION );
             region_checks( hps );
             border_checks( hps );
-            put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
-                                                                 n_passed ), "/" ), n_checks ) );
+            WinPostMsg( hwnd, WM_DIALOGS, 0, 0 );
         }
         WinQueryWindowRect( hwnd, &rc );
         draw_picture( hps, &rc );
         WinEndPaint( hps );
+        return 0;
+    case WM_DIALOGS:
+        font_checks( hwnd );
+        put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
+                                                             n_passed ), "/" ), n_checks ) );
         return 0;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );

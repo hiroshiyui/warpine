@@ -31,6 +31,9 @@
 //!   Windows of one program with the same path (several frames of one
 //!   resource) share one choice, so a drop on one is applied to all of them
 //!   at once. A package's process keeps its own profile (ADR-0165 step 6).
+//! - The sample of a font dialog is the exception: a colour given to it is
+//!   the dialog's choice (`pm_fontdlg.rs`, `FNTM_COLORCHANGED`), written
+//!   into the program's `FONTDLG` and not kept here.
 
 use std::collections::{HashMap, HashSet};
 
@@ -64,7 +67,7 @@ const MAX_PENDING: usize = 4096;
 #[derive(Default)]
 pub struct UserPresParams {
     loaded: bool,
-    windows: HashMap<Vec<u8>, Vec<(u32, Vec<u8>)>>,
+    pub(super) windows: HashMap<Vec<u8>, Vec<(u32, Vec<u8>)>>,
     /// Top-level windows given choices when made, waiting to be given
     /// them again once built (their first show); a handle leaves it when
     /// its window is destroyed, so a later window reusing it is new.
@@ -96,14 +99,25 @@ impl Loader {
         let header = self.drag_header(pdinfo);
         let copy = header.as_ref().is_some_and(|h| h.operation == DO_COPY);
         if msg == DM_DRAGOVER {
-            let usable = !matches!(item, PaletteItem::Wallpaper { .. }) || !copy;
+            let wallpaper = matches!(item, PaletteItem::Wallpaper { .. } | PaletteItem::Default { wallpaper: true });
+            let usable = !(matches!(item, PaletteItem::Wallpaper { .. }) && copy)
+                && !(wallpaper && self.font_sample_dialog(hwnd).is_some());
             return Some(ApiResult::Normal(if usable { DOR_DROP | u32::from(header.map_or(0, |h| h.operation)) << 16 } else { DOR_NEVERDROP }));
         }
         let done = self.apply_palette_item(hwnd, &item, copy);
         if let Some(source) = header.map(|h| h.hwnd_source).filter(|&s| s != 0) {
             self.post_to_window(source, DM_ENDCONVERSATION, 0, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
         }
-        Some(ApiResult::Normal(0))
+        Some(self.palette_answer(hwnd, 0))
+    }
+
+    /// `ret`, the answer to a palette's message applied to `hwnd`, after
+    /// what a font dialog whose sample it is has to tell its procedure.
+    fn palette_answer(&self, hwnd: u32, ret: u32) -> ApiResult {
+        match self.font_sample_dialog(hwnd) {
+            Some(dialog) => self.std_flush(dialog, ApiResult::Normal(ret)),
+            None => ApiResult::Normal(ret),
+        }
     }
 
     /// [`WM_WRPAPPLYPALETTE`] posted to `hwnd` (a frame: to its client):
@@ -119,12 +133,13 @@ impl Loader {
         // Posted to a frame: its client, which lies over the frame's colour.
         let target = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, FID_CLIENT).unwrap_or(hwnd);
         let done = item.is_some_and(|i| self.apply_palette_item(target, &i, flags & WRP_PALETTE_FOREGROUND != 0));
-        Some(ApiResult::Normal(u32::from(done)))
+        Some(self.palette_answer(target, u32::from(done)))
     }
 
     /// Apply a palette's `item` to `hwnd` (`foreground`: a colour for the
     /// text) and keep it for the program. Whether it was applied.
     pub(crate) fn apply_palette_item(&self, hwnd: u32, item: &PaletteItem, foreground: bool) -> bool {
+        if let Some(dialog) = self.font_sample_dialog(hwnd) { return self.font_dlg_color(dialog, item, foreground); }
         let (id, value) = match item {
             PaletteItem::Color(rgb) => (if foreground { PP_FOREGROUNDCOLOR } else { PP_BACKGROUNDCOLOR }, Some(rgb.to_le_bytes().to_vec())),
             PaletteItem::Wallpaper { mode, scale, path } => {
@@ -338,6 +353,8 @@ impl Loader {
         };
         let mut any = false;
         for h in windows {
+            // One kept before the sample's colours were the dialog's.
+            if self.font_sample_dialog(h).is_some() { continue; }
             let Some(key) = self.presparam_key(h) else { continue };
             let Some(params) = self.shared.user_presparams.lock_or_recover().windows.get(&key).cloned() else { continue };
             let mut wm = self.shared.window_mgr.lock_or_recover();

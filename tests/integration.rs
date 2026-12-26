@@ -7107,10 +7107,10 @@ fn gui_pm_region_test_matches_golden() {
 
 /// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
 /// polygon regions against what GpiBox and GpiPolygons paint, raised and
-/// sunken borders, DosSysCtl.
+/// sunken borders, DosSysCtl, the font dialog's FNTM_COLORCHANGED.
 #[test]
 fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
-    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 30);
+    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 40);
 }
 
 /// The picture of pm_extras_test: the three shapes, filled and framed, and

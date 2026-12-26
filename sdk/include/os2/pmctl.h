@@ -713,6 +713,10 @@ typedef struct _MLEOVERFLOW {
 #define FNTM_COLORCHANGED      0x1035
 #define FNTM_UPDATEPREVIEW     0x1036
 #define FNTM_FILTERLIST        0x1037
+/* FNTM_COLORCHANGED's mp2: whose colour mp1 is. Warpine sends it when the
+ * user gives the sample a colour of the Color Palette (ADR-0218). */
+#define CLRC_FOREGROUND        1
+#define CLRC_BACKGROUND        2
 /* FNTM_FILTERLIST's mp2: MPFROM2SHORT(the field, the font type). */
 #define FNTI_BITMAPFONT        0x0001
 #define FNTI_VECTORFONT        0x0002
