@@ -6357,6 +6357,23 @@ fn locale_test_runs_as_a_we_program() {
     check_locale_test(&dir.path().join("locale_test_we.exe"));
 }
 
+/// ADR-0234: uni_test built as a WE program passes the same checks, its
+/// stack and its heap past 4 GB too.
+#[test]
+fn uni_test_runs_as_a_we_program() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/uni_test", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("uni_test_we.exe");
+    check_uni_test(&exe, &[]);
+    check_uni_test(&exe, &[("WARPINE_HIGH_MEMORY", "area")]);
+}
+
 /// Round nine follow-ups: pm_profile_test built as a WE program (`make we`)
 /// passes the same checks, the 1.x program list's queries writing their
 /// PROGDETAILS / PROGTITLE with the strings after them at its width.

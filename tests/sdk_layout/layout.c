@@ -18,6 +18,7 @@
 #include <os2.h>
 #include <rexxsaa.h>
 #include <os2me.h>
+#include <unidef.h>
 #include <stdio.h>
 #include <stddef.h>
 /* The TCP/IP structures both stacks share (ADR-0123): Open Watcom's headers

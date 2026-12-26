@@ -893,6 +893,26 @@ fn check_locale_test(exe: &Path) {
     }
 }
 
+/// uni_test (ADR-0234): LIBUNI's locales, characters and strings.
+#[test]
+fn libuni_answers_in_the_users_locales() {
+    const SAMPLE: &str = "samples/uni_test/uni_test.exe";
+    if !can_run(SAMPLE) { return; }
+    check_uni_test(Path::new(&sample_path(SAMPLE)), &[]);
+}
+
+/// uni_test's checks, whatever built `exe`, for a reader of Chinese in Japan.
+fn check_uni_test(exe: &Path, env: &[(&str, &str)]) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new("timeout").arg("60").arg(warpine()).args(["--language=zh_TW", "--country=JP", "--codepage=1208"]).arg(exe)
+        .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied()).envs(env.iter().copied())
+        .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in ["中文, 日本: 土曜日, %Y年%m月%d日, ¥", "uni_test: done 42/42"] {
+        assert!(text.contains(line), "{line}: {text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// A reader of Chinese who lives in Japan (ADR-0233), by the settings and
 /// by the host's variables: Japan's country and formats, Chinese's code
 /// page.

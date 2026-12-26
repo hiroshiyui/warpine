@@ -10,6 +10,8 @@
 #ifndef WARPINE_OS2_UCONV_H
 #define WARPINE_OS2_UCONV_H
 
+#include <os2/ulserrno.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,14 +23,6 @@ extern "C" {
 typedef unsigned short UniChar;
 typedef void          *UconvObject;
 #endif /* RC_INVOKED */
-
-/* Return codes (ULS_API_ERROR_BASE 0x20400 plus an index). */
-#define ULS_SUCCESS          0
-#define ULS_ILLEGALSEQUENCE  0x20402
-#define ULS_INVALID          0x2040E
-#define ULS_NOMEMORY         0x2040D
-#define ULS_BADOBJECT        0x2040F
-#define ULS_BUFFERFULL       0x20412
 
 #ifndef RC_INVOKED
 int APIENTRY UniCreateUconvObject(UniChar *code_set, UconvObject *uobj);

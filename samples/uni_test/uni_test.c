@@ -1,0 +1,228 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * uni_test - LIBUNI.DLL's locales, characters and strings (ADR-0234), for
+ * the reader of Taiwanese Mandarin who lives in Japan (ADR-0233): the
+ * empty locale name gives this program that user's six locales.
+ *
+ * Run it as `warpine --language zh_TW --country JP`; the checks are for
+ * that. What it shows is UTF-8, converted by UCONV. The source is UTF-8.
+ *
+ * Each check is written to stdout:
+ *
+ *   uni_test: <name>: ok
+ *   uni_test: <name>: FAIL
+ *
+ * followed by "uni_test: done <passed>/<total>".
+ */
+#define INCL_DOS
+#define INCL_DOSERRORS
+#include <os2.h>
+#include <unidef.h>
+#include <uconv.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define NO_OBJECT ((void *)1)
+#define BUFFERS   64      /* more texts than a function has at once */
+
+static int         n_checks = 0, n_passed = 0;
+static UconvObject utf8;
+
+static void write_stdout( const char *s )
+{
+    ULONG written;
+    DosWrite( 1, (PVOID)s, strlen( s ), &written );
+}
+
+static void check( const char *what, int ok )
+{
+    char line[160];
+    sprintf( line, "uni_test: %s: %s\r\n", what, ok ? "ok" : "FAIL" );
+    write_stdout( line );
+    n_checks++;
+    if( ok ) n_passed++;
+}
+
+/* A UTF-8 text as UniChars, in one of many buffers used in turn. */
+static UniChar *u( const char *text )
+{
+    static UniChar buffers[BUFFERS][256];
+    static int     next = 0;
+    UniChar       *out = buffers[next = ( next + 1 ) % BUFFERS], *to = out;
+    void          *from = (void *)text;
+    size_t         left = strlen( text ), room = 255, lost = 0;
+    memset( out, 0, sizeof( buffers[0] ) );
+    if( UniUconvToUcs( utf8, &from, &left, &to, &room, &lost ) != ULS_SUCCESS ) out[0] = 0;
+    return out;
+}
+
+/* And back. */
+static char *a( const UniChar *text )
+{
+    static char buffers[BUFFERS][1024];
+    static int  next = 0;
+    char       *out = buffers[next = ( next + 1 ) % BUFFERS];
+    void       *to = out;
+    UniChar    *from = (UniChar *)text;
+    size_t      left = UniStrlen( text ), room = 1023, lost = 0;
+    memset( out, 0, sizeof( buffers[0] ) );
+    if( UniUconvFromUcs( utf8, &from, &left, &to, &room, &lost ) != ULS_SUCCESS ) strcpy( out, "?" );
+    return out;
+}
+
+static int is( const UniChar *text, const char *want ) { return text != NULL && !strcmp( a( text ), want ); }
+
+/* An item of a locale, given back at once. */
+static char *item( LocaleObject locale, LocaleItem which )
+{
+    UniChar *text = NULL;
+    char    *copy;
+    if( UniQueryLocaleItem( locale, which, &text ) != ULS_SUCCESS ) return "?";
+    copy = a( text );
+    return UniFreeMem( text ) == ULS_SUCCESS ? copy : "not freed";
+}
+
+static int value( LocaleObject locale, LocaleItem which )
+{
+    int n = -99;
+    return UniQueryLocaleValue( locale, which, &n ) == ULS_SUCCESS ? n : -99;
+}
+
+static LocaleObject locale_of( const char *name )
+{
+    LocaleObject locale = NULL;
+    return UniCreateLocaleObject( UNI_UCS_STRING_POINTER, u( name ), &locale ) == ULS_SUCCESS ? locale : NO_OBJECT;
+}
+
+static void the_users_locale( void )
+{
+    LocaleObject user = NULL, again = NULL;
+    void        *name = NULL;
+    char         line[512], *all;
+
+    check( "the empty name is the environment's locale", UniCreateLocaleObject( UNI_MBS_STRING_POINTER, "", &user ) == ULS_SUCCESS );
+    check( "its name has all six", UniQueryLocaleObject( user, LC_ALL, UNI_MBS_STRING_POINTER, &name ) == ULS_SUCCESS );
+    all = (char *)name;
+    check( "words are one locale's, money and dates another's", !strcmp( all, "zh_TW zh_TW ja_JP ja_JP ja_JP zh_TW" ) );
+    check( "the name makes the same locale", UniCreateLocaleObject( UNI_MBS_STRING_POINTER, all, &again ) == ULS_SUCCESS
+        && !strcmp( item( again, LOCI_sMonthName1 ), "1月" ) && !strcmp( item( again, LOCI_sYesString ), "是" ) );
+    check( "its memory goes back once", UniFreeMem( name ) == ULS_SUCCESS && UniFreeMem( name ) == ULS_BADOBJECT );
+    check( "a stranger's memory does not", UniFreeMem( line ) == ULS_BADOBJECT );
+
+    sprintf( line, "%s, %s: %s, %s, %s\r\n", item( user, LOCI_sLanguage ), item( user, LOCI_sCountry ),
+             item( user, LOCI_sDayName6 ), item( user, LOCI_sLongDate ), item( user, LOCI_sCurrency ) );
+    write_stdout( line );
+    check( "the line in two languages", !strcmp( line, "中文, 日本: 土曜日, %Y年%m月%d日, ¥\r\n" ) );
+    check( "the locale object goes back", UniFreeLocaleObject( again ) == ULS_SUCCESS && UniFreeLocaleObject( again ) == ULS_BADOBJECT );
+    UniFreeLocaleObject( user );
+}
+
+static void other_locales( void )
+{
+    LocaleObject   de = locale_of( "de_DE.UTF-8" ), none = NULL;
+    LocaleToken    token = 0;
+    UNILCONV      *info = NULL;
+    UniChar       *name = NULL, small[8], *list, *p;
+    void          *text = NULL;
+    int            n = 0;
+
+    check( "a locale by its name", de != NO_OBJECT && !strcmp( item( de, LOCI_sName ), "de_DE" ) );
+    check( "its days, months and formats", !strcmp( item( de, LOCI_sDayName7 ), "Sonntag" ) && !strcmp( item( de, LOCI_sAbbrevMonthName3 ), "März" )
+        && !strcmp( item( de, LOCI_sShortDate ), "%d.%m.%Y" ) && !strcmp( item( de, LOCI_sTimeFormat ), "%H:%M:%S" ) );
+    check( "its numbers", value( de, LOCI_iCountry ) == 49 && value( de, LOCI_iFirstDayOfWeek ) == 0 && value( de, LOCI_iCodepage ) == 850 );
+    check( "no item", UniQueryLocaleItem( de, 0, &name ) == ULS_INVALID && UniQueryLocaleValue( de, LOCI_MAXITEM + 1, &n ) == ULS_BADOBJECT );
+    check( "how it writes money", UniQueryLocaleInfo( de, &info ) == ULS_SUCCESS && is( info->decimal_point, "," ) && is( info->thousands_sep, "." )
+        && info->grouping[0] == 3 && info->grouping[1] == 0 && is( info->int_curr_symbol, "EUR " ) && is( info->currency_symbol, "€" )
+        && info->frac_digits == 2 && info->p_cs_precedes == 0 && info->p_sep_by_space == 1 && is( info->debit_sign, "DB" ) && is( info->right_parenthesis, ")" ) );
+    check( "that goes back by its own call", UniFreeMem( info ) == ULS_BADOBJECT && UniFreeLocaleInfo( info ) == ULS_SUCCESS );
+    check( "no locale", UniCreateLocaleObject( UNI_UCS_STRING_POINTER, u( "xx_XX" ), &none ) == ULS_UNSUPPORTED
+        && UniCreateLocaleObject( UNI_UCS_STRING_POINTER, u( "a locale" ), &none ) == ULS_INVALID );
+    check( "NULL is UNIV", !strcmp( item( NULL, LOCI_sName ), "UNIV" ) && !strcmp( item( NULL, LOCI_sDecimal ), "." ) );
+
+    check( "a token and back", UniLocaleStrToToken( UNI_MBS_STRING_POINTER, "de", &token ) == ULS_SUCCESS
+        && UniLocaleTokenToStr( token, UNI_UCS_STRING_POINTER, &text ) == ULS_SUCCESS && is( (UniChar *)text, "de_DE" ) && UniFreeMem( text ) == ULS_SUCCESS );
+    check( "a country's locale", UniMapCtryToLocale( 81, small, 8 ) == ULS_SUCCESS && is( small, "ja_JP" )
+        && UniMapCtryToLocale( 81, small, 5 ) == ULS_BUFFERFULL && UniMapCtryToLocale( 0, small, 8 ) == ULS_INVALID );
+    check( "a country's name for this reader", UniQueryCountryName( u( "DE" ), u( "zh" ), &name ) == ULS_SUCCESS && is( name, "德國" ) );
+    UniFreeMem( name );
+    check( "a language's name", UniQueryLanguageName( u( "ja" ), u( "fr" ), &name ) == ULS_SUCCESS && is( name, "japonais" ) );
+    UniFreeMem( name );
+
+    list = (UniChar *)malloc( 2048 * sizeof( UniChar ) );
+    check( "the list of locales", UniQueryLocaleList( UNI_SYSTEM_LOCALES, list, 2048 ) == ULS_SUCCESS );
+    for( n = 0, p = list; *p != 0; p += UniStrlen( p ) + 1 ) {
+        LocaleObject one = NULL;
+        if( UniCreateLocaleObject( UNI_UCS_STRING_POINTER, p, &one ) == ULS_SUCCESS && UniFreeLocaleObject( one ) == ULS_SUCCESS ) n++;
+        else n = -1000;
+    }
+    check( "makes a locale of each", n > 50 );
+    free( list );
+    UniFreeLocaleObject( de );
+}
+
+static void characters( void )
+{
+    AttrObject  letters = NULL;
+    UNICTYPE   *type, *table = NULL;
+    ULONG       count = 0;
+    USHORT      kinds[4];
+    size_t      at = 99;
+    UniChar    *text = u( "42 台北" );
+
+    check( "letters of any script", UniQueryAlpha( NULL, u( "é" )[0] ) && UniQueryAlpha( NULL, u( "北" )[0] ) && !UniQueryAlpha( NULL, '4' ) );
+    check( "digits and case", UniQueryDigit( NULL, '7' ) && UniQueryXdigit( NULL, 'f' ) && UniQueryUpper( NULL, u( "Ж" )[0] ) && UniQueryLower( NULL, u( "ж" )[0] ) );
+    check( "an attribute by its name", UniQueryChar( ' ', UniQueryAttr( u( "space" ) ) ) == 1 && UniQueryAttr( u( "nonsense" ) ) == 0 );
+    check( "attribute objects", UniCreateAttrObject( NULL, u( "alpha" ), &letters ) == ULS_SUCCESS && UniQueryCharAttr( letters, 'x' ) == 1
+        && UniCreateAttrObject( NULL, u( "nonsense" ), &letters ) == ULS_UNSUPPORTED );
+    check( "the first that has it, and that has not", UniScanForAttr( letters, text, 5, 0, &at ) == ULS_SUCCESS && at == 3
+        && UniScanForAttr( letters, text + 3, 2, 1, &at ) == ULS_NOMATCH );
+    check( "it goes back", UniFreeAttrObject( letters ) == ULS_SUCCESS && UniQueryCharAttr( letters, 'x' ) == 0 );
+    type = UniQueryCharType( u( "カ" )[0] );
+    check( "a character's type", type != NULL && ( type->itype & CT_ALPHA ) && type->charset == CHS_KATAKANA && ( type->extend & C3_KATAKANA ) && type->bidi == C2_LEFTTORIGHT );
+    check( "types of a string", UniQueryStringType( text, 4, kinds, CT_INDEX ) == ULS_SUCCESS
+        && UniQueryCharTypeTable( &count, &table ) == ULS_SUCCESS && kinds[3] < count && UniQueryCharType( text[3] ) == &table[kinds[3]] );
+    check( "the numbers characters stand for", UniQueryNumericValue( '9' ) == 9 && UniQueryNumericValue( 'z' ) == -1 );
+}
+
+static void strings( void )
+{
+    XformObject  form = NULL;
+    LocaleObject turkish = locale_of( "tr" );
+    UniChar      to[32], *from = u( "Größe; Straße" );
+    int          in_size = -1, out_size = 32;
+
+    check( "length, copy and joining", UniStrlen( from ) == 13 && UniStrcpy( to, from ) == to && UniStrcat( to, u( "!" ) ) == to && is( to, "Größe; Straße!" ) );
+    check( "a part copied and joined", UniStrncpy( to, from, 8 ) == to && ( to[8] = 0, is( to, "Größe; S" ) ) && UniStrncat( to, from, 2 ) == to && is( to, "Größe; SGr" ) );
+    check( "finding", UniStrchr( from, u( "ß" )[0] ) == from + 3 && UniStrrchr( from, u( "ß" )[0] ) == from + 11 && UniStrstr( from, u( "Str" ) ) == from + 7
+        && UniStrpbrk( from, u( " ;" ) ) == from + 5 && UniStrspn( from, u( "rGö" ) ) == 3 && UniStrcspn( from, u( ";" ) ) == 5 );
+    check( "comparing", UniStrcmp( from, from ) == 0 && UniStrcmp( u( "a" ), u( "b" ) ) < 0 && UniStrncmp( from, u( "Grün" ), 2 ) == 0
+        && UniStrcmpi( NULL, u( "ÄÖ" ), u( "äö" ) ) == 0 && UniStrncmpi( NULL, u( "ABX" ), u( "aby" ), 2 ) == 0 );
+    check( "the first token", ( UniStrcpy( to, from ), UniStrtok( to, u( "; " ) ) ) == to && is( to, "Größe" ) );
+    check( "upper and lower", is( UniStrupr( to ), "GRÖßE" ) && is( UniStrlwr( to ), "größe" ) && UniToupper( u( "é" )[0] ) == u( "É" )[0] && UniTolower( 'Q' ) == 'q' );
+    check( "Turkish has its own i", UniTransUpper( turkish, 'i' ) == u( "İ" )[0] && UniTransUpper( NULL, 'i' ) == 'I' && UniTransLower( turkish, 'I' ) == u( "ı" )[0] );
+    check( "a transform", UniCreateTransformObject( NULL, u( "katakana" ), &form ) == ULS_SUCCESS
+        && UniTransformStr( form, u( "ひらがな" ), &in_size, to, &out_size ) == ULS_SUCCESS && in_size == 4 && out_size == 4 && is( to, "ヒラガナ" ) );
+    in_size = 4;
+    out_size = 3;
+    check( "into too little room", UniTransformStr( form, u( "ひらがな" ), &in_size, to, &out_size ) == ULS_BUFFERFULL && in_size == 3 && out_size == 3 );
+    check( "that goes back", UniFreeTransformObject( form ) == ULS_SUCCESS && UniFreeTransformObject( form ) != ULS_SUCCESS );
+    UniFreeLocaleObject( turkish );
+}
+
+int main( void )
+{
+    static UniChar name[] = { 'U', 'T', 'F', '-', '8', 0 };
+    char           line[80];
+
+    check( "UTF-8 for what is shown", UniCreateUconvObject( name, &utf8 ) == ULS_SUCCESS );
+    the_users_locale();
+    other_locales();
+    characters();
+    strings();
+    UniFreeUconvObject( utf8 );
+
+    sprintf( line, "uni_test: done %d/%d\r\n", n_passed, n_checks );
+    write_stdout( line );
+    return n_passed == n_checks ? 0 : 1;
+}
