@@ -7097,12 +7097,14 @@ fn slower(steps: &str, factor: u64) -> String {
 }
 
 /// The pictures of `session` on the compositor `env` names, with the
-/// effects `on` or `off`. Past scale 1 it has twice the time: a debug
-/// build draws a maximized window slowly, and CI's runner more so.
+/// effects `on` or `off`. It has twice the steps' time: a debug build draws
+/// a maximized window slowly, and in the whole suite a cascade was once not
+/// open yet after 400 ms (its picture was, value for value, the one without
+/// it).
 fn effect_shots((sample, steps, count, _): EffectSession, env: &[(&str, &str)], scale: &str, effects: &str) -> Vec<Vec<u8>> {
     let mut env = env.to_vec();
     env.extend([("WARPINE_SCALE", scale), ("WARPINE_ANIMATIONS", effects)]);
-    let steps = slower(steps, if scale == "1" { 1 } else { 2 });
+    let steps = slower(steps, 2);
     run_gui_sample_dumps_env(sample, &steps, count, &env).into_iter().map(|d| d.2).collect()
 }
 
