@@ -22,6 +22,7 @@ use crate::gui::damage::Rect;
 use crate::gui::vio_view::{BarHit, ScrollBar};
 use crate::keeper::proto::{Kind, Row};
 use crate::loader::session_threads::Identity;
+use crate::texts::{self, fill, Text};
 
 pub mod draw;
 pub mod serve;
@@ -86,7 +87,7 @@ pub struct Question {
     pub target: Identity,
     pub text: Vec<String>,
     /// Its buttons, *Cancel* (`None`) the last.
-    pub buttons: Vec<(&'static str, Option<Act>)>,
+    pub buttons: Vec<(Text, Option<Act>)>,
     pub focus: usize,
 }
 
@@ -111,7 +112,7 @@ pub struct Window {
     screen: (i32, i32),
     rows: Vec<Shown>,
     /// The keeper has not said anything yet, or there is none.
-    pub note: Option<&'static str>,
+    pub note: Option<Text>,
     shell: Option<Identity>,
     /// None once the one selected has ended, until the user chooses again:
     /// a button must not end another in its place.
@@ -267,7 +268,7 @@ enum Step { Stay, Shut, Do(Outcome) }
 
 impl Window {
     fn new(screen: (i32, i32)) -> Window {
-        let mut w = Window { at: (0, 0), screen, rows: Vec::new(), note: Some("Looking for the processes..."), shell: None, selected: None, place: 0, top: 0, focus: Focus::List,
+        let mut w = Window { at: (0, 0), screen, rows: Vec::new(), note: Some(texts::PROCESSES_LOOKING), shell: None, selected: None, place: 0, top: 0, focus: Focus::List,
                              active: true, question: None, held: Held::Nothing, moving: None };
         let (cx, cy) = w.layout().size;
         w.at = ((screen.0 - cx) / 2, (screen.1 - cy) / 2);
@@ -428,7 +429,7 @@ impl Window {
             _ if is(Scancode::Return) || is(Scancode::KpEnter) || is(Scancode::Space) => return self.answer(self.question.as_ref().map_or(0, |q| q.focus)),
             _ if (is(Scancode::Tab) && !shift) || is(Scancode::Right) || is(Scancode::Down) => q.focus = (q.focus + 1) % n,
             _ if is(Scancode::Tab) || is(Scancode::Left) || is(Scancode::Up) => q.focus = (q.focus + n - 1) % n,
-            _ => if let Some(k) = letter.and_then(|c| q.buttons.iter().position(|(label, _)| draw::mnemonic(label) == Some(c))) { return self.answer(k); },
+            _ => if let Some(k) = letter.and_then(|c| q.buttons.iter().position(|(label, _)| draw::mnemonic(label.shown()) == Some(c))) { return self.answer(k); },
         }
         Step::Stay
     }
@@ -508,22 +509,22 @@ impl Window {
         if act == Act::Close && !shell { return Step::Do(Outcome::Ask(row.who)); }
         let (alone, all) = (self.ended_with(row.who, false).len(), self.ended_with(row.who, true).len());
         let name = &row.name;
-        let mut text = vec![if act == Act::Close { format!("Close {name}?") } else { format!("Force {name} to close?") }];
-        if alone > 1 { text.push(format!("The {alone} processes of its package end.")); }
+        let mut text = vec![fill(if act == Act::Close { texts::PROCESSES_CLOSE_IT } else { texts::PROCESSES_FORCE_IT }.shown(), &[("program", name)])];
+        if alone > 1 { text.push(fill(texts::PROCESSES_WHOLE_PACKAGE.shown(), &[("count", &alone)])); }
         if act != Act::Close {
-            text.push("What it has not saved is lost.".into());
-            match all - alone { 0 => {} 1 => text.push("It started 1 other program.".into()), n => text.push(format!("It started {n} other programs.")) }
+            text.push(texts::PROCESSES_UNSAVED.shown().into());
+            match all - alone { 0 => {} 1 => text.push(texts::PROCESSES_STARTED_ONE.shown().into()), n => text.push(fill(texts::PROCESSES_STARTED.shown(), &[("count", &n)])) }
         }
         if shell {
-            text.push("It is the Workplace Shell: the desktop's objects and the Task Bar".into());
-            text.push("go with it. In a login session, the session ends.".into());
+            text.push(texts::PROCESSES_SHELL.shown().into());
+            text.push(texts::PROCESSES_SHELL_ENDS.shown().into());
         }
         let mut buttons = match act {
-            Act::Close => vec![("~Close", Some(Act::Close))],
-            _ => vec![("~Force close", Some(Act::ForceClose))],
+            Act::Close => vec![(texts::CLOSE, Some(Act::Close))],
+            _ => vec![(texts::PROCESSES_FORCE_CLOSE, Some(Act::ForceClose))],
         };
-        if act != Act::Close && all > alone { buttons.push(("Force close ~with what it started", Some(Act::ForceCloseAll))); }
-        buttons.push(("Cancel", None));
+        if act != Act::Close && all > alone { buttons.push((texts::PROCESSES_FORCE_CLOSE_ALL, Some(Act::ForceCloseAll))); }
+        buttons.push((texts::CANCEL, None));
         self.question = Some(Question { target: row.who, text, focus: buttons.len() - 1, buttons });
         self.held = Held::Nothing;
         Step::Stay

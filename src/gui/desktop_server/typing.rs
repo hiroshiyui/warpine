@@ -320,7 +320,7 @@ impl Typing {
         // turn it is, and is where the pointer goes to the next.
         if !self.engine {
             // One that is starting has not said.
-            return self.several.then_some(if self.host { HOST } else { UNNAMED });
+            return self.several.then_some(if self.host { HOST.shown() } else { UNNAMED });
         }
         if self.silent { return None; }
         let on = self.here.map_or(!self.off, |h| self.is_on(h));
@@ -1241,7 +1241,7 @@ mod tests {
         assert_eq!(d.t.mode(), Some(UNNAMED), "an engine that is starting");
         assert!(!click(&mut d, LEFT_BUTTON) && click(&mut d, RIGHT_BUTTON), "a click does not pass it over");
         d.t.set_methods(&Methods { engine: false, ..methods(2, NextKey::None) });
-        assert_eq!(d.t.mode(), Some(HOST));
+        assert_eq!(d.t.mode(), Some(HOST.shown()));
         assert!(click(&mut d, LEFT_BUTTON));
         d.t.set_methods(&methods(1, NextKey::None));
         assert_eq!(d.t.mode(), None);

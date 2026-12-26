@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, PoisonError, RwLock, RwLockReadGuard};
 
 use crate::po;
 use crate::settings::locale_names::{translations_for, LocaleName};
@@ -27,11 +27,14 @@ static TRANSLATIONS: LazyLock<Vec<(LocaleName, HashMap<String, String>)>> = Lazy
 });
 
 /// The languages of the program this process runs, best first.
-static SPOKEN: OnceLock<Vec<LocaleName>> = OnceLock::new();
+static SPOKEN: RwLock<Vec<LocaleName>> = RwLock::new(Vec::new());
 
-/// This process shows its texts to a reader of `languages`; the first call
-/// decides, as a running program keeps its languages.
-pub fn speak(languages: &[LocaleName]) { let _ = SPOKEN.set(languages.to_vec()); }
+/// This process shows its texts to a reader of `languages`. One that runs a
+/// program says it once, as a running program keeps its languages; the
+/// desktop server again when the session's change.
+pub fn speak(languages: &[LocaleName]) { *SPOKEN.write().unwrap_or_else(PoisonError::into_inner) = languages.to_vec(); }
+
+fn spoken() -> RwLockReadGuard<'static, Vec<LocaleName>> { SPOKEN.read().unwrap_or_else(PoisonError::into_inner) }
 
 /// One of Warpine's own texts, by its English one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,14 +44,18 @@ impl Text {
     pub const fn english(self) -> &'static str { self.0 }
 
     /// The text for this process's user, for what Warpine draws itself.
-    pub fn shown(self) -> &'static str { self.shown_in(SPOKEN.get().map_or(&[], Vec::as_slice)) }
+    pub fn shown(self) -> &'static str { self.shown_in(&spoken()) }
 
     /// The text for a reader of `languages`.
     pub fn shown_in(self, languages: &[LocaleName]) -> &'static str { self.first(languages, &|_| true) }
 
     /// The text for this process's user, for a program that can only write
     /// what `writes` takes: the first language's that it can.
-    pub fn written(self, writes: &dyn Fn(&str) -> bool) -> &'static str { self.first(SPOKEN.get().map_or(&[], Vec::as_slice), writes) }
+    pub fn written(self, writes: &dyn Fn(&str) -> bool) -> &'static str { self.first(&spoken(), writes) }
+
+    /// This text if it is what `english` says, for a name that came from
+    /// another process of Warpine's.
+    pub fn named(english: &str, among: &[Text]) -> Option<Text> { among.iter().copied().find(|t| t.0 == english) }
 
     fn first(self, languages: &[LocaleName], takes: &dyn Fn(&str) -> bool) -> &'static str {
         if languages.is_empty() { return self.0; }
@@ -88,6 +95,9 @@ macro_rules! own_texts {
         const ALL: &[Text] = &[$($name),*];
     };
 }
+
+/// What Warpine's own processes are called.
+pub const SERVICES: [Text; 8] = [SERVICE_DESKTOP, SERVICE_KEEPER, SERVICE_STARTER, SERVICE_BUS, SERVICE_INPUT, SERVICE_GRAPHICS, SERVICE_SESSION, SERVICE_NOTIFICATIONS];
 
 own_texts! {
     // Buttons of message boxes and dialogs
@@ -195,6 +205,44 @@ own_texts! {
     CRASH_TRIPLE_FAULT = "a triple fault";
     CRASH_BREAKPOINT = "an unexpected breakpoint";
     CRASH_DETAILS = "Show ~details";
+
+    // The process manager
+    PROCESSES_TITLE = "Process manager";
+    PROCESSES_PROGRAM = "Program";
+    PROCESSES_ID = "ID";
+    PROCESSES_STATE = "State";
+    PROCESSES_MEMORY = "Memory";
+    PROCESSES_CPU = "CPU";
+    PROCESSES_THREADS = "Threads";
+    PROCESSES_PACKAGE = "Package";
+    PROCESSES_RUNNING = "Running";
+    PROCESSES_NOT_ANSWERING = "Not answering";
+    PROCESSES_ENDING = "Ending";
+    PROCESSES_FORCE_CLOSE = "~Force close";
+    PROCESSES_FORCE_CLOSE_ALL = "Force close ~with what it started";
+    PROCESSES_LOOKING = "Looking for the processes...";
+    PROCESSES_NO_KEEPER = "The processes cannot be looked at: Warpine's process keeper has ended.";
+    PROCESSES_CLOSE_IT = "Close {program}?";
+    PROCESSES_FORCE_IT = "Force {program} to close?";
+    PROCESSES_WHOLE_PACKAGE = "The {count} processes of its package end.";
+    PROCESSES_UNSAVED = "What it has not saved is lost.";
+    PROCESSES_STARTED_ONE = "It started 1 other program.";
+    PROCESSES_STARTED = "It started {count} other programs.";
+    PROCESSES_SHELL = "It is the Workplace Shell: the desktop's objects and the Task Bar";
+    PROCESSES_SHELL_ENDS = "go with it. In a login session, the session ends.";
+
+    // Warpine's own processes, in the process manager
+    SERVICE_DESKTOP = "Desktop";
+    SERVICE_KEEPER = "Process list";
+    SERVICE_STARTER = "Package starter";
+    SERVICE_BUS = "Message bus";
+    SERVICE_INPUT = "Input methods";
+    SERVICE_GRAPHICS = "Graphics";
+    SERVICE_SESSION = "Session services";
+    SERVICE_NOTIFICATIONS = "Notifications";
+
+    // The input method's bar
+    INPUT_HOST = "Host";
 }
 
 #[cfg(test)]

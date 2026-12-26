@@ -21,8 +21,8 @@ use crate::loader::constants::{title_bar_height_for, CHROME_BORDER_W, CHROME_BTN
                                SYSCLR_MENUDISABLEDTEXT, SYSCLR_WINDOWTEXT};
 use crate::loader::pm_dialog::mnemonic_label;
 use crate::loader::pm_syscolor::SysColorTable;
+use crate::texts::{self, Text};
 
-pub const TITLE: &str = "Process manager";
 /// The rows it shows where the desktop has room for them, and at least.
 const ROWS: i32 = 14;
 const FEWEST_ROWS: i32 = 3;
@@ -37,12 +37,16 @@ const MAX_INDENTS: usize = 6;
 /// A push button's focus outline is this far inside it.
 const FOCUS_INSET: i32 = 4;
 
-/// The columns: heading, the widest a cell is expected to be, and whether
-/// its cells are numbers, which are flush right.
-const COLUMNS: [(&str, &str, bool); 7] = [
-    ("Program", "PM_PROCESSES_TEST.EXE + some", false), ("ID", "00000", true), ("State", "Not answering", false), ("Memory", "0000.0 MB", true),
-    ("CPU", "0000 %", true), ("Threads", "000", true), ("Package", "org.warpine.bopomofo", false),
+/// The columns: heading, the widest a cell is expected to be (of the state,
+/// one of [`STATES`]), and whether its cells are numbers, which are flush
+/// right.
+const COLUMNS: [(Text, &str, bool); 7] = [
+    (texts::PROCESSES_PROGRAM, "PM_PROCESSES_TEST.EXE + some", false), (texts::PROCESSES_ID, "00000", true), (texts::PROCESSES_STATE, "", false),
+    (texts::PROCESSES_MEMORY, "0000.0 MB", true), (texts::PROCESSES_CPU, "0000 %", true), (texts::PROCESSES_THREADS, "000", true),
+    (texts::PROCESSES_PACKAGE, "org.warpine.bopomofo", false),
 ];
+const STATE_COLUMN: usize = 2;
+const STATES: [Text; 3] = [texts::PROCESSES_RUNNING, texts::PROCESSES_NOT_ANSWERING, texts::PROCESSES_ENDING];
 
 /// Where everything is, from the window's own top left corner.
 pub struct Layout {
@@ -63,11 +67,11 @@ pub fn title_h() -> i32 { title_bar_height_for(FontSpec::system_bold().px) }
 /// frame's is.
 pub fn close_box(area: Rect) -> Rect { Rect::at(area.x1 - CHROME_BTN_MARGIN - CHROME_BTN_W, area.y0, CHROME_BTN_W, title_h()) }
 
-const LABELS: [&str; 2] = ["~Close", "~Force close"];
+const LABELS: [Text; 2] = [texts::CLOSE, texts::PROCESSES_FORCE_CLOSE];
 
 fn text_h() -> i32 { font::metrics(FontSpec::system()).line_height }
 fn button_h() -> i32 { text_h() + 10 }
-fn button_w(label: &str) -> i32 { font::text_width(&mnemonic_label(label).0, FontSpec::system()) + 2 * BUTTON_MARGIN }
+fn button_w(label: Text) -> i32 { font::text_width(&mnemonic_label(label.shown()).0, FontSpec::system()) + 2 * BUTTON_MARGIN }
 
 /// The letter that presses a button.
 pub fn mnemonic(label: &str) -> Option<char> {
@@ -81,8 +85,12 @@ impl Layout {
         let row_h = text_h() + 2;
         let edge = CHROME_BORDER_W + MARGIN;
         let mut x = 1;
+        let state = STATES.map(|s| font::text_width(s.shown(), face)).into_iter().max().unwrap_or(0);
+        let mut i = 0;
         let mut columns = COLUMNS.map(|(heading, widest, _)| {
-            let w = font::text_width(heading, face).max(font::text_width(widest, face)) + 2 * CELL_MARGIN;
+            let widest = if i == STATE_COLUMN { state } else { font::text_width(widest, face) };
+            i += 1;
+            let w = font::text_width(heading.shown(), face).max(widest) + 2 * CELL_MARGIN;
             x += w;
             (x - w, w)
         });
@@ -120,7 +128,7 @@ impl Layout {
 /// The question's size, and its buttons when it lies at `area`.
 pub fn question_size(q: &Question, screen: (i32, i32)) -> (i32, i32) {
     let text = q.text.iter().map(|t| font::text_width(t, FontSpec::system())).max().unwrap_or(0);
-    let buttons = q.buttons.iter().map(|(label, _)| button_w(label) + MARGIN).sum::<i32>() - MARGIN;
+    let buttons = q.buttons.iter().map(|&(label, _)| button_w(label) + MARGIN).sum::<i32>() - MARGIN;
     let edge = 2 * (CHROME_BORDER_W + MARGIN);
     ((text.max(buttons) + edge).min(screen.0), title_h() + 3 * MARGIN + q.text.len() as i32 * text_h() + button_h() + CHROME_BORDER_W)
 }
@@ -128,7 +136,7 @@ pub fn question_size(q: &Question, screen: (i32, i32)) -> (i32, i32) {
 pub fn question_buttons(q: &Question, area: Rect) -> Vec<Rect> {
     let mut x = area.x0 + CHROME_BORDER_W + MARGIN;
     let y = area.y1 - CHROME_BORDER_W - MARGIN - button_h();
-    q.buttons.iter().map(|(label, _)| {
+    q.buttons.iter().map(|&(label, _)| {
         let r = Rect::at(x, y, button_w(label), button_h());
         x = r.x1 + MARGIN;
         r
@@ -140,8 +148,9 @@ fn cells(shown: &Shown) -> [String; COLUMNS.len()] {
     let row = &shown.row;
     let program = row.kind == Kind::Program;
     let number = |n: u32| if program { n.to_string() } else { String::new() };
-    let state = match shown.state { State::Running => "Running", State::NotAnswering => "Not answering", State::Ending => "Ending" };
-    [row.name.clone(), number(row.os2pid), state.into(), format!("{:.1} MB", row.memory as f64 / 1024.0), format!("{} %", row.cpu.saturating_add(5) / 10),
+    let state = match shown.state { State::Running => STATES[0], State::NotAnswering => STATES[1], State::Ending => STATES[2] };
+    let name = Text::named(&row.name, &texts::SERVICES).filter(|_| !program).map_or(row.name.as_str(), |t| t.shown());
+    [name.into(), number(row.os2pid), state.shown().into(), format!("{:.1} MB", row.memory as f64 / 1024.0), format!("{} %", row.cpu.saturating_add(5) / 10),
      number(row.threads), row.package.clone()]
 }
 
@@ -210,7 +219,7 @@ impl Window {
         let all = Rect::at(0, 0, l.size.0, l.size.1);
         cv.fill(all, all, c.face);
         let headings = Rect::at(l.list.x0, l.list.y0 - l.row_h, l.list.width(), l.row_h);
-        for ((heading, _, right), at) in COLUMNS.iter().zip(l.columns) { cell(cv, headings, at, heading, *right, c.text); }
+        for ((heading, _, right), at) in COLUMNS.iter().zip(l.columns) { cell(cv, headings, at, heading.shown(), *right, c.text); }
         outline(cv, l.list, c.dark, c.light);
         let field = within(l.list, 1);
         cv.fill(field, field, c.field);
@@ -229,14 +238,14 @@ impl Window {
             }
         }
         if let Some(note) = self.note {
-            cell(cv, l.row(0), (0, field.width()), note, false, c.text);
+            cell(cv, l.row(0), (0, field.width()), note.shown(), false, c.text);
         }
         if let Some(bar) = self.bar() { bar.draw(cv); }
         for (k, (r, label)) in l.buttons.iter().zip(LABELS).enumerate() {
             let focused = self.active && self.question.is_none() && self.focus == [Focus::Close, Focus::ForceClose][k];
-            push_button(cv, &c, *r, label, Look { enabled: self.can_end(), focused, pressed: self.question.is_none() && self.held == Held::Button(k, true) });
+            push_button(cv, &c, *r, label.shown(), Look { enabled: self.can_end(), focused, pressed: self.question.is_none() && self.held == Held::Button(k, true) });
         }
-        draw_window_frame(cv, l.size, TITLE, self.active && self.question.is_none(), table);
+        draw_window_frame(cv, l.size, texts::PROCESSES_TITLE.shown(), self.active && self.question.is_none(), table);
     }
 
     fn draw_question(&self, q: &Question, area: Rect, cv: &mut Canvas, table: &SysColorTable) {
@@ -248,9 +257,9 @@ impl Window {
             cv.text(CHROME_BORDER_W + MARGIN, y, font::fit_text(line, all.width() - 2 * (CHROME_BORDER_W + MARGIN), FontSpec::system()), c.text, FontSpec::system());
         }
         for (k, (r, (label, _))) in question_buttons(q, all).into_iter().zip(&q.buttons).enumerate() {
-            push_button(cv, &c, r, label, Look { enabled: true, focused: self.active && k == q.focus, pressed: self.held == Held::Button(k, true) });
+            push_button(cv, &c, r, label.shown(), Look { enabled: true, focused: self.active && k == q.focus, pressed: self.held == Held::Button(k, true) });
         }
-        draw_window_frame(cv, (all.x1, all.y1), TITLE, self.active, table);
+        draw_window_frame(cv, (all.x1, all.y1), texts::PROCESSES_TITLE.shown(), self.active, table);
     }
 
     /// The window as it is now, and its question over it, numbered from `id`.

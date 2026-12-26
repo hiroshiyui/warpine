@@ -21,6 +21,7 @@ use crate::gui::sdl_renderer::compositor::Placed;
 use crate::keeper::client::Keeper;
 use crate::keeper::proto::{How, Row};
 use crate::loader::session_threads::Identity;
+use crate::texts::{self, Text};
 
 /// How often the list is read again.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -30,7 +31,7 @@ const ENDING: Duration = Duration::from_secs(10);
 /// it there. Longer than one takes that answers at all.
 const CHOSEN_WITHIN: Duration = INPUT_STALL;
 
-const NO_KEEPER: &str = "The processes cannot be looked at: Warpine's process keeper has ended.";
+const NO_KEEPER: Text = texts::PROCESSES_NO_KEEPER;
 
 /// What the server keeps for it.
 pub struct Processes {

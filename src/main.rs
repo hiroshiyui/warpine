@@ -369,9 +369,9 @@ fn main() {
         // So is the process keeper (ADR-0231), which looks at processes
         // this one cannot.
         let keeper = keeper::client::Keeper::start(std::path::Path::new(dir), false);
-        // Its own texts (the input methods' candidates) are for the user's
-        // language; drive C is out of its reach once it is confined.
-        gui::font::set_user_region(loader::locale::Os2Locale::of_session().han_region());
+        // Its own texts (the process manager) and the input methods'
+        // candidates are for the user's language; drive C is out of its reach once it is confined.
+        let locale = loader::locale::Os2Locale::of_session();
         // The server reaches the session and the display only (ADR-0111):
         // its services directory granted by name, as it may lie outside
         // the runtime directory (`WARPINE_PIPE_DIR`).
@@ -381,7 +381,7 @@ fn main() {
         if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
             eprintln!("warpine: desktop server cannot watch for signals: {e}");
         }
-        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir), input, keeper));
+        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir), input, keeper, locale));
     }
 
     // The input service (ADR-0215), started by its launcher with their link

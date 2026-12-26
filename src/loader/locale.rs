@@ -172,6 +172,10 @@ impl Os2Locale {
         self
     }
 
+    /// The user's languages, best first: the session's, whatever this
+    /// process's program was given.
+    pub fn languages(&self) -> &[LocaleName] { &self.languages }
+
     /// The languages of this process's program, best first.
     pub fn program_languages(&self) -> &[LocaleName] { &self.spoken }
 

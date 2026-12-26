@@ -20,6 +20,10 @@ fn shows_the_window(desktop: &Picture) -> bool { gui_pixel(desktop, TITLE_AT.0, 
 /// names a picture), to its end: what it and its children said, the
 /// desktop server's log, and the pictures.
 fn scripted(home: &Path, program: &str, args: &[&str], steps: &str, dumps: usize) -> (String, String, Vec<Picture>) {
+    scripted_env(home, program, args, steps, dumps, &[])
+}
+
+fn scripted_env(home: &Path, program: &str, args: &[&str], steps: &str, dumps: usize, env: &[(&str, &str)]) -> (String, String, Vec<Picture>) {
     let file = |name: String| home.join(name);
     let mut text = steps.to_string();
     for i in 0..dumps { text = text.replace(&format!("{{dump{i}}}"), file(format!("{i}.ppm")).to_str().unwrap()); }
@@ -29,6 +33,7 @@ fn scripted(home: &Path, program: &str, args: &[&str], steps: &str, dumps: usize
         .env_remove("WARPINE_DESKTOP").env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_HEADLESS").env_remove("WARPINE_SESSION").env_remove("WARPINE_PIPE_DIR")
         .env_remove("WARPINE_DESKTOP_W").env_remove("WARPINE_DESKTOP_H")
         .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home).envs(PINNED_ENV.iter().copied())
+        .env_remove("LANGUAGE").envs(env.iter().copied())
         .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("WARPINE_GUI_SCRIPT", file("script".into()))
         .env("WARPINE_DESKTOP_LOG", file("desktop.log".into())).env("RUST_LOG", "error,warpine::gui::desktop_server=info")
         .stdin(Stdio::null()).stdout(std::fs::File::create(&said).unwrap()).stderr(Stdio::null())
@@ -187,22 +192,47 @@ fn gui_the_process_manager_ends_a_package_whole() {
     assert_eq!(left, [], "programs left:\n{log}");
 }
 
-/// Opened by the system menu: the list, and the question before a program
-/// ends. What differs from run to run is blanked.
+/// Its texts are in the session's languages (ADR-0237), and follow them
+/// while it is open.
 #[test]
-fn gui_process_manager_matches_golden() {
+fn gui_the_process_manager_speaks_the_sessions_language() {
+    const SAYS: &str = "samples/pm_xcountry_test/pm_xcountry_test.exe";
+    if !can_run(SAYS) { return; }
+    let home = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(home.path().join("warpine/drive_c")).unwrap();
+    std::fs::write(home.path().join("warpine/drive_c/CONFIG.SYS"), "SET LANG=en_US\r\nCODEPAGE=437\r\n").unwrap();
+    // The program says it 4 s after it began.
+    let steps = format!("1500 {KEY}\n 3000 dump {{dump0}}\n 3300 dump {{dump1}}\n 8000 dump {{dump2}}\n 8200 quit");
+    let (said, log, pictures) = scripted_env(home.path(), SAYS, &["say", "LANG=ja_JP"], &steps, 3, NO_PINNED_LOCALE);
+    end_session(home.path());
+    assert!(said.contains("pm_xcountry_test: said") && shows_the_window(&pictures[2]), "{said}\n{log}");
+    // The title, left of where the bar is looked at.
+    let title = |p: &Picture| (212..228).flat_map(|y| (150..400).map(move |x| (x, y))).map(|(x, y)| gui_pixel(p, x, y)).collect::<Vec<_>>();
+    assert_eq!(title(&pictures[0]), title(&pictures[1]));
+    assert_ne!(title(&pictures[1]), title(&pictures[2]), "the title is still English");
+}
+
+#[test]
+fn gui_process_manager_matches_golden() { process_manager_golden("en_US", "process_manager", [380..420, 520..650], 382..640); }
+
+#[test]
+fn gui_process_manager_in_japanese_matches_golden() { process_manager_golden("ja_JP", "process_manager_ja", [405..440, 518..630], 366..656); }
+
+/// Opened by the system menu: the list, and the question before a program
+/// ends. What differs from run to run is blanked: the program's `numbers`,
+/// and Warpine's own processes around the `question` (from 329 down).
+fn process_manager_golden(language: &str, golden: &str, numbers: [std::ops::Range<usize>; 2], question: std::ops::Range<usize>) {
     const MENU: &str = "samples/pm_sysmenu_test/pm_sysmenu_test.exe";
     if !can_run(MENU) { return; }
     let home = tempfile::tempdir().expect("tempdir");
     let steps = "1500 click 43 42\n 1900 key up\n 2100 key enter\n 3500 key alt+f\n 4000 dump {dump0}\n 4200 key esc\n 4400 key esc\n 4800 dump {dump1}\n 5000 quit";
-    let (_, log, mut pictures) = scripted(home.path(), &sample_path(MENU), &[], steps, 2);
+    let (_, log, mut pictures) = scripted_env(home.path(), &sample_path(MENU), &[], steps, 2, &[("WARPINE_LANGUAGE", language)]);
     end_session(home.path());
     assert!(!shows_the_window(&pictures[1]), "closed by Esc:\n{log}");
     let (w, h, mut rgb) = pictures.remove(0);
-    // The program's ID, memory and processor time, and Warpine's own
-    // processes, around the question (at 382..640, from 329).
-    for (columns, rows) in [(380..420, 258..277), (520..650, 258..277), (161..382, 277..420), (640..863, 277..420), (382..640, 277..329)] {
+    let [id, use_of] = numbers;
+    for (columns, rows) in [(id, 258..277), (use_of, 258..277), (161..question.start, 277..420), (question.end..863, 277..420), (question, 277..329)] {
         for y in rows { for x in columns.clone() { rgb[(y * w + x) * 3..][..3].fill(0xFF); } }
     }
-    assert_matches_golden("process_manager", w, h, &rgb, true);
+    assert_matches_golden(golden, w, h, &rgb, true);
 }

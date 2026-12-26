@@ -89,6 +89,7 @@ use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
 use crate::loader::session_threads::{proc_start_time, Identity};
+use crate::loader::locale::Os2Locale;
 use crate::settings::locale_names::{Said, MAX_SAID};
 use crate::loader::MutexExt;
 
@@ -496,9 +497,10 @@ const _: () = assert!(MAX_SAID <= crate::desktop::proto::MAX_NAME, "a locale's t
 
 /// Run the desktop server for session directory `dir`; returns the exit code.
 /// `input`: the input methods' launcher, started before this process was
-/// confined (ADR-0215), and `keeper`: the process keeper, as well (ADR-0231).
-pub fn run(dir: &Path, input: Option<crate::input::client::Launched>, keeper: Option<crate::keeper::client::Keeper>) -> i32 {
-    match Server::start(dir, input) {
+/// confined (ADR-0215), and `keeper`: the process keeper, as well (ADR-0231). `locale`: the
+/// session's as drive C has it, read before that too.
+pub fn run(dir: &Path, input: Option<crate::input::client::Launched>, keeper: Option<crate::keeper::client::Keeper>, locale: Os2Locale) -> i32 {
+    match Server::start(dir, input, locale) {
         Ok(mut s) => {
             s.set_keeper(keeper);
             s.run()
@@ -603,6 +605,8 @@ struct Server {
     /// (`WrpSetSessionLocale`, ADR-0233): given to every program that
     /// connects after.
     locale: Option<Said>,
+    /// What it was as this server started.
+    first_locale: Os2Locale,
     /// The link that owns `org.warpine.Settings` on the session's bus
     /// (ADR-0166 step 4), made when a setting first changes while a
     /// broker runs.
@@ -657,7 +661,7 @@ impl Server {
         }
     }
 
-    fn start(dir: &Path, input: Option<crate::input::client::Launched>) -> std::io::Result<Server> {
+    fn start(dir: &Path, input: Option<crate::input::client::Launched>, first_locale: Os2Locale) -> std::io::Result<Server> {
         // A server that died left what its programs need (ADR-0224). This one
         // is started under the desktop lock, so no other writes it.
         let clock = state_clock();
@@ -768,7 +772,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), first_locale, locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -784,11 +788,21 @@ impl Server {
             server.input_launcher = Some(asker);
             spawn_input_reader(launched, server.tx.clone(), server.wake.clone())?;
         }
+        server.speak();
         match left {
             Some(s) => if let Some(colors) = s.colors { server.set_colors(&colors); },
             None => server.take_starting_colors(),
         }
         Ok(server)
+    }
+
+    /// Show the server's own texts in the session's languages (ADR-0237).
+    fn speak(&mut self) {
+        let now = self.locale.clone().map(|said| self.first_locale.with_session(said));
+        let locale = now.as_ref().unwrap_or(&self.first_locale);
+        crate::gui::font::set_user_region(locale.han_region());
+        crate::texts::speak(locale.languages());
+        self.processes.manager.dirty = true;
     }
 
     /// The session's system colours at the start.
@@ -1134,7 +1148,7 @@ impl Server {
         let mode = self.typing.mode().map(|m| if password { overlays::OFF } else { m });
         let wanted = mode.and_then(|m| self.bar_home().map(|home| {
             let floats = !matches!(home, overlays::Home::Docked(_));
-            let name = floats.then(|| if self.methods.engine { self.methods.list.get(self.methods.current).map_or("", |n| &n.name) } else { overlays::HOST });
+            let name = floats.then(|| if self.methods.engine { self.methods.list.get(self.methods.current).map_or("", |n| &n.name) } else { overlays::HOST.shown() });
             (overlays::Look { name: name.map(String::from), mode: (!floats || self.methods.engine).then(|| m.to_string()) }, home)
         }));
         // Under an open menu, it is not seen.
@@ -1522,6 +1536,7 @@ impl Server {
                     if *s != slot || c.returned { c.send(&ServerMsg::Locale { said: said.to_string() }); }
                 }
                 self.locale = Some(said);
+                self.speak();
                 self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_LOCALE_CHANGED);
                 self.settings_signal(SETTINGS_COUNTRY_CHANGED);

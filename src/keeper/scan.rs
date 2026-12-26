@@ -83,20 +83,22 @@ fn parse_command(line: &[u8]) -> Command {
     Command::Program(path.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().to_uppercase())
 }
 
-/// How the process manager calls one of Warpine's own processes.
+/// How the process manager calls one of Warpine's own processes: in
+/// English, as it shows the names in the user's languages.
 fn service_name(switch: &str) -> &'static str {
-    use crate::{bus, desktop, gpu, hostbus, input, package_starter, services};
-    match switch {
-        desktop::client::SERVER_SWITCH => "Desktop",
-        super::KEEPER_SWITCH => "Process list",
-        package_starter::STARTER_SWITCH => "Package starter",
-        bus::client::SERVER_SWITCH | bus::launcher::LAUNCHER_SWITCH => "Message bus",
-        input::launcher::LAUNCHER_SWITCH | input::service::SERVICE_SWITCH => "Input methods",
-        gpu::SERVER_SWITCH => "Graphics",
-        services::manager::SERVICES_SWITCH => "Session services",
-        hostbus::NOTIFY_SWITCH => "Notifications",
-        _ => "Warpine",
-    }
+    use crate::{bus, desktop, gpu, hostbus, input, package_starter, services, texts};
+    let name = match switch {
+        desktop::client::SERVER_SWITCH => texts::SERVICE_DESKTOP,
+        super::KEEPER_SWITCH => texts::SERVICE_KEEPER,
+        package_starter::STARTER_SWITCH => texts::SERVICE_STARTER,
+        bus::client::SERVER_SWITCH | bus::launcher::LAUNCHER_SWITCH => texts::SERVICE_BUS,
+        input::launcher::LAUNCHER_SWITCH | input::service::SERVICE_SWITCH => texts::SERVICE_INPUT,
+        gpu::SERVER_SWITCH => texts::SERVICE_GRAPHICS,
+        services::manager::SERVICES_SWITCH => texts::SERVICE_SESSION,
+        hostbus::NOTIFY_SWITCH => texts::SERVICE_NOTIFICATIONS,
+        _ => return "Warpine",
+    };
+    name.english()
 }
 
 fn read(pid: u32, file: &str) -> Option<Vec<u8>> {

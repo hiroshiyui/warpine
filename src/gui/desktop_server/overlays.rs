@@ -108,7 +108,7 @@ fn has(codepage: u32, text: &str) -> bool {
 pub const OFF: &str = "–";
 pub const UNNAMED: &str = "IM";
 /// The bar's name for the host's input method, used in turn with Warpine's.
-pub const HOST: &str = "Host";
+pub const HOST: crate::texts::Text = crate::texts::INPUT_HOST;
 /// The docked bar's size where no Task Bar has a place for it, its distance
 /// from the desktop's corner, and the most a Task Bar gives it.
 const DOCKED: (i32, i32) = (44, 22);

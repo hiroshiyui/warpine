@@ -15,6 +15,9 @@
  * a program it starts by WinStartApp has that in its LANG and LC_TIME, not
  * what the parent's own environment says.
  *
+ * "pm_xcountry_test say LOCALE" waits and sets that locale, for a test that
+ * looks at what else follows it (the process manager, ADR-0237).
+ *
  * Each check is written to stdout:
  *
  *   pm_xcountry_test: <name>: ok
@@ -245,6 +248,26 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* The session's locale is `locale` from SAY_AFTER_MS on, for as long as the
+ * test's script runs. */
+#define SAY_AFTER_MS 4000
+#define SAY_STAYS_MS 20000
+
+static int say( const char *locale )
+{
+    APIRET (APIENTRY *set_locale)( PCSZ );
+    HMODULE hmod;
+    char    fail[64];
+    APIRET  rc = ERROR_PROC_NOT_FOUND;
+
+    DosSleep( SAY_AFTER_MS );
+    if( DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
+        && DosQueryProcAddr( hmod, 0, "WrpSetSessionLocale", (PFN *)&set_locale ) == NO_ERROR ) rc = set_locale( locale );
+    write_stdout( rc == NO_ERROR ? "pm_xcountry_test: said\r\n" : "pm_xcountry_test: not said\r\n" );
+    DosSleep( SAY_STAYS_MS );
+    return 0;
+}
+
 int main( void )
 {
     HMQ   hmq;
@@ -254,11 +277,11 @@ int main( void )
     const char *arg = arguments();
 
     role = !strcmp( arg, "child" ) ? 1 : !strcmp( arg, "late" ) ? 2 : !strcmp( arg, "app" ) ? 3 : 0;
-    if( role == 0 ) {
+    if( role == 0 && strncmp( arg, "say ", 4 ) ) {
         if( DosAllocSharedMem( (PPVOID)&sh, SHARED_NAME, sizeof( SHARED ),
                                PAG_COMMIT | PAG_READ | PAG_WRITE ) != NO_ERROR ) return 1;
         memset( sh, 0, sizeof( SHARED ) );
-    } else if( DosGetNamedSharedMem( (PPVOID)&sh, SHARED_NAME, PAG_READ | PAG_WRITE ) != NO_ERROR ) {
+    } else if( role != 0 && DosGetNamedSharedMem( (PPVOID)&sh, SHARED_NAME, PAG_READ | PAG_WRITE ) != NO_ERROR ) {
         return 1;
     }
     if( role == 3 ) {
@@ -269,6 +292,7 @@ int main( void )
     }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
+    if( !strncmp( arg, "say ", 4 ) ) return say( arg + 4 );
     WinRegisterClass( hab, "XCountry", ClientWndProc, 0, 0 );
     frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &flags, "XCountry",
                                 role == 0 ? "Parent" : role == 1 ? "Child" : "Late", 0, NULLHANDLE, 0, &client );
