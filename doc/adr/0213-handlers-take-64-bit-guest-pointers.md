@@ -895,3 +895,7 @@ A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so
 ## Addendum 2026-12-25: the input methods' calls (round sixty-one)
 
 `REACH_COUNTS`: `Values` 342 (341), `Whole` 711 (709): `WrpApplyInputMethods`, `WrpClearEngineData` and `WrpQueryEngineLanguages` (ADR-0215), their pointers in `we_sized.rs`.
+
+## Addendum 2026-12-26: regions of a shape and DosSysCtl (round seventy)
+
+`REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 715 (711): `GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion` and `DosSysCtl` (ADR-0218).

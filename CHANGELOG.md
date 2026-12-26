@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **What no public document describes, designed by Warpine itself** (round seventy, ADR-0218), for 32-bit and WE programs. `samples/pm_extras_test` checks each:
+  - Regions of a shape: `GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion` and `GpiCreatePolygonRegion` hold exactly what the shape paints.
+  - `WinDrawBorder` draws raised and sunken borders (`DB_RAISED`, `DB_DEPRESSED`).
+  - The Open dialog has a check box "Open as read-only" for programs that ask for it (`WRP_FDS_READONLYBOX`).
+  - `DosSysCtl` answers LIBCn's question whether a debugger runs the process: no.
+
+### Changed
+- **The font dialog's sample takes a colour of the Color Palette** as the dialog's choice: the program is told (`FNTM_COLORCHANGED`, `clrFore`, `clrBack`), and it is no longer kept as the program's own colour.
+
 ## [0.5.0] - 2026-12-26
 
 Programs draw with the host's graphics card: Vulkan 1.3 and OpenGL ES 3.2 for WE programs, OpenGL 1.1 with GLU and PGL for 32-bit ones too, all in Presentation Manager windows. No program loads a graphics driver: it runs in a confined process of its own for each program.

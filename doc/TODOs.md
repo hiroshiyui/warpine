@@ -123,8 +123,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Alt with a menu's letter** (Alt+R for `~Renderer`) opens no pull-down of a menu bar: only F10 or Alt alone starts the menu, then the letter chooses.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Standard dialogs**
-  - [ ] `FNTM_COLORCHANGED`, Warpine's own design (ADR-0218, unverified): sent to the font dialog's owner when the user picks a colour, with the documented parameters (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`).
-  - [ ] The file dialog's read-only check box (`DID_READ_ONLY`, 269), Warpine's own design (ADR-0218, unverified): shown for an Open dialog, its state returned in the dialog's flags.
+  - [ ] The file dialog's read-only check box (`WRP_FDS_READONLYBOX`, ADR-0218) in the dialog the Workplace Shell shows for a package: the Shell's answer has no place for its state yet, so a package's program gets `fl` back as it set it.
   - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
@@ -146,13 +145,11 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Presentation parameters**
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] Locking one window (`SS_ICON` / `SS_BITMAP` from the dialog's module are done, round seven P5).
-  - [ ] `DB_RAISED` / `DB_DEPRESSED`, Warpine's own design (ADR-0218, unverified): 0x0400 and 0x0800 (the values of Rick Papo's *Undocumented Features of OS/2*, "not official"), drawn as a raised and a sunken border in the system's border colours.
 
 **Graphics**
 - [ ] **GPI**
   - [ ] Fonts as pattern sets (`GpiSetPatternSet` with a logical font's identifier, the symbol a character; bitmaps are, round eight P7); `GpiCreateLogColorTable(LCOLF_PALETTE)` and palettes realized on a palette display (Warpine's surfaces are true colour, `pm_palette.rs`).
   - [ ] 🚧 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`: the public descriptions (EDM/2's `BITMAPINFOHEADER2` and `GpiQueryBitmapBits`) list no bit counts, call Huffman 1D only "modified Huffman encoding" for one bit per pel (not its end-of-line codes, row alignment, first run's colour or white's index), and do not say which compression `GpiQueryBitmapBits` writes (round eight P7).
-  - [ ] Elliptic, rounded and polygon regions (`GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion`, PMGPI 662 / 661 / 663), Warpine's own design (ADR-0218, unverified): the region of the shape their names and arguments describe, filled as `GpiBox` and `GpiPolygons` fill it.
   - [ ] Segments past ADR-0201's step one (kept drawing operations, `GpiDrawSegment` / `GpiDrawChain`): segment attributes and chain flags, tags and `GpiCorrelate*`, element editing, segment transforms and `GpiCallSegmentMatrix`, kept segments drawn with the current transforms (orders rather than operations).
   - [ ] Outline text in paths and areas; GPOS pair kerning (char-box width scaling since round nine P7); a negative character box mirroring the characters (Warpine draws them at the font's own width).
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
@@ -310,7 +307,6 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 - [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause). Pinned as regression inputs (2026-12-09: `vendor/setup_ported.sh`, LIBCn 0.1.14's tools and DLLs, LIBCx 0.7.5, GCC 9.2.0's `GCC1.DLL`; `ported_libcn_tools_load`): all 18 tools run to their end (`emxexp` does its work). What is left:
   - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
   - [ ] LIBCn's `fork` and signals between processes, run end to end with its tools (its `DosFlagProcess` to another process finds the process and is ignored there, ADR-0220; `fork` reads pages with `DosQueryMemState`).
-  - [ ] `DosSysCtl` (DOSCALLS 876), Warpine's own design (ADR-0218, unverified): it answers that the process is not being debugged, the one question LIBCn asks; other functions fail with `ERROR_INVALID_FUNCTION`.
 
 ## RIIR: Rewrite It in Rust
 
@@ -330,7 +326,7 @@ Kept in their languages:
 
 ## Blockers
 
-Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-22) sorted them: what is given up left this list, with the compatibility lost named in the record, and what Warpine designs itself is an ordinary item above. Any of them reopens, as an addendum there, if a suitable source appears. Still waiting:
+Each 🚧 item waits for a permissive public source. ADR-0218 (accepted 2026-12-22) sorted them: what is given up left this list, with the compatibility lost named in the record, and what Warpine designed itself is built. Any of them reopens, as an addendum there, if a suitable source appears. Still waiting:
 
 - **Graphics:** DIVE's export list and documentation (lower priority since ADR-0217); 16-bit and Huffman-compressed bitmaps; IBM's `.MET` metafiles (Warpine reads its own).
 - **SOM:** IBM's `.ir` files (Warpine reads its own); what `somBuildClass` leaves unused.

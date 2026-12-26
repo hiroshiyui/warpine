@@ -53,3 +53,16 @@ DIVE and PGL (lower priority now that ADR-0217 gives graphics a modern route); I
 - **Given up for good:** IBM-built SOM and Workplace Shell binaries are the largest loss. This is deliberate: Warpine serves programs built from source, and legacy binaries are handled case by case.
 - **Reopening:** any item reopens if a suitable public source appears, as an addendum here.
 - **Tests:** each own design gets unit tests and a sample line when built. The given-up items keep their current tests: hooks stored but never called, and calls refused as now.
+
+## Addendum 2026-12-26: Warpine's own designs, built (round seventy)
+
+Everything in group 2 is built, for 32-bit and WE programs; `samples/pm_extras_test` checks each. All of it stays unverified (`doc/unverified.md`).
+
+- **`DosSysCtl`:** function 2 (LIBCn's `DOSSYSCTL_AM_I_DEBUGGED`) returns 0, every other one `ERROR_INVALID_FUNCTION`. The answer is no under `warpine --gdb` too: a program does the same with a debugger attached as without one (twelve-factor's dev/prod parity), and gdb needs no help from the program to stop at a crash.
+- **`DB_RAISED` / `DB_DEPRESSED`:** the sides towards the light (left and top) in `SYSCLR_BUTTONLIGHT`, the others in `SYSCLR_BUTTONDARK`, or the reverse; the corners are cut on the diagonal, the interior is `clrBack`. Two kinds of border at once fail with `PMERR_INV_DRAW_BORDER_OPTION`.
+- **Regions:** a region holds the pels its shape paints: the ellipse that fills a region's rectangle, `GpiBox`'s rounded box from the current position, `GpiPolygons`' polygons with its options. A program clips to exactly what it draws.
+
+Two designs changed while they were built:
+
+- **`FNTM_COLORCHANGED`** goes to the dialog's procedure, not its owner, as every other `FNTM_` message does. No list of colours was added to the dialog. The user gives the sample a colour as any window gets one, from the Shell's Color Palette (ADR-0208): by a drop (with Ctrl for the text) or by the keyboard. Before, that colour was kept as the program's own presentation parameter, and the program never learned of it. Now it is the dialog's choice: OK and Apply write `clrFore` / `clrBack`, Reset takes it back. mp1 is the `CLR_*` value where the default colour table has the colour, for black as an RGB value is 0, which means `CLR_BACKGROUND`.
+- **The read-only check box** is there only when the program asks, by Warpine's own `WRP_FDS_READONLYBOX` in `FILEDLG.fl`; `WRP_FDS_READONLY` is its state, in and out. In every program's Open dialog it would mislead: no existing program looks at a flag Warpine made up, so a user who ticked it would believe the file is protected when it is not. The dialog the Shell shows for a package has no box yet (`doc/TODOs.md`).
