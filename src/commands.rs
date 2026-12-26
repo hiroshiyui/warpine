@@ -5,7 +5,7 @@
 //! starts by running itself.
 //!
 //! `settings/start.rs` knows every switch here (`COMMANDS`): one it does not
-//! know would be run as a program.
+//! know is refused as an option before it comes here.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -112,8 +112,6 @@ fn try_engine(rest: &[String]) -> i32 {
         eprintln!("usage: warpine {} ENGINE.DLL < steps", input::try_engine::TRY_SWITCH);
         return 2;
     };
-    // Dropped at the end, it removes the session's directory if it is the
-    // last here.
     let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
     let Some(services) = session.services_dir() else { return refused(format_args!("no session directory")) };
     input::try_engine::run(&services, Path::new(engine))

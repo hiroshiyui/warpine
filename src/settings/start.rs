@@ -289,7 +289,7 @@ mod tests {
     }
 
     /// An option and a command never share a word; every switch the source
-    /// has is known here, or a typing mistake would run it as a program.
+    /// has is known here, or it would be refused as an option nobody knows.
     #[test]
     fn options_and_commands_are_told_apart() {
         for c in COMMANDS {
@@ -298,16 +298,16 @@ mod tests {
         let commands = include_str!("start.rs").split("const COMMANDS").nth(1).unwrap().split("];").next().unwrap();
         let mut found = 0;
         for line in include_str!("../commands.rs").lines() {
-            let Some((name, _)) = line.trim_start().split_once(" => ").filter(|(name, _)| name.ends_with("_SWITCH")) else { continue };
+            let name = line.trim_start().split_once(" =>").and_then(|(arm, _)| arm.split(' ').next());
+            let Some(name) = name.filter(|n| n.ends_with("_SWITCH") || n.starts_with("\"--")) else { continue };
             // `settings::SETTINGS_SWITCH` stands there from `super::`, the
             // others from `crate::`.
             let listed = [format!("{name},"), format!("crate::{name},"), format!("super::{},", name.trim_start_matches("settings::"))];
             assert!(commands.split_whitespace().any(|w| listed.iter().any(|l| l == w)), "{name} is not in COMMANDS");
             found += 1;
         }
-        // `--help`, `--compat` and `package_trust`'s five have no arm of
-        // that form.
-        assert_eq!(found, COMMANDS.len() - 7, "each command has its arm");
+        // `package_trust` knows its five itself.
+        assert_eq!(found, COMMANDS.len() - 5, "each command has its arm");
         assert!(is_command(OsStr::new("--settings")) && !is_command(OsStr::new("--")) && !is_command(OsStr::new("--gdb")));
     }
 

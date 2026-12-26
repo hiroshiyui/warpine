@@ -4,8 +4,10 @@
 //! runs in.
 //!
 //! The order is part of its safety: nothing of the package is believed before
-//! its signature, nothing is kept before every refusal is past, and what lies
-//! outside its sandbox is opened before that closes.
+//! its signature; its key and the user's grants are kept once every question
+//! is answered and what it may reach is settled (only an engine without its
+//! sandbox, and namespaces that cannot be made, stop it after that); and what
+//! lies outside its sandbox is opened before that closes.
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -164,7 +166,7 @@ pub(crate) fn run_package(file_path: &str, gdb_port: Option<GdbAddress>, args: &
     join_thread_session(&start.loader);
     let mut granted = start.granted_paths();
 
-    // Nothing refuses it any more, but a change made meanwhile.
+    // Judged, answered and settled: kept, unless something changed meanwhile.
     let _run_lock = start.keep_decisions(update.as_ref(), answer, &allowed);
 
     // What lies outside its sandbox, opened before that closes.
@@ -553,7 +555,7 @@ impl<'a> Start<'a> {
         granted
     }
 
-    /// Nothing refuses it any more: only now is its ID held to its key, and
+    /// It is judged and settled: only now is its ID held to its key, and
     /// are its grants its own. A package refused before that leaves what
     /// another of its ID was granted, and its ID free (code review of round
     /// 63). `answer` is the user's about its signer, `allowed` the dangerous
@@ -650,8 +652,8 @@ impl<'a> Start<'a> {
         }
     }
 
-    /// So is the desktop server, started here for a PM program
-    /// (`desktop_link` joins it later).
+    /// The desktop server too is joined before the sandbox closes, and
+    /// started here for a PM program (`desktop_link` takes the link later).
     fn join_desktop_early(&self, image: &[u8], format: &ExeFormat) {
         let parsed = parse(image, format).ok();
         if !self.engine && desktop::client::server_wanted()
@@ -748,7 +750,7 @@ impl<'a> Start<'a> {
     /// What it reaches inside its namespaces, `absolute` being its file.
     fn policy_inside(&self, granted: &[sandbox::Drive], absolute: &Path) -> sandbox::Policy {
         let mut policy = sandbox::policy(granted, Some(sandbox::Program::Package(absolute)), &path_from_env);
-        // The empty folder its package is mounted at (made above; the drive
+        // The empty folder its package is mounted at (made by `admit`; the drive
         // shows the package there, so it is found from its parent), where
         // the process inside mounts it again.
         policy.read.extend(self.loader.shared.drive_mgr.lock_or_recover()
@@ -804,8 +806,8 @@ impl<'a> Start<'a> {
         Some(theirs.into_fd())
     }
 
-    /// And its link for the packages it starts, which run outside its
-    /// namespaces, held to what it passes on.
+    /// Its link for the packages it starts, which this process has started
+    /// outside its namespaces, held to what it passes on.
     fn serve_starts(&self, services: Option<PathBuf>) -> Option<(OwnedFd, Arc<package_starter::Anchor>)> {
         let services = services.filter(|_| !self.engine)?;
         let (ours, theirs) = Conn::pair().map_err(|e| log::warn!("no link for the package's starts: {e}")).ok()?;

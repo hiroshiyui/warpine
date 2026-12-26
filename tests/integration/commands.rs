@@ -17,7 +17,8 @@ fn ask(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 /// Each command, given too little or too much, says how it is used and does
-/// nothing: 2 for a command of the user's, 1 for a process of Warpine's own.
+/// nothing, with its own exit code: 2 for most of the user's commands, 1 for
+/// Warpine's own processes, the checks and the INF reader.
 #[test]
 fn a_command_asked_wrongly_says_how_it_is_used() {
     let home = tempfile::tempdir().expect("tempdir");
