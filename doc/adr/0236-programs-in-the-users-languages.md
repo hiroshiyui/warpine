@@ -111,6 +111,10 @@ All five steps are done, for 32-bit and WE programs. What the work showed:
 - **What was put together for a code page is kept** until the module is unloaded, also after the program changes the code page, as the program may hold pointers into it. Coming back to a code page uses the same block again.
 - **`LANG` outside the drives:** a program started by a host path that no drive holds has its `LANG` folder too, read through the same confined calls as a drive's files.
 - **The Shell's setup string** was read only as `SET=NAME=value`; IBM's `SET NAME=value` is read too now, and the *Language* field writes that variable.
+- **A DLL's file is `APP.DLL.RES`,** not `APP.RES` as decision 3 has it: a program and its DLL often have one name, and strings are told apart by their ids alone, so one would have shown the other's.
+- **Accelerators go with their menu,** the one of their id: they come from the same translation, or are the program's own when the menu is.
+- **A translation changes no behaviour:** the styles and attributes of menu items and controls must be the program's too, and an accelerator's kind (command, system command, help). Only layout is free.
+- **Twins:** code page 932 has a wave dash, a minus, a double bar, a dash and a yen sign under other characters than some systems type. A text is written with those instead of counting as missing.
 - **System Setup shows three languages.** Those after the third are kept in CONFIG.SYS and in what it tells the session.
 
-**Left open:** help files and pictures; REXX's `SysGetMessage`; one regional shape of Han characters for a program; a running program keeps its languages.
+**Left open:** help files and pictures; parameters given to a program in another code page; REXX's `SysGetMessage`; one regional shape of Han characters for a program; a running program keeps its languages.

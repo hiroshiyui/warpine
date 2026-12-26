@@ -286,6 +286,7 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] Help files (`.HLP`) and pictures have no translation; a program's help is in the language it was written in.
   - [ ] Han characters have one regional shape for a whole program, so a Japanese text in a program whose first language is Chinese has Chinese shapes.
   - [ ] REXX's `SysGetMessage` reads the message file as it is.
+  - [ ] The parameters `WinStartApp` gives a program are in its starter's code page. A program in another one, as a program object with its own language may be, reads a name in Han characters wrongly; UTF-8 programs have had the same gap.
   - [ ] A running program keeps its languages; it has to be started again after the user chooses others.
   - [ ] The Rust crates have the call `WrpQueryLanguages` in `warpine-os2-sys` only, and no build of `LANG` folders.
 - [ ] **Translations** (round seventy-three c): Warpine's own text (system menus, message boxes, standard dialogs, the process manager, CMD's messages, System Setup, the Shell, the Text Editor) in other languages, chosen by the message language, never by the country (ADR-0233).

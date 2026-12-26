@@ -48,8 +48,9 @@ fn first_number(value: &[u8]) -> Option<u32> {
 /// The environment before CONFIG.SYS's `SET` statements (Warpine's).
 pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\;C:\\WARPINE\\BIN", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
 
-/// POSIX's variables of a locale.
-const LOCALE_VARIABLES: [&[u8]; 8] = [b"LANG", b"LC_ALL", b"LC_MESSAGES", b"LC_CTYPE", b"LC_COLLATE", b"LC_TIME", b"LC_MONETARY", b"LC_NUMERIC"];
+/// The variables of a locale: POSIX's, and GNU gettext's list of languages.
+/// `Os2Locale::environment` gives a program its own.
+const LOCALE_VARIABLES: [&[u8]; 9] = [b"LANG", b"LANGUAGE", b"LC_ALL", b"LC_MESSAGES", b"LC_CTYPE", b"LC_COLLATE", b"LC_TIME", b"LC_MONETARY", b"LC_NUMERIC"];
 
 /// The folder [`BASE_ENVIRONMENT`]'s `TMP` names, made on drive C when it
 /// is mounted (`DriveManager::make_temp_folder`, round nine T3): a C

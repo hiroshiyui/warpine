@@ -115,8 +115,9 @@ pub struct Os2Locale {
     said: [Said; 3],
     /// The languages of texts, best first (ADR-0236).
     languages: Vec<LocaleName>,
-    /// The locales as the process began, by [`Aspect`].
-    began: [LocaleName; 6],
+    /// The user's locales as the process began, by [`Aspect`], and the
+    /// languages.
+    began: ([LocaleName; 6], Vec<LocaleName>),
     /// The languages of this process's program, from its environment as it
     /// began ([`Self::of_program`]).
     spoken: Vec<LocaleName>,
@@ -153,7 +154,7 @@ impl Os2Locale {
     fn of(said: [Said; 3]) -> Self {
         let codepage = said.iter().find_map(|s| s.codepage.or_else(|| s.name(Aspect::Characters, "").map(|n| usual_codepage(&n))));
         let mut locale = Self::resolve(codepage.unwrap_or(437), said);
-        locale.began = locale.names.clone();
+        locale.began = (locale.names.clone(), locale.languages.clone());
         locale.spoken = locale.languages.clone();
         locale
     }
@@ -244,6 +245,7 @@ impl Os2Locale {
         for name in said.own.iter_mut().chain([&mut said.rest]) {
             if name.as_ref().is_some_and(|n| !n.is_known()) { *name = None; }
         }
+        said.list.retain(LocaleName::is_known);
         said
     }
 
@@ -253,7 +255,8 @@ impl Os2Locale {
     /// what somebody set otherwise stays.
     pub fn for_new_program(&self, mut env: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         let given = said_in(&env);
-        if Aspect::ALL.map(|a| given.name(a, "").map(|n| n.full())) != self.began.clone().map(Some) || given.languages() != self.spoken { return env; }
+        let (names, languages) = &self.began;
+        if Aspect::ALL.map(|a| given.name(a, "").map(|n| n.full())) != names.clone().map(Some) || given.languages() != *languages { return env; }
         env.retain(|s| !["LANG", "LANGUAGE", "LC_ALL"].into_iter().chain(Aspect::ALL.map(Aspect::category)).any(|v| is_variable(s, v)));
         env.extend(self.environment());
         env
@@ -563,6 +566,10 @@ mod tests {
         // A country alone keeps the rest of CONFIG.SYS, as far as it can be told.
         let l = locale(&[], "SET LANG=ja_JP\nSET LC_COLLATE=xx_YY\nCOUNTRY=081,X\nCODEPAGE=932\n", &[]);
         assert_eq!(l.session_in(49).to_string(), "COUNTRY=DE;LANG=ja_JP");
+        // So does it of the languages: the desktop server takes no other.
+        let l = locale(&[], "SET LANG=ja_JP\nSET LANGUAGE=ja_JP:xx_YY:en_US\n", &[]).session_in(49);
+        assert_eq!(l.to_string(), "COUNTRY=DE;LANG=ja_JP;LANGUAGE=ja_JP:en_US");
+        assert!(Said::parse(&l.to_string()).is_some());
     }
 
     /// The Workplace Shell's programs take a language chosen while it runs;
@@ -577,6 +584,12 @@ mod tests {
         for kept in ["PATH=C:\\", "LANG=fr_FR", "LANG=en_US LANGUAGE=en_US:ja LC_TIME=de_DE LC_MONETARY=de_DE LC_NUMERIC=de_DE", "LANG=en_US LC_TIME=fr_FR LC_MONETARY=de_DE LC_NUMERIC=de_DE", "LANG=en_US LC_ALL=C"] {
             assert_eq!(now.for_new_program(env(kept)), env(kept), "{kept}");
         }
+        // A program that was given fewer languages than its user reads.
+        let l = locale(&[], "SET LANG=zh_TW\nSET LANGUAGE=zh_TW:ja_JP\n", &[]);
+        let fewer = env("LANG=zh_TW");
+        assert_eq!(l.clone().of_program(&fewer).for_new_program(fewer.clone()), fewer);
+        let users = env("LANG=zh_TW LANGUAGE=zh_TW:ja_JP");
+        assert_eq!(l.of_program(&users).with_session(Said::parse("LANG=en_US").unwrap()).for_new_program(users), env("LANG=en_US"));
     }
 
     /// Code page 1208 is a run's only when it is what decides.

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The program in Taiwanese Mandarin, as far as somebody got: no word for
  * goodbye, and a menu from before the program had Help, which is therefore
- * not used. The next of the user's languages stands in for each. */
+ * not used, nor are the keys that go with it. The next of the user's
+ * languages stands in for each. */
 #define INCL_WIN
 #include <os2.h>
 #include "c_lang_test.h"
@@ -15,6 +16,11 @@ BEGIN
         MENUITEM "開啟(~O)", IDM_OPEN
         MENUITEM "離開(~Q)", IDM_QUIT
     END
+END
+
+ACCELTABLE ID_MENU
+BEGIN
+    "x", IDM_QUIT, CONTROL
 END
 
 DLGTEMPLATE ID_ABOUT

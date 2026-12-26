@@ -9,13 +9,13 @@
 //! translations' files are untrusted, and the fuzz target `translate`
 //! includes the two by `#[path]`.
 
-use super::constants::{MIS_SEPARATOR, MIS_SUBMENU};
+use super::constants::{AF_HELP, AF_SYSCOMMAND, MIS_BREAK, MIS_BREAKSEPARATOR, MIS_TEXT, WC_STATIC_ATOM};
 use super::res_templates::{bundle_string, parse_accel_table, parse_dlg_template, parse_menu_template, AccelEntry, Decode, DlgTemplate,
                            MenuItem, STRINGS_PER_BUNDLE};
 
-/// What a translation can stand for.
+/// What a translation can stand for as a whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind { Texts, Menu, Dialog, Accelerators }
+pub enum Whole { Menu, Dialog, Accelerators }
 
 /// The longest string of a bundle: its length byte counts its NUL too.
 const MAX_BUNDLE_STRING: usize = 254;
@@ -40,34 +40,32 @@ impl Codec<'_> {
     fn writes(&self, text: &str) -> bool { (self.encode)(text).is_some() }
 }
 
-/// Resource `own` of the program in its user's languages: `theirs` is the
-/// same resource of each translation that has it, best first. `None` when
-/// nothing of it is translated.
-pub fn translate(kind: Kind, own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<Vec<u8>> {
-    let whole = |stands: &dyn Fn(&[u8]) -> bool| theirs.iter().find(|t| stands(t)).map(|t| t.to_vec());
+/// Which of `theirs`, a resource of each translation, best first, stands for
+/// `own`, the program's; `None` when none does.
+pub fn chosen(kind: Whole, own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<usize> {
+    let first = |stands: &dyn Fn(&[u8]) -> bool| theirs.iter().position(|t| stands(t));
     match kind {
-        Kind::Texts => texts(own, theirs, codec),
-        Kind::Menu => {
+        Whole::Menu => {
             let menu = |d: &[u8]| parse_menu_template(d, codec.codepage, codec.decode);
             let mine = menu(own);
-            whole(&|t| { let t = menu(t); !t.is_empty() && same_items(&mine, &t) && menu_is_written(&t, codec) })
+            first(&|t| { let t = menu(t); !t.is_empty() && same_items(&mine, &t) && menu_is_written(&t, codec) })
         }
-        Kind::Dialog => {
+        Whole::Dialog => {
             let dialog = |d: &[u8]| parse_dlg_template(d, codec.codepage, codec.decode, &|atom| format!("#{atom}"));
             let mine = dialog(own)?;
-            whole(&|t| dialog(t).is_some_and(|t| same_dialog(&mine, &t)
+            first(&|t| dialog(t).is_some_and(|t| same_dialog(&mine, &t)
                 && std::iter::once(&t.dialog).chain(&t.items).all(|i| codec.writes(&i.text))))
         }
-        Kind::Accelerators => {
+        Whole::Accelerators => {
             let mine = commands(&parse_accel_table(own));
-            whole(&|t| commands(&parse_accel_table(t)) == mine)
+            first(&|t| commands(&parse_accel_table(t)) == mine)
         }
     }
 }
 
 /// A bundle of strings with each one the program has in the first
-/// translation that has it.
-fn texts(own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<Vec<u8>> {
+/// translation that has it; `None` when none is translated.
+pub fn texts(own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<Vec<u8>> {
     let mut out = u16::try_from(codec.codepage).ok()?.to_le_bytes().to_vec();
     let mut any = false;
     for i in 0..STRINGS_PER_BUNDLE as usize {
@@ -87,26 +85,34 @@ fn texts(own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<Vec<u8>> {
     any.then_some(out)
 }
 
-/// Whether two menus have the same items, by id, in the same places.
+/// Whether two menus have the same items, by id, in the same places, which
+/// do the same; only where a menu breaks is the translation's.
 fn same_items(a: &[MenuItem], b: &[MenuItem]) -> bool {
-    const SHAPE: u16 = MIS_SEPARATOR | MIS_SUBMENU;
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id && a.style & SHAPE == b.style & SHAPE && same_items(&a.children, &b.children))
+    const LOOK: u16 = MIS_TEXT | MIS_BREAK | MIS_BREAKSEPARATOR;
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+        a.id == b.id && a.style & !LOOK == b.style & !LOOK && a.attr == b.attr && same_items(&a.children, &b.children)
+    })
 }
 
 fn menu_is_written(items: &[MenuItem], codec: &Codec) -> bool {
     items.iter().all(|i| codec.writes(&i.text) && menu_is_written(&i.children, codec))
 }
 
-/// Whether two dialogs have the same controls, by id and class; where they
-/// are and how large is the translation's.
+/// Whether two dialogs have the same controls, by id and class, of the same
+/// styles; where they are and how large is the translation's, and how a
+/// static text is laid out.
 fn same_dialog(a: &DlgTemplate, b: &DlgTemplate) -> bool {
-    a.items.len() == b.items.len()
-        && a.items.iter().zip(&b.items).all(|(a, b)| a.id == b.id && a.parent == b.parent && a.class_name == b.class_name)
+    let fixed = format!("#{}", WC_STATIC_ATOM as u16);
+    a.dialog.style == b.dialog.style && a.frame_flags == b.frame_flags && a.items.len() == b.items.len()
+        && a.items.iter().zip(&b.items).all(|(a, b)| {
+            a.id == b.id && a.parent == b.parent && a.class_name == b.class_name && (a.style == b.style || a.class_name == fixed)
+        })
 }
 
-/// The commands a table's keys give, each once.
-fn commands(keys: &[AccelEntry]) -> Vec<u16> {
-    let mut cmds: Vec<u16> = keys.iter().map(|k| k.cmd).collect();
+/// What a table's keys give, each once: the command, and whether it is a
+/// system command or asks for help.
+fn commands(keys: &[AccelEntry]) -> Vec<(u16, u16)> {
+    let mut cmds: Vec<_> = keys.iter().map(|k| (k.cmd, k.flags & (AF_SYSCOMMAND | AF_HELP))).collect();
     cmds.sort_unstable();
     cmds.dedup();
     cmds
@@ -115,6 +121,7 @@ fn commands(keys: &[AccelEntry]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::constants::{MIA_DISABLED, MIS_HELP, MIS_SUBMENU};
 
     /// A bundle in `cp`, its first strings `s`.
     pub(crate) fn bundle(cp: u16, s: &[&[u8]]) -> Vec<u8> {
@@ -133,8 +140,12 @@ mod tests {
         (!s.contains('\u{FFFD}') && crate::loader::codepage::cp_decode(&bytes, cp) == s).then_some(bytes)
     }
 
-    fn run(kind: Kind, cp: u32, own: &[u8], theirs: &[&[u8]]) -> Option<Vec<u8>> {
-        translate(kind, own, theirs, &Codec { codepage: cp, decode: &crate::loader::codepage::cp_decode, encode: &|s| encode(s, cp) })
+    fn in_texts(cp: u32, own: &[u8], theirs: &[&[u8]]) -> Option<Vec<u8>> {
+        texts(own, theirs, &Codec { codepage: cp, decode: &crate::loader::codepage::cp_decode, encode: &|s| encode(s, cp) })
+    }
+
+    fn which(kind: Whole, cp: u32, own: &[u8], theirs: &[&[u8]]) -> Option<usize> {
+        chosen(kind, own, theirs, &Codec { codepage: cp, decode: &crate::loader::codepage::cp_decode, encode: &|s| encode(s, cp) })
     }
 
     /// ADR-0236's reader: each string from the first language that has it,
@@ -146,22 +157,22 @@ mod tests {
         let zh = bundle(1208, &["檔案".as_bytes(), b"", b"", "多".as_bytes()]);
         let ja = bundle(932, &[b"\x83t\x83@\x83C\x83\x8B", &encode("編集", 932).unwrap(), b"\x81"]);
         let got = |cp| {
-            let d = run(Kind::Texts, cp, &own, &[&zh, &ja]).unwrap();
+            let d = in_texts(cp, &own, &[&zh, &ja]).unwrap();
             assert_eq!(u32::from(u16::from_le_bytes([d[0], d[1]])), cp);
             (0..5).map(|i| crate::loader::codepage::cp_decode(bundle_string(&d, i).unwrap(), cp)).collect::<Vec<_>>()
         };
         assert_eq!(got(950), ["檔案", "編集", "Help", "", "Quit"], "a damaged text is none, and a translation adds no string");
-        assert_eq!(run(Kind::Texts, 437, &own, &[&zh, &ja]), None, "what the code page cannot write");
+        assert_eq!(in_texts(437, &own, &[&zh, &ja]), None, "what the code page cannot write");
     }
 
     #[test]
     fn a_bundle_without_a_translation_is_the_programs() {
         let own = bundle(850, &[b"File", &[b'x'; 254]]);
-        assert_eq!(run(Kind::Texts, 850, &own, &[]), None);
-        assert_eq!(run(Kind::Texts, 850, &own, &[&bundle(850, &[b"", b"", b"more"])]), None);
+        assert_eq!(in_texts(850, &own, &[]), None);
+        assert_eq!(in_texts(850, &own, &[&bundle(850, &[b"", b"", b"more"])]), None);
         let long = "字".repeat(100);
-        assert_eq!(run(Kind::Texts, 1208, &own, &[&bundle(950, &[&encode(&long, 950).unwrap()])]), None, "300 bytes in UTF-8");
-        let kept = run(Kind::Texts, 850, &own, &[&bundle(850, &[b"Datei"]), b"\x01"]).unwrap();
+        assert_eq!(in_texts(1208, &own, &[&bundle(950, &[&encode(&long, 950).unwrap()])]), None, "300 bytes in UTF-8");
+        let kept = in_texts(850, &own, &[&bundle(850, &[b"Datei"]), b"\x01"]).unwrap();
         assert_eq!((bundle_string(&kept, 0), bundle_string(&kept, 1)), (Some(&b"Datei"[..]), Some(&[b'x'; 254][..])));
     }
 
@@ -182,10 +193,17 @@ mod tests {
         let own = menu(850, &[(1, b"File"), (2, b"Edit")], 20);
         let zh = menu(1208, &[(1, "檔案".as_bytes()), (2, "編輯".as_bytes())], 20);
         let de = menu(850, &[(1, b"Datei"), (2, b"Bearbeiten")], 20);
-        assert_eq!(run(Kind::Menu, 950, &own, &[&zh, &de]), Some(zh.clone()));
-        assert_eq!(run(Kind::Menu, 850, &own, &[&zh, &de]), Some(de.clone()), "what the code page cannot write");
+        assert_eq!(which(Whole::Menu, 950, &own, &[&zh, &de]), Some(0));
+        assert_eq!(which(Whole::Menu, 850, &own, &[&zh, &de]), Some(1), "what the code page cannot write");
+        // The first item's style and attribute: help is no command, and
+        // what the program disabled stays so.
+        for (at, value, taken) in [(10, MIS_HELP as u8, false), (13, (MIA_DISABLED >> 8) as u8, false), (10, MIS_TEXT as u8, true)] {
+            let mut other = de.clone();
+            other[at] |= value;
+            assert_eq!(which(Whole::Menu, 850, &own, &[&other]).is_some(), taken, "{at}: {value:#x}");
+        }
         for other in [menu(850, &[(1, b"Datei")], 20), menu(850, &[(2, b"a"), (1, b"b")], 20), menu(850, &[(1, b"a"), (2, b"b")], 21), Vec::new()] {
-            assert_eq!(run(Kind::Menu, 850, &own, &[&other]), None);
+            assert_eq!(which(Whole::Menu, 850, &own, &[&other]), None);
         }
     }
 
@@ -196,10 +214,12 @@ mod tests {
             for (key, cmd) in keys { t.extend([2u16, *key, *cmd].iter().flat_map(|w| w.to_le_bytes())); }
             t
         };
+        let mut help = table(&[(88, 2), (89, 1)]);
+        help[5] = (AF_HELP >> 8) as u8;
         let own = table(&[(65, 1), (66, 2), (67, 1)]);
         let other = table(&[(88, 2), (89, 1)]);
-        assert_eq!(run(Kind::Accelerators, 850, &own, &[&table(&[(88, 1)]), &other]), Some(other));
-        assert_eq!(run(Kind::Accelerators, 850, &own, &[&table(&[(88, 1), (89, 3)])]), None);
+        assert_eq!(which(Whole::Accelerators, 850, &own, &[&table(&[(88, 1)]), &help, &other]), Some(2));
+        assert_eq!(which(Whole::Accelerators, 850, &own, &[&table(&[(88, 1), (89, 3)])]), None);
     }
 
     /// A dialog of one control.
@@ -217,8 +237,14 @@ mod tests {
     fn a_dialog_may_be_laid_out_anew_with_the_same_controls() {
         let own = dialog(850, 101, 5, b"Name:", 40);
         let zh = dialog(950, 101, 5, &encode("名稱：", 950).unwrap(), 60);
-        assert_eq!(run(Kind::Dialog, 950, &own, &[&zh]), Some(zh.clone()));
-        assert_eq!(run(Kind::Dialog, 437, &own, &[&zh]), None, "no such characters");
-        assert_eq!(run(Kind::Dialog, 850, &own, &[&dialog(850, 102, 5, b"Name", 40), &dialog(850, 101, 3, b"Name", 40), b"short"]), None);
+        assert_eq!(which(Whole::Dialog, 950, &own, &[&zh]), Some(0));
+        assert_eq!(which(Whole::Dialog, 437, &own, &[&zh]), None, "no such characters");
+        // Another style (the control's seventh word):
+        // a static text's is its layout, a button's what it does.
+        let button = dialog(850, 101, 3, b"Name", 40);
+        let mut other = button.clone();
+        other[14 + 30 + 12] ^= 2;
+        assert_eq!(which(Whole::Dialog, 850, &button, &[&other, &button]), Some(1));
+        assert_eq!(which(Whole::Dialog, 850, &own, &[&dialog(850, 102, 5, b"Name", 40), &dialog(850, 101, 3, b"Name", 40), b"short"]), None);
     }
 }

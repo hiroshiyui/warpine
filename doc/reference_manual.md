@@ -296,17 +296,17 @@ LANG\ja\APP.RES          the same in Japanese
 LANG\ja\APP.MSG          the message file APP.MSG in Japanese
 ```
 
-- **Where:** beside the program, or beside a DLL for the DLL's texts; also inside a package. The files are named as the program or DLL is, and as its message file is.
+- **Where:** beside the program, or beside a DLL for the DLL's texts; also inside a package. The files are named as the program is, and as its message file is. A DLL's keeps its extension, `APP.DLL.RES`, since a program and its DLL often have one name.
 - **What makes them:** `.RES` files are the resource compiler's (`os2rc`, or Open Watcom's `wrc -r`), `.MSG` files are `os2msg`'s. `CODEPAGE 1208` in the script, or `os2msg --codepage 1208`, lets them hold any language; Warpine converts them into the program's code page.
 - **Which folder a reader gets:** the exact locale, then the language (`ja_JP`, then `ja`). A reader of `zh_HK` or `zh_MO` gets `zh_TW`; `zh` is Simplified Chinese and is never given to them. Any English serves a reader of English.
 - **Each text falls back alone,** along the user's list, to the program's own text at the end:
   - a string or a message is one text; one that is missing or empty is not translated;
-  - a menu or a dialog is taken whole, and only with the same items, by their ids, as the program's own, so a translation older than the program takes nothing away. A dialog may be laid out anew;
-  - an accelerator table needs the same commands.
-- **A text the program's code page cannot write** counts as missing. Big5 lacks the Japanese 続, so a 32-bit program in code page 950 shows that message in the next language. A UTF-8 program shows every text.
+  - a menu or a dialog is taken whole, and only with the same items as the program's own, by their ids, styles and attributes, so a translation older than the program takes nothing away. A dialog may be laid out anew;
+  - an accelerator table is taken from the translation the menu of its id came from, whose texts show its keys. It needs the same commands.
+- **A text the program's code page cannot write** counts as missing. Big5 lacks the Japanese 続, so a 32-bit program in code page 950 shows that message in the next language. A wave dash, a minus and three more signs may be written with their twin of the same shape. A UTF-8 program shows every text.
 - **After `DosSetProcessCp`** the texts are put together again for the new code page. What a program already loaded stays as it is.
 - **What stays as it was:** texts in the program's code, pictures and other resources, help files, and REXX's `SysGetMessage`. A program that compares a string with its own copy needs that string left out of the translation.
-- **Limits:** 16 MB for a file of resources, and for one module's translated ones; 1 MB for a resource. A damaged file is passed over with a warning.
+- **Limits:** 16 MB for all files of resources of one module, and for its translated ones; 1 MB for a resource. A damaged file is passed over with a warning.
 
 Sample: `c_lang_test`, at both widths and as a package.
 

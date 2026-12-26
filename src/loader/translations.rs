@@ -6,6 +6,7 @@
 //! their own, one block for a code page, and `ResourceManager::find` gives
 //! those from then on. What a resource becomes is `translate.rs`'s.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +18,7 @@ use super::lx_loader::ModuleFile;
 use super::module_table::{Built, ResourceFile};
 use super::msgfile;
 use super::res_file::parse_res;
-use super::translate::{translate, Codec, Kind};
+use super::translate::{chosen, texts, Codec, Whole};
 use super::vfs::Folder;
 use super::vfs_beneath::RootDir;
 use super::{Loader, MutexExt, SharedState};
@@ -32,23 +33,39 @@ const OWN_FILE: &str = "OWN";
 const DEFAULT_OWN: &str = "en";
 /// The largest `OWN` file.
 const MAX_OWN_FILE: usize = 256;
-/// The largest file of resources read, and the most memory the translated
-/// resources of one module take in one code page.
+/// The most that is read of files of resources for one module, and the most
+/// memory its translated resources take in one code page.
 const MAX_RESOURCES: usize = 16 * 1024 * 1024;
 /// The largest resource that is translated.
 const MAX_RESOURCE: u32 = 1024 * 1024;
+/// Characters of Japanese texts that code page 932 has as another one of
+/// the same shape: which of the two a translator's keyboard types depends on
+/// the system.
+const TWINS: [(char, char); 5] = [('\u{301C}', '\u{FF5E}'), ('\u{2212}', '\u{FF0D}'), ('\u{2016}', '\u{2225}'),
+                                  ('\u{2014}', '\u{2015}'), ('\u{A5}', '\u{FFE5}')];
 /// Resources lie on doublewords, as a linker puts them.
 const RESOURCE_ALIGN: usize = 4;
 
-/// What a resource type's translation can stand for, if it has one.
-fn kind_of(type_id: u16) -> Option<Kind> {
+/// How a resource type is translated, if it is: text by text (`None`) or
+/// as a whole.
+fn kind_of(type_id: u16) -> Option<Option<Whole>> {
     Some(match type_id {
-        RT_STRING | RT_MESSAGE => Kind::Texts,
-        RT_MENU => Kind::Menu,
-        RT_DIALOG => Kind::Dialog,
-        RT_ACCELTABLE => Kind::Accelerators,
+        RT_STRING | RT_MESSAGE => None,
+        RT_MENU => Some(Whole::Menu),
+        RT_DIALOG => Some(Whole::Dialog),
+        RT_ACCELTABLE => Some(Whole::Accelerators),
         _ => return None,
     })
+}
+
+/// The file of `module`'s translated resources: `APP.RES` for `APP.EXE`. A
+/// DLL's keeps its extension, `APP.DLL.RES`: a program and its DLL often
+/// have one name, and strings are told apart by their ids alone.
+fn resources_of(module: &str) -> String {
+    match module.rsplit_once('.') {
+        Some((stem, extension)) if !extension.eq_ignore_ascii_case("DLL") => format!("{stem}.RES"),
+        _ => format!("{module}.RES"),
+    }
 }
 
 /// A module's `LANG` folder and the translations in it that its user reads,
@@ -103,7 +120,8 @@ impl Translations {
     /// be able to write it.
     pub(super) fn message(&self, file: &str, number: u32, cp: u32) -> Option<Vec<u8>> {
         let name = file.rsplit(['\\', '/', ':']).next().filter(|n| !matches!(*n, "" | "." | "..") && !n.contains(char::is_control))?;
-        self.files(name, msgfile::MAX_FILE).find_map(|(locale, data)| {
+        self.locales.iter().find_map(|locale| {
+            let data = self.read(locale, name, msgfile::MAX_FILE)?;
             let file = msgfile::parse(&data).inspect_err(|e| warn!("{LANG_FOLDER}\\{locale}\\{name}: {e}")).ok()?;
             let m = file.get(number).filter(|m| m.kind != msgfile::MsgType::Unused && !m.text.is_empty())?;
             let text = cp_decode(&m.text, if file.codepage == 0 { cp } else { u32::from(file.codepage) });
@@ -111,9 +129,23 @@ impl Translations {
         })
     }
 
-    /// File `name` of each translation that has it, best first.
-    pub(super) fn files(&self, name: &str, max: usize) -> impl Iterator<Item = (&LocaleName, Vec<u8>)> {
-        self.locales.iter().filter_map(move |l| Some((l, self.folder.read(&format!("{l}/{name}"), max)?)))
+    /// File `name` of the translation for `locale`, of `max` bytes at most.
+    fn read(&self, locale: &LocaleName, name: &str, max: usize) -> Option<Vec<u8>> {
+        self.folder.read(&format!("{locale}/{name}"), max)
+    }
+
+    /// The resources in file `name` of each translation that has one, best
+    /// first: those of `own` that can be translated.
+    fn resources(&self, name: &str, own: &HashSet<(u16, u16)>) -> Vec<ResourceFile> {
+        let mut left = MAX_RESOURCES;
+        self.locales.iter().filter_map(|locale| {
+            let data = self.read(locale, name, left)?;
+            left -= data.len();
+            let list = parse_res(&data, &format!("{LANG_FOLDER}\\{locale}\\{name}"))
+                .inspect_err(|e| warn!("{e}: this translation is not used")).ok()?;
+            debug!("{name}: {} resources in {locale}", list.len());
+            Some(list.into_iter().map(|r| ((r.type_id, r.name), r.data)).filter(|(key, _)| kind_of(key.0).is_some() && own.contains(key)).collect())
+        }).collect()
     }
 }
 
@@ -136,11 +168,15 @@ impl LangFolder {
     }
 }
 
-/// `text` in code page `cp`, when that can write all of it.
+/// `text` in code page `cp`, when that can write all of it, or can with
+/// [`TWINS`].
 fn written(text: &str, cp: u32) -> Option<Vec<u8>> {
     if text.contains(char::REPLACEMENT_CHARACTER) { return None; }
-    let bytes = cp_encode(text, cp);
-    (cp_decode(&bytes, cp) == text).then_some(bytes)
+    let exactly = |t: &str| Some(cp_encode(t, cp)).filter(|bytes| cp_decode(bytes, cp) == t);
+    exactly(text).or_else(|| {
+        let twin = |c| TWINS.iter().find(|(from, _)| *from == c).map_or(c, |(_, to)| *to);
+        exactly(&text.chars().map(twin).collect::<String>())
+    })
 }
 
 /// Entry `name` of host folder `dir`, in any case.
@@ -155,31 +191,35 @@ impl Loader {
     /// loaded from `file` with its resources known, and use them.
     pub(crate) fn load_translations(&self, hmod: u32, file: &ModuleFile) {
         let Some(found) = Translations::beside(&self.shared, file, self.shared.locale().program_languages()) else { return };
-        let module = file.file_name();
-        let stem = module.rsplit_once('.').map_or(module, |(stem, _)| stem);
-        let files = found.files(&format!("{stem}.RES"), MAX_RESOURCES).filter_map(|(locale, data)| {
-            match parse_res(&data, &format!("{LANG_FOLDER}\\{locale}\\{stem}.RES")) {
-                Ok(list) => {
-                    debug!("{module}: {} resources in {locale}", list.len());
-                    Some(list.into_iter().map(|r| ((r.type_id, r.name), r.data)).collect::<ResourceFile>())
-                }
-                Err(e) => { warn!("{e}: this translation is not used"); None }
-            }
-        }).collect::<Vec<_>>();
+        let own = self.shared.resource_mgr.lock_or_recover().own_resources(hmod).into_iter().map(|(key, _)| key).collect();
+        let files = found.resources(&resources_of(file.file_name()), &own);
         if hmod == super::managers::EXE_RESOURCE_MODULE { let _ = self.shared.program_translations.set(found); }
         if files.is_empty() { return; }
         self.shared.resource_mgr.lock_or_recover().translations.insert(hmod, Arc::new(files));
-        self.translate_module(hmod, self.shared.active_codepage.load(Ordering::Relaxed));
+        self.translate_module(hmod);
     }
 
-    /// The process's code page is `cp` now: the translations follow it
+    /// The process has another code page: the translations follow it
     /// (ADR-0236 decision 5). Addresses the program has stay good.
-    pub(crate) fn retranslate(&self, cp: u32) {
+    pub(crate) fn retranslate(&self) {
         let modules: Vec<u32> = self.shared.resource_mgr.lock_or_recover().translations.keys().copied().collect();
-        for hmod in modules { self.translate_module(hmod, cp); }
+        for hmod in modules { self.translate_module(hmod); }
     }
 
-    fn translate_module(&self, hmod: u32, cp: u32) {
+    /// Use the translations of `hmod` for the process's code page. Another
+    /// thread may change that meanwhile, and be done first: go on until
+    /// what is in use is for the one there is.
+    fn translate_module(&self, hmod: u32) {
+        let now = || self.shared.active_codepage.load(Ordering::SeqCst);
+        let mut cp = now();
+        loop {
+            self.translate_module_for(hmod, cp);
+            let then = std::mem::replace(&mut cp, now());
+            if then == cp { return; }
+        }
+    }
+
+    fn translate_module_for(&self, hmod: u32, cp: u32) {
         let (files, own) = {
             let mut res = self.shared.resource_mgr.lock_or_recover();
             if res.use_built(hmod, cp) { return; }
@@ -196,19 +236,35 @@ impl Loader {
     fn build_translations(&self, files: &[ResourceFile], own: Vec<((u16, u16), (u32, u32))>, cp: u32) -> Built {
         let encode = |s: &str| written(s, cp);
         let codec = Codec { codepage: cp, decode: &cp_decode, encode: &encode };
+        // A menu shows its accelerators' keys: a table goes with the menu of
+        // its id, so menus come first.
+        let mut own = own;
+        own.sort_by_key(|((type_id, name), _)| (*type_id == RT_ACCELTABLE, *type_id, *name));
+        let mut menus: HashMap<u16, Option<usize>> = HashMap::new();
         let mut image: Vec<u8> = Vec::new();
         let mut placed = Vec::new();
         for ((type_id, name), (addr, size)) in own {
             let Some(kind) = kind_of(type_id).filter(|_| size <= MAX_RESOURCE) else { continue };
-            let theirs: Vec<&[u8]> = files.iter().filter_map(|f| f.get(&(type_id, name))).map(Vec::as_slice).collect();
+            if type_id == RT_MENU { menus.insert(name, None); }
+            let menu = (kind == Some(Whole::Accelerators)).then(|| menus.get(&name)).flatten();
+            let theirs: Vec<(usize, &[u8])> = files.iter().enumerate().filter(|(i, _)| menu.is_none_or(|m| *m == Some(*i)))
+                .filter_map(|(i, f)| Some((i, f.get(&(type_id, name))?.as_slice()))).collect();
             if theirs.is_empty() { continue; }
+            let (from, theirs): (Vec<usize>, Vec<&[u8]>) = theirs.into_iter().unzip();
             let Some(own) = self.guest_read_bytes(addr, size as usize) else { continue };
-            let Some(data) = translate(kind, &own, &theirs, &codec) else {
-                if kind != Kind::Texts {
-                    warn!("resource {type_id}/{name}: no translation has the program's own ids in characters of code page {cp}");
+            let data = match kind {
+                None => texts(&own, &theirs, &codec),
+                Some(kind) => {
+                    let which = chosen(kind, &own, &theirs, &codec);
+                    match which {
+                        Some(i) if type_id == RT_MENU => { menus.insert(name, Some(from[i])); }
+                        Some(_) => {}
+                        None => warn!("resource {type_id}/{name}: no translation has what the program's own has, in characters of code page {cp}"),
+                    }
+                    which.map(|i| theirs[i].to_vec())
                 }
-                continue;
             };
+            let Some(data) = data else { continue };
             image.resize(image.len().next_multiple_of(RESOURCE_ALIGN), 0);
             if image.len() + data.len() > MAX_RESOURCES {
                 warn!("the translated resources take more than {MAX_RESOURCES} bytes: the rest stay the program's own");
@@ -322,6 +378,9 @@ mod tests {
     fn a_dll_s_translations_are_freed_with_it() {
         let dir = tempfile::tempdir().unwrap();
         write_translations(&dir.path().join("Apps/LANG"));
+        for file in ["zh_TW/app.res", "ja_jp/APP.RES"] {
+            std::fs::rename(dir.path().join("Apps/LANG").join(file), dir.path().join("Apps/LANG").join(file.replace(['.'], ".dll."))).unwrap();
+        }
         std::fs::write(dir.path().join("Apps/APP.DLL"), b"").unwrap();
         let l = program("ja");
         {
@@ -339,6 +398,66 @@ mod tests {
         l.unload_now(vec![crate::loader::module_table::Unloaded { handle: 0x1000, object_bases: Vec::new(), terminate: None }]);
         assert_eq!(l.shared.resource_mgr.lock_or_recover().find(0x1000, RT_STRING, 1), None);
         assert_eq!(l.shared.mem_mgr.lock_or_recover().block_size(at), None, "its memory is freed");
+    }
+
+    /// A program and a DLL of one name have their own files.
+    #[test]
+    fn a_dll_s_file_is_not_the_program_s() {
+        assert_eq!(["App.exe", "APP.DLL", "app.dll", "PROG", "a.b.com"].map(resources_of), ["App.RES", "APP.DLL.RES", "app.dll.RES", "PROG.RES", "a.b.RES"]);
+    }
+
+    /// Texts typed on another system than the code page's.
+    #[test]
+    fn a_text_may_be_written_with_a_twin() {
+        assert_eq!(written("1〜3", 932), Some(cp_encode("1～3", 932)));
+        assert_eq!(written("−1", 932), Some(cp_encode("－1", 932)));
+        assert_eq!(written("1〜3", 437), None);
+        assert_eq!(written("1〜3", 1208), Some("1〜3".as_bytes().to_vec()));
+    }
+
+    /// The keys are those the menu shows: of the translation the menu came
+    /// from, else the program's own.
+    #[test]
+    fn accelerators_go_with_their_menu() {
+        let menu = |ids: &[u16], text: &[u8]| {
+            let mut d = [&[0, 0, 0, 0, 0x52, 3, 4, 0][..], &(ids.len() as u16).to_le_bytes()].concat();
+            for id in ids { d.extend([&[0, 0, 0, 0][..], &id.to_le_bytes(), text, &[0]].concat()); }
+            d
+        };
+        let keys = |key: u8| vec![1, 0, 0, 0, 2, 0, key, 0, 7, 0];
+        let l = program("");
+        let mut at = OWN + 0x1000;
+        for (type_id, name, data) in [(RT_ACCELTABLE, 1, keys(b'o')), (RT_MENU, 1, menu(&[7, 8], b"Own")), (RT_ACCELTABLE, 2, keys(b'o'))] {
+            l.guest_write_bytes(at, &data).unwrap();
+            l.shared.resource_mgr.lock_or_recover().add(0, type_id, name, at, data.len() as u32);
+            at += 0x100;
+        }
+        let file = |ids: &[u16], key| ResourceFile::from([((RT_MENU, 1), menu(ids, b"Theirs")), ((RT_ACCELTABLE, 1), keys(key)), ((RT_ACCELTABLE, 2), keys(key))]);
+        let (old, new) = (file(&[7], b'z'), file(&[7, 8], b'j'));
+        let own = l.shared.resource_mgr.lock_or_recover().own_resources(0);
+        let key = |files: &[ResourceFile], name| {
+            let built = l.build_translations(files, own.clone(), 850);
+            built.resources.get(&(RT_ACCELTABLE, name)).map(|&(at, size)| l.guest_read_bytes(at, size as usize).unwrap()[6])
+        };
+        assert_eq!(key(&[old.clone(), new], 1), Some(b'j'), "the first has no menu to go with");
+        assert_eq!(key(std::slice::from_ref(&old), 1), None, "the program's own menu, and its keys");
+        assert_eq!(key(&[old], 2), Some(b'z'), "a table of its own");
+    }
+
+    /// Two threads that change the code page: the texts in use are for the
+    /// one that stays.
+    #[test]
+    fn texts_are_in_the_code_page_there_is() {
+        let dir = tempfile::tempdir().unwrap();
+        write_translations(&dir.path().join("LANG"));
+        for _ in 0..200 {
+            let l = program("ja");
+            code_page(&l, 1208);
+            l.load_translations(0, &ModuleFile::Host(dir.path().join("APP.EXE").to_string_lossy().into_owned()));
+            std::thread::scope(|s| for cp in [932, 437] { let l = &l; s.spawn(move || assert_eq!(l.dos_set_process_cp(cp), 0)); });
+            let cp = l.shared.active_codepage.load(Ordering::SeqCst);
+            assert_eq!(strings(&l, 0, cp)[0], if cp == 932 { "ファイル" } else { "File" });
+        }
     }
 
     #[test]

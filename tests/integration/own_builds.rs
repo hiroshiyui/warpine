@@ -2564,14 +2564,15 @@ fn test_c_lang(compiler: &str) {
         assert_eq!(out.status.code(), Some(0), "{compiler} {name} {languages}: {text}{}", String::from_utf8_lossy(&out.stderr));
         text
     };
-    const JAPANESE_MENU: &str = "menu: ファイル(~F) オープン(~O) やめる(~Q) ヘルプ(~H)\n";
+    const JAPANESE_MENU: &str = "menu: ファイル(~F) オープン(~O) やめる(~Q) ヘルプ(~H)\nc_lang_test: WinLoadAccelTable: ok\nkey: Ctrl+y\n";
     let area = Some(("WARPINE_HIGH_MEMORY", "area"));
     for (name, area) in [("c_lang_test.exe", None), ("we/c_lang_test.exe", None), ("we/c_lang_test.exe", area), ("c_lang_test.wap", None)] {
         let text = run(name, &[], "zh_TW:ja:en_US", area);
         // The word for goodbye and the menu, which has an item more than
-        // its Mandarin translation, are Japanese; the version is English.
+        // its Mandarin translation, are Japanese, and so is the menu's key;
+        // the version is English.
         for line in ["languages: zh_TW:ja_JP:en_US\n", "string 100: 早安\nstring 101: 檔案\nstring 102: さようなら\nstring 103: Version 1\n",
-                     JAPANESE_MENU, "dialog: 關於 / 會說三種語言的程式 / 確定\n", "message: APP0001: 找不到檔案 NOTES.TXT。\n", "done 4/4\n"] {
+                     JAPANESE_MENU, "dialog: 關於 / 會說三種語言的程式 / 確定\n", "message: APP0001: 找不到檔案 NOTES.TXT。\n", "done 8/8\n"] {
             assert!(text.contains(line), "{compiler} {name}: {line}{text}");
         }
         // Big5 has no 続: a 32-bit program in it says that in English.
@@ -2580,7 +2581,7 @@ fn test_c_lang(compiler: &str) {
         // English before Japanese is the program's own; a text in its
         // code has other languages.
         let text = run(name, &[], "de:en_GB:ja", area);
-        for line in ["in code: Guten Morgen\n", "string 100: Good morning\n", "menu: ~File ~Open ~Quit ~Help\n", "dialog: About /", "message: Continue (Y/N)?\n"] {
+        for line in ["in code: Guten Morgen\n", "string 100: Good morning\n", "menu: ~File ~Open ~Quit ~Help\n", "key: Ctrl+q\n", "dialog: About /", "message: Continue (Y/N)?\n"] {
             assert!(text.contains(line), "{compiler} {name}: {line}{text}");
         }
         assert!(run(name, &[], "ja", area).contains(JAPANESE_MENU), "{compiler} {name}");

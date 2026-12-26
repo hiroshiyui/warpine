@@ -70,6 +70,33 @@ static void show_menu( void )
     WinDestroyWindow( menu );
 }
 
+/* The key that quits: the one of the menu's language. */
+static void show_keys( void )
+{
+    ACCELTABLE table;
+    HACCEL     accel = WinLoadAccelTable( hab, 0, ID_MENU );
+    memset( &table, 0, sizeof( table ) );
+    check( "WinLoadAccelTable", accel != NULLHANDLE && WinCopyAccelTable( accel, &table, sizeof( table ) ) != 0 && table.cAccel == 1 );
+    printf( "key: Ctrl+%c\n", table.aaccel[0].key );
+    WinDestroyAccelTable( accel );
+}
+
+/* In a code page without Han characters and kana, a text in them counts as
+ * missing; back in the first one, it is there again. */
+static void change_code_page( void )
+{
+    char  before[256] = "", there[256] = "", back[256] = "";
+    ULONG cps[4] = { 0 }, got = 0;
+    DosQueryCp( sizeof( cps ), cps, &got );
+    WinLoadString( hab, 0, IDS_GREETING, sizeof( before ), (PSZ)before );
+    check( "DosSetProcessCp", DosSetProcessCp( 437 ) == NO_ERROR );
+    WinLoadString( hab, 0, IDS_GREETING, sizeof( there ), (PSZ)there );
+    check( "  the text in code page 437", !strcmp( there, "Good morning" ) );
+    DosSetProcessCp( cps[0] );
+    WinLoadString( hab, 0, IDS_GREETING, sizeof( back ), (PSZ)back );
+    check( "  the text in the first one", !strcmp( back, before ) );
+}
+
 static void show_dialog( void )
 {
     char title[80] = "", label[80] = "", ok[80] = "";
@@ -154,8 +181,10 @@ int main( int argc, char **argv )
         printf( "in code: %s\n", greeting_in_code() );
         show_strings();
         show_menu();
+        show_keys();
         show_dialog();
         show_messages();
+        change_code_page();
     }
     printf( "c_lang_test: done %d/%d\n", n_passed, n_checks );
     WinDestroyMsgQueue( hmq );

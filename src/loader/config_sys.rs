@@ -199,7 +199,7 @@ mod tests {
         let cfg = ConfigSys::parse(concat!(
             "SET PATH=C:\\OS2;C:\\\r\n", "set  myVar = spaced value  \r\n", "SET TMP=\r\n",
             "REM SET HIDDEN=1\r\n", "SETX=1\r\n", "SET =nameless\r\n", "SET NOEQUALS\r\n",
-            "SET LANG=xx_YY\r\nSET LC_ALL=ja_JP\r\n", "SET A=1\r\n", "SET A=%PATH%;2\r\n", "SET EQ=a=b\r\n", "SET\tTAB=t\r\n").as_bytes());
+            "SET LANG=xx_YY\r\nSET LANGUAGE=zh_TW:ja\r\nSET LC_ALL=ja_JP\r\n", "SET A=1\r\n", "SET A=%PATH%;2\r\n", "SET EQ=a=b\r\n", "SET\tTAB=t\r\n").as_bytes());
         // The locale is the one the statements and the settings make.
         assert_eq!(cfg.environment(vec![b"LANG=ja_JP".to_vec()]), vec![
             b"PATH=C:\\OS2;C:\\".to_vec(), b"COMSPEC=C:\\CMD.EXE".to_vec(), b"OS=OS2".to_vec(), b"LANG=ja_JP".to_vec(),

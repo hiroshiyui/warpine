@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The SDK has `<unidef.h>`; `samples/uni_test` shows the calls.
 - **`<locale.h>` in the SDK's C library** (round seventy-three, ADR-0235), and `<clocale>` in C++. After `setlocale(LC_ALL, "")` a program's `strftime`, decimal sign, `strcoll` and `localeconv` are the user's, each category on its own. A program that does not call it is as before. `samples/c_locale_test` shows it.
 - **Programs in the user's languages** (round seventy-three b, ADR-0236). The user names languages in order: `--language zh_TW:ja_JP:en_US`, three of them in System Setup, or the host's `LANGUAGE`.
-  - A program or DLL, 32-bit or WE, can have translations in files beside it (`LANG\ja\APP.RES`, `LANG\ja\APP.MSG`) or in its package. They need no change of the program, so an old one can be translated too.
+  - A program or DLL, 32-bit or WE, can have translations in files beside it (`LANG\ja\APP.RES`, `LANG\ja\APP.MSG`; for a DLL `APP.DLL.RES`) or in its package. They need no change of the program, so an old one can be translated too.
   - Each string, message, menu and dialog falls back alone: to the user's next language, and to the program's own text last. A text that the program's code page cannot write counts as missing.
   - One program can be in another language than the rest: a program object has a *Language* field, and `SET LANG=` works in a command window.
   - `WrpQueryLanguages` (WARPINE.60) tells a program its user's languages, or which of those it offers suit them. `samples/c_lang_test` is a program in three languages.
