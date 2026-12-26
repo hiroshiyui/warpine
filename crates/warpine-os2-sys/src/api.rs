@@ -11051,6 +11051,10 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpQueryLanguages(pszOffered: PCSZ, pszLanguages: PSZ, cb: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpQueryHostLocale() -> ULONG;
 }
 
@@ -14824,6 +14828,7 @@ pub const WRP_LC_TIME: ULONG = 3;
 pub const WRP_LC_MONETARY: ULONG = 4;
 pub const WRP_LC_NUMERIC: ULONG = 5;
 pub const WRP_LOCALE_MAX: ULONG = 257;
+pub const WRP_LANGUAGES_MAX: ULONG = 1024;
 pub const WRP_HOST_COUNTRY: ULONG = 0x1;
 pub const WRP_HOST_CODEPAGE: ULONG = 0x2;
 pub const WRP_HOST_ENGINE: ULONG = 0x4;

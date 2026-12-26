@@ -602,6 +602,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             57 => "WrpSetSessionLocale",
             58 => "WrpQueryLocale",
             59 => "WrpQueryLocaleInfo",
+            60 => "WrpQueryLanguages",
             _ => "?",
         },
 

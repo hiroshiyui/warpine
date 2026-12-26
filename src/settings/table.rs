@@ -9,7 +9,7 @@
 //! Warpine's own (unverified): the keys, the options and their values.
 
 use super::file;
-use super::locale_names::{LocaleName, Region, MAX_COUNTRY};
+use super::locale_names::{known_languages, LocaleName, Region, MAX_COUNTRY};
 use super::manifest::Value;
 
 /// The values a setting takes.
@@ -27,6 +27,8 @@ pub enum Kind {
     Codepage,
     /// A locale's name (`ja_JP`), of a territory Warpine knows.
     Locale,
+    /// Locales' names, best first, `:` between two (ADR-0236).
+    Languages,
     /// A region: an OS/2 country code, or ISO 3166's two letters.
     Region,
     /// `WxH`, in pels.
@@ -140,8 +142,8 @@ pub const SETTINGS: &[Setting] = {
             "programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",
             "programs may play and record sound"),
-        row("locale.language", "language", Same("WARPINE_LANGUAGE"), Locale, Kept, "CONFIG.SYS's, else the host's",
-            "the language of programs' texts, their sorting and their code page; wins over System Setup's"),
+        row("locale.language", "language", Same("WARPINE_LANGUAGE"), Languages, Kept, "CONFIG.SYS's, else the host's",
+            "the languages of programs' texts, best first; the first is their sorting's and their code page's too; wins over System Setup's"),
         row("locale.country", "country", Same("WARPINE_COUNTRY"), Kind::Region, Kept, "CONFIG.SYS's, else the host's",
             "the region: its dates, money and numbers; wins over System Setup's"),
         row("locale.time", "locale-time", Same("WARPINE_LOCALE_TIME"), Locale, Kept, "the region's",
@@ -334,6 +336,7 @@ impl Kind {
             Kind::Integer { min, max } => format!("a whole number from {min} to {max}"),
             Kind::Codepage => format!("a code page: {}", CODEPAGES.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),
             Kind::Locale => "a language and a territory such as `ja_JP`".into(),
+            Kind::Languages => "a language and a territory such as `ja_JP`, or up to eight with `:` between them".into(),
             Kind::Region => format!("two letters such as `JP`, or an OS/2 country code from 1 to {MAX_COUNTRY}"),
             Kind::Size => format!("WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE),
             Kind::Gigabytes { min, max } => format!("gigabytes as {min}G to {max}G"),
@@ -354,6 +357,7 @@ impl Kind {
             Kind::Choice(words) => words.join("|"),
             Kind::Number { .. } | Kind::Integer { .. } | Kind::Codepage => "N".into(),
             Kind::Locale => "LOCALE".into(),
+            Kind::Languages => "LOCALE[:LOCALE]".into(),
             Kind::Region => "REGION".into(),
             Kind::Size => "WxH".into(),
             Kind::Gigabytes { .. } | Kind::Memory => "SIZE".into(),
@@ -376,6 +380,7 @@ impl Kind {
             (Kind::Integer { min, max }, Value::Num(s)) => whole(s).is_some_and(|n| (*min..=*max).contains(&n)),
             (Kind::Codepage, Value::Num(s)) => whole(s).is_some_and(|n| CODEPAGES.iter().any(|&c| u64::from(c) == n)),
             (Kind::Locale, Value::Str(s)) => LocaleName::parse(s).is_some_and(|n| n.is_known()),
+            (Kind::Languages, Value::Str(s)) => known_languages(s).is_some(),
             (Kind::Region, Value::Num(s)) => whole(s).is_some_and(|n| (1..=u64::from(MAX_COUNTRY)).contains(&n)),
             (Kind::Region, Value::Str(s)) => Region::of_territory(s).is_some(),
             (Kind::Size, Value::Str(s)) => file::parse_size(s).is_some(),
@@ -429,6 +434,7 @@ pub fn example(s: &Setting) -> String {
         Kind::Integer { min, .. } => min.to_string(),
         Kind::Codepage => "850".into(),
         Kind::Locale => "zh_TW".into(),
+        Kind::Languages => "zh_TW:ja_JP".into(),
         Kind::Region => "JP".into(),
         Kind::Size => "800x600".into(),
         Kind::Gigabytes { .. } | Kind::Memory => "4G".into(),

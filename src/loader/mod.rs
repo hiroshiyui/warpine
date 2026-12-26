@@ -855,7 +855,10 @@ impl Loader {
         // else the host. The VIO screen and the PM CJK face preference follow
         // its code page (as DosSetProcessCp does later).
         let config = config_sys::read_config_sys(&drive_mgr).map(|t| config_sys_parse::ConfigSys::parse(&t)).unwrap_or_default();
+        // The command line, environment and process id a parent passed.
+        let startup = inherit::StartupInfo::from_env();
         let locale = locale::Os2Locale::from_host_and_config(&config);
+        let locale = startup.env.iter().fold(locale, |l, env| l.of_program(env));
         let mut console_mgr = console::VioManager::new();
         console_mgr.codepage = locale.codepage as u16;
         // Until a window opens (`run_vio_session`), standard output is what
@@ -867,8 +870,6 @@ impl Loader {
         crate::gui::font::set_active_codepage(locale.codepage);
         crate::gui::font::set_user_region(locale.han_region());
 
-        // The command line, environment and process id a parent passed.
-        let startup = inherit::StartupInfo::from_env();
         // The current drive and directories the parent had.
         if let Some(cwd) = &startup.cwd { inherit::apply_cwd(&mut drive_mgr, cwd); }
         // The folders a package's process kept from its guest (ADR-0165

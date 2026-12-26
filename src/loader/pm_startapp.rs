@@ -464,7 +464,7 @@ impl super::Loader {
         cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));
-        let mut block = inherit::join_env(&merge_env(self.shared.locale().for_new_program(self.own_environment()), extra_env));
+        let mut block = inherit::join_env(&merge_env(super::locale::for_own_languages(self.shared.locale().for_new_program(self.own_environment()), &extra_env), extra_env));
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(inherit::ENV_ENV, inherit::escape(&block));
         match self.shared.npipes.lock_or_recover().dir.path() {

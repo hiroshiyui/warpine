@@ -77,6 +77,28 @@ impl LocaleName {
         Some(Self { language, territory })
     }
 
+    /// Whether a reader of this one reads `other`: the same language, and
+    /// for Chinese the same script.
+    pub fn is_read_as(&self, other: &Self) -> bool {
+        let of = |n: &Self| { let n = n.full(); let traditional = n.is_traditional(); (n.language, traditional) };
+        of(self) == of(other)
+    }
+
+    /// Written in Traditional Chinese.
+    fn is_traditional(&self) -> bool { self.language == "zh" && matches!(self.territory.as_str(), "TW" | "HK" | "MO") }
+
+    /// The names under which a text for its reader may be kept, best first
+    /// (ADR-0236 decision 3): `en_GB`, `en`, `en_US`. Chinese alone is
+    /// Simplified Chinese's, so `zh_HK` goes on to `zh_TW` only.
+    pub fn stand_ins(&self) -> Vec<Self> {
+        let own = self.full();
+        let alone = Self { language: own.language.clone(), territory: String::new() };
+        let others = if own.is_traditional() { vec![Self { territory: "TW".into(), ..own.clone() }] } else { vec![alone.clone(), alone.full()] };
+        let mut names = vec![own];
+        for n in others { if !names.contains(&n) { names.push(n); } }
+        names
+    }
+
     pub fn language(&self) -> &str { &self.language }
     pub fn territory(&self) -> &str { &self.territory }
 
@@ -191,6 +213,48 @@ impl Aspect {
 /// The longest text of [`Said::parse`].
 pub const MAX_SAID: usize = 256;
 
+/// The most languages of a list.
+pub const MAX_LANGUAGES: usize = 8;
+
+/// The languages of `text`, a list as in gettext's `LANGUAGE`: names, best
+/// first, a `:` between two. One that is no locale's name is passed over,
+/// as is one named before.
+pub fn languages(text: &str) -> Vec<LocaleName> {
+    let mut list = Vec::new();
+    for name in text.split(':').filter_map(LocaleName::parse) {
+        if list.len() < MAX_LANGUAGES && !list.contains(&name) { list.push(name); }
+    }
+    list
+}
+
+/// As [`languages`], for a list somebody typed: `None` when a part of it is
+/// unknown.
+pub fn known_languages(text: &str) -> Option<Vec<LocaleName>> {
+    let names: Option<Vec<_>> = text.split(':').map(|t| LocaleName::parse(t).filter(LocaleName::is_known)).collect();
+    names.filter(|n| n.len() <= MAX_LANGUAGES)?;
+    Some(languages(text))
+}
+
+/// A list as `LANGUAGE` has it.
+pub fn list_text(names: &[LocaleName]) -> String {
+    names.iter().map(LocaleName::to_string).collect::<Vec<_>>().join(":")
+}
+
+/// Those of `offered`, a list as [`languages`] reads it, that a reader of
+/// `wanted` reads, in the reader's order: each language's best name first,
+/// then others of the language.
+pub fn offered_for<'a>(wanted: &[LocaleName], offered: &'a str) -> Vec<&'a str> {
+    let offered: Vec<(&str, LocaleName)> = offered.split(':').filter_map(|t| Some((t.trim(), LocaleName::parse(t)?))).collect();
+    let mut out: Vec<&str> = Vec::new();
+    for want in wanted {
+        let names = want.stand_ins();
+        let mut read: Vec<_> = offered.iter().filter(|(_, n)| want.is_read_as(n)).collect();
+        read.sort_by_key(|(_, n)| names.iter().position(|s| s == n).unwrap_or(names.len()));
+        for (text, _) in read { if !out.contains(text) { out.push(text); } }
+    }
+    out
+}
+
 /// What one source says about the locale: Warpine's settings, CONFIG.SYS,
 /// the session (`WrpSetSessionLocale`) or the host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -199,6 +263,8 @@ pub struct Said {
     pub own: [Option<LocaleName>; 6],
     /// The language, where it is a choice apart from the region.
     pub language: Option<LocaleName>,
+    /// The languages of texts, best first (`LANGUAGE`, ADR-0236).
+    pub list: Vec<LocaleName>,
     pub region: Option<Region>,
     /// `LANG`: what is said about nothing else.
     pub rest: Option<LocaleName>,
@@ -218,6 +284,7 @@ impl Said {
             let locale = || LocaleName::parse(value).filter(LocaleName::is_known);
             match name.trim() {
                 "COUNTRY" => said.region = Some(Region::parse(value)?),
+                "LANGUAGE" => said.list = known_languages(value)?,
                 "LANG" => said.rest = Some(locale()?),
                 name => said.own[Aspect::ALL.iter().position(|a| a.category() == name)?] = Some(locale()?),
             }
@@ -231,7 +298,28 @@ impl Said {
     pub fn by_variables(var: &dyn Fn(&str) -> Option<String>) -> Self {
         let name = |v: &str| var(v).filter(|t| !t.is_empty()).and_then(|t| LocaleName::parse(&t));
         let all = name("LC_ALL");
-        Self { own: Aspect::ALL.map(|a| all.clone().or_else(|| name(a.category()))), rest: name("LANG"), ..Self::default() }
+        Self { own: Aspect::ALL.map(|a| all.clone().or_else(|| name(a.category()))), rest: name("LANG"),
+               list: var("LANGUAGE").map(|t| languages(&t)).unwrap_or_default(), ..Self::default() }
+    }
+
+    /// The host's variables. As gettext has it, `LANGUAGE` comes before
+    /// every other one for messages, unless their locale is C or none.
+    pub fn by_host(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        let mut said = Self::by_variables(var);
+        let list = std::mem::take(&mut said.list);
+        if said.name(Aspect::Messages, "").is_some_and(|n| n != LocaleName::default()) { said.list = list; }
+        if let Some(first) = said.list.first() { said.own[Aspect::Messages as usize] = Some(first.clone()); }
+        said
+    }
+
+    /// The languages of texts, best first: the messages' own, then the
+    /// list's others. Empty when nothing is said about either.
+    pub fn languages(&self) -> Vec<LocaleName> {
+        let mut all: Vec<LocaleName> = Vec::new();
+        for n in self.name(Aspect::Messages, "").iter().chain(&self.list).map(LocaleName::full) {
+            if all.len() < MAX_LANGUAGES && !all.contains(&n) { all.push(n); }
+        }
+        all
     }
 
     /// The locale of `aspect`, if this says any. A region's is named in
@@ -240,6 +328,7 @@ impl Said {
         self.own[aspect as usize].clone()
             .or_else(|| if aspect.is_regional() { self.region?.locale(language) } else { self.language.clone() })
             .or_else(|| self.rest.clone())
+            .or_else(|| self.list.first().filter(|_| aspect == Aspect::Messages).cloned())
     }
 }
 
@@ -250,6 +339,7 @@ impl std::fmt::Display for Said {
         let mut parts = Vec::new();
         if let Some(r) = self.region { parts.push(r.territory.map_or_else(|| format!("COUNTRY={}", r.country), |t| format!("COUNTRY={t}"))); }
         if let Some(l) = &self.rest { parts.push(format!("LANG={l}")); }
+        if !self.list.is_empty() { parts.push(format!("LANGUAGE={}", list_text(&self.list))); }
         for a in Aspect::ALL {
             if let Some(l) = &self.own[a as usize] { parts.push(format!("{}={l}", a.category())); }
         }
@@ -326,16 +416,62 @@ mod tests {
 
     #[test]
     fn a_session_s_text_is_read_whole_or_not_at_all() {
-        for text in ["", "LANG=zh_TW", "COUNTRY=JP;LANG=zh_TW;LC_COLLATE=ja_JP;LC_NUMERIC=de_DE", "COUNTRY=999", "COUNTRY=AR", "LANG=C"] {
+        for text in ["", "LANGUAGE=zh_TW:ja:en_US", "COUNTRY=JP;LANG=zh_TW;LANGUAGE=zh_TW:ja_JP", "LANG=zh_TW", "COUNTRY=JP;LANG=zh_TW;LC_COLLATE=ja_JP;LC_NUMERIC=de_DE", "COUNTRY=999", "COUNTRY=AR", "LANG=C"] {
             assert_eq!(Said::parse(text).expect(text).to_string(), text);
         }
         assert_eq!(Said::parse(" COUNTRY = 081 ; LANG=zh-Hant-TW;").unwrap().to_string(), "COUNTRY=JP;LANG=zh_TW");
-        for bad in ["LANG", "LANG=", "LANG=ja_XX", "COUNTRY=0", "LC_ALL=ja_JP", "PATH=C:\\", "COUNTRY=JP;LC_TIME=x", &format!("LANG=ja{}", ";".repeat(MAX_SAID))] {
+        for bad in ["LANG", "LANG=", "LANG=ja_XX", "COUNTRY=0", "LC_ALL=ja_JP", "PATH=C:\\", "COUNTRY=JP;LC_TIME=x", "LANGUAGE=", "LANGUAGE=ja:", "LANGUAGE=ja:xx_YY", "LANGUAGE=a1:b2", "LANGUAGE=ja:ko:en:de:fr:it:es:pt:sv", &format!("LANG=ja{}", ";".repeat(MAX_SAID))] {
             assert_eq!(Said::parse(bad), None, "{bad}");
         }
         // The longest there is fits.
-        let all = Said { own: Aspect::ALL.map(|_| LocaleName::parse("zh_TW")), rest: LocaleName::parse("zh_TW"), region: Region::of_country(999), ..Said::default() };
+        let list = ["fil_PH"; MAX_LANGUAGES].map(|n| LocaleName::parse(n).unwrap()).to_vec();
+        let all = Said { list, own: Aspect::ALL.map(|_| LocaleName::parse("fil_PH")), rest: LocaleName::parse("zh_TW"), region: Region::of_country(999), ..Said::default() };
         assert!(all.to_string().len() <= MAX_SAID);
+    }
+
+    #[test]
+    fn languages_are_a_list_in_order() {
+        let list = |t: &str| list_text(&languages(t));
+        assert_eq!(list("zh_TW:ja:en_US"), "zh_TW:ja:en_US");
+        assert_eq!(list("zh-Hant:ja_JP.UTF-8:?:zh_TW::en"), "zh_TW:ja_JP:en", "what is no name is passed over, and what was named");
+        assert_eq!(list("aa:bb:cc:dd:ee:ff:gg:hh:ii").len(), "aa:bb:cc:dd:ee:ff:gg:hh".len());
+        assert_eq!(list(""), "");
+    }
+
+    /// gettext's precedence on the host; in CONFIG.SYS and in a program's
+    /// environment the messages' locale comes first.
+    #[test]
+    fn a_source_s_languages_follow_its_message_locale() {
+        let var = |vars: &'static str| move |v: &str| vars.split(' ').find_map(|s| s.strip_prefix(v)?.strip_prefix('=')).map(String::from);
+        let own = |vars| list_text(&Said::by_variables(&var(vars)).languages());
+        let host = |vars| { let s = Said::by_host(&var(vars)); (list_text(&s.languages()), s.name(Aspect::Characters, "").map(|n| n.to_string())) };
+        assert_eq!(own("LANG=zh_TW LANGUAGE=zh_TW:ja:en"), "zh_TW:ja_JP:en_US");
+        assert_eq!(own("LANG=en_US LANGUAGE=zh_TW:ja_JP"), "en_US:zh_TW:ja_JP", "SET LANG= alone is enough");
+        assert_eq!([own("LANGUAGE=ja:en"), own("LANG=ja"), own("LC_TIME=ja"), own("LANG=ja LC_ALL=de LANGUAGE=ja")], ["ja_JP:en_US", "ja_JP", "", "de_DE:ja_JP"]);
+        assert_eq!(host("LANG=ja_JP.UTF-8 LANGUAGE=zh_TW:ja"), ("zh_TW:ja_JP".into(), Some("ja_JP".into())));
+        assert_eq!(host("LANG=ja_JP LC_ALL=de_DE LANGUAGE=en_GB:en"), ("en_GB:en_US".into(), Some("de_DE".into())));
+        assert_eq!(host("LANG=C.UTF-8 LANGUAGE=ja"), ("en_US".into(), Some("C".into())), "none of it in the C locale");
+        assert_eq!(host("LANGUAGE=ja"), ("".into(), None));
+    }
+
+    #[test]
+    fn a_reader_s_texts_may_have_several_names() {
+        let names = |t: &str| list_text(&LocaleName::parse(t).unwrap().stand_ins());
+        for (t, want) in [("ja", "ja_JP:ja"), ("en_GB", "en_GB:en:en_US"), ("pt_BR", "pt_BR:pt:pt_PT"), ("zh_TW", "zh_TW"), ("zh_HK", "zh_HK:zh_TW"),
+                          ("zh", "zh_CN:zh"), ("zh_SG", "zh_SG:zh:zh_CN"), ("C", "en_US:en"), ("eo", "eo")] {
+            assert_eq!(names(t), want, "{t}");
+        }
+        let read = |a: &str, b: &str| LocaleName::parse(a).unwrap().is_read_as(&LocaleName::parse(b).unwrap());
+        assert!(read("en_GB", "en") && read("zh_HK", "zh_TW") && read("zh_SG", "zh") && read("C", "en"));
+        assert!(!read("zh_TW", "zh") && !read("ja", "zh") && !read("nn", "nb"));
+    }
+
+    #[test]
+    fn a_program_s_languages_are_put_in_the_reader_s_order() {
+        let of = |wanted: &str, offered: &str| offered_for(&languages(wanted), offered).join(":");
+        assert_eq!(of("zh_TW:ja_JP:en_US", "en:ja:zh_TW:de"), "zh_TW:ja:en");
+        assert_eq!(of("zh_TW:en_GB", "zh:en_US:en-GB:EN"), "en-GB:EN:en_US", "as they are written, the nearest first");
+        assert_eq!((of("ja_JP", "en:de"), of("ja_JP", ""), of("ja", "ja_JP:?: ja_JP ")), ("".into(), "".into(), "ja_JP".into()));
     }
 
     #[test]

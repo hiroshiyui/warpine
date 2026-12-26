@@ -903,3 +903,7 @@ A stand-in made for a SOM or bus call had no keeper (round thirty-six left it so
 ## Addendum 2026-12-26: the locale's calls (round seventy-two)
 
 `REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 718 (715): `WrpSetSessionLocale`, `WrpQueryLocale` and `WrpQueryLocaleInfo` (ADR-0233).
+
+## Addendum 2026-12-26, round seventy-three b
+
+`REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 719 (718): `WrpQueryLanguages` (ADR-0236).

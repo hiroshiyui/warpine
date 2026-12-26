@@ -9,13 +9,13 @@
 use log::{debug, warn};
 
 use super::locale_formats::{MoneyFormat, NumberFormat, TimeFormat};
-use crate::settings::locale_names::{Aspect, LocaleName, Region, Said};
+use crate::settings::locale_names::{Aspect, LocaleName, Region, Said, known_languages, list_text};
 
 /// The region: an OS/2 country code, or ISO 3166's two letters.
 pub const COUNTRY_VAR: &str = "WARPINE_COUNTRY";
 /// Environment variable that overrides the starting process codepage.
 pub const CODEPAGE_VAR: &str = "WARPINE_CODEPAGE";
-/// The language, and the aspects that may be set alone.
+/// The languages, best first, and the aspects that may be set alone.
 pub const LANGUAGE_VAR: &str = "WARPINE_LANGUAGE";
 pub const TIME_VAR: &str = "WARPINE_LOCALE_TIME";
 pub const MONEY_VAR: &str = "WARPINE_LOCALE_MONEY";
@@ -49,9 +49,11 @@ pub fn host_given(given: &dyn Fn(&str) -> bool) -> u32 {
 /// Warpine's settings, as `var` finds their variables.
 fn said_by_settings(var: &dyn Fn(&str) -> Option<String>) -> Said {
     let name = |v: &str| read(v, var(v), |t| LocaleName::parse(t).filter(LocaleName::is_known), "a locale's name such as ja_JP");
+    let list = read(LANGUAGE_VAR, var(LANGUAGE_VAR), known_languages, "a locale's name such as ja_JP, or several with a : between two").unwrap_or_default();
     Said {
         own: [None, None, name(SORTING_VAR), name(TIME_VAR), name(MONEY_VAR), name(NUMBERS_VAR)],
-        language: name(LANGUAGE_VAR),
+        language: list.first().cloned(),
+        list,
         region: read(COUNTRY_VAR, var(COUNTRY_VAR), Region::parse, "a country code or two letters such as JP"),
         rest: None,
         codepage: read(CODEPAGE_VAR, var(CODEPAGE_VAR), codepage, "a supported codepage"),
@@ -111,8 +113,13 @@ pub struct Os2Locale {
     /// What was said, by the settings, CONFIG.SYS (or the session since
     /// then, in its place) and the host.
     said: [Said; 3],
+    /// The languages of texts, best first (ADR-0236).
+    languages: Vec<LocaleName>,
     /// The locales as the process began, by [`Aspect`].
     began: [LocaleName; 6],
+    /// The languages of this process's program, from its environment as it
+    /// began ([`Self::of_program`]).
+    spoken: Vec<LocaleName>,
 }
 
 impl Default for Os2Locale {
@@ -134,7 +141,7 @@ impl Os2Locale {
             codepage: read("CODEPAGE", config.codepage.map(|c| c.to_string()), codepage, "a supported codepage"),
             ..Said::by_variables(&set)
         };
-        let locale = Self::of([said_by_settings(&host), given, Said::by_variables(&host)]);
+        let locale = Self::of([said_by_settings(&host), given, Said::by_host(&host)]);
         // The run's code page, so the program may use it (ADR-0184).
         if locale.codepage == super::codepage::CP_UTF8 { super::codepage::opt_in_utf8(); }
         debug!("Locale: country {}, code page {}, {}", locale.country, locale.codepage,
@@ -147,8 +154,25 @@ impl Os2Locale {
         let codepage = said.iter().find_map(|s| s.codepage.or_else(|| s.name(Aspect::Characters, "").map(|n| usual_codepage(&n))));
         let mut locale = Self::resolve(codepage.unwrap_or(437), said);
         locale.began = locale.names.clone();
+        locale.spoken = locale.languages.clone();
         locale
     }
+
+    /// This locale for a program whose parent gave it environment `env`: its
+    /// languages, and the code page of another language than the user's,
+    /// unless Warpine's settings name one (ADR-0236 decision 2).
+    pub fn of_program(mut self, env: &[Vec<u8>]) -> Self {
+        let given = said_in(env);
+        let languages = given.languages();
+        if !languages.is_empty() { self.spoken = languages; }
+        let settings = &self.said[0];
+        if let Some(n) = given.name(Aspect::Characters, "").map(|n| n.full())
+            && settings.codepage.is_none() && n != *self.name(Aspect::Characters) { self.codepage = usual_codepage(&n); }
+        self
+    }
+
+    /// The languages of this process's program, best first.
+    pub fn program_languages(&self) -> &[LocaleName] { &self.spoken }
 
     /// The locale the sources say, the first that says something about an
     /// aspect deciding it (ADR-0233 decision 3).
@@ -160,9 +184,10 @@ impl Os2Locale {
         // user lives. Money set alone in the settings is no region.
         let of = |s: &Said| s.region.map(|r| r.country);
         let country = of(&said[0]).or_else(|| said[CONFIG_SYS..].iter().find_map(|s| of(s).or_else(|| s.name(Aspect::Money, "").map(|n| n.country()))));
+        let languages = said.iter().map(Said::languages).find(|l| !l.is_empty()).unwrap_or_else(|| vec![messages.clone()]);
         let of = |a: Aspect| &names[a as usize];
         let (time, money, numbers) = (TimeFormat::of(of(Aspect::Time)), MoneyFormat::of(of(Aspect::Money)), NumberFormat::of(of(Aspect::Numbers)));
-        Self { country: country.unwrap_or(1), codepage, names, time, money, numbers, said, began: Default::default() }
+        Self { country: country.unwrap_or(1), codepage, names, time, money, numbers, said, languages, began: Default::default(), spoken: Vec::new() }
     }
 
     /// The locale of a process that runs no program (the desktop server),
@@ -172,11 +197,13 @@ impl Os2Locale {
     }
 
     /// What a program's environment says of it, for POSIX's precedence:
-    /// `LANG`, and each category that is not `LANG`'s. These are Warpine's
+    /// `LANG`, the languages after it (`LANGUAGE`), and each category that is
+    /// not `LANG`'s. These are Warpine's
     /// names, whatever the host's variables hold.
     pub fn environment(&self) -> Vec<Vec<u8>> {
         let lang = self.name(Aspect::Messages);
         std::iter::once(format!("LANG={lang}"))
+            .chain((self.languages.len() > 1).then(|| format!("LANGUAGE={}", list_text(&self.languages))))
             .chain(Aspect::ALL.into_iter().filter(|a| self.name(*a) != lang).map(|a| format!("{}={}", a.category(), self.name(a))))
             .map(String::into_bytes).collect()
     }
@@ -197,7 +224,7 @@ impl Os2Locale {
     pub fn with_session(&self, said: Said) -> Self {
         let mut all = self.said.clone();
         all[CONFIG_SYS] = said;
-        Self { began: self.began.clone(), ..Self::resolve(self.codepage, all) }
+        Self { began: self.began.clone(), spoken: self.spoken.clone(), ..Self::resolve(self.codepage, all) }
     }
 
     /// What the session's locale is once its region is `country`
@@ -225,13 +252,9 @@ impl Os2Locale {
     /// the user's now, where they are still what this process began with;
     /// what somebody set otherwise stays.
     pub fn for_new_program(&self, mut env: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-        let is = |s: &[u8], v: &str| s.split(|&b| b == b'=').next().is_some_and(|name| name.len() < s.len() && name.eq_ignore_ascii_case(v.as_bytes()));
-        let given = Said::by_variables(&|v| {
-            let entry = env.iter().find(|s| is(s, v))?;
-            Some(String::from_utf8_lossy(&entry[v.len() + 1..]).into_owned())
-        });
-        if Aspect::ALL.map(|a| given.name(a, "").map(|n| n.full())) != self.began.clone().map(Some) { return env; }
-        env.retain(|s| !["LANG", "LC_ALL"].into_iter().chain(Aspect::ALL.map(Aspect::category)).any(|v| is(s, v)));
+        let given = said_in(&env);
+        if Aspect::ALL.map(|a| given.name(a, "").map(|n| n.full())) != self.began.clone().map(Some) || given.languages() != self.spoken { return env; }
+        env.retain(|s| !["LANG", "LANGUAGE", "LC_ALL"].into_iter().chain(Aspect::ALL.map(Aspect::category)).any(|v| is_variable(s, v)));
         env.extend(self.environment());
         env
     }
@@ -252,6 +275,35 @@ impl Os2Locale {
         put(32, &[self.numbers.data_sep, 0]);                       // szDataSeparator[2]
         info
     }
+}
+
+/// Whether environment string `s` is variable `name`'s.
+fn is_variable(s: &[u8], name: &str) -> bool {
+    s.split(|&b| b == b'=').next().is_some_and(|n| n.len() < s.len() && n.eq_ignore_ascii_case(name.as_bytes()))
+}
+
+/// What an OS/2 environment says of the locale.
+fn said_in(env: &[Vec<u8>]) -> Said {
+    Said::by_variables(&|v| {
+        let entry = env.iter().find(|s| is_variable(s, v))?;
+        Some(String::from_utf8_lossy(&entry[v.len() + 1..]).into_owned())
+    })
+}
+
+/// Environment `env` before a program's own strings `own` are put into it
+/// (its object's `SET`, ADR-0236 decision 2): languages chosen there are the
+/// first for messages, characters and sorting, and `LANG` with them; the
+/// region's formats stay `env`'s, which `LANG` alone would change.
+pub fn for_own_languages(mut env: Vec<Vec<u8>>, own: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let given = said_in(own);
+    let Some(first) = given.languages().into_iter().next() else { return env };
+    let before = said_in(&env);
+    env.retain(|s| !["LANG", "LANGUAGE", "LC_ALL"].into_iter().chain(Aspect::ALL.map(Aspect::category)).any(|v| is_variable(s, v)));
+    env.push(format!("LANG={first}").into_bytes());
+    for a in Aspect::ALL.into_iter().filter(|a| a.is_regional()) {
+        if let Some(n) = before.name(a, "") && n != first { env.push(format!("{}={n}", a.category()).into_bytes()); }
+    }
+    env
 }
 
 /// Return the DBCS lead-byte ranges for a given OS/2 codepage.
@@ -340,7 +392,7 @@ mod tests {
         let config = super::super::config_sys::ConfigSys::parse(config.as_bytes());
         let set = |v: &str| config.set.iter().rev().find(|(n, _)| n == v.as_bytes()).map(|(_, t)| String::from_utf8_lossy(t).into_owned());
         let given = Said { region: config.country.and_then(Region::of_country), codepage: config.codepage, ..Said::by_variables(&set) };
-        Os2Locale::of([said_by_settings(&|v| of(settings, v)), given, Said::by_variables(&|v| of(host, v))])
+        Os2Locale::of([said_by_settings(&|v| of(settings, v)), given, Said::by_host(&|v| of(host, v))])
     }
 
     /// Each aspect's locale, in [`Aspect::ALL`]'s order.
@@ -372,6 +424,47 @@ mod tests {
         assert_eq!(l.han_region(), crate::gui::font::CjkRegion::TraditionalChinese);
         // Never the host's text: its name, read and written anew.
         assert_eq!(env(&locale(&[], "", &[("LANG", "de_AT.UTF-8@euro")])), "LANG=de_AT");
+    }
+
+    /// ADR-0236's reader: Taiwanese Mandarin, then Japanese, then English.
+    #[test]
+    fn languages_after_the_first_change_nothing_but_the_list() {
+        let list = |l: &Os2Locale| list_text(l.program_languages());
+        for l in [locale(&[(LANGUAGE_VAR, "zh_TW:ja:en_US"), (COUNTRY_VAR, "JP")], "", &[]),
+                  locale(&[], "SET LANG=zh_TW\nSET LANGUAGE=zh_TW:ja_JP:en_US\nCOUNTRY=081,X\n", &[("LANGUAGE", "de")]),
+                  locale(&[(COUNTRY_VAR, "JP")], "", &[("LANG", "zh_TW.UTF-8"), ("LANGUAGE", "zh_TW:ja:en")])] {
+            assert_eq!((list(&l).as_str(), l.country, l.codepage), ("zh_TW:ja_JP:en_US", 81, 950));
+            assert_eq!(names(&l), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "ja_JP"].map(String::from));
+            assert!(l.environment().contains(&b"LANGUAGE=zh_TW:ja_JP:en_US".to_vec()));
+        }
+        assert_eq!(list(&locale(&[], "SET LANG=ja_JP\n", &[("LANG", "de_DE"), ("LANGUAGE", "de:fr")])), "ja_JP", "one source's list");
+        assert_eq!(list(&Os2Locale::default()), "en_US");
+        assert_eq!(list(&locale(&[(LANGUAGE_VAR, "ja:xx_YY")], "", &[("LANG", "de_DE")])), "de_DE", "a list with a mistake is none");
+    }
+
+    #[test]
+    fn a_program_s_environment_names_its_own_languages() {
+        let env = |t: &str| t.split(' ').map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>();
+        let user = locale(&[(LANGUAGE_VAR, "zh_TW:ja:en_US"), (COUNTRY_VAR, "JP")], "CODEPAGE=950\n", &[]);
+        let of = |l: &Os2Locale, t: &str| { let l = l.clone().of_program(&env(t)); (list_text(l.program_languages()), l.codepage, l.country) };
+        assert_eq!(of(&user, "PATH=C:\\"), ("zh_TW:ja_JP:en_US".into(), 950, 81));
+        assert_eq!(of(&user, "LANG=ja_JP LANGUAGE=zh_TW:ja_JP:en_US"), ("ja_JP:zh_TW:en_US".into(), 932, 81));
+        assert_eq!(of(&user, "LANG=zh_TW LC_MESSAGES=en_US"), ("en_US".into(), 950, 81), "the characters are Chinese's still");
+        let fixed = locale(&[(CODEPAGE_VAR, "1208"), (LANGUAGE_VAR, "zh_TW")], "", &[]);
+        assert_eq!(of(&fixed, "LANG=ja_JP"), ("ja_JP".into(), 1208, 1), "a code page the settings name");
+        // The session's changes are not this program's.
+        let l = user.clone().of_program(&env("LANG=ja_JP")).with_session(Said::parse("LANG=de_DE").unwrap());
+        assert_eq!(list_text(l.program_languages()), "ja_JP");
+    }
+
+    /// A program object's `SET LANGUAGE=`: its texts, and not the region.
+    #[test]
+    fn a_program_s_own_languages_leave_the_region() {
+        let env = |t: &str| t.split(' ').map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>();
+        let base = env("PATH=C:\\ LANG=zh_TW LANGUAGE=zh_TW:ja_JP LC_TIME=ja_JP");
+        assert_eq!(for_own_languages(base.clone(), &env("LANGUAGE=en_US:ja")), env("PATH=C:\\ LANG=en_US LC_TIME=ja_JP LC_MONETARY=zh_TW LC_NUMERIC=zh_TW"));
+        assert_eq!(for_own_languages(base.clone(), &env("LANG=de_DE")), env("PATH=C:\\ LANG=de_DE LC_TIME=ja_JP LC_MONETARY=zh_TW LC_NUMERIC=zh_TW"));
+        assert_eq!(for_own_languages(base.clone(), &env("X=1 LC_TIME=de_DE")), base, "no language");
     }
 
     #[test]
@@ -481,7 +574,7 @@ mod tests {
         let own = env("PATH=C:\\ LANG=en_US.UTF-8 LC_TIME=de_DE LC_MONETARY=de_DE LC_NUMERIC=de_DE");
         let now = l.with_session(Said::parse("COUNTRY=JP;LANG=zh_TW").unwrap());
         assert_eq!(now.for_new_program(own.clone()), env("PATH=C:\\ LANG=zh_TW LC_TIME=ja_JP LC_MONETARY=ja_JP LC_NUMERIC=ja_JP"));
-        for kept in ["PATH=C:\\", "LANG=fr_FR", "LANG=en_US LC_TIME=fr_FR LC_MONETARY=de_DE LC_NUMERIC=de_DE", "LANG=en_US LC_ALL=C"] {
+        for kept in ["PATH=C:\\", "LANG=fr_FR", "LANG=en_US LANGUAGE=en_US:ja LC_TIME=de_DE LC_MONETARY=de_DE LC_NUMERIC=de_DE", "LANG=en_US LC_TIME=fr_FR LC_MONETARY=de_DE LC_NUMERIC=de_DE", "LANG=en_US LC_ALL=C"] {
             assert_eq!(now.for_new_program(env(kept)), env(kept), "{kept}");
         }
     }

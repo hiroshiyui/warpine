@@ -28,7 +28,11 @@ use super::MutexExt;
 
 use super::clock::{self, LocalTime};
 use super::constants::*;
-use crate::settings::locale_names::{Aspect, Region, Said, MAX_SAID};
+use crate::settings::locale_names::{list_text, offered_for, Aspect, Region, Said, MAX_SAID};
+
+/// `WRP_LANGUAGES_MAX` (`warpine.h`): the longest list `WrpQueryLanguages`
+/// takes or gives, with its NUL.
+const WRP_LANGUAGES_MAX: usize = 1024;
 
 /// A program's own notifications' events with `WARPINE_DESKTOP=local`
 /// (ADR-0171 addendum): the notifications watched, by the host's id, with
@@ -366,6 +370,26 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// `WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb)`
+    /// (WARPINE.60, ADR-0236 decision 6): the program's languages, best
+    /// first, `:` between two; with `pszOffered` those of that list the
+    /// user reads, as it writes them. `ERROR_INVALID_PARAMETER` for a bad
+    /// pointer or a longer list, `ERROR_BUFFER_OVERFLOW` for a buffer too
+    /// small (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_query_languages(&self, psz: u32, p_buf: u32, cb: u32) -> u32 {
+        if p_buf == 0 { return ERROR_INVALID_PARAMETER; }
+        let locale = self.shared.locale();
+        let mut text = if psz == 0 { list_text(locale.program_languages()) } else {
+            let offered = self.guest_cstr(psz, WRP_LANGUAGES_MAX - 1).and_then(|t| String::from_utf8(t).ok());
+            let Some(offered) = offered else { return ERROR_INVALID_PARAMETER };
+            offered_for(locale.program_languages(), &offered).join(":")
+        };
+        text.push('\0');
+        if text.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        if self.guest_write_bytes(p_buf, text.as_bytes()).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
     /// `WrpApplyInputMethods(VOID)` (WARPINE.54, ADR-0215 stage 5): System
     /// Setup has saved the user's input methods in the user profile; the
     /// session uses them from now on, the first at once. A package's process
@@ -673,6 +697,24 @@ mod tests {
                                exports_by_name: Default::default(), ref_count: 1, initterm_addr: None, is_builtin: false });
         drop(d);
         l
+    }
+
+    /// The mock's user reads American English alone.
+    #[test]
+    fn a_program_s_languages_are_told() {
+        let l = Loader::new_mock();
+        let text = || l.guest_cstr(OUT, WRP_LANGUAGES_MAX).map(|t| String::from_utf8(t).unwrap());
+        assert_eq!((l.wrp_query_languages(0, OUT, 6), text().as_deref()), (NO_ERROR, Some("en_US")));
+        assert_eq!(l.wrp_query_languages(0, OUT, 5), ERROR_BUFFER_OVERFLOW);
+        const LIST: u32 = OUT + 0x1000;
+        let offer = |t: &str| l.guest_write_bytes(LIST, &[t.as_bytes(), &[0]].concat()).unwrap();
+        offer("de:en:ja");
+        assert_eq!((l.wrp_query_languages(LIST, OUT, 3), text().as_deref()), (NO_ERROR, Some("en")));
+        offer("de");
+        assert_eq!((l.wrp_query_languages(LIST, OUT, 1), text().as_deref()), (NO_ERROR, Some("")));
+        offer(&"en:".repeat(400));
+        assert_eq!(l.wrp_query_languages(LIST, OUT, 64), ERROR_INVALID_PARAMETER, "a list without an end");
+        assert_eq!((l.wrp_query_languages(0, 0, 64), l.wrp_query_languages(0xFFFF_0000, OUT, 64)), (ERROR_INVALID_PARAMETER, ERROR_INVALID_PARAMETER));
     }
 
     #[test]

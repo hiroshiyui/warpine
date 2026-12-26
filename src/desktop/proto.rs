@@ -42,8 +42,9 @@
 /// `Field::on`, the input method calls of programs, ADR-0215 stage 4; 42 `Candidates::page`, as many candidates as
 /// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5;
 /// 44 `UnreadAsk` / `Unread`, `CloseWindows` and `ShowProcesses`, the process
-/// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233).
-pub const PROTOCOL_VERSION: u32 = 45;
+/// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233;
+/// 46 `LANGUAGE=` in `Locale`, ADR-0236).
+pub const PROTOCOL_VERSION: u32 = 46;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

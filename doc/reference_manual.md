@@ -148,7 +148,7 @@ directories = ["/home/me/fonts"]
 | The package of the input method engine that is asked about typed text (session) | `input.engine` | `--input-engine` | `WARPINE_INPUT_ENGINE` | a package's ID | System Setup's, else the host's input method |
 | Programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
 | Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
-| The language of programs' texts, their sorting and their code page; wins over System Setup's | `locale.language` | `--language` | `WARPINE_LANGUAGE` | a language and a territory such as `ja_JP` | CONFIG.SYS's, else the host's |
+| The languages of programs' texts, best first; the first is their sorting's and their code page's too; wins over System Setup's | `locale.language` | `--language` | `WARPINE_LANGUAGE` | a language and a territory such as `ja_JP`, or up to eight with `:` between them | CONFIG.SYS's, else the host's |
 | The region: its dates, money and numbers; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | two letters such as `JP`, or an OS/2 country code from 1 to 999 | CONFIG.SYS's, else the host's |
 | Dates and times as somewhere else | `locale.time` | `--locale-time` | `WARPINE_LOCALE_TIME` | a language and a territory such as `ja_JP` | the region's |
 | Amounts of money as somewhere else | `locale.money` | `--locale-money` | `WARPINE_LOCALE_MONEY` | a language and a territory such as `ja_JP` | the region's |

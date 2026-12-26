@@ -470,6 +470,25 @@ APIRET APIENTRY WrpSetSessionLocale(PCSZ pszLocale);
 APIRET APIENTRY WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb);
 APIRET APIENTRY WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb);
 
+/* The languages the user wants this program's texts in, best first, with a
+ * ':' between two ("zh_TW:ja_JP:en_US"; ADR-0236, Warpine's own call): those
+ * of its environment as it started (LANG, LC_MESSAGES, LANGUAGE).
+ *
+ * With pszOffered, the languages the program has, listed the same way
+ * ("en:ja:zh_TW"), it gives those of them that the user reads, in the
+ * user's order and as pszOffered writes them; an empty string when there is
+ * none. A program takes each text in the first of them it has it in, and
+ * needs no comparing of names of its own ("en" is right for "en_GB", "zh"
+ * is not for "zh_TW").
+ *
+ * Texts in string tables, menus, dialogs and message files need no call:
+ * Warpine finds their translations in the program's LANG folder.
+ *
+ * ERROR_INVALID_PARAMETER for a bad pointer or a pszOffered longer than
+ * WRP_LANGUAGES_MAX - 1, ERROR_BUFFER_OVERFLOW when cb is too small. */
+#define WRP_LANGUAGES_MAX  1024    /* a buffer that always suffices */
+APIRET APIENTRY WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb);
+
 /* What the host's settings give of the locale (ADR-0225, Warpine's own
  * call): WRP_HOST_COUNTRY, WRP_HOST_CODEPAGE and WRP_HOST_LANGUAGE, whose
  * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect;

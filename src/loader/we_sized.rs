@@ -470,6 +470,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpSetSessionLocale", &[r(0, Strz)]),
     ("WARPINE", "WrpQueryLocale", &[w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryLocaleInfo", &[r(0, Strz), w(2, Room { arg: 3 })]),
+    ("WARPINE", "WrpQueryLanguages", &[r(0, Strz), w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
     ("WARPINE", "WrpShowHostNotification", &[r(0, Strz), r(1, Strz)]),
     ("WARPINE", "WrpShowHostNotificationIcon", &[r(0, Strz), r(1, Strz)]),

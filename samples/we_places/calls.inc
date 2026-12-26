@@ -500,6 +500,7 @@
     { "WrpSetSessionLocale", F(WrpSetSessionLocale), 1, 1, B_NONE, R_SAME, { STRING("no locale", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryLocale", F(WrpQueryLocale), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryLocaleInfo", F(WrpQueryLocaleInfo), 4, 1, B_NONE, R_SAME, { STRING("LANG=ja_JP", 0), VALUE(0), DATA(44, 0), VALUE(0x2C) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryLanguages", F(WrpQueryLanguages), 3, 1, B_NONE, R_SAME, { STRING("ja:en", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

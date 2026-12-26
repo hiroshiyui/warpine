@@ -921,14 +921,17 @@ fn a_language_and_a_region_reach_a_program_apart() {
     const SAMPLE: &str = "samples/nls_test/nls_test.exe";
     if !can_run(SAMPLE) { return; }
     let japan = ["LC_TIME", "LC_MONETARY", "LC_NUMERIC"].map(|v| (v, "ja_JP.UTF-8"));
-    for (options, host) in [(&["--language=zh_TW", "--country=JP"][..], &[("LANG", "en_US.UTF-8")][..]),
-                            (&[], &[&[("LANG", "zh_TW.UTF-8")], &japan[..]].concat())] {
+    // With the languages after the first too (ADR-0236).
+    for (options, host, list) in [(&["--language=zh_TW", "--country=JP"][..], &[("LANG", "en_US.UTF-8"), ("LANGUAGE", "de:fr")][..], None),
+                                  (&["--language=zh_TW:ja:en", "--country=JP"], &[], Some("LANGUAGE=zh_TW:ja_JP:en_US\n")),
+                                  (&[], &[&[("LANG", "zh_TW.UTF-8")], &japan[..]].concat(), None),
+                                  (&[], &[&[("LANG", "zh_TW.UTF-8"), ("LANGUAGE", "zh_TW:ja_JP")], &japan[..]].concat(), Some("LANGUAGE=zh_TW:ja_JP\n"))] {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut cmd = Command::new("timeout");
         cmd.arg("30").arg(warpine()).args(options).arg(sample_path(SAMPLE)).envs(PINNED_ENV.iter().copied())
             .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null());
         let output = |cmd: &mut Command| {
-            for v in ["WARPINE_COUNTRY", "WARPINE_CODEPAGE", "WARPINE_LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_MONETARY", "LC_NUMERIC"] {
+            for v in ["WARPINE_COUNTRY", "WARPINE_CODEPAGE", "WARPINE_LANGUAGE", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_MONETARY", "LC_NUMERIC"] {
                 cmd.env_remove(v);
             }
             let out = cmd.envs(host.iter().copied()).output().expect("run warpine");
@@ -947,6 +950,10 @@ fn a_language_and_a_region_reach_a_program_apart() {
             assert!(text.contains(line), "{options:?} {line}{text}");
         }
         assert!(!text.contains("UTF-8") && !text.contains("LC_CTYPE"), "{text}");
+        match list {
+            Some(l) => assert!(text.contains(l), "{l}{text}"),
+            None => assert!(!text.contains("LANGUAGE"), "{text}"),
+        }
     }
 }
 
