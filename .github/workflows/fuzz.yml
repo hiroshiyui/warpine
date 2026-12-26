@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   fuzz:
-    # Four shares of the targets, a job each: every target for ten minutes
+    # Five shares of the targets, a job each: every target for ten minutes
     # in one job outgrew its three hours (2026-12-14, 40 targets).
     name: every fuzz target, long (share ${{ matrix.shard }} of 5)
     runs-on: ubuntu-24.04

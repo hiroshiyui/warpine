@@ -24,6 +24,7 @@ use crate::uls::locale::{Locale, country_name, language_name};
 use crate::uls::transform::{Casing, Transform, each_char};
 use locales::Given;
 
+const ULS_NOTIMPLEMENTED: u32 = 0x0002_0400 | 12;
 const ULS_NOMATCH: u32 = 0x0002_0400 | 17;
 const ULS_UNSUPPORTED: u32 = 0x0002_0400 | 20;
 
@@ -101,6 +102,53 @@ fn compared(a: &[u16], b: &[u16]) -> i32 {
 }
 
 fn to_bytes(units: &[u16]) -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() }
+
+/// The calls not built yet that give a return code: `UniStrtod`,
+/// `UniStrtol`, `UniStrtoul` and the four for a user's own locales.
+const UNBUILT_WITH_A_CODE: [u32; 7] = [50, 51, 52, 152, 153, 154, 155];
+
+/// What a call at `ordinal` (in the stub area) that nobody built gives: 0,
+/// a failure for one that gives a count or a pointer, but a success for one
+/// of LIBUNI's with a return code.
+pub(super) fn unbuilt(ordinal: u32) -> u32 {
+    let has_code = ordinal.checked_sub(LIBUNI_BASE).is_some_and(|n| UNBUILT_WITH_A_CODE.contains(&n));
+    if has_code { ULS_NOTIMPLEMENTED } else { 0 }
+}
+
+/// The characters of `set`, to be asked for one by one.
+struct CharSet(Vec<u16>);
+impl CharSet {
+    fn new(mut set: Vec<u16>) -> Self {
+        set.sort_unstable();
+        set.dedup();
+        Self(set)
+    }
+    fn has(&self, u: &u16) -> bool { self.0.binary_search(u).is_ok() }
+}
+
+/// Where `part` begins in `text`, in time that grows with their lengths
+/// only (Knuth, Morris and Pratt's search): the program chooses both.
+fn find_part(text: &[u16], part: &[u16]) -> Option<usize> {
+    if part.len() > text.len() { return None; }
+    // For each beginning of `part`, how much of its end is a beginning too.
+    if part.is_empty() { return Some(0); }
+    let mut again = vec![0u32; part.len()];
+    let step = |again: &[u32], mut matched: usize, u: u16| {
+        while matched > 0 && part[matched] != u { matched = again[matched - 1] as usize; }
+        matched + usize::from(part[matched] == u)
+    };
+    let mut matched = 0;
+    for i in 1..part.len() {
+        matched = step(&again, matched, part[i]);
+        again[i] = matched as u32;
+    }
+    matched = 0;
+    for (i, &u) in text.iter().enumerate() {
+        matched = step(&again, matched, u);
+        if matched == part.len() { return Some(i + 1 - part.len()); }
+    }
+    None
+}
 
 impl super::Loader {
     /// LIBUNI's call at `ordinal` (in the stub area) with its arguments as
@@ -186,13 +234,11 @@ impl super::Loader {
                 let is = |u: &u16| *u == unit(1);
                 if name == "UniStrchr" { t.iter().position(is) } else { t.iter().rposition(is) }
             }),
-            "UniStrpbrk" => self.uni_text(p(1)).map_or(0, |set| self.uni_find(a[0], |t| t.iter().position(|u| set.contains(u)))),
-            "UniStrstr" => self.uni_text(p(1)).map_or(0, |part| self.uni_find(a[0], |t| {
-                if part.is_empty() { Some(0) } else { t.windows(part.len()).position(|w| w == part) }
-            })),
-            "UniStrspn" | "UniStrcspn" => self.uni_text(p(0)).zip(self.uni_text(p(1)))
-                .map_or(0, |(t, set)| t.iter().take_while(|u| set.contains(u) == (name == "UniStrspn")).count() as u64),
-            "UniStrtok" => self.uni_text(p(1)).map_or(0, |set| self.uni_token(a[0], &set)),
+            "UniStrpbrk" => self.uni_text(p(1)).map(CharSet::new).map_or(0, |set| self.uni_find(a[0], |t| t.iter().position(|u| set.has(u)))),
+            "UniStrstr" => self.uni_text(p(1)).map_or(0, |part| self.uni_find(a[0], |t| find_part(t, &part))),
+            "UniStrspn" | "UniStrcspn" => self.uni_text(p(0)).zip(self.uni_text(p(1)).map(CharSet::new))
+                .map_or(0, |(t, set)| t.iter().take_while(|u| set.has(u) == (name == "UniStrspn")).count() as u64),
+            "UniStrtok" => self.uni_text(p(1)).map(CharSet::new).map_or(0, |set| self.uni_token(a[0], &set)),
             _ => return None,
         })
     }
@@ -238,6 +284,15 @@ impl super::Loader {
         if p.is_null() { return None; }
         let units = self.uni_units(p, MAX_TEXT, true);
         (units.end == End::Nul).then_some(units.text)
+    }
+
+    /// The text of a call that has its size too: `size` characters, or with
+    /// -1 those before the NUL.
+    fn uni_sized(&self, p: GuestPtr, size: i32) -> Option<Vec<u16>> {
+        if size == -1 { return self.uni_text(p); }
+        let size = u64::try_from(size).ok().filter(|n| *n <= MAX_TEXT && !p.is_null())?;
+        let units = self.uni_units(p, size, false);
+        (units.end == End::Full).then_some(units.text)
     }
 
     /// A string or its first `max` characters. What cannot be read ends it,
@@ -287,10 +342,10 @@ impl super::Loader {
     }
 
     /// `UniStrtok`, which knows one string only: its first token, ended.
-    fn uni_token(&self, s: u64, separators: &[u16]) -> u64 {
+    fn uni_token(&self, s: u64, separators: &CharSet) -> u64 {
         let Some(text) = self.uni_text(self.uni_pointer(s)) else { return 0 };
-        let Some(start) = text.iter().position(|u| !separators.contains(u)) else { return 0 };
-        if let Some(len) = text[start..].iter().position(|u| separators.contains(u))
+        let Some(start) = text.iter().position(|u| !separators.has(u)) else { return 0 };
+        if let Some(len) = text[start..].iter().position(|u| separators.has(u))
             && self.uni_store(s, start + len, vec![0], false) == 0 { return 0; }
         s + start as u64 * UNIT
     }
@@ -318,7 +373,12 @@ impl super::Loader {
     /// Keep `object`, its handle put at `place`.
     fn uni_keep(&self, object: Object, place: GuestPtr) -> u32 {
         let Some(handle) = self.uni_state().keep(object) else { return ULS_NOMEMORY };
-        self.uni_put_pointer(place, handle).map_or(ULS_INVALID, |()| ULS_SUCCESS)
+        if self.uni_put_pointer(place, handle).is_none() {
+            // Another thread took the page away: nobody knows the handle.
+            self.uni_state().objects.remove(&handle);
+            return ULS_INVALID;
+        }
+        ULS_SUCCESS
     }
 
     fn uni_free_object(&self, handle: u64, is_one: impl Fn(&Object) -> bool) -> u32 {
@@ -355,11 +415,8 @@ impl super::Loader {
     /// a size of -1, for each before the NUL.
     fn uni_string_type(&self, text: GuestPtr, size: i32, out: GuestPtr, kind: u32) -> u32 {
         let Some(kind) = Kind::of(kind) else { return ULS_INVALID };
-        let units = match size {
-            -1 => self.uni_text(text),
-            _ => u64::try_from(size).ok().filter(|n| *n <= MAX_TEXT).map(|n| self.uni_units(text, n, false)).filter(|u| u.end == End::Full).map(|u| u.text),
-        };
-        let Some(units) = units else { return ULS_INVALID };
+        let Some(units) = self.uni_sized(text, size) else { return ULS_INVALID };
+        if out.is_null() || !self.room_ok_at(out, (units.len() as u64 * UNIT) as u32) { return ULS_INVALID; }
         let words: Vec<u16> = units.iter().map(|&u| kind.word(u)).collect();
         self.write_bytes_at(out, &to_bytes(&words)).map_or(ULS_INVALID, |()| ULS_SUCCESS)
     }
@@ -400,15 +457,14 @@ impl super::Loader {
         let int_bytes = std::mem::size_of::<i32>();
         if !self.output_ok_at(in_size, int_bytes) || !self.output_ok_at(out_size, int_bytes) { return ULS_INVALID; }
         let (Some(size), Some(room)) = (self.read_at::<i32>(in_size), self.read_at::<i32>(out_size).and_then(|r| usize::try_from(r).ok())) else { return ULS_INVALID };
-        let units = match size {
-            -1 => self.uni_text(text),
-            _ => u64::try_from(size).ok().filter(|n| *n <= MAX_TEXT).map(|n| self.uni_units(text, n, false)).filter(|u| u.end == End::Full).map(|u| u.text),
-        };
-        let Some(units) = units else { return ULS_INVALID };
+        // The buffer may be smaller than its size says, as long as what
+        // the text becomes fits: only its beginning can be asked for here.
+        if room > 0 && !self.output_ok_at(out, UNIT as usize) { return ULS_INVALID; }
+        let Some(units) = self.uni_sized(text, size) else { return ULS_INVALID };
         let done = transform.apply(&units, room);
         let mut bytes = to_bytes(&done.text);
         if size == -1 && done.text.len() < room { bytes.extend([0; UNIT as usize]); }
-        if self.write_bytes_at(out, &bytes).is_none()
+        if (!bytes.is_empty() && self.write_bytes_at(out, &bytes).is_none())
             || self.write_at(in_size, done.taken as i32).is_none()
             || self.write_at(out_size, done.text.len() as i32).is_none() { return ULS_INVALID; }
         if done.taken < units.len() { ULS_BUFFERFULL } else { ULS_SUCCESS }
@@ -509,8 +565,8 @@ mod tests {
         let abc = p.put("abc");
         let page = p.l.alloc_zeroed(0x1000).expect("a page");
         let end = u64::from(page) + 0x1000;
-        // Past it is nothing the program allocated; if the mock lets it be
-        // read, the string runs into zeros and ends there.
+        // The mock lets the page after it be read: the string runs into
+        // zeros and ends there.
         let s = end - 4;
         p.l.guest_write_bytes(s as u32, &to_bytes(&[u16::from(b'a'), u16::from(b'x')])).expect("in the page");
         assert!((p.call("UniStrncmp", &[s, abc, 9]) as i32) > 0);
@@ -521,6 +577,125 @@ mod tests {
             assert_eq!(p.call(name, &[0xFFFF_FFF0, 0]), 0, "{name} of no memory");
         }
         assert_eq!(p.call("UniStrcpy", &[0, abc]), 0);
+
+        // Before memory of Warpine's own, which no call reads for a program.
+        let s = u64::from(crate::loader::constants::DYNAMIC_ALLOC_END) - 4;
+        p.l.guest_write_bytes(s as u32, &to_bytes(&[u16::from(b'a'), u16::from(b'z')])).expect("before it");
+        assert_eq!(p.l.uni_units(GuestPtr::narrow(s as u32), 9, true).end, End::Unreadable);
+        assert!((p.call("UniStrncmp", &[s, abc, 9]) as i32) > 0, "they differ before it");
+        assert_eq!(p.call("UniStrncmp", &[s, s, 2]), 0);
+        assert_eq!(p.call("UniStrlen", &[s]), 0, "it has no end");
+        assert_eq!(p.call("UniStrncpy", &[abc, s, 3]), 0);
+        assert_eq!(p.text(abc), "axc", "nothing was copied");
+    }
+
+    /// A NULL place or text fails the call and writes nothing at address 0.
+    #[test]
+    fn null_is_no_place() {
+        let mut p = Program::new();
+        let (name, text, out, place) = (p.put("de_DE"), p.put("abc"), p.put("---"), p.put(""));
+        assert_eq!(p.call("UniLocaleStrToToken", &[UCS, name, 0]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniQueryLocaleValue", &[0, crate::uls::items::LOCI_iCountry.into(), 0]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniQueryStringType", &[text, 3, 0, 1]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniQueryStringType", &[0, 3, out, 1]), u64::from(ULS_INVALID));
+        assert_eq!(p.text(out), "---");
+        let upper = p.put("upper");
+        assert_eq!(p.call("UniCreateTransformObject", &[0, upper, place]), 0);
+        let object = p.word(place).into();
+        let sizes = p.put_units(&[3, 0, 0, 0, 9, 0]);
+        assert_eq!(p.call("UniTransformStr", &[object, text, sizes, 0, sizes + 8]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniTransformStr", &[object, 0, sizes, out, sizes + 8]), u64::from(ULS_INVALID));
+        assert_eq!((p.text(out).as_str(), p.word(sizes), p.word(sizes + 8)), ("---", 3, 9));
+        // Without room there is nothing to write.
+        let sizes = p.put_units(&[3, 0, 0, 0, 0, 0]);
+        assert_eq!(p.call("UniTransformStr", &[object, text, sizes, 0, sizes + 8]), u64::from(ULS_BUFFERFULL));
+    }
+
+    /// The same source and destination, one inside the other.
+    #[test]
+    fn strings_may_overlap() {
+        let mut p = Program::new();
+        let s = p.put("abcdef");
+        assert_eq!(p.call("UniStrcpy", &[s, s + 4]), s);
+        assert_eq!(p.text(s), "cdef");
+        assert_eq!(p.call("UniStrncpy", &[s + 2, s, 3]), s + 2);
+        assert_eq!(p.text(s), "ccde");
+    }
+
+    /// Long texts take time in proportion to their length.
+    #[test]
+    fn a_long_search_ends_soon() {
+        let mut p = Program::new();
+        const LEN: usize = 1024 * 1024;
+        let long = |p: &mut Program, units: &mut dyn Iterator<Item = u16>| {
+            let mut units: Vec<u16> = units.collect();
+            units.push(0);
+            let at = p.l.alloc_zeroed(units.len() as u32 * 2).expect("memory");
+            p.l.guest_write_bytes(at, &to_bytes(&units)).expect("room");
+            u64::from(at)
+        };
+        let a = u16::from(b'a');
+        let text = long(&mut p, &mut std::iter::repeat_n(a, LEN));
+        let part = long(&mut p, &mut std::iter::repeat_n(a, LEN / 2).chain([u16::from(b'b')]));
+        // Every letter of the set is looked at before the one that is there.
+        let set = long(&mut p, &mut (0..LEN).map(|i| 0x4E00 + (i % 0x5000) as u16).chain([a]));
+        let begun = std::time::Instant::now();
+        assert_eq!(p.call("UniStrstr", &[text, part]), 0);
+        assert_eq!(p.call("UniStrspn", &[text, set]), LEN as u64);
+        assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
+        let (s, part) = (p.put("aabaabaaab"), p.put("aabaaa"));
+        assert_eq!(p.call("UniStrstr", &[s, part]), s + 6);
+    }
+
+    /// What a WE program gets: places and pointers of 8 bytes.
+    #[test]
+    fn a_we_programs_words_are_whole() {
+        let mut p = Program::new();
+        p.l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let whole = |p: &Program, at: u64| p.l.guest_read::<u64>(at as u32).expect("a word");
+        let dirty = [0xFFFF_u16; 8];
+        let (place, name) = (p.put_units(&dirty), p.put("en_IN"));
+        assert_eq!(p.call("UniCreateLocaleObject", &[UCS, name, place]), 0);
+        let india = whole(&p, place);
+        assert_eq!(p.l.uni_locale(india).expect("its handle").name(None), "en_IN");
+        assert_eq!(p.call("UniQueryLocaleInfo", &[india, place]), 0);
+        let info = whole(&p, place);
+        // Ten pointers, ten shorts, room to the next eighth byte, four pointers.
+        for (at, want) in [(0, "."), (32, "₹"), (72, "-"), (104, "DB"), (128, ")")] {
+            let text = whole(&p, info + at);
+            assert_eq!(p.text(text), want, "at {at}");
+        }
+        assert_eq!(p.l.guest_read::<u16>(info as u32 + 80), Some(2));
+        assert_eq!(p.call("UniFreeLocaleInfo", &[info]), 0);
+
+        let (names, text) = (p.put("digit"), p.put("ab1"));
+        assert_eq!(p.call("UniCreateAttrObject", &[0, names, place]), 0);
+        let object = whole(&p, place);
+        p.l.guest_write_bytes(place as u32, &to_bytes(&dirty)).expect("room");
+        assert_eq!(p.call("UniScanForAttr", &[object, text, 3, 0, place]), 0);
+        assert_eq!(whole(&p, place), 2, "a size_t");
+        let (x, y) = (p.put("a"), p.put("b"));
+        assert_eq!(p.call("UniStrcmp", &[x, y]), u64::MAX, "an int less than 0");
+        let past = |at: u64| at + (1 << 32);
+        assert_eq!(p.call("UniStrlen", &[past(x)]), 0, "no address is cut to its low half");
+        assert_eq!(p.call("UniFreeAttrObject", &[past(object)]), u64::from(ULS_BADOBJECT));
+    }
+
+    /// Of several threads that free one block, one does.
+    #[test]
+    fn a_block_is_freed_once() {
+        let mut p = Program::new();
+        let place = p.put("");
+        for _ in 0..50 {
+            assert_eq!(p.call("UniQueryLocaleItem", &[0, 1, place]), 0);
+            let at = u64::from(p.word(place));
+            let p = &p;
+            let freed = std::thread::scope(|s| {
+                let all = [(); 4].map(|()| s.spawn(move || p.call("UniFreeMem", &[at])));
+                all.into_iter().map(|t| t.join().expect("a thread")).filter(|rc| *rc == 0).count()
+            });
+            assert_eq!(freed, 1);
+        }
     }
 
     #[test]

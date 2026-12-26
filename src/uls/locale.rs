@@ -392,7 +392,7 @@ impl Locale {
             LOCI_sTime => sep.into(),
             LOCI_sLongDate => strftime_of(long),
             LOCI_wTimeFormat => windows_of(&clock(true)),
-            LOCI_wShortDate => windows_of(&short_date),
+            LOCI_wShortDate => windows_of(if is_univ { long } else { &short_date }),
             LOCI_wLongDate => windows_of(long),
             LOCI_jFullTimeFormat => clock(true) + " zzzz",
             LOCI_jLongTimeFormat => clock(true) + " z",
@@ -618,11 +618,15 @@ mod tests {
 
     #[test]
     fn names_of_days_and_months() {
+        // As they stand alone, not as in a date ("on Sunday", "of January").
+        assert_eq!([LOCI_sDayName7, LOCI_sMonthName1].map(|i| text("fi_FI", i)), ["sunnuntai", "tammikuu"]);
+        assert_eq!([LOCI_sMonthName1, LOCI_sMonthName12].map(|i| text("pl_PL", i)), ["styczeń", "grudzień"]);
         assert_eq!([LOCI_sDayName7, LOCI_sDayName7 + 1, LOCI_sDayName6].map(|i| text("de_DE", i)), ["Sonntag", "Montag", "Samstag"]);
         assert_eq!([LOCI_sAbbrevDayName7, LOCI_sAbbrevDayName7 + 1, LOCI_sAbbrevDayName6].map(|i| text("ja_JP", i)), ["日", "月", "土"]);
         assert_eq!([LOCI_sMonthName1, LOCI_sMonthName12].map(|i| text("de_AT", i)), ["Jänner", "Dezember"]);
         assert_eq!([LOCI_sAbbrevMonthName1, LOCI_sAbbrevMonthName12].map(|i| text("UNIV", i)), ["Jan", "Dec"]);
         assert_eq!([LOCI_s1159, LOCI_s2359].map(|i| text("zh_TW", i)), ["上午", "下午"]);
+        assert_eq!([LOCI_sShortDate, LOCI_wShortDate].map(|i| text("UNIV", i)), ["%m/%d/%y", "MM/dd/yy"], "the same date");
     }
 
     #[test]

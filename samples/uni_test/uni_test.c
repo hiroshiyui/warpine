@@ -128,7 +128,7 @@ static void other_locales( void )
     int            n = 0;
 
     check( "a locale by its name", de != NO_OBJECT && !strcmp( item( de, LOCI_sName ), "de_DE" ) );
-    check( "its days, months and formats", !strcmp( item( de, LOCI_sDayName7 ), "Sonntag" ) && !strcmp( item( de, LOCI_sAbbrevMonthName3 ), "März" )
+    check( "its days, months and formats", !strcmp( item( de, LOCI_sDayName7 ), "Sonntag" ) && !strcmp( item( de, LOCI_sAbbrevMonthName3 ), "Mär" )
         && !strcmp( item( de, LOCI_sShortDate ), "%d.%m.%Y" ) && !strcmp( item( de, LOCI_sTimeFormat ), "%H:%M:%S" ) );
     check( "its numbers", value( de, LOCI_iCountry ) == 49 && value( de, LOCI_iFirstDayOfWeek ) == 0 && value( de, LOCI_iCodepage ) == 850 );
     check( "no item", UniQueryLocaleItem( de, 0, &name ) == ULS_INVALID && UniQueryLocaleValue( de, LOCI_MAXITEM + 1, &n ) == ULS_BADOBJECT );

@@ -96,6 +96,8 @@ The 61 calls are there at both widths, with `<unidef.h>`, `samples/uni_test` (42
 
 - **A NULL locale object** is `UNIV` in every call but `UniQueryLocaleObject`, which IBM has answer for the environment's locale.
 - **Names in `zh`:** `UniQueryLanguageName` and `UniQueryCountryName` take two letters, which do not say whether the traditional or the simplified characters are meant. When the reader's own `LC_MESSAGES` is in that language, its form is used; without this rule, somebody from Taiwan would read the names in simplified characters. A whole name (`zh_TW`) is taken, too.
+- **Days and months** are named as they stand alone: `sunnuntai` and `styczeń`, not `sunnuntaina` ("on Sunday") and `stycznia` ("of January"), which CLDR has for the inside of a date. IBM says "Name of month 1". `UniStrftime` will need the other form too, for the languages where the two differ.
+- **A 32-bit program that calls one of the 12 calls** still to come gets `ULS_NOTIMPLEMENTED`, or 0 where the call gives a count or a pointer, and a warning is logged.
 - **Hong Kong and Macao** have CLDR's short names.
 - **The country of a locale object** (`LOCI_sCountryID`, `LOCI_iCountry`) is where its money is, as ADR-0233 has it for the user's region; its language is `LC_MESSAGES`'.
 - **Clocks** are `COUNTRYINFO`'s in all three notations, not CLDR's, so that they agree. Only the dates in words are CLDR's.

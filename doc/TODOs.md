@@ -279,7 +279,7 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] A running program keeps its language, and so does what it starts by `DosExecPgm`: a command window opened before a change gives its programs the old `LANG`. The desktop server keeps the shapes of Han characters it started with.
   - [ ] A territory where two languages have formats of their own (Switzerland, Belgium, Canada) is told apart by the language alone; System Setup lists each territory once.
 - [ ] **Locales: LIBUNI, the second half** (ADR-0234; round seventy-three). The first half, 61 calls for locales, characters, case and strings, was built in round seventy-two b.
-  - [ ] Dates, numbers and money (`UniStrftime`, `UniStrptime`, `UniStrfmon`, `UniStrtod`, `UniStrtol`, `UniStrtoul`), comparing and sorting (`UniStrcoll`, `UniStrxfrm`, with ICU4X's collator), tested with Chinese, Japanese and German; a sample and tests at both widths.
+  - [ ] Dates, numbers and money (`UniStrftime`, `UniStrptime`, `UniStrfmon`, `UniStrtod`, `UniStrtol`, `UniStrtoul`), comparing and sorting (`UniStrcoll`, `UniStrxfrm`, with ICU4X's collator; a month's name inside a date is another form in Polish, Russian and others, CLDR's `format` beside the `stand-alone` that `gen_locales` takes), tested with Chinese, Japanese and German; a sample and tests at both widths.
   - [ ] A user's own locales (`UniMakeUserLocale`, `UniSetUserLocaleItem`, `UniDeleteUserLocale`, `UniCompleteUserLocale`).
   - [ ] `<locale.h>` in the SDK's C library, on top of it.
   - [ ] Items with nothing in them today: Windows' locale numbers (`LOCI_xWinLocale`), Japan's eras (`LOCI_sEra` and the alternate formats).

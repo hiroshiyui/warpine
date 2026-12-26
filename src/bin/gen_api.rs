@@ -361,7 +361,7 @@ fn resolve_const(name: &str) -> u32 {
         "EGL_BASE"      => 34816,
         "GLESV2_BASE"   => 35840,
         "LIBUNI_BASE"   => 36864,
-        "STUB_AREA_SIZE"=> 36864,
+        "STUB_AREA_SIZE"=> 37888,
         other => other.parse().unwrap_or(0),
     }
 }
@@ -1689,7 +1689,8 @@ mod tests {
         assert_eq!(resolve_const("PMWP_BASE"),      28672);
         assert_eq!(resolve_const("TCPIP64_BASE"),   29696);
         assert_eq!(resolve_const("TCPIP32_BASE"),   30720);
-        assert_eq!(resolve_const("STUB_AREA_SIZE"), 36864);
+        assert_eq!(resolve_const("LIBUNI_BASE"),    36864);
+        assert_eq!(resolve_const("STUB_AREA_SIZE"), 37888);
     }
 
     #[test]

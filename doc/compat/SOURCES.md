@@ -90,8 +90,8 @@ matched by prefix and were corrected).
   library, not API functions.
 - **Modules outside the library** — see
   [Modules outside os2386.lib](#modules-outside-os2386lib-other_api_versionstsv).
-  Not covered at all: Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI,
-  TCPIP32 and BDCALLS.
+  Not covered at all: Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, TCPIP32
+  and BDCALLS.
 
 
 ## Modules of `os2_ordinals.md` (full export lists)

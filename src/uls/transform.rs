@@ -155,10 +155,12 @@ fn katakana(text: &str) -> String {
     let is_half = |c: char| matches!(c, '\u{FF66}'..=HALF_SEMI_VOICED);
     let is_hiragana = |c: char| matches!(c, '\u{3041}'..='\u{3096}' | '\u{309D}'..='\u{309F}');
     if !text.chars().any(|c| is_half(c) || is_hiragana(c)) { return text.to_string(); }
-    let full: String = text.chars().enumerate().map(|(i, c)| match c {
-        // A mark with nothing before it stands alone.
-        HALF_VOICED => if i == 0 { VOICED } else { COMBINING_VOICED },
-        HALF_SEMI_VOICED => if i == 0 { SEMI_VOICED } else { COMBINING_SEMI_VOICED },
+    let is_kana = |c: char| matches!(c, '\u{3041}'..='\u{3096}' | '\u{309D}' | '\u{309E}' | '\u{30A1}'..='\u{30FA}' | '\u{30FD}' | '\u{30FE}' | '\u{FF66}'..='\u{FF9D}');
+    let before = std::iter::once(None).chain(text.chars().map(Some));
+    let full: String = text.chars().zip(before).map(|(c, before)| match c {
+        // A mark joins the kana before it; anywhere else it stands alone.
+        HALF_VOICED => if before.is_some_and(is_kana) { COMBINING_VOICED } else { VOICED },
+        HALF_SEMI_VOICED => if before.is_some_and(is_kana) { COMBINING_SEMI_VOICED } else { SEMI_VOICED },
         c if is_half(c) => HALF_KATAKANA.iter().find(|(half, _)| *half == c).map_or(c, |(_, full)| *full),
         '\u{309F}' => c,
         c if is_hiragana(c) => char::from_u32(u32::from(c) + KATAKANA_OFFSET).unwrap_or(c),
@@ -262,6 +264,9 @@ mod tests {
             assert_eq!(run(name, "がｷﾞパー わぁヴ゛漢a"), want, "{name}");
         }
         assert_eq!(run("katakana", "ﾞあ"), "゛ア", "a mark alone");
+        for name in ["katakana", "hiragana"] { assert_eq!(run(name, "aﾞ漢ﾟ"), "a゛漢゜", "{name}: only a kana takes a mark"); }
+        assert_eq!(run("kana", "aﾞ漢ﾟ"), "aﾞ漢ﾟ");
+        assert_eq!(run("katakana", "ヽﾞカﾞﾞ"), "ヾガ゛");
         assert_eq!(run("kana", "ゐ"), "ヰ", "no half-width form");
         assert_eq!(run("hiragana", "ヷ・。"), "ヷ・。", "no hiragana");
     }

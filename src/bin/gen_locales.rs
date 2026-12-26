@@ -74,14 +74,16 @@ fn about(name: &str, file: &str) -> Result<Value> {
 fn locale(name: &str) -> Result<(String, String)> {
     let gregorian = about(name, "ca-gregorian")?;
     let g = at(&gregorian, &["dates", "calendars", "gregorian"])?;
-    let list = |kind: &str, width: &str, keys: &[&str]| texts(at(g, &[kind, "format", width])?, keys);
+    // Days and months as they are called alone, not as a date has them:
+    // "on Sunday" in Finnish, "of January" in Polish and others.
+    let list = |kind: &str, width: &str, keys: &[&str]| texts(at(g, &[kind, "stand-alone", width])?, keys);
     let posix = about(name, "posix")?;
     let numbers = about(name, "numbers")?;
     let mut row = String::new();
     for (field, value) in [
         ("months", list("months", "wide", &MONTHS)?), ("short_months", list("months", "abbreviated", &MONTHS)?),
         ("days", list("days", "wide", &DAYS)?), ("short_days", list("days", "abbreviated", &DAYS)?),
-        ("halves", list("dayPeriods", "abbreviated", &["am", "pm"])?),
+        ("halves", texts(at(g, &["dayPeriods", "format", "abbreviated"])?, &["am", "pm"])?),
         ("yes_no", texts(at(&posix, &["posix", "messages"])?, &["yesstr", "nostr"])?),
         // Finnish has a day's name as it stands alone there (`cccc`), a
         // letter Java and the others do not have.

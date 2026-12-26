@@ -56,12 +56,13 @@ impl super::Loader {
             debug!("{}", call_str);
         }
 
-        let result = if ordinal >= LIBUNI_BASE {
+        let entry = api_registry::find(ordinal);
+        let result = if ordinal >= LIBUNI_BASE && entry.is_some() {
             // One handler takes both widths' arguments (ADR-0234).
             let mut words = [0u64; super::libuni::ARGS];
             for (word, arg) in words.iter_mut().zip(args) { *word = u64::from(arg); }
             ApiResult::Normal(self.libuni(ordinal, words) as u32)
-        } else if let Some(entry) = api_registry::find(ordinal) {
+        } else if let Some(entry) = entry {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
             }
@@ -106,7 +107,7 @@ impl super::Loader {
                     // handle, where 0 is the failure.
                     warn!("[STUB] unimplemented API ordinal {} ({}) on VCPU {}", ordinal, api_name, vcpu_id);
                     let apiret = matches!(api_mod, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM");
-                    ApiResult::Normal(if apiret { ERROR_INVALID_FUNCTION } else { 0 })
+                    ApiResult::Normal(if apiret { ERROR_INVALID_FUNCTION } else { super::libuni::unbuilt(ordinal) })
                 }
             }
         };
@@ -240,5 +241,20 @@ mod tests {
         // 50000 is outside all known subsystem ranges
         let result = loader.handle_api_call_ex(&mut vcpu, 0, 50000);
         assert!(matches!(result, ApiResult::Normal(0)));
+    }
+
+    /// A call of LIBUNI that is not built says so; one that gives a count
+    /// or a pointer has 0 for it, and so has the trap of unknown imports,
+    /// the last ordinal of the stub area.
+    #[test]
+    fn libunis_missing_calls_fail() {
+        use super::super::constants::{LIBUNI_BASE, STUB_AREA_SIZE};
+        const ULS_NOTIMPLEMENTED: u32 = 0x2040C;
+        let loader = Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        setup_stack(&loader, &mut vcpu, 0x1000, &[0; 6]);
+        let mut call = |ordinal: u32| match loader.handle_api_call_ex(&mut vcpu, 0, ordinal) { ApiResult::Normal(v) => v, _ => panic!("no result") };
+        for n in [50, 51, 52, 152, 153, 154, 155] { assert_eq!(call(LIBUNI_BASE + n), ULS_NOTIMPLEMENTED, "LIBUNI.{n}"); }
+        assert_eq!([call(LIBUNI_BASE + 39), call(STUB_AREA_SIZE - 1)], [0, 0]);
     }
 }

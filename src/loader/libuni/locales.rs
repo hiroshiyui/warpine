@@ -110,8 +110,18 @@ impl crate::loader::Loader {
     fn uni_hand_out(&self, bytes: &[u8], place: GuestPtr) -> u32 {
         if place.is_null() || !self.output_ok_at(place, self.uni_word_bytes()) { return ULS_INVALID; }
         let Some(at) = self.uni_give(bytes) else { return ULS_NOMEMORY };
-        self.uni_state().given.insert(at, Given::Memory);
-        self.uni_put_pointer(place, at).map_or(ULS_INVALID, |()| ULS_SUCCESS)
+        self.uni_tell(at, Given::Memory, place)
+    }
+
+    /// Tell the program at `place` of the block at `at`, now its own.
+    fn uni_tell(&self, at: u32, what: Given, place: GuestPtr) -> u32 {
+        self.uni_state().given.insert(at, what);
+        if self.uni_put_pointer(place, at).is_none() {
+            // Another thread took the page away: nobody knows the block.
+            self.uni_take_back(at.into(), what);
+            return ULS_INVALID;
+        }
+        ULS_SUCCESS
     }
 
     /// Take back what LIBUNI gave, and nothing else.
@@ -125,6 +135,7 @@ impl crate::loader::Loader {
     }
 
     pub(super) fn uni_token_of(&self, kind: u32, name: GuestPtr, place: GuestPtr) -> u32 {
+        if place.is_null() { return ULS_INVALID; }
         let Some(name) = self.uni_locale_text(kind, name) else { return ULS_INVALID };
         match Locale::named(&name) {
             Ok(locale) => locale.token(None).map_or(ULS_UNSUPPORTED, |t| self.write_at(place, t).map_or(ULS_INVALID, |()| ULS_SUCCESS)),
@@ -148,6 +159,7 @@ impl crate::loader::Loader {
             Some(Item::Text(_)) => 0,
             None => return ULS_BADOBJECT,
         };
+        if place.is_null() { return ULS_INVALID; }
         self.write_at(place, value).map_or(ULS_INVALID, |()| ULS_SUCCESS)
     }
 
@@ -168,7 +180,6 @@ impl crate::loader::Loader {
         let size = after + last.len() * word;
         let texts: Vec<u8> = first.iter().chain(&last).flat_map(|t| to_bytes(t)).collect();
         let Some(at) = self.alloc_for_warpine((size + texts.len()) as u32) else { return ULS_NOMEMORY };
-        self.uni_state().given.insert(at, Given::Info);
 
         let mut info = vec![0u8; size];
         for (i, n) in c.numbers.iter().enumerate() { info[numbers.0 + i * 2..][..2].copy_from_slice(&n.to_le_bytes()); }
@@ -179,8 +190,11 @@ impl crate::loader::Loader {
             text_at += text.len() as u32 * UNIT as u32;
         }
         info.extend(texts);
-        if self.guest_write_bytes(at, &info).is_none() { return ULS_NOMEMORY; }
-        self.uni_put_pointer(place, at).map_or(ULS_INVALID, |()| ULS_SUCCESS)
+        if self.guest_write_bytes(at, &info).is_none() {
+            self.shared.mem_mgr.lock_or_recover().free(at);
+            return ULS_NOMEMORY;
+        }
+        self.uni_tell(at, Given::Info, place)
     }
 
     /// `UniMapCtryToLocale`.
