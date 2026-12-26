@@ -6150,6 +6150,18 @@ unsafe extern "C" {
     pub fn GpiPolygons(hps: HPS, ulCount: ULONG, paplgn: PPOLYGON, flOptions: ULONG, flModel: ULONG) -> LONG;
 }
 
+unsafe extern "C" {
+    pub fn GpiCreateEllipticRegion(hps: HPS, prclRect: PRECTL) -> HRGN;
+}
+
+unsafe extern "C" {
+    pub fn GpiCreateRoundRectRegion(hps: HPS, pptlPt: PPOINTL, lHround: LONG, lVRound: LONG) -> HRGN;
+}
+
+unsafe extern "C" {
+    pub fn GpiCreatePolygonRegion(hps: HPS, ulCount: ULONG, paplgn: PPOLYGON, flOptions: ULONG) -> HRGN;
+}
+
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _MATRIXLF {
@@ -14145,6 +14157,7 @@ pub const PMERR_DRIVER_NOT_FOUND: ULONG = 0x2026;
 pub const PMERR_HRGN_BUSY: ULONG = 0x2034;
 pub const PMERR_INSUFFICIENT_MEMORY: ULONG = 0x203e;
 pub const PMERR_INV_AREA_CONTROL: ULONG = 0x2041;
+pub const PMERR_INV_BOX_ROUNDING_PARM: ULONG = 0x204a;
 pub const PMERR_INV_BACKGROUND_MIX_ATTR: ULONG = 0x2045;
 pub const PMERR_INV_CHAR_ANGLE_ATTR: ULONG = 0x204b;
 pub const PMERR_INV_CHAR_DIRECTION_ATTR: ULONG = 0x204c;

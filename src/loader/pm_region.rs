@@ -21,6 +21,13 @@
 //!   with `RGNRECT` paging and the four `RECTDIR_*` orders,
 //!   `GpiPtInRegion`, `GpiRectInRegion`, `GpiEqualRegion`) report
 //!   `RGN_NULL` / `RGN_RECT` / `RGN_COMPLEX` (one rectangle is `RGN_RECT`).
+//! - `GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion` and
+//!   `GpiCreatePolygonRegion` (`pm_area.rs`) make regions of a shape. The
+//!   Toolkit declares them and no public document describes them, so their
+//!   meaning is Warpine's own (ADR-0218, unverified): the ellipse that
+//!   fills a region's rectangle (device coordinates, the right and top
+//!   edges out); the pels `GpiBox` covers from the current position to a
+//!   corner, both in, with its rounding; the area `GpiPolygons` fills.
 //! - `GpiPaintRegion` fills the region with the area pattern, both its
 //!   colours combined by the foreground mix ("mixing is controlled by the
 //!   area foreground mix only"); `GpiFrameRegion` paints the pels less than
@@ -50,10 +57,11 @@ use std::sync::Arc;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_rect::{Rectl, EMPTY_RECTL};
+use super::pm_shapes::rounded_box;
 use super::pm_types::{DrawTarget, WindowManager};
 use super::{ApiResult, Loader};
 use crate::gui::region::{
-    Complexity, Overlap, RRect, RectOrder, Region, SetOp, MAX_REGION_RECTS, REGION_COORD_LIMIT,
+    Complexity, FillRule, Overlap, RRect, RectOrder, Region, SetOp, MAX_REGION_RECTS, REGION_COORD_LIMIT,
 };
 use crate::gui::surface::AreaFill;
 use crate::gui::DrawOp;
@@ -226,6 +234,18 @@ impl Loader {
                 // GpiCreateRegion(HPS hps, LONG lCount, PRECTL arclRectangles) → HRGN
                 self.gpi_create_region(tid, arg(4), arg(8) as i32, arg(12))
             }
+            662 => {
+                // GpiCreateEllipticRegion(HPS hps, PRECTL prclRect) → HRGN
+                self.gpi_create_elliptic_region(tid, arg(4), arg(8))
+            }
+            661 => {
+                // GpiCreateRoundRectRegion(HPS hps, PPOINTL pptlPt, LONG lHround, LONG lVRound) → HRGN
+                self.gpi_create_round_rect_region(tid, arg(4), arg(8), arg(12) as i32, arg(16) as i32)
+            }
+            663 => {
+                // GpiCreatePolygonRegion(HPS hps, ULONG ulCount, PPOLYGON paplgn, ULONG flOptions) → HRGN
+                self.gpi_create_polygon_region(tid, arg(4), arg(8), arg(12), arg(16))
+            }
             611 => {
                 // GpiDestroyRegion(HPS hps, HRGN hrgn) → BOOL
                 self.gpi_destroy_region(tid, arg(4), arg(8))
@@ -343,10 +363,56 @@ impl Loader {
             Ok(r) => r,
             Err(e) => { self.pm_error(tid, e); return RGN_ERROR; }
         };
+        self.keep_region(tid, region)
+    }
+
+    /// The handle of a new region holding `region`.
+    fn keep_region(&self, tid: u32, region: Region) -> u32 {
         match self.shared.window_mgr.lock_or_recover().regions.create(region) {
             Some(h) => h,
             None => { self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); RGN_ERROR }
         }
+    }
+
+    /// A new region of the closed `figures`' pels (device coordinates), the
+    /// outline's among them with `boundary`.
+    pub(super) fn create_shape_region(&self, tid: u32, figures: &[&[(i32, i32)]], rule: FillRule, boundary: bool) -> u32 {
+        let figures: Vec<(&[(i32, i32)], bool)> = figures.iter().map(|p| (*p, true)).collect();
+        match Region::from_figures(&figures, Some(rule), u32::from(boundary)) {
+            Some(region) => self.keep_region(tid, region),
+            None => { self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); RGN_ERROR }
+        }
+    }
+
+    /// GpiCreateEllipticRegion: the ellipse that fills `prcl`, a rectangle
+    /// as `GpiCreateRegion` takes it; an empty one gives an empty region.
+    fn gpi_create_elliptic_region(&self, tid: u32, hps: u32, prcl: u32) -> u32 {
+        if !self.check_hps(tid, hps) { return RGN_ERROR; }
+        let r = match self.read_rectl(prcl).ok_or(PMERR_INV_COORDINATE).and_then(region_rect) {
+            Ok(r) => r,
+            Err(e) => { self.pm_error(tid, e); return RGN_ERROR; }
+        };
+        match Region::ellipse(r) {
+            Some(region) => self.keep_region(tid, region),
+            None => { self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); RGN_ERROR }
+        }
+    }
+
+    /// GpiCreateRoundRectRegion: the pels `GpiBox` covers from the current
+    /// position to the corner at `pptl`, both in, its corners quarter
+    /// ellipses of these full axes; square ones when either is 0.
+    fn gpi_create_round_rect_region(&self, tid: u32, hps: u32, pptl: u32, h_round: i32, v_round: i32) -> u32 {
+        if !self.check_hps(tid, hps) { return RGN_ERROR; }
+        if h_round < 0 || v_round < 0 { self.pm_error(tid, PMERR_INV_BOX_ROUNDING_PARM); return RGN_ERROR; }
+        let Some(to) = self.read_pointl(pptl) else { self.pm_error(tid, PMERR_INV_COORDINATE); return RGN_ERROR };
+        let Some(t) = self.ps_target(hps) else { self.pm_error(tid, PMERR_INV_HPS); return RGN_ERROR };
+        let from = t.pos;
+        let outline = if h_round > 0 && v_round > 0 {
+            rounded_box(from, to, h_round, v_round)
+        } else {
+            vec![from, (to.0, from.1), to, (from.0, to.1)]
+        };
+        self.create_shape_region(tid, &[&t.xform.pts(&outline)], FillRule::Alternate, true)
     }
 
     fn gpi_destroy_region(&self, tid: u32, hps: u32, hrgn: u32) -> u32 {
@@ -845,6 +911,11 @@ mod tests {
 
     // PMGPI ordinals (doc/os2_ordinals.md).
     const CREATE: u32 = 370;
+    const CREATE_ROUND: u32 = 661;
+    const CREATE_ELLIPTIC: u32 = 662;
+    const CREATE_POLYGON: u32 = 663;
+    const POLYGONS: u32 = 650;
+    const ERASE: u32 = 389;
     const DESTROY: u32 = 611;
     const SET: u32 = 546;
     const COMBINE: u32 = 362;
@@ -939,6 +1010,88 @@ mod tests {
         let a = region(&l, hps, &[(0, 0, 5, 5)]);
         assert_eq!(gpi(&l, COMBINE, &[hps, a, a, a, 3]), RGN_ERROR);
         assert_eq!(last_error(&l), PMERR_INV_REGION_MIX_MODE);
+    }
+
+    /// The pels of region `h` in the first quadrant up to `(w, t)`.
+    fn pels(l: &super::super::Loader, h: u32, w: i32, t: i32) -> Vec<(i32, i32)> {
+        let wm = l.shared.window_mgr.lock().unwrap();
+        let r = wm.regions.get(h).expect("the region");
+        (0..t).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| r.contains(x, y)).collect()
+    }
+
+    /// ADR-0218: the ellipse filling a region's rectangle, right and top
+    /// edges out, the same from either side.
+    #[test]
+    fn an_elliptic_region_fills_its_rectangle() {
+        let (l, _, hps) = setup();
+        put_rects(&l, 0x5000, &[(10, 20, 50, 40)]);
+        let h = gpi(&l, CREATE_ELLIPTIC, &[hps, 0x5000]);
+        assert_eq!(gpi(&l, BOX, &[hps, h, OUT]), RGN_COMPLEX);
+        assert_eq!(get_rect(&l, OUT), (10, 20, 50, 40), "it touches all four sides");
+        let pels = pels(&l, h, 200, 100);
+        for p in [(30, 30), (10, 30), (49, 29), (30, 20), (29, 39)] { assert!(pels.contains(&p), "{p:?} in"); }
+        for p in [(10, 20), (49, 39), (12, 22), (50, 30), (30, 40)] { assert!(!pels.contains(&p), "{p:?} out"); }
+        assert!(pels.iter().all(|&(x, y)| pels.contains(&(59 - x, y)) && pels.contains(&(x, 59 - y))), "symmetrical");
+        let area = std::f64::consts::PI * 20.0 * 10.0;
+        assert!((pels.len() as f64 - area).abs() < area * 0.06, "{} pels for {area:.0}", pels.len());
+        // An empty rectangle, one pel, and what cannot be one.
+        put_rects(&l, 0x5000, &[(10, 20, 10, 40), (7, 8, 8, 9), (10, 0, 5, 5)]);
+        let none = gpi(&l, CREATE_ELLIPTIC, &[hps, 0x5000]);
+        assert_eq!(gpi(&l, BOX, &[hps, none, OUT]), RGN_NULL);
+        let one = gpi(&l, CREATE_ELLIPTIC, &[hps, 0x5010]);
+        assert_eq!(gpi(&l, BOX, &[hps, one, OUT]), RGN_RECT);
+        assert_eq!(get_rect(&l, OUT), (7, 8, 8, 9));
+        assert_eq!(gpi(&l, CREATE_ELLIPTIC, &[hps, 0x5020]), RGN_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_RECT);
+        assert_eq!(gpi(&l, CREATE_ELLIPTIC, &[0xDEAD, 0x5010]), RGN_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_HPS);
+    }
+
+    /// ADR-0218: a rounded region holds the pels GpiBox paints with the same
+    /// arguments, and a polygon region those of GpiPolygons.
+    #[test]
+    fn shape_regions_hold_what_their_calls_paint() {
+        let (l, _, hps) = setup();
+        let painted = |l: &super::super::Loader| -> Vec<(i32, i32)> {
+            (0..60).flat_map(|y| (0..80).map(move |x| (x, y))).filter(|&(x, y)| pel(l, hps, x, y) == CLR_RED).collect()
+        };
+        let clear = |l: &super::super::Loader| { gpi(l, ERASE, &[hps]); };
+        gpi(&l, SET_COLOR, &[hps, CLR_RED]);
+        for (rh, rv) in [(0, 0), (0, 9), (12, 8), (20, 20), (400, 400)] {
+            clear(&l);
+            move_to(&l, hps, (50, 10));
+            put_points(&l, PT, &[(12, 41)]);
+            let h = gpi(&l, CREATE_ROUND, &[hps, PT, rh, rv]);
+            assert_eq!(gpi(&l, GPI_BOX, &[hps, 3, PT, rh, rv]), 1, "DRO_OUTLINEFILL");
+            assert_eq!(pels(&l, h, 80, 60), painted(&l), "rounding {rh} x {rv}");
+        }
+        // Two polygons, the first from the current position: a hole or not
+        // by the rule, the outline by POLYGON_BOUNDARY.
+        put_points(&l, 0x5000, &[(50, 5), (50, 45), (5, 45)]);
+        put_points(&l, 0x5100, &[(15, 15), (40, 15), (40, 35), (15, 35)]);
+        for (i, v) in [3u32, 0x5000, 4, 0x5100].into_iter().enumerate() {
+            l.guest_write::<u32>(0x5200 + 4 * i as u32, v).unwrap();
+        }
+        for options in [POLYGON_BOUNDARY, POLYGON_BOUNDARY | POLYGON_WINDING] {
+            clear(&l);
+            move_to(&l, hps, (5, 5));
+            let h = gpi(&l, CREATE_POLYGON, &[hps, 2, 0x5200, options]);
+            assert_eq!(gpi(&l, POLYGONS, &[hps, 2, 0x5200, options, 0]), 1);
+            let p = pels(&l, h, 80, 60);
+            assert_eq!(p, painted(&l), "options {options}");
+            assert_eq!(p.contains(&(25, 25)), options & POLYGON_WINDING != 0, "the hole");
+        }
+        move_to(&l, hps, (5, 5));
+        let open = gpi(&l, CREATE_POLYGON, &[hps, 1, 0x5200, POLYGON_NOBOUNDARY]);
+        gpi(&l, BOX, &[hps, open, OUT]);
+        assert_eq!(get_rect(&l, OUT), (5, 6, 50, 46), "the right and bottom edges out");
+        // What cannot be a region.
+        assert_eq!(gpi(&l, CREATE_ROUND, &[hps, PT, u32::MAX, 0]), RGN_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_BOX_ROUNDING_PARM);
+        assert_eq!(gpi(&l, CREATE_POLYGON, &[hps, 1, 0x5200, 8]), RGN_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_AREA_CONTROL);
+        assert_eq!(gpi(&l, CREATE_POLYGON, &[hps, 1 << 20, 0x5200, 0]), RGN_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_LENGTH_OR_COUNT);
     }
 
     #[test]

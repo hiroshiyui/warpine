@@ -248,6 +248,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiCreateLogFont", &[r(1, Bytes(STR8)), r(3, Bytes(FATTRS))]),
     ("PMGPI", "GpiCreatePS", &[r(2, Bytes(SIZEL))]),
     ("PMGPI", "GpiCreateRegion", &[r(2, Count { arg: 1, unit: RECTL })]),
+    ("PMGPI", "GpiCreateEllipticRegion", &[r(1, Bytes(RECTL))]),
+    ("PMGPI", "GpiCreateRoundRectRegion", &[r(1, Bytes(POINTL))]),
     ("PMGPI", "GpiExcludeClipRectangle", &[r(1, Bytes(RECTL))]),
     ("PMGPI", "GpiIntersectClipRectangle", &[r(1, Bytes(RECTL))]),
     ("PMGPI", "GpiLine", &[r(1, Bytes(POINTL))]),

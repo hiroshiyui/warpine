@@ -1809,6 +1809,12 @@ typedef struct _POLYGON {
     PPOINTL aPointl;
 } POLYGON, *PPOLYGON;
 LONG    APIENTRY GpiPolygons(HPS hps, ULONG ulCount, PPOLYGON paplgn, ULONG flOptions, ULONG flModel);
+/* Regions of a shape: the Toolkit declares them and describes none, so what
+ * they do is Warpine's own (ADR-0218). The rounded box and the first polygon
+ * start at the current position, as with GpiBox and GpiPolygons. */
+HRGN    APIENTRY GpiCreateEllipticRegion(HPS hps, PRECTL prclRect);
+HRGN    APIENTRY GpiCreateRoundRectRegion(HPS hps, PPOINTL pptlPt, LONG lHround, LONG lVRound);
+HRGN    APIENTRY GpiCreatePolygonRegion(HPS hps, ULONG ulCount, PPOLYGON paplgn, ULONG flOptions);
 
 /* Transforms */
 #define TRANSFORM_REPLACE  0

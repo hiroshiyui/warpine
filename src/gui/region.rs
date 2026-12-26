@@ -523,6 +523,24 @@ impl Region {
         out
     }
 
+    /// The pels whose centres lie in the ellipse that fills `r`, so the
+    /// same from every side; its rows are cut to ±[`RASTER_LIMIT`] as a
+    /// shape's are. `None` when it needs more than [`MAX_REGION_RECTS`].
+    pub fn ellipse(r: RRect) -> Option<Region> {
+        if r.is_empty() { return Some(Region::empty()); }
+        let (a, b) = ((r.x1 as f64 - r.x0 as f64) / 2.0, (r.y1 as f64 - r.y0 as f64) / 2.0);
+        let (cx, cy) = (r.x0 as f64 + a, r.y0 as f64 + b);
+        let (y0, y1) = (r.y0.max(-RASTER_LIMIT), r.y1.min(RASTER_LIMIT));
+        let rows = (y0..y1).map(|y| {
+            let up = (y as f64 + 0.5 - cy) / b;
+            let reach = a * (1.0 - up * up).max(0.0).sqrt();
+            // The first and the last pel with its centre within reach.
+            let (first, last) = ((cx - reach - 0.5).ceil() as i32, (cx + reach - 0.5).floor() as i32);
+            if first <= last { vec![(first, last + 1)] } else { Vec::new() }
+        }).collect();
+        Region::from_rows(y0, rows)
+    }
+
     /// The pels of `figures` (each a polygon through its points): the
     /// inside by `rule` (pel centres, as the shape rasteriser fills), when
     /// given, plus the pels a `boundary`-wide square brush covers along the
@@ -765,6 +783,35 @@ mod tests {
     fn pels(reg: &Region) -> usize {
         reg.rects(RectOrder::LeftRightBottomTop).iter()
             .map(|r| ((r.x1 - r.x0) * (r.y1 - r.y0)) as usize).sum()
+    }
+
+    /// Pel centres decide, so an ellipse is the same from every side, one
+    /// that is hardly there keeps its pels, and a huge one is cut or
+    /// refused rather than built without bound.
+    #[test]
+    fn an_ellipse_is_symmetrical_and_bounded() {
+        for (w, h) in [(1, 1), (1, 9), (2, 2), (7, 4), (40, 21), (300, 5)] {
+            for (x0, y0) in [(-3, -5), (0, 0), (11, 8)] {
+                let r = RRect::new(x0, y0, x0 + w, y0 + h);
+                let e = Region::ellipse(r).unwrap();
+                let within = e.bounds().expect("some pels");
+                assert!(within.x0 >= r.x0 && within.y0 >= r.y0 && within.x1 <= r.x1 && within.y1 <= r.y1);
+                for y in r.y0..r.y1 {
+                    for x in r.x0..r.x1 {
+                        let v = e.contains(x, y);
+                        assert_eq!(v, e.contains(r.x0 + r.x1 - 1 - x, y), "{w}x{h}: left and right");
+                        assert_eq!(v, e.contains(x, r.y0 + r.y1 - 1 - y), "{w}x{h}: up and down");
+                    }
+                }
+            }
+        }
+        assert!(Region::ellipse(RRect::new(5, 5, 5, 9)).unwrap().is_empty());
+        let l = REGION_COORD_LIMIT;
+        if let Some(e) = Region::ellipse(RRect::new(-l, -l, l, l)) {
+            assert!(e.rect_count() <= MAX_REGION_RECTS);
+        }
+        let flat = Region::ellipse(RRect::new(-l, 0, l, 100)).unwrap();
+        assert!(flat.contains(0, 50) && !flat.contains(-l, 0));
     }
 
     #[test]

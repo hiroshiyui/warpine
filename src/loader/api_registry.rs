@@ -2909,7 +2909,7 @@ const PMWIN_ORDINALS: u32 = 221;
 /// `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs`, `pm_palette.rs`, `pm_metafile.rs` and `pm_segment.rs` (checked against
 /// their arms by a test), of which `PMGPI_STUBS` are stubs (`GpiLoadFonts`,
 /// `GpiLoadPublicFonts`, `GpiUnloadPublicFonts`).
-const PMGPI_ORDINALS: u32 = 186;
+const PMGPI_ORDINALS: u32 = 189;
 const PMGPI_STUBS: u32 = 3;
 
 /// Ordinals handled by the sub-dispatchers rather than the registry.

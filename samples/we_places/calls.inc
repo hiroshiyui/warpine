@@ -333,6 +333,9 @@
     /* GpiUnloadPublicFonts: not made, it changes the fonts. */
     { "GpiQueryTextAlignment", F(GpiQueryTextAlignment), 3, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     /* GpiPolygons: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
+    /* GpiCreateRoundRectRegion: not made, it makes a region each time. */
+    /* GpiCreateEllipticRegion: not made, it makes a region each time. */
+    /* GpiCreatePolygonRegion: not made, it makes a region each time. */
     { "KbdSetCustXt", F(_os2p_KbdSetCustXt), 2, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdGetCp", F(_os2p_KbdGetCp), 3, 0, B_NONE, R_SAME, { VALUE(0), DATA(2, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "KbdCharIn", F(_os2p_KbdCharIn), 3, 0, B_NONE, R_SAME, { VALUE(0), VALUE(0x1), DATA(10, 0) }, 0, { { 0, 0, 0, 0 } } },

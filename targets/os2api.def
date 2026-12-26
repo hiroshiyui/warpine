@@ -629,6 +629,9 @@ PMGPI.623     GpiUnloadPublicFonts
 PMGPI.648     GpiQueryTextAlignment
 PMGPI.649     GpiSetTextAlignment
 PMGPI.650     GpiPolygons
+PMGPI.661     GpiCreateRoundRectRegion
+PMGPI.662     GpiCreateEllipticRegion
+PMGPI.663     GpiCreatePolygonRegion
 PMGPI.666     GpiResizePalette
 PMGPI.667     GpiQueryNearestPaletteIndex
 

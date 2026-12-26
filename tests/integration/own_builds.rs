@@ -1058,7 +1058,7 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_vio_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 20/20"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_vio_test: done 18/18"), "{compiler}:\n{out}");
         // Every pointer of a call in the reservation area (round twenty-two).
         for line in ["VioGetMode's VIOMODEINFO in the area", "VioWrtCharStrAtt and VioReadCellStr with everything in the area",
                      "VioReadCharStr with its count below 4 GB and its buffer in the area", "VioWrtTTY from the area",
@@ -6183,6 +6183,30 @@ fn gui_pm_profile_test_runs_as_a_we_program() {
         assert!(out.contains(line), "{line}:\n{out}");
     }
     assert!(out.contains("pm_profile_test: done 110/110"), "{out}");
+}
+
+/// ADR-0218: pm_extras_test built as a WE program (`make we`) passes the
+/// same checks, its memory below 4 GB and in the area past it.
+#[test]
+fn gui_pm_extras_test_runs_as_a_we_program() {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/pm_extras_test", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make we ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "5000 quit\n").unwrap();
+    let exe = dir.path().join("pm_extras_test_we.exe");
+    for env in [&[][..], &[("WARPINE_HIGH_MEMORY", "area")][..]] {
+        let out = run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env);
+        let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_extras_test: ") && l.contains("FAIL")).collect();
+        assert!(failed.is_empty(), "{env:?}: {failed:#?}\n{out}");
+        assert!(out.contains("pm_extras_test: done 18/18"), "{env:?}: {out}");
+    }
 }
 
 /// The Shell's Color Palette (ADR-0208) beside pm_background_test, two

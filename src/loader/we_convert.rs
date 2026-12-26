@@ -112,6 +112,7 @@ pub(super) static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("PMGPI", "DevOpenDC", &[StructArg { arg: 4, layout: &PSZ_ITEM, count: Some(3), back: false, levels: None }]),
     ("PMSPL", "SplQmOpen", &[StructArg { arg: 2, layout: &PSZ_ITEM, count: Some(1), back: false, levels: None }]),
     ("PMGPI", "GpiPolygons", &[StructArg { arg: 2, layout: &POLYGON, count: Some(1), back: false, levels: None }]),
+    ("PMGPI", "GpiCreatePolygonRegion", &[StructArg { arg: 2, layout: &POLYGON, count: Some(1), back: false, levels: None }]),
     // The other calls taking a QMSG, and the help manager's and standard
     // dialogs' structures (round six W2).
     ("PMWIN", "WinTranslateAccel", &[StructArg { arg: 3, layout: &QMSG, count: None, back: true, levels: None }]),

@@ -7105,6 +7105,20 @@ fn gui_pm_region_test_matches_golden() {
         "2500 dump {dump}\n2600 quit\n");
 }
 
+/// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
+/// polygon regions against what GpiBox and GpiPolygons paint.
+#[test]
+fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
+    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 18);
+}
+
+/// The picture of pm_extras_test: the three shapes, filled and framed.
+#[test]
+fn gui_pm_extras_test_matches_golden() {
+    check_gui_golden("pm_extras_test", "samples/pm_extras_test/pm_extras_test.exe",
+        "2500 dump {dump}\n2600 quit\n");
+}
+
 /// Keyboard steps of the pm_dialog_test session up to the open dialog with a
 /// name typed and the second list item selected.
 const DIALOG_TEST_FILL_IN: &str = "1500 key ctrl+d\n2500 text Warp\n2800 key tab\n3000 key down\n3200 key down\n";

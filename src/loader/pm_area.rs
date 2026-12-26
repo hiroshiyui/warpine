@@ -852,19 +852,7 @@ impl Loader {
             drop(wm);
             if let Some(e) = err { return self.gpi_fail(tid, e); }
         }
-        if count > MAX_POLYGONS { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT); }
-        let mut figures: Vec<(Vec<(i32, i32)>, bool)> = Vec::new();
-        let mut total = 0usize;
-        for i in 0..count {
-            let at = ptr.wrapping_add(i * POLYGON_SIZE);
-            let (Some(n), Some(points)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4)))
-                else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
-            total += n as usize + usize::from(i == 0);
-            if total > MAX_SHAPE_POINTS { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT); }
-            let Some(mut pts) = self.read_pointls(n, points) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
-            if i == 0 { pts.insert(0, t.pos); }
-            figures.push((t.xform.pts(&pts), true));
-        }
+        let Some(figures) = self.read_polygons(&t, count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
         let fill = (model & POLYGON_NOFILL == 0).then(|| t.fill());
         let stroke = if options & POLYGON_BOUNDARY != 0 { t.stroke() } else { None };
         if !figures.is_empty() && (fill.is_some() || stroke.is_some()) {
@@ -876,6 +864,38 @@ impl Loader {
             });
         }
         GPI_OK
+    }
+
+    /// `count` POLYGONs at `ptr` as closed figures in device pels, the first
+    /// starting at the current position; `None` for more than
+    /// [`MAX_POLYGONS`] of them or `MAX_SHAPE_POINTS` points in all, or
+    /// memory that cannot be read.
+    fn read_polygons(&self, t: &PsTarget, count: u32, ptr: u32) -> Option<Vec<Figure>> {
+        if count > MAX_POLYGONS { return None; }
+        let mut figures: Vec<Figure> = Vec::new();
+        let mut total = 0usize;
+        for i in 0..count {
+            let at = ptr.wrapping_add(i * POLYGON_SIZE);
+            let (n, points) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at.wrapping_add(4))?);
+            total += n as usize + usize::from(i == 0);
+            if total > MAX_SHAPE_POINTS { return None; }
+            let mut pts = self.read_pointls(n, points)?;
+            if i == 0 { pts.insert(0, t.pos); }
+            figures.push((t.xform.pts(&pts), true));
+        }
+        Some(figures)
+    }
+
+    /// GpiCreatePolygonRegion: the region `GpiPolygons` fills for the same
+    /// polygons and `options` (Warpine's own reading of an undescribed
+    /// call, ADR-0218): with `POLYGON_BOUNDARY` the outline's pels belong
+    /// to it, without it the right and bottom edges are left out.
+    pub(super) fn gpi_create_polygon_region(&self, tid: u32, hps: u32, count: u32, ptr: u32, options: u32) -> u32 {
+        let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
+        if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
+        let Some(figures) = self.read_polygons(&t, count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
+        let figures: Vec<&[(i32, i32)]> = figures.iter().map(|(p, _)| p.as_slice()).collect();
+        self.create_shape_region(tid, &figures, rule(options & POLYGON_WINDING != 0), options & POLYGON_BOUNDARY != 0)
     }
 
     /// `n` POINTLs at `ptr`.

@@ -1,0 +1,258 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * pm_extras_test.c - the calls no public document describes and Warpine
+ * designed itself (ADR-0218), as a 32-bit and as a WE program (we.mk).
+ *
+ *   - GpiCreateEllipticRegion, GpiCreateRoundRectRegion and
+ *     GpiCreatePolygonRegion: the regions hold what the shapes with the
+ *     same arguments paint (GpiQueryPel against GpiPtInRegion).
+ *
+ * Each check is written to stdout:
+ *
+ *   pm_extras_test: <name>: ok
+ *   pm_extras_test: <name>: FAIL got <value> want <value>
+ *
+ * followed by "pm_extras_test: done <passed>/<total>". The window then
+ * shows the shapes as a picture.
+ */
+#define INCL_WIN
+#define INCL_GPI
+#define INCL_DOSFILEMGR
+#define INCL_ERRORS
+#define INCL_WINERRORS
+#define INCL_GPIERRORS
+#include <os2.h>
+#include <string.h>
+
+#ifndef POLYGON_WINDING
+#define POLYGON_WINDING 2
+#endif
+#ifdef __WATCOMC__
+/* Not in Open Watcom's headers, though in its import library. */
+HRGN APIENTRY GpiCreatePolygonRegion( HPS hps, ULONG ulCount, PPOLYGON paplgn, ULONG flOptions );
+#endif
+
+#define GRID_W 90      /* the pels compared, from the window's origin */
+#define GRID_H 60
+
+static HAB  hab;
+static int  n_checks = 0;
+static int  n_passed = 0;
+static BOOL checked = FALSE;
+
+/* ---------- output (no libc printf) ---------- */
+
+static char *append_str( char *p, const char *s )
+{
+    while( *s ) *p++ = *s++;
+    *p = '\0';
+    return p;
+}
+
+static char *append_long( char *p, LONG n )
+{
+    char  tmp[12];
+    int   i = 0;
+    ULONG u = n < 0 ? 0 - (ULONG)n : (ULONG)n;
+    if( n < 0 ) *p++ = '-';
+    do { tmp[i++] = (char)( '0' + u % 10 ); u /= 10; } while( u );
+    while( i ) *p++ = tmp[--i];
+    *p = '\0';
+    return p;
+}
+
+static void put_line( char *line, char *end )
+{
+    ULONG written;
+    end = append_str( end, "\r\n" );
+    DosWrite( 1, line, (ULONG)( end - line ), &written );
+}
+
+static void check( const char *name, LONG got, LONG want )
+{
+    char line[200];
+    char *p = append_str( append_str( line, "pm_extras_test: " ), name );
+
+    n_checks++;
+    if( got == want ) {
+        n_passed++;
+        p = append_str( p, ": ok" );
+    } else {
+        p = append_long( append_str( p, ": FAIL got " ), got );
+        p = append_long( append_str( p, " want " ), want );
+    }
+    put_line( line, p );
+}
+
+static LONG last_error( void )
+{
+    return ERRORIDERROR( WinGetLastError( hab ) );
+}
+
+/* ---------- regions of a shape ---------- */
+
+static void move_to( HPS hps, LONG x, LONG y )
+{
+    POINTL pt;
+    pt.x = x;
+    pt.y = y;
+    GpiMove( hps, &pt );
+}
+
+/* The pels of the grid where being in `rgn` and being red differ. */
+static LONG differing( HPS hps, HRGN rgn )
+{
+    POINTL pt;
+    LONG   n = 0;
+
+    for( pt.y = 0; pt.y < GRID_H; pt.y++ )
+        for( pt.x = 0; pt.x < GRID_W; pt.x++ )
+            if( ( GpiPtInRegion( hps, rgn, &pt ) == PRGN_INSIDE ) != ( GpiQueryPel( hps, &pt ) == CLR_RED ) ) n++;
+    return n;
+}
+
+/* An L of six points and a square in it; the first point of the L is the
+ * current position, as GpiPolygons takes it. */
+static void polygons( HPS hps, PPOINTL ell, PPOINTL square, PPOLYGON pg, LONG x, LONG y )
+{
+    static const LONG lx[5] = { 70, 70, 40, 40, 0 }, ly[5] = { 0, 25, 25, 50, 50 };
+    static const LONG sx[4] = { 10, 30, 30, 10 }, sy[4] = { 8, 8, 20, 20 };
+    int i;
+
+    for( i = 0; i < 5; i++ ) { ell[i].x = x + lx[i]; ell[i].y = y + ly[i]; }
+    for( i = 0; i < 4; i++ ) { square[i].x = x + sx[i]; square[i].y = y + sy[i]; }
+    pg[0].ulPoints = 5; pg[0].aPointl = ell;
+    pg[1].ulPoints = 4; pg[1].aPointl = square;
+    move_to( hps, x, y );
+}
+
+static void region_checks( HPS hps )
+{
+    RECTL   rc;
+    POINTL  pt, ell[5], square[4];
+    POLYGON pg[2];
+    HRGN    rgn;
+
+    WinSetRect( hab, &rc, 10, 5, 80, 45 );
+    rgn = GpiCreateEllipticRegion( hps, &rc );
+    check( "GpiCreateEllipticRegion", rgn != NULLHANDLE, TRUE );
+    check( "an ellipse is a complex region", GpiQueryRegionBox( hps, rgn, &rc ), RGN_COMPLEX );
+    check( "its box is the rectangle: left", rc.xLeft, 10 );
+    check( "its box is the rectangle: top", rc.yTop, 45 );
+    pt.x = 45; pt.y = 25;
+    check( "the centre is in it", GpiPtInRegion( hps, rgn, &pt ), PRGN_INSIDE );
+    pt.x = 12; pt.y = 7;
+    check( "a corner is not", GpiPtInRegion( hps, rgn, &pt ), PRGN_OUTSIDE );
+    GpiDestroyRegion( hps, rgn );
+    WinSetRect( hab, &rc, 30, 5, 10, 45 );
+    check( "a rectangle the wrong way round", (LONG)GpiCreateEllipticRegion( hps, &rc ), RGN_ERROR );
+    check( "-> PMERR_INV_RECT", last_error(), PMERR_INV_RECT );
+
+    GpiErase( hps );
+    GpiSetColor( hps, CLR_RED );
+    move_to( hps, 8, 6 );
+    pt.x = 78; pt.y = 50;
+    rgn = GpiCreateRoundRectRegion( hps, &pt, 30, 20 );
+    check( "GpiCreateRoundRectRegion", rgn != NULLHANDLE, TRUE );
+    GpiBox( hps, DRO_OUTLINEFILL, &pt, 30, 20 );
+    check( "it holds what GpiBox paints", differing( hps, rgn ), 0 );
+    GpiDestroyRegion( hps, rgn );
+    check( "a negative rounding", (LONG)GpiCreateRoundRectRegion( hps, &pt, -1, 20 ), RGN_ERROR );
+    check( "-> PMERR_INV_BOX_ROUNDING_PARM", last_error(), PMERR_INV_BOX_ROUNDING_PARM );
+
+    GpiErase( hps );
+    polygons( hps, ell, square, pg, 5, 5 );
+    rgn = GpiCreatePolygonRegion( hps, 2, pg, POLYGON_BOUNDARY );
+    check( "GpiCreatePolygonRegion", rgn != NULLHANDLE, TRUE );
+    GpiPolygons( hps, 2, pg, POLYGON_BOUNDARY, POLYGON_INCL );
+    check( "it holds what GpiPolygons paints", differing( hps, rgn ), 0 );
+    pt.x = 25; pt.y = 18;
+    check( "the inner polygon is a hole", GpiPtInRegion( hps, rgn, &pt ), PRGN_OUTSIDE );
+    GpiDestroyRegion( hps, rgn );
+    move_to( hps, 5, 5 );
+    rgn = GpiCreatePolygonRegion( hps, 2, pg, POLYGON_BOUNDARY | POLYGON_WINDING );
+    check( "with POLYGON_WINDING it is not", GpiPtInRegion( hps, rgn, &pt ), PRGN_INSIDE );
+    GpiDestroyRegion( hps, rgn );
+    check( "an unknown option", (LONG)GpiCreatePolygonRegion( hps, 2, pg, 8 ), RGN_ERROR );
+    check( "-> PMERR_INV_AREA_CONTROL", last_error(), PMERR_INV_AREA_CONTROL );
+}
+
+/* ---------- the picture ---------- */
+
+/* `rgn` in `color`, framed in black, then destroyed. */
+static void show_region( HPS hps, HRGN rgn, LONG color )
+{
+    SIZEL frame;
+
+    GpiSetColor( hps, color );
+    GpiPaintRegion( hps, rgn );
+    GpiSetColor( hps, CLR_BLACK );
+    frame.cx = 2; frame.cy = 2;
+    GpiFrameRegion( hps, rgn, &frame );
+    GpiDestroyRegion( hps, rgn );
+}
+
+static void draw_picture( HPS hps, PRECTL prcl )
+{
+    RECTL   rc;
+    POINTL  pt, ell[5], square[4];
+    POLYGON pg[2];
+    LONG    y = prcl->yTop - 110;
+
+    WinFillRect( hps, prcl, CLR_WHITE );
+    WinSetRect( hab, &rc, 20, y, 160, y + 90 );
+    show_region( hps, GpiCreateEllipticRegion( hps, &rc ), CLR_CYAN );
+    move_to( hps, 180, y );
+    pt.x = 320; pt.y = y + 90;
+    show_region( hps, GpiCreateRoundRectRegion( hps, &pt, 50, 40 ), CLR_YELLOW );
+    polygons( hps, ell, square, pg, 350, y + 10 );
+    show_region( hps, GpiCreatePolygonRegion( hps, 2, pg, POLYGON_BOUNDARY ), CLR_PINK );
+}
+
+/* ---------- the window ---------- */
+
+MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    HPS   hps;
+    RECTL rc;
+
+    switch( msg ) {
+    case WM_PAINT:
+        hps = WinBeginPaint( hwnd, NULLHANDLE, NULL );
+        if( !checked ) {
+            char line[64];
+            checked = TRUE;
+            region_checks( hps );
+            put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
+                                                                 n_passed ), "/" ), n_checks ) );
+        }
+        WinQueryWindowRect( hwnd, &rc );
+        draw_picture( hps, &rc );
+        WinEndPaint( hps );
+        return 0;
+    }
+    return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+}
+
+int main( void )
+{
+    HMQ   hmq;
+    HWND  hwndFrame, hwndClient;
+    QMSG  qmsg;
+    ULONG flFrameFlags = FCF_TITLEBAR | FCF_SIZEBORDER | FCF_MINMAX | FCF_SYSMENU | FCF_TASKLIST;
+
+    hab = WinInitialize( 0 );
+    if( hab == 0 ) return 1;
+    hmq = WinCreateMsgQueue( hab, 0 );
+    if( hmq == 0 ) return 1;
+    WinRegisterClass( hab, "PMExtrasTest", ClientWndProc, CS_SIZEREDRAW, 0 );
+    hwndFrame = WinCreateStdWindow( HWND_DESKTOP, 0, &flFrameFlags, "PMExtrasTest", "Warpine's own designs",
+                                    0, NULLHANDLE, 0, &hwndClient );
+    if( hwndFrame == 0 ) return 1;
+    WinSetWindowPos( hwndFrame, HWND_TOP, 40, 120, 480, 380, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE | SWP_ZORDER );
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+    WinDestroyWindow( hwndFrame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return 0;
+}
