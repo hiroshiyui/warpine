@@ -14806,6 +14806,7 @@ pub const WRP_LC_COLLATE: ULONG = 2;
 pub const WRP_LC_TIME: ULONG = 3;
 pub const WRP_LC_MONETARY: ULONG = 4;
 pub const WRP_LC_NUMERIC: ULONG = 5;
+pub const WRP_LOCALE_MAX: ULONG = 257;
 pub const WRP_HOST_COUNTRY: ULONG = 0x1;
 pub const WRP_HOST_CODEPAGE: ULONG = 0x2;
 pub const WRP_HOST_ENGINE: ULONG = 0x4;

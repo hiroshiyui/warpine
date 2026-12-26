@@ -4476,9 +4476,10 @@ tests! {
 /// widths, against host settings mapping a read-only drive D: and an
 /// 800 x 600 desktop:
 /// - `CONFIG /LIST` shows drive D: with its label and the desktop size;
-/// - on the Country page, keys type a country and a code page and Enter
-///   saves them in CONFIG.SYS, which the next program's
-///   `DosQueryCtryInfo` reports;
+/// - on the Language page (ADR-0233), keys choose Taiwanese Mandarin, Japan
+///   and a code page, and Enter saves them in CONFIG.SYS: the next program
+///   has Japan's formats and that language; a single aspect set in its
+///   dialog is a line of its own;
 /// - on the Colours page, a desktop colour typed and saved reaches the
 ///   next process with `/APPLY` (as the Workplace Shell's desktop applies
 ///   it at a session's start), and a desktop server the next program
@@ -4566,32 +4567,57 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     if package.exists() {
         assert!(list.contains("config: package org.warpine.textedit") && list.contains("network = \"none\""), "{what}:\n{list}");
     }
-    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-    assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+    // What the lists have, "(not set)" first.
+    let down = |from: u32, n: u32| (0..n).map(|i| format!("{} key down\n", from + i * 25)).collect::<String>();
+    const CHINESE_TAIWAN: u32 = 6;
+    const GERMANY: u32 = 18;
+    const JAPAN: u32 = 26;
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("{}1700 key tab\n{}2500 key tab\n2550 text 950\n2700 key enter\n3400 key alt+f4\n20000 quit\n",
+                                                        down(1500, CHINESE_TAIWAN), down(1750, JAPAN))));
+    assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW codepage 950 (0)"), "{what}:\n{out}");
     let config_sys = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
-    assert!(config_sys.contains("COUNTRY=049,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=850\r\n"), "{what}:\n{config_sys}");
+    assert_eq!(config_sys, "COUNTRY=081,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=950\r\nSET LANG=zh_TW\r\n", "{what}");
     let list = run(&["/LIST"], None);
-    assert!(list.contains("config: country 49 codepage 850"), "{what}: CONFIG.SYS's country for the next program:\n{list}");
+    assert!(list.contains("config: country 81 codepage 950") && list.contains("config: locales zh_TW zh_TW zh_TW ja_JP ja_JP ja_JP"),
+            "{what}: CONFIG.SYS's choices for the next program:\n{list}");
+    // Germany's numbers alone, in the dialog of the single aspects; the
+    // focus is on the page again after it, and Alt+S saves.
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key alt+a\n2100 key tab\n2200 key tab\n{}2900 key enter\n3500 key alt+s\n4200 key alt+f4\n20000 quit\n",
+                                                        down(2300, GERMANY))));
+    assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW;LC_NUMERIC=de_DE codepage 950 (0)"), "{what}:\n{out}");
+    let one = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+    assert_eq!(one, format!("{config_sys}SET LC_NUMERIC=de_DE\r\n"), "{what}");
+    assert!(run(&["/LIST"], None).contains("config: locales zh_TW zh_TW zh_TW ja_JP ja_JP de_DE"), "{what}");
+    // A region that shares its country code (Argentina, 3) is told by its
+    // aspects, and read back as that region; the old lines go.
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
+                   "SET LC_ALL_X=1\r\nset lang = de_DE.UTF-8\r\nSET LC_TIME=es_AR\r\ncountry=3\r\nREM kept").unwrap();
+    let out = run(&["/PAGE", "COUNTRY"], Some("1700 key alt+s\n2400 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved locale COUNTRY=AR;LANG=de_DE codepage 0 (0)"), "{what}: the page's old name too:\n{out}");
+    let shared = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
+    assert_eq!(shared, "SET LC_ALL_X=1\r\nREM kept\r\nCOUNTRY=003,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nSET LANG=de_DE\r\n\
+                        SET LC_TIME=es_AR\r\nSET LC_MONETARY=es_AR\r\nSET LC_NUMERIC=es_AR\r\n", "{what}");
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &config_sys).unwrap();
     // A country the settings file gives wins, and the page says so
     // (ADR-0225).
     let kept = std::fs::read_to_string(&settings).unwrap();
-    std::fs::write(&settings, format!("{kept}\n[locale]\ncountry = 81\n")).unwrap();
-    let out = run(&["/PAGE", "COUNTRY"], Some("2600 key alt+f4\n20000 quit\n"));
-    assert!(out.contains("config: The host's settings decide the country."), "{what}:\n{out}");
-    assert!(run(&["/LIST"], None).contains("config: country 81 codepage 850"), "{what}");
+    std::fs::write(&settings, format!("{kept}\n[locale]\ncountry = 49\n")).unwrap();
+    let out = run(&["/PAGE", "LANGUAGE"], Some("2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: The host's settings decide the region."), "{what}:\n{out}");
+    assert!(run(&["/LIST"], None).contains("config: country 49 codepage 950"), "{what}");
     std::fs::write(&settings, kept).unwrap();
     // A CONFIG.SYS past what it reads whole (256 KB) is left as it is,
     // not written back as the two lines alone (code review 2026-12-16).
     let big = format!("REM {}\r\n", "x".repeat(300 * 1024));
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), &big).unwrap();
-    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 33\n1700 key tab\n1800 text 437\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-    assert!(out.contains("config: country not saved"), "{what}:\n{out}");
+    let out = run(&["/PAGE", "LANGUAGE"], Some("1500 key down\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: locale not saved"), "{what}:\n{out}");
     assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), big, "{what}: CONFIG.SYS kept");
     // A second code page is kept behind the new first one (round nine
     // S1: CODEPAGE=ppp,sss lost its sss).
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "REM kept\r\nCODEPAGE=437,850\r\n").unwrap();
-    let out = run(&["/PAGE", "COUNTRY"], Some("1500 text 49\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
-    assert!(out.contains("config: saved country 49 codepage 850"), "{what}:\n{out}");
+    let out = run(&["/PAGE", "LANGUAGE"], Some("1500 key tab\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    assert!(out.contains("config: saved locale  codepage 850 (0)"), "{what}:\n{out}");
     let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
     // The Keyboard page: a layout typed and saved replaces CONFIG.SYS's
@@ -4604,7 +4630,7 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     assert!(out.contains("config: saved keyboard FR189"), "{what}:\n{out}");
     let kbd = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert!(kbd.contains("DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\n") && kbd.ends_with("DEVINFO=KBD,FR189,C:\\OS2\\KEYBOARD.DCP\r\n")
-            && !kbd.to_ascii_lowercase().contains("kbd, us") && kbd.contains("COUNTRY=049"), "{what}:\n{kbd}");
+            && !kbd.to_ascii_lowercase().contains("kbd, us") && kbd.contains("COUNTRY=081"), "{what}:\n{kbd}");
     assert!(run(&["/LIST"], None).contains("config: keyboard FR189"), "{what}");
     let out = run(&["/PAGE", "KEYBOARD"], Some("1500 text gr\n1700 key enter\n2400 text zz\n2600 key enter\n3300 key alt+f4\n20000 quit\n"));
     assert!(out.contains("config: saved keyboard GR") && out.contains("config: keyboard not saved (no such layout)"), "{what}:\n{out}");

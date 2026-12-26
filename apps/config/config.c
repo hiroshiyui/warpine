@@ -3,9 +3,11 @@
  * (ADR-0204): a notebook of eight pages.
  * - Drives: the session's drives, their labels and file systems; drives D: to Z: are
  *   mapped on the host (`warpine --settings map-drive`), never here.
- * - Country: the country code and code page, saved in C:\CONFIG.SYS as
- *   COUNTRY= and CODEPAGE= lines for the programs started afterwards;
- *   the country also given to the running ones (WrpSetSessionCountry).
+ * - Language: the language and the region, two choices (ADR-0233), the
+ *   code page, and the single aspects a user has otherwise; saved in
+ *   C:\CONFIG.SYS (SET LANG=, COUNTRY=, CODEPAGE=, SET LC_...=) for the
+ *   programs started afterwards, and the formats given to the running
+ *   ones (WrpSetSessionLocale).
  * - Colours: the main system colours, applied to the session
  *   (WinSetSysColors), saved in the user profile for the next one
  *   (../common/syscolors.h), or reset to Warp 3's.
@@ -16,7 +18,7 @@
  *   the next, saved in the user profile and applied to the session at once;
  *   what an engine learned deleted (ADR-0215 stage 5).
  *
- * CONFIG /PAGE DRIVES|COUNTRY|COLORS|SCREEN|PACKAGES|KEYBOARD|POINTER|INPUT
+ * CONFIG /PAGE DRIVES|LANGUAGE|COLORS|SCREEN|PACKAGES|KEYBOARD|POINTER|INPUT
  * opens on a page;
  * CONFIG /LIST prints what the pages show and ends; CONFIG /APPLY applies
  * the saved colours first (what the Workplace Shell's desktop does when a
@@ -62,7 +64,7 @@ static const struct { LONG index; const char *name; } colors[IDD_COLOR_ROWS] = {
 /* The pages, in the notebook's order. */
 static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
     { ID_PAGE_DRIVES,   "Drives",   "DRIVES" },
-    { ID_PAGE_COUNTRY,  "Country",  "COUNTRY" },
+    { ID_PAGE_LOCALE,   "Language", "LANGUAGE" },
     { ID_PAGE_COLORS,   "Colours",  "COLORS" },
     { ID_PAGE_SCREEN,   "Screen",   "SCREEN" },
     { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
@@ -212,7 +214,7 @@ static ULONG other_codepage( const char *line, ULONG len, ULONG primary )
  * its line end) is dropped, and may take what it needs from it; `tail`
  * writes the new statements (at most TAIL_MAX bytes) and returns their
  * length. */
-#define TAIL_MAX 160
+#define TAIL_MAX 512
 typedef struct {
     BOOL  (*gone)( const char *line, size_t len, void *ctx );
     ULONG (*tail)( char *out, void *ctx );
@@ -258,35 +260,187 @@ static APIRET rewrite_config( const CONFIGCHANGE *change )
     return( rc );
 }
 
-typedef struct { ULONG country, codepage, second; } COUNTRYCHANGE;
+/* ---- the user's locale (ADR-0233) ---- */
 
-static BOOL country_gone( const char *line, size_t len, void *ctx )
+#define LOCALE_MAX 32
+
+typedef struct { const char *locale, *name; } LANGUAGE;
+static const LANGUAGE languages[] = {
+    { "be_BY", "Belarusian" },            { "bs_BA", "Bosnian" },           { "bg_BG", "Bulgarian" },
+    { "zh_CN", "Chinese (China)" },       { "zh_HK", "Chinese (Hong Kong)" }, { "zh_TW", "Chinese (Taiwan)" },
+    { "hr_HR", "Croatian" },              { "cs_CZ", "Czech" },             { "da_DK", "Danish" },
+    { "nl_NL", "Dutch" },                 { "en_AU", "English (Australia)" }, { "en_GB", "English (United Kingdom)" },
+    { "en_US", "English (United States)" }, { "fi_FI", "Finnish" },         { "fr_FR", "French" },
+    { "fr_CA", "French (Canada)" },       { "de_DE", "German" },            { "de_AT", "German (Austria)" },
+    { "de_CH", "German (Switzerland)" },  { "el_GR", "Greek" },             { "hu_HU", "Hungarian" },
+    { "is_IS", "Icelandic" },             { "it_IT", "Italian" },           { "ja_JP", "Japanese" },
+    { "ko_KR", "Korean" },                { "mk_MK", "Macedonian" },        { "nb_NO", "Norwegian" },
+    { "pl_PL", "Polish" },                { "pt_BR", "Portuguese (Brazil)" }, { "pt_PT", "Portuguese (Portugal)" },
+    { "ro_RO", "Romanian" },              { "ru_RU", "Russian" },           { "sr_RS", "Serbian" },
+    { "sk_SK", "Slovak" },                { "sl_SI", "Slovenian" },         { "es_MX", "Spanish (Mexico)" },
+    { "es_ES", "Spanish (Spain)" },       { "sv_SE", "Swedish" },           { "tr_TR", "Turkish" },
+    { "uk_UA", "Ukrainian" }
+};
+#define N_LANGUAGES ( sizeof( languages ) / sizeof( languages[0] ) )
+
+/* The regions Warpine has formats for: OS/2's country code, the locale the
+ * formats are named after, and whether the code alone means this one
+ * (settings/locale_names.rs has the same list; a test compares them). */
+typedef struct { ULONG country; const char *locale, *name; BOOL first; } REGION;
+static const REGION regions[] = {
+    { 3, "es_AR", "Argentina", FALSE },      { 61, "en_AU", "Australia", TRUE },   { 43, "de_AT", "Austria", TRUE },
+    { 375, "be_BY", "Belarus", TRUE },       { 32, "nl_BE", "Belgium", TRUE },     { 38, "bs_BA", "Bosnia and Herzegovina", FALSE },
+    { 55, "pt_BR", "Brazil", TRUE },         { 359, "bg_BG", "Bulgaria", TRUE },   { 2, "en_CA", "Canada", TRUE },
+    { 3, "es_CL", "Chile", FALSE },          { 86, "zh_CN", "China", TRUE },       { 3, "es_CO", "Colombia", FALSE },
+    { 38, "hr_HR", "Croatia", TRUE },        { 42, "cs_CZ", "Czech Republic", TRUE }, { 45, "da_DK", "Denmark", TRUE },
+    { 358, "fi_FI", "Finland", TRUE },       { 33, "fr_FR", "France", TRUE },      { 49, "de_DE", "Germany", TRUE },
+    { 30, "el_GR", "Greece", TRUE },         { 852, "zh_HK", "Hong Kong", TRUE },  { 36, "hu_HU", "Hungary", TRUE },
+    { 354, "is_IS", "Iceland", TRUE },       { 91, "en_IN", "India", TRUE },       { 44, "en_IE", "Ireland", FALSE },
+    { 39, "it_IT", "Italy", TRUE },          { 81, "ja_JP", "Japan", TRUE },       { 7, "kk_KZ", "Kazakhstan", FALSE },
+    { 853, "zh_MO", "Macau", TRUE },         { 3, "es_MX", "Mexico", TRUE },       { 31, "nl_NL", "Netherlands", TRUE },
+    { 64, "en_NZ", "New Zealand", TRUE },    { 38, "mk_MK", "North Macedonia", FALSE }, { 47, "nb_NO", "Norway", TRUE },
+    { 3, "es_PE", "Peru", FALSE },           { 48, "pl_PL", "Poland", TRUE },      { 351, "pt_PT", "Portugal", TRUE },
+    { 40, "ro_RO", "Romania", TRUE },        { 7, "ru_RU", "Russia", TRUE },       { 38, "sr_RS", "Serbia", FALSE },
+    { 86, "en_SG", "Singapore", FALSE },     { 42, "sk_SK", "Slovakia", FALSE },   { 38, "sl_SI", "Slovenia", FALSE },
+    { 82, "ko_KR", "South Korea", TRUE },    { 34, "es_ES", "Spain", TRUE },       { 46, "sv_SE", "Sweden", TRUE },
+    { 41, "de_CH", "Switzerland", TRUE },    { 88, "zh_TW", "Taiwan", TRUE },      { 90, "tr_TR", "Turkey", TRUE },
+    { 380, "uk_UA", "Ukraine", TRUE },       { 44, "en_GB", "United Kingdom", TRUE }, { 1, "en_US", "United States", TRUE },
+    { 3, "es_VE", "Venezuela", FALSE }
+};
+#define N_REGIONS ( sizeof( regions ) / sizeof( regions[0] ) )
+
+/* The aspects a user may set alone, in the dialog's order: a region's
+ * first. */
+#define REGIONAL_ASPECTS 3
+static const char *const aspect_names[ASPECTS] = { "LC_TIME", "LC_MONETARY", "LC_NUMERIC", "LC_COLLATE", "LC_CTYPE" };
+
+/* What CONFIG.SYS says of the locale; "" and 0 for what it does not. A
+ * region is a country code and the locale of its formats ("" for a code
+ * without any here). */
+typedef struct {
+    char  language[LOCALE_MAX];
+    ULONG country;
+    char  region[LOCALE_MAX];
+    char  aspect[ASPECTS][LOCALE_MAX];
+    ULONG codepage, second;
+} LOCALES;
+static LOCALES chosen;
+
+/* The value of line's `SET name=value`, a locale's name without its code
+ * set or modifier; FALSE for another line. */
+static BOOL set_locale_line( const char *line, size_t len, const char *name, char *out )
 {
-    COUNTRYCHANGE *c = ctx;
-    if( is_statement( line, len, "CODEPAGE" ) ) {
-        c->second = other_codepage( line, len, c->codepage );
-        return( TRUE );
-    }
-    return( is_statement( line, len, "COUNTRY" ) );
+    size_t i = 0, n = 0, k = strlen( name );
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( len - i < 4 || strnicmp( line + i, "SET", 3 ) || ( line[i + 3] != ' ' && line[i + 3] != '\t' ) ) return( FALSE );
+    i += 4;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( len - i <= k || strnicmp( line + i, name, k ) ) return( FALSE );
+    i += k;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    if( i >= len || line[i] != '=' ) return( FALSE );
+    i++;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    for( ; i < len && n < LOCALE_MAX - 1 && ( isalnum( (unsigned char)line[i] ) || line[i] == '_' || line[i] == '-' ); i++ )
+        out[n++] = line[i] == '-' ? '_' : line[i];
+    out[n] = 0;
+    return( TRUE );
 }
 
-static ULONG country_tail( char *out, void *ctx )
+/* The number after line's `=`. */
+static ULONG statement_number( const char *line, size_t len )
 {
-    COUNTRYCHANGE *c = ctx;
-    ULONG at = (ULONG)snprintf( out, 128, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=%lu",
-                                (unsigned long)c->country, (unsigned long)c->codepage );
-    if( c->second ) at += (ULONG)snprintf( out + at, 16, ",%lu", (unsigned long)c->second );
-    at += (ULONG)snprintf( out + at, 4, "\r\n" );
+    size_t i = 0;
+    ULONG  n = 0;
+    while( i < len && line[i] != '=' ) i++;
+    i++;
+    while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    while( i < len && line[i] >= '0' && line[i] <= '9' && n < 100000 ) n = n * 10 + (ULONG)( line[i++] - '0' );
+    return( n );
+}
+
+static void read_locales( LOCALES *l )
+{
+    ULONG  len, i, a, k;
+    char  *text = read_file( CONFIG_SYS, MAX_CONFIG, &len );
+    char   lang[LOCALE_MAX] = "", messages[LOCALE_MAX] = "", all[LOCALE_MAX] = "";
+    memset( l, 0, sizeof( *l ) );
+    for( i = 0; text && i < len; ) {
+        ULONG       end = i;
+        const char *line = text + i;
+        while( end < len && text[end] != '\n' ) end++;
+        if( is_statement( line, end - i, "COUNTRY" ) ) l->country = statement_number( line, end - i );
+        if( is_statement( line, end - i, "CODEPAGE" ) ) {
+            l->codepage = statement_number( line, end - i );
+            l->second = other_codepage( line, end - i, l->codepage );
+        }
+        set_locale_line( line, end - i, "LANG", lang );
+        set_locale_line( line, end - i, "LC_MESSAGES", messages );
+        set_locale_line( line, end - i, "LC_ALL", all );
+        for( a = 0; a < ASPECTS; a++ ) set_locale_line( line, end - i, aspect_names[a], l->aspect[a] );
+        i = end + 1;
+    }
+    free( text );
+    if( l->country > 999 ) l->country = 0;
+    strcpy( l->language, all[0] ? all : messages[0] ? messages : lang );
+    if( all[0] ) for( a = 0; a < ASPECTS; a++ ) strcpy( l->aspect[a], all );
+    /* The code's first region, or the one the aspects name beside it. */
+    for( k = 0; k < N_REGIONS; k++ ) if( regions[k].country == l->country && regions[k].first ) strcpy( l->region, regions[k].locale );
+    for( a = 0; a < REGIONAL_ASPECTS; a++ )
+        for( k = 0; k < N_REGIONS; k++ )
+            if( regions[k].country == l->country && !strcmp( regions[k].locale, l->aspect[a] ) ) strcpy( l->region, regions[k].locale );
+    for( a = 0; a < REGIONAL_ASPECTS; a++ ) if( !strcmp( l->region, l->aspect[a] ) ) l->aspect[a][0] = 0;
+}
+
+/* What WrpSetSessionLocale takes for l. */
+static void locale_text( const LOCALES *l, char *out, size_t cb )
+{
+    size_t at = 0;
+    ULONG  a;
+    out[0] = 0;
+    if( l->region[0] ) at += (size_t)snprintf( out, cb, "COUNTRY=%s", l->region + strlen( l->region ) - 2 );
+    else if( l->country ) at += (size_t)snprintf( out, cb, "COUNTRY=%lu", (unsigned long)l->country );
+    if( l->language[0] && at < cb ) at += (size_t)snprintf( out + at, cb - at, "%sLANG=%s", at ? ";" : "", l->language );
+    for( a = 0; a < ASPECTS && at < cb; a++ )
+        if( l->aspect[a][0] ) at += (size_t)snprintf( out + at, cb - at, "%s%s=%s", at ? ";" : "", aspect_names[a], l->aspect[a] );
+}
+
+/* The lines the page writes itself, so that none is left to say something
+ * else. */
+static BOOL locale_gone( const char *line, size_t len, void *ctx )
+{
+    char  value[LOCALE_MAX];
+    ULONG a;
+    (void)ctx;
+    for( a = 0; a < ASPECTS; a++ ) if( set_locale_line( line, len, aspect_names[a], value ) ) return( TRUE );
+    return( is_statement( line, len, "COUNTRY" ) || is_statement( line, len, "CODEPAGE" ) || set_locale_line( line, len, "LANG", value )
+            || set_locale_line( line, len, "LC_ALL", value ) || set_locale_line( line, len, "LC_MESSAGES", value ) );
+}
+
+static ULONG locale_tail( char *out, void *ctx )
+{
+    const LOCALES *l = ctx;
+    ULONG at = 0, a, k;
+    BOOL  by_code = TRUE;
+    out[0] = 0;
+    if( l->country ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "COUNTRY=%03lu,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\n", (unsigned long)l->country );
+    if( l->codepage && l->second ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "CODEPAGE=%lu,%lu\r\n", (unsigned long)l->codepage, (unsigned long)l->second );
+    else if( l->codepage ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "CODEPAGE=%lu\r\n", (unsigned long)l->codepage );
+    if( l->language[0] ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "SET LANG=%s\r\n", l->language );
+    /* A region that shares its country code is told by the aspects. */
+    for( k = 0; k < N_REGIONS; k++ ) if( !strcmp( regions[k].locale, l->region ) ) by_code = regions[k].first;
+    for( a = 0; a < ASPECTS; a++ ) {
+        const char *value = l->aspect[a][0] ? l->aspect[a] : a < REGIONAL_ASPECTS && !by_code ? l->region : "";
+        if( value[0] ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "SET %s=%s\r\n", aspect_names[a], value );
+    }
     return( at );
 }
 
-/* Save country and codepage in CONFIG.SYS: its COUNTRY= and CODEPAGE=
- * lines replaced (the Command Reference's forms, COUNTRY=nnn,path and
- * CODEPAGE=ppp, a second code page of the old line kept as sss). */
-static APIRET save_country( ULONG country, ULONG codepage )
+/* Save l in CONFIG.SYS, its lines replaced (the Command Reference's forms,
+ * COUNTRY=nnn,path and CODEPAGE=ppp,sss, a second code page kept). */
+static APIRET save_locales( LOCALES *l )
 {
-    COUNTRYCHANGE c = { country, codepage, 0 };
-    CONFIGCHANGE  change = { country_gone, country_tail, &c };
+    CONFIGCHANGE change = { locale_gone, locale_tail, l };
     return( rewrite_config( &change ) );
 }
 
@@ -609,28 +763,168 @@ static void fill_drives( HWND page )
  * what is saved here then waits until they no longer do. */
 static const char *host_decides( void )
 {
-    switch( WrpQueryHostLocale() & ( WRP_HOST_COUNTRY | WRP_HOST_CODEPAGE ) ) {
-    case WRP_HOST_COUNTRY:                     return( "country" );
-    case WRP_HOST_CODEPAGE:                    return( "code page" );
-    case WRP_HOST_COUNTRY | WRP_HOST_CODEPAGE: return( "country and code page" );
-    default:                                   return( NULL );
+    static char what[64];
+    ULONG       flags = WrpQueryHostLocale();
+    const char *parts[3];
+    ULONG       n = 0;
+    if( flags & WRP_HOST_LANGUAGE ) parts[n++] = "language";
+    if( flags & WRP_HOST_COUNTRY )  parts[n++] = "region";
+    if( flags & WRP_HOST_CODEPAGE ) parts[n++] = "code page";
+    if( n == 0 ) return( NULL );
+    if( n == 1 ) snprintf( what, sizeof( what ), "%s", parts[0] );
+    else if( n == 2 ) snprintf( what, sizeof( what ), "%s and %s", parts[0], parts[1] );
+    else snprintf( what, sizeof( what ), "%s, %s and %s", parts[0], parts[1], parts[2] );
+    return( what );
+}
+
+/* A drop-down list of `none`, then of the languages or the regions, and of
+ * `now` when it is neither ("" for none): a locale nobody listed is kept. */
+static void fill_locales( HWND list, BOOL of_regions, const char *none, const char *now )
+{
+    ULONG i, n = of_regions ? N_REGIONS : N_LANGUAGES, at = 0;
+    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( none ) );
+    for( i = 0; i < n; i++ ) {
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( of_regions ? regions[i].name : languages[i].name ) );
+        if( now[0] && !strcmp( of_regions ? regions[i].locale : languages[i].locale, now ) ) at = i + 1;
+    }
+    if( now[0] && !at ) {
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( now ) );
+        at = n + 1;
+    }
+    WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( (SHORT)at ), MPFROMSHORT( TRUE ) );
+}
+
+/* The locale selected in such a list into `now`, which stays for the one
+ * nobody listed. */
+static void selected_locale( HWND list, BOOL of_regions, char *now )
+{
+    LONG i = (SHORT)SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+    if( i <= 0 ) now[0] = 0;
+    else if( (ULONG)i <= ( of_regions ? N_REGIONS : N_LANGUAGES ) ) strcpy( now, of_regions ? regions[i - 1].locale : languages[i - 1].locale );
+}
+
+/* An amount or a number, `whole` thousands and `rest`, with `decimals`. */
+static void format_number( char *out, size_t cb, const COUNTRYINFO *ci, int decimals )
+{
+    if( decimals ) snprintf( out, cb, "1%s234%s%0*d", (const char *)ci->szThousandsSeparator, (const char *)ci->szDecimal, decimals, 56 );
+    else snprintf( out, cb, "1%s234", (const char *)ci->szThousandsSeparator );
+}
+
+/* The page's line: today, now, a number and an amount as the choice has
+ * them, before it is saved. */
+static void show_preview( HWND page )
+{
+    COUNTRYINFO ci;
+    DATETIME    t;
+    char        text[WRP_LOCALE_MAX], line[200], date[32], hour[24], number[32], money[48];
+    const char *sep;
+    locale_text( &chosen, text, sizeof( text ) );
+    line[0] = 0;
+    if( WrpQueryLocaleInfo( (PCSZ)text, 0, &ci, sizeof( ci ) ) == NO_ERROR && DosGetDateTime( &t ) == NO_ERROR ) {
+        int m = t.month, d = t.day, h = t.hours;
+        sep = (const char *)ci.szDateSeparator;
+        if( ci.fsDateFmt == 2 ) snprintf( date, sizeof( date ), "%04d%s%02d%s%02d", t.year, sep, m, sep, d );
+        else snprintf( date, sizeof( date ), "%02d%s%02d%s%04d", ci.fsDateFmt == 1 ? d : m, sep, ci.fsDateFmt == 1 ? m : d, sep, t.year );
+        sep = (const char *)ci.szTimeSeparator;
+        if( ci.fsTimeFmt & 1 ) snprintf( hour, sizeof( hour ), "%02d%s%02d", h, sep, t.minutes );
+        else snprintf( hour, sizeof( hour ), "%d%s%02d %s", h % 12 ? h % 12 : 12, sep, t.minutes, h < 12 ? "AM" : "PM" );
+        format_number( number, sizeof( number ), &ci, ci.cDecimalPlace );
+        sep = ci.fsCurrencyFmt & 2 ? " " : "";
+        if( ci.fsCurrencyFmt & 1 ) snprintf( money, sizeof( money ), "%s%s%s", number, sep, (const char *)ci.szCurrency );
+        else snprintf( money, sizeof( money ), "%s%s%s", (const char *)ci.szCurrency, sep, number );
+        format_number( number, sizeof( number ), &ci, 2 );
+        snprintf( line, sizeof( line ), "Then: %s   %s   %s   %s", date, hour, number, money );
+    }
+    set_text( page, IDD_LOCALE_PREVIEW, line );
+}
+
+static void fill_locale( HWND page )
+{
+    char text[96];
+    read_locales( &chosen );
+    fill_locales( WinWindowFromID( page, IDD_LANGUAGE ), FALSE, "(not set)", chosen.language );
+    snprintf( text, sizeof( text ), "Country %lu", (unsigned long)chosen.country );
+    fill_locales( WinWindowFromID( page, IDD_REGION ), TRUE, "(not set)", chosen.region[0] ? chosen.region : chosen.country ? text : "" );
+    snprintf( text, sizeof( text ), "%lu", (unsigned long)chosen.codepage );
+    set_text( page, IDD_CODEPAGE, chosen.codepage ? text : "" );
+    show_preview( page );
+    if( host_decides() ) {
+        snprintf( text, sizeof( text ), "The host's settings decide the %s.", host_decides() );
+        set_text( page, IDD_LOCALE_STATUS, text );
+        printf( "config: %s\n", text );
     }
 }
 
-static void fill_country( HWND page )
+/* The user picked another language or region. */
+static void locale_selected( HWND page, ULONG id )
 {
-    ULONG country, codepage;
-    char  text[64];
-    country_now( &country, &codepage );
-    snprintf( text, sizeof( text ), "%lu", (unsigned long)country );
-    set_text( page, IDD_COUNTRY, text );
-    snprintf( text, sizeof( text ), "%lu", (unsigned long)codepage );
-    set_text( page, IDD_CODEPAGE, text );
-    if( host_decides() ) {
-        snprintf( text, sizeof( text ), "The host's settings decide the %s.", host_decides() );
-        set_text( page, IDD_COUNTRY_STATUS, text );
-        printf( "config: %s\n", text );
+    HWND list = WinWindowFromID( page, id );
+    if( id == IDD_LANGUAGE ) {
+        char before[LOCALE_MAX];
+        strcpy( before, chosen.language );
+        selected_locale( list, FALSE, chosen.language );
+        /* Another language's texts need another code page: its own. */
+        if( strcmp( before, chosen.language ) ) set_text( page, IDD_CODEPAGE, "" );
+    } else {
+        LONG i = (SHORT)SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+        if( i >= 0 && (ULONG)i <= N_REGIONS ) {
+            chosen.country = i ? regions[i - 1].country : 0;
+            strcpy( chosen.region, i ? regions[i - 1].locale : "" );
+        }
     }
+    show_preview( page );
+}
+
+static MRESULT EXPENTRY AspectsProc( HWND dlg, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    ULONG a;
+    switch( msg ) {
+    case WM_INITDLG:
+        for( a = 0; a < ASPECTS; a++ )
+            fill_locales( WinWindowFromID( dlg, IDD_ASPECT_FIRST + a ), a < REGIONAL_ASPECTS, a < REGIONAL_ASPECTS ? "(the region's)" : "(the language's)",
+                          chosen.aspect[a] );
+        return( (MRESULT)FALSE );
+    case WM_COMMAND:
+        if( SHORT1FROMMP( mp1 ) == DID_OK )
+            for( a = 0; a < ASPECTS; a++ ) selected_locale( WinWindowFromID( dlg, IDD_ASPECT_FIRST + a ), a < REGIONAL_ASPECTS, chosen.aspect[a] );
+        WinDismissDlg( dlg, SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    }
+    return( WinDefDlgProc( dlg, msg, mp1, mp2 ) );
+}
+
+static void save_locale_page( HWND page )
+{
+    char    text[WRP_LOCALE_MAX], line[WRP_LOCALE_MAX + 64], typed[32];
+    BOOL    ok = TRUE;
+    ULONG   codepage = 0;
+    APIRET  rc;
+    WinQueryWindowText( WinWindowFromID( page, IDD_CODEPAGE ), sizeof( typed ), (PCH)typed );
+    if( typed[0] ) {
+        codepage = number_of( page, IDD_CODEPAGE, 10, &ok );
+        if( !codepage || codepage > 65535 ) ok = FALSE;
+    }
+    if( !ok ) {
+        set_text( page, IDD_LOCALE_STATUS, "The code page is no number." );
+        return;
+    }
+    /* The old first one goes behind the new (CODEPAGE=ppp,sss). */
+    if( codepage != chosen.codepage && chosen.codepage ) chosen.second = chosen.codepage;
+    chosen.codepage = codepage;
+    locale_text( &chosen, text, sizeof( text ) );
+    if( ( rc = save_locales( &chosen ) ) != NO_ERROR ) {
+        snprintf( line, sizeof( line ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
+        printf( "config: locale not saved (%lu)\n", (unsigned long)rc );
+    } else {
+        /* The running programs take the formats now; the language and the
+         * code page are for those started afterwards. */
+        rc = WrpSetSessionLocale( (PCSZ)text );
+        if( host_decides() ) snprintf( line, sizeof( line ), "Saved, but the host's settings decide the %s.", host_decides() );
+        else if( rc != NO_ERROR ) snprintf( line, sizeof( line ), "Saved, for the programs started afterwards." );
+        else snprintf( line, sizeof( line ), "Saved." );
+        printf( "config: saved locale %s codepage %lu (%lu)\n", text, (unsigned long)codepage, (unsigned long)rc );
+    }
+    set_text( page, IDD_LOCALE_STATUS, line );
 }
 
 /* A row of the Keyboard page's list: a layout's name and its country or
@@ -900,7 +1194,7 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_INITDLG:
         switch( WinQueryWindowUShort( page, QWS_ID ) ) {
         case ID_PAGE_DRIVES:   fill_drives( page ); break;
-        case ID_PAGE_COUNTRY:  fill_country( page ); break;
+        case ID_PAGE_LOCALE:   fill_locale( page ); break;
         case ID_PAGE_COLORS:   fill_colors( page ); break;
         case ID_PAGE_SCREEN:   fill_screen( page ); break;
         case ID_PAGE_PACKAGES: fill_packages( page ); break;
@@ -934,6 +1228,8 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         }
         if( ( SHORT1FROMMP( mp1 ) == IDD_INPUT_USED || SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) && SHORT2FROMMP( mp1 ) == LN_SELECT )
             method_selected( page, SHORT1FROMMP( mp1 ) );
+        if( ( SHORT1FROMMP( mp1 ) == IDD_LANGUAGE || SHORT1FROMMP( mp1 ) == IDD_REGION ) && SHORT2FROMMP( mp1 ) == CBN_LBSELECT )
+            locale_selected( page, SHORT1FROMMP( mp1 ) );
         /* Enter or a double click takes one into use, or out of it. */
         if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_USED ) change_methods( page, IDD_INPUT_REMOVE );
         if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) change_methods( page, IDD_INPUT_ADD );
@@ -949,29 +1245,12 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         return( 0 );
     case WM_COMMAND:
         switch( SHORT1FROMMP( mp1 ) ) {
-        case IDD_COUNTRY_SAVE: {
-            BOOL   ok1, ok2;
-            ULONG  country = number_of( page, IDD_COUNTRY, 10, &ok1 );
-            ULONG  codepage = number_of( page, IDD_CODEPAGE, 10, &ok2 );
-            char   text[96];
-            APIRET rc;
-            if( !ok1 || !ok2 || !country || country > 999 || !codepage || codepage > 65535 ) {
-                set_text( page, IDD_COUNTRY_STATUS, "The country code or the code page is no number." );
-            } else if( ( rc = save_country( country, codepage ) ) != NO_ERROR ) {
-                snprintf( text, sizeof( text ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
-                set_text( page, IDD_COUNTRY_STATUS, text );
-                printf( "config: country not saved (%lu)\n", (unsigned long)rc );
-            } else {
-                /* The running programs take the country now; the code
-                 * page only those started afterwards (round nine S6). */
-                WrpSetSessionCountry( country );
-                if( host_decides() ) snprintf( text, sizeof( text ), "Saved, but the host's settings decide the %s.", host_decides() );
-                else snprintf( text, sizeof( text ), "Saved: country %lu, code page %lu.", (unsigned long)country, (unsigned long)codepage );
-                set_text( page, IDD_COUNTRY_STATUS, text );
-                printf( "config: saved country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
-            }
+        case IDD_LOCALE_SAVE:
+            save_locale_page( page );
             return( 0 );
-        }
+        case IDD_ASPECTS:
+            if( WinDlgBox( HWND_DESKTOP, page, AspectsProc, NULLHANDLE, ID_ASPECTS, NULL ) == DID_OK ) show_preview( page );
+            return( 0 );
         case IDD_KEYBOARD_SAVE: {
             char   typed[32], name[LAYOUT_NAME_MAX], text[96];
             APIRET rc;
@@ -1069,6 +1348,11 @@ static void list_facts( HAB hab )
         }
     country_now( &country, &codepage );
     printf( "config: country %lu codepage %lu\n", (unsigned long)country, (unsigned long)codepage );
+    for( i = WRP_LC_MESSAGES; i <= WRP_LC_NUMERIC; i++ ) {
+        char name[LOCALE_MAX];
+        if( WrpQueryLocale( i, (PSZ)name, sizeof( name ) ) == NO_ERROR ) printf( i == WRP_LC_MESSAGES ? "config: locales %s" : " %s", name );
+    }
+    printf( "\n" );
     keyboard_now( label, sizeof( label ) );
     printf( "config: keyboard %s\n", label );
     printf( "config: pointer swap %ld double-click %ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_SWAPBUTTON ),
@@ -1114,6 +1398,7 @@ int main( int argc, char **argv )
         else if( !stricmp( argv[a], "/PAGE" ) && a + 1 < argc ) {
             a++;
             for( i = 0; i < N_PAGES; i++ ) if( !stricmp( argv[a], pages[i].name ) ) first = i;
+            if( !stricmp( argv[a], "COUNTRY" ) ) first = 1;     /* its name before ADR-0233 */
         }
     }
     if( list ) {

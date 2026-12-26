@@ -254,6 +254,31 @@ mod tests {
         assert!(!LocaleName::parse("ja_XX").unwrap().is_known());
     }
 
+    /// System Setup's lists (`apps/config/config.c`): every region here and
+    /// no other, by the same country code and the same first of a code; and
+    /// only languages whose names are read.
+    #[test]
+    fn system_setup_lists_the_same_regions() {
+        let source = include_str!("../../apps/config/config.c");
+        let table = |start: &str| source.split(start).nth(1).and_then(|t| t.split("};").next()).expect("the table").to_string();
+        let mut listed: Vec<(u32, String, bool)> = table("REGION regions[] = {").split('{').skip(1).map(|row| {
+            let f: Vec<&str> = row.split(',').map(str::trim).collect();
+            (f[0].parse().unwrap(), f[1].trim_matches('"').to_string(), f[3].starts_with("TRUE"))
+        }).collect();
+        let mut known: Vec<(u32, String, bool)> = TERRITORIES.iter()
+            .map(|(c, t, l)| (*c, format!("{l}_{t}"), Region::of_country(*c).unwrap().territory == Some(t))).collect();
+        listed.sort();
+        known.sort();
+        assert_eq!(listed, known);
+        let languages = table("LANGUAGE languages[] = {");
+        let names: Vec<&str> = languages.split('{').skip(1).map(|row| row.split('"').nth(1).unwrap()).collect();
+        assert!(names.len() > 30);
+        for n in names {
+            let name = LocaleName::parse(n).expect(n);
+            assert!(name.is_known() && name.to_string() == n, "{n}");
+        }
+    }
+
     #[test]
     fn a_session_s_text_is_read_whole_or_not_at_all() {
         for text in ["", "LANG=zh_TW", "COUNTRY=JP;LANG=zh_TW;LC_COLLATE=ja_JP;LC_NUMERIC=de_DE", "COUNTRY=999", "COUNTRY=AR", "LANG=C"] {

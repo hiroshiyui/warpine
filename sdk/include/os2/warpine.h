@@ -465,6 +465,7 @@ APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 #define WRP_LC_TIME      3
 #define WRP_LC_MONETARY  4
 #define WRP_LC_NUMERIC   5
+#define WRP_LOCALE_MAX   257    /* a buffer for WrpSetSessionLocale's text */
 APIRET APIENTRY WrpSetSessionLocale(PCSZ pszLocale);
 APIRET APIENTRY WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb);
 APIRET APIENTRY WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb);

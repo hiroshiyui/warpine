@@ -7,7 +7,7 @@
 
 /* The pages, dialog templates shown in the notebook. */
 #define ID_PAGE_DRIVES     100
-#define ID_PAGE_COUNTRY    200
+#define ID_PAGE_LOCALE     200
 #define ID_PAGE_COLORS     300
 #define ID_PAGE_SCREEN     400
 #define ID_PAGE_PACKAGES   500
@@ -18,13 +18,17 @@
 #define IDD_DRIVE_LIST     101
 #define IDD_DRIVE_NOTE     102
 
-#define IDD_COUNTRY        201
+#define IDD_REGION         201
 #define IDD_CODEPAGE       202
-#define IDD_COUNTRY_SAVE   203
-#define IDD_COUNTRY_STATUS 204
-#define IDD_COUNTRY_LABEL  205
-#define IDD_CODEPAGE_LABEL 206
-#define IDD_COUNTRY_NOTE   207
+#define IDD_LOCALE_SAVE    203
+#define IDD_LOCALE_STATUS  204
+#define IDD_LANGUAGE       205
+#define IDD_LOCALE_PREVIEW 206
+#define IDD_ASPECTS        207
+/* The dialog of the single aspects, a list each from IDD_ASPECT_FIRST. */
+#define ID_ASPECTS         230
+#define IDD_ASPECT_FIRST   231
+#define ASPECTS            5
 
 /* One entry field per colour, IDD_COLOR_FIRST + its row; its label at
  * IDD_COLOR_LABEL + the row. */

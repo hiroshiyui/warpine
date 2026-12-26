@@ -91,6 +91,9 @@ fn usual_codepage(name: &LocaleName) -> u32 {
     }
 }
 
+/// Which of [`Os2Locale::start`] is CONFIG.SYS's, after the settings'.
+const CONFIG_SYS: usize = 1;
+
 /// The user's locale: a name for each aspect, and what follows from it.
 #[derive(Debug, Clone)]
 pub struct Os2Locale {
@@ -142,18 +145,20 @@ impl Os2Locale {
 
     /// The locale the sources say, the first that says something about an
     /// aspect deciding it (ADR-0233 decision 3). What was changed in the
-    /// session comes before the others, but not before the aspects the
-    /// settings set alone.
+    /// session stands for CONFIG.SYS, where it is saved too, and comes
+    /// before the settings' general choices, but not before the aspects
+    /// they set alone.
     fn resolve(codepage: u32, start: Vec<Said>, session: Option<Said>) -> Self {
         let kept = start.first().map(|s| Said { own: s.own.clone(), ..Said::default() });
         let (names, country) = {
-            let first = |a: Aspect, language: &str| kept.iter().chain(&session).chain(&start).find_map(|s| s.name(a, language)).unwrap_or_default().full();
+            let others = || start.iter().enumerate().filter(|(i, _)| session.is_none() || *i != CONFIG_SYS).map(|(_, s)| s);
+            let first = |a: Aspect, language: &str| kept.iter().chain(&session).chain(others()).find_map(|s| s.name(a, language)).unwrap_or_default().full();
             let messages = first(Aspect::Messages, "");
             // A region is said as one, or by variables, whose money is where
             // the user lives. Money set alone in the settings is no region.
             let of = |s: &Said| s.region.map(|r| r.country);
             let of_any = |s: &Said| of(s).or_else(|| s.name(Aspect::Money, "").map(|n| n.country()));
-            let country = session.as_ref().and_then(of_any).or_else(|| of(start.first()?)).or_else(|| start.iter().skip(1).find_map(of_any));
+            let country = session.as_ref().and_then(of_any).or_else(|| of(start.first()?)).or_else(|| others().skip(1).find_map(of_any));
             (Aspect::ALL.map(|a| first(a, messages.language())), country.unwrap_or(1))
         };
         let of = |a: Aspect| &names[a as usize];
@@ -198,9 +203,14 @@ impl Os2Locale {
     /// and numbers, the rest as it was. A country Warpine has no formats
     /// for changes only the code.
     pub fn session_in(&self, country: u32) -> Said {
-        let mut said = self.session.clone().unwrap_or_default();
+        let mut said = self.session.clone().or_else(|| self.start.get(CONFIG_SYS).cloned()).unwrap_or_default();
         said.region = Region::of_country(country);
+        said.codepage = None;
         for a in Aspect::ALL.into_iter().filter(|a| a.is_regional()) { said.own[a as usize] = None; }
+        // Only what `Said::parse` takes: CONFIG.SYS may name others.
+        for name in said.own.iter_mut().chain([&mut said.rest]) {
+            if name.as_ref().is_some_and(|n| !n.is_known()) { *name = None; }
+        }
         said
     }
 
@@ -425,11 +435,14 @@ mod tests {
         let both = said("LANG=zh_TW;COUNTRY=JP;LC_NUMERIC=de_DE");
         assert_eq!(names(&both), ["zh_TW", "zh_TW", "sv_SE", "ja_JP", "ja_JP", "de_DE"].map(String::from));
         assert_eq!((both.country, both.codepage), (81, 850), "its strings are in the code page it started with");
-        // It replaces the one before, whole; one that says nothing gives
-        // the start's back.
+        // It replaces the one before, whole, and CONFIG.SYS's.
         let next = both.with_session(Said::parse("LANG=fr_FR").unwrap());
         assert_eq!((next.country, next.name(Aspect::Numbers).to_string()), (33, "fr_FR".into()), "as SET LANG= alone in CONFIG.SYS");
-        assert_eq!((names(&both.with_session(Said::default())), both.with_session(Said::default()).country), (names(&l), 1));
+        let nothing = both.with_session(Said::default());
+        assert_eq!((nothing.name(Aspect::Messages).to_string(), nothing.country), ("en_US".into(), 1), "not CONFIG.SYS's en_GB any more");
+        // A country alone keeps the rest of CONFIG.SYS, as far as it can be told.
+        let l = locale(&[], "SET LANG=ja_JP\nSET LC_COLLATE=xx_YY\nCOUNTRY=081,X\nCODEPAGE=932\n", &[]);
+        assert_eq!(l.session_in(49).to_string(), "COUNTRY=DE;LANG=ja_JP");
     }
 
     #[test]

@@ -17,18 +17,43 @@ BEGIN
     END
 END
 
-DLGTEMPLATE ID_PAGE_COUNTRY
+/* A list drops into the lower part of its rectangle. */
+DLGTEMPLATE ID_PAGE_LOCALE
 BEGIN
-    DIALOG "", ID_PAGE_COUNTRY, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
+    DIALOG "", ID_PAGE_LOCALE, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
     BEGIN
-        LTEXT         "~Country code:", IDD_COUNTRY_LABEL, 8, 124, 70, 8
-        ENTRYFIELD    "", IDD_COUNTRY, 82, 124, 40, 8, ES_MARGIN | WS_TABSTOP
-        LTEXT         "C~ode page:", IDD_CODEPAGE_LABEL, 8, 106, 70, 8
-        ENTRYFIELD    "", IDD_CODEPAGE, 82, 106, 40, 8, ES_MARGIN | WS_TABSTOP
-        DEFPUSHBUTTON "~Save", IDD_COUNTRY_SAVE, 8, 80, 50, 14, WS_TABSTOP
-        LTEXT         "Saved in C:\\CONFIG.SYS (COUNTRY= and CODEPAGE=),", IDD_COUNTRY_NOTE, 8, 56, 244, 8
-        LTEXT         "for the programs started afterwards.", -1, 8, 46, 244, 8
-        LTEXT         "", IDD_COUNTRY_STATUS, 8, 24, 244, 8
+        LTEXT         "~Language:", -1, 8, 134, 66, 8
+        COMBOBOX      "", IDD_LANGUAGE, 78, 44, 170, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "~Region:", -1, 8, 116, 66, 8
+        COMBOBOX      "", IDD_REGION, 78, 36, 170, 90, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "C~ode page:", -1, 8, 98, 66, 8
+        ENTRYFIELD    "", IDD_CODEPAGE, 80, 98, 36, 8, ES_MARGIN | WS_TABSTOP
+        LTEXT         "(empty: the language's)", -1, 124, 98, 124, 8
+        LTEXT         "", IDD_LOCALE_PREVIEW, 8, 78, 244, 8
+        DEFPUSHBUTTON "~Save", IDD_LOCALE_SAVE, 8, 54, 50, 14, WS_TABSTOP
+        PUSHBUTTON    "Single ~aspects...", IDD_ASPECTS, 66, 54, 84, 14, WS_TABSTOP
+        LTEXT         "Saved in C:\\CONFIG.SYS. Running programs take the formats;", -1, 8, 38, 244, 8
+        LTEXT         "those started afterwards take the language too.", -1, 8, 28, 244, 8
+        LTEXT         "", IDD_LOCALE_STATUS, 8, 10, 244, 8
+    END
+END
+
+DLGTEMPLATE ID_ASPECTS
+BEGIN
+    DIALOG "Single aspects", ID_ASPECTS, 40, 30, 236, 138, FS_DLGBORDER | WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LTEXT         "~Dates and times:", -1, 8, 110, 74, 8
+        COMBOBOX      "", IDD_ASPECT_FIRST, 86, 30, 142, 90, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "~Money:", -1, 8, 92, 74, 8
+        COMBOBOX      "", 232, 86, 22, 142, 80, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "~Numbers:", -1, 8, 74, 74, 8
+        COMBOBOX      "", 233, 86, 14, 142, 70, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "~Sorting:", -1, 8, 56, 74, 8
+        COMBOBOX      "", 234, 86, 6, 142, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+        LTEXT         "~Characters:", -1, 8, 38, 74, 8
+        COMBOBOX      "", 235, 86, 0, 142, 48, CBS_DROPDOWNLIST | WS_TABSTOP
+        DEFPUSHBUTTON "OK", DID_OK, 8, 8, 40, 14, WS_TABSTOP
+        PUSHBUTTON    "Cancel", DID_CANCEL, 54, 8, 40, 14, WS_TABSTOP
     END
 END
 
