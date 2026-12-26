@@ -26,6 +26,17 @@ mod shared_sdk;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/// A folder in memory for a scripted session's `XDG_RUNTIME_DIR`, as a login
+/// session's is. On a disk that is busy a session waits there: a child's
+/// record is rewritten just after its parent wrote it, and the file system
+/// lets nobody truncate a file it is still writing out (4 seconds seen
+/// 2026-12-27), while the script types on. A test of what a sandbox keeps
+/// from a program has its own folder instead: a program with sound or a
+/// display may write to `/dev/shm`.
+fn runtime_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir()).expect("a runtime folder")
+}
+
 /// Return the path to the compiled warpine binary.  Cargo sets
 /// CARGO_BIN_EXE_warpine automatically when building integration tests.
 /// After [`PINNED_ENV`]: a region and a language the session may change, as
@@ -1340,6 +1351,7 @@ fn test_ansi_escape_sequences_in_a_vio_window() {
     let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !sample_exists(sample) || !has_script { return; }
     let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     let session = dir.path().join("session.script");
     std::fs::write(&session, "5000 quit\n").unwrap();
     let status = Command::new("script")
@@ -1351,9 +1363,9 @@ fn test_ansi_escape_sequences_in_a_vio_window() {
         .env("RUST_LOG", "error")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
-        // Named-pipe and thread-session directories go there too, never
-        // into the user's own runtime directory.
-        .env("XDG_RUNTIME_DIR", dir.path())
+        // Named-pipe and thread-session directories, never in the user's
+        // own runtime directory.
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .env("WARPINE_GUI_SCRIPT", &session)
         .env_remove("WARPINE_VIO")
         .env_remove("WARPINE_HEADLESS")
@@ -3602,6 +3614,7 @@ fn run_kill_test_window(vio: Option<&str>) -> Option<String> {
         return None;
     }
     let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     let session = dir.path().join("session.script");
     std::fs::write(&session, "2000 key ctrl+c\n3500 quit\n").unwrap();
     let mut cmd = Command::new("script");
@@ -3614,7 +3627,7 @@ fn run_kill_test_window(vio: Option<&str>) -> Option<String> {
         .env("WARPINE_OS2ARGS", "child win")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
-        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .env("WARPINE_GUI_SCRIPT", &session)
         .env_remove("WARPINE_VIO")
         .env_remove("WARPINE_HEADLESS")
@@ -5163,6 +5176,7 @@ fn run_gui_script_env(sample: &str, script: &Path, capture: bool, env: &[(&str, 
 fn run_gui_script_args(sample: &str, args: &[&str], script: &Path, capture: bool, env: &[(&str, &str)]) -> String {
     // A fresh drive C: per run, never the user's own (`env` may name another).
     let data_home = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     let mut child = Command::new(warpine())
         .arg(sample_path(sample))
         .args(args)
@@ -5170,9 +5184,9 @@ fn run_gui_script_args(sample: &str, args: &[&str], script: &Path, capture: bool
         .env_remove("WARPINE_DESKTOP")
         .env("XDG_DATA_HOME", data_home.path())
         .env("XDG_STATE_HOME", data_home.path())
-        // Named-pipe and thread-session directories go there too, never
-        // into the user's own runtime directory.
-        .env("XDG_RUNTIME_DIR", data_home.path())
+        // Named-pipe and thread-session directories, never in the user's
+        // own runtime directory.
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .envs(PINNED_ENV.iter().copied())
         .envs(env.iter().copied())
         .env("SDL_VIDEODRIVER", "dummy")
@@ -5505,6 +5519,7 @@ fn run_vio_script_env(sample: &str, vio: Option<&str>, env: &[(&str, &str)], dum
         return None;
     }
     let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     let paths: Vec<_> = dumps.iter().map(|name| dir.path().join(format!("{name}.ppm"))).collect();
     let session = dir.path().join("session.script");
     std::fs::write(&session, script(&paths)).unwrap();
@@ -5519,9 +5534,9 @@ fn run_vio_script_env(sample: &str, vio: Option<&str>, env: &[(&str, &str)], dum
         // Drive C: in the session's temporary directory, not the user's own.
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
-        // Named-pipe and thread-session directories go there too, never
-        // into the user's own runtime directory.
-        .env("XDG_RUNTIME_DIR", dir.path())
+        // Named-pipe and thread-session directories, never in the user's
+        // own runtime directory.
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .env_remove("WARPINE_VIO")
         .envs(env.iter().copied())
         .stdout(Stdio::null());
@@ -5615,6 +5630,7 @@ fn run_mou_session(vio: Option<&str>, origin: (i32, i32)) -> Option<String> {
         return None;
     }
     let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     // The centre of cell (row, col): cells are 8 × 16 pels.
     let at = |row: i32, col: i32| (origin.0 + col * 8 + 4, origin.1 + row * 16 + 8);
     let ((x1, y1), (x2, y2), (x3, y3), (x4, y4)) = (at(5, 10), at(7, 20), at(9, 30), at(9, 40));
@@ -5631,9 +5647,9 @@ fn run_mou_session(vio: Option<&str>, origin: (i32, i32)) -> Option<String> {
         // C: is $XDG_DATA_HOME/warpine/drive_c: the sample's file lands here.
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
-        // Named-pipe and thread-session directories go there too, never
-        // into the user's own runtime directory.
-        .env("XDG_RUNTIME_DIR", dir.path())
+        // Named-pipe and thread-session directories, never in the user's
+        // own runtime directory.
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .env("WARPINE_GUI_SCRIPT", &session)
         .env_remove("WARPINE_VIO")
         .stdout(Stdio::null());
@@ -5792,6 +5808,7 @@ fn run_cmd_windowed_env(steps: &str, dumps: usize, files: &[&str], env: &[(&str,
         return None;
     }
     let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = runtime_dir();
     let drive_c = dir.path().join("warpine/drive_c");
     std::fs::create_dir_all(&drive_c).unwrap();
     for f in files {
@@ -5816,9 +5833,9 @@ fn run_cmd_windowed_env(steps: &str, dumps: usize, files: &[&str], env: &[(&str,
         // Drive C: is $XDG_DATA_HOME/warpine/drive_c.
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
-        // Named-pipe and thread-session directories go there too, never
-        // into the user's own runtime directory.
-        .env("XDG_RUNTIME_DIR", dir.path())
+        // Named-pipe and thread-session directories, never in the user's
+        // own runtime directory.
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .env_remove("WARPINE_VIO")
         .env_remove("WARPINE_COMPOSITOR")
         .env_remove("WARPINE_DESKTOP")
