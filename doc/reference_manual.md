@@ -42,6 +42,7 @@ warpine --untrust-package <package id>
 warpine --list-package-keys
 warpine --import-package-key <file>
 warpine --forget-package-key <package id>
+warpine --update-package <file.wap>
 warpine --licenses
 warpine --login-session [<os2_executable> [arguments...]]
 warpine --inf-toc <file.inf|file.hlp>
@@ -59,6 +60,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | `--list-package-keys` | Flag | The key each package ID is held to, whose name it carries, whether it is good and whether you trust it |
 | `--import-package-key FILE` | a file of `gpg --export` | Learn an extension or a revocation of a key a package is held to |
 | `--forget-package-key ID` | a package ID | Let the ID take a new key. The next package with this ID that starts, whoever made it, gets the package's data |
+| `--update-package FILE` | a package file | Put a newer version in the place of the installed package of its ID, without starting it ([Updating a package](#updating-a-package)) |
 | `--compat` | Flag | Print API compatibility report and exit |
 | `--try-engine ENGINE` | Flag | Try an input method engine (ADR-0215), a `.DLL`, a `.WAP` or an installed package's ID, with the steps on standard input, a line each: `engine` (wait for it), `focus text`, `focus password`, `focus none`, `key NAME`, `text CHARACTERS`, `choose N` (the candidate, from 0, as a click does); prints what each answer says |
 | `--clear-engine-data ID` | a package ID | Delete what an input method engine learned (ADR-0227) and exit |
@@ -713,6 +715,18 @@ Where nobody can be asked (no Workplace Shell, `WARPINE_HEADLESS`), the package 
 If what is kept of a key cannot be read, its packages do not start, as it may have said that the key is revoked. The message names the file (`.cert-…` in the state directory's `warpine-package-keys`). Remove it to start again from what the packages carry, and import the key once more if you had imported it.
 
 A signature says who published a package, not that it is safe: permissions and the sandbox are the same for trusted packages and others.
+
+### Updating a package
+
+Open the newer `.WAP` file (ADR-0232). When a lower version of the same package is installed in `C:\WARPINE\APPS`, Warpine asks whether the new one replaces it: at the terminal (`u` does it, anything else does not), or in a box on the desktop. Its data stays, and so does what you allowed it, unless an unsigned package becomes a signed one: then you are asked again. The file keeps its name, so its objects go on working. If you say no, the new version does not run: it would change data the installed one still needs. New dangerous permissions are asked about before anything is replaced.
+
+- **`warpine --update-package FILE.WAP`** replaces without a question and starts nothing. Use it for input method engines, and where nobody can be asked. New dangerous permissions are then asked about at the next start.
+- **The new version must be signed by the installed one's key.** An unsigned package may be replaced by an unsigned one or by a signed one, whose key it then keeps.
+- **A running package** is not replaced: end it first. An input method engine may run; its new version works from the engine's next start.
+- **An older version does not start** while a newer one is installed. To go back, delete the installed file first. The same version runs from anywhere, without a question, if the installed one's key signed it (or neither is signed).
+- **Versions** are compared number by number: `1.10` is newer than `1.9`, and `1.2` is the same as `1.2.0`. Of two files of one package in `C:\WARPINE\APPS`, the newer version counts, even one that does not start because of its key: the message names the file to delete.
+
+Warpine looks for no updates on the network. A Workplace Shell object shows the new version's title and icon when the Shell starts next.
 
 ### A program's permissions file
 

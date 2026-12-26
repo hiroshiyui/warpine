@@ -13,10 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The Open dialog has a check box "Open as read-only" for programs that ask for it (`WRP_FDS_READONLYBOX`).
   - `DosSysCtl` answers LIBCn's question whether a debugger runs the process: no.
 
+- **A newer version replaces an installed package** (round seventy-one, ADR-0232): open the newer `.WAP`, and Warpine asks whether it takes the installed one's place, with its data kept.
+  - Only the installed package's key can sign the new version, and a running package is not replaced.
+  - `warpine --update-package FILE.WAP` does it without a question, for input method engines too.
+
 ### Fixed
 - A rounded box whose corners lie more than 2³¹ apart (`GpiBox`) ended the program.
 
 ### Changed
+- **An older version of an installed package does not start**, and a newer one starts only once it has replaced it. Of two files of one package in `C:\WARPINE\APPS`, the newer version counts.
 - **The font dialog's sample takes a colour of the Color Palette** as the dialog's choice: the program is told (`FNTM_COLORCHANGED`, `clrFore`, `clrBack`), and it is no longer kept as the program's own colour.
 
 ## [0.5.0] - 2026-12-26
