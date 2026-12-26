@@ -285,7 +285,7 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] Items with nothing in them today: Windows' locale numbers (`LOCI_xWinLocale`), Japan's eras (`LOCI_sEra` and the alternate formats).
   - [ ] The calls in the Rust crates: the bindings follow `os2.h`, which does not include `unidef.h`.
 - [ ] **Programs in the user's languages** (M17N; the maintainer's request, 2026-12-26; round seventy-three b, ADR first): for WE and 32-bit programs.
-  - [ ] The user lists preferred languages, in order, for all programs, and can choose otherwise for a single one.
+  - [ ] The user lists preferred languages, in order, for all programs, and can choose otherwise for a single one. The test case (the maintainer's, 2026-12-26): a Taiwanese worker in Japan prefers Taiwanese Mandarin, then Japanese, then American English. Each text is shown in the first of them it exists in, one by one, so a program translated in part into the first language shows the rest in the second, and the program's own text only when none has it. Dates and money stay the region's.
   - [ ] String tables, menus, dialogs and messages in each language, in files beside the program or in its package, falling back to the program's own. Warpine looks them up for both widths, so a 32-bit program can be translated without building it again, for the texts it keeps in resources or message files; those inside its code stay.
   - [ ] A call that tells a program the user's languages. The SDK's samples and templates for new WE programs turn UTF-8 on (codepage 1208, ADR-0184), so that they can show several languages at once; existing programs keep their code page.
   - [ ] The code page of an older 32-bit program follows the language chosen for it.
