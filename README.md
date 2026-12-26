@@ -66,6 +66,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **Text-mode programs in a PM window:** the built-in `CMD.EXE` on drive C:.
 
+![The process manager over two program windows: eight processes, some below the one that started them, one of them not answering, and Warpine's own in grey](doc/screenshots/process_manager.png)
+
+**The process manager** (ADR-0231): Ctrl+Shift+Esc lists every program of the session, and closes one that hangs.
+
 ![Animation: a frame resized by dragging its corner, the sizing pointer showing](doc/screenshots/pm_resize.webp)
 
 **Resizing a frame** (animated), the program repainting as it goes.
@@ -208,7 +212,7 @@ make -C apps install                                # after the build above: the
 cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 ```
 
-- **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List. **Shut down** is in the desktop's pop-up menu.
+- **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List, or Ctrl+Shift+Esc for the process manager, which closes a program that hangs. **Shut down** is in the desktop's pop-up menu.
 - **As a login session:** with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen ([ADR-0206](doc/adr/0206-login-session-level-one.md)).
 - **Settings:** in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the country, a package's permissions, ...), as environment variables, or as options for one run: `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
 
@@ -217,7 +221,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4529 unit tests and 615 integration tests (these need /dev/kvm)
+cargo test                                  # 4555 unit tests and 619 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

@@ -1,6 +1,6 @@
 # ADR-0231: A process manager in the desktop server
 
-- **Status:** Accepted (2026-12-25); not built
+- **Status:** Accepted (2026-12-25); built (2026-12-26, see the addendum)
 - **Date:** 2026-12-25
 - **Deciders:** the maintainer (that there is one, as a PM window and a component of Warpine itself), with Claude (the choices below).
 - **Extends:** ADR-0034 (ending a process from outside), ADR-0052 and 0056 (the desktop server and its switch list), ADR-0223 (session services that die)
@@ -56,3 +56,26 @@ The [twelve-factor](https://12factor.net/) principles behind it: processes may e
 - **Tests:** a program that refuses to close, one that hangs, one with children, one without a window, a package with several processes, the Shell; a false record naming a process outside the session, which must survive; a program that sends the window messages and keys, which must do nothing. Pictures compared with golden ones; `ci/check_desktop.sh` for the key on a real desktop.
 - **Left out for now:** suspending a process, priorities, graphs, and which files a process has open.
 - **Warpine's own (unverified):** all of it but what a program sees when it is asked to end.
+
+## Addendum (2026-12-26): as built
+
+What was to be found out:
+
+- **Checking an executable from inside the sandbox: it cannot be done.** Landlock lets a confined process look only at processes of its own domain or one inside it, and the desktop server is in the domain of the program that started it. So a small process outside makes the checks and sends the signals, the **process keeper** (`warpine --process-keeper`, `src/keeper/`):
+  - The package starter (ADR-0200) starts it, which is outside every program's sandbox and refuses packages; a desktop server that is not confined yet starts it itself. Without one, the window says that the processes cannot be looked at.
+  - It takes two requests, *list* and *end*, from its one link, the desktop server's, and ends with it. It starts no program and has no sockets of its own (a seccomp role, ADR-0124). It cannot use Landlock, for the same reason it exists.
+  - It is not trusted with more than any program outside packages has: each of those can end this user's processes itself.
+- **The key:** KDE Plasma 6 leaves Ctrl+Shift+Esc free (its settings were read; `ci/check_desktop.sh` cannot press a key, so it was not tried there). Other desktops were not looked at. The entry in the system menu needs no key.
+
+Choices made while building:
+
+- **Executable:** the same file as the keeper's own, or the same path: Warpine may have been updated while the session ran. A record that names one of Warpine's own processes does not make it a program that can be ended.
+- **Services** are the processes with this session's services directory on their command line, and what else of Warpine's a listed process started.
+- **Memory** is what the process alone keeps, the guest's memory with it (`RssAnon` and `RssShmem`). The share of processor time is of one processor. Threads are the OS/2 threads.
+- **Not answering:** a thread with a window on the desktop left messages in its queue for five seconds, the program did not answer the server's question about that for five seconds, or it stopped reading its input. The programs are asked only while the window is open.
+- **Close** posts `SC_CLOSE` to each frame that has it, a dialog's among them; a VIO window closes as by its own Close. A program with no such window gets `XCPT_SIGNAL_KILLPROC`.
+- **A package** is told by its run, the namespaces its processes share (without namespaces, by what started them), so two runs of one package end separately. The process that only waits outside for a package's program is not listed.
+- **The Shell** is asked about for *Close* too. The question begins on *Cancel*.
+- **The entry in the system menu** is in the menus of programs outside packages. Such a program draws its menu itself, so it tells the server what was chosen; the server heeds that only from the active program, within five seconds of a key or button the user gave it. So a program outside packages could show the window at a moment of its own choosing, but not read it or press anything in it.
+- The desktop server stays while the window is open, though the last program has ended. A program cannot move the pointer (`WinSetPointerPos`) while it is open.
+- **Not done:** a button in the Shell. The window has no size border and is not in the Window List.

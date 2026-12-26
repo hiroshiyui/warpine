@@ -11,20 +11,21 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applicati
 ## Table of Contents
 
 1. [Command-Line Interface](#command-line-interface)
-2. [Settings](#settings)
-3. [Environment Variables](#environment-variables)
-4. [Execution Modes](#execution-modes)
-5. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
-6. [Virtual Filesystem](#virtual-filesystem)
-7. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
-8. [Logging and Tracing](#logging-and-tracing)
-9. [GDB Debugging](#gdb-debugging)
-10. [Crash Dumps](#crash-dumps)
-11. [API Compatibility Report](#api-compatibility-report)
-12. [Implemented APIs](#implemented-apis)
-13. [The WE Platform](#the-we-platform)
-14. [OS/2 Error Codes](#os2-error-codes)
-15. [Guest Memory Layout](#guest-memory-layout)
+2. [Process Manager](#process-manager)
+3. [Settings](#settings)
+4. [Environment Variables](#environment-variables)
+5. [Execution Modes](#execution-modes)
+6. [Builtin CMD.EXE Shell](#builtin-cmdexe-shell)
+7. [Virtual Filesystem](#virtual-filesystem)
+8. [Application Packages: the Default Sandbox](#application-packages-the-default-sandbox)
+9. [Logging and Tracing](#logging-and-tracing)
+10. [GDB Debugging](#gdb-debugging)
+11. [Crash Dumps](#crash-dumps)
+12. [API Compatibility Report](#api-compatibility-report)
+13. [Implemented APIs](#implemented-apis)
+14. [The WE Platform](#the-we-platform)
+15. [OS/2 Error Codes](#os2-error-codes)
+16. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -79,6 +80,24 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | 89 | Started past the process nesting limit (`WARPINE_DEPTH` above 8 or malformed); no guest code ran |
 | 89 | No slot left under the session's `THREADS=` limit for the process's thread 1 (see [CONFIG.SYS](#configsys-threads)); no guest code ran |
 | Other | Guest exit code (passed through from `DosExit()`) |
+
+---
+
+## Process Manager
+
+Press **Ctrl+Shift+Esc** on Warpine's desktop, or choose *Process manager* in the system menu of a window (not of a package's). The window is part of the desktop itself (ADR-0231): it opens while a program, or the Workplace Shell, hangs. There is none with `WARPINE_DESKTOP=local`.
+
+It lists the programs of the session, each below the one that started it, with a window or without: the OS/2 process ID, the state (*Running*, *Not answering*, *Ending*), the memory, the share of one processor's time, the threads and the package. Warpine's own processes are shown in grey and cannot be ended.
+
+| Button | Key | What it does |
+|---|---|---|
+| *Close* | Alt+C | Asks the program to end, as its window's Close does, so it may offer to save. One without a window runs its exit list and ends |
+| *Force close* | Alt+F | Ends the program at once, after a question. What it has not saved is lost. *Force close with what it started* ends the programs below it too |
+
+- A package's programs end together.
+- Ending the Workplace Shell is asked about first: its desktop goes, and in a login session the session ends.
+- Up, Down, Page Up, Page Down, Home and End choose a program, Tab goes to the buttons, Esc closes the window. It stays above all others; a click outside gives the keyboard back to the programs.
+- No program can open it, read it or press its buttons.
 
 ---
 
@@ -1222,6 +1241,7 @@ WinStartApp (119), WinAddSwitchEntry (120), WinCreateSwitchEntry (121), WinQuery
 - **`WinQuerySessionTitle(hab, idSession, pszTitle, cb)`** and **`WinQueryTaskTitle(idSession, pszTitle, cb)`** give a session's task-list title: 0 for the caller's (its own switch entry's), else the entry whose `idSession` it is; cut to `cb - 1` bytes and a NUL; 0, or the error (`PMERR_INVALID_SESSION_ID`, `PMERR_INVALID_PARAMETERS`). **`WinQueryTaskSizePos(hab, idSession, pswp)`** gives where the session's next window goes: `swpInitial` until the first frame took it, else the next frame's default place and size (`SWP_SIZE | SWP_MOVE`). `WinSwitchProgramRegister` has no public description and is not there.
 
 - **`WinStartApp`** starts the program `PROGDETAILS.pszExecutable` names (the program's own name runs another copy of it) as another Warpine process, in a session of its own: with the parameters (`SAF_INSTALLEDCMDLINE`: `PROGDETAILS.pszParameters`; otherwise `pszParams`, or `pszParameters` when that is NULL), this process's environment with the `pszEnvironment` strings added or replacing, the start-up directory `pszStartupDir`, no inherited handles, empty standard input and this process's output. Categories `PROG_DEFAULT`, `PROG_PM`, `PROG_WINDOWABLEVIO` (VIO in a window) and `PROG_FULLSCREEN` (VIO full screen) are accepted. When the program ends, `WM_APPTERMINATENOTIFY` (mp1 the HAPP, mp2 its return code) is posted to `hwndNotify`. `WinTerminateApp` ends a program this process started (the notification follows, return code 1). The program's first frame takes the start options: `swpInitial`'s position and size, `pszTitle` as its switch-list title, `SAF_BACKGROUND` (not made active), `SAF_MAXIMIZED` / `SAF_MINIMIZED`, and `pszIcon`, the `.ICO` file it shows as its icon (`WM_SETICON`, over its `FCF_ICON` one; a relative name is the starter's, qualified by its current directory). A program started with `SAF_STARTCHILDAPP` is ended when this process ends, also when it is killed or ends by a fault (killed, as `WinTerminateApp` ends one; its own child applications follow it; a package's program inside its namespaces ends with the process outside them); one started without it runs on (`samples/pm_startchild_test`). Errors: `PMERR_INVALID_PROGRAM_CATEGORY`, `PMERR_INVALID_APPL` (missing or not an OS/2 executable), `PMERR_CANNOT_START`, `PMERR_INVALID_FLAG`, `PMERR_INVALID_HWND`, `PMERR_INVALID_HAPP`.
+- **Process manager** (Warpine's own, ADR-0231). Ctrl+Shift+Esc never reaches a program: it opens the desktop's [process manager](#process-manager). What *Close* there does to a program: `WM_SYSCOMMAND(SC_CLOSE)` is posted to each of its frames that can be closed; one without any gets `XCPT_SIGNAL_KILLPROC`. *Force close* runs nothing of the program, its exit list neither.
 - **Switch list.** On the session's desktop the switch list is the session's (ADR-0056): the desktop server keeps it, every program sees every entry, a program changes and removes only its own (`PMERR_INVALID_SWITCH_HANDLE` for another's), and its entries go when it ends; titles are text, in each program's codepage. With the desktop in the process (`WARPINE_DESKTOP=local`) each process has its own. **Ctrl+Esc** (`WM_SYSCOMMAND(SC_TASKMANAGER)`, a system accelerator) opens the window list: the visible entries in a pop-up menu in the middle of the desktop; the one chosen is switched to. A frame created with `FCF_TASKLIST` gets an entry with its title, removed when the frame is destroyed. `WinQuerySwitchHandle` finds the entry of a window or of its frame (NULLHANDLE: the first entry of process `pid`); `WinQuerySwitchList` returns the number of entries, or with a buffer fills an `SWBLOCK` with the entries that fit and returns how many (a buffer of 1–3 bytes, too small for the count, fails with `PMERR_INVALID_PARM`); `WinSwitchToProgram` shows and activates the entry's frame. At most 256 entries, 64 per program (`PMERR_NO_SPACE`); titles up to 60 bytes. The calls returning a `ULONG` return 0 or the `PMERR_*` code (`PMERR_INVALID_SWITCH_HANDLE`, `PMERR_INVALID_WINDOW`), also kept for `WinGetLastError`.
 
 ### HELPMGR — Help Manager (6 APIs, a first help window)

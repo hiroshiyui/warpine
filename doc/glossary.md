@@ -36,6 +36,7 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Panel** — one page of an INF / HLP file, listed in its table of contents (ADR-0132).
 - **PIB, TIB** — the process and thread information blocks OS/2 gives every process and thread (`DosGetInfoBlocks`).
 - **PM** — Presentation Manager: OS/2's graphical user interface and its window calls (`Win*`).
+- **Process keeper** — the process outside every sandbox that lists the session's processes for the desktop's process manager and ends the ones the user chose (ADR-0231).
 - **Process tables** — the page tables all threads of a process share, which hold the page states of its memory (ADR-0114, ADR-0131).
 - **PDPT** — page-directory-pointer table: the four-entry table CR3 names under PAE paging; each Warpine thread has one in a page of its own (ADR-0131).
 - **Protected memory** — Warpine's own structures in guest memory (GDT, IDT, stubs, API thunks, page tables, PDPTs), which no API call reads or writes through a guest's pointer (ADR-0113).

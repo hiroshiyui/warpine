@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - Only the installed package's key can sign the new version, and a running package is not replaced.
   - `warpine --update-package FILE.WAP` does it without a question, for input method engines too.
 
+- **A process manager** (round seventy-one b, ADR-0231): press **Ctrl+Shift+Esc**, or choose *Process manager* in a window's system menu. It lists every program of the session, those without a window too, with its state, memory and processor time.
+  - *Close* asks a program to end; *Force close* ends it at once, after a question, also with what it started. A package ends whole.
+  - It is part of Warpine's desktop, so it works while a program or the Workplace Shell hangs, and no program can use it.
+
 ### Fixed
 - A rounded box whose corners lie more than 2³¹ apart (`GpiBox`) ended the program.
 

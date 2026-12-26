@@ -44,7 +44,7 @@ Every item below serves these goals, in this order:
 
 - [ ] **What CPU programs see, and side channels** (ADR first; 2026-12-21): Warpine passes the host's CPUID through, NX enforced (`kvm_backend.rs`). Not decided: a fixed, documented feature set, so programs behave alike on every host and do not rely on features Warpine does not support; and the stance on speculative-execution attacks between a guest and its own Warpine process, and between programs (the host kernel's KVM mitigations do most of it; the record states what Warpine adds or relies on).
 - [ ] **A flash of an empty Text Editor** (seen 2026-12-25 in recordings): a frame composed while a built-in control paints shows it erased, its text not yet drawn, as the control draws straight into the frame's surface (`pm_controls.rs`'s `Painter`). A script's `dump` asks for such a frame at any time; on the screen it takes another change in the same moment. To do: a control's paint shown as one.
-- [ ] **A process manager** (ADR-0231): a PM window of the desktop server's own that lists the session's processes and closes or force-closes one.
+- [ ] **The process manager, what is left** (ADR-0231 addendum): a button in the Shell's Window List and Task Bar menu; suspending a process, priorities, open files; Ctrl+Shift+Esc tried on host desktops other than KDE's.
 - [ ] **The Shell's desktop after the Shell died** (ADR-0223): a Shell started again at a call serves its objects without the desktop, and a login session ends with its Shell. To decide: who brings the desktop back.
 
 ## SOM / Workplace Shell
