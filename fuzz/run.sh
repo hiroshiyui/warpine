@@ -8,7 +8,7 @@
 # from the built samples. A crash leaves its input in fuzz/artifacts/.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-target=${1:?usage: fuzz/run.sh desktop_proto|lx_parse|lx_fixup|msgfile|os2rc|somidl|lx_link|bitmap|wallpaper_value|res_templates|pointer|wav|config_sys|profile|resolver|wps_setup|fea2_list|ipf_file|ipf_bitmap|lx_exepack|wap_pgp|wap_zip|wap_manifest|wap_imports|cpp|bus_proto|gpu_proto|hostbus_message|input_engine|svc_file|permission_store|metafile|host_settings|host_font|font_face|net_tables|package_starter|desktop_model|desktop_state|gpi_region|pm_records|session_records|keeper_proto|pm_structs|loader_image|loader_runtime|page_map|we_args|we_structs [seconds] [corpus]}
+target=${1:?usage: fuzz/run.sh desktop_proto|lx_parse|lx_fixup|msgfile|os2rc|somidl|lx_link|bitmap|wallpaper_value|res_templates|pointer|wav|config_sys|profile|resolver|wps_setup|fea2_list|ipf_file|ipf_bitmap|lx_exepack|wap_pgp|wap_zip|wap_manifest|wap_imports|cpp|bus_proto|gpu_proto|hostbus_message|input_engine|svc_file|permission_store|metafile|host_settings|host_font|font_face|net_tables|package_starter|desktop_model|desktop_state|gpi_region|pm_records|session_records|keeper_proto|pm_structs|loader_image|loader_runtime|page_map|we_args|we_structs|uls_text [seconds] [corpus]}
 seconds=${2:-60}
 corpus=${3:-corpus/$target}
 mkdir -p "$corpus" "artifacts/$target"

@@ -47,6 +47,11 @@ sha2 = { version = "=0.11.3", default-features = false }
 ash = { version = "=0.38.0", default-features = false, features = ["debug", "std"] }
 bytemuck = "1"
 
+# Unicode's data on characters, as Warpine locks it (src/uls).
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+
 [[bin]]
 name = "desktop_proto"
 path = "fuzz_targets/desktop_proto.rs"
@@ -383,5 +388,11 @@ doc = false
 [[bin]]
 name = "input_engine"
 path = "fuzz_targets/input_engine.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "uls_text"
+path = "fuzz_targets/uls_text.rs"
 test = false
 doc = false

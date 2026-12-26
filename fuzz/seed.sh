@@ -91,6 +91,12 @@ mkdir -p corpus/metafile
 printf 'WRPMETA\032\001\000\003\000\002\000\000\000\001\000\000\000\000\000\000\000\013\000\000\000Box\001\006\000\371\377\377\000\000\000\000\377' \
     > corpus/metafile/two-pels
 head -c 30 corpus/metafile/two-pels > corpus/metafile/cut
+# uls_text: names of locales and of attributes, and a text for transforms (ADR-0234).
+mkdir -p corpus/uls_text
+printf '\000\377jaJPja_JP.UTF-8' > corpus/uls_text/locale
+printf '\000\377xxxxja_JP ja_JP de_DE ja_JP ja_JP zh_TW' > corpus/uls_text/six
+printf '\000\377xxxxalpha xdigit' > corpus/uls_text/attributes
+printf '\005\003xxxx\113\060\231\060\176\377\236\377' > corpus/uls_text/kana
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\nscale = 1.5\nshared = false\n[fonts]\ndirectories = ["/a", "/b"]\n[locale]\ncountry = 81\n[log]\nlevel = "warn,warpine::loader=debug"\n[sound]\nenabled = false\n[high-memory]\narea = "128G"\nframes = "8G"\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full
