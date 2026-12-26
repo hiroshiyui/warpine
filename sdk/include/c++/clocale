@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// <clocale> - Warpine's C++ runtime (ADR-0103, 0235): <locale.h> in
+// namespace std too.
+#ifndef WARPINE_CXX_CLOCALE
+#define WARPINE_CXX_CLOCALE
+
+#include <locale.h>
+
+namespace std {
+using ::lconv;
+using ::setlocale;
+using ::localeconv;
+} // namespace std
+
+#endif

@@ -38,6 +38,22 @@ void __libc_unlock(libc_lock *l);
 int __libc_dtoa(double v, char *out, int out_max, int need_significant, int need_fraction,
                 int *nint, int *sticky);
 
+/* What follows the locale (ADR-0235), set by setlocale: NULL as long as all
+ * of it is the C locale's, and a function that is NULL is the C locale's.
+ * The two about order say whether they could answer. */
+struct tm;
+struct libc_locale {
+    char   point;       /* the decimal sign */
+    size_t (*strftime)(char *buf, size_t size, const char *fmt, const struct tm *tm);
+    int    (*strcoll)(const char *a, const char *b, int *order);
+    int    (*strxfrm)(char *dst, const char *src, size_t n, size_t *len);
+};
+extern const struct libc_locale *__libc_locale;
+static inline char __libc_point(void) { return __libc_locale ? __libc_locale->point : '.'; }
+
+/* The C locale's strftime. */
+size_t __libc_strftime(char *buf, size_t size, const char *fmt, const struct tm *tm);
+
 /* The core of printf: write the formatted text through `put`. */
 typedef void (*libc_sink)(void *ctx, const char *s, size_t n);
 int __libc_format(libc_sink put, void *ctx, const char *fmt, __builtin_va_list ap);

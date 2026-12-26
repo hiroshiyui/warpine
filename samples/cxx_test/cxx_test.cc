@@ -35,6 +35,7 @@
 #define INCL_DOS
 #define INCL_DOSEXCEPTIONS
 #include <os2.h>
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -504,6 +505,7 @@ int main(int argc, char **argv)
         const char *mine = std::getenv("PATH"), *dlls = dll_getenv("PATH");
         check("getenv in a DLL", mine && dlls && std::strcmp(mine, dlls) == 0);
     }
+    check("<clocale>", std::strcmp(std::setlocale(LC_ALL, nullptr), "C") == 0 && std::strcmp(std::localeconv()->decimal_point, ".") == 0);
 
     std::printf("cxx_test: built by %s\n",
 #ifdef __clang__

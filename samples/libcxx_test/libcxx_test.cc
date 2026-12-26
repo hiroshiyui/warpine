@@ -10,6 +10,7 @@
 // fscanf, built by g++ too.
 #include <algorithm>
 #include <any>
+#include <clocale>
 #include <cstdio>
 #include <exception>
 #include <functional>
@@ -205,6 +206,7 @@ int main()
 
     exception_pointers();
     c_streams();
+    check("<clocale>", *std::localeconv()->decimal_point == '.' && *std::setlocale(LC_ALL, nullptr) == 'C');
 
     std::printf("libcxx_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

@@ -2481,6 +2481,8 @@ fn test_c_sdk(compiler: &str) {
     assert!(out.status.success(), "make -C samples/c_sdk_test ({compiler}):\n{}{}",
             String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("c_sdk_test.exe");
+    // It calls strftime and printf, but no setlocale (ADR-0235).
+    assert!(!std::fs::read(&exe).expect("the program").windows(6).any(|w| w == b"LIBUNI"), "{compiler}: a program in the C locale imports LIBUNI");
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &["alpha", "\"beta gamma\""], 30, &[]);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
@@ -2495,6 +2497,35 @@ fn test_c_sdk(compiler: &str) {
 tests! {
     test_c_sdk_from_gcc: test_c_sdk("gcc");
     test_c_sdk_from_clang: test_c_sdk("clang");
+}
+
+/// ADR-0235: samples/c_locale_test, the C library's `<locale.h>`, as a
+/// 32-bit and as a WE program, for a reader of Chinese who lives in Japan.
+fn test_c_locale(compiler: &str) {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_locale_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_locale_test", "all", "we"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_locale_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    for (name, area) in [("c_locale_test.exe", None), ("c_locale_test_we.exe", None), ("c_locale_test_we.exe", Some(("WARPINE_HIGH_MEMORY", "area")))] {
+        let out = Command::new("timeout").arg("60").arg(warpine()).args(["--language=zh_TW", "--country=JP", "--codepage=1208"]).arg(dir.path().join(name))
+            .envs(PINNED_ENV.iter().copied()).envs(NO_PINNED_LOCALE.iter().copied()).envs(area)
+            .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("c_locale_test: done 25/25"), "{compiler} {name}: {text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+tests! {
+    test_c_locale_from_gcc: test_c_locale("gcc");
+    test_c_locale_from_clang: test_c_locale("clang");
 }
 
 /// A package's temporary folder (round nine follow-ups, ADR-0165 addendum
@@ -2766,7 +2797,7 @@ fn libcxx_with(cc: &str) {
         let (out, code) = run_sample(exe.to_str().unwrap(), 30);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{cc} {name}: {failures:?}\n{out}");
-        assert!(out.contains("libcxx_test: done 27/27"), "{cc} {name}: {out}");
+        assert!(out.contains("libcxx_test: done 28/28"), "{cc} {name}: {out}");
         assert_eq!(code, 0, "{cc} {name}: {out}");
     }
 }
@@ -2931,7 +2962,7 @@ fn test_cxx_we(compiler: &str) {
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "{cxx}: {failures:?}\n{out}");
-    assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 50/50"), "{cxx}:\n{out}");
+    assert!(out.contains(&format!("cxx_test: built by {cxx}")) && out.contains("cxx_test: done 51/51"), "{cxx}:\n{out}");
     assert!(out.ends_with("cxx_test: the global's destructor ran at exit\n"), "{cxx}: destructors at exit\n{out}");
     assert_eq!(code, 0, "{cxx}:\n{out}");
     let (out, code) = run_sample_args(exe.to_str().unwrap(), &["uncaught"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);

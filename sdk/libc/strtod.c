@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include "libc_internal.h"
 
 /* Room for the largest numbers: 800 digits whose value is at least
  * long double's 10^-4955 put the divisor at 10^5755 (19118 bits) at most,
@@ -222,6 +223,7 @@ static int hex_digit(int c)
 static fpval convert_in(const char *s, char **end, const fpfmt *f, big *work)
 {
     big *m = &work[0], *d = &work[1], *qb = &work[2], *t = &work[3];
+    const char point = __libc_point();
     fpval special = { 0, 0, 0, 0, 0, 0 };
     const char *p = s;
     while (isspace((unsigned char)*p)) p++;
@@ -245,12 +247,12 @@ static fpval convert_in(const char *s, char **end, const fpfmt *f, big *work)
     big_set(m, 0);
     int sticky = 0, any = 0;
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && (hex_digit((unsigned char)p[2]) >= 0
-        || (p[2] == '.' && hex_digit((unsigned char)p[3]) >= 0))) {
+        || (p[2] == point && hex_digit((unsigned char)p[3]) >= 0))) {
         p += 2;
         int k = 0, seen_point = 0, digits = 0;
         for (;; p++) {
             int d = hex_digit((unsigned char)*p);
-            if (*p == '.' && !seen_point) { seen_point = 1; continue; }
+            if (*p == point && !seen_point) { seen_point = 1; continue; }
             if (d < 0) break;
             any = 1;
             if (digits < (WORDS - 4) * 8) {
@@ -279,7 +281,7 @@ static fpval convert_in(const char *s, char **end, const fpfmt *f, big *work)
 
     int digits = 0, exp10 = 0, seen_point = 0;
     for (;; p++) {
-        if (*p == '.' && !seen_point) { seen_point = 1; continue; }
+        if (*p == point && !seen_point) { seen_point = 1; continue; }
         if (!isdigit((unsigned char)*p)) break;
         any = 1;
         int d = *p - '0';

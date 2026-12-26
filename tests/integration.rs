@@ -85,7 +85,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
         "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test",
         "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test",
         "som_bus_test", "file_thread_test", "wrp_aio_test", "im_test", "dde_width_test", "shapes", "som_test",
-        "wcxx_throw_test", "socket44_test",
+        "wcxx_throw_test", "socket44_test", "c_locale_test",
     ];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };

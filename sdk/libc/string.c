@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <errno.h>
+#include "libc_internal.h"
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
@@ -225,13 +226,22 @@ char *strerror(int errnum)
     }
 }
 
+const struct libc_locale *__libc_locale;
+
 /* The C locale collates by byte value (C99 7.21.4.3, 7.21.4.5): strxfrm's
  * form is the string itself. */
-int strcoll(const char *a, const char *b) { return strcmp(a, b); }
+int strcoll(const char *a, const char *b)
+{
+    int order;
+    if (__libc_locale && __libc_locale->strcoll && __libc_locale->strcoll(a, b, &order)) return order;
+    return strcmp(a, b);
+}
 
 size_t strxfrm(char *dst, const char *src, size_t n)
 {
-    size_t len = strlen(src);
+    size_t len;
+    if (__libc_locale && __libc_locale->strxfrm && __libc_locale->strxfrm(dst, src, n, &len)) return len;
+    len = strlen(src);
     if (n) {
         size_t k = len < n ? len + 1 : n;
         memcpy(dst, src, k);

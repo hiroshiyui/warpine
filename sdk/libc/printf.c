@@ -116,7 +116,7 @@ static int format_double(char *buf, double v, char conv, int prec, int alt)
         if (nint == 0) buf[len++] = '0';
         memcpy(buf + len, d, (size_t)nint);
         len += nint;
-        if (prec || alt) buf[len++] = '.';
+        if (prec || alt) buf[len++] = __libc_point();
         memcpy(buf + len, d + nint, (size_t)prec);
         return len + prec;
     }
@@ -144,7 +144,7 @@ static int format_double(char *buf, double v, char conv, int prec, int alt)
         buf[len++] = sig[0];
         int nf = want - 1;
         if (kind == 'g' && !alt) while (nf > 0 && sig[nf] == '0') nf--;
-        if (nf || alt) buf[len++] = '.';
+        if (nf || alt) buf[len++] = __libc_point();
         memcpy(buf + len, sig + 1, (size_t)nf);
         len += nf;
         buf[len++] = upper ? 'E' : 'e';
@@ -166,7 +166,7 @@ static int format_double(char *buf, double v, char conv, int prec, int alt)
         memset(f, '0', (size_t)zeros);
         memcpy(f + zeros, sig, (size_t)want);
         if (!alt) while (nf > 0 && f[nf - 1] == '0') nf--;
-        if (nf || alt) buf[len++] = '.';
+        if (nf || alt) buf[len++] = __libc_point();
         return len + nf;
     }
     memcpy(buf + len, sig, (size_t)exp10 + 1);
@@ -174,7 +174,7 @@ static int format_double(char *buf, double v, char conv, int prec, int alt)
     int nf = frac;
     const char *f = sig + exp10 + 1;
     if (!alt) while (nf > 0 && f[nf - 1] == '0') nf--;
-    if (nf || alt) buf[len++] = '.';
+    if (nf || alt) buf[len++] = __libc_point();
     memcpy(buf + len, f, (size_t)nf);
     return len + nf;
 }
@@ -219,7 +219,7 @@ static int format_hex(char *buf, uint64_t bits, int prec, int upper, int alt)
     buf[len++] = '0';
     buf[len++] = upper ? 'X' : 'x';
     buf[len++] = set[lead];
-    if (nd || prec > 0 || alt) buf[len++] = '.';
+    if (nd || prec > 0 || alt) buf[len++] = __libc_point();
     memcpy(buf + len, digits, (size_t)nd);
     len += nd;
     for (int i = nd; i < prec && i < PREC_MAX; i++) buf[len++] = '0';

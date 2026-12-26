@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <string.h>
+#include "libc_internal.h"
 
 enum { LEN_INT, LEN_CHAR, LEN_SHORT, LEN_LONG, LEN_LLONG };
 
@@ -112,7 +113,7 @@ static size_t take_float(struct source *src, char *tmp, size_t limit)
         while (k < limit && c != EOF && isalpha(c)) { tmp[k++] = (char)c; c = get(src); }
     } else {
         while (k < limit && c != EOF && isdigit(c)) { tmp[k++] = (char)c; c = get(src); }
-        if (k < limit && c == '.') {
+        if (k < limit && c == (unsigned char)__libc_point()) {
             tmp[k++] = (char)c;
             c = get(src);
             while (k < limit && c != EOF && isdigit(c)) { tmp[k++] = (char)c; c = get(src); }

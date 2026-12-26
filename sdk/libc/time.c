@@ -7,6 +7,7 @@
 #include <time.h>
 #include <string.h>
 #include <stdio.h>
+#include "libc_internal.h"
 
 #define SECS_PER_DAY 86400LL
 
@@ -148,52 +149,98 @@ char *ctime(const time_t *t)
     return asctime(localtime(t));
 }
 
-/* The C locale's conversions: a A b B c d H I j m M p S U w y Y Z %. */
-size_t strftime(char *buf, size_t size, const char *fmt, const struct tm *tm)
+static int weeks_in(int year)
+{
+    /* 53 when it ends on a Thursday or the one before on a Wednesday. */
+    int last = (year + year / 4 - year / 100 + year / 400) % 7, y = year - 1;
+    return last == 4 || (y + y / 4 - y / 100 + y / 400) % 7 == 3 ? 53 : 52;
+}
+
+/* The week of ISO 8601 (C99 7.23.3.5) and the year it belongs to. */
+static int iso_week(const struct tm *tm, int *year)
+{
+    int week = (tm->tm_yday - (tm->tm_wday + 6) % 7 + 10) / 7;
+    *year = tm->tm_year + 1900;
+    if (week < 1) return weeks_in(--*year);
+    if (week > weeks_in(*year)) { ++*year; return 1; }
+    return week;
+}
+
+/* C99 7.23.3.5's conversions as the C locale has them; %Z is nothing, as
+ * a time does not say its zone's name. */
+size_t __libc_strftime(char *buf, size_t size, const char *fmt, const struct tm *tm)
 {
     size_t n = 0;
-    char tmp[32];
+    char tmp[64];
     for (; *fmt; fmt++) {
-        const char *piece = tmp;
+        const char *piece = tmp, *more = NULL;
         size_t len;
         if (*fmt != '%' || !fmt[1]) {
             tmp[0] = *fmt;
             len = 1;
         } else {
             fmt++;
-            int v = -1, width = 2;
+            /* No other digits, no eras. */
+            if ((*fmt == 'E' || *fmt == 'O') && fmt[1]) fmt++;
+            int v = 0, width = 2, year;
+            char pad = '0';
             switch (*fmt) {
-            case 'a': piece = day_names[tm->tm_wday % 7]; len = 3; goto copy;
-            case 'A': piece = day_names[tm->tm_wday % 7]; len = strlen(piece); goto copy;
-            case 'b': piece = month_names[tm->tm_mon % 12]; len = 3; goto copy;
-            case 'B': piece = month_names[tm->tm_mon % 12]; len = strlen(piece); goto copy;
-            case 'c': {
-                struct tm c = *tm;
-                len = strftime(tmp, sizeof tmp, "%a %b %d %H:%M:%S %Y", &c);
-                goto copy;
-            }
+            case 'a': piece = day_names[(unsigned)tm->tm_wday % 7]; len = 3; goto copy;
+            case 'A': piece = day_names[(unsigned)tm->tm_wday % 7]; len = strlen(piece); goto copy;
+            case 'b':
+            case 'h': piece = month_names[(unsigned)tm->tm_mon % 12]; len = 3; goto copy;
+            case 'B': piece = month_names[(unsigned)tm->tm_mon % 12]; len = strlen(piece); goto copy;
+            case 'c': more = "%a %b %e %H:%M:%S %Y"; break;
+            case 'C': v = (tm->tm_year + 1900) / 100; break;
             case 'd': v = tm->tm_mday; break;
+            case 'D':
+            case 'x': more = "%m/%d/%y"; break;
+            case 'e': v = tm->tm_mday; pad = ' '; break;
+            case 'F': more = "%Y-%m-%d"; break;
+            case 'g': iso_week(tm, &year); v = year % 100; break;
+            case 'G': iso_week(tm, &v); width = 4; break;
             case 'H': v = tm->tm_hour; break;
             case 'I': v = tm->tm_hour % 12 ? tm->tm_hour % 12 : 12; break;
             case 'j': v = tm->tm_yday + 1; width = 3; break;
             case 'm': v = tm->tm_mon + 1; break;
             case 'M': v = tm->tm_min; break;
+            case 'n': tmp[0] = '\n'; len = 1; goto copy;
             case 'p': piece = tm->tm_hour < 12 ? "AM" : "PM"; len = 2; goto copy;
+            case 'r': more = "%I:%M:%S %p"; break;
+            case 'R': more = "%H:%M"; break;
             case 'S': v = tm->tm_sec; break;
+            case 't': tmp[0] = '\t'; len = 1; goto copy;
+            case 'T':
+            case 'X': more = "%H:%M:%S"; break;
+            case 'u': v = tm->tm_wday ? tm->tm_wday : 7; width = 1; break;
             case 'U': v = (tm->tm_yday + 7 - tm->tm_wday) / 7; break;
+            case 'V': v = iso_week(tm, &year); break;
             case 'w': v = tm->tm_wday; width = 1; break;
+            case 'W': v = (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7; break;
             case 'y': v = (tm->tm_year + 1900) % 100; break;
             case 'Y': v = tm->tm_year + 1900; width = 4; break;
+            case 'z': {
+                /* Hours and minutes east of UTC. */
+                int minutes = (int)(local_offset() / 60), east = minutes >= 0;
+                if (!east) minutes = -minutes;
+                len = (size_t)snprintf(tmp, sizeof tmp, "%c%.2d%.2d", east ? '+' : '-', minutes / 60, minutes % 60);
+                goto copy;
+            }
             case 'Z': len = 0; goto copy;
             case '%': tmp[0] = '%'; len = 1; goto copy;
             default: tmp[0] = '%'; tmp[1] = *fmt; len = 2; goto copy;
             }
-            /* v >= 0 here */
-            len = 0;
+            if (more) {
+                len = __libc_strftime(tmp, sizeof tmp, more, tm);
+                goto copy;
+            }
             char digits[12];
+            unsigned left = v < 0 ? -(unsigned)v : (unsigned)v;
             int k = 0;
-            do { digits[k++] = (char)('0' + v % 10); v /= 10; } while (v);
-            while (k < width) digits[k++] = '0';
+            len = 0;
+            do { digits[k++] = (char)('0' + left % 10); left /= 10; } while (left);
+            if (v < 0) digits[k++] = '-';
+            while (k < width) digits[k++] = pad;
             while (k) tmp[len++] = digits[--k];
         }
     copy:
@@ -204,6 +251,12 @@ size_t strftime(char *buf, size_t size, const char *fmt, const struct tm *tm)
     if (n >= size) return 0;
     buf[n] = '\0';
     return n;
+}
+
+size_t strftime(char *buf, size_t size, const char *fmt, const struct tm *tm)
+{
+    if (__libc_locale && __libc_locale->strftime) return __libc_locale->strftime(buf, size, fmt, tm);
+    return __libc_strftime(buf, size, fmt, tm);
 }
 
 int __libc_is_leap_year(long long y) { return is_leap(y); }

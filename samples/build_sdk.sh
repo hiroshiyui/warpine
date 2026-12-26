@@ -46,7 +46,7 @@ OS2RC=${OS2RC:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/os2rc}
 # samples only Open Watcom builds (shapes; socket44_test, its own TCP/IP
 # headers; wcxx_throw_test, Open Watcom C++), and the SOM samples whose classes come from the SOM compiler's
 # C++ and IDL output.
-SKIP=" exepack_test xcpt16_test far16_test c_hello c_sdk_test c_socket_test c_socket6_test socket44_test c_pm_test c_gdb_test c_msg_test wap_hello bus_test host_notify_test som_bus_test file_thread_test wrp_aio_test c_som_test som_idl_test wps_object_test wps_dll_test wps_shell_test som_ir_test cxx_test cxx_callback_test libcxx_test wcxx_throw_test shapes som_test build "
+SKIP=" exepack_test xcpt16_test far16_test c_hello c_sdk_test c_locale_test c_socket_test c_socket6_test socket44_test c_pm_test c_gdb_test c_msg_test wap_hello bus_test host_notify_test som_bus_test file_thread_test wrp_aio_test c_som_test som_idl_test wps_object_test wps_dll_test wps_shell_test som_ir_test cxx_test cxx_callback_test libcxx_test wcxx_throw_test shapes som_test build "
 # WE's samples and Rust's, which their own Makefiles build, by their names:
 # a new one needs no line here.
 skipped() {

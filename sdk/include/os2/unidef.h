@@ -4,7 +4,7 @@
  *
  * Written from IBM's public Unicode Functions reference; the numbers are
  * Open Watcom's. A program includes <unidef.h>, as with IBM's Toolkit:
- * <os2.h> does not, because LANG and LC_ALL mean something else to C.
+ * <os2.h> does not, because of its many short names.
  *
  * A UniChar is a unit of UTF-16. The objects are handles: a program passes
  * them back and does not look into them. What a call hands out (an item, a
@@ -33,7 +33,7 @@ extern "C" {
 #define UNI_SYSTEM_LOCALES     1
 #define UNI_USER_LOCALES       2
 
-/* The categories of a locale object; the C library numbers its own. */
+/* The categories of a locale object, and of <locale.h>. */
 #undef LANG
 #undef LC_ALL
 #undef LC_COLLATE
