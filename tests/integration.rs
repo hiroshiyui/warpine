@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Warpine's own commands, asked wrongly.
+#[path = "integration/commands.rs"]
+mod commands;
 /// The tests that build the programs they run.
 #[path = "integration/own_builds.rs"]
 mod own_builds;
