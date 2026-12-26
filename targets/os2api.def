@@ -976,6 +976,9 @@ WARPINE.53    WrpSetWindowInputType     # NOTE: Warpine extension: what a window
 WARPINE.54    WrpApplyInputMethods      # NOTE: Warpine extension: the session uses the input methods the user profile names now (ADR-0215 stage 5)
 WARPINE.55    WrpClearEngineData        # NOTE: Warpine extension: delete what an input method engine learned (ADR-0227)
 WARPINE.56    WrpQueryEngineLanguages   # NOTE: Warpine extension: the languages an engine's package types (ADR-0215 stage 5)
+WARPINE.57    WrpSetSessionLocale       # NOTE: Warpine extension: the session's locale for its running programs, all aspects at once (ADR-0233)
+WARPINE.58    WrpQueryLocale            # NOTE: Warpine extension: the locale of one category (ADR-0233)
+WARPINE.59    WrpQueryLocaleInfo        # NOTE: Warpine extension: COUNTRYINFO of a locale not yet set (ADR-0233)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

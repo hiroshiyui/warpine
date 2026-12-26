@@ -322,24 +322,8 @@ impl super::Loader {
     /// bytes when the buffer was shorter.
     pub fn dos_query_ctry_info(&self, cb: u32, p_ctry_code: u32, p_ctry_info: u32, pcb_actual: u32) -> u32 {
         debug!("  DosQueryCtryInfo(cb={}, pcc=0x{:08X}, p_ctry_info=0x{:08X}, pcb_actual=0x{:08X})", cb, p_ctry_code, p_ctry_info, pcb_actual);
-        // COUNTRYINFO struct layout (38 bytes):
-        // +0:  country (ULONG)
-        // +4:  codepage (ULONG)
-        // +8:  fsDateFmt (ULONG) 0=MDY, 1=DMY, 2=YMD
-        // +12: szCurrency[5]
-        // +17: szThousandsSeparator[2]
-        // +19: szDecimal[2]
-        // +21: szDateSeparator[2]
-        // +23: szTimeSeparator[2]
-        // +25: fsCurrencyFmt (UCHAR)
-        // +26: cDecimalPlace (UCHAR)
-        // +27: fsTimeFmt (UCHAR) 0=12-hour, 1=24-hour
-        // +28: abReserved1[2] (USHORT×2)
-        // +32: szDataSeparator[2]
-        // +34: abReserved2[5] (USHORT×5)
         let locale = &self.shared.locale();
-        let info_size = 44u32; // Full Watcom COUNTRYINFO size (including reserved fields)
-        let write_size = cb.min(info_size);
+        let write_size = cb.min(super::locale::COUNTRYINFO_SIZE as u32);
         // Both outputs are checked first, and the structure written once
         // (ADR-0193 rule 6).
         let info_len = if p_ctry_info != 0 { write_size as usize } else { 0 };
@@ -347,26 +331,8 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         }
         if info_len > 0 {
-            // Zeros, and each field of the user's locale only if it fits
-            // whole within cb.
-            let mut info = vec![0u8; info_len];
-            let mut put = |at: usize, bytes: &[u8]| {
-                if let Some(slot) = info.get_mut(at..at + bytes.len()) { slot.copy_from_slice(bytes); }
-            };
-            put(0, &locale.country.to_le_bytes());
-            let (cp, time, money, numbers) = (self.nls_codepage(p_ctry_code), &locale.time, &locale.money, &locale.numbers);
-            put(4, &cp.to_le_bytes());
-            put(8, &time.date_fmt.to_le_bytes());
-            put(12, &money.currency(cp));
-            put(17, &[numbers.thousands_sep, 0]);
-            put(19, &[numbers.decimal_sep, 0]);
-            put(21, &[time.date_sep, 0]);
-            put(23, &[time.time_sep, 0]);
-            put(25, &[money.currency_fmt]);
-            put(26, &[money.decimal_places]);
-            put(27, &[time.time_fmt]);
-            put(32, &[numbers.data_sep, 0]);
-            self.write_out_bytes(p_ctry_info, &info);
+            let info = locale.country_info(self.nls_codepage(p_ctry_code));
+            self.write_out_bytes(p_ctry_info, &info[..info_len]);
         }
         if pcb_actual != 0 {
             self.write_out::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });

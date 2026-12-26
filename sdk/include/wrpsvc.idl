@@ -31,10 +31,14 @@ module org {
             oneway void CountryChanged();
             // The session's country changed (WrpSetSessionCountry):
             // DosQueryCtryInfo gives the new one.
+            oneway void LocaleChanged();
+            // The session's locale changed, in any aspect
+            // (WrpSetSessionLocale; WrpSetSessionCountry too):
+            // WrpQueryLocale gives the new one.
 
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: ColorsChanged, CountryChanged;
+                releaseorder: ColorsChanged, CountryChanged, LocaleChanged;
                 functionprefix = wrpset_;
             };
 #endif

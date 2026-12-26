@@ -89,6 +89,7 @@ use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
 use crate::loader::session_threads::{proc_start_time, Identity};
+use crate::settings::locale_names::{Said, MAX_SAID};
 use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
@@ -382,7 +383,7 @@ struct Client {
     /// Its process, for the record (ADR-0224).
     process: Option<Identity>,
     /// Came back from a server that died (ADR-0224): it was sent that
-    /// one's colours and country, so it is told its own change of them too,
+    /// one's colours and locale, so it is told its own change of them too,
     /// which may have been made before.
     returned: bool,
     /// A package's process (module comment).
@@ -490,10 +491,8 @@ const SETTINGS_SERVICE: &str = "org.warpine.Settings";
 const SETTINGS_PATH: &str = "/org/warpine/Settings";
 const SETTINGS_COLORS_CHANGED: &str = "ColorsChanged";
 const SETTINGS_COUNTRY_CHANGED: &str = "CountryChanged";
-
-/// The largest country code a program may give (`WrpSetSessionCountry`'s
-/// bound).
-const MAX_COUNTRY: u32 = 999;
+const SETTINGS_LOCALE_CHANGED: &str = "LocaleChanged";
+const _: () = assert!(MAX_SAID <= crate::desktop::proto::MAX_NAME, "a locale's text is sent whole");
 
 /// Run the desktop server for session directory `dir`; returns the exit code.
 /// `input`: the input methods' launcher, started before this process was
@@ -600,10 +599,10 @@ struct Server {
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
-    /// The session's country, once a program changed it
-    /// (`WrpSetSessionCountry`, round nine S6): given to every program
-    /// that connects after.
-    country: Option<u32>,
+    /// The session's locale, once a program changed it
+    /// (`WrpSetSessionLocale`, ADR-0233): given to every program that
+    /// connects after.
+    locale: Option<Said>,
     /// The link that owns `org.warpine.Settings` on the session's bus
     /// (ADR-0166 step 4), made when a setting first changes while a
     /// broker runs.
@@ -769,7 +768,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), country: left.as_ref().and_then(|s| s.country), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), clipboard_metafile: Vec::new(), clipboard_serials: serials, clipboard_watch: ClipboardWatch::new(now), sys_colors: Default::default(), locale: left.as_ref().and_then(|s| Said::parse(s.locale.as_ref()?)), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
             slots, state_due: now, state_took: Duration::ZERO, state: None, deaths: left.as_ref().map(|s| s.deaths.clone()).unwrap_or_default(),
             script_began, returning_due: now,
@@ -828,7 +827,7 @@ impl Server {
             input_bar: self.typing.dragged(),
             input_off, input_on, deaths: self.deaths.clone(), script_began: self.script_began,
             scale: (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed)),
-            size: self.comp.size(), country: self.country, colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
+            size: self.comp.size(), locale: self.locale.as_ref().map(Said::to_string), colors: (!self.sys_colors.is_default()).then(|| self.sys_colors.snapshot()),
             clipboard: (self.clipboard_serials.text, self.clipboard_serials.metafile),
             stacking, active: self.model.active().map(|(_, f)| f).filter(framed).unwrap_or(0),
             tables, clients,
@@ -1330,7 +1329,7 @@ impl Server {
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
-                if let Some(country) = self.country { c.send(&ServerMsg::Country { country }); }
+                if let Some(said) = &self.locale { c.send(&ServerMsg::Locale { said: said.to_string() }); }
                 // The desktop window may have been resized since Welcome.
                 let (w, h) = self.comp.size();
                 if (w, h) != crate::loader::constants::desktop_size() || known.is_some() {
@@ -1515,15 +1514,16 @@ impl Server {
                 self.state_due = Instant::now();
                 self.settings_signal(SETTINGS_COLORS_CHANGED);
             }
-            // A package keeps the session's country too.
-            ClientMsg::Country { .. } if self.is_confined(slot) => {}
-            ClientMsg::Country { country } => {
-                if country == 0 || country > MAX_COUNTRY { return Err("a country code out of range".into()); }
-                self.country = Some(country);
+            // A package keeps the session's locale too.
+            ClientMsg::Locale { .. } if self.is_confined(slot) => {}
+            ClientMsg::Locale { said } => {
+                let said = Said::parse(&said).ok_or("no locale")?;
                 for (s, c) in &self.clients {
-                    if *s != slot || c.returned { c.send(&ServerMsg::Country { country }); }
+                    if *s != slot || c.returned { c.send(&ServerMsg::Locale { said: said.to_string() }); }
                 }
+                self.locale = Some(said);
                 self.state_due = Instant::now();
+                self.settings_signal(SETTINGS_LOCALE_CHANGED);
                 self.settings_signal(SETTINGS_COUNTRY_CHANGED);
             }
             ClientMsg::Capture(on) => {

@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::proto::{DecodeError, Reader, SwitchEntry, Writer, MAX_SWITCHES, SYS_COLORS};
+use super::proto::{DecodeError, Reader, SwitchEntry, Writer, MAX_NAME, MAX_SWITCHES, SYS_COLORS};
 use crate::loader::pm_types::{handle_slot, MAX_HANDLE_SLOTS};
 
 /// The record's file in the services directory.
@@ -29,7 +29,7 @@ const MAX_SIDE: u32 = 16_384;
 /// wait should it be a pipe.
 const NO_FOLLOW: i32 = 0o400000 | 0o4000;
 /// First bytes of a record, its layout's version in the last.
-const MAGIC: u32 = 0x5344_5704;
+const MAGIC: u32 = 0x5344_5705;
 /// The largest record kept or read; a session with more in its tables has
 /// none, and its programs end with the server (Warpine's own).
 pub const MAX_STATE: usize = 8 * 1024 * 1024;
@@ -107,7 +107,8 @@ pub struct SessionState {
     /// The desktop's size (0, 0: the default one): its window may have been
     /// resized, and the programs' windows are where it had room.
     pub size: (u32, u32),
-    pub country: Option<u32>,
+    /// The session's locale, once a program changed it (`Said`'s text).
+    pub locale: Option<String>,
     /// The system colours, when not the default ones.
     pub colors: Option<Vec<u32>>,
     /// The clipboard's serials, text and metafile.
@@ -174,7 +175,7 @@ impl SessionState {
         w.u32(self.scale.1);
         w.u32(self.size.0);
         w.u32(self.size.1);
-        w.u32(self.country.unwrap_or(0));
+        w.text_max(self.locale.as_deref().unwrap_or(""), MAX_NAME);
         w.bool(self.colors.is_some());
         for c in self.colors.iter().flatten() { w.u32(*c); }
         w.u32(self.clipboard.0);
@@ -235,7 +236,7 @@ impl SessionState {
         s.scale = (r.u32()?, r.u32()?);
         s.size = (r.u32()?, r.u32()?);
         if s.size != (0, 0) && !(1..=MAX_SIDE).contains(&s.size.0.min(s.size.1)) || s.size.0.max(s.size.1) > MAX_SIDE { return Err(bad); }
-        s.country = Some(r.u32()?).filter(|c| *c != 0);
+        s.locale = Some(r.text_max(MAX_NAME)?).filter(|t| !t.is_empty());
         if r.bool()? {
             s.colors = Some((0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?);
         }
@@ -312,7 +313,7 @@ mod tests {
     pub fn sample() -> SessionState {
         let frame = |slot: u32, n: u32| super::super::proto::slot_address(slot) | n;
         SessionState {
-            deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), size: (1280, 900), country: Some(81),
+            deaths: vec![5_000, 9_000], script_began: 4_000, scale: (1500, 1000), size: (1280, 900), locale: Some("COUNTRY=JP;LANG=zh_TW".into()),
             colors: Some((0..SYS_COLORS as u32).collect()), clipboard: (7, 2),
             clients: vec![Known { slot: 0, pid: 100, start: 77, confined: false, namespace: Some((4, 1)) },
                           Known { slot: 3, pid: 101, start: 78, confined: true, namespace: Some((4, 9)) },

@@ -10,6 +10,8 @@
  * running, sees it in DosQueryCtryInfo within a few of its messages, with
  * its formats (day-month-year, '.' between the date's parts), and a
  * second child started afterwards gets it too, from the desktop server.
+ * Then the parent sets a locale of several aspects at once
+ * (WrpSetSessionLocale, WARPINE.57, ADR-0233): France, with Japan's dates.
  *
  * Each check is written to stdout:
  *
@@ -31,10 +33,13 @@
 #define POLL_MS       100
 #define WAIT_POLLS    100         /* 10 s for the other program */
 #define GERMANY       49
+#define FRANCE        33
+#define YMD           2
 #define DMY           1           /* COUNTRYINFO's fsDateFmt: day-month-year */
 
 typedef APIRET (APIENTRY *SETCOUNTRY)( ULONG );
 typedef ULONG  (APIENTRY *HOSTLOCALE)( VOID );
+typedef APIRET (APIENTRY *SETLOCALE)( PCSZ );
 
 typedef struct {
     LONG child_ready;           /* a child's queue is up (1 first, 2 late) */
@@ -43,6 +48,8 @@ typedef struct {
     LONG child_date_fmt;
     LONG child_date_sep;
     LONG late_country;          /* what the late child saw */
+    LONG mixed_country;         /* what the first saw of the several aspects */
+    LONG mixed_date_fmt;
     LONG stop;
 } SHARED;
 
@@ -125,6 +132,7 @@ static void parent_poll( void )
     HMODULE    hmod;
     SETCOUNTRY set_country = NULL;
     HOSTLOCALE host_locale = NULL;
+    SETLOCALE  set_locale = NULL;
     char       fail[CCHMAXPATH];
     LONG       fmt = 0, sep = 0;
 
@@ -135,8 +143,8 @@ static void parent_poll( void )
                DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
                && DosQueryProcAddr( hmod, 0, "WrpSetSessionCountry", (PFN *)&set_country ) == NO_ERROR, TRUE );
         if( !set_country ) { finish(); return; }
-        check( "WrpQueryHostLocale names the country, code page and engine alone",
-               DosQueryProcAddr( hmod, 0, "WrpQueryHostLocale", (PFN *)&host_locale ) == NO_ERROR && !( host_locale() & ~7UL ), TRUE );
+        check( "WrpQueryHostLocale names the country, code page, engine and language alone",
+               DosQueryProcAddr( hmod, 0, "WrpQueryHostLocale", (PFN *)&host_locale ) == NO_ERROR && !( host_locale() & ~15UL ), TRUE );
         check( "a country of 0 is refused", set_country( 0 ), ERROR_INVALID_PARAMETER );
         check( "a country past 999 is refused", set_country( 1000 ), ERROR_INVALID_PARAMETER );
         check( "WrpSetSessionCountry(49)", set_country( GERMANY ), NO_ERROR );
@@ -157,6 +165,15 @@ static void parent_poll( void )
     case 2:
         if( sh->late_country != GERMANY ) break;
         check( "  gets the session's country from the desktop server", sh->late_country, GERMANY );
+        check( "WrpSetSessionLocale, France with Japan's dates",
+               DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
+               && DosQueryProcAddr( hmod, 0, "WrpSetSessionLocale", (PFN *)&set_locale ) == NO_ERROR
+               && set_locale( "COUNTRY=FR;LC_TIME=ja_JP" ) == NO_ERROR, TRUE );
+        step = 3; waited = 0;
+        return;
+    case 3:
+        if( sh->mixed_country != FRANCE ) break;
+        check( "  reaches the running program with all it says", sh->mixed_date_fmt, YMD );
         finish();
         return;
     default:
@@ -174,6 +191,9 @@ static void child_poll( void )
     LONG now = country_now( &fmt, &sep );
     if( role == 2 ) {
         if( now == GERMANY ) sh->late_country = now;
+    } else if( now == FRANCE ) {
+        sh->mixed_date_fmt = fmt;
+        sh->mixed_country = now;
     } else if( sh->country_set && now == GERMANY ) {
         sh->child_date_fmt = fmt;
         sh->child_date_sep = sep;

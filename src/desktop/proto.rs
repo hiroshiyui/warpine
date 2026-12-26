@@ -42,8 +42,8 @@
 /// `Field::on`, the input method calls of programs, ADR-0215 stage 4; 42 `Candidates::page`, as many candidates as
 /// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5;
 /// 44 `UnreadAsk` / `Unread`, `CloseWindows` and `ShowProcesses`, the process
-/// manager, ADR-0231).
-pub const PROTOCOL_VERSION: u32 = 44;
+/// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233).
+pub const PROTOCOL_VERSION: u32 = 45;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -594,9 +594,10 @@ pub enum ClientMsg {
     /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
     /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
-    /// `WrpSetSessionCountry` (round nine S6): the session's new country,
-    /// for the other programs.
-    Country { country: u32 },
+    /// `WrpSetSessionLocale` and `WrpSetSessionCountry`: the session's new
+    /// locale for the other programs, as `Said`'s text (ADR-0233; at most
+    /// [`MAX_NAME`] bytes, which are `MAX_SAID`).
+    Locale { said: String },
     /// This program is a package's (ADR-0165 addendum): the server holds
     /// it to the package's rules from now on, for good.
     Confine,
@@ -771,9 +772,8 @@ pub enum ServerMsg {
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
     SysColors { options: u32, colors: Vec<u32> },
-    /// The session's country changed (round nine S6): the program's formats
-    /// follow.
-    Country { country: u32 },
+    /// The session's locale changed: the program's formats follow.
+    Locale { said: String },
     /// One of this program's notifications on the host (ADR-0171
     /// addendum): an action chosen or its closing (`kind`, `value`, as
     /// `WM_WRPHOSTNOTE` gives them), for window `hwnd` with the program's
@@ -1231,7 +1231,7 @@ mod tag {
     pub const TEXT_KIND: u16 = 17;
     pub const KEPT_CLIPBOARD: u16 = 19;
     pub const REJOIN: u16 = 20;
-    pub const COUNTRY: u16 = 18;
+    pub const LOCALE: u16 = 18;
     pub const FIELD: u16 = 21;
     pub const INPUT_METHOD: u16 = 22;
     pub const UNREAD: u16 = 23;
@@ -1251,7 +1251,7 @@ mod tag {
     pub const HOST_NOTE: u16 = 111;
     pub const WORK_AREA: u16 = 112;
     pub const SWITCH_CHANGED: u16 = 113;
-    pub const S_COUNTRY: u16 = 114;
+    pub const S_LOCALE: u16 = 114;
     pub const FIELD_ASK: u16 = 115;
     pub const INPUT_MODE: u16 = 116;
     pub const INPUT_SWITCH: u16 = 117;
@@ -1398,7 +1398,7 @@ impl ClientMsg {
                 w.u16(pairs.len() as u16);
                 for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
             }
-            ClientMsg::Country { country } => { w = Writer::new(tag::COUNTRY); w.u32(*country); }
+            ClientMsg::Locale { said } => { w = Writer::new(tag::LOCALE); w.text_max(said, MAX_NAME); }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
             ClientMsg::Unread { ms } => { w = Writer::new(tag::UNREAD); w.u32(*ms); }
@@ -1484,7 +1484,7 @@ impl ClientMsg {
                 let pairs = (0..n).map(|_| Ok((r.i32()?, r.u32()?))).collect::<Result<_, _>>()?;
                 ClientMsg::SysColors { options, pairs }
             }
-            tag::COUNTRY => ClientMsg::Country { country: r.u32()? },
+            tag::LOCALE => ClientMsg::Locale { said: r.text_max(MAX_NAME)? },
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
             tag::UNREAD => ClientMsg::Unread { ms: r.u32()? },
@@ -1587,7 +1587,7 @@ impl ServerMsg {
                 w.u16(colors.len() as u16);
                 for &rgb in colors { w.u32(rgb); }
             }
-            ServerMsg::Country { country } => { w = Writer::new(tag::S_COUNTRY); w.u32(*country); }
+            ServerMsg::Locale { said } => { w = Writer::new(tag::S_LOCALE); w.text_max(said, MAX_NAME); }
             ServerMsg::HostNote { hwnd, user, kind, value } => {
                 w = Writer::new(tag::HOST_NOTE);
                 w.u32(*hwnd); w.u32(*user); w.u16(*kind); w.u16(*value);
@@ -1653,7 +1653,7 @@ impl ServerMsg {
                 ServerMsg::SysColors { options, colors }
             }
             tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u32()?, kind: r.u16()?, value: r.u16()? },
-            tag::S_COUNTRY => ServerMsg::Country { country: r.u32()? },
+            tag::S_LOCALE => ServerMsg::Locale { said: r.text_max(MAX_NAME)? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1756,7 +1756,7 @@ mod tests {
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
             ClientMsg::SysColors { options: 1, pairs: Vec::new() },
-            ClientMsg::Country { country: 49 },
+            ClientMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
             ClientMsg::Answer { id: 9, reply: WinReply::Info(Box::new(info())) },
             ClientMsg::Answer { id: 10, reply: WinReply::Handles(vec![0x20_1000, 0x20_1001]) },
             ClientMsg::Answer { id: 11, reply: WinReply::Handles(Vec::new()) },
@@ -1812,7 +1812,7 @@ mod tests {
             ServerMsg::SwitchChanged,
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
             ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },
-            ServerMsg::Country { country: 81 },
+            ServerMsg::Locale { said: "COUNTRY=JP;LANG=zh_TW".into() },
         ]
     }
 

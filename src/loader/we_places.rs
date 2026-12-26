@@ -592,6 +592,9 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpQueryPackageSigner", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpClearEngineData", strings: &[(0, "no ID")], ..H },
     Hint { name: "WrpQueryEngineLanguages", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpSetSessionLocale", strings: &[(0, "no locale")], ..H },
+    Hint { name: "WrpQueryLocale", values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
+    Hint { name: "WrpQueryLocaleInfo", strings: &[(0, "LANG=ja_JP")], values: &[(3, Lit(44))], sizes: &[(2, 44)], ..H },
     Hint { name: "WrpQueryPackageGrants", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpGrantFile", strings: &[(0, "org.warpine.nobody"), (1, "C:\\NOBODY.TXT")], ..H },
     // No summary: refused before anything is shown.

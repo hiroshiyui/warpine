@@ -439,14 +439,45 @@ APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
  * or past 999, ERROR_ACCESS_DENIED in a package's process. */
 APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 
-/* What the host's settings give of the country and code page (ADR-0225,
- * Warpine's own call): WRP_HOST_COUNTRY and WRP_HOST_CODEPAGE, whose
- * COUNTRY= and CODEPAGE= in C:\CONFIG.SYS then have no effect; and
+/* The user's locale by aspect (ADR-0233, Warpine's own calls): a language
+ * and a region are two choices, and each category may be a third.
+ *
+ * WrpSetSessionLocale gives the session what System Setup saved, all at
+ * once: COUNTRY=, LANG= and LC_...= as in CONFIG.SYS, ';' between two, at
+ * most 256 bytes ("COUNTRY=JP;LANG=zh_TW"; COUNTRY= takes ISO 3166's two
+ * letters too). It replaces what was set before. As with
+ * WrpSetSessionCountry, running programs get the formats and keep their
+ * code page. ERROR_INVALID_PARAMETER when a part of it is unknown, and
+ * nothing changes.
+ *
+ * WrpQueryLocale gives the locale ("zh_TW") of category WRP_LC_* now: a
+ * program may load its texts again when it changes. LANG and LC_... in its
+ * environment are those it started with. ERROR_BUFFER_OVERFLOW when cb is
+ * too small.
+ *
+ * WrpQueryLocaleInfo gives what DosQueryCtryInfo would after
+ * WrpSetSessionLocale(pszLocale), or gives now when pszLocale is NULL, in
+ * code page ulCodePage (0: the process's), and changes nothing; cb is
+ * sizeof(COUNTRYINFO), else ERROR_INVALID_PARAMETER. */
+#define WRP_LC_MESSAGES  0
+#define WRP_LC_CTYPE     1
+#define WRP_LC_COLLATE   2
+#define WRP_LC_TIME      3
+#define WRP_LC_MONETARY  4
+#define WRP_LC_NUMERIC   5
+APIRET APIENTRY WrpSetSessionLocale(PCSZ pszLocale);
+APIRET APIENTRY WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb);
+APIRET APIENTRY WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb);
+
+/* What the host's settings give of the locale (ADR-0225, Warpine's own
+ * call): WRP_HOST_COUNTRY, WRP_HOST_CODEPAGE and WRP_HOST_LANGUAGE, whose
+ * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect; and
  * WRP_HOST_ENGINE for the input method engine, which stands above those the
  * user profile names. */
 #define WRP_HOST_COUNTRY   0x00000001
 #define WRP_HOST_CODEPAGE  0x00000002
 #define WRP_HOST_ENGINE    0x00000004
+#define WRP_HOST_LANGUAGE  0x00000008
 ULONG  APIENTRY WrpQueryHostLocale(VOID);
 
 /* The user's input methods (ADR-0215 stage 5, Warpine's own calls). They

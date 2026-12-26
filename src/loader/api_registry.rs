@@ -1075,6 +1075,13 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_clear_engine_data(a[0])) },
     ApiEntry { ordinal: WARPINE_BASE + 56, module: "WARPINE", name: "WrpQueryEngineLanguages", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_engine_languages(a[0], a[1], a[2])) },
+    // The session's locale, by aspect (ADR-0233).
+    ApiEntry { ordinal: WARPINE_BASE + 57, module: "WARPINE", name: "WrpSetSessionLocale", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_session_locale(a[0])) },
+    ApiEntry { ordinal: WARPINE_BASE + 58, module: "WARPINE", name: "WrpQueryLocale", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_locale(a[0], a[1], a[2])) },
+    ApiEntry { ordinal: WARPINE_BASE + 59, module: "WARPINE", name: "WrpQueryLocaleInfo", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_locale_info(a[0], a[1], a[2], a[3])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

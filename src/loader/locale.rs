@@ -9,7 +9,7 @@
 use log::{debug, warn};
 
 use super::locale_formats::{MoneyFormat, NumberFormat, TimeFormat};
-use crate::settings::locale_names::{LocaleName, Region};
+use crate::settings::locale_names::{Aspect, LocaleName, Region, Said};
 
 /// The region: an OS/2 country code, or ISO 3166's two letters.
 pub const COUNTRY_VAR: &str = "WARPINE_COUNTRY";
@@ -24,82 +24,35 @@ pub const SORTING_VAR: &str = "WARPINE_LOCALE_SORTING";
 /// All of them: what a package started for a program gets from that program.
 pub const LOCALE_VARS: [&str; 7] = [COUNTRY_VAR, CODEPAGE_VAR, LANGUAGE_VAR, TIME_VAR, MONEY_VAR, NUMBERS_VAR, SORTING_VAR];
 
+/// `COUNTRYINFO`'s size (Open Watcom's and the Toolkit's).
+pub const COUNTRYINFO_SIZE: usize = 44;
+
 /// `WrpQueryHostLocale`'s answers (`warpine.h`): what the host gives, by a
 /// setting, a variable or an option (ADR-0225), all variables here.
 pub const WRP_HOST_COUNTRY: u32 = 0x0000_0001;
 pub const WRP_HOST_CODEPAGE: u32 = 0x0000_0002;
 pub const WRP_HOST_ENGINE: u32 = 0x0000_0004;
+pub const WRP_HOST_LANGUAGE: u32 = 0x0000_0008;
 
-/// `WrpQueryHostLocale(VOID)` (WARPINE.51): which of the two CONFIG.SYS
-/// does not decide, and whether the user profile does not the engine, as `given` finds the variables (TODO(unverified):
-/// Warpine's own call).
+/// `WrpQueryHostLocale(VOID)` (WARPINE.51): what CONFIG.SYS does not
+/// decide, and whether the user profile does not the engine, as `given`
+/// finds the variables. A language decides the code page too
+/// (TODO(unverified): Warpine's own call).
 pub fn host_given(given: &dyn Fn(&str) -> bool) -> u32 {
-    [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE), (crate::input::client::ENGINE_ENV, WRP_HOST_ENGINE)].into_iter()
-        .filter(|(name, _)| given(name)).map(|(_, flag)| flag).sum()
+    [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE), (LANGUAGE_VAR, WRP_HOST_LANGUAGE | WRP_HOST_CODEPAGE),
+     (crate::input::client::ENGINE_ENV, WRP_HOST_ENGINE)].into_iter()
+        .filter(|(name, _)| given(name)).fold(0, |flags, (_, flag)| flags | flag)
 }
 
-/// What a locale decides, a category of POSIX's each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Aspect { Messages, Characters, Sorting, Time, Money, Numbers }
-
-impl Aspect {
-    pub const ALL: [Self; 6] = [Self::Messages, Self::Characters, Self::Sorting, Self::Time, Self::Money, Self::Numbers];
-
-    /// Its variable, in the host's environment and in a program's.
-    pub fn category(self) -> &'static str {
-        match self {
-            Self::Messages => "LC_MESSAGES", Self::Characters => "LC_CTYPE", Self::Sorting => "LC_COLLATE",
-            Self::Time => "LC_TIME", Self::Money => "LC_MONETARY", Self::Numbers => "LC_NUMERIC",
-        }
-    }
-
-    /// Whether a region fills it, and not a language.
-    fn is_regional(self) -> bool { matches!(self, Self::Time | Self::Money | Self::Numbers) }
-}
-
-/// What one source says about the locale: Warpine's settings, CONFIG.SYS or
-/// the host.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Said {
-    /// The aspects set alone, by [`Aspect`].
-    own: [Option<LocaleName>; 6],
-    /// The language, where it is a choice apart from the region.
-    language: Option<LocaleName>,
-    region: Option<Region>,
-    /// `LANG`: what is said about nothing else.
-    rest: Option<LocaleName>,
-    /// A code page Warpine has.
-    codepage: Option<u32>,
-}
-
-impl Said {
-    /// Warpine's settings, as `var` finds their variables.
-    fn by_settings(var: &dyn Fn(&str) -> Option<String>) -> Self {
-        let name = |v: &str| read(v, var(v), |t| LocaleName::parse(t).filter(LocaleName::is_known), "a locale's name such as ja_JP");
-        Self {
-            own: [None, None, name(SORTING_VAR), name(TIME_VAR), name(MONEY_VAR), name(NUMBERS_VAR)],
-            language: name(LANGUAGE_VAR),
-            region: read(COUNTRY_VAR, var(COUNTRY_VAR), Region::parse, "a country code or two letters such as JP"),
-            rest: None,
-            codepage: read(CODEPAGE_VAR, var(CODEPAGE_VAR), codepage, "a supported codepage"),
-        }
-    }
-
-    /// POSIX's variables, as `var` finds them: an empty one is none, and
-    /// one that is no locale's name is passed over (a host may have locales
-    /// of its own making).
-    fn by_variables(var: &dyn Fn(&str) -> Option<String>) -> Self {
-        let name = |v: &str| var(v).filter(|t| !t.is_empty()).and_then(|t| LocaleName::parse(&t));
-        let all = name("LC_ALL");
-        Self { own: Aspect::ALL.map(|a| all.clone().or_else(|| name(a.category()))), rest: name("LANG"), ..Self::default() }
-    }
-
-    /// The locale of `aspect`, if this says any. A region's is named in
-    /// `language` where that is spoken there.
-    fn name(&self, aspect: Aspect, language: &str) -> Option<LocaleName> {
-        self.own[aspect as usize].clone()
-            .or_else(|| if aspect.is_regional() { self.region?.locale(language) } else { self.language.clone() })
-            .or_else(|| self.rest.clone())
+/// Warpine's settings, as `var` finds their variables.
+fn said_by_settings(var: &dyn Fn(&str) -> Option<String>) -> Said {
+    let name = |v: &str| read(v, var(v), |t| LocaleName::parse(t).filter(LocaleName::is_known), "a locale's name such as ja_JP");
+    Said {
+        own: [None, None, name(SORTING_VAR), name(TIME_VAR), name(MONEY_VAR), name(NUMBERS_VAR)],
+        language: name(LANGUAGE_VAR),
+        region: read(COUNTRY_VAR, var(COUNTRY_VAR), Region::parse, "a country code or two letters such as JP"),
+        rest: None,
+        codepage: read(CODEPAGE_VAR, var(CODEPAGE_VAR), codepage, "a supported codepage"),
     }
 }
 
@@ -139,7 +92,7 @@ fn usual_codepage(name: &LocaleName) -> u32 {
 }
 
 /// The user's locale: a name for each aspect, and what follows from it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Os2Locale {
     /// The region's country code.
     pub country: u32,
@@ -147,16 +100,18 @@ pub struct Os2Locale {
     pub codepage: u32,
     /// The locales, by [`Aspect`], each with its territory.
     names: [LocaleName; 6],
-    /// Those Warpine's settings set alone: no session changes them.
-    kept: [bool; 6],
     pub time: TimeFormat,
     pub money: MoneyFormat,
     pub numbers: NumberFormat,
+    /// What was said at the start, the settings first, and in the session
+    /// since then.
+    start: Vec<Said>,
+    session: Option<Said>,
 }
 
 impl Default for Os2Locale {
     /// The United States and code page 437.
-    fn default() -> Self { Self::of(&[]) }
+    fn default() -> Self { Self::of(Vec::new()) }
 }
 
 impl Os2Locale {
@@ -173,34 +128,37 @@ impl Os2Locale {
             codepage: read("CODEPAGE", config.codepage.map(|c| c.to_string()), codepage, "a supported codepage"),
             ..Said::by_variables(&set)
         };
-        let locale = Self::of(&[Said::by_settings(&host), given, Said::by_variables(&host)]);
+        let locale = Self::of(vec![said_by_settings(&host), given, Said::by_variables(&host)]);
         debug!("Locale: country {}, code page {}, {}", locale.country, locale.codepage,
                Aspect::ALL.map(|a| format!("{}={}", a.category(), locale.name(a))).join(" "));
         locale
     }
 
-    /// The locale `sources` say, the first that says something about an
-    /// aspect deciding it (ADR-0233 decision 3).
-    fn of(sources: &[Said]) -> Self {
-        let first = |a: Aspect, language: &str| sources.iter().find_map(|s| s.name(a, language)).unwrap_or_default().full();
-        let messages = first(Aspect::Messages, "");
-        let names = Aspect::ALL.map(|a| first(a, messages.language()));
-        // A region is said as one, or by variables, whose money is where
-        // the user lives. Money set alone in the settings is no region.
-        let country = sources.iter().enumerate().find_map(|(i, s)| match s.region {
-            Some(r) => Some(r.country),
-            None if i == 0 => None,
-            None => s.name(Aspect::Money, "").map(|n| n.country()),
-        });
-        let codepage = sources.iter().find_map(|s| s.codepage.or_else(|| s.name(Aspect::Characters, "").map(|n| usual_codepage(&n))));
-        let kept = Aspect::ALL.map(|a| sources.first().is_some_and(|s| s.own[a as usize].is_some()));
-        Self::with_names(country.unwrap_or(1), codepage.unwrap_or(437), names, kept)
+    /// The locale `start` says: Warpine's settings, then the others.
+    fn of(start: Vec<Said>) -> Self {
+        let codepage = start.iter().find_map(|s| s.codepage.or_else(|| s.name(Aspect::Characters, "").map(|n| usual_codepage(&n))));
+        Self::resolve(codepage.unwrap_or(437), start, None)
     }
 
-    fn with_names(country: u32, codepage: u32, names: [LocaleName; 6], kept: [bool; 6]) -> Self {
+    /// The locale the sources say, the first that says something about an
+    /// aspect deciding it (ADR-0233 decision 3). What was changed in the
+    /// session comes before the others, but not before the aspects the
+    /// settings set alone.
+    fn resolve(codepage: u32, start: Vec<Said>, session: Option<Said>) -> Self {
+        let kept = start.first().map(|s| Said { own: s.own.clone(), ..Said::default() });
+        let (names, country) = {
+            let first = |a: Aspect, language: &str| kept.iter().chain(&session).chain(&start).find_map(|s| s.name(a, language)).unwrap_or_default().full();
+            let messages = first(Aspect::Messages, "");
+            // A region is said as one, or by variables, whose money is where
+            // the user lives. Money set alone in the settings is no region.
+            let of = |s: &Said| s.region.map(|r| r.country);
+            let of_any = |s: &Said| of(s).or_else(|| s.name(Aspect::Money, "").map(|n| n.country()));
+            let country = session.as_ref().and_then(of_any).or_else(|| of(start.first()?)).or_else(|| start.iter().skip(1).find_map(of_any));
+            (Aspect::ALL.map(|a| first(a, messages.language())), country.unwrap_or(1))
+        };
         let of = |a: Aspect| &names[a as usize];
         let (time, money, numbers) = (TimeFormat::of(of(Aspect::Time)), MoneyFormat::of(of(Aspect::Money)), NumberFormat::of(of(Aspect::Numbers)));
-        Self { country, codepage, names, kept, time, money, numbers }
+        Self { country, codepage, names, time, money, numbers, start, session }
     }
 
     /// The locale of a process that runs no program (the desktop server),
@@ -228,17 +186,39 @@ impl Os2Locale {
     /// The locale of `aspect`.
     pub fn name(&self, aspect: Aspect) -> &LocaleName { &self.names[aspect as usize] }
 
-    /// This locale with the session's region changed to `country` (round
-    /// nine S6, `WrpSetSessionCountry`): dates, money and numbers follow,
-    /// but those the settings set alone. A country Warpine has no formats
+    /// This locale once the session has the one `said` says
+    /// (`WrpSetSessionLocale`); the code page stays, the program's strings
+    /// being in it.
+    pub fn with_session(&self, said: Said) -> Self {
+        Self::resolve(self.codepage, self.start.clone(), Some(said))
+    }
+
+    /// What the session's locale is once its region is `country`
+    /// (`WrpSetSessionCountry`, round nine S6): that region's dates, money
+    /// and numbers, the rest as it was. A country Warpine has no formats
     /// for changes only the code.
-    pub fn with_country(&self, country: u32) -> Self {
-        let region = Region::of_country(country).and_then(|r| r.locale(self.name(Aspect::Messages).language()));
-        let mut names = self.names.clone();
-        if let Some(region) = region {
-            for a in Aspect::ALL.into_iter().filter(|a| a.is_regional() && !self.kept[*a as usize]) { names[a as usize] = region.clone(); }
-        }
-        Self::with_names(country, self.codepage, names, self.kept)
+    pub fn session_in(&self, country: u32) -> Said {
+        let mut said = self.session.clone().unwrap_or_default();
+        said.region = Region::of_country(country);
+        for a in Aspect::ALL.into_iter().filter(|a| a.is_regional()) { said.own[a as usize] = None; }
+        said
+    }
+
+    /// `COUNTRYINFO` with its reserved fields, as it is in code page `cp`.
+    pub fn country_info(&self, cp: u32) -> [u8; COUNTRYINFO_SIZE] {
+        let mut info = [0u8; COUNTRYINFO_SIZE];
+        let mut put = |at: usize, bytes: &[u8]| info[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, &self.country.to_le_bytes());
+        put(4, &cp.to_le_bytes());
+        put(8, &self.time.date_fmt.to_le_bytes());                  // fsDateFmt
+        put(12, &self.money.currency(cp));                          // szCurrency[5]
+        put(17, &[self.numbers.thousands_sep, 0]);                  // szThousandsSeparator[2]
+        put(19, &[self.numbers.decimal_sep, 0]);                    // szDecimal[2]
+        put(21, &[self.time.date_sep, 0]);                          // szDateSeparator[2]
+        put(23, &[self.time.time_sep, 0]);                          // szTimeSeparator[2]
+        put(25, &[self.money.currency_fmt, self.money.decimal_places, self.time.time_fmt]);
+        put(32, &[self.numbers.data_sep, 0]);                       // szDataSeparator[2]
+        info
     }
 }
 
@@ -296,12 +276,12 @@ impl super::SharedState {
         self.locale.lock_or_recover().clone()
     }
 
-    /// The session's country changed to `country` (round nine S6): the
-    /// formats it implies from now on, the code page kept.
-    pub fn set_country(&self, country: u32) {
+    /// The session's locale changed to what `said` says
+    /// ([`Os2Locale::with_session`]).
+    pub fn set_session_locale(&self, said: Said) {
         use super::mutex_ext::MutexExt;
         let mut l = self.locale.lock_or_recover();
-        *l = l.with_country(country);
+        *l = l.with_session(said);
     }
 }
 
@@ -315,7 +295,8 @@ mod tests {
         assert_eq!(super::host_given(&|_| false), 0);
         assert_eq!(super::host_given(&|n| n == super::COUNTRY_VAR), super::WRP_HOST_COUNTRY);
         assert_eq!(super::host_given(&|n| n == super::CODEPAGE_VAR), super::WRP_HOST_CODEPAGE);
-        assert_eq!(super::host_given(&|_| true), 7);
+        assert_eq!(super::host_given(&|n| n == super::LANGUAGE_VAR), super::WRP_HOST_LANGUAGE | super::WRP_HOST_CODEPAGE, "a language brings its code page");
+        assert_eq!(super::host_given(&|_| true), 15);
     }
 
     use super::*;
@@ -326,11 +307,13 @@ mod tests {
         let config = super::super::config_sys::ConfigSys::parse(config.as_bytes());
         let set = |v: &str| config.set.iter().rev().find(|(n, _)| n == v.as_bytes()).map(|(_, t)| String::from_utf8_lossy(t).into_owned());
         let given = Said { region: config.country.and_then(Region::of_country), codepage: config.codepage, ..Said::by_variables(&set) };
-        Os2Locale::of(&[Said::by_settings(&|v| of(settings, v)), given, Said::by_variables(&|v| of(host, v))])
+        Os2Locale::of(vec![said_by_settings(&|v| of(settings, v)), given, Said::by_variables(&|v| of(host, v))])
     }
 
     /// Each aspect's locale, in [`Aspect::ALL`]'s order.
     fn names(l: &Os2Locale) -> [String; 6] { Aspect::ALL.map(|a| l.name(a).to_string()) }
+
+    fn facts(l: &Os2Locale) -> ([String; 6], u32, u32) { (names(l), l.country, l.codepage) }
 
     /// ADR-0233's reader of Chinese who lives in Japan, by each source.
     #[test]
@@ -395,15 +378,15 @@ mod tests {
     fn values_that_are_none_are_passed_over() {
         let us = Os2Locale::default();
         assert_eq!((us.country, us.codepage, us.time.date_fmt, names(&us)), (1, 437, 0, ["en_US"; 6].map(String::from)));
-        assert_eq!(locale(&[], "", &[("LANG", "C.UTF-8")]), us);
+        assert_eq!(facts(&locale(&[], "", &[("LANG", "C.UTF-8")])), facts(&us));
         let host = [("LANG", "ja_JP.UTF-8")];
         let ja = locale(&[], "", &host);
         assert_eq!((ja.country, ja.codepage), (81, 932));
         // 1004 is a PM queue's code page only; 1200 is not supported at all.
         for (v, bad) in [(COUNTRY_VAR, "0"), (COUNTRY_VAR, "x"), (COUNTRY_VAR, ""), (CODEPAGE_VAR, "1004"), (CODEPAGE_VAR, "1200"), (LANGUAGE_VAR, "ja_XX"), (TIME_VAR, "?")] {
-            assert_eq!(locale(&[(v, bad)], "", &host), ja, "{v}={bad}");
+            assert_eq!(facts(&locale(&[(v, bad)], "", &host)), facts(&ja), "{v}={bad}");
         }
-        assert_eq!(locale(&[], "COUNTRY=abc\nCODEPAGE=0\nSET LANG=\nSET LC_TIME=81\n", &host), ja);
+        assert_eq!(facts(&locale(&[], "COUNTRY=abc\nCODEPAGE=0\nSET LANG=\nSET LC_TIME=81\n", &host)), facts(&ja));
         // A language of its own making, on a host.
         assert_eq!(names(&locale(&[], "", &[("LANG", "xx_YY.UTF-8")]))[0], "xx_YY");
         // A country without formats: its code, and the formats of the next.
@@ -423,11 +406,37 @@ mod tests {
     #[test]
     fn a_changed_country_brings_its_formats_and_keeps_the_rest() {
         let l = locale(&[(LANGUAGE_VAR, "zh_TW"), (COUNTRY_VAR, "88"), (NUMBERS_VAR, "de_DE")], "", &[]);
-        let de = l.with_country(49);
+        let with = |l: &Os2Locale, country| l.with_session(l.session_in(country));
+        let de = with(&l, 49);
         assert_eq!((de.country, de.codepage, de.time.date_fmt, de.money.symbols[0]), (49, 950, 1, "€"));
-        assert_eq!(names(&l.with_country(81)), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "de_DE"].map(String::from), "the numbers were set alone");
-        let odd = l.with_country(999);
+        assert_eq!(names(&with(&l, 81)), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "de_DE"].map(String::from), "the numbers were set alone");
+        let odd = with(&l, 999);
         assert_eq!((odd.country, &odd.time, &odd.money), (999, &l.time, &l.money), "an unknown country: only its code");
+        // After a locale of every aspect, a country changes the region's.
+        let all = l.with_session(Said::parse("COUNTRY=JP;LANG=ja_JP;LC_TIME=sv_SE").unwrap());
+        assert_eq!(names(&with(&all, 33)), ["zh_TW", "zh_TW", "zh_TW", "fr_FR", "fr_FR", "de_DE"].map(|n| n.replace("zh_TW", "ja_JP")));
+    }
+
+    #[test]
+    fn a_session_s_locale_comes_before_the_start_s() {
+        let l = locale(&[(SORTING_VAR, "sv_SE"), (COUNTRY_VAR, "1")], "SET LANG=en_GB\nCOUNTRY=044,X\n", &[]);
+        assert_eq!((names(&l), l.country, l.codepage), (["en_GB", "en_GB", "sv_SE", "en_US", "en_US", "en_US"].map(String::from), 1, 850));
+        let said = |t: &str| l.with_session(Said::parse(t).unwrap());
+        let both = said("LANG=zh_TW;COUNTRY=JP;LC_NUMERIC=de_DE");
+        assert_eq!(names(&both), ["zh_TW", "zh_TW", "sv_SE", "ja_JP", "ja_JP", "de_DE"].map(String::from));
+        assert_eq!((both.country, both.codepage), (81, 850), "its strings are in the code page it started with");
+        // It replaces the one before, whole; one that says nothing gives
+        // the start's back.
+        let next = both.with_session(Said::parse("LANG=fr_FR").unwrap());
+        assert_eq!((next.country, next.name(Aspect::Numbers).to_string()), (33, "fr_FR".into()), "as SET LANG= alone in CONFIG.SYS");
+        assert_eq!((names(&both.with_session(Said::default())), both.with_session(Said::default()).country), (names(&l), 1));
+    }
+
+    #[test]
+    fn country_info_is_laid_out_as_the_structure() {
+        let info = locale(&[(COUNTRY_VAR, "DE"), (TIME_VAR, "en_US")], "", &[]).country_info(1252);
+        assert_eq!((&info[..12], &info[12..17]), (&[49, 0, 0, 0, 0xE4, 4, 0, 0, 0, 0, 0, 0][..], &[0x80, 0, 0, 0, 0][..]));
+        assert_eq!(&info[17..34], b".\0,\0-\0:\0\x03\x02\0\0\0\0\0;\0");
     }
 
     // ── dbcs_lead_ranges ─────────────────────────────────────────────────────

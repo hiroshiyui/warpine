@@ -2679,9 +2679,9 @@ impl SdlRenderer {
                     wm.sys_colors.set_all(&colors);
                     wm.broadcast_sys_color_change(options);
                 }
-                // The session's country changed (round nine S6): this
-                // program's formats follow from its next call.
-                ServerMsg::Country { country } => shared.set_country(country),
+                // The session's locale changed (ADR-0233): this program's
+                // formats follow from its next call.
+                ServerMsg::Locale { said } => if let Some(said) = crate::settings::locale_names::Said::parse(&said) { shared.set_session_locale(said) },
                 // An event of one of this program's notifications on the
                 // host (ADR-0171 addendum), for its window.
                 ServerMsg::HostNote { hwnd, user, kind, value } => {
@@ -3815,11 +3815,11 @@ impl PmRenderer for SdlRenderer {
                     if bg.is_some_and(set_desktop_bg) { self.force_full = true; }
                 }
             },
-            // A package's process keeps the session's country (as its
+            // A package's process keeps the session's locale (as its
             // colours); the in-process desktop holds no other program.
-            GUIMessage::Country(country) => match &self.host {
+            GUIMessage::Locale(said) => match &self.host {
                 Host::Remote(_) if crate::loader::inherit::guest_read_only() => {}
-                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::Country { country }, None); }
+                Host::Remote(r) => { r.link().send(&crate::desktop::proto::ClientMsg::Locale { said }, None); }
                 Host::Local(_) => {}
             },
             GUIMessage::SystemModal(frame) => {

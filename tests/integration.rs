@@ -863,6 +863,26 @@ fn test_country_and_codepage_from_the_environment() {
     }
 }
 
+/// locale_test (ADR-0233): texts in one language, dates and money of
+/// another region, and the session's locale changed under the program.
+#[test]
+fn a_program_speaks_one_language_and_counts_in_another_region() {
+    const SAMPLE: &str = "samples/locale_test/locale_test.exe";
+    if !can_run(SAMPLE) { return; }
+    check_locale_test(Path::new(&sample_path(SAMPLE)));
+}
+
+/// locale_test's checks, whatever built `exe`.
+fn check_locale_test(exe: &Path) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new("timeout").arg("30").arg(warpine()).args(["--language=zh_TW", "--country=JP", "--codepage=1208"]).arg(exe)
+        .envs(PINNED_ENV.iter().copied()).env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in ["今天是 2026/12/26，餘額 ¥98,765。", "本日は26.12.2026、残高は¥98.765です。", "locale_test: done 21/21"] {
+        assert!(text.contains(line), "{line}: {text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// A reader of Chinese who lives in Japan (ADR-0233), by the settings and
 /// by the host's variables: Japan's country and formats, Chinese's code
 /// page.
@@ -8866,7 +8886,7 @@ fn gui_pm_xproc_test_calls_on_another_programs_windows() {
 /// input: the script only ends a stuck run.
 #[test]
 fn gui_pm_xcountry_test_running_programs_follow_the_sessions_country() {
-    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 13, "20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xcountry_test/pm_xcountry_test.exe", "pm_xcountry_test", 15, "20000 quit\n");
 }
 
 /// pm_password_test (ADR-0197 addendum 2026-12-16): the host's input

@@ -11039,6 +11039,18 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpSetSessionLocale(pszLocale: PCSZ) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpQueryLocale(ulCategory: ULONG, pszName: PSZ, cb: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpQueryLocaleInfo(pszLocale: PCSZ, ulCodePage: ULONG, pInfo: PCOUNTRYINFO, cb: ULONG) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpQueryHostLocale() -> ULONG;
 }
 
@@ -14788,9 +14800,16 @@ pub const MLM_WRPREDO: ULONG = 0xfb4;
 pub const MLM_WRPQUERYREDO: ULONG = 0xfb5;
 pub const XCPT_RET_TRAP: ULONG = 0x10003fd;
 pub const CALLBACK_RET_TRAP: ULONG = 0x10003fe;
+pub const WRP_LC_MESSAGES: ULONG = 0;
+pub const WRP_LC_CTYPE: ULONG = 1;
+pub const WRP_LC_COLLATE: ULONG = 2;
+pub const WRP_LC_TIME: ULONG = 3;
+pub const WRP_LC_MONETARY: ULONG = 4;
+pub const WRP_LC_NUMERIC: ULONG = 5;
 pub const WRP_HOST_COUNTRY: ULONG = 0x1;
 pub const WRP_HOST_CODEPAGE: ULONG = 0x2;
 pub const WRP_HOST_ENGINE: ULONG = 0x4;
+pub const WRP_HOST_LANGUAGE: ULONG = 0x8;
 pub const WRP_GRANT_WRITE: ULONG = 0x1;
 pub const WRP_GRANT_KEEP: ULONG = 0x2;
 pub const WRP_FDS_KEEPBOX: ULONG = 0x40000000;

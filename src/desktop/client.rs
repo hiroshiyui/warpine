@@ -159,7 +159,7 @@ const MAX_HELD: usize = 256;
 /// session would not learn otherwise and nobody waits for the answer to
 /// (a call without a number is a note to the server itself).
 fn kept_while_down(msg: &ClientMsg) -> bool {
-    matches!(msg, ClientMsg::Call { id: 0, .. } | ClientMsg::SysColors { .. } | ClientMsg::Country { .. })
+    matches!(msg, ClientMsg::Call { id: 0, .. } | ClientMsg::SysColors { .. } | ClientMsg::Locale { .. })
 }
 
 /// The connection of the moment.

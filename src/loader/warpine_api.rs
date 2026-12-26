@@ -28,6 +28,7 @@ use super::MutexExt;
 
 use super::clock::{self, LocalTime};
 use super::constants::*;
+use crate::settings::locale_names::{Aspect, Region, Said, MAX_SAID};
 
 /// A program's own notifications' events with `WARPINE_DESKTOP=local`
 /// (ADR-0171 addendum): the notifications watched, by the host's id, with
@@ -39,10 +40,6 @@ struct LocalNotes {
 }
 
 static LOCAL_NOTES: std::sync::LazyLock<std::sync::Mutex<LocalNotes>> = std::sync::LazyLock::new(Default::default);
-
-/// The largest country code `WrpSetSessionCountry` takes (OS/2's are
-/// dialling codes, at most three digits).
-const MAX_COUNTRY_CODE: u32 = 999;
 
 impl super::Loader {
     /// Hear this process's notifications' events, once: each posted as
@@ -289,20 +286,83 @@ impl super::Loader {
     /// TODO(unverified): Warpine's own call).
     /// `WrpSetSessionCountry(ULONG ulCountry)` (WARPINE.44, round nine S6):
     /// System Setup's new country for the session's running programs. This
-    /// program takes its formats at once ([`super::SharedState::set_country`]);
-    /// through the desktop server every other program does as its message
-    /// arrives, and `org.warpine.Settings` signals `CountryChanged`. The code
+    /// program takes its formats at once; through the desktop server every
+    /// other program does as its message arrives, and
+    /// `org.warpine.Settings` signals `CountryChanged`. The code
     /// page is not changed: a running program's strings are in its own
     /// (TODO(unverified): Warpine's own call). A country of 0 or above 999
     /// is `ERROR_INVALID_PARAMETER`; a package's process may not change the
     /// session's (`ERROR_ACCESS_DENIED`).
     pub(crate) fn wrp_set_session_country(&self, country: u32) -> u32 {
-        if country == 0 || country > MAX_COUNTRY_CODE { return ERROR_INVALID_PARAMETER; }
-        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
-        self.shared.set_country(country);
-        if let Some(tx) = &self.shared.window_mgr.lock_or_recover().gui_tx {
-            let _ = tx.send(crate::gui::GUIMessage::Country(country));
+        if Region::of_country(country).is_none() { return ERROR_INVALID_PARAMETER; }
+        self.change_session_locale(self.shared.locale().session_in(country))
+    }
+
+    /// `WrpSetSessionLocale(PCSZ pszLocale)` (WARPINE.57, ADR-0233
+    /// decision 5): what System Setup saved of the locale, for the
+    /// session's running programs, all in one: `COUNTRY=`, `LANG=` and
+    /// `LC_...=` as in CONFIG.SYS, `;` between two ([`Said::parse`]). As
+    /// `WrpSetSessionCountry` otherwise; `org.warpine.Settings` signals
+    /// `LocaleChanged` too. `ERROR_INVALID_PARAMETER` when a part of it is
+    /// unknown, and nothing changes (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_set_session_locale(&self, psz: u32) -> u32 {
+        match self.said_at(psz) {
+            Some(said) => self.change_session_locale(said),
+            None => ERROR_INVALID_PARAMETER,
         }
+    }
+
+    fn change_session_locale(&self, said: Said) -> u32 {
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let text = said.to_string();
+        self.shared.set_session_locale(said);
+        if let Some(tx) = &self.shared.window_mgr.lock_or_recover().gui_tx {
+            let _ = tx.send(crate::gui::GUIMessage::Locale(text));
+        }
+        NO_ERROR
+    }
+
+    /// What the locale text at `psz` says.
+    fn said_at(&self, psz: u32) -> Option<Said> {
+        let text = self.guest_cstr(psz, MAX_SAID)?;
+        Said::parse(std::str::from_utf8(&text).ok()?)
+    }
+
+    /// `WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb)`
+    /// (WARPINE.58, ADR-0233 decision 5): the locale (`zh_TW`) that decides
+    /// `WRP_LC_*` category `ulCategory` now; `LANG` and `LC_...` in the
+    /// program's environment say what did when it started.
+    /// `ERROR_INVALID_PARAMETER` for another category or a bad pointer,
+    /// `ERROR_BUFFER_OVERFLOW` for a buffer too small (TODO(unverified):
+    /// Warpine's own call).
+    pub(crate) fn wrp_query_locale(&self, category: u32, p_name: u32, cb: u32) -> u32 {
+        let Some(&aspect) = Aspect::ALL.get(category as usize) else { return ERROR_INVALID_PARAMETER };
+        if p_name == 0 { return ERROR_INVALID_PARAMETER; }
+        let name = format!("{}\0", self.shared.locale().name(aspect));
+        if name.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        if self.guest_write_bytes(p_name, name.as_bytes()).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
+    /// `WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO
+    /// pInfo, ULONG cb)` (WARPINE.59): what `DosQueryCtryInfo` would give
+    /// once `WrpSetSessionLocale(pszLocale)` were called (NULL: gives now),
+    /// the currency in code page `ulCodePage` (0: the process's); nothing
+    /// changes. System Setup shows it before the user saves.
+    /// `ERROR_INVALID_PARAMETER` for a text `WrpSetSessionLocale` refuses,
+    /// a bad pointer or a `cb` that is not the structure's size,
+    /// `ERROR_INVALID_CODE_PAGE` for a code page Warpine lacks
+    /// (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_query_locale_info(&self, psz: u32, cp: u32, p_info: u32, cb: u32) -> u32 {
+        if p_info == 0 || cb as usize != super::locale::COUNTRYINFO_SIZE { return ERROR_INVALID_PARAMETER; }
+        let cp = if cp == 0 { self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) } else { cp };
+        if !super::stubs::is_supported_codepage(cp) { return ERROR_INVALID_CODE_PAGE; }
+        let mut locale = self.shared.locale();
+        if psz != 0 {
+            let Some(said) = self.said_at(psz) else { return ERROR_INVALID_PARAMETER };
+            locale = locale.with_session(said);
+        }
+        if self.guest_write_bytes(p_info, &locale.country_info(cp)).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 

@@ -497,6 +497,9 @@
     { "WrpSetTaskbarButtonRect", F(WrpSetTaskbarButtonRect), 2, 1, B_NONE, R_SAME, { VALUE(0x1), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpClearEngineData", F(WrpClearEngineData), 1, 1, B_NONE, R_SAME, { STRING("no ID", 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryEngineLanguages", F(WrpQueryEngineLanguages), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpSetSessionLocale", F(WrpSetSessionLocale), 1, 1, B_NONE, R_SAME, { STRING("no locale", 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryLocale", F(WrpQueryLocale), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpQueryLocaleInfo", F(WrpQueryLocaleInfo), 4, 1, B_NONE, R_SAME, { STRING("LANG=ja_JP", 0), VALUE(0), DATA(44, 0), VALUE(0x2C) }, 0, { { 0, 0, 0, 0 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

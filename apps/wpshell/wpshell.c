@@ -323,6 +323,11 @@ SOM_Scope void SOMLINK wrpset_CountryChanged( org_warpine_Settings *somSelf, Env
     (void)somSelf; (void)ev;
 }
 
+SOM_Scope void SOMLINK wrpset_LocaleChanged( org_warpine_Settings *somSelf, Environment *ev )
+{
+    (void)somSelf; (void)ev;
+}
+
 /* ---- Object calls for packages (ADR-0170) ----
  *
  * Every object a package makes is its own: the Shell records its package

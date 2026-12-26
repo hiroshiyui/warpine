@@ -146,6 +146,94 @@ impl Region {
     }
 }
 
+/// What a locale decides, a category of POSIX's each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aspect { Messages, Characters, Sorting, Time, Money, Numbers }
+
+impl Aspect {
+    pub const ALL: [Self; 6] = [Self::Messages, Self::Characters, Self::Sorting, Self::Time, Self::Money, Self::Numbers];
+
+    /// Its variable, in the host's environment and in a program's.
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Messages => "LC_MESSAGES", Self::Characters => "LC_CTYPE", Self::Sorting => "LC_COLLATE",
+            Self::Time => "LC_TIME", Self::Money => "LC_MONETARY", Self::Numbers => "LC_NUMERIC",
+        }
+    }
+
+    /// Whether a region fills it, and not a language.
+    pub fn is_regional(self) -> bool { matches!(self, Self::Time | Self::Money | Self::Numbers) }
+}
+
+/// The longest text of [`Said::parse`].
+pub const MAX_SAID: usize = 256;
+
+/// What one source says about the locale: Warpine's settings, CONFIG.SYS,
+/// the session (`WrpSetSessionLocale`) or the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// The aspects set alone, by [`Aspect`].
+    pub own: [Option<LocaleName>; 6],
+    /// The language, where it is a choice apart from the region.
+    pub language: Option<LocaleName>,
+    pub region: Option<Region>,
+    /// `LANG`: what is said about nothing else.
+    pub rest: Option<LocaleName>,
+    /// A code page Warpine has.
+    pub codepage: Option<u32>,
+}
+
+impl Said {
+    /// What the text of `WrpSetSessionLocale` says: `COUNTRY=`, `LANG=` and
+    /// `LC_...=` as in CONFIG.SYS, a `;` between two. `None` when a name or
+    /// a value is unknown, so that nobody hears half of it.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() > MAX_SAID { return None; }
+        let mut said = Self::default();
+        for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+            let (name, value) = part.split_once('=')?;
+            let locale = || LocaleName::parse(value).filter(LocaleName::is_known);
+            match name.trim() {
+                "COUNTRY" => said.region = Some(Region::parse(value)?),
+                "LANG" => said.rest = Some(locale()?),
+                name => said.own[Aspect::ALL.iter().position(|a| a.category() == name)?] = Some(locale()?),
+            }
+        }
+        Some(said)
+    }
+
+    /// POSIX's variables, as `var` finds them: an empty one is none, and
+    /// one that is no locale's name is passed over (a host may have locales
+    /// of its own making).
+    pub fn by_variables(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        let name = |v: &str| var(v).filter(|t| !t.is_empty()).and_then(|t| LocaleName::parse(&t));
+        let all = name("LC_ALL");
+        Self { own: Aspect::ALL.map(|a| all.clone().or_else(|| name(a.category()))), rest: name("LANG"), ..Self::default() }
+    }
+
+    /// The locale of `aspect`, if this says any. A region's is named in
+    /// `language` where that is spoken there.
+    pub fn name(&self, aspect: Aspect, language: &str) -> Option<LocaleName> {
+        self.own[aspect as usize].clone()
+            .or_else(|| if aspect.is_regional() { self.region?.locale(language) } else { self.language.clone() })
+            .or_else(|| self.rest.clone())
+    }
+}
+
+/// As [`Said::parse`] reads it (the session says neither a language apart
+/// from `LANG` nor a code page).
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        if let Some(r) = self.region { parts.push(r.territory.map_or_else(|| format!("COUNTRY={}", r.country), |t| format!("COUNTRY={t}"))); }
+        if let Some(l) = &self.rest { parts.push(format!("LANG={l}")); }
+        for a in Aspect::ALL {
+            if let Some(l) = &self.own[a as usize] { parts.push(format!("{}={l}", a.category())); }
+        }
+        f.write_str(&parts.join(";"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +252,20 @@ mod tests {
         }
         assert!(LocaleName::parse("ja_JP").unwrap().is_known() && LocaleName::parse("eo").unwrap().is_known());
         assert!(!LocaleName::parse("ja_XX").unwrap().is_known());
+    }
+
+    #[test]
+    fn a_session_s_text_is_read_whole_or_not_at_all() {
+        for text in ["", "LANG=zh_TW", "COUNTRY=JP;LANG=zh_TW;LC_COLLATE=ja_JP;LC_NUMERIC=de_DE", "COUNTRY=999", "COUNTRY=AR", "LANG=C"] {
+            assert_eq!(Said::parse(text).expect(text).to_string(), text);
+        }
+        assert_eq!(Said::parse(" COUNTRY = 081 ; LANG=zh-Hant-TW;").unwrap().to_string(), "COUNTRY=JP;LANG=zh_TW");
+        for bad in ["LANG", "LANG=", "LANG=ja_XX", "COUNTRY=0", "LC_ALL=ja_JP", "PATH=C:\\", "COUNTRY=JP;LC_TIME=x", &format!("LANG=ja{}", ";".repeat(MAX_SAID))] {
+            assert_eq!(Said::parse(bad), None, "{bad}");
+        }
+        // The longest there is fits.
+        let all = Said { own: Aspect::ALL.map(|_| LocaleName::parse("zh_TW")), rest: LocaleName::parse("zh_TW"), region: Region::of_country(999), ..Said::default() };
+        assert!(all.to_string().len() <= MAX_SAID);
     }
 
     #[test]
