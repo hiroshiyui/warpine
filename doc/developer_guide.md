@@ -50,7 +50,7 @@ Warpine's execution pipeline has four stages:
 ```
 
 1. **Parse** — `LxFile::open()` reads the MZ+LX executable: headers, object table, page map, fixup records, and import tables.
-2. **Load** — `Loader::load()` allocates 128 MB of KVM guest memory, maps executable pages into it, and applies relocations (fixups).
+2. **Load** — `Loader::load()` maps the executable's pages into the 256 MB of guest memory and applies its relocations (fixups).
 3. **Execute** — `Loader::run_vcpu()` creates a KVM vCPU in 32-bit protected mode and enters the VMEXIT loop.
 4. **Thunk** — When the guest calls an OS/2 API, it hits an INT 3 breakpoint at a magic address. The resulting `VMEXIT_DEBUG` is caught by the host, which reads arguments from the guest stack, executes the API in Rust, and writes the result back to guest RAX.
 
@@ -89,7 +89,7 @@ Unit tests for the parser live alongside the source in `src/lx/`.
 Warpine uses Linux KVM (Kernel-based Virtual Machine) for hardware-accelerated x86 emulation. The setup in `Loader::new()`:
 
 1. **Create VM** — Open `/dev/kvm`, create a VM file descriptor.
-2. **Allocate guest memory** — `mmap` 128 MB of anonymous memory, register it as a KVM memory region at guest physical address 0.
+2. **Allocate guest memory** — `mmap` 256 MB of anonymous memory (`GUEST_MEM_SIZE`), register it as a KVM memory region at guest physical address 0.
 3. **Set up GDT and LDT** — A Global Descriptor Table (2058 entries, ~16 KB at `GDT_BASE` 0x01800000) and the process's LDT (ADR-0134; 4096 entries, 32 KB at `LDT_BASE` 0x01805000, both supervisor-only) are written into guest memory:
    - GDT[0]: null descriptor
    - GDT[1] (selector 0x08): 32-bit code segment — base 0, limit 4 GB, execute/read
@@ -184,7 +184,6 @@ Guest memory helpers in `src/loader/guest_mem.rs` provide safe access:
 **Paging (ADR-0088, ADR-0131, `paging.rs`).** Threads run with PAE paging (`CR0.PG`, `CR4.PAE`) and `EFER.NXE` (the vCPU's CPUID gets the NX leaf alone, `kvm_backend::nx_cpuid`). Each has a paging block of four pages from the paging arena (`alloc_paging_block` / `free_paging_block`, which give and take the CR3 value, `cr3_of_block` / `block_of_cr3`; `SharedState::paging_arena`, `paging_block`; ADR-0113): the page directory of the first gigabyte (512 entries of 2 MB: large pages one-to-one, except the program area's, the allocator's and the shared arena's chunks, through the process tables every thread shares, ADR-0114, and the chunk holding `TLM_PAGE` (`TLM_CHUNK`, the system area's, ADR-0094), which leads to the TLM table); the TLM table, mapping those 2 MB one-to-one except `TLM_PAGE` (entry `TLM_ENTRY`), the FS window and the ring-0 window; the thread's own thread-local page, which `TLM_ENTRY` leads to; and its ring-0 page (ADR-0113). Its PDPT (`pdpt_of_block`: entry 0 the block's directory, 1–3 the process's `HIGH_DIRECTORIES` mapping the rest of 4 GB) has a 4 KB page of its own in the PDPT area below the shared arena (`PDPT_AREA_BASE`, 16 MB of supervisor-only large pages, one page per paging block, 4096, written once when the block is allocated), so no PDPT shares a page with anything another thread or the processor uses (ADR-0131 addenda); private allocations end at `DYNAMIC_ALLOC_END` below it. Every entry is present and writable, but for Warpine's own pages, which are supervisor-only, and the thunks' 2 MB, which are read-only (ADR-0113). Execute permission (ADR-0131): `PageAccess` has `ReadExec` / `ReadWriteExec`; `process_pte` sets the XD bit unless the access is executable or `nx_enforced()` is false (`set_nx_enforced`, from `WARPINE_NX` in `main.rs`); module code objects (`protect_objects`, `PageMap::executable`, also for allocator pages in `apply_pending_allocations`), `PAG_EXECUTE` region pages (`access_of`) and shared blocks with `PAG_EXECUTE` (`ArenaBlock::access_of`) are executable; among the large pages and the TLM table only the thunks and the IDT stubs (`ring0_code`). A fetch fault (`PF_ERROR_FETCH`) is never retried on a page that does not allow it (`PageMap::fault`, `arena_fault`), and `seh.rs` reports `XCPT_EXECUTE_ACCESS`. `setup_vcpu_segments_32bit(vcpu, tib, cr3)` turns paging on for a non-zero block (thread 1's from `create_initial_vcpu`, a created thread's from `DosCreateThread` when its creator runs paged); `end_thread` frees the block (`ThreadMemory::paging`). The host side follows: `run_vcpu` sets `guest_mem::set_thread_tlm_backing` (a thread-local) from the vCPU's CR3, and `GuestMemory::ptr_at` sends an access lying wholly inside `TLM_PAGE` to that page, so API calls read and write the calling thread's own words. Other host threads (the GUI's) have no backing and see the page at `TLM_PAGE` itself. `DosAllocThreadLocalMemory` / `DosFreeThreadLocalMemory` hand out the area's 32 DWORDs through `SharedState::tlm` (`TlmArea`, a word bitmap plus each block's length). KVM's `GuestSregs` carries CR3 for this. Security: the host translates only `TLM_PAGE`, never walking the guest's tables, and accepts a CR3 only as one of the arena's blocks (`valid_block`, checked arithmetic). Protected memory: `GuestMemory::write`, `write_bytes` and `slice_mut` refuse writes touching the GDT, IDT and stubs or the paging arena (`guest_mem::protected`, on the address as given, before `TLM_PAGE` is translated), so no API call writes Warpine's structures through a guest's pointer; `setup_idt`, `alloc_paging_block`, `ensure_process_tables` and `vmem.rs` write them through `system_write` / `system_write_bytes` (ADR-0113 step 5, which also removed the ring-0 paging watch and the repair of thread tables). `end_by_fault`'s reset drops a half-delivered exception (`VcpuBackend::clear_pending_events`, `KVM_SET_VCPU_EVENTS`) and restores the starting sregs before an exit-list routine runs. `MMIO_STORM_LIMIT` (1,000 MMIO exits in a row, kicks not counting) ends a thread as a trap, and `finish_mmio` completes every MMIO exit at once (a `KVM_RUN` with `immediate_exit`), since registers changed before KVM completes it are lost. Crash reports print CR3 and `PagingStatus` (paging off, the thread's own block, or another CR3). Tests: `paging.rs` unit tests (`protected_memory_takes_only_system_writes`), `samples/paging_abuse_test` (five hostile variants) with `a_guest_cannot_reach_its_paging`, `a_guest_reading_past_its_memory_ends_as_a_trap` and `test_sigterm_during_accesses_past_guest_memory_runs_the_exit_list`.
 
 **Protected memory and the guest's stack (security audit 2026-11-25).** Besides never writing Warpine's protected memory through a guest address, the host never copies it back: `guest_read_bytes` (the same as `guest_read_buffer`) refuses a range that touches it, `read_guest_string` ends a string where it begins, and a single-value `guest_read` returns `None` there; Warpine's own reads of its structures (GDT, IDT, process tables, ring-0 frames, the bytes at a fault and the crash dump's) use `system_read`. Before an API runs, `vcpu_loop` checks that the return address at ESP can be read and that `MAX_HOST_FRAME_BYTES` (an owner-drawing structure and its call, more than a call chain's or a dialog's frame) below ESP can be written (`frame_fits`, which asks `guest_slice_mut`); else the process ends as by a fault (`end_by_exception`), so the frames built later for that call cannot fail. `setup_exception_dispatch` checks its own 20 bytes and returns false when no handler can run (its callers end the process as an unhandled exception); `drive_unwind` stops an unwind with no room for the next handler's call; `continue_call_chain` skips a call without room. Every host frame of a call into the guest goes through `vcpu.rs` `push_frame` (window procedures, `WM_CREATE`, `WM_MINMAXFRAME`, `WM_DESTROY`, dialog loops, owner drawing, call chains, DLL initialization, exception and unwind handlers): past `pm_hook::MAX_FRAME_NESTING` (512) frames on the thread (`frames_allow_a_call`), the frame is still pushed but the guest goes straight to `CALLBACK_RET_TRAP` (`XCPT_RET_TRAP` for a handler) with EAX 0, so the API finishes as if the procedure had returned 0 (code review 2026-12-08, `samples/pm_sendnest_test`).
-- `translate_path(os2_path)` — Convert `C:\path` to a Unix path, with sandbox boundary enforcement.
 
 ---
 
@@ -469,7 +468,7 @@ Each OS/2 thread maps to a native Rust thread with its own KVM vCPU. The thread 
 - **Waiting.** `DosWaitThread` supports `DCWW_WAIT` / `DCWW_NOWAIT`, `*ptid == 0` for any thread, reports an already-ended thread at once (once), and returns `ERROR_INVALID_THREADID` for thread 1 or the caller. `DosKillThread` sets the kill flag and kicks the thread; it ends at once if it runs guest code, after the call if it is blocked in one, and on resume if it is suspended. The front ends call `wait_for_process_end()` after thread 1's `run_vcpu` returns, because thread 1 may end before the others.
 - **Kicking a vCPU** (`VcpuKick`, `VcpuBackend::kicker()`; `ThreadTable::set_kicker` / `kick` / `kick_all_but`, registered by `run_vcpu`, dropped by `ThreadTable::end`). A kick makes a vCPU that runs guest code leave it with `VmExit::Interrupted`; the vCPU loop then `continue`s to the top of the pass, which looks at the flags (critical section, process end, exit list, suspension, kill, signals) and re-enters the guest with its registers untouched. KVM (`kvm_backend.rs`, `KvmKick`) follows the Linux KVM API's `immediate_exit`: the kicker stores 1 in the vCPU's `kvm_run.immediate_exit` byte (an `AtomicU8` over the mapped page, behind a mutex that `KvmVcpu::drop` clears before the page is unmapped) and then sends the real-time kick signal (`host_signal::kick_signal()`, `SIGRTMIN + 2`, no-op handler with `SA_RESTART`) with `tgkill` to the host thread recorded in `host_tid` while it is inside `KVM_RUN`. A vCPU about to enter `KVM_RUN` sees the byte and returns `EINTR` at once; one inside is interrupted by the signal. On `EINTR` the vCPU thread clears the byte before the loop looks at its flags, so a later kick is never lost. Several kicks before an exit count as one. The mock backend's `MockKick` counts kicks and makes the next `run()` return `Interrupted`. Callers: `enter_crit_sec` (all but the owner), `DosKillThread`, `DosSuspendThread`, `begin_exit_list`, `request_process_exit` (all), a signal for thread 1. A thread blocked in a host call is not kicked; the common blocking calls look at `Loader::interrupted()` instead (see "Interrupting blocking calls").
 - **Suspension** (`DosSuspendThread` 238 / `DosResumeThread` 237, `stubs.rs`; `ThreadTable::suspend` / `resume` / `suspend_count`, `Threads::wait_while_suspended` + `resumed` condvar). Suspensions count; the thread runs again at 0. `vcpu_loop` waits at the top of each pass while the count is above 0 (after the critical-section, process-end and exit-list checks, before the kill check: a killed suspended thread ends on resume), then looks at all flags again. The process ending or an exit list on another thread releases the wait. Suspending the calling thread or a thread that does not run is `ERROR_INVALID_THREADID`; resuming a thread that is not suspended `ERROR_NOT_FROZEN`. Sample `thread_control_test`.
-- **Unverified** (doc/TODOs.md, "Thread follow-ups"): thread 1 calling `DosExit(EXIT_THREAD)` while others run lets the process go on until its last thread ends.
+- **Unverified:** thread 1 calling `DosExit(EXIT_THREAD)` while others run lets the process go on until its last thread ends.
 
 All threads share the same `SharedState` via `Arc`. Managers are protected by `Mutex` with a documented lock ordering to prevent deadlocks:
 
@@ -1059,7 +1058,7 @@ The system input queue stores each event with its arrival time (`stubs::ms_count
 
 There is no `FID_SYSMENU` window. `WinDefWindowProc` / `WinDefDlgProc` turn `WM_SYSCOMMAND(SC_SYSMENU)` into `GUIMessage::SystemMenu` (`loader/pm_sysmenu.rs`, `Loader::frame_syscommand`), and the renderer opens a `PopupMenu` built by `system_menu::frame_system_menu_items(frame_flags, state)` below the icon; a click on the icon opens it directly, and Alt+Space / Shift+Esc are in `SYSTEM_ACCELS`. `PopupOwner` decides where a choice goes: a frame's menu → `WM_SYSCOMMAND(SC_*, MPFROM2SHORT(CMDSRC_MENU, fPointer))` to the client; a `WinPopupMenu` menu → `WM_COMMAND` / `WM_SYSCOMMAND` / `WM_HELP` to the owner; the VIO menu → `vio_command`. Item order, accelerator texts and enabling follow the GG24-3732 screenshot also used for the VIO menu (unverified against a reference page).
 
-`SC_MOVE` / `SC_SIZE` (Alt+F7 / Alt+F8) become `GUIMessage::TrackFrame` when `system_menu::can_track` allows (Move unless maximized; Size only with `FCF_SIZEBORDER` in the normal state). The renderer keeps a `FrameTrack` around `frame_track::KeyTrack`, a pure state machine: arrows move by `FRAME_TRACK_STEP` (8 pels) or, when sizing, first pick an edge or corner; Enter keeps, Esc restores; one `WM_SIZE` is posted at the end. The VIO window uses the same `KeyTrack` with a cell-sized step. No `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` is sent and the frame moves rather than an outline (doc/TODOs.md).
+`SC_MOVE` / `SC_SIZE` (Alt+F7 / Alt+F8) become `GUIMessage::TrackFrame` when `system_menu::can_track` allows (Move unless maximized; Size only with `FCF_SIZEBORDER` in the normal state). The renderer keeps a `FrameTrack` around `frame_track::KeyTrack`, a pure state machine: arrows move by `FRAME_TRACK_STEP` (8 pels) or, when sizing, first pick an edge or corner; Enter keeps, Esc restores; one `WM_SIZE` is posted at the end. The VIO window uses the same `KeyTrack` with a cell-sized step. The frame itself moves, not an outline. A subclassed frame tracks itself instead: it is posted `WM_TRACKFRAME`, and asked `WM_QUERYTRACKINFO` through its own procedure (ADR-0089).
 
 `WinPopupMenu` maps `(x, y)` from the parent window to the desktop — the menu's bottom-left corner, or the middle of the item's row with `PU_POSITIONONITEM` — and sends `GUIMessage::PopupMenu` with the menu's items, their submenus and a conditional cascade menu's default (`MS_CONDITIONALCASCADE`, marked with `pm_menuitems::with_default_mark`). `PopupMenu` keeps the pop-up and its open cascades as levels (at most `POPUP_MAX_CASCADES`): keys act on the innermost level, Right / Enter / a mnemonic open a cascade, Left / Esc close one, and the pointer resting on a row opens its cascade. It renders all levels into one picture the size of the rectangle holding them, and `parts()` names each level's rectangle in it. The scene's `Overlay` carries those parts: the software and layered compositors draw only them, and the remote compositor sends them as the overlay item's parts, which the desktop server already draws and hit-tests (ADR-0052 addendum). Notifications: `win_popup_menu` sets the menu's owner, keeps the request in `WindowManager::pending_popups` and queues the owner calls `MenuInit` and `ShowPopup` (`pm_owner.rs`); `ShowPopup`, made after the owner's `WM_INITMENU`, reads the items again (`show_pending_popup`) and sends `GUIMessage::PopupMenu`. The renderer queues `MenuSelect` (with the command to post for a choice) and `MenuEnd` owner calls for the menu window (`menu_owner_call`) and posts it `WM_NULL`, so its owner's thread makes them when it dispatches that.
 
@@ -1127,7 +1126,7 @@ On OS/2 the session type is chosen when a program starts, not by the program: a 
 
 ### TTY output and ANSI escape sequences
 
-`VioManager::write_tty` is OS/2's `VioWrtTTY`: CR, LF, BS, BEL and TAB (to the next multiple of 8), wrapping and scrolling of the buffer, text in "the current attribute defined by ANSI or the default value of 7". While `ansi_mode` is on (the default, as on OS/2; `VioSetAnsi`), bytes go through `ansi::AnsiParser`, whose state lives in `VioManager` so a sequence split across writes works; parameters and sequence length are bounded. Supported: cursor position and movement (clamped), save / restore, `ESC[2J`, `ESC[K`, SGR (bold, blink, reverse, concealed, colours 30–37 / 40–47 in CGA order, kept in `Rendition`) and wrap mode `ESC[=7h` / `ESC[=7l`; other sequences are swallowed (doc/TODOs.md, "ANSI follow-ups"). `DosWrite` to the console (`Loader::write_handle`) uses `write_tty` in a window, and otherwise passes the bytes to the host's stream while `track_tty` keeps the VIO buffer and cursor in step.
+`VioManager::write_tty` is OS/2's `VioWrtTTY`: CR, LF, BS, BEL and TAB (to the next multiple of 8), wrapping and scrolling of the buffer, text in "the current attribute defined by ANSI or the default value of 7". While `ansi_mode` is on (the default, as on OS/2; `VioSetAnsi`), bytes go through `ansi::AnsiParser`, whose state lives in `VioManager` so a sequence split across writes works; parameters and sequence length are bounded. Supported: cursor position and movement (clamped), save / restore, `ESC[2J`, `ESC[K`, SGR (bold, blink, reverse, concealed, colours 30–37 / 40–47 in CGA order, kept in `Rendition`) and wrap mode `ESC[=7h` / `ESC[=7l`; other sequences are swallowed. `DosWrite` to the console (`Loader::write_handle`) uses `write_tty` in a window, and otherwise passes the bytes to the host's stream while `track_tty` keeps the VIO buffer and cursor in step.
 
 ### Keyboard input
 
@@ -1254,7 +1253,7 @@ The TIB is the calling thread's own: `Loader::exception_chain_addr(vcpu_id)` loo
 - **`DosKillProcess(action, pid)`** (235, `signals.rs`): `ERROR_INVALID_DATA` for an action other than `DKP_PROCESSTREE` 0 / `DKP_PROCESS` 1; the own `PROCESS_ID` posts KILLPROC (and kills the children first for a tree); a child not in `ProcessManager::children` is `ERROR_INVALID_PROCID`, one that has ended but was not waited for `ERROR_ZOMBIE_PROCESS`. A running child gets the request through a pidfd (`host_signal::ProcessHandle`: `pidfd_open` while the child is known to be unreaped, `pidfd_send_signal`), so neither it nor the later `SIGKILL` can reach a process that reused the pid; the call returns at once. `KillTable` (`SharedState::kills`) records the killed child; an `os2-kill-watch` thread (one per child) polls the pidfd and sends `SIGKILL` if the child is still there after `KILL_GRACE + KILL_GRACE_PARENT_MARGIN` (5 + 2 s). `DosWaitChild` reports `codeTerminate = TC_KILLPROCESS` for a killed child whose exit code is `SIGNAL_EXIT_CODE` (`child_termination_code`; a host process ended by a signal reads as code 1), `TC_EXIT` otherwise. Without pidfd (Linux before 5.3) the child is killed at once. `ERROR_NOT_DESCENDANT` is never returned (grandchildren are not known).
 - **Ending from outside** (`end_session`): a closed desktop / VIO window, Ctrl+Esc, `SIGTERM`, KILLPROC from a parent. `KillTable::begin_ending` — the first request posts KILLPROC (no focus needed; `SignalAction::Dispatch`, default action → exit list with `TC_KILLPROCESS`, exit code 1) and starts `exit_after(KILL_GRACE)` (an `os2-kill-grace` thread that calls `request_exit(1)` if the process has not ended by then); a second request ends at once. `run_pm_loop` calls it when `poll_events` returns false and goes on until `exit_requested`.
 - **Terminations** (`request_termination(shared, rc, tc)`): the process is to end as `DosExit(EXIT_PROCESS, rc)` would, from a thread other than thread 1 or from the host side: `SignalState::terminate` + kick; `signal_action` returns `SignalAction::Terminate` first (no stack room needed; from 16-bit code too) and the vCPU loop runs `begin_exit_list(rc, tc)`. Without thread 1 it is `request_exit(rc)`. Used by the end of piped keyboard input (`TC_EXIT`, `kbd_end_of_input`) and by faults no handler sees (`vcpu.rs` `end_by_fault`: a triple fault or an unhandled VM exit is `TC_TRAP`, a `KVM_RUN` error `TC_HARDERROR`; on another thread thread 1 runs the list while the faulting thread waits; on thread 1 its starting segment state is put back first, and not at all after a `KVM_RUN` error).
-- **Signal focus across the screen group** (ADR-0093 addenda): `DosSetSignalExceptionFocus` records the process in the session table `sigfocus` (`signals.rs`: lines `<group> <package> <host pid> <start time>`, `-` outside packages, `parse_focus_table` / `format_focus_table`, at most `MAX_FOCUS_ENTRIES`) while its count is above 0, keyed by `FocusKey { group, package }` — its host process group (`getpgrp`) and its package —, so a package's processes hold a focus apart from the unconfined program sharing their process group. `focus_change(setting, count)`: a set records the caller as holder, only the unset that brings the count to 0 lets go, other unsets change nothing (another process's entry stays). `group_key` gives no screen group to a detached process (`WARPINE_DETACHED`, `signals::DETACHED_ENV`, set for `EXEC_BACKGROUND` and inherited), which never takes the focus; `screen_group` takes the key once per process (`OnceLock`), so a job moved between its terminal's foreground and background (`warpine cmd.exe &`) keeps the focus it recorded. The terminal's foreground (`tcgetpgrp` on a standard handle, `in_background`) is looked at only by `terminal_signal`: a `SIGINT` / `SIGQUIT` reaching a process in the background was not the terminal's, and the process takes it itself. `record_signal_focus` leaves a table it cannot read as it is. Without a terminal the key stays the process group. `WinStartApp`'s children share the starter's group (`doc/TODOs.md`). The terminal's `SIGINT` / `SIGQUIT` arrive as `HostRequest::Terminal` (`host_signal.rs`), apart from the real-time signals of `DosSendSignalException`; `terminal_signal` drops one when `signal_focus_elsewhere` names a live holder (`SessionTables::is_alive`: the same start time, so a reused pid is no holder), and `keyboard_signal` sends a typed Ctrl+C to it (`send_to_identity`).
+- **Signal focus across the screen group** (ADR-0093 addenda): `DosSetSignalExceptionFocus` records the process in the session table `sigfocus` (`signals.rs`: lines `<group> <package> <host pid> <start time>`, `-` outside packages, `parse_focus_table` / `format_focus_table`, at most `MAX_FOCUS_ENTRIES`) while its count is above 0, keyed by `FocusKey { group, package }` — its host process group (`getpgrp`) and its package —, so a package's processes hold a focus apart from the unconfined program sharing their process group. `focus_change(setting, count)`: a set records the caller as holder, only the unset that brings the count to 0 lets go, other unsets change nothing (another process's entry stays). `group_key` gives no screen group to a detached process (`WARPINE_DETACHED`, `signals::DETACHED_ENV`, set for `EXEC_BACKGROUND` and inherited), which never takes the focus; `screen_group` takes the key once per process (`OnceLock`), so a job moved between its terminal's foreground and background (`warpine cmd.exe &`) keeps the focus it recorded. The terminal's foreground (`tcgetpgrp` on a standard handle, `in_background`) is looked at only by `terminal_signal`: a `SIGINT` / `SIGQUIT` reaching a process in the background was not the terminal's, and the process takes it itself. `record_signal_focus` leaves a table it cannot read as it is. Without a terminal the key stays the process group. `WinStartApp`'s children share the starter's group. The terminal's `SIGINT` / `SIGQUIT` arrive as `HostRequest::Terminal` (`host_signal.rs`), apart from the real-time signals of `DosSendSignalException`; `terminal_signal` drops one when `signal_focus_elsewhere` names a live holder (`SessionTables::is_alive`: the same start time, so a reused pid is no holder), and `keyboard_signal` sends a typed Ctrl+C to it (`send_to_identity`).
 - **Keyboard**: `kbd_key_down` (the VIO window) turns Ctrl+C into INTR and Ctrl+Break (Ctrl+Pause, or a Break / Cancel key) into BREAK (`key_signal`) instead of queueing them; `KbdCharIn` / `KbdStringIn` on streams turn byte 0x03 into INTR (`keyboard_signal`); `DosRead` takes standard input as data, and at a terminal the host sends the signal itself. The KBD binary mode is not implemented, so Ctrl+C is always a signal.
 - Must-complete sections (ADR-0058): `Threads::must_complete_step` keeps a nesting count per thread (`must_complete_by`) and thread 1's in the atomic `must_complete`, which `signal_action` and `interrupt::call_interrupted` check first; `end_thread` forgets the thread's count. More interruptible calls: `so_waits_here` / `so_poll` split `so_wait` so `connect` (made `O_NONBLOCK`, `SO_ERROR` after `POLLOUT`) and `so_send_in_slices` (`MSG_DONTWAIT` pieces) wait in slices; `mmpm::wait_or_stop` for `DosBeep` and `MCI_WAIT`; `CmdShell::wait_child` (`try_wait` every `CHILD_POLL`, `SIGTERM`, `KILL_GRACE`) through `interrupt::call_interrupted`, for code that has only `SharedState`; 16-bit calls are bracketed by `begin_call` / `end_call` in `vcpu_loop`.
 - Not done: `ERROR_INVALID_PROCID` for PM programs, signals in the modal dialog loop, Ctrl+Break on a terminal (no such key; `SIGQUIT` keeps its default), session-wide focus (each Warpine process gets the keys of its own window or terminal). Samples `thread_control_test`, `kill_test`.
@@ -1529,17 +1528,9 @@ The shell never holds two `SharedState` manager locks simultaneously. Acquire or
 
 ## Filesystem I/O Design
 
-### Motivation: From "Happens to Work" to "Guaranteed to Work"
+### The goal
 
-The current filesystem I/O is **pass-through**: `translate_path()` maps OS/2 paths to host paths, and `DosOpen`/`DosRead`/`DosWrite` call `std::fs` directly with host `File` objects stored in `HandleManager`. This works for simple cases (e.g., `samples/file_test` writes `test.txt` to the host cwd) but provides no HPFS semantic guarantees:
-
-- Case sensitivity is wrong (host FS is case-sensitive; HPFS is not)
-- Extended attributes are missing entirely
-- File sharing modes (`OPEN_SHARE_DENY*`) are ignored
-- Wildcard matching doesn't follow OS/2 rules
-- Edge cases crash or produce wrong results instead of proper error codes
-
-The goal is a **correctness guarantee**: every valid OS/2 filesystem operation succeeds with correct HPFS behavior. Invalid operations return proper OS/2 error codes, not crashes. The only failure mode is the host side failing (disk full, permissions, etc.).
+A **correctness guarantee**: every valid OS/2 file operation succeeds with HPFS's behaviour (names without regard to case, extended attributes, sharing modes, OS/2's wildcard rules), and an invalid one returns the proper OS/2 error code. The only failure left is the host's own (disk full, permissions).
 
 ### Architecture: VFS Trait as the Correctness Boundary
 
@@ -1554,87 +1545,30 @@ The design uses a `VfsBackend` trait as the **semantic contract** between OS/2 A
                          ▼
                   VfsBackend trait                      (OS/2 semantics contract)
                          │
-               ┌─────────┴──────────┐
-               ▼                    ▼
-        HostDirBackend        HpfsImageBackend          (pluggable backends)
-        (host directory)      (disk image, future)
+          ┌──────────────┼───────────────┐
+          ▼              ▼               ▼
+   HostDirBackend  PackageBackend  MountedBackend       (pluggable backends)
+   (host folder)   (a .WAP file)   (folders mounted
+                                    on another backend)
 ```
 
 **Key principle:** API handlers (`doscalls.rs`) call trait methods and never touch host filesystem primitives (`std::fs`) directly. The VFS is the correctness boundary — if the trait contract is met, OS/2 apps get correct behavior regardless of backend.
 
 ### VfsBackend Trait
 
-The trait surface is driven by OS/2 filesystem semantics, not by what's convenient for any particular backend:
-
-```rust
-pub trait VfsBackend: Send + Sync {
-    // File operations
-    fn open(&self, path: &Os2Path, mode: OpenMode, flags: OpenFlags,
-            sharing: SharingMode) -> Result<VfsFileHandle, Os2Error>;
-    fn close(&self, handle: VfsFileHandle) -> Result<(), Os2Error>;
-    fn read(&self, handle: &VfsFileHandle, buf: &mut [u8]) -> Result<usize, Os2Error>;
-    fn write(&self, handle: &VfsFileHandle, buf: &[u8]) -> Result<usize, Os2Error>;
-    fn seek(&self, handle: &VfsFileHandle, offset: i64, whence: SeekMode) -> Result<u64, Os2Error>;
-
-    // Directory operations
-    fn create_dir(&self, path: &Os2Path) -> Result<(), Os2Error>;
-    fn delete_dir(&self, path: &Os2Path) -> Result<(), Os2Error>;
-    fn delete(&self, path: &Os2Path) -> Result<(), Os2Error>;
-    fn rename(&self, from: &Os2Path, to: &Os2Path) -> Result<(), Os2Error>;
-
-    // Directory enumeration
-    fn find_first(&self, spec: &Os2Path, attr_filter: u32,
-                  level: u32) -> Result<(VfsFindHandle, Vec<DirEntry>), Os2Error>;
-    fn find_next(&self, handle: &VfsFindHandle,
-                 count: u32) -> Result<Vec<DirEntry>, Os2Error>;
-    fn find_close(&self, handle: VfsFindHandle) -> Result<(), Os2Error>;
-
-    // Metadata
-    fn query_path_info(&self, path: &Os2Path, level: u32) -> Result<FileInfo, Os2Error>;
-    fn query_file_info(&self, handle: &VfsFileHandle, level: u32) -> Result<FileInfo, Os2Error>;
-    fn set_file_info(&self, handle: &VfsFileHandle, level: u32,
-                     info: &FileInfo) -> Result<(), Os2Error>;
-
-    // Extended attributes
-    fn get_ea(&self, path: &Os2Path, name: &str) -> Result<Vec<u8>, Os2Error>;
-    fn set_ea(&self, path: &Os2Path, name: &str, data: &[u8]) -> Result<(), Os2Error>;
-    fn enum_ea(&self, path: &Os2Path) -> Result<Vec<EaEntry>, Os2Error>;
-
-    // Volume information
-    fn query_fs_info(&self, level: u32) -> Result<FsInfo, Os2Error>;
-
-    // Locking
-    fn set_file_locks(&self, handle: &VfsFileHandle,
-                      locks: &[LockRange], unlock: &[LockRange]) -> Result<(), Os2Error>;
-}
-```
-
-`VfsFileHandle` and `VfsFindHandle` are opaque types returned by the backend — the API layer never inspects their internals.
+The trait (`src/loader/vfs.rs`) follows OS/2's file system semantics, not what is convenient for one backend: files (open, close, read, write, seek, size, flush), searches, directories, delete / rename / copy, path and file information, extended attributes, volume information, byte-range locks. Every operation returns an `Os2Error` on failure. `VfsFileHandle` and `VfsFindHandle` are opaque: the API layer never looks inside. The methods with a default body (`to_host_path`, `clone_host_file` …) are for backends on host files; others refuse them.
 
 ### DriveManager
 
-The `DriveManager` replaces the current `translate_path()`. It maps drive letters to backends and resolves OS/2 paths to the correct backend + relative path:
+`DriveManager` maps drive letters to backends (drive C at first), keeps each drive's current directory, and holds the process's handles: files (`file_handles`; `file_refs` counts how many share one open backend handle), searches, and the numbers the pipe table has taken, as files and pipes share one number space. With the handles inside it, one lookup yields the backend, its handle and the sharing state.
 
-```rust
-pub struct DriveManager {
-    drives: [Option<DriveMount>; 26],  // A: = 0, B: = 1, ..., Z: = 25
-    current_drive: u8,                 // default: 2 (C:)
-    current_dirs: [String; 26],        // per-drive current directory
-}
+A path is resolved so:
+1. a reserved device name (below) goes to its own handler;
+2. the drive letter, or the current drive: `ERROR_INVALID_DRIVE` when nothing is mounted there;
+3. a relative path from the drive's current directory;
+4. the path relative to the drive's root goes to the backend.
 
-pub struct DriveMount {
-    backend: Box<dyn VfsBackend>,
-    volume_label: String,
-    read_only: bool,
-}
-```
-
-Path resolution flow:
-1. Parse drive letter (or use `current_drive` if relative)
-2. Look up `DriveMount` for that drive → `ERROR_INVALID_DRIVE` if unmounted
-3. Resolve relative path against `current_dirs[drive]`
-4. Check for reserved device names (CON, NUL, CLOCK$, KBD$, SCREEN$) → redirect to internal handlers
-5. Pass the resolved relative path to the backend
+A file's I/O runs outside the drive manager's lock: `io_target` takes the backend and its handle under the lock and gives an `IoTarget`, whose calls need the lock no more. While one lives, its OS/2 handle number is not given again (ADR-0168).
 
 ### Redirected and duplicated handles
 
@@ -1913,54 +1847,16 @@ Checked against IBM's OS/2 *SOM Programming Reference* on 2026-11-23: of its 130
 - **`DosSetFileMode`** passes a `FILESTATUS3` with 0 / 0 times through the same `set_path_info`.
 - **Tests:** `read_only_maps_to_the_write_bits`, `set_path_info_applies_times_and_read_only`, `samples/fileattr_test`.
 
-### Handle Management (absorbed into VFS)
-
-Currently, file handles and directory search handles are managed by two separate structs in `managers.rs`:
-
-- `HandleManager` — maps OS/2 file handles (`u32`) → `std::fs::File`
-- `HDirManager` — maps OS/2 search handles (`u32`) → `HDirEntry { iterator: ReadDir, pattern: String }`
-
-Both are absorbed into the VFS layer. The `DriveManager` owns all handle state:
-
-```rust
-pub struct DriveManager {
-    drives: [Option<DriveMount>; 26],
-    current_drive: u8,
-    current_dirs: [String; 26],
-
-    // Handle tables (moved from HandleManager + HDirManager)
-    file_handles: HashMap<u32, OpenFile>,    // OS/2 handle → open file state
-    find_handles: HashMap<u32, FindState>,   // OS/2 hdir → search state
-    next_file_handle: u32,                   // starts at 3 (0/1/2 = stdin/stdout/stderr)
-    next_find_handle: u32,
-}
-
-struct OpenFile {
-    drive: u8,                    // which drive this file belongs to
-    vfs_handle: VfsFileHandle,    // opaque handle from the backend
-    sharing_mode: SharingMode,    // OS/2 sharing flags from DosOpen
-}
-
-struct FindState {
-    drive: u8,
-    vfs_find: VfsFindHandle,     // opaque handle from the backend
-}
-```
-
-**Why absorb rather than keep separate?** The VFS needs to enforce file sharing modes, track locks per handle, and route operations to the correct drive's backend. If handles are managed externally, every API call requires a lookup in the handle table *and* a lookup in the drive table — two indirections that share no state. With handles inside the DriveManager, `dos_read(handle)` is a single lookup that yields the backend, the VFS handle, and the sharing/lock state together.
-
-Standard handles (0=stdin, 1=stdout, 2=stderr) remain special-cased in `doscalls.rs` — they are not routed through the VFS. The old `HandleManager` and `HDirManager` in `managers.rs` are removed once migration is complete.
-
 ### HostDirBackend
 
-The first backend implementation, using a host directory as the volume root. It translates HPFS semantics to Linux filesystem operations:
+The backend of an ordinary drive, with a host directory as the volume root. It translates HPFS semantics to Linux filesystem operations:
 
 | HPFS Semantic | Linux Implementation |
 |---|---|
 | Case-insensitive lookup | Optimistic `stat()` → `readdir()` + `strcasecmp` fallback (WINE's pattern). Optional kernel casefold detection. |
 | Extended attributes | `user.os2.*` xattrs (primary) → `.os2ea/` sidecar directory (fallback) |
 | File sharing modes | In-memory sharing mode table keyed by inode; checked on open, released on close |
-| Byte-range locking | `fcntl(F_SETLK)` with per-handle tracking via `VfsFileHandle` |
+| Byte-range locking | Open-file-description locks (`F_OFD_SETLK`), one owner per handle |
 | Long filenames (254 chars) | Native (Linux supports 255) |
 | OS/2 wildcard matching | `*`, `?` patterns; `*.*` matches all files (HPFS semantics, unlike FAT where it requires a dot) |
 | Directory listing cache | 2-second TTL to avoid repeated `readdir()` for case-insensitive lookup |
@@ -1992,11 +1888,11 @@ Primary: xattrs. Fallback: sidecar (detected by attempting a test `setxattr` on 
 
 #### File Locking (detail)
 
-WINE uses a hybrid wineserver + `fcntl()` approach because `fcntl()` locks are per-process (not per-handle) and release when any fd is closed. Since warpine manages all OS/2 file handles in a single host process, we can use `fcntl(F_SETLK)` more directly. The `VfsFileHandle` tracks lock ownership, avoiding the per-process vs per-handle mismatch.
+OS/2's locks belong to the handle, POSIX's (`F_SETLK`) to the process: with those, two handles of one process could lock the same range, and closing either dropped every lock of the file. So Warpine takes open-file-description locks (`F_OFD_SETLK`), which belong to the open file as OS/2's do. A shared lock, or any lock through a handle opened read-only (on Linux it can hold no write lock; unverified), is a read lock.
 
 ### Filesystem Type Reporting
 
-`DosQueryFSInfo` and `DosQueryFSAttach` report the filesystem type to applications. WINE learned that reporting incorrect types breaks apps in both directions: reporting `UNIXFS` broke apps expecting NTFS, but claiming unsupported features also broke apps. Warpine reports `HPFS` as the FSD name with **accurate** capability flags — only claim features we actually implement. `DosQueryFSAttach` fills an `FSQBUFFER2` (`os2/dos.h`): `iType` `FSAT_LOCALDRV`, the drive's name (`C:`) and the driver's (`HPFS`, or `WAP` for a package's drive), no driver data. It takes the drive from the name at every level: `FSAIL_DRVNUMBER`'s `ulOrdinal` and `FSAIL_DEVNUMBER`'s device list are not read yet (`doc/TODOs.md`).
+`DosQueryFSInfo` and `DosQueryFSAttach` report the filesystem type to applications. WINE learned that reporting incorrect types breaks apps in both directions: reporting `UNIXFS` broke apps expecting NTFS, but claiming unsupported features also broke apps. Warpine reports `HPFS` as the FSD name with **accurate** capability flags — only claim features we actually implement. `DosQueryFSAttach` fills an `FSQBUFFER2` (`os2/dos.h`): `iType` `FSAT_LOCALDRV`, the drive's name (`C:`) and the driver's (`HPFS`, or `WAP` for a package's drive), no driver data. `FSAIL_QUERYNAME` takes the drive from the name; `FSAIL_DRVNUMBER` and `FSAIL_DEVNUMBER` list the drives and the devices by `ulOrdinal`, `ERROR_NO_MORE_ITEMS` after the last.
 
 ### Device Name Handling
 
@@ -2020,7 +1916,7 @@ The `HostDirBackend` enforces that all path resolution stays within its volume r
 2. Canonicalize via `realpath()` (resolves symlinks)
 3. Verify the result starts with the volume root prefix
 4. Reject with `ERROR_ACCESS_DENIED` (5) if it escapes; a path that cannot be canonicalized, or a new file whose parent does not exist, gets `ERROR_PATH_NOT_FOUND` (3)
-5. Use it beneath the root (ADR-0009 addendum, `vfs_beneath.rs`): the backend holds the root open (`RootDir`), and opens, folder listings (`read_dir`: `fdopendir` on a folder opened beneath, each entry's metadata from an `O_PATH | O_NOFOLLOW` descriptor), copies, renames, deletes and new folders walk the checked path again from it with `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`, the last name of a delete, rename or new folder through its parent's descriptor (`unlinkat`, `renameat`, `mkdirat`), never followed. A link the host user swapped in after step 3 is refused by the kernel (`EXDEV` / `ELOOP`, reported as `ERROR_ACCESS_DENIED`); without `openat2` (Linux before 5.6) a walk with `O_NOFOLLOW` at every name stands in, chosen by a switch on the root (`AtomicBool`, turned off at the first `ENOSYS`; tests set it with `set_openat2`), and a link in the middle of a path is refused there too (`ENOTDIR` on a link reported as `EACCES`). Statuses go the same way (ADR-0009 amendment, code review 2026-12-08): `RootDir::node` opens the file beneath the root with `O_PATH` (a link at the last name, or one leaving the drive, refused), and metadata, permissions, times and extended attributes are read and changed through it (`vfs_beneath::{chmod, set_times, get_xattr, set_xattr, remove_xattr, list_xattr}` act on `/proc/self/fd/<n>`, `proc_path`; `set_file_info` through the open file's descriptor; `statvfs` is `fstatvfs` on the root). The checks themselves walk beneath the root: `sandboxed_path` reads the real path back from `/proc/self/fd` after the walk (`RootDir::canonical`) instead of `canonicalize`, and the case lookup (`DirCache`, `resolve_component_case_insensitive`) uses `RootDir::exists` and `RootDir::names` (`OsString`, so `delete_dir` counts a name that is not UTF-8; `find_first` and the case lookup skip such names). The drive's helper files — the attribute sidecar (`file_attrs.rs`, `Store::{Xattr(fd), Sidecar(root, host)}`), the EA sidecar (`sidecar_read_eas` / `sidecar_write_eas`) and `.vol_label` — are read and written with `RootDir::read_small` / `write_small` (`O_NOFOLLOW | O_NONBLOCK`, regular files only, capped: 1 byte, 64 KB then `ERROR_DISK_FULL`, 255 bytes) and their folders made with `ensure_dir`, which refuses a link in a folder's place; an EA sidecar that cannot be read fails the change, an EA value over 65,535 bytes is `ERROR_EA_LIST_INCONSISTENT`, and a drive's root keeps no sidecar (its sidecar folder would lie outside the drive). `HostDirBackend::copy` passes the real paths of source and target (`sandboxed_path`), as `open` does, so a link inside the drive is copied from or onto its target; `RootDir::copy` checks the target is a regular file before truncating it and refuses a copy of a file onto itself. Still by name: the checked host paths `VfsBackend::to_host_path` / `to_host_path_for_create` hand to other modules (DLL loading, help and message files, the profiles; `doc/TODOs.md`).
+5. Use it beneath the root (ADR-0009 addendum, `vfs_beneath.rs`): the backend holds the root open (`RootDir`), and opens, folder listings (`read_dir`: `fdopendir` on a folder opened beneath, each entry's metadata from an `O_PATH | O_NOFOLLOW` descriptor), copies, renames, deletes and new folders walk the checked path again from it with `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`, the last name of a delete, rename or new folder through its parent's descriptor (`unlinkat`, `renameat`, `mkdirat`), never followed. A link the host user swapped in after step 3 is refused by the kernel (`EXDEV` / `ELOOP`, reported as `ERROR_ACCESS_DENIED`); without `openat2` (Linux before 5.6) a walk with `O_NOFOLLOW` at every name stands in, chosen by a switch on the root (`AtomicBool`, turned off at the first `ENOSYS`; tests set it with `set_openat2`), and a link in the middle of a path is refused there too (`ENOTDIR` on a link reported as `EACCES`). Statuses go the same way (ADR-0009 amendment, code review 2026-12-08): `RootDir::node` opens the file beneath the root with `O_PATH` (a link at the last name, or one leaving the drive, refused), and metadata, permissions, times and extended attributes are read and changed through it (`vfs_beneath::{chmod, set_times, get_xattr, set_xattr, remove_xattr, list_xattr}` act on `/proc/self/fd/<n>`, `proc_path`; `set_file_info` through the open file's descriptor; `statvfs` is `fstatvfs` on the root). The checks themselves walk beneath the root: `sandboxed_path` reads the real path back from `/proc/self/fd` after the walk (`RootDir::canonical`) instead of `canonicalize`, and the case lookup (`DirCache`, `resolve_component_case_insensitive`) uses `RootDir::exists` and `RootDir::names` (`OsString`, so `delete_dir` counts a name that is not UTF-8; `find_first` and the case lookup skip such names). The drive's helper files — the attribute sidecar (`file_attrs.rs`, `Store::{Xattr(fd), Sidecar(root, host)}`), the EA sidecar (`sidecar_read_eas` / `sidecar_write_eas`) and `.vol_label` — are read and written with `RootDir::read_small` / `write_small` (`O_NOFOLLOW | O_NONBLOCK`, regular files only, capped: 1 byte, 64 KB then `ERROR_DISK_FULL`, 255 bytes) and their folders made with `ensure_dir`, which refuses a link in a folder's place; an EA sidecar that cannot be read fails the change, an EA value over 65,535 bytes is `ERROR_EA_LIST_INCONSISTENT`, and a drive's root keeps no sidecar (its sidecar folder would lie outside the drive). `HostDirBackend::copy` passes the real paths of source and target (`sandboxed_path`), as `open` does, so a link inside the drive is copied from or onto its target; `RootDir::copy` checks the target is a regular file before truncating it and refuses a copy of a file onto itself. Still by name: the checked host paths `VfsBackend::to_host_path` / `to_host_path_for_create` hand to other modules (DLL loading, help and message files, the profiles).
 
 A file that does not exist yet is resolved through its parent directory (`resolve_for_create`), which must exist and canonicalize inside the root; a name that exists in another case is that entry, so names stay unique without regard to case (ADR-0079). The directory cache re-reads a directory when its fresh listing lacks a name, so files made outside the backend are found at once. A name that is a dangling symbolic link is refused with `ERROR_ACCESS_DENIED` (5): creating it would place the file at the link's target. The built-in CMD.EXE resolves its redirection targets the same way (`DriveManager::resolve_new_host_path`, ADR-0075).
 
@@ -2057,188 +1953,28 @@ Inside a package's namespaces the socket is out of reach. There `hand_over` asks
 
 By default (not with `WARPINE_NAMESPACES=off` or `WARPINE_SANDBOX=off`, nor under `--gdb`), `run_package` stops just before it would confine itself: it has read the package, made its data folder and opened its bus and desktop links outside. It then runs itself again (`namespace::run_inside`, `WARPINE_IN_NAMESPACE=1`) and waits as the package's anchor, returning the inner process's exit code. The child's `pre_exec` (`namespace::enter`) enters new user and mount namespaces and builds its root from `namespace::plan`: every path of the package's Landlock policy bound at the same path (read only where the policy only reads), the session directory, the services directory read only, the package's empty mount folder, a private `/tmp` and a private runtime directory. Everything `enter` uses is prepared before the fork (`namespace::prepare`), as only system calls are safe there. The inner process runs `run_package` from the start, inside, and confines itself as before. When `pre_exec` fails (no unprivileged user namespaces; a confined parent, whose seccomp filter refuses the namespace flags), the spawn fails and the package runs without namespaces, with one warning. Step 4 adds the desktop's sockets by grant (`namespace::desktop_sockets`) and, for `network = "none"`, an empty network namespace; the anchor passes the inner process a bus link (`WARPINE_BUS_FD`), as the broker's abstract address is out of reach there. Off by default until `ci/check_desktop.sh`'s `pkg-audio` and `pkg-local` checks pass on real desktops.
 
-### Migration Path
-
-The VFS is introduced incrementally:
-
-1. **Define trait + DriveManager** — new module `src/loader/vfs.rs` (or `src/vfs/`). DriveManager absorbs `HandleManager` and `HDirManager` handle tables from the start.
-2. **Implement HostDirBackend** — starts with basic open/read/write/close, then adds case-insensitive lookup, EAs, sharing modes, locking
-3. **Refactor doscalls.rs** — replace `std::fs` calls with `DriveManager` / `VfsBackend` trait calls, one API at a time
-4. **Remove `HandleManager` and `HDirManager`** — all file and search handle state now lives in DriveManager
-5. **Remove `translate_path()`** — path resolution now lives inside DriveManager
-6. **Default configuration** — `C:` maps to cwd by default, so existing samples work unchanged
-7. **Gate test** — `samples/file_test` must pass end-to-end after each migration step. It exercises DosOpen (create + read modes with sharing flags), DosWrite, DosRead, DosClose through the VFS, while stdout (handle 1) stays special-cased. Expected output: `Read data: Warpine File Test Data`
-
 ---
 
 ## Module Structure
 
-```
-src/
-  main.rs              Entry point: CLI/PM/text-mode detection, SDL init, thread spawning
-  api.rs               DosWrite/DosExit FFI bridge stubs
-  build.rs             Compile-time Unifont parser: emits font_unifont_sbcs.rs + font_unifont_wide.bin
-  lx/
-    mod.rs             LX module re-exports
-    header.rs          LX binary format structures and parsing
-    lx.rs              LX file orchestration (open, parse, fixups)
-  gui/
-    mod.rs             GUI module re-exports; pub use for all renderer types
-    message.rs         GUIMessage channel (clipboard, mouse capture) + GuiWake
-    glyph_transform.rs Rotated / sheared glyphs (GPI character angle and shear): transformed outlines, bounded cache
-    font.rs            PM typeface: embedded IBM Plex Sans/Mono/Serif + Plex Sans JP/KR/TC/SC
-                       (vendor/ibm-plex), FontSpec, text_width(), metrics(), draw_text();
-                       fallback chain Latin → CJK (by codepage) → GNU Unifont
-    gui_script.rs      Scripted GUI sessions (WARPINE_GUI_SCRIPT): step parser, timed inputs,
-                       PPM dump — SDL-free; used by the gui_* integration tests
-    effects.rs         Window effects (ADR-0216): a window's place and opacity at a time of its
-                       opening, closing, minimizing, restoring or maximizing, the
-                       effects' clock, the bilinear filter
-    window_effects.rs  Which windows are in an effect, and the closed and minimized ones still
-                       drawn, and where those go (their Task Bar buttons): for the
-                       in-process renderer (sdl_renderer/frame_effects.rs) and the desktop
-                       server (desktop_server/effects.rs) alike
-    menu_fade.rs       How opaque each level of an open menu is while it fades in
-    motion.rs          Whether there are effects: the setting, else the host's reduced-motion
-                       preference, asked on a thread (hostbus/appearance.rs)
-    damage.rs          Rect, damage list, clipped row-wise blit/fill for the compositor
-    frame_stats.rs     GUI loop / composite timing statistics (debug log every 5 s)
-    renderer.rs        PmRenderer trait + run_pm_loop() (PM/GUI SDL event loop)
-    audio.rs           AudioService (thread-safe audio commands) + SdlAudio (main-thread SDL3 streams)
-    audio_capture.rs   The capture backend: voices into WAV files in real time (WARPINE_AUDIO_CAPTURE)
-    audio_record.rs    Recordings: from SDL3's recording device or a WAV file (WARPINE_AUDIO_SOURCE)
-    surface.rs         Shared per-frame drawing surfaces: Surface, DrawOp, Mix (FM_* raster ops), rop3
-    contrast.rs        WCAG 2.2 relative luminance and contrast ratio; readable text colours and outlines (ADR-0208)
-    headless.rs        HeadlessRenderer: no-op PM backend for CI
-    sdl_renderer.rs    SdlRenderer: PM SDL backend (scene, damage, chrome cache, input);
-                       SDL scancode/VK tables; push_msg
-    sdl_renderer/compositor.rs
-                       Compositor trait: SoftwareCompositor (desktop buffer, one texture) and
-                       LayeredCompositor (one texture per frame, drawn by the SDL renderer)
-    text_cells.rs      VgaTextBuffer, glyphs, CGA_PALETTE, render_cells(): a text screen's drawing
-    vio_keys.rs        Host keys and text as KBD keys: kbd_key_down(), kbd_text_input()
-    vio_window.rs      VIO program in a PM window: VioWindow
-    system_menu.rs     System-menu items of PM frames and the VIO window, can_track, menu_popup_items
-    frame_track.rs     Keyboard move / size of frames (Alt+F7 / Alt+F8); KeyTrack lives in loader/track.rs
-    cursor.rs          CursorMark: the PM text cursor, inverted over a frame's pels by the compositors
-  loader/
-    mod.rs             Loader struct, SharedState (kbd_queue/kbd_cond/use_sdl_text), KVM/mock init
-    vcpu.rs            vCPU thread: VMEXIT loop, GDB integration, crash dump hooks
-    threads.rs         Thread table: running / ended threads, kill flags, per-thread memory, idle vCPUs
-    exitlist.rs        DosExitList: the exit-list routines run when the process ends
-    critsec.rs         DosEnterCritSec / DosExitCritSec
-    dostimer.rs        DosAsyncTimer / DosStartTimer / DosStopTimer (a host thread per timer)
-    modpath.rs         DosSearchPath, DosQueryModuleName, OS/2 paths of modules
-    suballoc.rs        DosSub* memory suballocation (private and shared pools)
-    suballoc_table.rs  Suballocation bookkeeping and the session's shared table format
-    far16.rs           The 16-bit calls of 32-bit programs (ADR-0220): the thunk tile, the dispatcher, the return, DosGetInfoSeg / DosGetVersion / DosGetPID
-    far16_sub.rs       16-bit VIO / KBD / MOU calls: argument signatures, widened onto the 32-bit dispatchers
-    far16_signal.rs    16-bit DosSetSigHandler and DosFlagProcess
-    vm_backend.rs      VmBackend/VcpuBackend traits (KVM + mock implementations); set_sregs refuses a segment whose limit and granularity disagree (Intel's VM-entry rule, on every CPU)
-    kvm_backend.rs     KVM-based VmBackend implementation
-    guest_mem.rs       Guest memory read/write/translate helpers
-    guest_ptr.rs       A program's pointer at its width (GuestPtr) and its accessors (ADR-0213)
-    we_args.rs         A WE call's arguments shaped for the handlers, without the loader (fuzzed as we_args)
-    we_calls_in.rs     Test code: every kind of call Warpine makes into a program (where made, what given), each made for a WE program with its sample check, refused by name, or of the 32-bit world; its tests hold hook kinds, owner calls, entering results and call-step builders to it (round thirty)
-    we_places.rs       Test code: writes samples/we_places/calls.inc, the three-place test's calls, from WE_CALLS and its hints
-    we_pm.rs           The PMWIN calls whose handlers take pointers at the program's width (PM_WHOLE, ADR-0213 stage 5a)
-    we_sized.rs        How far PMGPI's and the registry PM modules' calls reach through each pointer: the lengths of their copies (ADR-0213 stage 5c)
-    we_alias.rs        32-bit stand-ins for a WE program's pointers into the reservation area that Warpine keeps as words (ADR-0213 stage 5b), released with the area memory they name (round twenty-nine) or with their keeper (`Keeper`, round thirty-six), and that SOM's kernel and the bus calls take for them (stage 5d); a SOM or bus call's go with the call (`CallStandIns`, round forty-six)
-    we_structs.rs      The structures a WE call converts: their layouts, narrow and widen_back, without the loader (fuzzed as we_structs)
-    we_convert.rs      Which WE call converts which structure (STRUCT_CALLS), what its pointers name (POINTEES), the 32-bit copies and their way back (ADR-0213 stage 6)
-    we_exec.rs         The WE call boundary: each call's route and reach, its path to its handler and its result back
-    we_thread.rs       A WE thread's set-up: long-mode descriptors, IDT and TSS, the 64-bit TIB and PIB, exception frames
-    lx_loader.rs       LX executable loading into guest memory; the FixupHost of lx_fixup.rs
-    lx_fixup.rs        LX fixup application without a Loader (apply_fixups over FixupHost), fuzzed as lx_fixup
-    descriptors.rs     GDT/IDT setup, resolve_import() (built-ins + DllManager)
-    constants.rs       Named constants (addresses, message IDs, ordinal bases)
-    api_registry.rs    Static sorted API thunk table (685 entries); ApiEntry
-    api_dispatch.rs    Registry lookup + per-subsystem dispatcher routing
-    api_trace.rs       Structured tracing helpers (ordinal_to_name auto-generated from os2api.def,
-                       module_for_ordinal, arg_names_for_ordinal, format_call)
-    api_ring.rs        256-entry bounded API call ring buffer for crash post-mortem
-    crash_dump.rs      Structured crash reports (regs, stack, code bytes) on fatal VMEXITs
-    gdb_stub.rs        GDB Remote Stub: RSP over TCP, software breakpoints, single-step
-    mutex_ext.rs       MutexExt trait (poison-recovering lock)
-    managers.rs        MemoryManager, HandleManager, HDirManager (module_table's types re-exported)
-    module_table.rs    DllManager, LoadedDll, ResourceManager: module handles, counts, pending inits, resources
-    ipc.rs             Semaphores (event, mutex, muxwait; names, usage and post counts) and queues
-    npipe_sem.rs       DosSetNPipeSem / DosQueryNPipeSemState: pipe semaphores, a watcher thread per end
-    pm_types.rs        PM data types (windows, classes, presentation spaces, WindowManager)
-    locale.rs          Os2Locale: country/codepage information
-    doscalls.rs        DOSCALLS API implementations (file, memory, process, NLS; others in their own modules)
-    pm_win.rs          PMWIN dispatcher and window calls (169 ordinals, logic in the pm_* modules)
-    pm_message.rs      WinSendMsg (send hooks, inter-thread sends), WinPostQueueMsg, WinBroadcastMsg, WinInSendMsg, WinWaitMsg, WM_HELP help hook
-    pm_checkfilter.rs  HK_CHECKMSGFILTER: a message range's hooks asked about the queued messages
-    pm_msginput.rs     HK_MSGINPUT: input a hook gives when nothing waits
-    pm_dlgbuild.rs     Dialogs made from their templates, item by item, each asked WM_CREATE as it is made
-    pm_hook.rs         WinSetHook / WinReleaseHook / WinCallMsgFilter: HookTable, call chains of guest calls (ApiResult::CallChain)
-    pm_gpi.rs          PMGPI API implementations (145 ordinals with pm_region / pm_area / pm_text / pm_coords / pm_psstate / pmspl, incl. DevOpenDC/DevCloseDC/DevQueryCaps)
-    pm_shapes.rs       Arc geometry (ARCPARAMS, full/partial/point arcs, FIXED) and the PATSYM_* pattern table
-    pm_text.rs         GPI text layout: character angle/shear/direction/extra/alignment, GpiCharStringPos, GpiQueryCharStringPos, GpiQueryTextBox, GpiQueryWidthTable
-    pm_bitmap.rs       Bitmap codec (BITMAPINFOHEADER/2, RT_BITMAP), memory DCs, bitmaps, GpiBitBlt family
-    pm_edit.rs         Edit-buffer logic for text controls (insert/delete/caret/scroll)
-    pm_controls.rs     Interactive WC_ENTRYFIELD / WC_MLE / WC_LISTBOX / WC_BUTTON: messages + painting
-    pm_dialog.rs       DLGTEMPLATE / ACCELTABLE parsing, dialog keys (WinDefDlgProc), accelerator translation
-    pm_sysmenu.rs      SC_SYSMENU / SC_MOVE / SC_SIZE for frames and dialogs, WinPopupMenu
-    pm_menubar.rs      Menu mode of FID_MENU: SC_APPMENU (F10, lone Alt), MM_STARTMENUMODE, keys, pointer highlight, MIA_NODISMISS
-    pm_menuitems.rs    MM_* item messages of menu windows, the FID_SYSMENU window made on demand
-    pm_rect.rs         Rectangle helpers (WinSetRect ... WinEqualRect): pure Rectl operations
-    pm_drawtext.rs     WinDrawText: line layout, word break, DT_* placement and attributes
-    pm_paint.rs        Update rectangles (WinInvalidateRect / WinValidateRect / WinQueryUpdateRect / WinBeginPaint), WinScrollWindow, WinDrawBorder
-    pm_paint_style.rs  Class styles (CS_SIZEREDRAW, CS_SYNCPAINT, CS_CLIPCHILDREN ...), WS_SYNCPAINT, WM_ERASEBACKGROUND, WinLockWindowUpdate
-    pm_presparam.rs    Presentation parameters: WinSetPresParam / WinQueryPresParam / WinRemovePresParam, PRESPARAMS blocks, WM_PRESPARAMCHANGED
-    pm_wallpaper.rs    Control backgrounds (ADR-0208): fill_background (colour and WRP_PP_BACKGROUNDIMAGE), the per-process WallpaperCache, readable text's pels behind
-    wallpaper_codec.rs The WRPBACKGROUND value and the PNG / BMP picture reader and layouts, pure (fuzz target wallpaper_value)
-    pm_userpres.rs     Users' drops and WM_WRPAPPLYPALETTE (ADR-0208), their records in WrpPM:PresParams, applied at creation and once the window is built
-    pm_static.rs       WC_STATIC: SS_TEXT alignment, SS_GROUPBOX, SS_*RECT / SS_*FRAME, SS_ICON / SS_SYSICON / SS_BITMAP, SS_AUTOSIZE
-    pm_scrollbar.rs    WC_SCROLLBAR: SBM_* messages, geometry, WM_VSCROLL / WM_HSCROLL
-    pm_cursor.rs       PM text cursor: WinCreateCursor / WinShowCursor / WinDestroyCursor / WinQueryCursorInfo
-    pmshapi.rs         PMSHAPI Prf* calls, ProfileTable
-    profile.rs         Profile model and Warpine's text profile format, VFS storage
-    helpmgr.rs         HELPMGR help instances, HM_DISPLAY_HELP's help window
-    pm_helpview.rs     The help window's viewer (WC_HELPVIEW): layout, links, history
-    pm_mle.rs          The MLE's text messages: changed flag, undo, insert / delete, search
-    pm_stddlg.rs       What the standard dialogs share: StdDialogs registry, in-memory dialog building, write-back hooks
-    pm_filedlg.rs      PMCTLS WinFileDlg / WinDefFileDlgProc / WinFreeFileDlgList: Open / Save As over the VFS
-    pm_fontdlg.rs      PMCTLS WinFontDlg / WinDefFontDlgProc: family / style / size / emphasis over IBM Plex, sample
-    pmspl.rs           PMSPL spooler without printers; DevEscape / DevPostDeviceModes (PMGPI)
-    pm_metafile.rs     Metafiles as recorded pictures (ADR-0212): OD_METAFILE device contexts, DevCloseDC's HMF, copy, delete, GpiPlayMetaFile, save / load and the bits calls
-    metafile_codec.rs  A metafile's stored form, Warpine's own: header, description, deflated picture; bounded reader, pure (fuzz target metafile)
-    pm_switch.rs       Switch list: SwitchList, SWCNTRL / SWBLOCK, FCF_TASKLIST entries, WinSwitchToProgram
-    pm_startapp.rs     WinStartApp / WinTerminateApp: AppTable, watcher threads, WM_APPTERMINATENOTIFY
-    pm_atom.rs         Atom tables: WinCreateAtomTable ... WinQuerySystemAtomTable, integer atoms
-    pm_dde.rs          DDE: WinDdeInitiate / WinDdeRespond / WinDdePostMsg, DDEINIT blocks
-    msgcalls.rs        MSG.DLL: DosInsertMessage, DosQueryMessageCP
-    pm_paint.rs        Update rectangles, WinScrollWindow, WinDrawBorder
-    pm_query.rs        WinMapWindowPoints, WinWindowFromPoint, WinEnumDlgItem, class names / info, ...
-    pm_keystate.rs     WinGetKeyState / WinGetPhysKeyState, message time and position, pointer position
-    pm_syscolor.rs     System colours: WinQuerySysColor / WinSetSysColors, WM_SYSCOLORCHANGE
-    pm_frame.rs        Frame controls and layout: WinCreateFrameControls, WinCalcFrameRect, WM_FORMATFRAME,
-                       WinFlashWindow, WinSetWindowPos / WinSetMultWindowPos
-    pm_accel.rs        WinCreateAccelTable / WinCopyAccelTable / WinDestroyAccelTable / WinQueryAccelTable
-    pm_winmisc.rs      WinLoadMessage / WinLoadString bundles, WinQueryVersion, WinSetWindowBits, dialog-item shorts
-    mmpm.rs            MMPM/2: MmpmManager, beep_tone, mciSendCommand/mciSendString, parse_wav
-    console.rs         VioManager: screen buffer, cursor state/shape, streams,
-                       write_tty (ANSI via ansi.rs), stdin_cooked_chars, CP437→UTF-8 conversion
-    ansi.rs            ANSI escape-sequence parser for TTY output (state kept across writes)
-    viocalls.rs        VIOCALLS API: VioWrtTTY, VioScrollUp/Dn/Lf/Rt, VioWrtCharStr,
-                       VioReadCharStr, VioPopUp, VioScrLock, VioGetState, VioWrtNCell, etc.
-    vio_text.rs        VioManager's string / rectangle / pop-up operations; KbdState
-    vio_lvb.rs         The logical video buffer: VioGetBuf / VioShowBuf (ADR-0135)
-    vio_fullscreen.rs  The full-screen protocol: VioSavRedrawWait / VioModeWait and their undos
-    vio_font.rs        VioGetFont / VioSetFont: the 8 × 16 font, a program's own
-    kbdcalls.rs        KBDCALLS API: KbdCharIn (kbd_queue in a window, else standard input),
-                       KbdStringIn, KbdGet/SetStatus, KbdPeek, KbdOpen, KbdGet/SetCp, …
-    kbd_line.rs        KbdStringIn's line editing: the template, F1 / F3 / Esc
-    kbd_layout.rs      Keyboard layouts for KbdXlate (17 of the Command Reference's), DEVINFO=KBD and KEYB (ADR-0139)
-    key_codes.rs       characters and extended keys as KBD scan codes and shift state (BIOS codes)
-    stubs.rs           Stub handlers for unimplemented/low-priority APIs
-    process.rs         ProcessManager: DosExecPgm, DosWaitChild, directory tracking
-    vfs.rs             VfsBackend trait, DriveManager, Os2Error, OS/2 data types, handle types
-    vfs_hostdir.rs     HostDirBackend: HPFS-on-host-directory VfsBackend implementation
-build.rs               Code generation: GNU Unifont glyph tables
-```
+Every module is listed by layer in [`architecture/layers.toml`](architecture/layers.toml), which the architecture diagram is drawn from; `cargo test --bin gen_arch` fails when one is missing there. What a module does is said in the comment at its head. `src/` has:
+
+| Folder | Holds |
+|---|---|
+| `src/*.rs` | `main.rs` (the command line, the process's role, the start of its threads) and what confines a process: `sandbox.rs`, `syscall_filter.rs`, `cgroup.rs`, `namespace.rs`; the login session, host menu entries, package signatures and grants |
+| `lx/` | the LX format: headers, objects, fixups, the WE extension |
+| `loader/` | the virtual machine, a program's memory and threads, and the API calls: a module per API family (`pm_*` for Presentation Manager, `vio*` / `kbd*` / `moucalls` for text programs, `som*`, `tcpip*`, `vfs*`), the WE call boundary (`we_*`) |
+| `gui/` | the renderer, compositors, fonts, scripted sessions, sound, and the desktop server's own part |
+| `desktop/` | the desktop server's protocol and session state (ADR-0052, 0224) |
+| `input/` | input methods: the service, its messages, the user's choice (ADR-0215) |
+| `gpu/` | the graphics process: Vulkan, OpenGL (`gl/`), OpenGL ES (`gles/`) (ADR-0217) |
+| `bus/`, `hostbus/` | Warpine's message bus (ADR-0166); the client of the host's session bus (ADR-0171) |
+| `services/`, `package_starter/` | the session's service manager (ADR-0186); the helper that starts packages for packages (ADR-0200) |
+| `wap/` | `.WAP` packages: archive, manifest, signatures (ADR-0165, 0226) |
+| `settings/` | the host settings and their table (ADR-0225) |
+| `somidl/`, `bin/` | the SDK's tools and the generators |
+
+In `loader/`, these come first: `mod.rs` (`Loader`, `SharedState`, the lock levels), `vcpu.rs` (the VMEXIT loop), `lx_loader.rs` (an executable into guest memory), `descriptors.rs` (GDT, IDT, imports), `constants.rs` (addresses, messages, ordinal bases), `api_registry.rs` and `api_dispatch.rs` (a call's way to its handler), `managers.rs` (memory, pipe handles), `pm_types.rs` (windows, classes, presentation spaces). `build.rs` makes the Unifont glyph tables.
 
 ---
 
@@ -2260,7 +1996,7 @@ To add a new OS/2 API call:
 
 3. **Wire up the dispatch** — The dispatch path depends on the subsystem:
 
-   - **DOSCALLS / QUECALLS**: `api_registry.rs` contains a **static sorted table** of `ApiEntry` records (685 entries). Add a new entry to the table in ascending ordinal order. The table is binary-searched at dispatch time; no match arm needed in `api_dispatch.rs` for most cases. For subsystem handlers that need special argument extraction (VIO, KBD, PMWIN, PMGPI, etc.), add a match arm in the appropriate `handle_*_calls()` function in `api_dispatch.rs`.
+   - **DOSCALLS / QUECALLS**: `api_registry.rs` contains a **static sorted table** of `ApiEntry` records. Add a new entry to the table in ascending ordinal order. The table is binary-searched at dispatch time; no match arm needed in `api_dispatch.rs` for most cases. For subsystem handlers that need special argument extraction (VIO, KBD, PMWIN, PMGPI, etc.), add a match arm in the appropriate `handle_*_calls()` function in `api_dispatch.rs`.
 
    - **VIOCALLS / KBDCALLS**: add a match arm in `handle_viocalls()` or `handle_kbdcalls()`, and add the ordinal's stack-byte count to `viocalls_arg_bytes()` / `kbdcalls_arg_bytes()`.
 
@@ -2666,10 +2402,15 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `profile`, `src/loader/profile_text.rs` (the model and text format, out of `profile.rs`): a parsed profile written back parses to the same profile;
   - `resolver`, `src/loader/resolver.rs` and `src/loader/inet_names.rs` (the address and name parsers, out of `tcpip_util.rs`), included through a module whose path is `src/loader`: the first byte picks a DNS message (every name expanded and skipped, the two agreeing), the hosts, networks or `resolv.conf` file, or a string (packed names expand back, addresses print and parse back);
   - `lx_exepack`, `src/lx/exepack.rs` (packed pages, ADR-0176; its first byte picks the page size): expanding never panics or leaves its page, and every page the packers write expands to itself.
+  - `lx_resources`, `LxFile::resource_bytes`: the icons `--install-desktop-entries` reads from programs it did not make (ADR-0196 addendum);
+  - `host_font`, `font_face` and `fontconfig_conf`, `src/gui/sfnt_names.rs`, `face.rs` and `fontconfig_conf.rs`: a host font's names, its faces and glyphs, and fontconfig's directories (ADR-0205);
+  - `help_table`, `src/loader/help_table.rs`: a program's `HELPTABLE` / `HELPSUBTABLE` (ADR-0143 addendum);
+  - `permission_store`: the files a user granted a package through the file portal (ADR-0211);
+  - `wap_imports`: the modules an executable in a package imports (ADR-0165);
   - `lx_link`, the whole of `src/bin/lx_link.rs`: `link_in_memory` reads one input (its first byte picks `.o`, `.res`, `.dll` or `.msg`; archives are told by their magic), links it, with `--gc-sections` when the byte's top bit is set, and writes the debug companion when it has DWARF.
 - **Running:** `fuzz/seed.sh` copies the built samples' programs, DLLs, message files, resource scripts, lx-link inputs and resource files (behind each of `res_templates`' five kinds) into `fuzz/corpus/`; `fuzz/run.sh <target> [seconds]` builds with libFuzzer's instrumentation and the address sanitizer and runs. A crash's input lands in `fuzz/artifacts/<target>/`. Corpus and artifacts are ignored by git.
 - **In CI** the entries `fuzz-1`, `fuzz-2` and `fuzz-3` run every third target of `fuzz/fuzz_targets` each for 40 seconds, in parallel (ADR-0106 addendum, 2026-12-09; the list is read from the directory, so a new target is never left out); the `lint` entry runs `cargo deny check` (advisories included) in both workspaces. `.github/workflows/fuzz.yml` runs every target for ten minutes each Monday, and on demand with another length (`ci/matrix.sh fuzz`, seeded from Open Watcom's and GCC's samples; `FUZZ_SECONDS=600 ci/run.sh fuzz` on a workstation), in four jobs of a quarter of the targets each (`FUZZ_SHARD=K/4`: one job outgrew its three hours at 40 targets, 2026-12-14); a share whose fuzzing would pass `FUZZ_BUDGET_MINUTES` (140) fails at once, asking for another shard.
-- **The loader** as a whole is not a target: it cannot be included by `#[path]` (it needs the mock VM, `SharedState` and most of Warpine), so page loading and DLL dependencies wait for Warpine as a library; LX fixup application is fuzzed through `lx_fixup` (ADR-0112 addendum 2026-12-08). `lx_loader.rs`'s `damaged_modules_load_or_fail_without_a_panic` stands in (ADR-0112 addendum): 3000 damaged copies each of `noinit.dll` and `hello.exe` (xorshift-seeded; three in four changes in the loader and fixup tables, random bytes or edge values) loaded into mock loaders, a fresh one every 100, none allowed to panic; a panicking copy is kept in the temporary directory. Raise `MUTANTS` for a longer local run.
+- **The loader** with its virtual machine cannot be included by `#[path]`; `loader_image` and `loader_runtime` are the parts that can. Beside them, `lx_loader.rs`'s `damaged_modules_load_or_fail_without_a_panic` runs the rest (ADR-0112 addendum): 3000 damaged copies each of `noinit.dll` and `hello.exe` (xorshift-seeded; three in four changes in the loader and fixup tables, random bytes or edge values) loaded into mock loaders, a fresh one every 100, none allowed to panic; a panicking copy is kept in the temporary directory. Raise `MUTANTS` for a longer local run.
 
 ### GUI regression tests
 
@@ -2821,7 +2562,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **Virtualization backend abstraction** — `VmBackend`/`VcpuBackend` traits; KVM isolated to `kvm_backend.rs`; `MockVcpu`/`MockVmBackend` for testing without `/dev/kvm`.
 - **Guest memory type safety** — `GuestMemory` struct with safe `read<T>`/`write<T>` replacing raw `*mut u8` + `usize`.
 - **Structured API trace** — `api_trace.rs` with `ordinal_to_name()`, `module_for_ordinal()`, per-argument typed names. `WARPINE_TRACE=strace|json` output modes.
-- **API thunk auto-registration** — `api_registry.rs` static sorted table (685 entries); O(log n) binary search replaces ~120-arm match.
+- **API thunk auto-registration** — `api_registry.rs` static sorted table; O(log n) binary search replaces ~120-arm match.
 - **SDL2 GUI backend** — migrated from `winit + softbuffer` to SDL2; full keyboard, mouse, clipboard support.
 - **PM renderer abstraction** — `PmRenderer` trait with `Sdl2Renderer` and `HeadlessRenderer` backends.
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
@@ -2831,7 +2572,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 
 ---
 
-## 21. Rust Guest Toolchain
+## Rust Guest Toolchain
 
 Warpine provides a complete toolchain for writing OS/2 guest programs in Rust without Open Watcom.
 
@@ -2931,7 +2672,7 @@ The test `layer_map_matches_src_and_the_committed_diagram` runs the validation a
   - `os2im.h` (`os2/im.h`, included by `os2.h`; ADR-0215): the input method calls of programs, OS2IM. Open Watcom has no such header, so `samples/im_test` is built by GCC or clang.
   - `wrpime.h` (ADR-0215): the interface for input method engines, functions of the C library (`libc/wrpime.c`), no imports: `WrpImeServe`, `WrpImeServeOver` (any stream), `WrpImeCheck`. An engine is a WE DLL that exports `WrpImeEngine`; `Loader::load_library_program` (`loader/module_load.rs`) makes it what its process runs, and `apps/common/rust_engine.mk` builds one in Rust. `samples/we_test_engine` is an engine on it, `apps/codeinput` and `apps/tableinput` are on the Rust crate's `ime`; their logic (`lookup.rs`; `table.rs`, the `.cin` reader, and `compose.rs`) is pure code that `src/input/sdk_tests.rs` runs on the host. The tables are made by `apps/tableinput/tables/make_tables.py` from a pinned clone of OpenVanilla, their only source. `apps/bopomofo` (ADR-0229) is glue over libchewing: `compose.rs` (keys to its `Editor`, its state to an `Answer`), `saved.rs` (the checksummed file of learned words, tested on the host) and `main.rs` (the files). `vendor/setup_chewing.sh` fetches the library at pinned commits, patches it (`vendor/chewing-port`) and builds the dictionary; `crates/std-subset`, a library named `std`, gives such ported code what of `std` needs no system.
   - `include/c++/`: the C++ headers (ADR-0103), `<new>`, `<exception>`, `<typeinfo>`, `<initializer_list>`, `<utility>`, `<stdexcept>` and the `<c…>` wrappers.
-  - Together the headers declare 661 of the 670 entries of their modules (`gen_api check-headers` counts what is left).
+  - `gen_api check-headers` counts the entries of their modules that the headers do not declare yet.
   - **Layouts:** `tests/sdk_layout/layout.c` prints every structure's size and field offsets, 159 structures, built by Open Watcom with its headers and by GCC and clang with the SDK's; `sdk_structure_layouts_match_open_watcom` compares the three. Add a structure to `fields.inc` when the SDK gains one Open Watcom also has.
 - **Pascal calls:** each subsystem call is one `OS2_PASCAL_API(ret, Name, (params), (reversed params), (reversed args))` line. It declares the import `_os2p_Name` (stdcall, the arguments reversed and widened, linked as `Name`) and an always-inline `Name` in the documented order, linked as `_os2i_Name` so the two never share a symbol (clang would otherwise call the wrapper as the import).
 - **The runtime** (`libc/`):
