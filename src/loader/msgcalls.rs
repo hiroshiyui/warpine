@@ -29,8 +29,11 @@
 // and dialect (0, 0), all USHORTs, `ERROR_BUFFER_OVERFLOW` when it does
 // not fit; a missing file is `ERROR_MR_UN_ACC_MSGF`.
 
+use super::codepage::{cp_decode, cp_encode};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::translations::text_with;
+use crate::texts;
 
 /// `ERROR_MR_MSG_TOO_LONG` (`<bseerr.h>`).
 pub const ERROR_MR_MSG_TOO_LONG: u32 = 316;
@@ -108,15 +111,15 @@ enum Lookup {
 
 /// The text `DosGetMessage` gives instead of a message, with the error it
 /// returns (Warpine's wording; ADR-0105).
-fn failure_text(lookup: &Lookup, file: &[u8], number: u32) -> Option<(u32, Vec<u8>)> {
-    let name = String::from_utf8_lossy(file);
+fn failure_text(lookup: &Lookup, file: &[u8], number: u32, cp: u32) -> Option<(u32, Vec<u8>)> {
+    let say = |text| format!("{}\r\n", text_with(text, cp, &[("file", &cp_decode(file, cp)), ("number", &format_args!("{number:04}"))]));
     let (rc, text) = match lookup {
         Lookup::Found { .. } => return None,
-        Lookup::NoFile => (ERROR_MR_UN_ACC_MSGF, format!("SYS0318: The message file {name} was not found.\r\n")),
-        Lookup::BadFile => (ERROR_MR_INV_MSGF_FORMAT, format!("SYS0319: The message file {name} is not in Warpine's format.\r\n")),
-        Lookup::NoMessage => (ERROR_MR_MID_NOT_FOUND, format!("SYS0317: Message {number:04} was not found in {name}.\r\n")),
+        Lookup::NoFile => (ERROR_MR_UN_ACC_MSGF, say(texts::MSG_NO_FILE)),
+        Lookup::BadFile => (ERROR_MR_INV_MSGF_FORMAT, say(texts::MSG_BAD_FILE)),
+        Lookup::NoMessage => (ERROR_MR_MID_NOT_FOUND, say(texts::MSG_NO_MESSAGE)),
     };
-    Some((rc, text.into_bytes()))
+    Some((rc, cp_encode(&text, cp)))
 }
 
 /// Message `number` of a parsed file, with its id prefix when it shows one.
@@ -154,15 +157,16 @@ pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::v
 /// `file`, as DosGetMessage gives it: its id prefix and text with `table`
 /// put in for `%1` … `%9`, or the text saying why there is none; with
 /// `NO_ERROR` or the error. `translated` may have the text of a message
-/// the file has in the user's language (ADR-0236).
+/// the file has in the user's language (ADR-0236); `cp`: the code page Warpine's
+/// own are written in.
 pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, table: &[Vec<u8>],
-                              translated: &dyn Fn() -> Option<Vec<u8>>) -> (u32, Vec<u8>) {
+                              translated: &dyn Fn() -> Option<Vec<u8>>, cp: u32) -> (u32, Vec<u8>) {
     let lookup = match bytes {
         Some(bytes) => lookup_in(super::msgfile::parse(bytes), number),
         None => Lookup::NoFile,
     };
     log::debug!("  message {number} of {:?}: {lookup:?}", String::from_utf8_lossy(file));
-    match failure_text(&lookup, file, number) {
+    match failure_text(&lookup, file, number, cp) {
         Some((rc, text)) => (rc, text),
         None => {
             let Lookup::Found { prefix, text } = lookup else { unreachable!("failure_text covers the rest") };
@@ -206,7 +210,7 @@ impl super::Loader {
         });
         let (mut rc, mut out) = compose_message(bytes.as_deref(), &file, msg_num, &table, &|| {
             self.shared.program_translations.get()?.message(&super::codepage::cp_decode(&file, cp), msg_num, cp)
-        });
+        }, cp);
         if out.len() > cb_buf as usize {
             out.truncate(cb_buf as usize);
             if rc == NO_ERROR { rc = ERROR_MR_MSG_TOO_LONG; }
@@ -510,7 +514,7 @@ mod tests {
         l.shared.drive_mgr.lock_or_recover()
             .mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
         let found = |name: &str, root_first| message_file_on_drives(&l.shared.drive_mgr, name, "C:\\MSG", root_first);
-        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()], &|| None);
+        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()], &|| None, 437);
         assert_eq!(compose(found("APP.MSG", true), 1), (NO_ERROR, v("In the root, here.\r\n")));
         assert_eq!(compose(found("DEEP.MSG", true), 2), (NO_ERROR, v("Only here.\r\n")), "along DPATH");
         assert!(found("C:\\MSG\\DEEP.MSG", false).is_some(), "a path as it is");
@@ -521,11 +525,11 @@ mod tests {
 
     #[test]
     fn failure_texts_name_the_file_and_the_number() {
-        let (rc, t) = failure_text(&Lookup::NoMessage, b"X.MSG", 7).unwrap();
+        let (rc, t) = failure_text(&Lookup::NoMessage, b"X.MSG", 7, 437).unwrap();
         assert_eq!((rc, String::from_utf8(t).unwrap()), (ERROR_MR_MID_NOT_FOUND, "SYS0317: Message 0007 was not found in X.MSG.\r\n".into()));
-        assert_eq!(failure_text(&Lookup::BadFile, b"X.MSG", 7).unwrap().0, ERROR_MR_INV_MSGF_FORMAT);
-        assert_eq!(failure_text(&Lookup::NoFile, b"X.MSG", 7).unwrap().0, ERROR_MR_UN_ACC_MSGF);
-        assert!(failure_text(&Lookup::Found { prefix: vec![], text: vec![] }, b"X.MSG", 7).is_none());
+        assert_eq!(failure_text(&Lookup::BadFile, b"X.MSG", 7, 437).unwrap().0, ERROR_MR_INV_MSGF_FORMAT);
+        assert_eq!(failure_text(&Lookup::NoFile, b"X.MSG", 7, 437).unwrap().0, ERROR_MR_UN_ACC_MSGF);
+        assert!(failure_text(&Lookup::Found { prefix: vec![], text: vec![] }, b"X.MSG", 7, 437).is_none());
     }
 
     #[test]

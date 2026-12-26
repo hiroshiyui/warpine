@@ -28,7 +28,7 @@ impl CmdShell {
     pub(super) fn exec_external(&self, cmd: &str, args: &[&str], call: bool) -> Option<u32> {
         let rc = match self.find_program_with_name(cmd) {
             None => {
-                self.error(&format!("'{cmd}' is not recognized as an internal or external command."));
+                self.fail(texts::CMD_UNKNOWN_COMMAND, &[("name", &cmd)]);
                 RC_BUILTIN_FAILED
             }
             Some((_, true, os2)) => {
@@ -115,7 +115,7 @@ impl CmdShell {
         let warpine_exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
-                self.error(&format!("Cannot locate warpine executable: {e}"));
+                self.fail(texts::CMD_NO_WARPINE, &[("why", &e)]);
                 return None;
             }
         };
@@ -136,11 +136,11 @@ impl CmdShell {
         let slot = match crate::loader::inherit::admit_child(&self.shared, &mut cmd) {
             Ok(slot) => slot,
             Err(crate::loader::inherit::ChildLimit::Threads) => {
-                self.error("Cannot start another process: the THREADS= limit is reached");
+                self.fail(texts::CMD_THREADS_LIMIT, &[]);
                 return None;
             }
             Err(_) => {
-                self.error("Cannot start another process: too many nested or running processes");
+                self.fail(texts::CMD_TOO_MANY_PROCESSES, &[]);
                 return None;
             }
         };
@@ -180,12 +180,12 @@ impl CmdShell {
     /// limits hold. Writes its process id.
     pub(super) fn cmd_detach(&self, args: &[&str]) {
         let Some((&name, args)) = args.split_first() else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             return;
         };
         let path = match self.find_program(name) {
-            None => return self.error(&format!("'{name}' is not recognized as a program.")),
-            Some((_, true)) => return self.error("DETACH runs programs, not scripts."),
+            None => return self.fail(texts::CMD_UNKNOWN_PROGRAM, &[("name", &name)]),
+            Some((_, true)) => return self.fail(texts::CMD_DETACH_SCRIPT, &[]),
             Some((path, false)) => path,
         };
         let Some((mut cmd, slot)) = self.child_command(&path, args) else { return };
@@ -193,7 +193,7 @@ impl CmdShell {
            .stdout(std::process::Stdio::null())
            .stderr(std::process::Stdio::null());
         if let Some(pid) = self.start_in_background(cmd, slot, name) {
-            self.writeln(&format!("The Process Identification Number is {pid}."));
+            self.say(texts::CMD_DETACHED, &[("pid", &pid)]);
         }
     }
 
@@ -208,7 +208,7 @@ impl CmdShell {
         let child = match spawned {
             Ok(child) => child,
             Err(e) => {
-                self.error(&format!("Failed to start {name}: {e}"));
+                self.fail(texts::CMD_CANNOT_START_NAMED, &[("program", &name), ("why", &e)]);
                 return None;
             }
         };
@@ -274,8 +274,8 @@ impl CmdShell {
                 "/N" | "/PGM" => direct = true,
                 "/I" => inherit_env = true,
                 "/FS" | "/WIN" | "/F" | "/B" | "/MAX" | "/MIN" | "/PM" => {}
-                "/DOS" => return self.error("DOS sessions are not supported."),
-                _ => return self.error(&format!("Invalid switch: {word}")),
+                "/DOS" => return self.fail(texts::CMD_NO_DOS, &[]),
+                _ => return self.fail(texts::CMD_INVALID_SWITCH, &[("switch", &word)]),
             }
             rest = after;
         }
@@ -284,7 +284,7 @@ impl CmdShell {
         let program = if command.is_empty() || keep.is_some() { None } else {
             match self.find_program(word) {
                 Some((path, false)) => Some(path),
-                _ if direct => return self.error(&format!("'{word}' is not recognized as a program.")),
+                _ if direct => return self.fail(texts::CMD_UNKNOWN_PROGRAM, &[("name", &word)]),
                 _ => None,
             }
         };
@@ -368,7 +368,7 @@ impl CmdShell {
             match std::io::pipe() {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    self.error(&format!("Failed to make a pipe: {e}"));
+                    self.fail(texts::CMD_CANNOT_PIPE, &[("why", &e)]);
                     return RC_BUILTIN_FAILED;
                 }
             }
@@ -379,7 +379,7 @@ impl CmdShell {
             Some((_, w)) => match w.try_clone() {
                 Ok(w) => std::process::Stdio::from(w),
                 Err(e) => {
-                    self.error(&format!("Failed to make a pipe: {e}"));
+                    self.fail(texts::CMD_CANNOT_PIPE, &[("why", &e)]);
                     return RC_BUILTIN_FAILED;
                 }
             },
@@ -451,7 +451,7 @@ impl CmdShell {
                                       spawned.as_ref().ok().map(std::process::Child::id));
         match spawned {
             Err(e) => {
-                self.error(&format!("Failed to spawn program: {e}"));
+                self.fail(texts::CMD_CANNOT_SPAWN, &[("why", &e)]);
                 RC_BUILTIN_FAILED
             }
             Ok(mut child) => {

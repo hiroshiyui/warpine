@@ -986,6 +986,35 @@ fn a_built_program_is_translated_by_files_beside_it() {
             "two bytes a character in code page 932:\n{japanese}");
 }
 
+/// CMD.EXE speaks the first of the user's languages that its code page can
+/// write (ADR-0237): after `CHCP 437` that is English.
+#[test]
+fn cmd_speaks_the_users_language_where_the_code_page_can() {
+    if !kvm_available() { return; }
+    let run = |language: &str, codepage: &str| {
+        let home = tempfile::tempdir().expect("tempdir");
+        let drive = home.path().join("warpine/drive_c");
+        std::fs::create_dir_all(&drive).unwrap();
+        std::fs::write(drive.join("T.CMD"), "@echo off\r\nmd A\r\ntype NONE 2>&1\r\nnope {x} 2>&1\r\ntree\r\nchcp 437\r\ntype NONE 2>&1\r\nchcp\r\n").unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).args(["--headless=on", "CMD.EXE", "/C", "T.CMD"])
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_LANGUAGE", language).env("WARPINE_CODEPAGE", codepage)
+            .env("XDG_DATA_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path()).env("RUST_LOG", "error")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).replace('\r', "")
+    };
+    const ENGLISH: &str = "The system cannot find the file specified.\nActive code page: 437\n";
+    let japanese = run("ja_JP", "932");
+    assert!(japanese.starts_with("指定されたファイルが見つかりません。\n'nope' は内部コマンドでも外部コマンドでもありません。\n"), "{japanese}");
+    // The names stand in one column, 18 cells in.
+    assert!(japanese.contains("\nサブディレクトリ: A\n                  TMP\n"), "{japanese}");
+    assert!(japanese.ends_with(ENGLISH), "{japanese}");
+    // Its second language, where only that one can be written.
+    let second = run("zh_TW:ja_JP", "932");
+    assert!(second.starts_with("指定されたファイルが見つかりません。\n"), "{second}");
+    let mandarin = run("zh_TW:ja_JP", "950");
+    assert!(mandarin.starts_with("系統找不到指定的檔案。\n") && mandarin.ends_with(ENGLISH), "{mandarin}");
+}
+
 /// dbcs_test: DosQueryDBCSEnv after DosSetProcessCp(932) (NLS 6), then
 /// VioWrtCellStr (VIOCALLS 10) of a Shift-JIS pair and VioCheckCharType
 /// (VIOCALLS 75, os2386.lib VIO16CHECKCHARTYPE) classifying its cells.

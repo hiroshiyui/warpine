@@ -33,6 +33,7 @@ mod filetools;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fmt::Display;
 use std::io::Read;
 use std::io::Write as IoWrite;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ const MAX_CAPTURED_OUTPUT: usize = 16 * 1024 * 1024;
 
 use super::{SharedState, KbdKeyInfo};
 use super::mutex_ext::MutexExt;
+use crate::texts::{self, Text};
 use env::{env_block, env_set, expand_vars, parse_env, EnvError};
 use parse::first_word;
 use parse::{parse_command, parse_shell_flags, split_chain, tokenize, Chain, ParsedCommand};
@@ -336,6 +338,25 @@ impl CmdShell {
         self.failed.set(true);
     }
 
+    /// One of CMD's texts in the user's language, with `values` in their
+    /// places: of the languages the console's code page can write, the
+    /// first (ADR-0237), so after `CHCP 437` CMD speaks English.
+    fn text(&self, text: Text, values: &[(&str, &dyn Display)]) -> String {
+        super::translations::text_with(text, self.codepage(), values)
+    }
+
+    fn say(&self, text: Text, values: &[(&str, &dyn Display)]) { self.writeln(&self.text(text, values)); }
+
+    /// [`Self::error`] with one of CMD's texts.
+    fn fail(&self, text: Text, values: &[(&str, &dyn Display)]) { self.error(&self.text(text, values)); }
+
+    /// `text` with blanks to `columns` cells: a character of two bytes
+    /// takes two.
+    fn padded(&self, text: &str, columns: usize) -> String {
+        let cells = super::codepage::cp_encode(text, self.codepage()).len();
+        format!("{text}{}", " ".repeat(columns.saturating_sub(cells)))
+    }
+
     /// Tests: the output into a buffer, and the shell's errors with it, as
     /// after `2>&1`.
     #[cfg(test)]
@@ -376,7 +397,7 @@ impl CmdShell {
         self.shared.drive_mgr.lock_or_recover()
             .open_host_file(path, super::vfs::HostOpen::Write { append })
             .map(OutputSink::File)
-            .map_err(|e| format!("Cannot open '{path}': {e}"))
+            .map_err(|e| self.text(texts::CMD_CANNOT_OPEN, &[("file", &path), ("why", &e)]))
     }
 
     // ── Prompt ────────────────────────────────────────────────────────────────
@@ -485,17 +506,17 @@ impl CmdShell {
             match content {
                 Ok(bytes) => Some(InputSource::Data(bytes.into())),
                 Err(super::vfs::Os2Error::FILE_NOT_FOUND | super::vfs::Os2Error::PATH_NOT_FOUND) => {
-                    self.error(&format!("File not found: {}", path));
+                    self.fail(texts::CMD_FILE_NOT_FOUND_NAMED, &[("file", path)]);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
                 Err(e) => {
                     let why = if e == super::vfs::Os2Error::NOT_ENOUGH_MEMORY {
-                        format!("larger than {} MB", MAX_INPUT_FILE >> 20)
+                        self.text(texts::CMD_TOO_LARGE, &[("size", &(MAX_INPUT_FILE >> 20))])
                     } else {
-                        format!("OS/2 error {}", e.0)
+                        self.text(texts::CMD_OS2_ERROR, &[("number", &e.0)])
                     };
-                    self.error(&format!("Cannot read '{}': {why}", path));
+                    self.fail(texts::CMD_CANNOT_READ, &[("file", path), ("why", &why)]);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -564,7 +585,7 @@ impl CmdShell {
     /// [`MAX_COMMAND_DEPTH`]: past it, an error and `RC_BUILTIN_FAILED`.
     fn execute_nested(&mut self, command: &str) -> Option<u32> {
         if self.depth_of_commands.get() >= MAX_COMMAND_DEPTH {
-            self.error("Too many IF and FOR commands inside one another.");
+            self.fail(texts::CMD_NESTED_COMMANDS, &[]);
             self.last_rc.set(RC_BUILTIN_FAILED);
             return None;
         }
@@ -580,7 +601,7 @@ impl CmdShell {
         // expanded; the group's redirections hold for all of it.
         if let Some(inner) = group_inside(line) {
             if self.depth_of_groups.get() >= MAX_GROUP_DEPTH {
-                self.error("Too many groups inside one another.");
+                self.fail(texts::CMD_NESTED_GROUPS, &[]);
                 self.last_rc.set(RC_BUILTIN_FAILED);
                 return None;
             }
@@ -662,7 +683,7 @@ impl CmdShell {
                 if c.is_ascii_alphabetic() {
                     self.cmd_change_drive(c as u8 - b'A' + 1);
                 } else {
-                    self.error("Invalid drive.");
+                    self.fail(texts::CMD_INVALID_DRIVE, &[]);
                 }
                 None
             }

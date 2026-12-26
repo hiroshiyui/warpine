@@ -99,7 +99,7 @@ fn fdate(y: i32, m: u8, d: u8) -> u16 {
 
 /// XCOPY's arguments: the source, the target and the switches; `Err` with
 /// the message for a bad one. `fmt` is the country's date order.
-pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, XcopyOptions), String> {
+pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, XcopyOptions), (Text, String)> {
     let mut o = XcopyOptions::default();
     let mut paths = Vec::new();
     for a in args {
@@ -117,20 +117,20 @@ pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, X
                 "P" => o.prompt = true,
                 "V" | "F" => {}
                 _ if up.starts_with("D:") => {
-                    let (y, m, d) = super::system::parse_date(&sw[2..], fmt).ok_or_else(|| format!("Invalid date: {}", &sw[2..]))?;
+                    let (y, m, d) = super::system::parse_date(&sw[2..], fmt).ok_or_else(|| (texts::CMD_INVALID_DATE_NAMED, sw[2..].to_string()))?;
                     o.since = Some(fdate(y, m, d));
                 }
-                _ => return Err(format!("Invalid parameter: {a}")),
+                _ => return Err((texts::CMD_INVALID_PARAMETER_NAMED, a.to_string())),
             }
         } else {
             paths.push(a.to_string());
         }
     }
-    if o.empty && !o.subdirs { return Err("/E needs /S.".to_string()); }
+    if o.empty && !o.subdirs { return Err((texts::CMD_XCOPY_E, String::new())); }
     match paths.len() {
         1 => Ok((paths.remove(0), None, o)),
         2 => { let t = paths.pop(); Ok((paths.remove(0), t, o)) }
-        _ => Err("The syntax of the command is incorrect.".to_string()),
+        _ => Err((texts::CMD_SYNTAX, String::new())),
     }
 }
 
@@ -199,7 +199,7 @@ impl CmdShell {
             } else if a.eq_ignore_ascii_case("/S") {
                 recurse = true;
             } else if a.starts_with(['+', '-', '/']) {
-                self.error(&format!("Invalid parameter: {a}"));
+                self.fail(texts::CMD_INVALID_PARAMETER_NAMED, &[("value", &a)]);
                 return;
             } else {
                 names.push(a.to_string());
@@ -212,7 +212,7 @@ impl CmdShell {
             let mut files = Vec::new();
             self.files_matching(&dir, if pattern.is_empty() { "*" } else { pattern }, recurse, 0, &mut files);
             if files.is_empty() {
-                self.error(&format!("File not found: {name}"));
+                self.fail(texts::CMD_FILE_NOT_FOUND_NAMED, &[("file", &name)]);
                 continue;
             }
             for (path, mut status) in files {
@@ -222,7 +222,7 @@ impl CmdShell {
                 }
                 status.attributes.0 = (status.attributes.0 | change.set) & !change.clear;
                 let r = self.shared.drive_mgr.lock_or_recover().set_path_info(&path, 1, &status);
-                if let Err(e) = r { self.error(&format!("Cannot change the attributes of {path}: {e:?}")); }
+                if let Err(e) = r { self.fail(texts::CMD_CANNOT_ATTRIB, &[("file", &path), ("why", &format_args!("{e:?}"))]); }
             }
         }
     }
@@ -237,7 +237,7 @@ impl CmdShell {
             Some(s) => s,
             None => format!("{}\\", &self.current_path()[..2]),
         };
-        self.writeln("Directory PATH listing");
+        self.say(texts::CMD_TREE, &[]);
         let mut seen = 0;
         self.tree_level(&start, files, 0, &mut seen);
     }
@@ -249,20 +249,21 @@ impl CmdShell {
             .partition(|(_, s)| s.attributes.contains(FileAttribute::DIRECTORY));
         *seen += subdirs.len() + plain.len();
         self.writeln("");
-        self.writeln(&format!("Path: {dir}"));
+        self.say(texts::CMD_TREE_PATH, &[("path", &dir)]);
         self.writeln("");
-        let list = |label: &str, names: &[(String, FileStatus)]| {
+        let list = |label: Text, names: &[(String, FileStatus)]| {
+            let label = self.padded(&self.text(label, &[]), 18);
             if names.is_empty() {
-                self.writeln(&format!("{label:<18}None"));
+                self.writeln(&format!("{label}{}", self.text(texts::CMD_TREE_NONE, &[])));
             }
             for (i, (n, _)) in names.iter().enumerate() {
-                self.writeln(&format!("{:<18}{n}", if i == 0 { label } else { "" }));
+                self.writeln(&format!("{}{n}", if i == 0 { label.clone() } else { " ".repeat(18) }));
             }
         };
-        list("Sub-directories:", &subdirs);
+        list(texts::CMD_TREE_DIRS, &subdirs);
         if files {
             self.writeln("");
-            list("Files:", &plain);
+            list(texts::CMD_TREE_FILES, &plain);
         }
         for (name, _) in &subdirs {
             self.tree_level(&join(dir, name), files, depth + 1, seen);
@@ -278,7 +279,7 @@ impl CmdShell {
     pub(super) fn cmd_xcopy(&self, args: &[&str]) -> u32 {
         let (source, target, o) = match parse_xcopy(args, self.shared.locale().time.date_fmt) {
             Ok(p) => p,
-            Err(e) => { self.error(&e); return XCOPY_ERROR; }
+            Err((what, value)) => { self.fail(what, &[("value", &value)]); return XCOPY_ERROR; }
         };
         // The source: a directory (all its files) or a pattern in one.
         let (dir, pattern) = if self.is_dir_path(&source) {
@@ -289,12 +290,12 @@ impl CmdShell {
         };
         let target = target.unwrap_or_else(|| self.current_path());
         if !self.is_dir_path(&target) && let Err(e) = self.shared.drive_mgr.lock_or_recover().create_dir(&target) {
-            self.error(&format!("Cannot create {target}: {e:?}"));
+            self.fail(texts::CMD_CANNOT_CREATE_WHY, &[("target", &target), ("why", &format_args!("{e:?}"))]);
             return XCOPY_ERROR;
         }
         let mut tally = XcopyTally::default();
         self.xcopy_dir(&dir, &pattern, &target, &o, 0, &mut tally);
-        self.writeln(&format!("{:>9} file(s) copied.", tally.copied));
+        self.say(texts::CMD_COPIED, &[("count", &format!("{:>9}", tally.copied))]);
         match tally {
             XcopyTally { ended: true, .. } => XCOPY_ENDED_BY_USER,
             XcopyTally { copied: 0, failed: 0, asked: 0, .. } => XCOPY_NONE_FOUND,
@@ -370,7 +371,7 @@ impl CmdShell {
             if let Some(mut st) = existing.filter(|st| st.attributes.0 & PROTECTED != 0) {
                 if !o.overlay {
                     tally.failed += 1;
-                    self.error(&format!("Cannot overwrite {dest}: it is read-only, hidden or system (/O overwrites it)."));
+                    self.fail(texts::CMD_CANNOT_OVERWRITE, &[("file", &dest)]);
                     continue;
                 }
                 unprotected = Some(st.clone());
@@ -401,7 +402,7 @@ impl CmdShell {
                     if let Some(st) = &unprotected {
                         let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&dest, 1, st);
                     }
-                    self.error(&format!("Cannot copy {path}: {e:?}"));
+                    self.fail(texts::CMD_CANNOT_COPY, &[("file", &path), ("why", &format_args!("{e:?}"))]);
                 }
             }
         }
@@ -414,7 +415,7 @@ impl CmdShell {
             let before = tally.copied;
             if !self.is_dir_path(&to) && let Err(e) = self.shared.drive_mgr.lock_or_recover().create_dir(&to) {
                 tally.failed += 1;
-                self.error(&format!("Cannot create {to}: {e:?}"));
+                self.fail(texts::CMD_CANNOT_CREATE_WHY, &[("target", &to), ("why", &format_args!("{e:?}"))]);
                 continue;
             }
             self.xcopy_dir(&from, pattern, &to, o, depth + 1, tally);

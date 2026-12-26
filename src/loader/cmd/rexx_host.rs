@@ -190,7 +190,7 @@ impl CmdShell {
                 e.code
             }
             _ => {
-                self.error("The REXX interpreter could not run.");
+                self.fail(texts::CMD_NO_REXX, &[]);
                 RC_BUILTIN_FAILED
             }
         }

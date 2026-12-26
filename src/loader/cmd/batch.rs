@@ -18,9 +18,6 @@ const MAX_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LOCAL_DEPTH: usize = 32;
 /// The most items a FOR runs its command for (after wildcards).
 const MAX_FOR_ITEMS: usize = 65536;
-/// What PAUSE writes (Warpine's wording, unverified).
-const PAUSE_PROMPT: &str = "Press any key when ready . . .";
-
 /// A running `.CMD` script.
 pub(super) struct Batch {
     lines: Vec<String>,
@@ -64,13 +61,13 @@ impl CmdShell {
             ScriptEnd { rc: RC_BUILTIN_FAILED, exit: false }
         };
         if self.depth >= MAX_SCRIPT_DEPTH {
-            return failed(self, "Too many scripts running inside one another.");
+            return failed(self, &self.text(texts::CMD_NESTED_SCRIPTS, &[]));
         }
         let read = crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, os2, MAX_SCRIPT_BYTES as usize);
         let bytes = match read {
             Ok(b) => b,
-            Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => return failed(self, "The script is too large."),
-            Err(e) => return failed(self, &format!("Cannot open script: OS/2 error {}", e.0)),
+            Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => return failed(self, &self.text(texts::CMD_SCRIPT_TOO_LARGE, &[])),
+            Err(e) => return failed(self, &self.text(texts::CMD_CANNOT_OPEN_SCRIPT, &[("number", &e.0)])),
         };
         // A script whose first line starts with `/*` is REXX (ADR-0083):
         // its argument string is its arguments as typed.
@@ -167,7 +164,7 @@ impl CmdShell {
     /// (written as typed, blanks included).
     pub(super) fn cmd_echo(&self, text: &str) {
         match text.trim() {
-            "" => self.writeln(if self.echo_on.get() { "ECHO is on." } else { "ECHO is off." }),
+            "" => self.say(if self.echo_on.get() { texts::CMD_ECHO_ON } else { texts::CMD_ECHO_OFF }, &[]),
             t if t.eq_ignore_ascii_case("ON") => self.echo_on.set(true),
             t if t.eq_ignore_ascii_case("OFF") => self.echo_on.set(false),
             _ => self.writeln(text),
@@ -191,7 +188,7 @@ impl CmdShell {
             None => {
                 b.ended = true;
                 drop(batch);
-                self.error(&format!("The label {label} was not found."));
+                self.fail(texts::CMD_NO_LABEL, &[("label", &label)]);
             }
         }
     }
@@ -211,7 +208,7 @@ impl CmdShell {
         let Some(b) = batch.as_mut() else { return };
         if b.locals.len() >= MAX_LOCAL_DEPTH {
             drop(batch);
-            self.error("Too many SETLOCALs.");
+            self.fail(texts::CMD_TOO_MANY_SETLOCALS, &[]);
             return;
         }
         b.locals.push(Local { env: self.env.borrow().clone(), cwd });
@@ -229,7 +226,7 @@ impl CmdShell {
 
     /// `PAUSE`: wait for a key (a byte of a pipe or file read as input).
     pub(super) fn cmd_pause(&self) {
-        self.writeln(PAUSE_PROMPT);
+        self.say(texts::CMD_PAUSE, &[]);
         self.drain_pipe_input();
         let from_data = match &mut *self.input_source.borrow_mut() {
             InputSource::Data(data) => { data.pop_front(); true }
@@ -245,7 +242,7 @@ impl CmdShell {
     /// return code stays as it was. Returns the command's exit request.
     pub(super) fn cmd_if(&mut self, rest: &str) -> Option<u32> {
         let Some(cmd) = parse_if(rest) else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             self.last_rc.set(RC_BUILTIN_FAILED);
             return None;
         };
@@ -271,7 +268,7 @@ impl CmdShell {
     /// it matches (not directories), with the directory as written.
     pub(super) fn cmd_for(&mut self, rest: &str) -> Option<u32> {
         let Some(cmd) = parse_for(rest) else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             self.last_rc.set(RC_BUILTIN_FAILED);
             return None;
         };
@@ -318,7 +315,7 @@ impl CmdShell {
     pub(super) fn cmd_call(&mut self, rest: &str) -> Option<u32> {
         let tokens = tokenize(rest);
         let Some((&name, args)) = tokens.split_first() else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             self.last_rc.set(RC_BUILTIN_FAILED);
             return None;
         };

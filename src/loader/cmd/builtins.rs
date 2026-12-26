@@ -13,6 +13,52 @@ const TYPE_CHUNK: usize = 64 * 1024;
 /// package, which no host file stands for; Warpine's own bound).
 const TYPE_DRIVE_MAX: usize = 64 << 20;
 
+/// What `HELP` lists: the syntax, and what the command does.
+const HELP: &[(&str, Option<Text>)] = &[
+    ("DIR [path]", Some(texts::CMD_HELP_DIR)),
+    ("CD [path]", Some(texts::CMD_HELP_CD)),
+    ("<X>:", Some(texts::CMD_HELP_X)),
+    ("SET [var[=value]]", Some(texts::CMD_HELP_SET)),
+    ("ECHO [text]", Some(texts::CMD_HELP_ECHO)),
+    ("TYPE file", Some(texts::CMD_HELP_TYPE)),
+    ("MD / MKDIR dir", Some(texts::CMD_HELP_MD)),
+    ("RD / RMDIR dir", Some(texts::CMD_HELP_RD)),
+    ("DEL / ERASE file", Some(texts::CMD_HELP_DEL)),
+    ("COPY src[+src] [dst]", Some(texts::CMD_HELP_COPY)),
+    ("REN old new", Some(texts::CMD_HELP_REN)),
+    ("MOVE src [dst]", Some(texts::CMD_HELP_MOVE)),
+    ("XCOPY src [dst] [/S /E /A /M /H /T /R /O /P /D:date]", Some(texts::CMD_HELP_XCOPY)),
+    ("ATTRIB [+-R +-A +-S +-H] [files] [/S]", Some(texts::CMD_HELP_ATTRIB)),
+    ("TREE [d:][path] [/F]", Some(texts::CMD_HELP_TREE)),
+    ("VOL [d: ...]", Some(texts::CMD_HELP_VOL)),
+    ("LABEL [d:][label]", Some(texts::CMD_HELP_LABEL)),
+    ("DATE [date]", Some(texts::CMD_HELP_DATE)),
+    ("TIME [time]", Some(texts::CMD_HELP_TIME)),
+    ("CHCP [nnn]", Some(texts::CMD_HELP_CHCP)),
+    ("VERIFY [ON|OFF]", Some(texts::CMD_HELP_VERIFY)),
+    ("DPATH [dirs | ;]", Some(texts::CMD_HELP_DPATH)),
+    ("CLS", Some(texts::CMD_HELP_CLS)),
+    ("VER", Some(texts::CMD_HELP_VER)),
+    ("KEYB [layout [sub]]", Some(texts::CMD_HELP_KEYB)),
+    ("REM / ::", Some(texts::CMD_HELP_REM)),
+    ("ECHO ON|OFF", Some(texts::CMD_HELP_ECHO_ON)),
+    ("IF [NOT] ERRORLEVEL n | EXIST file | a==b  command", None),
+    ("FOR %v IN (set) DO command", None),
+    ("GOTO label", Some(texts::CMD_HELP_GOTO)),
+    ("CALL script [args]", Some(texts::CMD_HELP_CALL)),
+    ("SHIFT", Some(texts::CMD_HELP_SHIFT)),
+    ("SETLOCAL/ENDLOCAL", Some(texts::CMD_HELP_SETLOCAL_ENDLOCAL)),
+    ("PAUSE", Some(texts::CMD_HELP_PAUSE)),
+    ("PROMPT [text]", Some(texts::CMD_HELP_PROMPT)),
+    ("PATH [dirs | ;]", Some(texts::CMD_HELP_PATH)),
+    ("DETACH program", Some(texts::CMD_HELP_DETACH)),
+    ("START [/C|/K] [/FS|/WIN] [/I] [command]", Some(texts::CMD_HELP_START)),
+    ("EXIT [code]", Some(texts::CMD_HELP_EXIT)),
+    ("<program>", Some(texts::CMD_HELP_PROGRAM)),
+];
+/// Where the descriptions begin, unless the syntax is longer.
+const HELP_COLUMN: usize = 19;
+
 impl CmdShell {
     // ── Built-in commands ─────────────────────────────────────────────────────
 
@@ -39,11 +85,11 @@ impl CmdShell {
             let layout = self.shared.keyboard_layout();
             let cp = self.shared.console_mgr.lock_or_recover().kbd.codepage;
             let cp = if cp != 0 { u32::from(cp) } else { self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) };
-            self.writeln(&format!("Keyboard layout {}, code page {cp}.", layout.code));
+            self.say(texts::CMD_KEYB_NOW, &[("layout", &layout.code), ("codepage", &cp)]);
             return;
         };
         if self.shared.config_sys().devinfo_kbd.is_none() {
-            self.error("KEYB needs a DEVINFO=KBD statement in CONFIG.SYS.");
+            self.fail(texts::CMD_KEYB_DEVINFO, &[]);
             return;
         }
         let parsed = kbd_layout::split_name(name).and_then(|(code, sub)| match (sub, args.get(1)) {
@@ -52,87 +98,52 @@ impl CmdShell {
             (Some(_), Some(_)) => None,
         });
         let Some((code, sub)) = parsed else {
-            self.error("The keyboard layout is not valid.");
+            self.fail(texts::CMD_KEYB_INVALID, &[]);
             return;
         };
         match kbd_layout::find(code, sub) {
             Ok(layout) => self.shared.console_mgr.lock_or_recover().kbd.layout = Some(layout),
-            Err(LayoutError::Unknown) => self.error("This keyboard layout is not available."),
-            Err(LayoutError::Subcountry) => self.error("This subcountry keyboard is not available."),
+            Err(LayoutError::Unknown) => self.fail(texts::CMD_KEYB_UNKNOWN, &[]),
+            Err(LayoutError::Subcountry) => self.fail(texts::CMD_KEYB_SUBCOUNTRY, &[]),
         }
     }
 
     pub(super) fn cmd_help(&self) {
-        self.writeln("Available commands:");
-        self.writeln("  DIR [path]         List directory");
-        self.writeln("  CD [path]          Change directory");
-        self.writeln("  <X>:               Change drive");
-        self.writeln("  SET [var[=value]]  Show/set environment variable");
-        self.writeln("  ECHO [text]        Display text");
-        self.writeln("  TYPE file          Display file contents");
-        self.writeln("  MD / MKDIR dir     Create directory");
-        self.writeln("  RD / RMDIR dir     Remove directory");
-        self.writeln("  DEL / ERASE file   Delete file");
-        self.writeln("  COPY src[+src] [dst]  Copy (or join) files");
-        self.writeln("  REN old new        Rename files in place");
-        self.writeln("  MOVE src [dst]     Move files or a directory on one drive");
-        self.writeln("  XCOPY src [dst] [/S /E /A /M /H /T /R /O /P /D:date]  Copy files and directory trees");
-        self.writeln("  ATTRIB [+-R +-A +-S +-H] [files] [/S]  Show or change file attributes");
-        self.writeln("  TREE [d:][path] [/F]  Show the directories (and files)");
-        self.writeln("  VOL [d: ...]       Show the volume label and serial number");
-        self.writeln("  LABEL [d:][label]  Show or change a drive's volume label");
-        self.writeln("  DATE [date]        Show or set the date (the session's clock)");
-        self.writeln("  TIME [time]        Show or set the time (the session's clock)");
-        self.writeln("  CHCP [nnn]         Show or change the code page");
-        self.writeln("  VERIFY [ON|OFF]    Show or set the verify flag");
-        self.writeln("  DPATH [dirs | ;]   Show, set or clear the data file search path");
-        self.writeln("  CLS                Clear screen");
-        self.writeln("  VER                Show version");
-        self.writeln("  KEYB [layout [sub]]  Show or switch the keyboard layout (US UK GR FR SP IT SV SG)");
-        self.writeln("  REM / ::           Comment");
-        self.writeln("  ECHO ON|OFF        Show or hide the prompt and a script's lines");
-        self.writeln("  IF [NOT] ERRORLEVEL n | EXIST file | a==b  command");
-        self.writeln("  FOR %v IN (set) DO command");
-        self.writeln("  GOTO label         Go on after :label (in a script)");
-        self.writeln("  CALL script [args] Run a script and come back");
-        self.writeln("  SHIFT              Move %1-%9 down by one (in a script)");
-        self.writeln("  SETLOCAL/ENDLOCAL  Save / restore variables and directory (in a script)");
-        self.writeln("  PAUSE              Wait for a key");
-        self.writeln("  PROMPT [text]      Set the prompt ($P path, $G >, $E ESC, $_ new line ...)");
-        self.writeln("  PATH [dirs | ;]    Show, set or clear the program search path");
-        self.writeln("  DETACH program     Run a program in the background, without a console");
-        self.writeln("  START [/C|/K] [/FS|/WIN] [/I] [command]  Start a session of its own");
-        self.writeln("  EXIT [code]        Exit shell");
-        self.writeln("  <program>          Run OS/2 executable");
+        self.say(texts::CMD_HELP, &[]);
+        for (syntax, what) in HELP {
+            let what = what.map_or(String::new(), |t| self.text(t, &[]));
+            let gap = if syntax.len() < HELP_COLUMN { HELP_COLUMN } else { syntax.len() + 2 };
+            self.writeln(format!("  {syntax:<gap$}{what}").trim_end());
+        }
     }
 
     /// `PROMPT text` sets the prompt's template (`$` codes, ADR-0080);
     /// `PROMPT` alone goes back to the default.
     pub(super) fn cmd_prompt(&self, text: &str) {
         let result = env_set(&mut self.env.borrow_mut(), "PROMPT", text.trim_end());
-        if result.is_err() { self.error("Out of environment space."); }
+        if result.is_err() { self.fail(texts::CMD_ENV_FULL, &[]); }
     }
 
     /// `PATH` shows the search path, `PATH ;` clears it, `PATH dirs` sets
     /// it (directories separated by `;`, searched for programs).
     pub(super) fn cmd_path(&self, text: &str) {
-        self.search_path_var("PATH", "No Path.", text);
+        self.search_path_var("PATH", texts::CMD_NO_PATH, text);
     }
 
     /// A search path variable `var` (PATH, DPATH): shown (`none` when it
     /// is not set), cleared by `;`, or set to `text`.
-    pub(super) fn search_path_var(&self, var: &str, none: &str, text: &str) {
+    pub(super) fn search_path_var(&self, var: &str, none: Text, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             let path = self.env.borrow().iter().find(|(k, _)| k.eq_ignore_ascii_case(var)).map(|(_, v)| v.clone());
             match path {
                 Some(p) => self.writeln(&format!("{var}={p}")),
-                None => self.writeln(none),
+                None => self.say(none, &[]),
             }
             return;
         }
         let value = if text == ";" { "" } else { text };
-        if env_set(&mut self.env.borrow_mut(), var, value).is_err() { self.error("Out of environment space."); }
+        if env_set(&mut self.env.borrow_mut(), var, value).is_err() { self.fail(texts::CMD_ENV_FULL, &[]); }
     }
 
     pub(super) fn cmd_set(&self, args: &[&str]) {
@@ -150,8 +161,8 @@ impl CmdShell {
             let value = &joined[eq + 1..];
             match env_set(&mut self.env.borrow_mut(), name, value) {
                 Ok(()) => {}
-                Err(EnvError::NoName) => self.error("Syntax error: no variable name."),
-                Err(EnvError::Full) => self.error("Out of environment space."),
+                Err(EnvError::NoName) => self.fail(texts::CMD_NO_VARIABLE_NAME, &[]),
+                Err(EnvError::Full) => self.fail(texts::CMD_ENV_FULL, &[]),
             }
             return;
         }
@@ -161,7 +172,7 @@ impl CmdShell {
             .filter(|(k, _)| k.to_uppercase().starts_with(&prefix))
             .map(|(k, v)| format!("{k}={v}")).collect();
         if found.is_empty() {
-            self.error("Environment variable not found.");
+            self.fail(texts::CMD_NO_VARIABLE, &[]);
         }
         for line in found {
             self.writeln(&line);
@@ -177,7 +188,7 @@ impl CmdShell {
         };
         let result = self.shared.drive_mgr.lock_or_recover().set_current_dir(path);
         if result.is_err() {
-            self.error("The system cannot find the path specified.");
+            self.fail(texts::CMD_NO_SUCH_PATH, &[]);
         }
     }
 
@@ -186,7 +197,7 @@ impl CmdShell {
         if dm.set_current_disk(disk_os2).is_err() {
             let letter = (b'A' + disk_os2 - 1) as char;
             drop(dm);
-            self.error(&format!("Drive {letter}: is not available."));
+            self.fail(texts::CMD_DRIVE_NOT_AVAILABLE, &[("drive", &letter)]);
         }
     }
 
@@ -213,7 +224,7 @@ impl CmdShell {
 
         // Show header
         let header_path = pattern.trim_end_matches('*').trim_end_matches('\\');
-        self.writeln_attr(&format!(" Directory of {header_path}"), ATTR_HEADER);
+        self.writeln_attr(&self.text(texts::CMD_DIRECTORY_OF, &[("path", &header_path)]), ATTR_HEADER);
         self.writeln("");
 
         // Collect entries (a package listed into, read with the lock let go).
@@ -224,7 +235,7 @@ impl CmdShell {
             Ok(r) => r,
             Err(_) => {
                 drop(dm);
-                self.error("File not found.");
+                self.fail(texts::CMD_FILE_NOT_FOUND, &[]);
                 return;
             }
         };
@@ -272,16 +283,13 @@ impl CmdShell {
         }
 
         self.writeln("");
-        self.writeln(&format!(
-            "       {file_count:>3} file(s)  {:>12} bytes",
-            total_bytes
-        ));
-        self.writeln(&format!("       {dir_count:>3} dir(s)"));
+        self.say(texts::CMD_DIR_FILES, &[("count", &format!("{file_count:>10}")), ("bytes", &format!("{total_bytes:>12}"))]);
+        self.say(texts::CMD_DIR_DIRS, &[("count", &format!("{dir_count:>10}"))]);
     }
 
     pub(super) fn cmd_type(&self, args: &[&str]) {
         let Some(&path_arg) = args.first() else {
-            self.error("Required parameter missing.");
+            self.fail(texts::CMD_NO_PARAMETER, &[]);
             return;
         };
 
@@ -300,9 +308,9 @@ impl CmdShell {
                         self.write_out(b"\r\n");
                     }
                     Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => {
-                        self.error(&format!("The file is larger than {} MB.", TYPE_DRIVE_MAX >> 20));
+                        self.fail(texts::CMD_FILE_TOO_LARGE, &[("size", &(TYPE_DRIVE_MAX >> 20))]);
                     }
-                    Err(_) => self.error("The system cannot find the file specified."),
+                    Err(_) => self.fail(texts::CMD_NO_SUCH_FILE, &[]),
                 }
                 return;
             }
@@ -313,7 +321,7 @@ impl CmdShell {
                 Ok(0) => break,
                 Ok(n) => self.write_out(&chunk[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => { self.error(&format!("Error reading file: {e}")); return; }
+                Err(e) => { self.fail(texts::CMD_READ_ERROR, &[("why", &e)]); return; }
             }
         }
         self.write_out(b"\r\n");
@@ -321,37 +329,37 @@ impl CmdShell {
 
     pub(super) fn cmd_md(&self, args: &[&str]) {
         let Some(&path_arg) = args.first() else {
-            self.error("Required parameter missing.");
+            self.fail(texts::CMD_NO_PARAMETER, &[]);
             return;
         };
         let dm = self.shared.drive_mgr.lock_or_recover();
         if let Err(e) = dm.create_dir(path_arg) {
             drop(dm);
-            self.error(&format!("Cannot create directory: {e:?}"));
+            self.fail(texts::CMD_CANNOT_MD, &[("why", &format_args!("{e:?}"))]);
         }
     }
 
     pub(super) fn cmd_rd(&self, args: &[&str]) {
         let Some(&path_arg) = args.first() else {
-            self.error("Required parameter missing.");
+            self.fail(texts::CMD_NO_PARAMETER, &[]);
             return;
         };
         let dm = self.shared.drive_mgr.lock_or_recover();
         if let Err(e) = dm.delete_dir(path_arg) {
             drop(dm);
-            self.error(&format!("Cannot remove directory: {e:?}"));
+            self.fail(texts::CMD_CANNOT_RD, &[("why", &format_args!("{e:?}"))]);
         }
     }
 
     pub(super) fn cmd_del(&self, args: &[&str]) {
         let Some(&path_arg) = args.first() else {
-            self.error("Required parameter missing.");
+            self.fail(texts::CMD_NO_PARAMETER, &[]);
             return;
         };
         let dm = self.shared.drive_mgr.lock_or_recover();
         if let Err(e) = dm.delete_file(path_arg) {
             drop(dm);
-            self.error(&format!("Could not delete file: {e:?}"));
+            self.fail(texts::CMD_CANNOT_DEL, &[("why", &format_args!("{e:?}"))]);
         }
     }
 }

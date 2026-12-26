@@ -186,6 +186,11 @@ pub(super) fn text_bytes(text: crate::texts::Text, cp: u32) -> Vec<u8> {
     written(chosen, cp).unwrap_or_else(|| cp_encode(chosen, cp))
 }
 
+/// The same as characters, with `values` in their places.
+pub(super) fn text_with(text: crate::texts::Text, cp: u32, values: &[(&str, &dyn std::fmt::Display)]) -> String {
+    crate::texts::fill(&cp_decode(&text_bytes(text, cp), cp), values)
+}
+
 /// Entry `name` of host folder `dir`, in any case.
 fn host_entry(dir: PathBuf, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);

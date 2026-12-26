@@ -49,7 +49,7 @@ impl CmdShell {
             Vec::new()
         };
         if files.is_empty() {
-            self.error(&format!("The system cannot find the file specified: {source}"));
+            self.fail(texts::CMD_NO_SUCH_FILE_NAMED, &[("file", &source)]);
             return None;
         }
         Some(files.into_iter().take(MAX_FILES).collect())
@@ -86,7 +86,7 @@ impl CmdShell {
     pub(super) fn cmd_copy(&self, args: &[&str]) {
         let paths: Vec<&str> = args.iter().copied().filter(|a| !a.starts_with('/')).collect();
         let (Some(&source), dest, None) = (paths.first(), paths.get(1).copied(), paths.get(2)) else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             return;
         };
         let pieces: Vec<&str> = source.split('+').filter(|p| !p.is_empty()).collect();
@@ -97,7 +97,7 @@ impl CmdShell {
         if files.is_empty() { self.failed.set(true); return; }
         let join_into = (pieces.len() > 1 || files.len() > 1) && self.names_one_file(dest);
         if pieces.len() > 1 && !join_into {
-            self.error("Joining files with + needs a target file.");
+            self.fail(texts::CMD_JOIN_NO_TARGET, &[]);
             return;
         }
         let copied = if join_into {
@@ -108,25 +108,25 @@ impl CmdShell {
             for file in &files {
                 let target = self.target_for(file, dest);
                 if self.same_entry(file, &target) {
-                    self.error(&format!("The file cannot be copied onto itself: {file}"));
+                    self.fail(texts::CMD_ONTO_ITSELF, &[("file", &file)]);
                     continue;
                 }
                 if show { self.writeln(file); }
                 match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, file, &target) {
                     Ok(()) => copied += 1,
-                    Err(e) => self.error(&format!("Cannot copy {file} to {target}: {e:?}")),
+                    Err(e) => self.fail(texts::CMD_CANNOT_COPY_TO, &[("file", &file), ("target", &target), ("why", &format_args!("{e:?}"))]),
                 }
             }
             copied
         };
-        self.writeln(&format!("{copied:>9} file(s) copied."));
+        self.say(texts::CMD_COPIED, &[("count", &format!("{copied:>9}"))]);
         if copied < files.len().min(if join_into { 1 } else { usize::MAX }) { self.failed.set(true); }
     }
 
     /// Join `files` into the file `dest` (made anew). Whether it worked.
     fn join_files(&self, files: &[String], dest: &str) -> bool {
         if files.iter().any(|f| self.same_entry(f, dest)) {
-            self.error("The target is one of the files to join.");
+            self.fail(texts::CMD_JOIN_ITSELF, &[]);
             return false;
         }
         // Each file opened beneath its drive's root (ADR-0009 addendum
@@ -138,7 +138,7 @@ impl CmdShell {
             sources.and_then(|s| dm.open_host_file(dest, HostOpen::Write { append: false }).ok().map(|t| (s, t)))
         };
         let Some((mut sources, mut out)) = opened else {
-            self.error(&format!("Cannot create {dest}."));
+            self.fail(texts::CMD_CANNOT_CREATE, &[("target", &dest)]);
             return false;
         };
         let result = (|| -> std::io::Result<()> {
@@ -148,7 +148,7 @@ impl CmdShell {
             Ok(())
         })();
         for file in files { self.writeln(file); }
-        if let Err(e) = result { self.error(&format!("Cannot create {dest}: {e}")); }
+        if let Err(e) = result { self.fail(texts::CMD_CANNOT_CREATE_WHY, &[("target", &dest), ("why", &e)]); }
         true
     }
 
@@ -157,17 +157,17 @@ impl CmdShell {
     /// parts (`REN *.TXT *.BAK`). An existing name is not replaced.
     pub(super) fn cmd_ren(&self, args: &[&str]) {
         let (Some(&old), Some(&new)) = (args.first(), args.get(1)) else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             return;
         };
         if new.contains(['\\', '/', ':']) {
-            self.error("The new name cannot have a drive or a directory.");
+            self.fail(texts::CMD_REN_WITH_PATH, &[]);
             return;
         }
         let files = if has_wildcard(old) { self.matching_files(old) }
                     else if self.exists(old) { vec![old.to_string()] } else { Vec::new() };
         if files.is_empty() {
-            self.error(&format!("The system cannot find the file specified: {old}"));
+            self.fail(texts::CMD_NO_SUCH_FILE_NAMED, &[("file", &old)]);
             return;
         }
         for file in files.iter().take(MAX_FILES) {
@@ -175,11 +175,11 @@ impl CmdShell {
             let target = format!("{dir}{}", if has_wildcard(new) { Loader::apply_edit_name(name, new) } else { new.to_string() });
             // Only a change of case may name an existing entry: itself.
             if self.exists(&target) && !self.same_entry(file, &target) {
-                self.error(&format!("A duplicate file name exists: {target}"));
+                self.fail(texts::CMD_DUPLICATE, &[("file", &target)]);
                 continue;
             }
             if let Err(e) = self.shared.drive_mgr.lock_or_recover().rename_file(file, &target) {
-                self.error(&format!("Cannot rename {file}: {e:?}"));
+                self.fail(texts::CMD_CANNOT_RENAME, &[("file", &file), ("why", &format_args!("{e:?}"))]);
             }
         }
     }
@@ -190,37 +190,37 @@ impl CmdShell {
     /// replaced.
     pub(super) fn cmd_move(&self, args: &[&str]) {
         let Some(&source) = args.first() else {
-            self.error("The syntax of the command is incorrect.");
+            self.fail(texts::CMD_SYNTAX, &[]);
             return;
         };
         let dest = args.get(1).copied();
         let files = if has_wildcard(source) { self.matching_files(source) }
                     else if self.exists(source) { vec![source.to_string()] } else { Vec::new() };
         if files.is_empty() {
-            self.error(&format!("The system cannot find the file specified: {source}"));
+            self.fail(texts::CMD_NO_SUCH_FILE_NAMED, &[("file", &source)]);
             return;
         }
         if files.len() > 1 && self.names_one_file(dest) {
-            self.error("Several files cannot move to one file name.");
+            self.fail(texts::CMD_MOVE_SEVERAL, &[]);
             return;
         }
         let mut moved = 0;
         for file in files.iter().take(MAX_FILES) {
             let target = self.target_for(file, dest);
             if self.exists(&target) {
-                self.error(&format!("A file or directory named {target} exists already."));
+                self.fail(texts::CMD_MOVE_EXISTS, &[("name", &target)]);
                 continue;
             }
             match self.shared.drive_mgr.lock_or_recover().rename_file(file, &target) {
                 Ok(()) => moved += 1,
                 Err(crate::loader::vfs::Os2Error::NOT_SAME_DEVICE) => {
-                    self.error("MOVE cannot move to another drive; use COPY and DEL.");
+                    self.fail(texts::CMD_MOVE_DRIVES, &[]);
                     break;
                 }
-                Err(e) => self.error(&format!("Cannot move {file}: {e:?}")),
+                Err(e) => self.fail(texts::CMD_CANNOT_MOVE, &[("file", &file), ("why", &format_args!("{e:?}"))]),
             }
         }
-        self.writeln(&format!("{moved:>9} file(s) moved."));
+        self.say(texts::CMD_MOVED, &[("count", &format!("{moved:>9}"))]);
     }
 }
 

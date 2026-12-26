@@ -86,8 +86,8 @@ impl CmdShell {
     }
 
     /// A line typed after `prompt`; `None` at the end of input.
-    fn ask(&mut self, prompt: &str) -> Option<String> {
-        self.write_text(prompt, ATTR_NORMAL);
+    fn ask(&mut self, prompt: Text, values: &[(&str, &dyn Display)]) -> Option<String> {
+        self.write_text(&self.text(prompt, values), ATTR_NORMAL);
         match self.read_line() {
             ReadResult::Line(l) => { self.write_out(b"\r\n"); Some(l) }
             ReadResult::Eof => { self.write_out(b"\r\n"); None }
@@ -101,9 +101,9 @@ impl CmdShell {
         let mut text = text.trim().to_string();
         if text.is_empty() {
             let (lt, _) = self.local_now();
-            self.writeln(&format!("The current date is: {} {}", WEEKDAYS[lt.weekday as usize % 7],
-                                  format_date(lt.year, lt.month, lt.day, fmt, sep)));
-            match self.ask(&format!("Enter the new date: ({}) ", date_template(fmt))) {
+            let date = format!("{} {}", WEEKDAYS[lt.weekday as usize % 7], format_date(lt.year, lt.month, lt.day, fmt, sep));
+            self.say(texts::CMD_DATE_NOW, &[("date", &date)]);
+            match self.ask(texts::CMD_DATE_ASK, &[("order", &date_template(fmt))]) {
                 Some(l) if !l.trim().is_empty() => text = l,
                 _ => return,
             }
@@ -111,7 +111,7 @@ impl CmdShell {
         let (now, cc) = self.local_now();
         match parse_date(&text, fmt) {
             Some((y, m, d)) if self.set_local(&LocalTime { year: y, month: m, day: d, ..now }, cc) => {}
-            _ => self.error("Invalid date."),
+            _ => self.fail(texts::CMD_INVALID_DATE, &[]),
         }
     }
 
@@ -122,8 +122,8 @@ impl CmdShell {
         let mut text = text.trim().to_string();
         if text.is_empty() {
             let (lt, cc) = self.local_now();
-            self.writeln(&format!("The current time is: {:2}{sep}{:02}{sep}{:02}.{cc:02}", lt.hours, lt.minutes, lt.seconds));
-            match self.ask("Enter the new time: ") {
+            self.say(texts::CMD_TIME_NOW, &[("time", &format!("{:2}{sep}{:02}{sep}{:02}.{cc:02}", lt.hours, lt.minutes, lt.seconds))]);
+            match self.ask(texts::CMD_TIME_ASK, &[]) {
                 Some(l) if !l.trim().is_empty() => text = l,
                 _ => return,
             }
@@ -131,7 +131,7 @@ impl CmdShell {
         let (now, _) = self.local_now();
         match parse_time(&text) {
             Some((h, m, s, cc)) if self.set_local(&LocalTime { hours: h, minutes: m, seconds: s, ..now }, cc) => {}
-            _ => self.error("Invalid time."),
+            _ => self.fail(texts::CMD_INVALID_TIME, &[]),
         }
     }
 
@@ -148,21 +148,20 @@ impl CmdShell {
             }).collect()
         };
         for drive in drives {
-            let Some(drive) = drive else { self.error("Invalid drive specification."); continue };
+            let Some(drive) = drive else { self.fail(texts::CMD_INVALID_DRIVE_NAMED, &[]); continue };
             let letter = (b'A' + drive) as char;
             let info = {
                 let dm = self.shared.drive_mgr.lock_or_recover();
                 dm.backend(drive).ok().and_then(|b| b.query_fs_info_volume().ok())
             };
-            let Some(info) = info else { self.error(&format!("Drive {letter}: is not available.")); continue };
+            let Some(info) = info else { self.fail(texts::CMD_DRIVE_NOT_AVAILABLE, &[("drive", &letter)]); continue };
             self.writeln("");
             if info.label.is_empty() {
-                self.writeln(&format!(" The volume in drive {letter} has no label."));
+                self.say(texts::CMD_VOL_NONE, &[("drive", &letter)]);
             } else {
-                self.writeln(&format!(" The volume label in drive {letter} is {}.", info.label));
+                self.say(texts::CMD_VOL_LABEL, &[("drive", &letter), ("label", &info.label)]);
             }
-            self.writeln(&format!(" The Volume Serial Number is {:04X}-{:04X}", info.serial_number >> 16,
-                                  info.serial_number & 0xFFFF));
+            self.say(texts::CMD_VOL_SERIAL, &[("number", &format!("{:04X}-{:04X}", info.serial_number >> 16, info.serial_number & 0xFFFF))]);
         }
     }
 
@@ -184,13 +183,13 @@ impl CmdShell {
                 let dm = self.shared.drive_mgr.lock_or_recover();
                 dm.backend(drive).ok().and_then(|b| b.query_fs_info_volume().ok())
             };
-            let Some(info) = info else { self.error(&format!("Drive {letter}: is not available.")); return };
+            let Some(info) = info else { self.fail(texts::CMD_DRIVE_NOT_AVAILABLE, &[("drive", &letter)]); return };
             if info.label.is_empty() {
-                self.writeln(&format!(" The volume in drive {letter} has no label."));
+                self.say(texts::CMD_VOL_NONE, &[("drive", &letter)]);
             } else {
-                self.writeln(&format!(" The volume label in drive {letter} is {}.", info.label));
+                self.say(texts::CMD_VOL_LABEL, &[("drive", &letter), ("label", &info.label)]);
             }
-            match self.ask("Volume label (11 characters, ENTER for none)? ") {
+            match self.ask(texts::CMD_LABEL_ASK, &[]) {
                 Some(l) if !l.trim().is_empty() => l.trim().to_string(),
                 _ => return,
             }
@@ -200,11 +199,11 @@ impl CmdShell {
         let result = self.shared.drive_mgr.lock_or_recover().set_label(drive, &label);
         match result.map_err(|e| e.0) {
             Ok(()) => {}
-            Err(crate::loader::constants::ERROR_LABEL_TOO_LONG) => self.error("The volume label is longer than 11 characters."),
-            Err(crate::loader::constants::ERROR_INVALID_NAME) => self.error("The volume label has characters a label cannot hold."),
-            Err(crate::loader::constants::ERROR_WRITE_PROTECT) => self.error(&format!("Drive {letter}: is read-only.")),
-            Err(crate::loader::constants::ERROR_ACCESS_DENIED) => self.error("Access is denied."),
-            Err(_) => self.error(&format!("Drive {letter}: is not available.")),
+            Err(crate::loader::constants::ERROR_LABEL_TOO_LONG) => self.fail(texts::CMD_LABEL_LONG, &[]),
+            Err(crate::loader::constants::ERROR_INVALID_NAME) => self.fail(texts::CMD_LABEL_CHARACTERS, &[]),
+            Err(crate::loader::constants::ERROR_WRITE_PROTECT) => self.fail(texts::CMD_DRIVE_READ_ONLY, &[("drive", &letter)]),
+            Err(crate::loader::constants::ERROR_ACCESS_DENIED) => self.fail(texts::CMD_DENIED, &[]),
+            Err(_) => self.fail(texts::CMD_DRIVE_NOT_AVAILABLE, &[("drive", &letter)]),
         }
     }
 
@@ -215,11 +214,11 @@ impl CmdShell {
         match args.first().map(|a| a.to_ascii_uppercase()).as_deref() {
             None => {
                 let on = self.shared.verify.load(Ordering::Relaxed);
-                self.writeln(&format!("VERIFY is {}.", if on { "on" } else { "off" }));
+                self.say(if on { texts::CMD_VERIFY_ON } else { texts::CMD_VERIFY_OFF }, &[]);
             }
             Some("ON") if args.len() == 1 => self.shared.verify.store(true, Ordering::Relaxed),
             Some("OFF") if args.len() == 1 => self.shared.verify.store(false, Ordering::Relaxed),
-            _ => self.error("Must specify ON or OFF."),
+            _ => self.fail(texts::CMD_ON_OR_OFF, &[]),
         }
     }
 
@@ -228,19 +227,19 @@ impl CmdShell {
     pub(super) fn cmd_chcp(&self, args: &[&str]) {
         let Some(arg) = args.first() else {
             let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-            self.writeln(&format!("Active code page: {cp}"));
+            self.say(texts::CMD_CODEPAGE, &[("codepage", &cp)]);
             return;
         };
         match arg.parse::<u32>() {
             Ok(cp) if args.len() == 1 && crate::loader::stubs::set_process_codepage(&self.shared, cp) => {}
-            Ok(cp) if args.len() == 1 => self.error(&format!("Code page {cp} is not available.")),
-            _ => self.error("Invalid parameter."),
+            Ok(cp) if args.len() == 1 => self.fail(texts::CMD_NO_CODEPAGE, &[("codepage", &cp)]),
+            _ => self.fail(texts::CMD_INVALID_PARAMETER, &[]),
         }
     }
 
     /// `DPATH [dirs | ;]`: show, set or clear the data file search path.
     pub(super) fn cmd_dpath(&self, text: &str) {
-        self.search_path_var("DPATH", "No DPath.", text);
+        self.search_path_var("DPATH", texts::CMD_NO_DPATH, text);
     }
 }
 
