@@ -31,6 +31,10 @@
  * Undo and Redo step through the MLE's undo history of UNDO_LEVELS
  * changes (ADR-0174: MLM_WRPSETUNDOLEVELS, MLM_WRPREDO), each greyed when
  * it cannot act.
+ *
+ * What it shows is in the user's languages (ADR-0237): the menu and the
+ * dialogs from textedit.rc, the rest from texts.def, translated by
+ * texts/<locale>/textedit.po into LANG beside the program.
  */
 #define INCL_WIN
 #define INCL_DOS
@@ -42,8 +46,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "textedit.h"
+#include "../common/texts.h"
 
-#define APP_TITLE   "Text Editor"
 #define CLIENT_CLASS "TextEditClient"
 /* The help library, beside the program. */
 #define HELP_FILE   "TEXTEDIT.HLP"
@@ -80,17 +84,17 @@ static int  n_recent = 0;
 #define TOOL_GAP       2
 #define TOOL_GROUP_GAP 10
 #define TOOL_ICON_SIZE 16
-static const struct { USHORT id; const char *icon; const char *name; BOOL group; } tools[] = {
-    { IDM_NEW,   "document-new",  "New",   FALSE },
-    { IDM_OPEN,  "document-open", "Open",  FALSE },
-    { IDM_SAVE,  "document-save", "Save",  FALSE },
-    { IDM_UNDO,  "edit-undo",     "Undo",  TRUE },
-    { IDM_REDO,  "edit-redo",     "Redo",  FALSE },
-    { IDM_CUT,   "edit-cut",      "Cut",   TRUE },
-    { IDM_COPY,  "edit-copy",     "Copy",  FALSE },
-    { IDM_PASTE, "edit-paste",    "Paste", FALSE },
-    { IDM_FIND,  "edit-find",     "Find",  TRUE },
-    { IDM_REPLACE, "edit-find-replace", "Replace", FALSE },
+static const struct { USHORT id; const char *icon; int name; BOOL group; } tools[] = {
+    { IDM_NEW,   "document-new",  T_TOOL_NEW,   FALSE },
+    { IDM_OPEN,  "document-open", T_TOOL_OPEN,  FALSE },
+    { IDM_SAVE,  "document-save", T_TOOL_SAVE,  FALSE },
+    { IDM_UNDO,  "edit-undo",     T_TOOL_UNDO,  TRUE },
+    { IDM_REDO,  "edit-redo",     T_TOOL_REDO,  FALSE },
+    { IDM_CUT,   "edit-cut",      T_TOOL_CUT,   TRUE },
+    { IDM_COPY,  "edit-copy",     T_TOOL_COPY,  FALSE },
+    { IDM_PASTE, "edit-paste",    T_TOOL_PASTE, FALSE },
+    { IDM_FIND,  "edit-find",     T_TOOL_FIND,  TRUE },
+    { IDM_REPLACE, "edit-find-replace", T_TOOL_REPLACE, FALSE },
 };
 #define N_TOOLS ( sizeof( tools ) / sizeof( tools[0] ) )
 static HWND     tool_buttons[N_TOOLS];
@@ -103,25 +107,25 @@ static BOOL     toolbar_shown = TRUE;
 #define MENU_TEXT_X    26
 #define MENU_LABEL_GAP 16   /* between the label and its key text */
 #define MENU_RIGHT     18   /* after the key text: the check mark's place */
-/* Each owner-drawn item's text (as in textedit.rc) and picture (NULL for
- * none); the recent files are drawn from `recent`. */
-static const struct { USHORT id; const char *text; const char *icon; } menu_pics[] = {
-    { IDM_NEW,       "~New\tCtrl+N",        "document-new" },
-    { IDM_OPEN,      "~Open...\tCtrl+O",    "document-open" },
-    { IDM_SAVE,      "~Save\tCtrl+S",       "document-save" },
-    { IDM_SAVEAS,    "Save ~as...",         "document-save-as" },
-    { IDM_PRINT,     "~Print",              "document-print" },
-    { IDM_EXIT,      "E~xit",               "application-exit" },
-    { IDM_UNDO,      "~Undo\tCtrl+Z",       "edit-undo" },
-    { IDM_REDO,      "~Redo\tCtrl+Y",       "edit-redo" },
-    { IDM_CUT,       "Cu~t\tShift+Del",     "edit-cut" },
-    { IDM_COPY,      "~Copy\tCtrl+Ins",     "edit-copy" },
-    { IDM_PASTE,     "~Paste\tShift+Ins",   "edit-paste" },
-    { IDM_DELETE,    "~Delete\tDel",        "edit-delete" },
-    { IDM_SELECTALL, "Select ~all\tCtrl+A", "edit-select-all" },
-    { IDM_FIND,      "~Find...\tCtrl+F",    "edit-find" },
-    { IDM_FINDNEXT,  "Find ~next\tF3",      NULL },
-    { IDM_REPLACE,   "R~eplace...\tCtrl+H", "edit-find-replace" },
+/* Each owner-drawn item's picture (NULL for none); its text is the menu's.
+ * The recent files are drawn from `recent`. */
+static const struct { USHORT id; const char *icon; } menu_pics[] = {
+    { IDM_NEW,       "document-new" },
+    { IDM_OPEN,      "document-open" },
+    { IDM_SAVE,      "document-save" },
+    { IDM_SAVEAS,    "document-save-as" },
+    { IDM_PRINT,     "document-print" },
+    { IDM_EXIT,      "application-exit" },
+    { IDM_UNDO,      "edit-undo" },
+    { IDM_REDO,      "edit-redo" },
+    { IDM_CUT,       "edit-cut" },
+    { IDM_COPY,      "edit-copy" },
+    { IDM_PASTE,     "edit-paste" },
+    { IDM_DELETE,    "edit-delete" },
+    { IDM_SELECTALL, "edit-select-all" },
+    { IDM_FIND,      "edit-find" },
+    { IDM_FINDNEXT,  NULL },
+    { IDM_REPLACE,   "edit-find-replace" },
 };
 #define N_MENU_PICS ( sizeof( menu_pics ) / sizeof( menu_pics[0] ) )
 static HPOINTER menu_icons[N_MENU_PICS];
@@ -139,17 +143,17 @@ static BOOL changed( void )
 /* The title: "name - Text Editor", "*" before it while changed. */
 static void update_title( void )
 {
-    char        title[CCHMAXPATH + 32];
+    char        title[CCHMAXPATH + TEXT_MAX];
     const char *base = file_name;
     const char *slash = strrchr( file_name, '\\' );
     if( slash ) base = slash + 1;
-    snprintf( title, sizeof( title ), "%s%s - " APP_TITLE, changed() ? "*" : "", *base ? base : "Untitled" );
+    snprintf( title, sizeof( title ), "%s%s - %s", changed() ? "*" : "", *base ? base : T( UNTITLED ), T( TITLE ) );
     WinSetWindowText( frame, title );
 }
 
 static void message( const char *text, ULONG style )
 {
-    WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0, style | MB_MOVEABLE );
+    WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)T( TITLE ), 0, style | MB_MOVEABLE );
 }
 
 /* ---- Undo, Redo and the toolbar ---- */
@@ -197,7 +201,7 @@ static void create_toolbar( void )
         memset( &bc, 0, sizeof( bc ) );
         bc.cb = sizeof( bc );
         bc.hImage = tool_icons[i];
-        tool_buttons[i] = WinCreateWindow( client, WC_BUTTON, (PSZ)tools[i].name,
+        tool_buttons[i] = WinCreateWindow( client, WC_BUTTON, (PSZ)app_text( tools[i].name ),
                                            BS_PUSHBUTTON | BS_MINIICON | BS_NOPOINTERFOCUS,
                                            0, 0, TOOL_SIZE, TOOL_SIZE, client, HWND_TOP, tools[i].id, &bc, NULL );
     }
@@ -244,7 +248,8 @@ static BOOL menu_item_text( USHORT id, char *buf, size_t len, HPOINTER *icon )
     }
     for( i = 0; i < N_MENU_PICS; i++ ) {
         if( menu_pics[i].id != id ) continue;
-        snprintf( buf, len, "%s", menu_pics[i].text );
+        buf[0] = '\0';
+        WinSendMsg( WinWindowFromID( frame, FID_MENU ), MM_QUERYITEMTEXT, MPFROM2SHORT( id, len ), MPFROMP( buf ) );
         *icon = menu_icons[i];
         return( TRUE );
     }
@@ -259,14 +264,20 @@ static LONG text_w( HPS hps, const char *text, LONG len )
     return( box[TXTBOX_CONCAT].x );
 }
 
-/* A menu label without its "~", the mnemonic's place in it (-1: none). */
+/* A menu label without its "~", the mnemonic's place in it (-1: none); a
+ * byte of that value may also be half of a character. */
 static int strip_mnemonic( const char *label, size_t len, char *out, size_t size )
 {
-    size_t i, n = 0;
-    int    at = -1;
-    for( i = 0; i < len && n + 1 < size; i++ ) {
-        if( label[i] == '~' && at < 0 ) { at = (int)n; continue; }
-        out[n++] = label[i];
+    const char *p, *next;
+    size_t      n = 0;
+    int         at = -1;
+    for( p = label; p < label + len; p = next ) {
+        next = (const char *)WinNextChar( 0, 0, 0, (PSZ)p );
+        if( next <= p ) next = p + 1;
+        if( *p == '~' && at < 0 ) { at = (int)n; continue; }
+        if( n + (size_t)( next - p ) >= size ) break;
+        memcpy( out + n, p, next - p );
+        n += next - p;
     }
     out[n] = '\0';
     return( at );
@@ -388,7 +399,7 @@ static void create_help( HAB hab )
     memset( &hinit, 0, sizeof( hinit ) );
     hinit.cb = sizeof( hinit );
     hinit.phtHelpTable = (PHELPTABLE)MAKELONG( HELP_TABLE, 0xFFFF );
-    hinit.pszHelpWindowTitle = (PSZ)APP_TITLE " Help";
+    hinit.pszHelpWindowTitle = (PSZ)T( HELP_TITLE );
     hinit.pszHelpLibraryName = help_path;
     help = WinCreateHelpInstance( hab, &hinit );
     if( help && !WinAssociateHelpInstance( help, frame ) ) {
@@ -401,7 +412,9 @@ static void create_help( HAB hab )
 static void show_help( ULONG msg, USHORT panel )
 {
     if( !help ) {
-        message( "Help is not installed: " HELP_FILE " is not beside the program.", MB_OK | MB_INFORMATION );
+        char text[TEXT_MAX + sizeof( HELP_FILE )];
+        snprintf( text, sizeof( text ), T( NO_HELP ), HELP_FILE );
+        message( text, MB_OK | MB_INFORMATION );
         return;
     }
     if( msg == HM_DISPLAY_HELP ) {
@@ -413,13 +426,13 @@ static void show_help( ULONG msg, USHORT panel )
 
 /* ---- Encodings ---- */
 
-/* Asks whether to go on although `n` characters would be lost, `what`
- * saying where; TRUE for Yes. */
-static BOOL may_lose( size_t n, const char *what )
+/* Asks whether to go on although `n` characters would be lost, which
+ * `question` says with their number; TRUE for Yes. */
+static BOOL may_lose( size_t n, const char *question )
 {
-    char text[320];
-    snprintf( text, sizeof( text ), "%lu character%s %s", (unsigned long)n, n == 1 ? "" : "s", what );
-    return( WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0,
+    char text[TEXT_MAX + 32];
+    snprintf( text, sizeof( text ), question, (unsigned long)n );
+    return( WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)T( TITLE ), 0,
                            MB_YESNO | MB_WARNING | MB_DEFBUTTON2 | MB_MOVEABLE ) == MBID_YES );
 }
 
@@ -587,13 +600,13 @@ static BOOL load_file( const char *name )
     char       *text;
     if( DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                  OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) {
-        message( "The file could not be opened.", MB_OK | MB_ERROR );
+        message( T( CANNOT_OPEN ), MB_OK | MB_ERROR );
         return( FALSE );
     }
     if( DosQueryFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ) != NO_ERROR || fs.cbFile > MAX_FILE
         || !( text = malloc( fs.cbFile + 1 ) ) ) {
         DosClose( hf );
-        message( "The file is too large to open.", MB_OK | MB_ERROR );
+        message( T( TOO_LARGE ), MB_OK | MB_ERROR );
         return( FALSE );
     }
     /* A failed or short read opens nothing: saving the part read would
@@ -601,7 +614,7 @@ static BOOL load_file( const char *name )
     if( DosRead( hf, text, fs.cbFile, &got ) != NO_ERROR || got != fs.cbFile ) {
         DosClose( hf );
         free( text );
-        message( "The file could not be read.", MB_OK | MB_ERROR );
+        message( T( CANNOT_READ ), MB_OK | MB_ERROR );
         return( FALSE );
     }
     DosClose( hf );
@@ -610,11 +623,10 @@ static BOOL load_file( const char *name )
         size_t len = got, lost;
         if( !recode( &text, &len, FALSE, &lost ) ) {
             free( text );
-            message( "The file is not in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+            message( T( NOT_IN_ENCODING ), MB_OK | MB_ERROR );
             return( FALSE );
         }
-        if( lost && !may_lose( lost, "of the file cannot be shown in the system's code page and would show as '?'"
-                                     ";\nsaving it would lose them. Open it anyway?" ) ) {
+        if( lost && !may_lose( lost, T( LOST_READING ) ) ) {
             free( text );
             return( FALSE );
         }
@@ -662,10 +674,10 @@ static void print( void )
     LONG         caps[2], out = 2, len = WinQueryWindowTextLength( mle ), y, line_h, width;
     USHORT       job = 0;
     const char  *base = strrchr( file_name, '\\' ), *at, *end;
-    char        *text, doc[CCHMAXPATH], done[CCHMAXPATH + 64];
+    char        *text, doc[CCHMAXPATH], done[TEXT_MAX + 32];
     BOOL         ok;
     POINTL       p;
-    base = base ? base + 1 : *file_name ? file_name : "Untitled";
+    base = base ? base + 1 : *file_name ? file_name : T( UNTITLED );
     strncpy( doc, base, sizeof( doc ) - 1 );
     doc[sizeof( doc ) - 1] = '\0';
     text = malloc( len + 1 );
@@ -707,10 +719,10 @@ static void print( void )
     if( hdc != DEV_ERROR ) DevCloseDC( hdc );
     free( text );
     if( ok ) {
-        snprintf( done, sizeof( done ), "Printed as job %u, a PDF file in C:\\SPOOL.", job );
+        snprintf( done, sizeof( done ), T( PRINTED ), job );
         message( done, MB_OK | MB_INFORMATION );
     } else {
-        message( "The text could not be printed.", MB_OK | MB_ERROR );
+        message( T( CANNOT_PRINT ), MB_OK | MB_ERROR );
     }
 }
 
@@ -730,11 +742,10 @@ static BOOL save_file( const char *name )
         size_t lost;
         if( !recode( &text, &size, TRUE, &lost ) ) {
             free( text );
-            message( "The text cannot be written in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+            message( T( CANNOT_WRITE_ENCODING ), MB_OK | MB_ERROR );
             return( FALSE );
         }
-        if( lost && !may_lose( lost, "of the text are not in the encoding chosen under Options > Encoding"
-                                     " and would be saved as '?'. Save anyway?" ) ) {
+        if( lost && !may_lose( lost, T( LOST_WRITING ) ) ) {
             free( text );
             return( FALSE );
         }
@@ -748,7 +759,7 @@ static BOOL save_file( const char *name )
     }
     free( text );
     if( !ok ) {
-        message( "The file could not be saved.", MB_OK | MB_ERROR );
+        message( T( CANNOT_SAVE ), MB_OK | MB_ERROR );
         return( FALSE );
     }
     strncpy( file_name, name, sizeof( file_name ) - 1 );
@@ -766,7 +777,7 @@ static BOOL ask_file( BOOL save, char *name )
     memset( &fd, 0, sizeof( fd ) );
     fd.cbSize = sizeof( fd );
     fd.fl = FDS_CENTER | ( save ? FDS_SAVEAS_DIALOG : FDS_OPEN_DIALOG );
-    fd.pszTitle = save ? "Save as" : "Open";
+    fd.pszTitle = (PSZ)( save ? T( SAVE_AS ) : T( TOOL_OPEN ) );
     strcpy( fd.szFullFile, *file_name ? file_name : "*.TXT" );
     if( !WinFileDlg( HWND_DESKTOP, frame, &fd ) || fd.lReturn != DID_OK ) return( FALSE );
     strncpy( name, fd.szFullFile, CCHMAXPATH - 1 );
@@ -786,7 +797,7 @@ static BOOL may_discard( void )
 {
     ULONG answer;
     if( !changed() ) return( TRUE );
-    answer = WinMessageBox( HWND_DESKTOP, frame, "The text has changed. Save the changes?", (PSZ)APP_TITLE, 0,
+    answer = WinMessageBox( HWND_DESKTOP, frame, (PSZ)T( CHANGED ), (PSZ)T( TITLE ), 0,
                             MB_YESNOCANCEL | MB_QUERY | MB_MOVEABLE );
     if( answer == MBID_YES ) return( save( FALSE ) );
     return( answer == MBID_NO );
@@ -823,7 +834,7 @@ static BOOL select_next( HWND owner )
     if( !*find_text ) return( FALSE );
     if( search( (LONG)LONGFROMMR( WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 ) ), MLFSEARCH_SELECTMATCH, NULL ) )
         return( TRUE );
-    WinMessageBox( HWND_DESKTOP, owner, (PSZ)"The text was not found.", (PSZ)APP_TITLE, 0,
+    WinMessageBox( HWND_DESKTOP, owner, (PSZ)T( NOT_FOUND ), (PSZ)T( TITLE ), 0,
                    MB_OK | MB_INFORMATION | MB_MOVEABLE );
     return( FALSE );
 }
@@ -858,7 +869,7 @@ static void replace_one( HWND owner )
  * change, taken back by one Undo); how many, in a message over `owner`. */
 static void replace_all( HWND owner )
 {
-    char  text[64];
+    char  text[TEXT_MAX + 32];
     LONG  at = 0, n = 0, step = (LONG)strlen( find_text );
     if( !*find_text ) return;
     while( search( at, 0, &at ) ) {
@@ -866,9 +877,9 @@ static void replace_all( HWND owner )
         at += step;
     }
     if( n > 0 ) search( 0, MLFSEARCH_CHANGEALL, NULL );
-    if( n == 0 ) strcpy( text, "The text was not found." );
-    else snprintf( text, sizeof( text ), "%ld replaced.", (long)n );
-    WinMessageBox( HWND_DESKTOP, owner, (PSZ)text, (PSZ)APP_TITLE, 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
+    if( n == 0 ) strcpy( text, T( NOT_FOUND ) );
+    else snprintf( text, sizeof( text ), T( REPLACED ), (long)n );
+    WinMessageBox( HWND_DESKTOP, owner, (PSZ)text, (PSZ)T( TITLE ), 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
 }
 
 /* The Replace dialog's fields into find_text, replace_text, find_case. */
@@ -1008,8 +1019,7 @@ static void command( USHORT id )
     case IDM_HELPKEYS:    show_help( HM_DISPLAY_HELP, PANEL_KEYS ); break;
     case IDM_HELPINDEX:   show_help( HM_HELP_INDEX, 0 ); break;
     case IDM_ABOUT:
-        message( APP_TITLE "\n\nWarpine's plain text editor.\nFree Software under the GNU GPL, version 3 or later.",
-                 MB_OK | MB_INFORMATION );
+        message( T( ABOUT ), MB_OK | MB_INFORMATION );
         break;
     }
 }
@@ -1076,7 +1086,7 @@ int main( int argc, char **argv )
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
     WinRegisterClass( hab, CLIENT_CLASS, ClientWndProc, CS_SIZEREDRAW, 0 );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, APP_TITLE, 0, NULLHANDLE, ID_MAIN, &client );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, (PSZ)T( TITLE ), 0, NULLHANDLE, ID_MAIN, &client );
     if( !frame ) return( 1 );
     /* Its icon, from Warpine's icon library (ADR-0164). */
     {

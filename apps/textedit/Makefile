@@ -5,34 +5,38 @@
 include ../../sdk/os2.mk
 
 BUILD  ?= .
-CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra
+CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -iquote .
+# Its texts, and their translations (ADR-0237).
+TEXTS   = texts.def ../common/texts.h
+$(eval $(call OS2_TRANSLATE,textedit.rc,TEXTEDIT,../../texts,textedit))
 
 ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(OS2_RC))),)
 all:
 	@echo "textedit: skipped, lx-link or os2rc not built (cargo build --bin lx_link --bin os2rc)"
 else
-all: $(BUILD)/textedit.exe
+all: $(BUILD)/textedit.exe translations
 endif
 
-$(BUILD)/textedit.o: textedit.c textedit.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
+$(BUILD)/textedit.o: textedit.c textedit.h $(TEXTS) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/textedit.res: textedit.rc textedit.h textedit.ico
+$(BUILD)/textedit.res: textedit.rc textedit.h textedit.ico $(TEXTS)
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 
 $(BUILD)/textedit.exe: $(BUILD)/textedit.o $(BUILD)/textedit.res $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(BUILD)/textedit.res $(OS2_LIBC) -o $@
 
 # `make install` (ADR-0150): C:\WARPINE\APPS\TEXTEDIT on Warpine's drive C,
-# with the help library beside the program.
+# with the help library and the translations beside the program.
 XDG_DATA_HOME ?= $(HOME)/.local/share
 DRIVE_C       ?= $(XDG_DATA_HOME)/warpine/drive_c
 INSTALL_DIR    = $(DRIVE_C)/WARPINE/APPS/TEXTEDIT
 
-install: $(BUILD)/textedit.exe textedit.hlp
+install: $(BUILD)/textedit.exe textedit.hlp translations
 	mkdir -p "$(INSTALL_DIR)"
 	cp $(BUILD)/textedit.exe "$(INSTALL_DIR)/TEXTEDIT.EXE"
 	cp textedit.hlp "$(INSTALL_DIR)/TEXTEDIT.HLP"
+	cp -r $(BUILD)/LANG "$(INSTALL_DIR)/"
 
 # The package (ADR-0165, step 8): the program, its help library and
 # WAP.TOML, packed by $(OS2_WAP) into textedit.wap and verified;
@@ -41,12 +45,13 @@ install: $(BUILD)/textedit.exe textedit.hlp
 PKG = $(BUILD)/wap-pkg
 
 package: $(BUILD)/textedit.wap
-$(BUILD)/textedit.wap: $(BUILD)/textedit.exe textedit.hlp WAP.TOML $(OS2_WAP)
+$(BUILD)/textedit.wap: $(BUILD)/textedit.exe textedit.hlp $(OS2_TRANSLATIONS) WAP.TOML $(OS2_WAP)
 	rm -rf $(PKG)
 	mkdir -p $(PKG)
 	cp WAP.TOML $(PKG)/WAP.TOML
 	cp $(BUILD)/textedit.exe $(PKG)/TEXTEDIT.EXE
 	cp textedit.hlp $(PKG)/TEXTEDIT.HLP
+	cp -r $(BUILD)/LANG $(PKG)/LANG
 	$(OS2_WAP) build $(PKG) -o $@
 	$(OS2_WAP) verify $@ > /dev/null
 
@@ -63,7 +68,7 @@ help:
 # The same program as a WE program (Warpine Executable, 64-bit; ADR-0148
 # addendum): `make we` builds $(BUILD)/textedit_we.exe with the SDK's C runtime
 # built as x86-64 code (`make -C ../../sdk we`).
-WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra
+WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -iquote .
 
 ifeq ($(wildcard $(LX_LINK)),)
 we:
@@ -72,7 +77,7 @@ else
 we: $(BUILD)/textedit_we.exe
 endif
 
-$(BUILD)/textedit_we.o: textedit.c textedit.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/textedit_we.o: textedit.c textedit.h $(TEXTS) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(WE_CFLAGS) -c $< -o $@
 
 $(BUILD)/textedit_we.exe: $(BUILD)/textedit_we.o $(BUILD)/textedit.res $(OS2_WE_CRT0) $(OS2_WE_LIBC)
@@ -80,12 +85,13 @@ $(BUILD)/textedit_we.exe: $(BUILD)/textedit_we.o $(BUILD)/textedit.res $(OS2_WE_
 
 # `make install-we`: the WE program installed in its place, under the
 # same name, with its help library.
-install-we: $(BUILD)/textedit_we.exe textedit.hlp
+install-we: $(BUILD)/textedit_we.exe textedit.hlp translations
 	mkdir -p "$(INSTALL_DIR)"
 	cp $(BUILD)/textedit_we.exe "$(INSTALL_DIR)/TEXTEDIT.EXE"
 	cp textedit.hlp "$(INSTALL_DIR)/TEXTEDIT.HLP"
+	cp -r $(BUILD)/LANG "$(INSTALL_DIR)/"
 
 clean:
-	rm -rf *.o *.res *.exe *.wap wap-pkg
+	rm -rf *.o *.res *.exe *.wap wap-pkg LANG
 
 .PHONY: all clean install help package install-package we install-we

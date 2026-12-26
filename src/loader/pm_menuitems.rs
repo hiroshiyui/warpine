@@ -455,7 +455,9 @@ impl Loader {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.menu_list_mut(menu).and_then(|l| {
                         let path = item_path(l, id, true)?;
-                        item_at(l, &path).filter(|i| i.style & (MIS_BITMAP | MIS_SEPARATOR | MIS_OWNERDRAW) == 0)
+                        // One its owner draws has a text when it says so
+                        // (MIS_TEXT), for the owner to draw.
+                        item_at(l, &path).filter(|i| i.style & (MIS_BITMAP | MIS_SEPARATOR) == 0 && i.style & (MIS_OWNERDRAW | MIS_TEXT) != MIS_OWNERDRAW)
                             .map(|i| i.text.clone())
                     })
                 };
@@ -1045,6 +1047,13 @@ mod tests {
         assert_eq!(send(&l, menu, MM_QUERYITEMATTR, 12 | deep, MIA_CHECKED as u32), MIA_CHECKED as u32);
         assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 12 | deep, 0), 1, "its place");
         assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 12, 0), 8, "its text");
+        // One its owner draws has a text when it says so.
+        for (style, length) in [(MIS_TEXT | MIS_OWNERDRAW, 8), (MIS_OWNERDRAW, 0), (MIS_TEXT | MIS_BREAK, 8)] {
+            mi[2..4].copy_from_slice(&style.to_le_bytes());
+            l.guest_write_bytes(pitem, &mi).unwrap();
+            assert_eq!(send(&l, menu, MM_SETITEM, deep, pitem), 1);
+            assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 12, 0), length, "style {style:#x}");
+        }
         // MM_SELECTITEM / MM_QUERYSELITEMID.
         assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), MIT_NONE as u32, "nothing selected");
         assert_eq!(send(&l, menu, MM_SELECTITEM, 12 | deep, 0), 1);

@@ -28,6 +28,21 @@ SOMIDL    ?= $(CARGO_TARGET_DIR)/debug/somidl
 # then pass x.res to $(LX_LINK) with the objects.
 OS2_RC    ?= $(CARGO_TARGET_DIR)/debug/os2rc
 OS2_RCFLAGS = -I $(WARPINE_SDK)/include
+# A program's translations (ADR-0236, 0237), from its own script and a PO
+# file for each language, PO_DIR/<locale>/MODULE.po. In the Makefile, after
+# BUILD:
+#   $(eval $(call OS2_TRANSLATE,x.rc,NAME,PO_DIR,MODULE))
+# adds rules for $(BUILD)/LANG/<locale>/NAME.RES, all of them behind the
+# target `translations` and in $(OS2_TRANSLATIONS). NAME is the program's
+# file name without .EXE (a DLL's with .DLL); LANG goes beside it.
+define OS2_TRANSLATE
+OS2_TRANSLATIONS += $(patsubst $(3)/%/$(4).po,$(BUILD)/LANG/%/$(2).RES,$(wildcard $(3)/*/$(4).po))
+$(BUILD)/LANG/%/$(2).RES: $(1) $(3)/%/$(4).po $(wildcard *.def) $(OS2_RC)
+	@mkdir -p $$(@D)
+	$(OS2_RC) $(OS2_RCFLAGS) --po $(3)/$$*/$(4).po $$< -o $$@
+translations: $$(OS2_TRANSLATIONS)
+.PHONY: translations
+endef
 # The message compiler (ADR-0105): `$(OS2_MSG) x.txt -o x.msg`; pass x.msg
 # to $(LX_LINK) to bind it into the program, or ship it beside the program.
 OS2_MSG   ?= $(CARGO_TARGET_DIR)/debug/os2msg

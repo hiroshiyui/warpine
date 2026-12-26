@@ -4963,6 +4963,12 @@ fn text_editor_session(compiler: &str, we: bool) {
                           "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
                            2400 dump {dump}\n2500 quit\n",
                           &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
+    // The same menu in Japanese (ADR-0237), from LANG beside the program:
+    // the items the editor draws have the menu's texts.
+    check_gui_golden_with("textedit_edit_menu_ja", exe.to_str().unwrap(),
+                          "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
+                           2400 dump {dump}\n2500 quit\n",
+                          &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home), ("WARPINE_LANGUAGE", "ja_JP"), ("WARPINE_CODEPAGE", "932")], writes);
     if we { return; }
     // ADR-0165, step 8: built as a package, run in place, the same help
     // panel from the help library inside it.
@@ -4982,6 +4988,11 @@ fn text_editor_session(compiler: &str, we: bool) {
     check_gui_golden_with("textedit_help", dir.path().join("textedit.wap").to_str().unwrap(),
                           "1500 key f1\n3000 dump {dump}\n3100 quit\n",
                           &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], false);
+    // The package has the translations too: the Replace dialog and a
+    // message of the code's in Mandarin.
+    check_gui_golden_with("textedit_replace_zh_tw", dir.path().join("textedit.wap").to_str().unwrap(),
+                          "1500 key ctrl+h\n2000 text abc\n2300 key alt+f\n3000 dump {dump}\n3100 quit\n",
+                          &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home), ("WARPINE_LANGUAGE", "zh_TW"), ("WARPINE_CODEPAGE", "950")], writes);
 }
 
 /// Whether the guest crates' pinned nightly is installed (the Rust tools

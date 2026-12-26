@@ -393,9 +393,18 @@ own_texts! {
 }
 
 #[cfg(test)]
+#[path = "."]
 mod tests {
     use super::*;
     use crate::loader::codepage::{cp_decode, cp_encode};
+
+    /// The resource compiler, which translates the applications' scripts.
+    #[path = "rc.rs"]
+    #[allow(dead_code)]
+    mod rc;
+
+    /// The PO files of the applications, each with the script it is for.
+    const SCRIPTS: &[(&str, &str)] = &[("textedit", "apps/textedit/textedit.rc")];
 
     fn names(list: &str) -> Vec<LocaleName> { crate::settings::locale_names::languages(list) }
 
@@ -430,6 +439,56 @@ mod tests {
             }
         }
         assert_eq!(files, 2 * std::fs::read_dir(format!("{}/texts/ja", env!("CARGO_MANIFEST_DIR"))).unwrap().count(), "each language has the same files");
+    }
+
+    /// Every application's script is wholly translated, and what its dialogs
+    /// say has room where the English text had.
+    #[test]
+    fn the_applications_scripts_are_translated_and_their_dialogs_have_room() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files: Vec<_> = std::fs::read_dir(root.join("texts/ja")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        let mut known: Vec<_> = SCRIPTS.iter().map(|(name, _)| format!("{name}.po")).chain(["warpine.po".to_string()]).collect();
+        files.sort();
+        known.sort();
+        assert_eq!(files, known, "a PO file without its script here");
+        let mut cut = Vec::new();
+        for (name, script) in SCRIPTS {
+            for locale in ["zh_TW", "ja"] {
+                let po = root.join(format!("texts/{locale}/{name}.po"));
+                let dialogs = rc::dialogs_of_translation(&root.join(script), &[root.join("sdk/include")], &po)
+                    .unwrap_or_else(|e| panic!("{script} in {locale}:\n{e}"));
+                for (id, data) in dialogs {
+                    let d = crate::loader::res_templates::parse_dlg_template(&data, 0, &|b, cp| cp_decode(b, cp), &|a| format!("#{a}")).expect("a dialog");
+                    cut.extend(d.items.iter().filter(|i| !has_room(i)).map(|i| format!("{script}, dialog {id}, control {}, {locale}: {:?}", i.id, i.text)));
+                }
+            }
+        }
+        assert!(cut.is_empty(), "texts wider than their controls:\n{}", cut.join("\n"));
+    }
+
+    /// Whether a button's or a static control's text fits it.
+    fn has_room(i: &crate::loader::res_templates::DlgItem) -> bool {
+        use crate::gui::font::{metrics, text_width, FontSpec};
+        const WC_BUTTON: &str = "#3";
+        const WC_STATIC: &str = "#5";
+        const DT_WORDBREAK: u32 = 0x4000;
+        const BS_PRIMARY: u32 = 0xF;
+        /// The box or circle before a button's text, and the edges of a
+        /// push button.
+        const BEFORE_TEXT: i32 = 18;
+        const EDGES: i32 = 8;
+        let around = match i.class_name.as_str() {
+            WC_BUTTON => if i.style & BS_PRIMARY == 0 { EDGES } else { BEFORE_TEXT },
+            WC_STATIC => 0,
+            _ => return true,
+        };
+        let face = metrics(FontSpec::system());
+        let px = |du: i16, unit: i32, of: i32| i32::from(du) * unit / of;
+        let room = px(i.cx, face.avg_char_width, 4) - around;
+        let lines = if i.style & DT_WORDBREAK != 0 { (px(i.cy, face.line_height, 8) / face.line_height).max(1) } else { 1 };
+        // A line broken at a word leaves some room; Chinese and Japanese
+        // break anywhere.
+        i.text.split('\n').map(|t| text_width(&t.replace('~', ""), FontSpec::system()).div_euclid(room.max(1)) + 1).sum::<i32>() <= lines
     }
 
     #[test]

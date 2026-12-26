@@ -6,7 +6,13 @@
 
 use libfuzzer_sys::fuzz_target;
 
-#[path = "../../src/bin/os2rc.rs"]
+#[path = "../../src/cpp.rs"]
+#[allow(dead_code)]
+mod cpp;
+#[path = "../../src/po.rs"]
+#[allow(dead_code)]
+mod po;
+#[path = "../../src/rc.rs"]
 #[allow(dead_code)]
 mod os2rc;
 

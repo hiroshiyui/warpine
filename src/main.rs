@@ -25,6 +25,10 @@ pub mod services;
 pub mod settings;
 pub mod uls;
 pub mod po;
+/// For the resource compiler, which the tests of `texts` include.
+#[cfg(test)]
+#[allow(dead_code)]
+mod cpp;
 pub mod texts;
 pub mod permission_store;
 pub mod package_trust;

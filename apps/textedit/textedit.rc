@@ -3,6 +3,7 @@
 #define INCL_WIN
 #include <os2.h>
 #include "textedit.h"
+#include "../common/texts.h"
 
 /* The program's icon: Breeze's accessories-text-editor at 16, 32 and 64
  * pels, written by assets/src/app_icons.sh. A program object of the editor
@@ -110,7 +111,7 @@ BEGIN
     BEGIN
         LTEXT         "Find ~what:", IDD_FIND_LABEL, 8, 46, 60, 10
         ENTRYFIELD    "",               IDD_FIND_TEXT, 70, 46, 120, 10, ES_MARGIN | WS_TABSTOP
-        AUTOCHECKBOX  "~Match case",     IDD_FIND_CASE, 8, 28, 100, 10, WS_TABSTOP
+        AUTOCHECKBOX  "~Match case",     IDD_FIND_CASE, 8, 28, 184, 10, WS_TABSTOP
         DEFPUSHBUTTON "~Find",           DID_OK,        8,  6,  50, 14, WS_TABSTOP
         PUSHBUTTON    "Cancel",          DID_CANCEL,   64,  6,  50, 14, WS_TABSTOP
     END
@@ -126,7 +127,7 @@ BEGIN
         ENTRYFIELD    "",               IDD_REPL_FIND,      70, 64, 156, 10, ES_MARGIN | WS_TABSTOP
         LTEXT         "Replace w~ith:", IDD_REPL_WITH_LABEL, 8, 48, 60, 10
         ENTRYFIELD    "",               IDD_REPL_WITH,      70, 48, 156, 10, ES_MARGIN | WS_TABSTOP
-        AUTOCHECKBOX  "~Match case",    IDD_REPL_CASE,       8, 30, 100, 10, WS_TABSTOP
+        AUTOCHECKBOX  "~Match case",    IDD_REPL_CASE,       8, 30, 220, 10, WS_TABSTOP
         DEFPUSHBUTTON "~Find next",     IDD_REPL_NEXT,       8,  6,  50, 14, WS_TABSTOP
         PUSHBUTTON    "~Replace",       IDD_REPL_ONE,       62,  6,  50, 14, WS_TABSTOP
         PUSHBUTTON    "Replace ~all",   IDD_REPL_ALL,      116,  6,  58, 14, WS_TABSTOP
@@ -134,3 +135,10 @@ BEGIN
     END
 END
 
+
+/* What the code shows (ADR-0237). */
+#define APP_TEXT( n, name, english ) TEXTS_BASE + n, english
+STRINGTABLE
+BEGIN
+#include "texts.def"
+END
