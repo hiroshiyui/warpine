@@ -32,15 +32,20 @@ fn code_of(e: NoLocale) -> u32 { match e { NoLocale::Malformed => ULS_INVALID, N
 
 fn with_nul(text: &str) -> Vec<u16> { text.encode_utf16().chain([0]).collect() }
 
+/// Variable `name` of a program's environment.
+pub(super) fn variable(env: &[Vec<u8>], name: &str) -> Option<String> {
+    env.iter().find_map(|entry| {
+        let at = entry.iter().position(|b| *b == b'=')?;
+        entry[..at].eq_ignore_ascii_case(name.as_bytes()).then(|| String::from_utf8_lossy(&entry[at + 1..]).into_owned())
+    })
+}
+
 impl crate::loader::Loader {
     /// The locales the program's environment says, the user's for the rest
     /// (ADR-0233).
     pub(super) fn uni_environment(&self) -> Locale {
         let env = self.own_environment();
-        let var = |name: &str| env.iter().find_map(|entry| {
-            let at = entry.iter().position(|b| *b == b'=')?;
-            entry[..at].eq_ignore_ascii_case(name.as_bytes()).then(|| String::from_utf8_lossy(&entry[at + 1..]).into_owned())
-        });
+        let var = |name: &str| variable(&env, name);
         let session = self.shared.locale();
         Locale::of_environment(&var, |aspect| session.name(aspect).clone())
     }

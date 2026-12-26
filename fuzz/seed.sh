@@ -97,6 +97,9 @@ printf '\000\377jaJPja_JP.UTF-8' > corpus/uls_text/locale
 printf '\000\377xxxxja_JP ja_JP de_DE ja_JP ja_JP zh_TW' > corpus/uls_text/six
 printf '\000\377xxxxalpha xdigit' > corpus/uls_text/attributes
 printf '\005\003xxxx\113\060\231\060\176\377\236\377' > corpus/uls_text/kana
+for l in a A b B C d e G H I j m M p r S U V W x X y Y Z; do printf '%%\000%s\000 \000' "$l"; done > corpus/uls_text/formats.tmp
+{ printf '\001\377xxxx'; cat corpus/uls_text/formats.tmp; } > corpus/uls_text/date
+rm corpus/uls_text/formats.tmp
 # host_settings: a settings file of every table (ADR-0204).
 printf '[settings]\nformat = "1"\n[drive-D]\npath = "/srv/os2"\nlabel = "DATA"\nread-only = true\n[desktop]\nsize = "1280x800"\nscale = 1.5\nshared = false\n[fonts]\ndirectories = ["/a", "/b"]\n[locale]\ncountry = 81\n[log]\nlevel = "warn,warpine::loader=debug"\n[sound]\nenabled = false\n[high-memory]\narea = "128G"\nframes = "8G"\n[package-1]\nid = "org.example.app"\ndeny = ["network", "documents:rw"]\nallow = ["D:\\\\DATA:rw", "sound"]\n' \
     > corpus/host_settings/full

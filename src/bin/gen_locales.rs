@@ -74,14 +74,16 @@ fn about(name: &str, file: &str) -> Result<Value> {
 fn locale(name: &str) -> Result<(String, String)> {
     let gregorian = about(name, "ca-gregorian")?;
     let g = at(&gregorian, &["dates", "calendars", "gregorian"])?;
-    // Days and months as they are called alone, not as a date has them:
-    // "on Sunday" in Finnish, "of January" in Polish and others.
+    // Days as they are called alone, not "on Sunday" as in Finnish dates;
+    // months that way and as a date has them ("of January" in Polish).
     let list = |kind: &str, width: &str, keys: &[&str]| texts(at(g, &[kind, "stand-alone", width])?, keys);
+    let in_date = |width: &str| texts(at(g, &["months", "format", width])?, &MONTHS);
     let posix = about(name, "posix")?;
     let numbers = about(name, "numbers")?;
     let mut row = String::new();
     for (field, value) in [
         ("months", list("months", "wide", &MONTHS)?), ("short_months", list("months", "abbreviated", &MONTHS)?),
+        ("months_in_date", in_date("wide")?), ("short_months_in_date", in_date("abbreviated")?),
         ("days", list("days", "wide", &DAYS)?), ("short_days", list("days", "abbreviated", &DAYS)?),
         ("halves", texts(at(g, &["dayPeriods", "format", "abbreviated"])?, &["am", "pm"])?),
         ("yes_no", texts(at(&posix, &["posix", "messages"])?, &["yesstr", "nostr"])?),

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define NO_OBJECT ((void *)1)
 #define BUFFERS   64      /* more texts than a function has at once */
@@ -210,6 +211,37 @@ static void strings( void )
     UniFreeLocaleObject( turkish );
 }
 
+static int written( LocaleObject locale, const char *format, const struct tm *when, const char *want )
+{
+    UniChar out[80];
+    size_t  n = UniStrftime( locale, out, 80, u( format ), when );
+
+    return n == UniStrlen( u( want ) ) && is( out, want );
+}
+
+static void dates( void )
+{
+    /* 2026-01-05 09:07:03, a Monday. */
+    static const struct tm monday = { 3, 7, 9, 5, 0, 126, 1, 4, 0 };
+    LocaleObject zh = locale_of( "zh_TW" ), ja = locale_of( "ja_JP" ), de = locale_of( "de_DE" ), pl = locale_of( "pl_PL" );
+    UniChar      small[6], *text, *end;
+    struct tm    tm = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    check( "a date in Chinese", written( zh, "%A %x %p%I:%M", &monday, "星期一 2026/01/05 上午09:07" ) );
+    check( "in Japanese", written( ja, "%c %a", &monday, "2026年01月05日 09:07:03 月" ) );
+    check( "in German", written( de, "%A, %d. %B %Y, %X", &monday, "Montag, 05. Januar 2026, 09:07:03" ) );
+    check( "a month in a date and alone", written( pl, "%d %B, %OB", &monday, "05 stycznia, styczeń" ) );
+    check( "into too little room", UniStrftime( ja, small, 6, u( "%Y年" ), &monday ) == 5 && UniStrftime( ja, small, 5, u( "%Y年" ), &monday ) == 0 );
+    text = u( "05. märz 2026, 9:07" );
+    end = UniStrptime( de, text, u( "%d. %B %Y, %H" ), &tm );
+    check( "a date read", end == text + 16 && tm.tm_mday == 5 && tm.tm_mon == 2 && tm.tm_year == 126 && tm.tm_hour == 9 && tm.tm_wday == 4 && tm.tm_yday == 63 );
+    check( "and one that is none", UniStrptime( de, u( "5. Foo" ), u( "%d. %B" ), &tm ) == NULL );
+    UniFreeLocaleObject( zh );
+    UniFreeLocaleObject( ja );
+    UniFreeLocaleObject( de );
+    UniFreeLocaleObject( pl );
+}
+
 int main( void )
 {
     static UniChar name[] = { 'U', 'T', 'F', '-', '8', 0 };
@@ -220,6 +252,7 @@ int main( void )
     other_locales();
     characters();
     strings();
+    dates();
     UniFreeUconvObject( utf8 );
 
     sprintf( line, "uni_test: done %d/%d\r\n", n_passed, n_checks );

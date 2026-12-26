@@ -10,6 +10,7 @@
 //! A string that cannot be read, or has no end within [`MAX_TEXT`], gives
 //! the call's failure: NULL, 0 or `ULS_INVALID`. OS/2 would end the program.
 
+mod formats;
 mod locales;
 
 use std::collections::HashMap;
@@ -221,6 +222,9 @@ impl super::Loader {
             "UniMapCtryToLocale" => code(self.uni_locale_of_country(a[0] as u32, p(1), size(2))),
             "UniQueryLanguageName" => code(self.uni_called(p(0), p(1), p(2), language_name)),
             "UniQueryCountryName" => code(self.uni_called(p(0), p(1), p(2), country_name)),
+
+            "UniStrftime" => self.uni_strftime(a[0], p(1), size(2), p(3), p(4)),
+            "UniStrptime" => self.uni_strptime(a[0], a[1], p(2), p(3)),
 
             "UniStrlen" => self.uni_text(p(0)).map_or(0, |t| t.len() as u64),
             "UniStrcpy" => self.uni_text(p(1)).map_or(0, |t| self.uni_store(a[0], 0, t, true)),
@@ -890,6 +894,30 @@ mod tests {
         assert_eq!(p.call("UniFreeMem", &[info]), u64::from(ULS_BADOBJECT), "it has a call of its own");
         assert_eq!([(); 2].map(|()| p.call("UniFreeLocaleInfo", &[info])), [0, u64::from(ULS_BADOBJECT)]);
         assert_eq!(p.call("UniFreeMem", &[place]), u64::from(ULS_BADOBJECT), "the program's own memory");
+    }
+
+    #[test]
+    fn dates_go_out_and_come_in() {
+        let mut p = Program::new();
+        let locale = p.locale("de_DE");
+        // 2026-01-05 09:07:03, a Monday.
+        let monday = p.put("");
+        for (i, field) in [3u32, 7, 9, 5, 0, 126, 1, 4, 0].into_iter().enumerate() { p.l.guest_write(monday as u32 + 4 * i as u32, field).expect("room"); }
+        let (format, out) = (p.put("%A, %d. %B %Y"), p.put(""));
+        const TEXT: &str = "Montag, 05. Januar 2026";
+        assert_eq!(p.call("UniStrftime", &[locale, out, 100, format, monday]), 23);
+        assert_eq!(p.text(out), TEXT);
+        // 23 characters and the NUL have to fit.
+        assert_eq!([24, 23, 1, 0].map(|room| p.call("UniStrftime", &[locale, out, room, format, monday])), [23, 0, 0, 0]);
+        for args in [[locale, 0, 100, format, monday], [locale, out, 100, 0, monday], [locale, out, 100, format, 0], [9, out, 100, format, monday]] {
+            assert_eq!(p.call("UniStrftime", &args), 0, "{args:?}");
+        }
+        let (text, tm) = (p.put(&format!("{TEXT} und mehr")), p.put(""));
+        assert_eq!(p.call("UniStrptime", &[locale, text, format, tm]), text + 46);
+        assert_eq!([3, 4, 5, 6, 7].map(|i| p.word(tm + 4 * i)), [5, 0, 126, 1, 4]);
+        for args in [[locale, format, format, tm], [locale, 0, format, tm], [locale, text, 0, tm], [locale, text, format, 0], [9, text, format, tm]] {
+            assert_eq!(p.call("UniStrptime", &args), 0, "{args:?}");
+        }
     }
 
     #[test]

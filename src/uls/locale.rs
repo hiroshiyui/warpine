@@ -44,6 +44,9 @@ pub struct Texts {
     pub territory: &'static str,
     pub months: [&'static str; 12],
     pub short_months: [&'static str; 12],
+    /// The months as a date has them, "of January" in some languages.
+    pub months_in_date: [&'static str; 12],
+    pub short_months_in_date: [&'static str; 12],
     /// From Monday.
     pub days: [&'static str; 7],
     pub short_days: [&'static str; 7],
@@ -58,10 +61,11 @@ pub struct Texts {
 
 /// The locale without a language or a region, as POSIX has the C locale.
 const UNIV: &str = "UNIV";
+const UNIV_MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const UNIV_SHORT_MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 static UNIV_TEXTS: Texts = Texts {
     language: "", territory: "",
-    months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
-    short_months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    months: UNIV_MONTHS, short_months: UNIV_SHORT_MONTHS, months_in_date: UNIV_MONTHS, short_months_in_date: UNIV_SHORT_MONTHS,
     days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
     short_days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     halves: ["AM", "PM"],
@@ -103,7 +107,7 @@ fn nearest(name: &LocaleName) -> LocaleName {
 
 fn shown(name: &LocaleName) -> String { if name.language().is_empty() { UNIV.into() } else { name.to_string() } }
 
-fn texts(name: &LocaleName) -> &'static Texts {
+pub(super) fn texts(name: &LocaleName) -> &'static Texts {
     let of = |territory: &str| TEXTS.iter().find(|t| t.language == name.language() && t.territory == territory);
     of(name.territory()).or_else(|| of("")).unwrap_or(&UNIV_TEXTS)
 }

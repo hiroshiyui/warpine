@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LIBUNI's texts from a program (ADR-0234): the names of locales, lists of
 //! attributes, names of transforms, and any UTF-16, whole or not, through
-//! the transforms.
+//! the transforms. The same text as a format of dates and as a date by it
+//! (ADR-0235).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -27,10 +28,12 @@ mod loader {
 mod uls;
 
 use uls::chars::Attribute;
+use uls::dates::{Tm, strftime, strptime};
 use uls::locale::Locale;
 use uls::transform::{Casing, Transform};
 
 const TRANSFORMS: [&str; 8] = ["upper", "lower", "compose", "decompose", "hiragana", "katakana", "kana", "nonsense"];
+const LOCALES: [&str; 5] = ["zh_TW", "ja_JP", "de_DE", "pl_PL", "UNIV"];
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[pick, room, a, b, c, d], rest)) = data.split_first_chunk::<6>() else { return };
@@ -49,6 +52,20 @@ fuzz_target!(|data: &[u8]| {
     for attributes in [Attribute::named(&text), Attribute::of_names(&text), Some(Attribute::from_number(token))].into_iter().flatten() {
         for &u in &units { assert!(!(attributes.is_of(u) && attributes.is_nothing_of(u)) || attributes.number() == 0); }
     }
+
+    // As a format, with any time and any room; and what it wrote, read back.
+    let locale = Locale::named(LOCALES[usize::from(pick) % LOCALES.len()]).expect("a locale");
+    let mut tm = Tm::from_bytes(&units.iter().cycle().take(units.len().max(1) * 18).flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(text) = strftime(&locale, &units, &tm, &text, usize::from(room) * 16) {
+        assert!(text.len() <= usize::from(room) * 16);
+        if let Some(taken) = strptime(&locale, &text, &units, &mut tm) {
+            assert!(taken <= text.len());
+            // What was read is a time.
+            strftime(&locale, &units, &tm, "", usize::MAX);
+        }
+    }
+    let half = units.len() / 2;
+    if let Some(taken) = strptime(&locale, &units[..half], &units[half..], &mut tm) { assert!(taken <= half); }
 
     let casing = Casing::of_language(if pick & 0x80 == 0 { "en" } else { "tr" });
     let Some(transform) = Transform::named(TRANSFORMS[usize::from(pick) % TRANSFORMS.len()], casing) else { return };

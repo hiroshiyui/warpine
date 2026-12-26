@@ -10,10 +10,11 @@
  * them back and does not look into them. What a call hands out (an item, a
  * name) goes back with UniFreeMem, a UniLconv with UniFreeLocaleInfo.
  *
- * Dates, numbers, sorting and a user's own locales are not there yet. */
+ * Numbers, sorting and a user's own locales are not there yet. */
 #ifndef WARPINE_OS2_UNIDEF_H
 #define WARPINE_OS2_UNIDEF_H
 
+#include <time.h>
 #include <os2/uconv.h>
 #include <os2/ulserrno.h>
 #include <os2/ulsitem.h>
@@ -223,6 +224,12 @@ int APIENTRY UniMapCtryToLocale(ULONG country, UniChar *name, size_t n);
 int APIENTRY UniQueryLocaleList(int which, UniChar *list, int n);
 int APIENTRY UniQueryLanguageName(UniChar *language, UniChar *isolang, UniChar **name);
 int APIENTRY UniQueryCountryName(UniChar *country, UniChar *isolang, UniChar **name);
+
+/* Dates and times. UniStrftime gives the characters written before the NUL,
+ * 0 when they do not fit; UniStrptime what follows the last one it read,
+ * NULL when the text is not as the format says. */
+size_t APIENTRY UniStrftime(const LocaleObject locale, UniChar *out, size_t n, const UniChar *format, const struct tm *tm);
+UniChar * APIENTRY UniStrptime(const LocaleObject locale, const UniChar *s, const UniChar *format, struct tm *tm);
 
 /* Characters. A NULL locale is every one. */
 int APIENTRY UniQueryChar(UniChar c, ULONG attribute);

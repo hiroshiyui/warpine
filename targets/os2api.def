@@ -2528,12 +2528,14 @@ LIBUNI.33    UniStrcmp
 LIBUNI.34    UniStrcmpi
 LIBUNI.36    UniStrcpy
 LIBUNI.37    UniStrcspn
+LIBUNI.39    UniStrftime
 LIBUNI.40    UniStrlen
 LIBUNI.41    UniStrncat
 LIBUNI.42    UniStrncmp
 LIBUNI.43    UniStrncmpi
 LIBUNI.44    UniStrncpy
 LIBUNI.45    UniStrpbrk
+LIBUNI.46    UniStrptime
 LIBUNI.47    UniStrrchr
 LIBUNI.48    UniStrspn
 LIBUNI.49    UniStrstr
