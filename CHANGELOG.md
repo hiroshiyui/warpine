@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
+Warpine speaks the user's languages. A language and a region are two choices, languages are a list in order, programs can bring translations, and Warpine itself is in English, Taiwanese Mandarin and Japanese.
+
 ### Added
 - **A language and a region are two choices** (round seventy-two, ADR-0233). Somebody from Taiwan who works in Japan can read Taiwanese Mandarin and have Japanese dates and yen: `warpine --language zh_TW --country JP`.
   - Each aspect can be set alone, as POSIX has it: dates and times, money, numbers, sorting (`--locale-time`, `--locale-money`, `--locale-numbers`, `--locale-sorting`).
