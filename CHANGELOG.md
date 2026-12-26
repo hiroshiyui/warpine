@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `CONFIG.SYS`'s `SET LANG=` and `SET LC_…=` and the host's `LC_…` variables count, each for its own aspect.
   - System Setup's *Country* page is a *Language* page: lists of languages and regions, a line that shows how a date, a time, a number and an amount will look, and the single aspects.
   - Programs find `LANG` and `LC_…` in their environment. `WrpQueryLocale`, `WrpQueryLocaleInfo` and `WrpSetSessionLocale` are for 32-bit and WE programs; `samples/locale_test` shows them.
+- **LIBUNI.DLL, the first half** (round seventy-two b, ADR-0234): 61 calls for locales, characters and Unicode strings, for 32-bit and WE programs.
+  - A program asks how the user's language calls the days, months, languages and countries, and how the user's region writes numbers and money. There are 34 languages and 52 territories, in any mix.
+  - It learns what a character of any script is, and changes its case; Turkish has its own rules.
+  - The texts are the Unicode CLDR's and the characters ICU4X's, both built in, so every host gives the same answers.
+  - The SDK has `<unidef.h>`; `samples/uni_test` shows the calls. Formatting dates and money, and sorting, follow in the next round.
 
 ### Changed
 - **The country no longer decides the code page.** `--country 81` alone changes dates, money and numbers; the code page follows the language. Say `--language ja_JP`, or `--codepage 932`.

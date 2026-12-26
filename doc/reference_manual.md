@@ -1199,6 +1199,24 @@ UCS-2 name parser accepts `"IBM-NNN"`, `"CP-NNN"`, and `"UTF-8"` (case-insensiti
 - **`UniStrToUcs(uobj, ucsbuf, str, size)` / `UniStrFromUcs(uobj, outbuf, ucsstr, size)`:** a NUL-terminated string converted with its NUL; `size` is the room in UniChars / bytes; a short buffer gets the characters that fit whole and `ULS_BUFFERFULL`. `UniStrFromUcs` always substitutes what the codepage lacks.
 - **`UniQueryUconvObject` / `UniSetUconvObject`:** the object's `uconv_attribute_t` (version 0, 60 bytes): the lengths and `esid` computed from the codepage (SBCS PC 1 / 1, mixed DBCS 1 / 2, UTF-8 1 / 3), the settable fields as `UniSetUconvObject` left them (substitution `UCONV_OPTION_SUBSTITUTE_FROM_UNICODE`, `?` and U+FFFD, `DSPMASK_DATA` at first); `first` gives each byte's character length as a first byte, `other` whether it can follow one; no user-defined ranges. `UniSetUconvObject` refuses (`ULS_BADATTR`) a version other than 0, an unknown option or endian, substitution strings longer than their arrays. The conversions do not act on the attributes yet.
 
+### LIBUNI (61 of 78 APIs; ADR-0234)
+
+The other half of Universal Language Support: locales, what a character is, its case, and strings of `UniChar`s (units of UTF-16), for 32-bit and WE programs alike. A program includes `<unidef.h>`; `<os2.h>` does not have these calls, because `LANG` and `LC_ALL` mean something else to the C library.
+
+**Implemented:** UniQueryXdigit (1), UniQuerySpace (2), UniQueryPrint (3), UniQueryGraph (4), UniQueryCntrl (5), UniQueryAlpha (6), UniFreeAttrObject (7), UniQueryCharAttr (8), UniQueryUpper (9), UniQueryPunct (10), UniQueryLower (11), UniQueryDigit (12), UniQueryBlank (13), UniQueryAlnum (14), UniScanForAttr (15), UniCreateAttrObject (16), UniCreateTransformObject (17), UniFreeTransformObject (18), UniQueryLocaleObject (19), UniCreateLocaleObject (20), UniFreeLocaleObject (21), UniFreeMem (22), UniFreeLocaleInfo (28), UniQueryLocaleInfo (29), UniQueryLocaleItem (30), UniStrcat (31), UniStrchr (32), UniStrcmp (33), UniStrcmpi (34), UniStrcpy (36), UniStrcspn (37), UniStrlen (40), UniStrncat (41), UniStrncmp (42), UniStrncmpi (43), UniStrncpy (44), UniStrpbrk (45), UniStrrchr (47), UniStrspn (48), UniStrstr (49), UniLocaleStrToToken (54), UniLocaleTokenToStr (55), UniTransformStr (56), UniTransLower (57), UniTransUpper (58), UniTolower (59), UniToupper (60), UniStrupr (61), UniStrlwr (62), UniStrtok (63), UniMapCtryToLocale (67), UniQueryChar (71), UniQueryAttr (74), UniQueryStringType (75), UniQueryCharType (76), UniQueryNumericValue (77), UniQueryCharTypeTable (78), UniQueryLocaleValue (156), UniQueryLocaleList (157), UniQueryLanguageName (158), UniQueryCountryName (159).
+
+**Not yet:** `UniStrftime`, `UniStrptime`, `UniStrfmon`, `UniStrtod`, `UniStrtol`, `UniStrtoul`, `UniStrcoll`, `UniStrxfrm`, and the four calls for a user's own locales. `UniMakeKey`, `UniGetOverride`, `UniGetColval`, `UniProcessUconv` and `Locale` stay out: no public source says what they do.
+
+- **Which locales:** any of 34 languages with any of 52 territories, so `zh_TW`, `ja_JP`, and `en_JP`. The language gives the words; the territory gives the numbers and the money. `ja`, `ja_JP.UTF-8` and `zh-Hant-TW` are understood, and given back as `ja_JP` and `zh_TW`. `UNIV`, also called `C` and `POSIX`, has no language. An unknown locale is `ULS_UNSUPPORTED`, a text that is no name `ULS_INVALID`.
+- **A locale object has six locales,** one for each `LC_…` category. The empty name takes them from the program's environment (`LC_ALL`, the category's variable, `LANG`), and what that leaves open from the session (see *Locale*). `UniQueryLocaleObject` with `LC_ALL` gives one name, or the six with a space between, which `UniCreateLocaleObject` reads.
+- **NULL as a locale** is `UNIV`, except for `UniQueryLocaleObject`, which answers for the environment's.
+- **Items** follow their category: days and months `LC_TIME`, the currency `LC_MONETARY`, yes and no `LC_MESSAGES`. Dates and times are in `strftime`'s notation, `LOCI_w…` in Windows', `LOCI_j…` in Java's. An item Warpine knows nothing about (Windows' locale number, eras, keyboards, EBCDIC code pages) is empty or 0. The separators, the currency and the short date are the same as `DosQueryCtryInfo`'s.
+- **`UniQueryLanguageName`, `UniQueryCountryName`:** two letters do not say which characters Chinese is written in. A reader whose own locale is Chinese gets their own; a whole name (`zh_TW`) is taken, too.
+- **Memory:** what a call hands out goes back with `UniFreeMem`, a `UniLconv` with `UniFreeLocaleInfo`. Any other address is `ULS_BADOBJECT`. In a WE program `UniLconv`'s pointers have 64 bits.
+- **Case** changes one character into one, so `ß` stays. `UniTransUpper`, `UniTransLower` and the transforms `upper` and `lower` know Turkish's two letters i, when they get its locale.
+- **`UniStrtok`** knows one string and ends its first token; there is no way to ask for the next.
+- **A string that cannot be read,** or has no end within 16 million characters, gives the call's failure (NULL, 0 or `ULS_INVALID`). OS/2 would end the program.
+
 ### VIOCALLS (53 APIs)
 
 **Implemented:**
@@ -1940,7 +1958,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1805 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 1866 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1974,7 +1992,8 @@ Counts are taken from the static registry (`api_registry.rs`, 1805 entries) and 
 | OPENGL (OpenGL 1.1, GLU, PGL) | registry | 405 | 5 | 410 |
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
-| **Total** | | **2244** | **71** | **2315** |
+| LIBUNI (locales, characters, strings) | registry | 61 | 0 | 61 |
+| **Total** | | **2305** | **71** | **2376** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -2031,6 +2050,7 @@ Only the 1057 calls of Warpine's table of WE calls (generated from the SDK heade
 | Modules | Calls | How their pointers are taken |
 |---|---|---|
 | DOSCALLS, QUECALLS, NLS, MSG, UCONV | 180 | at the program's width: where they are, or in the area as copies for the call |
+| LIBUNI | its own table | where they are |
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |

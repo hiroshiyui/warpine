@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4581 unit tests (4341 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl) + 624 integration tests
+cargo test                                 # 4630 unit tests (4379 warpine + 41 gen_api + 56 lx_link + 16 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 11 gen_locales) + 626 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -42,6 +42,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
   - `gen_api`: `targets/os2api.def` is the single source of ordinals. After a header changes: `gen-we-calls` and `gen-rust-sys`.
   - `gen_arch` (ADR-0021): a new, renamed or removed module needs `doc/architecture/layers.toml` and `-- render`.
   - `gen_compat -- render` (ADR-0033): after an API is added, removed or stubbed.
+  - `gen_locales` (ADR-0234, after `./vendor/setup_cldr.sh`): `src/uls/texts.rs`, after a language or territory joins `settings/locale_names.rs`.
   - A file a fuzz target includes by `#[path]` (`fuzz/fuzz_targets/`) must not name modules the target lacks: `cargo check --bins` in `fuzz/` shows it.
 
 ## WE (Warpine Executable)
@@ -59,7 +60,7 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 
 ## Architecture in brief
 
-1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 1805 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 2315 entry points (`--compat`).
+1. **Execution:** `Loader::load` maps the executable, `Loader::run` runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 1866 entries) or a sub-dispatcher (VIO / KBD / MOU, PMWIN, PMGPI) — 2376 entry points (`--compat`).
 2. **Threads and memory:** one OS/2 thread = one host thread with its own vCPU, paged at ring 3 (ADR-0113, 0088; NX mandatory, ADR-0131).
    - Warpine never reads or writes its protected memory through a guest-given address: `guest_read*` / `guest_write*` refuse it (`guest_mem::protected`); only Warpine's own set-up uses `system_read` / `system_write*`, as must any new structure there. The host never walks guest page tables.
    - The stack must take the largest frame the host builds (`frame_fits`, `MAX_HOST_FRAME_BYTES`). Page states: `vmem.rs`, `page_map.rs`; the memory map: `constants.rs`.
@@ -70,8 +71,9 @@ Warpine's 64-bit format and platform (ADR-0179, 0180; never "64-bit OS/2"). The 
 6. **Files:** drives map to host directories via the VFS (`vfs*.rs`), always from the drive's root descriptor with `openat2(RESOLVE_BENEATH)` (ADR-0009). A file's I/O runs outside the drive manager's lock (`DriveManager::io_target`, ADR-0168; a backend never takes a `SharedState` lock).
 7. **Built-in modules** each have an ordinal base (`constants.rs`, `module_base`); PM sub-dispatcher arms must match `doc/os2_ordinals.md`.
 8. **Input methods** (ADR-0215, `src/input/`; programs' calls, OS2IM, `loader/im32.rs`): what is typed is never logged, and an engine's package may tell nobody. The user's list of them is in the user profile, read by the launcher (`input/choice.rs`). A change of the messages goes into `input/proto.rs`, `warpine-os2`'s `ime_wire.rs` and `sdk/libc/wrpime.c`.
-9. **Message bus** (ADR-0166, 0167): one broker per session (`src/bus/`, `loader/bus_api.rs`); services in `sdk/include/wrpsvc.idl`.
-10. **Vulkan** (ADR-0217, `src/gpu/`, `loader/vulkan*.rs`): WE programs' calls run in a graphics process of the program's own, the only kind that loads a driver. A call is a `VULKAN` line in `os2api.def`, then `gen_vulkan write` (after `./vendor/setup_vulkan_headers.sh`). A sample's shaders become its committed `shaders.h` by `tools/shaders.sh SAMPLE`.
+9. **Locales** (ADR-0233, 0234): each POSIX category is chosen alone, and the language never follows from the region. `loader/locale.rs` decides, `loader/locale_formats.rs` has the formats; LIBUNI is `loader/libuni*` over `src/uls/` (one handler for both widths, calls known by name, no place in the WE tables).
+10. **Message bus** (ADR-0166, 0167): one broker per session (`src/bus/`, `loader/bus_api.rs`); services in `sdk/include/wrpsvc.idl`.
+11. **Vulkan** (ADR-0217, `src/gpu/`, `loader/vulkan*.rs`): WE programs' calls run in a graphics process of the program's own, the only kind that loads a driver. A call is a `VULKAN` line in `os2api.def`, then `gen_vulkan write` (after `./vendor/setup_vulkan_headers.sh`). A sample's shaders become its committed `shaders.h` by `tools/shaders.sh SAMPLE`.
     - **OpenGL 1.1** (`src/gpu/gl/`, `loader/opengl*.rs`), for both widths, in the same process: tables and `sdk/include/GL/gl.h` by `gen_gl write` (after `./vendor/setup_opengl_registry.sh`); a pointer's length is a rule in `gpu/gl/sizes.rs`, used on both sides.
     - **OpenGL ES with EGL** (`src/gpu/gles/`, `loader/egl*.rs`, `loader/gles*.rs`), WE only: the same generator and process, rules in `gpu/gles/sizes.rs`. `lx-link` tells names OpenGL has too apart by the module (`GLESV2.glClear`, `GL_LINK_NAME`).
 

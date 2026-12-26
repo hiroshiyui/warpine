@@ -87,3 +87,21 @@ It needs two kinds of data: Unicode's (what a character is, its other case, its 
 2. `gen_locales`, the pinned download and the table; locales and their items (`src/uls/`), without the guest.
 3. The module: ordinals, the calls at both widths, the memory they give.
 4. The SDK's headers, a sample at both widths, a fuzz target.
+
+## Addendum 2026-12-26: as built in round seventy-two b
+
+The 61 calls are there at both widths, with `<unidef.h>`, `samples/uni_test` (42 checks, the same source for Open Watcom, GCC and clang) and the fuzz target `uls_text`. The steps came in another order: the module with the characters first, since Warpine's lint refuses code nobody calls, then the locales.
+
+**What the building decided** (Warpine's own, unverified, where IBM's text is silent):
+
+- **A NULL locale object** is `UNIV` in every call but `UniQueryLocaleObject`, which IBM has answer for the environment's locale.
+- **Names in `zh`:** `UniQueryLanguageName` and `UniQueryCountryName` take two letters, which do not say whether the traditional or the simplified characters are meant. When the reader's own `LC_MESSAGES` is in that language, its form is used; without this rule, somebody from Taiwan would read the names in simplified characters. A whole name (`zh_TW`) is taken, too.
+- **Hong Kong and Macao** have CLDR's short names.
+- **The country of a locale object** (`LOCI_sCountryID`, `LOCI_iCountry`) is where its money is, as ADR-0233 has it for the user's region; its language is `LC_MESSAGES`'.
+- **Clocks** are `COUNTRYINFO`'s in all three notations, not CLDR's, so that they agree. Only the dates in words are CLDR's.
+- **Empty or 0:** Windows' locale number and abbreviation, eras and the alternate formats, a month 13, keyboards, sorting tables, resources, the Macintosh and EBCDIC code pages.
+- **`unidef.h` is not part of `os2.h`:** it takes the names `LANG` and `LC_ALL` for other numbers than the C library's.
+
+**What it costs:** the release binary went from 58,198,696 to 59,180,584 bytes, 959 KB more.
+
+**Left for round seventy-three:** the 12 calls of decision 7, and `<locale.h>`.
