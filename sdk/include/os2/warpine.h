@@ -490,6 +490,15 @@ APIRET APIENTRY WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG
 #define WRP_DID_KEEP_CB  0x7F02
 APIRET APIENTRY WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl);
 
+/* In a FILEDLG's fl (ADR-0218, Warpine's own): WRP_FDS_READONLYBOX gives an
+ * Open dialog the check box DID_READ_ONLY, "Open as read-only".
+ * WRP_FDS_READONLY is its state: set, the box starts checked; OK and Apply
+ * set or clear it in fl. The program opens the file accordingly: the dialog
+ * opens nothing. A Save As dialog has no such box, nor has the one the
+ * Workplace Shell shows for a package: fl then stays as it was. */
+#define WRP_FDS_READONLYBOX  0x20000000
+#define WRP_FDS_READONLY     0x10000000
+
 /* What System Setup shows of package file pszPackage beside its
  * manifest's grants (ADR-0211 decisions 4 and 5, Warpine's own call), as
  * lines of text ending in \n: "dangerous NAME" for each dangerous grant

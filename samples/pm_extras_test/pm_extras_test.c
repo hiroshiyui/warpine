@@ -12,6 +12,9 @@
  *   - The font dialog's FNTM_COLORCHANGED: its procedure applies colours to
  *     the sample as the Shell's Color Palette does (WM_WRPAPPLYPALETTE),
  *     hears of each, and OK writes them back.
+ *   - The file dialog's read-only check box (WRP_FDS_READONLYBOX,
+ *     DID_READ_ONLY): starts as fl says, and OK tells its state in fl.
+ *     With the argument "dialog" only that dialog is shown, and stays.
  *
  * Each check is written to stdout:
  *
@@ -23,6 +26,7 @@
  */
 #define INCL_WIN
 #define INCL_GPI
+#define INCL_WINSTDFILE
 #define INCL_WINSTDFONT
 #define INCL_WINSTDDRAG
 #define INCL_DOSFILEMGR
@@ -55,8 +59,14 @@ APIRET APIENTRY DosSysCtl( ULONG ulFunction, PVOID pvData );
 /* Warpine's own (os2/warpine.h). */
 #define WM_WRPAPPLYPALETTE     0x0FB8
 #define WRP_PALETTE_FOREGROUND 1
+#define WRP_FDS_READONLYBOX    0x20000000
+#define WRP_FDS_READONLY       0x10000000
 #else
 #include <os2/warpine.h>
+#endif
+
+#ifndef DID_READ_ONLY
+#define DID_READ_ONLY 269
 #endif
 
 #define WM_DIALOGS ( WM_USER + 1 )    /* to the client: open the dialogs */
@@ -341,6 +351,50 @@ static void font_checks( HWND owner )
     check( "and clrBack", fd.clrBack, 0x102030 );
 }
 
+/* ---------- the file dialog's read-only box ---------- */
+
+static BOOL show_only = FALSE;      /* the argument "dialog" */
+static LONG box_at_start = -1;
+
+MRESULT EXPENTRY FileProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_INITDLG && !show_only ) {
+        box_at_start = (LONG)WinQueryButtonCheckstate( hwnd, DID_READ_ONLY );
+        WinSendDlgItemMsg( hwnd, DID_READ_ONLY, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+        WinPostMsg( hwnd, WM_COMMAND, MPFROMSHORT( DID_OK ), 0 );
+    }
+    return WinDefFileDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+/* An Open dialog with the box; its FILEDLG's fl afterwards. */
+static ULONG open_dialog( HWND owner, ULONG state, LONG *result )
+{
+    FILEDLG fd;
+
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FDS_CENTER | FDS_OPEN_DIALOG | WRP_FDS_READONLYBOX | state;
+    fd.pfnDlgProc = (PFNWP)FileProc;
+    strcpy( fd.szFullFile, "C:\\EXTRAS.TXT" );
+    if( WinFileDlg( HWND_DESKTOP, owner, &fd ) == NULLHANDLE ) return 0;
+    *result = fd.lReturn;
+    return fd.fl;
+}
+
+static void file_checks( HWND owner )
+{
+    LONG  result = -1;
+    ULONG fl;
+
+    fl = open_dialog( owner, 0, &result );
+    check( "WinFileDlg -> DID_OK", result, DID_OK );
+    check( "DID_READ_ONLY starts clear", box_at_start, 0 );
+    check( "clicked: WRP_FDS_READONLY in fl", fl, FDS_CENTER | FDS_OPEN_DIALOG | WRP_FDS_READONLYBOX | WRP_FDS_READONLY );
+    fl = open_dialog( owner, WRP_FDS_READONLY, &result );
+    check( "DID_READ_ONLY starts checked", box_at_start, 1 );
+    check( "clicked: cleared in fl", fl, FDS_CENTER | FDS_OPEN_DIALOG | WRP_FDS_READONLYBOX );
+}
+
 /* ---------- the window ---------- */
 
 MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -366,7 +420,13 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         WinEndPaint( hps );
         return 0;
     case WM_DIALOGS:
+        if( show_only ) {
+            LONG result;
+            open_dialog( hwnd, WRP_FDS_READONLY, &result );
+            return 0;
+        }
         font_checks( hwnd );
+        file_checks( hwnd );
         put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
                                                              n_passed ), "/" ), n_checks ) );
         return 0;
@@ -374,13 +434,14 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
-int main( void )
+int main( int argc, char *argv[] )
 {
     HMQ   hmq;
     HWND  hwndFrame, hwndClient;
     QMSG  qmsg;
     ULONG flFrameFlags = FCF_TITLEBAR | FCF_SIZEBORDER | FCF_MINMAX | FCF_SYSMENU | FCF_TASKLIST;
 
+    show_only = argc > 1 && strcmp( argv[1], "dialog" ) == 0;
     hab = WinInitialize( 0 );
     if( hab == 0 ) return 1;
     hmq = WinCreateMsgQueue( hab, 0 );

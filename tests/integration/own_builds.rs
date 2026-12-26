@@ -6205,7 +6205,7 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
         let out = run_gui_script_args(exe.to_str().unwrap(), &[], &script, true, env);
         let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_extras_test: ") && l.contains("FAIL")).collect();
         assert!(failed.is_empty(), "{env:?}: {failed:#?}\n{out}");
-        assert!(out.contains("pm_extras_test: done 40/40"), "{env:?}: {out}");
+        assert!(out.contains("pm_extras_test: done 45/45"), "{env:?}: {out}");
     }
 }
 

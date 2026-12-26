@@ -62,12 +62,20 @@
 //!   ends the dialog with the file, No keeps it; `WM_MSGBOXDISMISS`).
 //! * Not supported: `FDS_INCLUDE_EAS` / `FDS_PRELOAD_VOLINFO` /
 //!   `FDS_FILTERUNION` / `FDS_NATIONAL_LANGUAGE` are accepted and ignored,
-//!   the Help button does nothing (no help viewer), and there is no
-//!   read-only check box (`DID_READ_ONLY`).
+//!   and the Help button does nothing (no help viewer).
+//! * The read-only check box (`DID_READ_ONLY`): `<pmstddlg.h>` names the
+//!   control, nothing public says when it is there or how its state is
+//!   told. Warpine's own design (ADR-0218, unverified): a program that heeds
+//!   it asks for it with [`WRP_FDS_READONLYBOX`] in an Open dialog's `fl`;
+//!   [`WRP_FDS_READONLY`] is its state, read when the dialog opens and
+//!   written back into `fl` by OK and Apply. In a program's own template
+//!   control 269 is it, with the same flags. Save As has none, nor the
+//!   dialog the Shell shows for a package: `fl` stays as it was.
 
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
+use super::pm_button::CHECK_ON;
 use super::pm_stddlg::*;
 use super::vfs::{DriveManager, FileAttribute};
 use super::{ApiResult, Loader};
@@ -100,6 +108,7 @@ pub const DID_FILES_TXT: u32 = 265;
 pub const DID_FILES_LB: u32 = 266;
 pub const DID_HELP_PB: u32 = 267;
 pub const DID_APPLY_PB: u32 = 268;
+pub const DID_READ_ONLY: u32 = 269;
 
 /// Messages to the dialog procedure (`<pmstddlg.h>`).
 pub const FDM_FILTER: u32 = WM_USER + 40;
@@ -122,6 +131,10 @@ pub const FILEDLG_PATH_ID: u32 = 0x7F01;
 pub const WRP_FDS_KEEPBOX: u32 = 0x4000_0000;
 /// The check box's id.
 pub const WRP_DID_KEEP_CB: u32 = 0x7F02;
+/// Warpine's own flags (`<os2/warpine.h>`, ADR-0218): an Open dialog gets
+/// the check box [`DID_READ_ONLY`], and its state, in and out.
+pub const WRP_FDS_READONLYBOX: u32 = 0x2000_0000;
+pub const WRP_FDS_READONLY: u32 = 0x1000_0000;
 /// The most characters of a title a package's dialog passes to the Shell.
 const MAX_PORTAL_TITLE: usize = 128;
 
@@ -381,6 +394,12 @@ pub fn on_disk_case(dm: &DriveManager, drive: u8, dir: Vec<String>) -> Vec<Strin
 
 // ── Layout ──────────────────────────────────────────────────────────────────
 
+/// Whether a dialog with `fl` has the read-only check box: an Open dialog
+/// that asks for it.
+fn has_read_only_box(fl: u32) -> bool {
+    fl & WRP_FDS_READONLYBOX != 0 && !is_save_as(fl)
+}
+
 /// The controls of the built-in dialog and its size.
 pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     let b = CHROME_BORDER_W;
@@ -406,6 +425,11 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     y += STD_BUTTON_H + STD_MARGIN;
     if fl & WRP_FDS_KEEPBOX != 0 {
         v.push(StdControl::new("WC_BUTTON", "~Keep for this program's next runs", (x0, y, full_w, e), WRP_DID_KEEP_CB,
+                               BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP));
+        y += e + STD_ROW_GAP;
+    }
+    if has_read_only_box(fl) {
+        v.push(StdControl::new("WC_BUTTON", "Open as ~read-only", (x0, y, full_w, e), DID_READ_ONLY,
                                BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP));
         y += e + STD_ROW_GAP;
     }
@@ -661,6 +685,12 @@ impl Loader {
             (t, d, s.drives.iter().position(|&d| d == s.drive).unwrap_or(0))
         };
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::File(Box::new(state)));
+        if has_read_only_box(fd.fl) {
+            let button = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, DID_READ_ONLY);
+            if let Some(button) = button {
+                self.dispatch_builtin_control(button, BM_SETCHECK, u32::from(fd.fl & WRP_FDS_READONLY != 0), 0);
+            }
+        }
 
         // Fill the controls.
         self.std_set_list(hwnd, DID_FILTER_CB, types_items);
@@ -871,6 +901,7 @@ impl Loader {
         }
         if apply {
             // TODO(unverified): what PM writes and sends for Apply.
+            self.file_dlg_write_read_only(hwnd, &s);
             self.file_dlg_write(&s, DID_APPLY_PB, &s.accepted);
         } else {
             self.dismiss_dialog(hwnd, DID_OK);
@@ -1070,10 +1101,22 @@ impl Loader {
                 files.push(full_path(d, &c));
             }
         }
+        if result != DID_CANCEL { self.file_dlg_write_read_only(hwnd, &s); }
         self.file_dlg_write(&s, result, &files);
         if s.modeless {
             self.std_hide_modeless(hwnd);
         }
+    }
+
+    /// Write the read-only check box's state into the `FILEDLG`'s `fl`, for
+    /// a dialog that was asked for one and has it. Before
+    /// [`Self::file_dlg_write`], which widens a WE program's copy.
+    fn file_dlg_write_read_only(&self, hwnd: u32, s: &FileDlgState) {
+        if !has_read_only_box(s.fl) { return; }
+        if self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, DID_READ_ONLY).is_none() { return; }
+        let on = self.std_check_state(hwnd, DID_READ_ONLY) == CHECK_ON;
+        let fl = if on { s.fl | WRP_FDS_READONLY } else { s.fl & !WRP_FDS_READONLY };
+        self.write_out::<u32>(s.pfiledlg.wrapping_add(FD_FL as u32), fl);
     }
 
     /// Write `lReturn` = `result`, `lSRC` and, for OK / Apply, the files
@@ -1354,6 +1397,14 @@ mod tests {
         assert_eq!(boxed.style & BS_AUTOCHECKBOX, BS_AUTOCHECKBOX);
         assert!(boxed.rect.1 + boxed.rect.3 <= kept_size.1 - chrome_title_height() && kept_size.1 > cy);
         assert!(!ids.contains(&WRP_DID_KEEP_CB));
+        // The read-only one likewise (ADR-0218), beside it when both are
+        // asked for, and never in a Save As dialog.
+        let (both_size, both) = layout(FDS_OPEN_DIALOG | WRP_FDS_KEEPBOX | WRP_FDS_READONLYBOX, "Open");
+        let ro = both.iter().find(|c| c.id == DID_READ_ONLY).expect("the read-only box");
+        assert_eq!(ro.style & BS_AUTOCHECKBOX, BS_AUTOCHECKBOX);
+        assert!(ro.rect.1 >= boxed.rect.1 + boxed.rect.3 && both_size.1 > kept_size.1);
+        assert!(!ids.contains(&DID_READ_ONLY));
+        assert!(!layout(FDS_SAVEAS_DIALOG | WRP_FDS_READONLYBOX, "Save").1.iter().any(|c| c.id == DID_READ_ONLY));
         let files = |fl| layout(fl, "OK").1.into_iter().find(|c| c.id == DID_FILES_LB).unwrap().style;
         assert_eq!(files(FDS_SAVEAS_DIALOG) & WS_DISABLED, WS_DISABLED, "Save As: file list disabled");
         assert_eq!(files(FDS_SAVEAS_DIALOG | FDS_ENABLEFILELB) & WS_DISABLED, 0);
@@ -1526,6 +1577,43 @@ mod tests {
         let copy = l.shared.window_mgr.lock_or_recover().std_dialogs.file(dlg).unwrap().pfiledlg;
         let doomed = l.shared.window_mgr.lock_or_recover().std_dialogs.forget_windows(&[dlg]);
         assert_eq!(doomed, [copy]);
+    }
+
+    /// ADR-0218: the read-only box shows WRP_FDS_READONLY; OK and Apply
+    /// write its state back into fl, Cancel and a Save As dialog leave fl.
+    #[test]
+    fn the_read_only_box_is_told_in_fl() {
+        let (l, frame, _tmp) = session();
+        let fl = |l: &Loader| l.guest_read::<u32>(FD + FD_FL as u32).unwrap();
+        let click = |dlg: u32| {
+            let h = l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_READ_ONLY).unwrap();
+            l.dispatch_builtin_control(h, BM_CLICK, 1, 0);
+        };
+        const ASKED: u32 = FDS_OPEN_DIALOG | FDS_APPLYBUTTON | WRP_FDS_READONLYBOX;
+        filedlg(&l, ASKED, "D:\\alpha.txt");
+        let dlg = open(&l, frame);
+        assert_eq!(l.std_check_state(dlg, DID_READ_ONLY), 0, "off as given");
+        click(dlg);
+        assert_eq!(fl(&l), ASKED, "not before OK or Apply");
+        l.file_dlg_message(dlg, WM_COMMAND, DID_APPLY_PB, 0);
+        assert_eq!(fl(&l), ASKED | WRP_FDS_READONLY, "Apply");
+        click(dlg);
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        assert_eq!(fl(&l), ASKED, "OK, cleared again");
+
+        filedlg(&l, ASKED | WRP_FDS_READONLY, "D:\\alpha.txt");
+        let dlg = open(&l, frame);
+        assert_eq!(l.std_check_state(dlg, DID_READ_ONLY), CHECK_ON, "on as given");
+        click(dlg);
+        l.file_dlg_message(dlg, WM_COMMAND, DID_CANCEL, 0);
+        assert_eq!(fl(&l), ASKED | WRP_FDS_READONLY, "Cancel");
+
+        const SAVE: u32 = FDS_SAVEAS_DIALOG | WRP_FDS_READONLYBOX | WRP_FDS_READONLY;
+        filedlg(&l, SAVE, "D:\\new.txt");
+        let dlg = open(&l, frame);
+        assert!(l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_READ_ONLY).is_none());
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        assert_eq!((dismissed(&l, dlg), fl(&l)), (Some(DID_OK), SAVE));
     }
 
     #[test]

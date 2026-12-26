@@ -1269,6 +1269,7 @@ typedef struct _BTNCDATA {
 #define DID_FILES_LB               0x010A
 #define DID_HELP_PB                0x010B
 #define DID_APPLY_PB               0x010C
+#define DID_READ_ONLY              0x010D
 #define DID_NAME                   0x012D
 #define DID_STYLE                  0x012E
 #define DID_SIZE                   0x0131

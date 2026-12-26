@@ -7107,10 +7107,11 @@ fn gui_pm_region_test_matches_golden() {
 
 /// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
 /// polygon regions against what GpiBox and GpiPolygons paint, raised and
-/// sunken borders, DosSysCtl, the font dialog's FNTM_COLORCHANGED.
+/// sunken borders, DosSysCtl, the font dialog's FNTM_COLORCHANGED, the file
+/// dialog's read-only box.
 #[test]
 fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
-    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 40);
+    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 45);
 }
 
 /// The picture of pm_extras_test: the three shapes, filled and framed, and
@@ -7119,6 +7120,22 @@ fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
 fn gui_pm_extras_test_matches_golden() {
     check_gui_golden("pm_extras_test", "samples/pm_extras_test/pm_extras_test.exe",
         "2500 dump {dump}\n2600 quit\n");
+}
+
+/// pm_extras_test's Open dialog with the read-only check box (ADR-0218),
+/// checked as its `fl` says, between the lists and the buttons.
+#[test]
+fn gui_pm_extras_test_open_dialog_with_the_read_only_box_matches_golden() {
+    let sample = "samples/pm_extras_test/pm_extras_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("dialog.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("2500 dump {}\n2600 quit\n", dump.display())).unwrap();
+    let out = run_gui_script_args(sample, &["dialog"], &script, true, &[]);
+    let ppm = std::fs::read(&dump).unwrap_or_else(|e| panic!("no screen dump: {e}\n{out}"));
+    let (w, h, rgb) = parse_ppm(&ppm);
+    assert_matches_golden("pm_extras_test_dialog", w, h, &rgb, true);
 }
 
 /// Keyboard steps of the pm_dialog_test session up to the open dialog with a
