@@ -541,6 +541,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_ext_libpath(a[0],a[1])) },
     ApiEntry { ordinal: 874, module: "DOSCALLS", name: "DosQueryExtLIBPATH", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_ext_libpath(GuestPtr::narrow(a[0]),a[1])) },
+    ApiEntry { ordinal: 876, module: "DOSCALLS", name: "DosSysCtl",          argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_sys_ctl(a[0])) },
 
     // ── DOSCALLS — large files (LONGLONG arguments take two stack words) ──
     ApiEntry { ordinal: 981, module: "DOSCALLS", name: "DosOpenL",          argc: 9,
@@ -3105,7 +3107,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (174 implemented, 4 stub)"), "{report}");
+        assert!(report.contains("DOSCALLS  (175 implemented, 4 stub)"), "{report}");
     }
 
     // ── registry ─────────────────────────────────────────────────────────────

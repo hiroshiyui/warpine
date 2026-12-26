@@ -1427,7 +1427,22 @@ impl super::Loader {
             None => ERROR_INVALID_PARAMETER,
         }
     }
+
+    /// DosSysCtl (ordinal 876): no public document describes it. What is
+    /// known is one use, LIBCn's (its os2emx.h): function 2 answers whether a debugger runs
+    /// the process, the answer in the return value. Here it is always no
+    /// (ADR-0218, unverified): `DosDebug` debugs nothing yet, and Warpine's own
+    /// debugger (`--gdb`) sees a fault without the program's help.
+    pub(crate) fn dos_sys_ctl(&self, function: u32) -> u32 {
+        match function {
+            DOSSYSCTL_AM_I_DEBUGGED => 0,
+            _ => ERROR_INVALID_FUNCTION,
+        }
+    }
 }
+
+/// `DosSysCtl`'s function asking whether the process is being debugged.
+const DOSSYSCTL_AM_I_DEBUGGED: u32 = 2;
 
 /// `QSV_MS_COUNT`: milliseconds since the host booted, truncated to 32 bits
 /// so it wraps like the OS/2 counter.
@@ -2186,6 +2201,16 @@ mod tests {
         // Ensure range queries would work: iStart <= iLast
         const { assert!(QSV_VERSION_MAJOR < QSV_VERSION_REVISION) };
         const { assert!(QSV_MAX_PATH_LENGTH < QSV_MAX_COMP_LENGTH) };
+    }
+
+    /// ADR-0218: the one function known, answered no; the rest refused.
+    #[test]
+    fn dos_sys_ctl_answers_that_nothing_debugs_the_process() {
+        let loader = Loader::new_mock();
+        assert_eq!(loader.dos_sys_ctl(super::DOSSYSCTL_AM_I_DEBUGGED), 0);
+        for function in [0, 1, 3, u32::MAX] {
+            assert_eq!(loader.dos_sys_ctl(function), super::super::constants::ERROR_INVALID_FUNCTION);
+        }
     }
 
     #[test]

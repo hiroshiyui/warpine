@@ -118,6 +118,7 @@
     { "DosProtectQueryFileInfo", F(DosProtectQueryFileInfo), 5, 0, B_NONE, R_SAME, { SETUP(S_PFILE), VALUE(0x1), DATA(24, 0), VALUE(0x18), SETUP(S_LOCK) }, 0, { { 0, 0, 0, 0 } } },
     { "DosSetExtLIBPATH", F(DosSetExtLIBPATH), 2, 0, B_NONE, R_SAME, { STRING("C:\\PLACES", 0), VALUE(0x1) }, 0, { { 0, 0, 0, 0 } } },
     { "DosQueryExtLIBPATH", F(DosQueryExtLIBPATH), 2, 0, B_NONE, R_SAME, { DATA(1024, 0), VALUE(0x1) }, 0, { { 0, 0, 0, 0 } } },
+    { "DosSysCtl", F(DosSysCtl), 2, 0, B_NONE, R_SAME, { VALUE(0x2), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosProtectSetFileLocksL", F(DosProtectSetFileLocksL), 6, 0, B_NONE, R_SAME, { SETUP(S_PFILE), DATA(16, 0), DATA(16, 0), VALUE(0), VALUE(0), SETUP(S_LOCK) }, 0, { { 0, 0, 0, 0 } } },
     { "DosSetFileLocksL", F(DosSetFileLocksL), 5, 0, B_NONE, R_SAME, { SETUP(S_FILE), DATA(16, 0), DATA(16, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "DosCancelLockRequestL", F(DosCancelLockRequestL), 2, 0, B_NONE, R_SAME, { SETUP(S_FILE), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },

@@ -135,6 +135,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosSetFileLocks", values: &[(0, Setup("FILE"))], ..H },
     Hint { name: "DosSetExtLIBPATH", strings: &[(0, "C:\\PLACES")], values: &[(1, Lit(1))], ..H },
     Hint { name: "DosQueryExtLIBPATH", values: &[(1, Lit(1))], sizes: &[(0, 1024)], ..H },
+    Hint { name: "DosSysCtl", values: &[(0, Lit(2))], sizes: &[(1, 4)], ..H },
     // Round nineteen's native calls. An `EAOP2` is NULL here: the sample
     // has no argument that points on (`we_native`'s unit test makes one).
     // The DosProtect calls get the set-up's protected handle and its lock.

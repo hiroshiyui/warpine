@@ -4156,7 +4156,7 @@ const WE_AREA_GAPS: &str = "tests/we_area_gaps.txt";
 /// The calls samples/we_places makes: DOSCALLS', and PMWIN's with PMGPI's
 /// (its calls.inc, which `loader::we_places` writes; a call that becomes
 /// native joins it, and these counts with it).
-const WE_PLACES_DOS_CALLS: usize = 196;
+const WE_PLACES_DOS_CALLS: usize = 197;
 const WE_PLACES_PM_CALLS: usize = 267;
 
 /// The resources of a classic OS/2 .res file, by (type, name): memory
@@ -7107,10 +7107,10 @@ fn gui_pm_region_test_matches_golden() {
 
 /// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
 /// polygon regions against what GpiBox and GpiPolygons paint, raised and
-/// sunken borders.
+/// sunken borders, DosSysCtl.
 #[test]
 fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
-    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 28);
+    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 30);
 }
 
 /// The picture of pm_extras_test: the three shapes, filled and framed, and

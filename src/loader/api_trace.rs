@@ -193,6 +193,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
         646 => "DosProtectQueryFileInfo",
         873 => "DosSetExtLIBPATH",
         874 => "DosQueryExtLIBPATH",
+        876 => "DosSysCtl",
         981 => "DosOpenL",
         982 => "DosProtectOpenL",
         983 => "DosProtectSetFileLocksL",

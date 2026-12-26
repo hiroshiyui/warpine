@@ -8,6 +8,7 @@
  *     same arguments paint (GpiQueryPel against GpiPtInRegion).
  *   - WinDrawBorder's DB_RAISED and DB_DEPRESSED: a border lit from the top
  *     left, and one lit from the bottom right.
+ *   - DosSysCtl: the process is not being debugged.
  *
  * Each check is written to stdout:
  *
@@ -20,6 +21,7 @@
 #define INCL_WIN
 #define INCL_GPI
 #define INCL_DOSFILEMGR
+#define INCL_DOSERRORS
 #define INCL_ERRORS
 #define INCL_WINERRORS
 #define INCL_GPIERRORS
@@ -37,6 +39,11 @@ HRGN APIENTRY GpiCreatePolygonRegion( HPS hps, ULONG ulCount, PPOLYGON paplgn, U
 #ifndef DB_RAISED
 #define DB_RAISED    0x0400
 #define DB_DEPRESSED 0x0800
+#endif
+
+#ifndef DOSSYSCTL_AM_I_DEBUGGED
+#define DOSSYSCTL_AM_I_DEBUGGED 2
+APIRET APIENTRY DosSysCtl( ULONG ulFunction, PVOID pvData );
 #endif
 
 #define GRID_W 90      /* the pels compared, from the window's origin */
@@ -268,6 +275,9 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         if( !checked ) {
             char line[64];
             checked = TRUE;
+            /* A TRUE here would be ERROR_INVALID_FUNCTION's value, 1. */
+            check( "DosSysCtl: not being debugged", (LONG)DosSysCtl( DOSSYSCTL_AM_I_DEBUGGED, NULL ), FALSE );
+            check( "DosSysCtl: another function", (LONG)DosSysCtl( 3, NULL ), ERROR_INVALID_FUNCTION );
             region_checks( hps );
             border_checks( hps );
             put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),

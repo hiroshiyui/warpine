@@ -319,6 +319,9 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_module_name(value(a[0]), value(a[1]), GuestPtr::wide(a[2]))) },
     WeNative { module: "DOSCALLS", name: "DosQueryExtLIBPATH",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_ext_libpath(GuestPtr::wide(a[0]), value(a[1]))) },
+    // DosSysCtl(function, pvData): its one function takes no data.
+    WeNative { module: "DOSCALLS", name: "DosSysCtl",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_sys_ctl(value(a[0]))) },
     // DosFindFirst(pszSpec, phdir, flAttribute, pfindbuf, cbBuf, pcFileNames, ulInfoLevel).
     WeNative { module: "DOSCALLS", name: "DosFindFirst",
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str), (a[1], PLACE), (a[3], written(room(l, a[3], a[4]))), (a[5], PLACE)],

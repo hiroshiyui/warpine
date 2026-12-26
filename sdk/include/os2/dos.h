@@ -571,6 +571,12 @@ APIRET APIENTRY DosQueryResourceSize(HMODULE hmod, ULONG idt, ULONG idn, PULONG 
 APIRET APIENTRY DosQueryExtLIBPATH(PSZ pszExtLIBPATH, ULONG flags);
 APIRET APIENTRY DosSetExtLIBPATH(PCSZ pszExtLIBPATH, ULONG flags);
 
+/* Not in IBM's headers (ADR-0218): Warpine answers the one question programs
+ * are known to ask, whether a debugger runs them, with FALSE; pvData is not
+ * used. Any other function is ERROR_INVALID_FUNCTION. */
+#define DOSSYSCTL_AM_I_DEBUGGED 2
+APIRET APIENTRY DosSysCtl(ULONG ulFunction, PVOID pvData);
+
 /* ── Semaphores ─────────────────────────────────────────────────────── */
 #define DC_SEM_SHARED          0x01
 #define DCMW_WAIT_ANY          0x02

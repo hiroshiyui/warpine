@@ -1231,6 +1231,10 @@ unsafe extern "C" {
     pub fn DosSetExtLIBPATH(pszExtLIBPATH: PCSZ, flags: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn DosSysCtl(ulFunction: ULONG, pvData: PVOID) -> APIRET;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct _SEMRECORD {
@@ -12199,6 +12203,7 @@ pub const RT_MESSAGE: ULONG = 10;
 pub const RT_DLGINCLUDE: ULONG = 11;
 pub const BEGIN_LIBPATH: ULONG = 1;
 pub const END_LIBPATH: ULONG = 2;
+pub const DOSSYSCTL_AM_I_DEBUGGED: ULONG = 2;
 pub const DC_SEM_SHARED: ULONG = 0x1;
 pub const DCMW_WAIT_ANY: ULONG = 0x2;
 pub const DCMW_WAIT_ALL: ULONG = 0x4;
