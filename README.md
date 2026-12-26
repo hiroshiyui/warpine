@@ -94,9 +94,9 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **HiDPI at 1.5×:** fractional scales, VIO text in IBM Plex Mono.
 
-![System Setup's Language page: Chinese (Taiwan) as the language, Japan as the region, and a line showing a date, a time, a number and an amount in yen](doc/screenshots/system_setup.png)
+![System Setup's Language page: Chinese (Taiwan), Japanese and English (United States) as the languages in order, Japan as the region, and a line showing a date, a time, a number and an amount in yen](doc/screenshots/system_setup.png)
 
-**System Setup** (`apps/config`, ADR-0204): drives, colours, packages' permissions, keyboard, pointer, and a language and a region apart (ADR-0233): here Taiwanese Mandarin with Japan's dates and yen.
+**System Setup** (`apps/config`, ADR-0204): drives, colours, packages' permissions, keyboard, pointer, and a language and a region apart (ADR-0233): here Taiwanese Mandarin, then Japanese, then English, with Japan's dates and yen. A translated program shows each text in the first of them it has (ADR-0236).
 
 ![The Text Editor with a Pinyin sentence being typed, its candidates listed below it and the input bar above the window](doc/screenshots/input_pinyin.png)
 
@@ -152,7 +152,7 @@ _Captured between 2026-12-13 and 2026-12-26._
 
 ## Key features
 
-- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 2384 API entry points (`warpine --compat`).
+- **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 2385 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Graphics:** OpenGL 1.1 with GLU and PGL, and for WE programs Vulkan 1.3 and OpenGL ES up to 3.2, in Presentation Manager windows; the driver runs in a confined process of its own.
@@ -221,7 +221,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4660 unit tests and 628 integration tests (these need /dev/kvm)
+cargo test                                  # 4683 unit tests and 631 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

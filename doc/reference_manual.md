@@ -273,6 +273,43 @@ What a program sees:
 
 The formats come from a table of Warpine's own, for the regions System Setup lists, taken from the Unicode CLDR: a short date's order and separator, the clock, the numbers' separators, the currency's place and decimals. A few depart from it: `-` in dates of the United States, as DOS and OS/2 wrote them; years first for `en_DK`, which people choose for that; 24 hours where the half of the day stands before the time, which `COUNTRYINFO` cannot say. A territory that is not in the table has its language's formats (`de_LU`: Germany's); a language not spoken in its territory has the territory's money and numbers (`en_DK`).
 
+**Several languages, in order** (ADR-0236). A Taiwanese worker in Japan may read Taiwanese Mandarin best, then Japanese, then American English. The language is therefore a list of up to eight, best first:
+
+```bash
+warpine --language zh_TW:ja_JP:en_US --country JP prog.exe
+```
+
+- **Where it is set:** `--language`, `WARPINE_LANGUAGE` or `locale.language`; System Setup's *Language* page (three; more in CONFIG.SYS are kept); `SET LANGUAGE=` in CONFIG.SYS; the host's `LANGUAGE`, as GNU gettext reads it, unless the host's language is C.
+- **The first** is the language of the table above and fills its aspects. In CONFIG.SYS and in a program's environment `LC_ALL`, `LC_MESSAGES` or `LANG` name it, before those in `LANGUAGE`.
+- **One program in another language:** its object's *Program* page has a *Language* field, and the setup string `SET LANGUAGE=ja_JP` does the same. In a command window, `SET LANG=ja_JP` before the program's name does. A 32-bit program's code page follows (932 for Japanese), unless Warpine's settings name one. Dates and money stay the region's.
+- **A program's languages** are those of its environment as it started. It finds `LANGUAGE` there, and asks `WrpQueryLanguages`.
+
+### Programs in the user's languages
+
+Warpine shows a program's texts in the user's languages when somebody has translated them (ADR-0236). The program need not know: one built in the nineties can be translated without its source.
+
+```
+APP.EXE                  the program, its own texts inside
+LANG\OWN                 the language of those texts, such as "ja" (without this file: "en")
+LANG\zh_TW\APP.RES       string tables, menus, dialogs, accelerators, in Taiwanese Mandarin
+LANG\ja\APP.RES          the same in Japanese
+LANG\ja\APP.MSG          the message file APP.MSG in Japanese
+```
+
+- **Where:** beside the program, or beside a DLL for the DLL's texts; also inside a package. The files are named as the program or DLL is, and as its message file is.
+- **What makes them:** `.RES` files are the resource compiler's (`os2rc`, or Open Watcom's `wrc -r`), `.MSG` files are `os2msg`'s. `CODEPAGE 1208` in the script, or `os2msg --codepage 1208`, lets them hold any language; Warpine converts them into the program's code page.
+- **Which folder a reader gets:** the exact locale, then the language (`ja_JP`, then `ja`). A reader of `zh_HK` or `zh_MO` gets `zh_TW`; `zh` is Simplified Chinese and is never given to them. Any English serves a reader of English.
+- **Each text falls back alone,** along the user's list, to the program's own text at the end:
+  - a string or a message is one text; one that is missing or empty is not translated;
+  - a menu or a dialog is taken whole, and only with the same items, by their ids, as the program's own, so a translation older than the program takes nothing away. A dialog may be laid out anew;
+  - an accelerator table needs the same commands.
+- **A text the program's code page cannot write** counts as missing. Big5 lacks the Japanese 続, so a 32-bit program in code page 950 shows that message in the next language. A UTF-8 program shows every text.
+- **After `DosSetProcessCp`** the texts are put together again for the new code page. What a program already loaded stays as it is.
+- **What stays as it was:** texts in the program's code, pictures and other resources, help files, and REXX's `SysGetMessage`. A program that compares a string with its own copy needs that string left out of the translation.
+- **Limits:** 16 MB for a file of resources, and for one module's translated ones; 1 MB for a resource. A damaged file is passed over with a warning.
+
+Sample: `c_lang_test`, at both widths and as a package.
+
 ---
 
 ## Execution Modes
@@ -1159,7 +1196,7 @@ DosInsertMessage (4), DosPutMessage (5), DosGetMessage (6), DosQueryMessageCP (8
 `DosInsertMessage` replaces `%1` … `%9` by the insertion strings (at most 9, else `ERROR_MR_INV_IVCOUNT`) and returns `ERROR_MR_MSG_TOO_LONG` with what fits when the buffer is too small; other `%` sequences stay as they are. `DosQueryMessageCP` reports the process codepage for a file that exists (`ERROR_MR_UN_ACC_MSGF` for a missing one).
 
 `DosGetMessage` reads message files in Warpine's own format (ADR-0105), which the SDK's `os2msg` compiles from text; IBM `MKMSGF` files are not read.
-- **Where it looks:**
+- **Where it looks,** after the message's translation, if there is one ([*Programs in the user's languages*](#programs-in-the-users-languages)):
   1. the program's bound messages (`.msg` files given to `lx-link`), by file name;
   2. the file as named, if the name has a drive or directory;
   3. otherwise the current directory, then each `DPATH` directory.
@@ -1401,7 +1438,7 @@ EGL 1.5 and OpenGL ES 2.0 to 3.2, by Khronos' specifications. The headers are `<
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 1057 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1061 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1674,9 +1711,10 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 54 | `WrpApplyInputMethods(VOID)` | the session uses the input methods the user profile names now (*Choosing input methods*), the first at once; for System Setup. `ERROR_ACCESS_DENIED` in a package's process, `ERROR_NOT_SUPPORTED` without the shared desktop |
 | 55 | `WrpClearEngineData(PCSZ pszPackageID)` | deletes what input method engine `pszPackageID` learned (ADR-0227), installed or not; one that runs starts again with nothing. `ERROR_INVALID_PARAMETER` for what is no package ID; the rest as 54, and `ERROR_NOT_SUPPORTED` too when it could not be deleted |
 | 56 | `WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG cb)` | the languages the input method engine in package file `pszPackage` types, from its manifest, `, ` between two; empty when it names none. `ERROR_NOT_SUPPORTED` for a package that is no engine, `ERROR_BUFFER_OVERFLOW`, the rest as `WrpQueryPackageInfo` |
-| 57 | `WrpSetSessionLocale(PCSZ pszLocale)` | what the user chose of the [locale](#locale), for the session's running programs, all in one (ADR-0233): `COUNTRY=`, `LANG=` and `LC_…=` with `;` between two, such as `COUNTRY=JP;LANG=zh_TW;LC_NUMERIC=de_DE`, at most 256 characters. It replaces what was set before, and stands for `C:\CONFIG.SYS`, where the caller saves it too (System Setup does), so Warpine's settings still win over it. A program's formats follow at once; its code page and environment do not. `ERROR_INVALID_PARAMETER` when a part is unknown, and nothing changes; `ERROR_ACCESS_DENIED` in a package's process. Sample: `locale_test` |
+| 57 | `WrpSetSessionLocale(PCSZ pszLocale)` | what the user chose of the [locale](#locale), for the session's running programs, all in one (ADR-0233): `COUNTRY=`, `LANG=`, `LANGUAGE=` and `LC_…=` with `;` between two, such as `COUNTRY=JP;LANG=zh_TW;LC_NUMERIC=de_DE`, at most 256 characters. It replaces what was set before, and stands for `C:\CONFIG.SYS`, where the caller saves it too (System Setup does), so Warpine's settings still win over it. A program's formats follow at once; its code page and environment do not. `ERROR_INVALID_PARAMETER` when a part is unknown, and nothing changes; `ERROR_ACCESS_DENIED` in a package's process. Sample: `locale_test` |
 | 58 | `WrpQueryLocale(ULONG ulCategory, PSZ pszName, ULONG cb)` | the locale (`zh_TW`) that decides `ulCategory` now: `WRP_LC_MESSAGES` (0), `WRP_LC_CTYPE`, `WRP_LC_COLLATE`, `WRP_LC_TIME`, `WRP_LC_MONETARY`, `WRP_LC_NUMERIC` (5). `ERROR_INVALID_PARAMETER`, `ERROR_BUFFER_OVERFLOW` |
 | 59 | `WrpQueryLocaleInfo(PCSZ pszLocale, ULONG ulCodePage, PCOUNTRYINFO pInfo, ULONG cb)` | the `COUNTRYINFO` that `DosQueryCtryInfo` would give after `WrpSetSessionLocale(pszLocale)` (NULL: gives now), the currency in code page `ulCodePage` (0: the process's); nothing changes. `cb` is the structure's size (44). `ERROR_INVALID_PARAMETER`, `ERROR_INVALID_CODE_PAGE` |
+| 60 | `WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb)` | the languages the program's user reads, best first, `:` between two (`zh_TW:ja_JP:en_US`; at most `WRP_LANGUAGES_MAX` bytes), as the program's environment had them when it started (ADR-0236). With `pszOffered`, the languages the program has texts in (`en:de:zh_TW`): those of them that suit the user, in the user's order and as the program wrote them; empty when none does. `ERROR_INVALID_PARAMETER`, `ERROR_BUFFER_OVERFLOW`. Sample: `c_lang_test` |
 | 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
@@ -1962,7 +2000,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1874 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 510 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1981,7 +2019,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1874 entries) and 
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no queues) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 59 | 0 | 59 |
+| WARPINE (Warpine's own extensions) | registry | 60 | 0 | 60 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 185 | 2 | 187 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1997,7 +2035,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1874 entries) and 
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2313** | **71** | **2384** |
+| **Total** | | **2314** | **71** | **2385** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -2047,7 +2085,7 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1057 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1061 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 

@@ -100,3 +100,17 @@ The *Language* page has a second and a third language beside the first. More of 
 3. Translated message files.
 4. System Setup's page and the program object's field.
 5. The sample in English, Taiwanese Mandarin and Japanese, at both widths and in a package.
+
+## Addendum 2026-12-26: as built in round seventy-three b
+
+All five steps are done, for 32-bit and WE programs. What the work showed:
+
+- **The test case holds** (`samples/c_lang_test`). For a reader of Mandarin, Japanese and English the greeting is Mandarin, the goodbye, which nobody translated, Japanese, and the version English. The menu is Japanese, since the Mandarin one lacks an item the program got later.
+- **The code page shows.** The message 続けますか cannot be written in Big5: the 32-bit program, in code page 950, asks in English, and the WE one, in UTF-8, in Japanese.
+- **An old program:** a second test gives an Open Watcom program Japanese strings from outside.
+- **What was put together for a code page is kept** until the module is unloaded, also after the program changes the code page, as the program may hold pointers into it. Coming back to a code page uses the same block again.
+- **`LANG` outside the drives:** a program started by a host path that no drive holds has its `LANG` folder too, read through the same confined calls as a drive's files.
+- **The Shell's setup string** was read only as `SET=NAME=value`; IBM's `SET NAME=value` is read too now, and the *Language* field writes that variable.
+- **System Setup shows three languages.** Those after the third are kept in CONFIG.SYS and in what it tells the session.
+
+**Left open:** help files and pictures; REXX's `SysGetMessage`; one regional shape of Han characters for a program; a running program keeps its languages.

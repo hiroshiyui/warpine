@@ -282,12 +282,12 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] Items with nothing in them today: Windows' locale numbers (`LOCI_xWinLocale`), Japan's eras (`LOCI_sEra`, the alternate formats, and `%E…` in dates).
   - [ ] A user's own locales (`UniMakeUserLocale` and three more): blocked, as no public source has the numbers of the types `UniSetUserLocaleItem` takes.
   - [ ] The calls in the Rust crates: the bindings follow `os2.h`, which does not include `unidef.h`.
-- [ ] **Programs in the user's languages** (M17N; the maintainer's request, 2026-12-26; round seventy-three b, ADR first): for WE and 32-bit programs.
-  - [ ] The user lists preferred languages, in order, for all programs, and can choose otherwise for a single one. The test case (the maintainer's, 2026-12-26): a Taiwanese worker in Japan prefers Taiwanese Mandarin, then Japanese, then American English. Each text is shown in the first of them it exists in, one by one, so a program translated in part into the first language shows the rest in the second, and the program's own text only when none has it. Dates and money stay the region's.
-  - [ ] String tables, menus, dialogs and messages in each language, in files beside the program or in its package, falling back to the program's own. Warpine looks them up for both widths, so a 32-bit program can be translated without building it again, for the texts it keeps in resources or message files; those inside its code stay.
-  - [ ] A call that tells a program the user's languages. The SDK's samples and templates for new WE programs turn UTF-8 on (codepage 1208, ADR-0184), so that they can show several languages at once; existing programs keep their code page.
-  - [ ] The code page of an older 32-bit program follows the language chosen for it.
-  - [ ] A sample in English, Taiwanese Mandarin and Japanese, at both widths.
+- [ ] **What translated programs leave open** (ADR-0236, built in round seventy-three b)
+  - [ ] Help files (`.HLP`) and pictures have no translation; a program's help is in the language it was written in.
+  - [ ] Han characters have one regional shape for a whole program, so a Japanese text in a program whose first language is Chinese has Chinese shapes.
+  - [ ] REXX's `SysGetMessage` reads the message file as it is.
+  - [ ] A running program keeps its languages; it has to be started again after the user chooses others.
+  - [ ] The Rust crates have the call `WrpQueryLanguages` in `warpine-os2-sys` only, and no build of `LANG` folders.
 - [ ] **Translations** (round seventy-three c): Warpine's own text (system menus, message boxes, standard dialogs, the process manager, CMD's messages, System Setup, the Shell, the Text Editor) in other languages, chosen by the message language, never by the country (ADR-0233).
   - [ ] Taiwanese Mandarin and Japanese first; another language when somebody who reads it can check it.
   - [ ] A test that fails when a text has no translation.

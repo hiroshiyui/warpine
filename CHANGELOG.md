@@ -20,8 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The texts are the Unicode CLDR's and the characters ICU4X's, both built in, so every host gives the same answers.
   - The SDK has `<unidef.h>`; `samples/uni_test` shows the calls.
 - **`<locale.h>` in the SDK's C library** (round seventy-three, ADR-0235), and `<clocale>` in C++. After `setlocale(LC_ALL, "")` a program's `strftime`, decimal sign, `strcoll` and `localeconv` are the user's, each category on its own. A program that does not call it is as before. `samples/c_locale_test` shows it.
+- **Programs in the user's languages** (round seventy-three b, ADR-0236). The user names languages in order: `--language zh_TW:ja_JP:en_US`, three of them in System Setup, or the host's `LANGUAGE`.
+  - A program or DLL, 32-bit or WE, can have translations in files beside it (`LANG\ja\APP.RES`, `LANG\ja\APP.MSG`) or in its package. They need no change of the program, so an old one can be translated too.
+  - Each string, message, menu and dialog falls back alone: to the user's next language, and to the program's own text last. A text that the program's code page cannot write counts as missing.
+  - One program can be in another language than the rest: a program object has a *Language* field, and `SET LANG=` works in a command window.
+  - `WrpQueryLanguages` (WARPINE.60) tells a program its user's languages, or which of those it offers suit them. `samples/c_lang_test` is a program in three languages.
 
 ### Changed
+- **The host's `LANGUAGE` counts** for the language of programs, before its `LANG` and `LC_MESSAGES`, as in other programs of the host.
 - **The country no longer decides the code page.** `--country 81` alone changes dates, money and numbers; the code page follows the language. Say `--language ja_JP`, or `--codepage 932`.
 - **Each of the host's locale variables decides its own aspect,** so a host whose variables differ from each other gives programs other formats, or another code page, than before.
 - **Formats come from the Unicode CLDR:** separators, dates, clocks and the currency's place. They are the same on every host, and some differ from before (`26/12/2026` in Britain and France). The currency is written in the program's code page, or as `JPY` where that has no sign for it.
