@@ -98,7 +98,7 @@ It lists the programs of the session, each below the one that started it, with a
 - When the program chosen has ended, choose the next one: the buttons are grey until then.
 - Ending the Workplace Shell is asked about first: its desktop goes, and in a login session the session ends.
 - Up, Down, Page Up, Page Down, Home and End choose a program, Tab goes to the buttons, Esc closes the window. It stays above all others; a click outside gives the keyboard back to the programs.
-- No program can open it, read it or press its buttons.
+- No program can read it or press its buttons, and no package can open it. While it is open, `WinSetPointerPos` does not move the pointer.
 
 ---
 
@@ -742,7 +742,7 @@ Open the newer `.WAP` file (ADR-0232). When a lower version of the same package 
 
 - **`warpine --update-package FILE.WAP`** replaces without a question and starts nothing. Use it for input method engines, and where nobody can be asked. New dangerous permissions are then asked about at the next start.
 - **The new version must be signed by the installed one's key.** An unsigned package may be replaced by an unsigned one or by a signed one, whose key it then keeps.
-- **A running package** is not replaced: end it first. An input method engine may run; its new version works from the engine's next start.
+- **A running package** is not replaced: end it first. A session service whose `.SVC` file says `restart = "always"` comes back when the process manager ends it: stop the service instead. An input method engine may run; its new version works from the engine's next start.
 - **An older version does not start** while a newer one is installed. To go back, delete the installed file first. The same version runs from anywhere, without a question, if the installed one's key signed it (or neither is signed).
 - **Versions** are compared number by number: `1.10` is newer than `1.9`, and `1.2` is the same as `1.2.0`. Of two files of one package in `C:\WARPINE\APPS`, the newer version counts, even one that does not start because of its key: the message names the file to delete.
 

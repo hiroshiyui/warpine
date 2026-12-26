@@ -84,8 +84,9 @@ impl Server {
     pub fn manage(&mut self, input: &Input) -> bool {
         if let Input::Key { down: true, scancode, mods, repeat, .. } = *input && is_key(scancode, mods) {
             self.processes.manager.took_key(scancode);
-            // The two keys with it are no change of the input method.
-            self.typing.chord_used();
+            // The two keys with it are no change of the input method, if a
+            // program gets them.
+            if !self.processes.manager.has_chord() { self.typing.chord_used(); }
             if !repeat { self.show_processes(); }
             return true;
         }

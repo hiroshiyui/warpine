@@ -196,9 +196,10 @@ enum Chosen { Candidate(u16), Switch, Next, Dock }
 
 /// How far Ctrl+Shift has come: which of the two are down, and whether both
 /// were with nothing else pressed since. `used`: a key the server kept was
-/// pressed with them, which is not among what the programs get.
+/// pressed with them, which is not among what the programs get. `both`: they
+/// were down together since neither was.
 #[derive(Debug, Default)]
-struct Chord { ctrl: bool, shift: bool, whole: bool, used: bool }
+struct Chord { ctrl: bool, shift: bool, whole: bool, used: bool, both: bool }
 
 #[derive(Debug)]
 struct Asked {
@@ -396,7 +397,9 @@ impl Typing {
                 if down && *held { return; }
                 *held = down;
                 let ended = !down && std::mem::take(&mut c.whole) && !c.used;
-                if !down && !c.ctrl && !c.shift { c.used = false; }
+                c.both |= c.ctrl && c.shift;
+                // A release from before the two came is not theirs.
+                if !c.ctrl && !c.shift && std::mem::take(&mut c.both) { c.used = false; }
                 if down { c.whole = c.ctrl && c.shift && !with_others(mods); }
                 if ended && self.next == NextKey::CtrlShift { self.go_to_next(queue); }
             }
@@ -1082,6 +1085,12 @@ mod tests {
         d.t.chord_used();
         assert_eq!(d.sees(chord.clone()), 0, "used for a key of the server's before the program got them");
         assert_eq!(d.sees(chord.clone()), 1, "and the next time not");
+        // The end of an earlier shortcut was still on the way too.
+        assert_eq!(d.sees([held(LCtrl, true)]), 0);
+        d.t.chord_used();
+        assert_eq!(d.sees([held(LCtrl, false)]), 0);
+        assert_eq!(d.sees(chord.clone()), 0);
+        assert_eq!(d.sees(chord.clone()), 1);
         for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1 }] {
             assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), between, held(LShift, false), held(LCtrl, false)]), 0, "a shortcut");
         }

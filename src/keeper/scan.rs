@@ -189,7 +189,9 @@ impl Scan {
 fn mounts(pid: u32) -> Option<u64> { std::fs::metadata(format!("/proc/{pid}/ns/mnt")).ok().map(|m| m.ino()) }
 
 /// Give what a package's program started that package too: only the first
-/// process of a run is recorded. `rows` are in the order they started.
+/// process of a run is recorded. `rows` are in the order they started. A run
+/// of no package is none: programs may share another mount namespace than the
+/// user's, a container's say, and have nothing else to do with each other.
 fn name_packages(rows: &mut [Row]) {
     let mut runs: HashMap<u64, String> = rows.iter().filter(|r| !r.package.is_empty()).map(|r| (r.run, r.package.clone())).collect();
     for i in 0..rows.len() {
@@ -198,6 +200,7 @@ fn name_packages(rows: &mut [Row]) {
         if rows[i].run == 0 && let Some(starter) = rows.iter().find(|r| r.who.pid == rows[i].parent) { rows[i].run = starter.run; }
         if rows[i].run != 0 { rows[i].package = runs.entry(rows[i].run).or_default().clone(); }
     }
+    for r in rows.iter_mut().filter(|r| r.package.is_empty()) { r.run = 0; }
 }
 
 /// `rows`, in the order they started, without the processes that only wait
@@ -333,6 +336,15 @@ mod tests {
         let rows = without_waiting(rows);
         let told: Vec<_> = rows.iter().map(|r| (r.who.pid, r.parent, r.package.as_str(), r.run)).collect();
         assert_eq!(told, [(11, 1, "org.a", 900), (12, 11, "org.a", 900), (13, 1, "org.a", 900), (20, 1, "org.b", 20), (21, 20, "org.b", 20), (30, 1, "", 0), (31, 30, "", 0)]);
+    }
+
+    #[test]
+    fn programs_of_no_package_are_no_run_wherever_they_were_started() {
+        let row = |pid, run, package: &str| Row { who: Identity { pid, start: pid.into() }, parent: 1, kind: Kind::Program, os2pid: pid, threads: 1, memory: 0, cpu: 0,
+                                                  name: String::new(), package: package.into(), run };
+        let mut rows = vec![row(10, 700, ""), row(11, 700, ""), row(12, 900, "org.a"), row(13, 900, "")];
+        name_packages(&mut rows);
+        assert_eq!(rows.iter().map(|r| (r.run, r.package.as_str())).collect::<Vec<_>>(), [(0, ""), (0, ""), (900, "org.a"), (900, "org.a")]);
     }
 
     /// A program that starts a package has a child that waits for it, while

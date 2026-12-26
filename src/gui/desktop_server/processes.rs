@@ -135,6 +135,9 @@ pub struct Manager {
     /// Keys and buttons (a bit each) that went down here and are to come up
     /// here, and buttons pressed elsewhere.
     keys: HashSet<i32>,
+    /// The key that went down last, here or elsewhere: what it types goes
+    /// where it does.
+    last_key: Option<i32>,
     buttons: u32,
     elsewhere: u32,
     /// It is to be drawn again.
@@ -176,6 +179,12 @@ impl Manager {
     /// The key of `scancode` went down here.
     pub fn took_key(&mut self, scancode: i32) { self.keys.insert(scancode); }
 
+    /// Whether Ctrl or Shift went down here.
+    pub fn has_chord(&self) -> bool {
+        use Scancode::*;
+        [LCtrl, RCtrl, LShift, RShift].iter().any(|&k| self.keys.contains(&(k as i32)))
+    }
+
     /// Whether it gets what is typed.
     pub fn is_active(&self) -> bool { self.window.as_ref().is_some_and(|w| w.active) }
 
@@ -187,7 +196,9 @@ impl Manager {
     /// `input` as the host reported it: whether this takes it, and what
     /// comes of that. The key that opens it is the server's to see.
     pub fn input(&mut self, input: &Input) -> Outcome {
+        if let Input::Key { down: true, scancode, .. } = *input { self.last_key = Some(scancode); }
         match *input {
+            Input::Text(_) if self.last_key.is_some_and(|k| self.keys.contains(&k)) => return Outcome::Taken,
             // What went down here comes up here, though it has closed.
             Input::Key { down: false, scancode, .. } => return if self.keys.remove(&scancode) { Outcome::Taken } else { Outcome::Passed },
             Input::Button { down: false, button, x, y, .. } if self.buttons & bit(button) != 0 => {

@@ -176,6 +176,16 @@ fn a_key_held_down_chooses_once_and_stays_where_it_was_pressed() {
     // Pressed in a program: that has the rest of it.
     assert_eq!(m.input(&event(Scancode::Return, true, true)), Outcome::Passed);
     assert_eq!(m.input(&event(Scancode::Return, false, false)), Outcome::Passed);
+    // A letter held here types nothing where the user clicks meanwhile.
+    let text = || Input::Text("m".into());
+    m.input(&event(Scancode::M, true, false));
+    m.input(&button(true, 1000, 760));
+    m.input(&button(false, 1000, 760));
+    assert_eq!((m.input(&event(Scancode::M, true, true)), m.input(&text())), (Outcome::Taken, Outcome::Taken));
+    m.input(&event(Scancode::M, false, false));
+    assert_eq!((m.input(&event(Scancode::M, true, false)), m.input(&text())), (Outcome::Passed, Outcome::Passed));
+    m.input(&event(Scancode::M, false, false));
+    m.show(SCREEN);
     // Esc closes the window, and nothing below it.
     m.input(&event(Scancode::Escape, true, false));
     assert!(m.window().is_none());

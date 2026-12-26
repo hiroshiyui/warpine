@@ -71,6 +71,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `org.warpine.Settings` signals colour and country changes (round nine S6): fonts and the code page do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
+  - [ ] Each package start reads every file in `C:\WARPINE\APPS` whole, twice, for the installed versions (ADR-0232): read only the archive's directory and manifest.
+  - [ ] The refusal to update a running package names a session service that restarts itself.
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
   - [ ] Package DLLs for the GDB stub (it takes host files).
