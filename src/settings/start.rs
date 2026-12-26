@@ -295,16 +295,19 @@ mod tests {
         for c in COMMANDS {
             assert!(c.starts_with("--") && table::by_option(&c[2..]).is_none(), "{c}");
         }
-        let main = include_str!("../main.rs");
-        for line in main.lines().filter(|l| l.trim_start().starts_with("if args[1] ==")) {
-            for word in line.split("args[1] == ").skip(1) {
-                let name = word.split([' ', ')', '{']).next().unwrap_or("");
-                // `bus::client::SERVER_SWITCH` stands there from `crate::`.
-                let listed = [format!("{name},"), format!("crate::{name},"), format!("super::{},", name.trim_start_matches("settings::"))];
-                let commands = include_str!("start.rs").split("const COMMANDS").nth(1).unwrap().split("];").next().unwrap();
-                assert!(commands.split_whitespace().any(|w| listed.iter().any(|l| l == w)), "{name} is not in COMMANDS");
-            }
+        let commands = include_str!("start.rs").split("const COMMANDS").nth(1).unwrap().split("];").next().unwrap();
+        let mut found = 0;
+        for line in include_str!("../commands.rs").lines() {
+            let Some((name, _)) = line.trim_start().split_once(" => ").filter(|(name, _)| name.ends_with("_SWITCH")) else { continue };
+            // `settings::SETTINGS_SWITCH` stands there from `super::`, the
+            // others from `crate::`.
+            let listed = [format!("{name},"), format!("crate::{name},"), format!("super::{},", name.trim_start_matches("settings::"))];
+            assert!(commands.split_whitespace().any(|w| listed.iter().any(|l| l == w)), "{name} is not in COMMANDS");
+            found += 1;
         }
+        // `--help`, `--compat` and `package_trust`'s five have no arm of
+        // that form.
+        assert_eq!(found, COMMANDS.len() - 7, "each command has its arm");
         assert!(is_command(OsStr::new("--settings")) && !is_command(OsStr::new("--")) && !is_command(OsStr::new("--gdb")));
     }
 

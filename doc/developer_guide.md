@@ -1976,7 +1976,7 @@ WINE explicitly does *not* sandbox (`"Wine is NOT a sandbox"`). Warpine's isolat
 ### The Landlock sandbox (ADR-0111)
 
 Behind the VFS's own checks, the kernel confines each Warpine process (`src/sandbox.rs`):
-- `main.rs` calls `confine` in every role right after the loader joins the session (a program, CMD.EXE headless and windowed) and at the start of the desktop server, before any guest code runs. Landlock is inherited, so children start confined.
+- `main.rs` calls `confine` in every role right after the loader joins the session (a program, CMD.EXE headless and windowed), and `commands.rs` each process of Warpine's own at its start, before any guest code runs. Landlock is inherited, so children start confined.
 - `sandbox::policy` grants:
   - every right on each drive's host directory (read only for a read-only drive), the runtime directory, `/dev`, `crash_dump::crash_dir()`, and the directories of `WARPINE_DESKTOP_LOG` and a GUI script's dumps;
   - reading on the system's directories, the program's own directory and file, the GUI script, and `.Xauthority` / `.icons` / `.local/share/icons` / `.config/pulse` in the home directory;
@@ -2012,7 +2012,7 @@ Every module is listed by layer in [`architecture/layers.toml`](architecture/lay
 
 | Folder | Holds |
 |---|---|
-| `src/*.rs` | `main.rs` (the command line, the process's role, the start of its threads) and what confines a process: `sandbox.rs`, `syscall_filter.rs`, `cgroup.rs`, `namespace.rs`; the login session, host menu entries, package signatures and grants |
+| `src/*.rs` | `main.rs` (the command line, running a program, the start of its threads), `commands.rs` (`warpine --SWITCH`: the user's commands and the roles of Warpine's own processes; a new switch joins `COMMANDS` in `settings/start.rs` too) and what confines a process: `sandbox.rs`, `syscall_filter.rs`, `cgroup.rs`, `namespace.rs`; the login session, host menu entries, package signatures and grants |
 | `lx/` | the LX format: headers, objects, fixups, the WE extension |
 | `loader/` | the virtual machine, a program's memory and threads, and the API calls: a module per API family (`pm_*` for Presentation Manager, `vio*` / `kbd*` / `moucalls` for text programs, `som*`, `tcpip*`, `vfs*`), the WE call boundary (`we_*`) |
 | `gui/` | the renderer, compositors, fonts, scripted sessions, sound, and the desktop server's own part |
