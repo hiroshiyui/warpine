@@ -153,8 +153,10 @@ pub(crate) fn message_file_on_drives(drives: &super::mutex_ext::Ordered<super::v
 /// Message `number` of message file `bytes` (`None`: not found) named
 /// `file`, as DosGetMessage gives it: its id prefix and text with `table`
 /// put in for `%1` … `%9`, or the text saying why there is none; with
-/// `NO_ERROR` or the error.
-pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, table: &[Vec<u8>]) -> (u32, Vec<u8>) {
+/// `NO_ERROR` or the error. `translated` may have the text of a message
+/// the file has in the user's language (ADR-0236).
+pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, table: &[Vec<u8>],
+                              translated: &dyn Fn() -> Option<Vec<u8>>) -> (u32, Vec<u8>) {
     let lookup = match bytes {
         Some(bytes) => lookup_in(super::msgfile::parse(bytes), number),
         None => Lookup::NoFile,
@@ -165,7 +167,7 @@ pub(crate) fn compose_message(bytes: Option<&[u8]>, file: &[u8], number: u32, ta
         None => {
             let Lookup::Found { prefix, text } = lookup else { unreachable!("failure_text covers the rest") };
             let mut out = prefix;
-            out.extend_from_slice(&insert_strings(&text, table));
+            out.extend_from_slice(&insert_strings(&translated().unwrap_or(text), table));
             (NO_ERROR, out)
         }
     }
@@ -178,7 +180,9 @@ impl super::Loader {
     ///
     /// The message comes from the segment's file of that name, else from
     /// the file: a name with a drive or directory as it is; a plain name
-    /// in the current directory, then along `DPATH`. Errors and warnings
+    /// in the current directory, then along `DPATH`. Its text is that of
+    /// the file of the same name in the program's `LANG` folder, for the
+    /// first of the user's languages that has it (ADR-0236). Errors and warnings
     /// get their id (`ABC0001: `); `%1` … `%9` take the table's strings.
     /// When there is no such file or message, the buffer gets a text
     /// saying so and the call returns the error.
@@ -195,12 +199,14 @@ impl super::Loader {
                 else { return ERROR_INVALID_PARAMETER };
             table.push(s);
         }
+        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let bytes = self.bound_message_file(segment, &file).or_else(|| {
-            let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
             let dpath = self.environment_value("DPATH").unwrap_or_default();
             message_file_on_drives(&self.shared.drive_mgr, &super::codepage::cp_decode(&file, cp), &dpath, false)
         });
-        let (mut rc, mut out) = compose_message(bytes.as_deref(), &file, msg_num, &table);
+        let (mut rc, mut out) = compose_message(bytes.as_deref(), &file, msg_num, &table, &|| {
+            self.shared.program_translations.get()?.message(&super::codepage::cp_decode(&file, cp), msg_num, cp)
+        });
         if out.len() > cb_buf as usize {
             out.truncate(cb_buf as usize);
             if rc == NO_ERROR { rc = ERROR_MR_MSG_TOO_LONG; }
@@ -431,6 +437,32 @@ mod tests {
         assert!(String::from_utf8_lossy(&text).contains("OTHER.MSG"));
     }
 
+    /// ADR-0236: each message in the first of the user's languages that has
+    /// it, and only messages the program has.
+    #[test]
+    fn dos_get_message_gives_each_message_in_the_user_s_language() {
+        use crate::loader::msgfile::{compile, write};
+        let dir = tempfile::tempdir().unwrap();
+        for (locale, source, cp) in [("zh_TW", "APP\nAPP0001E: 找不到檔案 %1。\nAPP0003I: 多\n".as_bytes().to_vec(), 1208),
+                                     ("ja_JP", crate::loader::codepage::cp_encode("APP\nAPP0001E: %1がありません。\nAPP0002P: いいですか\n", 932), 932)] {
+            std::fs::create_dir_all(dir.path().join("LANG").join(locale)).unwrap();
+            std::fs::write(dir.path().join("LANG").join(locale).join("app.msg"), write(&compile(&source, cp).unwrap()).unwrap()).unwrap();
+        }
+        let l = with_segment();
+        *l.shared.locale.lock_or_recover() = super::super::locale::Os2Locale::default().of_program(&[b"LANGUAGE=zh_TW:ja_JP".to_vec()]);
+        l.load_translations(0, &super::super::lx_loader::ModuleFile::Host(dir.path().join("APP.EXE").to_string_lossy().into_owned()));
+        let text = |cp: u32, number| {
+            l.shared.active_codepage.store(cp, std::sync::atomic::Ordering::Relaxed);
+            let (rc, t) = get(&l, 1, 128, number, b"C:\\X\\APP.MSG");
+            (rc, crate::loader::codepage::cp_decode(&t, cp))
+        };
+        assert_eq!(text(950, 1), (NO_ERROR, "APP0001: 找不到檔案 a.txt。\r\n".into()), "the id and its place are the program's");
+        assert_eq!(text(950, 2), (NO_ERROR, "いいですか".into()));
+        assert_eq!(text(932, 1).1, "APP0001: a.txtがありません。\r\n", "what the code page can write");
+        assert_eq!(text(437, 1).1, "APP0001: File a.txt is missing.\r\n");
+        assert_eq!(text(950, 3).0, ERROR_MR_MID_NOT_FOUND, "a translation adds no message");
+    }
+
     #[test]
     fn dos_get_message_checks_its_arguments() {
         let l = with_segment();
@@ -478,7 +510,7 @@ mod tests {
         l.shared.drive_mgr.lock_or_recover()
             .mount(2, Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
         let found = |name: &str, root_first| message_file_on_drives(&l.shared.drive_mgr, name, "C:\\MSG", root_first);
-        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()]);
+        let compose = |bytes: Option<Vec<u8>>, number| compose_message(bytes.as_deref(), b"X.MSG", number, &[b"here".to_vec()], &|| None);
         assert_eq!(compose(found("APP.MSG", true), 1), (NO_ERROR, v("In the root, here.\r\n")));
         assert_eq!(compose(found("DEEP.MSG", true), 2), (NO_ERROR, v("Only here.\r\n")), "along DPATH");
         assert!(found("C:\\MSG\\DEEP.MSG", false).is_some(), "a path as it is");

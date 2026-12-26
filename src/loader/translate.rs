@@ -25,7 +25,8 @@ pub struct Codec<'a> {
     /// The program's code page, for a resource that names none.
     pub codepage: u32,
     pub decode: Decode<'a>,
-    /// A text in the program's code page; `None` when it cannot write it.
+    /// A text in the program's code page; `None` when it cannot write it, or
+    /// the text has a character that could not be read (U+FFFD).
     pub encode: &'a dyn Fn(&str) -> Option<Vec<u8>>,
 }
 
@@ -36,12 +37,7 @@ impl Codec<'_> {
     }
 
     /// `text` as the program can show it.
-    fn written(&self, text: &str) -> Option<Vec<u8>> {
-        if text.contains(char::REPLACEMENT_CHARACTER) { return None; }
-        (self.encode)(text)
-    }
-
-    fn writes(&self, text: &str) -> bool { self.written(text).is_some() }
+    fn writes(&self, text: &str) -> bool { (self.encode)(text).is_some() }
 }
 
 /// Resource `own` of the program in its user's languages: `theirs` is the
@@ -78,7 +74,7 @@ fn texts(own: &[u8], theirs: &[&[u8]], codec: &Codec) -> Option<Vec<u8>> {
         let mine = bundle_string(own, i).unwrap_or(&[]);
         let translated = theirs.iter().filter(|_| !mine.is_empty()).find_map(|t| {
             let text = bundle_string(t, i).filter(|s| !s.is_empty())?;
-            codec.written(&(codec.decode)(text, codec.code_page_of(t))).filter(|s| s.len() <= MAX_BUNDLE_STRING)
+            (codec.encode)(&(codec.decode)(text, codec.code_page_of(t))).filter(|s| s.len() <= MAX_BUNDLE_STRING)
         });
         any |= translated.is_some();
         // One of the program's own may fill its length byte without a NUL.
@@ -134,7 +130,7 @@ mod tests {
 
     fn encode(s: &str, cp: u32) -> Option<Vec<u8>> {
         let bytes = crate::loader::codepage::cp_encode(s, cp);
-        (crate::loader::codepage::cp_decode(&bytes, cp) == s).then_some(bytes)
+        (!s.contains('\u{FFFD}') && crate::loader::codepage::cp_decode(&bytes, cp) == s).then_some(bytes)
     }
 
     fn run(kind: Kind, cp: u32, own: &[u8], theirs: &[&[u8]]) -> Option<Vec<u8>> {

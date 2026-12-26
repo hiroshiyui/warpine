@@ -15,6 +15,7 @@ use log::{debug, warn};
 use super::codepage::{cp_decode, cp_encode};
 use super::lx_loader::ModuleFile;
 use super::module_table::{Built, ResourceFile};
+use super::msgfile;
 use super::res_file::parse_res;
 use super::translate::{translate, Codec, Kind};
 use super::vfs::Folder;
@@ -97,6 +98,19 @@ impl Translations {
         Some(Translations { folder, locales: translations_for(languages, &own) })
     }
 
+    /// Message `number` of message file `file` (its folder does not matter)
+    /// in the first translation that has it, in code page `cp`, which must
+    /// be able to write it.
+    pub(super) fn message(&self, file: &str, number: u32, cp: u32) -> Option<Vec<u8>> {
+        let name = file.rsplit(['\\', '/', ':']).next().filter(|n| !matches!(*n, "" | "." | "..") && !n.contains(char::is_control))?;
+        self.files(name, msgfile::MAX_FILE).find_map(|(locale, data)| {
+            let file = msgfile::parse(&data).inspect_err(|e| warn!("{LANG_FOLDER}\\{locale}\\{name}: {e}")).ok()?;
+            let m = file.get(number).filter(|m| m.kind != msgfile::MsgType::Unused && !m.text.is_empty())?;
+            let text = cp_decode(&m.text, if file.codepage == 0 { cp } else { u32::from(file.codepage) });
+            written(&text, cp)
+        })
+    }
+
     /// File `name` of each translation that has it, best first.
     pub(super) fn files(&self, name: &str, max: usize) -> impl Iterator<Item = (&LocaleName, Vec<u8>)> {
         self.locales.iter().filter_map(move |l| Some((l, self.folder.read(&format!("{l}/{name}"), max)?)))
@@ -120,6 +134,13 @@ impl LangFolder {
             }
         }
     }
+}
+
+/// `text` in code page `cp`, when that can write all of it.
+fn written(text: &str, cp: u32) -> Option<Vec<u8>> {
+    if text.contains(char::REPLACEMENT_CHARACTER) { return None; }
+    let bytes = cp_encode(text, cp);
+    (cp_decode(&bytes, cp) == text).then_some(bytes)
 }
 
 /// Entry `name` of host folder `dir`, in any case.
@@ -173,7 +194,7 @@ impl Loader {
 
     /// The module's resources `own` in the user's languages, in new memory.
     fn build_translations(&self, files: &[ResourceFile], own: Vec<((u16, u16), (u32, u32))>, cp: u32) -> Built {
-        let encode = |s: &str| { let b = cp_encode(s, cp); (cp_decode(&b, cp) == s).then_some(b) };
+        let encode = |s: &str| written(s, cp);
         let codec = Codec { codepage: cp, decode: &cp_decode, encode: &encode };
         let mut image: Vec<u8> = Vec::new();
         let mut placed = Vec::new();
