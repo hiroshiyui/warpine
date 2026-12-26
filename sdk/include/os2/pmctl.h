@@ -494,6 +494,10 @@ typedef struct _MLEOVERFLOW {
 #define DB_AREAATTRS          0x0010
 #define DB_STANDARD           0x0100
 #define DB_DLGBORDER          0x0200
+/* Not in IBM's headers: a raised and a sunken border in the system's button
+ * colours, what they draw being Warpine's own reading (ADR-0218). */
+#define DB_RAISED             0x0400
+#define DB_DEPRESSED          0x0800
 #define DBM_INVERT            0x0001
 #define DBM_STRETCH           0x0004
 #define DBM_XOR               0x0010

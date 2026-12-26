@@ -6,6 +6,8 @@
  *   - GpiCreateEllipticRegion, GpiCreateRoundRectRegion and
  *     GpiCreatePolygonRegion: the regions hold what the shapes with the
  *     same arguments paint (GpiQueryPel against GpiPtInRegion).
+ *   - WinDrawBorder's DB_RAISED and DB_DEPRESSED: a border lit from the top
+ *     left, and one lit from the bottom right.
  *
  * Each check is written to stdout:
  *
@@ -30,6 +32,11 @@
 #ifdef __WATCOMC__
 /* Not in Open Watcom's headers, though in its import library. */
 HRGN APIENTRY GpiCreatePolygonRegion( HPS hps, ULONG ulCount, PPOLYGON paplgn, ULONG flOptions );
+#endif
+
+#ifndef DB_RAISED
+#define DB_RAISED    0x0400
+#define DB_DEPRESSED 0x0800
 #endif
 
 #define GRID_W 90      /* the pels compared, from the window's origin */
@@ -177,6 +184,36 @@ static void region_checks( HPS hps )
     check( "-> PMERR_INV_AREA_CONTROL", last_error(), PMERR_INV_AREA_CONTROL );
 }
 
+/* ---------- raised and sunken borders ---------- */
+
+static LONG pel_at( HPS hps, LONG x, LONG y )
+{
+    POINTL pt;
+    pt.x = x;
+    pt.y = y;
+    return GpiQueryPel( hps, &pt );
+}
+
+static void border_checks( HPS hps )
+{
+    RECTL r;
+    LONG  lit, shaded;
+
+    WinSetRect( hab, &r, 10, 10, 50, 40 );
+    check( "DB_RAISED", WinDrawBorder( hps, &r, 2, 2, 0, CLR_YELLOW, DB_RAISED | DB_INTERIOR ), TRUE );
+    lit = pel_at( hps, 10, 25 );
+    shaded = pel_at( hps, 49, 25 );
+    check( "the left side is lit, the right one shaded", lit != shaded, TRUE );
+    check( "the top as the left", pel_at( hps, 30, 39 ), lit );
+    check( "the bottom as the right", pel_at( hps, 30, 10 ), shaded );
+    check( "the interior in clrBack", pel_at( hps, 30, 25 ), CLR_YELLOW );
+    check( "DB_DEPRESSED", WinDrawBorder( hps, &r, 2, 2, 0, CLR_YELLOW, DB_DEPRESSED ), TRUE );
+    check( "the left side is shaded", pel_at( hps, 11, 25 ), shaded );
+    check( "the right one lit", pel_at( hps, 48, 25 ), lit );
+    check( "both at once", WinDrawBorder( hps, &r, 2, 2, 0, 0, DB_RAISED | DB_DEPRESSED ), FALSE );
+    check( "-> PMERR_INV_DRAW_BORDER_OPTION", last_error(), PMERR_INV_DRAW_BORDER_OPTION );
+}
+
 /* ---------- the picture ---------- */
 
 /* `rgn` in `color`, framed in black, then destroyed. */
@@ -207,6 +244,15 @@ static void draw_picture( HPS hps, PRECTL prcl )
     show_region( hps, GpiCreateRoundRectRegion( hps, &pt, 50, 40 ), CLR_YELLOW );
     polygons( hps, ell, square, pg, 350, y + 10 );
     show_region( hps, GpiCreatePolygonRegion( hps, 2, pg, POLYGON_BOUNDARY ), CLR_PINK );
+
+    WinSetRect( hab, &rc, 0, 0, prcl->xRight, y - 20 );
+    WinFillRect( hps, &rc, SYSCLR_BUTTONMIDDLE );
+    WinSetRect( hab, &rc, 20, y - 90, 160, y - 40 );
+    WinDrawBorder( hps, &rc, 2, 2, 0, 0, DB_RAISED );
+    WinSetRect( hab, &rc, 180, y - 90, 320, y - 40 );
+    WinDrawBorder( hps, &rc, 2, 2, 0, 0, DB_DEPRESSED );
+    WinSetRect( hab, &rc, 350, y - 90, 420, y - 40 );
+    WinDrawBorder( hps, &rc, 12, 8, 0, CLR_WHITE, DB_RAISED | DB_INTERIOR );
 }
 
 /* ---------- the window ---------- */
@@ -223,6 +269,7 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             char line[64];
             checked = TRUE;
             region_checks( hps );
+            border_checks( hps );
             put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
                                                                  n_passed ), "/" ), n_checks ) );
         }

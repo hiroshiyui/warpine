@@ -7106,13 +7106,15 @@ fn gui_pm_region_test_matches_golden() {
 }
 
 /// pm_extras_test (ADR-0218, Warpine's own designs): elliptic, rounded and
-/// polygon regions against what GpiBox and GpiPolygons paint.
+/// polygon regions against what GpiBox and GpiPolygons paint, raised and
+/// sunken borders.
 #[test]
 fn gui_pm_extras_test_checks_the_calls_warpine_designed() {
-    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 18);
+    assert_sample_checks_pass("samples/pm_extras_test/pm_extras_test.exe", "pm_extras_test", 28);
 }
 
-/// The picture of pm_extras_test: the three shapes, filled and framed.
+/// The picture of pm_extras_test: the three shapes, filled and framed, and
+/// under them a raised, a sunken and a wide raised border.
 #[test]
 fn gui_pm_extras_test_matches_golden() {
     check_gui_golden("pm_extras_test", "samples/pm_extras_test/pm_extras_test.exe",

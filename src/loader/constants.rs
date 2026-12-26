@@ -2901,6 +2901,10 @@ pub const DB_INTERIOR:    u32 = 0x0008;
 pub const DB_AREAATTRS:   u32 = 0x0010;
 pub const DB_STANDARD:    u32 = 0x0100;
 pub const DB_DLGBORDER:   u32 = 0x0200;
+/// The two flags no IBM header names (ADR-0218, unverified): a border that
+/// makes the rectangle stand out, and one that sinks it.
+pub const DB_RAISED:      u32 = 0x0400;
+pub const DB_DEPRESSED:   u32 = 0x0800;
 
 // WinDrawText flags (<pmwin.h>).
 pub const DT_LEFT:            u32 = 0x0000_0000;

@@ -39,7 +39,13 @@ use crate::gui::surface::{AreaFill, Pattern};
 use crate::gui::{DrawOp, Mix};
 
 /// The `flCmd` bits `WinDrawBorder` knows (`<pmwin.h>`).
-const DB_ALL_FLAGS: u32 = DB_ROP | DB_INTERIOR | DB_AREAATTRS | DB_STANDARD | DB_DLGBORDER;
+const DB_ALL_FLAGS: u32 = DB_ROP | DB_INTERIOR | DB_AREAATTRS | DB_STANDARD | DB_DLGBORDER | DB_RELIEF;
+/// The flags of a border that stands out or is sunk (one of them at most,
+/// and not with `DB_DLGBORDER`).
+const DB_RELIEF: u32 = DB_RAISED | DB_DEPRESSED;
+/// The widest side of such a border, in pels; a wider one is drawn as wide
+/// as this. Each row of its corners is a rectangle of its own.
+const MAX_RELIEF: i32 = 256;
 
 /// `WinDrawBorder(DB_DLGBORDER)` border colours: those of Warpine's active
 /// and inactive title bars (the compositor's chrome).
@@ -133,6 +139,31 @@ pub fn border_parts(rc: &Rectl, cx: i32, cy: i32) -> (Vec<Corners>, Option<Corne
         parts.push((r - cx + 1, b + cy, r, t - cy));
     }
     (parts, Some((l + cx, b + cy, r - cx, t - cy)))
+}
+
+/// The left and top part of the border [`border_parts`] gives for the same
+/// arguments, as rectangles; the rest is its right and bottom part. The two
+/// meet along the diagonals of the bottom left and top right corners, whose
+/// own pels belong to the right and bottom part. Sides that meet in the
+/// middle stop there.
+pub fn relief_parts(rc: &Rectl, cx: i32, cy: i32) -> Vec<Corners> {
+    if rc.is_empty() { return Vec::new(); }
+    let (l, b, r, t) = (rc.x_left, rc.y_bottom, rc.x_right - 1, rc.y_top - 1);
+    let half = |low: i32, high: i32| ((i64::from(high) - i64::from(low) + 1) / 2).min(i64::from(MAX_RELIEF)) as i32;
+    let (cx, cy) = (cx.clamp(0, half(l, r)), cy.clamp(0, half(b, t)));
+    let mut parts = Vec::new();
+    if cx > 0 && b + cy <= t - cy {
+        parts.push((l, b + cy, l + cx - 1, t - cy));
+    }
+    for row in 0..cy {
+        // Pels of the row before the diagonal, counted from the left at the
+        // bottom and from the right at the top.
+        let across = row * cx / cy;
+        if across > 0 { parts.push((l, b + row, l + across - 1, b + row)); }
+        let shade = (across + 1).min(cx);
+        if l <= r - shade { parts.push((l, t - row, r - shade, t - row)); }
+    }
+    parts
 }
 
 /// The area mix a `DB_*` raster operation stands for, `ps_mix` being the
@@ -572,6 +603,10 @@ impl Loader {
     /// combined with the destination by the `DB_ROP` operation.
     /// `DB_DLGBORDER` draws in the active (with `DB_PATCOPY`) or inactive
     /// (with `DB_PATINVERT`) title-bar colour, the interior in `clrBack`.
+    /// `DB_RAISED` / `DB_DEPRESSED` (ADR-0218, Warpine's own reading) draw
+    /// the left and top sides in `SYSCLR_BUTTONLIGHT` and the right and
+    /// bottom ones in `SYSCLR_BUTTONDARK`, or the other way round, over what
+    /// was there; the interior is `clrBack` too.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn win_draw_border(&self, tid: u32, hps: u32, prcl: GuestPtr, cx: i32, cy: i32,
                                   fore: u32, back: u32, fl: u32) -> ApiResult {
@@ -582,6 +617,9 @@ impl Loader {
         if rop > DB_AREAMIXMODE {
             return self.pm_fail(tid, PMERR_INV_DRAW_BORDER_OPTION);
         }
+        if (fl & (DB_RELIEF | DB_DLGBORDER)).count_ones() > 1 && fl & DB_RELIEF != 0 {
+            return self.pm_fail(tid, PMERR_INV_DRAW_BORDER_OPTION);
+        }
         let Some(t) = self.ps_target(hps) else { return self.pm_fail(tid, PMERR_INV_HPS) };
         let Some(rc) = self.read_rectl_at(prcl) else { return ApiResult::Normal(0) };
         let (cx, cy) = if fl & DB_STANDARD != 0 {
@@ -590,13 +628,19 @@ impl Loader {
         } else {
             (cx, cy)
         };
-        let (fore, back) = {
+        let (fore, back, light, dark) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.pm_fail(tid, PMERR_INV_HPS) };
-            (ps.resolve_color(fore), ps.resolve_color(back))
+            (ps.resolve_color(fore), ps.resolve_color(back),
+             ps.resolve_color(SYSCLR_BUTTONLIGHT as u32), ps.resolve_color(SYSCLR_BUTTONDARK as u32))
         };
+        // The sides away from the light, which are drawn first and whole,
+        // and those towards it.
+        let (shaded, lit) = if fl & DB_DEPRESSED != 0 { (light, dark) } else { (dark, light) };
         let solid = |fg: u32, bg: u32| Pattern { fg, bg, ..Pattern::solid(fg) };
-        let (border, interior, mix) = if fl & DB_DLGBORDER != 0 {
+        let (border, interior, mix) = if fl & DB_RELIEF != 0 {
+            (Pattern::solid(shaded), Pattern::solid(back), Mix::Overpaint)
+        } else if fl & DB_DLGBORDER != 0 {
             let color = if rop == DB_PATINVERT { DLG_BORDER_INACTIVE_COLOR } else { DLG_BORDER_ACTIVE_COLOR };
             (Pattern::solid(color), Pattern::solid(back), Mix::Overpaint)
         } else {
@@ -612,9 +656,15 @@ impl Loader {
         let shape = |(x1, y1, x2, y2): Corners, pattern: Pattern| DrawOp::Shape {
             points: vec![(x1, y1), (x2, y1), (x2, y2), (x1, y2)], closed: true, fill: fill(pattern), stroke: None,
         };
+        let (cx, cy) = if fl & DB_RELIEF != 0 { (cx.min(MAX_RELIEF), cy.min(MAX_RELIEF)) } else { (cx, cy) };
         let (parts, inside) = border_parts(&rc, cx, cy);
         for part in parts {
             self.draw_ps(&t, shape(part, border));
+        }
+        if fl & DB_RELIEF != 0 {
+            for part in relief_parts(&rc, cx, cy) {
+                self.draw_ps(&t, shape(part, Pattern::solid(lit)));
+            }
         }
         if fl & DB_INTERIOR != 0
             && let Some(inside) = inside
@@ -1239,12 +1289,62 @@ mod tests {
         assert_eq!(surface.lock_or_recover().pel(0, 0), Some(before ^ 0xFF0000));
     }
 
+    /// ADR-0218: the lit and the shaded sides split the border between them,
+    /// at the diagonals of two corners, for any size and widths.
+    #[test]
+    fn a_relief_splits_the_border_at_the_corners() {
+        let pels = |parts: &[Corners]| -> std::collections::BTreeSet<(i32, i32)> {
+            let all: Vec<(i32, i32)> = parts.iter()
+                .flat_map(|&(x1, y1, x2, y2)| (y1..=y2).flat_map(move |y| (x1..=x2).map(move |x| (x, y)))).collect();
+            let set: std::collections::BTreeSet<_> = all.iter().copied().collect();
+            assert_eq!(set.len(), all.len(), "no pel twice: {parts:?}");
+            set
+        };
+        for (w, h) in [(1, 1), (1, 7), (2, 2), (9, 5), (20, 20), (21, 13)] {
+            for (cx, cy) in [(0, 0), (1, 1), (2, 2), (3, 1), (1, 4), (0, 2), (2, 0), (50, 50), (i32::MAX, i32::MAX)] {
+                let rc = Rectl::new(-4, 6, w - 4, h + 6);
+                let border = pels(&border_parts(&rc, cx, cy).0);
+                let lit = pels(&relief_parts(&rc, cx, cy));
+                assert!(lit.is_subset(&border), "{w}x{h}, {cx}x{cy}");
+            }
+        }
+        // Two wide, two high: the corners are cut on the diagonal.
+        let lit = pels(&relief_parts(&Rectl::new(0, 0, 10, 8), 2, 2));
+        for p in [(0, 7), (8, 7), (7, 6), (0, 4), (1, 4), (0, 1), (0, 2)] { assert!(lit.contains(&p), "{p:?} lit"); }
+        for p in [(9, 7), (8, 6), (0, 0), (1, 1), (9, 0), (5, 0), (9, 4)] { assert!(!lit.contains(&p), "{p:?} shaded"); }
+        // The largest rectangle there is: bounded, and no overflow.
+        let all = Rectl::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        assert!(relief_parts(&all, i32::MAX, i32::MAX).len() <= 2 * MAX_RELIEF as usize + 1);
+    }
+
+    #[test]
+    fn draw_border_raised_and_depressed() {
+        let loader = Loader::new_mock();
+        let (hps, surface) = border_ps(&loader);
+        let sys = |c: i32| loader.shared.window_mgr.lock_or_recover().ps_map[&hps].resolve_color(c as u32);
+        let (light, dark) = (sys(SYSCLR_BUTTONLIGHT), sys(SYSCLR_BUTTONDARK));
+        assert_ne!(light, dark);
+        put_rect(&loader, RC, Rectl::new(10, 10, 30, 30));
+        for (flag, top_left, bottom_right) in [(DB_RAISED, light, dark), (DB_DEPRESSED, dark, light)] {
+            assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 2, 2, CLR_RED, CLR_BLUE, flag | DB_INTERIOR]), 1);
+            let s = surface.lock_or_recover();
+            for (x, y) in [(10, 29), (10, 20), (11, 20), (20, 28)] { assert_eq!(s.pel(x, y), Some(top_left), "{x}, {y}"); }
+            for (x, y) in [(29, 10), (28, 20), (20, 11), (10, 10), (29, 29)] { assert_eq!(s.pel(x, y), Some(bottom_right), "{x}, {y}"); }
+            assert_eq!(s.pel(12, 12), Some(0x0000FF), "the interior in clrBack");
+        }
+        // One kind of border at a time.
+        for both in [DB_RAISED | DB_DEPRESSED, DB_RAISED | DB_DLGBORDER, DB_DEPRESSED | DB_DLGBORDER] {
+            assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, 0, 0, both]), 0);
+            assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INV_DRAW_BORDER_OPTION));
+        }
+    }
+
     #[test]
     fn draw_border_errors() {
         let loader = Loader::new_mock();
         let (hps, _) = border_ps(&loader);
         put_rect(&loader, RC, Rectl::new(0, 0, 10, 10));
-        assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, 0, 0, 0x0400]), 0);
+        assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, 0, 0, 0x1000]), 0);
         assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INVALID_FLAG));
         assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, 0, 0, 0x0005]), 0);
         assert_eq!(last_error(&loader), error_id(SEVERITY_ERROR, PMERR_INV_DRAW_BORDER_OPTION));
