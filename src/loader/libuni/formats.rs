@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! LIBUNI's calls that write and read dates, numbers and money (ADR-0235).
+//! LIBUNI's calls that write and read dates, numbers and money, and that sort
+//! texts (ADR-0235).
 
 use super::{MAX_TEXT, UNIT, int};
 use super::locales::variable;
@@ -7,6 +8,7 @@ use crate::loader::guest_ptr::GuestPtr;
 use crate::loader::uconv::{ULS_BADOBJECT, ULS_INVALID, ULS_SUCCESS};
 use crate::uls::dates::{TM_BYTES, Tm, strftime, strptime};
 use crate::uls::numbers::{BASES, is_out_of_range, strfmon, strtod, strtol};
+use crate::uls::sorting::Order;
 
 pub(super) const ULS_RANGE: u32 = 0x0002_0400 | 19;
 /// `UniStrfmon`'s, where its text does not fit.
@@ -29,6 +31,24 @@ impl crate::loader::Loader {
         text.push(0);
         if out.is_null() || self.write_bytes_at(out, &super::to_bytes(&text)).is_none() { return 0; }
         text.len() as u64 - 1
+    }
+
+    /// `UniStrcoll`: 0 too for what are no two texts and a locale.
+    pub(super) fn uni_strcoll(&self, object: u64, a: GuestPtr, b: GuestPtr) -> i32 {
+        let Some(order) = self.uni_locale(object).and_then(|l| Order::of(&l)) else { return 0 };
+        self.uni_text(a).zip(self.uni_text(b)).map_or(0, |(a, b)| order.compare(&a, &b) as i32)
+    }
+
+    /// `UniStrxfrm`: the characters of the key before its NUL, whether `room`
+    /// holds both or not.
+    pub(super) fn uni_strxfrm(&self, object: u64, out: GuestPtr, text: GuestPtr, room: u64) -> u64 {
+        let Some(order) = self.uni_locale(object).and_then(|l| Order::of(&l)) else { return 0 };
+        let Some(text) = self.uni_text(text) else { return 0 };
+        let mut key = order.key(&text);
+        let len = key.len() as u64;
+        if out.is_null() || len >= room { return len; }
+        key.push(0);
+        self.write_bytes_at(out, &super::to_bytes(&key)).map_or(0, |()| len)
     }
 
     /// `UniStrfmon`: how many characters it wrote before the NUL. The amounts

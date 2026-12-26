@@ -12,5 +12,6 @@ pub mod dates;
 pub mod items;
 pub mod locale;
 pub mod numbers;
+pub mod sorting;
 pub mod texts;
 pub mod transform;

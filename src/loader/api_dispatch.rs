@@ -260,6 +260,7 @@ mod tests {
         setup_stack(&loader, &mut vcpu, 0x1000, &[0; 6]);
         let mut call = |ordinal: u32| match loader.handle_api_call_ex(&mut vcpu, 0, ordinal) { ApiResult::Normal(v) => v, _ => panic!("no result") };
         for n in [152, 153, 154, 155] { assert_eq!(call(LIBUNI_BASE + n), ULS_NOTIMPLEMENTED, "LIBUNI.{n}"); }
-        assert_eq!([call(LIBUNI_BASE + 35), call(STUB_AREA_SIZE - 1)], [0, 0]);
+        // UniGetOverride, which no public text describes, and none at all.
+        assert_eq!([call(LIBUNI_BASE + 72), call(STUB_AREA_SIZE - 1)], [0, 0]);
     }
 }

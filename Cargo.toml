@@ -53,6 +53,10 @@ roxmltree = "=0.21.2"
 icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+# The order of texts in each language, and its sort keys (ADR-0235), which are
+# behind `unstable`: the crate may change them in any version.
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data", "unstable"] }
+icu_locale_core = { version = "=2.4.0", default-features = false, features = ["alloc"] }
 # gen_locales' reading of CLDR, and gen_api's of clang's syntax tree, for the
 # Rust guest crates' bindings (gen-rust-sys); already in the tree through tracing-subscriber.
 serde_json = "=1.0.157"

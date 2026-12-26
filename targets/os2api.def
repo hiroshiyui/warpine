@@ -2526,6 +2526,7 @@ LIBUNI.31    UniStrcat
 LIBUNI.32    UniStrchr
 LIBUNI.33    UniStrcmp
 LIBUNI.34    UniStrcmpi
+LIBUNI.35    UniStrcoll
 LIBUNI.36    UniStrcpy
 LIBUNI.37    UniStrcspn
 LIBUNI.38    UniStrfmon
@@ -2543,6 +2544,7 @@ LIBUNI.49    UniStrstr
 LIBUNI.50    UniStrtod
 LIBUNI.51    UniStrtol
 LIBUNI.52    UniStrtoul
+LIBUNI.53    UniStrxfrm
 LIBUNI.54    UniLocaleStrToToken
 LIBUNI.55    UniLocaleTokenToStr
 LIBUNI.56    UniTransformStr

@@ -270,6 +270,41 @@ static void numbers( void )
     UniFreeLocaleObject( de );
 }
 
+/* Sort words by a locale and say whether they come out as `want`, which has
+ * them in order; by their keys if `by_key`. */
+static int sorted( const char *name, const char *first, const char *second, const char *third, int by_key )
+{
+    LocaleObject locale = locale_of( name );
+    UniChar      words[3][16], keys[3][64];
+    const char  *want[3];
+    int          i, j, ok = 1;
+
+    want[0] = first;
+    want[1] = second;
+    want[2] = third;
+    for( i = 0; i < 3; i++ ) {
+        UniStrcpy( words[i], u( want[i] ) );
+        ok = ok && UniStrxfrm( locale, keys[i], words[i], 64 ) < 64;
+    }
+    for( i = 0; i < 3; i++ ) {
+        for( j = 0; j < 3; j++ ) {
+            int n = by_key ? UniStrcmp( keys[i], keys[j] ) : UniStrcoll( locale, words[i], words[j] );
+            ok = ok && ( n < 0 ) == ( i < j ) && ( n > 0 ) == ( i > j );
+        }
+    }
+    UniFreeLocaleObject( locale );
+    return ok;
+}
+
+static void sorting( void )
+{
+    check( "Chinese by strokes", sorted( "zh_TW", "一", "大", "北", 0 ) && sorted( "zh_TW", "一", "大", "北", 1 ) );
+    check( "and by sounds", sorted( "zh_CN", "北", "大", "一", 0 ) && sorted( "zh_CN", "北", "大", "一", 1 ) );
+    check( "Japanese", sorted( "ja_JP", "あき", "はる", "春", 0 ) && sorted( "ja_JP", "あき", "はる", "春", 1 ) );
+    check( "German and Swedish", sorted( "de_DE", "Äpfel", "Birne", "Zug", 1 ) && sorted( "sv_SE", "Birne", "Zug", "Äpfel", 1 ) );
+    check( "a key's length first", UniStrxfrm( NULL, NULL, u( "abc" ), 0 ) > 0 && UniStrcoll( NULL, u( "abc" ), u( "abc" ) ) == 0 );
+}
+
 int main( void )
 {
     static UniChar name[] = { 'U', 'T', 'F', '-', '8', 0 };
@@ -282,6 +317,7 @@ int main( void )
     strings();
     dates();
     numbers();
+    sorting();
     UniFreeUconvObject( utf8 );
 
     sprintf( line, "uni_test: done %d/%d\r\n", n_passed, n_checks );

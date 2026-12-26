@@ -10,7 +10,8 @@
  * them back and does not look into them. What a call hands out (an item, a
  * name) goes back with UniFreeMem, a UniLconv with UniFreeLocaleInfo.
  *
- * Sorting and a user's own locales are not there yet. */
+ * The calls for a user's own locales are not there (ADR-0235): each user
+ * chooses every category alone. */
 #ifndef WARPINE_OS2_UNIDEF_H
 #define WARPINE_OS2_UNIDEF_H
 
@@ -239,6 +240,13 @@ int APIENTRY UniStrtoul(const LocaleObject locale, const UniChar *s, UniChar **e
 /* Money: a double for each %n and %i, as POSIX's strfmon has them. The
  * characters before the NUL, or -1. */
 int APIENTRY UniStrfmon(const LocaleObject locale, UniChar *out, size_t n, const UniChar *format, ...);
+
+/* The order of texts in the locale's language, Unicode's own for NULL.
+ * UniStrcmp of two keys answers as UniStrcoll of their texts; a key is good
+ * until the program ends, not for a file. UniStrxfrm gives the characters
+ * before the key's NUL, however many fit. */
+int APIENTRY UniStrcoll(const LocaleObject locale, const UniChar *a, const UniChar *b);
+size_t APIENTRY UniStrxfrm(const LocaleObject locale, UniChar *key, const UniChar *s, size_t n);
 
 /* Characters. A NULL locale is every one. */
 int APIENTRY UniQueryChar(UniChar c, ULONG attribute);

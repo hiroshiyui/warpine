@@ -51,6 +51,8 @@ bytemuck = "1"
 icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "=2.4.1", default-features = false, features = ["compiled_data", "unstable"] }
+icu_locale_core = { version = "=2.4.0", default-features = false, features = ["alloc"] }
 
 [[bin]]
 name = "desktop_proto"

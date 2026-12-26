@@ -225,6 +225,8 @@ impl super::Loader {
             "UniQueryCountryName" => code(self.uni_called(p(0), p(1), p(2), country_name)),
 
             "UniStrftime" => self.uni_strftime(a[0], p(1), size(2), p(3), p(4)),
+            "UniStrcoll" => int(self.uni_strcoll(a[0], p(1), p(2))),
+            "UniStrxfrm" => self.uni_strxfrm(a[0], p(1), p(2), size(3)),
             "UniStrfmon" => self.uni_strfmon(a[0], p(1), size(2), p(3), double),
             "UniStrtod" => code(self.uni_strtod(a[0], a[1], p(2), p(3))),
             "UniStrtol" => code(self.uni_strtol(a[0], a[1], p(2), a[3] as u32, p(4), true)),
@@ -962,6 +964,25 @@ mod tests {
         assert_eq!(p.text(out), "NT$1.00 + -NT$2.50");
         let failed = Some(u64::MAX);
         assert_eq!([of(&p, 100, &both[..1]), of(&p, 0, &both), of(&p, 18, &both), of(&p, 19, &both)], [failed, failed, failed, Some(18)]);
+    }
+
+    #[test]
+    fn texts_are_sorted_by_the_language() {
+        let mut p = Program::new();
+        let (swedish, german) = (p.locale("sv_SE"), p.locale("de_DE"));
+        let (a, z, key, other) = (p.put("Äpfel"), p.put("Zug"), p.put(""), p.put(""));
+        let sign = |v: u64| (v as i32).signum();
+        assert_eq!([swedish, german, 0].map(|l| sign(p.call("UniStrcoll", &[l, a, z]))), [1, -1, -1]);
+        assert_eq!([[9, a, z], [0, 0, z], [0, a, a]].map(|args| p.call("UniStrcoll", &args)), [0; 3]);
+
+        let len = p.call("UniStrxfrm", &[swedish, 0, a, 0]);
+        assert!(len > 0);
+        // No room for the NUL: how much there has to be, and nothing written.
+        assert_eq!((p.call("UniStrxfrm", &[swedish, key, a, len]), p.text(key)), (len, String::new()));
+        assert_eq!((p.call("UniStrxfrm", &[swedish, key, a, len + 1]), p.call("UniStrlen", &[key])), (len, len));
+        assert!(p.call("UniStrxfrm", &[swedish, other, z, 0x80]) > 0);
+        assert_eq!(sign(p.call("UniStrcmp", &[key, other])), 1);
+        assert_eq!([[9, 0, a, 0], [0, 0, 0, 0]].map(|args| p.call("UniStrxfrm", &args)), [0; 2]);
     }
 
     #[test]
