@@ -214,7 +214,7 @@ static ULONG other_codepage( const char *line, ULONG len, ULONG primary )
  * its line end) is dropped, and may take what it needs from it; `tail`
  * writes the new statements (at most TAIL_MAX bytes) and returns their
  * length. */
-#define TAIL_MAX 512
+#define TAIL_MAX 1024
 typedef struct {
     BOOL  (*gone)( const char *line, size_t len, void *ctx );
     ULONG (*tail)( char *out, void *ctx );
@@ -324,12 +324,17 @@ static const struct { const char *language, *territory; } also_spoken[] = {
 #define MONEY 1
 static const char *const aspect_names[ASPECTS] = { "LC_TIME", "LC_MONETARY", "LC_NUMERIC", "LC_COLLATE", "LC_CTYPE" };
 
+/* The languages after the first that Warpine reads (ADR-0236); the page
+ * shows NEXT_LANGUAGES of them, and those behind them are kept. */
+#define MAX_NEXT 7
+
 /* What CONFIG.SYS says of the locale; "" and 0 for what it does not. A
  * region is a country code and a row of `regions` (NULL for a code without
  * formats here). An aspect is "" where it is the region's or the
  * language's. */
 typedef struct {
     char          language[LOCALE_MAX];
+    char          next[MAX_NEXT][LOCALE_MAX];
     ULONG         country;
     const REGION *region;
     char          aspect[ASPECTS][LOCALE_MAX];
@@ -337,25 +342,68 @@ typedef struct {
 } LOCALES;
 static LOCALES chosen;
 
-/* The value of line's `SET name=value`, a locale's name without its code
- * set or modifier; FALSE for another line. */
-static BOOL set_locale_line( const char *line, size_t len, const char *name, char *out )
+/* Where the value of line's `SET name=value` begins; 0 for another line. */
+static size_t set_line( const char *line, size_t len, const char *name )
 {
-    size_t i = 0, n = 0, k = strlen( name );
+    size_t i = 0, k = strlen( name );
     while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
-    if( len - i < 4 || strnicmp( line + i, "SET", 3 ) || ( line[i + 3] != ' ' && line[i + 3] != '\t' ) ) return( FALSE );
+    if( len - i < 4 || strnicmp( line + i, "SET", 3 ) || ( line[i + 3] != ' ' && line[i + 3] != '\t' ) ) return( 0 );
     i += 4;
     while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
-    if( len - i <= k || strnicmp( line + i, name, k ) ) return( FALSE );
+    if( len - i <= k || strnicmp( line + i, name, k ) ) return( 0 );
     i += k;
     while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
-    if( i >= len || line[i] != '=' ) return( FALSE );
+    if( i >= len || line[i] != '=' ) return( 0 );
     i++;
     while( i < len && ( line[i] == ' ' || line[i] == '\t' ) ) i++;
+    return( i );
+}
+
+/* The locale's name at line[*at], without its code set or modifier. */
+static void locale_name( const char *line, size_t len, size_t *at, char *out )
+{
+    size_t i = *at, n = 0;
     for( ; i < len && n < LOCALE_MAX - 1 && ( isalnum( (unsigned char)line[i] ) || line[i] == '_' || line[i] == '-' ); i++ )
         out[n++] = line[i] == '-' ? '_' : line[i];
     out[n] = 0;
+    *at = i;
+}
+
+/* The locale of line's `SET name=value`; FALSE for another line. */
+static BOOL set_locale_line( const char *line, size_t len, const char *name, char *out )
+{
+    size_t i = set_line( line, len, name );
+    if( !i ) return( FALSE );
+    locale_name( line, len, &i, out );
     return( TRUE );
+}
+
+/* The languages after the first, without gaps, the first one, or one
+ * named twice. */
+static void tidy_next( LOCALES *l )
+{
+    ULONG i, k, n = 0;
+    for( i = 0; i < MAX_NEXT; i++ ) {
+        BOOL again = !l->next[i][0] || !strcmp( l->next[i], l->language );
+        for( k = 0; k < n; k++ ) if( !strcmp( l->next[k], l->next[i] ) ) again = TRUE;
+        if( !again ) memmove( l->next[n++], l->next[i], LOCALE_MAX );
+    }
+    for( ; n < MAX_NEXT; n++ ) l->next[n][0] = 0;
+}
+
+/* The languages of line's `SET LANGUAGE=zh_TW:ja_JP`, when it is one. */
+static void set_language_list( const char *line, size_t len, char next[][LOCALE_MAX] )
+{
+    size_t i = set_line( line, len, "LANGUAGE" );
+    ULONG  n = 0;
+    if( !i ) return;
+    memset( next, 0, ( MAX_NEXT + 1 ) * LOCALE_MAX );
+    while( i < len && line[i] != '\r' && line[i] != '\n' && n <= MAX_NEXT ) {
+        locale_name( line, len, &i, next[n] );
+        while( i < len && line[i] != ':' && line[i] != '\r' && line[i] != '\n' ) i++;
+        if( i < len && line[i] == ':' ) i++;
+        if( next[n][0] ) n++;
+    }
 }
 
 /* The number after line's `=`. */
@@ -400,6 +448,7 @@ static void read_locales( LOCALES *l )
 {
     ULONG  len, i, a;
     char  *text = read_file( CONFIG_SYS, MAX_CONFIG, &len );
+    char   listed[MAX_NEXT + 1][LOCALE_MAX] = { "" };
     char   lang[LOCALE_MAX] = "", messages[LOCALE_MAX] = "", all[LOCALE_MAX] = "", regional[LOCALE_MAX];
     memset( l, 0, sizeof( *l ) );
     for( i = 0; text && i < len; ) {
@@ -414,19 +463,23 @@ static void read_locales( LOCALES *l )
         set_locale_line( line, end - i, "LANG", lang );
         set_locale_line( line, end - i, "LC_MESSAGES", messages );
         set_locale_line( line, end - i, "LC_ALL", all );
+        set_language_list( line, end - i, listed );
         for( a = 0; a < ASPECTS; a++ ) set_locale_line( line, end - i, aspect_names[a], l->aspect[a] );
         i = end + 1;
     }
     free( text );
     if( l->country > 999 ) l->country = 0;
-    strcpy( l->language, all[0] ? all : messages[0] ? messages : lang );
+    strcpy( l->language, all[0] ? all : messages[0] ? messages : lang[0] ? lang : listed[0] );
+    /* The first is the list's own first, or stands before it. */
+    for( i = a = 0; i <= MAX_NEXT && a < MAX_NEXT; i++ ) if( strcmp( listed[i], l->language ) ) strcpy( l->next[a++], listed[i] );
+    tidy_next( l );
     if( all[0] ) for( a = 0; a < ASPECTS; a++ ) strcpy( l->aspect[a], all );
     read_region( l );
     for( a = 0; a < ASPECTS; a++ ) {
         BOOL of_region = a < REGIONAL_ASPECTS && l->region;
         /* LANG= decides what nothing else does; it is the language's here
          * unless LC_MESSAGES= named another. */
-        if( !l->aspect[a][0] && !of_region && strcmp( lang, l->language ) ) strcpy( l->aspect[a], lang );
+        if( !l->aspect[a][0] && !of_region && ( lang[0] || messages[0] ) && strcmp( lang, l->language ) ) strcpy( l->aspect[a], lang );
         if( of_region ) region_locale( l->region, l->language, regional );
         else strcpy( regional, l->language );
         if( !strcmp( l->aspect[a], regional ) ) l->aspect[a][0] = 0;
@@ -452,6 +505,16 @@ static void locale_text( const LOCALES *l, char *out, size_t cb )
     if( l->region ) at += (size_t)snprintf( out, cb, "COUNTRY=%s", l->region->locale + TERRITORY );
     else if( l->country ) at += (size_t)snprintf( out, cb, "COUNTRY=%lu", (unsigned long)l->country );
     if( is_known( l->language ) && at < cb ) at += (size_t)snprintf( out + at, cb - at, "%sLANG=%s", at ? ";" : "", l->language );
+    if( l->next[0][0] && at < cb ) {
+        size_t before = at, listed;
+        at += (size_t)snprintf( out + at, cb - at, "%sLANGUAGE=", at ? ";" : "" );
+        listed = at;
+        for( a = 0; a <= MAX_NEXT && at < cb; a++ ) {
+            const char *name = a ? l->next[a - 1] : l->language;
+            if( is_known( name ) ) at += (size_t)snprintf( out + at, cb - at, "%s%s", at > listed ? ":" : "", name );
+        }
+        if( at == listed && before < cb ) out[at = before] = 0;
+    }
     for( a = 0; a < ASPECTS && at < cb; a++ )
         if( is_known( l->aspect[a] ) ) at += (size_t)snprintf( out + at, cb - at, "%s%s=%s", at ? ";" : "", aspect_names[a], l->aspect[a] );
 }
@@ -465,7 +528,7 @@ static BOOL locale_gone( const char *line, size_t len, void *ctx )
     (void)ctx;
     for( a = 0; a < ASPECTS; a++ ) if( set_locale_line( line, len, aspect_names[a], value ) ) return( TRUE );
     return( is_statement( line, len, "COUNTRY" ) || is_statement( line, len, "CODEPAGE" ) || set_locale_line( line, len, "LANG", value )
-            || set_locale_line( line, len, "LC_ALL", value ) || set_locale_line( line, len, "LC_MESSAGES", value ) );
+            || set_line( line, len, "LANGUAGE" ) || set_locale_line( line, len, "LC_ALL", value ) || set_locale_line( line, len, "LC_MESSAGES", value ) );
 }
 
 static ULONG locale_tail( char *out, void *ctx )
@@ -478,6 +541,12 @@ static ULONG locale_tail( char *out, void *ctx )
     if( l->codepage && l->second ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "CODEPAGE=%lu,%lu\r\n", (unsigned long)l->codepage, (unsigned long)l->second );
     else if( l->codepage ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "CODEPAGE=%lu\r\n", (unsigned long)l->codepage );
     if( l->language[0] ) at += (ULONG)snprintf( out + at, TAIL_MAX - at, "SET LANG=%s\r\n", l->language );
+    if( l->next[0][0] ) {
+        at += (ULONG)snprintf( out + at, TAIL_MAX - at, "SET LANGUAGE=%s", l->language );
+        for( a = 0; a < MAX_NEXT && l->next[a][0]; a++ )
+            at += (ULONG)snprintf( out + at, TAIL_MAX - at, "%s%s", a || l->language[0] ? ":" : "", l->next[a] );
+        at += (ULONG)snprintf( out + at, TAIL_MAX - at, "\r\n" );
+    }
     /* A region that shares its country code is told by the aspects. */
     if( l->region && !l->region->first ) region_locale( l->region, l->language, regional );
     for( a = 0; a < ASPECTS; a++ ) {
@@ -894,9 +963,11 @@ static void show_preview( HWND page )
 
 static void fill_locale( HWND page )
 {
-    char text[128];
+    char  text[128];
+    ULONG i;
     read_locales( &chosen );
     fill_locales( WinWindowFromID( page, IDD_LANGUAGE ), FALSE, "(not set)", chosen.language );
+    for( i = 0; i < NEXT_LANGUAGES; i++ ) fill_locales( WinWindowFromID( page, IDD_LANGUAGE_NEXT + i ), FALSE, "(none)", chosen.next[i] );
     snprintf( text, sizeof( text ), "Country %lu", (unsigned long)chosen.country );
     fill_locales( WinWindowFromID( page, IDD_REGION ), TRUE, "(not set)", chosen.region ? chosen.region->locale : chosen.country ? text : "" );
     snprintf( text, sizeof( text ), "%lu", (unsigned long)chosen.codepage );
@@ -919,6 +990,8 @@ static void locale_selected( HWND page, ULONG id )
         selected_locale( list, FALSE, chosen.language );
         /* Another language's texts need another code page: its own. */
         if( strcmp( before, chosen.language ) ) set_text( page, IDD_CODEPAGE, "" );
+    } else if( id >= IDD_LANGUAGE_NEXT && id < IDD_LANGUAGE_NEXT + NEXT_LANGUAGES ) {
+        selected_locale( list, FALSE, chosen.next[id - IDD_LANGUAGE_NEXT] );
     } else {
         LONG i = (SHORT)SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
         if( i >= 0 && (ULONG)i <= N_REGIONS ) {
@@ -966,6 +1039,7 @@ static void save_locale_page( HWND page )
     if( codepage && codepage != chosen.codepage && chosen.codepage ) chosen.second = chosen.codepage;
     if( codepage && codepage == chosen.second ) chosen.second = 0;
     chosen.codepage = codepage;
+    tidy_next( &chosen );
     locale_text( &chosen, text, sizeof( text ) );
     if( ( rc = save_locales( &chosen ) ) != NO_ERROR ) {
         snprintf( line, sizeof( line ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
@@ -1283,7 +1357,8 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         }
         if( ( SHORT1FROMMP( mp1 ) == IDD_INPUT_USED || SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) && SHORT2FROMMP( mp1 ) == LN_SELECT )
             method_selected( page, SHORT1FROMMP( mp1 ) );
-        if( ( SHORT1FROMMP( mp1 ) == IDD_LANGUAGE || SHORT1FROMMP( mp1 ) == IDD_REGION ) && SHORT2FROMMP( mp1 ) == CBN_LBSELECT )
+        if( ( SHORT1FROMMP( mp1 ) == IDD_LANGUAGE || SHORT1FROMMP( mp1 ) == IDD_REGION
+              || ( SHORT1FROMMP( mp1 ) >= IDD_LANGUAGE_NEXT && SHORT1FROMMP( mp1 ) < IDD_LANGUAGE_NEXT + NEXT_LANGUAGES ) ) && SHORT2FROMMP( mp1 ) == CBN_LBSELECT )
             locale_selected( page, SHORT1FROMMP( mp1 ) );
         /* Enter or a double click takes one into use, or out of it. */
         if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_USED ) change_methods( page, IDD_INPUT_REMOVE );
@@ -1408,6 +1483,7 @@ static void list_facts( HAB hab )
         if( WrpQueryLocale( i, (PSZ)name, sizeof( name ) ) == NO_ERROR ) printf( i == WRP_LC_MESSAGES ? "config: locales %s" : " %s", name );
     }
     printf( "\n" );
+    if( WrpQueryLanguages( NULL, (PSZ)perms, sizeof( perms ) ) == NO_ERROR ) printf( "config: languages %s\n", perms );
     keyboard_now( label, sizeof( label ) );
     printf( "config: keyboard %s\n", label );
     printf( "config: pointer swap %ld double-click %ld\n", (long)WinQuerySysValue( HWND_DESKTOP, SV_SWAPBUTTON ),

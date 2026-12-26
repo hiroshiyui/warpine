@@ -77,6 +77,7 @@
 #define ID_PGM_EXE        300
 #define ID_PGM_PARAMS     301
 #define ID_PGM_DIR        302
+#define ID_PGM_LANGUAGE   303
 #define ID_SORT_LIST      400
 #define ID_SORT_ALWAYS    401
 /* The class sorted by, and the views a choice sorts (round nine S5). */
@@ -533,7 +534,7 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi )
 typedef struct WrpPage {
     WPObject *obj;
     ULONG     kind;
-    char      text[3][PAGE_TEXT_MAX];   /* Undo's texts */
+    char      text[4][PAGE_TEXT_MAX];   /* Undo's texts */
     ULONG     value[3];                 /* Undo's values */
 } WrpPage;
 
@@ -621,6 +622,49 @@ static void set_prog( WPProgram *pgm, ULONG id, PSZ text )
     else if( id == ID_PGM_PARAMS ) pd->pszParameters = text;
     else pd->pszStartupDir = text;
     _wpSetProgDetails( pgm, pd );
+    SOMFree( pd );
+}
+
+/* The variable of the environment that has a program's languages, best
+ * first with a ':' between two (ADR-0236). */
+#define LANGUAGE_VAR "LANGUAGE="
+
+/* The value of LANGUAGE in env (NAME=value\0 ... \0); "" without one. */
+static const char *language_in( const char *env )
+{
+    for( ; env && *env; env += strlen( env ) + 1 )
+        if( strnicmp( env, LANGUAGE_VAR, sizeof( LANGUAGE_VAR ) - 1 ) == 0 ) return( env + sizeof( LANGUAGE_VAR ) - 1 );
+    return( "" );
+}
+
+/* The program's own languages become text; "" gives it its user's. The
+ * other variables of its environment stay. */
+static void set_language( WPProgram *pgm, const char *text )
+{
+    PPROGDETAILS pd = prog_details( pgm );
+    const char  *old = pd ? (const char *)pd->pszEnvironment : NULL, *item;
+    char        *env;
+    size_t       n = 0;
+    if( !pd ) return;
+    for( item = old; item && *item; item += strlen( item ) + 1 ) n += strlen( item ) + 1;
+    env = (char *)SOMMalloc( (ULONG)( n + sizeof( LANGUAGE_VAR ) + strlen( text ) + 2 ) );
+    if( env ) {
+        n = 0;
+        for( item = old; item && *item; item += strlen( item ) + 1 ) {
+            if( strnicmp( item, LANGUAGE_VAR, sizeof( LANGUAGE_VAR ) - 1 ) == 0 ) continue;
+            strcpy( env + n, item );
+            n += strlen( item ) + 1;
+        }
+        if( *text ) {
+            strcpy( env + n, LANGUAGE_VAR );
+            strcat( env + n, text );
+            n += strlen( env + n ) + 1;
+        }
+        env[n] = '\0';
+        pd->pszEnvironment = (PSZ)env;
+        _wpSetProgDetails( pgm, pd );
+        SOMFree( env );
+    }
     SOMFree( pd );
 }
 
@@ -1439,15 +1483,18 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         entry( page, &y, cx, "Path and file name:", ID_PGM_EXE, CCHMAXPATH - 1 );
         entry( page, &y, cx, "Parameters:", ID_PGM_PARAMS, PAGE_TEXT_MAX - 1 );
         entry( page, &y, cx, "Working directory:", ID_PGM_DIR, CCHMAXPATH - 1 );
+        entry( page, &y, cx, "Language, such as ja_JP (empty: yours):", ID_PGM_LANGUAGE, PAGE_TEXT_MAX - 1 );
         if( pd ) {
             strncpy( p->text[0], pd->pszExecutable ? pd->pszExecutable : "", PAGE_TEXT_MAX - 1 );
             strncpy( p->text[1], pd->pszParameters ? pd->pszParameters : "", PAGE_TEXT_MAX - 1 );
             strncpy( p->text[2], pd->pszStartupDir ? pd->pszStartupDir : "", PAGE_TEXT_MAX - 1 );
+            strncpy( p->text[3], language_in( (const char *)pd->pszEnvironment ), PAGE_TEXT_MAX - 1 );
             SOMFree( pd );
         }
         WinSetDlgItemText( page, ID_PGM_EXE, p->text[0] );
         WinSetDlgItemText( page, ID_PGM_PARAMS, p->text[1] );
         WinSetDlgItemText( page, ID_PGM_DIR, p->text[2] );
+        WinSetDlgItemText( page, ID_PGM_LANGUAGE, p->text[3] );
         break;
     }
     case WRP_PAGE_SESSION: {
@@ -1726,14 +1773,16 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         window_checks( page, obj );
         break;
     case WRP_PAGE_PROGRAM:
-        /* Default: no parameters and no working directory; the program
-         * stays. */
+        /* Default: no parameters, no working directory and no language of
+         * its own; the program stays. */
         if( undo ) set_prog( (WPProgram *)obj, ID_PGM_EXE, p->text[0] );
         set_prog( (WPProgram *)obj, ID_PGM_PARAMS, undo ? p->text[1] : "" );
         set_prog( (WPProgram *)obj, ID_PGM_DIR, undo ? p->text[2] : "" );
+        set_language( (WPProgram *)obj, undo ? p->text[3] : "" );
         if( undo ) WinSetDlgItemText( page, ID_PGM_EXE, p->text[0] );
         WinSetDlgItemText( page, ID_PGM_PARAMS, undo ? p->text[1] : "" );
         WinSetDlgItemText( page, ID_PGM_DIR, undo ? p->text[2] : "" );
+        WinSetDlgItemText( page, ID_PGM_LANGUAGE, undo ? p->text[3] : "" );
         break;
     case WRP_PAGE_SORT:
         /* The class first: the fields are its. */
@@ -1899,9 +1948,10 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         window_checks( page, obj );
         break;
     case WRP_PAGE_PROGRAM:
-        if( code != EN_CHANGE || id < ID_PGM_EXE || id > ID_PGM_DIR ) return;
+        if( code != EN_CHANGE || id < ID_PGM_EXE || id > ID_PGM_LANGUAGE ) return;
         WinQueryDlgItemText( page, id, sizeof( text ), text );
-        set_prog( (WPProgram *)obj, id, text );
+        if( id == ID_PGM_LANGUAGE ) set_language( (WPProgram *)obj, text );
+        else set_prog( (WPProgram *)obj, id, text );
         break;
     case WRP_PAGE_SESSION:
         if( code != BN_CLICKED ) return;

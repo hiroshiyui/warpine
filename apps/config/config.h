@@ -25,6 +25,9 @@
 #define IDD_LANGUAGE       205
 #define IDD_LOCALE_PREVIEW 206
 #define IDD_ASPECTS        207
+/* The second and the third language. */
+#define IDD_LANGUAGE_NEXT  208
+#define NEXT_LANGUAGES     2
 /* The dialog of the single aspects, a list each from IDD_ASPECT_FIRST. */
 #define ID_ASPECTS         230
 #define IDD_ASPECT_FIRST   231

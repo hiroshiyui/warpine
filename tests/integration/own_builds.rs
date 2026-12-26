@@ -4605,7 +4605,7 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     const CHINESE_TAIWAN: u32 = 6;
     const GERMANY: u32 = 18;
     const JAPAN: u32 = 26;
-    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("{}1700 key tab\n{}2500 key tab\n2550 text 950\n2700 key enter\n3400 key alt+f4\n20000 quit\n",
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("{}1700 key tab\n1710 key tab\n1720 key tab\n{}2500 key tab\n2550 text 950\n2700 key enter\n3400 key alt+f4\n20000 quit\n",
                                                         down(1500, CHINESE_TAIWAN), down(1750, JAPAN))));
     assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW codepage 950 (0)"), "{what}:\n{out}");
     let config_sys = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
@@ -4621,6 +4621,21 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     let one = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert_eq!(one, format!("{config_sys}SET LC_NUMERIC=de_DE\r\n"), "{what}");
     assert!(run(&["/LIST"], None).contains("config: locales zh_TW zh_TW zh_TW ja_JP ja_JP de_DE"), "{what}");
+    // A second and a third language (ADR-0236), chosen on the page: the
+    // next program has them, and one behind them is kept.
+    const JAPANESE: u32 = 24;
+    const ENGLISH_UNITED_STATES: u32 = 13;
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key tab\n{}2300 key tab\n{}2900 key alt+s\n3600 key alt+f4\n20000 quit\n",
+                                                        down(1550, JAPANESE), down(2350, ENGLISH_UNITED_STATES))));
+    assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW;LANGUAGE=zh_TW:ja_JP:en_US;LC_NUMERIC=de_DE codepage 950 (0)"), "{what}:\n{out}");
+    assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(),
+               format!("{config_sys}SET LANGUAGE=zh_TW:ja_JP:en_US\r\nSET LC_NUMERIC=de_DE\r\n"), "{what}");
+    assert!(run(&["/LIST"], None).contains("config: languages zh_TW:ja_JP:en_US\n"), "{what}");
+    std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "SET LANGUAGE = zh_TW:ja::en_US.UTF-8:de_DE\r\n").unwrap();
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key tab\n{}2900 key alt+s\n3600 key alt+f4\n20000 quit\n",
+        down(1550, 45).replace("down", "up"))));
+    assert!(out.contains("config: saved locale LANG=zh_TW;LANGUAGE=zh_TW:en_US:de_DE codepage 0 (0)"), "{what}: the second one taken out:\n{out}");
+    assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(), "SET LANG=zh_TW\r\nSET LANGUAGE=zh_TW:en_US:de_DE\r\n", "{what}");
     // One aspect of another region of the country's code (3) stays that one
     // aspect; the old lines go.
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"),
@@ -4671,7 +4686,7 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     // A second code page is kept behind the new first one (round nine
     // S1: CODEPAGE=ppp,sss lost its sss).
     std::fs::write(home.join("warpine/drive_c/CONFIG.SYS"), "REM kept\r\nCODEPAGE=437,850\r\n").unwrap();
-    let out = run(&["/PAGE", "LANGUAGE"], Some("1500 key tab\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
+    let out = run(&["/PAGE", "LANGUAGE"], Some("1500 key tab\n1550 key tab\n1600 key tab\n1700 key tab\n1800 text 850\n1900 key enter\n2600 key alt+f4\n20000 quit\n"));
     assert!(out.contains("config: saved locale  codepage 850 (0)"), "{what}:\n{out}");
     let two = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert!(two.starts_with("REM kept\r\n") && two.contains("\r\nCODEPAGE=850,437\r\n"), "{what}:\n{two}");
@@ -5289,7 +5304,7 @@ fn checked_wps_classes_keep_their_invariants(compiler: &str) {
         .stdin(Stdio::null()).output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-    assert!(text.contains("wps_object_test: done 666/666"), "{compiler}, checked libwps:\n{text}");
+    assert!(text.contains("wps_object_test: done 669/669"), "{compiler}, checked libwps:\n{text}");
     // And it stops at a break: an object listed as holding a lock it
     // was never given.
     let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -5329,7 +5344,7 @@ fn wps_object_classes_run(compiler: &str) {
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-    assert!(text.contains("wps_object_test: done 666/666"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("wps_object_test: done 669/669"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
     assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

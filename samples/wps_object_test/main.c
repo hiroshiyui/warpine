@@ -3454,9 +3454,9 @@ static void print_checks( void )
 static void program_page_checks( HAB hab )
 {
     WPProgram   *prog = (WPProgram *)_wpclsNew( _WPProgram, "Settings program",
-                                                "EXENAME=C:\\X.EXE;PARAMETERS=-a;STARTUPDIR=C:\\", NULL, FALSE );
+                                                "EXENAME=C:\\X.EXE;PARAMETERS=-a;STARTUPDIR=C:\\;SET MODE=1;SET LANGUAGE=ja_JP", NULL, FALSE );
     HWND         frame, nb, page;
-    char         buf[300], exe[CCHMAXPATH];
+    char         buf[400], exe[CCHMAXPATH];
     PPROGDETAILS pd = (PPROGDETAILS)buf;
     ULONG        cb = sizeof( buf );
     if( !prog ) { check( "settings: a program", FALSE ); return; }
@@ -3472,7 +3472,19 @@ static void program_page_checks( HAB hab )
     if( page ) type_text( hab, page, 301, "-b" );
     check( "Program page: parameters as they are typed",
            _wpQueryProgDetails( prog, pd, &cb ) && pd->pszParameters && strcmp( pd->pszParameters, "-b" ) == 0 );
+    /* Its languages are its environment's LANGUAGE (ADR-0236). */
+    exe[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 303, sizeof( exe ), exe );
+    check( "Program page: the program's own language", strcmp( exe, "ja_JP" ) == 0 );
+    if( page ) type_text( hab, page, 303, "zh_TW:ja" );
+    cb = sizeof( buf );
+    check( "Program page: languages are kept with the other variables",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->pszEnvironment
+           && memcmp( pd->pszEnvironment, "MODE=1\0LANGUAGE=zh_TW:ja\0", sizeof( "MODE=1\0LANGUAGE=zh_TW:ja\0" ) ) == 0 );
     if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    cb = sizeof( buf );
+    check( "Program page: Default gives it its user's languages",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->pszEnvironment && memcmp( pd->pszEnvironment, "MODE=1\0", sizeof( "MODE=1\0" ) ) == 0 );
     cb = sizeof( buf );
     check( "Program page: Default clears the parameters and directory",
            _wpQueryProgDetails( prog, pd, &cb ) && ( !pd->pszParameters || !pd->pszParameters[0] )
@@ -3481,7 +3493,8 @@ static void program_page_checks( HAB hab )
     cb = sizeof( buf );
     check( "Program page: Undo",
            _wpQueryProgDetails( prog, pd, &cb ) && pd->pszParameters && strcmp( pd->pszParameters, "-a" ) == 0
-           && pd->pszStartupDir && strcmp( pd->pszStartupDir, "C:\\" ) == 0 );
+           && pd->pszStartupDir && strcmp( pd->pszStartupDir, "C:\\" ) == 0
+           && pd->pszEnvironment && memcmp( pd->pszEnvironment, "MODE=1\0LANGUAGE=ja_JP\0", sizeof( "MODE=1\0LANGUAGE=ja_JP\0" ) ) == 0 );
     /* The Session page (round six): the session type and start state. */
     page = nb ? page_window( nb, 1 ) : NULLHANDLE;
     if( page ) {

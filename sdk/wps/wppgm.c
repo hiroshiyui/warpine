@@ -143,7 +143,8 @@ static void flag( WPProgramData *somThis, WPProgram *somSelf, PSZ setup, const c
     else if( same( v, "NO" ) ) _startFlags &= ~bit;
 }
 
-/* Every SET=NAME=value item of the setup string, in order (a ^; is a
+/* Every SET NAME=value item of the setup string (the Workplace Shell
+ * reference's form; SET=NAME=value too), in order (a ^; is a
  * semicolon in a value). */
 static void set_items( WPProgramData *somThis, const char *setup )
 {
@@ -158,7 +159,7 @@ static void set_items( WPProgramData *somThis, const char *setup )
         item[n] = '\0';
         while( *p && *p != ';' ) p++;
         if( *p == ';' ) p++;
-        if( n > 4 && ( item[0] | 32 ) == 's' && ( item[1] | 32 ) == 'e' && ( item[2] | 32 ) == 't' && item[3] == '=' ) {
+        if( n > 4 && ( item[0] | 32 ) == 's' && ( item[1] | 32 ) == 'e' && ( item[2] | 32 ) == 't' && ( item[3] == ' ' || item[3] == '=' ) ) {
             add_env( somThis, item + 4 );
         }
         setup = p;
