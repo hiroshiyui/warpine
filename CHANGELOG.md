@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+A program that hangs can be closed from Warpine itself: Ctrl+Shift+Esc opens a process manager on the desktop. Packages can be updated in place, with their data kept.
+
 ### Added
 - **What no public document describes, designed by Warpine itself** (round seventy, ADR-0218), for 32-bit and WE programs. `samples/pm_extras_test` checks each:
   - Regions of a shape: `GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion` and `GpiCreatePolygonRegion` hold exactly what the shape paints.
@@ -22,12 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - It is part of Warpine's desktop, so it works while a program or the Workplace Shell hangs, and no program can read it or press its buttons.
   - Programs no longer get Ctrl+Shift+Esc.
 
-### Fixed
-- A rounded box whose corners lie more than 2³¹ apart (`GpiBox`) ended the program.
-
 ### Changed
 - **An older version of an installed package does not start**, and a newer one starts only once it has replaced it. Of two files of one package in `C:\WARPINE\APPS`, the newer version counts.
 - **The font dialog's sample takes a colour of the Color Palette** as the dialog's choice: the program is told (`FNTM_COLORCHANGED`, `clrFore`, `clrBack`), and it is no longer kept as the program's own colour.
+
+### Fixed
+- A rounded box whose corners lie more than 2³¹ apart (`GpiBox`) ended the program.
 
 ## [0.5.0] - 2026-12-26
 
