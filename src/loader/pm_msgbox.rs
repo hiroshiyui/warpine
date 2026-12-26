@@ -336,7 +336,7 @@ impl Loader {
             }
             wm.z_push_top(h);
             wm.focused_hwnd = h;
-            wm.focus_hwnd = focus;
+            wm.focus_new_dialog(h, focus);
             if !nonmodal {
                 wm.begin_modal_dialog(h, true);
                 if spec.style & MB_SYSTEMMODAL != 0 { wm.begin_system_modal(h); }

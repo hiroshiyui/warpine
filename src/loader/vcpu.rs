@@ -2706,7 +2706,12 @@ fn finish_dlg_loop(
     saved_rip: u64,
     saved_rsp: u64,
 ) {
-    let (result, destroy) = loader.shared.window_mgr.lock_or_recover().end_modal_dialog(hwnd_dlg);
+    let (result, destroy, focus) = {
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let (result, destroy) = wm.end_modal_dialog(hwnd_dlg);
+        (result, destroy, wm.focus_hwnd)
+    };
+    loader.repaint_control(focus);
     // WinFileDlg / WinFontDlg return TRUE (their outcome is in lReturn).
     let result = loader.std_dialog_return(hwnd_dlg, result);
     let outcome = if destroy { loader.destroy_dialog(hwnd_dlg, result) } else { ApiResult::Normal(result) };
