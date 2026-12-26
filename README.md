@@ -151,6 +151,7 @@ _Captured between 2026-12-13 and 2026-12-26._
 - **Execution:** the LX loader; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; 2312 API entry points (`warpine --compat`).
 - **Control Program:** memory, threads, semaphores, pipes, queues, exceptions, processes, NLS.
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
+- **Graphics:** OpenGL 1.1 with GLU and PGL, and for WE programs Vulkan 1.3 and OpenGL ES up to 3.2, in Presentation Manager windows; the driver runs in a confined process of its own.
 - **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
 - **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.

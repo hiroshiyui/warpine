@@ -12,8 +12,10 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **DLL** — dynamic link library: an OS/2 module of shared code and data, loaded at start or by `DosLoadModule`.
 - **EA** — extended attribute: named data attached to a file beside its contents (`.LONGNAME`, `.TYPE`); Warpine keeps EAs in host xattrs or sidecar files.
 - **EAOP2, FEA2LIST, GEA2LIST** — the structures EA calls take: an operation block naming a list of EAs with values (FEA2) or of names only (GEA2).
+- **EGL, PGL** — what ties OpenGL ES (EGL) and OpenGL (PGL, OS/2's own) to windows: configurations, contexts, buffer swaps (ADR-0217).
 - **FHLOCK** — the lock ID that the `DosProtect*` calls require to touch a protected file handle.
 - **GPI** — Graphics Programming Interface: PM's drawing calls (`Gpi*`).
+- **Graphics process** — a program's own confined process (`warpine --gpu-server`) that loads the host's graphics driver and carries out its Vulkan and OpenGL calls (ADR-0217).
 - **Guard page** — a page whose first touch raises `XCPT_GUARD_PAGE_VIOLATION`, used to grow stacks and buffers (ADR-0114).
 - **Guest** — the OS/2 program Warpine runs inside a KVM virtual machine; the **host** is Warpine itself and Linux.
 - **HLP, INF, IPF** — OS/2's help formats: IPF is the tagged source language; an INF file is a compiled book read with `VIEW`, an HLP file is a compiled help library a program shows through the Help Manager (ADR-0132).
@@ -53,5 +55,7 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Unverified** — a behaviour Warpine chose where public documentation is silent; each is listed in `doc/unverified.md`.
 - **vCPU** — a virtual processor; each OS/2 thread runs on its own, in a host thread of its own.
 - **VFS** — Warpine's virtual file system, which maps OS/2 drives to host directories (`vfs.rs`).
+- **.WAP** — Warpine Application Package: a signed ZIP archive of a program with a manifest of what it may reach (ADR-0165).
+- **WE** — Warpine Executable: Warpine's own 64-bit executable format and platform (ADR-0179, ADR-0180).
 - **wipfc** — Open Watcom's IPF compiler, the public specification and test oracle for Warpine's INF / HLP reader (ADR-0132).
 - **WPS** — Workplace Shell: OS/2's object-oriented desktop, whose classes Warpine provides as SOM code in the SDK (ADR-0129).
