@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.
+- **`warpine --try-engine` leaves its session** when it ends; its record stayed until another program started.
+
 ## [0.7.0] - 2026-12-27
 
 Warpine speaks the user's languages. A language and a region are two choices, languages are a list in order, programs can bring translations, and Warpine itself is in English, Taiwanese Mandarin and Japanese.

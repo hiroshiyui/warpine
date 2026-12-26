@@ -114,7 +114,10 @@ fn try_engine(rest: &[String]) -> i32 {
     };
     let mut session = loader::npipe::NamedPipes::new(loader::npipe::PipeDir::from_env());
     let Some(services) = session.services_dir() else { return refused(format_args!("no session directory")) };
-    input::try_engine::run(&services, Path::new(engine))
+    let code = input::try_engine::run(&services, Path::new(engine));
+    // It leaves the session as a program does.
+    session.close_all();
+    code
 }
 
 /// The session's desktop server (ADR-0052), started by the first PM process

@@ -23,6 +23,11 @@
 //!   lock (`desktop.sock`, `desktop.lock`, ADR-0163). A directory locked by another
 //!   process, not owned by this user, open to others, or holding anything
 //!   else is left alone;
+//! - a dead session's services directory beside it (`…-services`, ADR-0167
+//!   amendment) goes too, once the session directory and the process that
+//!   made it are gone and nobody holds a lock in it (a server may outlive
+//!   the last program by some seconds). One left behind would tell a new
+//!   session of the same process id that its services were started;
 //! - a process that waited for the lock while its directory was removed
 //!   sees the directory gone (link count 0) and makes it again.
 //!
@@ -351,20 +356,63 @@ fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool
     std::fs::remove_dir(path).is_ok()
 }
 
+/// Remove services directory `path` of a session that is gone, unless a
+/// server still holds a lock in it. It holds sockets, locks and small files
+/// only; one with anything else is left alone.
+fn remove_services(path: &Path) -> bool {
+    let Ok(dir) = open_dir(path) else { return false };
+    if !private(&dir) { return false; }
+    let Ok(entries) = std::fs::read_dir(path) else { return false };
+    let mut files = Vec::new();
+    // Held until the directory is gone.
+    let mut locks = Vec::new();
+    for entry in entries.take(MAX_ENTRIES + 1) {
+        let Ok(entry) = entry else { return false };
+        let Ok(kind) = entry.file_type() else { return false };
+        if kind.is_dir() || kind.is_symlink() { return false; }
+        let file = entry.path();
+        if kind.is_file() && file.extension().is_some_and(|e| e == "lock") {
+            let opened = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&file);
+            let Ok(lock) = opened else { return false };
+            if lock.try_lock().is_err() { return false; }
+            locks.push(lock);
+        }
+        files.push(file);
+    }
+    if files.len() > MAX_ENTRIES { return false; }
+    files.iter().all(|f| std::fs::remove_file(f).is_ok()) && std::fs::remove_dir(path).is_ok()
+}
+
 /// Remove the stale session directories of this user in `base`, except
-/// `own` (the caller's). Returns how many were removed.
+/// `own` (the caller's), and the services directories of those that are
+/// gone. Returns how many sessions were removed.
 pub fn sweep(base: &Path, own: &Path, start_time: &StartTimeFn) -> usize {
     let prefix = format!("{SESSION_PREFIX}{}-", euid());
     let Ok(entries) = std::fs::read_dir(base) else { return 0 };
     let mut removed = 0;
+    // Looked at last: their sessions may go in this sweep.
+    let mut services = Vec::new();
     for entry in entries.take(MAX_SESSIONS).flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&prefix)).and_then(parse_pid) else { continue };
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(&prefix)) else { continue };
         let path = entry.path();
+        if let Some(pid) = rest.strip_suffix(super::npipe::SERVICES_SUFFIX).and_then(parse_pid) {
+            services.push((pid, path));
+            continue;
+        }
+        let Some(pid) = parse_pid(rest) else { continue };
         if path == own { continue; }
         if remove_if_stale(&path, pid, start_time) {
             log::debug!("removed the stale pipe directory {}", path.display());
             removed += 1;
+        }
+    }
+    for (pid, path) in services {
+        let session = base.join(format!("{prefix}{pid}"));
+        // The caller's own process id was another's before.
+        let creator_gone = session == own || start_time(pid).is_none();
+        if creator_gone && std::fs::symlink_metadata(&session).is_err() && remove_services(&path) {
+            log::debug!("removed the stale services directory {}", path.display());
         }
     }
     removed
@@ -496,6 +544,49 @@ mod tests {
         assert!(target.path().exists());
         lock.unlock().unwrap();
         assert_eq!(sweep(base.path(), &own, &f), 1, "unlocked, empty, creator gone");
+    }
+
+    /// Review 2026-12-27: the services directory of a private session stayed
+    /// for ever, and told a session of the same process id that its services
+    /// were started.
+    #[test]
+    fn a_dead_sessions_services_directory_goes_too() {
+        let base = tempfile::tempdir().unwrap();
+        let services = |pid: u32| {
+            let p = super::super::npipe::services_dir(&base.path().join(format!("{SESSION_PREFIX}{}-{pid}", euid())));
+            std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            for f in ["services.lock", "services.started", "desktop.sock"] { std::fs::write(p.join(f), b"").unwrap(); }
+            p
+        };
+        let (alive, member, locked, odd, dead, reused) =
+            (services(80), services(81), services(82), services(83), services(84), services(85));
+        // 80 lives; 81's session has a live child; a server of 82 still
+        // runs; 83 holds what is not Warpine's; 85 is the caller's own id.
+        join_as(&session(base.path(), 81), 90, 9);
+        let lock = File::open(locked.join("services.lock")).unwrap();
+        lock.lock().unwrap();
+        std::fs::create_dir(odd.join("notes")).unwrap();
+        // The login session's has no process id in its name.
+        let login = base.path().join(format!("{SESSION_PREFIX}{}{}", euid(), super::super::npipe::SERVICES_SUFFIX));
+        std::fs::create_dir(&login).unwrap();
+        let own = base.path().join(format!("{SESSION_PREFIX}{}-85", euid()));
+        let (_t, f) = processes(&[(80, 1), (85, 5), (90, 9)]);
+        sweep(base.path(), &own, &f);
+        for p in [&alive, &member, &locked, &odd, &login] { assert!(p.exists(), "{}", p.display()); }
+        assert!(odd.join("services.started").exists(), "nothing of it was touched");
+        assert!(!dead.exists() && !reused.exists());
+        // One whose session goes in the same sweep, whichever is seen first.
+        let together: Vec<_> = (100..110).map(|pid| { session(base.path(), pid); services(pid) }).collect();
+        assert_eq!(sweep(base.path(), &own, &f), 10);
+        assert!(together.iter().all(|p| !p.exists()));
+        // Once its session is there, the caller's own stays.
+        session(base.path(), 85);
+        let own_services = services(85);
+        sweep(base.path(), &own, &f);
+        assert!(own_services.exists());
+        drop(lock);
+        sweep(base.path(), &own, &f);
+        assert!(!locked.exists(), "its server has ended");
     }
 
     #[test]

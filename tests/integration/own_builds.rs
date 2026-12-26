@@ -1563,6 +1563,14 @@ fn the_code_lookup_engine_types_a_character_by_its_code() {
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{text}");
+    // It and the engine's process left their session (review 2026-12-27:
+    // the trial's record stayed). The engine ends a moment later.
+    let uid = { use std::os::unix::fs::MetadataExt; std::fs::metadata(dir.path()).unwrap().uid() };
+    let session = dir.path().join(format!("warpine-pipes-{uid}"));
+    let members = || std::fs::read_dir(&session).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("p-")).count());
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while members() != 0 && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+    assert_eq!(members(), 0, "records left in {}", session.display());
     let (lines, _) = text.trim_end().rsplit_once('\n').unwrap();
     assert_eq!(lines.lines().collect::<Vec<_>>(), [
         "an engine is ready",

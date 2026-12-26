@@ -196,7 +196,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 **Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 5, the service, the candidate list, the mode indicator, text windows, the engine interface, engines as packages, the calls for programs and System Setup's page, are there since round sixty-one, but for the text around the caret)
 - [ ] **The rest of stage 4:**
   - [ ] The text around the caret for an engine, from the built-in controls and by a call; with the first engine that uses it (stage 6).
-  - [ ] `warpine --try-engine` leaves its session directory behind (review 2026-12-27): it ends without `NamedPipes::close_all`, which removes it.
   - [ ] Input types for several lines and for addresses, once an engine or the on-screen keyboard tells them apart.
   - [ ] OS2IM's stubs: a program's own conversion strings (`ImSetConversionString`, `ImConvertString`), registered words, an engine's dialogs; readings of what was typed. The engine interface has none of these.
   - [ ] Composition along another angle than the x axis (`ImSetConversionAngle`).
