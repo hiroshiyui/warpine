@@ -404,7 +404,7 @@ mod tests {
     mod rc;
 
     /// The PO files of the applications, each with the script it is for.
-    const SCRIPTS: &[(&str, &str)] = &[("textedit", "apps/textedit/textedit.rc")];
+    const SCRIPTS: &[(&str, &str)] = &[("textedit", "apps/textedit/textedit.rc"), ("config", "apps/config/config.rc")];
 
     fn names(list: &str) -> Vec<LocaleName> { crate::settings::locale_names::languages(list) }
 
@@ -464,6 +464,66 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "texts wider than their controls:\n{}", cut.join("\n"));
+    }
+
+    /// The strings of C source `text` but those it prints, with their lines;
+    /// comments left out.
+    fn strings_of(text: &str) -> Vec<(usize, String)> {
+        let mut found = Vec::new();
+        let (mut statement, mut comment) = (String::new(), false);
+        for (n, line) in text.lines().enumerate() {
+            let b = line.as_bytes();
+            let mut i = 0;
+            while i < b.len() {
+                if comment {
+                    comment = !line.as_bytes()[i..].starts_with(b"*/");
+                    i += if comment { 1 } else { 2 };
+                } else if b[i..].starts_with(b"/*") {
+                    comment = true;
+                    i += 2;
+                } else if b[i] == b'\'' {
+                    i += if b.get(i + 1) == Some(&b'\\') { 4 } else { 3 };
+                } else if b[i] == b'"' {
+                    let end = (i + 1..b.len()).scan(false, |escaped, k| {
+                        let ends = b[k] == b'"' && !*escaped;
+                        *escaped = b[k] == b'\\' && !*escaped;
+                        Some((k, ends))
+                    }).find(|(_, ends)| *ends).map_or(b.len(), |(k, _)| k);
+                    let printed = statement.match_indices("printf(").any(|(k, _)| !statement[..k].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+                    if !printed { found.push((n + 1, line[i + 1..end].to_string())); }
+                    i = end + 1;
+                    statement.push('"');
+                } else {
+                    if b[i] == b';' { statement.clear() } else { statement.push(b[i] as char) }
+                    i += 1;
+                }
+            }
+        }
+        found
+    }
+
+    /// The applications show nothing from their code that is no text of
+    /// theirs: a string of words is in their texts.def, or is printed.
+    #[test]
+    fn the_applications_code_has_no_text_beside_its_list() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // The profile's keys, a font's name and a command to type.
+        const NO_TEXTS: &[&str] = &["Recent", "Encoding", "Toolbar", "IBM Plex Mono", "(warpine --settings deny-grant, allow-grant, forget-grant)\\r\\n"];
+        // Two words, or one written as a name in a table is.
+        let is_text = |s: &str| {
+            let words = s.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 1 && w[1..].chars().all(char::is_lowercase)).count();
+            let plain = s.chars().all(|c| c.is_alphabetic() || " (),.':!?%~".contains(c));
+            words > 1 && s.contains(' ') || words == 1 && plain && s.starts_with(char::is_uppercase)
+        };
+        let mut missing = Vec::new();
+        for (name, script) in SCRIPTS {
+            let folder = root.join(script).parent().unwrap().to_path_buf();
+            let listed = std::fs::read_to_string(folder.join("texts.def")).unwrap();
+            let source = std::fs::read_to_string(folder.join(format!("{name}.c"))).unwrap();
+            missing.extend(strings_of(&source).into_iter().filter(|(_, s)| is_text(s) && !NO_TEXTS.contains(&s.as_str()) && !listed.contains(&format!(", \"{s}\" )")))
+                .map(|(line, s)| format!("{name}.c:{line}: {s:?}")));
+        }
+        assert!(missing.is_empty(), "not in texts.def:\n{}", missing.join("\n"));
     }
 
     /// Whether a button's or a static control's text fits it.

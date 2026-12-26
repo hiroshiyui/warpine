@@ -34,11 +34,11 @@
 #include <string.h>
 
 #include "config.h"
+#include "../common/texts.h"
 #include "syscolors.h"
 #include "pointer.h"
 #include "../common/pkgversion.h"
 
-#define APP_TITLE    "System Setup"
 #define CLIENT_CLASS "WrpConfig"
 #define CONFIG_SYS   "C:\\CONFIG.SYS"
 #define CONFIG_SYS_NEW "C:\\CONFIG.NEW"
@@ -51,26 +51,42 @@
 
 static HWND frame, client, notebook;
 
+/* What is printed is in English, for the scripts that read it, whatever
+ * the user's language (ADR-0237): a text for either. */
+static const char *say( BOOL printed, int text )
+{
+    return( printed ? app_english[text] : app_text( text ) );
+}
+
+/* The text whose English is `english`, a row of the tables below. */
+static const char *shown_name( const char *english )
+{
+    int i;
+    for( i = 1; i < T_END; i++ ) if( !strcmp( app_english[i], english ) ) return( app_text( i ) );
+    return( english );
+}
+
 /* The colours the Colours page shows, in its rows. */
-static const struct { LONG index; const char *name; } colors[IDD_COLOR_ROWS] = {
-    { SYSCLR_BACKGROUND,       "Desktop background:" },
-    { SYSCLR_WINDOW,           "Window:" },
-    { SYSCLR_WINDOWTEXT,       "Window text:" },
-    { SYSCLR_ACTIVETITLE,      "Active title bar:" },
-    { SYSCLR_INACTIVETITLE,    "Inactive title bar:" },
-    { SYSCLR_DIALOGBACKGROUND, "Dialog background:" },
+static const struct { LONG index; int name; } colors[IDD_COLOR_ROWS] = {
+    { SYSCLR_BACKGROUND,       T_COLOR_BACKGROUND },
+    { SYSCLR_WINDOW,           T_COLOR_WINDOW },
+    { SYSCLR_WINDOWTEXT,       T_COLOR_TEXT },
+    { SYSCLR_ACTIVETITLE,      T_COLOR_ACTIVE },
+    { SYSCLR_INACTIVETITLE,    T_COLOR_INACTIVE },
+    { SYSCLR_DIALOGBACKGROUND, T_COLOR_DIALOG },
 };
 
-/* The pages, in the notebook's order. */
-static const struct { ULONG id; const char *tab; const char *name; } pages[] = {
-    { ID_PAGE_DRIVES,   "Drives",   "DRIVES" },
-    { ID_PAGE_LOCALE,   "Language", "LANGUAGE" },
-    { ID_PAGE_COLORS,   "Colours",  "COLORS" },
-    { ID_PAGE_SCREEN,   "Screen",   "SCREEN" },
-    { ID_PAGE_PACKAGES, "Packages", "PACKAGES" },
-    { ID_PAGE_KEYBOARD, "Keyboard", "KEYBOARD" },
-    { ID_PAGE_POINTER,  "Pointer",  "POINTER" },
-    { ID_PAGE_INPUT,    "Input",    "INPUT" },
+/* The pages, in the notebook's order: the text on the tab, the name /PAGE
+ * takes. */
+static const struct { ULONG id; int tab; const char *name; } pages[] = {
+    { ID_PAGE_DRIVES,   T_TAB_DRIVES, "DRIVES" },
+    { ID_PAGE_LOCALE,   T_TAB_LANGUAGE, "LANGUAGE" },
+    { ID_PAGE_COLORS,   T_TAB_COLORS, "COLORS" },
+    { ID_PAGE_SCREEN,   T_TAB_SCREEN, "SCREEN" },
+    { ID_PAGE_PACKAGES, T_TAB_PACKAGES, "PACKAGES" },
+    { ID_PAGE_KEYBOARD, T_TAB_KEYBOARD, "KEYBOARD" },
+    { ID_PAGE_POINTER,  T_TAB_POINTER, "POINTER" },
+    { ID_PAGE_INPUT,    T_TAB_INPUT, "INPUT" },
 };
 
 /* The keyboard layouts Warpine has tables for, by the names DEVINFO and
@@ -641,7 +657,7 @@ static APIRET save_keyboard( const char *name )
 
 /* The [permissions] lines of package wap's manifest, one per line, into
  * buf; "(none)" without the table. */
-static void package_permissions( const char *wap, char *buf, size_t cb )
+static void package_permissions( const char *wap, char *buf, size_t cb, BOOL printed )
 {
     char  path[CCHMAXPATH + 16];
     ULONG len;
@@ -651,7 +667,7 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
     buf[0] = 0;
     snprintf( path, sizeof( path ), "%s\\WAP.TOML", wap );
     if( !( text = read_file( path, MAX_MANIFEST, &len ) ) ) {
-        snprintf( buf, cb, "(its manifest cannot be read)" );
+        snprintf( buf, cb, "%s", say( printed, T_NO_MANIFEST ) );
         return;
     }
     for( line = strtok( text, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) {
@@ -661,7 +677,7 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
             at += (size_t)snprintf( buf + at, cb - at, "%s\r\n", line );
         }
     }
-    if( !at ) snprintf( buf, cb, "(none: no files, no network, no devices)" );
+    if( !at ) snprintf( buf, cb, "%s", say( printed, T_NO_PERMISSIONS ) );
     free( text );
 }
 
@@ -669,7 +685,7 @@ static void package_permissions( const char *wap, char *buf, size_t cb )
  * decision 5), and what the user changed of its grants (decision 4: the
  * overrides of the host's settings and the files granted through the file
  * portal), with how they are changed. */
-static void package_user_grants( const char *wap, char *buf, size_t cb )
+static void package_user_grants( const char *wap, char *buf, size_t cb, BOOL printed )
 {
     static char grants[32768];
     APIRET      rc;
@@ -679,15 +695,18 @@ static void package_user_grants( const char *wap, char *buf, size_t cb )
     rc = WrpQueryPackageGrants( (PCSZ)wap, (PSZ)grants, sizeof( grants ) );
     /* Never silently nothing: a package whose list does not fit may have
      * dangerous grants (code review of ADR-0211's group A). */
-    if( rc == ERROR_BUFFER_OVERFLOW && at + 80 < cb ) snprintf( buf + at, cb - at, "! Its grants are too many to list here.\r\n" );
+    if( rc == ERROR_BUFFER_OVERFLOW && at + TEXT_MAX < cb ) snprintf( buf + at, cb - at, "%s\r\n", say( printed, T_TOO_MANY_GRANTS ) );
     if( rc || !grants[0] ) return;
     /* Its dangerous grants first (decision 5), marked. */
     for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) ) {
         if( !strncmp( line, "dangerous ", 10 ) ) {
-            if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "! Dangerous: %s\r\n", line + 10 );
+            if( at + strlen( line ) + TEXT_MAX < cb ) {
+                at += (size_t)snprintf( buf + at, cb - at, say( printed, T_DANGEROUS ), line + 10 );
+                at += (size_t)snprintf( buf + at, cb - at, "\r\n" );
+            }
             continue;
         }
-        if( !changed && at + 64 < cb ) at += (size_t)snprintf( buf + at, cb - at, "Changed by the user:\r\n" );
+        if( !changed && at + TEXT_MAX < cb ) at += (size_t)snprintf( buf + at, cb - at, "%s\r\n", say( printed, T_CHANGED_GRANTS ) );
         changed = TRUE;
         if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "  %s\r\n", line );
     }
@@ -732,7 +751,6 @@ static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
 /* The file the session reads them from, whatever profile this program
  * was given as its own (PrfReset). */
 #define USER_INI "C:\\OS2\\OS2.INI"
-#define HOST_METHOD "The host's input method"
 #define MAX_METHODS (MAX_PACKAGES + 1)
 /* The most a session uses (input/proto.rs, MAX_ENTRIES). */
 #define MAX_USED 16
@@ -792,7 +810,7 @@ static void methods_now( HAB hab )
     ULONG i, n = find_packages( paths, MAX_PACKAGES );
     HINI  ini = open_user_ini( hab );
     method_count = used_count = next_key = input_bar = 0;
-    method( WRP_INPUT_HOST, HOST_METHOD, "", TRUE );
+    method( WRP_INPUT_HOST, T( HOST_METHOD ), "", TRUE );
     for( i = 0; i < n; i++ ) {
         WRPPACKAGEINFO info;
         char languages[200];
@@ -870,34 +888,63 @@ static void fill_drives( HWND page )
 {
     HWND  list = WinWindowFromID( page, IDD_DRIVE_LIST );
     ULONG d;
-    char  label[16], fs[16], line[64];
+    char  label[16], fs[16], line[TEXT_MAX + 64];
     for( d = FIRST_DRIVE; d < DRIVES; d++ ) {
         if( !drive_label( d, label, sizeof( label ) ) ) continue;
         drive_fs( d, fs, sizeof( fs ) );
-        snprintf( line, sizeof( line ), "%c:   %-12s %s", (char)( 'A' + d ), label[0] ? label : "(no label)", fs );
+        snprintf( line, sizeof( line ), "%c:   %-12s %s", (char)( 'A' + d ), label[0] ? label : T( NO_LABEL ), fs );
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
     }
 }
 
-/* What the host's settings keep C:\CONFIG.SYS from deciding (ADR-0225):
- * what is saved here then waits until they no longer do. */
-static const char *host_decides( void )
+/* `format`, which takes what the host's settings keep C:\CONFIG.SYS from
+ * deciding (ADR-0225), into buf: what is saved here waits until they no
+ * longer do. FALSE when they decide nothing. */
+static BOOL host_decides( int format, char *buf, size_t cb, BOOL printed )
 {
-    static char what[80];
-    ULONG       flags = WrpQueryHostLocale();
-    static const struct { ULONG flag; const char *name; } parts[] = {
-        { WRP_HOST_LANGUAGE, "language" }, { WRP_HOST_COUNTRY, "region" }, { WRP_HOST_CODEPAGE, "code page" }, { WRP_HOST_ASPECTS, "single aspects" }
+    static const struct { ULONG flag; int name; } parts[] = {
+        { WRP_HOST_LANGUAGE, T_PART_LANGUAGE }, { WRP_HOST_COUNTRY, T_PART_REGION }, { WRP_HOST_CODEPAGE, T_PART_CODEPAGE }, { WRP_HOST_ASPECTS, T_PART_ASPECTS }
     };
-    ULONG  i, n = 0, all = 0;
-    size_t at = 0;
+    char  what[5 * TEXT_MAX] = "", before[sizeof( what )];
+    ULONG flags = WrpQueryHostLocale();
+    ULONG i, n = 0, all = 0;
     for( i = 0; i < 4; i++ ) if( flags & parts[i].flag ) all++;
-    if( !all ) return( NULL );
-    for( i = 0; i < 4 && at < sizeof( what ); i++ )
-        if( flags & parts[i].flag ) {
-            at += (size_t)snprintf( what + at, sizeof( what ) - at, "%s%s", !n ? "" : n + 1 == all ? " and " : ", ", parts[i].name );
-            n++;
-        }
-    return( what );
+    if( !all ) return( FALSE );
+    for( i = 0; i < 4; i++ ) {
+        if( !( flags & parts[i].flag ) ) continue;
+        strcpy( before, what );
+        if( !n ) strcpy( what, say( printed, parts[i].name ) );
+        else snprintf( what, sizeof( what ), say( printed, n + 1 == all ? T_HOST_AND : T_HOST_COMMA ), before, say( printed, parts[i].name ) );
+        n++;
+    }
+    snprintf( buf, cb, say( printed, format ), what );
+    return( TRUE );
+}
+
+/* The lists' orders: the tables' rows by their names in the user's
+ * language. */
+static int in_order( const void *a, const void *b, BOOL of_regions )
+{
+    int   i = *(const int *)a, j = *(const int *)b;
+    ULONG way = WinCompareStrings( 0, 0, 0, (PCSZ)shown_name( of_regions ? regions[i].name : languages[i].name ),
+                                   (PCSZ)shown_name( of_regions ? regions[j].name : languages[j].name ), 0 );
+    return( way == WCS_LT ? -1 : way == WCS_GT ? 1 : i - j );
+}
+static int regions_in_order( const void *a, const void *b ) { return( in_order( a, b, TRUE ) ); }
+static int languages_in_order( const void *a, const void *b ) { return( in_order( a, b, FALSE ) ); }
+
+static const int *order( BOOL of_regions )
+{
+    static int  rows[2][N_REGIONS > N_LANGUAGES ? N_REGIONS : N_LANGUAGES];
+    static BOOL sorted[2];
+    int i, n = of_regions ? N_REGIONS : N_LANGUAGES;
+    of_regions = !!of_regions;
+    if( !sorted[of_regions] ) {
+        for( i = 0; i < n; i++ ) rows[of_regions][i] = i;
+        qsort( rows[of_regions], n, sizeof( int ), of_regions ? regions_in_order : languages_in_order );
+        sorted[of_regions] = TRUE;
+    }
+    return( rows[of_regions] );
 }
 
 /* A drop-down list of `none`, then of the languages or the regions, and of
@@ -905,10 +952,12 @@ static const char *host_decides( void )
 static void fill_locales( HWND list, BOOL of_regions, const char *none, const char *now )
 {
     ULONG i, n = of_regions ? N_REGIONS : N_LANGUAGES, at = 0;
+    const int *rows = order( of_regions );
     WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( none ) );
     for( i = 0; i < n; i++ ) {
-        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( of_regions ? regions[i].name : languages[i].name ) );
-        if( now[0] && !strcmp( of_regions ? regions[i].locale : languages[i].locale, now ) ) at = i + 1;
+        WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), 
+                    MPFROMP( shown_name( of_regions ? regions[rows[i]].name : languages[rows[i]].name ) ) );
+        if( now[0] && !strcmp( of_regions ? regions[rows[i]].locale : languages[rows[i]].locale, now ) ) at = i + 1;
     }
     if( now[0] && !at ) {
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( now ) );
@@ -922,8 +971,9 @@ static void fill_locales( HWND list, BOOL of_regions, const char *none, const ch
 static void selected_locale( HWND list, BOOL of_regions, char *now )
 {
     LONG i = (SHORT)SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+    const int *rows = order( of_regions );
     if( i <= 0 ) now[0] = 0;
-    else if( (ULONG)i <= ( of_regions ? N_REGIONS : N_LANGUAGES ) ) strcpy( now, of_regions ? regions[i - 1].locale : languages[i - 1].locale );
+    else if( (ULONG)i <= ( of_regions ? N_REGIONS : N_LANGUAGES ) ) strcpy( now, of_regions ? regions[rows[i - 1]].locale : languages[rows[i - 1]].locale );
 }
 
 /* An amount or a number, `whole` thousands and `rest`, with `decimals`. */
@@ -939,7 +989,7 @@ static void show_preview( HWND page )
 {
     COUNTRYINFO ci;
     DATETIME    t;
-    char        text[WRP_LOCALE_MAX], line[200], date[32], hour[24], number[32], money[48];
+    char        text[WRP_LOCALE_MAX], line[TEXT_MAX + 160], date[32], hour[24], number[32], money[48];
     const char *sep;
     locale_text( &chosen, text, sizeof( text ) );
     line[0] = 0;
@@ -956,26 +1006,26 @@ static void show_preview( HWND page )
         if( ci.fsCurrencyFmt & 1 ) snprintf( money, sizeof( money ), "%s%s%s", number, sep, (const char *)ci.szCurrency );
         else snprintf( money, sizeof( money ), "%s%s%s", (const char *)ci.szCurrency, sep, number );
         format_number( number, sizeof( number ), &ci, 2 );
-        snprintf( line, sizeof( line ), "Then: %s   %s   %s   %s", date, hour, number, money );
+        snprintf( line, sizeof( line ), T( PREVIEW ), date, hour, number, money );
     }
     set_text( page, IDD_LOCALE_PREVIEW, line );
 }
 
 static void fill_locale( HWND page )
 {
-    char  text[128];
+    char  text[6 * TEXT_MAX];
     ULONG i;
     read_locales( &chosen );
-    fill_locales( WinWindowFromID( page, IDD_LANGUAGE ), FALSE, "(not set)", chosen.language );
-    for( i = 0; i < NEXT_LANGUAGES; i++ ) fill_locales( WinWindowFromID( page, IDD_LANGUAGE_NEXT + i ), FALSE, "(none)", chosen.next[i] );
-    snprintf( text, sizeof( text ), "Country %lu", (unsigned long)chosen.country );
-    fill_locales( WinWindowFromID( page, IDD_REGION ), TRUE, "(not set)", chosen.region ? chosen.region->locale : chosen.country ? text : "" );
+    fill_locales( WinWindowFromID( page, IDD_LANGUAGE ), FALSE, T( NOT_SET ), chosen.language );
+    for( i = 0; i < NEXT_LANGUAGES; i++ ) fill_locales( WinWindowFromID( page, IDD_LANGUAGE_NEXT + i ), FALSE, T( NONE ), chosen.next[i] );
+    snprintf( text, sizeof( text ), T( COUNTRY_NUMBER ), (unsigned long)chosen.country );
+    fill_locales( WinWindowFromID( page, IDD_REGION ), TRUE, T( NOT_SET ), chosen.region ? chosen.region->locale : chosen.country ? text : "" );
     snprintf( text, sizeof( text ), "%lu", (unsigned long)chosen.codepage );
     set_text( page, IDD_CODEPAGE, chosen.codepage ? text : "" );
     show_preview( page );
-    if( host_decides() ) {
-        snprintf( text, sizeof( text ), "The host's settings decide the %s.", host_decides() );
+    if( host_decides( T_HOST_DECIDES, text, sizeof( text ), FALSE ) ) {
         set_text( page, IDD_LOCALE_STATUS, text );
+        host_decides( T_HOST_DECIDES, text, sizeof( text ), TRUE );
         printf( "config: %s\n", text );
     }
 }
@@ -995,8 +1045,8 @@ static void locale_selected( HWND page, ULONG id )
     } else {
         LONG i = (SHORT)SHORT1FROMMR( WinSendMsg( list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
         if( i >= 0 && (ULONG)i <= N_REGIONS ) {
-            chosen.country = i ? regions[i - 1].country : 0;
-            chosen.region = i ? &regions[i - 1] : NULL;
+            chosen.region = i ? &regions[order( TRUE )[i - 1]] : NULL;
+            chosen.country = i ? chosen.region->country : 0;
         }
     }
     show_preview( page );
@@ -1008,7 +1058,7 @@ static MRESULT EXPENTRY AspectsProc( HWND dlg, ULONG msg, MPARAM mp1, MPARAM mp2
     switch( msg ) {
     case WM_INITDLG:
         for( a = 0; a < ASPECTS; a++ )
-            fill_locales( WinWindowFromID( dlg, IDD_ASPECT_FIRST + a ), a < REGIONAL_ASPECTS, a < REGIONAL_ASPECTS ? "(the region's)" : "(the language's)",
+            fill_locales( WinWindowFromID( dlg, IDD_ASPECT_FIRST + a ), a < REGIONAL_ASPECTS, a < REGIONAL_ASPECTS ? T( REGIONS ) : T( LANGUAGES ),
                           chosen.aspect[a] );
         return( (MRESULT)FALSE );
     case WM_COMMAND:
@@ -1022,7 +1072,7 @@ static MRESULT EXPENTRY AspectsProc( HWND dlg, ULONG msg, MPARAM mp1, MPARAM mp2
 
 static void save_locale_page( HWND page )
 {
-    char    text[WRP_LOCALE_MAX], line[WRP_LOCALE_MAX + 64], typed[32];
+    char    text[WRP_LOCALE_MAX], line[6 * TEXT_MAX], typed[32];
     BOOL    ok = TRUE;
     ULONG   codepage = 0;
     APIRET  rc;
@@ -1032,7 +1082,7 @@ static void save_locale_page( HWND page )
         if( !codepage || codepage > 65535 ) ok = FALSE;
     }
     if( !ok ) {
-        set_text( page, IDD_LOCALE_STATUS, "The code page is no number." );
+        set_text( page, IDD_LOCALE_STATUS, T( NO_CODEPAGE ) );
         return;
     }
     /* The old first one goes behind the new (CODEPAGE=ppp,sss). */
@@ -1042,15 +1092,14 @@ static void save_locale_page( HWND page )
     tidy_next( &chosen );
     locale_text( &chosen, text, sizeof( text ) );
     if( ( rc = save_locales( &chosen ) ) != NO_ERROR ) {
-        snprintf( line, sizeof( line ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
+        snprintf( line, sizeof( line ), T( CONFIG_NOT_WRITTEN ), (unsigned long)rc );
         printf( "config: locale not saved (%lu)\n", (unsigned long)rc );
     } else {
         /* The running programs take the formats now; the language and the
          * code page are for those started afterwards. */
         rc = WrpSetSessionLocale( (PCSZ)text );
-        if( host_decides() ) snprintf( line, sizeof( line ), "Saved, but the host's settings decide the %s.", host_decides() );
-        else if( rc != NO_ERROR ) snprintf( line, sizeof( line ), "Saved, for the programs started afterwards." );
-        else snprintf( line, sizeof( line ), "Saved." );
+        if( !host_decides( T_SAVED_HOST_DECIDES, line, sizeof( line ), FALSE ) )
+            snprintf( line, sizeof( line ), "%s", rc != NO_ERROR ? T( SAVED_LATER ) : T( SAVED ) );
         printf( "config: saved locale %s codepage %lu (%lu)\n", text, (unsigned long)codepage, (unsigned long)rc );
     }
     set_text( page, IDD_LOCALE_STATUS, line );
@@ -1084,13 +1133,13 @@ static void fill_keyboard( HWND page )
     if( !first ) return;
     f->flData = CFA_STRING | CFA_SEPARATOR | CFA_FIREADONLY;
     f->flTitle = CFA_LEFT | CFA_FITITLEREADONLY;
-    f->pTitleData = "Layout";
+    f->pTitleData = (PVOID)T( LAYOUT );
     f->offStruct = FIELDOFFSET( LAYOUTRECORD, name );
     f->cxWidth = LAYOUT_NAME_WIDTH;
     f = f->pNextFieldInfo;
     f->flData = CFA_STRING | CFA_FIREADONLY;
     f->flTitle = CFA_LEFT | CFA_FITITLEREADONLY;
-    f->pTitleData = "Country or region";
+    f->pTitleData = (PVOID)T( LAYOUT_COUNTRY );
     f->offStruct = FIELDOFFSET( LAYOUTRECORD, country );
     f->cxWidth = LAYOUT_COUNTRY_WIDTH;
     memset( &fii, 0, sizeof( fii ) );
@@ -1109,7 +1158,7 @@ static void fill_keyboard( HWND page )
     if( !records ) return;
     for( i = 0; i < N_LAYOUTS && r; i++ ) {
         r->name = r->core.pszIcon = r->core.pszText = r->core.pszName = r->core.pszTree = (PSZ)layouts[i].name;
-        r->country = (PSZ)layouts[i].country;
+        r->country = (PSZ)shown_name( layouts[i].country );
         r = (LAYOUTRECORD *)r->core.preccNextRecord;
     }
     memset( &ri, 0, sizeof( ri ) );
@@ -1133,9 +1182,10 @@ static void fill_pointer( HWND page )
 static void fill_colors( HWND page )
 {
     ULONG i;
-    char  text[16];
+    char  text[2 * TEXT_MAX];
     for( i = 0; i < IDD_COLOR_ROWS; i++ ) {
-        set_text( page, IDD_COLOR_LABEL + i, colors[i].name );
+        snprintf( text, sizeof( text ), T( LABEL ), app_text( colors[i].name ) );
+        set_text( page, IDD_COLOR_LABEL + i, text );
         snprintf( text, sizeof( text ), "%06lX", (unsigned long)( WinQuerySysColor( HWND_DESKTOP, colors[i].index, 0 ) & 0xFFFFFF ) );
         set_text( page, IDD_COLOR_FIRST + i, text );
     }
@@ -1143,8 +1193,8 @@ static void fill_colors( HWND page )
 
 static void fill_screen( HWND page )
 {
-    char text[64];
-    snprintf( text, sizeof( text ), "The desktop is %ld x %ld pels.",
+    char text[2 * TEXT_MAX];
+    snprintf( text, sizeof( text ), T( SCREEN_SIZE ),
               (long)WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), (long)WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN ) );
     set_text( page, IDD_SCREEN_SIZE, text );
 }
@@ -1159,14 +1209,14 @@ static void fill_packages( HWND page )
     package_count = find_packages( package_paths, MAX_PACKAGES );
     for( i = 0; i < package_count; i++ ) {
         WRPPACKAGEINFO info;
-        char line[400];
+        char line[CCHMAXPATH + 2 * TEXT_MAX];
         if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) == NO_ERROR )
             snprintf( line, sizeof( line ), "%s (%s %s)", info.szName, info.szId, info.szVersion );
         else
-            snprintf( line, sizeof( line ), "%s (not a valid package)", strrchr( package_paths[i], '\\' ) + 1 );
+            snprintf( line, sizeof( line ), T( NOT_A_PACKAGE ), strrchr( package_paths[i], '\\' ) + 1 );
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
     }
-    if( !package_count ) WinSetWindowText( WinWindowFromID( page, IDD_PACKAGE_PERMS ), (PCSZ)"No packages are installed." );
+    if( !package_count ) WinSetWindowText( WinWindowFromID( page, IDD_PACKAGE_PERMS ), (PCSZ)T( NO_PACKAGES ) );
     else WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
 }
 
@@ -1176,11 +1226,11 @@ static ULONG selected_method = MAX_METHODS;
 /* Tell of the selected one below the lists. */
 static void about_method( HWND page )
 {
-    char text[480] = "";
+    char text[400 + TEXT_MAX] = "";
     if( selected_method < method_count ) {
-        if( !methods[selected_method].installed ) snprintf( text, sizeof( text ), "%s is not installed.", methods[selected_method].id );
+        if( !methods[selected_method].installed ) snprintf( text, sizeof( text ), T( METHOD_MISSING ), methods[selected_method].id );
         else if( methods[selected_method].languages[0] )
-            snprintf( text, sizeof( text ), "%s types %s.", methods[selected_method].name, methods[selected_method].languages );
+            snprintf( text, sizeof( text ), T( METHOD_TYPES ), methods[selected_method].name, methods[selected_method].languages );
         else snprintf( text, sizeof( text ), "%s", methods[selected_method].name );
     }
     set_text( page, IDD_INPUT_ABOUT, text );
@@ -1215,7 +1265,7 @@ static void fill_input( HWND page )
     WinSendDlgItemMsg( page, IDD_INPUT_NEXT + next_key, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
     WinSendDlgItemMsg( page, IDD_INPUT_BAR + input_bar, BM_SETCHECK, MPFROMSHORT( 1 ), 0 );
     if( WrpQueryHostLocale() & WRP_HOST_ENGINE ) {
-        set_text( page, IDD_INPUT_STATUS, "The host's settings name the engine of this session." );
+        set_text( page, IDD_INPUT_STATUS, T( HOST_NAMES_ENGINE ) );
         printf( "config: the host names the engine\n" );
     }
 }
@@ -1240,13 +1290,13 @@ static void change_methods( HWND page, ULONG command )
     for( at = 0; at < used_count && used_methods[at] != selected_method; at++ ) {}
     if( command == IDD_INPUT_ADD ) {
         if( at == used_count ) {
-            if( used_count == MAX_USED ) { set_text( page, IDD_INPUT_STATUS, "No more can be used at once: remove one first." ); return; }
+            if( used_count == MAX_USED ) { set_text( page, IDD_INPUT_STATUS, T( TOO_MANY_METHODS ) ); return; }
             used_methods[used_count++] = selected_method;
         }
     } else if( at == used_count ) {
         return;
     } else if( command == IDD_INPUT_REMOVE ) {
-        if( used_count == 1 ) { set_text( page, IDD_INPUT_STATUS, "One is always used: add another first." ); return; }
+        if( used_count == 1 ) { set_text( page, IDD_INPUT_STATUS, T( ONE_METHOD ) ); return; }
         for( used_count--; at < used_count; at++ ) used_methods[at] = used_methods[at + 1];
     } else {
         ULONG to = command == IDD_INPUT_UP ? at - 1 : at + 1;
@@ -1268,7 +1318,7 @@ static void save_input( HWND page )
     for( i = 0; i < IDD_INPUT_BARS; i++ )
         if( LONGFROMMR( WinSendDlgItemMsg( page, IDD_INPUT_BAR + i, BM_QUERYCHECK, 0, 0 ) ) ) input_bar = i;
     if( !save_methods( WinQueryAnchorBlock( page ), input_bar != shown ) ) {
-        set_text( page, IDD_INPUT_STATUS, "The settings could not be saved." );
+        set_text( page, IDD_INPUT_STATUS, T( NOT_SAVED ) );
         printf( "config: input methods not saved\n" );
         return;
     }
@@ -1277,21 +1327,21 @@ static void save_input( HWND page )
     printf( "config: saved input methods %s next %s bar %s\n", list, next_keys[next_key], input_bars[input_bar] );
     rc = WrpApplyInputMethods();
     printf( "config: input methods applied %lu\n", (unsigned long)rc );
-    set_text( page, IDD_INPUT_STATUS, WrpQueryHostLocale() & WRP_HOST_ENGINE ? "Saved, but the host's settings name the engine of this session."
-              : rc ? "Saved, for the next session." : "Saved, and used from now on." );
+    set_text( page, IDD_INPUT_STATUS, WrpQueryHostLocale() & WRP_HOST_ENGINE ? T( SAVED_HOST_NAMES )
+              : rc ? T( SAVED_NEXT ) : T( SAVED_NOW ) );
 }
 
 static void clear_learned( HWND page )
 {
-    char   text[320];
+    char   text[200 + TEXT_MAX];
     APIRET rc;
     if( !selected_method || selected_method >= method_count ) return;
-    snprintf( text, sizeof( text ), "Delete the words %s has learned from what you typed?", methods[selected_method].name );
-    if( WinMessageBox( HWND_DESKTOP, page, (PCSZ)text, (PCSZ)APP_TITLE, 0, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_MOVEABLE )
+    snprintf( text, sizeof( text ), T( CLEAR ), methods[selected_method].name );
+    if( WinMessageBox( HWND_DESKTOP, page, (PCSZ)text, (PCSZ)T( APP_TITLE ), 0, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_MOVEABLE )
         != MBID_YES ) return;
     rc = WrpClearEngineData( (PCSZ)methods[selected_method].id );
-    if( rc ) snprintf( text, sizeof( text ), "They could not be deleted (error %lu).", (unsigned long)rc );
-    else snprintf( text, sizeof( text ), "What it learned is deleted." );
+    if( rc ) snprintf( text, sizeof( text ), T( NOT_CLEARED ), (unsigned long)rc );
+    else snprintf( text, sizeof( text ), "%s", T( CLEARED ) );
     set_text( page, IDD_INPUT_STATUS, text );
     printf( "config: cleared %s %lu\n", methods[selected_method].id, (unsigned long)rc );
 }
@@ -1306,8 +1356,8 @@ static BOOL apply_colors( HWND page )
         BOOL  ok;
         ULONG rgb = number_of( page, IDD_COLOR_FIRST + i, 16, &ok );
         if( !ok || rgb > 0xFFFFFF ) {
-            char text[80];
-            snprintf( text, sizeof( text ), "%s is no RRGGBB value.", colors[i].name );
+            char text[2 * TEXT_MAX];
+            snprintf( text, sizeof( text ), T( NO_COLOR ), app_text( colors[i].name ) );
             set_text( page, IDD_COLOR_STATUS, text );
             return( FALSE );
         }
@@ -1367,8 +1417,8 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
             static char perms[4096];
             if( i >= 0 && (ULONG)i < package_count ) {
-                package_permissions( package_paths[i], perms, sizeof( perms ) );
-                package_user_grants( package_paths[i], perms, sizeof( perms ) );
+                package_permissions( package_paths[i], perms, sizeof( perms ), FALSE );
+                package_user_grants( package_paths[i], perms, sizeof( perms ), FALSE );
                 set_text( page, IDD_PACKAGE_PERMS, perms );
             }
         }
@@ -1382,18 +1432,18 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             if( WinDlgBox( HWND_DESKTOP, page, AspectsProc, NULLHANDLE, ID_ASPECTS, NULL ) == DID_OK ) show_preview( page );
             return( 0 );
         case IDD_KEYBOARD_SAVE: {
-            char   typed[32], name[LAYOUT_NAME_MAX], text[96];
+            char   typed[32], name[LAYOUT_NAME_MAX], text[2 * TEXT_MAX];
             APIRET rc;
             WinQueryWindowText( WinWindowFromID( page, IDD_KEYBOARD ), sizeof( typed ), (PCH)typed );
             if( !known_layout( typed, name, sizeof( name ) ) ) {
-                set_text( page, IDD_KEYBOARD_STATUS, "Warpine has no such layout." );
+                set_text( page, IDD_KEYBOARD_STATUS, T( NO_LAYOUT ) );
                 printf( "config: keyboard not saved (no such layout)\n" );
             } else if( ( rc = save_keyboard( name ) ) != NO_ERROR ) {
-                snprintf( text, sizeof( text ), "CONFIG.SYS could not be written (error %lu).", (unsigned long)rc );
+                snprintf( text, sizeof( text ), T( CONFIG_NOT_WRITTEN ), (unsigned long)rc );
                 set_text( page, IDD_KEYBOARD_STATUS, text );
                 printf( "config: keyboard not saved (%lu)\n", (unsigned long)rc );
             } else {
-                snprintf( text, sizeof( text ), "Saved: layout %s, for the programs started afterwards.", name );
+                snprintf( text, sizeof( text ), T( LAYOUT_SAVED ), name );
                 set_text( page, IDD_KEYBOARD_STATUS, text );
                 set_text( page, IDD_KEYBOARD, name );
                 printf( "config: saved keyboard %s\n", name );
@@ -1404,16 +1454,15 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             BOOL  ok;
             ULONG ms = number_of( page, IDD_POINTER_DBLCLK, 10, &ok );
             BOOL  swap = (BOOL)LONGFROMMR( WinSendDlgItemMsg( page, IDD_POINTER_SWAP, BM_QUERYCHECK, 0, 0 ) );
-            char  text[96];
+            char  text[2 * TEXT_MAX];
             if( !ok || ms < WRP_DBLCLK_MIN || ms > WRP_DBLCLK_MAX ) {
-                set_text( page, IDD_POINTER_STATUS, "The double-click time is no number from 100 to 5000." );
+                set_text( page, IDD_POINTER_STATUS, T( NO_TIME ) );
                 printf( "config: pointer not saved (the double-click time)\n" );
             } else if( !wrp_save_pointer( swap, (LONG)ms ) ) {
-                set_text( page, IDD_POINTER_STATUS, "The settings could not be saved." );
+                set_text( page, IDD_POINTER_STATUS, T( NOT_SAVED ) );
                 printf( "config: pointer not saved\n" );
             } else {
-                snprintf( text, sizeof( text ), "Saved: double clicks within %lu ms, buttons %s.", (unsigned long)ms,
-                          swap ? "swapped" : "not swapped" );
+                snprintf( text, sizeof( text ), swap ? T( POINTER_SAVED_SWAPPED ) : T( POINTER_SAVED ), (unsigned long)ms );
                 set_text( page, IDD_POINTER_STATUS, text );
                 printf( "config: saved pointer swap %d double-click %lu\n", swap ? 1 : 0, (unsigned long)ms );
             }
@@ -1429,22 +1478,22 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
             clear_learned( page );
             return( 0 );
         case IDD_COLOR_APPLY:
-            if( apply_colors( page ) ) set_text( page, IDD_COLOR_STATUS, "Applied to this session." );
+            if( apply_colors( page ) ) set_text( page, IDD_COLOR_STATUS, T( COLORS_APPLIED ) );
             return( 0 );
         case IDD_COLOR_SAVE:
             if( !apply_colors( page ) ) return( 0 );
             if( wrp_save_colors() ) {
-                set_text( page, IDD_COLOR_STATUS, "Applied, and saved for the next sessions." );
+                set_text( page, IDD_COLOR_STATUS, T( COLORS_SAVED ) );
                 printf( "config: colours saved\n" );
             } else {
-                set_text( page, IDD_COLOR_STATUS, "The colours could not be saved." );
+                set_text( page, IDD_COLOR_STATUS, T( COLORS_NOT_SAVED ) );
             }
             return( 0 );
         case IDD_COLOR_RESET:
             WinSetSysColors( HWND_DESKTOP, LCOL_RESET, LCOLF_INDRGB, 0, 0, NULL );
             wrp_forget_colors();
             fill_colors( page );
-            set_text( page, IDD_COLOR_STATUS, "Warp 3's colours, for this session and the next." );
+            set_text( page, IDD_COLOR_STATUS, T( COLORS_RESET ) );
             return( 0 );
         }
         return( 0 );
@@ -1505,8 +1554,8 @@ static void list_facts( HAB hab )
         char *line;
         if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) ) continue;
         printf( "config: package %s\n", info.szId );
-        package_permissions( package_paths[i], perms, sizeof( perms ) );
-        package_user_grants( package_paths[i], perms, sizeof( perms ) );
+        package_permissions( package_paths[i], perms, sizeof( perms ), TRUE );
+        package_user_grants( package_paths[i], perms, sizeof( perms ), TRUE );
         for( line = strtok( perms, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) printf( "config:   %s\n", line );
     }
 }
@@ -1539,7 +1588,7 @@ int main( int argc, char **argv )
         return( 0 );
     }
     WinRegisterClass( hab, CLIENT_CLASS, ClientWndProc, CS_SIZEREDRAW, 0 );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, APP_TITLE, 0, NULLHANDLE, ID_CONFIG, &client );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, T( APP_TITLE ), 0, NULLHANDLE, ID_CONFIG, &client );
     if( !frame ) return( 1 );
     {
         HPOINTER icon = WrpLoadIcon( (PCSZ)"preferences-system", 0 );
@@ -1557,7 +1606,7 @@ int main( int argc, char **argv )
         page_ids[i] = (ULONG)LONGFROMMR( WinSendMsg( notebook, BKM_INSERTPAGE, 0, MPFROM2SHORT( BKA_MAJOR | BKA_AUTOPAGESIZE, BKA_LAST ) ) );
         page = WinLoadDlg( notebook, notebook, PageProc, NULLHANDLE, pages[i].id, NULL );
         WinSendMsg( notebook, BKM_SETPAGEWINDOWHWND, MPFROMLONG( page_ids[i] ), MPFROMHWND( page ) );
-        WinSendMsg( notebook, BKM_SETTABTEXT, MPFROMLONG( page_ids[i] ), MPFROMP( pages[i].tab ) );
+        WinSendMsg( notebook, BKM_SETTABTEXT, MPFROMLONG( page_ids[i] ), MPFROMP( app_text( pages[i].tab ) ) );
     }
     WinSendMsg( notebook, BKM_TURNTOPAGE, MPFROMLONG( page_ids[first] ), 0 );
     WinShowWindow( frame, TRUE );

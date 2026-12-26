@@ -4599,6 +4599,7 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     let out = Command::new("make").args(["-s", "-C", "apps/config", target]).args(&vars).output().expect("run make");
     assert!(out.status.success(), "make ({compiler}, we {we}):\n{}{}",
             String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let program = as_installed(dir.path(), program);
     let home = dir.path().join("home");
     let drive_d = dir.path().join("drive_d");
     let apps = home.join("warpine/drive_c/WARPINE/APPS");
@@ -4625,6 +4626,8 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
             // The country and code page come from CONFIG.SYS here.
             .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE" | "WARPINE_LANGUAGE")))
             .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE").env_remove("WARPINE_LANGUAGE")
+            // Nor does the host's own language decide.
+            .env("LC_ALL", "C").env_remove("LANGUAGE")
             .env("WARPINE_SETTINGS_FILE", &settings)
             .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")
@@ -4672,7 +4675,9 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     // What the lists have, "(not set)" first.
     let down = |from: u32, n: u32| (0..n).map(|i| format!("{} key down\n", from + i * 25)).collect::<String>();
     const CHINESE_TAIWAN: u32 = 6;
-    const GERMANY: u32 = 18;
+    // The page speaks Mandarin once it is saved, and its lists are in the
+    // order of the Mandarin names (ADR-0237).
+    const GERMANY_IN_MANDARIN: u32 = 48;
     const JAPAN: u32 = 26;
     let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("{}1700 key tab\n1710 key tab\n1720 key tab\n{}2500 key tab\n2550 text 950\n2700 key enter\n3400 key alt+f4\n20000 quit\n",
                                                         down(1500, CHINESE_TAIWAN), down(1750, JAPAN))));
@@ -4684,18 +4689,18 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
             "{what}: CONFIG.SYS's choices for the next program:\n{list}");
     // Germany's numbers alone, in the dialog of the single aspects; the
     // focus is on the page again after it, and Alt+S saves.
-    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key alt+a\n2100 key tab\n2200 key tab\n{}2900 key enter\n3500 key alt+s\n4200 key alt+f4\n20000 quit\n",
-                                                        down(2300, GERMANY))));
+    let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key alt+a\n2100 key tab\n2200 key tab\n{}4000 key enter\n4600 key alt+s\n5300 key alt+f4\n20000 quit\n",
+                                                        down(2300, GERMANY_IN_MANDARIN))));
     assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW;LC_NUMERIC=de_DE codepage 950 (0)"), "{what}:\n{out}");
     let one = std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap();
     assert_eq!(one, format!("{config_sys}SET LC_NUMERIC=de_DE\r\n"), "{what}");
     assert!(run(&["/LIST"], None).contains("config: locales zh_TW zh_TW zh_TW ja_JP ja_JP de_DE"), "{what}");
     // A second and a third language (ADR-0236), chosen on the page: the
     // next program has them, and one behind them is kept.
-    const JAPANESE: u32 = 24;
-    const ENGLISH_UNITED_STATES: u32 = 13;
+    const JAPANESE_IN_MANDARIN: u32 = 6;
+    const ENGLISH_IN_MANDARIN: u32 = 21;
     let out = run(&["/PAGE", "LANGUAGE"], Some(&format!("1500 key tab\n{}2300 key tab\n{}2900 key alt+s\n3600 key alt+f4\n20000 quit\n",
-                                                        down(1550, JAPANESE), down(2350, ENGLISH_UNITED_STATES))));
+                                                        down(1550, JAPANESE_IN_MANDARIN), down(2350, ENGLISH_IN_MANDARIN))));
     assert!(out.contains("config: saved locale COUNTRY=JP;LANG=zh_TW;LANGUAGE=zh_TW:ja_JP:en_US;LC_NUMERIC=de_DE codepage 950 (0)"), "{what}:\n{out}");
     assert_eq!(std::fs::read_to_string(home.join("warpine/drive_c/CONFIG.SYS")).unwrap(),
                format!("{config_sys}SET LANGUAGE=zh_TW:ja_JP:en_US\r\nSET LC_NUMERIC=de_DE\r\n"), "{what}");
@@ -4821,6 +4826,46 @@ tests! {
     system_setup_built_by_clang_shows_and_saves_settings: system_setup_shows_and_saves_settings("clang", false);
     system_setup_built_as_we_by_gcc_shows_and_saves_settings: system_setup_shows_and_saves_settings("gcc", true);
     system_setup_built_as_we_by_clang_shows_and_saves_settings: system_setup_shows_and_saves_settings("clang", true);
+}
+
+tests! {
+    /// System Setup in Japanese (ADR-0237): the texts of its script and of
+    /// its code from LANG beside the program (golden picture
+    /// `system_setup_keyboard_ja`, the Keyboard page by a click on its tab);
+    /// `CONFIG /LIST`, for scripts to read, stays English.
+    system_setup_in_japanese: system_setup_speaks_japanese(false);
+    system_setup_as_we_in_japanese: system_setup_speaks_japanese(true);
+}
+
+/// System Setup under the name it is installed by, whose translations it
+/// finds in LANG.
+fn as_installed(dir: &Path, program: &str) -> &'static str {
+    std::fs::rename(dir.join(program), dir.join("CONFIG.EXE")).unwrap();
+    "CONFIG.EXE"
+}
+
+fn system_setup_speaks_japanese(we: bool) {
+    let compiler = "gcc";
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (target, program) = if we { ("we", "config_we.exe") } else { ("all", "config.exe") };
+    let out = Command::new("make").args(["-s", "-C", "apps/config", target])
+        .args([format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(), format!("BUILD={}", dir.path().display()),
+               format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))])
+        .output().expect("run make");
+    assert!(out.status.success(), "make: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let program = dir.path().join(as_installed(dir.path(), program));
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let home = home.to_str().unwrap();
+    let japanese = [("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home), ("WARPINE_LANGUAGE", "ja_JP"), ("WARPINE_CODEPAGE", "932")];
+    check_gui_golden_with("system_setup_keyboard_ja", program.to_str().unwrap(),
+                          "1500 click 520 342\n2500 dump {dump}\n2700 quit\n", &japanese, !we);
+    let listed = Command::new("timeout").arg("30").arg(warpine()).arg(&program).arg("/LIST")
+        .envs(PINNED_ENV.iter().copied()).envs(japanese).env("XDG_RUNTIME_DIR", home).env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).stderr(Stdio::null()).output().expect("run warpine");
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.is_ascii() && listed.contains("config: colours not saved") && listed.contains("config: languages ja_JP"), "{listed}");
 }
 
 /// The Text Editor's sessions, for its 32-bit build or (`we`) its WE one.

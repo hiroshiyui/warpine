@@ -3,6 +3,13 @@
  * os2rc. Each page is a dialog without a frame, shown in the notebook. */
 #include <os2.h>
 #include "config.h"
+#include "../common/texts.h"
+
+STRINGTABLE
+BEGIN
+#define APP_TEXT( n, name, english ) TEXTS_BASE + n, english
+#include "texts.def"
+END
 
 
 DLGTEMPLATE ID_PAGE_DRIVES
@@ -22,15 +29,15 @@ DLGTEMPLATE ID_PAGE_LOCALE
 BEGIN
     DIALOG "", ID_PAGE_LOCALE, 0, 0, 260, 150, NOT FS_DLGBORDER | WS_VISIBLE
     BEGIN
-        LTEXT         "~Language:", -1, 8, 136, 66, 8
+        LTEXT         "~Language:", -1, 8, 136, 70, 8
         COMBOBOX      "", IDD_LANGUAGE, 78, 46, 170, 100, CBS_DROPDOWNLIST | WS_TABSTOP
-        LTEXT         "Se~cond:", -1, 8, 120, 66, 8
+        LTEXT         "Se~cond:", -1, 8, 120, 70, 8
         COMBOBOX      "", IDD_LANGUAGE_NEXT, 78, 40, 170, 90, CBS_DROPDOWNLIST | WS_TABSTOP
-        LTEXT         "~Third:", -1, 8, 104, 66, 8
+        LTEXT         "~Third:", -1, 8, 104, 70, 8
         COMBOBOX      "", 209, 78, 24, 170, 90, CBS_DROPDOWNLIST | WS_TABSTOP
-        LTEXT         "~Region:", -1, 8, 88, 66, 8
+        LTEXT         "~Region:", -1, 8, 88, 70, 8
         COMBOBOX      "", IDD_REGION, 78, 8, 170, 90, CBS_DROPDOWNLIST | WS_TABSTOP
-        LTEXT         "C~ode page:", -1, 8, 72, 66, 8
+        LTEXT         "C~ode page:", -1, 8, 72, 70, 8
         ENTRYFIELD    "", IDD_CODEPAGE, 80, 72, 36, 8, ES_MARGIN | WS_TABSTOP
         LTEXT         "(empty: the language's)", -1, 124, 72, 124, 8
         LTEXT         "", IDD_LOCALE_PREVIEW, 8, 58, 244, 8
@@ -56,8 +63,8 @@ BEGIN
         COMBOBOX      "", 234, 86, 6, 142, 60, CBS_DROPDOWNLIST | WS_TABSTOP
         LTEXT         "~Characters:", -1, 8, 38, 74, 8
         COMBOBOX      "", 235, 86, 0, 142, 48, CBS_DROPDOWNLIST | WS_TABSTOP
-        DEFPUSHBUTTON "OK", DID_OK, 8, 8, 40, 14, WS_TABSTOP
-        PUSHBUTTON    "Cancel", DID_CANCEL, 54, 8, 40, 14, WS_TABSTOP
+        DEFPUSHBUTTON "OK", DID_OK, 8, 8, 50, 14, WS_TABSTOP
+        PUSHBUTTON    "Cancel", DID_CANCEL, 62, 8, 50, 14, WS_TABSTOP
     END
 END
 
