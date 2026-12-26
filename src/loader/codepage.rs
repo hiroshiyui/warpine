@@ -289,6 +289,20 @@ pub fn collate_table(cp: u32) -> [u8; 256] {
     table
 }
 
+/// `text`'s weights by the collating sequence of `cp`, to compare it by:
+/// `collate_table`'s for single bytes, both bytes of a double-byte
+/// character as they are. A second byte is no letter, whatever it looks
+/// like: weighed as one, ヂ (0x83 0x61) and ア (0x83 0x41) were equal.
+pub fn collate_key(text: &[u8], cp: u32) -> Vec<u8> {
+    let table = collate_table(cp);
+    let mut trail = false;
+    text.iter().map(|&b| {
+        if std::mem::take(&mut trail) { return b; }
+        trail = super::locale::is_dbcs_lead_byte(b, cp);
+        table[usize::from(b)]
+    }).collect()
+}
+
 /// Uppercase a single byte using a DOS codepage upper-half table.
 ///
 /// Looks up the Unicode character at `byte`, applies `.to_uppercase()`, and
@@ -628,6 +642,16 @@ mod tests {
         assert_eq!(t[0x82], 0x90);
         // CP932 lead bytes keep their value.
         assert_eq!(super::collate_table(932)[0x82], 0x82);
+    }
+
+    #[test]
+    fn a_character_s_second_byte_is_not_weighed_as_a_letter() {
+        let less = |a: &str, b: &str, cp| assert!(super::collate_key(&cp_encode(a, cp), cp) < super::collate_key(&cp_encode(b, cp), cp), "{a} {b} {cp}");
+        less("ア", "ヂ", 932);
+        less("オランダ語", "デンマーク語", 932);
+        less("アb", "アC", 932);
+        less("一", "乙", 950);
+        assert_eq!(super::collate_key(&cp_encode("ア語abc", 932), 932), super::collate_key(&cp_encode("ア語ABC", 932), 932));
     }
 
     use super::*;

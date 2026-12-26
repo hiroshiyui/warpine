@@ -123,8 +123,7 @@ impl super::Loader {
                 let cp = self.helper_cp(vcpu_id, read_stack(8));
                 let (a, b) = (ptr(3), ptr(4));
                 if a.is_null() || b.is_null() { return Some(ApiResult::Normal(WCS_ERROR)); }
-                let table = super::codepage::collate_table(cp);
-                let key = |p: GuestPtr| -> Vec<u8> { self.helper_bytes_at(p).iter().map(|&c| table[c as usize]).collect() };
+                let key = |p: GuestPtr| super::codepage::collate_key(&self.helper_bytes_at(p), cp);
                 ApiResult::Normal(match key(a).cmp(&key(b)) {
                     std::cmp::Ordering::Equal => WCS_EQ,
                     std::cmp::Ordering::Less => WCS_LT,
