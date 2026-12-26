@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/keeper_proto corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -179,6 +179,9 @@ base64 -d <<< 'AVdEUwIAAACIEwAAAAAAACgjAAAAAAAAoA8AAAAAAADcBQAA6AMAAAAFAACEAwAAU
 printf '\001\001\000\000\000\004\000\000\000\000\000\000\000\001\000\000\000\011\000\\QUEUES\\A' > corpus/session_records/queue
 printf '42 1234 3 7\n' > corpus/session_records/thread
 printf 'manager 930 4\nrun 3 4 WEB\nagain DB\nlast 5 6 X\r' > corpus/session_records/service
+# keeper_proto seeds: a request to end a process, and a list of one.
+printf 'E\001\052\000\000\000\007\000\000\000\000\000\000\000' > corpus/keeper_proto/end
+{ printf 'R\001\001\052\000\000\000'; head -c 41 /dev/zero; printf '\005A.EXE\005org.a'; head -c 8 /dev/zero; } > corpus/keeper_proto/list
 # pm_structs seed: an SWCNTRL with a title (96 bytes).
 { head -c 28 /dev/zero; printf 'Title'; head -c 63 /dev/zero; } > corpus/pm_structs/swcntrl
 # resolver: a DNS answer with a compression pointer (kind 0), hosts,

@@ -505,6 +505,16 @@ fn draw_frame_border(cv: &mut Canvas, c: &FrameChrome, clip: Rect) {
     }
 }
 
+/// The frame of a window the desktop server draws itself (ADR-0231), of
+/// `size`, over what is in it: a dialog's, with a title and a close button,
+/// in the colours of `table`.
+pub(super) fn draw_window_frame(cv: &mut Canvas, size: (i32, i32), title: &str, focused: bool, table: &crate::loader::pm_syscolor::SysColorTable) {
+    let frame = FrameChrome { x: 0, top: 0, cx: size.0, cy: size.1, frame_flags: FCF_TITLEBAR | crate::loader::constants::FCF_DLGBORDER, title, focused,
+                              cjk: FontSpec::system().cjk, colors: ChromeColors::of(table), title_face: FontSpec::system_bold(), state: 0, icon: None };
+    draw_title_bar(cv, &frame);
+    draw_frame_border(cv, &frame, Rect::at(0, 0, size.0, size.1));
+}
+
 /// Line height of the PM system font (pixels).
 const GLYPH_H: i32 = font::SYSTEM_FONT_PX as i32;
 use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
@@ -1548,6 +1558,8 @@ pub struct SdlRenderer {
     /// and whether the program was done with its input in the last pass:
     /// what it asked of this loop until then, such as a menu, is done now.
     field_ask: Option<(u32, bool, Instant)>,
+    /// How long the program leaves its messages unread (ADR-0231).
+    unread: crate::loader::pm_answering::Unread,
     /// The server was ending as the program started.
     session_over: bool,
 }
@@ -1668,7 +1680,18 @@ impl SdlRenderer {
                                           !wm.clipboard_text.is_empty());
             (items, f.x + SYSMENU_ICON_X, dh as i32 - f.y - f.cy + chrome_title_height())
         };
+        let items = self.system_menu_shown(items);
         self.show_popup(PopupMenu::new(items, x, top, (dw as i32, dh as i32), keyboard), PopupOwner::Vio);
+    }
+
+    /// System menu `items` as this desktop shows them (ADR-0231).
+    fn system_menu_shown(&self, items: Vec<super::popup_menu::PopupItem>) -> Vec<super::popup_menu::PopupItem> {
+        match &self.host {
+            // A package's own menu does not have it: it opens nothing of
+            // the session's.
+            Host::Remote(r) if !r.link().is_confined() => super::system_menu::with_process_manager(items),
+            _ => items,
+        }
     }
 
     /// Open `items` as a pop-up of the VIO window (the Font Size list, the
@@ -1745,6 +1768,7 @@ impl SdlRenderer {
              dh as i32 - f.y - f.cy + wm.frame_title_h(frame))
         };
         self.end_frame_track(shared);
+        let items = self.system_menu_shown(items);
         self.show_popup(PopupMenu::new(items, x, top, (dw as i32, dh as i32), keyboard), PopupOwner::Frame(frame));
     }
 
@@ -1886,6 +1910,11 @@ impl SdlRenderer {
             }
             PopupAction::Close => {
                 self.close_popup(shared);
+                true
+            }
+            PopupAction::Choose(super::system_menu::CMD_PROCESSES) => {
+                self.close_popup(shared);
+                if let Host::Remote(r) = &self.host { r.link().send(&crate::desktop::proto::ClientMsg::ShowProcesses, None); }
                 true
             }
             PopupAction::Choose(id) => {
@@ -2317,6 +2346,7 @@ impl SdlRenderer {
             remote_keys: Vec::new(),
             remote_shape: None,
             field_ask: None,
+            unread: Default::default(),
             session_over: false,
         };
         if !renderer.scripted {
@@ -2659,6 +2689,17 @@ impl SdlRenderer {
                                                                  crate::hostbus::notifier::host_note_mp2(kind, value));
                 }
                 ServerMsg::Quit => return false,
+                ServerMsg::UnreadAsk => {
+                    let unread = shared.window_mgr.lock_or_recover().unread_for(&mut self.unread, Instant::now());
+                    link.send(&ClientMsg::Unread { ms: u32::try_from(unread.as_millis()).unwrap_or(u32::MAX) }, None);
+                }
+                ServerMsg::CloseWindows => {
+                    // As its Close: the program is asked to end.
+                    if self.vio.is_some() { return false; }
+                    let frames = shared.window_mgr.lock_or_recover().closable_frames();
+                    if frames.is_empty() { crate::loader::signals::post_signal(shared, crate::loader::constants::XCPT_SIGNAL_KILLPROC); }
+                    for frame in frames { push_msg(shared, frame, WM_SYSCOMMAND, SC_CLOSE, CMDSRC_MENU); }
+                }
                 // Calls and answers are handled by the link's reader thread.
                 ServerMsg::Welcome { .. } | ServerMsg::Called { .. } | ServerMsg::Answered { .. } => {}
             }

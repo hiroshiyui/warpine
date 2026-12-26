@@ -278,6 +278,9 @@ impl DesktopLink {
         self.send(&ClientMsg::Confine, None);
     }
 
+    /// Whether this is a package's process.
+    pub fn is_confined(&self) -> bool { self.confined.load(Ordering::Acquire) }
+
     /// Connect to the server of session directory `dir`, starting it if
     /// none listens.
     pub fn open(dir: &Path) -> std::io::Result<Arc<DesktopLink>> {
@@ -752,6 +755,7 @@ fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<Ato
     let mut command = Command::new(exe);
     command.arg(SERVER_SWITCH).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     crate::settings::start::without_run_only(&mut command);
+    crate::keeper::client::Keeper::name_session(&mut command);
     match colors {
         Some(c) => command.env(DESKTOP_COLORS_ENV, crate::loader::pm_syscolor::colors_to_text(&c)),
         None => command.env_remove(DESKTOP_COLORS_ENV),
@@ -768,7 +772,8 @@ fn start_server(dir: &Path, colors: Option<Vec<u32>>) -> std::io::Result<Arc<Ato
 
 /// Whether `m` means nothing once the server that sent it is gone.
 fn of_its_server_only(m: &ServerMsg) -> bool {
-    matches!(m, ServerMsg::Input { .. } | ServerMsg::FieldAsk { .. } | ServerMsg::InputSwitch { .. })
+    matches!(m, ServerMsg::Input { .. } | ServerMsg::FieldAsk { .. } | ServerMsg::InputSwitch { .. } | ServerMsg::UnreadAsk
+             | ServerMsg::CloseWindows)
 }
 
 #[cfg(test)]
@@ -1107,6 +1112,7 @@ mod tests {
     fn a_dead_servers_questions_are_not_answered_to_the_next() {
         assert!(of_its_server_only(&ServerMsg::FieldAsk { id: 7 }));
         assert!(of_its_server_only(&ServerMsg::InputSwitch { window: 1, on: true }));
+        assert!(of_its_server_only(&ServerMsg::UnreadAsk) && of_its_server_only(&ServerMsg::CloseWindows));
         assert!(!of_its_server_only(&ServerMsg::InputMode { engine: true, on: true, mode: String::new() }), "the state, until the next says its own");
     }
 }

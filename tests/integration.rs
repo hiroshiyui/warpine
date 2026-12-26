@@ -14,6 +14,9 @@ use std::time::Duration;
 /// The tests that build the programs they run.
 #[path = "integration/own_builds.rs"]
 mod own_builds;
+/// The process manager's tests.
+#[path = "integration/processes.rs"]
+mod processes;
 /// The C SDK those tests share.
 #[path = "integration/shared_sdk.rs"]
 mod shared_sdk;
@@ -3832,7 +3835,7 @@ fn the_syscall_filter_is_installed_per_role() {
     assert_eq!(guest, format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: ok\n"));
     assert_eq!(check("desktop-server"),
                format!("Ok(Filtered)\nseccomp: 2\nfilters: {filters}\nthread: ok\nexec: EPERM\n"));
-    for role in ["input-service", "gpu"] { assert_eq!(check(role), check("desktop-server"), "{role}"); }
+    for role in ["input-service", "process-keeper", "gpu"] { assert_eq!(check(role), check("desktop-server"), "{role}"); }
 }
 
 /// The input service (ADR-0215) reads everything typed into text fields: it
@@ -8998,7 +9001,7 @@ fn gui_pm_minmax_test_minimizes_maximizes_and_restores() {
         3000 key alt+f5\n\
         3500 key alt+f9\n\
         4000 click 80 752\n\
-        4200 click 40 631\n\
+        4200 click 40 615\n\
         4500 click 626 42\n\
         5000 dblclick 80 752\n\
         5500 click 644 42\n\

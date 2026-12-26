@@ -67,6 +67,20 @@ pub fn frame_system_menu_items(frame_flags: u32, state: u32) -> Vec<PopupItem> {
     items
 }
 
+/// *Process manager* in a system menu (ADR-0231): more than the 16 bits a
+/// program's menu item can have, so nothing a program does chooses it.
+pub const CMD_PROCESSES: u32 = 0x1_0001;
+
+/// A system menu's `items` with *Process manager* below *Window list*: as the
+/// user sees it, where there is a desktop server to show it. A program that
+/// looks through its system menu does not find it.
+pub fn with_process_manager(mut items: Vec<PopupItem>) -> Vec<PopupItem> {
+    if let Some(at) = items.iter().position(|i| i.id == SC_TASKMANAGER && !i.separator) {
+        items.insert(at + 1, PopupItem::new(CMD_PROCESSES, "Process mana~ger", "Ctrl+Shift+Esc", true));
+    }
+    items
+}
+
 /// The items of a menu (`WinPopupMenu`): separators, greyed
 /// (`MIA_DISABLED`) and checked (`MIA_CHECKED`) items as the template says,
 /// and an item's submenu as the cascade it opens. The accelerator text is
@@ -98,6 +112,16 @@ mod tests {
 
     fn enabled(items: &[PopupItem], id: u32) -> bool {
         items.iter().find(|i| i.id == id && !i.separator).unwrap().enabled
+    }
+
+    #[test]
+    fn the_process_manager_is_below_the_window_list() {
+        let plain = frame_system_menu_items(STD, 0);
+        let shown = with_process_manager(plain.clone());
+        let at = shown.iter().position(|i| i.id == CMD_PROCESSES).unwrap();
+        assert_eq!((shown[at - 1].id, shown.len()), (SC_TASKMANAGER, plain.len() + 1));
+        assert!(!plain.iter().any(|i| i.id == CMD_PROCESSES) && u16::try_from(CMD_PROCESSES).is_err());
+        assert_eq!(with_process_manager(Vec::new()), []);
     }
 
     #[test]

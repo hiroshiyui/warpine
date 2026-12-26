@@ -7044,6 +7044,39 @@ fn on_the_shells_drive(home: &Path, program: &Path, args: &[&str], script: Optio
     c
 }
 
+/// The user ends the Workplace Shell in the process manager (ADR-0231):
+/// only after a question of its own, for Close too; then it ends in order.
+#[test]
+fn gui_the_user_ends_the_shell_in_the_process_manager() {
+    if !can_run("samples/pm_font_test/pm_font_test.exe") || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let file = |name: &str| dir.path().join(name);
+    // The key works over the Shell's desktop as over any program's, and the
+    // Shell is the first of the list. Enter is Cancel's.
+    let script = file("script");
+    std::fs::write(&script, format!("7000 key ctrl+shift+esc\n 9000 key alt+c\n 9500 dump {}\n 9600 key enter\n 12000 dump {}\n 12200 key alt+c\n 12500 key c\n 18000 key esc\n 18200 quit",
+                                    file("asked.ppm").display(), file("kept.ppm").display())).unwrap();
+    let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).stdout(Stdio::null()).spawn().expect("start the shell");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !file("kept.ppm").exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    let kept = shell.try_wait().unwrap().is_none();
+    // Before the script ends the desktop, which would end it as well.
+    let limit = std::time::Instant::now() + Duration::from_millis(5500);
+    let mut end = None;
+    while end.is_none() && std::time::Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(50));
+        end = shell.try_wait().unwrap();
+    }
+    end_session(&home);
+    let _ = shell.wait();
+    let title = |name: &str| gui_pixel(&parse_ppm(&std::fs::read(file(name)).expect("a picture")), 600, 219);
+    // The question lies over the window, whose title bar is inactive then.
+    assert_ne!(title("asked.ppm"), title("kept.ppm"), "Close asks about the Shell");
+    assert!(kept, "it ended though the user cancelled");
+    assert!(end.is_some(), "it did not end");
+}
+
 /// A window minimized shrinks towards its own button on the Shell's Task
 /// Bar (`WrpSetTaskbarButtonRect`, ADR-0216), not the middle of the bar.
 #[test]

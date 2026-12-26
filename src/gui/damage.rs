@@ -66,6 +66,9 @@ impl Rect {
                 && other.x1 <= self.x1 && other.y1 <= self.y1)
     }
 
+    /// Whether the pel at `(x, y)` is in it.
+    pub fn contains_point(&self, x: i32, y: i32) -> bool { x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1 }
+
     /// The rectangle moved by `(dx, dy)`.
     pub fn offset(&self, dx: i32, dy: i32) -> Rect {
         Rect { x0: self.x0 + dx, y0: self.y0 + dy, x1: self.x1 + dx, y1: self.y1 + dy }

@@ -40,8 +40,10 @@
 /// `Update::overlay_takes_input`, ADR-0215; 39 `InputType`, ADR-0215
 /// stage 2; 41 `InputWant`, `InputMode`, `InputSwitch`, `ComposeDetail` and
 /// `Field::on`, the input method calls of programs, ADR-0215 stage 4; 42 `Candidates::page`, as many candidates as
-/// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5).
-pub const PROTOCOL_VERSION: u32 = 43;
+/// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5;
+/// 44 `UnreadAsk` / `Unread`, `CloseWindows` and `ShowProcesses`, the process
+/// manager, ADR-0231).
+pub const PROTOCOL_VERSION: u32 = 44;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -617,6 +619,12 @@ pub enum ClientMsg {
     Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32, on: Option<bool> },
     /// What this program's input method calls ask for (ADR-0215 stage 4).
     InputMethod(InputWant),
+    /// The answer to `UnreadAsk` (ADR-0231): for how many milliseconds the
+    /// program has left the messages of its windows unread.
+    Unread { ms: u32 },
+    /// The user chose *Process manager* in a system menu (ADR-0231). It
+    /// takes nothing and is not answered; no call of a program's sends it.
+    ShowProcesses,
 }
 
 /// What a program asks of the input method, for what it composes itself:
@@ -734,6 +742,12 @@ pub enum ServerMsg {
     /// The user switched the input method for `window`, whose program had
     /// set it itself (`ClientMsg::Field::on`).
     InputSwitch { window: u32, on: bool },
+    /// Say how long the program has left messages unread (ADR-0231).
+    UnreadAsk,
+    /// The user asks the program to end, in the process manager: as its
+    /// windows' Close does, or, if none can be closed,
+    /// `XCPT_SIGNAL_KILLPROC` (ADR-0231).
+    CloseWindows,
     /// Send what you show now, then `FlushDone { token }`.
     Flush { token: u64 },
     /// The desktop is closing: end.
@@ -1220,6 +1234,8 @@ mod tag {
     pub const COUNTRY: u16 = 18;
     pub const FIELD: u16 = 21;
     pub const INPUT_METHOD: u16 = 22;
+    pub const UNREAD: u16 = 23;
+    pub const SHOW_PROCESSES: u16 = 24;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1239,6 +1255,8 @@ mod tag {
     pub const FIELD_ASK: u16 = 115;
     pub const INPUT_MODE: u16 = 116;
     pub const INPUT_SWITCH: u16 = 117;
+    pub const UNREAD_ASK: u16 = 118;
+    pub const CLOSE_WINDOWS: u16 = 119;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1383,6 +1401,8 @@ impl ClientMsg {
             ClientMsg::Country { country } => { w = Writer::new(tag::COUNTRY); w.u32(*country); }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
             ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
+            ClientMsg::Unread { ms } => { w = Writer::new(tag::UNREAD); w.u32(*ms); }
+            ClientMsg::ShowProcesses => w = Writer::new(tag::SHOW_PROCESSES),
             ClientMsg::TextKind(kind) => { w = Writer::new(tag::TEXT_KIND); w.u8(*kind as u8); }
             ClientMsg::InputMethod(want) => {
                 w = Writer::new(tag::INPUT_METHOD);
@@ -1467,6 +1487,8 @@ impl ClientMsg {
             tag::COUNTRY => ClientMsg::Country { country: r.u32()? },
             tag::CONFINE => ClientMsg::Confine,
             tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
+            tag::UNREAD => ClientMsg::Unread { ms: r.u32()? },
+            tag::SHOW_PROCESSES => ClientMsg::ShowProcesses,
             tag::TEXT_KIND => ClientMsg::TextKind(TextKind::from_wire(r.u8()?).ok_or(DecodeError::BadValue)?),
             tag::FIELD => ClientMsg::Field {
                 id: r.u32()?, window: r.u32()?,
@@ -1541,6 +1563,8 @@ impl ServerMsg {
             ServerMsg::InputMode { engine, on, mode } => {
                 w = Writer::new(tag::INPUT_MODE); w.bool(*engine); w.bool(*on); w.text_max(mode, MAX_MODE_TEXT);
             }
+            ServerMsg::UnreadAsk => w = Writer::new(tag::UNREAD_ASK),
+            ServerMsg::CloseWindows => w = Writer::new(tag::CLOSE_WINDOWS),
             ServerMsg::InputSwitch { window, on } => { w = Writer::new(tag::INPUT_SWITCH); w.u32(*window); w.bool(*on); }
             ServerMsg::Flush { token } => { w = Writer::new(tag::FLUSH); w.u64(*token); }
             ServerMsg::Quit => w = Writer::new(tag::QUIT),
@@ -1611,6 +1635,8 @@ impl ServerMsg {
             tag::S_CLIPBOARD => ServerMsg::Clipboard(r.text()?),
             tag::FIELD_ASK => ServerMsg::FieldAsk { id: r.u32()? },
             tag::INPUT_MODE => ServerMsg::InputMode { engine: r.bool()?, on: r.bool()?, mode: r.text_max(MAX_MODE_TEXT)? },
+            tag::UNREAD_ASK => ServerMsg::UnreadAsk,
+            tag::CLOSE_WINDOWS => ServerMsg::CloseWindows,
             tag::INPUT_SWITCH => ServerMsg::InputSwitch { window: r.u32()?, on: r.bool()? },
             tag::FLUSH => ServerMsg::Flush { token: r.u64()? },
             tag::QUIT => ServerMsg::Quit,
@@ -1678,6 +1704,8 @@ mod tests {
             ClientMsg::SystemModal { frame: 0x10_2000 },
             ClientMsg::SystemModal { frame: 0 },
             ClientMsg::TextKind(TextKind::Password),
+            ClientMsg::Unread { ms: 5001 },
+            ClientMsg::ShowProcesses,
             ClientMsg::TextKind(TextKind::Text),
             ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932, on: Some(true) },
             ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false, codepage: 0, on: None },
@@ -1766,6 +1794,8 @@ mod tests {
                 candidates: Some(Candidates { number: 9, texts: vec!["木".into(), "気".into()], selected: 1, page: 10 }) }) } },
             ServerMsg::InputMode { engine: true, on: false, mode: "あ".into() },
             ServerMsg::InputSwitch { window: 0x30_0010, on: true },
+            ServerMsg::UnreadAsk,
+            ServerMsg::CloseWindows,
             ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2 } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },

@@ -13,6 +13,7 @@
 
 use crate::loader::vio_frame::{vio_scroll_bars, CellSize, VIO_SCROLLBAR_W};
 use crate::loader::KbdKeyInfo;
+use super::canvas::Canvas;
 use super::text_cells::CellKind;
 
 /// Shortest scroll-bar thumb, in pels (Warpine's choice).
@@ -319,52 +320,46 @@ const BAR_LIGHT: u32 = 0x00FF_FFFF;
 const BAR_SHADOW: u32 = 0x0080_8080;
 const BAR_INK: u32 = 0x0000_0000;
 
-/// Fill `[x0, x1) × [y0, y1)` of `buf` (`w` pels wide), clipped.
-fn fill(buf: &mut [u32], w: usize, (x0, y0, x1, y1): (i32, i32, i32, i32), color: u32) {
-    let r = super::damage::Rect::new(x0, y0, x1, y1);
-    super::damage::fill_clipped(buf, w, r, r, color);
-}
-
 /// A raised box: face colour with a light top-left and dark bottom-right edge.
-fn raised(buf: &mut [u32], w: usize, (x0, y0, x1, y1): (i32, i32, i32, i32)) {
-    fill(buf, w, (x0, y0, x1, y1), BAR_FACE);
-    fill(buf, w, (x0, y0, x1, y0 + 1), BAR_LIGHT);
-    fill(buf, w, (x0, y0, x0 + 1, y1), BAR_LIGHT);
-    fill(buf, w, (x0, y1 - 1, x1, y1), BAR_SHADOW);
-    fill(buf, w, (x1 - 1, y0, x1, y1), BAR_SHADOW);
+fn raised(cv: &mut Canvas, (x0, y0, x1, y1): (i32, i32, i32, i32)) {
+    cv.fill_rect(x0, y0, x1, y1, BAR_FACE);
+    cv.fill_rect(x0, y0, x1, y0 + 1, BAR_LIGHT);
+    cv.fill_rect(x0, y0, x0 + 1, y1, BAR_LIGHT);
+    cv.fill_rect(x0, y1 - 1, x1, y1, BAR_SHADOW);
+    cv.fill_rect(x1 - 1, y0, x1, y1, BAR_SHADOW);
 }
 
 /// A small filled triangle in the box `(x0, y0, x1, y1)` pointing up, down,
 /// left or right.
-fn arrow(buf: &mut [u32], w: usize, (x0, y0, x1, y1): (i32, i32, i32, i32), vertical: bool, back: bool) {
+fn arrow(cv: &mut Canvas, (x0, y0, x1, y1): (i32, i32, i32, i32), vertical: bool, back: bool) {
     let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
     let n = ((x1 - x0).min(y1 - y0) / 4).max(1);
     for i in 0..n {
         // Row i of the triangle, from its tip: 2i + 1 pels wide.
         let d = if back { i - n / 2 } else { n / 2 - i };
         if vertical {
-            fill(buf, w, (cx - i, cy + d, cx + i + 1, cy + d + 1), BAR_INK);
+            cv.fill_rect(cx - i, cy + d, cx + i + 1, cy + d + 1, BAR_INK);
         } else {
-            fill(buf, w, (cx + d, cy - i, cx + d + 1, cy + i + 1), BAR_INK);
+            cv.fill_rect(cx + d, cy - i, cx + d + 1, cy + i + 1, BAR_INK);
         }
     }
 }
 
 impl ScrollBar {
-    /// Draw the bar into `buf`, a client-sized buffer `w` pels wide.
-    pub fn draw(&self, buf: &mut [u32], w: usize) {
+    /// Draw the bar on the client area it is in.
+    pub fn draw(&self, cv: &mut Canvas) {
         let (x0, y0, x1, y1) = (self.x, self.y, self.x + self.w, self.y + self.h);
-        fill(buf, w, (x0, y0, x1, y1), BAR_TRACK);
+        cv.fill_rect(x0, y0, x1, y1, BAR_TRACK);
         let (len, arrow_len) = self.along();
         let (t0, tl) = self.thumb();
         let part = |a0: i32, a1: i32| if self.vertical { (x0, y0 + a0, x1, y0 + a1) } else { (x0 + a0, y0, x0 + a1, y1) };
         for (a0, back) in [(0, true), (len - arrow_len, false)] {
             let r = part(a0, a0 + arrow_len);
-            raised(buf, w, r);
-            arrow(buf, w, r, self.vertical, back);
+            raised(cv, r);
+            arrow(cv, r, self.vertical, back);
         }
         if tl > 0 {
-            raised(buf, w, part(t0, t0 + tl));
+            raised(cv, part(t0, t0 + tl));
         }
     }
 }
@@ -619,7 +614,7 @@ mod tests {
         let (w, h) = (336usize, 160usize);
         let mut buf = vec![0u32; w * h];
         let b = ScrollBar { pos: 15, ..bar() };
-        b.draw(&mut buf, w);
+        b.draw(&mut Canvas::pels(&mut buf, w));
         let px = |x: usize, y: usize| buf[y * w + x];
         assert_eq!(px(10, 10), 0, "the view is untouched");
         assert_eq!(px(328, 20), BAR_TRACK, "the track above the thumb");

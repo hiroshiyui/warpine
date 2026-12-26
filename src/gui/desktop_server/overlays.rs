@@ -127,25 +127,26 @@ const BAR_GAP: i32 = 4;
 const NEAR: i32 = 160;
 const FAR: i32 = 320;
 
-struct Picture {
-    item: Item,
+/// Something the server drew itself.
+pub struct Picture {
+    pub item: Item,
     pixmap: SharedPixmap,
 }
 
 impl Picture {
     /// A picture numbered `id`, for `area` of the desktop, as `draw` draws it.
-    fn new(id: u32, area: Rect, shadow: u8, draw: impl FnOnce(&mut Canvas)) -> Option<Picture> {
+    pub fn new(id: u32, area: Rect, shadow: u8, draw: impl FnOnce(&mut Canvas)) -> Option<Picture> {
         let dp = f64::from(crate::gui::scale::active_dp());
         let (w, h) = { let cv = Canvas::new(&mut [], 1, dp); (cv.g(area.width()).max(1) as usize, cv.g(area.height()).max(1) as usize) };
         let mut pels = vec![0; w * h];
         draw(&mut Canvas::new(&mut pels, w, dp));
-        let pixmap = SharedPixmap::create(w as u32, h as u32).inspect_err(|e| log::warn!("[desktop] no picture for the input method: {e}")).ok()?;
+        let pixmap = SharedPixmap::create(w as u32, h as u32).inspect_err(|e| log::warn!("[desktop] cannot draw a picture: {e}")).ok()?;
         for (y, row) in pels.chunks(w).enumerate() { pixmap.write_row(0, y as i64, row); }
         let parts = vec![Area::new(0, 0, area.width(), area.height())];
         Some(Picture { item: Item { pixmap: id, x: area.x0, y: area.y0, parts, shadow, ..Item::default() }, pixmap })
     }
 
-    fn placed(&self) -> Placed<'_> {
+    pub fn placed(&self) -> Placed<'_> {
         let key: PixmapKey = (OVERLAY_SLOT, self.item.pixmap);
         Placed { key, pixmap: &self.pixmap, x: self.item.x, y: self.item.y, parts: &self.item.parts, shadow: self.item.shadow, frame: 0,
                  pose: None, opacity: crate::gui::effects::OPAQUE }
@@ -155,6 +156,8 @@ impl Picture {
 /// The darkness under a system-modal box, over everything else.
 pub struct Veil(Picture);
 
+/// The numbers of the process manager's pictures (ADR-0231) begin here.
+pub const PROCESSES_ID: u32 = 1 << 31;
 /// The veil's picture, a number no other reaches, and how opaque it is (of
 /// 255).
 const VEIL_ID: u32 = u32::MAX;

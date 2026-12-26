@@ -284,6 +284,18 @@ pub fn start_input(dir: &Path, id: &str, link: std::os::fd::BorrowedFd) -> bool 
         && matches!(conn.recv(), Ok(Some((p, _))) if matches!(request::answer(&p), Some((request::STARTED, _))))
 }
 
+/// Ask the helper of the services directory `dir` to start the process
+/// keeper (ADR-0231) with `link`, for the session with thread directory
+/// `threads`. False without a helper; one that refuses closes the link.
+pub fn start_keeper(dir: &Path, threads: &Path, link: std::os::fd::BorrowedFd) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    if !wanted() { return false; }
+    let Ok(conn) = Conn::connect_named(dir, SOCKET_NAME) else { return false };
+    conn.send(&request::packet(request::KEEPER, threads.as_os_str().as_bytes()), Some(link)).is_ok()
+        && conn.set_recv_timeout(Some(HOLD_WAIT)).is_ok()
+        && matches!(conn.recv(), Ok(Some((p, _))) if matches!(request::answer(&p), Some((request::STARTED, _))))
+}
+
 /// This process's hold on the helper.
 static HELD: Mutex<Option<(Conn, std::path::PathBuf)>> = Mutex::new(None);
 /// The pause between two looks for a helper that is starting: every
@@ -523,6 +535,13 @@ fn serve_for(conn: &Conn, life: &Life, dir: &Path, package_passes: Option<Vars>)
             }
             return;
         }
+        if packet.first() == Some(&request::KEEPER) && fds.is_empty() && package.is_none() && !inside {
+            match launch_keeper(conn, dir, &packet, fd) {
+                Ok(pid) => { let _ = conn.send(&request::packet(request::STARTED, &pid.to_le_bytes()), None); }
+                Err(why) => refuse(conn, &why),
+            }
+            return;
+        }
         match reader.push(&packet, fd.is_some()) {
             Ok(Step::More(None)) => {}
             Ok(Step::More(Some(u32::MAX))) => package = fd,
@@ -570,7 +589,10 @@ fn for_package(conn: &Conn, dir: &Path, packet: &[u8], relay: Option<OwnedFd>) -
 /// The most input launchers at once: a session's desktop has one, and the
 /// next may start before that has ended.
 const MAX_INPUT_LAUNCHERS: usize = 4;
-static INPUT_LAUNCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static INPUT_LAUNCHERS: AtomicUsize = AtomicUsize::new(0);
+/// The most process keepers at once, and those running.
+const MAX_KEEPERS: usize = MAX_INPUT_LAUNCHERS;
+static KEEPERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Start the input methods' launcher (ADR-0215 addendum 2026-12-25), which
 /// a desktop server inside a program's sandbox asks for: the launcher has to
@@ -579,33 +601,58 @@ static INPUT_LAUNCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// ID, no path and no variable, and starts installed engines only. It ends
 /// with the desktop server, whose link then ends. Its process ID.
 fn launch_input(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -> Result<u32, String> {
-    use crate::loader::session_threads;
     let id = request::input_engine(packet).filter(|id| id.is_empty() || crate::wap::manifest::check_id(id).is_ok()).ok_or("no engine's ID")?;
     let link = link.ok_or("no link for the input methods")?;
-    let pid = conn.peer_pid().map_err(|e| e.to_string())?;
+    not_from_a_package(conn, dir).map_err(|()| "a package asks for the input methods")?;
+    let mut args = vec![crate::input::launcher::LAUNCHER_SWITCH.into(), dir.as_os_str().to_owned()];
+    args.extend((!id.is_empty()).then(|| id.into()));
+    launch_own(&INPUT_LAUNCHERS, MAX_INPUT_LAUNCHERS, &args, link)
+}
+
+/// Start the process keeper (ADR-0231), which a desktop server inside a
+/// program's sandbox asks for: Landlock would let one it starts look at no
+/// other program. It gets the link and the session's thread directory, and
+/// ends with the desktop server. What it ends for its link is a program of
+/// this user's session, which any process outside packages could end by itself.
+fn launch_keeper(conn: &Conn, dir: &Path, packet: &[u8], link: Option<OwnedFd>) -> Result<u32, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let link = link.ok_or("no link for the process keeper")?;
+    not_from_a_package(conn, dir).map_err(|()| "a package asks for the process keeper")?;
+    let threads = Path::new(std::ffi::OsStr::from_bytes(&packet[1..]));
+    if !is_thread_dir(threads) { return Err("no thread directory of this user".into()); }
+    launch_own(&KEEPERS, MAX_KEEPERS, &[crate::keeper::KEEPER_SWITCH.into(), dir.into(), threads.into()], link)
+}
+
+/// Whether the process at the other end is outside every package, those run
+/// without namespaces too.
+fn not_from_a_package(conn: &Conn, dir: &Path) -> Result<(), ()> {
+    use crate::loader::session_threads;
+    let pid = conn.peer_pid().map_err(|_| ())?;
     let guarded = guarded_dirs(dir, &request::Request::default());
     let package = |p: u32| guarded.iter().find_map(|g| session_threads::package_of(g, p, &session_threads::proc_start_time));
-    if ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) != Ancestry::Outside {
-        return Err("a package asks for the input methods".into());
-    }
-    let count = |n: usize| (n < MAX_INPUT_LAUNCHERS).then_some(n + 1);
-    if INPUT_LAUNCHERS.try_update(Ordering::AcqRel, Ordering::Acquire, count).is_err() { return Err("too many input launchers".into()); }
-    let over = || { INPUT_LAUNCHERS.fetch_sub(1, Ordering::AcqRel); };
+    if ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) == Ancestry::Outside { Ok(()) } else { Err(()) }
+}
+
+/// Start one of Warpine's own processes with `args`, `link` its standard
+/// input, unless `most` of `running` run. Its process ID.
+fn launch_own(running: &'static AtomicUsize, most: usize, args: &[std::ffi::OsString], link: OwnedFd) -> Result<u32, String> {
+    let count = |n: usize| (n < most).then_some(n + 1);
+    if running.try_update(Ordering::AcqRel, Ordering::Acquire, count).is_err() { return Err("too many of them".into()); }
+    let over = || { running.fetch_sub(1, Ordering::AcqRel); };
     let started = std::env::current_exe().and_then(|exe| {
         let mut cmd = std::process::Command::new(exe);
         for var in crate::bus::launcher::PROCESS_ENV { cmd.env_remove(var); }
         for var in NOT_PASSED_ENV { cmd.env_remove(var); }
         cmd.env_remove(crate::namespace::STARTED_CONFINED_ENV);
-        cmd.arg(crate::input::launcher::LAUNCHER_SWITCH).arg(dir).args((!id.is_empty()).then_some(id))
-            .stdin(link).stdout(std::process::Stdio::null());
+        cmd.args(args).stdin(link).stdout(std::process::Stdio::null());
         cmd.spawn()
     });
     let mut child = started.map_err(|e| { over(); e.to_string() })?;
     let pid = child.id();
     // The helper may end before it: it is no package, and holds nothing.
-    let _ = std::thread::Builder::new().name("input-reaper".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("own-reaper".into()).spawn(move || {
         let _ = child.wait();
-        INPUT_LAUNCHERS.fetch_sub(1, Ordering::AcqRel);
+        running.fetch_sub(1, Ordering::AcqRel);
     });
     Ok(pid)
 }
@@ -881,7 +928,6 @@ fn place(pairs: &[(i32, i32)]) {
 /// round eight K1: `$HOME` passed as a session directory).
 fn session_vars(dir: &Path, vars: &[(String, Vec<u8>)]) -> Result<Vec<(&'static str, std::ffi::OsString)>, String> {
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
     use crate::loader::{npipe, session_threads};
     let pipes = npipe::session_of_services_dir(dir).ok_or("the helper serves no session")?;
     let given = |name: &str| vars.iter().find(|(n, _)| n == name).map(|(_, v)| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(v)));
@@ -890,17 +936,22 @@ fn session_vars(dir: &Path, vars: &[(String, Vec<u8>)]) -> Result<Vec<(&'static 
     }
     let mut out = vec![(npipe::PIPE_DIR_ENV, pipes.clone().into_os_string())];
     if let Some(threads) = given(session_threads::THREAD_DIR_ENV) {
-        let uid = crate::desktop::transport::own_uid();
-        let login = format!("{}{uid}", session_threads::SESSION_PREFIX);
-        let named = threads.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            n == login || n.strip_prefix(&login).and_then(|r| r.strip_prefix('-')).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-        });
         let beside = threads.parent().is_some_and(|p| Some(p) == pipes.parent());
-        let own = std::fs::symlink_metadata(&threads).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0);
-        if !(named && beside && own) { return Err("a thread directory not of this session".into()); }
+        if !(beside && is_thread_dir(&threads)) { return Err("a thread directory not of this session".into()); }
         out.push((session_threads::THREAD_DIR_ENV, threads.into_os_string()));
     }
     Ok(out)
+}
+
+/// Whether `dir` is a session's thread directory of this user, named as
+/// Warpine names them and closed to others.
+fn is_thread_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = crate::desktop::transport::own_uid();
+    let login = format!("{}{uid}", crate::loader::session_threads::SESSION_PREFIX);
+    dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n == login || n.strip_prefix(&login).and_then(|r| r.strip_prefix('-')).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+    }) && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
 }
 
 /// The started package: signals passed on, killed when the relay goes,

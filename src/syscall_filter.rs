@@ -48,6 +48,10 @@ pub enum Role {
     /// answers; no guest code, no children, no files and no sockets of its
     /// own.
     InputService,
+    /// The process keeper (ADR-0231): looks at the session's processes and
+    /// ends one for the desktop server; no guest code, no children and no
+    /// sockets of its own.
+    ProcessKeeper,
     /// The graphics process (ADR-0217): runs the host's GPU driver on the
     /// calls programs send it; no guest code, no children (and, by a second
     /// filter, no network).
@@ -109,9 +113,9 @@ const DENIED: &[i64] = &[
     libc::SYS_sethostname, libc::SYS_setdomainname, libc::SYS_open_by_handle_at,
 ];
 
-/// What the input service refuses besides: it is given its links, and makes
-/// and reaches none itself.
-const DENIED_INPUT_SERVICE: &[i64] = &[libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen];
+/// What the input service and the process keeper refuse besides: they are
+/// given their links, and make and reach none themselves.
+const DENIED_LINKS_ONLY: &[i64] = &[libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen];
 
 /// The system calls only the servers (the desktop's, the bus's, the input
 /// service, the graphics process) refuse.
@@ -135,14 +139,14 @@ pub fn program(role: Role) -> Vec<sock_filter> {
         jump(BPF_JMP_JGE_K, X32_SYSCALL_BIT, 0, 1),
         stmt(BPF_RET_K, RET_KILL_PROCESS),
     ];
-    let server = matches!(role, Role::DesktopServer | Role::BusServer | Role::InputService | Role::Gpu);
+    let server = matches!(role, Role::DesktopServer | Role::BusServer | Role::InputService | Role::ProcessKeeper | Role::Gpu);
     let denied = DENIED.iter().chain(if server { DENIED_DESKTOP_SERVER } else { &[] });
     for &call in denied {
         p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
         p.push(stmt(BPF_RET_K, eperm));
     }
-    if role == Role::InputService {
-        for &call in DENIED_INPUT_SERVICE {
+    if matches!(role, Role::InputService | Role::ProcessKeeper) {
+        for &call in DENIED_LINKS_ONLY {
             p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
             p.push(stmt(BPF_RET_K, eperm));
         }
@@ -342,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_denied_calls_fail_with_eperm_in_every_role() {
-        for role in [Role::Guest, Role::DesktopServer, Role::BusServer, Role::InputService] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer, Role::InputService, Role::ProcessKeeper] {
             for &nr in DENIED {
                 assert_eq!(call(role, nr, [0; 6]), EPERM, "{role:?} {nr}");
             }
@@ -353,6 +357,7 @@ mod tests {
     fn the_input_service_makes_no_socket() {
         for nr in [libc::SYS_socket, libc::SYS_connect, libc::SYS_bind, libc::SYS_listen] {
             assert_eq!(call(Role::InputService, nr, [0; 6]), EPERM, "{nr}");
+            assert_eq!(call(Role::ProcessKeeper, nr, [0; 6]), EPERM, "{nr}");
             assert_ne!(call(Role::BusServer, nr, [0; 6]), EPERM, "{nr}");
         }
     }

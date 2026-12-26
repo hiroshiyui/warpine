@@ -163,7 +163,7 @@ id = "pmwin"
 zone = "host"
 label = "PM window manager: PMWIN windows, messages, hooks (ADR-0026), input, painting, presentation parameters, atoms, DDE, dialogs embedded in windows (ADR-0042)"
 modules = [
-  "loader/pm_win.rs", "loader/pm_types.rs", "loader/pm_window.rs", "loader/pm_winutil.rs", "loader/pm_track.rs", "loader/track.rs", "loader/pm_input.rs", "loader/im32.rs",
+  "loader/pm_win.rs", "loader/pm_answering.rs", "loader/pm_types.rs", "loader/pm_window.rs", "loader/pm_winutil.rs", "loader/pm_track.rs", "loader/track.rs", "loader/pm_input.rs", "loader/im32.rs",
   "loader/pm_dialog.rs", "loader/res_templates.rs", "loader/pointer_codec.rs", "loader/pm_msgbox.rs", "loader/pm_destroy.rs", "loader/pm_error.rs",
   "loader/pm_pointer.rs", "loader/pm_minmax.rs", "loader/pm_sysmenu.rs", "loader/pm_menubar.rs", "loader/pm_menuitems.rs", "loader/pm_paint.rs",
   "loader/pm_query.rs", "loader/pm_keystate.rs", "loader/pm_syscolor.rs", "loader/pm_rect.rs",
@@ -248,7 +248,7 @@ modules = ["bin/lx_link.rs", "bin/os2rc.rs", "bin/os2msg.rs", "bin/somidl.rs", "
 id = "deskserver"
 zone = "server"
 label = "Desktop server: one SDL desktop per session, stacking, activation, input in order, window calls across programs, the session's shell services and drag strings (ADR-0052–0057)"
-modules = ["gui/desktop_server.rs", "gui/desktop_server/effects.rs", "gui/desktop_server/overlays.rs", "gui/desktop_server/typing.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs",
+modules = ["gui/desktop_server.rs", "gui/desktop_server/effects.rs", "gui/desktop_server/overlays.rs", "gui/desktop_server/processes.rs", "gui/desktop_server/processes/draw.rs", "gui/desktop_server/processes/serve.rs", "gui/desktop_server/processes/tests.rs", "gui/desktop_server/typing.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs",
            "desktop/shutdown.rs", "desktop/state.rs"]
 
 [[layer]]
@@ -292,6 +292,12 @@ id = "input"
 zone = "services"
 label = "Input methods: the service that holds what is being typed, its launcher, the desktop's link, an engine's messages (ADR-0215)"
 modules = ["input/mod.rs", "input/proto.rs", "input/rules.rs", "input/sdk_tests.rs", "input/service.rs", "input/launcher.rs", "input/engine.rs", "input/client.rs", "input/choice.rs", "input/learned.rs", "input/try_engine.rs"]
+
+[[layer]]
+id = "keeper"
+zone = "services"
+label = "Process keeper: lists the session's processes for the process manager, checks and ends one (ADR-0231)"
+modules = ["keeper/mod.rs", "keeper/proto.rs", "keeper/scan.rs", "keeper/client.rs"]
 
 [[layer]]
 id = "hostbus"
@@ -576,6 +582,16 @@ label = "org.warpine.Settings signals (ADR-0166 step 4)"
 from = "deskserver"
 to = "hostbus"
 label = "HostNotify, shown on a worker thread (ADR-0171 step 2)"
+
+[[flow]]
+from = "deskserver"
+to = "keeper"
+label = "the list, and what the user ends, over their private socket pair (ADR-0231)"
+
+[[flow]]
+from = "keeper"
+to = "children"
+label = "a signal through a pidfd"
 
 [[flow]]
 from = "hostbus"

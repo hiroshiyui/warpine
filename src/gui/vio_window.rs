@@ -1039,7 +1039,7 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
         out[r * cw..r * cw + n].copy_from_slice(&pixels[src_y * w + sx..src_y * w + sx + n]);
     }
     for bar in [layout.vertical_bar(origin), layout.horizontal_bar(origin)].into_iter().flatten() {
-        bar.draw(out, cw);
+        bar.draw(&mut super::canvas::Canvas::pels(out, cw));
     }
     if layout.vbar && layout.hbar {
         let r = super::damage::Rect::at(layout.view_w, layout.view_h, VIO_SCROLLBAR_W, VIO_SCROLLBAR_W);

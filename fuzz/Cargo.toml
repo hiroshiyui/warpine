@@ -363,6 +363,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "keeper_proto"
+path = "fuzz_targets/keeper_proto.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "session_records"
 path = "fuzz_targets/session_records.rs"
 test = false

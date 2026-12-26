@@ -2717,6 +2717,7 @@ impl super::Loader {
             let mq = mq_arc.lock_or_recover();
             (Arc::clone(&mq.cond), Arc::clone(&mq.lock))
         };
+        let _reading = super::pm_answering::Reading::of(&mq_arc);
         let remove = fl & PM_REMOVE != 0;
         let checking = check && self.checks_filter(vcpu_id, hmq, super::pm_checkfilter::MsgFilter { first, last, fl });
         // The answers are this call's: they go with what it returns.

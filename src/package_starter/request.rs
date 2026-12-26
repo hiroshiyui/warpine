@@ -19,7 +19,9 @@
 //!
 //! `I` + a package's ID or nothing, with a descriptor, is a request of its
 //! own: the input methods' launcher (ADR-0215), the descriptor its link to
-//! the desktop server. The answer is `S` or `N`.
+//! the desktop server. The answer is `S` or `N`. `T` + the session's thread
+//! directory, with a descriptor, is the same for the process keeper
+//! (ADR-0231).
 
 /// The most arguments, variables and descriptors of one request.
 pub const MAX_ARGS: usize = 64;
@@ -45,6 +47,7 @@ pub const REFUSED: u8 = b'N';
 pub const SIGNAL: u8 = b'K';
 pub const EXITED: u8 = b'X';
 pub const INPUT: u8 = b'I';
+pub const KEEPER: u8 = b'T';
 /// A request from inside a package's namespaces (ADR-0200 addendum
 /// 2026-12-25), brought by the package's anchor: the descriptor is the
 /// relay's connection, the body the restrictions the package passes on, an

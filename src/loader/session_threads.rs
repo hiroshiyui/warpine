@@ -458,6 +458,30 @@ pub const PACKAGE_RECORD_PREFIX: &str = "pkg-";
 /// Largest package record.
 const MAX_PACKAGE_RECORD: usize = 256;
 
+/// What a session's directory records of one of its processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessRecord {
+    pub os2pid: u32,
+    pub threads: u32,
+}
+
+/// The record of process `who` in session directory `session`, for a reader
+/// that is no part of the session: without the directory's lock, which a
+/// process that hangs may hold. A record being written is read again.
+pub fn record_of(session: &std::path::Path, who: Identity) -> Option<ProcessRecord> {
+    const TRIES: u32 = 3;
+    let dir = open_private_dir(session, false).ok()??;
+    let locked = Locked { dir };
+    for _ in 0..TRIES {
+        match locked.read(&process_name(who.pid)).ok()? {
+            None => return None,
+            Some(Some(r)) => return (r.who == who).then_some(ProcessRecord { os2pid: r.os2pid, threads: r.threads }),
+            Some(None) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    None
+}
+
 /// The guarded directory of session directory `session`, as it is (not
 /// made).
 pub fn guarded_of_session(session: &std::path::Path) -> PathBuf { guarded_of(session) }

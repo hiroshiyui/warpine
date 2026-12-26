@@ -12,6 +12,7 @@ pub mod bus;
 pub mod gpu;
 pub mod hostbus;
 pub mod input;
+pub mod keeper;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
@@ -311,7 +312,7 @@ fn usage(warpine: &str) -> String {
              \x20      {warpine} --compat          Print API compatibility report\n\
              \x20      {warpine} {LICENSES_SWITCH}        Print the licences of Warpine, its built-in fonts and assets\n\
              \x20      {warpine} {} <path>  Confine as a program would, then try to read <path>\n\
-             \x20      {warpine} {} guest|desktop-server|bus-server|input-service  Filter system calls as that role would, then report\n\
+             \x20      {warpine} {} guest|desktop-server|bus-server|input-service|process-keeper|gpu  Filter system calls as that role would, then report\n\
              \x20      {warpine} {} <engine>  Try an input method engine with the steps on standard input\n",
             settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, package_trust::LIST_KEYS_SWITCH, package_update::UPDATE_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
             input::try_engine::TRY_SWITCH)
@@ -362,6 +363,9 @@ fn main() {
         // The input methods (ADR-0215) are started first: what is confined
         // starts no program.
         let input = input::client::from_env(std::path::Path::new(dir));
+        // So is the process keeper (ADR-0231), which looks at processes
+        // this one cannot.
+        let keeper = keeper::client::Keeper::start(std::path::Path::new(dir), false);
         // The server reaches the session and the display only (ADR-0111):
         // its services directory granted by name, as it may lie outside
         // the runtime directory (`WARPINE_PIPE_DIR`).
@@ -371,7 +375,7 @@ fn main() {
         if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
             eprintln!("warpine: desktop server cannot watch for signals: {e}");
         }
-        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir), input));
+        std::process::exit(gui::desktop_server::run(std::path::Path::new(dir), input, keeper));
     }
 
     // The input service (ADR-0215), started by its launcher with their link
@@ -384,6 +388,17 @@ fn main() {
             std::process::exit(1);
         };
         std::process::exit(input::service::run(link));
+    }
+
+    // The process keeper (ADR-0231), started by the package starter or the
+    // desktop server with their link as its standard input.
+    if args[1] == keeper::KEEPER_SWITCH {
+        let (Some(services), Some(threads), Ok(link)) = (args.get(2), args.get(3), input::stdin_link()) else {
+            eprintln!("{} is started by the desktop server", keeper::KEEPER_SWITCH);
+            std::process::exit(1);
+        };
+        sandbox::filter_syscalls(syscall_filter::Role::ProcessKeeper);
+        std::process::exit(keeper::run(&link, threads.as_ref(), services.as_ref()));
     }
 
     // Its launcher: `warpine --input-launcher <services dir> [<engine>]`, the
@@ -636,9 +651,10 @@ fn main() {
             Some("desktop-server") => syscall_filter::Role::DesktopServer,
             Some("bus-server") => syscall_filter::Role::BusServer,
             Some("input-service") => syscall_filter::Role::InputService,
+            Some("process-keeper") => syscall_filter::Role::ProcessKeeper,
             Some("gpu") => syscall_filter::Role::Gpu,
             _ => {
-                eprintln!("{} needs a role: guest, desktop-server, bus-server, input-service or gpu", syscall_filter::CHECK_SWITCH);
+                eprintln!("{} needs a role: guest, desktop-server, bus-server, input-service, process-keeper or gpu", syscall_filter::CHECK_SWITCH);
                 std::process::exit(1);
             }
         };

@@ -63,6 +63,7 @@
 
 mod effects;
 mod overlays;
+mod processes;
 mod typing;
 pub(crate) use typing::FIELD_LIMIT;
 
@@ -250,6 +251,8 @@ enum Incoming {
     InputChoice(crate::input::proto::ChoiceMsg),
     /// Their launcher ended: none until the next desktop.
     InputOver,
+    /// Process keeper number so listed the processes, or ended (ADR-0231).
+    Processes(u32, Option<Vec<crate::keeper::proto::Row>>),
 }
 
 /// Where a notification's events go: the client's slot, its window and
@@ -391,6 +394,10 @@ struct Client {
     /// It makes input method calls: what it was told last of the input
     /// method (engine, on, mode), if anything.
     input_mode: Option<Option<(bool, bool, String)>>,
+    /// How long it had left messages unread when it said last, and since
+    /// when it is asked and has not said (ADR-0231).
+    unread: Duration,
+    unread_asked: Option<Instant>,
     /// Messages the client's queue had no room for yet, oldest first.
     outbox: RefCell<Outbox>,
 }
@@ -406,7 +413,7 @@ struct Outbox {
 impl Client {
     fn new(conn: Arc<Conn>, peer: Peer, confined: bool) -> Client {
         Client { conn, namespace: peer.namespace, process: peer.process, returned: peer.known.is_some(), confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default(),
-                 text_kind: Default::default(), input_mode: None }
+                 text_kind: Default::default(), input_mode: None, unread: Duration::ZERO, unread_asked: None }
     }
 
     /// Send `m` without waiting (ADR-0156): what the client's queue has no
@@ -488,10 +495,13 @@ const MAX_COUNTRY: u32 = 999;
 
 /// Run the desktop server for session directory `dir`; returns the exit code.
 /// `input`: the input methods' launcher, started before this process was
-/// confined (ADR-0215).
-pub fn run(dir: &Path, input: Option<crate::input::client::Launched>) -> i32 {
+/// confined (ADR-0215), and `keeper`: the process keeper, as well (ADR-0231).
+pub fn run(dir: &Path, input: Option<crate::input::client::Launched>, keeper: Option<crate::keeper::client::Keeper>) -> i32 {
     match Server::start(dir, input) {
-        Ok(mut s) => s.run(),
+        Ok(mut s) => {
+            s.set_keeper(keeper);
+            s.run()
+        }
         Err(e) => {
             eprintln!("warpine: desktop server cannot start: {e}");
             1
@@ -528,6 +538,7 @@ struct Server {
     /// Keys through the input service, and the link to it (ADR-0215).
     typing: typing::Typing,
     overlays: overlays::Overlays,
+    processes: processes::serve::Processes,
     /// With its number: what an earlier one said still comes after it.
     input_service: Option<(u32, Arc<crate::input::client::Link>)>,
     /// The launcher, the user's input methods, and the programs' calls about
@@ -752,7 +763,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), processes: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -910,6 +921,7 @@ impl Server {
             self.typing.tick(&mut self.queue, Instant::now());
             self.dispatch_input();
             self.check_stall();
+            self.look_at_processes();
             self.look_after_returning();
             self.keep_state();
             self.advance_dump();
@@ -927,7 +939,7 @@ impl Server {
     fn wait(&mut self) {
         let now = Instant::now();
         let mut timeout = IDLE_WAIT;
-        if self.full || !self.damage.is_empty() || self.effects_due() {
+        if self.full || !self.damage.is_empty() || self.processes.manager.dirty || self.effects_due() {
             timeout = timeout.min(self.next_frame.saturating_duration_since(now));
         }
         // A script that waits for the engine has no step due.
@@ -943,6 +955,9 @@ impl Server {
         }
         if self.clients.values().any(Client::pending) {
             timeout = timeout.min(OUTBOX_RETRY);
+        }
+        if let Some(at) = self.processes.deadline() {
+            timeout = timeout.min(at.saturating_duration_since(now));
         }
         if let Some(at) = self.typing.deadline() {
             timeout = timeout.min(at.saturating_duration_since(now));
@@ -976,6 +991,7 @@ impl Server {
                     let (w, h) = crate::gui::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
                     self.comp.resize(w, h);
                     self.model.set_screen(w, h);
+                    if let Some(p) = self.processes.manager.window_mut() { p.resized((w as i32, h as i32)); self.processes.manager.dirty = true; }
                     self.full = true;
                     self.broadcast(&ServerMsg::Resized { width: w, height: h });
                     self.announce_work_area();
@@ -1013,8 +1029,10 @@ impl Server {
         }
     }
 
-    /// Queue `input`; pointer moves waiting next to each other become one.
+    /// Queue `input`, unless it is the process manager's (ADR-0231);
+    /// pointer moves waiting next to each other become one.
     fn queue_input(&mut self, input: Input) {
+        if self.manage(&input) { return; }
         if let (Some(Input::Motion { x, y, dx, dy, buttons }), Input::Motion { x: nx, y: ny, dx: ndx, dy: ndy, buttons: nb })
             = (self.queue.back_mut(), &input) {
             (*x, *y, *buttons) = (*nx, *ny, *nb);
@@ -1077,6 +1095,7 @@ impl Server {
             let token = self.next_token;
             self.next_token += 1;
             let moves_focus = moves_input(&input);
+            if matches!(input, Input::Button { .. } | Input::Key { .. }) { self.processes.given_to(slot); }
             if matches!(input, Input::Button { .. } | Input::Key { down: false, .. }) { self.look_after = Some((slot, token)); }
             // The pointer moving to another program shows that program's
             // pointer.
@@ -1353,6 +1372,7 @@ impl Server {
             Incoming::InputSays(_, crate::input::proto::ServiceMsg::Answer { seq, answer }) => {
                 self.typing.answer(seq, answer, &mut self.queue, Instant::now());
             }
+            Incoming::Processes(n, rows) => self.processes_heard(n, rows),
             Incoming::Gone { slot } => {
                 self.watched.forget(|t| t.0 == slot);
                 self.remove_client(slot);
@@ -1455,6 +1475,10 @@ impl Server {
             ClientMsg::Field { id, window, takes, composing, codepage, on } => {
                 self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing, codepage, on }, &mut self.queue, Instant::now());
             }
+            ClientMsg::Unread { ms } => if let Some(c) = self.clients.get_mut(&slot) {
+                (c.unread, c.unread_asked) = (Duration::from_millis(ms.into()), None);
+            },
+            ClientMsg::ShowProcesses => self.processes_chosen(slot),
             // Of what this program composes itself only (`typing.rs`).
             ClientMsg::InputMethod(want) => {
                 match want {
@@ -1474,6 +1498,7 @@ impl Server {
                 }
                 if options & LCOL_RESET != 0 { self.sys_colors.reset(); }
                 self.damage.extend(self.overlays.redraw());
+                self.processes.manager.dirty = true;
                 for (clr, rgb) in pairs {
                     self.sys_colors.set(clr, rgb);
                 }
@@ -1518,6 +1543,8 @@ impl Server {
                 if let Some(shape) = self.owners.asked(slot, confined, shape) { self.pointer.apply(shape); }
             }
             ClientMsg::WarpPointer { .. } if self.is_confined(slot) && !self.may_take_pointer(slot) => {}
+            // Nor onto a button of the process manager's (ADR-0231).
+            ClientMsg::WarpPointer { .. } if self.processes.manager.window().is_some() => {}
             ClientMsg::WarpPointer { x, y } => {
                 if self.script.is_none() {
                     let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
@@ -1896,6 +1923,7 @@ impl Server {
     fn effects_due(&self) -> bool { self.effects.as_ref().is_some_and(effects::ServerEffects::due) }
 
     fn compose(&mut self) {
+        self.draw_processes();
         let (w, h) = self.comp.size();
         // A system-modal box darkens the rest of the desktop, the Task Bar
         // too: what no window of a package can do, so it cannot pass its
@@ -1946,6 +1974,8 @@ impl Server {
             items.splice(at..at, under);
         }
         items.extend(overlays);
+        // Over everything, a system-modal box and its veil too (ADR-0231).
+        items.extend(self.processes.placed());
         let started = Instant::now();
         self.comp.compose(&items, &damage, full);
         let now = Instant::now();
@@ -1963,6 +1993,9 @@ impl Server {
         if let Some(q) = self.quitting {
             return self.clients.is_empty() || q.elapsed() >= QUIT_TIMEOUT;
         }
+        // The user is at the process manager, where programs without a
+        // window may be left (ADR-0231).
+        if self.processes.manager.window().is_some() { return false; }
         // Programs that still run may come back.
         {
             let slots = self.slots.lock_or_recover();

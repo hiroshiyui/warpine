@@ -104,6 +104,10 @@ pub struct PM_MsgQueue {
     /// What `WinQueryQueueStatus` saw in the queue at its last call
     /// (`pm_input.rs`).
     pub status_seen: std::collections::HashSet<super::pm_input::StatusKey>,
+    /// How often its thread looked for a message, and whether it does now
+    /// (`pm_answering.rs`).
+    pub reads: u64,
+    pub reading: bool,
 }
 
 impl PM_MsgQueue {
@@ -1482,6 +1486,8 @@ impl WindowManager {
             last_no_record: false,
             sent: VecDeque::new(),
             status_seen: Default::default(),
+            reads: 0,
+            reading: false,
         })));
         self.next_hmq += 1;
         h

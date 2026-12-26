@@ -150,7 +150,7 @@ pub const DCMW_WAIT_ANY: u32 = 0x02;
 pub const DCMW_WAIT_ALL: u32 = 0x04;
 
 /// A process: pid and start time (`session_threads.rs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub pid: u32,
     pub start: u64,
