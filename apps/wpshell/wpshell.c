@@ -72,6 +72,7 @@
 #include "session.h"
 #include "palette.h"
 #include "recovery.h"
+#include "../common/pkgversion.h"
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
 #define PIPE_BUFFER   32768
@@ -396,7 +397,7 @@ static const struct { const char *key; int yes_only; int cls; } package_keys[] =
 
 /* Package pkg's file in C:\WARPINE\APPS (into `file`, CCHMAXPATH) and
  * its main program (into `program`, CCHMAXPATH), as package_objects finds
- * them; 0 when it is not installed there. */
+ * them (the newest of several); 0 when it is not installed there. */
 static int package_file( const char *pkg, char *file, char *program )
 {
     static WRPPACKAGEINFO info;
@@ -404,16 +405,20 @@ static int package_file( const char *pkg, char *file, char *program )
     FILEFINDBUF3          ff;
     ULONG                 found = 1;
     int                   ok = 0;
+    char                  path[CCHMAXPATH], version[sizeof( info.szVersion )];
     if( DosFindFirst( APPS_DIR "\\*.WAP", &dir, FILE_NORMAL | FILE_READONLY | FILE_ARCHIVED, &ff, sizeof( ff ), &found, FIL_STANDARD ) )
         return( 0 );
     do {
-        int len = snprintf( file, CCHMAXPATH, APPS_DIR "\\%s", ff.achName );
-        if( len < 0 || len >= CCHMAXPATH || strpbrk( ff.achName, ";,>" ) ) continue;
-        if( WrpQueryPackageInfo( file, &info ) == NO_ERROR && strcmp( info.szId, pkg ) == 0 ) {
+        int len = snprintf( path, sizeof( path ), APPS_DIR "\\%s", ff.achName );
+        if( len < 0 || (size_t)len >= sizeof( path ) || strpbrk( ff.achName, ";,>" ) ) continue;
+        if( WrpQueryPackageInfo( path, &info ) == NO_ERROR && strcmp( info.szId, pkg ) == 0
+            && ( !ok || newer_version( info.szVersion, version ) ) ) {
+            strcpy( file, path );
+            strcpy( version, info.szVersion );
             snprintf( program, CCHMAXPATH, "%s", info.szProgram );
             ok = 1;
         }
-    } while( !ok && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
+    } while( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) );
     DosFindClose( dir );
     return( ok );
 }
@@ -1298,6 +1303,31 @@ SOM_Scope unsigned long SOMLINK wrpshl_ConfirmSigner( org_warpine_Shell *somSelf
     return( answer );
 }
 
+#define UPDATE_ID 710
+
+/* A newer version of an installed package (ADR-0232). */
+SOM_Scope unsigned long SOMLINK wrpshl_ConfirmUpdate( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
+                                                      string installed, string version, string signer )
+{
+    static const ASKBUTTON buttons[] = { { "Replace", UPDATE_ID + 1 }, { "~Do not run", UPDATE_ID } };
+    static char text[1024];
+    ULONG       answer;
+    (void)somSelf;
+    if( caller_package() ) { deny( ev, "a package does not ask about updates" ); return( 0 ); }
+    if( confirming ) { deny( ev, "a question about a package is open already" ); return( 0 ); }
+    snprintf( text, sizeof( text ),
+              "This is a newer version of an installed package.\n\n"
+              "Package: %.80s\nIt calls itself: %.240s\nInstalled: version %.40s\nThis one: version %.40s, %.100s\n\n"
+              "Replace the installed version, and run this one? Its data stays.",
+              package ? package : "", name ? name : "", installed ? installed : "", version ? version : "", signer ? signer : "" );
+    printf( "wpshell: bus confirm update of %s\n", package ? package : "" );
+    fflush( stdout );
+    answer = ask_about_package( text, "Warpine: a package's update", buttons, 2 ) - UPDATE_ID;
+    printf( "wpshell: bus confirm update of %s -> %s\n", package ? package : "", answer ? "replace" : "no" );
+    fflush( stdout );
+    return( answer );
+}
+
 /* What a notification's window shows: its text, its NotifyEx id (0 for
  * Notify's), whose caller hears when it ends, and that call's action
  * labels, a button each (round eight S6). */
@@ -2031,7 +2061,14 @@ static ULONG package_objects( ULONG *made )
              * review 2026-12-06). */
             if( strpbrk( ff.achName, ";,>" ) ) continue;
             /* An input method engine names no program to start. */
-            if( WrpQueryPackageInfo( file[n], &info[n] ) == NO_ERROR && info[n].szProgram[0] ) n++;
+            if( WrpQueryPackageInfo( file[n], &info[n] ) != NO_ERROR || !info[n].szProgram[0] ) continue;
+            /* Of two files of one ID the newer version counts (ADR-0232). */
+            for( i = 0; i < n && strcmp( info[i].szId, info[n].szId ) != 0; i++ );
+            if( i == n ) { n++; continue; }
+            if( newer_version( info[n].szVersion, info[i].szVersion ) ) {
+                info[i] = info[n];
+                strcpy( file[i], file[n] );
+            }
         } while( n < MAX_PACKAGES && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
         DosFindClose( dir );
     }

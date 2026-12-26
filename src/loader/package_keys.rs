@@ -107,6 +107,14 @@ fn after(known: Option<&Record>, signed: &Checked) -> Result<Option<Record>, Str
     }
 }
 
+/// Whether a package signed as `signed` may take the place of the one of
+/// its ID signed as `installed`: the rule of the recorded key, for a
+/// package that never ran and has none (ADR-0232).
+pub fn may_replace(installed: &Checked, signed: &Checked) -> Result<(), String> {
+    let held = after(None, installed)?;
+    after(held.as_ref(), signed).map(drop)
+}
+
 /// What is known of a package's key before it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Standing {

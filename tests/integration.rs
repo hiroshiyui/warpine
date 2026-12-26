@@ -1984,6 +1984,100 @@ fn a_package_changed_since_it_was_judged_is_not_started() {
             "a package starts its own programs in its own sandbox");
 }
 
+/// `samples/proc_test` as package `id` of `version`, with `more` of a
+/// manifest, in the new file `to`.
+fn proc_package(dir: &Path, id: &str, version: &str, more: &str, to: &Path) {
+    let pkg = tempfile::tempdir_in(dir).expect("tempdir");
+    std::fs::copy(sample_path("samples/proc_test/proc_test.exe"), pkg.path().join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.path().join("WAP.TOML"), format!("[package]\nid = \"{id}\"\nname = \"Updated\"\nversion = \"{version}\"\nprogram = \"PROC.EXE\"\n{more}")).unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(pkg.path()).arg("-o").arg(to).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+}
+
+/// A newer version of an installed package takes its place (ADR-0232):
+/// only when somebody said so, not while it runs, and with its data and
+/// grants kept; an older one does not start.
+#[test]
+fn a_newer_package_replaces_the_installed_one() {
+    const ID: &str = "org.warpine.tests.updated";
+    const SERVER: &str = "[permissions]\nnetwork = \"server\"\n";
+    if !can_run("samples/proc_test/proc_test.exe") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine/drive_c");
+    let apps = drive_c.join("WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    let installed = apps.join("MINE.WAP");
+    proc_package(dir.path(), ID, "1.2", SERVER, &installed);
+    let first = std::fs::read(&installed).unwrap();
+    let file = |version: &str, more: &str| { let f = dir.path().join(format!("v{version}.wap")); proc_package(dir.path(), ID, version, more, &f); f };
+    let (old, same, new) = (file("1.1", SERVER), file("1.2.0", SERVER), file("1.10", SERVER));
+    let warpine_with = |args: &[&std::ffi::OsStr]| {
+        let mut c = Command::new("timeout");
+        c.arg("60").arg(warpine()).args(args).env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let says = |args: &[&std::ffi::OsStr]| {
+        let out = warpine_with(args).output().expect("run warpine");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let open = |f: &Path| says(&[f.as_os_str(), "child".as_ref(), "exit".as_ref(), "7".as_ref()]);
+    let update = |f: &Path| says(&["--update-package".as_ref(), f.as_os_str()]);
+    assert_eq!(says(&["--allow-grants".as_ref(), ID.as_ref()]).0, Some(0));
+    let (code, said) = open(&installed);
+    assert_eq!(code, Some(7), "{said}");
+    let kept = drive_c.join("WARPINE/DATA").join(ID).join("KEPT.TXT");
+    std::fs::write(&kept, "mine").unwrap();
+
+    let (code, said) = open(&old);
+    assert!(code == Some(1) && said.contains("version 1.1 is older than the installed one, 1.2"), "{code:?} {said}");
+    let (code, said) = open(&same);
+    assert_eq!(code, Some(7), "a build of the same version is tried out: {said}");
+    let (code, said) = open(&new);
+    assert!(code == Some(1) && said.contains("nobody could be asked") && said.contains("--update-package"), "{code:?} {said}");
+    let (code, said) = update(&old);
+    assert!(code == Some(1) && said.contains("older"), "{code:?} {said}");
+    let (code, said) = update(&same);
+    assert!(code == Some(0) && said.contains("installed already"), "{code:?} {said}");
+
+    // While it runs nothing takes its place.
+    let mut running = warpine_with(&[installed.as_os_str(), "child".as_ref(), "nap".as_ref(), "6000".as_ref(), "3".as_ref()]).spawn().expect("run warpine");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let refused = loop {
+        // Its start takes a moment: weighed only, as this one is the same.
+        let lock = std::fs::File::options().write(true).open(dir.path().join("state/warpine-package-grants").join(format!(".{ID}.run"))).expect("its lock");
+        if lock.try_lock().is_err() { break update(&new); }
+        drop(lock);
+        assert!(std::time::Instant::now() < deadline, "it never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(refused.0 == Some(1) && refused.1.contains("is running"), "{refused:?}");
+    assert_eq!(running.wait().unwrap().code(), Some(3));
+    assert_eq!(std::fs::read(&installed).unwrap(), first, "nothing of all that changed it");
+
+    let (code, said) = update(&new);
+    assert!(code == Some(0) && said.contains("version 1.10 replaces 1.2"), "{code:?} {said}");
+    assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&new).unwrap());
+    assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1, "under its old name, and nothing beside it");
+    let (code, said) = open(&installed);
+    assert_eq!(code, Some(7), "what it was allowed stays: {said}");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine");
+    // The one replaced, back beside it: the newer one counts.
+    std::fs::write(apps.join("A.WAP"), &first).unwrap();
+    let (code, said) = open(&apps.join("A.WAP"));
+    assert!(code == Some(1) && said.contains("older than the installed one, 1.10"), "{code:?} {said}");
+    std::fs::remove_file(apps.join("A.WAP")).unwrap();
+
+    // A new dangerous grant is asked about, though the old one is allowed.
+    let wider = file("2", "[permissions]\nnetwork = \"server\"\nwrite = [\"D:\\\\\"]\n");
+    assert_eq!(update(&wider).0, Some(0));
+    let (code, said) = open(&installed);
+    assert!(code == Some(1) && said.contains("not allowed yet") && !said.contains("(network server"), "{code:?} {said}");
+    let (code, said) = { std::fs::remove_file(&installed).unwrap(); update(&new) };
+    assert!(code == Some(1) && said.contains("is not installed"), "{code:?} {said}");
+}
+
 /// Round eight K3: a package may start another, unsigned package of
 /// another ID only once the user allowed it
 /// (`warpine --allow-package-start STARTER TARGET`); refused before, with

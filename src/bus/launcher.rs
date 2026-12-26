@@ -91,17 +91,16 @@ pub fn package_files(drives: &mut crate::loader::vfs::DriveManager) -> Vec<Strin
 
 /// The OS/2 path of the program that provides `name`: the Workplace Shell
 /// for its services, else the first of the installed packages `files` (by
-/// file name, [`package_files`]) whose manifest's `[bus] provides` lists
+/// file name, [`package_files`]; the newest version of each) whose manifest's `[bus] provides` lists
 /// it, each read through the drive by `read` (an OS/2 path, at most a
 /// package's largest size).
 pub fn provider_in(files: &[String], read: impl Fn(&str, usize) -> Option<Vec<u8>>, name: &str) -> Option<String> {
     if SHELL_SERVICES.contains(&name) { return Some(crate::loader::pmwp_objects::SHELL_PROGRAM.to_string()); }
     let max = crate::wap::zip::MAX_TOTAL_SIZE as usize;
-    files.iter().map(|f| format!("{APPS_DIR}\\{f}")).find(|path| {
-        read(path, max).and_then(|data| crate::loader::vfs_package::PackageBackend::new(data).ok())
-            .and_then(|p| p.manifest().ok())
-            .is_some_and(|m| m.bus.provides.iter().any(|p| p == name))
-    })
+    let packages = files.iter().map(|f| format!("{APPS_DIR}\\{f}"))
+        .filter_map(|path| Some((crate::loader::vfs_package::manifest_of(read(&path, max)?).ok()?, path))).map(|(m, path)| (path, m));
+    crate::package_update::newest_of_each(packages).into_iter()
+        .find(|(_, m)| m.bus.provides.iter().any(|p| p == name)).map(|(path, _)| path)
 }
 
 /// What the launcher may start.
@@ -333,6 +332,15 @@ mod tests {
         let files = package_files(&mut drives);
         assert_eq!(files, ["JUNK.WAP"], "packages only, through the drive");
         assert_eq!(provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), "org.example.calc"), None);
+        // Of two versions the newer one's: the older does not start (ADR-0232).
+        for (file, version) in [("A.WAP", "1.9"), ("B.WAP", "1.10")] {
+            let manifest = format!("[package]\nformat = \"2\"\nid = \"org.example.calc\"\nname = \"N\"\nversion = \"{version}\"\nprogram = \"P.EXE\"\n[bus]\nown = [\"org.example.calc\"]\nprovides = [\"org.example.calc\"]\n");
+            crate::wap::manifest::parse(&manifest).unwrap();
+            let files = vec![("WAP.TOML".to_string(), manifest.into_bytes()), ("P.EXE".to_string(), b"LX".to_vec())];
+            std::fs::write(dir.path().join("WARPINE/APPS").join(file), crate::wap::zip::write(&files).unwrap()).unwrap();
+        }
+        let files = package_files(&mut drives);
+        assert_eq!(provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), "org.example.calc").as_deref(), Some("C:\\WARPINE\\APPS\\B.WAP"));
         assert!(is_package_file("calc.wap") && !is_package_file(".wap") && !is_package_file("calc.exe"));
     }
 

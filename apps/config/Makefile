@@ -6,7 +6,7 @@ include ../../sdk/os2.mk
 
 BUILD  ?= .
 CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -I../common
-HEADERS = config.h ../common/syscolors.h ../common/pointer.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
+HEADERS = config.h ../common/syscolors.h ../common/pkgversion.h ../common/pointer.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 
 ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(OS2_RC))),)
 all:

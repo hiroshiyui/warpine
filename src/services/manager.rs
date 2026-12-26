@@ -137,17 +137,18 @@ pub fn load_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dy
 /// read through the drive.
 fn package_services(drives: &mut crate::loader::vfs::DriveManager, log: &mut dyn FnMut(&str)) -> Vec<Service> {
     let max = crate::wap::zip::MAX_TOTAL_SIZE as usize;
-    let mut out = Vec::new();
+    let mut packages = Vec::new();
     for file in crate::bus::launcher::package_files(drives) {
         let path = format!("{}\\{file}", crate::bus::launcher::APPS_DIR);
         let Ok(data) = drives.read_whole_file(&path, max) else { continue };
-        match crate::loader::vfs_package::PackageBackend::new(data).map(|p| p.manifest()) {
-            Ok(Ok(m)) => out.extend(m.services.iter().map(|d| svc::from_package(&path, &m.id, d))),
-            Ok(Err(e)) => log(&format!("{file}: {e}")),
-            Err(e) => log(&format!("{file}: not a package: {e}")),
+        match crate::loader::vfs_package::manifest_of(data) {
+            Ok(m) => packages.push((path, m)),
+            Err(e) => log(&format!("{file}: {e}")),
         }
     }
-    out
+    // Of two versions the newer one's: the older does not start (ADR-0232).
+    crate::package_update::newest_of_each(packages).iter()
+        .flat_map(|(path, m)| m.services.iter().map(move |d| svc::from_package(path, &m.id, d))).collect()
 }
 
 /// One service a name (code review 2026-12-11): a host that tells case
@@ -768,6 +769,12 @@ mod tests {
         let sync_at = services.iter().position(|s| s.name == "org.example.app:SYNC").unwrap();
         assert_eq!(plan::start_order(&services, &[sync_at]).unwrap(), [index, sync_at], "its own `after` first");
         assert!(logged.iter().any(|l| l.starts_with("BAD.WAP")), "{logged:?}");
+        // Of two versions the newer one's: the older does not start (ADR-0232).
+        let newer = vec![("WAP.TOML".to_string(), manifest.replace("version = \"1\"", "version = \"1.1\"").into_bytes()), ("P.EXE".to_string(), b"LX".to_vec())];
+        std::fs::write(apps.join("NEW.WAP"), crate::wap::zip::write(&newer).unwrap()).unwrap();
+        let from: Vec<_> = load_services(&mut drives, &mut |_| {}).into_iter().filter_map(|s| s.package).collect();
+        assert_eq!(from, ["C:\\WARPINE\\APPS\\NEW.WAP"; 2]);
+        std::fs::remove_file(apps.join("NEW.WAP")).unwrap();
         std::fs::remove_file(apps.join("APP.WAP")).unwrap();
         assert!(load_services(&mut drives, &mut |_| {}).iter().all(|s| s.package.is_none()), "gone with its file");
     }

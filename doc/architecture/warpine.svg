@@ -116,9 +116,9 @@
 <text xml:space="preserve" text-anchor="start" x="925.12" y="-2676.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">main.rs, api.rs, sandbox.rs</text>
 <text xml:space="preserve" text-anchor="start" x="900.38" y="-2668.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">syscall_filter.rs, cgroup.rs, namespace.rs</text>
 <text xml:space="preserve" text-anchor="start" x="842.25" y="-2660.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">package_starter/mod.rs, package_starter/request.rs, permission_store.rs</text>
-<text xml:space="preserve" text-anchor="start" x="883.5" y="-2652.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">package_trust.rs, host_entries.rs, login_session.rs</text>
-<text xml:space="preserve" text-anchor="start" x="891.38" y="-2644.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">text_screen.rs, settings/mod.rs, settings/file.rs</text>
-<text xml:space="preserve" text-anchor="start" x="915" y="-2636.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">settings/start.rs, settings/table.rs</text>
+<text xml:space="preserve" text-anchor="start" x="877.5" y="-2652.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">package_trust.rs, package_update.rs, host_entries.rs</text>
+<text xml:space="preserve" text-anchor="start" x="887.25" y="-2644.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">login_session.rs, text_screen.rs, settings/mod.rs</text>
+<text xml:space="preserve" text-anchor="start" x="888.75" y="-2636.25" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">settings/file.rs, settings/start.rs, settings/table.rs</text>
 </g>
 <!-- formats -->
 <g id="node4" class="node">

@@ -23,7 +23,7 @@ $(GEN)/wrpsvc.h $(GEN)/wrpsvc.ih $(GEN)/wrpsvc_bus.h &: $(WARPINE_SDK)/include/w
 	mkdir -p $(GEN)
 	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih,bus -o $(GEN) $<
 
-$(BUILD)/wpshell.o: wpshell.c session.h recovery.h palette.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/wpshell.o: wpshell.c session.h recovery.h palette.h ../common/syscolors.h ../common/pkgversion.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The Task Bar (ADR-0192).
@@ -63,7 +63,7 @@ else
 we: $(BUILD)/we/wpshell.exe
 endif
 
-$(BUILD)/we/wpshell.o: wpshell.c session.h recovery.h palette.h ../common/syscolors.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(BUILD)/we/wpshell.o: wpshell.c session.h recovery.h palette.h ../common/syscolors.h ../common/pkgversion.h $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	mkdir -p $(BUILD)/we
 	$(CC) $(WE_CFLAGS) -c $< -o $@
 $(BUILD)/we/taskbar.o: taskbar.c taskbar.h palette.h $(OS2_WE_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)

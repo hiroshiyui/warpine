@@ -46,7 +46,7 @@ const COMMANDS: &[&str] = &[
     crate::input::service::SERVICE_SWITCH, crate::input::launcher::LAUNCHER_SWITCH, crate::input::try_engine::TRY_SWITCH,
     crate::input::learned::CLEAR_SWITCH, crate::gpu::SERVER_SWITCH, crate::gpu::CHECK_SWITCH,
     crate::package_trust::TRUST_SWITCH, crate::package_trust::UNTRUST_SWITCH, crate::package_trust::LIST_KEYS_SWITCH,
-    crate::package_trust::IMPORT_KEY_SWITCH, crate::package_trust::FORGET_KEY_SWITCH,
+    crate::package_trust::IMPORT_KEY_SWITCH, crate::package_trust::FORGET_KEY_SWITCH, crate::package_update::UPDATE_SWITCH,
 ];
 
 fn is_command(word: &OsStr) -> bool {

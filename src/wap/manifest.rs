@@ -948,14 +948,29 @@ fn parse_format(s: &str) -> Result<u32, String> {
     Ok(number)
 }
 
+/// The most numbers a version has.
+const MAX_VERSION_NUMBERS: usize = 4;
+
 /// A version: one to four numbers separated by dots.
 fn check_version(v: &str) -> Result<(), String> {
     let parts: Vec<&str> = v.split('.').collect();
-    if (1..=4).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit())) {
+    if (1..=MAX_VERSION_NUMBERS).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit())) {
         Ok(())
     } else {
         Err(format!("not a version (one to four numbers, such as 1.2.0): {v:?}"))
     }
+}
+
+/// Versions `a` and `b`, each as [`check_version`] takes it, compared
+/// number by number; one that is missing is 0 (ADR-0232).
+#[allow(dead_code)]
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let numbers = |v: &str| {
+        let mut n = [0u32; MAX_VERSION_NUMBERS];
+        for (n, part) in n.iter_mut().zip(v.split('.')) { *n = part.parse().unwrap_or(0); }
+        n
+    };
+    numbers(a).cmp(&numbers(b))
 }
 
 /// A file in the package, as the manifest names it: relative, with `/` or
@@ -1080,6 +1095,16 @@ write = ['C:\DOCUMENTS\NOTES']
 network = "client"
 devices = ["sound"]
 "#;
+
+    #[test]
+    fn versions_are_compared_by_their_numbers() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        for (a, b, want) in [("1.2", "1.2.0", Equal), ("1.2", "1.10", Less), ("2", "1.9.9.9", Greater), ("1.0.0.1", "1", Greater),
+                             ("01.2", "1.02", Equal), ("999999999", "1000000", Greater)] {
+            assert!(check_version(a).is_ok() && check_version(b).is_ok());
+            assert_eq!((compare_versions(a, b), compare_versions(b, a)), (want, want.reverse()), "{a} {b}");
+        }
+    }
 
     /// Every key of the schema, read.
     #[test]

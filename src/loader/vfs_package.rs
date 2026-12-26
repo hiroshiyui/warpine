@@ -723,6 +723,12 @@ pub fn inspect(data: Vec<u8>) -> Result<(crate::wap::manifest::Manifest, crate::
     Ok((manifest, signed))
 }
 
+/// Package `data`'s manifest alone, its signatures not looked at: to find
+/// a package among others before it is checked.
+pub fn manifest_of(data: Vec<u8>) -> Result<crate::wap::manifest::Manifest, String> {
+    PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?.manifest()
+}
+
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
 /// step 2b): read and check its manifest, then mount it read-only. The
 /// program to run is the manifest's, or `program` (a path in the package,

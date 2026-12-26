@@ -1399,6 +1399,22 @@ fn an_input_method_engines_package_can_tell_nobody() {
     let said = String::from_utf8(asked.wait_with_output().unwrap().stdout).unwrap();
     assert_kept_in(said.lines().find(|l| l.starts_with("key f7")).unwrap_or_else(|| panic!("{said}")), &drive);
 
+    // Another version of it is tried without being installed, and takes the
+    // installed one's place by the command (ADR-0232).
+    let installed = drive.join("WARPINE/APPS/ENGINE.WAP");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::copy(&package, &installed).unwrap();
+    let (tree, two) = (dir.path().join("pkg"), dir.path().join("two.wap"));
+    let manifest = std::fs::read_to_string(tree.join("WAP.TOML")).unwrap().replace("version = \"1\"", "version = \"2\"");
+    std::fs::write(tree.join("WAP.TOML"), manifest).unwrap();
+    assert!(Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&tree).arg("-o").arg(&two).status().expect("run wap").success());
+    let text = tried(dir.path(), &two, "engine\n");
+    assert!(text.contains("an engine is ready"), "{text}");
+    let out = Command::new(warpine()).arg("--update-package").arg(&two).envs(PINNED_ENV.iter().copied())
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).output().expect("run warpine");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&two).unwrap());
+
     // Without its sandbox it does not run at all.
     for var in [("WARPINE_NAMESPACES", "off"), ("WARPINE_SANDBOX", "off"), ("WARPINE_NAMESPACES_FAIL", "1")] {
         heard(dir.path(), &package, Some(var), "engine\n", "does not run without");
@@ -7058,6 +7074,133 @@ fn gui_a_packages_signer_is_asked_about_on_the_desktop() {
     std::fs::remove_file(&shell).unwrap();
     let (code, errors) = alone();
     assert_eq!(code, Some(7), "{errors}");
+}
+
+/// A newer version of a signed package that never ran (ADR-0232): nothing
+/// of another key, or of none, takes its place, not even by the command;
+/// the user is asked on a terminal, after the question about its signer.
+#[test]
+fn a_package_is_updated_by_its_own_key_alone() {
+    const ID: &str = "org.warpine.tests.updated";
+    if !can_run("samples/proc_test/proc_test.exe") { return; }
+    if !Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success()) { return; }
+    let (Some(mine), Some(other)) = (GpgHome::new(), GpgHome::new()) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    let make = |home: Option<&GpgHome>, version: &str, to: &Path| {
+        proc_package(dir.path(), ID, version, "", to);
+        let Some(home) = home else { return };
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("sign").arg(to).env("GNUPGHOME", home.path()).output().expect("wap sign");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    for home in [&mine, &other] { home.gpg(&["--batch", "--quick-gen-key", "A Publisher <publisher@example.org>", "ed25519", "cert,sign", "1y"], ""); }
+    let (installed, new, unsigned, foreign) = (apps.join("MINE.WAP"), dir.path().join("new.wap"), dir.path().join("unsigned.wap"), dir.path().join("foreign.wap"));
+    make(Some(&mine), "1", &installed);
+    make(Some(&mine), "2", &new);
+    make(None, "3", &unsigned);
+    make(Some(&other), "3", &foreign);
+    // Nor does one of the same version run over its data.
+    let again = dir.path().join("again.wap");
+    make(Some(&other), "1", &again);
+    let first = std::fs::read(&installed).unwrap();
+    let env = |c: &mut Command| {
+        c.env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path().join("state")).env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy");
+    };
+    for (file, why) in [(&unsigned, "unsigned"), (&foreign, "was signed by"), (&again, "was signed by")] {
+        for args in [vec!["--update-package".as_ref(), file.as_os_str()], vec![file.as_os_str()]] {
+            let mut c = Command::new(warpine());
+            c.args(&args).env("WARPINE_HEADLESS", "1").stdin(Stdio::null());
+            env(&mut c);
+            let out = c.output().expect("run warpine");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && said.contains(why), "{args:?}: {said}");
+        }
+    }
+    let session = dir.path().join("session.script");
+    std::fs::write(&session, "15000 quit\n").unwrap();
+    // The answers, each typed once its question is there.
+    let open = |answers: &[&str]| {
+        let mut c = Command::new("script");
+        c.args(["-qec", &format!("timeout --foreground 30 {} {} child exit 7", warpine(), new.display())]).arg("/dev/null")
+            .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_VIO").env("WARPINE_GUI_SCRIPT", &session)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        env(&mut c);
+        let mut child = c.spawn().expect("run script");
+        let (mut typing, mut screen) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (mut text, mut piece, mut given) = (Vec::new(), [0u8; 4096], 0);
+        while let Ok(n @ 1..) = std::io::Read::read(&mut screen, &mut piece) {
+            text.extend_from_slice(&piece[..n]);
+            if String::from_utf8_lossy(&text).matches("Your answer").count() > given && let Some(answer) = answers.get(given) {
+                std::io::Write::write_all(&mut typing, format!("{answer}\n").as_bytes()).unwrap();
+                given += 1;
+            }
+        }
+        (child.wait().unwrap().code(), String::from_utf8_lossy(&text).into_owned())
+    };
+    let (code, said) = open(&["r", "n"]);
+    assert!(code == Some(1) && said.contains(&format!("Package {ID} is installed, version 1. This is version 2 (signed by the installed one's key)"))
+            && said.contains("not started: as you answered"), "{code:?} {said}");
+    let record = dir.path().join("state/warpine-package-keys").join(ID);
+    assert!(std::fs::read(&installed).unwrap() == first && !record.exists(), "nothing changed, no key recorded");
+    let (code, said) = open(&["r", "u"]);
+    assert!(code == Some(7) && said.contains("version 2 replaces 1"), "{code:?} {said}");
+    assert!(std::fs::read(&installed).unwrap() == std::fs::read(&new).unwrap() && record.exists());
+    let (code, said) = open(&["r"]);
+    assert!(code == Some(7) && !said.contains("is installed, version"), "no more to replace: {code:?} {said}");
+}
+
+/// A newer version of an installed package opened without a terminal is
+/// asked about in the Shell's box (ADR-0232): *Do not run*, the default,
+/// changes nothing, *Replace* puts it in the old one's place and runs it.
+#[test]
+fn gui_a_packages_update_is_asked_about_on_the_desktop() {
+    const ID: &str = "org.warpine.tests.updated";
+    if !can_run("samples/proc_test/proc_test.exe") || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell_at(dir.path(), false);
+    let apps = home.join("warpine/drive_c/WARPINE/APPS");
+    std::fs::create_dir_all(&apps).unwrap();
+    let (installed, new) = (apps.join("MINE.WAP"), dir.path().join("new.wap"));
+    proc_package(dir.path(), ID, "1.9", "", &installed);
+    proc_package(dir.path(), ID, "1.10", "", &new);
+    let first = std::fs::read(&installed).unwrap();
+    let session = |key: &str| {
+        let script = home.join("session.script");
+        let seen = home.join("seen.ppm");
+        // A letter answers nothing: it may have been meant for another window.
+        let mut presses = format!("9000 dump {}\n9200 text r\n", seen.display());
+        for i in 0..20 { for (n, k) in key.split(' ').enumerate() { presses += &format!("{} key {k}\n", 9500 + i * 1000 + n * 200); } }
+        std::fs::write(&script, presses).unwrap();
+        let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP"], Some(&script)).spawn().expect("the Shell");
+        let mut log = std::io::BufReader::new(shell.stdout.take().unwrap());
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut log, &mut said).expect("the Shell's first line");
+        let out = on_the_shells_drive(&home, &new, &["child", "exit", "7"], None).stderr(Stdio::piped()).output().expect("the package");
+        // SAFETY: killpg(2) on a process group this test made.
+        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        let _ = shell.wait();
+        let _ = std::io::Read::read_to_string(&mut log, &mut said);
+        end_session(&home);
+        if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+            let _ = std::fs::copy(&seen, Path::new(&keep).join(format!("update_{}.ppm", key.replace(' ', "_"))));
+        }
+        (out.status.code(), said, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (code, said, errors) = session("enter");
+    assert!(code == Some(1) && said.contains(&format!("bus confirm update of {ID} -> no")) && errors.contains("as you answered"), "{code:?}\n{said}\n{errors}");
+    assert_eq!(std::fs::read(&installed).unwrap(), first);
+    let (code, said, errors) = session("tab enter");
+    assert!(code == Some(7) && said.contains(&format!("bus confirm update of {ID} -> replace")), "{code:?}\n{said}\n{errors}");
+    assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&new).unwrap());
+    // The Shell is not there: no box, no update, no start.
+    proc_package(dir.path(), ID, "2", "", &dir.path().join("two.wap"));
+    std::fs::remove_file(shell_dir.join("WPSHELL.EXE")).unwrap();
+    let out = on_the_shells_drive(&home, &dir.path().join("two.wap"), &["child", "exit", "7"], None).stderr(Stdio::piped()).output().expect("the package");
+    end_session(&home);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(1) && errors.contains("nobody could be asked"), "{errors}");
 }
 
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a

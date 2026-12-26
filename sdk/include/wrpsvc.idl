@@ -143,6 +143,13 @@ module org {
             // line; either may be "". 0 do not run it, 1 run it this time,
             // 2 trust the key for the package. Asked by Warpine itself,
             // never by a package, one question at a time (Denied).
+            unsigned long ConfirmUpdate(in string package, in string name, in string installed, in string version,
+                                        in string signer) raises(Denied);
+            // A newer version of an installed package (ADR-0232): ask the
+            // user whether version `version` of package `package`, named
+            // `name`, replaces version `installed`; `signer` says how it is
+            // signed. 0 no, do not run it, 1 replace it and run it. Asked
+            // as ConfirmSigner is.
             // The file portal (ADR-0211 decision 3): show the standard
             // file dialog for the calling package, titled `title` and
             // starting at `name`, a Save As dialog when flags is 1, and
@@ -155,7 +162,8 @@ module org {
 #ifdef __SOMIDL__
             implementation {
                 releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith,
-                              RecordSession, ChooseOpener, QueryProgram, ChooseFile, ConfirmGrants, ConfirmSigner;
+                              RecordSession, ChooseOpener, QueryProgram, ChooseFile, ConfirmGrants, ConfirmSigner,
+                              ConfirmUpdate;
                 functionprefix = wrpshl_;
             };
 #endif

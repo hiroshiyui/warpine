@@ -29,7 +29,7 @@ pub const COMMANDS: [(&str, &str); 5] = [
     (TRUST_SWITCH, "ID|FILE.WAP FINGERPRINT"), (UNTRUST_SWITCH, "ID"), (LIST_KEYS_SWITCH, ""), (IMPORT_KEY_SWITCH, "FILE"), (FORGET_KEY_SWITCH, "ID"),
 ];
 
-/// The user's answer to [`ask`].
+/// The user's answer about a signer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Trust,
@@ -66,7 +66,7 @@ pub fn place(by_the_user: bool, terminal: bool, headless: bool) -> Place {
 const TRIES: usize = 3;
 const MAX_ANSWER: usize = 64;
 /// How much of the signer's name the question shows: less than a line.
-const MAX_NAME_ASKED: usize = 48;
+pub const MAX_NAME_ASKED: usize = 48;
 
 /// Whether the start of a package asks the user, where it can ([`place`]):
 /// only for an OpenPGP key not trusted yet.
@@ -98,7 +98,7 @@ const SHELL_TRUST: u32 = 2;
 /// `name`, which a package or a key claims, as a question shows it: nothing
 /// in it hides or turns round what stands beside it, and what is cut off is
 /// marked.
-fn as_shown(name: &str, most: usize) -> String {
+pub fn as_shown(name: &str, most: usize) -> String {
     let name = pgp::printable(name.as_bytes());
     let mut shown: String = name.chars().take(most).collect();
     if shown.len() < name.len() { shown.push('…'); }
@@ -126,6 +126,16 @@ pub fn at_a_terminal() -> bool {
 
 /// Ask on the terminal whether package `id`, signed by `signer`, runs.
 pub fn ask_on_terminal(id: &str, signer: &Signer) -> Answer {
+    match choose_on_terminal(&signer_question(id, signer), "tr") {
+        Some('t') => Answer::Trust,
+        Some(_) => Answer::RunOnce,
+        None => Answer::DoNotRun,
+    }
+}
+
+/// Ask `question` on the terminal: the letter of `letters` answered, or
+/// `None` for `n`, nothing, or what is no answer.
+pub fn choose_on_terminal(question: &str, letters: &str) -> Option<char> {
     use std::os::fd::AsFd;
     // Not through `Stdin`, whose buffer would keep what is typed after the
     // answer for the program.
@@ -139,34 +149,40 @@ pub fn ask_on_terminal(id: &str, signer: &Signer) -> Answer {
                 // touches no memory.
                 unsafe { libc::tcflush(std::os::fd::AsRawFd::as_raw_fd(&terminal), libc::TCIFLUSH); }
             };
-            ask(id, signer, &mut &terminal, &mut std::io::stderr(), forget)
+            choose(question, letters, &mut &terminal, &mut std::io::stderr(), forget)
         }
-        Err(_) => Answer::DoNotRun,
+        Err(_) => None,
     }
 }
 
-/// The question to `out`, its answer from `input`: nothing, or no answer,
-/// does not run the package. `forget` drops what `input` holds already.
-fn ask(id: &str, signer: &Signer, input: &mut impl Read, out: &mut impl Write, forget: impl FnOnce()) -> Answer {
+/// What the user is asked about package `id`, signed by `signer`.
+fn signer_question(id: &str, signer: &Signer) -> String {
     let mut text = format!("\nPackage {id} is signed by a key you have not trusted for it.\n  key:     {}\n", pgp::grouped(&signer.fingerprint));
     if let Some(name) = &signer.name {
         let shown = as_shown(name, MAX_NAME_ASKED);
         text += &format!("  name:    \"{shown}\"\n           (the signer's own claim: Warpine cannot check it)\n");
     }
     for w in &signer.warnings { text += &format!("  warning: {w}\n"); }
-    text += "Compare the key with the one its publisher shows elsewhere.\n  t = trust it for this package    r = run it this time    n = do not run it\n";
-    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    text + "Compare the key with the one its publisher shows elsewhere.\n  t = trust it for this package    r = run it this time    n = do not run it\n"
+}
+
+/// `question` to `out`, its answer from `input`: one of `letters`, in
+/// lower case, or `None`, which changes nothing. `forget` drops what
+/// `input` holds already.
+fn choose(question: &str, letters: &str, input: &mut impl Read, out: &mut impl Write, forget: impl FnOnce()) -> Option<char> {
+    let _ = out.write_all(question.as_bytes()).and_then(|()| out.flush());
     forget();
     for _ in 0..TRIES {
         let _ = out.write_all(b"Your answer (n): ").and_then(|()| out.flush());
-        match read_line(input).as_deref().map(str::trim) {
-            Some("t" | "T") => return Answer::Trust,
-            Some("r" | "R") => return Answer::RunOnce,
-            None | Some("" | "n" | "N") => return Answer::DoNotRun,
-            Some(_) => {}
+        let line = read_line(input)?;
+        let mut typed = line.trim().chars().map(|c| c.to_ascii_lowercase());
+        match (typed.next(), typed.next()) {
+            (None | Some('n'), None) => return None,
+            (Some(c), None) if letters.contains(c) => return Some(c),
+            _ => {}
         }
     }
-    Answer::DoNotRun
+    None
 }
 
 /// One line of `input`, byte by byte, so nothing after it is taken; `None`
@@ -288,6 +304,14 @@ fn import(keys: &PackageKeys, file: &std::path::Path) -> Result<String, String> 
 mod tests {
     use super::*;
     use crate::loader::package_keys::tests::{signed, ID};
+
+    fn ask(id: &str, signer: &Signer, input: &mut impl Read, out: &mut impl Write, forget: impl FnOnce()) -> Answer {
+        match choose(&signer_question(id, signer), "tr", input, out, forget) {
+            Some('t') => Answer::Trust,
+            Some(_) => Answer::RunOnce,
+            None => Answer::DoNotRun,
+        }
+    }
 
     fn answer(typed: &str) -> (Answer, String, String) {
         let s = signed(Some("good"), None).openpgp.unwrap();

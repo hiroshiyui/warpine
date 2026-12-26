@@ -200,6 +200,11 @@ fn is_store_name(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
+/// The lock in `dir` that every run of package `id` holds shared.
+pub fn run_lock(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!(".{id}.run"))
+}
+
 /// Make the store's directory, the user's alone.
 pub fn make_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

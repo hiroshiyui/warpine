@@ -34,6 +34,7 @@
 #include "config.h"
 #include "syscolors.h"
 #include "pointer.h"
+#include "../common/pkgversion.h"
 
 #define APP_TITLE    "System Setup"
 #define CLIENT_CLASS "WrpConfig"
@@ -419,17 +420,34 @@ static void package_user_grants( const char *wap, char *buf, size_t cb )
     if( changed && at + 80 < cb ) snprintf( buf + at, cb - at, "(warpine --settings deny-grant, allow-grant, forget-grant)\r\n" );
 }
 
-/* The packages in C:\WARPINE\APPS: their paths into paths (at most max). */
+/* The packages in C:\WARPINE\APPS: their paths into paths (at most max);
+ * of two files of one ID the newer version's (ADR-0232). */
 static ULONG find_packages( char paths[][CCHMAXPATH], ULONG max )
 {
+    static struct { char id[65]; char version[32]; } known[MAX_PACKAGES];
+    static WRPPACKAGEINFO info;
     HDIR         hdir = HDIR_CREATE;
     FILEFINDBUF3 ff;
     ULONG        n = 1, found = 0;
     if( DosFindFirst( (PCSZ)APPS_DIR "\\*.WAP", &hdir, FILE_NORMAL | FILE_READONLY, &ff, sizeof( ff ), &n, FIL_STANDARD ) )
         return( 0 );
     do {
-        if( found < max ) snprintf( paths[found++], CCHMAXPATH, "%s\\%s", APPS_DIR, ff.achName );
+        char  path[CCHMAXPATH];
+        ULONG i = found;
+        snprintf( path, sizeof( path ), "%s\\%s", APPS_DIR, ff.achName );
         n = 1;
+        if( found == max || found == MAX_PACKAGES ) break;
+        /* One that says nothing of itself is listed all the same. */
+        if( WrpQueryPackageInfo( (PCSZ)path, &info ) == NO_ERROR ) {
+            for( i = 0; i < found && strcmp( known[i].id, info.szId ) != 0; i++ );
+            if( i < found && !newer_version( info.szVersion, known[i].version ) ) continue;
+        } else {
+            info.szId[0] = info.szVersion[0] = '\0';
+        }
+        strcpy( known[i].id, info.szId );
+        strcpy( known[i].version, info.szVersion );
+        strcpy( paths[i], path );
+        if( i == found ) found++;
     } while( DosFindNext( hdir, &ff, sizeof( ff ), &n ) == NO_ERROR );
     DosFindClose( hdir );
     return( found );

@@ -24,6 +24,7 @@ pub mod services;
 pub mod settings;
 pub mod permission_store;
 pub mod package_trust;
+pub mod package_update;
 pub mod host_entries;
 pub mod login_session;
 pub mod text_screen;
@@ -306,12 +307,13 @@ fn usage(warpine: &str) -> String {
              \x20      {warpine} {} [...]  Show or change what is kept in the settings file\n\
              \x20      {warpine} {} [<os2_executable> [arguments...]]  A Warpine login session\n\
              \x20      {warpine} {} [...]  See whose signed packages ran; its companions are in the reference manual\n\
+             \x20      {warpine} {} <package>  Put a newer version in the place of an installed package\n\
              \x20      {warpine} --compat          Print API compatibility report\n\
              \x20      {warpine} {LICENSES_SWITCH}        Print the licences of Warpine, its built-in fonts and assets\n\
              \x20      {warpine} {} <path>  Confine as a program would, then try to read <path>\n\
              \x20      {warpine} {} guest|desktop-server|bus-server|input-service  Filter system calls as that role would, then report\n\
              \x20      {warpine} {} <engine>  Try an input method engine with the steps on standard input\n",
-            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, package_trust::LIST_KEYS_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
+            settings::SETTINGS_SWITCH, login_session::LOGIN_SESSION_SWITCH, package_trust::LIST_KEYS_SWITCH, package_update::UPDATE_SWITCH, sandbox::CHECK_SWITCH, syscall_filter::CHECK_SWITCH,
             input::try_engine::TRY_SWITCH)
 }
 
@@ -495,6 +497,8 @@ fn main() {
     // `warpine --trust-package` and the other commands on the packages'
     // keys (ADR-0226).
     if let Some(code) = package_trust::run_command(&args[1..]) { std::process::exit(code); }
+    // `warpine --update-package FILE.WAP` (ADR-0232).
+    if args[1] == package_update::UPDATE_SWITCH { std::process::exit(package_update::run_command(&args[1..])); }
     // `warpine --clear-engine-data ID`: the user deletes what an input
     // method engine learned (ADR-0227).
     if args[1] == input::learned::CLEAR_SWITCH {
@@ -1360,7 +1364,7 @@ fn begin_run(dir: &std::path::Path, id: &str, signed: &wap::sig::Checked, allowe
     let _ = permission_store::make_dir(dir);
     let lock = {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!(".{id}.run"))).ok()
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(permission_store::run_lock(dir, id)).ok()
     };
     let alone = lock.as_ref().is_some_and(|l| l.try_lock().is_ok());
     let kept = permission_store::update(dir, id, |store| {
@@ -1429,26 +1433,52 @@ fn package_signed_as(arg: &str) -> Option<(String, wap::sig::Checked)> {
 
 /// The manifest and signatures of the package in host file `path`.
 fn read_package(path: &std::path::Path) -> Option<(wap::manifest::Manifest, wap::sig::Checked)> {
+    loader::vfs_package::inspect(read_package_file(path).ok()?).ok()
+}
+
+/// The package file `path`, no larger than a package may be.
+pub(crate) fn read_package_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut data = Vec::new();
-    std::fs::File::open(path).ok()?.take(MAX_PACKAGE + 1).read_to_end(&mut data).ok()?;
-    if data.len() as u64 > MAX_PACKAGE { return None; }
-    loader::vfs_package::inspect(data).ok()
+    std::fs::File::open(path).and_then(|f| f.take(MAX_PACKAGE + 1).read_to_end(&mut data)).map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_PACKAGE { return Err("the package is too large".into()); }
+    Ok(data)
 }
 
 /// The package in `C:\WARPINE\APPS` whose ID is `id`: its host file,
 /// manifest and signatures.
 pub(crate) fn installed_package(id: &str) -> Option<(std::path::PathBuf, wap::manifest::Manifest, wap::sig::Checked)> {
-    installed_packages().find(|(_, m, _)| m.id == id)
+    let (file, _) = installed_packages().into_iter().find(|(_, m)| m.id == id)?;
+    read_package(&file).map(|(m, s)| (file, m, s))
 }
 
-/// The packages in `C:\WARPINE\APPS`; of two with one ID always the same
-/// comes first.
-fn installed_packages() -> impl Iterator<Item = (std::path::PathBuf, wap::manifest::Manifest, wap::sig::Checked)> {
+/// The program package `data`, with manifest `m`, starts can be read and is
+/// one Warpine runs.
+pub(crate) fn program_of_package(m: &wap::manifest::Manifest, data: Vec<u8>) -> Result<(), String> {
+    let path = wap::manifest::package_path(&m.program);
+    let image = loader::vfs_package::PackageBackend::new(data).ok().and_then(|p| p.file(&path, loader::lx_loader::MAX_DRIVE_MODULE as u64))
+        .ok_or_else(|| format!("the program {} cannot be read from the package", m.program))?;
+    format_of(&image).map(drop).map_err(|e| format!("{}: {e}", m.program))
+}
+
+/// The same, for a newer one to be weighed against (ADR-0232): one whose
+/// signature does not hold is there too.
+pub(crate) fn installed_version(id: &str) -> Option<package_update::Installed> {
+    let (file, m) = installed_packages().into_iter().find(|(_, m)| m.id == id)?;
+    let signed = read_package(&file).map(|(_, signed)| signed);
+    Some(package_update::Installed { file, version: m.version, signed })
+}
+
+/// The packages in `C:\WARPINE\APPS`, the newest version of each ID, by
+/// file name. Their signatures are not looked at yet.
+fn installed_packages() -> Vec<(std::path::PathBuf, wap::manifest::Manifest)> {
     let apps = loader::vfs::DriveManager::default_drive_c_path().join("WARPINE/APPS");
     let mut files: Vec<_> = std::fs::read_dir(apps).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_package(p)).take(MAX_APPS_SCANNED).collect();
     files.sort();
-    files.into_iter().filter_map(|p| read_package(&p).map(|(m, s)| (p, m, s)))
+    package_update::newest_of_each(files.into_iter().filter_map(|p| {
+        let manifest = loader::vfs_package::manifest_of(read_package_file(&p).ok()?).ok()?;
+        Some((p, manifest))
+    }))
 }
 
 /// Those of `ids` that are installed input method engines (ADR-0215), each
@@ -1456,10 +1486,10 @@ fn installed_packages() -> impl Iterator<Item = (std::path::PathBuf, wap::manife
 pub(crate) fn installed_engines(ids: &[&str]) -> Vec<(std::path::PathBuf, input::proto::Named)> {
     let mut left = ids.to_vec();
     let mut found = Vec::new();
-    for (file, m, _) in installed_packages() {
+    for (file, m) in installed_packages() {
         let Some(at) = left.iter().position(|id| *id == m.id) else { continue };
         left.swap_remove(at);
-        if m.engine.is_some() { found.push((file, input::proto::Named { id: m.id, name: m.name }.fit())); }
+        if m.engine.is_some() && read_package(&file).is_some() { found.push((file, input::proto::Named { id: m.id, name: m.name }.fit())); }
         if left.is_empty() { break; }
     }
     found
@@ -1565,6 +1595,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             fail("SECURITY: not the package file its starter checked; not started".into());
         }
     }
+    let identity = |m: std::fs::Metadata| { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) };
+    let opened = file.metadata().ok().map(identity);
+    // Open until it runs, so that no other file gets its inode number.
+    let kept_open = file.try_clone();
     file.take(MAX_PACKAGE + 1).read_to_end(&mut data).unwrap_or_else(|e| fail(e.to_string()));
     if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
     let read = loader::inherit::package_sha256(&data);
@@ -1629,6 +1663,21 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     let place = package_trust::place(by_the_user, loader::inherit::own_depth() == 0 && package_trust::at_a_terminal(),
                                      env::var_os("WARPINE_HEADLESS").is_some());
     let services = loader.shared.npipes.lock_or_recover().services_dir();
+    // Another version of it installed (ADR-0232): an older one than that does
+    // not run over its data, a newer one takes its place or does not run. Not
+    // for the package's own programs, whose first process went through this.
+    let refuse_version = |why: String| -> ! {
+        if place == package_trust::Place::Desktop && let Some(s) = services.as_deref() { package_trust::refused_on_desktop(s, &package.manifest.name, &why); }
+        fail(format!("{id}: not started: {why}"))
+    };
+    let version = package.manifest.version.clone();
+    // An engine's file its launcher chose, or the user's `--try-engine`.
+    let weighed = || -> Result<Option<package_update::Update>, String> {
+        if namespace::inside() || engine || starter.as_deref() == Some(id.as_str()) { return Ok(None); }
+        installed_version(&id).map_or(Ok(None), |there| package_update::weigh(&version, &package.signed, &there))
+    };
+    let update = weighed().unwrap_or_else(|e| refuse_version(e));
+    if update.is_some() && let Some(dir) = package_grants_dir() && let Err(e) = package_update::while_not_running(&dir, &id) { refuse_version(e); }
     let mut trust = false;
     let mut warned = false;
     if let Some(signer) = &package.signed.openpgp && package_trust::asks(&package.signed, standing) {
@@ -1650,6 +1699,10 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
             // Nobody to ask: it runs, marked (ADR-0226 item 5).
             None => {}
         }
+    }
+    if let Some(update) = &update {
+        package_update::ask(place, services.as_deref(), &id, &package.manifest.name, update)
+            .unwrap_or_else(|e| fail(format!("{id}: {e}")));
     }
     // What the user granted it through a portal and kept (ADR-0211
     // decisions 3 and 4) joins its manifest's grants, so Landlock's rules
@@ -1786,7 +1839,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // Nothing refuses it any more: only now is its ID held to its key, and
     // are its grants its own. A package refused before that leaves what
     // another of its ID was granted, and its ID free (code review of round
-    // 63).
+    // 63). The installed version goes first: a key kept without it would
+    // keep that one from starting.
+    if let Some(update) = &update {
+        let grants = grants_dir.as_deref().unwrap_or_else(|| fail("no state directory (set XDG_STATE_HOME or HOME)".into()));
+        // The bytes judged, and no others.
+        let judged = read_package_file(std::path::Path::new(file_path)).ok().filter(|d| loader::inherit::package_sha256(d) == read)
+            .unwrap_or_else(|| fail(format!("{id}: the package file changed while it was being started; open it again")));
+        let again = || { keys.judge(&id, &package.signed)?; weighed() };
+        package_update::make(update, &id, &judged, grants, again).unwrap_or_else(|e| refuse_version(e));
+        eprintln!("warpine: {id}: version {} replaces {}", update.to, update.from);
+    }
     keys.keep(&id, &package.signed, trust).unwrap_or_else(|e| fail(format!("{id}: {e}")));
     // What is wrong with its key, where the terminal's lines are not seen.
     if place == package_trust::Place::Desktop && !warned && let Some(services) = &services {
@@ -1794,6 +1857,17 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     }
     let _run_lock = grants_dir.as_deref().filter(|_| !namespace::inside() && (!engine || !allowed.is_empty()))
         .and_then(|d| begin_run(d, &id, &package.signed, &allowed));
+    // From here on no update takes the file's place, nor makes this the older
+    // version: one may have, while the user was asked.
+    if !namespace::inside() && std::fs::metadata(file_path).ok().map(identity) != opened {
+        fail(format!("{id}: the package file changed while it was being started; open it again"));
+    }
+    drop(kept_open);
+    match weighed() {
+        Ok(None) => {}
+        Ok(Some(_)) => refuse_version("another version was installed meanwhile; open this one again".into()),
+        Err(e) => refuse_version(e),
+    }
     // Its session directory (its named pipes), in place of the whole
     // runtime directory: the services directory beside it stays out of
     // its reach (ADR-0167 amendment). The bus it may use is joined now,

@@ -222,25 +222,38 @@ pub enum ShellAnswer {
 }
 
 /// Ask the user, through the Workplace Shell, whether package `id` (named
-/// `name`), signed by a key not trusted yet, runs (ADR-0226 item 5); on a
-/// bus link as [`confirm_grants_through_shell`]'s.
+/// `name`), signed by a key not trusted yet, runs (ADR-0226 item 5).
 pub fn ask_shell_about_signer(services: &std::path::Path, id: &str, name: &str, key: &str, signer: &str, warnings: &str) -> ShellAnswer {
+    ask_shell(services, "ConfirmSigner", &[("package", id), ("name", name), ("key", key), ("signer", signer), ("warnings", warnings)])
+}
+
+/// Ask the user, through the Workplace Shell, whether version `to` of
+/// package `id` (named `name`), `signed` as said, replaces version `from`
+/// (ADR-0232): `Said(1)` when it does.
+pub fn ask_shell_about_update(services: &std::path::Path, id: &str, name: &str, from: &str, to: &str, signed: &str) -> ShellAnswer {
+    ask_shell(services, "ConfirmUpdate", &[("package", id), ("name", name), ("installed", from), ("version", to), ("signer", signed)])
+}
+
+/// The Workplace Shell's `method`, a question to the user about a package
+/// with a number for its answer; on a bus link as
+/// [`confirm_grants_through_shell`]'s.
+fn ask_shell(services: &std::path::Path, method: &str, strings: &[(&str, &str)]) -> ShellAnswer {
     use crate::bus::client::{never, BusLink, Target};
     let Ok(link) = BusLink::open(services, None) else { return ShellAnswer::Unanswered };
-    let strings = [("package", id), ("name", name), ("key", key), ("signer", signer), ("warnings", warnings)].map(|(n, v)| (n, v.as_bytes()));
-    let args = shell_args("ConfirmSigner", &strings, None, UTF_8);
-    let answer = link.call(&Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, "ConfirmSigner"), args, CONFIRM_GRANTS_TIMEOUT, &never);
+    let strings: Vec<_> = strings.iter().map(|(n, v)| (*n, v.as_bytes())).collect();
+    let args = shell_args(method, &strings, None, UTF_8);
+    let answer = link.call(&Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, method), args, CONFIRM_GRANTS_TIMEOUT, &never);
     link.close();
-    let said = signer_answer(&answer);
-    if !matches!(said, ShellAnswer::Said(_)) { log::info!("[wps] the Workplace Shell's ConfirmSigner: {said:?} ({answer:?})"); }
+    let said = question_answer(&answer);
+    if !matches!(said, ShellAnswer::Said(_)) { log::info!("[wps] the Workplace Shell's {method}: {said:?} ({answer:?})"); }
     said
 }
 
-/// What the bus's `answer` to `ConfirmSigner` means. Only a bus that knows
-/// of no Shell means nobody can be asked, and the package runs; whatever
+/// What the bus's `answer` to [`ask_shell`]'s question means. Only a bus that knows
+/// of no Shell means nobody can be asked (a signer's package then runs, an update does not); whatever
 /// else went wrong (the bus full or gone, a Shell that did not start in
 /// time or ended with its box open) is no answer, so that nobody gains by making it go wrong.
-fn signer_answer(answer: &crate::bus::client::Outcome) -> ShellAnswer {
+fn question_answer(answer: &crate::bus::client::Outcome) -> ShellAnswer {
     use crate::bus::client::Outcome;
     use crate::bus::proto::{Kind, DONE_NO_SUCH_NAME};
     match answer {
@@ -1399,21 +1412,21 @@ mod tests {
     /// run without the question's answer.
     #[test]
     fn a_question_that_went_wrong_is_no_leave_to_run() {
-        use super::{signer_answer, ShellAnswer, SHELL_DENIED};
+        use super::{question_answer, ShellAnswer, SHELL_DENIED};
         use crate::bus::client::Outcome;
         use crate::bus::proto::{Kind, *};
         let says = |kind, error: &str| {
             let none = String::new;
-            signer_answer(&Outcome::Answer(Delivery { kind, serial: 1, sender: none(), path: none(), interface: none(), member: none(),
+            question_answer(&Outcome::Answer(Delivery { kind, serial: 1, sender: none(), path: none(), interface: none(), member: none(),
                                                       error: error.to_string(), package: none(), args: Args::default() }))
         };
         assert_eq!(says(Kind::Error, SHELL_DENIED), ShellAnswer::Refused);
         assert_eq!(says(Kind::Error, "org.warpine.Error.NoReply"), ShellAnswer::Unanswered, "the Shell ended with its box open");
         assert_eq!(says(Kind::Reply, ""), ShellAnswer::Unanswered, "a reply that is no answer");
-        assert_eq!(signer_answer(&Outcome::Done(DONE_NO_SUCH_NAME)), ShellAnswer::NoShell);
-        for code in [DONE_NO_LAUNCHER, DONE_NOT_STARTED] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
-        for code in [DONE_DENIED, DONE_FULL, DONE_INVALID, DONE_STARTING] { assert_eq!(signer_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
-        for o in [Outcome::TimedOut, Outcome::Lost, Outcome::Stopped] { assert_eq!(signer_answer(&o), ShellAnswer::Unanswered); }
+        assert_eq!(question_answer(&Outcome::Done(DONE_NO_SUCH_NAME)), ShellAnswer::NoShell);
+        for code in [DONE_NO_LAUNCHER, DONE_NOT_STARTED] { assert_eq!(question_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
+        for code in [DONE_DENIED, DONE_FULL, DONE_INVALID, DONE_STARTING] { assert_eq!(question_answer(&Outcome::Done(code)), ShellAnswer::Unanswered); }
+        for o in [Outcome::TimedOut, Outcome::Lost, Outcome::Stopped] { assert_eq!(question_answer(&o), ShellAnswer::Unanswered); }
     }
 
     use super::*;

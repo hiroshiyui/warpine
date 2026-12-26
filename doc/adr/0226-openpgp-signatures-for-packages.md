@@ -112,7 +112,7 @@ Input is bounded before the library sees it (item 2), a panic in it refuses the 
 - The user has one more question to answer. It is asked once for a package, and never for an unsigned one, which stays the weaker case: marked, not stopped.
 - Earlier versions of Warpine see a package with `WAP.PGP` alone as unsigned.
 - Warpine's dependencies nearly double in number, for one check.
-- How a newer version replaces an installed one, its data kept, is not decided here; it stays in `doc/TODOs.md`.
+- How a newer version replaces an installed one, its data kept, is not decided here (since decided by [ADR-0232](0232-package-updates.md)).
 
 ## Warpine's choices (unverified)
 

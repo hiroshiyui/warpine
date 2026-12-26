@@ -116,9 +116,12 @@ pub fn mime_xml() -> String {
              </mime-info>\n")
 }
 
+/// An entry and its icon (RGBA, [`ICON_PX`] square).
+type Shown = (Entry, Option<Vec<u8>>);
+
 /// A package's entry and its icon (RGBA, `ICON_PX` square), read from the
 /// `.WAP` at `path`; `None` when it is no readable package.
-fn package_entry(path: &Path, warpine: &Path) -> Option<(Entry, Option<Vec<u8>>)> {
+fn package_entry(path: &Path, warpine: &Path) -> Option<(Shown, crate::wap::manifest::Manifest)> {
     use crate::wap::{manifest, zip::Archive};
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES { return None; }
@@ -140,15 +143,15 @@ fn package_entry(path: &Path, warpine: &Path) -> Option<(Entry, Option<Vec<u8>>)
     let entry = Entry {
         icon: icon.as_ref().map(|_| format!("{PREFIX}{id}")),
         comment: format!("{} {} (an OS/2 program run by Warpine)", one_line(&m.name), one_line(&m.version)),
-        name: m.name, id,
+        name: m.name.clone(), id,
         exec: in_a_window(&warpine.display().to_string(), path.display().to_string()),
         terminal: false, mime: Vec::new(),
     };
-    Some((entry, icon))
+    Some(((entry, icon), m))
 }
 
 /// Every entry for drive C at `drive_c`, Warpine being `warpine`.
-pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> {
+pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<Shown> {
     let exe = warpine.display().to_string();
     let library = |name: &str| crate::gui::icon_library::icon(name, ICON_PX).filter(|i| i.size == ICON_PX).map(|i| i.rgba);
     let mut out = vec![
@@ -171,8 +174,9 @@ pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> 
         let mut wap: Vec<PathBuf> = dir.filter_map(Result::ok).map(|d| d.path())
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))).collect();
         wap.sort();
-        out.extend(wap.iter().take(MAX_PACKAGES).filter_map(|p| package_entry(p, warpine))
-            .map(|(mut e, icon)| { e.id = format!("pkg-{}", e.id); e.icon = e.icon.map(|_| format!("{PREFIX}{}", e.id)); (e, icon) }));
+        let packages = wap.iter().take(MAX_PACKAGES).filter_map(|p| package_entry(p, warpine));
+        out.extend(crate::package_update::newest_of_each(packages).into_iter()
+            .map(|((mut e, icon), _)| { e.id = format!("pkg-{}", e.id); e.icon = e.icon.map(|_| format!("{PREFIX}{}", e.id)); (e, icon) }));
     }
     out.extend(program_entries(&drive_c.join("WARPINE/APPS"), warpine));
     out
@@ -354,6 +358,23 @@ mod tests {
         remove(data.path()).unwrap();
         assert!(!apps.join("warpine-cmd.desktop").exists());
         assert!(apps.join("other.desktop").exists(), "another program's entry stays");
+    }
+
+    /// Of two versions of a package the newer one has the entry, whatever
+    /// its file's name (ADR-0232).
+    #[test]
+    fn the_newer_version_of_a_package_has_the_entry() {
+        let drive_c = tempfile::tempdir().unwrap();
+        let apps = drive_c.path().join("WARPINE/APPS");
+        std::fs::create_dir_all(&apps).unwrap();
+        for (file, version) in [("A.WAP", "1.10"), ("B.WAP", "1.9")] {
+            let manifest = format!("[package]\nid = \"org.example.app\"\nname = \"N\"\nversion = \"{version}\"\nprogram = \"P.EXE\"\n");
+            let files = vec![("WAP.TOML".to_string(), manifest.into_bytes()), ("P.EXE".to_string(), b"LX".to_vec())];
+            std::fs::write(apps.join(file), crate::wap::zip::write(&files).unwrap()).unwrap();
+        }
+        let list: Vec<_> = entries(drive_c.path(), Path::new("/opt/warpine")).into_iter().filter(|(e, _)| e.id.starts_with("pkg-")).collect();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].0.comment.contains("1.10") && list[0].0.exec.iter().any(|a| a.ends_with("A.WAP")), "{:?}", list[0].0);
     }
 
     /// The Workplace Shell's entry shows Warpine's mark, at 32 pels and the
