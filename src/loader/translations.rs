@@ -170,13 +170,20 @@ impl LangFolder {
 
 /// `text` in code page `cp`, when that can write all of it, or can with
 /// [`TWINS`].
-fn written(text: &str, cp: u32) -> Option<Vec<u8>> {
+pub(super) fn written(text: &str, cp: u32) -> Option<Vec<u8>> {
     if text.contains(char::REPLACEMENT_CHARACTER) { return None; }
     let exactly = |t: &str| Some(cp_encode(t, cp)).filter(|bytes| cp_decode(bytes, cp) == t);
     exactly(text).or_else(|| {
         let twin = |c| TWINS.iter().find(|(from, _)| *from == c).map_or(c, |(_, to)| *to);
         exactly(&text.chars().map(twin).collect::<String>())
     })
+}
+
+/// One of Warpine's own texts as bytes in code page `cp`, in the first of the
+/// user's languages that `cp` can write (ADR-0237 decision 2).
+pub(super) fn text_bytes(text: crate::texts::Text, cp: u32) -> Vec<u8> {
+    let chosen = text.written(&|t| written(t, cp).is_some());
+    written(chosen, cp).unwrap_or_else(|| cp_encode(chosen, cp))
 }
 
 /// Entry `name` of host folder `dir`, in any case.

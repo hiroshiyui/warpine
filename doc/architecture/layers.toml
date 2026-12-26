@@ -135,7 +135,7 @@ modules = [
 id = "nls"
 zone = "host"
 label = "NLS and codepages: Unicode inside (ADR-0008, ADR-0016)"
-modules = ["loader/codepage.rs", "loader/locale.rs", "loader/locale_formats.rs", "loader/translations.rs", "loader/uconv.rs", "loader/libuni.rs", "loader/libuni/formats.rs", "loader/libuni/locales.rs", "uls/mod.rs", "uls/chars.rs", "uls/dates.rs", "uls/items.rs", "uls/locale.rs", "uls/numbers.rs", "uls/sorting.rs", "uls/texts.rs", "uls/transform.rs"]
+modules = ["loader/codepage.rs", "loader/locale.rs", "loader/locale_formats.rs", "loader/translations.rs", "loader/uconv.rs", "loader/libuni.rs", "loader/libuni/formats.rs", "loader/libuni/locales.rs", "po.rs", "texts.rs", "uls/mod.rs", "uls/chars.rs", "uls/dates.rs", "uls/items.rs", "uls/locale.rs", "uls/numbers.rs", "uls/sorting.rs", "uls/texts.rs", "uls/transform.rs"]
 
 [[layer]]
 id = "vfs"

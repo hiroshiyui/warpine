@@ -46,6 +46,7 @@ use super::frame_track::{KeyTrack, TrackOutcome};
 pub use super::frame_track::TrackKey;
 use super::popup_menu::PopupItem;
 use super::system_menu::{can_track, window_items};
+use crate::texts;
 use super::text_cells::{render_cells_sized, render_rows_from, render_rows_outline, render_rows_sized, OutlineCells, VgaTextBuffer};
 
 /// Environment variable choosing a VIO window's font at a display scale
@@ -126,11 +127,6 @@ pub fn screen_poll_wait(now: Instant, last_activity: Instant, blink_epoch: Insta
     pace.min(to_blink.max(Duration::from_millis(1)))
 }
 
-/// Title prefix while the window is in Mark mode (Warpine's wording).
-pub const MARKING_PREFIX: &str = "Marking: ";
-/// Title prefix while the window is in Scroll mode (Warpine's wording).
-pub const SCROLLING_PREFIX: &str = "Scrolling: ";
-
 /// How often a mark held past the view's edge scrolls it on by a cell
 /// (Warpine's choice).
 pub const AUTOSCROLL_RATE: Duration = Duration::from_millis(60);
@@ -173,8 +169,8 @@ impl VioMode {
     fn title_prefix(self) -> &'static str {
         match self {
             VioMode::Normal => "",
-            VioMode::Mark => MARKING_PREFIX,
-            VioMode::Scroll => SCROLLING_PREFIX,
+            VioMode::Mark => texts::VIO_MARKING.shown(),
+            VioMode::Scroll => texts::VIO_SCROLLING.shown(),
         }
     }
 }
@@ -196,15 +192,15 @@ pub fn system_menu_items(state: u32, mode: VioMode, has_mark: bool, can_paste: b
     }
     items.extend([
         PopupItem::separator(),
-        PopupItem::new(SC_TASKMANAGER, "~Window list", "Ctrl+Esc", true),
+        PopupItem::new(SC_TASKMANAGER, texts::WINDOW_LIST.shown(), "Ctrl+Esc", true),
         PopupItem::separator(),
-        PopupItem::new(CMD_HELP, "H~elp...", "", true),
-        PopupItem::new(CMD_FONT_SIZE, "~Font Size...", "", true),
-        PopupItem::new(CMD_SCROLL, "Scro~ll", "", true).checked(mode == VioMode::Scroll),
-        PopupItem::new(CMD_MARK, "M~ark", "", true).checked(mode == VioMode::Mark),
-        PopupItem::new(CMD_COPY, "C~opy", "", has_mark),
-        PopupItem::new(CMD_COPY_ALL, "Cop~y All", "", true),
-        PopupItem::new(CMD_PASTE, "~Paste", "", can_paste),
+        PopupItem::new(CMD_HELP, texts::VIO_HELP.shown(), "", true),
+        PopupItem::new(CMD_FONT_SIZE, texts::VIO_FONT_SIZE.shown(), "", true),
+        PopupItem::new(CMD_SCROLL, texts::VIO_SCROLL.shown(), "", true).checked(mode == VioMode::Scroll),
+        PopupItem::new(CMD_MARK, texts::VIO_MARK.shown(), "", true).checked(mode == VioMode::Mark),
+        PopupItem::new(CMD_COPY, texts::VIO_COPY.shown(), "", has_mark),
+        PopupItem::new(CMD_COPY_ALL, texts::VIO_COPY_ALL.shown(), "", true),
+        PopupItem::new(CMD_PASTE, texts::VIO_PASTE.shown(), "", can_paste),
     ]);
     items
 }
@@ -224,22 +220,23 @@ pub fn font_size_of(id: u32) -> Option<CellSize> {
 
 /// The Help panel: what the window's keys do (Warpine's own text).
 pub fn help_items() -> Vec<PopupItem> {
-    let line = |text: &str, keys: &str| PopupItem::new(CMD_HELP_LINE, text, keys, true);
+    let line = |text: texts::Text, keys: &str| PopupItem::new(CMD_HELP_LINE, text.shown(), keys, true);
+    let moves = texts::VIO_KEYS_MOVE.shown();
     vec![
-        line("System menu", "Alt+Space"),
-        line("Window list", "Ctrl+Esc"),
-        line("Restore", "Alt+F5"),
-        line("Move, Size", "Alt+F7, Alt+F8"),
-        line("Minimize, Maximize", "Alt+F9, Alt+F10"),
-        line("Hide", "Alt+F11"),
-        line("Close", "Alt+F4"),
+        line(texts::VIO_KEY_SYSTEM_MENU, "Alt+Space"),
+        line(texts::VIO_KEY_WINDOW_LIST, "Ctrl+Esc"),
+        line(texts::VIO_KEY_RESTORE, "Alt+F5"),
+        line(texts::VIO_KEY_MOVE_SIZE, "Alt+F7, Alt+F8"),
+        line(texts::VIO_KEY_MIN_MAX, "Alt+F9, Alt+F10"),
+        line(texts::VIO_KEY_HIDE, "Alt+F11"),
+        line(texts::VIO_KEY_CLOSE, "Alt+F4"),
         PopupItem::separator(),
-        line("Mark: drag, or move with", "arrows, PgUp, PgDn, Home, End"),
-        line("Extend the mark", "Shift+key"),
-        line("Copy the mark", "Enter"),
-        line("Scroll: scroll the view with", "arrows, PgUp, PgDn, Home, End"),
-        line("Top, bottom of the screen", "Ctrl+Home, Ctrl+End"),
-        line("Leave Mark or Scroll", "Esc"),
+        line(texts::VIO_KEY_MARK, moves),
+        line(texts::VIO_KEY_EXTEND, texts::VIO_KEYS_SHIFT.shown()),
+        line(texts::VIO_KEY_COPY, "Enter"),
+        line(texts::VIO_KEY_SCROLL, moves),
+        line(texts::VIO_KEY_TOP_BOTTOM, "Ctrl+Home, Ctrl+End"),
+        line(texts::VIO_KEY_LEAVE, "Esc"),
     ]
 }
 

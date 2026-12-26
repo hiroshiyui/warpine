@@ -31,6 +31,8 @@ use super::pm_hook::{CallChain, ChainEnd, ChainThen};
 use super::mutex_ext::MutexExt;
 use super::ApiResult;
 use super::pm_types::WindowManager;
+use super::translations::{text_bytes, written};
+use crate::texts::{self, Text};
 
 /// Window class of help instances.
 pub const HELP_INSTANCE_CLASS: &str = "#HelpInstance";
@@ -49,8 +51,6 @@ const HELP_WINDOW_MARGIN: i32 = 4;
 const HELP_TEXT_ID: u32 = 1;
 pub const HELP_SCROLL_ID: u32 = 2;
 /// The contents window's title (unverified: Warpine's own).
-const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
-const HELP_INDEX_TITLE: &[u8] = b"Index";
 /// The help window's search text below the viewer (round six, ADR-0146
 /// addendum).
 const HELP_FIND_ID: u32 = 3;
@@ -73,7 +73,6 @@ const USING_HELP_PANEL: u16 = 300;
 /// The search text's height (Warpine's own).
 const HELP_ROW_CY: i32 = 24;
 /// The search results' title (unverified: Warpine's own).
-const HELP_SEARCH_TITLE: &[u8] = b"Search results";
 /// Where Print writes the panel shown, as plain text (Warpine has no
 /// printers; Warpine's own choice, unverified).
 pub const HELP_PRINT_FILE: &str = "C:\\HELP.TXT";
@@ -722,12 +721,12 @@ impl super::Loader {
             if lost > 0 { continue; }
             let lines = search_lines(&index, &toc, &query_bytes, codepage, text);
             if lines.is_empty() { continue; }
-            let panel = Panel::new(HELP_SEARCH_TITLE.to_vec(), lines, codepage);
+            let panel = Panel::new(text_bytes(texts::HELP_RESULTS, codepage), lines, codepage);
             return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
         let none = ipf::Line { image: None, art_links: Vec::new(), indent: 0,
-            spans: vec![ipf::Span { text: super::codepage::cp_encode(&format!("No panel matches \"{query}\"."), codepage), ..Default::default() }] };
-        Ok(Panel::new(HELP_SEARCH_TITLE.to_vec(), vec![none], codepage))
+            spans: vec![ipf::Span { text: super::codepage::cp_encode(&texts::fill(texts::HELP_NO_MATCH.written(&|t| written(t, codepage).is_some()), &[("query", &query)]), codepage), ..Default::default() }] };
+        Ok(Panel::new(text_bytes(texts::HELP_RESULTS, codepage), vec![none], codepage))
     }
 
     /// Print: viewer `view`'s panel as plain text, its title first, written
@@ -944,7 +943,7 @@ impl super::Loader {
                 indent: e.level.saturating_sub(1).saturating_mul(2),
                 spans: vec![ipf::Span { text: e.title.clone(), link: Some(ipf::Link::Panel(i as u16)), ..Default::default() }],
             }).collect();
-            let panel = Panel::new(HELP_CONTENTS_TITLE.to_vec(), lines, ipf::text_codepage(&data));
+            let panel = Panel::new(text_bytes(texts::HELP_CONTENTS, ipf::text_codepage(&data)), lines, ipf::text_codepage(&data));
             return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
         Err(error)
@@ -965,7 +964,7 @@ impl super::Loader {
             let Ok((toc, index)) = parsed else { error = HMERR_INVALID_LIB_FILE; continue };
             let entries: Vec<_> = index.iter().filter(|e| e.primary || e.secondary).collect();
             if entries.is_empty() { error = HMERR_INDEX_NOT_FOUND; continue; }
-            let panel = Panel::new(HELP_INDEX_TITLE.to_vec(), index_lines(&entries, &toc), ipf::text_codepage(&data));
+            let panel = Panel::new(text_bytes(texts::HELP_INDEX, ipf::text_codepage(&data)), index_lines(&entries, &toc), ipf::text_codepage(&data));
             return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
         Err(error)
@@ -1046,16 +1045,16 @@ pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::
 /// Print), Options (Previous, Contents, Index) and Help (Using help).
 fn help_menu_items() -> Vec<super::pm_types::MenuItem> {
     use super::pm_types::MenuItem;
-    let item = |text: &str, id: u32| MenuItem { id: id as u16, style: MIS_TEXT, text: text.into(), ..Default::default() };
-    let submenu = |text: &str, id: u16, children: Vec<MenuItem>| MenuItem {
-        id, style: MIS_TEXT | MIS_SUBMENU, text: text.into(), children, ..Default::default()
+    let item = |text: Text, id: u32| MenuItem { id: id as u16, style: MIS_TEXT, text: text.shown().into(), ..Default::default() };
+    let submenu = |text: Text, id: u16, children: Vec<MenuItem>| MenuItem {
+        id, style: MIS_TEXT | MIS_SUBMENU, text: text.shown().into(), children, ..Default::default()
     };
     vec![
-        submenu("~Services", HELP_SERVICES_MENU_ID, vec![item("~Search", HELP_SEARCH_ID), item("~Print", HELP_PRINT_ID)]),
-        submenu("~Options", HELP_OPTIONS_MENU_ID, vec![
-            item("~Previous", HELP_PREV_ID), item("~Contents", HELP_CONTENTS_ID), item("~Index", HELP_INDEX_ID),
+        submenu(texts::HELP_SERVICES, HELP_SERVICES_MENU_ID, vec![item(texts::HELP_SEARCH, HELP_SEARCH_ID), item(texts::HELP_PRINT, HELP_PRINT_ID)]),
+        submenu(texts::HELP_OPTIONS, HELP_OPTIONS_MENU_ID, vec![
+            item(texts::HELP_PREVIOUS, HELP_PREV_ID), item(texts::HELP_SHOW_CONTENTS, HELP_CONTENTS_ID), item(texts::HELP_SHOW_INDEX, HELP_INDEX_ID),
         ]),
-        submenu("~Help", HELP_HELP_MENU_ID, vec![item("~Using help", HELP_USING_ID)]),
+        submenu(texts::HELP_MENU, HELP_HELP_MENU_ID, vec![item(texts::HELP_USING, HELP_USING_ID)]),
     ]
 }
 
@@ -1595,7 +1594,7 @@ mod tests {
         assert_eq!(l.help_contents(solo).unwrap().text.split(|&b| b == b'\n').next().unwrap(), b"Objects\r");
         assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_INDEX, 0, 0), ApiResult::Normal(0)));
         let index = l.help_index(solo).unwrap();
-        assert_eq!(index.title, HELP_INDEX_TITLE);
+        assert_eq!(index.title, b"Index");
         let lines: Vec<&[u8]> = index.text.split(|&b| b == b'\n').collect();
         assert_eq!(lines[0], b"data files\r", "wipfc sorts it");
         assert!(lines.contains(&&b"  views - Folders\r"[..]), ":i2 entries are indented");

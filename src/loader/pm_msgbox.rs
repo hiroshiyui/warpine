@@ -52,6 +52,7 @@ use super::constants::*;
 use super::pm_edit::EditBuffer;
 use super::{ApiResult, Loader, MutexExt, Painter};
 use crate::gui::surface::DrawOp;
+use crate::texts::{self, Text};
 
 /// Margin around the text and the buttons inside the dialog border.
 const MSGBOX_MARGIN: i32 = 12;
@@ -105,7 +106,7 @@ pub struct BoxSpec {
 impl BoxSpec {
     /// The box `WinMessageBox` shows for `style`.
     pub fn from_style(style: u32, id_window: u32) -> BoxSpec {
-        let buttons: Vec<(u32, String)> = buttons(style).into_iter().map(|(id, l)| (id, l.to_string())).collect();
+        let buttons: Vec<(u32, String)> = buttons(style).into_iter().map(|(id, l)| (id, l.shown().to_string())).collect();
         let default = default_button(style, buttons.len());
         BoxSpec { style: style & !MB_NONMODAL, icon: icon(style), hicon: 0, buttons, default, id_window, notify: 0 }
     }
@@ -114,22 +115,22 @@ impl BoxSpec {
 /// The buttons of a message box with style `style`, left to right: the
 /// `MBID_*` value each returns and its label. `MB_HELP` adds Help last
 /// (`MBID_HELP`; it sends `WM_HELP` instead of ending the box).
-pub fn buttons(style: u32) -> Vec<(u32, &'static str)> {
-    let set: &[(u32, &'static str)] = match style & MB_BUTTON_SET_MASK {
-        MB_OKCANCEL => &[(MBID_OK, "OK"), (MBID_CANCEL, "Cancel")],
-        MB_RETRYCANCEL => &[(MBID_RETRY, "Retry"), (MBID_CANCEL, "Cancel")],
-        MB_ABORTRETRYIGNORE => &[(MBID_ABORT, "Abort"), (MBID_RETRY, "Retry"), (MBID_IGNORE, "Ignore")],
-        MB_YESNO => &[(MBID_YES, "Yes"), (MBID_NO, "No")],
-        MB_YESNOCANCEL => &[(MBID_YES, "Yes"), (MBID_NO, "No"), (MBID_CANCEL, "Cancel")],
-        MB_CANCEL => &[(MBID_CANCEL, "Cancel")],
-        MB_ENTER => &[(MBID_ENTER, "Enter")],
-        MB_ENTERCANCEL => &[(MBID_ENTER, "Enter"), (MBID_CANCEL, "Cancel")],
+pub fn buttons(style: u32) -> Vec<(u32, Text)> {
+    let set: &[(u32, Text)] = match style & MB_BUTTON_SET_MASK {
+        MB_OKCANCEL => &[(MBID_OK, texts::OK), (MBID_CANCEL, texts::CANCEL)],
+        MB_RETRYCANCEL => &[(MBID_RETRY, texts::RETRY), (MBID_CANCEL, texts::CANCEL)],
+        MB_ABORTRETRYIGNORE => &[(MBID_ABORT, texts::ABORT), (MBID_RETRY, texts::RETRY), (MBID_IGNORE, texts::IGNORE)],
+        MB_YESNO => &[(MBID_YES, texts::YES), (MBID_NO, texts::NO)],
+        MB_YESNOCANCEL => &[(MBID_YES, texts::YES), (MBID_NO, texts::NO), (MBID_CANCEL, texts::CANCEL)],
+        MB_CANCEL => &[(MBID_CANCEL, texts::CANCEL)],
+        MB_ENTER => &[(MBID_ENTER, texts::ENTER)],
+        MB_ENTERCANCEL => &[(MBID_ENTER, texts::ENTER), (MBID_CANCEL, texts::CANCEL)],
         // MB_OK and values outside the documented set.
-        _ => &[(MBID_OK, "OK")],
+        _ => &[(MBID_OK, texts::OK)],
     };
     let mut v = set.to_vec();
     if style & MB_HELP != 0 {
-        v.push((MBID_HELP, "Help"));
+        v.push((MBID_HELP, texts::HELP));
     }
     v
 }
@@ -564,8 +565,8 @@ mod tests {
 
     #[test]
     fn mb_help_adds_a_help_button_last() {
-        assert_eq!(buttons(MB_OK | MB_HELP), [(MBID_OK, "OK"), (MBID_HELP, "Help")]);
-        assert_eq!(buttons(MB_YESNOCANCEL | MB_HELP).last(), Some(&(MBID_HELP, "Help")));
+        assert_eq!(buttons(MB_OK | MB_HELP), [(MBID_OK, texts::OK), (MBID_HELP, texts::HELP)]);
+        assert_eq!(buttons(MB_YESNOCANCEL | MB_HELP).last(), Some(&(MBID_HELP, texts::HELP)));
         assert_eq!(buttons(MB_YESNOCANCEL | MB_HELP).len(), 4);
         // MB_DEFBUTTON counts it like the other buttons.
         assert_eq!(default_button(MB_OK | MB_HELP | MB_DEFBUTTON2, 2), 1);

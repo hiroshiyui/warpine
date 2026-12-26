@@ -91,6 +91,9 @@ mkdir -p corpus/metafile
 printf 'WRPMETA\032\001\000\003\000\002\000\000\000\001\000\000\000\000\000\000\000\013\000\000\000Box\001\006\000\371\377\377\000\000\000\000\377' \
     > corpus/metafile/two-pels
 head -c 30 corpus/metafile/two-pels > corpus/metafile/cut
+# po: Warpine's own translations (ADR-0237).
+mkdir -p corpus/po
+for f in ../texts/*/*.po; do cp -- "$f" "corpus/po/$(sha256sum -- "$f" | cut -c1-16)"; done
 # uls_text: names of locales and of attributes, and a text for transforms (ADR-0234).
 mkdir -p corpus/uls_text
 printf '\000\377jaJPja_JP.UTF-8' > corpus/uls_text/locale

@@ -79,6 +79,7 @@ use super::pm_button::CHECK_ON;
 use super::pm_stddlg::*;
 use super::vfs::{DriveManager, FileAttribute};
 use super::{ApiResult, Loader};
+use crate::texts;
 
 // ── <pmstddlg.h> ─────────────────────────────────────────────────────────────
 
@@ -154,7 +155,7 @@ const EAT_MVMT: u16 = 0xFFDF;
 const EAT_ASCII: u16 = 0xFFFD;
 
 /// The filter entry that shows every file.
-pub const ALL_FILES: &str = "<All Files>";
+pub const ALL_FILES: texts::Text = texts::FILE_ALL;
 
 // Layout (Warpine's own).
 const COL_W: i32 = 200;
@@ -414,9 +415,9 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
 
     // Bottom up: buttons, lists, combination boxes, path, file name.
     let mut y = b + STD_MARGIN;
-    let mut buttons = vec![(DID_OK, ok_text, BS_DEFAULT | WS_GROUP), (DID_CANCEL, "Cancel", 0)];
-    if fl & FDS_APPLYBUTTON != 0 { buttons.push((DID_APPLY_PB, "Apply", 0)); }
-    if fl & FDS_HELPBUTTON != 0 { buttons.push((DID_HELP_PB, "Help", BS_HELP)); }
+    let mut buttons = vec![(DID_OK, ok_text, BS_DEFAULT | WS_GROUP), (DID_CANCEL, texts::CANCEL.shown(), 0)];
+    if fl & FDS_APPLYBUTTON != 0 { buttons.push((DID_APPLY_PB, texts::APPLY.shown(), 0)); }
+    if fl & FDS_HELPBUTTON != 0 { buttons.push((DID_HELP_PB, texts::HELP.shown(), BS_HELP)); }
     for (i, (id, text, style)) in buttons.into_iter().enumerate() {
         let x = x0 + i as i32 * (STD_BUTTON_W + STD_BUTTON_GAP);
         v.push(StdControl::new("WC_BUTTON", text, (x, y, STD_BUTTON_W, STD_BUTTON_H), id,
@@ -424,12 +425,12 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     }
     y += STD_BUTTON_H + STD_MARGIN;
     if fl & WRP_FDS_KEEPBOX != 0 {
-        v.push(StdControl::new("WC_BUTTON", "~Keep for this program's next runs", (x0, y, full_w, e), WRP_DID_KEEP_CB,
+        v.push(StdControl::new("WC_BUTTON", texts::FILE_KEEP.shown(), (x0, y, full_w, e), WRP_DID_KEEP_CB,
                                BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP));
         y += e + STD_ROW_GAP;
     }
     if has_read_only_box(fl) {
-        v.push(StdControl::new("WC_BUTTON", "Open as ~read-only", (x0, y, full_w, e), DID_READ_ONLY,
+        v.push(StdControl::new("WC_BUTTON", texts::FILE_READ_ONLY.shown(), (x0, y, full_w, e), DID_READ_ONLY,
                                BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP));
         y += e + STD_ROW_GAP;
     }
@@ -439,8 +440,8 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     v.push(StdControl::new("WC_LISTBOX", "", (x0, y, COL_W, LIST_H), DID_DIRECTORY_LB, WS_TABSTOP | WS_GROUP));
     v.push(StdControl::new("WC_LISTBOX", "", (x1, y, COL_W, LIST_H), DID_FILES_LB, files_style));
     y += LIST_H;
-    v.push(StdControl::new("WC_STATIC", "Directory:", (x0, y, COL_W, l), DID_DIRECTORY_TXT, label));
-    v.push(StdControl::new("WC_STATIC", "File:", (x1, y, COL_W, l), DID_FILES_TXT, label));
+    v.push(StdControl::new("WC_STATIC", texts::FILE_DIRECTORY.shown(), (x0, y, COL_W, l), DID_DIRECTORY_TXT, label));
+    v.push(StdControl::new("WC_STATIC", texts::FILE_FILE.shown(), (x1, y, COL_W, l), DID_FILES_TXT, label));
     y += l + STD_ROW_GAP;
     // A combination box's window reaches down over what its list covers.
     let combo = |x: i32, id: u32| StdControl::new("WC_COMBOBOX", "", (x, y - COMBO_DROP_H, COL_W, e + COMBO_DROP_H), id,
@@ -448,14 +449,14 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     v.push(combo(x0, DID_FILTER_CB));
     v.push(combo(x1, DID_DRIVE_CB));
     y += e;
-    v.push(StdControl::new("WC_STATIC", "Type of file:", (x0, y, COL_W, l), DID_FILTER_TXT, label));
-    v.push(StdControl::new("WC_STATIC", "Drive:", (x1, y, COL_W, l), DID_DRIVE_TXT, label));
+    v.push(StdControl::new("WC_STATIC", texts::FILE_TYPE.shown(), (x0, y, COL_W, l), DID_FILTER_TXT, label));
+    v.push(StdControl::new("WC_STATIC", texts::FILE_DRIVE.shown(), (x1, y, COL_W, l), DID_DRIVE_TXT, label));
     y += l + STD_ROW_GAP;
     v.push(StdControl::new("WC_STATIC", "", (x0, y, full_w, l), FILEDLG_PATH_ID, label));
     y += l + STD_ROW_GAP;
     v.push(StdControl::new("WC_ENTRYFIELD", "", (x0, y, full_w, e), DID_FILENAME_ED, WS_TABSTOP | WS_GROUP));
     y += e;
-    let caption = if save_as { "Save as filename:" } else { "Open filename:" };
+    let caption = if save_as { texts::FILE_SAVE_NAME } else { texts::FILE_OPEN_NAME }.shown();
     v.push(StdControl::new("WC_STATIC", caption, (x0, y, full_w, l), DID_FILENAME_TXT, label));
     y += l + STD_MARGIN;
     let cy = y + chrome_title_height() + b;
@@ -645,8 +646,8 @@ impl Loader {
         let type_sel = itype.as_ref().and_then(|t| types.iter().position(|x| x == t)).map_or(0, |i| i + 1);
 
         let save_as = is_save_as(fd.fl);
-        let title = self.psz_or(fd.psz_title, cp, if save_as { "Save As" } else { "Open" });
-        let ok_text = self.psz_or(fd.psz_ok_button, cp, "OK");
+        let title = self.psz_or(fd.psz_title, cp, if save_as { texts::FILE_SAVE_TITLE } else { texts::FILE_OPEN_TITLE }.shown());
+        let ok_text = self.psz_or(fd.psz_ok_button, cp, texts::OK.shown());
         let modeless = fd.fl & FDS_MODELESS != 0;
 
         // The dialog: the program's template, or the built-in one.
@@ -679,7 +680,7 @@ impl Loader {
         // read back from the table, which another thread may change).
         let (types_items, drive_items, sel_drive) = {
             let s = &state;
-            let mut t = vec![ALL_FILES.to_string()];
+            let mut t = vec![ALL_FILES.shown().to_string()];
             t.extend(s.types.iter().cloned());
             let d: Vec<String> = s.drives.iter().map(|&d| format!("{}:", (b'A' + d) as char)).collect();
             (t, d, s.drives.iter().position(|&d| d == s.drive).unwrap_or(0))
@@ -892,7 +893,7 @@ impl Loader {
         };
         // Save As over an existing file: the dialog asks first.
         if !apply && s.fl & FDS_SAVEAS_DIALOG != 0 && let Some(path) = s.accepted.first().filter(|p| self.file_dlg_exists(p)) {
-            let text = format!("{path} already exists.\nDo you want to replace it?");
+            let text = texts::fill(texts::FILE_REPLACE.shown(), &[("path", path)]);
             let boxed = self.file_dlg_box(hwnd, &text, MB_YESNO | MB_WARNING | MB_DEFBUTTON2);
             if let Some(st) = self.shared.window_mgr.lock_or_recover().std_dialogs.file_mut(hwnd) {
                 st.confirm_box = boxed;
@@ -928,10 +929,10 @@ impl Loader {
     /// in a box over it; the dialog stays.
     pub(crate) fn file_dlg_error_box(&self, hwnd: u32, code: u32) {
         let text = match code {
-            FDS_ERR_INVALID_DRIVE => "The drive is not valid.",
-            _ => "The path or file name is not valid.",
+            FDS_ERR_INVALID_DRIVE => texts::FILE_BAD_DRIVE,
+            _ => texts::FILE_BAD_PATH,
         };
-        self.file_dlg_box(hwnd, text, MB_OK | MB_ERROR);
+        self.file_dlg_box(hwnd, text.shown(), MB_OK | MB_ERROR);
     }
 
     /// A non-modal, moveable message box of `style` over dialog `hwnd`,
@@ -1524,7 +1525,7 @@ mod tests {
         let dlg = open(&l, frame);
         assert_eq!(items(&l, dlg, DID_FILES_LB), ["alpha.txt", "Beta.TXT"]);
         assert_eq!(items(&l, dlg, DID_DIRECTORY_LB), ["Docs"], "no .. at the root");
-        assert_eq!(items(&l, dlg, DID_FILTER_CB), [ALL_FILES]);
+        assert_eq!(items(&l, dlg, DID_FILTER_CB), [ALL_FILES.english()]);
         assert!(items(&l, dlg, DID_DRIVE_CB).contains(&"D:".to_string()));
         assert_eq!(l.std_item_text(dlg, DID_DRIVE_CB), "D:");
         assert_eq!(l.std_item_text(dlg, DID_FILENAME_ED), "*.txt");

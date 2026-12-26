@@ -24,6 +24,8 @@ pub mod wap;
 pub mod services;
 pub mod settings;
 pub mod uls;
+pub mod po;
+pub mod texts;
 pub mod permission_store;
 pub mod package_trust;
 pub mod package_update;
@@ -1053,6 +1055,8 @@ fn session_dirs(loader: &loader::Loader) -> Vec<sandbox::Drive> {
 /// `ERROR_NO_PROC_SLOTS` before any guest code runs when it has no slot left
 /// (`loader::session_threads`).
 fn join_thread_session(loader: &loader::Loader) {
+    // What Warpine itself says is in the program's languages (ADR-0237).
+    texts::speak(loader.shared.locale().program_languages());
     if !loader.join_thread_session() {
         eprintln!("warpine: the session's THREADS= limit is reached; not starting the program");
         std::process::exit(loader::session_threads::EXIT_NO_THREAD_SLOT);

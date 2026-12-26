@@ -28,6 +28,7 @@ use crate::loader::constants::{
     SC_SIZE, SC_TASKMANAGER, WS_MAXIMIZED, WS_MINIMIZED,
 };
 use crate::loader::pm_types::MenuItem;
+use crate::texts;
 
 /// Whether a window in `state` (`WS_MINIMIZED` / `WS_MAXIMIZED`) with
 /// creation flags `frame_flags` can be moved (`size` false) or sized with
@@ -48,14 +49,14 @@ pub fn window_items(frame_flags: u32, state: u32) -> Vec<PopupItem> {
     let minimized = state & WS_MINIMIZED != 0;
     let maximized = state & WS_MAXIMIZED != 0;
     vec![
-        PopupItem::new(SC_RESTORE, "~Restore", "Alt+F5", minimized || maximized),
-        PopupItem::new(SC_MOVE, "~Move", "Alt+F7", can_track(frame_flags, state, false)),
-        PopupItem::new(SC_SIZE, "~Size", "Alt+F8", can_track(frame_flags, state, true)),
-        PopupItem::new(SC_MINIMIZE, "Mi~nimize", "Alt+F9", has(FCF_MINBUTTON) && !minimized),
-        PopupItem::new(SC_MAXIMIZE, "Ma~ximize", "Alt+F10", has(FCF_MAXBUTTON) && !maximized),
-        PopupItem::new(SC_HIDE, "~Hide", "Alt+F11", has(FCF_HIDEBUTTON)),
+        PopupItem::new(SC_RESTORE, texts::RESTORE.shown(), "Alt+F5", minimized || maximized),
+        PopupItem::new(SC_MOVE, texts::MOVE.shown(), "Alt+F7", can_track(frame_flags, state, false)),
+        PopupItem::new(SC_SIZE, texts::SIZE.shown(), "Alt+F8", can_track(frame_flags, state, true)),
+        PopupItem::new(SC_MINIMIZE, texts::MINIMIZE.shown(), "Alt+F9", has(FCF_MINBUTTON) && !minimized),
+        PopupItem::new(SC_MAXIMIZE, texts::MAXIMIZE.shown(), "Alt+F10", has(FCF_MAXBUTTON) && !maximized),
+        PopupItem::new(SC_HIDE, texts::HIDE.shown(), "Alt+F11", has(FCF_HIDEBUTTON)),
         PopupItem::separator(),
-        PopupItem::new(SC_CLOSE, "~Close", "Alt+F4", true),
+        PopupItem::new(SC_CLOSE, texts::CLOSE.shown(), "Alt+F4", true),
     ]
 }
 
@@ -63,7 +64,7 @@ pub fn window_items(frame_flags: u32, state: u32) -> Vec<PopupItem> {
 pub fn frame_system_menu_items(frame_flags: u32, state: u32) -> Vec<PopupItem> {
     let mut items = window_items(frame_flags, state);
     items.push(PopupItem::separator());
-    items.push(PopupItem::new(SC_TASKMANAGER, "~Window list", "Ctrl+Esc", true));
+    items.push(PopupItem::new(SC_TASKMANAGER, texts::WINDOW_LIST.shown(), "Ctrl+Esc", true));
     items
 }
 
@@ -76,7 +77,7 @@ pub const CMD_PROCESSES: u32 = 0x1_0001;
 /// looks through its system menu does not find it.
 pub fn with_process_manager(mut items: Vec<PopupItem>) -> Vec<PopupItem> {
     if let Some(at) = items.iter().position(|i| i.id == SC_TASKMANAGER && !i.separator) {
-        items.insert(at + 1, PopupItem::new(CMD_PROCESSES, "Process mana~ger", "Ctrl+Shift+Esc", true));
+        items.insert(at + 1, PopupItem::new(CMD_PROCESSES, texts::PROCESS_MANAGER_ITEM.shown(), "Ctrl+Shift+Esc", true));
     }
     items
 }

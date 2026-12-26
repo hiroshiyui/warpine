@@ -83,6 +83,7 @@ use super::pm_button::{CHECK_INDETERMINATE, CHECK_ON};
 use super::pm_records::PaletteItem;
 use super::pm_stddlg::*;
 use super::{ApiResult, Loader};
+use crate::texts;
 
 // ── <pmstddlg.h>, <os2def.h>, <pmgpi.h> ─────────────────────────────────────
 
@@ -169,8 +170,10 @@ const MAX_SIZES: usize = 64;
 const DEFAULT_POINTS: u32 = 10;
 /// The sample without `pszPreview`.
 const DEFAULT_PREVIEW: &str = "abcdABCD";
-/// Style names, indexed `bold * 2 + italic`.
+/// Style names, indexed `bold * 2 + italic`: what a program is told.
 pub const STYLES: [&str; 4] = ["Normal", "Italic", "Bold", "Bold Italic"];
+/// The same as the list shows them.
+const SHOWN_STYLES: [texts::Text; 4] = [texts::FONT_NORMAL, texts::FONT_ITALIC, texts::FONT_BOLD, texts::FONT_BOLD_ITALIC];
 
 // Layout (Warpine's own).
 const NAME_W: i32 = 220;
@@ -330,10 +333,10 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
     let x0 = b + STD_MARGIN;
     let x1 = x0 + NAME_W + STD_COL_GAP;
     let content_w = NAME_W + STD_COL_GAP + SIZE_W.max(STD_BUTTON_W);
-    let mut buttons = vec![(DID_OK, "OK", BS_DEFAULT | WS_GROUP), (DID_CANCEL, "Cancel", 0)];
-    if fl & FNTS_RESETBUTTON != 0 { buttons.push((DID_RESET_BUTTON, "Reset", 0)); }
-    if fl & FNTS_APPLYBUTTON != 0 { buttons.push((DID_APPLY_BUTTON, "Apply", 0)); }
-    if fl & FNTS_HELPBUTTON != 0 { buttons.push((DID_HELP_BUTTON, "Help", BS_HELP)); }
+    let mut buttons = vec![(DID_OK, texts::OK.shown(), BS_DEFAULT | WS_GROUP), (DID_CANCEL, texts::CANCEL.shown(), 0)];
+    if fl & FNTS_RESETBUTTON != 0 { buttons.push((DID_RESET_BUTTON, texts::RESET.shown(), 0)); }
+    if fl & FNTS_APPLYBUTTON != 0 { buttons.push((DID_APPLY_BUTTON, texts::APPLY.shown(), 0)); }
+    if fl & FNTS_HELPBUTTON != 0 { buttons.push((DID_HELP_BUTTON, texts::HELP.shown(), BS_HELP)); }
     let buttons_w = buttons.len() as i32 * (STD_BUTTON_W + STD_BUTTON_GAP) - STD_BUTTON_GAP;
     let content_w = content_w.max(buttons_w).max(3 * CHECK_W + 2 * GROUP_PAD);
     let cx = 2 * (b + STD_MARGIN) + content_w;
@@ -348,20 +351,20 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
     y += STD_BUTTON_H + STD_MARGIN;
     // Sample: a group box around the static the font is shown in.
     let group_h = SAMPLE_H + l + GROUP_PAD;
-    v.push(StdControl::new("WC_STATIC", "Sample", (x0, y, content_w, group_h), DID_SAMPLE_GROUPBOX, SS_GROUPBOX));
+    v.push(StdControl::new("WC_STATIC", texts::FONT_SAMPLE.shown(), (x0, y, content_w, group_h), DID_SAMPLE_GROUPBOX, SS_GROUPBOX));
     v.push(StdControl::new("WC_STATIC", "", (x0 + GROUP_PAD, y + GROUP_PAD, content_w - 2 * GROUP_PAD, SAMPLE_H),
                            DID_SAMPLE, SS_TEXT | DT_CENTER | DT_VCENTER));
     y += group_h + STD_ROW_GAP;
     // Emphasis: three check boxes in a group box.
     let emph_h = e + l + GROUP_PAD;
-    v.push(StdControl::new("WC_STATIC", "Emphasis", (x0, y, content_w, emph_h), DID_EMPHASIS_GROUPBOX, SS_GROUPBOX));
-    for (i, (id, text)) in [(DID_OUTLINE, "Outline"), (DID_UNDERSCORE, "Underscore"), (DID_STRIKEOUT, "Strikeout")]
+    v.push(StdControl::new("WC_STATIC", texts::FONT_EMPHASIS.shown(), (x0, y, content_w, emph_h), DID_EMPHASIS_GROUPBOX, SS_GROUPBOX));
+    for (i, (id, text)) in [(DID_OUTLINE, texts::FONT_OUTLINE), (DID_UNDERSCORE, texts::FONT_UNDERSCORE), (DID_STRIKEOUT, texts::FONT_STRIKEOUT)]
         .into_iter().enumerate() {
         // FNTS_OWNERDRAWPREVIEW makes them three-state, "enabling the
         // user to leave certain style attributes unchanged" (FONTDLG.fl).
         let kind = if fl & FNTS_OWNERDRAWPREVIEW != 0 { BS_AUTO3STATE } else { BS_AUTOCHECKBOX };
         let style = kind | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 };
-        v.push(StdControl::new("WC_BUTTON", text, (x0 + GROUP_PAD + i as i32 * CHECK_W, y + GROUP_PAD / 2, CHECK_W, e),
+        v.push(StdControl::new("WC_BUTTON", text.shown(), (x0 + GROUP_PAD + i as i32 * CHECK_W, y + GROUP_PAD / 2, CHECK_W, e),
                                id, style));
     }
     y += emph_h + STD_ROW_GAP;
@@ -375,11 +378,11 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
     y += l + STD_ROW_GAP;
     let name_y = y;
     y += e;
-    v.push(StdControl::new("WC_STATIC", "Name:", (x0, y, NAME_W, l), DID_NAME_PREFIX, label));
-    v.push(StdControl::new("WC_STATIC", "Size:", (x1, y, SIZE_W, l), DID_SIZE_PREFIX, label));
+    v.push(StdControl::new("WC_STATIC", texts::FONT_NAME.shown(), (x0, y, NAME_W, l), DID_NAME_PREFIX, label));
+    v.push(StdControl::new("WC_STATIC", texts::FONT_SIZE.shown(), (x1, y, SIZE_W, l), DID_SIZE_PREFIX, label));
     v.push(combo(x0, name_y, NAME_W, DID_NAME, CBS_DROPDOWNLIST));
     v.push(combo(x1, name_y, SIZE_W, DID_SIZE, CBS_DROPDOWN));
-    v.push(StdControl::new("WC_STATIC", "Style:", (x0, style_label_y, NAME_W, l), DID_STYLE_PREFIX, label));
+    v.push(StdControl::new("WC_STATIC", texts::FONT_STYLE.shown(), (x0, style_label_y, NAME_W, l), DID_STYLE_PREFIX, label));
     v.push(combo(x0, style_y, NAME_W, DID_STYLE, CBS_DROPDOWNLIST));
     y += l + STD_MARGIN;
     let cy = y + chrome_title_height() + b;
@@ -607,7 +610,7 @@ impl Loader {
             initial_choice(&read(fd.psz_familyname).unwrap_or_default(), fd.fl_style as u16, points, &offered)
         };
         let sizes = parse_sizes(read(fd.psz_pt_size_list).as_deref());
-        let title = read(fd.psz_title).unwrap_or_else(|| "Font".to_string());
+        let title = read(fd.psz_title).unwrap_or_else(|| texts::FONT_TITLE.shown().to_string());
         let preview = read(fd.psz_preview).filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_PREVIEW.to_string());
         let modeless = fd.fl & FNTS_MODELESS != 0;
 
@@ -637,7 +640,7 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::Font(Box::new(state)));
 
         self.std_set_list(hwnd, DID_NAME, offered.iter().map(|&f| family_name(f).to_string()).collect());
-        self.std_set_list(hwnd, DID_STYLE, STYLES.iter().map(|s| s.to_string()).collect());
+        self.std_set_list(hwnd, DID_STYLE, SHOWN_STYLES.iter().map(|s| s.shown().to_string()).collect());
         self.std_set_list(hwnd, DID_SIZE, sizes.iter().map(u32::to_string).collect());
         if fd.pfn_dlg_proc != 0 {
             // The dialog procedure filters the lists (FNTM_FILTERLIST).
@@ -848,7 +851,7 @@ impl Loader {
         };
         let (choice, families, styles, sizes) = choice;
         self.std_set_list(hwnd, DID_NAME, families.iter().map(|&f| family_name(f).to_string()).collect());
-        self.std_set_list(hwnd, DID_STYLE, styles.iter().map(|&i| STYLES[i].to_string()).collect());
+        self.std_set_list(hwnd, DID_STYLE, styles.iter().map(|&i| SHOWN_STYLES[i].shown().to_string()).collect());
         self.std_set_list(hwnd, DID_SIZE, sizes.iter().map(u32::to_string).collect());
         self.font_dlg_show(hwnd, &choice);
     }

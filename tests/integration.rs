@@ -9201,6 +9201,17 @@ fn gui_pm_sysmenu_test_matches_golden() {
         "1000 click 43 42\n1300 dump {dump}\n1400 quit\n");
 }
 
+/// Warpine's own windows in the languages of the program (ADR-0237): a
+/// system menu in Japanese, the file dialog in Taiwanese Mandarin, for a
+/// 32-bit program in either language's code page.
+#[test]
+fn gui_own_texts_in_japanese_and_mandarin_match_goldens() {
+    let japanese = [("WARPINE_LANGUAGE", "ja_JP"), ("WARPINE_CODEPAGE", "932")];
+    let mandarin = [("WARPINE_LANGUAGE", "zh_TW:ja_JP"), ("WARPINE_CODEPAGE", "950")];
+    check_gui_golden_with("pm_sysmenu_ja", "samples/pm_sysmenu_test/pm_sysmenu_test.exe", "1000 click 43 42\n1300 dump {dump}\n1400 quit\n", &japanese, true);
+    check_gui_golden_with("pm_stddlg_zh_tw", "samples/pm_stddlg_test/pm_stddlg_test.exe", "1800 dump {dump}\n1900 quit\n", &mandarin, true);
+}
+
 /// pm_scroll_test: the client (default frame at desktop (32, 32), title bar
 /// only, client from (34, 52): PM y = 511 − screen y) holds a vertical
 /// scroll bar at client (400, 100) 16 × 200 — screen x 434–449, y 212–411 —

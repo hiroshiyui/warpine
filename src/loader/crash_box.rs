@@ -27,6 +27,7 @@ use super::crash_dump::{CrashContext, CrashReport};
 use super::mutex_ext::MutexExt;
 use super::pm_msgbox::BoxSpec;
 use super::ApiResult;
+use crate::texts;
 
 /// The pseudo thread id of the crash box's message queue: no vCPU has it.
 pub const CRASH_BOX_TID: u32 = 0xFFFF_FF00;
@@ -41,25 +42,23 @@ const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 /// The program's name as the box shows it: the executable's file name.
 pub fn program_name(exe: &str) -> String {
     let base = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
-    if base.is_empty() { "The program".to_string() } else { base.to_uppercase() }
+    if base.is_empty() { texts::CRASH_THE_PROGRAM.shown().to_string() } else { base.to_uppercase() }
 }
 
 /// The first box's text.
 pub fn crash_summary(exe: &str, context: &CrashContext, dump_path: &str) -> String {
     let what = match context {
-        CrashContext::GuestException { vector, fault_cs, fault_eip, .. } => format!(
-            "{} at {:04X}:{:08X}", super::crash_dump::exception_name(*vector), fault_cs, fault_eip),
-        CrashContext::TripleFault => "a triple fault".to_string(),
+        CrashContext::GuestException { vector, fault_cs, fault_eip, .. } => texts::fill(
+            texts::CRASH_AT.shown(), &[("what", &super::crash_dump::exception_name(*vector)), ("place", &format!("{fault_cs:04X}:{fault_eip:08X}"))]),
+        CrashContext::TripleFault => texts::CRASH_TRIPLE_FAULT.shown().to_string(),
         CrashContext::UnhandledVmexit { description } | CrashContext::KvmRunError { description } => description.clone(),
-        CrashContext::UnexpectedBreakpoint => "an unexpected breakpoint".to_string(),
+        CrashContext::UnexpectedBreakpoint => texts::CRASH_BREAKPOINT.shown().to_string(),
         // Never shown: a requested dump ends nothing (DosDumpProcess).
         CrashContext::Requested => "a process dump it asked for".to_string(),
-        CrashContext::PassedOn { exception, address } => format!(
-            "{} (0x{exception:08X}) at {address:08X}, which its exception handlers passed on",
-            super::crash_dump::xcpt_name(*exception)),
+        CrashContext::PassedOn { exception, address } => texts::fill(
+            texts::CRASH_PASSED_ON.shown(), &[("what", &format!("{} (0x{exception:08X})", super::crash_dump::xcpt_name(*exception))), ("place", &format!("{address:08X}"))]),
     };
-    format!("{} has ended because of an error it did not handle:\n{what}.\n\nThe crash report is in\n{dump_path}",
-            program_name(exe))
+    texts::fill(texts::CRASH_SUMMARY.shown(), &[("program", &program_name(exe)), ("what", &what), ("file", &dump_path)])
 }
 
 /// The details box's text: the fault and the registers.
@@ -120,9 +119,9 @@ impl super::Loader {
             hmq
         };
         let summary = crash_summary(&report.exe_name, &report.context, dump_path);
-        let buttons = vec![(ID_CLOSE, "~Close".to_string()), (ID_DETAILS, "Show ~details".to_string())];
+        let buttons = vec![(ID_CLOSE, texts::CLOSE.shown().to_string()), (ID_DETAILS, texts::CRASH_DETAILS.shown().to_string())];
         if self.run_crash_box(hmq, &summary, buttons) == ID_DETAILS {
-            self.run_crash_box(hmq, &crash_details(report), vec![(ID_CLOSE, "~Close".to_string())]);
+            self.run_crash_box(hmq, &crash_details(report), vec![(ID_CLOSE, texts::CLOSE.shown().to_string())]);
         }
         self.shared.window_mgr.lock_or_recover().destroy_mq(CRASH_BOX_TID, hmq);
     }
@@ -135,7 +134,7 @@ impl super::Loader {
         let spec = BoxSpec { style: MB_MOVEABLE | MB_ERROR, icon: SPTR_ICONERROR, hicon: 0, buttons, default: 0,
                              id_window: 0, notify: 0 };
         let ApiResult::DlgRunLoop { hwnd_dlg, .. } =
-            self.message_box_spec(CRASH_BOX_TID, HWND_DESKTOP, "Program ended".to_string(), text, spec)
+            self.message_box_spec(CRASH_BOX_TID, HWND_DESKTOP, texts::CRASH_TITLE.shown().to_string(), text, spec)
         else { return MBID_CANCEL };
         let start = std::time::Instant::now();
         loop {
