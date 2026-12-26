@@ -635,6 +635,14 @@ impl Layout {
         Layout { page, major: major_band, minor: minor_band, status, prev_button, next_button, buttons }
     }
 
+    /// The sheet the page window lies on, whose outline stays outside it:
+    /// below the status line, or just below the page without one.
+    pub fn sheet(&self) -> Rect {
+        let (x, y, cx, cy) = self.page;
+        let below = self.status.map_or(1, |(_, _, _, h)| h + 2 * MARGIN);
+        (x - 1, y - below, cx + 2, cy + below + 1)
+    }
+
     /// What is under point `(x, y)`.
     pub fn hit(&self, (x, y): (i32, i32)) -> Option<Hit> {
         let inside = |(rx, ry, rcx, rcy): Rect| x >= rx && x < rx + rcx && y >= ry && y < ry + rcy;
@@ -1176,9 +1184,7 @@ impl Loader {
             }
         }
         // The page (with the status line area below it).
-        let (px, py, pcx, pcy) = lay.page;
-        let below = lay.status.map_or(0, |st| st.3 + 2 * MARGIN);
-        let sheet = (px - 1, py - below, pcx + 2, pcy + below + 1);
+        let sheet = lay.sheet();
         let (sl, sb, sr, st) = at(sheet);
         p.fill((sl, sb, sr, st), page_bg);
         outline(sheet, LIGHT_COLOR, EDGE_COLOR);
@@ -1450,6 +1456,13 @@ mod tests {
         let lay = Layout::new(&majors, BKS_TABBEDDIALOG, 400, 300, &w);
         assert!(lay.next_button.is_none() && lay.status.is_none());
         assert_eq!(lay.page.1, MARGIN + 1);
+        // The page window leaves the sheet's outline free on every side.
+        for (s, style) in [(&s, 0), (&s, BKS_TABBEDDIALOG), (&majors, BKS_TABBEDDIALOG), (&majors, 0)] {
+            let lay = Layout::new(s, style, 400, 300, &w);
+            let ((px, py, pcx, pcy), (sx, sy, scx, scy)) = (lay.page, lay.sheet());
+            assert!(sx < px && sy < py && sx + scx > px + pcx && sy + scy > py + pcy, "{:?} in {:?}", lay.page, lay.sheet());
+            assert!(sy >= MARGIN, "inside the notebook");
+        }
     }
 
     #[test]

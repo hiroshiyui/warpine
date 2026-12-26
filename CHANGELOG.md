@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - **The C library's `strftime`** has every conversion of C99: eighteen of them, such as `%F`, `%T` and `%x`, came out as they were written. `%c` has a space before a day of one digit, not a zero.
+- **A notebook without a status line has its bottom line again,** as in System Setup: the page window lay over it.
 - **A closed dialog or message box gives the keyboard focus back** to the control that had it. The keys went to no control before.
 
 ## [0.6.0] - 2026-12-26
