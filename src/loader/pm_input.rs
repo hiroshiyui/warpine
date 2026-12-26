@@ -861,7 +861,7 @@ impl WindowManager {
     /// Message coordinates of `frame` (`pointer_local`) in its surface: a
     /// standard frame's client lies at its place there; a dialog's surface
     /// starts inside its left border.
-    fn frame_surface_point(&self, frame: u32, x: i32, y: i32) -> (i32, i32) {
+    pub(super) fn frame_surface_point(&self, frame: u32, x: i32, y: i32) -> (i32, i32) {
         match self.get_window(frame) {
             Some(w) if !self.frame_to_client.contains_key(&frame) =>
                 (x - super::constants::frame_border_width(w.frame_flags), y),

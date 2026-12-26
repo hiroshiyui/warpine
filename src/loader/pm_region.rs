@@ -1072,7 +1072,7 @@ mod tests {
         for (i, v) in [3u32, 0x5000, 4, 0x5100].into_iter().enumerate() {
             l.guest_write::<u32>(0x5200 + 4 * i as u32, v).unwrap();
         }
-        for options in [POLYGON_BOUNDARY, POLYGON_BOUNDARY | POLYGON_WINDING] {
+        for options in [POLYGON_NOBOUNDARY, POLYGON_WINDING, POLYGON_BOUNDARY, POLYGON_BOUNDARY | POLYGON_WINDING] {
             clear(&l);
             move_to(&l, hps, (5, 5));
             let h = gpi(&l, CREATE_POLYGON, &[hps, 2, 0x5200, options]);
@@ -1081,10 +1081,6 @@ mod tests {
             assert_eq!(p, painted(&l), "options {options}");
             assert_eq!(p.contains(&(25, 25)), options & POLYGON_WINDING != 0, "the hole");
         }
-        move_to(&l, hps, (5, 5));
-        let open = gpi(&l, CREATE_POLYGON, &[hps, 1, 0x5200, POLYGON_NOBOUNDARY]);
-        gpi(&l, BOX, &[hps, open, OUT]);
-        assert_eq!(get_rect(&l, OUT), (5, 6, 50, 46), "the right and bottom edges out");
         // What cannot be a region.
         assert_eq!(gpi(&l, CREATE_ROUND, &[hps, PT, u32::MAX, 0]), RGN_ERROR);
         assert_eq!(last_error(&l), PMERR_INV_BOX_ROUNDING_PARM);

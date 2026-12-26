@@ -67,7 +67,9 @@ pub fn rounded_box(a: (i32, i32), b: (i32, i32), h_round: i32, v_round: i32) -> 
     if pts.len() > 1 && pts.first() == pts.last() { pts.pop(); }
     // The square box's direction: a → (b.x, a.y) → b; counter-clockwise
     // when the turn from its first side to its second is a left one.
-    let ccw = ((b.0 - a.0) as i64) * ((b.1 - a.1) as i64) >= 0;
+    // By the signs alone: the differences may not fit an i32, nor their
+    // product an i64.
+    let ccw = b.0.cmp(&a.0) as i32 * b.1.cmp(&a.1) as i32 >= 0;
     if !ccw { pts.reverse(); }
     pts
 }
@@ -460,6 +462,15 @@ mod tests {
 
     fn dist(p: (i32, i32), c: (i32, i32)) -> f64 {
         ((p.0 - c.0) as f64).hypot((p.1 - c.1) as f64)
+    }
+
+    /// Corners as far apart as coordinates go: no difference overflows.
+    #[test]
+    fn a_rounded_box_of_any_corners() {
+        let (lo, hi) = (i32::MIN, i32::MAX);
+        for (a, b) in [((lo, lo), (hi, hi)), ((hi, lo), (lo, hi)), ((lo, 5), (hi, 5))] {
+            assert!(!super::rounded_box(a, b, 10, 10).is_empty());
+        }
     }
 
     #[test]

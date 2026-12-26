@@ -9763,6 +9763,11 @@ fn gui_pm_background_test_draws_colours_and_wallpapers_behind_controls() {
 /// then Beige by End, Enter (Apply to...), Down (the second window listed,
 /// the left frame, below the active right one) and Enter.
 const PALETTE_STEPS: &str = "6000 rdrag 174 259 60 449 1500\n8500 click 600 330\n8800 key end\n9100 key enter\n10000 key down\n10300 key enter\n";
+/// Two swatches dragged onto the font dialog's sample.
+const SAMPLE_DROP_STEPS: &str = "6000 rdrag 174 259 400 440 1000\n7800 rdrag 270 259 400 440 1000\n";
+/// What pm_extras_test says of them: CLR_RED, then the RGB value or CLR_* of
+/// Purple, both CLRC_BACKGROUND (2); OK leaves the text CLR_BLACK (-1).
+const SAMPLE_DROP_SAID: [&str; 3] = ["pm_extras_test: told 2 2", "pm_extras_test: told 11 2", "pm_extras_test: written -1 11"];
 const PALETTE_DROPPED: u32 = 0xFF0000;
 const PALETTE_APPLIED: u32 = 0xF5F5DC;
 

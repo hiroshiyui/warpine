@@ -16,6 +16,10 @@
  *     DID_READ_ONLY): starts as fl says, and OK tells its state in fl.
  *     With the argument "dialog" only that dialog is shown, and stays.
  *
+ * With the argument "font" only the font dialog is shown, for a colour
+ * dragged from the Color Palette: each one told is a line of output, and
+ * after OK the two written back.
+ *
  * Each check is written to stdout:
  *
  *   pm_extras_test: <name>: ok
@@ -292,6 +296,7 @@ static void draw_picture( HPS hps, PRECTL prcl )
 static LONG font_told[4];     /* FNTM_COLORCHANGED's parameters, twice */
 static int  n_font_told = 0;
 static LONG previews = 0;
+static BOOL font_only = FALSE;      /* the argument "font" */
 
 /* What the Color Palette's Apply to... posts. */
 static void apply_color( HWND hwnd, PSZ item, ULONG flags )
@@ -299,9 +304,23 @@ static void apply_color( HWND hwnd, PSZ item, ULONG flags )
     WinPostMsg( hwnd, WM_WRPAPPLYPALETTE, MPFROMLONG( DrgAddStrHandle( item ) ), MPFROMLONG( flags ) );
 }
 
+/* "pm_extras_test: <what> <a> <b>" */
+static void put_colors( PSZ what, LONG a, LONG b )
+{
+    char line[80];
+
+    put_line( line, append_long( append_str( append_long( append_str( append_str( append_str( line, "pm_extras_test: " ),
+                                                                                  what ), " " ), a ), " " ), b ) );
+}
+
 MRESULT EXPENTRY FontProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     HWND sample;
+
+    if( font_only ) {
+        if( msg == FNTM_COLORCHANGED ) put_colors( "told", LONGFROMMP( mp1 ), LONGFROMMP( mp2 ) );
+        return WinDefFontDlgProc( hwnd, msg, mp1, mp2 );
+    }
 
     switch( msg ) {
     case WM_INITDLG:
@@ -339,6 +358,12 @@ static void font_checks( HWND owner )
     fd.fxPointSize = MAKEFIXED( 12, 0 );
     fd.clrFore = CLR_BLACK;
     fd.clrBack = CLR_WHITE;
+    if( font_only ) {
+        WinFontDlg( HWND_DESKTOP, owner, &fd );
+        put_colors( "written", fd.clrFore, fd.clrBack );
+        WinPostMsg( owner, WM_QUIT, 0, 0 );
+        return;
+    }
     check( "WinFontDlg", WinFontDlg( HWND_DESKTOP, owner, &fd ) != NULLHANDLE, TRUE );
     check( "-> DID_OK", fd.lReturn, DID_OK );
     check( "FNTM_COLORCHANGED, twice", n_font_told, 4 );
@@ -426,6 +451,7 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             return 0;
         }
         font_checks( hwnd );
+        if( font_only ) return 0;
         file_checks( hwnd );
         put_line( line, append_long( append_str( append_long( append_str( line, "pm_extras_test: done " ),
                                                              n_passed ), "/" ), n_checks ) );
@@ -442,6 +468,7 @@ int main( int argc, char *argv[] )
     ULONG flFrameFlags = FCF_TITLEBAR | FCF_SIZEBORDER | FCF_MINMAX | FCF_SYSMENU | FCF_TASKLIST;
 
     show_only = argc > 1 && strcmp( argv[1], "dialog" ) == 0;
+    font_only = argc > 1 && strcmp( argv[1], "font" ) == 0;
     hab = WinInitialize( 0 );
     if( hab == 0 ) return 1;
     hmq = WinCreateMsgQueue( hab, 0 );

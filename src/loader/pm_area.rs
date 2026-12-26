@@ -888,14 +888,15 @@ impl Loader {
 
     /// GpiCreatePolygonRegion: the region `GpiPolygons` fills for the same
     /// polygons and `options` (Warpine's own reading of an undescribed
-    /// call, ADR-0218): with `POLYGON_BOUNDARY` the outline's pels belong
-    /// to it, without it the right and bottom edges are left out.
+    /// call, ADR-0218). The pels of the edges belong to it, with
+    /// `POLYGON_BOUNDARY` or without, as they do for `GpiPolygons`'
+    /// `POLYGON_INCL`.
     pub(super) fn gpi_create_polygon_region(&self, tid: u32, hps: u32, count: u32, ptr: u32, options: u32) -> u32 {
         let Some(t) = self.ps_target(hps) else { return self.gpi_fail(tid, PMERR_INV_HPS) };
         if options & !(POLYGON_BOUNDARY | POLYGON_WINDING) != 0 { return self.gpi_fail(tid, PMERR_INV_AREA_CONTROL); }
         let Some(figures) = self.read_polygons(&t, count, ptr) else { return self.gpi_fail(tid, PMERR_INV_LENGTH_OR_COUNT) };
         let figures: Vec<&[(i32, i32)]> = figures.iter().map(|(p, _)| p.as_slice()).collect();
-        self.create_shape_region(tid, &figures, rule(options & POLYGON_WINDING != 0), options & POLYGON_BOUNDARY != 0)
+        self.create_shape_region(tid, &figures, rule(options & POLYGON_WINDING != 0), true)
     }
 
     /// `n` POINTLs at `ptr`.

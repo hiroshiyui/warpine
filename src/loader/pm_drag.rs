@@ -1799,7 +1799,10 @@ impl Loader {
         // A palette's colour or wallpaper (ADR-0208), and a window of
         // DrgAcceptDroppedFiles: Warpine answers for them.
         if matches!(msg, DM_DRAGOVER | DM_DROP) && self.palette_item(pdinfo).is_some() {
-            return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });
+            // Over a font dialog's sample: the sample's, though a static
+            // control lets the pointer through (ADR-0218).
+            let hwnd = self.shared.window_mgr.lock_or_recover().font_sample_at(target, pos).unwrap_or(target);
+            return Some(CallStep::Builtin { hwnd, msg, mp1: pdinfo, mp2 });
         }
         if matches!(msg, DM_DRAGOVER | DM_DROP)
             && self.shared.window_mgr.lock_or_recover().drag.accept_files.contains_key(&target) {

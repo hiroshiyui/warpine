@@ -108,16 +108,7 @@ impl Loader {
         if let Some(source) = header.map(|h| h.hwnd_source).filter(|&s| s != 0) {
             self.post_to_window(source, DM_ENDCONVERSATION, 0, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
         }
-        Some(self.palette_answer(hwnd, 0))
-    }
-
-    /// `ret`, the answer to a palette's message applied to `hwnd`, after
-    /// what a font dialog whose sample it is has to tell its procedure.
-    fn palette_answer(&self, hwnd: u32, ret: u32) -> ApiResult {
-        match self.font_sample_dialog(hwnd) {
-            Some(dialog) => self.std_flush(dialog, ApiResult::Normal(ret)),
-            None => ApiResult::Normal(ret),
-        }
+        Some(ApiResult::Normal(0))
     }
 
     /// [`WM_WRPAPPLYPALETTE`] posted to `hwnd` (a frame: to its client):
@@ -131,9 +122,15 @@ impl Loader {
             parse_palette_item(std::str::from_utf8(&text[..at]).ok()?, &text[at + 1..])
         });
         // Posted to a frame: its client, which lies over the frame's colour.
-        let target = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, FID_CLIENT).unwrap_or(hwnd);
+        // A colour posted to a font dialog: its sample, the one thing in it
+        // whose colours are the user's to choose.
+        let color = matches!(item, Some(PaletteItem::Color(_) | PaletteItem::Default { wallpaper: false }));
+        let target = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.find_child_by_id(hwnd, FID_CLIENT).or_else(|| wm.font_sample(hwnd).filter(|_| color)).unwrap_or(hwnd)
+        };
         let done = item.is_some_and(|i| self.apply_palette_item(target, &i, flags & WRP_PALETTE_FOREGROUND != 0));
-        Some(self.palette_answer(target, u32::from(done)))
+        Some(ApiResult::Normal(u32::from(done)))
     }
 
     /// Apply a palette's `item` to `hwnd` (`foreground`: a colour for the

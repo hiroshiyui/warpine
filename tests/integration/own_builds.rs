@@ -6209,6 +6209,57 @@ fn gui_pm_extras_test_runs_as_a_we_program() {
     }
 }
 
+/// A run of `program` in the session of its own that `home` holds, on that
+/// session's desktop, in a process group of its own.
+fn in_the_session(home: &Path, program: &Path, args: &[&str], script: Option<&Path>) -> Command {
+    let mut c = Command::new(warpine());
+    c.arg(program).args(args)
+        .env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    match script { Some(s) => { c.env("WARPINE_GUI_SCRIPT", s); } None => { c.env_remove("WARPINE_GUI_SCRIPT"); } }
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c
+}
+
+/// Two swatches of the Shell's Color Palette dragged onto the sample of
+/// another program's font dialog, one after the other (ADR-0218): the
+/// dialog's procedure is told of both, the sample shows the second, and OK
+/// writes it into the program's FONTDLG.
+#[test]
+fn gui_a_swatch_dropped_on_a_font_dialogs_sample_is_the_dialogs_colour() {
+    const SAMPLE: &str = "samples/pm_extras_test/pm_extras_test.exe";
+    if !can_run(SAMPLE) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let dump = home.join("dropped.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("{SAMPLE_DROP_STEPS}9600 dump {}\n10000 click 378 533\n", dump.display())).unwrap();
+    let mut shell = in_the_session(&home, &shell_dir.join("WPSHELL.EXE"), &["/COLORPALETTE"], Some(&script)).spawn().expect("start the shell");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let serving = lines.next().and_then(Result::ok).unwrap_or_default();
+    let mut program = in_the_session(&home, Path::new(&sample_path(SAMPLE)), &["font"], None).spawn().expect("start the sample");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while program.try_wait().expect("wait").is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(200)); }
+    for p in [&shell, &program] {
+        // SAFETY: killpg(2) on a process group this test made (its other
+        // members: the desktop server, the bus).
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    }
+    let _ = shell.wait();
+    let out = program.wait_with_output().expect("the sample's output");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(serving.contains("wpshell: serving"), "the shell's first line: {serving}");
+    if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") { let _ = std::fs::copy(&dump, Path::new(&keep).join("sample_drop.ppm")); }
+    let shot = parse_ppm(&std::fs::read(&dump).expect("the dump"));
+    assert_eq!(gui_pixel(&shot, 360, 420), 0x800080, "the sample in the second colour");
+    assert_eq!(gui_pixel(&shot, 520, 540), 0xCCCCCC, "the dialog in its own");
+    let said: Vec<&str> = text.lines().filter(|l| l.contains(": told ") || l.contains(": written ")).collect();
+    assert_eq!(said, SAMPLE_DROP_SAID, "{text}");
+}
+
 /// The Shell's Color Palette (ADR-0208) beside pm_background_test, two
 /// programs on the session's desktop: the script drags a swatch onto the
 /// sample's window and applies another by the keyboard (Apply to...);
@@ -6225,19 +6276,7 @@ fn gui_the_color_palette_colours_another_programs_window_and_keeps_it() {
     let again = home.join("again.ppm");
     let script = dir.path().join("session.script");
     std::fs::write(&script, format!("{PALETTE_STEPS}12000 dump {}\n", first.display())).unwrap();
-    let start = |program: &std::path::Path, args: &[&str], script: Option<&Path>| {
-        let mut c = Command::new(warpine());
-        c.arg(program).args(args)
-            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
-            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        match script { Some(s) => { c.env("WARPINE_GUI_SCRIPT", s); } None => { c.env_remove("WARPINE_GUI_SCRIPT"); } }
-        // A group of its own, ended whole below.
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        c
-    };
+    let start = |program: &Path, args: &[&str], script: Option<&Path>| in_the_session(&home, program, args, script);
     let mut shell = start(&shell_dir.join("WPSHELL.EXE"), &["/COLORPALETTE"], Some(&script)).spawn().expect("start the shell");
     let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
     let serving = lines.next().and_then(Result::ok).unwrap_or_default();

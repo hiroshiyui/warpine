@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The Open dialog has a check box "Open as read-only" for programs that ask for it (`WRP_FDS_READONLYBOX`).
   - `DosSysCtl` answers LIBCn's question whether a debugger runs the process: no.
 
+### Fixed
+- A rounded box whose corners lie more than 2³¹ apart (`GpiBox`) ended the program.
+
 ### Changed
 - **The font dialog's sample takes a colour of the Color Palette** as the dialog's choice: the program is told (`FNTM_COLORCHANGED`, `clrFore`, `clrBack`), and it is no longer kept as the program's own colour.
 
