@@ -108,7 +108,7 @@ pub fn ask(place: Place, services: Option<&Path>, id: &str, name: &str, update: 
     }
 }
 
-/// The lock every run of package `id` holds shared (`main.rs`'s
+/// The lock every run of package `id` holds shared (`package_run.rs`'s
 /// `begin_run`), in `grants`: taken alone, so that it does not run.
 pub fn while_not_running(grants: &Path, id: &str) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
