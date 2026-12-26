@@ -275,14 +275,12 @@ Preparing Warpine for any language and region (I18N), programs that use several 
 
 - [ ] **What the locale leaves open** (ADR-0233, built in round seventy-two)
   - [ ] `DosQueryCtryInfo` ignores a `COUNTRYCODE.country` that is not 0 and always answers for the user's region; IBM's answers for the country asked.
-  - [ ] Sorting follows the language only in what programs are told: `DosQueryCollate` has one table for all.
+  - [ ] `DosQueryCollate` has one table for all languages; LIBUNI's `UniStrcoll` sorts by the user's.
   - [ ] A running program keeps its language, and so does what it starts by `DosExecPgm`: a command window opened before a change gives its programs the old `LANG`. The desktop server keeps the shapes of Han characters it started with.
   - [ ] A territory where two languages have formats of their own (Switzerland, Belgium, Canada) is told apart by the language alone; System Setup lists each territory once.
-- [ ] **Locales: LIBUNI, the second half** (ADR-0234; round seventy-three). The first half, 61 calls for locales, characters, case and strings, was built in round seventy-two b.
-  - [ ] Dates, numbers and money (`UniStrftime`, `UniStrptime`, `UniStrfmon`, `UniStrtod`, `UniStrtol`, `UniStrtoul`), comparing and sorting (`UniStrcoll`, `UniStrxfrm`, with ICU4X's collator; a month's name inside a date is another form in Polish, Russian and others, CLDR's `format` beside the `stand-alone` that `gen_locales` takes), tested with Chinese, Japanese and German; a sample and tests at both widths.
-  - [ ] A user's own locales (`UniMakeUserLocale`, `UniSetUserLocaleItem`, `UniDeleteUserLocale`, `UniCompleteUserLocale`).
-  - [ ] `<locale.h>` in the SDK's C library, on top of it.
-  - [ ] Items with nothing in them today: Windows' locale numbers (`LOCI_xWinLocale`), Japan's eras (`LOCI_sEra` and the alternate formats).
+- [ ] **What LIBUNI leaves open** (ADR-0234, 0235)
+  - [ ] Items with nothing in them today: Windows' locale numbers (`LOCI_xWinLocale`), Japan's eras (`LOCI_sEra`, the alternate formats, and `%E…` in dates).
+  - [ ] A user's own locales (`UniMakeUserLocale` and three more): blocked, as no public source has the numbers of the types `UniSetUserLocaleItem` takes.
   - [ ] The calls in the Rust crates: the bindings follow `os2.h`, which does not include `unidef.h`.
 - [ ] **Programs in the user's languages** (M17N; the maintainer's request, 2026-12-26; round seventy-three b, ADR first): for WE and 32-bit programs.
   - [ ] The user lists preferred languages, in order, for all programs, and can choose otherwise for a single one. The test case (the maintainer's, 2026-12-26): a Taiwanese worker in Japan prefers Taiwanese Mandarin, then Japanese, then American English. Each text is shown in the first of them it exists in, one by one, so a program translated in part into the first language shows the rest in the second, and the program's own text only when none has it. Dates and money stay the region's.

@@ -73,3 +73,21 @@ LIBUNI tells a program what a locale is like, but does not yet write a date or s
 3. Sorting (`src/uls/sorting.rs`).
 4. The SDK's header, the sample in Chinese, Japanese and German, a fuzz target.
 5. `<locale.h>`.
+
+## Addendum 2026-12-26: as built in round seventy-three
+
+Eight calls more, 69 in all, at both widths, and `<locale.h>` with `<clocale>`. `samples/uni_test` has 64 checks now, in Chinese, Japanese and German; `samples/c_locale_test` 25, built by GCC and clang for both widths. The fuzz target `uls_text` takes its text as a format of dates, of money, as a number, and as two texts to sort, whose keys must have the order the texts have.
+
+**What the building decided** (Warpine's own, unverified, where the sources are silent):
+
+- **`UniStrfmon`'s `+`** fails for a locale without signs (`UNIV`), as POSIX has it; without the flag a negative amount gets a `-` there.
+- **A sort key's last byte,** when it has no partner, stands before a 0. The C library's `strxfrm` takes the bytes apart again, so its keys are ICU's own.
+- **In Japanese** hiragana and katakana of one sound are equal to `UniStrcoll`: CLDR tells them apart at the fourth level only.
+- **`%z`** is not in IBM's list. The C library puts in its own before LIBUNI sees the format.
+- **The C library's `strftime` in the C locale** lacked eighteen of C99's conversions. They are there now, as a program would otherwise get them only after `setlocale`.
+- **A program and each DLL** with the C library in it have a locale each, because each has a copy of the library.
+- **The code page** is the one at the last `setlocale`; a program that changes its code page calls it again.
+
+**What it costs:** the release binary went from 59,180,584 to 60,600,424 bytes, 1,386 KB more.
+
+**Left open:** Japan's eras, and the calls of decision 4.

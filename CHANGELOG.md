@@ -12,11 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `CONFIG.SYS`'s `SET LANG=` and `SET LC_…=` and the host's `LC_…` variables count, each for its own aspect.
   - System Setup's *Country* page is a *Language* page: lists of languages and regions, a line that shows how a date, a time, a number and an amount will look, and the single aspects.
   - Programs find `LANG` and `LC_…` in their environment. `WrpQueryLocale`, `WrpQueryLocaleInfo` and `WrpSetSessionLocale` are for 32-bit and WE programs; `samples/locale_test` shows them.
-- **LIBUNI.DLL, the first half** (round seventy-two b, ADR-0234): 61 calls for locales, characters and Unicode strings, for 32-bit and WE programs.
+- **LIBUNI.DLL** (rounds seventy-two b and seventy-three, ADR-0234, 0235): 69 calls for locales, characters and Unicode strings, for 32-bit and WE programs.
   - A program asks how the user's language calls the days, months, languages and countries, and how the user's region writes numbers and money. There are 34 languages and 52 territories, in any mix.
+  - It writes dates and money as the user's region does, and reads dates and numbers written that way: `UniStrftime`, `UniStrptime`, `UniStrfmon`, `UniStrtod`.
+  - It sorts texts as the user's language does (`UniStrcoll`, `UniStrxfrm`): Chinese by strokes in Taiwan, by sounds in mainland China.
   - It learns what a character of any script is, and changes its case; Turkish has its own rules.
   - The texts are the Unicode CLDR's and the characters ICU4X's, both built in, so every host gives the same answers.
-  - The SDK has `<unidef.h>`; `samples/uni_test` shows the calls. Formatting dates and money, and sorting, follow in the next round.
+  - The SDK has `<unidef.h>`; `samples/uni_test` shows the calls.
+- **`<locale.h>` in the SDK's C library** (round seventy-three, ADR-0235), and `<clocale>` in C++. After `setlocale(LC_ALL, "")` a program's `strftime`, decimal sign, `strcoll` and `localeconv` are the user's, each category on its own. A program that does not call it is as before. `samples/c_locale_test` shows it.
 
 ### Changed
 - **The country no longer decides the code page.** `--country 81` alone changes dates, money and numbers; the code page follows the language. Say `--language ja_JP`, or `--codepage 932`.
@@ -27,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The regional shapes of Han characters** in UTF-8 programs follow the language; they were always Japanese.
 
 ### Fixed
+- **The C library's `strftime`** has every conversion of C99: eighteen of them, such as `%F`, `%T` and `%x`, came out as they were written. `%c` has a space before a day of one digit, not a zero.
 - **A closed dialog or message box gives the keyboard focus back** to the control that had it. The keys went to no control before.
 
 ## [0.6.0] - 2026-12-26
