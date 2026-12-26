@@ -9,6 +9,7 @@
 //! Warpine's own (unverified): the keys, the options and their values.
 
 use super::file;
+use super::locale_names::{LocaleName, Region, MAX_COUNTRY};
 use super::manifest::Value;
 
 /// The values a setting takes.
@@ -24,6 +25,10 @@ pub enum Kind {
     Integer { min: u64, max: u64 },
     /// A code page Warpine has ([`CODEPAGES`]).
     Codepage,
+    /// A locale's name (`ja_JP`), of a territory Warpine knows.
+    Locale,
+    /// A region: an OS/2 country code, or ISO 3166's two letters.
+    Region,
     /// `WxH`, in pels.
     Size,
     /// Whole gigabytes as `64G`, within the bounds.
@@ -135,9 +140,19 @@ pub const SETTINGS: &[Setting] = {
             "programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",
             "programs may play and record sound"),
-        row("locale.country", "country", Same("WARPINE_COUNTRY"), Integer { min: 1, max: 999 }, Kept,
-            "CONFIG.SYS's, else the host's", "the OS/2 country code; wins over System Setup's"),
-        row("locale.codepage", "codepage", Same("WARPINE_CODEPAGE"), Codepage, Kept, "CONFIG.SYS's, else the country's",
+        row("locale.language", "language", Same("WARPINE_LANGUAGE"), Locale, Kept, "CONFIG.SYS's, else the host's",
+            "the language of programs' texts, their sorting and their code page; wins over System Setup's"),
+        row("locale.country", "country", Same("WARPINE_COUNTRY"), Kind::Region, Kept, "CONFIG.SYS's, else the host's",
+            "the region: its dates, money and numbers; wins over System Setup's"),
+        row("locale.time", "locale-time", Same("WARPINE_LOCALE_TIME"), Locale, Kept, "the region's",
+            "dates and times as somewhere else"),
+        row("locale.money", "locale-money", Same("WARPINE_LOCALE_MONEY"), Locale, Kept, "the region's",
+            "amounts of money as somewhere else"),
+        row("locale.numbers", "locale-numbers", Same("WARPINE_LOCALE_NUMBERS"), Locale, Kept, "the region's",
+            "numbers as somewhere else"),
+        row("locale.sorting", "locale-sorting", Same("WARPINE_LOCALE_SORTING"), Locale, Kept, "the language's",
+            "sorting as in another language"),
+        row("locale.codepage", "codepage", Same("WARPINE_CODEPAGE"), Codepage, Kept, "CONFIG.SYS's, else the language's",
             "the code page of programs; wins over System Setup's"),
         row("notifications.show-on", "notifications", Same("WARPINE_NOTIFICATIONS"), Choice(&["auto", "host", "desktop"]), Kept, "auto",
             "where notifications show: the host's desktop or Warpine's"),
@@ -318,6 +333,8 @@ impl Kind {
             Kind::Number { min, max } => format!("a number from {min} to {max}"),
             Kind::Integer { min, max } => format!("a whole number from {min} to {max}"),
             Kind::Codepage => format!("a code page: {}", CODEPAGES.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),
+            Kind::Locale => "a language and a territory such as `ja_JP`".into(),
+            Kind::Region => format!("two letters such as `JP`, or an OS/2 country code from 1 to {MAX_COUNTRY}"),
             Kind::Size => format!("WxH, each side {} to {}", file::MIN_DESKTOP_SIDE, file::MAX_DESKTOP_SIDE),
             Kind::Gigabytes { min, max } => format!("gigabytes as {min}G to {max}G"),
             Kind::Memory => "an amount of memory as 512M or 8G, at least 256M".into(),
@@ -336,6 +353,8 @@ impl Kind {
             Kind::Bool => "on|off".into(),
             Kind::Choice(words) => words.join("|"),
             Kind::Number { .. } | Kind::Integer { .. } | Kind::Codepage => "N".into(),
+            Kind::Locale => "LOCALE".into(),
+            Kind::Region => "REGION".into(),
             Kind::Size => "WxH".into(),
             Kind::Gigabytes { .. } | Kind::Memory => "SIZE".into(),
             Kind::LogFilter => "LEVEL".into(),
@@ -356,6 +375,9 @@ impl Kind {
             (Kind::Number { min, max }, Value::Num(s)) => s.parse::<f64>().is_ok_and(|n| (*min..=*max).contains(&n)),
             (Kind::Integer { min, max }, Value::Num(s)) => whole(s).is_some_and(|n| (*min..=*max).contains(&n)),
             (Kind::Codepage, Value::Num(s)) => whole(s).is_some_and(|n| CODEPAGES.iter().any(|&c| u64::from(c) == n)),
+            (Kind::Locale, Value::Str(s)) => LocaleName::parse(s).is_some_and(|n| n.is_known()),
+            (Kind::Region, Value::Num(s)) => whole(s).is_some_and(|n| (1..=u64::from(MAX_COUNTRY)).contains(&n)),
+            (Kind::Region, Value::Str(s)) => Region::of_territory(s).is_some(),
             (Kind::Size, Value::Str(s)) => file::parse_size(s).is_some(),
             (Kind::Gigabytes { min, max }, Value::Str(s)) => file::gigabytes(s, *min..=*max).is_some(),
             (Kind::Memory, Value::Str(s)) => {
@@ -382,6 +404,7 @@ impl Kind {
             }),
             // As the file writes a number, so what is read is written back.
             Kind::Number { .. } | Kind::Integer { .. } | Kind::Codepage => super::manifest::number(text).map(Value::Num)?,
+            Kind::Region => super::manifest::number(text).map_or_else(|| Value::Str(text.to_string()), Value::Num),
             Kind::Directories => Value::Array(text.split(':').map(str::to_string).collect()),
             _ => Value::Str(text.to_string()),
         };
@@ -405,6 +428,8 @@ pub fn example(s: &Setting) -> String {
         Kind::Number { .. } => "1.5".into(),
         Kind::Integer { min, .. } => min.to_string(),
         Kind::Codepage => "850".into(),
+        Kind::Locale => "zh_TW".into(),
+        Kind::Region => "JP".into(),
         Kind::Size => "800x600".into(),
         Kind::Gigabytes { .. } | Kind::Memory => "4G".into(),
         Kind::LogFilter => "warn,warpine::loader=debug".into(),

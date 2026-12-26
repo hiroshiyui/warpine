@@ -10,6 +10,7 @@ pub(crate) use crate::wap::manifest;
 
 pub mod file;
 pub mod start;
+pub mod locale_names;
 pub mod table;
 
 use std::path::{Path, PathBuf};

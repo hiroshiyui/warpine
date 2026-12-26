@@ -54,17 +54,17 @@ const NO_NAMESPACES: &str = "no namespaces can be made here";
 /// How long a relay waits for the helper's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
-/// How the relay's program shows itself, and its country, passed on from the relay so that a
+/// How the relay's program shows itself, passed on from the relay with its
+/// locale (`locale::LOCALE_VARS`) so that a
 /// package gets its starter's, not those of the program that happened to
 /// start the helper (code review 2026-12-17). They name no host path.
-const SHOWN_ENV: [&str; 5] = ["WARPINE_HEADLESS", crate::loader::locale::COUNTRY_VAR, crate::loader::locale::CODEPAGE_VAR, crate::desktop::client::DESKTOP_ENV,
-                              crate::gui::vio_window::SESSION_TITLE_ENV];
+const SHOWN_ENV: [&str; 3] = ["WARPINE_HEADLESS", crate::desktop::client::DESKTOP_ENV, crate::gui::vio_window::SESSION_TITLE_ENV];
 /// Test aids of the program that started the helper, never a package's:
 /// each names a host file its policy would grant.
 const NOT_PASSED_ENV: [&str; 2] = [crate::gui::gui_script::SCRIPT_ENV, crate::gui::sdl_renderer::HOST_DUMP_ENV];
 
 /// The variables a relay passes on: those a Warpine parent gives its child
-/// (its OS/2 identity, handles, session) and [`SHOWN_ENV`], no other
+/// (its OS/2 identity, handles, session), its locale and [`SHOWN_ENV`], no other
 /// setting of Warpine's own.
 pub fn passed_on_vars() -> Vec<&'static str> {
     use crate::loader::{clock, config_sys, inherit, key_relay, npipe, session_threads, signals};
@@ -74,6 +74,7 @@ pub fn passed_on_vars() -> Vec<&'static str> {
                  npipe::PIPE_DIR_ENV, key_relay::KBD_RELAY_ENV, key_relay::KBD_RELAY_NOECHO_ENV,
                  session_threads::THREAD_DIR_ENV, clock::CLOCK_OFFSET_ENV, config_sys::THREADS_ENV]);
     vars.extend(SHOWN_ENV);
+    vars.extend(crate::loader::locale::LOCALE_VARS);
     vars
 }
 
@@ -1386,7 +1387,7 @@ mod tests {
     #[test]
     fn a_package_shows_itself_as_its_starter_does() {
         let passed = passed_on_vars();
-        assert!(SHOWN_ENV.iter().all(|v| passed.contains(v)));
+        assert!(SHOWN_ENV.iter().chain(&crate::loader::locale::LOCALE_VARS).all(|v| passed.contains(v)));
         assert!(NOT_PASSED_ENV.iter().all(|v| !passed.contains(v)));
     }
 }

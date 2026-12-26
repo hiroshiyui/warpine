@@ -11,6 +11,7 @@
  *  6. Date formatting sanity check
  *  7. DosQueryDBCSEnv — SBCS and CP932 vectors, a short buffer
  *  8. DosQueryCollate — 256 sort weights, letters without case
+ *  9. DosQueryCtryInfo — the currency in the code page asked for (ADR-0233)
  */
 
 #define INCL_DOS
@@ -185,6 +186,32 @@ int main(void) {
         check("table is 256 bytes", len == 256, &passed, &failed);
         check("'a' and 'A' weigh the same", table['a'] == table['A'], &passed, &failed);
         check("'B' after 'A'", table['B'] > table['A'], &passed, &failed);
+    }
+
+    /* ── Test 9: the currency in the code page asked for ── */
+    print("\r\nTest 9: currency by code page\r\n");
+    {
+        static const ULONG cps[] = { 437, 932, 950, 1252, 866 };
+        int i, j;
+        for (i = 0; i < sizeof(cps) / sizeof(cps[0]); i++) {
+            static const char hex[] = "0123456789ABCDEF";
+            char byte[4];
+            cc.country = 0;
+            cc.codepage = cps[i];
+            memset(&ci, 0, sizeof(ci));
+            rc = DosQueryCtryInfo(sizeof(ci), &cc, &ci, &infoLen);
+            print("  currency in "); print_num(cps[i]); print(":");
+            for (j = 0; j < sizeof(ci.szCurrency) && ci.szCurrency[j]; j++) {
+                byte[0] = ' ';
+                byte[1] = hex[(UCHAR)ci.szCurrency[j] >> 4];
+                byte[2] = hex[ci.szCurrency[j] & 0x0F];
+                byte[3] = 0;
+                print(byte);
+            }
+            print("\r\n");
+            check("answered for that code page", rc == 0 && ci.codepage == cps[i], &passed, &failed);
+            check("the currency has a sign or a code", ci.szCurrency[0] != 0, &passed, &failed);
+        }
     }
 
     /* ── Summary ── */

@@ -239,11 +239,6 @@ mod tests {
         let cfg = ConfigSys::parse(b"COUNTRY=001,C:\\OS2\\SYSTEM\\COUNTRY.SYS\r\nCODEPAGE=437,850\r\ncountry = 049,X\r\n");
         assert_eq!((cfg.country, cfg.codepage), (Some(49), Some(437)));
         assert_eq!((ConfigSys::parse(b"COUNTRY=abc\n").country, ConfigSys::parse(b"CODEPAGE=0\n").codepage), (None, None));
-        let l = super::super::locale::Os2Locale::from_host_and_config(Some(49), Some(850));
-        // The variables come first, so only check without them.
-        if std::env::var_os(super::super::locale::COUNTRY_VAR).is_none() && std::env::var_os(super::super::locale::CODEPAGE_VAR).is_none() {
-            assert_eq!((l.country, l.codepage), (49, 850));
-        }
     }
 
     /// DEVINFO=KBD chooses the starting layout; other devices and unknown

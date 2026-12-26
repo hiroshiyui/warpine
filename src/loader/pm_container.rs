@@ -1784,11 +1784,11 @@ impl Loader {
         } else if fl_data & CFA_DATE != 0 {
             let (d, m, y) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at.wrapping_add(1)).unwrap_or(0),
                              self.guest_read::<u16>(at.wrapping_add(2)).unwrap_or(0));
-            format_date(d, m, y, loc.date_fmt, loc.date_sep as char)
+            format_date(d, m, y, loc.time.date_fmt, loc.time.date_sep as char)
         } else if fl_data & CFA_TIME != 0 {
             let (h, m, s) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at.wrapping_add(1)).unwrap_or(0),
                              self.guest_read::<u8>(at.wrapping_add(2)).unwrap_or(0));
-            format_time(h, m, s, loc.time_fmt, loc.time_sep as char)
+            format_time(h, m, s, loc.time.time_fmt, loc.time.time_sep as char)
         } else {
             String::new()
         }

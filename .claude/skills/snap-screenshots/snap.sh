@@ -80,7 +80,7 @@ if [ -n "${SNAP_DRIVE_C:-}" ]; then
     cp -r "$SNAP_DRIVE_C"/. "$work/home/warpine/drive_c/"
 fi
 XDG_DATA_HOME="$work/home" XDG_RUNTIME_DIR="$work/home" \
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_ANIMATIONS=off \
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_LANGUAGE=en_US WARPINE_CODEPAGE=437 WARPINE_ANIMATIONS=off \
 WARPINE_GUI_SCRIPT="$work/session.script" \
     timeout 90 "$bin" "$sample" ${SNAP_ARGS:-} >/dev/null 2>"$work/stderr.log" || status=$?
 im=$(command -v magick || command -v convert)

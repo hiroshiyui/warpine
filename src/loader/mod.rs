@@ -168,6 +168,7 @@ pub mod wrp_io;
 pub mod we_xcpt;
 pub(crate) mod process;
 pub mod locale;
+pub mod locale_formats;
 pub mod codepage;
 pub mod mci_record;
 pub mod mmpm;
@@ -847,13 +848,11 @@ impl Loader {
         // package's namespaces those its grants lie on, which its anchor
         // passed (`settings::pass_to`).
         drive_mgr.mount_settings_drives(crate::settings::current());
-        // The host locale (or WARPINE_COUNTRY / WARPINE_CODEPAGE) chooses the
-        // country and the starting process codepage, which the VIO screen and
-        // the PM CJK face preference follow (as DosSetProcessCp does later).
-        // CONFIG.SYS's COUNTRY= / CODEPAGE= come after the variables
-        // (ADR-0204).
+        // The user's locale (ADR-0233): Warpine's settings, else CONFIG.SYS,
+        // else the host. The VIO screen and the PM CJK face preference follow
+        // its code page (as DosSetProcessCp does later).
         let config = config_sys::read_config_sys(&drive_mgr).map(|t| config_sys_parse::ConfigSys::parse(&t)).unwrap_or_default();
-        let locale = locale::Os2Locale::from_host_and_config(config.country, config.codepage);
+        let locale = locale::Os2Locale::from_host_and_config(&config);
         let mut console_mgr = console::VioManager::new();
         console_mgr.codepage = locale.codepage as u16;
         // Until a window opens (`run_vio_session`), standard output is what
@@ -1119,12 +1118,8 @@ impl Loader {
             proc_dump_enabled: AtomicBool::new(false),
             // Pinned to the default country / codepage so tests do not
             // depend on the host's locale.
-            locale:       Mutex::new({
-                let mut l = locale::Os2Locale::from_host();
-                (l.country, l.codepage) = locale::DEFAULT_COUNTRY_CP;
-                l
-            }),
-            active_codepage: AtomicU32::new(locale::DEFAULT_COUNTRY_CP.1),
+            locale:       Mutex::new(locale::Os2Locale::default()),
+            active_codepage: AtomicU32::new(437),
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),
             kbd_relays:   AtomicU32::new(0), kbd_reading: Default::default(),

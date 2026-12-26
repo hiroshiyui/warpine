@@ -4520,8 +4520,8 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
         cmd.arg("30").arg(warpine()).arg(dir.path().join(program)).args(args)
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
             // The country and code page come from CONFIG.SYS here.
-            .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE")))
-            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE")
+            .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE" | "WARPINE_LANGUAGE")))
+            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE").env_remove("WARPINE_LANGUAGE")
             .env("WARPINE_SETTINGS_FILE", &settings)
             .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")

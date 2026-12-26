@@ -126,7 +126,7 @@ def record(scene, n, conf, work):
     script = d / "session.script"
     script.write_text("0 step 8\n" + "\n".join(sorted(steps, key=lambda l: int(l.split()[0]))) + "\n")
     env = dict(os.environ, XDG_DATA_HOME=str(home), XDG_STATE_HOME=str(home), XDG_RUNTIME_DIR=str(home),
-               SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", RUST_LOG="error", WARPINE_COUNTRY="1",
+               SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", RUST_LOG="error", WARPINE_COUNTRY="1", WARPINE_LANGUAGE="en_US",
                WARPINE_CODEPAGE="437", WARPINE_NOTIFICATIONS="desktop", WARPINE_SETTINGS_FILE="/nonexistent/settings",
                WARPINE_DESKTOP_W=str(w), WARPINE_DESKTOP_H=str(h), WARPINE_GUI_SCRIPT=str(script))
     for v in ("WARPINE_PIPE_DIR", "WARPINE_SESSION", "WARPINE_DESKTOP", "WARPINE_HEADLESS"):

@@ -62,7 +62,7 @@ STEPS
 } | sort -n -s -k1,1 > "$work/session.script"
 
 XDG_DATA_HOME="$work/home" XDG_STATE_HOME="$work/home" XDG_RUNTIME_DIR="$work/home" \
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=1208 WARPINE_INPUT_ENGINE=org.warpine.bopomofo \
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_LANGUAGE=en_US WARPINE_CODEPAGE=1208 WARPINE_INPUT_ENGINE=org.warpine.bopomofo \
 WARPINE_NOTIFICATIONS=desktop WARPINE_ANIMATIONS=on WARPINE_GUI_SCRIPT="$work/session.script" \
     setsid timeout 90 "$bin" "$work/home/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE" /DESKTOP > /dev/null 2> "$work/stderr.log" || true
 

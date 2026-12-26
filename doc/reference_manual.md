@@ -148,8 +148,13 @@ directories = ["/home/me/fonts"]
 | The package of the input method engine that is asked about typed text (session) | `input.engine` | `--input-engine` | `WARPINE_INPUT_ENGINE` | a package's ID | System Setup's, else the host's input method |
 | Programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES | `graphics.vulkan` | `--vulkan` | `WARPINE_GPU`: `on`, `off` | on or off | on |
 | Programs may play and record sound | `sound.enabled` | `--sound` | `WARPINE_NO_SOUND`: `0`, `1` | on or off | on |
-| The OS/2 country code; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | a whole number from 1 to 999 | CONFIG.SYS's, else the host's |
-| The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the country's |
+| The language of programs' texts, their sorting and their code page; wins over System Setup's | `locale.language` | `--language` | `WARPINE_LANGUAGE` | a language and a territory such as `ja_JP` | CONFIG.SYS's, else the host's |
+| The region: its dates, money and numbers; wins over System Setup's | `locale.country` | `--country` | `WARPINE_COUNTRY` | two letters such as `JP`, or an OS/2 country code from 1 to 999 | CONFIG.SYS's, else the host's |
+| Dates and times as somewhere else | `locale.time` | `--locale-time` | `WARPINE_LOCALE_TIME` | a language and a territory such as `ja_JP` | the region's |
+| Amounts of money as somewhere else | `locale.money` | `--locale-money` | `WARPINE_LOCALE_MONEY` | a language and a territory such as `ja_JP` | the region's |
+| Numbers as somewhere else | `locale.numbers` | `--locale-numbers` | `WARPINE_LOCALE_NUMBERS` | a language and a territory such as `ja_JP` | the region's |
+| Sorting as in another language | `locale.sorting` | `--locale-sorting` | `WARPINE_LOCALE_SORTING` | a language and a territory such as `ja_JP` | the language's |
+| The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the language's |
 | Where notifications show: the host's desktop or Warpine's | `notifications.show-on` | `--notifications` | `WARPINE_NOTIFICATIONS` | auto, host or desktop | auto |
 | The memory a program and all it starts may use together | `session.memory-max` | `--session-memory-max` | `WARPINE_SESSION_MEMORY_MAX` | an amount of memory as 512M or 8G, at least 256M | 8G |
 | The host tasks a program and all it starts may have together | `session.tasks-max` | `--session-tasks-max` | `WARPINE_SESSION_TASKS_MAX` | a whole number from 64 to 4194304 | 8192 |

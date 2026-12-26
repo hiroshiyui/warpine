@@ -15,6 +15,9 @@ mod manifest;
 #[path = "../../src/settings/file.rs"]
 #[allow(dead_code)]
 mod file;
+#[path = "../../src/settings/locale_names.rs"]
+#[allow(dead_code)]
+mod locale_names;
 #[path = "../../src/settings/table.rs"]
 #[allow(dead_code)]
 mod table;

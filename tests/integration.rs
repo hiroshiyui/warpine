@@ -29,7 +29,7 @@ mod shared_sdk;
 /// locale, so tests pin the US defaults to stay reproducible on any machine.
 /// Pinned for every GUI run: the US country and codepage, and no crash box
 /// (ADR-0151), so a program that traps on purpose does not wait for a click.
-const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"),
+const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"), ("WARPINE_LANGUAGE", "en_US"),
                                        ("WARPINE_CRASH_DIALOG", "off"),
                                        // ADR-0204: never the host settings of whoever
                                        // runs the tests (a file that does not exist).
@@ -856,6 +856,36 @@ fn test_country_and_codepage_from_the_environment() {
     assert!(out.contains("codepage[0]=932"), "DosQueryCp:\n{out}");
     assert!(out.contains("country=81"), "DosQueryCtryInfo country:\n{out}");
     assert!(out.contains("All tests PASSED!"), "NLS tests failed:\n{out}");
+    // The yen sign was code page 437's byte in all of them.
+    let out = out.replace('\r', "");
+    for line in ["currency in 437: 9D\n", "currency in 932: 81 8F\n", "currency in 950: A2 44\n", "currency in 1252: A5\n", "currency in 866: 4A 50 59\n"] {
+        assert!(out.contains(line), "{line}{out}");
+    }
+}
+
+/// A reader of Chinese who lives in Japan (ADR-0233), by the settings and
+/// by the host's variables: Japan's country and formats, Chinese's code
+/// page.
+#[test]
+fn a_language_and_a_region_reach_a_program_apart() {
+    const SAMPLE: &str = "samples/nls_test/nls_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let japan = ["LC_TIME", "LC_MONETARY", "LC_NUMERIC"].map(|v| (v, "ja_JP.UTF-8"));
+    for (options, host) in [(&["--language=zh_TW", "--country=JP"][..], &[("LANG", "en_US.UTF-8")][..]),
+                            (&[], &[&[("LANG", "zh_TW.UTF-8")], &japan[..]].concat())] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cmd = Command::new("timeout");
+        cmd.arg("30").arg(warpine()).args(options).arg(sample_path(SAMPLE)).envs(PINNED_ENV.iter().copied())
+            .env("XDG_DATA_HOME", dir.path()).stdin(Stdio::null());
+        for v in ["WARPINE_COUNTRY", "WARPINE_CODEPAGE", "WARPINE_LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_MONETARY", "LC_NUMERIC"] {
+            cmd.env_remove(v);
+        }
+        let out = cmd.envs(host.iter().copied()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        for line in ["codepage[0]=950\n", "country=81\n", "fsDateFmt=2\n", "currency in 950: A2 44\n", "All tests PASSED!"] {
+            assert!(text.contains(line), "{options:?} {line}{text}");
+        }
+    }
 }
 
 /// dbcs_test: DosQueryDBCSEnv after DosSetProcessCp(932) (NLS 6), then
@@ -2252,7 +2282,7 @@ fn the_settings_file_s_values_reach_a_program() {
         std::fs::write(&settings, text).unwrap();
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(sample_path(SAMPLE))
             .env("XDG_DATA_HOME", dir.path()).envs(PINNED_ENV.iter().copied())
-            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE").env_remove("RUST_LOG")
+            .env_remove("WARPINE_COUNTRY").env_remove("WARPINE_CODEPAGE").env_remove("WARPINE_LANGUAGE").env_remove("RUST_LOG")
             .env("WARPINE_SETTINGS_FILE", &settings).envs(vars.iter().copied())
             .stdin(Stdio::null()).output().expect("run warpine");
         (String::from_utf8_lossy(&out.stdout).replace('\r', ""), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -2295,7 +2325,7 @@ fn options_come_before_the_program_s_name() {
     // A program a program starts.
     let (_, out, err) = run(&["--country=81", "--headless", "on", "CMD.EXE", "/C", "C:\\NLS.EXE"]);
     assert!(out.contains("country=81\n"), "{out}\n{err}");
-    for (args, what) in [(&["--countri", "81", &nls][..], "--countri: no such option"), (&["--country", "0", &nls], "--country takes a whole number"),
+    for (args, what) in [(&["--countri", "81", &nls][..], "--countri: no such option"), (&["--country", "0", &nls], "--country takes two letters such as"),
                          (&["--settings-file", "none.toml", &nls], "no such settings file"), (&["--country", "81"], "Usage:")] {
         let (code, out, err) = run(args);
         assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?} runs nothing");

@@ -347,24 +347,25 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         }
         if info_len > 0 {
-            // Zeros, and each field from the host locale only if it fits
+            // Zeros, and each field of the user's locale only if it fits
             // whole within cb.
             let mut info = vec![0u8; info_len];
             let mut put = |at: usize, bytes: &[u8]| {
                 if let Some(slot) = info.get_mut(at..at + bytes.len()) { slot.copy_from_slice(bytes); }
             };
             put(0, &locale.country.to_le_bytes());
-            put(4, &self.nls_codepage(p_ctry_code).to_le_bytes());
-            put(8, &locale.date_fmt.to_le_bytes());
-            put(12, &locale.currency);
-            put(17, &[locale.thousands_sep, 0]);
-            put(19, &[locale.decimal_sep, 0]);
-            put(21, &[locale.date_sep, 0]);
-            put(23, &[locale.time_sep, 0]);
-            put(25, &[locale.currency_fmt]);
-            put(26, &[locale.decimal_places]);
-            put(27, &[locale.time_fmt]);
-            put(32, &[locale.data_sep, 0]);
+            let (cp, time, money, numbers) = (self.nls_codepage(p_ctry_code), &locale.time, &locale.money, &locale.numbers);
+            put(4, &cp.to_le_bytes());
+            put(8, &time.date_fmt.to_le_bytes());
+            put(12, &money.currency(cp));
+            put(17, &[numbers.thousands_sep, 0]);
+            put(19, &[numbers.decimal_sep, 0]);
+            put(21, &[time.date_sep, 0]);
+            put(23, &[time.time_sep, 0]);
+            put(25, &[money.currency_fmt]);
+            put(26, &[money.decimal_places]);
+            put(27, &[time.time_fmt]);
+            put(32, &[numbers.data_sep, 0]);
             self.write_out_bytes(p_ctry_info, &info);
         }
         if pcb_actual != 0 {

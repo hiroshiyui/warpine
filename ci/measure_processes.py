@@ -42,7 +42,7 @@ SETTLE_S = 4
 def environment(home, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith("WARPINE_")}
     env.update(XDG_DATA_HOME=home, XDG_STATE_HOME=home, XDG_RUNTIME_DIR=home, SDL_VIDEODRIVER="dummy",
-               SDL_AUDIODRIVER="dummy", RUST_LOG="error", WARPINE_COUNTRY="1", WARPINE_CODEPAGE="437",
+               SDL_AUDIODRIVER="dummy", RUST_LOG="error", WARPINE_COUNTRY="1", WARPINE_LANGUAGE="en_US", WARPINE_CODEPAGE="437",
                WARPINE_NOTIFICATIONS="desktop", WARPINE_HOST_FONTS="off", WARPINE_ANIMATIONS="off", WARPINE_SCALE="1", WARPINE_TEXT_SCALE="1",
                WARPINE_SETTINGS_FILE="/nonexistent/warpine-settings.toml", **extra)
     return env

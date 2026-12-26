@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Host locale detection for OS/2 NLS (National Language Support).
-// Reads the host's locale settings and maps them to OS/2 COUNTRYINFO values.
+//! The user's locale (ADR-0233): POSIX's six categories, which OS/2's
+//! Unicode API has too, each with a locale of its own. A language fills
+//! some, a region (OS/2's country) the others, and each can be set alone.
+//! `COUNTRYINFO`'s formats and the code page programs start with follow
+//! from them.
 
-use log::debug;
+use log::{debug, warn};
 
-/// Environment variable that overrides the OS/2 country code.
+use super::locale_formats::{MoneyFormat, NumberFormat, TimeFormat};
+use crate::settings::locale_names::{LocaleName, Region};
+
+/// The region: an OS/2 country code, or ISO 3166's two letters.
 pub const COUNTRY_VAR: &str = "WARPINE_COUNTRY";
 /// Environment variable that overrides the starting process codepage.
 pub const CODEPAGE_VAR: &str = "WARPINE_CODEPAGE";
+/// The language, and the aspects that may be set alone.
+pub const LANGUAGE_VAR: &str = "WARPINE_LANGUAGE";
+pub const TIME_VAR: &str = "WARPINE_LOCALE_TIME";
+pub const MONEY_VAR: &str = "WARPINE_LOCALE_MONEY";
+pub const NUMBERS_VAR: &str = "WARPINE_LOCALE_NUMBERS";
+pub const SORTING_VAR: &str = "WARPINE_LOCALE_SORTING";
+/// All of them: what a package started for a program gets from that program.
+pub const LOCALE_VARS: [&str; 7] = [COUNTRY_VAR, CODEPAGE_VAR, LANGUAGE_VAR, TIME_VAR, MONEY_VAR, NUMBERS_VAR, SORTING_VAR];
+
 /// `WrpQueryHostLocale`'s answers (`warpine.h`): what the host gives, by a
 /// setting, a variable or an option (ADR-0225), all variables here.
 pub const WRP_HOST_COUNTRY: u32 = 0x0000_0001;
@@ -22,334 +37,186 @@ pub fn host_given(given: &dyn Fn(&str) -> bool) -> u32 {
     [(COUNTRY_VAR, WRP_HOST_COUNTRY), (CODEPAGE_VAR, WRP_HOST_CODEPAGE), (crate::input::client::ENGINE_ENV, WRP_HOST_ENGINE)].into_iter()
         .filter(|(name, _)| given(name)).map(|(_, flag)| flag).sum()
 }
-/// The country and codepage of the C / POSIX locale (and of no locale).
-pub const DEFAULT_COUNTRY_CP: (u32, u32) = (1, 437);
 
-/// The OS/2 country code and starting process codepage for a host locale
-/// (`lang`, `territory` from e.g. `ja_JP.UTF-8`), like an OS/2 installation
-/// in that language: Japanese → 81 / CP932, German → 49 / CP850.
-///
-/// - The country code is OS/2's, mostly the international dialling code
-///   of the territory (or of the language's main country without one).
-/// - The codepage is the language's usual OS/2 codepage among those
-///   Warpine supports: 932 / 936 / 949 / 950 for CJK, 866 for Cyrillic,
-///   852 for Central European languages, 437 for US English and 850 for
-///   the rest (languages whose OS/2 codepage Warpine lacks, e.g. Greek
-///   869, also get 850).
-/// - `country_var` / `codepage_var` (`WARPINE_COUNTRY` /
-///   `WARPINE_CODEPAGE`) override each; a codepage Warpine does not
-///   support, or a value that is not a number, is ignored with a warning.
-///
-/// The country codes are from common knowledge of OS/2's COUNTRY.SYS
-/// numbering (dialling codes, 88 for Taiwan, 42 for the Czech Republic and
-/// Slovakia) and are not checked against an IBM source.
-pub fn resolve_country(lang: &str, territory: &str,
-                       country_var: Option<&str>, codepage_var: Option<&str>) -> (u32, u32) {
-    let (mut country, mut cp) = locale_country(lang, territory);
-    if let Some(v) = country_var {
-        match v.trim().parse::<u32>() {
-            Ok(c) if c > 0 => country = c,
-            _ => log::warn!("{COUNTRY_VAR}={v:?} is not a country code; using {country}"),
+/// What a locale decides, a category of POSIX's each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aspect { Messages, Characters, Sorting, Time, Money, Numbers }
+
+impl Aspect {
+    pub const ALL: [Self; 6] = [Self::Messages, Self::Characters, Self::Sorting, Self::Time, Self::Money, Self::Numbers];
+
+    /// Its variable, in the host's environment and in a program's.
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Messages => "LC_MESSAGES", Self::Characters => "LC_CTYPE", Self::Sorting => "LC_COLLATE",
+            Self::Time => "LC_TIME", Self::Money => "LC_MONETARY", Self::Numbers => "LC_NUMERIC",
         }
     }
-    if let Some(v) = codepage_var {
-        match v.trim().parse::<u32>() {
-            // 1208 opts the run in to UTF-8 (ADR-0184).
-            Ok(super::codepage::CP_UTF8) => { super::codepage::opt_in_utf8(); cp = super::codepage::CP_UTF8; }
-            Ok(c) if super::stubs::is_supported_codepage(c) => cp = c,
-            _ => log::warn!("{CODEPAGE_VAR}={v:?} is not a supported codepage; using {cp}"),
+
+    /// Whether a region fills it, and not a language.
+    fn is_regional(self) -> bool { matches!(self, Self::Time | Self::Money | Self::Numbers) }
+}
+
+/// What one source says about the locale: Warpine's settings, CONFIG.SYS or
+/// the host.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Said {
+    /// The aspects set alone, by [`Aspect`].
+    own: [Option<LocaleName>; 6],
+    /// The language, where it is a choice apart from the region.
+    language: Option<LocaleName>,
+    region: Option<Region>,
+    /// `LANG`: what is said about nothing else.
+    rest: Option<LocaleName>,
+    /// A code page Warpine has.
+    codepage: Option<u32>,
+}
+
+impl Said {
+    /// Warpine's settings, as `var` finds their variables.
+    fn by_settings(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        let name = |v: &str| read(v, var(v), |t| LocaleName::parse(t).filter(LocaleName::is_known), "a locale's name such as ja_JP");
+        Self {
+            own: [None, None, name(SORTING_VAR), name(TIME_VAR), name(MONEY_VAR), name(NUMBERS_VAR)],
+            language: name(LANGUAGE_VAR),
+            region: read(COUNTRY_VAR, var(COUNTRY_VAR), Region::parse, "a country code or two letters such as JP"),
+            rest: None,
+            codepage: read(CODEPAGE_VAR, var(CODEPAGE_VAR), codepage, "a supported codepage"),
         }
     }
-    (country, cp)
-}
 
-/// The language and territory a country code stands for, for the formats
-/// a country implies (date order, separators, clock, currency): the
-/// inverse of [`locale_country`]'s territory table. `None` for a code
-/// that table does not have.
-pub fn country_locale(country: u32) -> Option<(&'static str, &'static str)> {
-    Some(match country {
-        1 => ("en", "US"), 2 => ("en", "CA"), 3 => ("es", "MX"), 7 => ("ru", "RU"),
-        30 => ("el", "GR"), 31 => ("nl", "NL"), 32 => ("nl", "BE"), 33 => ("fr", "FR"),
-        34 => ("es", "ES"), 36 => ("hu", "HU"), 38 => ("hr", "HR"), 39 => ("it", "IT"),
-        40 => ("ro", "RO"), 41 => ("de", "CH"), 42 => ("cs", "CZ"), 43 => ("de", "AT"),
-        44 => ("en", "GB"), 45 => ("da", "DK"), 46 => ("sv", "SE"), 47 => ("nb", "NO"),
-        48 => ("pl", "PL"), 49 => ("de", "DE"), 55 => ("pt", "BR"), 61 => ("en", "AU"),
-        64 => ("en", "NZ"), 81 => ("ja", "JP"), 82 => ("ko", "KR"), 86 => ("zh", "CN"),
-        88 => ("zh", "TW"), 90 => ("tr", "TR"), 91 => ("en", "IN"), 351 => ("pt", "PT"),
-        354 => ("is", "IS"), 358 => ("fi", "FI"), 359 => ("bg", "BG"), 375 => ("be", "BY"),
-        380 => ("uk", "UA"), 852 => ("zh", "HK"), 853 => ("zh", "MO"),
-        _ => return None,
-    })
-}
-
-/// The language and territory the formats follow: those of the country
-/// `country_var` (`WARPINE_COUNTRY`) names when [`country_locale`] knows
-/// it, else the host locale's. A country set explicitly decides every
-/// format, so a pinned country gives the same dates and numbers on every
-/// host.
-pub fn format_locale<'a>(host_lang: &'a str, host_territory: &'a str, country_var: Option<&str>) -> (&'a str, &'a str) {
-    country_var
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .and_then(country_locale)
-        .unwrap_or((host_lang, host_territory))
-}
-
-/// [`resolve_country`] without the overrides.
-fn locale_country(lang: &str, territory: &str) -> (u32, u32) {
-    let lang = lang.to_ascii_lowercase();
-    let territory = territory.to_ascii_uppercase();
-    if lang.is_empty() || lang == "c" || lang == "posix" {
-        return DEFAULT_COUNTRY_CP;
+    /// POSIX's variables, as `var` finds them: an empty one is none, and
+    /// one that is no locale's name is passed over (a host may have locales
+    /// of its own making).
+    fn by_variables(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        let name = |v: &str| var(v).filter(|t| !t.is_empty()).and_then(|t| LocaleName::parse(&t));
+        let all = name("LC_ALL");
+        Self { own: Aspect::ALL.map(|a| all.clone().or_else(|| name(a.category()))), rest: name("LANG"), ..Self::default() }
     }
-    let cp = match lang.as_str() {
-        "ja" => 932,
-        "ko" => 949,
-        "zh" if matches!(territory.as_str(), "TW" | "HK" | "MO") => 950,
-        "zh" => 936,
-        "ru" | "uk" | "be" | "bg" | "mk" => 866,
-        "pl" | "cs" | "sk" | "hu" | "hr" | "sl" | "ro" | "bs" | "sq" => 852,
-        "en" if matches!(territory.as_str(), "US" | "") => 437,
+
+    /// The locale of `aspect`, if this says any. A region's is named in
+    /// `language` where that is spoken there.
+    fn name(&self, aspect: Aspect, language: &str) -> Option<LocaleName> {
+        self.own[aspect as usize].clone()
+            .or_else(|| if aspect.is_regional() { self.region?.locale(language) } else { self.language.clone() })
+            .or_else(|| self.rest.clone())
+    }
+}
+
+/// The value of variable `name`, if `parse` takes it; else it is told, as
+/// what it should be.
+fn read<T>(name: &str, value: Option<String>, parse: impl Fn(&str) -> Option<T>, wanted: &str) -> Option<T> {
+    let value = value.filter(|v| !v.trim().is_empty())?;
+    let read = parse(value.trim());
+    if read.is_none() { warn!("{name}={value:?} is not {wanted}; ignored"); }
+    read
+}
+
+/// The code page `text` names, if programs may start with it. 1208 opts the
+/// run in to UTF-8 (ADR-0184).
+fn codepage(text: &str) -> Option<u32> {
+    let cp = text.parse::<u32>().ok()?;
+    if cp == super::codepage::CP_UTF8 { super::codepage::opt_in_utf8(); }
+    super::stubs::is_supported_codepage(cp).then_some(cp)
+}
+
+/// The usual OS/2 code page of a locale, among those Warpine has: 932, 936,
+/// 949 and 950 for East Asia, 866 for Cyrillic, 852 for Central Europe, 437
+/// for US English and 850 for the rest (languages whose OS/2 code page
+/// Warpine lacks, e.g. Greek 869, also get 850).
+fn usual_codepage(name: &LocaleName) -> u32 {
+    let name = name.full();
+    match (name.language(), name.territory()) {
+        ("ja", _) => 932,
+        ("ko", _) => 949,
+        ("zh", "TW" | "HK" | "MO") => 950,
+        ("zh", _) => 936,
+        ("ru" | "uk" | "be" | "bg" | "mk", _) => 866,
+        ("pl" | "cs" | "sk" | "hu" | "hr" | "sl" | "ro" | "bs" | "sq", _) => 852,
+        ("en", "US") => 437,
         _ => 850,
-    };
-    let by_territory = match territory.as_str() {
-        "US" => Some(1), "CA" => Some(2), "MX" | "AR" | "CL" | "CO" | "PE" | "VE" => Some(3),
-        "RU" | "KZ" => Some(7), "GR" => Some(30), "NL" => Some(31), "BE" => Some(32),
-        "FR" => Some(33), "ES" => Some(34), "HU" => Some(36), "HR" | "SI" | "RS" | "BA" | "MK" => Some(38),
-        "IT" => Some(39), "RO" => Some(40), "CH" => Some(41), "CZ" | "SK" => Some(42),
-        "AT" => Some(43), "GB" | "IE" => Some(44), "DK" => Some(45), "SE" => Some(46),
-        "NO" => Some(47), "PL" => Some(48), "DE" => Some(49), "BR" => Some(55),
-        "AU" => Some(61), "NZ" => Some(64), "JP" => Some(81), "KR" => Some(82),
-        "CN" | "SG" => Some(86), "TW" => Some(88), "TR" => Some(90), "IN" => Some(91),
-        "PT" => Some(351), "IS" => Some(354), "FI" => Some(358), "BG" => Some(359),
-        "UA" => Some(380), "BY" => Some(375),
-        "HK" => Some(852), "MO" => Some(853),
-        _ => None,
-    };
-    let country = by_territory.unwrap_or(match lang.as_str() {
-        "ja" => 81, "ko" => 82, "zh" => 86, "ru" => 7, "de" => 49, "fr" => 33,
-        "es" => 34, "it" => 39, "nl" => 31, "pl" => 48, "cs" => 42, "hu" => 36,
-        "pt" => 351, "fi" => 358, "sv" => 46, "da" => 45, "nb" | "nn" | "no" => 47,
-        _ => 1,
-    });
-    (country, cp)
+    }
 }
 
-/// OS/2 COUNTRYINFO fields derived from the host locale.
-#[derive(Debug, Clone)]
+/// The user's locale: a name for each aspect, and what follows from it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Os2Locale {
+    /// The region's country code.
     pub country: u32,
+    /// The code page programs start with.
     pub codepage: u32,
-    pub date_fmt: u32,          // 0=MDY, 1=DMY, 2=YMD
-    pub currency: [u8; 5],      // null-terminated
-    pub thousands_sep: u8,
-    pub decimal_sep: u8,
-    pub date_sep: u8,
-    pub time_sep: u8,
-    pub currency_fmt: u8,       // 0=prefix, 1=suffix, 2=prefix+space, 3=suffix+space
-    pub decimal_places: u8,
-    pub time_fmt: u8,           // 0=12-hour, 1=24-hour
-    pub data_sep: u8,           // list separator
+    /// The locales, by [`Aspect`], each with its territory.
+    names: [LocaleName; 6],
+    /// Those Warpine's settings set alone: no session changes them.
+    kept: [bool; 6],
+    pub time: TimeFormat,
+    pub money: MoneyFormat,
+    pub numbers: NumberFormat,
+}
+
+impl Default for Os2Locale {
+    /// The United States and code page 437.
+    fn default() -> Self { Self::of(&[]) }
 }
 
 impl Os2Locale {
-    /// Detect locale from the host environment.
-    pub fn from_host() -> Self {
-        Self::from_host_and_config(None, None)
-    }
-
-    /// The locale for the host's, unless `WARPINE_COUNTRY` /
-    /// `WARPINE_CODEPAGE` or else CONFIG.SYS's `COUNTRY=` / `CODEPAGE=`
-    /// (`config_country`, `config_codepage`; ADR-0204) say otherwise.
-    pub fn from_host_and_config(config_country: Option<u32>, config_codepage: Option<u32>) -> Self {
-        let lang = std::env::var("LC_ALL")
-            .or_else(|_| std::env::var("LC_CTYPE"))
-            .or_else(|_| std::env::var("LANG"))
-            .unwrap_or_default();
-        debug!("Host locale: {:?}", lang);
-
-        // Extract language and country from locale string (e.g., "ja_JP.UTF-8" → "ja", "JP")
-        let locale_part = lang.split('.').next().unwrap_or("");
-        let (host_language, host_territory) = if let Some(idx) = locale_part.find('_') {
-            (&locale_part[..idx], &locale_part[idx + 1..])
-        } else {
-            (locale_part, "")
+    /// The locale of Warpine's settings, else of drive C's CONFIG.SYS, else
+    /// of the host.
+    pub fn from_host_and_config(config: &super::config_sys::ConfigSys) -> Self {
+        let host = |v: &str| std::env::var(v).ok();
+        let set = |v: &str| {
+            let (_, value) = config.set.iter().rev().find(|(name, _)| name == v.as_bytes())?;
+            Some(String::from_utf8_lossy(value).into_owned())
         };
-        // WARPINE_COUNTRY decides the formats too, not only the code.
-        let country_var = std::env::var(COUNTRY_VAR).ok().or_else(|| config_country.map(|c| c.to_string()));
-        let codepage_var = std::env::var(CODEPAGE_VAR).ok().or_else(|| config_codepage.map(|c| c.to_string()));
-        let (language, territory) = format_locale(host_language, host_territory, country_var.as_deref());
-
-        // Also read libc locale for numeric/monetary formatting
-        let lconv = Self::read_lconv();
-
-        let (country, codepage) = resolve_country(language, territory, country_var.as_deref(), codepage_var.as_deref());
-        let date_fmt = Self::map_date_format(language, territory);
-        let currency = Self::map_currency(language, territory, &lconv);
-        let time_fmt = Self::map_time_format(language, territory);
-
-        let locale = Os2Locale {
-            country,
-            codepage,
-            date_fmt,
-            currency,
-            thousands_sep: lconv.thousands_sep,
-            decimal_sep: lconv.decimal_sep,
-            date_sep: Self::map_date_separator(language, territory),
-            time_sep: Self::map_time_separator(language, territory),
-            currency_fmt: lconv.currency_fmt,
-            decimal_places: lconv.decimal_places,
-            time_fmt,
-            data_sep: if language == "de" || language == "nl" { b';' } else { b',' },
+        let given = Said {
+            region: config.country.and_then(Region::of_country),
+            codepage: read("CODEPAGE", config.codepage.map(|c| c.to_string()), codepage, "a supported codepage"),
+            ..Said::by_variables(&set)
         };
-        debug!("OS/2 locale: country={} cp={} datefmt={} timefmt={} datesep='{}' timesep='{}'",
-            locale.country, locale.codepage, locale.date_fmt, locale.time_fmt,
-            locale.date_sep as char, locale.time_sep as char);
+        let locale = Self::of(&[Said::by_settings(&host), given, Said::by_variables(&host)]);
+        debug!("Locale: country {}, code page {}, {}", locale.country, locale.codepage,
+               Aspect::ALL.map(|a| format!("{}={}", a.category(), locale.name(a))).join(" "));
         locale
     }
 
-    /// This locale with the session's country changed to `country` (round
-    /// nine S6, `WrpSetSessionCountry`): the formats a known country
-    /// implies (date order and separator, clock, list separator, its
-    /// currency from Warpine's table, not the host's), the code page and
-    /// the host's number separators kept; an unknown country changes only
-    /// the code.
+    /// The locale `sources` say, the first that says something about an
+    /// aspect deciding it (ADR-0233 decision 3).
+    fn of(sources: &[Said]) -> Self {
+        let first = |a: Aspect, language: &str| sources.iter().find_map(|s| s.name(a, language)).unwrap_or_default().full();
+        let messages = first(Aspect::Messages, "");
+        let names = Aspect::ALL.map(|a| first(a, messages.language()));
+        // A region is said as one, or by variables, whose money is where
+        // the user lives. Money set alone in the settings is no region.
+        let country = sources.iter().enumerate().find_map(|(i, s)| match s.region {
+            Some(r) => Some(r.country),
+            None if i == 0 => None,
+            None => s.name(Aspect::Money, "").map(|n| n.country()),
+        });
+        let codepage = sources.iter().find_map(|s| s.codepage.or_else(|| s.name(Aspect::Characters, "").map(|n| usual_codepage(&n))));
+        let kept = Aspect::ALL.map(|a| sources.first().is_some_and(|s| s.own[a as usize].is_some()));
+        Self::with_names(country.unwrap_or(1), codepage.unwrap_or(437), names, kept)
+    }
+
+    fn with_names(country: u32, codepage: u32, names: [LocaleName; 6], kept: [bool; 6]) -> Self {
+        let of = |a: Aspect| &names[a as usize];
+        let (time, money, numbers) = (TimeFormat::of(of(Aspect::Time)), MoneyFormat::of(of(Aspect::Money)), NumberFormat::of(of(Aspect::Numbers)));
+        Self { country, codepage, names, kept, time, money, numbers }
+    }
+
+    /// The locale of `aspect`.
+    pub fn name(&self, aspect: Aspect) -> &LocaleName { &self.names[aspect as usize] }
+
+    /// This locale with the session's region changed to `country` (round
+    /// nine S6, `WrpSetSessionCountry`): dates, money and numbers follow,
+    /// but those the settings set alone. A country Warpine has no formats
+    /// for changes only the code.
     pub fn with_country(&self, country: u32) -> Self {
-        let mut l = self.clone();
-        l.country = country;
-        if let Some((language, territory)) = country_locale(country) {
-            l.date_fmt = Self::map_date_format(language, territory);
-            l.time_fmt = Self::map_time_format(language, territory);
-            l.date_sep = Self::map_date_separator(language, territory);
-            l.time_sep = Self::map_time_separator(language, territory);
-            l.currency = Self::map_currency(language, territory, &HostLconv::default());
-            l.data_sep = if language == "de" || language == "nl" { b';' } else { b',' };
+        let region = Region::of_country(country).and_then(|r| r.locale(self.name(Aspect::Messages).language()));
+        let mut names = self.names.clone();
+        if let Some(region) = region {
+            for a in Aspect::ALL.into_iter().filter(|a| a.is_regional() && !self.kept[*a as usize]) { names[a as usize] = region.clone(); }
         }
-        l
-    }
-
-    /// Map to OS/2 date format: 0=MDY, 1=DMY, 2=YMD.
-    fn map_date_format(lang: &str, territory: &str) -> u32 {
-        match (lang, territory) {
-            ("en", "US") | ("en", "") => 0, // MDY
-            ("ja", _) | ("ko", _) | ("zh", _) | ("hu", _) | ("sv", _) | ("fi", _) => 2, // YMD
-            _ => 1, // DMY (most of the world)
-        }
-    }
-
-    /// Map to 12-hour (0) or 24-hour (1) time format.
-    fn map_time_format(lang: &str, territory: &str) -> u8 {
-        match (lang, territory) {
-            ("en", "US") | ("en", "AU") | ("en", "") => 0, // 12-hour
-            _ => 1, // 24-hour (most of the world)
-        }
-    }
-
-    /// Map to date separator character.
-    fn map_date_separator(lang: &str, territory: &str) -> u8 {
-        match (lang, territory) {
-            ("de", _) | ("nl", _) | ("fr", _) | ("it", _) | ("es", _)
-            | ("pt", _) | ("ru", _) | ("uk", _) | ("pl", _) | ("cs", _)
-            | ("sk", _) | ("hu", _) | ("tr", _) | ("el", _) | ("da", _)
-            | ("no", _) | ("nb", _) | ("nn", _) | ("sv", _) | ("fi", _)
-            | ("en", "GB") | ("en", "AU") => b'.',
-            ("ja", _) | ("ko", _) | ("zh", _) => b'/',
-            _ => b'-', // US and others
-        }
-    }
-
-    /// Map to time separator character.
-    fn map_time_separator(lang: &str, _territory: &str) -> u8 {
-        match lang {
-            "fi" => b'.',
-            _ => b':', // Almost universal
-        }
-    }
-
-    /// Map to currency symbol (up to 4 chars + null).
-    fn map_currency(lang: &str, territory: &str, lconv: &HostLconv) -> [u8; 5] {
-        // Prefer libc lconv if available and ASCII-representable
-        if !lconv.currency_symbol.is_empty() && lconv.currency_symbol.is_ascii() && lconv.currency_symbol.len() <= 4 {
-            let mut buf = [0u8; 5];
-            let bytes = lconv.currency_symbol.as_bytes();
-            buf[..bytes.len()].copy_from_slice(bytes);
-            return buf;
-        }
-        // Fallback mapping (OS/2 CP437-compatible symbols)
-        let sym: &[u8] = match (lang, territory) {
-            ("en", "US") | ("en", "AU") | ("en", "CA") | ("en", "") => b"$",
-            ("en", "GB") | ("en", "UK") => &[0x9C], // £ in CP437/850
-            ("ja", _) => &[0x9D], // ¥ in CP437
-            ("de", _) | ("fr", _) | ("it", _) | ("es", _) | ("pt", _)
-            | ("nl", _) | ("fi", _) | ("el", _) => b"EUR",
-            ("da", _) | ("no", _) | ("nb", _) | ("nn", _) | ("sv", _) => b"kr",
-            ("pl", _) => b"zl",
-            ("cs", _) | ("sk", _) => b"Kc",
-            ("hu", _) => b"Ft",
-            ("ru", _) | ("uk", _) => b"RUB",
-            ("ko", _) => b"W",
-            ("zh", "TW") => b"NT$",
-            ("zh", _) => b"Y",
-            ("tr", _) => b"TL",
-            ("th", _) => b"B",
-            _ => b"$",
-        };
-        let mut buf = [0u8; 5];
-        let len = sym.len().min(4);
-        buf[..len].copy_from_slice(&sym[..len]);
-        buf
-    }
-
-    /// Read libc locale conventions.
-    fn read_lconv() -> HostLconv {
-        // Read locale conventions without changing global locale state.
-        // setlocale(LC_ALL, "") would affect the host process's libc behavior.
-
-        let lc = unsafe { libc::localeconv() };
-        if lc.is_null() {
-            return HostLconv::default();
-        }
-        // SAFETY: localeconv() returns a valid pointer to a static struct
-        let lc = unsafe { &*lc };
-
-        let read_char = |p: *const libc::c_char| -> u8 {
-            if p.is_null() { return 0; }
-            // SAFETY: checked for null above
-            let b = unsafe { *p } as u8;
-            if b == 0 { 0 } else { b }
-        };
-        let read_str = |p: *const libc::c_char| -> String {
-            if p.is_null() { return String::new(); }
-            // SAFETY: checked for null above, localeconv strings are null-terminated
-            unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
-        };
-
-        HostLconv {
-            decimal_sep: {
-                let d = read_char(lc.decimal_point);
-                if d == 0 { b'.' } else { d }
-            },
-            thousands_sep: {
-                let t = read_char(lc.thousands_sep);
-                if t == 0 { b',' } else { t }
-            },
-            currency_symbol: read_str(lc.currency_symbol),
-            currency_fmt: {
-                // p_cs_precedes: 1 = symbol before value, 0 = after
-                // p_sep_by_space: 1 = space between symbol and value
-                match (lc.p_cs_precedes as u8, lc.p_sep_by_space as u8) {
-                    (1, 0) => 0, // prefix, no space
-                    (0, 0) => 1, // suffix, no space
-                    (1, _) => 2, // prefix with space
-                    (0, _) => 3, // suffix with space
-                    _ => 0,
-                }
-            },
-            decimal_places: {
-                let d = lc.frac_digits as u8;
-                if d == u8::MAX { 2 } else { d } // CHAR_MAX means unset
-            },
-        }
+        Self::with_names(country, self.codepage, names, self.kept)
     }
 }
 
@@ -416,15 +283,6 @@ impl super::SharedState {
     }
 }
 
-#[derive(Debug, Default)]
-struct HostLconv {
-    decimal_sep: u8,
-    thousands_sep: u8,
-    currency_symbol: String,
-    currency_fmt: u8,
-    decimal_places: u8,
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -438,75 +296,106 @@ mod tests {
         assert_eq!(super::host_given(&|_| true), 7);
     }
 
-    #[test]
-    fn a_changed_country_brings_its_formats_and_keeps_the_code_page() {
-        let us = Os2Locale { country: 1, codepage: 437, date_fmt: 0, currency: *b"$\0\0\0\0", thousands_sep: b',',
-                             decimal_sep: b'.', date_sep: b'-', time_sep: b':', currency_fmt: 0, decimal_places: 2,
-                             time_fmt: 0, data_sep: b',' };
-        let de = us.with_country(49);
-        assert_eq!((de.country, de.codepage, de.date_fmt, de.time_fmt, de.date_sep, de.data_sep), (49, 437, 1, 1, b'.', b';'));
-        assert_eq!(&de.currency[..3], b"EUR", "its currency from the table, not the host's");
-        assert_eq!((de.thousands_sep, de.decimal_sep), (b',', b'.'), "the host's separators kept");
-        let jp = us.with_country(81);
-        assert_eq!((jp.date_fmt, jp.date_sep), (2, b'/'));
-        let odd = us.with_country(999);
-        assert_eq!((odd.country, odd.date_fmt, odd.date_sep), (999, 0, b'-'), "an unknown country: only its code");
-    }
-
-    use super::{resolve_country, DEFAULT_COUNTRY_CP};
-
-    #[test]
-    fn country_and_codepage_follow_the_host_locale() {
-        let r = |l, t| resolve_country(l, t, None, None);
-        assert_eq!(r("ja", "JP"), (81, 932));
-        assert_eq!(r("ko", "KR"), (82, 949));
-        assert_eq!(r("zh", "CN"), (86, 936));
-        assert_eq!(r("zh", "TW"), (88, 950));
-        assert_eq!(r("zh", "HK"), (852, 950));
-        assert_eq!(r("ru", "RU"), (7, 866));
-        assert_eq!(r("de", "DE"), (49, 850));
-        assert_eq!(r("de", "AT"), (43, 850));
-        assert_eq!(r("pl", "PL"), (48, 852));
-        assert_eq!(r("en", "US"), (1, 437));
-        assert_eq!(r("en", "GB"), (44, 850));
-        assert_eq!(r("en", ""), (1, 437));
-        assert_eq!(r("fr", ""), (33, 850), "no territory: the language's country");
-        assert_eq!(r("eo", ""), (1, 850), "unknown language: country 1");
-        assert_eq!(r("", ""), DEFAULT_COUNTRY_CP);
-        assert_eq!(r("C", ""), DEFAULT_COUNTRY_CP);
-        assert_eq!(r("POSIX", ""), DEFAULT_COUNTRY_CP);
-    }
-
-    #[test]
-    fn a_pinned_country_decides_the_formats() {
-        use super::{country_locale, format_locale};
-        assert_eq!(format_locale("ja", "JP", Some("1")), ("en", "US"), "WARPINE_COUNTRY=1 on a Japanese host");
-        assert_eq!(format_locale("", "", Some(" 49 ")), ("de", "DE"), "no host locale");
-        assert_eq!(format_locale("ja", "JP", None), ("ja", "JP"));
-        assert_eq!(format_locale("ja", "JP", Some("9999")), ("ja", "JP"), "a code without a table entry");
-        assert_eq!(format_locale("ja", "JP", Some("x")), ("ja", "JP"));
-        // Every country the table gives back maps to itself.
-        for c in [1, 2, 3, 7, 30, 31, 32, 33, 34, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 55, 61, 64,
-                  81, 82, 86, 88, 90, 91, 351, 354, 358, 359, 375, 380, 852, 853] {
-            let (l, t) = country_locale(c).expect("in the table");
-            assert_eq!(resolve_country(l, t, None, None).0, c, "{l}_{t}");
-        }
-        assert_eq!(Os2Locale::map_date_format("en", "US"), 0);
-        assert_eq!(Os2Locale::map_date_format("ja", "JP"), 2);
-    }
-
-    #[test]
-    fn overrides_win_and_bad_values_are_ignored() {
-        assert_eq!(resolve_country("ja", "JP", Some("1"), Some("437")), (1, 437));
-        assert_eq!(resolve_country("en", "US", None, Some(" 932 ")), (1, 932));
-        assert_eq!(resolve_country("en", "US", Some("49"), None), (49, 437));
-        // 1004 is a PM queue codepage only; 1200 is not supported at all.
-        assert_eq!(resolve_country("ja", "JP", None, Some("1004")), (81, 932));
-        assert_eq!(resolve_country("ja", "JP", Some("x"), Some("1200")), (81, 932));
-        assert_eq!(resolve_country("ja", "JP", Some("0"), None), (81, 932));
-    }
-
     use super::*;
+
+    /// The locale of these settings, CONFIG.SYS lines and host variables.
+    fn locale(settings: &[(&str, &str)], config: &str, host: &[(&str, &str)]) -> Os2Locale {
+        let of = |vars: &[(&str, &str)], v: &str| vars.iter().find(|(n, _)| *n == v).map(|(_, t)| t.to_string());
+        let config = super::super::config_sys::ConfigSys::parse(config.as_bytes());
+        let set = |v: &str| config.set.iter().rev().find(|(n, _)| n == v.as_bytes()).map(|(_, t)| String::from_utf8_lossy(t).into_owned());
+        let given = Said { region: config.country.and_then(Region::of_country), codepage: config.codepage, ..Said::by_variables(&set) };
+        Os2Locale::of(&[Said::by_settings(&|v| of(settings, v)), given, Said::by_variables(&|v| of(host, v))])
+    }
+
+    /// Each aspect's locale, in [`Aspect::ALL`]'s order.
+    fn names(l: &Os2Locale) -> [String; 6] { Aspect::ALL.map(|a| l.name(a).to_string()) }
+
+    /// ADR-0233's reader of Chinese who lives in Japan, by each source.
+    #[test]
+    fn a_language_and_a_region_are_two_choices() {
+        let want = ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "ja_JP"].map(String::from);
+        let us = [("LANG", "en_US.UTF-8")];
+        for l in [locale(&[(LANGUAGE_VAR, "zh_TW"), (COUNTRY_VAR, "JP")], "", &us),
+                  locale(&[(LANGUAGE_VAR, "zh-Hant-TW"), (COUNTRY_VAR, "81")], "", &us),
+                  locale(&[], "SET LANG=zh_TW\nCOUNTRY=081,C:\\OS2\\SYSTEM\\COUNTRY.SYS\n", &us),
+                  locale(&[], "", &[("LANG", "zh_TW.UTF-8"), ("LC_TIME", "ja_JP.UTF-8"), ("LC_MONETARY", "ja_JP.UTF-8"), ("LC_NUMERIC", "ja_JP.UTF-8")])] {
+            assert_eq!(names(&l), want);
+            assert_eq!((l.country, l.codepage), (81, 950), "Japan's country, Chinese's code page");
+            assert_eq!((l.time.date_fmt, l.money.symbols[0], l.money.decimal_places), (2, "¥", 0));
+        }
+    }
+
+    #[test]
+    fn each_aspect_is_set_alone() {
+        let l = locale(&[(COUNTRY_VAR, "US"), (LANGUAGE_VAR, "en_US"), (TIME_VAR, "de_DE"), (MONEY_VAR, "ja_JP"), (NUMBERS_VAR, "fr_CH"), (SORTING_VAR, "sv_SE")], "", &[]);
+        assert_eq!(names(&l), ["en_US", "en_US", "sv_SE", "de_DE", "ja_JP", "fr_CH"].map(String::from));
+        assert_eq!((l.country, l.codepage), (1, 437), "yen alone are no region");
+        assert_eq!((l.time.date_fmt, l.money.decimal_places, l.numbers.thousands_sep), (1, 0, b'\''));
+        // IBM's own example, by CONFIG.SYS.
+        let l = locale(&[], "SET LANG=de_DE\nSET LC_MONETARY=en_US\n", &[("LC_ALL", "ja_JP")]);
+        assert_eq!(names(&l), ["de_DE", "de_DE", "de_DE", "de_DE", "en_US", "de_DE"].map(String::from));
+        assert_eq!((l.money.symbols[0], l.numbers.decimal_sep), ("$", b','));
+    }
+
+    #[test]
+    fn the_first_source_that_says_something_wins() {
+        let host = [("LANG", "fr_FR.UTF-8"), ("LC_TIME", "en_DK.UTF-8"), ("LC_NUMERIC", "")];
+        let l = locale(&[], "", &host);
+        assert_eq!(names(&l), ["fr_FR", "fr_FR", "fr_FR", "en_DK", "fr_FR", "fr_FR"].map(String::from), "an empty variable is none");
+        assert_eq!((l.country, l.codepage), (33, 850), "who writes ISO dates still lives in France");
+        assert_eq!(names(&locale(&[], "", &[("LC_ALL", "ja_JP"), ("LANG", "fr_FR"), ("LC_TIME", "de_DE")])), ["ja_JP"; 6].map(String::from));
+        // A country alone: the formats, and no code page (ADR-0233).
+        let l = locale(&[(COUNTRY_VAR, "81")], "", &host);
+        assert_eq!((l.country, l.codepage, l.time.date_fmt, l.name(Aspect::Messages).to_string()), (81, 850, 2, "fr_FR".into()));
+        // A language alone: the code page, and no formats.
+        let l = locale(&[(LANGUAGE_VAR, "ja")], "CODEPAGE=437\nCOUNTRY=049,X\n", &host);
+        assert_eq!((l.country, l.codepage, l.time.date_sep), (49, 932, b'.'));
+        // CONFIG.SYS's code page beats its language's, and the settings' both.
+        assert_eq!(locale(&[], "CODEPAGE=850\nSET LANG=ja_JP\n", &host).codepage, 850);
+        assert_eq!(locale(&[(CODEPAGE_VAR, " 1252 "), (LANGUAGE_VAR, "ja_JP")], "CODEPAGE=850\n", &host).codepage, 1252);
+        // The country in CONFIG.SYS beats its LANG, a category beats both.
+        let l = locale(&[], "SET LANG=en_US\nCOUNTRY=049,X\nSET LC_NUMERIC=en_GB\n", &host);
+        assert_eq!(names(&l)[3..], ["de_DE", "de_DE", "en_GB"].map(String::from));
+    }
+
+    #[test]
+    fn values_that_are_none_are_passed_over() {
+        let us = Os2Locale::default();
+        assert_eq!((us.country, us.codepage, us.time.date_fmt, names(&us)), (1, 437, 0, ["en_US"; 6].map(String::from)));
+        assert_eq!(locale(&[], "", &[("LANG", "C.UTF-8")]), us);
+        let host = [("LANG", "ja_JP.UTF-8")];
+        let ja = locale(&[], "", &host);
+        assert_eq!((ja.country, ja.codepage), (81, 932));
+        // 1004 is a PM queue's code page only; 1200 is not supported at all.
+        for (v, bad) in [(COUNTRY_VAR, "0"), (COUNTRY_VAR, "x"), (COUNTRY_VAR, ""), (CODEPAGE_VAR, "1004"), (CODEPAGE_VAR, "1200"), (LANGUAGE_VAR, "ja_XX"), (TIME_VAR, "?")] {
+            assert_eq!(locale(&[(v, bad)], "", &host), ja, "{v}={bad}");
+        }
+        assert_eq!(locale(&[], "COUNTRY=abc\nCODEPAGE=0\nSET LANG=\nSET LC_TIME=81\n", &host), ja);
+        // A language of its own making, on a host.
+        assert_eq!(names(&locale(&[], "", &[("LANG", "xx_YY.UTF-8")]))[0], "xx_YY");
+        // A country without formats: its code, and the formats of the next.
+        let odd = locale(&[(COUNTRY_VAR, "999")], "", &host);
+        assert_eq!((odd.country, &odd.time), (999, &ja.time));
+    }
+
+    #[test]
+    fn the_usual_code_pages() {
+        let of = |t: &str| usual_codepage(&LocaleName::parse(t).unwrap());
+        for (t, cp) in [("ja_JP", 932), ("ko_KR", 949), ("zh_CN", 936), ("zh_TW", 950), ("zh_HK", 950), ("ru_RU", 866), ("de_DE", 850), ("pl_PL", 852),
+                        ("en_US", 437), ("en_GB", 850), ("en", 437), ("fr", 850), ("eo", 850), ("C", 437)] {
+            assert_eq!(of(t), cp, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_changed_country_brings_its_formats_and_keeps_the_rest() {
+        let l = locale(&[(LANGUAGE_VAR, "zh_TW"), (COUNTRY_VAR, "88"), (NUMBERS_VAR, "de_DE")], "", &[]);
+        let de = l.with_country(49);
+        assert_eq!((de.country, de.codepage, de.time.date_fmt, de.money.symbols[0]), (49, 950, 1, "€"));
+        assert_eq!(names(&l.with_country(81)), ["zh_TW", "zh_TW", "zh_TW", "ja_JP", "ja_JP", "de_DE"].map(String::from), "the numbers were set alone");
+        let odd = l.with_country(999);
+        assert_eq!((odd.country, &odd.time, &odd.money), (999, &l.time, &l.money), "an unknown country: only its code");
+    }
 
     // ── dbcs_lead_ranges ─────────────────────────────────────────────────────
 
