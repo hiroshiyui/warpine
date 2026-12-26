@@ -45,6 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`MM_QUERYITEMTEXT` gives the text of a menu item its owner draws,** when it has one.
 - **The Settings pages of the Workplace Shell:** the flags of a file no longer lie over the notebook's bottom line, and three labels are no longer cut.
 - **System Setup is called so in the Workplace Shell,** not `CONFIG`.
+- **System Setup always marks a package's dangerous grants:** a package with a long list of permissions could push the marks off its page unseen.
 - **The C library's `strftime`** has every conversion of C99: eighteen of them, such as `%F`, `%T` and `%x`, came out as they were written. `%c` has a space before a day of one digit, not a zero.
 - **A notebook without a status line has its bottom line again,** as in System Setup: the page window lay over it.
 - **A closed dialog or message box gives the keyboard focus back** to the control that had it. The keys went to no control before.

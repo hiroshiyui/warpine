@@ -177,6 +177,9 @@ static BOOL own_application( const char *id )
                     || strncmp( id, WAP_ID_PREFIX, sizeof( WAP_ID_PREFIX ) - 1 ) == 0 ) );
 }
 
+/* The titles the Shell gives those that are translated. */
+static const char *const own_titles[] = { "Text Editor", "System Setup" };
+
 /* A drive's title, "Drive X", in the user's language: one kept for each. */
 static PSZ drive_title( WPDisk *disk, PSZ title )
 {
@@ -220,7 +223,10 @@ PSZ wrp_wps_shown_title( WPObject *obj )
         }
         return( title );
     }
-    return( own_application( _wpQueryObjectID( obj ) ) ? TR( title ) : title );
+    for( i = 0; i < sizeof( own_titles ) / sizeof( own_titles[0] ); i++ ) {
+        if( strcmp( title, own_titles[i] ) == 0 && own_application( _wpQueryObjectID( obj ) ) ) return( TR( title ) );
+    }
+    return( title );
 }
 
 /* The help panel of the desktop in Warpine's WPHELP.HLP (ADR-0143). */

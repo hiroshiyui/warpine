@@ -4612,8 +4612,11 @@ fn system_setup_shows_and_saves_settings(compiler: &str, we: bool) {
     let risky = dir.path().join("risky");
     std::fs::create_dir_all(&risky).unwrap();
     std::fs::copy(dir.path().join(program), risky.join("RISKY.EXE")).unwrap();
+    // So long a manifest that its lines alone fill the page: what warns of
+    // the package has its room still.
+    let long = format!("read = [\n{}]\n", (0..150).map(|i| format!("  \"D:\\\\FOLDER WITH A LONG NAME, NUMBER {i:03}\",\n")).collect::<String>());
     std::fs::write(risky.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.risky\"\nname = \"Risky\"\nversion = \"1\"\n\
-                                            program = \"RISKY.EXE\"\n[permissions]\nwrite = [\"D:\"]\nnetwork = \"server\"\n").unwrap();
+                                            program = \"RISKY.EXE\"\n[permissions]\nwrite = [\"D:\"]\nnetwork = \"server\"\n".to_string() + &long).unwrap();
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&risky).arg("-o").arg(apps.join("RISKY.WAP")).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
     let settings = dir.path().join("settings.toml");
@@ -7327,9 +7330,11 @@ fn shell_speaks(language: &str, codepage: &str, name: &str, folder_x: i32, we: b
     at += 700;
     steps += &format!("{at} dump {}\n", picture(2).display());
     // A letter after the shown title, which renames the folder; Undo gives
-    // it its own name again. Then a copy of it to C:\, under the name the
-    // window offers.
-    steps += &format!("{} click 250 262\n{} key end\n{} text x\n{} dump {}\n{} click 122 571\n{} key alt+f4\n", at + 200, at + 400, at + 500, at + 1200, picture(3).display(), at + 1400, at + 2200);
+    // it its own name again, and so does Backspace after another letter.
+    // Then a copy of it to C:\, under the name the window offers.
+    steps += &format!("{} click 250 262\n{} key end\n{} text x\n{} dump {}\n{} click 122 571\n{} dump {}\n", at + 200, at + 400, at + 500, at + 1200, picture(3).display(), at + 1400, at + 2100, picture(4).display());
+    at += 2200;
+    steps += &format!("{at} click 250 262\n{} key end\n{} text x\n{} key backspace\n{} key alt+f4\n", at + 200, at + 300, at + 1000, at + 2000);
     steps += &format!("{} rclick {folder_x} 55\n{} key c\n{} click 129 566\n{} quit", at + 3000, at + 3800, at + 5400, at + 7000);
     let script = dir.path().join("script");
     std::fs::write(&script, steps).unwrap();
@@ -7346,11 +7351,16 @@ fn shell_speaks(language: &str, codepage: &str, name: &str, folder_x: i32, we: b
         for y in 0..28 { rgb[(y * w + 940) * 3..(y * w + w) * 3].fill(0); }
         assert_matches_golden(&format!("wps_{what}_{name}"), w, h, &rgb, !we);
     }
-    let title = |n: usize| {
+    let rows = |n: usize, rows: std::ops::Range<usize>| {
         let (w, _, rgb) = parse_ppm(&std::fs::read(picture(n)).unwrap());
-        (254..270).flat_map(|y| rgb[(y * w + 100) * 3..(y * w + 400) * 3].to_vec()).collect::<Vec<u8>>()
+        rows.flat_map(|y| rgb[(y * w + 130) * 3..(y * w + 400) * 3].to_vec()).collect::<Vec<u8>>()
     };
-    assert_ne!(title(2), title(3), "nothing typed");
+    let (field, title_bar) = (254..270, 171..187);
+    assert_ne!(rows(2, field.clone()), rows(3, field.clone()), "nothing typed");
+    assert_eq!(rows(2, field.clone()), rows(4, field), "Undo shows the title it began with");
+    // The window's own title follows, in the user's language again at last.
+    assert_ne!(rows(2, title_bar.clone()), rows(3, title_bar.clone()), "the window keeps the old title");
+    assert_eq!(rows(2, title_bar.clone()), rows(4, title_bar), "the window's title after Undo");
     let names = |folder: &str| std::fs::read_dir(home.join("warpine/drive_c").join(folder)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
     for folder in ["Desktop", ""] {
         let names = names(folder);

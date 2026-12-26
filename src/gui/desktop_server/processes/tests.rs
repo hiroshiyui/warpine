@@ -99,7 +99,7 @@ fn a_package_ends_whole_and_alone() {
     let mut m = open();
     select(&mut m, 21);
     letter(&mut m, 'f', Mod::LALTMOD);
-    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.contains("The 2 processes")));
+    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.shown().contains("The 2 processes")));
     // Neither the package it started, nor another run of its own.
     assert_eq!(letter(&mut m, 'f', Mod::empty()), Outcome::End(vec![who(20), who(21)]));
 }
@@ -109,7 +109,7 @@ fn the_shell_has_a_question_of_its_own_and_a_service_none() {
     let mut m = open();
     select(&mut m, 10);
     assert_eq!(letter(&mut m, 'c', Mod::LALTMOD), Outcome::Taken);
-    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.contains("Workplace Shell")));
+    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.shown().contains("Workplace Shell")));
     assert_eq!(letter(&mut m, 'c', Mod::empty()), Outcome::AskToEnd(who(10)));
     // Whoever has the Task Bar is it, by whatever name.
     m.window_mut().unwrap().set_rows(rows(), Some(who(12)), |_| State::Running);
@@ -134,7 +134,7 @@ fn with_what_it_started_leaves_warpines_own() {
     with.push(of_run(row(40, 90, "X.WAP", "org.x"), 4));
     m.window_mut().unwrap().set_rows(with, None, |_| State::Running);
     letter(&mut m, 'f', Mod::LALTMOD);
-    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.contains("started 6 other")));
+    assert!(m.window().unwrap().question.as_ref().unwrap().text.iter().any(|t| t.shown().contains("started 6 other")));
     let Outcome::End(all) = letter(&mut m, 'w', Mod::empty()) else { panic!() };
     assert!(!all.contains(&who(40)) && all.len() == 7);
 }
@@ -195,6 +195,25 @@ fn a_key_held_down_chooses_once_and_stays_where_it_was_pressed() {
 
 /// A program that says the user chose it while another window is typed into
 /// must not turn that typing into an answer.
+/// The session's language may change while the question is open: its
+/// sentences are said as they are drawn, as its buttons are.
+#[test]
+fn an_open_question_is_told_in_the_language_of_now() {
+    let mut m = open();
+    select(&mut m, 10);
+    letter(&mut m, 'f', Mod::LALTMOD);
+    let q = m.window().unwrap().question.clone().unwrap();
+    assert!(q.text.len() > 2);
+    for locale in ["ja", "zh_TW"] {
+        let list = [crate::settings::locale_names::LocaleName::parse(locale).unwrap()];
+        for line in &q.text {
+            let told = line.told(|t| t.shown_in(&list));
+            assert!(!told.is_ascii() && !told.contains('{') && told != line.shown(), "{locale}: {told}");
+        }
+        assert!(q.text[0].told(|t| t.shown_in(&list)).contains("WPSHELL.EXE"), "{locale}: what is filled in");
+    }
+}
+
 #[test]
 fn a_question_left_open_is_gone_when_the_keys_come_back() {
     let mut m = open();

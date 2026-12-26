@@ -30,6 +30,7 @@
 #define INCL_WINWORKPLACE
 #include <os2.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wpobject.ih"
@@ -371,8 +372,9 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
 
 /* The open views' frame titles, "<title> - <view>" as wpRegisterView
  * made them, follow a new title: the old title at their start becomes the
- * new one, the view's name after it kept. */
-static void retitle_views( WPObject *somSelf, const char *old, const char *now )
+ * new one, the view's name after it kept. Both as the user sees them
+ * (wrp_wps_shown_title). */
+void wrp_wps_retitle_views( WPObject *somSelf, const char *old, const char *now )
 {
     PUSEITEM u = NULL;
     size_t   n_old = strlen( old ), n_now = strlen( now );
@@ -394,11 +396,14 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetTitle( WPObject *somSelf, PSZ pszNewTitle )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
     char         *copy;
+    char          shown[WP_MAX_TITLE];
+    BOOL          open = _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) != NULL;
     if( !pszNewTitle || strlen( pszNewTitle ) >= WP_MAX_TITLE ) return( FALSE );
     if( !( copy = copy_string( pszNewTitle ) ) ) return( FALSE );
-    retitle_views( somSelf, _title ? _title : "", copy );
+    if( open ) snprintf( shown, sizeof( shown ), "%s", _title ? wrp_wps_shown_title( somSelf ) : (PSZ)"" );
     if( _title ) SOMFree( _title );
     _title = copy;
+    if( open ) wrp_wps_retitle_views( somSelf, shown, wrp_wps_shown_title( somSelf ) );
     refresh_records( somSelf, CMA_TEXTCHANGED );
     if( _initialized ) wrp_wps_refilter( somSelf );
     CHANGED( somSelf );
@@ -2096,8 +2101,8 @@ static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_CLOSE,  WPMENUID_CLOSE,        "C~lose" },
 };
 
-/* An item with one of the classes' texts, in the user's language. */
-static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
+/* An item with a text as it is: another module's. */
+static BOOL insert_item_as_is( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
 {
     MENUITEM mi;
     memset( &mi, 0, sizeof( mi ) );
@@ -2105,7 +2110,13 @@ static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub,
     mi.afStyle = style;
     mi.id = (USHORT)id;
     mi.hwndSubMenu = sub;
-    return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( text ) ) ) ) != (SHORT)MIT_ERROR );
+    return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) ) ) != (SHORT)MIT_ERROR );
+}
+
+/* An item with one of the classes' texts, in the user's language. */
+static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
+{
+    return( insert_item_as_is( menu, pos, id, style, sub, TR( text ) ) );
 }
 
 /* A submenu of `items` (id, text) for item `id` of `menu`. */
@@ -2375,7 +2386,7 @@ static const BYTE *insert_template_items( HWND menu, SHORT *pos, const BYTE *p, 
                 return( NULL );
             }
         }
-        if( insert_item( menu, *pos, id, style, sub, text ) ) {
+        if( insert_item_as_is( menu, *pos, id, style, sub, text ) ) {
             if( attr ) WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( id, FALSE ), MPFROM2SHORT( attr, attr ) );
             if( *pos != (SHORT)MIT_END ) ( *pos )++;
         }

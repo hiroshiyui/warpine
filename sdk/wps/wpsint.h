@@ -79,6 +79,7 @@ PSZ       wrp_wps_text( const char *english );
 /* An object's title as it is shown (wpdesk.c): one Warpine gave the
  * object is translated, any other is the title itself. */
 PSZ       wrp_wps_shown_title( WPObject *obj );
+void      wrp_wps_retitle_views( WPObject *obj, const char *old, const char *now );
 /* Drives are 1 (A:) to this (Z:). */
 #define LAST_DRIVE 26
 /* Titles Warpine gives: a drive's, and the folder of a search's results

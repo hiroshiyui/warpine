@@ -295,9 +295,7 @@ static void fill( HPS hps, LONG l, LONG b, LONG r, LONG t, ULONG rgb )
     WinFillRect( hps, &rc, (LONG)rgb );
 }
 
-/* A frame  10:06:59 up 2 days,  3:25,  1 user,  load average: 1.11, 1.59, 1.98
-USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU  WHAT
-yhh      tty1     -                火06    2days  0.08s  0.08s /usr/bin/startplasma-wayland pels wide just outside . */
+/* A frame `w` pels wide just outside `r`. */
 static void ring( HPS hps, const RECTL *r, LONG w, ULONG rgb )
 {
     fill( hps, r->xLeft - w, r->yBottom - w, r->xRight + w, r->yBottom, rgb );
@@ -573,7 +571,7 @@ static void make_controls( Palette *p )
         static const int modes[] = { T_CENTRED, T_TILED, T_SCALED, T_FILL };
         ULONG i;
         for( i = 0; i < 4; i++ )
-            control( p, WC_BUTTON, app_text( modes[i] ), BS_AUTORADIOBUTTON | ( i == 0 ? WS_GROUP : 0 ), MARGIN + (LONG)i * 84, 36, 80, 18, ID_MODE + i );
+            control( p, WC_BUTTON, app_text( modes[i] ), BS_AUTORADIOBUTTON | ( i == 0 ? WS_GROUP : 0 ), MARGIN + (LONG)i * 84, 36, 84, 18, ID_MODE + i );
         WinCheckButton( p->client, ID_MODE + WRP_BG_FILL, 1 );
         control( p, WC_BUTTON, T( ADD ), BS_PUSHBUTTON | WS_GROUP, MARGIN, 8, 80, 22, ID_ADD );
     } else {

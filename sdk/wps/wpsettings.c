@@ -1306,7 +1306,8 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         entry( page, &y, cx, "Title:", ID_GEN_TITLE, WP_MAX_TITLE - 1 );
         s = _wpQueryTitle( obj );
         strncpy( p->text[0], s ? s : "", PAGE_TEXT_MAX - 1 );
-        WinSetDlgItemText( page, ID_GEN_TITLE, s ? wrp_wps_shown_title( obj ) : (PSZ)"" );
+        strncpy( p->text[2], s ? wrp_wps_shown_title( obj ) : (PSZ)"", PAGE_TEXT_MAX - 1 );
+        WinSetDlgItemText( page, ID_GEN_TITLE, p->text[2] );
         y -= LABEL_CY;
         control( page, WC_STATIC, TR( "Icon:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         /* The icon (drawn in WM_PAINT), Find... beside it to pick an icon
@@ -1912,10 +1913,11 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         if( id != ID_GEN_TITLE || code != EN_CHANGE ) return;
         WinQueryDlgItemText( page, ID_GEN_TITLE, sizeof( text ), text );
         /* The title as it is shown is no new one: it would name a folder
-         * on the disk by its translation. */
-        if( text[0] && ( !_wpQueryTitle( obj )
-                         || ( strcmp( text, _wpQueryTitle( obj ) ) && strcmp( text, wrp_wps_shown_title( obj ) ) ) ) )
-            _wpSetTitle( obj, text );
+         * on the disk by its translation. Typed again after another, the
+         * one the page began with is the object's own of then. */
+        if( !text[0] || !strcmp( text, wrp_wps_shown_title( obj ) ) ) return;
+        if( !strcmp( text, p->text[2] ) ) strcpy( text, p->text[0] );
+        if( !_wpQueryTitle( obj ) || strcmp( text, _wpQueryTitle( obj ) ) ) _wpSetTitle( obj, text );
         break;
     case WRP_PAGE_FILE1:
     case WRP_PAGE_FILE3:

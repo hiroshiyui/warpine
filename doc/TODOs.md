@@ -293,6 +293,8 @@ Preparing Warpine for any language and region (I18N), programs that use several 
   - [ ] Somebody has to read them: both, into Taiwanese Mandarin and Japanese, are by Claude. Another language when somebody who reads it can check it.
   - [ ] The help files, and the names in packages' manifests (an application's name in the LaunchPad, an input method's).
   - [ ] The Settings pages show dates in one form, not in the user's.
+  - [ ] The Menu page's list of programs cuts a title at 64 bytes (`WRP_WPS_TITLE_SHOWN`), perhaps in the middle of a double-byte character; and `WinStartApp` is given a program object's English title, so a program that sets no title of its own may be listed by it.
+  - [ ] No test covers two things the round's review found: a third class's menu items (`wpInsertPopupMenuItems`) stay as they are, and a program object the user calls by one of the Shell's words is not translated.
   - [ ] The C library's `stricmp` compares the second bytes of double-byte characters as if they were letters, and Warpine's C programs look for a path's last `\` byte by byte (`strrchr`): in Shift-JIS and Big5 that byte can be the second half of a character.
 - [ ] **Right-to-left and complex scripts** (round seventy-three d, on hold until somebody can check the result): Arabic, Hebrew and the Indic scripts need shaping, reordering and fonts; text is drawn a character at a time today.
 

@@ -525,13 +525,20 @@ static ULONG process_cp( void )
  * title set (saved: .LONGNAME when it differs from the name). */
 SOM_Scope BOOL SOMLINK wpfs_wpSetTitleAndRenameFile( WPFileSystem *somSelf, PSZ pszNewTitle, ULONG fConfirmations )
 {
-    char name[WP_MAX_TITLE];
+    char name[WP_MAX_TITLE], shown[WP_MAX_TITLE];
+    BOOL translated;
     (void)fConfirmations;
     if( !pszNewTitle || !*pszNewTitle || strlen( pszNewTitle ) >= WP_MAX_TITLE ) return( FALSE );
     strcpy( name, pszNewTitle );
     wrp_wps_usable_name( name, process_cp() );
+    /* A title shown in the user's language goes with the object's place,
+     * so it is asked for before that changes: the parent cannot. */
+    snprintf( shown, sizeof( shown ), "%s", wrp_wps_shown_title( (WPObject *)somSelf ) );
+    translated = strcmp( shown, _wpQueryTitle( somSelf ) ) != 0;
     if( !_wpSetRealName( somSelf, name ) ) return( FALSE );
-    return( WPFileSystem_parent_WPObject_wpSetTitle( somSelf, pszNewTitle ) );
+    if( !WPFileSystem_parent_WPObject_wpSetTitle( somSelf, pszNewTitle ) ) return( FALSE );
+    if( translated ) wrp_wps_retitle_views( (WPObject *)somSelf, shown, wrp_wps_shown_title( (WPObject *)somSelf ) );
+    return( TRUE );
 }
 
 /* A title change on an initialized object renames the file; while the

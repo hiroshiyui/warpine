@@ -655,6 +655,10 @@ static APIRET save_keyboard( const char *name )
     return( rewrite_config( &change ) );
 }
 
+/* The room for a package's grants on its page, and as much for its
+ * manifest's lines. */
+#define RIGHTS_MAX 4096
+
 /* The [permissions] lines of package wap's manifest, one per line, into
  * buf; "(none)" without the table. */
 static void package_permissions( const char *wap, char *buf, size_t cb, BOOL printed )
@@ -681,7 +685,7 @@ static void package_permissions( const char *wap, char *buf, size_t cb, BOOL pri
     free( text );
 }
 
-/* After buf's text, one per line: package wap's dangerous grants (ADR-0211
+/* Into buf, one per line: package wap's dangerous grants (ADR-0211
  * decision 5), and what the user changed of its grants (decision 4: the
  * overrides of the host's settings and the files granted through the file
  * portal), with how they are changed. */
@@ -690,20 +694,24 @@ static void package_user_grants( const char *wap, char *buf, size_t cb, BOOL pri
     static char grants[32768];
     APIRET      rc;
     char       *line;
-    size_t      at = strlen( buf );
+    size_t      at = 0;
     BOOL        changed = FALSE;
+    buf[0] = 0;
     rc = WrpQueryPackageGrants( (PCSZ)wap, (PSZ)grants, sizeof( grants ) );
     /* Never silently nothing: a package whose list does not fit may have
      * dangerous grants (code review of ADR-0211's group A). */
-    if( rc == ERROR_BUFFER_OVERFLOW && at + TEXT_MAX < cb ) snprintf( buf + at, cb - at, "%s\r\n", say( printed, T_TOO_MANY_GRANTS ) );
+    if( rc == ERROR_BUFFER_OVERFLOW ) snprintf( buf, cb, "%s\r\n", say( printed, T_TOO_MANY_GRANTS ) );
     if( rc || !grants[0] ) return;
     /* Its dangerous grants first (decision 5), marked. */
     for( line = strtok( grants, "\n" ); line; line = strtok( NULL, "\n" ) ) {
         if( !strncmp( line, "dangerous ", 10 ) ) {
-            if( at + strlen( line ) + TEXT_MAX < cb ) {
-                at += (size_t)snprintf( buf + at, cb - at, say( printed, T_DANGEROUS ), line + 10 );
-                at += (size_t)snprintf( buf + at, cb - at, "\r\n" );
+            /* Room for one more line is kept, to say that some are left out. */
+            if( at + strlen( line ) + 2 * TEXT_MAX >= cb ) {
+                snprintf( buf + at, cb - at, "%s\r\n", say( printed, T_TOO_MANY_GRANTS ) );
+                return;
             }
+            at += (size_t)snprintf( buf + at, cb - at, say( printed, T_DANGEROUS ), line + 10 );
+            at += (size_t)snprintf( buf + at, cb - at, "\r\n" );
             continue;
         }
         if( !changed && at + TEXT_MAX < cb ) at += (size_t)snprintf( buf + at, cb - at, "%s\r\n", say( printed, T_CHANGED_GRANTS ) );
@@ -711,6 +719,17 @@ static void package_user_grants( const char *wap, char *buf, size_t cb, BOOL pri
         if( at + strlen( line ) + 8 < cb ) at += (size_t)snprintf( buf + at, cb - at, "  %s\r\n", line );
     }
     if( changed && at + 80 < cb ) snprintf( buf + at, cb - at, "(warpine --settings deny-grant, allow-grant, forget-grant)\r\n" );
+}
+
+/* What package wap may do, into buf: its manifest's lines, then its
+ * dangerous grants and the user's changes. Those get their room first: a
+ * long manifest is cut, not what warns of it. */
+static void package_rights( const char *wap, char *buf, size_t cb, BOOL printed )
+{
+    static char grants[RIGHTS_MAX];
+    package_user_grants( wap, grants, sizeof( grants ), printed );
+    package_permissions( wap, buf, cb - strlen( grants ), printed );
+    strcat( buf, grants );
 }
 
 /* The packages in C:\WARPINE\APPS: their paths into paths (at most max);
@@ -1415,10 +1434,9 @@ static MRESULT EXPENTRY PageProc( HWND page, ULONG msg, MPARAM mp1, MPARAM mp2 )
         if( SHORT2FROMMP( mp1 ) == LN_ENTER && SHORT1FROMMP( mp1 ) == IDD_INPUT_OTHERS ) change_methods( page, IDD_INPUT_ADD );
         if( SHORT1FROMMP( mp1 ) == IDD_PACKAGE_LIST && SHORT2FROMMP( mp1 ) == LN_SELECT ) {
             SHORT i = SHORT1FROMMR( WinSendMsg( HWNDFROMMP( mp2 ), LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
-            static char perms[4096];
+            static char perms[2 * RIGHTS_MAX];
             if( i >= 0 && (ULONG)i < package_count ) {
-                package_permissions( package_paths[i], perms, sizeof( perms ), FALSE );
-                package_user_grants( package_paths[i], perms, sizeof( perms ), FALSE );
+                package_rights( package_paths[i], perms, sizeof( perms ), FALSE );
                 set_text( page, IDD_PACKAGE_PERMS, perms );
             }
         }
@@ -1519,7 +1537,7 @@ static void list_facts( HAB hab )
 {
     ULONG d, country, codepage, i;
     char  label[16], fs[16];
-    static char perms[4096];
+    static char perms[2 * RIGHTS_MAX];
     for( d = FIRST_DRIVE; d < DRIVES; d++ )
         if( drive_label( d, label, sizeof( label ) ) ) {
             drive_fs( d, fs, sizeof( fs ) );
@@ -1554,8 +1572,7 @@ static void list_facts( HAB hab )
         char *line;
         if( WrpQueryPackageInfo( (PCSZ)package_paths[i], &info ) ) continue;
         printf( "config: package %s\n", info.szId );
-        package_permissions( package_paths[i], perms, sizeof( perms ), TRUE );
-        package_user_grants( package_paths[i], perms, sizeof( perms ), TRUE );
+        package_rights( package_paths[i], perms, sizeof( perms ), TRUE );
         for( line = strtok( perms, "\r\n" ); line; line = strtok( NULL, "\r\n" ) ) printf( "config:   %s\n", line );
     }
 }

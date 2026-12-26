@@ -127,7 +127,7 @@ impl Layout {
 
 /// The question's size, and its buttons when it lies at `area`.
 pub fn question_size(q: &Question, screen: (i32, i32)) -> (i32, i32) {
-    let text = q.text.iter().map(|t| font::text_width(t, FontSpec::system())).max().unwrap_or(0);
+    let text = q.text.iter().map(|t| font::text_width(&t.shown(), FontSpec::system())).max().unwrap_or(0);
     let buttons = q.buttons.iter().map(|&(label, _)| button_w(label) + MARGIN).sum::<i32>() - MARGIN;
     let edge = 2 * (CHROME_BORDER_W + MARGIN);
     ((text.max(buttons) + edge).min(screen.0), title_h() + 3 * MARGIN + q.text.len() as i32 * text_h() + button_h() + CHROME_BORDER_W)
@@ -254,7 +254,7 @@ impl Window {
         cv.fill(all, all, c.face);
         for (i, line) in q.text.iter().enumerate() {
             let y = title_h() + MARGIN + i as i32 * text_h();
-            cv.text(CHROME_BORDER_W + MARGIN, y, font::fit_text(line, all.width() - 2 * (CHROME_BORDER_W + MARGIN), FontSpec::system()), c.text, FontSpec::system());
+            cv.text(CHROME_BORDER_W + MARGIN, y, font::fit_text(&line.shown(), all.width() - 2 * (CHROME_BORDER_W + MARGIN), FontSpec::system()), c.text, FontSpec::system());
         }
         for (k, (r, (label, _))) in question_buttons(q, all).into_iter().zip(&q.buttons).enumerate() {
             push_button(cv, &c, r, label.shown(), Look { enabled: true, focused: self.active && k == q.focus, pressed: self.held == Held::Button(k, true) });

@@ -81,11 +81,33 @@ pub enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus { List, Close, ForceClose }
 
+/// A sentence of the question, with what is filled in. Its text is asked for
+/// as it is drawn: the session's language may change while it is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    text: Text,
+    values: Vec<(&'static str, String)>,
+}
+
+impl Line {
+    fn new(text: Text, values: &[(&'static str, &dyn std::fmt::Display)]) -> Line {
+        Line { text, values: values.iter().map(|(name, v)| (*name, v.to_string())).collect() }
+    }
+
+    /// The sentence, its text as `shown` gives it.
+    fn told(&self, shown: impl Fn(Text) -> &'static str) -> String {
+        let values: Vec<(&str, &dyn std::fmt::Display)> = self.values.iter().map(|(name, v)| (*name, v as _)).collect();
+        fill(shown(self.text), &values)
+    }
+
+    pub fn shown(&self) -> String { self.told(Text::shown) }
+}
+
 /// The question before a process ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub target: Identity,
-    pub text: Vec<String>,
+    pub text: Vec<Line>,
     /// Its buttons, *Cancel* (`None`) the last.
     pub buttons: Vec<(Text, Option<Act>)>,
     pub focus: usize,
@@ -509,15 +531,15 @@ impl Window {
         if act == Act::Close && !shell { return Step::Do(Outcome::Ask(row.who)); }
         let (alone, all) = (self.ended_with(row.who, false).len(), self.ended_with(row.who, true).len());
         let name = &row.name;
-        let mut text = vec![fill(if act == Act::Close { texts::PROCESSES_CLOSE_IT } else { texts::PROCESSES_FORCE_IT }.shown(), &[("program", name)])];
-        if alone > 1 { text.push(fill(texts::PROCESSES_WHOLE_PACKAGE.shown(), &[("count", &alone)])); }
+        let mut text = vec![Line::new(if act == Act::Close { texts::PROCESSES_CLOSE_IT } else { texts::PROCESSES_FORCE_IT }, &[("program", name)])];
+        if alone > 1 { text.push(Line::new(texts::PROCESSES_WHOLE_PACKAGE, &[("count", &alone)])); }
         if act != Act::Close {
-            text.push(texts::PROCESSES_UNSAVED.shown().into());
-            match all - alone { 0 => {} 1 => text.push(texts::PROCESSES_STARTED_ONE.shown().into()), n => text.push(fill(texts::PROCESSES_STARTED.shown(), &[("count", &n)])) }
+            text.push(Line::new(texts::PROCESSES_UNSAVED, &[]));
+            match all - alone { 0 => {} 1 => text.push(Line::new(texts::PROCESSES_STARTED_ONE, &[])), n => text.push(Line::new(texts::PROCESSES_STARTED, &[("count", &n)])) }
         }
         if shell {
-            text.push(texts::PROCESSES_SHELL.shown().into());
-            text.push(texts::PROCESSES_SHELL_ENDS.shown().into());
+            text.push(Line::new(texts::PROCESSES_SHELL, &[]));
+            text.push(Line::new(texts::PROCESSES_SHELL_ENDS, &[]));
         }
         let mut buttons = match act {
             Act::Close => vec![(texts::CLOSE, Some(Act::Close))],

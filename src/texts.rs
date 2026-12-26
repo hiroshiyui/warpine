@@ -596,6 +596,45 @@ mod tests {
         assert!(unused.is_empty(), "in {} but not in the code: {unused:#?}", module.list);
     }
 
+    /// The buttons and lists the Shell's C code makes narrower than a page:
+    /// their English texts, and the pels each leaves for one.
+    #[test]
+    fn the_shells_small_controls_have_room() {
+        use crate::gui::font::{text_width, FontSpec};
+        /// The edges of a push button; the box or circle before a text.
+        const EDGES: i32 = 8;
+        const BEFORE_TEXT: i32 = 18;
+        /// Half a Settings page, and a third of one.
+        const HALF: i32 = 145;
+        const THIRD: i32 = 100;
+        let small: [(&str, i32, &[&str]); 9] = [
+            ("wpscls", 80 - EDGES, &["Find...", "OK", "Cancel"]),       // wpsettings.c's FIND_CX, wppick.c's PICK_BUTTON_CX
+            ("wpscls", 72 - EDGES, &["~Find", "Cancel"]),               // wpfind.c's FIND_BUTTON_CX
+            ("wpscls", 64 - EDGES, &["~Add"]),                          // HISTORY_ADD_CX
+            ("wpscls", HALF - BEFORE_TEXT, &["Archived", "Read only", "Hidden", "System"]),
+            ("wpscls", HALF, &["Available programs:", "Open as:", "Available types:", "Current types:", "Add", "Remove"]),
+            ("wpscls", THIRD - BEFORE_TEXT, &["Icon view", "Details view", "Both views"]),
+            ("wpshell", 80 - EDGES, &["OK", "Cancel", "~Open", "~Add...", "C~hange"]),  // palette.c, recovery.c, wpshell.c
+            ("wpshell", 84 - BEFORE_TEXT, &["~Centred", "~Tiled", "~Scaled", "~Fill"]),
+            ("wpshell", 96 - EDGES, &["Apply ~to..."]),
+        ];
+        let mut cut = Vec::new();
+        for locale in ["zh_TW", "ja"] {
+            for (module, room, texts) in small {
+                let file = std::fs::read_to_string(root().join(format!("texts/{locale}/{module}.po"))).unwrap();
+                let entries = po::parse(&file).unwrap();
+                for english in texts {
+                    let entry = entries.iter().find(|e| e.english == *english).unwrap_or_else(|| panic!("{module} has no {english:?}"));
+                    for text in [&entry.english, &entry.text] {
+                        let width = text_width(&text.replace('~', ""), FontSpec::system());
+                        if width > room { cut.push(format!("{locale}: {text:?} is {width} pels wide, of {room}")); }
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "wider than their controls:\n{}", cut.join("\n"));
+    }
+
     /// The Settings pages' texts are on one line of a page about this wide,
     /// in pels: neither they nor their translations are wider.
     #[test]
