@@ -55,6 +55,7 @@
 #include <os2.h>
 #include "../common/syscolors.h"
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +74,10 @@
 #include "palette.h"
 #include "recovery.h"
 #include "../common/pkgversion.h"
+#include "../common/texts.h"
+
+/* WPSCLS.DLL (wpdesk.c): an object's title as the views show it. */
+extern PSZ wrp_wps_shown_title( WPObject *obj );
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
 #define PIPE_BUFFER   32768
@@ -994,28 +999,28 @@ static int show_chooser( CHOOSER *c, WPObject **found )
     ULONG       style = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER, i;
     HWND        frame, client, list, label;
     LONG        face = SYSCLR_DIALOGBACKGROUND;
-    char        caption[CCHMAXPATH + SENDER_ID + 16], text[CCHMAXPATH + 16];
+    char        caption[CCHMAXPATH + SENDER_ID + 64], text[CCHMAXPATH + 64];
     const char *name = strrchr( c->full, '\\' );
     LONG        cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), cy = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN );
     /* The caller named, so one package cannot pass for another. */
-    snprintf( caption, sizeof( caption ), c->pkg[0] ? "Open with (%s)" : "Open with%s", c->pkg );
+    snprintf( caption, sizeof( caption ), c->pkg[0] ? T( OPEN_WITH_FOR ) : T( OPEN_WITH ), c->pkg );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, CHOOSER_CLASS, caption, 0, NULLHANDLE, 0, &client );
     if( !frame ) return( 0 );
     WinSetWindowPtr( client, QWL_USER, c );
     choosers++;
-    snprintf( text, sizeof( text ), "Open %s with:", name ? name + 1 : c->full );
+    snprintf( text, sizeof( text ), T( OPEN_WHAT_WITH ), name ? name + 1 : c->full );
     label = WinCreateWindow( client, WC_STATIC, text, SS_TEXT | DT_LEFT | DT_VCENTER | WS_VISIBLE, 8, CHOOSER_CY - 60,
                              CHOOSER_CX - 24, 20, client, HWND_TOP, CHOOSER_TEXT, NULL, NULL );
     /* On the window's face, as a dialog's text is. */
     if( label ) WinSetPresParam( label, PP_BACKGROUNDCOLORINDEX, sizeof( face ), &face );
     list = WinCreateWindow( client, WC_LISTBOX, "", LS_NOADJUSTPOS | WS_VISIBLE | WS_TABSTOP, 8, 44, CHOOSER_CX - 24,
                             CHOOSER_CY - 110, client, HWND_TOP, CHOOSER_LIST, NULL, NULL );
-    WinCreateWindow( client, WC_BUTTON, "~Open", BS_PUSHBUTTON | BS_DEFAULT | WS_VISIBLE | WS_TABSTOP, 8, 8, 80, 26, client,
+    WinCreateWindow( client, WC_BUTTON, T( OPEN_BUTTON ), BS_PUSHBUTTON | BS_DEFAULT | WS_VISIBLE | WS_TABSTOP, 8, 8, 80, 26, client,
                      HWND_TOP, DID_OK, NULL, NULL );
-    WinCreateWindow( client, WC_BUTTON, "Cancel", BS_PUSHBUTTON | WS_VISIBLE | WS_TABSTOP, 96, 8, 80, 26, client, HWND_TOP,
+    WinCreateWindow( client, WC_BUTTON, T( CANCEL ), BS_PUSHBUTTON | WS_VISIBLE | WS_TABSTOP, 96, 8, 80, 26, client, HWND_TOP,
                      DID_CANCEL, NULL, NULL );
     for( i = 0; i < c->n; i++ ) {
-        PSZ title = _wpQueryTitle( found[i] );
+        PSZ title = wrp_wps_shown_title( found[i] );
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( title && *title ? title : c->ids[i] ) );
     }
     WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
@@ -1185,7 +1190,7 @@ SOM_Scope string SOMLINK wrpshl_ChooseFile( org_warpine_Shell *somSelf, Environm
     fd.fl = FDS_CENTER | WRP_FDS_KEEPBOX | ( save ? FDS_SAVEAS_DIALOG : FDS_OPEN_DIALOG );
     /* The package first: its own title cannot push its name out of the
      * title bar (code review of ADR-0211's group A). */
-    snprintf( caption, sizeof( caption ), "%s: %.60s", pkg, title && *title ? title : save ? "Save As" : "Open" );
+    snprintf( caption, sizeof( caption ), "%s: %.60s", pkg, title && *title ? title : save ? T( SAVE_AS ) : T( OPEN ) );
     fd.pszTitle = caption;
     fd.pfnDlgProc = choose_proc;
     if( name ) snprintf( fd.szFullFile, sizeof( fd.szFullFile ), "%s", name );
@@ -1215,8 +1220,8 @@ static BOOL confirming;   /* the question is on the screen */
 #define ASK_BUTTONS 3
 
 typedef struct {
-    const char *text;
-    ULONG       id;
+    int   text;   /* T_... */
+    ULONG id;
 } ASKBUTTON;
 
 /* A question about a package, in a system-modal box: the answer's id, or
@@ -1233,7 +1238,7 @@ static ULONG ask_about_package( const char *text, const char *title, const ASKBU
     box.info.cButtons = count;
     box.info.flStyle = MB_WARNING | MB_SYSTEMMODAL | MB_MOVEABLE;
     for( i = 0; i < count; i++ ) {
-        strcpy( (char *)box.info.mb2d[i].achText, buttons[i].text );
+        snprintf( (char *)box.info.mb2d[i].achText, sizeof( box.info.mb2d[i].achText ), "%s", app_text( buttons[i].text ) );
         box.info.mb2d[i].idButton = buttons[i].id;
         box.info.mb2d[i].flStyle = BS_PUSHBUTTON | ( i == count - 1 ? BS_DEFAULT : 0 );
     }
@@ -1244,6 +1249,24 @@ static ULONG ask_about_package( const char *text, const char *title, const ASKBU
     return( last );
 }
 
+/* `format` put at `at` of `text` (cb bytes), as much of it as fits; where
+ * the next goes. */
+static ULONG add( char *text, size_t cb, ULONG at, const char *format, ... )
+{
+    va_list args;
+    int     n;
+    va_start( args, format );
+    n = vsnprintf( text + at, cb - at, format, args );
+    va_end( args );
+    return( n < 0 ? at : (size_t)n < cb - at ? at + (ULONG)n : (ULONG)cb - 1 );
+}
+
+/* The same for a line of its own with one value ("" for NULL). */
+static ULONG add_line( char *text, size_t cb, ULONG at, const char *format, const char *value )
+{
+    return( add( text, cb, add( text, cb, at, format, value ? value : "" ), "\n" ) );
+}
+
 /* The longest list of grants the question shows. */
 #define CONFIRM_GRANTS_TEXT 2048
 #define GRANTS_ID           690
@@ -1251,22 +1274,20 @@ static ULONG ask_about_package( const char *text, const char *title, const ASKBU
 SOM_Scope boolean SOMLINK wrpshl_ConfirmGrants( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
                                                 string grants )
 {
-    static const ASKBUTTON buttons[] = { { "Allow", GRANTS_ID + 1 }, { "~Do not allow", GRANTS_ID } };
-    static char text[CONFIRM_GRANTS_TEXT + 512];
-    ULONG       answer;
+    static const ASKBUTTON buttons[] = { { T_ALLOW, GRANTS_ID + 1 }, { T_DO_NOT_ALLOW, GRANTS_ID } };
+    static char text[CONFIRM_GRANTS_TEXT + 1024];
+    ULONG       answer, n;
     (void)somSelf;
     if( caller_package() ) { deny( ev, "a package does not ask about grants" ); return( FALSE ); }
     if( confirming ) { deny( ev, "a question about grants is open already" ); return( FALSE ); }
     /* Never a list cut short: the answer allows all of it (code review of
      * ADR-0211's group A). Every drive and the network fit. */
     if( grants && strlen( grants ) > CONFIRM_GRANTS_TEXT ) { deny( ev, "too many grants to show" ); return( FALSE ); }
-    snprintf( text, sizeof( text ),
-              "The package \"%.80s\" (%.80s) asks for more than a package usually gets. It wants to:\n\n%s\n\n"
-              "Allow this? Your answer is kept for this package.",
-              name ? name : "", package ? package : "", grants ? grants : "" );
+    n = add( text, sizeof( text ), 0, T( GRANTS_ASKED ), name ? name : "", package ? package : "" );
+    add( text, sizeof( text ), n, "\n\n%s\n\n%s", grants ? grants : "", T( GRANTS_KEPT ) );
     printf( "wpshell: bus confirm grants of %s\n", package ? package : "" );
     fflush( stdout );
-    answer = ask_about_package( text, "Warpine: a package's permissions", buttons, 2 );
+    answer = ask_about_package( text, T( GRANTS_TITLE ), buttons, 2 );
     printf( "wpshell: bus confirm grants of %s -> %s\n", package ? package : "", answer == GRANTS_ID + 1 ? "yes" : "no" );
     fflush( stdout );
     return( answer == GRANTS_ID + 1 );
@@ -1285,23 +1306,23 @@ SOM_Scope unsigned long SOMLINK wrpshl_ConfirmSigner( org_warpine_Shell *somSelf
                                                       string key, string signer, string warnings )
 {
     static const ASKBUTTON buttons[] = {
-        { "Trust", SIGNER_ID + SIGNER_TRUST }, { "Run once", SIGNER_ID + SIGNER_ONCE }, { "~Do not run", SIGNER_ID + SIGNER_NOT }
+        { T_TRUST, SIGNER_ID + SIGNER_TRUST }, { T_RUN_ONCE, SIGNER_ID + SIGNER_ONCE }, { T_DO_NOT_RUN, SIGNER_ID + SIGNER_NOT }
     };
-    static char text[2048];
-    ULONG       answer;
+    static char text[4096];
+    ULONG       answer, n;
     (void)somSelf;
     if( caller_package() ) { deny( ev, "a package does not ask about signers" ); return( SIGNER_NOT ); }
     if( confirming ) { deny( ev, "a question about a package is open already" ); return( SIGNER_NOT ); }
-    snprintf( text, sizeof( text ),
-              "This package is signed by a key you have not trusted for it.\n\n"
-              "Package: %.80s\nIt calls itself: %.240s\nKey: %.100s\nThe key claims the name: %.240s\n%.400s%s\n"
-              "Compare the key with the one its publisher shows elsewhere: anybody can claim a name. "
-              "Trust it for this package, run it this time only, or do not run it?",
-              package ? package : "", name ? name : "", key ? key : "", signer && *signer ? signer : "(none)",
-              warnings ? warnings : "", warnings && *warnings ? "\n" : "" );
+    n = add( text, sizeof( text ), 0, "%s\n\n", T( SIGNER_NEW ) );
+    n = add_line( text, sizeof( text ), n, T( PACKAGE ), package );
+    n = add_line( text, sizeof( text ), n, T( CALLS_ITSELF ), name );
+    n = add_line( text, sizeof( text ), n, T( KEY ), key );
+    n = add_line( text, sizeof( text ), n, T( KEY_CLAIMS ), signer && *signer ? signer : T( NO_NAME ) );
+    n = add( text, sizeof( text ), n, "%.400s%s\n", warnings ? warnings : "", warnings && *warnings ? "\n" : "" );
+    add( text, sizeof( text ), n, "%s %s", T( SIGNER_COMPARE ), T( SIGNER_ASK ) );
     printf( "wpshell: bus confirm signer of %s\n", package ? package : "" );
     fflush( stdout );
-    answer = ask_about_package( text, "Warpine: a package's signer", buttons, 3 ) - SIGNER_ID;
+    answer = ask_about_package( text, T( SIGNER_TITLE ), buttons, 3 ) - SIGNER_ID;
     printf( "wpshell: bus confirm signer of %s -> %s\n", package ? package : "",
             answer == SIGNER_TRUST ? "trust" : answer == SIGNER_ONCE ? "once" : "no" );
     fflush( stdout );
@@ -1314,20 +1335,21 @@ SOM_Scope unsigned long SOMLINK wrpshl_ConfirmSigner( org_warpine_Shell *somSelf
 SOM_Scope unsigned long SOMLINK wrpshl_ConfirmUpdate( org_warpine_Shell *somSelf, Environment *ev, string package, string name,
                                                       string installed, string version, string signer )
 {
-    static const ASKBUTTON buttons[] = { { "Replace", UPDATE_ID + 1 }, { "~Do not run", UPDATE_ID } };
-    static char text[1024];
-    ULONG       answer;
+    static const ASKBUTTON buttons[] = { { T_REPLACE, UPDATE_ID + 1 }, { T_DO_NOT_RUN, UPDATE_ID } };
+    static char text[2048];
+    ULONG       answer, n;
     (void)somSelf;
     if( caller_package() ) { deny( ev, "a package does not ask about updates" ); return( 0 ); }
     if( confirming ) { deny( ev, "a question about a package is open already" ); return( 0 ); }
-    snprintf( text, sizeof( text ),
-              "This is a newer version of an installed package.\n\n"
-              "Package: %.80s\nIt calls itself: %.240s\nInstalled: version %.40s\nThis one: version %.40s, %.100s\n\n"
-              "Replace the installed version, and run this one? Its data stays.",
-              package ? package : "", name ? name : "", installed ? installed : "", version ? version : "", signer ? signer : "" );
+    n = add( text, sizeof( text ), 0, "%s\n\n", T( UPDATE_NEW ) );
+    n = add_line( text, sizeof( text ), n, T( PACKAGE ), package );
+    n = add_line( text, sizeof( text ), n, T( CALLS_ITSELF ), name );
+    n = add_line( text, sizeof( text ), n, T( INSTALLED ), installed );
+    n = add( text, sizeof( text ), n, T( THIS_ONE ), version ? version : "", signer ? signer : "" );
+    add( text, sizeof( text ), n, "\n\n%s", T( UPDATE_ASK ) );
     printf( "wpshell: bus confirm update of %s\n", package ? package : "" );
     fflush( stdout );
-    answer = ask_about_package( text, "Warpine: a package's update", buttons, 2 ) - UPDATE_ID;
+    answer = ask_about_package( text, T( UPDATE_TITLE ), buttons, 2 ) - UPDATE_ID;
     printf( "wpshell: bus confirm update of %s -> %s\n", package ? package : "", answer ? "replace" : "no" );
     fflush( stdout );
     return( answer );
@@ -1957,6 +1979,7 @@ static ULONG awaken_all( void )
  * not listed is titled by its directory's name. */
 static const struct { const char *dir, *title; } app_titles[] = {
     { "TEXTEDIT", "Text Editor" },
+    { "CONFIG", "System Setup" },
 };
 
 static int same_name( const char *a, const char *b )

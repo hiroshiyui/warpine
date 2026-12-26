@@ -14,6 +14,7 @@
 #define INCL_WINWORKPLACE
 #define INCL_DOSFILEMGR
 #include <os2.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,6 @@
 /* The key its drive is saved under (wpSaveLong). */
 #define DISK_KEY_DRIVE 1
 /* The last drive number (Z:). */
-#define LAST_DRIVE     26
 /* How many entries Check disk reads, and how deep, before it stops (a
  * bound, so a huge host directory cannot hold the menu's thread long). */
 #define CHECK_MAX_ENTRIES 65536UL
@@ -42,7 +42,7 @@ static void set_drive( WPDisk *somSelf, ULONG drive )
     WPDiskData *somThis = WPDiskGetData( somSelf );
     char        title[16];
     _drive = drive;
-    snprintf( title, sizeof( title ), "Drive %c", letter_of( drive ) );
+    snprintf( title, sizeof( title ), WRP_WPS_DRIVE_TITLE, letter_of( drive ) );
     _wpSetTitle( somSelf, title );
 }
 
@@ -192,28 +192,42 @@ static unsigned long long disk_kb( ULONG units, const FSALLOCATE *a )
     return( (unsigned long long)units * a->cSectorUnit * a->cbSector / 1024 );
 }
 
+/* One line of the report at `at` of `buf` (cb bytes), then `ends` line
+ * ends; where the next one goes. */
+static ULONG add_line( char *buf, ULONG cb, ULONG at, int ends, const char *format, ... )
+{
+    va_list args;
+    int     n;
+    va_start( args, format );
+    n = vsnprintf( buf + at, cb - at, format, args );
+    va_end( args );
+    if( n < 0 ) return( at );
+    at = (ULONG)n < cb - at ? at + (ULONG)n : cb - 1;
+    while( ends-- > 0 && at + 1 < cb ) buf[at++] = '\n';
+    buf[at] = '\0';
+    return( at );
+}
+
 BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb )
 {
-    char              path[CCHMAXPATH] = "?:\\", unread[64] = "";
+    char              path[CCHMAXPATH] = "?:\\";
+    ULONG             at;
     FSALLOCATE        a;
     struct disk_usage u;
     if( !buf || !cb || !( path[0] = letter_of( drive ) ) ) return( FALSE );
     if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) != NO_ERROR ) return( FALSE );
     memset( &u, 0, sizeof( u ) );
     count_directory( path, 3, 0, &u );
-    if( u.unreadable )
-        snprintf( unread, sizeof( unread ), "%lu directories could not be read.\n", (unsigned long)u.unreadable );
-    snprintf( buf, cb,
-              "Drive %c:\n\n"
-              "%llu KB total disk space\n"
-              "%llu KB in %lu files\n"
-              "%lu directories\n"
-              "%llu KB available\n\n"
-              "%s%s",
-              letter_of( drive ), disk_kb( a.cUnit, &a ), ( u.bytes + 1023 ) / 1024, (unsigned long)u.files,
-              (unsigned long)u.directories, disk_kb( a.cUnitAvail, &a ), unread,
-              u.cut ? "The check stopped before the end: the drive has too many entries or levels."
-                    : "The drive is a directory of the host; the host checks its file system." );
+    /* A line each; what does not fit the caller's buffer is cut. */
+    at = add_line( buf, cb, 0, 2, TR( "Drive %c:" ), letter_of( drive ) );
+    at = add_line( buf, cb, at, 1, TR( "%llu KB total disk space" ), disk_kb( a.cUnit, &a ) );
+    at = add_line( buf, cb, at, 1, TR( "%llu KB in %lu files" ), ( u.bytes + 1023 ) / 1024, (unsigned long)u.files );
+    at = add_line( buf, cb, at, 1, TR( "%lu directories" ), (unsigned long)u.directories );
+    at = add_line( buf, cb, at, 2, TR( "%llu KB available" ), disk_kb( a.cUnitAvail, &a ) );
+    if( u.unreadable ) at = add_line( buf, cb, at, 1, TR( "%lu directories could not be read." ), (unsigned long)u.unreadable );
+    add_line( buf, cb, at, 0, "%s",
+              u.cut ? TR( "The check stopped before the end: the drive has too many entries or levels." )
+                    : TR( "The drive is a directory of the host; the host checks its file system." ) );
     return( TRUE );
 }
 
@@ -226,18 +240,18 @@ SOM_Scope BOOL SOMLINK wpds_wpModifyPopupMenu( WPDisk *somSelf, HWND hwndMenu, H
     mi.iPosition = (SHORT)SHORT1FROMMR( WinSendMsg( hwndMenu, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( WPMENUID_OPEN, FALSE ), 0 ) ) + 1;
     mi.afStyle = MIS_TEXT;
     mi.id = WPMENUID_CHKDSK;
-    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Check disk..." ) );
+    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Check disk..." ) ) );
     return( TRUE );
 }
 
 /* Check disk: the drive's report in a message box over the frame. */
 SOM_Scope BOOL SOMLINK wpds_wpMenuItemSelected( WPDisk *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
-    char report[512], title[32];
+    char report[1024], title[WP_MAX_TITLE + 32];
     if( ulMenuId != WPMENUID_CHKDSK ) return( WPDisk_parent_WPAbstract_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
     if( !wrp_wps_disk_report( WPDiskGetData( somSelf )->drive, report, sizeof( report ) ) )
-        snprintf( report, sizeof( report ), "Drive %c: is not there.", letter_of( WPDiskGetData( somSelf )->drive ) );
-    snprintf( title, sizeof( title ), "Check disk - %s", _wpQueryTitle( somSelf ) );
+        snprintf( report, sizeof( report ), TR( "Drive %c: is not there." ), letter_of( WPDiskGetData( somSelf )->drive ) );
+    snprintf( title, sizeof( title ), TR( "Check disk - %s" ), wrp_wps_shown_title( somSelf ) );
     WinMessageBox( HWND_DESKTOP, hwndFrame, report, title, 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
     return( TRUE );
 }

@@ -16,8 +16,10 @@
 #define INCL_WIN
 #include <os2.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "recovery.h"
+#include "../common/texts.h"
 
 /* WPSCLS.DLL's (wpsint.h). */
 #define WRP_WPS_ARCHIVES     3
@@ -46,8 +48,8 @@ static LONG  chosen = -1;
 
 static void show_left( HWND client )
 {
-    char text[64];
-    snprintf( text, sizeof( text ), "Starts with the selected files in %lu s.", (unsigned long)left );
+    char text[128];
+    snprintf( text, sizeof( text ), T( STARTS_IN ), (unsigned long)left );
     WinSetDlgItemText( client, ID_TEXT, text );
 }
 
@@ -104,9 +106,9 @@ static LONG ask( HAB hab, char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN], ULO
     HWND  frame, client, list;
     QMSG  qmsg;
     ULONG i;
-    char  line[64];
+    char  line[128];
     WinRegisterClass( hab, RECOVERY_CLASS, recovery_proc, CS_SIZEREDRAW, 0 );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, RECOVERY_CLASS, "Recovery Choices", 0, NULLHANDLE, 0, &client );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, RECOVERY_CLASS, T( RECOVERY ), 0, NULLHANDLE, 0, &client );
     if( !frame ) return( 0 );
     WinSetWindowPos( frame, HWND_TOP, ( cx - RECOVERY_CX ) / 2, ( cy - RECOVERY_CY ) / 2, RECOVERY_CX, RECOVERY_CY,
                      SWP_SIZE | SWP_MOVE );
@@ -114,11 +116,11 @@ static LONG ask( HAB hab, char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN], ULO
                      RECOVERY_CY - 3 * TEXT_CY - MARGIN, RECOVERY_CX - 2 * MARGIN, TEXT_CY, client, HWND_TOP, ID_TEXT, NULL, NULL );
     list = WinCreateWindow( client, WC_LISTBOX, "", WS_VISIBLE, MARGIN, ROW_CY + 2 * MARGIN, RECOVERY_CX - 2 * MARGIN,
                             RECOVERY_CY - 4 * TEXT_CY - ROW_CY - 2 * MARGIN, client, HWND_TOP, ID_LIST, NULL, NULL );
-    WinCreateWindow( client, WC_BUTTON, "OK", WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, MARGIN, MARGIN, 80, ROW_CY, client,
+    WinCreateWindow( client, WC_BUTTON, T( OK ), WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, MARGIN, MARGIN, 80, ROW_CY, client,
                      HWND_TOP, ID_OK, NULL, NULL );
-    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "The current files" ) );
+    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( T( CURRENT_FILES ) ) );
     for( i = 0; i < n; i++ ) {
-        snprintf( line, sizeof( line ), "Archive %lu, %s", (unsigned long)( i + 1 ), when[i] );
+        snprintf( line, sizeof( line ), T( ARCHIVE ), (unsigned long)( i + 1 ), when[i] );
         WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( line ) );
     }
     WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );

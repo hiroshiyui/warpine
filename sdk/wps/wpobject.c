@@ -1605,7 +1605,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpClose( WPObject *somSelf )
 SOM_Scope BOOL SOMLINK wpobj_wpRegisterView( WPObject *somSelf, HWND hwndFrame, PSZ pszViewTitle )
 {
     char  text[WP_MAX_TITLE * 2 + 4];
-    PSZ   title = _wpQueryTitle( somSelf );
+    PSZ   title = wrp_wps_shown_title( somSelf );
     size_t n = title ? strlen( title ) : 0;
     if( !hwndFrame ) return( FALSE );
     memcpy( text, title ? title : "", n );
@@ -2096,6 +2096,7 @@ static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_CLOSE,  WPMENUID_CLOSE,        "C~lose" },
 };
 
+/* An item with one of the classes' texts, in the user's language. */
 static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
 {
     MENUITEM mi;
@@ -2104,7 +2105,7 @@ static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub,
     mi.afStyle = style;
     mi.id = (USHORT)id;
     mi.hwndSubMenu = sub;
-    return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) ) ) != (SHORT)MIT_ERROR );
+    return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( text ) ) ) ) != (SHORT)MIT_ERROR );
 }
 
 /* A submenu of `items` (id, text) for item `id` of `menu`. */
@@ -2318,7 +2319,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpModifyPopupMenu( WPObject *somSelf, HWND hwndMenu
         mi.iPosition = 0;
         mi.afStyle = MIS_TEXT;
         mi.id = WRP_WPS_MENUID_RESTORE;
-        WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Restore" ) );
+        WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Restore" ) ) );
     }
     return( TRUE );
 }
@@ -2508,7 +2509,7 @@ static HWND help_instance( const char *library )
     if( slot < 0 ) return( NULLHANDLE );
     memset( &hi, 0, sizeof( hi ) );
     hi.cb = sizeof( hi );
-    hi.pszHelpWindowTitle = (PSZ)"Help";
+    hi.pszHelpWindowTitle = TR( "Help" );
     hi.pszHelpLibraryName = (PSZ)library;
     if( !( made = WinCreateHelpInstance( hab, &hi ) ) ) return( NULLHANDLE );
     DosEnterCritSec();
@@ -2582,7 +2583,7 @@ static void refresh_records( WPObject *somSelf, ULONG what )
     PUSEITEM u = NULL;
     while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
         PRECORDITEM r = (PRECORDITEM)( u + 1 );
-        r->pRecord->pszIcon = _wpQueryTitle( somSelf );
+        r->pRecord->pszIcon = wrp_wps_shown_title( somSelf );
         r->pRecord->hptrIcon = _wpQueryIcon( somSelf );
         fill_details( somSelf, r->pRecord, r->hwndCnr );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, what ) );
@@ -2603,7 +2604,7 @@ SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpCnrInsertObject( WPObject *somSelf, HW
     rec = (PMINIRECORDCORE)WinSendMsg( hwndCnr, CM_ALLOCRECORD, MPFROMLONG( sizeof( PVOID ) + WRP_WPS_DETAILS_MAX ),
                                        MPFROMSHORT( 1 ) );
     if( !rec ) return( NULL );
-    rec->pszIcon = _wpQueryTitle( somSelf );
+    rec->pszIcon = wrp_wps_shown_title( somSelf );
     rec->hptrIcon = _wpQueryIcon( somSelf );
     if( pptlIcon ) rec->ptlIcon = *pptlIcon;
     OBJECT_FROM_PREC( rec ) = somSelf;
@@ -2802,6 +2803,8 @@ static void fill_details( WPObject *obj, PMINIRECORDCORE rec, HWND cnr )
     memset( base, 0, WRP_WPS_DETAILS_MAX );
     if( size > WRP_WPS_DETAILS_MAX ) return;
     _wpQueryDetailsData( obj, &at, &cb );
+    /* The Title column as the icon's text is (the object's part is first). */
+    if( cb >= sizeof( WrpObjectDetails ) ) ( (WrpObjectDetails *)base )->title = wrp_wps_shown_title( obj );
     if( shown && !_somIsA( obj, shown ) ) {
         own = wrp_wps_details_size( (SOMClass *)_WPObject );
         if( own < WRP_WPS_DETAILS_MAX ) memset( base + own, 0, WRP_WPS_DETAILS_MAX - own );

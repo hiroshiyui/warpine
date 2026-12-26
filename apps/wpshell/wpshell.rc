@@ -6,6 +6,7 @@
 #include <os2.h>
 #include "taskbar.h"
 #include "palette.h"
+#include "../common/texts.h"
 
 BITMAP ID_BRAND      "brand.bmp"
 BITMAP ID_BRAND_MASK "brand_mask.bmp"
@@ -18,11 +19,11 @@ BEGIN
     DIALOG "Window List", ID_WINLIST, 0, 0, 236, 120, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
     BEGIN
         LISTBOX       IDD_WL_LIST,                6, 26, 224, 80, WS_TABSTOP
-        DEFPUSHBUTTON "~Show",    IDD_WL_SHOW,     6,  6,  40, 14, WS_TABSTOP
-        PUSHBUTTON    "~Hide",    IDD_WL_HIDE,    52,  6,  40, 14, WS_TABSTOP
-        PUSHBUTTON    "~Close",   IDD_WL_CLOSE,   98,  6,  40, 14, WS_TABSTOP
-        PUSHBUTTON    "~Tile",    IDD_WL_TILE,   144,  6,  40, 14, WS_TABSTOP
-        PUSHBUTTON    "C~ascade", IDD_WL_CASCADE, 190, 6,  40, 14, WS_TABSTOP
+        DEFPUSHBUTTON "~Show",    IDD_WL_SHOW,     6,  6,  44, 14, WS_TABSTOP
+        PUSHBUTTON    "~Hide",    IDD_WL_HIDE,    51,  6,  44, 14, WS_TABSTOP
+        PUSHBUTTON    "~Close",   IDD_WL_CLOSE,   96,  6,  44, 14, WS_TABSTOP
+        PUSHBUTTON    "~Tile",    IDD_WL_TILE,   141,  6,  44, 14, WS_TABSTOP
+        PUSHBUTTON    "C~ascade", IDD_WL_CASCADE, 186, 6,  44, 14, WS_TABSTOP
     END
 END
 
@@ -38,4 +39,11 @@ BEGIN
         DEFPUSHBUTTON "~Apply",        IDD_AT_APPLY,        6,  4,  50, 14, WS_TABSTOP
         PUSHBUTTON    "Cancel",        DID_CANCEL,         62,  4,  50, 14, WS_TABSTOP
     END
+END
+
+/* The texts of the code (texts.def), for this language. */
+STRINGTABLE
+BEGIN
+#define APP_TEXT( n, name, english ) TEXTS_BASE + n, english
+#include "texts.def"
 END

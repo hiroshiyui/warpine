@@ -11,7 +11,6 @@
 #include "wpsint.h"
 
 /* The last drive number (Z:). */
-#define LAST_DRIVE 26
 
 SOM_Scope BOOL SOMLINK wpdr_wpPopulate( WPDrives *somSelf, ULONG ulReserved, PSZ pszPath, BOOL fFoldersOnly )
 {

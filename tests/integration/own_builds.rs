@@ -6764,6 +6764,9 @@ fn install_the_shell_at(dir: &Path, we: bool) -> (std::path::PathBuf, std::path:
     let (exe, dll) = if we { ("we/wpshell.exe", "we/wpscls.dll") } else { ("wpshell.exe", "wpscls.dll") };
     std::fs::copy(dir.join(exe), shell_dir.join("WPSHELL.EXE")).unwrap();
     std::fs::copy(shared_sdk::folder("gcc").join(dll), shell_dir.join("WPSCLS.DLL")).unwrap();
+    // The translations of both (ADR-0237).
+    let copied = Command::new("cp").arg("-r").arg(dir.join("LANG")).arg(&shell_dir).status().expect("run cp");
+    assert!(copied.success());
     std::fs::create_dir_all(drive_c.join("Desktop")).unwrap();
     // The desktop's default picture, as `make install` puts it (ADR-0208).
     std::fs::create_dir_all(drive_c.join("WARPINE/WALLPAPERS")).unwrap();
@@ -7294,6 +7297,65 @@ fn on_the_shells_drive(home: &Path, program: &Path, args: &[&str], script: Optio
     };
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     c
+}
+
+tests! {
+    /// The Workplace Shell in the user's languages (ADR-0237).
+    gui_the_shell_in_japanese: shell_speaks("ja_JP", "932", "ja", 166, false);
+    gui_the_shell_as_we_in_japanese: shell_speaks("ja_JP", "932", "ja", 166, true);
+    gui_the_shell_in_mandarin: shell_speaks("zh_TW", "950", "zh_TW", 100, false);
+}
+
+/// The desktop with the Warpine menu, a page of the System folder's
+/// Settings and its General page are in `language` (golden pictures
+/// `wps_*_NAME`), and a shown title becomes no name on the disk.
+/// `folder_x` is where the folder's icon lies, by the order of the titles.
+fn shell_speaks(language: &str, codepage: &str, name: &str, folder_x: i32, we: bool) {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell_at(dir.path(), we);
+    // One colour behind the pictures.
+    std::fs::remove_dir_all(home.join("warpine/drive_c/WARPINE/WALLPAPERS")).unwrap();
+    let picture = |n: usize| dir.path().join(format!("{n}.ppm"));
+    let mut steps = format!("5000 click 52 14\n6000 dump {}\n6200 key esc\n6600 rclick {folder_x} 55\n7400 key s\n9000 dump {}\n", picture(0).display(), picture(1).display());
+    // The pages up to General, the last one; then the window is closed.
+    let mut at = 9200;
+    for _ in 0..12 {
+        steps += &format!("{at} click 399 548\n");
+        at += 300;
+    }
+    at += 700;
+    steps += &format!("{at} dump {}\n", picture(2).display());
+    // A letter after the shown title, which renames the folder; Undo gives
+    // it its own name again. Then a copy of it to C:\, under the name the
+    // window offers.
+    steps += &format!("{} click 250 262\n{} key end\n{} text x\n{} dump {}\n{} click 122 571\n{} key alt+f4\n", at + 200, at + 400, at + 500, at + 1200, picture(3).display(), at + 1400, at + 2200);
+    steps += &format!("{} rclick {folder_x} 55\n{} key c\n{} click 129 566\n{} quit", at + 3000, at + 3800, at + 5400, at + 7000);
+    let script = dir.path().join("script");
+    std::fs::write(&script, steps).unwrap();
+    let mut shell = on_the_shells_drive(&home, &shell_dir.join("WPSHELL.EXE"), &["/DESKTOP", "/NOLAUNCHPAD"], Some(&script))
+        .env("WARPINE_LANGUAGE", language).env("WARPINE_CODEPAGE", codepage).stdout(Stdio::null()).spawn().expect("start the shell");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while shell.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
+    // SAFETY: killpg(2) on the process group this test made.
+    unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+    let _ = shell.wait();
+    for (n, what) in ["menu", "view_page", "general_page"].iter().enumerate() {
+        let (w, h, mut rgb) = parse_ppm(&std::fs::read(picture(n)).unwrap_or_else(|e| panic!("{what}: {e}")));
+        // The clock.
+        for y in 0..28 { rgb[(y * w + 940) * 3..(y * w + w) * 3].fill(0); }
+        assert_matches_golden(&format!("wps_{what}_{name}"), w, h, &rgb, !we);
+    }
+    let title = |n: usize| {
+        let (w, _, rgb) = parse_ppm(&std::fs::read(picture(n)).unwrap());
+        (254..270).flat_map(|y| rgb[(y * w + 100) * 3..(y * w + 400) * 3].to_vec()).collect::<Vec<u8>>()
+    };
+    assert_ne!(title(2), title(3), "nothing typed");
+    let names = |folder: &str| std::fs::read_dir(home.join("warpine/drive_c").join(folder)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    for folder in ["Desktop", ""] {
+        let names = names(folder);
+        assert!(names.contains(&"System".to_string()) && names.iter().all(|n| n.is_ascii()), "C:\\{folder}: {names:?}");
+    }
 }
 
 /// The user ends the Workplace Shell in the process manager (ADR-0231):

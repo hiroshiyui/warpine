@@ -69,6 +69,24 @@
 /* wpclsQueryDefaultHelp's answer: panel `panel` of Warpine's library. */
 ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 
+/* What the classes show, in the user's language (wptexts.c, ADR-0237).
+ * TR( "~Open" ) is that text in the first language it is written in; the
+ * English texts are in wptexts.def, and one not listed there, such as a
+ * column's title of another class, is given back as it is. The answer
+ * stays valid for the process's life. */
+PSZ       wrp_wps_text( const char *english );
+#define TR( english ) wrp_wps_text( english )
+/* An object's title as it is shown (wpdesk.c): one Warpine gave the
+ * object is translated, any other is the title itself. */
+PSZ       wrp_wps_shown_title( WPObject *obj );
+/* Drives are 1 (A:) to this (Z:). */
+#define LAST_DRIVE 26
+/* Titles Warpine gives: a drive's, and the folder of a search's results
+ * with its place. */
+#define WRP_WPS_DRIVE_TITLE "Drive %c"
+#define WRP_WPS_FIND_TITLE  "Find results"
+#define WRP_WPS_FIND_DIR    "C:\\WARPINE\\FIND"
+
 /* The awake objects with a handle. */
 BOOL      wrp_wps_register( HOBJECT h, WPObject *obj, BOOL ready );
 /* `obj`'s handle-table entry ready: its state is whole, and a thread

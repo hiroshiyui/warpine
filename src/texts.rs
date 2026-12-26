@@ -403,8 +403,21 @@ mod tests {
     #[allow(dead_code)]
     mod rc;
 
-    /// The PO files of the applications, each with the script it is for.
-    const SCRIPTS: &[(&str, &str)] = &[("textedit", "apps/textedit/textedit.rc"), ("config", "apps/config/config.rc")];
+    /// What has a PO file of its own: its script, and the list beside the
+    /// script of the texts its C code shows.
+    struct Module {
+        name: &'static str,
+        script: &'static str,
+        list: &'static str,
+    }
+    const MODULES: &[Module] = &[
+        Module { name: "textedit", script: "apps/textedit/textedit.rc", list: "texts.def" },
+        Module { name: "config", script: "apps/config/config.rc", list: "texts.def" },
+        Module { name: "wpshell", script: "apps/wpshell/wpshell.rc", list: "texts.def" },
+        Module { name: "wpscls", script: "sdk/wps/wpscls.rc", list: "wptexts.def" },
+    ];
+
+    fn root() -> &'static std::path::Path { std::path::Path::new(env!("CARGO_MANIFEST_DIR")) }
 
     fn names(list: &str) -> Vec<LocaleName> { crate::settings::locale_names::languages(list) }
 
@@ -445,17 +458,16 @@ mod tests {
     /// say has room where the English text had.
     #[test]
     fn the_applications_scripts_are_translated_and_their_dialogs_have_room() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files: Vec<_> = std::fs::read_dir(root.join("texts/ja")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
-        let mut known: Vec<_> = SCRIPTS.iter().map(|(name, _)| format!("{name}.po")).chain(["warpine.po".to_string()]).collect();
+        let mut files: Vec<_> = std::fs::read_dir(root().join("texts/ja")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        let mut known: Vec<_> = MODULES.iter().map(|m| format!("{}.po", m.name)).chain(["warpine.po".to_string()]).collect();
         files.sort();
         known.sort();
         assert_eq!(files, known, "a PO file without its script here");
         let mut cut = Vec::new();
-        for (name, script) in SCRIPTS {
+        for Module { name, script, .. } in MODULES {
             for locale in ["zh_TW", "ja"] {
-                let po = root.join(format!("texts/{locale}/{name}.po"));
-                let dialogs = rc::dialogs_of_translation(&root.join(script), &[root.join("sdk/include")], &po)
+                let po = root().join(format!("texts/{locale}/{name}.po"));
+                let dialogs = rc::dialogs_of_translation(&root().join(script), &[root().join("sdk/include")], &po)
                     .unwrap_or_else(|e| panic!("{script} in {locale}:\n{e}"));
                 for (id, data) in dialogs {
                     let d = crate::loader::res_templates::parse_dlg_template(&data, 0, &|b, cp| cp_decode(b, cp), &|a| format!("#{a}")).expect("a dialog");
@@ -466,9 +478,9 @@ mod tests {
         assert!(cut.is_empty(), "texts wider than their controls:\n{}", cut.join("\n"));
     }
 
-    /// The strings of C source `text` but those it prints, with their lines;
-    /// comments left out.
-    fn strings_of(text: &str) -> Vec<(usize, String)> {
+    /// The strings of C source `text` but those it prints, each with its line
+    /// and what comes before it in its statement; comments left out.
+    fn strings_of(text: &str) -> Vec<(usize, String, String)> {
         let mut found = Vec::new();
         let (mut statement, mut comment) = (String::new(), false);
         for (n, line) in text.lines().enumerate() {
@@ -490,7 +502,7 @@ mod tests {
                         Some((k, ends))
                     }).find(|(_, ends)| *ends).map_or(b.len(), |(k, _)| k);
                     let printed = statement.match_indices("printf(").any(|(k, _)| !statement[..k].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-                    if !printed { found.push((n + 1, line[i + 1..end].to_string())); }
+                    if !printed { found.push((n + 1, line[i + 1..end].to_string(), statement.clone())); }
                     i = end + 1;
                     statement.push('"');
                 } else {
@@ -502,13 +514,39 @@ mod tests {
         found
     }
 
+    /// The C sources beside `module`'s script, by name.
+    fn sources(module: &Module) -> Vec<(String, String)> {
+        let folder = root().join(module.script).parent().unwrap().to_path_buf();
+        let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "c")).collect();
+        files.sort();
+        files.iter().map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(f).unwrap())).collect()
+    }
+
+    /// The English texts of `module`'s list, as the C code writes them.
+    fn listed(module: &Module) -> Vec<String> {
+        let list = std::fs::read_to_string(root().join(module.script).with_file_name(module.list)).unwrap();
+        list.lines().filter(|l| l.contains("TEXT( ")).map(|l| l[l.find('"').unwrap() + 1..l.rfind('"').unwrap()].to_string()).collect()
+    }
+
     /// The applications show nothing from their code that is no text of
-    /// theirs: a string of words is in their texts.def, or is printed.
+    /// theirs: a string of words is in their list, or is printed.
     #[test]
     fn the_applications_code_has_no_text_beside_its_list() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        // The profile's keys, a font's name and a command to type.
-        const NO_TEXTS: &[&str] = &["Recent", "Encoding", "Toolbar", "IBM Plex Mono", "(warpine --settings deny-grant, allow-grant, forget-grant)\\r\\n"];
+        // The profile's keys, names of fonts, applications and objects, what
+        // the Shell's one printed line says of its start, and a command to
+        // type.
+        const NO_TEXTS: &[(&str, &[&str])] = &[
+            ("textedit", &["Recent", "Encoding", "Toolbar", "IBM Plex Mono"]),
+            ("config", &["(warpine --settings deny-grant, allow-grant, forget-grant)\\r\\n"]),
+            ("wpshell", &["Colors", "Wallpapers", "Aa", "Unknown", "Recording", "Restore", "IBM Plex Serif Bold Italic", "Warpine",
+                          "Text Editor", "System Setup", "Trash Bin", "S%lu", ", archived (%lu)", "%lu programs of the last session not restored (Restore=never)",
+                          "%lu programs of the last session not restored", "%lu of %lu programs of the last session restored"]),
+            // The classes' names, which name new files, and what the
+            // .TYPE attribute holds.
+            ("wpscls", &["Create", "Recovery", "Timeout", "Data file", "Disk", "Folder", "Unknown", "Plain Text", "Metafile", "OS/2 Command File",
+                         "DOS Command File", "Executable", "Bit map", "Binary Data", "Dynamic Link Library", "C Code", "Pascal Code", "BASIC Code",
+                         "COBOL Code", "FORTRAN Code", "Assembler Code", "Library", "Resource File", "Object Code", r"C:\\Trash Bin", "OBJECT_FROM_PREC finds the object"]),
+        ];
         // Two words, or one written as a name in a table is.
         let is_text = |s: &str| {
             let words = s.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 1 && w[1..].chars().all(char::is_lowercase)).count();
@@ -516,14 +554,63 @@ mod tests {
             words > 1 && s.contains(' ') || words == 1 && plain && s.starts_with(char::is_uppercase)
         };
         let mut missing = Vec::new();
-        for (name, script) in SCRIPTS {
-            let folder = root.join(script).parent().unwrap().to_path_buf();
-            let listed = std::fs::read_to_string(folder.join("texts.def")).unwrap();
-            let source = std::fs::read_to_string(folder.join(format!("{name}.c"))).unwrap();
-            missing.extend(strings_of(&source).into_iter().filter(|(_, s)| is_text(s) && !NO_TEXTS.contains(&s.as_str()) && !listed.contains(&format!(", \"{s}\" )")))
-                .map(|(line, s)| format!("{name}.c:{line}: {s:?}")));
+        for module in MODULES {
+            let listed = listed(module);
+            let names = NO_TEXTS.iter().find(|(m, _)| *m == module.name).unwrap().1;
+            // The Shell's answers to a package and the classes' checks of
+            // themselves are for the programmer; they begin in lower case.
+            let reasons = matches!(module.name, "wpshell" | "wpscls");
+            for (file, source) in sources(module) {
+                missing.extend(strings_of(&source).into_iter()
+                    .filter(|(_, s, _)| is_text(s) && !names.contains(&s.as_str()) && !s.starts_with("WrpWPS:") && !listed.contains(s) && !(reasons && s.starts_with(char::is_lowercase)))
+                    .map(|(line, s, _)| format!("{file}:{line}: {s:?}")));
+            }
         }
-        assert!(missing.is_empty(), "not in texts.def:\n{}", missing.join("\n"));
+        assert!(missing.is_empty(), "in no list of texts:\n{}", missing.join("\n"));
+    }
+
+    /// The classes find their texts by the English one: each of the list is
+    /// in the code, and is looked up there, by TR or by what makes the
+    /// controls and menu items.
+    #[test]
+    fn the_classes_look_their_texts_up() {
+        const LOOKED_UP: &[&str] = &["TR(", "entry(", "radio(", "group(", "list_box(", "date_text(", "insert_item(", "insert_submenu("];
+        // Tables, which are looked up where they are used, and a check's name.
+        const TABLES: &[&str] = &["] = {", "field(", "WRP_WPS_CHECK("];
+        // Titles, which are names on the disk too (wrp_wps_shown_title), a
+        // #define's and a setup string's word.
+        const OTHERWISE: &[&str] = &["(none)", "Trash Bin", "Desktop", "Drives", "Program", "Settings"];
+        let module = MODULES.iter().find(|m| m.name == "wpscls").unwrap();
+        let listed = listed(module);
+        let (mut found, mut plain) = (std::collections::HashSet::new(), Vec::new());
+        for (file, source) in sources(module) {
+            for (line, s, before) in strings_of(&source) {
+                if !listed.contains(&s) { continue; }
+                if !LOOKED_UP.iter().chain(TABLES).any(|f| before.contains(f)) && !OTHERWISE.contains(&s.as_str()) { plain.push(format!("{file}:{line}: {s:?}")); }
+                found.insert(s);
+            }
+        }
+        assert!(plain.is_empty(), "shown in English only:\n{}", plain.join("\n"));
+        // The titles of objects the Shell makes, and wpsint.h's.
+        let unused: Vec<_> = listed.iter().filter(|t| !found.contains(*t) && !["Text Editor", "Drive %c", "Find results"].contains(&t.as_str())).collect();
+        assert!(unused.is_empty(), "in {} but not in the code: {unused:#?}", module.list);
+    }
+
+    /// The Settings pages' texts are on one line of a page about this wide,
+    /// in pels: neither they nor their translations are wider.
+    #[test]
+    fn the_classes_texts_have_room() {
+        use crate::gui::font::{text_width, FontSpec};
+        const PAGE: i32 = 310;
+        let width = |t: &str| text_width(&t.replace('~', ""), FontSpec::system());
+        let mut wide = Vec::new();
+        for locale in ["zh_TW", "ja"] {
+            let file = std::fs::read_to_string(root().join(format!("texts/{locale}/wpscls.po"))).unwrap();
+            // A message box breaks its lines.
+            let one_line = po::parse(&file).unwrap().into_iter().filter(|e| !e.english.ends_with(['.', '?']));
+            wide.extend(one_line.flat_map(|e| [e.english, e.text]).filter(|t| width(t) > PAGE).map(|t| format!("{locale}: {t:?}")));
+        }
+        assert!(wide.is_empty(), "wider than a page:\n{}", wide.join("\n"));
     }
 
     /// Whether a button's or a static control's text fits it.

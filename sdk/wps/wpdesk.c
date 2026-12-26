@@ -11,9 +11,12 @@
 #define INCL_DOSFILEMGR
 #include <os2.h>
 #include <string.h>
+#include <stdio.h>
 #include "wpdesk.ih"
 #include <wptrash.h>
 #include <wpdrives.h>
+#include <wpdisk.h>
+#include <wpshadow.h>
 #include "wpsint.h"
 
 static int same_name( const char *a, const char *b )
@@ -27,16 +30,22 @@ static int same_name( const char *a, const char *b )
     return( *a == *b );
 }
 
+/* Whether file-system object `obj` is the file or directory `place`. */
+static BOOL lies_at( WPObject *obj, const char *place )
+{
+    char  path[CCHMAXPATH], want[CCHMAXPATH];
+    ULONG cb = sizeof( path );
+    if( !_wpQueryRealName( (WPFileSystem *)obj, path, &cb, TRUE ) ) return( FALSE );
+    if( DosQueryPathInfo( place, FIL_QUERYFULLNAME, want, sizeof( want ) ) != NO_ERROR ) return( FALSE );
+    return( same_name( path, want ) );
+}
+
 /* Whether file-system object `obj` is the session's desktop folder,
  * C:\Desktop, whatever its class: a directory there before the desktop
  * was first asked for stays the folder it was (wrp_wps_make_system_folder). */
 BOOL wrp_wps_is_session_desktop( WPObject *obj )
 {
-    char  path[CCHMAXPATH], want[CCHMAXPATH];
-    ULONG cb = sizeof( path );
-    if( !_wpQueryRealName( (WPFileSystem *)obj, path, &cb, TRUE ) ) return( FALSE );
-    if( DosQueryPathInfo( WRP_WPS_DESKTOP_PATH, FIL_QUERYFULLNAME, want, sizeof( want ) ) != NO_ERROR ) return( FALSE );
-    return( same_name( path, want ) );
+    return( lies_at( obj, WRP_WPS_DESKTOP_PATH ) );
 }
 
 SOM_Scope BOOL SOMLINK wpdk_wpIsCurrentDesktop( WPDesktop *somSelf )
@@ -139,6 +148,79 @@ WPObject *wrp_wps_make_system_folder( const char *id )
         return( _wpclsNew( _WPDrives, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
     }
     return( _wpclsNew( _WPFolder, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
+}
+
+/* The directory of system folder `i`, into `path` (CCHMAXPATH). */
+static void place_of( unsigned i, char *path )
+{
+    unsigned parent;
+    path[0] = '\0';
+    for( parent = 0; parent < SYSTEM_FOLDERS && strcmp( system_folders[parent].id, system_folders[i].parent ) != 0; parent++ ) {}
+    if( parent < SYSTEM_FOLDERS ) {
+        place_of( parent, path );
+        strcat( path, "\\" );
+    } else {
+        strcpy( path, system_folders[i].parent );
+    }
+    strcat( path, system_folders[i].title );
+}
+
+/* The programs' objects the Shell makes for what is installed
+ * (apps/wpshell), those of Warpine's own applications. */
+#define APP_ID_PREFIX "<WARPINE_APP_"
+#define WAP_ID_PREFIX "<WARPINE_WAP_org.warpine."
+
+/* Whether an object ID is one of Warpine's own applications'. */
+static BOOL own_application( const char *id )
+{
+    return( id && ( strncmp( id, APP_ID_PREFIX, sizeof( APP_ID_PREFIX ) - 1 ) == 0
+                    || strncmp( id, WAP_ID_PREFIX, sizeof( WAP_ID_PREFIX ) - 1 ) == 0 ) );
+}
+
+/* A drive's title, "Drive X", in the user's language: one kept for each. */
+static PSZ drive_title( WPDisk *disk, PSZ title )
+{
+    static char shown[LAST_DRIVE][WP_MAX_TITLE];
+    char        plain[16];
+    ULONG       drive = _wpQueryLogicalDrive( disk );
+    if( drive < 1 || drive > LAST_DRIVE ) return( title );
+    snprintf( plain, sizeof( plain ), WRP_WPS_DRIVE_TITLE, (int)( 'A' + drive - 1 ) );
+    if( strcmp( title, plain ) != 0 ) return( title );
+    snprintf( shown[drive - 1], sizeof( shown[0] ), TR( WRP_WPS_DRIVE_TITLE ), (int)( 'A' + drive - 1 ) );
+    return( shown[drive - 1] );
+}
+
+/* The title of `obj` as the user sees it (ADR-0237): a title Warpine gave
+ * an object of its own, while the object keeps it, is shown in the user's
+ * language. Which objects those are is told by their place or their
+ * object ID, not by the title: a user's folder "Information" stays that.
+ * The title itself, a folder's name on the disk, never changes. */
+PSZ wrp_wps_shown_title( WPObject *obj )
+{
+    PSZ      title = _wpQueryTitle( obj );
+    unsigned i;
+    char     path[CCHMAXPATH];
+    if( !title || !*title ) return( title );
+    if( _WPShadow && _somIsA( obj, _WPShadow ) ) {
+        /* A shadow with its object's title shows it as the object does. */
+        WPObject *of = _wpQueryShadowedObject( (WPShadow *)obj, TRUE );
+        PSZ       its = of ? _wpQueryTitle( of ) : NULL, shown = its;
+        if( its && strcmp( its, title ) == 0 && !_somIsA( of, _WPShadow ) ) shown = wrp_wps_shown_title( of );
+        if( of ) _wpUnlockObject( of );
+        return( shown == its ? title : shown );
+    }
+    if( _WPDisk && _somIsA( obj, _WPDisk ) ) return( drive_title( (WPDisk *)obj, title ) );
+    if( _WPFileSystem && _somIsA( obj, _WPFileSystem ) ) {
+        if( _WPTrashBin && _somIsA( obj, _WPTrashBin ) && strcmp( title, "Trash Bin" ) == 0 ) return( TR( title ) );
+        if( strcmp( title, WRP_WPS_FIND_TITLE ) == 0 && lies_at( obj, WRP_WPS_FIND_DIR ) ) return( TR( title ) );
+        for( i = 0; i < SYSTEM_FOLDERS; i++ ) {
+            if( strcmp( title, system_folders[i].title ) != 0 ) continue;
+            place_of( i, path );
+            if( lies_at( obj, path ) ) return( TR( title ) );
+        }
+        return( title );
+    }
+    return( own_application( _wpQueryObjectID( obj ) ) ? TR( title ) : title );
 }
 
 /* The help panel of the desktop in Warpine's WPHELP.HLP (ADR-0143). */

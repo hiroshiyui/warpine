@@ -196,10 +196,13 @@ typedef char menu_undo_fits[PAGE_TEXT_MAX >= WPMENUID_OPENAS_MAX * sizeof( HOBJE
 /* At most these many entries of a multi-value EA are read or written. */
 #define EA_ENTRIES_MAX    64
 
+/* The notebook's own buttons. */
+#define BUTTONS           3
+
 /* WinDrawPointer's plain drawing (DP_NORMAL). */
 #define DRAW_NORMAL       0
 
-static NOTEBOOKBUTTON buttons[3] = {
+static const NOTEBOOKBUTTON buttons[BUTTONS] = {
     { "Undo",    WPSETTINGS_UNDO,    NULLHANDLE, 0 },
     { "Default", WPSETTINGS_DEFAULT, NULLHANDLE, 0 },
     { "Help",    WPSETTINGS_HELP,    NULLHANDLE, 0 },
@@ -481,7 +484,7 @@ static void number_pages( HWND nb )
     ULONG  ids[NUMBERED_PAGES_MAX], id;
     USHORT styles[NUMBERED_PAGES_MAX];
     int    n = 0, i, start, end;
-    char   text[32];
+    char   text[64];
     id = (ULONG)LONGFROMMR( WinSendMsg( nb, BKM_QUERYPAGEID, 0, MPFROM2SHORT( BKA_FIRST, 0 ) ) );
     while( id && n < NUMBERED_PAGES_MAX ) {
         ids[n] = id;
@@ -492,7 +495,7 @@ static void number_pages( HWND nb )
         for( end = start + 1; end < n && !( styles[end] & BKA_MAJOR ); end++ );
         for( i = start; i < end; i++ ) {
             if( !( styles[i] & BKA_STATUSTEXTON ) ) continue;
-            if( end - start > 1 ) snprintf( text, sizeof( text ), "Page %d of %d", i - start + 1, end - start );
+            if( end - start > 1 ) snprintf( text, sizeof( text ), TR( "Page %d of %d" ), i - start + 1, end - start );
             else text[0] = '\0';
             WinSendMsg( nb, BKM_SETSTATUSLINETEXT, MPFROMLONG( ids[i] ), MPFROMP( text ) );
         }
@@ -547,7 +550,7 @@ static void entry( HWND page, LONG *y, LONG cx, PSZ label, ULONG id, ULONG limit
 {
     HWND e;
     *y -= LABEL_CY;
-    control( page, WC_STATIC, label, SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, *y, cx - 2 * MARGIN, LABEL_CY, 0 );
+    control( page, WC_STATIC, TR( label ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, *y, cx - 2 * MARGIN, LABEL_CY, 0 );
     *y -= ROW_CY;
     e = control( page, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL, MARGIN, *y, cx - 2 * MARGIN, ROW_CY, id );
     WinSendMsg( e, EM_SETTEXTLIMIT, MPFROMSHORT( limit ), 0 );
@@ -557,7 +560,7 @@ static void entry( HWND page, LONG *y, LONG cx, PSZ label, ULONG id, ULONG limit
 static void radio( HWND page, LONG *y, LONG cx, PSZ text, ULONG id )
 {
     *y -= ROW_CY;
-    control( page, WC_BUTTON, text, BS_RADIOBUTTON, 2 * MARGIN, *y, cx - 4 * MARGIN, ROW_CY, id );
+    control( page, WC_BUTTON, TR( text ), BS_RADIOBUTTON, 2 * MARGIN, *y, cx - 4 * MARGIN, ROW_CY, id );
 }
 
 /* Where a group box starts: its top, with *y lowered past the band its
@@ -574,7 +577,7 @@ static LONG group_start( LONG *y )
 static void group( HWND page, LONG top, LONG *y, LONG cx, PSZ title )
 {
     *y -= MARGIN / 2;
-    control( page, WC_STATIC, title, SS_GROUPBOX, MARGIN / 2, *y, cx - MARGIN, top - *y, 0 );
+    control( page, WC_STATIC, TR( title ), SS_GROUPBOX, MARGIN / 2, *y, cx - MARGIN, top - *y, 0 );
     *y -= GROUP_GAP;
 }
 
@@ -819,7 +822,7 @@ static void details_checks( HWND page, WPFolder *folder )
 /* A View page's font entry: "points.face", empty for the system's. */
 static void font_entry( HWND page, LONG *y, LONG cx, WPObject *obj, ULONG view, ULONG id, char *undo )
 {
-    entry( page, y, cx, "Font (points.face, e.g. 10.Helv; empty for the system's):", id, FONT_ENTRY_MAX );
+    entry( page, y, cx, "Font (e.g. 10.Helv; empty: the system's):", id, FONT_ENTRY_MAX );
     wrp_wps_folder_font( obj, view, undo, PAGE_TEXT_MAX );
     WinSetDlgItemText( page, id, undo );
 }
@@ -896,7 +899,7 @@ static void fill_menu( HWND page, WPObject *file )
         SHORT     at;
         PSZ       t;
         if( !prog ) continue;
-        t = _wpQueryTitle( prog );
+        t = wrp_wps_shown_title( prog );
         snprintf( title, sizeof( title ), "%s", t ? t : "" );
         _wpUnlockObject( prog );
         at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_MENU_OWN, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( title ) ) );
@@ -926,7 +929,7 @@ static void change_menu( HWND page, WPObject *file, HOBJECT add, HOBJECT del )
 static void list_box( HWND page, LONG *y, LONG x, LONG cx, PSZ label, ULONG id )
 {
     *y -= LABEL_CY;
-    control( page, WC_STATIC, label, SS_TEXT | DT_LEFT | DT_VCENTER, x, *y, cx, LABEL_CY, 0 );
+    control( page, WC_STATIC, TR( label ), SS_TEXT | DT_LEFT | DT_VCENTER, x, *y, cx, LABEL_CY, 0 );
     *y -= ASSOC_LIST_ROWS * ROW_CY;
     control( page, WC_LISTBOX, "", 0, x, *y, cx, ASSOC_LIST_ROWS * ROW_CY, id );
 }
@@ -962,7 +965,7 @@ static void fill_sort( HWND page, WPFolder *folder )
     n = wrp_wps_sort_fields( folder, titles, NULL, WRP_WPS_SORT_FIELDS_MAX );
     WinSendDlgItemMsg( page, ID_SORT_LIST, LM_DELETEALL, 0, 0 );
     for( i = 0; i < n; i++ )
-        WinSendDlgItemMsg( page, ID_SORT_LIST, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( titles[i] ) );
+        WinSendDlgItemMsg( page, ID_SORT_LIST, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( TR( titles[i] ) ) );
     wrp_wps_folder_view_sort( folder, sort_view( page ), &index, &always );
     WinSendDlgItemMsg( page, ID_SORT_LIST, LM_SELECTITEM, MPFROMSHORT( index ), MPFROMSHORT( TRUE ) );
     check( page, ID_SORT_ALWAYS, always );
@@ -1223,7 +1226,7 @@ static void history_item( void *arg, const char *text, USHORT l )
  * country's format is not followed). */
 static void date_text( char *out, size_t cap, PSZ label, FDATE d, FTIME t )
 {
-    snprintf( out, cap, "%s %04u-%02u-%02u %02u:%02u:%02u", label, 1980u + d.year, (unsigned)d.month, (unsigned)d.day,
+    snprintf( out, cap, "%s %04u-%02u-%02u %02u:%02u:%02u", TR( label ), 1980u + d.year, (unsigned)d.month, (unsigned)d.day,
               (unsigned)t.hours, (unsigned)t.minutes, 2u * t.twosecs );
 }
 
@@ -1303,28 +1306,28 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         entry( page, &y, cx, "Title:", ID_GEN_TITLE, WP_MAX_TITLE - 1 );
         s = _wpQueryTitle( obj );
         strncpy( p->text[0], s ? s : "", PAGE_TEXT_MAX - 1 );
-        WinSetDlgItemText( page, ID_GEN_TITLE, p->text[0] );
+        WinSetDlgItemText( page, ID_GEN_TITLE, s ? wrp_wps_shown_title( obj ) : (PSZ)"" );
         y -= LABEL_CY;
-        control( page, WC_STATIC, "Icon:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        control( page, WC_STATIC, TR( "Icon:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         /* The icon (drawn in WM_PAINT), Find... beside it to pick an icon
          * file, and the file's name below it (empty: the class's icon). */
         y -= GROUP_GAP + ICON_CX;
-        control( page, WC_BUTTON, "Find...", BS_PUSHBUTTON, MARGIN + 2 * ICON_CX + MARGIN, y + ( ICON_CX - ROW_CY ) / 2,
+        control( page, WC_BUTTON, TR( "Find..." ), BS_PUSHBUTTON, MARGIN + 2 * ICON_CX + MARGIN, y + ( ICON_CX - ROW_CY ) / 2,
                  FIND_CX, ROW_CY, ID_GEN_FIND );
         y -= GROUP_GAP;
         entry( page, &y, cx, "Icon file:", ID_GEN_ICONFILE, CCHMAXPATH - 1 );
         strncpy( p->text[1], wrp_wps_icon_file( obj ), PAGE_TEXT_MAX - 1 );
         WinSetDlgItemText( page, ID_GEN_ICONFILE, p->text[1] );
         y -= GROUP_GAP + ROW_CY;
-        control( page, WC_BUTTON, "Template", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY, ID_GEN_TEMPLATE );
+        control( page, WC_BUTTON, TR( "Template" ), BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY, ID_GEN_TEMPLATE );
         p->value[0] = ( _wpQueryStyle( obj ) & OBJSTYLE_TEMPLATE ) != 0;
         check( page, ID_GEN_TEMPLATE, p->value[0] );
         /* An object a package made through the Workplace Shell names it
          * (ADR-0170 decision 6), so the user knows whose it is. */
         if( ( s = _wpQueryObjectID( obj ) ) != NULL && *s ) {
-            char owner[128], line[160];
+            char owner[128], line[256];
             if( PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, s, "", owner, sizeof( owner ) ) && owner[0] ) {
-                snprintf( line, sizeof( line ), "Made by package %s", owner );
+                snprintf( line, sizeof( line ), TR( "Made by package %s" ), owner );
                 y -= GROUP_GAP;
                 text_line( page, &y, cx, line, ID_GEN_PACKAGE );
             }
@@ -1333,7 +1336,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
     case WRP_PAGE_FILE1: {
         char path[CCHMAXPATH];
         y -= LABEL_CY;
-        control( page, WC_STATIC, "Physical name:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        control( page, WC_STATIC, TR( "Physical name:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         text_line( page, &y, cx, file_path( obj, path ) ? path : "", ID_FILE_NAME );
         y -= GROUP_GAP;
         entry( page, &y, cx, "Subject:", ID_FILE_SUBJECT, SUBJECT_MAX );
@@ -1345,7 +1348,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         WPFileSystem *f = (WPFileSystem *)obj;
         FDATE d;
         FTIME t;
-        char  line[64];
+        char  line[128];
         _wpQueryLastWrite( f, &d, &t );
         date_text( line, sizeof( line ), "Last write:", d, t );
         text_line( page, &y, cx, line, ID_FILE_WRITTEN );
@@ -1356,39 +1359,39 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         date_text( line, sizeof( line ), "Creation:", d, t );
         text_line( page, &y, cx, line, ID_FILE_CREATED );
         y -= GROUP_GAP;
-        snprintf( line, sizeof( line ), "File size: %lu bytes", (unsigned long)_wpQueryFileSize( f ) );
+        snprintf( line, sizeof( line ), TR( "File size: %lu bytes" ), (unsigned long)_wpQueryFileSize( f ) );
         text_line( page, &y, cx, line, ID_FILE_SIZE );
-        snprintf( line, sizeof( line ), "Extended attributes: %lu bytes", (unsigned long)_wpQueryEASize( f ) );
+        snprintf( line, sizeof( line ), TR( "Extended attributes: %lu bytes" ), (unsigned long)_wpQueryEASize( f ) );
         text_line( page, &y, cx, line, ID_FILE_EASIZE );
         break;
     }
     case WRP_PAGE_DISK: {
         ULONG      drive = _wpQueryLogicalDrive( (WPDisk *)obj );
-        char       line[96], device[3] = { (char)( 'A' + drive - 1 ), ':', '\0' };
+        char       line[256], fs[64] = "", label[12] = "", device[3] = { (char)( 'A' + drive - 1 ), ':', '\0' };
         ULONG      buf[75];
         ULONG      cb = sizeof( buf );
         FSALLOCATE a;
         PFSQBUFFER2 q = (PFSQBUFFER2)buf;
-        snprintf( line, sizeof( line ), "Drive: %s", device );
+        snprintf( line, sizeof( line ), TR( "Drive: %s" ), device );
         text_line( page, &y, cx, line, ID_DISK_DRIVE );
         /* The file system driver's name follows the device's and its NUL. */
-        strcpy( line, "File system: " );
         if( DosQueryFSAttach( device, 0, FSAIL_QUERYNAME, q, &cb ) == NO_ERROR
             && offsetof( FSQBUFFER2, szName ) + q->cbName + 1UL + q->cbFSDName < cb )
-            strncat( line, (char *)q->szName + q->cbName + 1, sizeof( line ) - strlen( line ) - 1 );
+            snprintf( fs, sizeof( fs ), "%s", (char *)q->szName + q->cbName + 1 );
+        snprintf( line, sizeof( line ), TR( "File system: %s" ), fs );
         text_line( page, &y, cx, line, ID_DISK_FS );
         /* FSIL_VOLSER: the serial number (ULONG), then the label's length
          * (BYTE) and the label. */
-        strcpy( line, "Label: " );
         memset( buf, 0, sizeof( buf ) );
         if( DosQueryFSInfo( drive, FSIL_VOLSER, buf, 64 ) == NO_ERROR && buf[4] <= 11 )
-            strncat( line, (char *)buf + 5, buf[4] );
+            strncat( label, (char *)buf + 5, buf[4] );
+        snprintf( line, sizeof( line ), TR( "Label: %s" ), label );
         text_line( page, &y, cx, line, ID_DISK_LABEL );
         y -= GROUP_GAP;
         if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) == NO_ERROR ) {
-            snprintf( line, sizeof( line ), "Total size: %llu KB", kilobytes( a.cUnit, a.cSectorUnit, a.cbSector ) );
+            snprintf( line, sizeof( line ), TR( "Total size: %llu KB" ), kilobytes( a.cUnit, a.cSectorUnit, a.cbSector ) );
             text_line( page, &y, cx, line, ID_DISK_TOTAL );
-            snprintf( line, sizeof( line ), "Free space: %llu KB", kilobytes( a.cUnitAvail, a.cSectorUnit, a.cbSector ) );
+            snprintf( line, sizeof( line ), TR( "Free space: %llu KB" ), kilobytes( a.cUnitAvail, a.cSectorUnit, a.cbSector ) );
             text_line( page, &y, cx, line, ID_DISK_FREE );
         }
         break;
@@ -1399,20 +1402,22 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         char line[320], signer[WRP_FINGERPRINT_SIZE];
         BOOL known = file_path( obj, line ) && WrpQueryPackageInfo( (PCSZ)line, &info ) == NO_ERROR;
         APIRET rc = known ? WrpQueryPackageSigner( (PCSZ)line, signer, sizeof( signer ) ) : ERROR_BAD_FORMAT;
-        snprintf( line, sizeof( line ), "ID: %s", known ? info.szId : "" );
+        snprintf( line, sizeof( line ), TR( "ID: %s" ), known ? info.szId : "" );
         text_line( page, &y, cx, line, ID_PKG_ID );
-        snprintf( line, sizeof( line ), "Version: %s", known ? info.szVersion : "" );
+        snprintf( line, sizeof( line ), TR( "Version: %s" ), known ? info.szVersion : "" );
         text_line( page, &y, cx, line, ID_PKG_VERSION );
-        snprintf( line, sizeof( line ), "Program: %s", known ? info.szProgram : "" );
+        snprintf( line, sizeof( line ), TR( "Program: %s" ), known ? info.szProgram : "" );
         text_line( page, &y, cx, line, ID_PKG_PROGRAM );
         y -= GROUP_GAP;
-        if( rc != NO_ERROR ) strcpy( line, "Signed by: the signature does not hold" );
-        else if( !signer[0] ) strcpy( line, "Signed by: nobody (not signed)" );
-        else snprintf( line, sizeof( line ), "Signed by: %s", signer );
+        if( rc != NO_ERROR ) snprintf( line, sizeof( line ), "%s", TR( "Signed by: the signature does not hold" ) );
+        else if( !signer[0] ) snprintf( line, sizeof( line ), "%s", TR( "Signed by: nobody (not signed)" ) );
+        else snprintf( line, sizeof( line ), TR( "Signed by: %s" ), signer );
         /* An OpenPGP fingerprint takes two lines: one cut off could not be
          * compared with the publisher's. */
         if( rc == NO_ERROR && strlen( signer ) > PKG_SIGNER_LINE ) {
-            snprintf( line, sizeof( line ), "Signed by: %.*s", PKG_SIGNER_LINE, signer );
+            char first[PKG_SIGNER_LINE + 1];
+            snprintf( first, sizeof( first ), "%s", signer );
+            snprintf( line, sizeof( line ), TR( "Signed by: %s" ), first );
             text_line( page, &y, cx, line, ID_PKG_SIGNER );
             strcpy( line, signer + PKG_SIGNER_LINE + 1 );
             text_line( page, &y, cx, line, ID_PKG_SIGNER2 );
@@ -1431,7 +1436,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
          * ACTION DATE" entries), and a new entry's person and action with
          * Add, which dates it (round nine S5). */
         y -= LABEL_CY;
-        control( page, WC_STATIC, "History:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        control( page, WC_STATIC, TR( "History:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         y -= HISTORY_ROWS * LABEL_CY + 4;
         {
             HWND list = control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, HISTORY_ROWS * LABEL_CY + 4, ID_FILE_HISTORY );
@@ -1442,19 +1447,22 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
             HWND e = control( page, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL, MARGIN, y,
                               cx - 3 * MARGIN - HISTORY_ADD_CX, ROW_CY, ID_FILE_HISTORY_NEW );
             WinSendMsg( e, EM_SETTEXTLIMIT, MPFROMSHORT( PAGE_TEXT_MAX - 1 ), 0 );
-            control( page, WC_BUTTON, "~Add", BS_PUSHBUTTON, cx - MARGIN - HISTORY_ADD_CX, y, HISTORY_ADD_CX, ROW_CY,
+            control( page, WC_BUTTON, TR( "~Add" ), BS_PUSHBUTTON, cx - MARGIN - HISTORY_ADD_CX, y, HISTORY_ADD_CX, ROW_CY,
                      ID_FILE_HISTORY_ADD );
         }
         y -= GROUP_GAP;
         top = group_start( &y );
-        y -= ROW_CY;
-        control( page, WC_BUTTON, "Archived", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_ARCHIVED );
-        y -= ROW_CY;
-        control( page, WC_BUTTON, "Read only", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_READONLY );
-        y -= ROW_CY;
-        control( page, WC_BUTTON, "Hidden", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_HIDDEN );
-        y -= ROW_CY;
-        control( page, WC_BUTTON, "System", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_SYSTEM );
+        {
+            /* Two columns: four rows would reach over the notebook's status
+             * line. */
+            LONG half = ( cx - 4 * MARGIN ) / 2;
+            y -= ROW_CY;
+            control( page, WC_BUTTON, TR( "Archived" ), BS_CHECKBOX, 2 * MARGIN, y, half, ROW_CY, ID_FILE_ARCHIVED );
+            control( page, WC_BUTTON, TR( "Read only" ), BS_CHECKBOX, 2 * MARGIN + half, y, half, ROW_CY, ID_FILE_READONLY );
+            y -= ROW_CY;
+            control( page, WC_BUTTON, TR( "Hidden" ), BS_CHECKBOX, 2 * MARGIN, y, half, ROW_CY, ID_FILE_HIDDEN );
+            control( page, WC_BUTTON, TR( "System" ), BS_CHECKBOX, 2 * MARGIN + half, y, half, ROW_CY, ID_FILE_SYSTEM );
+        }
         group( page, top, &y, cx, "Flags" );
         p->value[0] = _wpQueryAttr( (WPFileSystem *)obj );
         attr_checks( page, obj );
@@ -1556,11 +1564,11 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         details_checks( page, (WPFolder *)obj );
         break;
     case WRP_PAGE_INCLUDE:
-        entry( page, &y, cx, "Include the objects named (patterns, separated by commas):", ID_INC_NAMES, CCHMAXPATH - 1 );
+        entry( page, &y, cx, "Include the names (e.g. *.TXT, *.C):", ID_INC_NAMES, CCHMAXPATH - 1 );
         wrp_wps_folder_include( obj, p->text[0], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_INC_NAMES, p->text[0] );
         /* Round eight S2: criteria over the details fields. */
-        entry( page, &y, cx, "And only those whose details meet (e.g. Size > 1000 and Last write date >= 2026-01-01):",
+        entry( page, &y, cx, "And with these details (e.g. Size > 1000):",
                ID_INC_CRITERIA, CCHMAXPATH - 1 );
         wrp_wps_folder_criteria( obj, p->text[1], PAGE_TEXT_MAX );
         WinSetDlgItemText( page, ID_INC_CRITERIA, p->text[1] );
@@ -1578,9 +1586,9 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         group( page, top, &y, cx, "Background" );
         entry( page, &y, cx, "Image file (a PNG or a .BMP):", ID_BG_FILE, CCHMAXPATH - 1 );
         list_box( page, &y, MARGIN, cx - 2 * MARGIN, "Colour:", ID_BG_COLORS );
-        WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "System colour" ) );
+        WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( TR( "System colour" ) ) );
         for( i = 0; i < BG_COLORS; i++ )
-            WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( bg_colors[i].name ) );
+            WinSendDlgItemMsg( page, ID_BG_COLORS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( TR( bg_colors[i].name ) ) );
         _wpQueryFldrBackground( (WPFolder *)obj, &image, &mode, &scale, &type, &color );
         /* Undo's: the file, then mode | type << 8 | scale << 16, and the colour. */
         snprintf( p->text[0], PAGE_TEXT_MAX, "%s", image ? image : "" );
@@ -1595,7 +1603,7 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         radio( page, &y, cx, "Display", ID_FMENU_ON );
         radio( page, &y, cx, "Do not display", ID_FMENU_OFF );
         group( page, top, &y, cx, "Menu bar" );
-        control( page, WC_BUTTON, "Display a menu bar in all folders", BS_CHECKBOX, MARGIN, y - ROW_CY, cx - 2 * MARGIN,
+        control( page, WC_BUTTON, TR( "Display a menu bar in all folders" ), BS_CHECKBOX, MARGIN, y - ROW_CY, cx - 2 * MARGIN,
                  ROW_CY, ID_FMENU_ALL );
         y -= ROW_CY;
         /* Undo's: the folder's setting and every folder's. */
@@ -1607,15 +1615,15 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         char  when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN], line[64];
         ULONG n, i, timeout;
         BOOL  create, recovery;
-        control( page, WC_BUTTON, "Create archive at each system restart", BS_CHECKBOX, MARGIN, y - ROW_CY,
+        control( page, WC_BUTTON, TR( "Create archive at each system restart" ), BS_CHECKBOX, MARGIN, y - ROW_CY,
                  cx - 2 * MARGIN, ROW_CY, ID_ARC_CREATE );
         y -= ROW_CY;
-        control( page, WC_BUTTON, "Display recovery choices at every system restart", BS_CHECKBOX, MARGIN, y - ROW_CY,
+        control( page, WC_BUTTON, TR( "Display recovery choices at every system restart" ), BS_CHECKBOX, MARGIN, y - ROW_CY,
                  cx - 2 * MARGIN, ROW_CY, ID_ARC_RECOVERY );
         y -= ROW_CY + GROUP_GAP;
         entry( page, &y, cx, "Recovery choices wait (seconds):", ID_ARC_TIMEOUT, 3 );
         n = wrp_wps_archive_list( when );
-        text_line( page, &y, cx, n ? "Archives kept:" : "No archive made yet.", 0 );
+        text_line( page, &y, cx, n ? TR( "Archives kept:" ) : TR( "No archive made yet." ), 0 );
         for( i = 0; i < n; i++ ) {
             snprintf( line, sizeof( line ), "  %lu: %s", (unsigned long)( i + 1 ), when[i] );
             text_line( page, &y, cx, line, ID_ARC_LIST + i );
@@ -1636,8 +1644,8 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         y = row;
         list_box( page, &y, 2 * MARGIN + half, half, "Open as:", ID_MENU_OWN );
         y -= ROW_CY + MARGIN / 2;
-        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_MENU_ADD );
-        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_MENU_DEL );
+        control( page, WC_BUTTON, TR( "Add" ), BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_MENU_ADD );
+        control( page, WC_BUTTON, TR( "Remove" ), BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_MENU_DEL );
         if( handles && titles ) n = wrp_wps_all_programs( handles, titles, MENU_ALL_MAX );
         for( i = 0; i < n; i++ ) {
             SHORT at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_MENU_ALL, LM_INSERTITEM, MPFROMSHORT( LIT_END ),
@@ -1662,14 +1670,14 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         y = row;
         list_box( page, &y, 2 * MARGIN + half, half, "Current types:", ID_ASC_TYPES );
         y -= ROW_CY + MARGIN / 2;
-        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_TYPE_ADD );
-        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_TYPE_DEL );
+        control( page, WC_BUTTON, TR( "Add" ), BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_TYPE_ADD );
+        control( page, WC_BUTTON, TR( "Remove" ), BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_TYPE_DEL );
         y -= GROUP_GAP;
         entry( page, &y, cx, "New name filter:", ID_ASC_FILTER, CCHMAXPATH - 1 );
         list_box( page, &y, MARGIN, cx - 2 * MARGIN, "Current names:", ID_ASC_FILTERS );
         y -= ROW_CY + MARGIN / 2;
-        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_FILTER_ADD );
-        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_FILTER_DEL );
+        control( page, WC_BUTTON, TR( "Add" ), BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_FILTER_ADD );
+        control( page, WC_BUTTON, TR( "Remove" ), BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_FILTER_DEL );
         for( i = 0; ( t = wrp_wps_known_type( i ) ) != NULL; i++ )
             WinSendDlgItemMsg( page, ID_ASC_ALL, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( t ) );
         copy_items( p->text[0], PAGE_TEXT_MAX, types );
@@ -1685,21 +1693,21 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
          * (round nine S5: the icon and tree views, the details view, or
          * both, as wpSetFldrSort's ulView). */
         y -= LABEL_CY;
-        control( page, WC_STATIC, "Sort class:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        control( page, WC_STATIC, TR( "Sort class:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         y -= ROW_CY * 3;
         control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, ROW_CY * 3, ID_SORT_CLASS );
         y -= LABEL_CY;
-        control( page, WC_STATIC, "Sort by:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        control( page, WC_STATIC, TR( "Sort by:" ), SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
         top = group_start( &y );
         y -= ROW_CY * 4;
         control( page, WC_LISTBOX, "", 0, MARGIN, y, cx - 2 * MARGIN, top - y, ID_SORT_LIST );
         y -= GROUP_GAP + ROW_CY;
-        control( page, WC_BUTTON, "Icon view", BS_RADIOBUTTON, MARGIN, y, third, ROW_CY, ID_SORT_VIEW_ICON );
-        control( page, WC_BUTTON, "Details view", BS_RADIOBUTTON, MARGIN + third, y, third, ROW_CY, ID_SORT_VIEW_DETAILS );
-        control( page, WC_BUTTON, "Both views", BS_RADIOBUTTON, MARGIN + 2 * third, y, third, ROW_CY, ID_SORT_VIEW_BOTH );
+        control( page, WC_BUTTON, TR( "Icon view" ), BS_RADIOBUTTON, MARGIN, y, third, ROW_CY, ID_SORT_VIEW_ICON );
+        control( page, WC_BUTTON, TR( "Details view" ), BS_RADIOBUTTON, MARGIN + third, y, third, ROW_CY, ID_SORT_VIEW_DETAILS );
+        control( page, WC_BUTTON, TR( "Both views" ), BS_RADIOBUTTON, MARGIN + 2 * third, y, third, ROW_CY, ID_SORT_VIEW_BOTH );
         check( page, ID_SORT_VIEW_BOTH, TRUE );
         y -= GROUP_GAP + ROW_CY;
-        control( page, WC_BUTTON, "Always maintain sort order", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY,
+        control( page, WC_BUTTON, TR( "Always maintain sort order" ), BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY,
                  ID_SORT_ALWAYS );
         wrp_wps_folder_view_sort( (WPFolder *)obj, OPEN_CONTENTS, &p->value[0], &always );
         wrp_wps_folder_view_sort( (WPFolder *)obj, OPEN_DETAILS, &p->value[SORT_DETAILS], NULL );
@@ -1719,7 +1727,7 @@ static BOOL pick_icon_file( HWND page, char *name )
     memset( &fd, 0, sizeof( fd ) );
     fd.cbSize = sizeof( fd );
     fd.fl = FDS_CENTER | FDS_OPEN_DIALOG;
-    fd.pszTitle = "Find an icon";
+    fd.pszTitle = TR( "Find an icon" );
     strcpy( fd.szFullFile, "*.ICO" );
     if( !WinFileDlg( HWND_DESKTOP, page, &fd ) || fd.lReturn != DID_OK ) return( FALSE );
     strncpy( name, fd.szFullFile, PAGE_TEXT_MAX - 1 );
@@ -1736,7 +1744,7 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         PSZ title = undo ? (PSZ)p->text[0] : _wpclsQueryTitle( (M_WPObject *)_somGetClass( obj ) );
         ULONG style = _wpQueryStyle( obj ) & ~OBJSTYLE_TEMPLATE;
         if( title && title[0] ) _wpSetTitle( obj, title );
-        WinSetDlgItemText( page, ID_GEN_TITLE, _wpQueryTitle( obj ) );
+        WinSetDlgItemText( page, ID_GEN_TITLE, wrp_wps_shown_title( obj ) );
         _wpSetStyle( obj, undo && p->value[0] ? style | OBJSTYLE_TEMPLATE : style );
         check( page, ID_GEN_TEMPLATE, undo && p->value[0] );
         /* The icon file it started with (an icon not from a file, as from
@@ -1903,7 +1911,11 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         }
         if( id != ID_GEN_TITLE || code != EN_CHANGE ) return;
         WinQueryDlgItemText( page, ID_GEN_TITLE, sizeof( text ), text );
-        if( text[0] && strcmp( text, _wpQueryTitle( obj ) ? _wpQueryTitle( obj ) : "" ) ) _wpSetTitle( obj, text );
+        /* The title as it is shown is no new one: it would name a folder
+         * on the disk by its translation. */
+        if( text[0] && ( !_wpQueryTitle( obj )
+                         || ( strcmp( text, _wpQueryTitle( obj ) ) && strcmp( text, wrp_wps_shown_title( obj ) ) ) ) )
+            _wpSetTitle( obj, text );
         break;
     case WRP_PAGE_FILE1:
     case WRP_PAGE_FILE3:
@@ -2224,7 +2236,7 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
                             ? BKA_MINOR : BKA_MAJOR ) | BKA_AUTOPAGESIZE;
     pi.usPageInsertFlags = BKA_FIRST;
     pi.usSettingsFlags = SETTINGS_PAGE_NUMBERS;
-    pi.pszName = kinds[kind].name;
+    pi.pszName = TR( kinds[kind].name );
     pi.idDefaultHelpPanel = (USHORT)kinds[kind].help;
     pi.pszHelpLibraryName = WRP_WPS_HELP_LIBRARY;
     if( !( id = _wpInsertSettingsPage( obj, nb, &pi ) ) ) WinDestroyWindow( page );
@@ -2276,6 +2288,8 @@ HWND wrp_wps_open_settings( WPObject *obj )
     PVIEWITEM v;
     RECTL     r;
     LONG      cx, cy;
+    int       i;
+    NOTEBOOKBUTTON shown[BUTTONS];
     if( _wpQueryStyle( obj ) & OBJSTYLE_NOSETTINGS ) return( NULLHANDLE );
     fl |= wrp_wps_view_buttons( obj );
     WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), VIEW_CLASS, view_proc, CS_SIZEREDRAW, VIEW_WORDS );
@@ -2291,14 +2305,16 @@ HWND wrp_wps_open_settings( WPObject *obj )
         WinDestroyWindow( frame );
         return( NULLHANDLE );
     }
-    WinSendMsg( nb, BKM_SETNOTEBOOKBUTTONS, MPFROMLONG( 3 ), MPFROMP( buttons ) );
+    memcpy( shown, buttons, sizeof( shown ) );
+    for( i = 0; i < BUTTONS; i++ ) shown[i].pszText = TR( shown[i].pszText );
+    WinSendMsg( nb, BKM_SETNOTEBOOKBUTTONS, MPFROMLONG( BUTTONS ), MPFROMP( shown ) );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
     u->type = USAGE_OPENVIEW;
     v = (PVIEWITEM)( u + 1 );
     v->view = OPEN_SETTINGS;
     v->handle = frame;
     _wpAddToObjUseList( obj, u );
-    _wpRegisterView( obj, frame, VIEW_TITLE );
+    _wpRegisterView( obj, frame, TR( VIEW_TITLE ) );
     wrp_wps_view_frame( obj, frame );
     _wpAddSettingsPages( obj, nb );
     /* The first page on top (a page inserted in front of the top one does

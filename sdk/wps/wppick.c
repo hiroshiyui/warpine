@@ -21,6 +21,7 @@
 #define INCL_WIN
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stdio.h>
 #include <string.h>
 #include <wpobject.h>
 #include <wpfsys.h>
@@ -65,6 +66,12 @@ static PMINIRECORDCORE chosen( HWND tree )
 static BOOL act( WPObject *obj, ULONG action, WPFolder *to, const char *name )
 {
     WPObject *made;
+    /* The name as the picker showed it, left as it was, is the title. */
+    char      title[WP_MAX_TITLE];
+    if( name[0] && _wpQueryTitle( obj ) && strcmp( name, wrp_wps_shown_title( obj ) ) == 0 ) {
+        snprintf( title, sizeof( title ), "%s", _wpQueryTitle( obj ) );
+        name = title;
+    }
     switch( action ) {
     case WPMENUID_COPY:
         if( !( made = _wpCopyObject( obj, to, FALSE ) ) ) return( FALSE );
@@ -255,9 +262,9 @@ HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action )
     ULONG           i;
     if( n == 0 || !objs[0] ) return( NULLHANDLE );
     switch( action ) {
-    case WPMENUID_COPY:         title = "Copy"; break;
-    case WPMENUID_MOVE:         title = "Move"; break;
-    case WPMENUID_CREATESHADOW: title = "Create shadow"; break;
+    case WPMENUID_COPY:         title = TR( "Copy" ); break;
+    case WPMENUID_MOVE:         title = TR( "Move" ); break;
+    case WPMENUID_CREATESHADOW: title = TR( "Create shadow" ); break;
     default:                    return( NULLHANDLE );
     }
     WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), WRP_WPS_PICKER_CLASS, picker_proc, CS_SIZEREDRAW, PICK_WORDS );
@@ -272,13 +279,13 @@ HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action )
     swp.cx = PICK_CX;
     swp.cy = PICK_CY;
     /* From the bottom: the buttons, the name, the tree above them. */
-    WinCreateWindow( client, WC_BUTTON, "OK", WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, PICK_MARGIN, PICK_MARGIN,
+    WinCreateWindow( client, WC_BUTTON, TR( "OK" ), WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, PICK_MARGIN, PICK_MARGIN,
                      PICK_BUTTON_CX, PICK_BUTTON_CY, client, HWND_TOP, DID_OK, NULL, NULL );
-    WinCreateWindow( client, WC_BUTTON, "Cancel", WS_VISIBLE | BS_PUSHBUTTON, 2 * PICK_MARGIN + PICK_BUTTON_CX,
+    WinCreateWindow( client, WC_BUTTON, TR( "Cancel" ), WS_VISIBLE | BS_PUSHBUTTON, 2 * PICK_MARGIN + PICK_BUTTON_CX,
                      PICK_MARGIN, PICK_BUTTON_CX, PICK_BUTTON_CY, client, HWND_TOP, DID_CANCEL, NULL, NULL );
     y = 2 * PICK_MARGIN + PICK_BUTTON_CY;
     /* The name field for one object's copy or move only. */
-    name = WinCreateWindow( client, WC_ENTRYFIELD, action == WPMENUID_CREATESHADOW || n > 1 ? "" : _wpQueryTitle( objs[0] ),
+    name = WinCreateWindow( client, WC_ENTRYFIELD, action == WPMENUID_CREATESHADOW || n > 1 ? "" : wrp_wps_shown_title( objs[0] ),
                             action == WPMENUID_CREATESHADOW || n > 1 ? ES_MARGIN : WS_VISIBLE | ES_MARGIN | ES_AUTOSCROLL,
                             PICK_MARGIN, y, swp.cx - 2 * PICK_MARGIN, PICK_ENTRY_CY, client, HWND_TOP, ID_PICK_NAME,
                             NULL, NULL );

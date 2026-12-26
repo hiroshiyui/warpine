@@ -175,10 +175,12 @@ $(OS2_BUILD)/wps/%.o: wps/%.c $(OS2_BUILD)/wps/%.ih $(WPS_HEADERS) wps/wpsint.h 
 # picker of the pop-up menu, the Settings notebook (wpsettings.c), a
 # folder's Find... (wpfind.c, round six), the desktop's archives
 # (wparchive.c, round eight S7), printing a text file (wpprint.c, round
-# nine S4).
-WPS_EXTRA = wppick wpsettings wpfind wparchive wpprint
+# nine S4), the classes' texts (wptexts.c, ADR-0237).
+WPS_EXTRA = wppick wpsettings wpfind wparchive wpprint wptexts
 $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o): $(OS2_BUILD)/wps/%.o: wps/%.c $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
 	$(CC) $(WPS_CFLAGS) -c $< -o $@
+
+$(OS2_BUILD)/wps/wptexts.o $(OS2_BUILD)/wps-checked/wptexts.o $(WE_BUILD)/wps/wptexts.o $(WE_BUILD)/wps-checked/wptexts.o: wps/wptexts.def
 
 $(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o)
 	rm -f $@
@@ -202,14 +204,20 @@ $(OS2_LIBWPS_CHECKED): $(WPS_CHECKED_OBJS)
 # WPSCLS.DLL (ADR-0162): the same classes as a DLL, their NewClass
 # procedures and class data exported, so a program and the Workplace class
 # DLLs it loads share one WPObject. Link it instead of $(OS2_LIBWPS).
-ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK))),)
+# Its resources, for both widths, are the classes' English texts; those in
+# the user's languages are files beside it (apps/wpshell's Makefile).
+ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK)),$(wildcard $(OS2_RC))),)
 all: $(OS2_WPS_DLL)
 wps: $(OS2_WPS_DLL)
 endif
-WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_close_programs,wrp_wps_shut_down,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive
-$(OS2_WPS_DLL): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_DLL0) $(OS2_LIBC)
+WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData,WPRootFolderNewClass,WPRootFolderClassData,WPRootFolderCClassData,WPDiskNewClass,WPDiskClassData,WPDiskCClassData,M_WPDiskNewClass,M_WPDiskClassData,M_WPDiskCClassData,WPDrivesNewClass,WPDrivesClassData,WPDrivesCClassData,M_WPDrivesNewClass,M_WPDrivesClassData,M_WPDrivesCClassData,WPTrashBinNewClass,WPTrashBinClassData,WPTrashBinCClassData,M_WPTrashBinNewClass,M_WPTrashBinClassData,M_WPTrashBinCClassData,WPLaunchPadNewClass,WPLaunchPadClassData,WPLaunchPadCClassData,M_WPLaunchPadNewClass,M_WPLaunchPadClassData,M_WPLaunchPadCClassData,wrp_wps_start_with_file,wrp_wps_program_by_name,wrp_wps_programs_by_name,wrp_wps_set_desktop_inset,wrp_wps_mark_session,wrp_wps_quit_after_programs,wrp_wps_close_programs,wrp_wps_shut_down,wrp_wps_archive_settings,wrp_wps_archive_now,wrp_wps_archive_list,wrp_wps_restore_archive,wrp_wps_shown_title
+WPS_RES = $(OS2_BUILD)/wps/wpscls.res
+$(WPS_RES): wps/wpscls.rc wps/wptexts.def $(OS2_RC)
+	@mkdir -p $(OS2_BUILD)/wps
+	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
+$(OS2_WPS_DLL): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(WPS_RES) $(OS2_DLL0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections --dll --initinstance --terminstance --export $(WPS_EXPORTS) \
-		$(OS2_DLL0) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_LIBC) -o $@
+		$(OS2_DLL0) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(WPS_RES) $(OS2_LIBC) -o $@
 
 # The Interface Repository classes: IDL in include/, C in somir/;
 # implementation bindings into $(OS2_BUILD)/somir. som.ir describes the
@@ -297,9 +305,9 @@ $(OS2_WE_LIBSOMIR): $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/i
 # programs and the WE Workplace class DLLs they load.
 we-wps-dll: $(OS2_WE_WPS_DLL)
 we-somir-dll: $(OS2_WE_SOMIR_DLL)
-$(OS2_WE_WPS_DLL): $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(OS2_WE_DLL0) $(OS2_WE_LIBC)
+$(OS2_WE_WPS_DLL): $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(WPS_RES) $(OS2_WE_DLL0) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections --dll --initinstance --terminstance --export $(WPS_EXPORTS) \
-		$(OS2_WE_DLL0) $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(OS2_WE_LIBC) -o $@
+		$(OS2_WE_DLL0) $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps/%.o) $(WPS_RES) $(OS2_WE_LIBC) -o $@
 $(OS2_WE_SOMIR_DLL): $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o $(OS2_WE_DLL0) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections --dll --initinstance --terminstance --export $(SOMIR_EXPORTS) \
 		$(OS2_WE_DLL0) $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o) $(WE_BUILD)/somir/irstore.o $(OS2_WE_LIBC) -o $@

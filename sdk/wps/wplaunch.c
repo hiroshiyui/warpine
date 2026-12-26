@@ -87,22 +87,24 @@ static WPObject *button_object( WPLaunchPadData *d, ULONG i )
 }
 
 /* The switch-list entry of the program `obj` stands for, when it runs:
- * the first whose title starts with the object's title. */
+ * the first whose title starts with the object's title, as it is or as it
+ * is shown (the program shows its name in the same language). */
 static HSWITCH running_entry( WPObject *obj )
 {
     HAB      hab = WinQueryAnchorBlock( HWND_DESKTOP );
     PSWBLOCK sw;
     ULONG    n, size, i;
     HSWITCH  found = NULLHANDLE;
-    PSZ      title;
-    size_t   len;
-    if( !_somIsA( obj, _WPProgram ) || !( title = _wpQueryTitle( obj ) ) || !( len = strlen( title ) ) ) return( NULLHANDLE );
+    PSZ      title, shown;
+    if( !_somIsA( obj, _WPProgram ) || !( title = _wpQueryTitle( obj ) ) || !*title ) return( NULLHANDLE );
+    shown = wrp_wps_shown_title( obj );
     n = WinQuerySwitchList( hab, NULL, 0 );
     size = sizeof( SWBLOCK ) + n * sizeof( SWENTRY );
     if( !n || !( sw = (PSWBLOCK)malloc( size ) ) ) return( NULLHANDLE );
     n = WinQuerySwitchList( hab, sw, size );
     for( i = 0; i < n && !found; i++ ) {
-        if( strnicmp( sw->aswentry[i].swctl.szSwtitle, title, len ) == 0 ) found = sw->aswentry[i].hswitch;
+        if( strnicmp( sw->aswentry[i].swctl.szSwtitle, title, strlen( title ) ) == 0
+            || strnicmp( sw->aswentry[i].swctl.szSwtitle, shown, strlen( shown ) ) == 0 ) found = sw->aswentry[i].hswitch;
     }
     free( sw );
     return( found );
@@ -251,7 +253,7 @@ static MRESULT EXPENTRY drawer_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         mi.iPosition = MIT_END;
         mi.afStyle = MIS_TEXT;
         mi.id = MID_DRAWER_REMOVE;
-        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Remove from drawer" ) );
+        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Remove from drawer" ) ) );
         /* By handle: the drawer may change while the menu is open. */
         WinSetWindowULong( hwnd, QW_DRAWER_BTN + sizeof( ULONG ), d->drawers[b * DRAWER_MAX + k] );
         WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ), 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
@@ -469,11 +471,11 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         mi.afStyle = MIS_TEXT;
         if( i < d->count ) {
             mi.id = MID_REMOVE;
-            WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Remove from LaunchPad" ) );
+            WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Remove from LaunchPad" ) ) );
         }
         /* With no title bar, the bar is closed from here. */
         mi.id = MID_CLOSE;
-        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Close" ) );
+        WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Close" ) ) );
         /* The button's object, by handle: the buttons may change while the
          * menu is open (code review 2026-12-12). */
         WinSetWindowULong( hwnd, sizeof( PVOID ), i < d->count ? d->handles[i] : 0 );

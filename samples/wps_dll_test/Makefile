@@ -3,15 +3,15 @@
 # (ADR-0162): the program and WPSMEMO.DLL both link WPSCLS.DLL, the SDK's
 # Workplace classes as a DLL, which goes beside them. Built by GCC or clang.
 # `make` (CC=gcc) or `make CC=clang`; BUILD is where everything goes.
-# Build the tools first: cargo build --bin lx_link --bin somidl.
+# Build the tools first: cargo build --bin lx_link --bin somidl --bin os2rc.
 include ../../sdk/os2.mk
 
 BUILD  ?= build
 CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD)
 
-ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL)),$(wildcard $(OS2_RC))),)
 all:
-	@echo "wps_dll_test: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
+	@echo "wps_dll_test: skipped, lx-link, somidl or os2rc not built (cargo build --bin lx_link --bin somidl --bin os2rc)"
 else
 all: $(BUILD)/wps_dll_test.exe $(BUILD)/wpsmemo.dll $(BUILD)/wpscls.dll
 endif

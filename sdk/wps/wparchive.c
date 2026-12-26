@@ -207,7 +207,7 @@ ULONG wrp_wps_archive_list( char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN] )
         when[n - 1][0] = '\0';
         archive_path( path, n, NULL );
         /* A hole (a folder removed by hand) hides none older. */
-        if( !exists( path ) ) { snprintf( when[n - 1], WRP_WPS_ARCHIVE_WHEN, "(none)" ); continue; }
+        if( !exists( path ) ) { snprintf( when[n - 1], WRP_WPS_ARCHIVE_WHEN, "%s", TR( "(none)" ) ); continue; }
         archive_path( path, n, ARCHIVE_WHEN );
         if( DosOpen( path, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                      OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) {
@@ -215,7 +215,7 @@ ULONG wrp_wps_archive_list( char when[WRP_WPS_ARCHIVES][WRP_WPS_ARCHIVE_WHEN] )
             DosClose( hf );
         }
         when[n - 1][got] = '\0';
-        if( !got ) snprintf( when[n - 1], WRP_WPS_ARCHIVE_WHEN, "(no date)" );
+        if( !got ) snprintf( when[n - 1], WRP_WPS_ARCHIVE_WHEN, "%s", TR( "(no date)" ) );
         count = n;
     }
     return( count );

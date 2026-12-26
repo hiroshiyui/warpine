@@ -24,6 +24,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "session.h"
+#include "../common/texts.h"
 
 #define SESSION_APP     "WrpWPS:Session"
 #define SESSION_MARK    "Recording"
@@ -238,7 +239,7 @@ static HAPP start_entry( const ENTRY *e )
 
 const char *session_restore( HWND owner )
 {
-    static char status[96];
+    static char status[256];
     static char rec[MAX_RECORD + 1];
     static ENTRY entries[2 * MAX_ENTRIES];
     char  key[16], how[16];
@@ -262,9 +263,8 @@ const char *session_restore( HWND owner )
         return( status );
     }
     if( stricmp( how, "always" ) != 0 ) {
-        snprintf( status, sizeof( status ), "Start the %lu program%s open when the last session was shut down again?", (unsigned long)n,
-                  n == 1 ? "" : "s" );
-        if( WinMessageBox( HWND_DESKTOP, owner, status, "Restore the session", 0, MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE )
+        snprintf( status, sizeof( status ), n == 1 ? T( RESTORE_ONE ) : T( RESTORE_SOME ), (unsigned long)n );
+        if( WinMessageBox( HWND_DESKTOP, owner, status, T( RESTORE_SESSION ), 0, MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE )
             != MBID_YES ) {
             snprintf( status, sizeof( status ), "%lu programs of the last session not restored", (unsigned long)n );
             return( status );

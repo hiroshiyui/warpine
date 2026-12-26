@@ -1199,7 +1199,7 @@ static void details_columns( WPFolder *somSelf, HWND cnr )
     for( k = 0, cf = head, f = fi; k < n && cf && f; k++, cf = cf->pNextFieldInfo, f = f->pNextFieldInfo ) {
         f->flData = cf->flData;
         f->flTitle = cf->flTitle;
-        f->pTitleData = cf->pTitleData;
+        f->pTitleData = cf->flTitle & CFA_BITMAPORICON ? cf->pTitleData : TR( (PSZ)cf->pTitleData );
         f->cxWidth = cf->cxWidth;
         f->offStruct = (ULONG)WRP_WPS_DETAILS_OFFSET + offsets[k];
         /* A column its class draws: the container asks the view
@@ -1949,9 +1949,9 @@ HWND wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop )
         fl |= wrp_wps_view_buttons( somSelf );
     }
     switch( ulView ) {
-    case OPEN_CONTENTS: name = desktop ? "Desktop" : "Icon View"; break;
-    case OPEN_TREE:     name = "Tree View"; break;
-    case OPEN_DETAILS:  name = "Details View"; break;
+    case OPEN_CONTENTS: name = desktop ? TR( "Desktop" ) : TR( "Icon View" ); break;
+    case OPEN_TREE:     name = TR( "Tree View" ); break;
+    case OPEN_DETAILS:  name = TR( "Details View" ); break;
     default:            return( NULLHANDLE );
     }
     attr = view_attr( somSelf, ulView );
@@ -2239,7 +2239,7 @@ void wrp_wps_close_programs( HWND frame )
  * (wrp_wps_quit_after_programs). */
 void wrp_wps_shut_down( HWND frame )
 {
-    if( WinMessageBox( HWND_DESKTOP, frame, "Close every program and end the session's desktop?", "Shut down", 0,
+    if( WinMessageBox( HWND_DESKTOP, frame, TR( "Close every program and end the session's desktop?" ), TR( "Shut down" ), 0,
                        MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES )
         return;
     wrp_wps_mark_session();
@@ -2652,7 +2652,10 @@ static BOOL included( WPFolder *somSelf, WPObject *obj )
     WrpFolderLook l;
     PSZ           title;
     read_look( somSelf, &l );
-    if( l.include[0] && !( ( title = _wpQueryTitle( obj ) ) != NULL && wrp_wps_name_matches( l.include, title ) ) ) return( FALSE );
+    /* The title as it is, or as the views show it. */
+    if( l.include[0] && !( ( title = _wpQueryTitle( obj ) ) != NULL
+                           && ( wrp_wps_name_matches( l.include, title )
+                                || wrp_wps_name_matches( l.include, wrp_wps_shown_title( obj ) ) ) ) ) return( FALSE );
     return( meets_criteria( somSelf, obj, l.criteria ) );
 }
 

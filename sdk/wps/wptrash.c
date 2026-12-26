@@ -32,7 +32,6 @@
 #define TRASH_DIR    "Trash Bin"
 #define ORIGIN_EA    "WARPINE.TRASHORIGIN"
 #define TRASH_APP    "WrpWPS:Trash"
-#define LAST_DRIVE   26
 #define MAX_NUMBERED 999
 /* The trash records' keys, read at once. */
 #define KEYS_BYTES   65536
@@ -320,7 +319,7 @@ static BOOL delete_again( ULONG serial, BOOL for_good )
 
 BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
 {
-    char  text[WP_MAX_TITLE + 96];
+    char  text[2 * WP_MAX_TITLE + 256];
     ULONG serial = wrp_wps_serial( obj );
     /* The Trash Bin itself is not deleted from its menu. */
     if( _somIsA( obj, _WPTrashBin ) ) return( FALSE );
@@ -333,15 +332,15 @@ BOOL wrp_wps_delete_from_menu( WPObject *obj, HWND owner )
         if( wrp_wps_trash_object( obj ) ) return( TRUE );
         if( !_wpQueryHandle( obj ) || !_wpQueryFolder( obj ) ) return( _wpDelete( obj, 0 ) == OK_DELETE );
         if( !owner ) return( FALSE );
-        snprintf( text, sizeof( text ), "\"%s\" cannot go to the Trash Bin. Delete it for good? It cannot be restored.",
-                  _wpQueryTitle( obj ) );
-        if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
+        snprintf( text, sizeof( text ), TR( "\"%s\" cannot go to the Trash Bin. Delete it for good? It cannot be restored." ),
+                  wrp_wps_shown_title( obj ) );
+        if( WinMessageBox( HWND_DESKTOP, owner, text, TR( "Delete" ), 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
             return( FALSE );
         /* While the box was up the shell's pipe may have freed it. */
         return( delete_again( serial, FALSE ) );
     }
-    snprintf( text, sizeof( text ), "Delete \"%s\" for good? It cannot be restored.", _wpQueryTitle( obj ) );
-    if( WinMessageBox( HWND_DESKTOP, owner, text, "Delete", 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
+    snprintf( text, sizeof( text ), TR( "Delete \"%s\" for good? It cannot be restored." ), wrp_wps_shown_title( obj ) );
+    if( WinMessageBox( HWND_DESKTOP, owner, text, TR( "Delete" ), 0, MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES )
         return( FALSE );
     return( delete_again( serial, TRUE ) );
 }
@@ -442,7 +441,7 @@ SOM_Scope BOOL SOMLINK wptr_wpModifyPopupMenu( WPTrashBin *somSelf, HWND hwndMen
     mi.iPosition = (SHORT)SHORT1FROMMR( WinSendMsg( hwndMenu, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( WPMENUID_OPEN, FALSE ), 0 ) ) + 1;
     mi.afStyle = MIS_TEXT;
     mi.id = WRP_WPS_MENUID_EMPTYTRASH;
-    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Empty Trash Bin..." ) );
+    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "~Empty Trash Bin..." ) ) );
     return( TRUE );
 }
 
@@ -450,13 +449,14 @@ ULONG wrp_wps_empty_trash( WPTrashBin *bin, HWND owner, BOOL ask )
 {
     WPObject *o, **all;
     ULONG     n = 0, i, gone = 0;
-    char      text[96];
+    char      text[256];
     _wpPopulate( bin, 0, NULL, FALSE );
     /* Only what lies in a Trash Bin now: never an object that left it. */
     for( o = _wpQueryContent( bin, NULL, QC_FIRST ); o; o = _wpQueryContent( bin, o, QC_NEXT ) ) n += wrp_wps_in_trash( o );
     if( n == 0 ) return( 0 );
-    snprintf( text, sizeof( text ), "Delete the %lu object%s in the Trash Bin for good?", (unsigned long)n, n == 1 ? "" : "s" );
-    if( ask && WinMessageBox( HWND_DESKTOP, owner, text, "Empty Trash Bin", 0,
+    snprintf( text, sizeof( text ), n == 1 ? TR( "Delete the %lu object in the Trash Bin for good?" )
+                                         : TR( "Delete the %lu objects in the Trash Bin for good?" ), (unsigned long)n );
+    if( ask && WinMessageBox( HWND_DESKTOP, owner, text, TR( "Empty Trash Bin" ), 0,
                               MB_YESNO | MB_DEFBUTTON2 | MB_WARNING | MB_MOVEABLE ) != MBID_YES ) return( 0 );
     if( !( all = (WPObject **)SOMMalloc( n * sizeof( *all ) ) ) ) return( 0 );
     for( i = 0, o = _wpQueryContent( bin, NULL, QC_FIRST ); o && i < n; o = _wpQueryContent( bin, o, QC_NEXT ) )

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* wpscls.rc - WPSCLS.DLL's resources: the classes' texts (wptexts.def),
+ * which os2rc --po compiles again for each language (ADR-0237). */
+#include <os2.h>
+
+STRINGTABLE
+BEGIN
+#define WPS_TEXT( n, english ) n, english
+#include "wptexts.def"
+END

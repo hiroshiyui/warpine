@@ -37,6 +37,10 @@
 #include <wpfolder.h>
 #include "taskbar.h"
 #include "palette.h"
+#include "../common/texts.h"
+
+/* WPSCLS.DLL (wpdesk.c): an object's title as the views show it. */
+extern PSZ wrp_wps_shown_title( WPObject *obj );
 
 #define BAR_CLASS     "WrpTaskBar"
 #define BAR_CY        28
@@ -265,7 +269,7 @@ static void paint( HWND hwnd )
     draw_brand_button( hps, &b );
     b.xLeft = b.xRight + GAP;
     b.xRight = b.xLeft + LIST_CX;
-    draw_button( hps, &b, "Window List", FALSE );
+    draw_button( hps, &b, T( WINDOW_LIST ), FALSE );
     for( i = 0; i < n_entries; i++ ) {
         button_rect( i, r.xRight, r.yTop, &b );
         draw_button( hps, &b, entries[i].swctl.szSwtitle, entries[i].swctl.hwnd == active );
@@ -304,7 +308,7 @@ static void add_object( HWND menu, WPObject *obj )
 {
     if( !obj || n_menu_objects >= MAX_OBJECTS ) return;
     menu_objects[n_menu_objects] = _wpQueryHandle( obj );
-    add_item( menu, MID_OBJECT + n_menu_objects, _wpQueryTitle( obj ) );
+    add_item( menu, MID_OBJECT + n_menu_objects, wrp_wps_shown_title( obj ) );
     n_menu_objects++;
 }
 
@@ -339,9 +343,9 @@ static void warpine_menu( HWND hwnd )
         WPObject *p = _wpclsQueryObject( _WPObject, WinQueryObject( (PSZ)places[i] ) );
         if( p ) { add_object( menu, p ); _wpUnlockObject( p ); }
     }
-    add_item( menu, MID_COLORS, "~Color Palette" );
-    add_item( menu, MID_WALLPAPERS, "~Wallpaper Palette" );
-    add_item( menu, MID_SHUTDOWN, "Shut ~down..." );
+    add_item( menu, MID_COLORS, T( COLOR_PALETTE_ITEM ) );
+    add_item( menu, MID_WALLPAPERS, T( WALLPAPER_PALETTE_ITEM ) );
+    add_item( menu, MID_SHUTDOWN, T( SHUT_DOWN ) );
     popup_below( hwnd, menu, GAP );
 }
 
@@ -572,9 +576,9 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         HWND menu;
         if( e < 0 || !( menu = WinCreateMenu( HWND_DESKTOP, NULL ) ) ) return( (MRESULT)TRUE );
         picked_frame = entries[e].swctl.hwnd;
-        add_item( menu, MID_RESTORE, "~Restore" );
-        add_item( menu, MID_MINIMIZE, "Mi~nimize" );
-        add_item( menu, MID_CLOSE, "~Close" );
+        add_item( menu, MID_RESTORE, T( RESTORE ) );
+        add_item( menu, MID_MINIMIZE, T( MINIMIZE ) );
+        add_item( menu, MID_CLOSE, T( CLOSE ) );
         popup_below( hwnd, menu, SHORT1FROMMP( mp1 ) );
         return( (MRESULT)TRUE );
     }
@@ -616,7 +620,7 @@ HWND taskbar_open( HAB hab )
     LONG  cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN ), cy = WinQuerySysValue( HWND_DESKTOP, SV_CYSCREEN );
     if( bar_frame ) return( bar_frame );
     WinRegisterClass( hab, BAR_CLASS, bar_proc, CS_SIZEREDRAW, 0 );
-    if( !( bar_frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, BAR_CLASS, "Task Bar", 0, NULLHANDLE, 0, &bar_client ) ) )
+    if( !( bar_frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, BAR_CLASS, T( TASK_BAR ), 0, NULLHANDLE, 0, &bar_client ) ) )
         return( NULLHANDLE );
     WinSetWindowPos( bar_frame, HWND_TOP, 0, cy - BAR_CY, cx, BAR_CY, SWP_MOVE | SWP_SIZE );
     if( WrpSetTaskbarWindow( bar_frame, WRP_EDGE_TOP, BAR_CY ) != NO_ERROR ) {

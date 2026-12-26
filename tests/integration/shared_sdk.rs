@@ -23,7 +23,7 @@ pub(super) const READY: &str = "OS2_SDK_READY=1";
 const GOALS: [&str; 8] = ["all", "we", "we-wps", "we-wps-checked", "we-somir", "we-wps-dll", "we-somir-dll", "checked"];
 
 /// The tools that make a part of it.
-const TOOLS: [&str; 2] = [env!("CARGO_BIN_EXE_lx_link"), env!("CARGO_BIN_EXE_somidl")];
+const TOOLS: [&str; 3] = [env!("CARGO_BIN_EXE_lx_link"), env!("CARGO_BIN_EXE_somidl"), env!("CARGO_BIN_EXE_os2rc")];
 
 /// Written last into a whole build.
 const WHOLE: &str = "whole";
@@ -65,7 +65,7 @@ fn find_or_build(compiler: &str) -> Sdk {
         let jobs = std::thread::available_parallelism().map_or(1, usize::from);
         let out = Command::new("make").args(["-s", "-C", "sdk", &format!("-j{jobs}"), &format!("CC={compiler}")])
             .arg(format!("OS2_BUILD={}", folder.display()))
-            .args([format!("LX_LINK={}", TOOLS[0]), format!("SOMIDL={}", TOOLS[1])]).args(GOALS)
+            .args([format!("LX_LINK={}", TOOLS[0]), format!("SOMIDL={}", TOOLS[1]), format!("OS2_RC={}", TOOLS[2])]).args(GOALS)
             .output().expect("run make");
         assert!(out.status.success(), "make -C sdk ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         std::fs::write(folder.join(WHOLE), "").unwrap();

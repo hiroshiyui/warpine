@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "palette.h"
+#include "../common/texts.h"
 
 /* Their panels in WPHELP.HLP (assets/help/wphelp.ipf). */
 #define PANEL_COLORS     150
@@ -90,13 +91,13 @@ typedef struct {
 static Palette pals[2];
 
 /* The named colours (CSS's names, after OS/2's sixteen and a few more). */
-static const struct { const char *name; ULONG rgb; } named[] = {
-    { "White", 0xFFFFFF }, { "Silver", 0xC0C0C0 }, { "Grey", 0x808080 }, { "Dark grey", 0x404040 },
-    { "Black", 0x000000 }, { "Navy", 0x000080 }, { "Blue", 0x0000FF }, { "Teal", 0x008080 },
-    { "Cyan", 0x00FFFF }, { "Dark green", 0x006400 }, { "Green", 0x00C000 }, { "Olive", 0x808000 },
-    { "Yellow", 0xFFFF00 }, { "Orange", 0xFFA500 }, { "Brown", 0x8B4513 }, { "Maroon", 0x800000 },
-    { "Red", 0xFF0000 }, { "Purple", 0x800080 }, { "Magenta", 0xFF00FF }, { "Pale blue", 0xA6CAF0 },
-    { "Warp grey", 0xCCCCCC }, { "Sky blue", 0x87CEEB }, { "Beige", 0xF5F5DC }
+static const struct { int name; ULONG rgb; } named[] = {
+    { T_WHITE, 0xFFFFFF }, { T_SILVER, 0xC0C0C0 }, { T_GREY, 0x808080 }, { T_DARK_GREY, 0x404040 },
+    { T_BLACK, 0x000000 }, { T_NAVY, 0x000080 }, { T_BLUE, 0x0000FF }, { T_TEAL, 0x008080 },
+    { T_CYAN, 0x00FFFF }, { T_DARK_GREEN, 0x006400 }, { T_GREEN, 0x00C000 }, { T_OLIVE, 0x808000 },
+    { T_YELLOW, 0xFFFF00 }, { T_ORANGE, 0xFFA500 }, { T_BROWN, 0x8B4513 }, { T_MAROON, 0x800000 },
+    { T_RED, 0xFF0000 }, { T_PURPLE, 0x800080 }, { T_MAGENTA, 0xFF00FF }, { T_PALE_BLUE, 0xA6CAF0 },
+    { T_WARP_GREY, 0xCCCCCC }, { T_SKY_BLUE, 0x87CEEB }, { T_BEIGE, 0xF5F5DC }
 };
 #define N_NAMED ( sizeof( named ) / sizeof( named[0] ) )
 
@@ -142,7 +143,7 @@ static Palette *palette_of( HWND hwnd )
 static void set_name_of_colour( Item *it )
 {
     ULONG i;
-    for( i = 0; i < N_NAMED; i++ ) if( named[i].rgb == it->rgb ) { strcpy( it->name, named[i].name ); return; }
+    for( i = 0; i < N_NAMED; i++ ) if( named[i].rgb == it->rgb ) { strcpy( it->name, app_text( named[i].name ) ); return; }
     sprintf( it->name, "#%06lX", (unsigned long)it->rgb );
 }
 
@@ -153,7 +154,7 @@ static void read_colours( Palette *p )
     ULONG saved[MAX_ITEMS - 1], cb = sizeof( saved ), i, n;
     p->n = 0;
     memset( &p->items[0], 0, sizeof( Item ) );
-    strcpy( p->items[0].name, "Default" );
+    strcpy( p->items[0].name, T( DEFAULT ) );
     p->items[0].dflt = TRUE;
     p->n = 1;
     if( PrfQueryProfileData( HINI_USERPROFILE, PROFILE_APP, "Colors", saved, &cb ) && cb >= sizeof( ULONG ) ) {
@@ -168,7 +169,7 @@ static void read_colours( Palette *p )
     for( i = 0; i < N_NAMED && p->n < MAX_ITEMS; i++ ) {
         memset( &p->items[p->n], 0, sizeof( Item ) );
         p->items[p->n].rgb = named[i].rgb;
-        strcpy( p->items[p->n++].name, named[i].name );
+        strcpy( p->items[p->n++].name, app_text( named[i].name ) );
     }
 }
 
@@ -232,7 +233,7 @@ static void read_pictures( Palette *p )
     char  added[MAX_ITEMS * 64], *at;
     ULONG cb = sizeof( added ) - 1;
     memset( &p->items[0], 0, sizeof( Item ) );
-    strcpy( p->items[0].name, "Default" );
+    strcpy( p->items[0].name, T( DEFAULT ) );
     p->items[0].dflt = TRUE;
     p->n = 1;
     add_folder( p, WALLPAPER_DIR );
@@ -319,7 +320,7 @@ static void paint( Palette *p )
     HPS    hps = WinBeginPaint( p->client, NULLHANDLE, &all );
     ULONG  face = (ULONG)WinQuerySysColor( HWND_DESKTOP, SYSCLR_DIALOGBACKGROUND, 0 ) & 0xFFFFFF;
     ULONG  ink = (ULONG)WinQuerySysColor( HWND_DESKTOP, SYSCLR_WINDOWTEXT, 0 ) & 0xFFFFFF, i;
-    char   line[48];
+    char   line[96];
     GpiCreateLogColorTable( hps, 0, LCOLF_RGB, 0, 0, NULL );
     WinQueryWindowRect( p->client, &all );
     WinFillRect( hps, &all, (LONG)face );
@@ -344,8 +345,8 @@ static void paint( Palette *p )
             WinDrawText( hps, -1, (PCH)"Aa", &t, (LONG)best, 0, DT_CENTER | DT_VCENTER );
             /* Its contrast with the better text colour, and whether it
              * meets WCAG's 4.5:1 for text. */
-            sprintf( line, "%s %lu.%lu:1%s", best == RGB_WHITE ? "White" : "Black", (unsigned long)( r / 100 ), (unsigned long)( ( r % 100 ) / 10 ),
-                     r >= TEXT_RATIO ? "" : " (large)" );
+            snprintf( line, sizeof( line ), r >= TEXT_RATIO ? T( RATIO ) : T( RATIO_LARGE ), best == RGB_WHITE ? T( WHITE ) : T( BLACK ),
+                      (unsigned long)( r / 100 ), (unsigned long)( ( r % 100 ) / 10 ) );
             text_line( hps, &cell, sw.yBottom - LINE_CY - 2, line, ink );
         }
         ring( hps, &sw, 1, ink );
@@ -550,7 +551,7 @@ static void add_wallpaper( Palette *p )
     memset( &fd, 0, sizeof( fd ) );
     fd.cbSize = sizeof( fd );
     fd.fl = FDS_OPEN_DIALOG | FDS_CENTER;
-    fd.pszTitle = (PSZ)"Add a wallpaper";
+    fd.pszTitle = (PSZ)T( ADD_WALLPAPER );
     strcpy( fd.szFullFile, "C:\\*.PNG" );
     if( !WinFileDlg( HWND_DESKTOP, p->frame, &fd ) || fd.lReturn != DID_OK ) return;
     if( !picture_name( fd.szFullFile ) ) { WinAlarm( HWND_DESKTOP, WA_ERROR ); return; }
@@ -569,19 +570,19 @@ static HWND control( Palette *p, PCSZ cls, PCSZ text, ULONG style, LONG x, LONG 
 static void make_controls( Palette *p )
 {
     if( p->wallpaper ) {
-        static const char *modes[] = { "~Centred", "~Tiled", "~Scaled", "~Fill" };
+        static const int modes[] = { T_CENTRED, T_TILED, T_SCALED, T_FILL };
         ULONG i;
         for( i = 0; i < 4; i++ )
-            control( p, WC_BUTTON, modes[i], BS_AUTORADIOBUTTON | ( i == 0 ? WS_GROUP : 0 ), MARGIN + (LONG)i * 84, 36, 80, 18, ID_MODE + i );
+            control( p, WC_BUTTON, app_text( modes[i] ), BS_AUTORADIOBUTTON | ( i == 0 ? WS_GROUP : 0 ), MARGIN + (LONG)i * 84, 36, 80, 18, ID_MODE + i );
         WinCheckButton( p->client, ID_MODE + WRP_BG_FILL, 1 );
-        control( p, WC_BUTTON, "~Add...", BS_PUSHBUTTON | WS_GROUP, MARGIN, 8, 80, 22, ID_ADD );
+        control( p, WC_BUTTON, T( ADD ), BS_PUSHBUTTON | WS_GROUP, MARGIN, 8, 80, 22, ID_ADD );
     } else {
-        control( p, WC_BUTTON, "For the ~text (Ctrl when dragging)", BS_AUTOCHECKBOX | WS_GROUP, MARGIN, 36, 260, 18, ID_TEXTCLR );
+        control( p, WC_BUTTON, T( FOR_TEXT ), BS_AUTOCHECKBOX | WS_GROUP, MARGIN, 36, 260, 18, ID_TEXTCLR );
         control( p, WC_ENTRYFIELD, "", ES_MARGIN | WS_GROUP, MARGIN + 2, 10, 80, 18, ID_HEX );
         WinSendDlgItemMsg( p->client, ID_HEX, EM_SETTEXTLIMIT, MPFROMSHORT( 7 ), 0 );
-        control( p, WC_BUTTON, "C~hange", BS_PUSHBUTTON, MARGIN + 92, 8, 80, 22, ID_CHANGE );
+        control( p, WC_BUTTON, T( CHANGE ), BS_PUSHBUTTON, MARGIN + 92, 8, 80, 22, ID_CHANGE );
     }
-    control( p, WC_BUTTON, "Apply ~to...", BS_PUSHBUTTON, MARGIN + 92 * 2, 8, 96, 22, ID_APPLY );
+    control( p, WC_BUTTON, T( APPLY_TO ), BS_PUSHBUTTON, MARGIN + 92 * 2, 8, 96, 22, ID_APPLY );
 }
 
 /* F1: the palette's panel of Warpine's WPHELP.HLP, in a help instance
@@ -593,7 +594,7 @@ static void show_help( Palette *p )
         HELPINIT hi;
         memset( &hi, 0, sizeof( hi ) );
         hi.cb = sizeof( hi );
-        hi.pszHelpWindowTitle = (PSZ)"Help";
+        hi.pszHelpWindowTitle = (PSZ)T( HELP );
         hi.pszHelpLibraryName = (PSZ)"WPHELP.HLP";
         help = WinCreateHelpInstance( WinQueryAnchorBlock( HWND_DESKTOP ), &hi );
         if( !help ) return;
@@ -686,7 +687,7 @@ HWND palette_open( HAB hab, BOOL wallpaper )
     rows = ( p->n + COLS - 1 ) / COLS;
     cx = 2 * MARGIN + COLS * CELL_CX;
     cy = 2 * MARGIN + (LONG)rows * CELL_CY + BAR_CY;
-    p->frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, PAL_CLASS, wallpaper ? "Wallpaper Palette" : "Color Palette",
+    p->frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, PAL_CLASS, wallpaper ? T( WALLPAPER_PALETTE ) : T( COLOR_PALETTE ),
                                    0, NULLHANDLE, 0, &p->client );
     if( !p->frame ) return( NULLHANDLE );
     {

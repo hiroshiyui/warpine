@@ -28,8 +28,8 @@
 #include <wpshadow.h>
 #include "wpsint.h"
 
-#define FIND_DIR          "C:\\WARPINE\\FIND"
-#define FIND_TITLE        "Find results"
+#define FIND_DIR          WRP_WPS_FIND_DIR
+#define FIND_TITLE        WRP_WPS_FIND_TITLE
 #define FIND_MAX_DEPTH    16
 /* The most folders one search lists (round six's final review: links
  * inside a drive could make a tree of FIND_MAX_DEPTH levels huge). */
@@ -193,7 +193,7 @@ static MRESULT EXPENTRY find_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
         }
         _wpViewObject( (WPObject *)results, NULLHANDLE, OPEN_CONTENTS, 0 );
         if( !found )
-            WinMessageBox( HWND_DESKTOP, HWND_DESKTOP, "No objects were found.", "Find", 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
+            WinMessageBox( HWND_DESKTOP, HWND_DESKTOP, TR( "No objects were found." ), TR( "Find" ), 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
         WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
         return( 0 );
     }
@@ -219,7 +219,7 @@ HWND wrp_wps_find_dialog( WPFolder *folder )
     LONG  y;
     if( !folder ) return( NULLHANDLE );
     WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), FIND_CLASS, find_proc, CS_SIZEREDRAW, FIND_WORDS );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FIND_CLASS, (PSZ)"Find", 0, NULLHANDLE, 0, &client );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FIND_CLASS, TR( "Find" ), 0, NULLHANDLE, 0, &client );
     if( !frame ) return( NULLHANDLE );
     WinSetWindowULong( client, QW_FIND_SERIAL, wrp_wps_serial( (WPObject *)folder ) );
     r.xLeft = r.yBottom = 0;
@@ -228,12 +228,12 @@ HWND wrp_wps_find_dialog( WPFolder *folder )
     WinCalcFrameRect( frame, &r, FALSE );
     WinSetWindowPos( frame, HWND_TOP, 0, 0, r.xRight - r.xLeft, r.yTop - r.yBottom, SWP_SIZE );
     /* From the bottom: the buttons, the check box, the pattern. */
-    WinCreateWindow( client, WC_BUTTON, "~Find", WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, FIND_MARGIN, FIND_MARGIN,
+    WinCreateWindow( client, WC_BUTTON, TR( "~Find" ), WS_VISIBLE | BS_PUSHBUTTON | BS_DEFAULT, FIND_MARGIN, FIND_MARGIN,
                      FIND_BUTTON_CX, FIND_BUTTON_CY, client, HWND_TOP, DID_OK, NULL, NULL );
-    WinCreateWindow( client, WC_BUTTON, "Cancel", WS_VISIBLE | BS_PUSHBUTTON, 2 * FIND_MARGIN + FIND_BUTTON_CX,
+    WinCreateWindow( client, WC_BUTTON, TR( "Cancel" ), WS_VISIBLE | BS_PUSHBUTTON, 2 * FIND_MARGIN + FIND_BUTTON_CX,
                      FIND_MARGIN, FIND_BUTTON_CX, FIND_BUTTON_CY, client, HWND_TOP, DID_CANCEL, NULL, NULL );
     y = FIND_MARGIN + FIND_BUTTON_CY + FIND_MARGIN;
-    WinCreateWindow( client, WC_BUTTON, "Search ~sub-folders", WS_VISIBLE | BS_AUTOCHECKBOX, FIND_MARGIN, y,
+    WinCreateWindow( client, WC_BUTTON, TR( "Search ~sub-folders" ), WS_VISIBLE | BS_AUTOCHECKBOX, FIND_MARGIN, y,
                      FIND_CX - 2 * FIND_MARGIN, FIND_LINE_CY, client, HWND_TOP, FIND_ID_SUBFOLDERS, NULL, NULL );
     y += FIND_LINE_CY + 4;
     field = WinCreateWindow( client, WC_ENTRYFIELD, "*", WS_VISIBLE | ES_MARGIN | ES_AUTOSCROLL, FIND_MARGIN, y,

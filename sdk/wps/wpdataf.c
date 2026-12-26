@@ -224,7 +224,7 @@ static BOOL any_program( WPObject *prog, void *arg )
     struct all_programs *l = (struct all_programs *)arg;
     PSZ                  title;
     if( l->n >= l->max ) return( TRUE );
-    title = _wpQueryTitle( prog );
+    title = wrp_wps_shown_title( prog );
     l->handles[l->n] = _wpQueryHandle( prog );
     snprintf( l->titles[l->n], WRP_WPS_TITLE_SHOWN, "%s", title ? title : "" );
     if( l->handles[l->n] ) l->n++;
@@ -351,7 +351,7 @@ SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMen
             mi.iPosition = MIT_END;
             mi.afStyle = MIS_TEXT;
             mi.id = (USHORT)( WPMENUID_OPENAS_FIRST + i );
-            WinSendMsg( sub, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( _wpQueryTitle( live[i] ) ) );
+            WinSendMsg( sub, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( wrp_wps_shown_title( live[i] ) ) );
             _wpUnlockObject( live[i] );
         }
     }
@@ -360,7 +360,7 @@ SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMen
     mi.afStyle = MIS_TEXT | MIS_SUBMENU;
     mi.id = WPMENUID_OPENAS;
     mi.hwndSubMenu = sub;
-    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "Open ~as" ) );
+    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( TR( "Open ~as" ) ) );
     return( TRUE );
 }
 
