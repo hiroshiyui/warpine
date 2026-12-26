@@ -65,6 +65,14 @@ impl ModuleFile {
         }
     }
 
+    /// The file's name, without its folder.
+    pub(crate) fn file_name(&self) -> &str {
+        match self {
+            ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } | ModuleFile::InPackage { path: p, .. } =>
+                p.rsplit(['/', '\\']).next().unwrap_or(p),
+        }
+    }
+
     /// Open the file: a host file directly, a drive's file read whole
     /// through its backend (at most [`MAX_DRIVE_MODULE`] bytes).
     pub(crate) fn open(&self, shared: &super::SharedState) -> io::Result<Box<dyn ModuleReader>> {
@@ -330,10 +338,7 @@ impl super::Loader {
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, object_extent(o))).collect();
-            let name = match path {
-                ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::OnDrive { os2: p, .. } | ModuleFile::InPackage { path: p, .. } =>
-                    p.rsplit(['/', '\\']).next().unwrap_or(p),
-            };
+            let name = path.file_name();
             dlls.exe_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
         }
 
@@ -361,6 +366,8 @@ impl super::Loader {
         // `lx-link --utf8`: the program opted in to UTF-8 (ADR-0184 step 4),
         // before any of its code (or its DLLs' initialisation) runs.
         self.apply_program_flags();
+        // In the program's code page, which that may have changed.
+        self.load_translations(super::managers::EXE_RESOURCE_MODULE, path);
 
         // The DLLs the program imports, before its fixups refer to them.
         // They stay as long as it runs.
@@ -673,6 +680,7 @@ impl super::Loader {
                 }
             }
         }
+        self.load_translations(handle, dll_path);
 
         // A debugger attached to a running program reads the new module
         // list at the next stop (ADR-0104).

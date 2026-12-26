@@ -255,6 +255,21 @@ pub fn offered_for<'a>(wanted: &[LocaleName], offered: &'a str) -> Vec<&'a str> 
     out
 }
 
+/// The names of the translations of a program whose own texts are in `own`
+/// to look for, best first, for a reader of `wanted`: none after its own
+/// language, which needs none (ADR-0236 decision 3).
+pub fn translations_for(wanted: &[LocaleName], own: &LocaleName) -> Vec<LocaleName> {
+    let mut out: Vec<LocaleName> = Vec::new();
+    for want in wanted {
+        for name in want.stand_ins() {
+            if name.full() == own.full() { return out; }
+            if !out.contains(&name) { out.push(name); }
+        }
+        if want.is_read_as(own) { break; }
+    }
+    out
+}
+
 /// What one source says about the locale: Warpine's settings, CONFIG.SYS,
 /// the session (`WrpSetSessionLocale`) or the host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -472,6 +487,16 @@ mod tests {
         assert_eq!(of("zh_TW:ja_JP:en_US", "en:ja:zh_TW:de"), "zh_TW:ja:en");
         assert_eq!(of("zh_TW:en_GB", "zh:en_US:en-GB:EN"), "en-GB:EN:en_US", "as they are written, the nearest first");
         assert_eq!((of("ja_JP", "en:de"), of("ja_JP", ""), of("ja", "ja_JP:?: ja_JP ")), ("".into(), "".into(), "ja_JP".into()));
+    }
+
+    #[test]
+    fn translations_are_looked_for_up_to_the_program_s_own_language() {
+        let of = |wanted: &str, own: &str| list_text(&translations_for(&languages(wanted), &LocaleName::parse(own).unwrap()));
+        assert_eq!(of("zh_TW:ja_JP:en_US", "en"), "zh_TW:ja_JP:ja");
+        assert_eq!(of("zh_TW:ja_JP:en_US", "ja"), "zh_TW");
+        assert_eq!(of("zh_TW:ja_JP", "de"), "zh_TW:ja_JP:ja");
+        assert_eq!([of("en_US:ja", "en"), of("en_GB:ja", "en"), of("en_GB:ja", "en_AU")], ["", "en_GB", "en_GB:en:en_US"]);
+        assert_eq!(of("zh_HK:en", "zh_TW"), "zh_HK");
     }
 
     #[test]

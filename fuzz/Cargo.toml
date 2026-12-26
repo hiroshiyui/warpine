@@ -398,3 +398,9 @@ name = "uls_text"
 path = "fuzz_targets/uls_text.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "translate"
+path = "fuzz_targets/translate.rs"
+test = false
+doc = false

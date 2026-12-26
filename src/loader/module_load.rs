@@ -217,14 +217,14 @@ impl Loader {
     /// an importing module before those it imports, whose end frees the
     /// objects of all and returns `rc`; `None` when there is none to call
     /// and they are freed.
-    fn unload(&self, tid: u32, gone: Vec<Unloaded>, rc: u32) -> Option<CallChain> {
+    fn unload(&self, tid: u32, mut gone: Vec<Unloaded>, rc: u32) -> Option<CallChain> {
         let steps: Vec<CallStep> = gone.iter()
             .filter_map(|m| m.terminate.map(|entry| CallStep::hook(entry, vec![m.handle, TERM_FLAG], false))).collect();
         if steps.is_empty() {
             self.unload_now(gone);
             return None;
         }
-        self.forget_modules(&gone);
+        self.forget_modules(&mut gone);
         let hmod = gone[0].handle;
         let bases = gone.into_iter().flat_map(|m| m.object_bases).collect();
         self.shared.dll_mgr.lock_or_recover().pending_free.insert(hmod, bases);
@@ -234,18 +234,19 @@ impl Loader {
     /// Unload `gone` without calling into the program: modules never
     /// initialized, or a place that can make no call (a load that fails
     /// before its first call).
-    pub(crate) fn unload_now(&self, gone: Vec<Unloaded>) {
-        self.forget_modules(&gone);
+    pub(crate) fn unload_now(&self, mut gone: Vec<Unloaded>) {
+        self.forget_modules(&mut gone);
         self.free_module_objects(gone.into_iter().flat_map(|m| m.object_bases));
     }
 
     /// The resources of `gone`, which lie in the pages about to be freed,
-    /// and the debugger's list.
-    fn forget_modules(&self, gone: &[Unloaded]) {
+    /// and the debugger's list. The memory of their translations joins
+    /// their objects.
+    fn forget_modules(&self, gone: &mut [Unloaded]) {
         if gone.is_empty() { return; }
         {
             let mut resources = self.shared.resource_mgr.lock_or_recover();
-            for m in gone { resources.remove_module(m.handle); }
+            for m in gone.iter_mut() { m.object_bases.extend(resources.remove_module(m.handle)); }
         }
         if let Some(gdb) = self.shared.gdb_state.as_ref() { gdb.libraries_changed(); }
     }
@@ -265,9 +266,9 @@ impl Loader {
     pub(crate) fn module_load_left(&self, hmod: u32, chain: &CallChain) {
         let gone = self.shared.dll_mgr.lock_or_recover().leave_load(hmod, chain.inits as usize, chain.inits_ready() as usize);
         self.shared.module_ready.notify_all();
-        let Some(gone) = gone else { return };
+        let Some(mut gone) = gone else { return };
         log::warn!("an exception left the _DLL_InitTerm of module {hmod:#x} or a module it imports");
-        self.forget_modules(&gone);
+        self.forget_modules(&mut gone);
     }
 }
 

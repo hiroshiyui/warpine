@@ -12,6 +12,9 @@ mod pm_msgbox;
 mod pm_controls;
 pub(crate) mod pm_dialog;
 pub mod res_templates;
+pub mod res_file;
+pub mod translate;
+pub mod translations;
 pub mod pointer_codec;
 pub mod wav;
 mod pm_error;
@@ -568,6 +571,9 @@ pub struct SharedState {
     pub mem_mgr: Mutex<MemoryManager>,
     pub handle_mgr: mutex_ext::Ordered<HandleManager>,
     pub resource_mgr: Mutex<ResourceManager>,
+    /// The translations beside the program (ADR-0236), for its message
+    /// files; unset without a `LANG` folder.
+    pub program_translations: std::sync::OnceLock<translations::Translations>,
     pub shmem_mgr: Mutex<SharedMemManager>,
     /// The session's shared arena, once attached (`shared_arena.rs`);
     /// without it shared memory stays within this process.
@@ -892,6 +898,7 @@ impl Loader {
             mem_mgr: Mutex::new(mem_mgr),
             handle_mgr: mutex_ext::Ordered::new(handle_mgr, LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
             resource_mgr: Mutex::new(resource_mgr),
+            program_translations: Default::default(),
             shmem_mgr: Mutex::new(shmem_mgr),
             arena: std::sync::OnceLock::new(),
             shared_sems: std::sync::OnceLock::new(),
@@ -1057,6 +1064,7 @@ impl Loader {
             mem_mgr:      Mutex::new(mem_mgr),
             handle_mgr:   mutex_ext::Ordered::new(HandleManager::new(), LOCK_LEVEL_HANDLE_MGR, "handle_mgr"),
             resource_mgr: Mutex::new(ResourceManager::new()),
+            program_translations: Default::default(),
             shmem_mgr:    Mutex::new(SharedMemManager::new()),
             arena: std::sync::OnceLock::new(),
             shared_sems: std::sync::OnceLock::new(),

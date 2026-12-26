@@ -310,6 +310,7 @@ impl super::Loader {
             debug!("  DosSetProcessCp({}) → ERROR_INVALID_CODE_PAGE", cp);
             return ERROR_INVALID_CODE_PAGE;
         }
+        self.retranslate(cp);
         debug!("  DosSetProcessCp({}) → NO_ERROR", cp);
         NO_ERROR
     }

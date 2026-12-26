@@ -763,6 +763,29 @@ pub fn read_whole_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, os
     plan?.run()
 }
 
+/// Folder `os2_path`, when there is one, kept to read files of it with
+/// `dm`'s lock let go.
+pub fn folder_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str) -> Option<Folder> {
+    use super::mutex_ext::MutexExt;
+    ready_package(dm, os2_path);
+    let ReadPlan { backend, rel, .. } = dm.lock_or_recover().read_plan(os2_path, 0).ok()?;
+    let status = backend.query_path_info(&rel, 1).ok()?;
+    status.attributes.contains(FileAttribute::DIRECTORY).then_some(Folder { backend, rel })
+}
+
+/// A folder of a drive ([`folder_unlocked`]).
+pub struct Folder {
+    backend: std::sync::Arc<dyn VfsBackend>,
+    rel: String,
+}
+
+impl Folder {
+    /// The whole file `path` (`/` between parts) of it, at most `max` bytes.
+    pub fn read(&self, path: &str, max: usize) -> VfsResult<Vec<u8>> {
+        ReadPlan { backend: self.backend.clone(), rel: format!("{}/{path}", self.rel), max }.run()
+    }
+}
+
 /// Copy `src_path` to `dst_path` holding `dm` only for the checks
 /// (ADR-0168, step 2).
 pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {

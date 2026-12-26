@@ -7,6 +7,7 @@
 //! load-again sequences the input chooses (ADR-0112 addendum 2026-12-19).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// The next handle from `*next` that `in_use` does not claim, counting up
 /// and wrapping back to `first` past `u32::MAX`; `*next` moves past it.
@@ -23,11 +24,30 @@ pub(crate) fn next_free_handle(next: &mut u32, first: u32, in_use: impl Fn(u32) 
 /// (`NULLHANDLE` in `GpiLoadBitmap`, `WinLoadString`, `DosGetResource` …).
 pub const EXE_RESOURCE_MODULE: u32 = 0;
 
+/// The resources of a file (`.res`), by type and name.
+pub type ResourceFile = HashMap<(u16, u16), Vec<u8>>;
+
+/// The translated resources of a module in one code page.
+#[derive(Default)]
+pub struct Built {
+    /// The memory they are in; 0 when there are none.
+    pub block: u32,
+    /// Type and name → address and size.
+    pub resources: HashMap<(u16, u16), (u32, u32)>,
+}
+
 /// The resources of the executable and of the loaded DLLs.
 pub struct ResourceManager {
     // (module handle, type_id, name_id) → (guest_addr, size); the
     // executable is `EXE_RESOURCE_MODULE`, a DLL its module handle.
     resources: HashMap<(u32, u16, u16), (u32, u32)>,
+    /// Module handle → its translations as read, best first
+    /// (`translations.rs`, ADR-0236).
+    pub(super) translations: HashMap<u32, Arc<Vec<ResourceFile>>>,
+    /// Those made of them, by module and code page.
+    built: HashMap<(u32, u32), Built>,
+    /// The code page of the ones in use, by module.
+    in_use: HashMap<u32, u32>,
 }
 
 impl Default for ResourceManager {
@@ -36,7 +56,7 @@ impl Default for ResourceManager {
 
 impl ResourceManager {
     pub fn new() -> Self {
-        ResourceManager { resources: HashMap::new() }
+        ResourceManager { resources: HashMap::new(), translations: HashMap::new(), built: HashMap::new(), in_use: HashMap::new() }
     }
 
     pub fn add(&mut self, hmod: u32, type_id: u16, name_id: u16, guest_addr: u32, size: u32) {
@@ -44,14 +64,41 @@ impl ResourceManager {
     }
 
     /// The resource `type_id` / `name_id` of module `hmod`
-    /// (`EXE_RESOURCE_MODULE` for the executable).
+    /// (`EXE_RESOURCE_MODULE` for the executable), in the user's language
+    /// when it has a translation.
     pub fn find(&self, hmod: u32, type_id: u16, name_id: u16) -> Option<(u32, u32)> {
+        let translated = self.in_use.get(&hmod).and_then(|&cp| self.built.get(&(hmod, cp))?.resources.get(&(type_id, name_id)));
+        if let Some(&at) = translated { return Some(at); }
         self.resources.get(&(hmod, type_id, name_id)).copied()
     }
 
-    /// Forget the resources of an unloaded module.
-    pub fn remove_module(&mut self, hmod: u32) {
+    /// The resources of `hmod` as its file has them.
+    pub(super) fn own_resources(&self, hmod: u32) -> Vec<((u16, u16), (u32, u32))> {
+        self.resources.iter().filter(|((m, _, _), _)| *m == hmod).map(|(&(_, t, n), &at)| ((t, n), at)).collect()
+    }
+
+    /// Use the translations of `hmod` made for code page `cp`, if they are.
+    pub(super) fn use_built(&mut self, hmod: u32, cp: u32) -> bool {
+        let made = self.built.contains_key(&(hmod, cp));
+        if made { self.in_use.insert(hmod, cp); }
+        made
+    }
+
+    /// Keep and use `built`, the translations of `hmod` for `cp`; false
+    /// when there are some, or the module is gone.
+    pub(super) fn add_built(&mut self, hmod: u32, cp: u32, built: Built) -> bool {
+        if !self.translations.contains_key(&hmod) || self.use_built(hmod, cp) { return false; }
+        self.built.insert((hmod, cp), built);
+        self.use_built(hmod, cp)
+    }
+
+    /// Forget the resources of an unloaded module; the memory of its
+    /// translations, to be freed with its objects.
+    pub fn remove_module(&mut self, hmod: u32) -> Vec<u32> {
         self.resources.retain(|&(m, _, _), _| m != hmod);
+        self.translations.remove(&hmod);
+        self.in_use.remove(&hmod);
+        self.built.extract_if(|&(m, _), _| m == hmod).map(|(_, b)| b.block).filter(|&b| b != 0).collect()
     }
 }
 
