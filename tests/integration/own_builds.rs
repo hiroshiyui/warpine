@@ -2530,6 +2530,74 @@ tests! {
     test_c_locale_from_clang: test_c_locale("clang");
 }
 
+/// ADR-0236: samples/c_lang_test, a program in English with translations
+/// beside it, as a 32-bit program, a WE one and that in a package. Its
+/// first user is a Taiwanese worker in Japan who reads Mandarin, then
+/// Japanese, then English: each text falls back on its own.
+fn test_c_lang(compiler: &str) {
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
+    if !compiler_available(compiler) {
+        eprintln!("skipping c_lang_test with {compiler}: not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), shared_sdk::build(compiler), shared_sdk::READY.to_string(),
+                format!("BUILD={}", dir.path().display()), format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc")), format!("OS2_MSG={}", env!("CARGO_BIN_EXE_os2msg")),
+                format!("WAP={}", env!("CARGO_BIN_EXE_wap"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/c_lang_test", "all", "package"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make -C samples/c_lang_test ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let run = |name: &str, args: &[&str], languages: &str, area: Option<(&str, &str)>| {
+        let out = Command::new("timeout").arg("60").arg(warpine()).args([&format!("--language={languages}"), "--country=DE"])
+            .arg(dir.path().join(name)).args(args)
+            .envs(PINNED_ENV.iter().copied().filter(|(k, _)| !matches!(*k, "WARPINE_COUNTRY" | "WARPINE_CODEPAGE" | "WARPINE_LANGUAGE")))
+            .env_remove("WARPINE_CODEPAGE").env_remove("WARPINE_HEADLESS").envs(area)
+            .envs([("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy"), ("WARPINE_DESKTOP", "local"), ("RUST_LOG", "error")])
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .stdin(Stdio::null()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        assert_eq!(out.status.code(), Some(0), "{compiler} {name} {languages}: {text}{}", String::from_utf8_lossy(&out.stderr));
+        text
+    };
+    const JAPANESE_MENU: &str = "menu: ファイル(~F) オープン(~O) やめる(~Q) ヘルプ(~H)\n";
+    let area = Some(("WARPINE_HIGH_MEMORY", "area"));
+    for (name, area) in [("c_lang_test.exe", None), ("we/c_lang_test.exe", None), ("we/c_lang_test.exe", area), ("c_lang_test.wap", None)] {
+        let text = run(name, &[], "zh_TW:ja:en_US", area);
+        // The word for goodbye and the menu, which has an item more than
+        // its Mandarin translation, are Japanese; the version is English.
+        for line in ["languages: zh_TW:ja_JP:en_US\n", "string 100: 早安\nstring 101: 檔案\nstring 102: さようなら\nstring 103: Version 1\n",
+                     JAPANESE_MENU, "dialog: 關於 / 會說三種語言的程式 / 確定\n", "message: APP0001: 找不到檔案 NOTES.TXT。\n", "done 4/4\n"] {
+            assert!(text.contains(line), "{compiler} {name}: {line}{text}");
+        }
+        // Big5 has no 続: a 32-bit program in it says that in English.
+        let second = if name == "c_lang_test.exe" { "message: Continue (Y/N)?\n" } else { "message: 続けますか (Y/N)?\n" };
+        assert!(text.contains(second), "{compiler} {name}: {second}{text}");
+        // English before Japanese is the program's own; a text in its
+        // code has other languages.
+        let text = run(name, &[], "de:en_GB:ja", area);
+        for line in ["in code: Guten Morgen\n", "string 100: Good morning\n", "menu: ~File ~Open ~Quit ~Help\n", "dialog: About /", "message: Continue (Y/N)?\n"] {
+            assert!(text.contains(line), "{compiler} {name}: {line}{text}");
+        }
+        assert!(run(name, &[], "ja", area).contains(JAPANESE_MENU), "{compiler} {name}");
+    }
+    // One program in another language than its user's, as a program object
+    // starts it: its texts and code page, and not the region's dates.
+    for (name, codepage) in [("c_lang_test.exe", 932), ("we/c_lang_test.exe", 1208)] {
+        let text = run(name, &["start", "ja_JP"], "zh_TW", None);
+        assert!(text.contains(&format!("started: languages ja_JP dates de_DE codepage {codepage} translated 1\n")), "{compiler} {name}: {text}");
+    }
+}
+
+tests! {
+    test_c_lang_from_gcc: test_c_lang("gcc");
+    test_c_lang_from_clang: test_c_lang("clang");
+}
+
 /// A package's temporary folder (round nine follow-ups, ADR-0165 addendum
 /// 2026-12-18): c_sdk_test's `tmp` mode, run from a `.WAP`, finds `TMP`
 /// naming `C:\WARPINE\DATA\<ID>\TMP`, where `tmpnam` and `tmpfile` work

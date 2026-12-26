@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The program in Japanese; the version is left to the program's own text. */
+#define INCL_WIN
+#include <os2.h>
+#include "c_lang_test.h"
+
+CODEPAGE 1208
+
+MENU ID_MENU
+BEGIN
+    SUBMENU "ファイル(~F)", IDM_FILE
+    BEGIN
+        MENUITEM "オープン(~O)", IDM_OPEN
+        MENUITEM "やめる(~Q)", IDM_QUIT
+    END
+    MENUITEM "ヘルプ(~H)", IDM_HELP
+END
+
+DLGTEMPLATE ID_ABOUT
+BEGIN
+    DIALOG "このプログラムについて", ID_ABOUT, 20, 20, 160, 50, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LTEXT         "三か国語のプログラム", IDD_LABEL, 8, 30, 144, 8
+        DEFPUSHBUTTON "了解", DID_OK, 8, 6, 40, 14
+    END
+END
+
+STRINGTABLE
+BEGIN
+    IDS_GREETING, "おはようございます"
+    IDS_FILES,    "ファイル"
+    IDS_BYE,      "さようなら"
+END

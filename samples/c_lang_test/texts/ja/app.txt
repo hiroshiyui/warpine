@@ -1,0 +1,4 @@
+; The messages in Japanese.
+APP
+APP0001E: ファイル%1が見つかりません。
+APP0002P: 続けますか (Y/N)?

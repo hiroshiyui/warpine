@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* c_lang_test.rc - the program's own texts, in English (ADR-0236). */
+#define INCL_WIN
+#include <os2.h>
+#include "c_lang_test.h"
+
+MENU ID_MENU
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~Open", IDM_OPEN
+        MENUITEM "~Quit", IDM_QUIT
+    END
+    MENUITEM "~Help", IDM_HELP
+END
+
+DLGTEMPLATE ID_ABOUT
+BEGIN
+    DIALOG "About", ID_ABOUT, 20, 20, 120, 50, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LTEXT         "A program in three languages", IDD_LABEL, 8, 30, 104, 8
+        DEFPUSHBUTTON "OK", DID_OK, 8, 6, 40, 14
+    END
+END
+
+STRINGTABLE
+BEGIN
+    IDS_GREETING, "Good morning"
+    IDS_FILES,    "Files"
+    IDS_BYE,      "Goodbye"
+    IDS_VERSION,  "Version 1"
+END

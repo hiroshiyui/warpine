@@ -85,7 +85,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
         "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test",
         "som_ir_test", "cxx_test", "cxx_callback_test", "libcxx_test", "wap_hello", "bus_test", "host_notify_test",
         "som_bus_test", "file_thread_test", "wrp_aio_test", "im_test", "dde_width_test", "shapes", "som_test",
-        "wcxx_throw_test", "socket44_test", "c_locale_test",
+        "wcxx_throw_test", "socket44_test", "c_locale_test", "c_lang_test",
     ];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -955,6 +955,35 @@ fn a_language_and_a_region_reach_a_program_apart() {
             None => assert!(!text.contains("LANGUAGE"), "{text}"),
         }
     }
+}
+
+/// A program built long ago, by Open Watcom's compilers, translated from
+/// outside (ADR-0236): pm_frame_accel_test compares the texts it loads
+/// with its own, so its checks name what it got instead.
+#[test]
+fn a_built_program_is_translated_by_files_beside_it() {
+    let sample = sample_path("samples/pm_frame_accel_test/pm_frame_accel_test.exe");
+    if !kvm_available() || !Path::new(&sample).exists() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::copy(&sample, dir.path().join("accel.exe")).unwrap();
+    std::fs::create_dir_all(dir.path().join("lang/ja")).unwrap();
+    let source = dir.path().join("accel.rc");
+    std::fs::write(&source, "CODEPAGE 1208\nMESSAGETABLE\nBEGIN\n 17, \"十七\"\nEND\nSTRINGTABLE\nBEGIN\n 5, \"五番目の文字列\"\nEND\n").unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_os2rc")).arg(&source).arg("-o").arg(dir.path().join("lang/ja/Accel.res")).output().expect("os2rc");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let run = |language: &str| {
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(format!("--language={language}")).arg(dir.path().join("accel.exe"))
+            .envs(PINNED_ENV.iter().copied()).env("WARPINE_LANGUAGE", language).env("WARPINE_CODEPAGE", "932")
+            .env("XDG_DATA_HOME", dir.path()).env("WARPINE_DESKTOP", "local").env("RUST_LOG", "error")
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env_remove("WARPINE_HEADLESS")
+            .stdin(Stdio::null()).output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let english = run("en_US:ja");
+    assert!(english.contains("WinLoadString: ok") && english.contains("WinLoadMessage: ok"), "{english}");
+    let japanese = run("ja");
+    assert!(japanese.contains("WinLoadString: FAIL got 14 want 11") && japanese.contains("WinLoadMessage: FAIL got 4 want 9"),
+            "two bytes a character in code page 932:\n{japanese}");
 }
 
 /// dbcs_test: DosQueryDBCSEnv after DosSetProcessCp(932) (NLS 6), then

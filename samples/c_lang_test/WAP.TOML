@@ -1,0 +1,5 @@
+[package]
+id = "org.warpine.samples.lang"
+name = "Languages"
+version = "1.0"
+program = "c_lang_test.exe"

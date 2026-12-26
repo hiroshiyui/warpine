@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The program in Taiwanese Mandarin, as far as somebody got: no word for
+ * goodbye, and a menu from before the program had Help, which is therefore
+ * not used. The next of the user's languages stands in for each. */
+#define INCL_WIN
+#include <os2.h>
+#include "c_lang_test.h"
+
+CODEPAGE 1208
+
+MENU ID_MENU
+BEGIN
+    SUBMENU "檔案(~F)", IDM_FILE
+    BEGIN
+        MENUITEM "開啟(~O)", IDM_OPEN
+        MENUITEM "離開(~Q)", IDM_QUIT
+    END
+END
+
+DLGTEMPLATE ID_ABOUT
+BEGIN
+    DIALOG "關於", ID_ABOUT, 20, 20, 140, 50, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        LTEXT         "會說三種語言的程式", IDD_LABEL, 8, 30, 124, 8
+        DEFPUSHBUTTON "確定", DID_OK, 8, 6, 40, 14
+    END
+END
+
+STRINGTABLE
+BEGIN
+    IDS_GREETING, "早安"
+    IDS_FILES,    "檔案"
+END

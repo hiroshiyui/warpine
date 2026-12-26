@@ -1,0 +1,3 @@
+; The messages in Taiwanese Mandarin; the second is not translated yet.
+APP
+APP0001E: 找不到檔案 %1。

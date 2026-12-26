@@ -1,0 +1,4 @@
+; app.txt - the program's own messages, in English, bound into it.
+APP
+APP0001E: The file %1 was not found.
+APP0002P: Continue (Y/N)?
