@@ -12,6 +12,8 @@ samples/rust_we_hello/target/
 /vendor/vulkan/
 # Khronos' OpenGL registry, fetched by vendor/setup_opengl_registry.sh (ADR-0217)
 /vendor/opengl/
+# Unicode's locale data, fetched by vendor/setup_cldr.sh (ADR-0234)
+/vendor/cldr/
 # OS/2 build artifacts
 *.exe
 *.dll

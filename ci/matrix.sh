@@ -150,6 +150,8 @@ case "$MODE" in
         cargo run -q --bin gen_vulkan -- check
         ./vendor/setup_opengl_registry.sh
         cargo run -q --bin gen_gl -- check
+        ./vendor/setup_cldr.sh
+        cargo run -q --bin gen_locales -- check
         # The whole dependency policy of deny.toml, advisories included
         # (the pre-commit hook checks only what needs no network).
         step "dependency policy (cargo deny, with advisories)"

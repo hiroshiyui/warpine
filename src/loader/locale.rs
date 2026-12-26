@@ -78,7 +78,7 @@ fn codepage(text: &str) -> Option<u32> {
 /// 949 and 950 for East Asia, 866 for Cyrillic, 852 for Central Europe, 437
 /// for US English and 850 for the rest (languages whose OS/2 code page
 /// Warpine lacks, e.g. Greek 869, also get 850).
-fn usual_codepage(name: &LocaleName) -> u32 {
+pub(crate) fn usual_codepage(name: &LocaleName) -> u32 {
     let name = name.full();
     match (name.language(), name.territory()) {
         ("ja", _) => 932,

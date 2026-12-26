@@ -2515,6 +2515,13 @@ LIBUNI.15    UniScanForAttr
 LIBUNI.16    UniCreateAttrObject
 LIBUNI.17    UniCreateTransformObject
 LIBUNI.18    UniFreeTransformObject
+LIBUNI.19    UniQueryLocaleObject
+LIBUNI.20    UniCreateLocaleObject
+LIBUNI.21    UniFreeLocaleObject
+LIBUNI.22    UniFreeMem
+LIBUNI.28    UniFreeLocaleInfo
+LIBUNI.29    UniQueryLocaleInfo
+LIBUNI.30    UniQueryLocaleItem
 LIBUNI.31    UniStrcat
 LIBUNI.32    UniStrchr
 LIBUNI.33    UniStrcmp
@@ -2530,6 +2537,8 @@ LIBUNI.45    UniStrpbrk
 LIBUNI.47    UniStrrchr
 LIBUNI.48    UniStrspn
 LIBUNI.49    UniStrstr
+LIBUNI.54    UniLocaleStrToToken
+LIBUNI.55    UniLocaleTokenToStr
 LIBUNI.56    UniTransformStr
 LIBUNI.57    UniTransLower
 LIBUNI.58    UniTransUpper
@@ -2538,9 +2547,14 @@ LIBUNI.60    UniToupper
 LIBUNI.61    UniStrupr
 LIBUNI.62    UniStrlwr
 LIBUNI.63    UniStrtok
+LIBUNI.67    UniMapCtryToLocale
 LIBUNI.71    UniQueryChar
 LIBUNI.74    UniQueryAttr
 LIBUNI.75    UniQueryStringType
 LIBUNI.76    UniQueryCharType
 LIBUNI.77    UniQueryNumericValue
 LIBUNI.78    UniQueryCharTypeTable
+LIBUNI.156   UniQueryLocaleValue
+LIBUNI.157   UniQueryLocaleList
+LIBUNI.158   UniQueryLanguageName
+LIBUNI.159   UniQueryCountryName

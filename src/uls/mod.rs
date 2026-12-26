@@ -8,4 +8,7 @@
 //! are Unicode's, by ICU4X.
 
 pub mod chars;
+pub mod items;
+pub mod locale;
+pub mod texts;
 pub mod transform;

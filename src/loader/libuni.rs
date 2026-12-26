@@ -10,6 +10,8 @@
 //! A string that cannot be read, or has no end within [`MAX_TEXT`], gives
 //! the call's failure: NULL, 0 or `ULS_INVALID`. OS/2 would end the program.
 
+mod locales;
+
 use std::collections::HashMap;
 
 use super::MutexExt;
@@ -17,7 +19,10 @@ use super::constants::LIBUNI_BASE;
 use super::guest_ptr::GuestPtr;
 use super::uconv::{ULS_BADOBJECT, ULS_BUFFERFULL, ULS_INVALID, ULS_NOMEMORY, ULS_SUCCESS};
 use crate::uls::chars::{Attribute, CHAR_TYPES, CHAR_TYPE_BYTES, Kind, numeric_value};
+use crate::settings::locale_names::Aspect;
+use crate::uls::locale::{Locale, country_name, language_name};
 use crate::uls::transform::{Casing, Transform, each_char};
+use locales::Given;
 
 const ULS_NOMATCH: u32 = 0x0002_0400 | 17;
 const ULS_UNSUPPORTED: u32 = 0x0002_0400 | 20;
@@ -41,6 +46,7 @@ const _: () = assert!(FIRST_OBJECT > super::guest_ptr::NO_MEMORY);
 enum Object {
     Attributes(Attribute),
     Transform(Transform),
+    Locale(Box<Locale>),
 }
 
 /// What LIBUNI keeps for a program.
@@ -50,6 +56,8 @@ pub struct LibUni {
     made: u32,
     /// Where the program has the table of character types, once it asked.
     char_types: Option<u32>,
+    /// The blocks it was given and has not given back.
+    given: HashMap<u32, Given>,
 }
 
 impl LibUni {
@@ -66,10 +74,10 @@ impl LibUni {
     }
 
     fn attributes(&self, handle: u64) -> Option<Attribute> {
-        match self.objects.get(&u32::try_from(handle).ok()?)? { Object::Attributes(a) => Some(*a), Object::Transform(_) => None }
+        match self.objects.get(&u32::try_from(handle).ok()?)? { Object::Attributes(a) => Some(*a), _ => None }
     }
     fn transform(&self, handle: u64) -> Option<Transform> {
-        match self.objects.get(&u32::try_from(handle).ok()?)? { Object::Transform(t) => Some(*t), Object::Attributes(_) => None }
+        match self.objects.get(&u32::try_from(handle).ok()?)? { Object::Transform(t) => Some(*t), _ => None }
     }
 }
 
@@ -150,6 +158,21 @@ impl super::Loader {
             "UniCreateTransformObject" => code(self.uni_create(a[0], p(1), p(2), |name, casing| Transform::named(name, casing).map(Object::Transform))),
             "UniTransformStr" => code(self.uni_transform(a[0], [p(1), p(2), p(3), p(4)])),
             "UniFreeTransformObject" => code(self.uni_free_object(a[0], |o| matches!(o, Object::Transform(_)))),
+
+            "UniCreateLocaleObject" => code(self.uni_create_locale(a[0] as u32, p(1), p(2))),
+            "UniQueryLocaleObject" => code(self.uni_query_locale(a[0], a[1] as i32, a[2] as u32, p(3))),
+            "UniFreeLocaleObject" => code(self.uni_free_object(a[0], |o| matches!(o, Object::Locale(_)))),
+            "UniFreeMem" => code(self.uni_take_back(a[0], Given::Memory)),
+            "UniQueryLocaleInfo" => code(self.uni_info(a[0], p(1))),
+            "UniFreeLocaleInfo" => code(self.uni_take_back(a[0], Given::Info)),
+            "UniQueryLocaleItem" => code(self.uni_item(a[0], a[1] as u32, p(2))),
+            "UniQueryLocaleValue" => code(self.uni_value(a[0], a[1] as u32, p(2))),
+            "UniQueryLocaleList" => code(self.uni_locale_list(a[0] as u32, p(1), a[2] as i32)),
+            "UniLocaleStrToToken" => code(self.uni_token_of(a[0] as u32, p(1), p(2))),
+            "UniLocaleTokenToStr" => code(self.uni_token_name(a[0] as u32, a[1] as u32, p(2))),
+            "UniMapCtryToLocale" => code(self.uni_locale_of_country(a[0] as u32, p(1), size(2))),
+            "UniQueryLanguageName" => code(self.uni_called(p(0), p(1), p(2), language_name)),
+            "UniQueryCountryName" => code(self.uni_called(p(0), p(1), p(2), country_name)),
 
             "UniStrlen" => self.uni_text(p(0)).map_or(0, |t| t.len() as u64),
             "UniStrcpy" => self.uni_text(p(1)).map_or(0, |t| self.uni_store(a[0], 0, t, true)),
@@ -281,7 +304,7 @@ impl super::Loader {
 
     /// How the locale object `locale` changes case; `None` when it is none.
     fn uni_casing(&self, locale: u64) -> Option<Casing> {
-        (locale == 0).then_some(Casing::Unicode)
+        self.uni_locale(locale).map(|l| Casing::of_language(l.of(Aspect::Characters).language()))
     }
 
     /// Make an object of the name at `name`, its handle put at `place`.
@@ -289,7 +312,11 @@ impl super::Loader {
         let Some(casing) = self.uni_casing(locale) else { return ULS_BADOBJECT };
         if place.is_null() || !self.output_ok_at(place, self.uni_word_bytes()) { return ULS_INVALID; }
         let Some(name) = self.uni_name(name) else { return ULS_INVALID };
-        let Some(object) = make(&name, casing) else { return ULS_UNSUPPORTED };
+        make(&name, casing).map_or(ULS_UNSUPPORTED, |object| self.uni_keep(object, place))
+    }
+
+    /// Keep `object`, its handle put at `place`.
+    fn uni_keep(&self, object: Object, place: GuestPtr) -> u32 {
         let Some(handle) = self.uni_state().keep(object) else { return ULS_NOMEMORY };
         self.uni_put_pointer(place, handle).map_or(ULS_INVALID, |()| ULS_SUCCESS)
     }
@@ -427,7 +454,7 @@ mod tests {
     fn every_row_has_a_call() {
         let l = Loader::new_mock();
         let rows: Vec<_> = (0..1024).filter_map(|n| super::super::api_registry::find(LIBUNI_BASE + n)).collect();
-        assert!(rows.len() >= 47, "{}", rows.len());
+        assert!(rows.len() >= 61, "{}", rows.len());
         for row in rows {
             assert!(l.uni_call(row.name, [0; ARGS]).is_some(), "{} has no arm", row.name);
             assert!(usize::from(row.argc) <= ARGS);
@@ -586,5 +613,137 @@ mod tests {
         state.objects.remove(&(first + 1));
         let next = state.keep(make()).expect("room again");
         assert_ne!(next, first + 1, "a handle is not used again at once");
+    }
+
+    const UCS: u64 = 3;
+    const MBS: u64 = 2;
+    const TOKEN: u64 = 1;
+
+    impl Program {
+        /// The locale object of a name.
+        fn locale(&mut self, name: &str) -> u64 {
+            let (name, place) = (self.put(name), self.put(""));
+            assert_eq!(self.call("UniCreateLocaleObject", &[UCS, name, place]), 0);
+            u64::from(self.word(place))
+        }
+        fn item(&mut self, locale: u64, item: u32) -> String {
+            let place = self.put("");
+            assert_eq!(self.call("UniQueryLocaleItem", &[locale, item.into(), place]), 0);
+            let at = u64::from(self.word(place));
+            let text = self.text(at);
+            assert_eq!([(); 2].map(|()| self.call("UniFreeMem", &[at])), [0, u64::from(ULS_BADOBJECT)]);
+            text
+        }
+    }
+
+    #[test]
+    fn locale_objects() {
+        use crate::uls::items::*;
+        let mut p = Program::new();
+        let japan = p.locale("ja_JP");
+        assert_eq!([LOCI_sMonthName1, LOCI_sCurrency, LOCI_iCountry, LOCI_xLocaleToken, LOCI_sName | LOCI_NOUSEROVERRIDE].map(|i| p.item(japan, i)), ["1月", "¥", "81", "504a616a", "ja_JP"]);
+        assert_eq!(p.item(0, LOCI_sMonthName1), "January", "NULL is UNIV");
+        let place = p.put("");
+        assert_eq!(p.call("UniQueryLocaleValue", &[japan, LOCI_iCountry.into(), place]), 0);
+        assert_eq!(p.word(place), 81);
+        assert_eq!(p.call("UniQueryLocaleValue", &[japan, LOCI_sName.into(), place]), 0);
+        assert_eq!(p.word(place), 0);
+        assert_eq!(p.call("UniQueryLocaleValue", &[japan, 137, place]), u64::from(ULS_BADOBJECT));
+        assert_eq!(p.call("UniQueryLocaleItem", &[japan, 137, place]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniQueryLocaleItem", &[japan + 1, 1, place]), u64::from(ULS_BADOBJECT));
+        assert_eq!(p.call("UniQueryLocaleItem", &[japan, 1, 0]), u64::from(ULS_INVALID));
+        for (name, want) in [("eo_EO", ULS_UNSUPPORTED), ("?", ULS_INVALID)] {
+            let name = p.put(name);
+            assert_eq!(p.call("UniCreateLocaleObject", &[UCS, name, place]), u64::from(want));
+        }
+        assert_eq!(p.call("UniCreateLocaleObject", &[MBS, 0xFFFF_FFF0, place]), u64::from(ULS_INVALID), "no memory is not the empty name");
+        assert_eq!(p.call("UniCreateLocaleObject", &[4, place, place]), u64::from(ULS_INVALID));
+        assert_eq!([(); 2].map(|()| p.call("UniFreeLocaleObject", &[japan])), [0, u64::from(ULS_BADOBJECT)]);
+    }
+
+    /// The letters of Turkish need its locale.
+    #[test]
+    fn a_locale_decides_the_case() {
+        let mut p = Program::new();
+        let turkish = p.locale("tr_TR");
+        let i = u64::from(b'i');
+        assert_eq!((p.call("UniTransUpper", &[turkish, i]), p.call("UniTransUpper", &[0, i])), (0x130, 0x49));
+        let (upper, place, text, out, sizes) = (p.put("upper"), p.put(""), p.put("ki"), p.put("----"), p.put_units(&[2, 0, 0, 0, 9, 0]));
+        assert_eq!(p.call("UniCreateTransformObject", &[turkish, upper, place]), 0);
+        assert_eq!(p.call("UniTransformStr", &[p.word(place).into(), text, sizes, out, sizes + 8]), 0);
+        assert_eq!(p.text(out), "Kİ--");
+    }
+
+    #[test]
+    fn locales_have_names_and_tokens() {
+        let mut p = Program::new();
+        let mixed = "ja_JP ja_JP ja_JP ja_JP ja_JP zh_TW";
+        let (object, place) = (p.locale(mixed), p.put(""));
+        let all = u64::MAX;
+        assert_eq!(p.call("UniQueryLocaleObject", &[object, all, UCS, place]), 0);
+        assert_eq!(p.text(p.word(place).into()), mixed);
+        assert_eq!(p.call("UniQueryLocaleObject", &[object, 5, MBS, place]), 0);
+        assert_eq!(p.l.guest_read_bytes(p.word(place), 6).expect("a name"), b"zh_TW\0");
+        assert_eq!(p.call("UniQueryLocaleObject", &[object, all, TOKEN, place]), u64::from(ULS_UNSUPPORTED));
+        assert_eq!(p.call("UniQueryLocaleObject", &[object, 0, TOKEN, place]), 0);
+        let token = p.word(place);
+        assert_eq!(p.word(token.into()).to_le_bytes(), *b"jaJP");
+        assert_eq!(p.call("UniCreateLocaleObject", &[TOKEN, token.into(), place]), 0);
+        for (category, kind) in [(6, UCS), (-2i64 as u64, UCS), (0, 0), (0, 4)] { assert_eq!(p.call("UniQueryLocaleObject", &[object, category, kind, place]), u64::from(ULS_INVALID)); }
+        // The mock's environment says nothing: the session's locale.
+        assert_eq!(p.call("UniQueryLocaleObject", &[0, all, UCS, place]), 0);
+        assert_eq!(p.text(p.word(place).into()), "en_US");
+
+        let german = p.put("de-DE");
+        assert_eq!(p.call("UniLocaleStrToToken", &[UCS, german, place]), 0);
+        let token = p.word(place);
+        assert_eq!(p.call("UniLocaleTokenToStr", &[token.into(), UCS, place]), 0);
+        assert_eq!(p.text(p.word(place).into()), "de_DE");
+        assert_eq!(p.call("UniLocaleTokenToStr", &[1, UCS, place]), u64::from(ULS_INVALID));
+    }
+
+    #[test]
+    fn a_locales_conventions() {
+        let mut p = Program::new();
+        let (india, place) = (p.locale("en_IN"), p.put(""));
+        assert_eq!(p.call("UniQueryLocaleInfo", &[india, place]), 0);
+        let info = u64::from(p.word(place));
+        let member = |i: u64| u64::from(p.word(info + 4 * i));
+        assert_eq!([0, 1, 3, 4, 9, 15, 18].map(|i| p.text(member(i))), [".", ",", "INR ", "₹", "-", "DB", ")"]);
+        assert_eq!(p.l.guest_read_bytes(member(2) as u32, 6).expect("groups"), [3, 0, 2, 0, 0, 0]);
+        assert_eq!(p.l.guest_read_bytes(info as u32 + 40, 20).expect("numbers").as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect::<Vec<_>>(), [2, 2, 1, 0, 1, 0, 1, 1, 0, 0]);
+        assert_eq!(p.call("UniFreeMem", &[info]), u64::from(ULS_BADOBJECT), "it has a call of its own");
+        assert_eq!([(); 2].map(|()| p.call("UniFreeLocaleInfo", &[info])), [0, u64::from(ULS_BADOBJECT)]);
+        assert_eq!(p.call("UniFreeMem", &[place]), u64::from(ULS_BADOBJECT), "the program's own memory");
+    }
+
+    #[test]
+    fn lists_and_names() {
+        let mut p = Program::new();
+        let out = u64::from(p.l.alloc_zeroed(0x1000).expect("a page"));
+        assert_eq!(p.call("UniMapCtryToLocale", &[88, out, 6]), 0);
+        assert_eq!(p.text(out), "zh_TW");
+        assert_eq!(p.call("UniMapCtryToLocale", &[88, out, 5]), u64::from(ULS_BUFFERFULL));
+        assert_eq!(p.call("UniMapCtryToLocale", &[5, out, 8]), u64::from(ULS_INVALID));
+        assert_eq!(p.call("UniQueryLocaleList", &[1, out, 2048]), 0);
+        let (mut at, mut names) = (out, Vec::new());
+        loop {
+            let name = p.text(at);
+            if name.is_empty() { break; }
+            at += (name.len() as u64 + 1) * 2;
+            names.push(name);
+        }
+        assert_eq!(names, crate::uls::locale::list());
+        assert_eq!(p.call("UniQueryLocaleList", &[2, out, 1]), 0, "none of the user's own");
+        assert_eq!(p.text(out), "");
+        for (which, room, want) in [(3, 100, ULS_BUFFERFULL), (1, u64::MAX, ULS_BUFFERFULL), (0, 2048, ULS_INVALID), (4, 2048, ULS_INVALID)] {
+            assert_eq!(p.call("UniQueryLocaleList", &[which, out, room]), u64::from(want));
+        }
+        let (ja, tw, no, place) = (p.put("ja"), p.put("TW"), p.put("!"), p.put(""));
+        assert_eq!(p.call("UniQueryCountryName", &[tw, ja, place]), 0);
+        assert_eq!(p.text(p.word(place).into()), "台湾");
+        assert_eq!(p.call("UniQueryLanguageName", &[ja, ja, place]), 0);
+        assert_eq!(p.text(p.word(place).into()), "日本語");
+        assert_eq!(p.call("UniQueryLanguageName", &[no, ja, place]), u64::from(ULS_INVALID));
     }
 }

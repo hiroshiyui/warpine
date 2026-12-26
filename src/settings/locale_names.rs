@@ -16,7 +16,7 @@ pub const MAX_COUNTRY: u32 = 999;
 /// The territories Warpine knows: country code, ISO 3166 code, and the
 /// language its formats are named after. The first of a code is the one the
 /// code alone means.
-const TERRITORIES: &[(u32, &str, &str)] = &[
+pub const TERRITORIES: &[(u32, &str, &str)] = &[
     (1, "US", "en"), (2, "CA", "en"),
     (3, "MX", "es"), (3, "AR", "es"), (3, "CL", "es"), (3, "CO", "es"), (3, "PE", "es"), (3, "VE", "es"),
     (7, "RU", "ru"), (7, "KZ", "kk"), (30, "GR", "el"), (31, "NL", "nl"), (32, "BE", "nl"), (33, "FR", "fr"),
@@ -30,8 +30,14 @@ const TERRITORIES: &[(u32, &str, &str)] = &[
     (852, "HK", "zh"), (853, "MO", "zh"),
 ];
 
+/// The languages Warpine has texts in (`uls/texts.rs`).
+pub const LANGUAGES: &[&str] = &[
+    "be", "bg", "bs", "cs", "da", "de", "el", "en", "es", "fi", "fr", "hr", "hu", "is", "it", "ja", "kk", "ko", "mk", "nb", "nl", "nn", "no",
+    "pl", "pt", "ro", "ru", "sk", "sl", "sr", "sv", "tr", "uk", "zh",
+];
+
 /// Other languages whose speakers have formats of their own in a territory.
-const ALSO_SPOKEN: &[(&str, &str)] = &[("fr", "CA"), ("fr", "BE"), ("fr", "CH"), ("it", "CH"), ("zh", "SG"), ("ru", "KZ"),
+pub const ALSO_SPOKEN: &[(&str, &str)] = &[("fr", "CA"), ("fr", "BE"), ("fr", "CH"), ("it", "CH"), ("zh", "SG"), ("ru", "KZ"),
                                        ("sv", "FI"), ("nn", "NO"), ("no", "NO")];
 
 /// The territory of a language named without one, where it is not the first
@@ -99,7 +105,7 @@ impl LocaleName {
 
     /// Itself, or its language where that is mostly spoken when Warpine does
     /// not know its territory.
-    fn in_table(&self) -> Self {
+    pub fn in_table(&self) -> Self {
         let full = self.full();
         if full.is_known() { return full; }
         let main = Self { territory: String::new(), ..full.clone() }.full();
@@ -256,6 +262,13 @@ mod tests {
     use super::*;
 
     fn name(text: &str) -> String { LocaleName::parse(text).map_or("-".into(), |n| n.to_string()) }
+
+    #[test]
+    fn every_language_of_a_territory_has_texts() {
+        assert!(LANGUAGES.is_sorted());
+        for l in TERRITORIES.iter().map(|(.., l)| l).chain(ALSO_SPOKEN.iter().map(|(l, _)| l)) { assert!(LANGUAGES.contains(l), "{l}"); }
+        for l in LANGUAGES { assert!(LocaleName::parse(l).expect("a name").full().is_known() , "{l}"); }
+    }
 
     #[test]
     fn names_are_read_in_the_forms_people_write() {
