@@ -203,7 +203,7 @@ fn gui_the_process_manager_speaks_the_sessions_language() {
     std::fs::write(home.path().join("warpine/drive_c/CONFIG.SYS"), "SET LANG=en_US\r\nCODEPAGE=437\r\n").unwrap();
     // The program says it 4 s after it began.
     let steps = format!("1500 {KEY}\n 3000 dump {{dump0}}\n 3300 dump {{dump1}}\n 8000 dump {{dump2}}\n 8200 quit");
-    let (said, log, pictures) = scripted_env(home.path(), SAYS, &["say", "LANG=ja_JP"], &steps, 3, NO_PINNED_LOCALE);
+    let (said, log, pictures) = scripted_env(home.path(), &sample_path(SAYS), &["say", "LANG=ja_JP"], &steps, 3, NO_PINNED_LOCALE);
     end_session(home.path());
     assert!(said.contains("pm_xcountry_test: said") && shows_the_window(&pictures[2]), "{said}\n{log}");
     // The title, left of where the bar is looked at.
