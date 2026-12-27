@@ -8269,6 +8269,33 @@ fn gui_the_input_bar_floats_is_dragged_and_docked() {
     assert!(kept.contains("\"Bar\" = \"FLOATING") && kept.contains("org.warpine.cangjie3"), "{kept}");
 }
 
+/// The methods not in use are listed by their names, whatever order drive C
+/// gives their packages in: the first is taken into use, four times. Each
+/// table's package says which Chinese it types.
+#[test]
+fn gui_system_setup_lists_the_input_methods_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(setup) = setup_with_cangjie(dir.path(), false) else { return };
+    let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
+    for table in ["cangjie5", "array40", "array30"] {
+        std::fs::copy(dir.path().join(format!("{table}.wap")), apps.join(format!("{}.WAP", table.to_uppercase()))).unwrap();
+    }
+    let file = dir.path().join("session.script");
+    let adds: String = (0..4).map(|i| format!("{} click 400 430\n{} key alt+a\n", 1500 + 600 * i, 1800 + 600 * i)).collect();
+    std::fs::write(&file, format!("{adds}4200 key alt+s\n6500 key alt+f4\n30000 quit\n")).unwrap();
+    let run = |args: &[&str]| {
+        let child = spawn_in_session(setup.to_str().unwrap(), args, dir.path(), &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap())]);
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let said = run(&["/PAGE", "INPUT"]);
+    assert!(said.contains("config: saved input methods host;org.warpine.array30;org.warpine.array40;org.warpine.cangjie3;org.warpine.cangjie5 next"), "{said}");
+    let listed = run(&["/LIST"]);
+    end_session(dir.path());
+    for (table, languages) in [("array30", "zh-Hant, zh-Hans"), ("array40", "zh-Hant"), ("cangjie3", "zh-Hant"), ("cangjie5", "zh-Hant")] {
+        assert!(listed.contains(&format!("config: input engine org.warpine.{table} ({languages}) installed")), "{table}: {listed}");
+    }
+}
+
 /// "Clear what it learned" deletes that engine's words and no other's, once
 /// the user has said yes, with System Setup as a WE program; the engine in
 /// use too, which goes on. The words lie where no program's sandbox lets it.

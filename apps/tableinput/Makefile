@@ -35,6 +35,8 @@ MODE_array40  = 行40
 
 PKG = $(BUILD)/wap-pkg
 LANGUAGES ?= zh-Hant zh-Hans
+# These tables have Traditional characters only.
+$(BUILD)/cangjie3.wap $(BUILD)/cangjie5.wap $(BUILD)/array40.wap: LANGUAGES = zh-Hant
 # What cannot stand in a package's manifest here.
 BAD_SIGNS = $(foreach s,& | \ ' " `,$(findstring $(s),$(ID)$(NAME)$(MODE)$(LANGUAGES)))
 
@@ -55,7 +57,7 @@ package install-package own-package:
 	@echo "$(TOOL): skipped, $(SKIP)"
 else
 package: $(TABLES:%=$(BUILD)/%.wap)
-$(TABLES:%=$(BUILD)/%.wap): $(BUILD)/%.wap: tables/%.cin $(BUILD)/tableinput.dll WAP.TOML.in tables/README.md $(OS2_WAP)
+$(TABLES:%=$(BUILD)/%.wap): $(BUILD)/%.wap: tables/%.cin $(BUILD)/tableinput.dll WAP.TOML.in Makefile tables/README.md $(OS2_WAP)
 	$(call pack,$*,$<,org.warpine.$*,$(NAME_$*),$(WHAT_$*),$(MODE_$*),cp tables/README.md $(PKG)/$*/README.MD)
 
 own-package: $(BUILD)/tableinput.dll WAP.TOML.in $(OS2_WAP)

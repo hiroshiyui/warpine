@@ -1256,7 +1256,8 @@ static void about_method( HWND page )
     WinEnableWindow( WinWindowFromID( page, IDD_INPUT_CLEAR ), selected_method && selected_method < method_count );
 }
 
-/* Both lists as the methods are, the selected one selected again. */
+/* Both lists as the methods are, the selected one selected again. Those used
+ * stand in the user's order, the others by their names. */
 static void show_methods( HWND page )
 {
     HWND  used = WinWindowFromID( page, IDD_INPUT_USED ), others = WinWindowFromID( page, IDD_INPUT_OTHERS );
@@ -1268,7 +1269,8 @@ static void show_methods( HWND page )
         HWND  list = i < used_count ? used : others;
         SHORT at;
         if( i >= used_count && ( is_used( m ) || !methods[m].installed ) ) continue;
-        at = SHORT1FROMMR( WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( methods[m].name ) ) );
+        at = SHORT1FROMMR( WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( list == used ? LIT_END : LIT_SORTASCENDING ),
+                                       MPFROMP( methods[m].name ) ) );
         WinSendMsg( list, LM_SETITEMHANDLE, MPFROMSHORT( at ), MPFROMLONG( m ) );
         if( m == selected ) WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( at ), MPFROMSHORT( TRUE ) );
     }
