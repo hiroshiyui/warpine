@@ -18,9 +18,16 @@ pub const MANUAL: &str = "doc/reference_manual.md";
 const BEGIN: &str = "<!-- api-marks:begin (gen_api gen-marks) -->\n";
 const END: &str = "<!-- api-marks:end -->";
 
-/// Warpine's own header, and how it names the private calls it declares.
-const WARPINE_HEADER: &str = "os2/warpine.h";
+/// How a header names the private calls it declares.
 const PRIVATE_NOTE: &str = "Private (ADR-0243): ";
+
+/// The word in a header's reason when some of its calls have another mark
+/// than it.
+const MIXED: &str = "mixed";
+
+/// The libraries programs carry inside themselves, with the least their
+/// calls must promise (ADR-0243 rule 4).
+const CARRIED: [(&str, Mark); 4] = [("sdk/libc", Mark::Stable), ("sdk/libcxx", Mark::Stable), ("sdk/somir", Mark::Provisional), ("sdk/wps", Mark::Provisional)];
 
 /// Whether a line of the headers' table is about `header`: its path, a
 /// folder (`c++/`), or the beginning of names (`som*`).
@@ -53,9 +60,38 @@ fn named_private(header: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// C source without its comments (a `//` in a string ends its line too).
+fn without_comments(source: &str) -> String {
+    let (mut out, mut rest) = (String::new(), source);
+    while let Some(at) = rest.find("/*").into_iter().chain(rest.find("//")).min() {
+        out.push_str(&rest[..at]);
+        let end = if rest[at..].starts_with("/*") { rest[at + 2..].find("*/").map(|e| at + 2 + e + 2) } else { rest[at..].find('\n').map(|e| at + e) };
+        rest = end.map_or("", |e| &rest[e..]);
+        out.push(' ');
+    }
+    out + rest
+}
+
+/// The names in C source with an opening bracket behind them: what it
+/// declares or calls.
+fn names_called(source: &str) -> BTreeSet<String> {
+    let source = without_comments(source);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    source.match_indices('(').filter_map(|(at, _)| {
+        let before = source[..at].trim_end();
+        let name = &before[before.rfind(|c| !word(c)).map_or(0, |i| i + 1)..];
+        (!name.is_empty()).then(|| name.to_owned())
+    }).collect()
+}
+
+/// A file by its path, and its text.
+type Source = (String, String);
+
 /// What is wrong with the marks, given the calls (module, name), the
-/// headers' paths and Warpine's own header.
-fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[String], warpine_h: &str) -> Vec<String> {
+/// headers and the libraries' sources, each with what it may call at least.
+fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[Source], carried: &[(Mark, Source)]) -> Vec<String> {
+    let mark_of = |name: &str| calls.iter().filter(|c| c.1 == name)
+        .filter_map(|c| tables.iter().find(|t| t.name == c.0)?.of(name)).map(|m| m.0).min();
     let mut wrong = Vec::new();
     for module in calls.iter().map(|c| c.0).collect::<BTreeSet<_>>() {
         if !tables.iter().any(|t| t.name == module && t.mark.is_some()) { wrong.push(format!("module {module} has no mark")); }
@@ -65,26 +101,42 @@ fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[String], warpin
         for e in &table.entries {
             if !calls.contains(&(table.name, e.name)) { wrong.push(format!("[{}] {}: no such call", table.name, e.name)); }
             if e.why.is_empty() { wrong.push(format!("[{}] {}: no reason", table.name, e.name)); }
+            if Some(e.mark) == table.mark { wrong.push(format!("[{}] {}: marked as its module is", table.name, e.name)); }
         }
     }
-    let marked: &[Entry] = tables.iter().find(|t| t.name == HEADERS).map_or(&[], |t| &t.entries);
-    for h in headers {
-        match marked.iter().filter(|e| covers(e.name, h)).count() {
-            1 => {}
-            0 => wrong.push(format!("header {h} has no mark")),
-            n => wrong.push(format!("header {h} has {n} marks")),
+    let of_headers = tables.iter().find(|t| t.name == HEADERS);
+    if of_headers.is_some_and(|t| t.mark.is_some()) { wrong.push(format!("[{HEADERS}] has a mark of its own")); }
+    let marked: &[Entry] = of_headers.map_or(&[], |t| &t.entries);
+    let mut private = BTreeSet::new();
+    for (path, text) in headers {
+        let declared: Vec<(String, Mark)> = names_called(text).into_iter().filter_map(|n| mark_of(&n).map(|m| (n, m))).collect();
+        private.extend(declared.iter().filter(|d| d.1 == Mark::Private).map(|d| d.0.clone()));
+        let of: Vec<&Entry> = marked.iter().filter(|e| covers(e.name, path)).collect();
+        match of[..] {
+            [e] => {
+                let other: Vec<&str> = declared.iter().filter(|d| d.1 != e.mark).map(|d| d.0.as_str()).collect();
+                if !other.is_empty() && !e.why.contains(MIXED) { wrong.push(format!("header {path} is {} but not {MIXED}: {}", e.mark.word(), other.join(", "))); }
+                if other.is_empty() && e.why.contains(MIXED) { wrong.push(format!("header {path} is not {MIXED}")); }
+            }
+            [] => wrong.push(format!("header {path} has no mark")),
+            _ => wrong.push(format!("header {path} has {} marks", of.len())),
+        }
+    }
+    for (least, (path, text)) in carried {
+        for name in names_called(text) {
+            if let Some(mark) = mark_of(&name).filter(|m| m > least) {
+                wrong.push(format!("{path} calls {name}, which is {}: programs carry it, and it is {}", mark.word(), least.word()));
+            }
         }
     }
     for e in marked {
-        if !headers.iter().any(|h| covers(e.name, h)) { wrong.push(format!("[{HEADERS}] {}: no such header", e.name)); }
+        if !headers.iter().any(|h| covers(e.name, &h.0)) { wrong.push(format!("[{HEADERS}] {}: no such header", e.name)); }
     }
     // The header tells its reader which calls are not for them.
-    let private: BTreeSet<String> = tables.iter().filter(|t| t.name != HEADERS).flat_map(|t| &t.entries)
-        .filter(|e| e.mark == Mark::Private && warpine_h.contains(&format!("APIENTRY {}(", e.name))).map(|e| e.name.to_owned()).collect();
-    let named = named_private(warpine_h);
+    let named: BTreeSet<String> = headers.iter().flat_map(|h| named_private(&h.1)).collect();
     for name in private.symmetric_difference(&named) {
         let what = if private.contains(name) { "is private, which its comment does not say" } else { "is called private, which it is not" };
-        wrong.push(format!("{WARPINE_HEADER}: {name} {what} (\"{PRIVATE_NOTE}{name}.\")"));
+        wrong.push(format!("the headers: {name} {what} (\"{PRIVATE_NOTE}{name}.\")"));
     }
     wrong
 }
@@ -141,9 +193,16 @@ fn with_list(manual: &str, list: &str) -> Result<String, String> {
 pub fn run(calls: &[(&str, &str)], include: &Path, manual: &Path, write: bool) -> Result<String, Vec<String>> {
     let one = |e: String| vec![e];
     let tables = parse(MARKS).map_err(|e| one(format!("targets/api_marks.toml: {e}")))?;
-    let headers = files_below(include).map_err(|e| one(format!("{}: {e}", include.display())))?;
     let read = |p: &Path| fs::read_to_string(p).map_err(|e| one(format!("{}: {e}", p.display())));
-    let wrong = problems(&tables, calls, &headers, &read(&include.join(WARPINE_HEADER))?);
+    let sources = |dir: &Path| -> Result<Vec<Source>, Vec<String>> {
+        files_below(dir).map_err(|e| one(format!("{}: {e}", dir.display())))?.into_iter().map(|f| Ok((f.clone(), read(&dir.join(f))?))).collect()
+    };
+    let headers = sources(include)?;
+    let mut carried = Vec::new();
+    for (dir, least) in CARRIED {
+        carried.extend(sources(Path::new(dir))?.into_iter().map(|(file, text)| (least, (format!("{dir}/{file}"), text))));
+    }
+    let wrong = problems(&tables, calls, &headers, &carried);
     if !wrong.is_empty() { return Err(wrong); }
     let current = read(manual)?;
     let made = with_list(&current, &render(&tables, calls)).map_err(|e| one(format!("{}: {e}", manual.display())))?;
@@ -161,35 +220,56 @@ mod tests {
 
     const CALLS: &[(&str, &str)] = &[("A", "Foo"), ("A", "Bar"), ("W", "WrpX")];
     const FILE: &str = "[A]\nmark = \"stable\"\nFoo = \"provisional: a stub\"\n[W]\nmark = \"provisional\"\nWrpX = \"private: the Shell's\"\n\
-                        [headers]\n\"os2.h\" = \"stable\"\n\"som*\" = \"provisional: SOM\"\n\"GL/\" = \"provisional: OpenGL\"\n";
+                        [headers]\n\"os2.h\" = \"stable: mixed, some\"\n\"som*\" = \"provisional: SOM\"\n\"GL/\" = \"provisional: OpenGL\"\n";
     const HEADER: &str = "/* X. Private (ADR-0243):\n */\n/* Private (ADR-0243): WrpX. */\nAPIRET APIENTRY WrpX(VOID);\n";
 
-    fn headers(names: &[&str]) -> Vec<String> { names.iter().map(|n| n.to_string()).collect() }
+    fn headers(names: &[&str]) -> Vec<Source> { with(HEADER, names) }
+
+    /// Headers without a call but `os2.h`, which holds `text`.
+    fn with(text: &str, names: &[&str]) -> Vec<Source> {
+        names.iter().map(|&n| (n.to_owned(), if n == "os2.h" { text.to_owned() } else { String::new() })).collect()
+    }
 
     #[test]
     fn whole_marks_have_no_problems() {
-        assert_eq!(problems(&parse(FILE).unwrap(), CALLS, &headers(&["os2.h", "som.h", "somobj.idl", "GL/gl.h"]), HEADER), Vec::<String>::new());
+        assert_eq!(problems(&parse(FILE).unwrap(), CALLS, &headers(&["os2.h", "som.h", "somobj.idl", "GL/gl.h"]), &[]), Vec::<String>::new());
     }
 
     /// Each mistake is named: a module, call or header too many or too few,
     /// no reason, and a header that hides or invents a private call.
     #[test]
     fn each_mistake_is_named() {
-        let all = headers(&["os2.h", "som.h", "GL/gl.h"]);
-        let find = |file: &str, calls: &[(&str, &str)], headers: &[String], header: &str, says: &str| {
-            let found = problems(&parse(file).unwrap(), calls, headers, header);
+        const NAMES: &[&str] = &["os2.h", "som.h", "GL/gl.h"];
+        let all = headers(NAMES);
+        let find = |file: &str, calls: &[(&str, &str)], headers: &[Source], says: &str| {
+            let found = problems(&parse(file).unwrap(), calls, headers, &[]);
             assert_eq!(found.len(), 1, "{says}: {found:?}");
             assert!(found[0].contains(says), "{says}: {found:?}");
         };
-        find(FILE, &[CALLS, &[("B", "New")]].concat(), &all, HEADER, "module B has no mark");
-        find(&format!("[Z]\nmark = \"stable\"\n{FILE}"), CALLS, &all, HEADER, "[Z] is no module");
-        find(FILE, &[("A", "Bar"), ("W", "WrpX")], &all, HEADER, "Foo: no such call");
-        find(&FILE.replace(": a stub", ""), CALLS, &all, HEADER, "Foo: no reason");
-        find(FILE, CALLS, &[all.clone(), headers(&["new.h"])].concat(), HEADER, "header new.h has no mark");
-        find(&format!("{FILE}\"som.h\" = \"stable\"\n"), CALLS, &all, HEADER, "header som.h has 2 marks");
-        find(FILE, CALLS, &headers(&["os2.h", "GL/gl.h"]), HEADER, "som*: no such header");
-        find(FILE, CALLS, &all, "APIRET APIENTRY WrpX(VOID);", "WrpX is private, which its comment does not say");
-        find(FILE, CALLS, &all, &format!("{HEADER}/* Private (ADR-0243): WrpY. */"), "WrpY is called private");
+        find(FILE, &[CALLS, &[("B", "New")]].concat(), &all, "module B has no mark");
+        find(&format!("[Z]\nmark = \"stable\"\n{FILE}"), CALLS, &all, "[Z] is no module");
+        find(FILE, &[("A", "Bar"), ("W", "WrpX")], &all, "Foo: no such call");
+        find(&FILE.replace(": a stub", ""), CALLS, &all, "Foo: no reason");
+        find(FILE, CALLS, &[all.clone(), headers(&["new.h"])].concat(), "header new.h has no mark");
+        find(&format!("{FILE}\"som.h\" = \"stable\"\n"), CALLS, &all, "header som.h has 2 marks");
+        find(FILE, CALLS, &headers(&["os2.h", "GL/gl.h"]), "som*: no such header");
+        find(FILE, CALLS, &with("APIRET APIENTRY WrpX(VOID);", NAMES), "WrpX is private, which its comment does not say");
+        find(FILE, CALLS, &with("MRESULT EXPENTRY WrpX( HWND h );", NAMES), "WrpX is private, which its comment does not say");
+        find(FILE, CALLS, &with(&format!("{HEADER}/* Private (ADR-0243): WrpY. */"), NAMES), "WrpY is called private");
+        find(&FILE.replace("stable: mixed", "stable: not"), CALLS, &all, "header os2.h is stable but not mixed: WrpX");
+        find(FILE, CALLS, &with("/* Private (ADR-0243): . */ void Bar(int);", NAMES), "header os2.h is not mixed");
+        find(&format!("{FILE}mark = \"stable\"\n"), CALLS, &all, "[headers] has a mark of its own");
+        find(&FILE.replace("provisional: a stub", "stable: a stub"), CALLS, &all, "Foo: marked as its module is");
+    }
+
+    /// What a library in every program calls promises as much as it does.
+    #[test]
+    fn a_library_calls_nothing_that_promises_less() {
+        let found = |least: Mark, text: &str| problems(&parse(FILE).unwrap(), CALLS, &headers(&["os2.h", "som.h", "GL/gl.h"]), &[(least, ("lib.c".to_owned(), text.to_owned()))]);
+        assert_eq!(found(Mark::Stable, "int f(void) { return Bar( 1 ); } /* Foo( ) */ // Foo()\n"), Vec::<String>::new());
+        assert_eq!(found(Mark::Stable, "x = Foo( 1 );"), ["lib.c calls Foo, which is provisional: programs carry it, and it is stable"]);
+        assert_eq!(found(Mark::Provisional, "x = Foo( 1 );"), Vec::<String>::new());
+        assert_eq!(found(Mark::Provisional, "WrpX();").len(), 1);
     }
 
     #[test]

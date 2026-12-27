@@ -3,8 +3,9 @@
  * OS/2 calls: a program that uses them runs on Warpine only.
  *
  * What a later Warpine keeps (ADR-0243; the reference manual's What Stays
- * the Same lists every call): the time, memory and locale calls are stable,
- * so is what the language runtimes in every program use. Most others are
+ * the Same lists every call): the memory and locale calls are stable, so is
+ * what the language runtimes in every program use, and so are the time calls
+ * (WrpTime64 ...), which no header declares yet. Most others are
  * provisional: they may change in a minor version. A few are private, and
  * their comments say so: they are for Warpine's own Workplace Shell and
  * System Setup, and may change or go at any time. The messages WM_WRP...
@@ -104,7 +105,8 @@ HPOINTER APIENTRY WrpLoadIcon(PCSZ pszName, ULONG cx);
  * the frame …): what WinSubclassWindow returns for a built-in window and
  * WinQueryClassInfo gives as its class's pfnWindowProc. A subclass passes
  * the messages it does not take on to it; a program needs no name for it,
- * calling the pointer it was given. Warpine's own. */
+ * calling the pointer it was given. Warpine's own.
+ * Private (ADR-0243): WrpBuiltinWindowProc. */
 MRESULT EXPENTRY WrpBuiltinWindowProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2);
 
 /* A Warpine Application Package's identity (ADR-0165), from its manifest

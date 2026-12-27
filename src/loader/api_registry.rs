@@ -2961,13 +2961,17 @@ static REGISTRY: &[ApiEntry] = &[
 
 // ── Compatibility report ──────────────────────────────────────────────────────
 
-/// Pure-stub ordinals: handlers that return 0 without doing any real work.
+/// Stubs: handlers that do nothing, most of them saying it succeeded.
 /// These are maintained manually alongside the registry entries above.
 const STUB_ORDINALS: &[u32] = &[
     267,  // DOS16REQUESTVDD
     285,  // DosFSCtl
     317,  // DosDebug
     415,  // DosShutdown
+    212,  // DosError: no pop-ups to switch
+    236,  // DosSetPriority
+    284,  // DosDevIOCtl: no device has a function (an error)
+    368,  // DosQuerySysState (an error)
     // SOM entries no source describes (metrics).
     SOM_BASE + 38,  // somSaveMetrics
     SOM_BASE + 46,  // somWriteMetrics
@@ -3037,6 +3041,10 @@ pub fn compat_report() -> String {
         _ => String::new(),
     };
 
+    // A sub-dispatcher's calls are not listed: those of another mark are.
+    let others = |module: &str| of_module(module).map_or(String::new(), |t| t.entries.iter()
+        .map(|e| format!("    {}  {}: {}\n", e.name, e.mark.word(), e.why)).collect());
+
     let mut total_impl  = 0u32;
     let mut total_stubs = 0u32;
 
@@ -3047,6 +3055,7 @@ pub fn compat_report() -> String {
             "{module}  ({} implemented, {} stub), {}\n",
             module_impl, module_stubs, mark(module)
         ));
+        if *module == "TCPIP32" { out.push_str("  (its other ordinals are calls of SO32DLL and TCP32DLL)\n"); }
         for e in entries {
             let tag = if STUB_ORDINALS.contains(&e.ordinal) { "[stub]" } else { "      " };
             out.push_str(&format!("  {tag}  [{:>4}]  {}{}\n", e.ordinal, e.name, own_mark(module, e.name)));
@@ -3069,19 +3078,24 @@ pub fn compat_report() -> String {
                   VioRegister, VioDeRegister, VioGlobalReg, VioPrtSc, VioPrtScToggle, \
                   VioCreatePS, VioDestroyPS, VioAssociate, VioShowPS, VioGetOrg, VioSetOrg, \
                   VioGetDeviceCellSize, VioSetDeviceCellSize)\n", mark("VIOCALLS")));
+    out.push_str(&others("VIOCALLS"));
     out.push_str(&format!("  KBDCALLS   {KBDCALLS_ORDINALS} implemented, {}  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
                   KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdSetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch, \
                   KbdRegister, KbdDeRegister, KbdSetCustXt, KbdSetFgnd)\n", mark("KBDCALLS")));
+    out.push_str(&others("KBDCALLS"));
     out.push_str(&format!("  MOUCALLS   {MOUCALLS_ORDINALS} implemented, {}  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \
                   MouGetNumQueEl, MouGet/SetPtrPos, MouGetNumButtons, MouGetNumMickeys, \
                   MouGet/SetDevStatus, MouGet/SetEventMask, MouGet/SetScaleFact, \
                   MouDrawPtr, MouRemovePtr, MouGet/SetPtrShape, MouSynch, MouRegister, MouDeRegister, \
                   MouGet/SetHotKey, MouGet/SetThreshold, MouInitReal)\n", mark("MOUCALLS")));
+    out.push_str(&others("MOUCALLS"));
     out.push_str(&format!("  PMWIN     {PMWIN_ORDINALS} implemented, {}  (WinInitialize, message queues, hooks, broadcasts, window mgmt, \
                   input, paint, timers, menus, dialogs, controls, clipboard, resources, regions, atoms, DDE)\n", mark("PMWIN")));
+    out.push_str(&others("PMWIN"));
     out.push_str(&format!("  PMGPI     {} implemented, {PMGPI_STUBS} stub, {}  (presentation spaces, colour and mix, \
                   lines, boxes, arcs, text, text layout and character attributes, logical fonts, font metrics, bitmaps, regions, clipping, \
                   areas, paths, curves, transforms, save / restore)\n", PMGPI_ORDINALS - PMGPI_STUBS, mark("PMGPI")));
+    out.push_str(&others("PMGPI"));
     out.push('\n');
 
     // Aggregate statistics
@@ -3239,6 +3253,8 @@ mod tests {
         for module in ["VIOCALLS", "KBDCALLS", "MOUCALLS", "PMWIN", "PMGPI"] {
             assert!(report.lines().any(|l| l.trim_start().starts_with(module) && l.contains(", stable  (")), "{module}");
         }
+        assert!(line("    GpiLoadFonts").ends_with("GpiLoadFonts  provisional: a stub"), "a sub-dispatcher's");
+        assert!(line("  UniStrcoll").contains("stable: "), "carried by the C library");
     }
 
     #[test]
@@ -3248,7 +3264,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (175 implemented, 4 stub), stable"), "{report}");
+        assert!(report.contains("DOSCALLS  (171 implemented, 8 stub), stable"), "{report}");
         // The program list is built (WPProgram objects), all six calls of it.
         assert!(report.contains("PMSHAPI  (29 implemented, 0 stub), stable"), "{report}");
     }

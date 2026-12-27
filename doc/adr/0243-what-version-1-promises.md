@@ -42,8 +42,8 @@ A module's mark holds for all its calls but those named.
 
 | Mark | Modules | But for |
 |---|---|---|
-| **stable** (1,022) | DOSCALLS, QUECALLS, NLS, MSG, UCONV; VIOCALLS, KBDCALLS, MOUCALLS; PMWIN, PMGPI, PMSHAPI, PMCTLS, PMDRAG, PMSPL, HELPMGR; SO32DLL, TCP32DLL, TCPIP32, TCPIP64 | the stubs: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` are provisional |
-| **provisional** (1,424 with those) | SOM, PMWP, LIBUNI, OS2IM, REXX, REXXAPI, MDM, OPENGL, EGL, GLESV2, VULKAN | |
+| **stable** (1,029 with those of the next columns and table) | DOSCALLS, QUECALLS, NLS, MSG, UCONV; VIOCALLS, KBDCALLS, MOUCALLS; PMWIN, PMGPI, PMSHAPI, PMCTLS, PMDRAG, PMSPL, HELPMGR; SO32DLL, TCP32DLL, TCPIP32, TCPIP64 | the stubs: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosError`, `DosSetPriority`, `DosDevIOCtl`, `DosQuerySysState`, `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` are provisional |
+| **provisional** (1,417 with those) | SOM, PMWP, LIBUNI, OS2IM, REXX, REXXAPI, MDM, OPENGL, EGL, GLESV2, VULKAN | the 11 calls of LIBUNI that the C library makes (rule 4) are stable: `UniQueryLocaleObject`, `UniCreateLocaleObject`, `UniFreeLocaleObject`, `UniQueryLocaleItem`, `UniQueryLocaleInfo`, `UniFreeLocaleInfo`, `UniFreeMem`, `UniStrlen`, `UniStrcoll`, `UniStrxfrm`, `UniStrftime` |
 
 Warpine's own module, WARPINE, call by call:
 
@@ -51,25 +51,25 @@ Warpine's own module, WARPINE, call by call:
 |---|---|
 | **stable** (15) | time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; locale: `WrpQueryLocale`, `WrpQueryLanguages`; and what the C and C++ runtime in every program calls: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback` |
 | **provisional** (31) | the bus: the 15 `WrpBus…` calls; asynchronous I/O: `WrpIoOpenQueue`, `WrpIoSubmit`, `WrpIoSubmit2`, `WrpIoWait`, `WrpIoCloseQueue`; host notifications: `WrpShowHostNotification`, `…Icon`, `…Ex`; icons and packages: `WrpLoadIcon`, `WrpLoadPackageIcon`, `WrpLoadModuleIcon`, `WrpQueryPackageInfo`, `WrpQueryPackageSigner`; `WrpSetWindowInputType`; and what the Workplace Shell's classes in a program call: `WrpWpsReserveHandle`, `WrpSetDesktopWindow` |
-| **private** (13) | the Shell's and System Setup's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpSetSessionCountry`, `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpGrantFile`, `WrpQueryPackageGrants`; and `WrpBuiltinWindowProc`, whose address programs get from PM |
+| **private** (13) | the Shell's and System Setup's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpSetSessionCountry` (replaced by the next), `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpGrantFile`, `WrpQueryPackageGrants`; and `WrpBuiltinWindowProc`, whose address programs get from PM |
 
-Headers follow the calls they declare:
+Headers follow most of the calls they declare. A call's own mark comes before its header's, and the list calls a header with several kinds mixed:
 
-- **stable:** `os2.h` with `os2def.h`, `dos.h`, `errors.h`, `sub.h`, `pm.h`, `pmctl.h`, `pmhelp.h`, `pmshl.h`, `pmspl.h`, `pmstddlg.h` and `uconv.h`; the C library's and the socket headers.
-- **provisional:** `im.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`; SOM's and the Workplace Shell's headers and IDL files; `wrpime.h` and the engines' protocol; `wrpsvc.idl`; `rexxsaa.h`; OpenGL's, EGL's and `wrpvk.h`; the libc++ configuration; the Rust crates.
+- **stable:** `os2.h` with `os2def.h`, `dos.h`, `errors.h`, `sub.h`, `pm.h`, `pmctl.h`, `pmhelp.h`, `pmshl.h`, `pmspl.h`, `pmstddlg.h` and `uconv.h`; the C library's, the socket headers, and those of the SDK's C++ runtime (`c++/`, `unwind.h`).
+- **provisional:** `im.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`; SOM's and the Workplace Shell's headers and IDL files; `wrpime.h` and the engines' protocol; `wrpsvc.idl`; `rexxsaa.h`; `os2me.h`; OpenGL's, EGL's and `wrpvk.h`; the libc++ configuration; the Rust crates.
 - **mixed:** `warpine.h`, declaration by declaration. Its `WM_WRP…`, `MLM_WRP…` and drag formats are provisional.
 
-Outside the calls: the package format, the `.msg` format, the settings file, and the command line options and variables listed in `settings/table.rs` are stable. Any other `WARPINE_…` variable is private. So are the desktop, graphics and session protocols between Warpine's own processes, which always come from one build.
+Outside the calls: the package format, the `.msg` format, the settings file, and the command line options and variables listed in `settings/table.rs` are stable. Any other option is provisional, any other `WARPINE_…` variable private. So are the desktop, graphics and session protocols between Warpine's own processes, which always come from one build.
 
 ### 4. What a program carries keeps working
 
-A call that a library linked into programs makes has at least the library's mark. This is why the six runtime calls are stable though no program should call them itself, and the header says so beside them.
+A call that a library linked into programs makes has at least the library's mark. This is why the six runtime calls are stable though no program should call them itself, and the header says so beside them; and why 11 calls of LIBUNI are, with the items and structures `sdk/libc/locale.c` uses.
 
 ### 5. Adding, replacing, retiring
 
 - **Adding** is a minor version: a new call under an ordinal never used before.
 - **Room to grow is kept shut.** A stable call refuses flag bits and reserved fields it does not know, so that they can mean something later. A structure of Warpine's own that may grow begins with its size.
-- **An ordinal is never used twice,** whatever its mark, from this record on. A provisional or private call that changes incompatibly gets a new ordinal, and the old one fails with an error. An old program then hears "no" and never has its arguments misread.
+- **An ordinal is never used twice,** whatever its mark, from this record on. A provisional or private call of Warpine's own that changes incompatibly gets a new ordinal, and the old one fails with an error. (OS/2's calls keep theirs: rule 1 fixes their prototypes, so only what they do can change.) An old program then hears "no" and never has its arguments misread.
 - **Retiring a stable call:** it is marked deprecated in the header, the manual and the changelog, names what replaces it, and works through all of 1.x. Only 2.0 may drop it.
 - **A provisional call becomes stable** in any minor version, once it meets rule 6. The way back does not exist within 1.x.
 
@@ -90,7 +90,7 @@ From 1.0.0 on, Warpine's version follows [Semantic Versioning](https://semver.or
 
 ### 9. Where the marks live
 
-One file, `targets/api_marks.toml`, holds a line per module and the exceptions with their reasons. `gen_api` checks it (every module has a mark, every exception exists), and makes the manual's list from it. `warpine --compat` shows the marks. The recorded state that later changes are compared with is the next round's work.
+One file, `targets/api_marks.toml`, holds a line per module and the exceptions with their reasons. `gen_api` checks it (every module and header has a mark, every exception exists, no library in a program makes a call that promises less than the library), and makes the manual's list from it. `warpine --compat` shows the marks. The recorded state that later changes are compared with is the next round's work.
 
 By the twelve factors (https://12factor.net/): a release has its own number and is never changed afterwards (factor V), and a program can say what it depends on and be told when it is missing (factor II).
 
@@ -115,3 +115,5 @@ By the twelve factors (https://12factor.net/): a release has its own number and 
 **As built (2026-12-27):** `targets/api_marks.toml`; `src/loader/api_marks.rs` reads it for `--compat` and `gen_api`; `gen_api check-marks` / `gen-marks` (`src/bin/gen_api/marks.rs`) check it against the calls and headers and write the manual's *What Stays the Same*. `WrpStartProcess` (WARPINE.6), where Warpine starts a program that has DLLs, is no call of the list and shown as private.
 
 **Tests:** `gen_api`'s `every_call_and_header_has_its_mark`, `each_mistake_is_named` and `the_list_counts_each_call_by_its_own_mark`; `api_registry.rs`'s `the_report_says_what_each_call_promises` and `the_manuals_summary_has_the_reports_counts`; `api_marks.rs`'s own.
+
+**Corrected after the round's review (2026-12-27):** the 11 LIBUNI calls in the C library are stable by rule 4, which nothing had checked; `DosError`, `DosSetPriority`, `DosDevIOCtl` and `DosQuerySysState` are stubs the list of stubs had missed; the new-ordinal rule is for Warpine's own calls. Before: 1,022 stable and 1,424 provisional. Test: `a_library_calls_nothing_that_promises_less`.

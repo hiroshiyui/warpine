@@ -8,7 +8,8 @@
 # A table is a module. Its `mark` holds for all its calls but those named
 # below it, each as "mark: reason". `cargo run --bin gen_api -- check-marks`
 # (and a test) fails for a module or header without a mark, for a name that
-# is no call, and when the manual's list is not made from this file:
+# is no call, for a library whose calls promise less than it does, and when
+# the manual's list is not made from this file:
 # `-- gen-marks` writes that. `warpine --compat` shows the marks.
 #
 # Until 1.0.0 the marks are the goal: a call that is not robust and sound
@@ -20,6 +21,10 @@ DOS16REQUESTVDD = "provisional: a stub"
 DosFSCtl = "provisional: a stub"
 DosDebug = "provisional: a stub"
 DosShutdown = "provisional: a stub"
+DosError = "provisional: a stub"
+DosSetPriority = "provisional: a stub"
+DosDevIOCtl = "provisional: a stub"
+DosQuerySysState = "provisional: a stub"
 
 [QUECALLS]
 mark = "stable"
@@ -84,8 +89,20 @@ mark = "provisional"
 [PMWP]
 mark = "provisional"
 
+# What sdk/libc/locale.c calls is in every C program (ADR-0243 rule 4).
 [LIBUNI]
 mark = "provisional"
+UniQueryLocaleObject = "stable: the C library in every program calls it"
+UniCreateLocaleObject = "stable: the C library in every program calls it"
+UniFreeLocaleObject = "stable: the C library in every program calls it"
+UniQueryLocaleItem = "stable: the C library in every program calls it"
+UniQueryLocaleInfo = "stable: the C library in every program calls it"
+UniFreeLocaleInfo = "stable: the C library in every program calls it"
+UniFreeMem = "stable: the C library in every program calls it"
+UniStrlen = "stable: the C library in every program calls it"
+UniStrcoll = "stable: the C library in every program calls it"
+UniStrxfrm = "stable: the C library in every program calls it"
+UniStrftime = "stable: the C library in every program calls it"
 
 [OS2IM]
 mark = "provisional"
@@ -136,7 +153,7 @@ WrpSetTaskbarWindow = "private: the Workplace Shell's"
 WrpSetTaskbarButtonRect = "private: the Workplace Shell's"
 WrpQueryPipeClient = "private: the Workplace Shell's"
 WrpGrantFile = "private: the Workplace Shell's"
-WrpSetSessionCountry = "private: System Setup's"
+WrpSetSessionCountry = "private: WrpSetSessionLocale has replaced it"
 WrpSetSessionLocale = "private: System Setup's"
 WrpQueryLocaleInfo = "private: System Setup's"
 WrpQueryHostLocale = "private: System Setup's"
@@ -147,15 +164,16 @@ WrpQueryPackageGrants = "private: System Setup's"
 WrpBuiltinWindowProc = "private: programs get its address from PM"
 
 # The headers, by their path in sdk/include; a name ending in / is a folder,
-# one in * every header that begins so.
+# one in * every header that begins so. A call's own mark comes before its
+# header's: a header with calls of another mark says "mixed".
 [headers]
 "os2.h" = "stable"
 "os2/os2def.h" = "stable"
-"os2/dos.h" = "stable"
+"os2/dos.h" = "stable: mixed, the stubs are provisional"
 "os2/errors.h" = "stable"
 "os2/sub.h" = "stable"
-"os2/pm.h" = "stable"
-"os2/pmctl.h" = "stable"
+"os2/pm.h" = "stable: mixed, the stubs are provisional"
+"os2/pmctl.h" = "stable: mixed, the Workplace Shell's calls (PMWP) are provisional"
 "os2/pmhelp.h" = "stable"
 "os2/pmshl.h" = "stable"
 "os2/pmspl.h" = "stable"
@@ -191,10 +209,10 @@ WrpBuiltinWindowProc = "private: programs get its address from PM"
 "poll.h" = "stable: sockets"
 "resolv.h" = "stable: sockets"
 "types.h" = "stable: sockets"
-"os2/warpine.h" = "provisional: each call by its own mark"
+"os2/warpine.h" = "provisional: mixed, each call by its own mark"
 "os2/im.h" = "provisional: OS/2's input method calls"
 "os2im.h" = "provisional: OS/2's input method calls"
-"os2/unidef.h" = "provisional: LIBUNI"
+"os2/unidef.h" = "provisional: LIBUNI, mixed, the C library's calls are stable"
 "os2/ulsitem.h" = "provisional: LIBUNI"
 "os2/ulserrno.h" = "provisional: LIBUNI"
 "unidef.h" = "provisional: LIBUNI"

@@ -1000,14 +1000,14 @@ $ warpine --compat
 Warpine OS/2 API Compatibility Report
 ======================================
 
-DOSCALLS  (175 implemented, 4 stub), stable
+DOSCALLS  (171 implemented, 8 stub), stable
           [   8]  DosGetInfoSeg
           [  75]  DosQueryFileMode16
           [  84]  DosSetFileMode
   ...
 ```
 
-APIs marked `[stub]` accept calls and return `NO_ERROR` but perform no operation. The word after a module's counts, or after a call that differs from its module, is what it promises: [What Stays the Same](#what-stays-the-same).
+APIs marked `[stub]` accept calls and do nothing; most say that they succeeded. The word after a module's counts, or after a call that differs from its module, is what it promises: [What Stays the Same](#what-stays-the-same).
 
 ---
 
@@ -1026,18 +1026,18 @@ What a program may count on in a later Warpine (ADR-0243). Every call and every 
 - **Stable covers** the module, name and ordinal; the prototype, the constants' values and the structures' layouts at both widths; the behaviour this manual describes, error codes included; and for WE programs the format, the calling convention, the data model and the rules on where memory and code may lie ([The WE Platform](#the-we-platform)).
 - **It does not cover** speed, the look to the pixel, the text of messages and logs, the addresses memory lies at, what this manual does not describe, or a limit being raised.
 - **What OS/2 fixes stays fixed whatever the mark:** the public ordinals, names, prototypes and 32-bit layouts of its calls. There, provisional is about what the call does.
-- **An ordinal is never used twice.** A provisional or private call that changes incompatibly gets a new one, and the old one fails with an error.
+- **An ordinal is never used twice.** A provisional or private call of Warpine's own that changes incompatibly gets a new one, and the old one fails with an error. One of OS/2's keeps its ordinal, as its prototype cannot change.
 - **A stable call that is replaced** is marked deprecated, names what replaces it, and works through all of 1.x.
 - **Two reasons outweigh the promise:** a security or soundness fix, and a public source that shows OS/2 does otherwise than Warpine guessed. The changelog names both.
-- **Outside the calls:** the package format, the `.msg` format, the settings file, and the command line options and variables under [Settings](#settings) are stable. Any other `WARPINE_…` variable is private.
+- **Outside the calls:** the package format, the `.msg` format, the settings file, and the command line options and variables under [Settings](#settings) are stable. Any other option is provisional, and any other `WARPINE_…` variable private. The Rust crates, the configuration for LLVM's libc++ and the protocol of input method engines are provisional.
 
-A header has the mark of what it declares. `os2/warpine.h` is mixed: each of its calls has its own, and the comments of the private ones say so.
+A call's own mark comes before its header's. A header called mixed below declares calls of another mark too; in `os2/warpine.h` each call has its own, and the comments of the private ones say so. `WrpTime64` and the three other time calls are in no header yet: a 32-bit program finds them with `DosQueryProcAddr`.
 
 <!-- api-marks:begin (gen_api gen-marks) -->
 
 | Module | Calls | Mark | But for |
 |---|---:|---|---|
-| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown` |
+| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosError`, `DosSetPriority`, `DosDevIOCtl`, `DosQuerySysState` |
 | QUECALLS | 8 | stable |  |
 | NLS | 4 | stable |  |
 | MSG | 4 | stable |  |
@@ -1058,7 +1058,7 @@ A header has the mark of what it declares. `os2/warpine.h` is mixed: each of its
 | TCPIP64 | 28 | stable |  |
 | SOM | 187 | provisional |  |
 | PMWP | 19 | provisional |  |
-| LIBUNI | 69 | provisional |  |
+| LIBUNI | 69 | provisional | **stable**, the C library in every program calls it: `UniQueryLocaleObject`, `UniCreateLocaleObject`, `UniFreeLocaleObject`, `UniQueryLocaleItem`, `UniQueryLocaleInfo`, `UniFreeLocaleInfo`, `UniFreeMem`, `UniStrlen`, `UniStrcoll`, `UniStrxfrm`, `UniStrftime` |
 | OS2IM | 47 | provisional |  |
 | REXX | 5 | provisional |  |
 | REXXAPI | 24 | provisional |  |
@@ -1067,19 +1067,25 @@ A header has the mark of what it declares. `os2/warpine.h` is mixed: each of its
 | EGL | 44 | provisional |  |
 | GLESV2 | 358 | provisional |  |
 | VULKAN | 217 | provisional |  |
-| WARPINE | 59 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionCountry`, `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc` |
+| WARPINE | 59 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, WrpSetSessionLocale has replaced it: `WrpSetSessionCountry`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc` |
 
-In all 2,459 calls: 1,022 stable, 1,424 provisional, 13 private.
+In all 2,459 calls: 1,029 stable, 1,417 provisional, 13 private.
 
 Headers:
 
-- **stable**: `os2.h`, `os2/os2def.h`, `os2/dos.h`, `os2/errors.h`, `os2/sub.h`, `os2/pm.h`, `os2/pmctl.h`, `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`, `os2/pmstddlg.h`, `os2/uconv.h`, `pmerr.h`, `uconv.h`
+- **stable**: `os2.h`, `os2/os2def.h`
+- **stable**, mixed, the stubs are provisional: `os2/dos.h`
+- **stable**: `os2/errors.h`, `os2/sub.h`
+- **stable**, mixed, the stubs are provisional: `os2/pm.h`
+- **stable**, mixed, the Workplace Shell's calls (PMWP) are provisional: `os2/pmctl.h`
+- **stable**: `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`, `os2/pmstddlg.h`, `os2/uconv.h`, `pmerr.h`, `uconv.h`
 - **stable**, the C library: `assert.h`, `ctype.h`, `errno.h`, `fenv.h`, `inttypes.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `string.h`, `time.h`, `uchar.h`, `unistd.h`, `wchar.h`
 - **stable**, the C++ runtime: `c++/`, `unwind.h`
 - **stable**, sockets: `arpa/`, `net/`, `netinet/`, `sys/`, `netdb.h`, `nerrno.h`, `poll.h`, `resolv.h`, `types.h`
-- **provisional**, each call by its own mark: `os2/warpine.h`
+- **provisional**, mixed, each call by its own mark: `os2/warpine.h`
 - **provisional**, OS/2's input method calls: `os2/im.h`, `os2im.h`
-- **provisional**, LIBUNI: `os2/unidef.h`, `os2/ulsitem.h`, `os2/ulserrno.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`
+- **provisional**, LIBUNI, mixed, the C library's calls are stable: `os2/unidef.h`
+- **provisional**, LIBUNI: `os2/ulsitem.h`, `os2/ulserrno.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`
 - **provisional**, multimedia: `os2me.h`
 - **provisional**, REXX: `rexxsaa.h`
 - **provisional**, SOM: `som*`, `attribdf.idl`, `constdef.idl`, `containd.idl`, `containr.idl`, `excptdef.idl`, `intfacdf.idl`, `moduledf.idl`, `operatdf.idl`, `paramdef.idl`, `repostry.idl`, `typedef.idl`
@@ -1096,7 +1102,7 @@ Headers:
 
 ## Implemented APIs
 
-### DOSCALLS (179 APIs: 175 implemented, 4 stub)
+### DOSCALLS (179 APIs: 171 implemented, 8 stub)
 
 **Smaller calls (ADR-0086):** DosErrClass (211), DosQueryModFromEIP (360), DosTmrQueryFreq (362), DosTmrQueryTime (363), DosCancelLockRequest (429), DosVerifyPidTid (460), DosQueryProcType (586), and the protected-handle calls DosProtectSetFilePtr (621), DosProtectEnumAttribute (636), DosProtectOpen (637), DosProtectClose (638), DosProtectSetFileSize (640), DosProtectRead (641), DosProtectWrite (642), DosProtectSetFileInfo (643), DosProtectSetFHState (644), DosProtectQueryFHState (645), DosProtectQueryFileInfo (646).
 - **The timer** counts at 1,193,182 Hz from the process's first query.
@@ -1124,7 +1130,7 @@ Current directories:
 - **`DosQueryCurrentDir`** returns the directory with `\` separators, without the drive or a leading `\`. A drive that is not mounted is `ERROR_INVALID_DRIVE`.
 - **Children.** A child process (`DosExecPgm`, `WinStartApp`, CMD.EXE) starts with its parent's current drive and the current directory of each drive; `WinStartApp`'s start directory becomes its current one (ADR-0077).
 
-**`DosCopy`** copies within a drive or to another one, replacing the target; a file is never copied onto itself (`ERROR_ACCESS_DENIED`, unverified), which the host would empty, also not through a link. A symbolic link inside the drive is copied from, or onto, its target (the link stays); one leading out of the drive is refused. **`DosEditName`** writes the result only if it and its NUL fit the given length (`ERROR_BUFFER_OVERFLOW`); a NULL target is `ERROR_INVALID_PARAMETER`. A file created, copied or renamed onto a name that exists in another case reaches that entry: names stay unique without regard to case (ADR-0079).
+**`DosCopy`** copies within a drive or to another one, replacing the target whatever its option says (`DCPY_EXISTING`, `DCPY_APPEND` and `DCPY_FAILEAS` are not looked at yet); a file is never copied onto itself (`ERROR_ACCESS_DENIED`, unverified), which the host would empty, also not through a link. A symbolic link inside the drive is copied from, or onto, its target (the link stays); one leading out of the drive is refused. **`DosEditName`** writes the result only if it and its NUL fit the given length (`ERROR_BUFFER_OVERFLOW`); a NULL target is `ERROR_INVALID_PARAMETER`. A file created, copied or renamed onto a name that exists in another case reaches that entry: names stay unique without regard to case (ADR-0079).
 
 **Standard input.** `DosRead` on standard input that is a pipe or a file reads up to the requested length, with no echo and no CR → CR LF; echo and line editing are for the console only (ADR-0077).
 
@@ -1239,6 +1245,8 @@ Signal exceptions (`XCPT_SIGNAL`, `ExceptionInfo[0]` = `XCPT_SIGNAL_INTR` 1 / `X
 
 **Miscellaneous:**
 DosError (212), DosSetMaxFH (209), DosBeep (286), DosQueryHType (224), DosSetFileLocks (428), DosResetBuffer (254), DosQuerySysState (368)
+
+**Stubs:** `DosError` and `DosSetPriority` say they succeeded and change nothing (threads run at the host's priority); `DosDevIOCtl` and `DosQuerySysState` are always `ERROR_INVALID_FUNCTION`, for any device and any question.
 
 **Stubs (no-op):**
 DosDebug (317), DosShutdown (415), DOS16REQUESTVDD (267), DosFSCtl (285)
@@ -1408,7 +1416,7 @@ MouGetPtrShape (1), MouSetPtrShape (2), MouGetNumMickeys (3), MouGetScaleFact (6
 
 ### PMSHAPI — profiles and the program list (16 APIs)
 
-PrfQueryProfileSize (101), PrfOpenProfile (102), PrfCloseProfile (103), PrfQueryProfile (107), PrfReset (108), PrfQueryProfileInt (114), PrfQueryProfileString (115), PrfWriteProfileString (116), PrfQueryProfileData (117), PrfWriteProfileData (118)
+PrfQueryProfileSize (101), PrfOpenProfile (102), PrfCloseProfile (103), PrfQueryProfile (107), PrfReset (108), PrfQueryProfileInt (114), PrfQueryProfileString (115), PrfWriteProfileString (116), PrfQueryProfileData (117), PrfWriteProfileData (118); the program list: PrfRemoveProgram (104), PrfDestroyGroup (106), PrfAddProgram (109), PrfChangeProgram (110), PrfQueryDefinition (111), PrfQueryProgramTitles (113)
 
 - **Files.** `HINI_USERPROFILE` is `C:\OS2\OS2.INI`, `HINI_SYSTEMPROFILE` `C:\OS2\OS2SYS.INI`; `HINI_PROFILE` searches the user profile, then the system profile, and writes go to the user profile. `PrfOpenProfile` opens any other file (path resolved like `DosOpen`'s), creating it when missing; opening an open file again returns the same handle (one `PrfCloseProfile` per open). OS2.INI / OS2SYS.INI cannot be opened this way (`PMERR_INI_FILE_IS_SYS_OR_USER`).
 - **`PrfQueryProfile` / `PrfReset`.** `PrfQueryProfile` writes the names of the user and system profiles into a `PRFPROFILE`; a length of 0 asks for the bytes a name needs (its NUL included), and a buffer too small gets the name cut to fit, NUL-terminated, and `PMERR_BUFFER_TOO_SMALL`. `PrfReset` makes another file the user profile of the whole session (made when missing; a name without a drive or directory is relative to the current directory), then posts `PL_ALTERED` to every message queue of the session; only the user profile can change: `pszSysName` must name the system profile (`PMERR_INVALID_PARM`), the system profile cannot become the user's (`PMERR_INI_FILE_IS_SYS_OR_USER`), and a file that cannot be made or read as a profile is `PMERR_OPENING_INI_FILE`. The choice lasts while the session does. Warpine's own (unverified): the lengths including the NUL, `PMERR_BUFFER_TOO_SMALL`, `PMERR_INVALID_PARM` for another system profile, `PL_ALTERED`'s parameters (0, 0).
@@ -2125,11 +2133,11 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals; `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals; `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms). A stub accepts the call and does nothing; most return success. The counts of *What Stays the Same* are of the calls programs can link (`targets/os2api.def`), so four modules differ there: VIOCALLS and KBDCALLS by the refused register calls, WARPINE by the thunk programs start in, TCPIP32 by the ordinals that are calls of SO32DLL and TCP32DLL.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
-| DOSCALLS | registry | 175 | 4 | 179 |
+| DOSCALLS | registry | 171 | 8 | 179 |
 | QUECALLS | registry | 8 | 0 | 8 |
 | NLS | registry | 4 | 0 | 4 |
 | MSG | registry | 4 | 0 | 4 |
@@ -2160,7 +2168,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and 
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2358** | **28** | **2386** |
+| **Total** | | **2354** | **32** | **2386** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

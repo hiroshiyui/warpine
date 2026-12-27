@@ -72,8 +72,13 @@ pub fn parse(text: &str) -> Result<Vec<Table<'_>>, String> {
         let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or_else(|| bad("a value not in quotes"))?;
         let (word, why) = value.split_once(": ").unwrap_or((value, ""));
         let mark = Mark::from_word(word).ok_or_else(|| bad("no such mark"))?;
-        let name = name.trim_matches('"');
+        let name = match name.strip_prefix('"') {
+            Some(rest) => rest.strip_suffix('"').ok_or_else(|| bad("a name without its second quote"))?,
+            None => name,
+        };
+        if name.contains('"') { return Err(bad("a quote in a name")); }
         if name == MODULE_MARK {
+            if !why.is_empty() { return Err(bad("a module's mark takes no reason")); }
             if table.mark.replace(mark).is_some() { return Err(bad("a mark twice")); }
         } else {
             if table.entries.iter().any(|e| e.name == name) { return Err(bad("a name twice")); }
@@ -99,6 +104,7 @@ mod tests {
     fn a_wrong_line_is_named() {
         for (text, says) in [("Foo = \"stable\"", "line 1: before"), ("[A\n", "line 1: no closing"), ("[A]\n[A]", "line 2: a table twice"),
                              ("[A]\nmark = \"steady\"", "line 2: no such mark"), ("[A]\nmark = stable", "line 2: a value"), ("[A]\nmark", "line 2: not name"),
+                             ("[A]\n\"B = \"stable\"", "line 2: a name without"), ("[A]\nB\" = \"stable\"", "line 2: a quote in"), ("[A]\nmark = \"stable: x\"", "line 2: a module's mark takes"),
                              ("[A]\nmark = \"stable\"\nmark = \"private\"", "line 3: a mark twice"), ("[A]\nB = \"stable\"\nB = \"stable\"", "line 3: a name twice")] {
             let e = parse(text).unwrap_err();
             assert!(e.starts_with(says), "{text:?}: {e}");

@@ -21,6 +21,8 @@ ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. W
 - [ ] **A missing call or a newer format is told:** an import by name that is not there leaves a bad address today, and many missing ordinals are noticed only when called. A way for a program to ask for Warpine's version.
 - [ ] **Warpine's own calls, once more:** `WrpIoSubmit` and `WrpIoSubmit2`, the three host notification calls, `ulUser`, sizes in structures that may grow. The four time calls (`WrpTime64` and its like) are in no header, so a WE program cannot make them.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests: the kernel; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library. A stub among them that reports success for nothing done should fail instead.
+  - [ ] **`DosCopy` ignores its options** (found 2026-12-27; `stubs.rs`). It always replaces the target, also without `DCPY_EXISTING`, where the [documentation](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/198_L2H_DosCopyParameteropti.html) has the call fail; `DCPY_APPEND` replaces instead of appending: a program can lose data by both. It copies no folders, and does not refuse unknown option bits.
+  - [ ] Stubs a program may count on: `DosSetPriority`, `DosDevIOCtl` (no device has any function), `DosError`, `DosQuerySysState`.
 - [ ] **Files and upgrades:** each format's version, and the data of older releases.
 
 ## Security
