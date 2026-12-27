@@ -203,7 +203,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Text programs: their editions' calls for VIO are not looked for.
 - [ ] **Stage 6:** engines with a dictionary (sources and licences looked up 2026-12-24; each checked file by file again before it is ported, ADR-0175).
   - [ ] **Pinyin's next steps** (ADR-0230): sounds that are mixed up (`z` for `zh`), double Pinyin (Shuangpin), a cursor within the letters.
-  - [ ] **Japanese:** Mozc's conversion core, after a trial of its libraries as WE code and a licence check.
+  - [ ] **Japanese's next steps** (ADR-0241): suggestions while typing, words of the user's own, typing by the Kana on the keys (JIS), dates and numbers in their many forms, corrections of slips.
 - [ ] **Stage 7:** the on-screen keyboard is there since round seventy-seven; what is left:
   - [ ] A try on a real touch screen.
   - [ ] Letters with accents by holding a key.

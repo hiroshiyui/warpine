@@ -747,6 +747,14 @@ Install it as `C:\WARPINE\APPS\NAME.WAP`, then take it into use in System Setup 
 - Punctuation is Chinese (`\` types 、), but for a full stop, comma or colon behind a digit. Shift+Space changes to full-width characters and back; Ctrl+Space switches the engine off.
 - A word you pick again comes first, and a phrase put together of several is remembered (ADR-0227); `warpine --clear-engine-data org.warpine.pinyin` forgets it.
 
+**Japanese** (日本語; ADR-0241) is `org.warpine.japanese`, with the dictionary of [Mozc](https://github.com/google/mozc): run `./vendor/setup_mozc.sh` once, then `make -C apps/japanese install-package`.
+- Type the sounds in Latin letters (`watashi`, `kyou`, `nn` or `n'` for ん); they become Hiragana as you go on, and `.` and `,` become 。 and 、. Enter types them so. Past 56 characters, what is there is converted and typed by itself.
+- Space converts them, phrase by phrase; alone it types a wide space. The keys are then for the phrase that is marked: Space and Shift+Space, or Down and Up, go through what it can be, `1` to `9` take one of the list, PgUp and PgDn turn its page.
+- Left and Right go to another phrase; with Shift they make it shorter or longer, and what follows is converted anew. Enter types all of it, and so does typing on. Esc or Backspace goes back to the Hiragana, and Esc again gives it up.
+- F6 makes Hiragana of it, F7 Katakana, F8 narrow Katakana, F9 wide and F10 plain Latin letters. Space converts it from there.
+- From a capital letter on, Latin letters stay as they are, with their spaces. With nothing typed yet, Shift+Space changes to Katakana and back; Ctrl+Space switches the engine off.
+- What you choose for a phrase comes first the next time (ADR-0227); `warpine --clear-engine-data org.warpine.japanese` forgets it.
+
 ### The file portal
 
 A package needs no grant for the files its user picks (ADR-0211 decision 3; Warpine's own design). Its `WinFileDlg` is shown by the Workplace Shell, outside the package, over all the drives; the file picked is granted to the package, to read and write, for this run. The dialog's check box "Keep for this program's next runs" keeps the grant.

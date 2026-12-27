@@ -106,6 +106,10 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **Bopomofo** (ADR-0229), by libchewing: the alternatives of a word, with Down.
 
+![The Text Editor with two Japanese sentences, the second one converted and marked phrase by phrase, and a list of what its first phrase can be](doc/screenshots/input_japanese.png)
+
+**Japanese** (ADR-0241), with Mozc's dictionary: a sentence of three phrases, each with the words that sound the same.
+
 ![The Text Editor above a keyboard along the screen's lower edge whose keys show Bopomofo beside their Latin letters; a sentence in Chinese is being typed](doc/screenshots/screen_keyboard.png)
 
 **The keyboard on the screen** (ADR-0215 stage 7), opened by a finger's tap in the text; the input method labels its keys.
@@ -165,7 +169,7 @@ _Captured between 2026-12-13 and 2026-12-26._
 - **Presentation Manager:** windows, GPI, the built-in controls, menus, dialogs, drag and drop, hooks, clipboard and DDE, on one desktop per session.
 - **Graphics:** OpenGL 1.1 with GLU and PGL, and for WE programs Vulkan 1.3 and OpenGL ES up to 3.2, in Presentation Manager windows; the driver runs in a confined process of its own.
 - **Text mode:** VIO, KBD and MOU in a window on the PM desktop, or on standard input and output; a built-in `CMD.EXE` with batch files and REXX.
-- **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
+- **Typing Chinese and more:** Warpine's own input methods (Pinyin, Bopomofo, Cangjie, Array, Japanese, any Unicode character by its code), each an engine in a sandbox of its own; or the host's.
 - **Touch screens:** fingers work as a mouse in every program, and a tap on a text field opens a keyboard on the screen.
 - **SOM and the Workplace Shell:** the SOM kernel, the Workplace Shell classes, and a shell process that shows the desktop and is the file manager.
 - **Files, sound, help:** an HPFS-like VFS on host directories; `DosBeep` and MCI `waveaudio` through SDL3; a viewer for INF / HLP files.
@@ -208,6 +212,7 @@ make -C apps && cargo run -- apps/textedit/textedit.exe   # the Text Editor, bui
 cargo build --bins                                  # lx-link, os2rc and wap among them
 make -C apps/pinyin install-package                 # or apps/tableinput, apps/codeinput
 ./vendor/setup_chewing.sh && make -C apps/bopomofo install-package
+./vendor/setup_mozc.sh && make -C apps/japanese install-package
 make -C apps/config install                         # System Setup
 cargo run -- ~/.local/share/warpine/drive_c/WARPINE/APPS/CONFIG/CONFIG.EXE /PAGE INPUT
 ```
@@ -230,7 +235,7 @@ Other toolchains, debugging, tracing and the environment variables are in the [d
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4793 unit tests and 653 integration tests (these need /dev/kvm)
+cargo test                                  # 4799 unit tests and 655 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```

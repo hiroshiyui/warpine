@@ -26,6 +26,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `--screen-keyboard` (setting `input.screen-keyboard`, `WARPINE_SCREEN_KEYBOARD`): `touch`, `on` for a mouse too, or `off`.
   - For programs: `WRP_INPUT_ADDRESS`, a field for addresses. For input method engines: labels for the keys, in C and Rust; engines built before keep working.
 
+- **Japanese input** (rounds seventy-eight and seventy-nine, ADR-0241): `apps/japanese`, an engine of Warpine's own with the dictionary of Mozc, the open part of Google Japanese Input. Type the sounds in Latin letters and press Space: whole sentences are converted, phrase by phrase.
+  - Space goes on through what a phrase can be, the arrows go to another phrase, and with Shift they make it longer or shorter.
+  - F6 to F10 change to Hiragana, Katakana, narrow Katakana and Latin letters. What you choose comes first the next time.
+  - `./vendor/setup_mozc.sh`, then `make -C apps/japanese install-package`.
+
 ### Changed
 - **The mouse wheel scrolls list boxes.**
 
