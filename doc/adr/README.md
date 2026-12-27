@@ -244,3 +244,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0236](0236-programs-in-the-users-languages.md) | Programs in the user's languages | Accepted | 2026-12-26 |
 | [0237](0237-warpines-own-texts.md) | Warpine's own texts in the user's languages | Accepted | 2026-12-27 |
 | [0238](0238-the-pdf-printers-queue-and-job-properties.md) | The PDF printer's queue and job properties | Accepted | 2026-12-27 |
+| [0239](0239-text-and-lines-in-the-pdf.md) | Text and lines in the printed PDF | Accepted | 2026-12-27 |
