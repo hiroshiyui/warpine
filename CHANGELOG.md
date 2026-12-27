@@ -30,11 +30,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - Space goes on through what a phrase can be, the arrows go to another phrase, and with Shift they make it longer or shorter.
   - F6 to F10 change to Hiragana, Katakana, narrow Katakana and Latin letters. What you choose comes first the next time.
   - `./vendor/setup_mozc.sh`, then `make -C apps/japanese install-package`.
+- **More of Presentation Manager from Rust** (round eighty): `warpine-os2` has safe calls for containers with columns, trees and icons, for pictures and a program's own formats on the clipboard, for fonts and bitmaps, and for files that a drag's source makes for its target. `samples/rust_pm_data` shows them, as a 32-bit and as a WE program.
 
 ### Changed
 - **The mouse wheel scrolls list boxes.**
 
 ### Fixed
+- **A drag to another program is not lost at its first step.** A target that let go of the drag's data after each message, as the documentation asks for, was never asked again and took no drop. The same went for files dropped from the host.
+- **Pictures on the clipboard are freed** when it is emptied or takes another one: a program that copied many ran out of bitmaps. When another program copies something, the formats that only this one knows go too, as they stood for what is no longer there.
+- **Underlined and struck-out fonts have their lines.** `GpiCreateLogFont` took no notice of `FATTR_SEL_UNDERSCORE` and `FATTR_SEL_STRIKEOUT`. Now `GpiCharString` and `WinDrawText` draw them and `GpiQueryFontMetrics` reports them.
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
 - **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.
 - **`warpine --try-engine` leaves its session** when it ends; its record stayed until another program started.
