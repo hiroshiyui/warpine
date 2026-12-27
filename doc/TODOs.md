@@ -158,9 +158,11 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix.
-- [ ] **Printing** (ADR-0202, ADR-0238: the PDF printer, page pictures in `C:\SPOOL`):
+- [ ] **Printing** (ADR-0202, 0238, 0239: the PDF printer, files in `C:\SPOOL`):
   - [ ] Metafiles (ADR-0212, accepted 2026-12-18): steps 1 to 4 are built as recorded pictures (`pm_metafile.rs`, `metafile_codec.rs`). Left: drawing orders (step 5, undecided: a resolution-independent metafile, white a recording drew told from the page, smoothed text without pale edges, and whether IBM's `.MET` files become readable); a clipboard metafile stored in more than 96 KB reaching other programs (a memory file passed to the desktop server, in place of a protocol message); tests of a write that fails and of a package's inactive process being refused the clipboard. The clipboard viewer hears of another program's change only when its program opens the clipboard (round ten K2), not when the server pushes the new text.
-  - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
+  - [ ] Jobs passed to a host printer.
+  - [ ] A test that compares the look of a PDF page with its pels (now by eye with three readers; the tests compare what is written).
+  - [ ] Bitmaps in the PDF at their own resolution (`GpiDrawBits`, `WinDrawBitmap`: now pels of the page at 96 dpi), and hatched areas as PDF patterns (now pictures; ADR-0239).
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, stage 2, the rest of Vulkan 1.3, stages 3 and 4, OpenGL 1.1 with GLU and PGL, and stage 5, shared memory; addenda 2026-12-25 and 26):
   - [ ] A pipeline that takes the driver long to make holds up the program's other threads, and one over 60 s counts as a hung driver: a second link, or a longer limit for these calls. A shader of more than about 1 MB in one call is refused, and of a larger cache's data only the first part comes back.
@@ -267,6 +269,8 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153).
   - [ ] REXXUTIL's `SysGetKey` under RexxStart; `WinSetFileIcon`'s `ICON_RESOURCE` (an icon resource of a module by its handle) and `WinSetFileIconN`; `WinSaveObject` of an object awake in the calling program's own libwps (round seven K7).
   - [ ] `TRACE ?`; a separate error output.
+
+- [ ] **A PDF reader as a PM application** (requested 2026-12-27, deferred by the user: large). A WE program in a `.WAP`, granted only the files it is given: page view with zoom, search, copying text, printing. The renderer runs in the guest, as it reads untrusted files. Candidates, both to be judged by ADR-0175 first: [hayro](https://github.com/LaurenzV/hayro) (Rust, Apache-2.0; to check: encrypted files, text extraction) and [Poppler](https://poppler.freedesktop.org/) (C++, GPL; needs FreeType and more ported). Needs an ADR.
 
 ## I18N, M17N & L10N
 

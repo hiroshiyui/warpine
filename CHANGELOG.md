@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - Without a choice, a job is on the paper of your region. `--paper` (setting `locale.paper`, `WARPINE_PAPER`) names another.
   - Programs that make their own printer data (`SplQmWrite`, `DEVESC_RAWDATA`) can print: the data become a file in `C:\SPOOL` as they are.
   - `samples/pm_printer_test` shows the calls, as a 32-bit and as a WE program.
+- **Printed pages are text and lines, not pictures** (round seventy-five, ADR-0239). The text of a printed file can be searched, copied and read aloud, and it is sharp at any size. Files of text are much smaller. What PDF has no equal for (XOR drawing, patterns, bitmaps) is a picture in its place.
 
 ### Fixed
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
