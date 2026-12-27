@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A Workplace Shell started for a program** no longer takes over what that program was given for its keyboard, and a program begun with `START` echoes what is typed for the programs it runs, whatever its shell's output was.
 - **`CMD.EXE` gives a thread back** when it could not make a pipe for a program it was to run. Each such failure had taken one from the session's `THREADS=` until the shell ended.
 - **`DosExecPgm` names the program that could not be started** when it is not waited for too (`EXEC_ASYNC`, `EXEC_ASYNCRESULT`, `EXEC_BACKGROUND`), as it did for `EXEC_SYNC`.
+- **`START` begins a session of its own from a detached shell too.** Its program was marked as detached with the shell, so the programs of its session could never take the signal focus (`DosSetSignalExceptionFocus`). Ctrl+C at the host's terminal no longer ends what `START` began there.
 
 ## [0.7.0] - 2026-12-27
 

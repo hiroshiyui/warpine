@@ -104,3 +104,9 @@ Warpine ends a process that has no focus when INTR or BREAK arrives, without run
 ## Addendum (2026-12-10): `WinStartApp`'s children in a screen group of their own
 
 `WinStartApp`'s children shared their starter's host process group, so its screen group and signal focus. A session it starts is the user's own program, not part of the starter. Its children now start in a process group of their own (`Command::process_group(0)`), so they get a screen group of their own. The terminal's Ctrl+C is not theirs, and they are background jobs of the terminal (`in_background`). Their standard input is `/dev/null`, so no read of the terminal stops them; their output stops only where the terminal's `tostop` is set. `DosExecPgm`'s children keep their parent's group, as OS/2's child processes share its session.
+
+## Addendum (2026-12-27): `START` begins a session as `WinStartApp` does
+
+What CMD.EXE's `START` began stayed in its shell's process group, and detached when the shell was. It is a session of its own too (ADR-0082), so it now gets both of what `WinStartApp`'s children get: no `WARPINE_DETACHED`, and a process group of its own. The mark is never removed without the new group: in the group of a detached shell, the program could take the terminal's Ctrl+C from the program that has it. So Ctrl+C at the terminal no longer ends what `START` began there. What `DETACH` starts is unchanged.
+
+**Tests:** `child_starts::start_begins_a_session_of_its_own`.

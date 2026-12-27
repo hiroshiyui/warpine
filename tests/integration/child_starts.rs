@@ -33,6 +33,9 @@ const ITS_OWN: &[&str] = &["WARPINE_OS2ENV", "WARPINE_PID", "WARPINE_PPID", "WAR
 
 type Variables = HashMap<String, String>;
 
+/// Beside a process's variables: its host process group.
+const GROUP: &str = "(process group)";
+
 /// The processes seen in a session, by host process id: the program each
 /// runs (the last part of its path) and its variables.
 type Seen = BTreeMap<i32, (String, Variables)>;
@@ -56,8 +59,11 @@ fn look(shell: i32, seen: &mut Seen) {
             // `warpine -- PROGRAM ...`; before its `exec` a child still has
             // its starter's command line and variables: the next look sees it.
             let command = strings(read("cmdline"));
-            let variables: Variables = strings(read("environ")).iter().filter_map(|v| v.split_once('='))
+            let mut variables: Variables = strings(read("environ")).iter().filter_map(|v| v.split_once('='))
                 .map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            // After the name in parentheses: the state, the parent, the group.
+            let stat = String::from_utf8_lossy(&read("stat")).into_owned();
+            if let Some(group) = stat.rsplit(") ").next().and_then(|s| s.split(' ').nth(2)) { variables.insert(GROUP.into(), group.into()); }
             if let [_, dashes, program, ..] = command.as_slice() && dashes == "--"
                 && variables.get("WARPINE_PID").is_some_and(|id| Some(id) != parents_id.as_ref())
                 && seen.insert(pid, (program.rsplit(['/', '\\']).next().unwrap_or_default().to_string(), variables)).is_none() {
@@ -161,7 +167,7 @@ fn every_start_gives_a_child_its_own_variables() {
         Start { seen: &seen, program: "DETACHED.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2CWD"],
                 command_line: None },
         // START.
-        Start { seen: &seen, program: "STARTED.EXE", old: &["DETACHED"], new: &["OS2CWD"],
+        Start { seen: &seen, program: "STARTED.EXE", old: &[], new: &["OS2CWD"],
                 command_line: None },
         // DosExecPgm.
         Start { seen: &seen, program: "EXECS.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2ARG0", "OS2CWD", "KBD_RELAY", "KBD_REPORT"],
@@ -196,4 +202,22 @@ fn a_private_sessions_programs_share_it() {
     let folders: Vec<_> = names.iter().map(|n| (*n, variables_of(&seen, n).get(PIPE_DIR))).collect();
     assert!(folders[0].1.is_some_and(|f| f.contains("pipes")), "{folders:?}");
     assert!(folders.iter().all(|(_, f)| *f == folders[0].1), "{folders:?}");
+}
+
+/// What `START` begins is a session of its own, as with `WinStartApp`: not
+/// detached when its shell is, and in a process group of its own, so that
+/// it cannot take the terminal's Ctrl+C from the shell's programs
+/// (ADR-0093). A program the shell runs, or detaches, stays in its group.
+#[test]
+fn start_begins_a_session_of_its_own() {
+    const DETACHED: &str = "WARPINE_DETACHED";
+    if !can_run(CMD_TOOL) { return; }
+    let names = ["RUN.EXE", "DETACHED.EXE", "STARTED.EXE"];
+    let seen = children_of("RUN cwd & DETACH DETACHED cwd & START /N STARTED cwd", &[(DETACHED, "1")], &names, |_| false, |_| {});
+    let [run, detached, started] = names.map(|n| variables_of(&seen, n));
+    assert!(run.contains_key(DETACHED) && detached.contains_key(DETACHED), "the shell's own stay detached with it");
+    assert!(!started.contains_key(DETACHED), "START");
+    assert_eq!(run[GROUP], detached[GROUP]);
+    let pid = seen.iter().find(|(_, (p, _))| p == "STARTED.EXE").map(|(pid, _)| pid.to_string());
+    assert_eq!(Some(&started[GROUP]), pid.as_ref(), "the leader of its own group");
 }

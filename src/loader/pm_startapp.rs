@@ -447,8 +447,6 @@ impl super::Loader {
         let mut new = NewChild::admit(&self.shared).map_err(|_| PMERR_CANNOT_START)?;
         let cmd = &mut new.cmd;
         prog_path.command_arg(cmd);
-        // A session of its own is not detached, whoever starts it.
-        cmd.env_remove(super::signals::DETACHED_ENV);
         cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));
@@ -456,10 +454,6 @@ impl super::Loader {
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(inherit::ENV_ENV, inherit::escape(&block));
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
-        // A session of its own: its own host process group, so its own
-        // screen group and signal focus, apart from its starter's
-        // (ADR-0093 addendum 2026-12-10); the terminal's Ctrl+C is not its.
-        std::os::unix::process::CommandExt::process_group(cmd, 0);
         new.begin_session();
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;

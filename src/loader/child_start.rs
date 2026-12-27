@@ -59,6 +59,13 @@ impl NewChild {
     /// program opens a window whatever this process's own standard output
     /// is, and it gets no input of this process's.
     pub fn begin_session(&mut self) {
+        // It is not detached, whoever starts it, and has a host process
+        // group of its own: so its own screen group and signal focus, apart
+        // from its starter's (ADR-0093 addenda); the terminal's Ctrl+C is
+        // not its. The one never without the other: in the group of a
+        // detached starter it could take the terminal's Ctrl+C.
+        self.cmd.env_remove(super::signals::DETACHED_ENV);
+        std::os::unix::process::CommandExt::process_group(&mut self.cmd, 0);
         // A scripted session (tests) drives this process's desktop only.
         self.cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
         // Nor does it write its host-pixel dump (code review 2026-12-09).
