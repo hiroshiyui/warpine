@@ -406,8 +406,8 @@ enum DragAction {
 }
 
 /// The messages of one step of the conversation (`DRAG_STAGE_*`) being
-/// made: those still to make, the call to another program waited for, the
-/// last reply, and the processes the `DRAGINFO` was given to.
+/// made: those still to make, the call to another program waited for, and
+/// the last reply.
 #[derive(Debug, Default)]
 struct DragRun {
     active: bool,
@@ -415,7 +415,6 @@ struct DragRun {
     actions: VecDeque<DragAction>,
     waiting: Option<u32>,
     last: u32,
-    given: Vec<u32>,
 }
 
 /// The process's drag state: string handles, the `DRAGINFO`s and
@@ -447,6 +446,10 @@ pub struct DragTable {
     /// ([`Loader::host_drop_draginfo`]): OS/2 paths, whether each is a
     /// directory.
     pub host_drops: HashMap<u32, Vec<(String, bool)>>,
+    /// The `DRAGINFO`s of host drops whose `DM_DROP` has not come yet: the
+    /// system, their source, has them, and a window that frees one it was
+    /// asked about lets only its own access go.
+    host_infos: std::collections::HashSet<u32>,
     next_drop: u32,
     /// F1 was pressed over this window (of program `pid`, 0 this one):
     /// once the drag ends it is posted `DM_DROPHELP`.
@@ -1073,6 +1076,8 @@ impl Loader {
         let freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.drag.in_drag(pdinfo) { drop(wm); return self.pm_fail(vcpu, PMERR_SOURCE_SAME_AS_TARGET); }
+            // The system's until the drop: it stays.
+            if wm.drag.host_infos.contains(&pdinfo) { return ApiResult::Normal(1); }
             // Posted with DM_DROPHELP: the other of source and target frees it.
             if wm.drag.help_holds.remove(&pdinfo) { drop(wm); return self.drag_ok(vcpu, true, PMERR_INVALID_PARAMETERS); }
             wm.forget_draginfo(pdinfo)
@@ -1154,6 +1159,7 @@ impl Loader {
     /// of its items (type, RMF, container, source and target names).
     pub(crate) fn drg_delete_draginfo_str_handles(&self, vcpu: u32, pdinfo: u32) -> ApiResult {
         let Some(n) = self.info_items(pdinfo) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
+        if self.shared.window_mgr.lock_or_recover().drag.host_infos.contains(&pdinfo) { return ApiResult::Normal(1); }
         let mut handles = Vec::new();
         for i in 0..n {
             let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
@@ -1953,14 +1959,11 @@ impl Loader {
         if pid == 0 {
             return self.drag_step(target, msg, pdinfo, pos, local, false).map(DragAction::Local);
         }
-        if msg != DM_DRAGLEAVE {
-            let given = self.shared.window_mgr.lock_or_recover().drag.run.given.contains(&pid);
-            if !given {
-                // A DRAGINFO outside the arena cannot reach another program.
-                if !self.give_drag_block(pdinfo, pid) { return None; }
-                self.shared.window_mgr.lock_or_recover().drag.run.given.push(pid);
-            }
-        }
+        // Given anew for each: a target may free its access before it
+        // answers, and takes it again at the next message (round eighty: a
+        // target that did was never asked twice, and took no drop). A
+        // DRAGINFO outside the arena cannot reach another program.
+        if msg != DM_DRAGLEAVE && !self.give_drag_block(pdinfo, pid) { return None; }
         Some(DragAction::Remote { hwnd: target, call: WinCall::Drag { msg, pdinfo, x: pos.0, y: pos.1 } })
     }
 
@@ -2269,6 +2272,7 @@ impl Loader {
         }).collect();
         // The system is the source: no window of the program's.
         let Some(pdinfo) = self.file_draginfo(tid, &items, 0) else { return 0 };
+        self.shared.window_mgr.lock_or_recover().drag.host_infos.insert(pdinfo);
         self.write_out::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
         self.write_out::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
         self.write_out::<u16>(pdinfo.wrapping_add(DI_OPERATION), DO_DEFAULT);
@@ -2290,10 +2294,15 @@ impl Loader {
             _ => None,
         };
         if let Some(stage) = next {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
             let s = SentMessage { id: None, hwnd, kind: SentKind::HostDrop { drop: 0, x: pos.0, y: pos.1, stage, pdinfo } };
-            if wm.find_hmq_for_hwnd(hwnd).is_some_and(|hmq| wm.queue_sent(hmq, s)) { return; }
+            if wm.find_hmq_for_hwnd(hwnd).is_some_and(|hmq| wm.queue_sent(hmq, s)) {
+                // The target's from the drop on.
+                if stage == HOST_DROP_DROP { wm.drag.host_infos.remove(&pdinfo); }
+                return;
+            }
         }
+        self.shared.window_mgr.lock_or_recover().drag.host_infos.remove(&pdinfo);
         self.discard_draginfo(pdinfo);
     }
 }
@@ -3190,6 +3199,38 @@ mod tests {
         }
         assert!(matches!(l.finish_chain(&chain), ChainEnd::Rerun(0)));
         calls
+    }
+
+    /// Round eighty: a window lets go of the DRAGINFO of files from the
+    /// host while it is asked about them, as a target does with another
+    /// program's; the drop still comes with all of it, and from then on it
+    /// is the window's to free.
+    #[test]
+    fn a_window_that_frees_a_host_drops_draginfo_early_still_gets_the_drop() {
+        use super::super::pm_remote::AfterSent;
+        let l = Loader::new_mock();
+        let (_frame, client, _cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let next = |l: &Loader| {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(0).and_then(|h| wm.take_sent(h))
+        };
+        let files = vec![("C:\\IN\\a.txt".to_string(), false)];
+        assert!(l.shared.window_mgr.lock_or_recover().queue_host_drop(ox + 150, oy + 50, files));
+        let ApiResult::CallChain(mut chain) = l.run_sent(0, next(&l).unwrap(), AfterSent::Rerun(0)) else { panic!("no chain") };
+        let Some(CallStep::Guest { args, block, .. }) = chain.steps.pop_front() else { panic!("no DM_DRAGOVER") };
+        let pd = args.into_iter().chain(block).nth(2).unwrap();
+        // What the window's procedure does before it answers.
+        assert_eq!(ok(l.drg_delete_draginfo_str_handles(0, pd)), 1);
+        assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
+        chain.returned(DOR_DROP, false);
+        assert!(matches!(l.finish_chain(&chain), ChainEnd::Rerun(0)));
+        let drop = run_sent_chain(&l, l.run_sent(0, next(&l).expect("the drop follows"), AfterSent::Rerun(0)), 0);
+        assert_eq!((drop[0][1], drop[0][2]), (DM_DROP, pd));
+        assert_eq!(item_text(&l, pd, 0, DIT_SOURCE), "a.txt");
+        assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
+        assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "gone once the window freed it");
+        assert!(l.shared.window_mgr.lock_or_recover().drag.host_infos.is_empty());
     }
 
     /// A lazy drag (ADR-0045 addendum): `DrgLazyDrag` returns at once and

@@ -413,7 +413,12 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
             own_over++;
             return MRFROM2SHORT( DOR_NODROP, DO_COPY );
         }
-        if( sh->over_count++ == 0 ) look_at( (PDRAGINFO)mp1 );
+        if( sh->over_count++ == 0 ) {
+            look_at( (PDRAGINFO)mp1 );
+            /* Its access freed, as a target does at the end of each
+             * message: the source gives it anew for the next one. */
+            DrgFreeDraginfo( (PDRAGINFO)mp1 );
+        }
         return MRFROM2SHORT( DOR_DROP, DO_COPY );
     case DM_DRAGLEAVE:
         if( !is_child ) own_leave++;

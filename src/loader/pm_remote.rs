@@ -931,6 +931,7 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let (serials, changed) = caught_up(known, (text, metafile), text_read, metafile_read);
         wm.clipboard_serials = serials;
+        if serials != known { wm.clipboard_drop_own_formats(); }
         if changed { wm.clipboard_changed = true; }
     }
 

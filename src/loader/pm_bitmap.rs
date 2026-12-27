@@ -91,6 +91,17 @@ fn rop_uses_source(rop: u8) -> bool {
     (rop >> 2) & 0x33 != rop & 0x33
 }
 
+impl super::pm_types::WindowManager {
+    /// Delete bitmap `hbm`, with its set ids, so that GpiQueryBitmapHandle
+    /// never gives a deleted bitmap (code review 2026-12-16). FALSE for one
+    /// that is selected into a presentation space, or is none.
+    pub(super) fn delete_bitmap(&mut self, hbm: u32) -> bool {
+        if self.bitmap_owner(hbm).is_some() || self.is_own_page(hbm) || self.remove_bitmap(hbm).is_none() { return false; }
+        for ps in self.ps_map.values_mut() { ps.bitmap_ids.retain(|_, &mut b| b != hbm); }
+        true
+    }
+}
+
 impl super::Loader {
     /// Read `n` POINTLs at `aptl`, clamped to ±`BLT_COORD_LIMIT`.
     fn read_points(&self, aptl: u32, n: u32) -> Option<Vec<(i64, i64)>> {
@@ -279,15 +290,7 @@ impl super::Loader {
 
     /// GpiDeleteBitmap: fails while the bitmap is selected into a PS.
     pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> u32 {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.bitmap_owner(hbm).is_some() || wm.is_own_page(hbm) { return GPI_ERROR; }
-        let removed = wm.remove_bitmap(hbm).is_some();
-        // Its set ids go with it, so GpiQueryBitmapHandle never gives a
-        // deleted bitmap (code review 2026-12-16).
-        if removed {
-            for ps in wm.ps_map.values_mut() { ps.bitmap_ids.retain(|_, &mut b| b != hbm); }
-        }
-        if removed { GPI_OK } else { GPI_ERROR }
+        if self.shared.window_mgr.lock_or_recover().delete_bitmap(hbm) { GPI_OK } else { GPI_ERROR }
     }
 
     /// GpiSetBitmap: select `hbm` (0 deselects) into a PS associated with a
