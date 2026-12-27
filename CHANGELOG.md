@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+Warpine can be used with fingers and without a keyboard: touch, and a keyboard on the screen. It types Japanese. Programs find a real PDF printer, whose pages are text and not pictures. And from now on it is written down which calls stay as they are in later versions.
+
 ### Added
 - **The PDF printer is a real printer to programs** (round seventy-four, ADR-0238). Programs that ask which printers there are now find it, with its queue, port and driver (`SplEnumQueue`, `SplEnumPrinter`, `SplQueryQueue` and the others), and it is the default printer.
   - **Paper and orientation:** a program can ask for them in a dialog (`DevPostDeviceModes`): A3, A4, A5, B5, Letter, Legal or Tabloid, upright or lying. The Text Editor has it as File > Job properties.
