@@ -159,6 +159,18 @@ msgstr "刪除線"
 msgid "Sample"
 msgstr "範例"
 
+# The PDF printer's job properties
+msgid "Job properties"
+msgstr "列印工作設定"
+msgid "Paper:"
+msgstr "紙張："
+msgid "Orientation"
+msgstr "方向"
+msgid "Portrait"
+msgstr "直向"
+msgid "Landscape"
+msgstr "橫向"
+
 # The help window
 msgid "~Services"
 msgstr "服務(~S)"

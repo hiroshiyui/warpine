@@ -25,18 +25,23 @@
 //! * `DevOpenDC(OD_QUEUED / OD_DIRECT)` opens the PDF printer (ADR-0202):
 //!   a page bitmap its presentation spaces draw into, and a job of pages
 //!   that `DevEscape`'s document escapes make and `DEVESC_ENDDOC` writes as
-//!   a PDF file in `C:\SPOOL` (`print_pdf.rs`).
+//!   a PDF file in `C:\SPOOL` (`print_pdf.rs`). The page's size is that of
+//!   the paper its job properties name (`DEVOPENSTRUC.pdriv`, ADR-0238,
+//!   `print_forms.rs`), which `DevQueryCaps` and `DevQueryHardcopyCaps`
+//!   tell. `OD_INFO` naming the printer gives its values without a page.
 //! * `DevEscape` on Warpine's other device contexts (memory, information,
 //!   window) implements no escape: `DEVESC_NOTIMPLEMENTED`; on an unknown
 //!   one `DEVESC_ERROR` with `PMERR_INV_HDC`.
-//! * `DevPostDeviceModes` (a printer driver's job-properties dialog) has no
-//!   driver to ask: `DPDM_ERROR` with `PMERR_DRIVER_NOT_FOUND` (unverified).
+//! * `DevPostDeviceModes` (the driver's job properties and their dialog) is
+//!   `pm_jobdlg.rs`'s.
 //!
 //! The error values come from `<pmerr.h>` / `<bseerr.h>`; which ones the
 //! real spooler returns where the IBM references are silent is marked
 //! unverified above.
 
 use super::constants::*;
+use super::pm_types::DeviceContext;
+use super::print_forms::{self, Given, JobProps};
 use super::Loader;
 
 // ── Return values and errors (<pmspl.h>, <pmerr.h>, <pmdev.h>) ──────────────
@@ -88,10 +93,24 @@ pub const DEV_OK_ESC: i32 = 1;
 pub const PDF_QUEUE: &str = "PDF";
 /// Where its jobs go: OS/2's spool path.
 pub const SPOOL_DIR: &str = "C:\\SPOOL";
-/// Its page: A4 (210 × 297 mm) at 96 pels an inch (Warpine's choice).
-pub const PRINTER_DPI: u32 = 96;
-pub const PAGE_CX: u32 = 794;
-pub const PAGE_CY: u32 = 1123;
+/// The driver name of the display's own device contexts, which an
+/// `OD_INFO` one may name (`<pmdev.h>`'s `DISPLAY`).
+const DISPLAY_DRIVER: &str = "DISPLAY";
+/// `PMERR_INV_DRIVER_NAME`: `DevOpenDC` with a driver Warpine lacks;
+/// `PMERR_INV_DRIVER_DATA`: job properties of another driver.
+pub const PMERR_INV_DRIVER_NAME: u32 = 0x2067;
+pub const PMERR_INV_DRIVER_DATA: u32 = 0x2066;
+/// `PMERR_INV_FORMS_CODE`: `DevQueryHardcopyCaps` from a form past the last.
+pub const PMERR_INV_FORMS_CODE: u32 = 0x2076;
+/// `DQHC_ERROR`: `DevQueryHardcopyCaps` failed.
+pub const DQHC_ERROR: i32 = -1;
+/// `HCINFO.flAttributes`: the form of the device context's own job
+/// properties, or one a job may choose.
+const HCAPS_CURRENT: u32 = 1;
+const HCAPS_SELECTABLE: u32 = 2;
+/// `HCINFO` (`<pmdev.h>`): the form's name, then nine `LONG`s.
+const HCINFO_NAME: usize = 32;
+pub const HCINFO_LEN: usize = HCINFO_NAME + 9 * 4;
 /// Most pages, and compressed bytes, a job holds (Warpine's bounds).
 pub const MAX_JOB_PAGES: usize = 1000;
 pub const MAX_JOB_BYTES: usize = 64 << 20;
@@ -114,17 +133,37 @@ pub struct PrintJob {
     pub bytes: usize,
 }
 
-/// The `CAPS_*` values of the PDF printer: an A4 page at 96 dpi, true
-/// colour, of family `OD_QUEUED`.
-pub fn printer_cap(index: u32) -> u32 {
+/// The fields of a `DEVOPENSTRUC` that say which printer, and how: an
+/// empty name where there is none.
+struct OpenData {
+    queue: String,
+    driver: String,
+    given: Given,
+}
+
+/// The `HCINFO` of the form of `props`, `current` when it is the device
+/// context's own: printable to its edges.
+fn hcinfo(props: &JobProps, current: bool) -> [u8; HCINFO_LEN] {
+    let mut b = [0u8; HCINFO_LEN];
+    b[..props.form.name.len()].copy_from_slice(props.form.name.as_bytes());
+    let ((cx, cy), (x_pels, y_pels)) = (props.millimetres(), props.pels());
+    let longs = [cx, cy, 0, 0, cx, cy, x_pels, y_pels, if current { HCAPS_CURRENT } else { HCAPS_SELECTABLE }];
+    for (field, v) in b[HCINFO_NAME..].as_chunks_mut::<4>().0.iter_mut().zip(longs) { *field = v.to_le_bytes(); }
+    b
+}
+
+/// The `CAPS_*` values of the PDF printer: a page as `props` say at 96
+/// dpi, true colour, of family `OD_QUEUED`.
+pub fn printer_cap(props: &JobProps, index: u32) -> u32 {
+    let (page_cx, page_cy) = props.pels();
     let m = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
     let (char_w, char_h) = (m.avg_char_width.max(1) as u32, m.line_height.max(1) as u32);
     match index {
         CAPS_FAMILY => OD_QUEUED,
-        CAPS_WIDTH => PAGE_CX,
-        CAPS_HEIGHT => PAGE_CY,
-        CAPS_WIDTH_IN_CHARS => PAGE_CX / char_w,
-        CAPS_HEIGHT_IN_CHARS => PAGE_CY / char_h,
+        CAPS_WIDTH => page_cx,
+        CAPS_HEIGHT => page_cy,
+        CAPS_WIDTH_IN_CHARS => page_cx / char_w,
+        CAPS_HEIGHT_IN_CHARS => page_cy / char_h,
         CAPS_HORIZONTAL_RESOLUTION | CAPS_VERTICAL_RESOLUTION => super::pm_bitmap::PELS_PER_METRE_96DPI,
         CAPS_CHAR_WIDTH => char_w,
         CAPS_CHAR_HEIGHT => char_h,
@@ -155,26 +194,33 @@ fn clear_page(wm: &mut super::pm_types::WindowManager, page: u32) {
     use crate::gui::surface::{DrawOp, Mix};
     if let Some(b) = wm.bitmaps.get(&page) {
         use super::mutex_ext::MutexExt;
-        b.surface.lock_or_recover().draw(DrawOp::Box { x1: 0, y1: 0, x2: PAGE_CX as i32 - 1, y2: PAGE_CY as i32 - 1,
-                                                        color: PAGE_WHITE, fill: true, mix: Mix::Overpaint });
+        let mut surface = b.surface.lock_or_recover();
+        let (x2, y2) = (surface.width as i32 - 1, surface.height as i32 - 1);
+        surface.draw(DrawOp::Box { x1: 0, y1: 0, x2, y2, color: PAGE_WHITE, fill: true, mix: Mix::Overpaint });
     }
 }
 
-/// Printer page bitmap `page`'s pels as RGB rows, top first; `None` when
-/// the bitmap is gone.
-fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page: u32) -> Option<Vec<u8>> {
+/// A page's picture: RGB rows, top first.
+struct PageRgb {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
+/// Printer page bitmap `page`'s picture; `None` when the bitmap is gone.
+fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page: u32) -> Option<PageRgb> {
     use super::mutex_ext::MutexExt;
     // The page's surface, read after the window manager's lock: 2.7 MB of
-    // pels are copied (code review 2026-12-16).
+    // pels are copied for an A4 one (code review 2026-12-16).
     let shared = wm.lock_or_recover().bitmaps.get(&page)?.surface.clone();
     let surface = shared.lock_or_recover();
-    let mut out = Vec::with_capacity((PAGE_CX * PAGE_CY * 3) as usize);
+    let mut out = Vec::with_capacity(surface.width as usize * surface.height as usize * 3);
     for y in (0..surface.height as i32).rev() {
         for p in surface.row_pels(y)? {
             out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
         }
     }
-    Some(out)
+    Some(PageRgb { width: surface.width, height: surface.height, rgb: out })
 }
 
 /// The spooler enumerations and the information levels each documents.
@@ -278,12 +324,10 @@ impl Loader {
                 //           PLONG plOutCount, PBYTE pbOutData) → LONG
                 self.dev_escape(tid, arg(4), arg(8), arg(12), arg(16), arg(20), arg(24)) as u32
             }
-            609 => {
-                // DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData,
-                //                    PSZ pszDriverName, PSZ pszDeviceName,
-                //                    PSZ pszName, ULONG flOptions) → LONG
-                self.pm_error(tid, PMERR_DRIVER_NOT_FOUND);
-                DPDM_ERROR as u32
+            608 => {
+                // DevQueryHardcopyCaps(HDC hdc, LONG lStartForm, LONG lForms,
+                //                      PHCINFO phciHcInfo) → LONG
+                self.dev_query_hardcopy_caps(tid, arg(4), arg(8), arg(12), arg(16)) as u32
             }
             _ => return None,
         })
@@ -297,7 +341,7 @@ impl Loader {
         let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied();
         let page = match dc {
             None => { self.pm_error(tid, PMERR_INV_HDC); return DEVESC_ERROR; }
-            Some(super::pm_types::DeviceContext::Printer(page)) => page,
+            Some(DeviceContext::Printer(page, _)) => page,
             Some(_) => return DEVESC_NOTIMPLEMENTED,
         };
         match code {
@@ -329,7 +373,7 @@ impl Loader {
             DEVESC_ENDDOC => {
                 // The last page, unless it is blank after others.
                 let some = self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc).is_some_and(|j| !j.pages.is_empty());
-                let blank = some && page_rgb(&self.shared.window_mgr, page).is_none_or(|rgb| rgb.iter().all(|&b| b == 0xFF));
+                let blank = some && page_rgb(&self.shared.window_mgr, page).is_none_or(|p| p.rgb.iter().all(|&b| b == 0xFF));
                 if !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
                 let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
                 let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
@@ -347,27 +391,88 @@ impl Loader {
         }
     }
 
+    /// The job properties of a job that gives none: the paper of the
+    /// user's setting, else of the region, upright.
+    pub(super) fn default_job_props(&self) -> JobProps {
+        let setting = std::env::var(super::locale::PAPER_VAR).ok();
+        let country = self.shared.locale().country;
+        let territory = crate::settings::locale_names::Region::of_country(country).and_then(|r| r.territory);
+        JobProps::upright(print_forms::default_form(setting.as_deref(), territory.is_none_or(crate::uls::locale::writes_on_a4)))
+    }
+
+    /// The first three fields of the `DEVOPENSTRUC` at `pdop`, as many as
+    /// `count` says are there; `None` for one that cannot be read.
+    fn open_data(&self, count: u32, pdop: u32) -> Option<OpenData> {
+        let field = |i: u32| if i < count && pdop != 0 { self.guest_read::<u32>(pdop.checked_add(4 * i)?) } else { Some(0) };
+        let text = |psz: u32| if psz == 0 { String::new() } else { self.read_guest_string(psz) };
+        let (queue, driver, pdriv) = (text(field(0)?), text(field(1)?), field(2)?);
+        let given = if pdriv == 0 { Given::Nothing } else { self.given_job_props(super::guest_ptr::GuestPtr::narrow(pdriv))? };
+        Some(OpenData { queue, driver, given })
+    }
+
+    /// The job properties in the `DRIVDATA` at `p`, no more of it read than
+    /// its `cb` says there is; `None` when it cannot be read.
+    pub(super) fn given_job_props(&self, p: super::guest_ptr::GuestPtr) -> Option<Given> {
+        let cb = self.read_at::<u32>(p)? as usize;
+        Some(print_forms::given(&self.read_bytes_at(p, cb.clamp(4, print_forms::DRIVDATA_LEN))?))
+    }
+
+    /// DevOpenDC for information (`OD_INFO`): the PDF printer's when its
+    /// driver is named, or its port with no driver (ADR-0238), else the
+    /// display's. `None` (with the error recorded) for another driver.
+    pub(super) fn info_dc(&self, tid: u32, count: u32, pdop: u32) -> Option<DeviceContext> {
+        let fail = |error: u32| { self.pm_error(tid, error); None };
+        let Some(data) = self.open_data(count, pdop) else { return fail(PMERR_INVALID_PARAMETERS) };
+        let printer = if data.driver.is_empty() { data.queue.eq_ignore_ascii_case(PDF_QUEUE) } else { print_forms::is_driver(&data.driver) };
+        if !printer {
+            let display = data.driver.is_empty() || data.driver.eq_ignore_ascii_case(DISPLAY_DRIVER);
+            return if display { Some(DeviceContext::Info) } else { fail(PMERR_INV_DRIVER_NAME) };
+        }
+        match data.given {
+            Given::Nothing => Some(DeviceContext::PrinterInfo(self.default_job_props())),
+            Given::Props(props) => Some(DeviceContext::PrinterInfo(props)),
+            Given::Foreign => fail(PMERR_INV_DRIVER_DATA),
+        }
+    }
+
+    /// DevQueryHardcopyCaps: the forms of printer device context `hdc`,
+    /// `count` of them from `start` into the `HCINFO`s at `phci`, as they
+    /// lie in its orientation; the number written, or with `count` 0 how
+    /// many there are.
+    fn dev_query_hardcopy_caps(&self, tid: u32, hdc: u32, start: u32, count: u32, phci: u32) -> i32 {
+        use super::mutex_ext::MutexExt;
+        let fail = |error: u32| { self.pm_error(tid, error); DQHC_ERROR };
+        let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied();
+        let Some(DeviceContext::Printer(_, own) | DeviceContext::PrinterInfo(own)) = dc else { return fail(PMERR_INV_HDC) };
+        if (count as i32) < 0 { return fail(PMERR_INV_LENGTH_OR_COUNT); }
+        if count == 0 { return print_forms::FORMS.len() as i32; }
+        let Some(forms) = print_forms::FORMS.get(start as usize..).filter(|f| !f.is_empty()) else { return fail(PMERR_INV_FORMS_CODE) };
+        let infos: Vec<u8> = forms.iter().take(count as usize)
+            .flat_map(|form| hcinfo(&JobProps { form, landscape: own.landscape }, *form == *own.form)).collect();
+        if self.guest_write_bytes(phci, &infos).is_none() { return fail(PMERR_INVALID_PARAMETERS); }
+        (infos.len() / HCINFO_LEN) as i32
+    }
+
     /// DevOpenDC for a printer: the PDF printer's queue (none named, or
-    /// `PDF`), a white page bitmap and an empty job; another queue is
-    /// `PMERR_SPL_QUEUE_NOT_FOUND` (ADR-0202).
+    /// `PDF`), a white page bitmap as its job properties say and an empty
+    /// job; another queue is `PMERR_SPL_QUEUE_NOT_FOUND` (ADR-0202, 0238).
     pub(super) fn open_printer_dc(&self, tid: u32, count: u32, pdop: u32) -> u32 {
         use super::mutex_ext::MutexExt;
-        let queue = if count >= 1 && pdop != 0 {
-            match self.guest_read::<u32>(pdop) {
-                Some(0) => String::new(),
-                Some(psz) => self.read_guest_string(psz),
-                None => { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEV_ERROR; }
-            }
-        } else { String::new() };
-        if !queue.is_empty() && !queue.eq_ignore_ascii_case(PDF_QUEUE) {
-            self.pm_error(tid, PMERR_SPL_QUEUE_NOT_FOUND);
-            return DEV_ERROR;
-        }
+        let fail = |error: u32| { self.pm_error(tid, error); DEV_ERROR };
+        let Some(data) = self.open_data(count, pdop) else { return fail(PMERR_INVALID_PARAMETERS) };
+        if !data.queue.is_empty() && !data.queue.eq_ignore_ascii_case(PDF_QUEUE) { return fail(PMERR_SPL_QUEUE_NOT_FOUND); }
+        if !data.driver.is_empty() && !print_forms::is_driver(&data.driver) { return fail(PMERR_INV_DRIVER_NAME); }
+        let props = match data.given {
+            Given::Nothing => self.default_job_props(),
+            Given::Props(props) => props,
+            Given::Foreign => return fail(PMERR_INV_DRIVER_DATA),
+        };
+        let (page_cx, page_cy) = props.pels();
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if !wm.bitmap_room(PAGE_CX, PAGE_CY) { drop(wm); self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY); return DEV_ERROR; }
-        let page = wm.create_bitmap(crate::gui::surface::Surface::new(PAGE_CX, PAGE_CY), 24, 1);
+        if !wm.bitmap_room(page_cx, page_cy) { drop(wm); return fail(PMERR_INSUFFICIENT_MEMORY); }
+        let page = wm.create_bitmap(crate::gui::surface::Surface::new(page_cx, page_cy), 24, 1);
         clear_page(&mut wm, page);
-        let hdc = wm.open_dc(super::pm_types::DeviceContext::Printer(page));
+        let hdc = wm.open_dc(DeviceContext::Printer(page, props));
         wm.print_jobs.insert(hdc, PrintJob::default());
         hdc
     }
@@ -376,7 +481,7 @@ impl Loader {
     /// false past the job's bounds.
     fn finish_page(&self, hdc: u32, page: u32) -> bool {
         use super::mutex_ext::MutexExt;
-        let Some(rgb) = page_rgb(&self.shared.window_mgr, page) else { return false };
+        let Some(PageRgb { width, height, rgb }) = page_rgb(&self.shared.window_mgr, page) else { return false };
         let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
         let mut wm = self.shared.window_mgr.lock_or_recover();
         // The process's jobs together are bounded too: a job a DC.
@@ -385,7 +490,7 @@ impl Loader {
         let Some(job) = wm.print_jobs.get_mut(&hdc) else { return false };
         if job.pages.len() >= MAX_JOB_PAGES || job.bytes.saturating_add(zlib_rgb.len()) > MAX_JOB_BYTES { return false; }
         job.bytes += zlib_rgb.len();
-        job.pages.push(super::print_pdf::Page { width: PAGE_CX, height: PAGE_CY, zlib_rgb });
+        job.pages.push(super::print_pdf::Page { width, height, zlib_rgb });
         clear_page(&mut wm, page);
         true
     }
@@ -398,7 +503,7 @@ impl Loader {
         use std::sync::atomic::{AtomicU16, Ordering};
         static NEXT_JOB: AtomicU16 = AtomicU16::new(1);
         let doc = job.doc.clone().unwrap_or_default();
-        let bytes = super::print_pdf::document(&doc, &job.pages, PRINTER_DPI);
+        let bytes = super::print_pdf::document(&doc, &job.pages, print_forms::PRINTER_DPI);
         let base = spool_name(&doc);
         let (handle, target, id, name) = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
@@ -472,7 +577,7 @@ mod tests {
     fn dev_arms_match_the_ordinal_table() {
         let table = include_str!("../../doc/os2_ordinals.md");
         let src = include_str!("pmspl.rs");
-        for (ord, name) in [(605, "DevEscape"), (609, "DevPostDeviceModes")] {
+        for (ord, name) in [(605, "DevEscape"), (608, "DevQueryHardcopyCaps")] {
             assert!(table.contains(&format!("| {ord} | {name} |")), "{name} is PMGPI.{ord}");
             assert!(src.contains(&format!("{ord} => {{\n                // {name}(")), "{name} arm");
         }
@@ -543,16 +648,99 @@ mod tests {
         }
     }
 
+    /// A `DEVOPENSTRUC` at `BUF` with these fields, strings and data after it.
+    fn open_data(l: &Loader, queue: &str, driver: &str, data: &[u8]) -> u32 {
+        for (i, bytes) in [queue.as_bytes(), driver.as_bytes(), data].into_iter().enumerate() {
+            let at = BUF + 0x100 * (i as u32 + 1);
+            l.guest_write_bytes(at, bytes).unwrap();
+            if i < 2 { l.guest_write::<u8>(at + bytes.len() as u32, 0).unwrap(); }
+            l.guest_write::<u32>(BUF + 4 * i as u32, if bytes.is_empty() { 0 } else { at }).unwrap();
+        }
+        BUF
+    }
+
+    fn props(form: &str, landscape: bool) -> JobProps {
+        JobProps { form: print_forms::Form::named(form).unwrap(), landscape }
+    }
+
+    /// ADR-0238: a printer's page is the paper of its job properties, else
+    /// the region's (the mock's is the United States), and the information
+    /// context says the same without a page.
     #[test]
-    fn device_escapes_and_job_properties_are_not_available() {
+    fn a_printer_dc_has_the_paper_of_its_job_properties() {
+        let l = Loader::new_mock();
+        let caps = |hdc: u32| {
+            assert_eq!(l.dev_query_caps(hdc, CAPS_WIDTH, 2, BUF + 0x800), GPI_OK);
+            (l.guest_read::<u32>(BUF + 0x800).unwrap(), l.guest_read::<u32>(BUF + 0x804).unwrap())
+        };
+        let a5 = props("A5", true).to_bytes();
+        for (queue, driver, data, size) in [("PDF", "PDF", &a5[..], (794, 559)), ("", "", &a5[..], (794, 559)), ("PDF", "", &[][..], (816, 1056)),
+                                            ("pdf", "PDF.Warpine PDF Printer", &[0; 48][..], (816, 1056))] {
+            let pdop = open_data(&l, queue, driver, data);
+            let hdc = l.open_printer_dc(0, 3, pdop);
+            assert_ne!(hdc, DEV_ERROR, "{queue} {driver}");
+            assert_eq!(caps(hdc), size, "{queue} {driver}");
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let &DeviceContext::Printer(page, _) = wm.dcs.get(&hdc).unwrap() else { panic!("no printer") };
+            let surface = wm.bitmaps[&page].surface.lock_or_recover();
+            assert_eq!((surface.width, surface.height), size, "its page");
+            drop(surface);
+            drop(wm);
+            if queue.is_empty() { continue; }
+            let info = l.dev_open_dc(0, OD_INFO, 3, pdop);
+            assert_eq!(caps(info), size, "OD_INFO");
+        }
+        // Fields past the count are not the program's word.
+        let pdop = open_data(&l, "PDF", "PSCRIPT", b"\x30\0\0\0junk");
+        assert_eq!(caps(l.open_printer_dc(0, 1, pdop)), (816, 1056));
+        let desktop = desktop_size();
+        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 0, 0)), desktop, "the display's");
+        let pdop = open_data(&l, "LPT1", "DISPLAY", &[]);
+        assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 3, pdop)), desktop);
+    }
+
+    #[test]
+    fn other_drivers_and_their_data_open_no_printer() {
+        let l = Loader::new_mock();
+        for (driver, data, error) in [("PSCRIPT", &[][..], PMERR_INV_DRIVER_NAME), ("PDF", &b"\x30\0\0\0another driver's"[..], PMERR_INV_DRIVER_DATA)] {
+            let pdop = open_data(&l, "PDF", driver, data);
+            assert_eq!((l.open_printer_dc(0, 3, pdop), last_error(&l)), (DEV_ERROR, error), "{driver}");
+            assert_eq!((l.dev_open_dc(0, OD_INFO, 3, pdop), last_error(&l)), (DEV_ERROR, error), "OD_INFO, {driver}");
+        }
+        let pdop = open_data(&l, "PDF", "PDF", &[]);
+        l.guest_write::<u32>(pdop + 8, 0xFFFF_FFF0).unwrap();
+        assert_eq!((l.open_printer_dc(0, 3, pdop), last_error(&l)), (DEV_ERROR, PMERR_INVALID_PARAMETERS), "data that is no memory");
+    }
+
+    #[test]
+    fn hardcopy_caps_tell_the_papers() {
+        let l = Loader::new_mock();
+        let data = props("Legal", true).to_bytes();
+        let hdc = l.dev_open_dc(0, OD_INFO, 3, open_data(&l, "PDF", "PDF", &data));
+        let ask = |hdc: u32, start: i32, count: i32, at: u32| l.dev_query_hardcopy_caps(0, hdc, start as u32, count as u32, at);
+        const INFO: u32 = BUF + 0x800;
+        assert_eq!(ask(hdc, 0, 0, 0), 7);
+        assert_eq!(ask(hdc, 4, 9, INFO), 3, "as many as there are");
+        let field = |form: u32, i: u32| l.guest_read::<u32>(INFO + form * HCINFO_LEN as u32 + HCINFO_NAME as u32 + 4 * i).unwrap();
+        let fields = |form: u32| (0..9).map(|i| field(form, i)).collect::<Vec<_>>();
+        assert_eq!(l.guest_read_bytes(INFO, 8).unwrap(), b"Letter\0\0");
+        assert_eq!(fields(0), [279, 216, 0, 0, 279, 216, 1056, 816, HCAPS_SELECTABLE], "on its side, as the DC's page lies");
+        assert_eq!(fields(1), [356, 216, 0, 0, 356, 216, 1344, 816, HCAPS_CURRENT]);
+        assert_eq!((ask(1, 0, 0, 0), last_error(&l)), (DQHC_ERROR, PMERR_INV_HDC), "no printer");
+        for (start, count, at, error) in [(-1, 1, INFO, PMERR_INV_FORMS_CODE), (7, 1, INFO, PMERR_INV_FORMS_CODE), (0, -1, INFO, PMERR_INV_LENGTH_OR_COUNT), (0, 1, 0xFFFF_FFF0, PMERR_INVALID_PARAMETERS)] {
+            l.shared.pm_errors.take(0);
+            assert_eq!((ask(hdc, start, count, at), last_error(&l)), (DQHC_ERROR, error));
+        }
+    }
+
+    #[test]
+    fn other_devices_have_no_escapes() {
         let l = Loader::new_mock();
         let hdc = l.shared.window_mgr.lock_or_recover().open_dc(crate::loader::pm_types::DeviceContext::Memory);
         let arg = |args: [u32; 6]| move |off: u64| args[(off / 4) as usize - 1];
         assert_eq!(l.handle_print_call(0, 605, &arg([hdc, 8150, 0, 0, 0, 0])), Some(DEVESC_NOTIMPLEMENTED as u32));
         assert_eq!(l.handle_print_call(0, 605, &arg([0xBAD, 8150, 0, 0, 0, 0])), Some(DEVESC_ERROR as u32));
         assert_eq!(last_error(&l), PMERR_INV_HDC);
-        assert_eq!(l.handle_print_call(0, 609, &arg([0; 6])), Some(DPDM_ERROR as u32));
-        assert_eq!(last_error(&l), PMERR_DRIVER_NOT_FOUND);
         assert_eq!(l.handle_print_call(0, 610, &arg([0; 6])), None, "DevOpenDC is pm_bitmap.rs's");
     }
 }

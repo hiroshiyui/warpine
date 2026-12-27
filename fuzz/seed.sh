@@ -17,7 +17,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/wallpaper_value corpus/res_templates corpus/translate corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/keeper_proto corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/print_forms corpus/wallpaper_value corpus/res_templates corpus/translate corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/rexx_compile corpus/wap_pgp corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/gpu_proto corpus/hostbus_message corpus/input_engine corpus/svc_file corpus/host_settings corpus/host_font corpus/fontconfig_conf corpus/font_face corpus/net_tables corpus/package_starter corpus/desktop_model corpus/desktop_state corpus/gpi_region corpus/pm_records corpus/session_records corpus/keeper_proto corpus/pm_structs corpus/lx_resources corpus/loader_image corpus/loader_runtime corpus/page_map corpus/we_args corpus/we_structs
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -115,6 +115,8 @@ printf '<fontconfig><dir>/one</dir><dir>/two' > corpus/fontconfig_conf/broken
 # host_font: IBM Plex Mono and a CJK face's file (ADR-0205).
 cp ../vendor/ibm-plex/IBMPlexMono-Regular.ttf corpus/host_font/plex-mono
 cp ../vendor/ibm-plex/IBMPlexSansJP-Regular.ttf corpus/host_font/plex-jp
+# print_forms: a DRIVDATA of the PDF printer's (A4 on its side).
+{ printf '\060\0\0\0\001\0\0\0Warpine PDF Printer'; head -c 13 /dev/zero; printf 'WPDF\002\0\001\0'; } > corpus/print_forms/a4
 # wallpaper_value: a value (mode, scale, path) then a picture: the small
 # .BMP files and a PNG icon of the assets.
 while IFS= read -r -d '' f; do

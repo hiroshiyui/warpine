@@ -115,6 +115,7 @@ static const struct { USHORT id; const char *icon; } menu_pics[] = {
     { IDM_SAVE,      "document-save" },
     { IDM_SAVEAS,    "document-save-as" },
     { IDM_PRINT,     "document-print" },
+    { IDM_JOBPROPS,  NULL },
     { IDM_EXIT,      "application-exit" },
     { IDM_UNDO,      "edit-undo" },
     { IDM_REDO,      "edit-redo" },
@@ -535,7 +536,7 @@ static void show_recent( void )
         WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT + i, FALSE ), 0 );
     WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT_SEP, FALSE ), 0 );
     if( n_recent == 0 ) return;
-    at = (SHORT)SHORT1FROMMR( WinSendMsg( file, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( IDM_PRINT, FALSE ), 0 ) ) + 1;
+    at = (SHORT)SHORT1FROMMR( WinSendMsg( file, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( IDM_JOBPROPS, FALSE ), 0 ) ) + 1;
     memset( &mi, 0, sizeof( mi ) );
     mi.iPosition = at++;
     mi.afStyle = MIS_SEPARATOR;
@@ -661,6 +662,31 @@ static LONG fit_chars( HPS hps, const char *text, LONG len, LONG width )
     return( lo );
 }
 
+/* What printing goes to: Warpine's PDF printer (ADR-0202, ADR-0238). */
+#define PRINT_QUEUE  "PDF"
+#define PRINT_DRIVER "PDF"
+
+/* The job properties chosen for this session's prints, NULL before: the
+ * printer's defaults. */
+static PDRIVDATA job_props = NULL;
+
+/* File > Job properties: the printer driver's dialog for the paper and
+ * its orientation, beginning with what was chosen before. */
+static void ask_job_properties( void )
+{
+    HAB hab = WinQueryAnchorBlock( frame );
+    if( !job_props ) {
+        LONG size = DevPostDeviceModes( hab, NULL, PRINT_DRIVER, "", NULL, DPDM_POSTJOBPROP );
+        if( size <= 0 || !( job_props = calloc( 1, size ) ) ) return;
+        if( DevPostDeviceModes( hab, job_props, PRINT_DRIVER, "", NULL, DPDM_QUERYJOBPROP ) != DEV_OK ) {
+            free( job_props );
+            job_props = NULL;
+            return;
+        }
+    }
+    DevPostDeviceModes( hab, job_props, PRINT_DRIVER, "", NULL, DPDM_POSTJOBPROP );
+}
+
 /* Print the text on Warpine's PDF printer (ADR-0202): its lines down
  * each page inside the margins, a line wider than the page broken at the
  * last character that fits, a new page when one is full; the message
@@ -668,6 +694,7 @@ static LONG fit_chars( HPS hps, const char *text, LONG len, LONG width )
 static void print( void )
 {
     SIZEL        sizl = { 0, 0 };
+    DEVOPENSTRUC open;
     HDC          hdc;
     HPS          hps;
     FONTMETRICS  fm;
@@ -683,9 +710,11 @@ static void print( void )
     text = malloc( len + 1 );
     if( !text ) return;
     WinQueryWindowText( mle, len + 1, text );
-    /* No queue named: the default printer, Warpine's PDF printer (and no
-     * DEVOPENSTRUC, which a WE program cannot pass yet). */
-    hdc = DevOpenDC( WinQueryAnchorBlock( frame ), OD_QUEUED, "*", 0, NULL, NULLHANDLE );
+    memset( &open, 0, sizeof( open ) );
+    open.pszLogAddress = PRINT_QUEUE;
+    open.pszDriverName = PRINT_DRIVER;
+    open.pdriv = job_props;
+    hdc = DevOpenDC( WinQueryAnchorBlock( frame ), OD_QUEUED, "*", 3, (PDEVOPENDATA)&open, NULLHANDLE );
     hps = hdc != DEV_ERROR ? GpiCreatePS( WinQueryAnchorBlock( frame ), hdc, &sizl, PU_PELS | GPIA_ASSOC ) : NULLHANDLE;
     ok = hps != NULLHANDLE && DevQueryCaps( hdc, CAPS_WIDTH, 2, caps ) && GpiQueryFontMetrics( hps, sizeof( fm ), &fm )
          && DevEscape( hdc, DEVESC_STARTDOC, (LONG)strlen( doc ) + 1, (PBYTE)doc, NULL, NULL ) == DEV_OK;
@@ -994,6 +1023,7 @@ static void command( USHORT id )
     case IDM_SAVE:   save( FALSE ); break;
     case IDM_SAVEAS: save( TRUE ); break;
     case IDM_PRINT:  print(); break;
+    case IDM_JOBPROPS: ask_job_properties(); break;
     case IDM_EXIT:   WinPostMsg( frame, WM_CLOSE, 0, 0 ); break;
     case IDM_UNDO:   undo( FALSE ); break;
     case IDM_REDO:   undo( TRUE ); break;

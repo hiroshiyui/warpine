@@ -151,6 +151,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "print_forms"
+path = "fuzz_targets/print_forms.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "wallpaper_value"
 path = "fuzz_targets/wallpaper_value.rs"
 test = false

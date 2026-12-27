@@ -154,6 +154,8 @@ pub const SETTINGS: &[Setting] = {
             "numbers as somewhere else"),
         row("locale.sorting", "locale-sorting", Same("WARPINE_LOCALE_SORTING"), Locale, Kept, "the language's",
             "sorting as in another language"),
+        row("locale.paper", "paper", Same("WARPINE_PAPER"), Choice(&["a3", "a4", "a5", "b5", "letter", "legal", "tabloid"]), Kept, "the region's",
+            "the paper of a print job that does not choose its own"),
         row("locale.codepage", "codepage", Same("WARPINE_CODEPAGE"), Codepage, Kept, "CONFIG.SYS's, else the language's",
             "the code page of programs; wins over System Setup's"),
         row("notifications.show-on", "notifications", Same("WARPINE_NOTIFICATIONS"), Choice(&["auto", "host", "desktop"]), Kept, "auto",

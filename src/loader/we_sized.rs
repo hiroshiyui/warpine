@@ -154,6 +154,9 @@ fn region_rects(l: &super::Loader, a: &[u64]) -> Option<u32> {
     l.read_at::<u32>(GuestPtr::wide(a.get(3).copied()?.checked_add(4)?))?.checked_mul(RECTL)
 }
 
+/// The `HCINFO`s of all the printer's forms (`DevQueryHardcopyCaps`).
+const HCINFOS_MAX: u32 = (super::pmspl::HCINFO_LEN * super::print_forms::FORMS.len()) as u32;
+
 /// `DevEscape`'s output: as long as `*plOutCount`.
 fn escape_out(l: &super::Loader, a: &[u64]) -> Option<u32> {
     let n = l.read_at::<u32>(GuestPtr::wide(a.get(4).copied()?))?;
@@ -344,6 +347,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // (hdc, lCode, lInCount, pbInData, plOutCount, pbOutData)
     ("PMGPI", "DevEscape", &[r(3, Count { arg: 2, unit: 1 }), w(4, Bytes(LONG)), w(5, With(escape_out))]),
     ("PMGPI", "DevQueryCaps", &[w(3, Count { arg: 2, unit: LONG })]),
+    // (hdc, lStartForm, lForms, phciHcInfo): no more than there are.
+    ("PMGPI", "DevQueryHardcopyCaps", &[w(3, CountMax { arg: 2, unit: super::pmspl::HCINFO_LEN as u32, max: HCINFOS_MAX })]),
     ("PMGPI", "GpiPartialArc", &[r(1, Bytes(POINTL))]),
     ("PMGPI", "GpiQueryCharExtra", &[w(1, Bytes(LONG))]),
     ("PMGPI", "GpiQueryCharBreakExtra", &[w(1, Bytes(LONG))]),
@@ -356,8 +361,9 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // Their strings; the open data is a converted structure
     // (`we_convert.rs`'s `POINTEES`).
     ("PMGPI", "DevOpenDC", &[r(2, Str)]),
-    // No driver has job properties: its data is never touched.
-    ("PMGPI", "DevPostDeviceModes", &[w(1, Unused), r(2, Str), r(3, Str), r(4, Str)]),
+    // The job properties are where the program has them (`WHOLE`): a
+    // dialog writes them after the call's copies are gone.
+    ("PMGPI", "DevPostDeviceModes", &[r(2, Str), r(3, Str), r(4, Str)]),
 
     // ── PMSHAPI ─────────────────────────────────────────────────────────
     ("PMSHAPI", "PrfQueryProfileSize", &[r(1, Strz), r(2, Strz), w(3, Bytes(LONG))]),
@@ -512,7 +518,8 @@ pub(crate) fn registry_whole(module: &str, name: &str) -> u16 {
 
 /// PMGPI's pointers its handlers take where they are, as PMWIN's of
 /// `we_pm.rs`'s `PM_WHOLE` (`we_exec::pointer`): a bitmap's bits and a
-/// metafile's (round thirty-six), which may be longer than a copy may be.
+/// metafile's (round thirty-six), which may be longer than a copy may be,
+/// and job properties a dialog fills (ADR-0238).
 pub(crate) const WHOLE: &[(&str, u16)] = &[
     ("GpiCreateBitmap", 0b01000),
     ("GpiQueryMetaFileBits", 0b01000),
@@ -520,6 +527,7 @@ pub(crate) const WHOLE: &[(&str, u16)] = &[
     ("GpiQueryBitmapBits", 0b01000),
     ("GpiSetBitmapBits", 0b01000),
     ("GpiDrawBits", 0b00010),
+    ("DevPostDeviceModes", 0b00010),
 ];
 
 /// The pointers of `module`'s call `name` this table sizes.

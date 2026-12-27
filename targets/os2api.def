@@ -616,6 +616,7 @@ PMGPI.603     GpiDrawBits
 PMGPI.604     DevCloseDC
 PMGPI.605     DevEscape
 PMGPI.606     DevQueryCaps
+PMGPI.608     DevQueryHardcopyCaps
 PMGPI.609     DevPostDeviceModes
 PMGPI.610     DevOpenDC
 PMGPI.611     GpiDestroyRegion

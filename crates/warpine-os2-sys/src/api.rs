@@ -5548,13 +5548,34 @@ pub type FONTMETRICS = _FONTMETRICS;
 
 pub type PFONTMETRICS = *mut _FONTMETRICS;
 
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _DRIVDATA {
+    pub cb: LONG,
+    pub lVersion: LONG,
+    pub szDeviceName: [CHAR; 32],
+    pub abGeneralData: [CHAR; 1],
+}
+const _: () = {
+    assert!(size_of::<_DRIVDATA>() == 42);
+    assert!(align_of::<_DRIVDATA>() == 2);
+    assert!(offset_of!(_DRIVDATA, cb) == 0);
+    assert!(offset_of!(_DRIVDATA, lVersion) == 4);
+    assert!(offset_of!(_DRIVDATA, szDeviceName) == 8);
+    assert!(offset_of!(_DRIVDATA, abGeneralData) == 40);
+};
+
+pub type DRIVDATA = _DRIVDATA;
+
+pub type PDRIVDATA = *mut _DRIVDATA;
+
 #[cfg(target_arch = "x86")]
 #[repr(C, packed(2))]
 #[derive(Clone, Copy)]
 pub struct _DEVOPENSTRUC {
     pub pszLogAddress: PSZ,
     pub pszDriverName: PSZ,
-    pub pdriv: PVOID,
+    pub pdriv: PDRIVDATA,
     pub pszDataType: PSZ,
     pub pszComment: PSZ,
     pub pszQueueProcName: PSZ,
@@ -5582,7 +5603,7 @@ const _: () = {
 pub struct _DEVOPENSTRUC {
     pub pszLogAddress: PSZ,
     pub pszDriverName: PSZ,
-    pub pdriv: PVOID,
+    pub pdriv: PDRIVDATA,
     pub pszDataType: PSZ,
     pub pszComment: PSZ,
     pub pszQueueProcName: PSZ,
@@ -9706,9 +9727,44 @@ unsafe extern "C" {
     pub fn GpiQueryDefAttrs(hps: HPS, lPrimType: LONG, flAttrMask: ULONG, ppbunAttrs: PBUNDLE) -> BOOL;
 }
 
-pub type PDRIVDATA = PVOID;
-
 pub type SPLERR = ULONG;
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+pub struct _HCINFO {
+    pub szFormname: [CHAR; 32],
+    pub cx: LONG,
+    pub cy: LONG,
+    pub xLeftClip: LONG,
+    pub yBottomClip: LONG,
+    pub xRightClip: LONG,
+    pub yTopClip: LONG,
+    pub xPels: LONG,
+    pub yPels: LONG,
+    pub flAttributes: LONG,
+}
+const _: () = {
+    assert!(size_of::<_HCINFO>() == 68);
+    assert!(align_of::<_HCINFO>() == 2);
+    assert!(offset_of!(_HCINFO, szFormname) == 0);
+    assert!(offset_of!(_HCINFO, cx) == 32);
+    assert!(offset_of!(_HCINFO, cy) == 36);
+    assert!(offset_of!(_HCINFO, xLeftClip) == 40);
+    assert!(offset_of!(_HCINFO, yBottomClip) == 44);
+    assert!(offset_of!(_HCINFO, xRightClip) == 48);
+    assert!(offset_of!(_HCINFO, yTopClip) == 52);
+    assert!(offset_of!(_HCINFO, xPels) == 56);
+    assert!(offset_of!(_HCINFO, yPels) == 60);
+    assert!(offset_of!(_HCINFO, flAttributes) == 64);
+};
+
+pub type HCINFO = _HCINFO;
+
+pub type PHCINFO = *mut _HCINFO;
+
+unsafe extern "C" {
+    pub fn DevQueryHardcopyCaps(hdc: HDC, lStartForm: LONG, lForms: LONG, phciHcInfo: PHCINFO) -> LONG;
+}
 
 unsafe extern "C" {
     pub fn DevEscape(hdc: HDC, lCode: LONG, lInCount: LONG, pbInData: PBYTE, plOutCount: PLONG, pbOutData: PBYTE) -> LONG;
@@ -14191,9 +14247,13 @@ pub const PMERR_INV_CLIP_PATH_OPTIONS: ULONG = 0x2051;
 pub const PMERR_INV_COORD_SPACE: ULONG = 0x205a;
 pub const PMERR_INV_COORDINATE: ULONG = 0x205b;
 pub const PMERR_INV_DC_TYPE: ULONG = 0x2060;
+pub const PMERR_INV_DEVICE_NAME: ULONG = 0x2061;
+pub const PMERR_INV_DRIVER_DATA: ULONG = 0x2066;
+pub const PMERR_INV_DRIVER_NAME: ULONG = 0x2067;
 pub const PMERR_INV_DRAW_BORDER_OPTION: ULONG = 0x2068;
 pub const PMERR_INV_FILL_PATH_OPTIONS: ULONG = 0x2070;
 pub const PMERR_INV_FIRST_CHAR: ULONG = 0x2071;
+pub const PMERR_INV_FORMS_CODE: ULONG = 0x2076;
 pub const PMERR_INV_GRAPHICS_FIELD: ULONG = 0x207a;
 pub const PMERR_INV_HBITMAP: ULONG = 0x207b;
 pub const PMERR_INV_HDC: ULONG = 0x207c;
@@ -14205,6 +14265,7 @@ pub const PMERR_INV_IN_AREA: ULONG = 0x2085;
 pub const PMERR_INV_IN_PATH: ULONG = 0x208b;
 pub const PMERR_INV_LENGTH_OR_COUNT: ULONG = 0x2092;
 pub const PMERR_INV_PLAY_METAFILE_OPTION: ULONG = 0x20b8;
+pub const PMERR_STARTDOC_NOT_ISSUED: ULONG = 0x2104;
 pub const PMERR_TOO_MANY_METAFILES_IN_USE: ULONG = 0x2106;
 pub const PMERR_INV_LINE_END_ATTR: ULONG = 0x2093;
 pub const PMERR_INV_LINE_JOIN_ATTR: ULONG = 0x2094;
@@ -14237,8 +14298,13 @@ pub const PMERR_NOT_IN_PATH: ULONG = 0x20e1;
 pub const PMERR_PATH_UNKNOWN: ULONG = 0x20ee;
 pub const PMERR_REGION_IS_CLIP_REGION: ULONG = 0x20f8;
 pub const PMERR_UNSUPPORTED_ATTR: ULONG = 0x2109;
+pub const PMERR_ENDDOC_NOT_ISSUED: ULONG = 0x210b;
 pub const PMERR_INV_CHAR_ALIGN_ATTR: ULONG = 0x2117;
 pub const PMERR_SPL_INV_HSPL: ULONG = 0x4005;
+pub const PMERR_SPL_NO_DISK_SPACE: ULONG = 0x4006;
+pub const PMERR_SPL_NO_DATA: ULONG = 0x400d;
+pub const PMERR_SPL_INV_DATATYPE: ULONG = 0x400f;
+pub const PMERR_SPL_INV_LENGTH_OR_COUNT: ULONG = 0x401a;
 pub const PMERR_SPL_QUEUE_NOT_FOUND: ULONG = 0x4024;
 pub const PMERR_SPL_NO_DEFAULT_QUEUE: ULONG = 0x4028;
 pub const SEVERITY_NOERROR: ULONG = 0x0;
@@ -14437,6 +14503,7 @@ pub const DEVESC_NEWFRAME: ULONG = 16300;
 pub const DEVESC_DRAFTMODE: ULONG = 16301;
 pub const DEVESC_FLUSHOUTPUT: ULONG = 16302;
 pub const DEVESC_RAWDATA: ULONG = 16303;
+pub const DPDM_NONE: ULONG = 0;
 pub const DPDM_POSTJOBPROP: ULONG = 0;
 pub const DPDM_CHANGEPROP: ULONG = 1;
 pub const DPDM_QUERYJOBPROP: ULONG = 2;
@@ -14548,7 +14615,13 @@ pub const VSERR_INVALID_PARAMETERS: LONG = -1;
 pub const PM_MODEL_1X: ULONG = 0;
 pub const PM_MODEL_2X: ULONG = 1;
 pub const NERR_BASE: ULONG = 2100;
+pub const NERR_BufTooSmall: ULONG = 2123;
 pub const NERR_QNotFound: ULONG = 2150;
+pub const NERR_DestNotFound: ULONG = 2152;
+pub const NERR_InvalidComputer: ULONG = 2351;
+pub const DQHC_ERROR: LONG = -1;
+pub const HCAPS_CURRENT: ULONG = 1;
+pub const HCAPS_SELECTABLE: ULONG = 2;
 pub const CO_FAILIFEXISTS: ULONG = 0;
 pub const CO_REPLACEIFEXISTS: ULONG = 1;
 pub const CO_UPDATEIFEXISTS: ULONG = 2;

@@ -467,6 +467,15 @@
     P("FONTMETRICS.FamilyNameAtom", offsetof(FONTMETRICS, FamilyNameAtom));
     P("FONTMETRICS.FaceNameAtom", offsetof(FONTMETRICS, FaceNameAtom));
     P("FONTMETRICS.panose", offsetof(FONTMETRICS, panose));
+    P("DRIVDATA.lVersion", offsetof(DRIVDATA, lVersion));
+    P("DRIVDATA.szDeviceName", offsetof(DRIVDATA, szDeviceName));
+    P("DRIVDATA.abGeneralData", offsetof(DRIVDATA, abGeneralData));
+    P("HCINFO", sizeof(HCINFO));
+    P("HCINFO.cx", offsetof(HCINFO, cx));
+    P("HCINFO.xLeftClip", offsetof(HCINFO, xLeftClip));
+    P("HCINFO.xPels", offsetof(HCINFO, xPels));
+    P("HCINFO.yPels", offsetof(HCINFO, yPels));
+    P("HCINFO.flAttributes", offsetof(HCINFO, flAttributes));
     P("DEVOPENSTRUC", sizeof(DEVOPENSTRUC));
     P("DEVOPENSTRUC.pszLogAddress", offsetof(DEVOPENSTRUC, pszLogAddress));
     P("DEVOPENSTRUC.pszDriverName", offsetof(DEVOPENSTRUC, pszDriverName));

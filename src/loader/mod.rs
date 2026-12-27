@@ -143,6 +143,8 @@ mod pm_userpres;
 mod pm_bitmap;
 pub mod pm_palette;
 pub mod pm_segment;
+pub mod pm_jobdlg;
+pub mod print_forms;
 pub mod print_pdf;
 mod pm_region;
 pub mod pm_answering;

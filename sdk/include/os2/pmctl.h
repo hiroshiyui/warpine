@@ -647,9 +647,14 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INV_COORD_SPACE            0x205A
 #define PMERR_INV_COORDINATE             0x205B
 #define PMERR_INV_DC_TYPE                0x2060
+#define PMERR_INV_DC_TYPE                0x2060
+#define PMERR_INV_DEVICE_NAME            0x2061
+#define PMERR_INV_DRIVER_DATA            0x2066
+#define PMERR_INV_DRIVER_NAME            0x2067
 #define PMERR_INV_DRAW_BORDER_OPTION     0x2068
 #define PMERR_INV_FILL_PATH_OPTIONS      0x2070
 #define PMERR_INV_FIRST_CHAR             0x2071
+#define PMERR_INV_FORMS_CODE             0x2076
 #define PMERR_INV_GRAPHICS_FIELD         0x207A
 #define PMERR_INV_HBITMAP                0x207B
 #define PMERR_INV_HDC                    0x207C
@@ -661,6 +666,7 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INV_IN_PATH                0x208B
 #define PMERR_INV_LENGTH_OR_COUNT        0x2092
 #define PMERR_INV_PLAY_METAFILE_OPTION   0x20B8
+#define PMERR_STARTDOC_NOT_ISSUED        0x2104
 #define PMERR_TOO_MANY_METAFILES_IN_USE  0x2106
 #define PMERR_INV_LINE_END_ATTR          0x2093
 #define PMERR_INV_LINE_JOIN_ATTR         0x2094
@@ -693,8 +699,13 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_PATH_UNKNOWN               0x20EE
 #define PMERR_REGION_IS_CLIP_REGION      0x20F8
 #define PMERR_UNSUPPORTED_ATTR           0x2109
+#define PMERR_ENDDOC_NOT_ISSUED          0x210B
 #define PMERR_INV_CHAR_ALIGN_ATTR        0x2117
 #define PMERR_SPL_INV_HSPL               0x4005
+#define PMERR_SPL_NO_DISK_SPACE          0x4006
+#define PMERR_SPL_NO_DATA                0x400D
+#define PMERR_SPL_INV_DATATYPE           0x400F
+#define PMERR_SPL_INV_LENGTH_OR_COUNT    0x401A
 #define PMERR_SPL_QUEUE_NOT_FOUND        0x4024
 #define PMERR_SPL_NO_DEFAULT_QUEUE       0x4028
 #define SEVERITY_NOERROR                 0x0000
@@ -904,6 +915,7 @@ typedef struct _MLEOVERFLOW {
 #define DEVESC_DRAFTMODE            16301
 #define DEVESC_FLUSHOUTPUT          16302
 #define DEVESC_RAWDATA              16303
+#define DPDM_NONE                   0
 #define DPDM_POSTJOBPROP            0
 #define DPDM_CHANGEPROP             1
 #define DPDM_QUERYJOBPROP           2
@@ -1303,7 +1315,10 @@ typedef struct _BTNCDATA {
 #define PM_MODEL_1X                0
 #define PM_MODEL_2X                1
 #define NERR_BASE                  2100
+#define NERR_BufTooSmall           (NERR_BASE + 23)
 #define NERR_QNotFound             (NERR_BASE + 50)
+#define NERR_DestNotFound          (NERR_BASE + 52)
+#define NERR_InvalidComputer       (NERR_BASE + 251)
 
 /* What a container's owner draws (WM_DRAWITEM's OWNERITEM.hItem). */
 typedef struct _CNRDRAWITEMINFO {
@@ -1486,8 +1501,25 @@ BOOL    APIENTRY GpiSetDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUND
 BOOL    APIENTRY GpiQueryDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs);
 
 /* ── Devices and the spooler's queries ──────────────────────────────── */
-typedef PVOID PDRIVDATA;
 typedef ULONG SPLERR;
+/* A form of a printer (DevQueryHardcopyCaps): its sides and what of it
+ * can be printed on, in millimetres, and that in pels. */
+#define DQHC_ERROR       (-1)
+#define HCAPS_CURRENT    1
+#define HCAPS_SELECTABLE 2
+typedef struct _HCINFO {
+    CHAR szFormname[32];
+    LONG cx;
+    LONG cy;
+    LONG xLeftClip;
+    LONG yBottomClip;
+    LONG xRightClip;
+    LONG yTopClip;
+    LONG xPels;
+    LONG yPels;
+    LONG flAttributes;
+} HCINFO, *PHCINFO;
+LONG    APIENTRY DevQueryHardcopyCaps(HDC hdc, LONG lStartForm, LONG lForms, PHCINFO phciHcInfo);
 LONG    APIENTRY DevEscape(HDC hdc, LONG lCode, LONG lInCount, PBYTE pbInData, PLONG plOutCount, PBYTE pbOutData);
 LONG    APIENTRY DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData, PCSZ pszDriverName, PCSZ pszDeviceName,
                                     PCSZ pszName, ULONG flOptions);

@@ -159,6 +159,18 @@ msgstr "取り消し線"
 msgid "Sample"
 msgstr "見本"
 
+# The PDF printer's job properties
+msgid "Job properties"
+msgstr "印刷ジョブの設定"
+msgid "Paper:"
+msgstr "用紙:"
+msgid "Orientation"
+msgstr "向き"
+msgid "Portrait"
+msgstr "縦"
+msgid "Landscape"
+msgstr "横"
+
 # The help window
 msgid "~Services"
 msgstr "サービス(~S)"

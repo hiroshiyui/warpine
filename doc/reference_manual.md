@@ -154,6 +154,7 @@ directories = ["/home/me/fonts"]
 | Amounts of money as somewhere else | `locale.money` | `--locale-money` | `WARPINE_LOCALE_MONEY` | a language and a territory such as `ja_JP` | the region's |
 | Numbers as somewhere else | `locale.numbers` | `--locale-numbers` | `WARPINE_LOCALE_NUMBERS` | a language and a territory such as `ja_JP` | the region's |
 | Sorting as in another language | `locale.sorting` | `--locale-sorting` | `WARPINE_LOCALE_SORTING` | a language and a territory such as `ja_JP` | the language's |
+| The paper of a print job that does not choose its own | `locale.paper` | `--paper` | `WARPINE_PAPER` | a3, a4, a5, b5, letter, legal or tabloid | the region's |
 | The code page of programs; wins over System Setup's | `locale.codepage` | `--codepage` | `WARPINE_CODEPAGE` | a code page: 437, 850, 852, 866, 932, 936, 942, 943, 949, 950, 1208, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1381, 1386 | CONFIG.SYS's, else the language's |
 | Where notifications show: the host's desktop or Warpine's | `notifications.show-on` | `--notifications` | `WARPINE_NOTIFICATIONS` | auto, host or desktop | auto |
 | The memory a program and all it starts may use together | `session.memory-max` | `--session-memory-max` | `WARPINE_SESSION_MEMORY_MAX` | an amount of memory as 512M or 8G, at least 256M | 8G |

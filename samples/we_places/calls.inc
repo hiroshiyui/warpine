@@ -323,7 +323,8 @@
     { "GpiDrawBits", F(GpiDrawBits), 7, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(256, 0), DATA(64, 0), VALUE(0x3), DATA(24, 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* DevEscape: not made, no device to escape to. */
     { "DevQueryCaps", F(DevQueryCaps), 4, 1, B_NONE, R_SAME, { VALUE(0), VALUE(0), VALUE(0x3), DATA(12, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "DevPostDeviceModes", F(DevPostDeviceModes), 6, 1, B_NONE, R_SAME, { VALUE(0), DATA(8, 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), STRING("NOSUCH.TMP", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DevQueryHardcopyCaps", F(DevQueryHardcopyCaps), 4, 1, B_NONE, R_SAME, { SETUP(S_PRINTER), VALUE(0), VALUE(0x2), DATA(136, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "DevPostDeviceModes", F(DevPostDeviceModes), 6, 1, B_NONE, R_SAME, { VALUE(0), DATA(48, 0), STRING("PDF", 0), STRING("", 0), STRING("NOSUCH.TMP", 0), VALUE(0x2) }, 0, { { 0, 0, 0, 0 } } },
     /* DevOpenDC: not made, its structure is laid out by the program: we_pm_test makes it past 4 GB. */
     { "GpiPartialArc", F(GpiPartialArc), 5, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(8, 0), VALUE(0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "GpiQueryCharExtra", F(GpiQueryCharExtra), 2, 1, B_NONE, R_SAME, { SETUP(S_HPS), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },

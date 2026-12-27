@@ -21,8 +21,11 @@ pub const TIME_VAR: &str = "WARPINE_LOCALE_TIME";
 pub const MONEY_VAR: &str = "WARPINE_LOCALE_MONEY";
 pub const NUMBERS_VAR: &str = "WARPINE_LOCALE_NUMBERS";
 pub const SORTING_VAR: &str = "WARPINE_LOCALE_SORTING";
+/// The paper the user writes and prints on (ADR-0238), without which it is
+/// the region's.
+pub const PAPER_VAR: &str = "WARPINE_PAPER";
 /// All of them: what a package started for a program gets from that program.
-pub const LOCALE_VARS: [&str; 7] = [COUNTRY_VAR, CODEPAGE_VAR, LANGUAGE_VAR, TIME_VAR, MONEY_VAR, NUMBERS_VAR, SORTING_VAR];
+pub const LOCALE_VARS: [&str; 8] = [COUNTRY_VAR, CODEPAGE_VAR, LANGUAGE_VAR, TIME_VAR, MONEY_VAR, NUMBERS_VAR, SORTING_VAR, PAPER_VAR];
 
 /// `COUNTRYINFO`'s size (Open Watcom's and the Toolkit's).
 pub const COUNTRYINFO_SIZE: usize = 44;

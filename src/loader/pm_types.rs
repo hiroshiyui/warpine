@@ -393,9 +393,12 @@ pub enum DeviceContext {
     /// draw into the window.
     Window(u32),
     /// `OD_QUEUED` / `OD_DIRECT` for the PDF printer (ADR-0202): its
-    /// presentation spaces draw into this page bitmap; its job is in
-    /// `WindowManager::print_jobs`.
-    Printer(u32),
+    /// presentation spaces draw into this page bitmap, of the size its job
+    /// properties say; its job is in `WindowManager::print_jobs`.
+    Printer(u32, super::print_forms::JobProps),
+    /// `OD_INFO` for the PDF printer (ADR-0238): its values for these job
+    /// properties, without a page.
+    PrinterInfo(super::print_forms::JobProps),
     /// `OD_METAFILE` (ADR-0212): its presentation spaces draw into this
     /// page bitmap, the picture of the metafile `DevCloseDC` gives.
     Metafile(u32),
@@ -2576,7 +2579,7 @@ impl WindowManager {
         let ps = self.ps_map.get(&hps)?;
         Some(if ps.bitmap != 0 {
             DrawTarget::Bitmap(ps.bitmap)
-        } else if let Some(&(DeviceContext::Printer(page) | DeviceContext::Metafile(page))) = self.dcs.get(&ps.hdc) {
+        } else if let Some(&(DeviceContext::Printer(page, _) | DeviceContext::Metafile(page))) = self.dcs.get(&ps.hdc) {
             DrawTarget::Bitmap(page)
         } else if ps.hwnd != 0 {
             self.window_draw_target(ps.hwnd)
@@ -2718,7 +2721,7 @@ impl WindowManager {
     /// or a metafile's picture (ADR-0212): a bitmap of Warpine's, never
     /// selected, deleted or tagged by a program (code review 2026-12-16).
     pub fn is_own_page(&self, hbm: u32) -> bool {
-        self.dcs.values().any(|dc| *dc == DeviceContext::Printer(hbm) || *dc == DeviceContext::Metafile(hbm))
+        self.dcs.values().any(|dc| matches!(dc, DeviceContext::Printer(page, _) | DeviceContext::Metafile(page) if *page == hbm))
             || self.metafiles.holds_bitmap(hbm)
     }
 

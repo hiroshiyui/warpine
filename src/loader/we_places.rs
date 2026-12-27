@@ -94,6 +94,8 @@ const SHARE_DENY_NONE: u64 = 0x0040;
 const FIL_STANDARD: u64 = super::constants::FIL_STANDARD as u64;
 const DOSSUB_INIT: u64 = super::constants::DOSSUB_INIT as u64;
 const LISTIO_ORDERED: u64 = super::constants::LISTIO_ORDERED as u64;
+/// `DPDM_QUERYJOBPROP`: the default job properties, without a dialog.
+const DPDM_QUERYJOBPROP: u64 = 2;
 /// `DCWW_NOWAIT`: a queue's read that does not wait.
 const DCWW_NOWAIT: u64 = 1;
 const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
@@ -521,6 +523,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "GpiDrawBits", values: &[(0, Setup("HPS")), (3, Lit(3))], sizes: &[(1, 256), (2, 64), (4, 24)], ..H },
     Hint { name: "DevEscape", skip: Some("no device to escape to"), ..H },
     Hint { name: "DevQueryCaps", values: &[(2, Lit(3))], sizes: &[(3, 12)], ..H },
+    Hint { name: "DevQueryHardcopyCaps", values: &[(0, Setup("PRINTER")), (2, Lit(2))], sizes: &[(3, 136)], ..H },
     Hint { name: "GpiPartialArc", values: &[(0, Setup("HPS"))], ..H },
     Hint { name: "GpiQueryCharExtra", values: &[(0, Setup("HPS"))], ..H },
     Hint { name: "GpiQueryCharBreakExtra", values: &[(0, Setup("HPS"))], ..H },
@@ -662,7 +665,7 @@ static HINTS: &[Hint] = &[
     Hint { name: "DrgDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgLazyDrag", skip: Some("a DRAGINFO is memory Warpine gives, at one place"), ..H },
     Hint { name: "DrgDragFiles", skip: Some("it starts a drag, which waits for the user"), ..H },
-    Hint { name: "DevPostDeviceModes", sizes: &[(1, 8)], ..H },
+    Hint { name: "DevPostDeviceModes", values: &[(5, Lit(DPDM_QUERYJOBPROP))], strings: &[(2, "PDF"), (3, "")], sizes: &[(1, 48)], ..H },
     Hint { name: "SplEnumDevice", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
     Hint { name: "SplEnumQueue", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },
     Hint { name: "SplEnumDriver", values: &[(3, Lit(16))], sizes: &[(2, 16), (7, 8)], ..H },

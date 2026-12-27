@@ -181,6 +181,13 @@ own_texts! {
     FONT_STRIKEOUT = "Strikeout";
     FONT_SAMPLE = "Sample";
 
+    // The PDF printer's job properties
+    JOB_TITLE = "Job properties";
+    JOB_PAPER = "Paper:";
+    JOB_ORIENTATION = "Orientation";
+    JOB_PORTRAIT = "Portrait";
+    JOB_LANDSCAPE = "Landscape";
+
     // The help window
     HELP_SERVICES = "~Services";
     HELP_SEARCH = "~Search";

@@ -4970,6 +4970,14 @@ fn text_editor_session(compiler: &str, we: bool) {
                                  && std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-1.4\n"))),
             "{compiler}: printed into C:\\SPOOL: {spooled:?}");
     let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
+    // File > Job properties (ADR-0238): the next paper after the region's
+    // Letter, Legal, on its side; then the print is of that paper.
+    run_with(&["C:\\REPL.TXT"], "1200 key f10\n1400 text f\n1600 text j\n2200 key down\n2400 key tab\n2600 key right\n2800 key enter\n\
+                                  3300 key f10\n3500 text f\n3700 text p\n4700 key enter\n5100 key alt+f4\n20000 quit\n");
+    let printed = std::fs::read_dir(drive_c.join("SPOOL")).ok().and_then(|mut d| d.next()?.ok()).map(|e| std::fs::read(e.path()).unwrap());
+    let printed = String::from_utf8_lossy(&printed.expect("a print")).into_owned();
+    assert!(printed.contains("/MediaBox [0 0 1008.00 612.00]"), "{compiler}: Legal on its side: {}", &printed[..300.min(printed.len())]);
+    let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
     assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
             "{compiler}: saved through the prompt");
     // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8

@@ -6333,9 +6333,27 @@ fn pm_presentation_space_defaults() {
 fn pm_printing_makes_a_pdf_in_the_spool_folder() {
     let sample = "samples/pm_print_test/pm_print_test.exe";
     if !can_run(sample) { return; }
-    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("WARPINE_PAPER", "a4"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
     assert!(!out.contains("FAIL") && out.contains("pm_print_test: done 20/20"), "{out}");
     assert_eq!(code, 0, "{out}");
+}
+
+/// pm_printer_test (ADR-0238): in the first job properties dialog the next
+/// paper (A5) on its side, taken with Enter; the second one is cancelled.
+const PRINTER_STEPS: &str = "\
+    1800 key down\n\
+    2000 key tab\n\
+    2200 key right\n\
+    2500 key enter\n\
+    3200 key down\n\
+    3400 key esc\n\
+    20000 quit\n";
+
+/// pm_printer_test: the PDF printer's job properties and their dialog, its
+/// forms and information context, and a page of the paper chosen there.
+#[test]
+fn gui_pm_printer_test_sets_up_a_job() {
+    assert_scripted_checks_pass_env("samples/pm_printer_test/pm_printer_test.exe", "pm_printer_test", 27, PRINTER_STEPS, &[("WARPINE_PAPER", "a4")]);
 }
 
 /// pm_metafile_test: metafiles as recorded pictures (ADR-0212): a metafile

@@ -1556,11 +1556,20 @@ typedef struct _FONTMETRICS {
 #define FM_SEL_ITALIC   0x0001
 #define FM_SEL_BOLD     0x0020
 
+/* A printer driver's job properties (DevPostDeviceModes): cb bytes, the
+ * driver's own data in abGeneralData. */
+typedef struct _DRIVDATA {
+    LONG cb;
+    LONG lVersion;
+    CHAR szDeviceName[32];
+    CHAR abGeneralData[1];
+} DRIVDATA, *PDRIVDATA;
+
 /* What DevOpenDC and SplQmOpen are given (lCount of the fields). */
 typedef struct _DEVOPENSTRUC {
     PSZ   pszLogAddress;
     PSZ   pszDriverName;
-    PVOID pdriv;
+    PDRIVDATA pdriv;
     PSZ   pszDataType;
     PSZ   pszComment;
     PSZ   pszQueueProcName;

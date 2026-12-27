@@ -112,6 +112,10 @@ pub(super) fn texts(name: &LocaleName) -> &'static Texts {
     of(name.territory()).or_else(|| of("")).unwrap_or(&UNIV_TEXTS)
 }
 
+/// Whether the territory `code` writes on A4, not on US Letter: a territory
+/// Warpine does not know does, as most do.
+pub fn writes_on_a4(code: &str) -> bool { place_of_territory(code).is_none_or(|i| TERRITORIES[i].has_a4) }
+
 fn territory(name: &LocaleName) -> Option<&'static Territory> { place_of_territory(name.territory()).map(|i| &TERRITORIES[i]) }
 
 fn place_of_territory(code: &str) -> Option<usize> { locale_names::TERRITORIES.iter().position(|(_, t, _)| t.eq_ignore_ascii_case(code)) }

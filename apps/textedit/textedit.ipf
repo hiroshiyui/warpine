@@ -67,7 +67,9 @@ it asks whether to save changes you have not saved.
 saved; choose one to open it again.
 :p.Choose :hp2.Print:ehp2. to print the text on Warpine's PDF printer:
 it becomes a PDF file in the :hp2.SPOOL:ehp2. folder of drive C, named
-after the file and the job's number.
+after the file and the job's number. :hp2.Job properties:ehp2. asks for
+the paper and which way it lies; the choice holds until you close Text
+Editor.
 :h1 res=11 name=EDITING.Editing text
 :i1.editing
 :p.Type to add text where the cursor is. Select text with the mouse, or

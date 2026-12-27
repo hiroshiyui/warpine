@@ -81,8 +81,8 @@ const MAX_PLAY_OPTIONS: u32 = 13;
 
 /// A metafile's page in pels: the PDF printer's page (ADR-0202), A4 at 96
 /// dots an inch.
-pub const PAGE_CX: u32 = super::pmspl::PAGE_CX;
-pub const PAGE_CY: u32 = super::pmspl::PAGE_CY;
+pub const PAGE_CX: u32 = 794;
+pub const PAGE_CY: u32 = 1123;
 
 /// The colour a recording starts as: white, as paper.
 const PAGE_WHITE: u32 = 0x00FF_FFFF;

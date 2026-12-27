@@ -137,7 +137,7 @@ impl super::Loader {
         use super::pmspl::{OD_DIRECT, OD_QUEUED, PMERR_INV_DC_TYPE};
         let dc = match kind {
             OD_MEMORY => DeviceContext::Memory,
-            OD_INFO => DeviceContext::Info,
+            OD_INFO => match self.info_dc(tid, count, pdop) { Some(dc) => dc, None => return DEV_ERROR },
             OD_QUEUED | OD_DIRECT => return self.open_printer_dc(tid, count, pdop),
             super::pm_metafile::OD_METAFILE | super::pm_metafile::OD_METAFILE_NOQUERY => return self.open_metafile_dc(tid, count, pdop),
             _ => {
@@ -156,7 +156,7 @@ impl super::Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(dc) = wm.dcs.remove(&hdc) else { return DEV_ERROR };
         // A printer's page goes with it, and its job unfinished (ADR-0202).
-        if let DeviceContext::Printer(page) = dc {
+        if let DeviceContext::Printer(page, _) = dc {
             wm.print_jobs.remove(&hdc);
             wm.remove_bitmap(page);
         }
@@ -200,11 +200,11 @@ impl super::Loader {
     /// DevQueryCaps: `count` CAPS_* values from index `start` into `array`.
     pub(super) fn dev_query_caps(&self, hdc: u32, start: u32, count: u32, array: u32) -> u32 {
         let Some(dc) = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied() else { return GPI_ERROR };
-        let printer = matches!(dc, DeviceContext::Printer(_));
+        let printer = match dc { DeviceContext::Printer(_, props) | DeviceContext::PrinterInfo(props) => Some(props), _ => None };
         for i in 0..count.min(CAPS_COUNT) {
             let at = array.wrapping_add(4 * i);
             let index = start.wrapping_add(i);
-            let value = if printer { super::pmspl::printer_cap(index) } else { self.device_cap(index) };
+            let value = printer.map_or_else(|| self.device_cap(index), |props| super::pmspl::printer_cap(&props, index));
             if self.guest_write::<u32>(at, value).is_none() {
                 return GPI_ERROR;
             }

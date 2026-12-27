@@ -79,6 +79,7 @@ pub const STD_ENTRY_H: i32 = super::pm_combo::COMBO_ENTRY_H;
 pub enum StdDialog {
     File(Box<super::pm_filedlg::FileDlgState>),
     Font(Box<super::pm_fontdlg::FontDlgState>),
+    Job(super::pm_jobdlg::JobDlgState),
 }
 
 /// What the answer to a message a standard dialog sends its dialog
@@ -177,6 +178,7 @@ impl StdDialogs {
         self.dialogs.values().any(|d| match d {
             StdDialog::File(s) => s.program.is_some() && s.pfiledlg == copy,
             StdDialog::Font(s) => s.program.is_some() && s.pfontdlg == copy,
+            StdDialog::Job(_) => false,
         })
     }
     /// Queue `send` for dialog `hwnd`'s procedure.
@@ -529,42 +531,30 @@ impl Loader {
     /// A message to a standard dialog without a dialog procedure; `None`
     /// for other dialogs.
     pub(super) fn std_dialog_procless(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<super::ApiResult> {
-        let kind = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            match wm.std_dialogs.get(hwnd) {
-                Some(StdDialog::File(_)) => 1,
-                Some(StdDialog::Font(_)) => 2,
-                None => return None,
-            }
+        let message: fn(&Self, u32, u32, u32, u32) -> super::ApiResult = match self.shared.window_mgr.lock_or_recover().std_dialogs.get(hwnd)? {
+            StdDialog::File(_) => Self::file_dlg_message,
+            StdDialog::Font(_) => Self::font_dlg_message,
+            StdDialog::Job(_) => Self::job_dlg_message,
         };
-        Some(if kind == 1 {
-            self.file_dlg_message(hwnd, msg, mp1, mp2)
-        } else {
-            self.font_dlg_message(hwnd, msg, mp1, mp2)
-        })
+        Some(message(self, hwnd, msg, mp1, mp2))
     }
 
     /// Dialog `hwnd` is being dismissed with `result`: a standard dialog
     /// writes its structure back (once).
     pub(super) fn std_dialog_dismissed(&self, hwnd: u32, result: u32) {
-        let kind = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            match wm.std_dialogs.get(hwnd) {
-                Some(StdDialog::File(s)) if !s.committed => 1,
-                Some(StdDialog::Font(s)) if !s.committed => 2,
-                _ => return,
-            }
+        let commit: fn(&Self, u32, u32) = match self.shared.window_mgr.lock_or_recover().std_dialogs.get(hwnd) {
+            Some(StdDialog::File(s)) if !s.committed => Self::file_dlg_commit,
+            Some(StdDialog::Font(s)) if !s.committed => Self::font_dlg_commit,
+            Some(StdDialog::Job(s)) if !s.committed => Self::job_dlg_commit,
+            _ => return,
         };
-        if kind == 1 {
-            self.file_dlg_commit(hwnd, result);
-        } else {
-            self.font_dlg_commit(hwnd, result);
-        }
+        commit(self, hwnd, result);
     }
 
     /// The value a modal dialog call returns when the loop of `hwnd` ends
     /// with `result`: TRUE for `WinFileDlg` / `WinFontDlg` (the outcome is
-    /// in `lReturn`), `result` for every other dialog.
+    /// in `lReturn`), which is `DevPostDeviceModes`' `DEV_OK` too, `result`
+    /// for every other dialog.
     pub(crate) fn std_dialog_return(&self, hwnd: u32, result: u32) -> u32 {
         if self.shared.window_mgr.lock_or_recover().std_dialogs.get(hwnd).is_some() { 1 } else { result }
     }

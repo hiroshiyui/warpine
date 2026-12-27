@@ -400,20 +400,21 @@
 <!-- stddlg -->
 <g id="node18" class="node">
 <title>stddlg</title>
-<path fill="#bbdefb" stroke="black" d="M567.17,-1985.53C567.17,-1985.53 346.82,-1985.53 346.82,-1985.53 340.82,-1985.53 334.82,-1979.53 334.82,-1973.53 334.82,-1973.53 334.82,-1915.01 334.82,-1915.01 334.82,-1909.01 340.82,-1903.01 346.82,-1903.01 346.82,-1903.01 567.17,-1903.01 567.17,-1903.01 573.17,-1903.01 579.17,-1909.01 579.17,-1915.01 579.17,-1915.01 579.17,-1973.53 579.17,-1973.53 579.17,-1979.53 573.17,-1985.53 567.17,-1985.53"/>
-<text xml:space="preserve" text-anchor="start" x="377.12" y="-1970.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Standard dialogs and printing:</text>
-<text xml:space="preserve" text-anchor="start" x="367.75" y="-1959.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMCTLS file and font dialogs built</text>
-<text xml:space="preserve" text-anchor="start" x="377.88" y="-1948.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in memory of built&#45;in controls,</text>
-<text xml:space="preserve" text-anchor="start" x="364" y="-1937.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMSPL spooler and device escapes</text>
-<text xml:space="preserve" text-anchor="start" x="383.88" y="-1926.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">without printers (ADR&#45;0029)</text>
-<text xml:space="preserve" text-anchor="start" x="345.62" y="-1918.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_stddlg.rs, loader/pm_filedlg.rs, loader/pm_fontdlg.rs</text>
-<text xml:space="preserve" text-anchor="start" x="394.75" y="-1910.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pmspl.rs, loader/print_pdf.rs</text>
+<path fill="#bbdefb" stroke="black" d="M567.17,-1989.53C567.17,-1989.53 346.82,-1989.53 346.82,-1989.53 340.82,-1989.53 334.82,-1983.53 334.82,-1977.53 334.82,-1977.53 334.82,-1911.01 334.82,-1911.01 334.82,-1905.01 340.82,-1899.01 346.82,-1899.01 346.82,-1899.01 567.17,-1899.01 567.17,-1899.01 573.17,-1899.01 579.17,-1905.01 579.17,-1911.01 579.17,-1911.01 579.17,-1977.53 579.17,-1977.53 579.17,-1983.53 573.17,-1989.53 567.17,-1989.53"/>
+<text xml:space="preserve" text-anchor="start" x="377.12" y="-1974.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Standard dialogs and printing:</text>
+<text xml:space="preserve" text-anchor="start" x="367.75" y="-1963.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMCTLS file and font dialogs built</text>
+<text xml:space="preserve" text-anchor="start" x="377.88" y="-1952.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in memory of built&#45;in controls,</text>
+<text xml:space="preserve" text-anchor="start" x="364" y="-1941.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMSPL spooler and device escapes</text>
+<text xml:space="preserve" text-anchor="start" x="383.88" y="-1930.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">without printers (ADR&#45;0029)</text>
+<text xml:space="preserve" text-anchor="start" x="345.62" y="-1922.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_stddlg.rs, loader/pm_filedlg.rs, loader/pm_fontdlg.rs</text>
+<text xml:space="preserve" text-anchor="start" x="352.75" y="-1914.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_jobdlg.rs, loader/pmspl.rs, loader/print_forms.rs</text>
+<text xml:space="preserve" text-anchor="start" x="424.38" y="-1906.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/print_pdf.rs</text>
 </g>
 <!-- dispatch&#45;&gt;stddlg -->
 <g id="edge21" class="edge">
 <title>dispatch&#45;&gt;stddlg</title>
-<path fill="none" stroke="#455a64" d="M938.5,-2167.24C818.95,-2157.3 648.89,-2137.98 591,-2105.53 545.26,-2079.89 508.45,-2032.09 485.06,-1995.35"/>
-<polygon fill="#455a64" stroke="#455a64" points="488.17,-1993.72 479.92,-1987.07 482.22,-1997.41 488.17,-1993.72"/>
+<path fill="none" stroke="#455a64" d="M938.5,-2167.24C818.95,-2157.3 648.89,-2137.98 591,-2105.53 546.86,-2080.78 511.03,-2035.41 487.56,-1999.24"/>
+<polygon fill="#455a64" stroke="#455a64" points="490.69,-1997.63 482.38,-1991.06 484.78,-2001.38 490.69,-1997.63"/>
 </g>
 <!-- buslink -->
 <g id="node23" class="node">
@@ -644,14 +645,14 @@
 <!-- stddlg&#45;&gt;vfs -->
 <g id="edge23" class="edge">
 <title>stddlg&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M430.28,-1902.82C408.96,-1867.96 380.77,-1815.43 369,-1765.01 358.57,-1720.3 364.48,-1667.74 371.36,-1631.24"/>
+<path fill="none" stroke="#455a64" d="M427.69,-1898.56C406.73,-1863.76 380.3,-1813.41 369,-1765.01 358.57,-1720.3 364.48,-1667.74 371.36,-1631.24"/>
 <polygon fill="#455a64" stroke="#455a64" points="374.78,-1631.95 373.31,-1621.46 367.92,-1630.58 374.78,-1631.95"/>
 <text xml:space="preserve" text-anchor="middle" x="397.5" y="-1720.45" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">browse drives</text>
 </g>
 <!-- stddlg&#45;&gt;controls -->
 <g id="edge22" class="edge">
 <title>stddlg&#45;&gt;controls</title>
-<path fill="none" stroke="#455a64" d="M476.89,-1902.7C503.9,-1849.51 555.46,-1754.5 612.75,-1682.49 615.19,-1679.42 617.72,-1676.36 620.33,-1673.31"/>
+<path fill="none" stroke="#455a64" d="M478.78,-1898.98C506.27,-1845.16 556.77,-1752.85 612.75,-1682.49 615.19,-1679.42 617.72,-1676.36 620.33,-1673.31"/>
 <polygon fill="#455a64" stroke="#455a64" points="622.88,-1675.71 626.85,-1665.89 617.62,-1671.09 622.88,-1675.71"/>
 <text xml:space="preserve" text-anchor="middle" x="664.88" y="-1720.45" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">dialogs of built&#45;in controls</text>
 </g>

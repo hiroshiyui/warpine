@@ -1074,6 +1074,11 @@ impl super::Loader {
 
             // ── Device contexts, bitmaps and bit-block transfers ─────────────
             // (implemented in pm_bitmap.rs)
+            609 => {
+                // DevPostDeviceModes(HAB hab, PDRIVDATA pdrivDriverData, PSZ pszDriverName,
+                //                    PSZ pszDeviceName, PSZ pszName, ULONG flOptions) → LONG
+                self.dev_post_device_modes(vcpu_id, super::we_exec::pointer(1, read_stack(8)), read_stack(12), read_stack(16), read_stack(24))
+            }
             610 => {
                 // DevOpenDC(HAB hab, LONG lType, PSZ pszToken, LONG lCount,
                 //           PDEVOPENDATA pdopData, HDC hdcComp) → HDC
