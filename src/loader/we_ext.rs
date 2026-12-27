@@ -109,6 +109,24 @@ fn starts_region(gpa: u64) -> bool {
     gpa.checked_sub(WE_EXT_MORE_BASE).is_some_and(|at| at.is_multiple_of(WE_EXT_MORE_SIZE))
 }
 
+/// How much memory, in bytes, the frames can be on a machine whose physical
+/// addresses have `bits` bits: the first region, and those of the added
+/// ones that end within them (ADR-0242).
+pub(crate) fn frames_within(bits: u8) -> u64 {
+    let end = 1u64.checked_shl(bits.into()).unwrap_or(u64::MAX);
+    let more = (end.saturating_sub(WE_EXT_MORE_BASE) / WE_EXT_MORE_SIZE).min(WE_EXT_MORE_REGIONS.into());
+    u64::from(WE_EXT_SIZE) + more * WE_EXT_MORE_SIZE
+}
+
+/// The physical address bits a program's CPU needs for `frames` bytes of
+/// frames: enough for the last region's end, and no fewer than a CPU whose
+/// CPUID names no width has.
+pub(crate) fn phys_bits_for(frames: u64) -> u8 {
+    let more = frames.saturating_sub(WE_EXT_SIZE.into()).div_ceil(WE_EXT_MORE_SIZE);
+    let end = WE_EXT_MORE_BASE + more * WE_EXT_MORE_SIZE;
+    (end.next_power_of_two().trailing_zeros() as u8).max(PHYS_BITS_UNNAMED)
+}
+
 /// A block of the area that is a file's memory ([`super::Loader::ext_alloc_shared`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SharedBlock {
@@ -330,6 +348,13 @@ pub(crate) fn debugger_write(shared: &super::SharedState, off: u64, data: &[u8])
 }
 
 impl super::Loader {
+    /// The physical address bits the CPUs of this process's threads name
+    /// (ADR-0242): those its memory past 4 GB needs, when it has some.
+    pub(crate) fn we_phys_bits(&self) -> u8 {
+        if !self.shared.we_ext.load(Ordering::Acquire) { return PHYS_BITS_UNNAMED; }
+        phys_bits_for(self.shared.ext_frames.load(Ordering::Acquire))
+    }
+
     /// The area's offset a WE program's address `va` names (see
     /// [`area_offset`]).
     pub(crate) fn ext_offset(&self, va: u64) -> Option<u64> {
@@ -995,7 +1020,7 @@ mod tests {
         let file = std::fs::File::from(fd.try_clone().unwrap());
         file.write_all_at(b"theirs", 4096).unwrap();
         let b = l.ext_alloc_shared((4 << 20) + 5, &fd, 4096).expect("a block");
-        assert_eq!(l.ext_read_bytes(b.off, 7).unwrap(), b"theirs ");
+        assert_eq!(l.ext_read_bytes(b.off, 7).unwrap(), b"theirs\0");
         assert!(l.ext_write_bytes(b.off + (3 << 20), b"ours").is_some());
         let mut seen = [0; 4];
         file.read_exact_at(&mut seen, 4096 + (3 << 20)).unwrap();
@@ -1190,10 +1215,52 @@ mod tests {
         assert_eq!(commit(&l, GB + PAGE), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!((commit(&l, GB), commit(&l, PAGE)), (NO_ERROR, ERROR_NOT_ENOUGH_MEMORY));
         // Asked for more than the most: clamped.
-        let l = we_loader_with_frames(1 << 40);
-        assert_eq!(commit(&l, WE_EXT_FRAMES_MAX + PAGE), ERROR_NOT_ENOUGH_MEMORY);
+        // In the largest area, or its addresses would end first.
+        let widest = |mut l: crate::loader::Loader, bits: u8| {
+            l.vm = std::sync::Arc::new(crate::loader::vm_backend::mock::NarrowVmBackend(bits));
+            l.shared.we_program.store(true, Ordering::Relaxed);
+            l.shared.ext_area.store(WE_EXT_AREA_MAX, Ordering::Release);
+            l.shared.ext_frames.store(1 << 40, Ordering::Release);
+            assert!(l.enable_we_pool());
+            l
+        };
+        let l = widest(crate::loader::Loader::new_mock(), 48);
+        assert_eq!(l.shared.ext_frames.load(Ordering::Acquire), WE_EXT_FRAMES_MAX);
         assert_eq!((commit(&l, WE_EXT_FRAMES_MAX), commit(&l, PAGE)), (NO_ERROR, ERROR_NOT_ENOUGH_MEMORY));
-        assert!(l.shared.guest_mem.region_end_phys(WE_EXT_FRAMES_MAX + 14 * GB).is_some_and(|end| end <= 1 << 36));
+        assert_eq!(l.we_phys_bits(), 40);
+        assert!(l.shared.guest_mem.region_end_phys(WE_EXT_MORE_BASE + WE_EXT_FRAMES_MAX - 4 * GB).is_some());
+        // As far as the machine's physical addresses go (ADR-0242).
+        let l = widest(crate::loader::Loader::new_mock(), 37);
+        assert_eq!(l.shared.ext_frames.load(Ordering::Acquire), 115 * GB, "3 GB, and 28 regions from 16 GB to 128");
+        assert_eq!(commit(&l, 115 * GB + PAGE), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!((commit(&l, 115 * GB), commit(&l, PAGE)), (NO_ERROR, ERROR_NOT_ENOUGH_MEMORY));
+        assert_eq!(l.we_phys_bits(), 37);
+        // Without memory past 4 GB nothing needs a width, whatever is set.
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        l.shared.ext_frames.store(1 << 40, Ordering::Release);
+        assert!(l.enable_we_high_memory(crate::loader::paging::HighMemory::Pool));
+        assert_eq!(l.we_phys_bits(), PHYS_BITS_UNNAMED);
+    }
+
+    /// The limit at each address width, and the width a limit needs
+    /// (ADR-0242): what fits in a width needs no wider one.
+    #[test]
+    fn frames_and_address_widths_agree() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(frames_within(32), 3 * GB, "no room for a region");
+        assert_eq!(frames_within(36), 51 * GB);
+        assert_eq!(frames_within(37), 115 * GB);
+        assert_eq!(frames_within(39), 499 * GB);
+        for wide in [40, 46, 48, 52, 64, 255] { assert_eq!(frames_within(wide), 515 * GB, "{wide} bits: every region"); }
+        assert_eq!(phys_bits_for(0), 36);
+        assert_eq!((phys_bits_for(48 * GB), phys_bits_for(51 * GB)), (36, 36), "as before: no width named");
+        assert_eq!((phys_bits_for(51 * GB + 1), phys_bits_for(52 * GB)), (37, 37));
+        assert_eq!(phys_bits_for(WE_EXT_FRAMES_MAX), 40);
+        for bits in 36..=40 {
+            let most = frames_within(bits);
+            assert!(phys_bits_for(most) <= bits, "{bits} bits hold what they give");
+        }
     }
 
     /// The area's size is the host's setting (ADR-0210 addendum): a small

@@ -140,8 +140,9 @@ impl super::Loader {
         const CR4_OSXSAVE: u64 = 1 << 18;
         // The instruction sets the host can give (AVX's state through
         // XSAVE among them), before CR4 names XSAVE (ADR-0180 addendum,
-        // robustness part 2).
-        let xcr0 = vcpu.enable_we_cpu().unwrap_or_else(|e| {
+        // robustness part 2), and physical addresses as wide as the
+        // process's frames need (ADR-0242).
+        let xcr0 = vcpu.enable_we_cpu(self.we_phys_bits()).unwrap_or_else(|e| {
             warn!("a WE vCPU keeps the baseline CPU: {e}");
             0
         });

@@ -828,7 +828,17 @@ impl super::Loader {
         // table is put in); nothing past it is mapped.
         let area = self.shared.ext_area.load(Ordering::Acquire).clamp(WE_EXT_AREA_UNIT, WE_EXT_AREA_MAX) & !(WE_EXT_AREA_UNIT - 1);
         self.shared.ext_area.store(area, Ordering::Release);
-        let frames = self.shared.ext_frames.load(Ordering::Acquire).min(WE_EXT_FRAMES_MAX);
+        // No more frames than the machine's physical addresses reach; the
+        // threads' CPUs are told a width that covers them (ADR-0242).
+        let (asked, bits) = (self.shared.ext_frames.load(Ordering::Acquire).min(WE_EXT_FRAMES_MAX), self.vm.phys_bits());
+        let frames = asked.min(super::we_ext::frames_within(bits));
+        if frames < asked {
+            warn!("high-memory frames: {} GB asked for, {} GB given: the machine's physical addresses have {bits} bits", asked >> 30, frames >> 30);
+        }
+        self.shared.ext_frames.store(frames, Ordering::Release);
+        if frames > area.max(WE_EXT_FRAMES_DEFAULT) {
+            warn!("high-memory frames: {} GB, but the area they lie behind has addresses for {} GB: raise high-memory-area too", frames >> 30, area >> 30);
+        }
         *self.shared.ext_mem.lock_or_recover() = super::we_ext::ExtMemory::of_size(area, frames);
         let pdpt: Vec<u8> = (0..u64::from(PAGE_SIZE) / 8)
             .flat_map(|k| if k < area / WE_EXT_AREA_UNIT { (WE_EXT_DIRS + k * u64::from(PAGE_SIZE)) | UPPER_ENTRY_FLAGS } else { 0 }.to_le_bytes())

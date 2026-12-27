@@ -1999,6 +1999,18 @@ fn we_program_uses_more_memory_than_the_first_frames() {
     // run in have it (12 GB and more in both of the suite's places).
     let raised = run(&[(FRAMES, "48G"), (LIMIT, "64G")]);
     assert!((6..=48).contains(&raised), "a session with more: {raised} GB");
+    // Past 48 GB, where the program's CPU has to be told how wide its
+    // physical addresses are (ADR-0242): all of it, or the least of what
+    // this machine and the cgroup have, which the warning says.
+    let alone = tempfile::tempdir().expect("tempdir");
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&exe).arg("commit")
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", alone.path()).env("XDG_STATE_HOME", alone.path())
+        .env("XDG_RUNTIME_DIR", alone.path()).envs(PINNED_ENV.iter().copied())
+        .env(FRAMES, "56G").env(LIMIT, "128G").env("RUST_LOG", "warn")
+        .stdin(Stdio::null()).output().expect("run warpine");
+    let (past, err) = (commits(&String::from_utf8_lossy(&out.stdout)), String::from_utf8_lossy(&out.stderr));
+    let is_lowered = err.contains("high-memory frames: 56 GB asked for");
+    assert!(if is_lowered { past < 56 } else { past == 56 }, "past 48 GB: {past}\n{err}");
     assert_eq!(run(&[(FRAMES, "6G"), (LIMIT, "64G")]), 6, "what was asked for, where it fits");
     // A package, where the settings file is not seen: passed in.
     let (home, run_dir, pkg) = (dir.path().join("home"), dir.path().join("run"), dir.path().join("pkg"));

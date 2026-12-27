@@ -194,10 +194,11 @@ pub trait VcpuBackend: Send {
 
     /// Give this vCPU a WE program's CPU (ADR-0180 addendum, robustness
     /// part 2): a CPUID table reporting the instruction sets of the psABI
-    /// levels the host can give (`VmBackend::we_cpu_level`). Returns the
+    /// levels the host can give (`VmBackend::we_cpu_level`), and physical
+    /// addresses of `phys_bits` bits (ADR-0242). Returns the
     /// XCR0 to set once CR4.OSXSAVE is on, or 0 when XSAVE is not given (a
     /// backend without it: x87 and SSE only, through FXSR).
-    fn enable_we_cpu(&mut self) -> Result<u64, String> { Ok(0) }
+    fn enable_we_cpu(&mut self, _phys_bits: u8) -> Result<u64, String> { Ok(0) }
 
     /// Set XCR0, after CR4.OSXSAVE (`enable_we_cpu`'s value).
     fn set_xcr0(&mut self, _value: u64) -> Result<(), String> { Ok(()) }
@@ -248,6 +249,9 @@ pub trait VmBackend: Send + Sync {
     /// The highest x86-64 psABI microarchitecture level (1 to 4) a WE
     /// program's vCPU can be given here; 1 without a way to tell.
     fn we_cpu_level(&self) -> u8 { 1 }
+
+    /// How many bits a guest-physical address may have here (ADR-0242).
+    fn phys_bits(&self) -> u8 { super::constants::PHYS_BITS_UNNAMED }
 }
 
 // ── Mock backend (test-only) ─────────────────────────────────────────────────
@@ -344,6 +348,20 @@ pub mod mock {
         fn create_vcpu(&self, _id: u64) -> Result<Box<dyn VcpuBackend>, String> {
             Ok(Box::new(MockVcpu::new()))
         }
+        fn phys_bits(&self) -> u8 { 48 }
+    }
+
+    /// As [`MockVmBackend`], on a machine whose physical addresses have as
+    /// many bits as it holds.
+    pub struct NarrowVmBackend(pub u8);
+
+    impl VmBackend for NarrowVmBackend {
+        fn register_guest_memory(&self, _: u64, _: u64, _: u64) -> Result<(), String> { Ok(()) }
+        fn register_guest_memory_slot(&self, _: u32, _: u64, _: u64, _: u64) -> Result<(), String> { Ok(()) }
+        fn create_vcpu(&self, _id: u64) -> Result<Box<dyn VcpuBackend>, String> {
+            Ok(Box::new(MockVcpu::new()))
+        }
+        fn phys_bits(&self) -> u8 { self.0 }
     }
 
     /// A VM backend that refuses more guest memory while `refuse` is set,

@@ -81,6 +81,8 @@ impl VmBackend for KvmVmBackend {
     }
 
     fn we_cpu_level(&self) -> u8 { self.we_cpu.level }
+
+    fn phys_bits(&self) -> u8 { self.we_cpu.phys_bits }
 }
 
 // ── A WE program's CPU ───────────────────────────────────────────────────────
@@ -96,13 +98,32 @@ const XCR0_AVX512: u64 = 0b111 << 5;
 /// kept to those of the x86-64 psABI's microarchitecture levels (and a few
 /// a compiler may assume with them: AES, PCLMULQDQ, RDRAND, ERMS, ADX,
 /// SHA), with NX and long mode; every other feature, leaf and vendor
-/// detail left out, as for 32-bit programs (`nx_cpuid`).
+/// detail left out, as for 32-bit programs (`nx_cpuid`). A process whose
+/// memory needs it is told a physical address width too, that of its
+/// memory and not the machine's (ADR-0242, [`WeCpu::table`]).
 struct WeCpu {
     entries: Vec<kvm_bindings::kvm_cpuid_entry2>,
     /// The highest psABI level the table gives (1 to 4).
     level: u8,
     /// XCR0 for the table (0: no XSAVE given).
     xcr0: u64,
+    /// How many bits a guest-physical address may have on this machine.
+    phys_bits: u8,
+}
+
+/// The leaf that says how wide addresses are, and the linear addresses'
+/// width under four-level paging, WE's.
+const ADDRESS_SIZES: u32 = 0x8000_0008;
+const LINEAR_BITS: u32 = 48;
+
+/// The width of guest-physical addresses KVM's leaf `ADDRESS_SIZES` gives
+/// (its EAX): bits 7–0, or 23–16 where those say that a guest has fewer
+/// (AMD APM Vol. 3, "GuestPhysAddrSize"; the second-level paging's reach);
+/// what a CPU without the leaf has for none.
+fn guest_phys_bits(eax: u32) -> u8 {
+    let [physical, _, guest, _] = eax.to_le_bytes();
+    let bits = if guest == 0 { physical } else { physical.min(guest) };
+    if bits == 0 { super::constants::PHYS_BITS_UNNAMED } else { bits }
 }
 
 /// What each leaf keeps, by register: (leaf, subleaf, EBX, ECX, EDX masks).
@@ -204,7 +225,23 @@ impl WeCpu {
                 entries.push(entry(0xD, c, sub, d.eax, d.ebx, d.ecx, d.edx));
             }
         }
-        WeCpu { entries, level, xcr0 }
+        WeCpu { entries, level, xcr0, phys_bits: guest_phys_bits(leaf(ADDRESS_SIZES, 0).eax) }
+    }
+
+    /// The table for a process whose memory needs physical addresses of
+    /// `phys_bits` bits: the leaf that names them where a CPU without it
+    /// has fewer, and no more than these bits (its other bits, features
+    /// and core counts, are zero).
+    fn table(&self, phys_bits: u8) -> Vec<kvm_bindings::kvm_cpuid_entry2> {
+        let mut entries = self.entries.clone();
+        if phys_bits > super::constants::PHYS_BITS_UNNAMED {
+            const EXT_MAX: u32 = 0x8000_0000;
+            for e in entries.iter_mut().filter(|e| e.function == EXT_MAX) { e.eax = ADDRESS_SIZES; }
+            entries.push(kvm_bindings::kvm_cpuid_entry2 {
+                function: ADDRESS_SIZES, eax: LINEAR_BITS << 8 | u32::from(phys_bits), ..Default::default()
+            });
+        }
+        entries
     }
 }
 
@@ -301,8 +338,8 @@ impl KvmVcpu {
 }
 
 impl VcpuBackend for KvmVcpu {
-    fn enable_we_cpu(&mut self) -> Result<u64, String> {
-        let table = kvm_bindings::CpuId::from_entries(&self.we_cpu.entries).map_err(|e| format!("CPUID table: {e:?}"))?;
+    fn enable_we_cpu(&mut self, phys_bits: u8) -> Result<u64, String> {
+        let table = kvm_bindings::CpuId::from_entries(&self.we_cpu.table(phys_bits)).map_err(|e| format!("CPUID table: {e:?}"))?;
         self.fd.set_cpuid2(&table).map_err(|e| format!("set_cpuid2: {e}"))?;
         Ok(self.we_cpu.xcr0)
     }
@@ -478,5 +515,91 @@ fn guest_to_kseg(g: &GuestSegment) -> kvm_segment {
         type_: g.type_, present: g.present, dpl: g.dpl,
         db: g.db, s: g.s, l: g.l, g: g.g, avl: g.avl,
         unusable: g.unusable, padding: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::constants::PHYS_BITS_UNNAMED;
+    use kvm_bindings::kvm_cpuid_entry2;
+
+    /// A machine of level 1 whose leaf for address sizes has this EAX.
+    fn cpu_with_sizes(eax: u32) -> WeCpu {
+        WeCpu::build(|f, _| kvm_cpuid_entry2 {
+            function: f, eax: if f == ADDRESS_SIZES { eax } else { 0 }, ebx: 0xFFFF_FFFF, ecx: 0xFF, ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_machines_address_width_is_read_from_its_leaf() {
+        assert_eq!(cpu_with_sizes(0x3027).phys_bits, 39);
+        assert_eq!(cpu_with_sizes(0x3934).phys_bits, 52);
+        assert_eq!(cpu_with_sizes(0x30_3934).phys_bits, 48, "a guest's are narrower than the processor's");
+        assert_eq!(cpu_with_sizes(0x34_3030).phys_bits, 48, "and never wider");
+        assert_eq!(cpu_with_sizes(0).phys_bits, PHYS_BITS_UNNAMED, "no leaf");
+    }
+
+    /// A program is told a width only where its memory needs more than a
+    /// CPU without one has, and then that of its memory: nothing of the
+    /// machine's, its features and core counts neither.
+    #[test]
+    fn a_program_sees_the_width_of_its_memory_alone() {
+        let cpu = cpu_with_sizes(0x3030);
+        let find = |t: &[kvm_cpuid_entry2], f: u32| t.iter().find(|e| e.function == f).copied();
+        let plain = cpu.table(PHYS_BITS_UNNAMED);
+        assert!(find(&plain, ADDRESS_SIZES).is_none());
+        assert_eq!(find(&plain, 0x8000_0000).unwrap().eax, 0x8000_0001);
+        let wide = cpu.table(40);
+        let sizes = find(&wide, ADDRESS_SIZES).expect("the leaf");
+        assert_eq!((sizes.eax, sizes.ebx, sizes.ecx, sizes.edx), (0x3028, 0, 0, 0));
+        assert_eq!(find(&wide, 0x8000_0000).unwrap().eax, ADDRESS_SIZES);
+        assert_eq!(wide.len(), plain.len() + 1, "and nothing else");
+    }
+
+    /// On this machine's KVM (skipped without one, or with physical
+    /// addresses of 36 bits): long-mode code writes and reads memory at
+    /// guest-physical 64 GB, past what 36 bits reach, and CPUID tells it
+    /// the width.
+    #[test]
+    fn code_reaches_memory_past_36_bits() {
+        use crate::loader::guest_mem::GuestMemory;
+        if Kvm::new().is_err() { return; }
+        let vm = KvmVmBackend::new();
+        const HIGH: u64 = 1 << PHYS_BITS_UNNAMED;
+        const SIZE: u64 = 2 << 20;
+        if vm.phys_bits() <= PHYS_BITS_UNNAMED { return; }
+        let mem = GuestMemory::alloc(SIZE as usize);
+        let high = mem.add_region(HIGH, SIZE).expect("a region past 64 GB");
+        let low = mem.regions().next().unwrap();
+        vm.register_guest_memory(0, SIZE, low.host_addr()).unwrap();
+        vm.register_guest_memory_slot(high.slot, HIGH, SIZE, high.host_addr()).expect("a slot past 64 GB");
+        // PML4, PDPT and directory: the first 2 MB as they are, the second
+        // the memory past 64 GB.
+        const PRESENT: u64 = 0b11;
+        const LARGE: u64 = 1 << 7;
+        for (at, entry) in [(0x1000, 0x2000 | PRESENT), (0x2000, 0x3000 | PRESENT), (0x3000, PRESENT | LARGE), (0x3008, HIGH | PRESENT | LARGE)] {
+            mem.write_bytes_phys(at, &u64::to_le_bytes(entry)).unwrap();
+        }
+        // mov eax, 0x80000008; cpuid; mov [rsi], eax; mov ebx, [rsi + 4]; hlt
+        mem.write_bytes_phys(0x4000, &[0xB8, 0x08, 0, 0, 0x80, 0x0F, 0xA2, 0x89, 0x06, 0x8B, 0x5E, 0x04, 0xF4]).unwrap();
+        mem.write_bytes_phys(HIGH + 4, &0xCAFE_F00Du32.to_le_bytes()).unwrap();
+        let mut vcpu = vm.create_vcpu(0).unwrap();
+        vcpu.enable_we_cpu(37).unwrap();
+        let mut sregs = vcpu.get_sregs().unwrap();
+        sregs.cs.base = 0;
+        sregs.cs.selector = 8;
+        (sregs.cs.l, sregs.cs.db) = (1, 0);
+        sregs.cr3 = 0x1000;
+        sregs.cr4 |= 1 << 5;                       // PAE
+        sregs.cr0 |= 1 | 1 << 31;                  // protected mode, paging
+        sregs.efer |= 1 << 8 | 1 << 10;            // long mode, on and active
+        vcpu.set_sregs(&sregs).unwrap();
+        vcpu.set_regs(&GuestRegs { rip: 0x4000, rsi: SIZE, rflags: 2, ..Default::default() }).unwrap();
+        let exit = vcpu.run();
+        assert!(matches!(exit, Ok(VmExit::Hlt)), "{exit:?}");
+        assert_eq!(vcpu.get_regs().unwrap().rbx, 0xCAFE_F00D, "read past 64 GB");
+        let told = mem.read_bytes_phys(HIGH, 4).unwrap();
+        assert_eq!(u32::from_le_bytes(told.try_into().unwrap()), 0x3025, "48 linear and 37 physical bits, written past 64 GB");
     }
 }

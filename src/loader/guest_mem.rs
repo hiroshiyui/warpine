@@ -340,7 +340,9 @@ impl GuestMemory {
     /// Every region, the low memory first, the others in the order they
     /// were added.
     pub fn regions(&self) -> impl Iterator<Item = Region> + '_ {
-        std::iter::once(self.low()).chain(self.extra.iter().filter_map(|r| r.get().copied()))
+        // Set in order: the first unset one ends them (a look-up need not
+        // go through the places of a hundred regions never added).
+        std::iter::once(self.low()).chain(self.extra.iter().map_while(|r| r.get().copied()))
     }
 
     /// Map a region of `size` bytes at guest-physical `base` (ADR-0203

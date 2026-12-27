@@ -41,15 +41,18 @@ pub const WE_EXT_SIZE: u32 = 0xC000_0000; // 3 GB of frames
 /// as the process's frames may reach (`SharedState::ext_frames`).
 pub const WE_EXT_MORE_BASE: u64 = 0x4_0000_0000;
 pub const WE_EXT_MORE_SIZE: u64 = 0x1_0000_0000;
-pub const WE_EXT_MORE_REGIONS: u32 = 12;
+pub const WE_EXT_MORE_REGIONS: u32 = 128;
 /// How much memory the frames are unless the host's settings say otherwise
 /// (`[high-memory] frames`, `WARPINE_HIGH_MEMORY_FRAMES`), and the most a
-/// host may set. A guest's physical addresses have 36 bits, KVM's answer
-/// for a guest whose CPUID names no width (`kvm_backend::nx_cpuid`), so
-/// every region ends by 64 GB.
+/// host may set: as much as the largest area has addresses for. How far the
+/// regions go is a question of the machine's physical addresses too
+/// (`we_ext::frames_within`, ADR-0242).
 pub const WE_EXT_FRAMES_DEFAULT: u64 = WE_EXT_SIZE as u64;
-pub const WE_EXT_FRAMES_MAX: u64 = 48 << 30;
-const _: () = assert!(WE_EXT_MORE_BASE + WE_EXT_MORE_REGIONS as u64 * WE_EXT_MORE_SIZE <= 1 << 36);
+pub const WE_EXT_FRAMES_MAX: u64 = 512 << 30;
+/// The physical address bits a program's CPU has when its CPUID names no
+/// width: KVM's answer, and what every x86-64 processor has at least.
+/// Regions past them have the width named (`we_ext::phys_bits_for`).
+pub const PHYS_BITS_UNNAMED: u8 = 36;
 const _: () = assert!(WE_EXT_FRAMES_MAX <= WE_EXT_SIZE as u64 + WE_EXT_MORE_REGIONS as u64 * WE_EXT_MORE_SIZE);
 pub const WE_EXT_AREA: u64 = 0x80_0000_0000; // 512 GB
 /// The area's size unless the host's settings say otherwise (`[high-memory]

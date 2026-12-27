@@ -45,9 +45,9 @@ pub const MAX_DESKTOP_SIDE: u32 = 8192;
 pub const MIN_AREA_GB: u32 = 1;
 pub const MAX_AREA_GB: u32 = 512;
 /// The least and the most memory behind it, in gigabytes (ADR-0210
-/// addendum 2026-12-22: guest-physical addresses end at 64 GB).
+/// addendum 2026-12-22): the largest area's size (ADR-0242).
 pub const MIN_FRAMES_GB: u32 = 1;
-pub const MAX_FRAMES_GB: u32 = 48;
+pub const MAX_FRAMES_GB: u32 = 512;
 /// The longest host path of a drive, in bytes (Linux's `PATH_MAX`).
 pub const MAX_HOST_PATH: usize = 4096;
 
@@ -457,7 +457,7 @@ mod tests {
             ("[high-memory]\narea = \"64\"\n", "gigabytes"),
             ("[high-memory]\narea = \"+64G\"\n", "gigabytes"),
             ("[high-memory]\nframes = \"0G\"\n", "gigabytes"),
-            ("[high-memory]\nframes = \"49G\"\n", "gigabytes"),
+            ("[high-memory]\nframes = \"513G\"\n", "gigabytes"),
             ("[high-memory]\nsize = \"64G\"\n", "no key"),
             ("[settings]\nformat = \"2\"\n", "newer Warpine"),
             ("[network]\nmode = \"x\"\n", "no table"),

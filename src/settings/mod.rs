@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(frames(Some("8G"), Some(5 * GB)), 5 * GB);
         assert_eq!(frames(Some("8G"), Some(GB)), 3 * GB);
         assert_eq!(frames(Some("1G"), Some(5 * GB)), GB, "less may be asked for");
-        assert_eq!((frames(Some("49G"), None), frames(Some("much"), None)), (3 * GB, 3 * GB));
+        assert_eq!((frames(Some("513G"), None), frames(Some("much"), None)), (3 * GB, 3 * GB));
     }
 
     #[test]
@@ -587,7 +587,7 @@ mod tests {
         let kept_out = parse_command(&args("set protection.sandbox off")).unwrap_err();
         assert!(kept_out.contains("one run only, with `warpine --sandbox on|off PROGRAM`"), "{kept_out}");
         for bad in ["map-drive C: /srv", "map-drive D: /srv --write", "desktop-size 10x10", "sound maybe", "volume 3",
-                    "high-memory-area 1024G", "high-memory-area 64", "high-memory-frames 49G", "high-memory-frames 8",
+                    "high-memory-area 1024G", "high-memory-area 64", "high-memory-frames 513G", "high-memory-frames 8",
                     "set desktop.scale 9", "set desktop.colour red", "unset nx", "set sound.enabled"] {
             assert!(parse_command(&args(bad)).is_err(), "{bad}");
         }
