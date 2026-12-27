@@ -16,7 +16,7 @@ const DETACHED_POLL: std::time::Duration = std::time::Duration::from_millis(200)
 /// a signal, or after a trap): Warpine's choice, unverified (ADR-0077).
 const RC_PROGRAM_KILLED: u32 = 255;
 
-use crate::loader::child_start::{pass_pipe_folder, NewChild, NotStarted};
+use crate::loader::child_start::{NewChild, NotStarted};
 use crate::loader::inherit::ChildLimit;
 use crate::loader::process::ProgramFile;
 
@@ -145,13 +145,9 @@ impl CmdShell {
     /// Start the OS/2 program at `os2_path` as a process of the session that
     /// is no child of the shell (the Workplace Shell, started on demand by a
     /// script's REXXUTIL object functions; ADR-0162 addendum), with the
-    /// shell's environment and current directories and the session's pipe
-    /// directory; as `Loader::start_session_program` does for a program.
+    /// shell's environment and current directories; as `Loader::start_session_program` does for a program.
     pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        crate::loader::process::start_session_process(&self.shared, os2_path, |cmd| {
-            self.set_child_startup(cmd);
-            pass_pipe_folder(&self.shared, cmd);
-        })
+        crate::loader::process::start_session_process(&self.shared, os2_path, |cmd| self.set_child_startup(cmd))
     }
 
     /// `DETACH program [args]`: run a program in the background, without

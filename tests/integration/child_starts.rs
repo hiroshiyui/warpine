@@ -163,3 +163,17 @@ fn every_start_gives_a_child_its_own_variables() {
         assert_eq!(variables.get(ARGS).map(String::as_str), command_line, "{program}: its command line");
     }
 }
+
+/// A private session is one session: what CMD.EXE starts joins the shell's,
+/// as a `DosExecPgm` child does, and makes none of its own.
+#[test]
+fn a_private_sessions_programs_share_it() {
+    const PIPE_DIR: &str = "WARPINE_PIPE_DIR";
+    if !can_run(CMD_TOOL) { return; }
+    let names = ["RUN.EXE", "DETACHED.EXE", "STARTED.EXE", "EXECS.EXE"];
+    let line = "RUN cwd & DETACH DETACHED cwd & START /N STARTED cwd & EXECS exec C:\\";
+    let seen = children_of(line, &[("WARPINE_SESSION", "private")], &names, |_| false, |_| {});
+    let folders: Vec<_> = names.iter().map(|n| (*n, variables_of(&seen, n).get(PIPE_DIR))).collect();
+    assert!(folders[0].1.is_some_and(|f| f.contains("pipes")), "{folders:?}");
+    assert!(folders.iter().all(|(_, f)| *f == folders[0].1), "{folders:?}");
+}

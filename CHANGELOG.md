@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.
 - **`warpine --try-engine` leaves its session** when it ends; its record stayed until another program started.
 - **A program run by `CMD.EXE` no longer opens as its shell was started.** When a program had started `CMD.EXE` with `WinStartApp`, maximized or with a place and size, each program run from that shell opened that way too.
+- **A private session stays one session.** With `WARPINE_SESSION=private`, each program run from `CMD.EXE` made a session and a desktop of its own. Now they share the shell's.
 
 ## [0.7.0] - 2026-12-27
 

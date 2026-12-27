@@ -8,7 +8,7 @@ use std::io::Read;
 use std::sync::Arc;
 use log::{debug, warn};
 
-use super::child_start::{pass_pipe_folder, NewChild, NotStarted};
+use super::child_start::{NewChild, NotStarted};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::doscalls::HandleTarget;
@@ -619,8 +619,8 @@ impl super::Loader {
     /// this session that is no program's child (ADR-0162 addendum: the
     /// Workplace Shell started on demand), as [`start_session_process`]
     /// does, with what a `DosExecPgm` child gets from this program: its
-    /// environment (its `LANG` and `LC_...` as the user has them now), current
-    /// directories and the session's pipe directory.
+    /// environment (its `LANG` and `LC_...` as the user has them now) and
+    /// current directories.
     pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
         let env = self.shared.locale().for_new_program(self.own_environment());
         start_session_process(&self.shared, os2_path, |cmd| self.set_child_startup(cmd, 0, &env))
@@ -629,7 +629,7 @@ impl super::Loader {
     /// Give the child of `DosExecPgm` its command line (`pArg`'s two
     /// strings), its environment (`pEnv`, or this process's own for NULL —
     /// "the child process will inherit the environment of its parent", CP
-    /// Reference) and the session's pipe directory.
+    /// Reference) and current directories.
     fn set_child_startup(&self, cmd: &mut Command, p_arg: u32, env: &[Vec<u8>]) {
         use super::inherit::{escape, join_env, ARG0_ENV, ARGS_ENV, ENV_ENV};
         let (arg0, args) = self.read_arg_block(p_arg);
@@ -640,7 +640,6 @@ impl super::Loader {
         let mut block = join_env(env);
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(ENV_ENV, escape(&block));
-        pass_pipe_folder(&self.shared, cmd);
         let cwd = super::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
         cmd.env(super::inherit::CWD_ENV, escape(&cwd));
     }
@@ -668,8 +667,8 @@ pub(crate) fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedS
 /// Start the OS/2 program at `os2_path` (a drive path) as a process of the
 /// session that is no program's child (ADR-0162 addendum). It gets what a
 /// child gets — the session's shared arena and semaphores, an OS/2 process
-/// id and a slot of the session's threads, and what `startup` sets (its
-/// environment, current directories and the session's pipe directory) —
+/// id, a slot of the session's threads and its pipe directory, and what
+/// `startup` sets (its environment and current directories) —
 /// but no standard handles (the null device), and it is in no child table:
 /// `DosWaitChild` does not see it and `DosKillProcess(DKP_PROCESSTREE)`
 /// does not reach it, so it outlives the program that caused its start. A
@@ -1021,7 +1020,7 @@ mod tests {
     }
 
     /// The child of DosExecPgm gets the argument block's strings, the
-    /// given environment (or the parent's own) and the pipe directory.
+    /// given environment (or the parent's own).
     #[test]
     fn test_child_startup_variables() {
         use super::super::inherit::{unescape, ARG0_ENV, ARGS_ENV, ENV_ENV};

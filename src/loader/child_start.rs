@@ -35,18 +35,22 @@ pub(crate) struct NewChild {
 
 impl NewChild {
     /// Admit a child of the process of `shared`: the nesting, the number of
-    /// children and the session's `THREADS=` are bounded (`inherit.rs`).
+    /// children and the session's `THREADS=` are bounded (`inherit.rs`). It
+    /// joins this process's session.
     pub fn admit(shared: &Arc<SharedState>) -> Result<NewChild, NotStarted> {
         let mut cmd = Command::new(std::env::current_exe().map_err(NotStarted::NoWarpine)?);
         // Started by a confined Warpine process (ADR-0169 addendum):
         // a package it starts may run without namespaces.
         cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
         let admission = inherit::admit_child(shared, &mut cmd).map_err(NotStarted::Limit)?;
+        // The session's folder of named pipes: a child without it made a
+        // session of its own in a private one (found 2026-12-27).
+        match shared.npipes.lock_or_recover().dir.path() {
+            Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
+            None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
+        }
         Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, admission: Some(admission) })
     }
-
-    /// Give it the session's folder of named pipes.
-    pub fn pass_pipe_folder(&mut self) { pass_pipe_folder(&self.shared, &mut self.cmd); }
 
     /// Make it a session of its own (`START`, `WinStartApp`): a text
     /// program opens a window whatever this process's own standard output
@@ -88,13 +92,5 @@ impl NewChild {
         if let Some(admission) = self.admission.take() {
             inherit::child_started(&self.shared, admission, spawned.as_ref().ok().map(Child::id));
         }
-    }
-}
-
-/// Give the child `cmd` starts the session's folder of named pipes.
-pub(crate) fn pass_pipe_folder(shared: &SharedState, cmd: &mut Command) {
-    match shared.npipes.lock_or_recover().dir.path() {
-        Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
-        None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
     }
 }

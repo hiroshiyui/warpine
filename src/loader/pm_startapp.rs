@@ -463,7 +463,6 @@ impl super::Loader {
         // screen group and signal focus, apart from its starter's
         // (ADR-0093 addendum 2026-12-10); the terminal's Ctrl+C is not its.
         std::os::unix::process::CommandExt::process_group(cmd, 0);
-        new.pass_pipe_folder();
         new.begin_session();
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;
