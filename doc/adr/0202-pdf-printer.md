@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-16)
+Accepted (2026-12-16). The queue, job properties, page sizes and raw data: [ADR-0238](0238-the-pdf-printers-queue-and-job-properties.md).
 
 ## Context
 

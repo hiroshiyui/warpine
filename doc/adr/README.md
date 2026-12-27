@@ -243,3 +243,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0235](0235-dates-money-sorting-and-locale-h.md) | Dates, money and sorting in LIBUNI, and `<locale.h>` | Accepted | 2026-12-26 |
 | [0236](0236-programs-in-the-users-languages.md) | Programs in the user's languages | Accepted | 2026-12-26 |
 | [0237](0237-warpines-own-texts.md) | Warpine's own texts in the user's languages | Accepted | 2026-12-27 |
+| [0238](0238-the-pdf-printers-queue-and-job-properties.md) | The PDF printer's queue and job properties | Accepted | 2026-12-27 |
