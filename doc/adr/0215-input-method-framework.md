@@ -63,7 +63,7 @@ The composition (as now), the candidate list, the mode indicator in the Task Bar
 For a device without a keyboard, a panel at the desktop's edge:
 - its layouts come from the engine, or from Warpine's keyboard tables (ADR-0139) where no engine is in use;
 - it opens when a text field gets the focus by touch, and its shape follows the field's type (digits, an address);
-- the desktop's usable area shrinks while it is open, and the field with the focus stays visible.
+- the field with the focus stays visible (first decided as a smaller usable area of the desktop; now the desktop moves up, addendum 2026-12-27).
 
 Touch input itself (fingers as pointers, gestures, larger targets) is a separate decision (ADR-0240).
 
@@ -381,3 +381,39 @@ Tests: `gui_the_input_bar_floats_is_dragged_and_docked` (golden pictures), `gui_
 The list is below the place where the composition begins, and stays there while the composition grows. It was at the left end of the text line, which in an entry field is the field's edge and in the Text Editor the window's: far from the text in a long line. The desktop server remembers where the text cursor was before the composition began, so programs say nothing new. A composition broken into another line has its list at that line's left. A program that named a place itself (`ImSetCandidateWindowPos`) keeps it.
 
 Test: `overlays::tests::the_list_is_where_the_composition_begins`, and the golden pictures of the tests above.
+
+## Addendum 2026-12-27: stage 7, the on-screen keyboard (round seventy-seven)
+
+A panel along the lower edge of the screen, drawn and worked by the desktop server (`gui/desktop_server/screen_keyboard.rs`). What it types is queued like a keyboard's input, so programs, the input method and shortcuts cannot tell it apart, and a program can neither see it nor draw one like it over its place.
+
+**When it is there** (setting `input.screen-keyboard`):
+
+- `touch`, the usual: a finger's tap in a window that takes text opens it. A mouse's click does not: who has a mouse has a keyboard. The program says whether text is taken (`ClientMsg::Field`), as it does for the input method.
+- `on`: wherever text is taken; `off`: never.
+- It closes with its own key, when the focus goes to a window that takes no text or to another program (it opens again where the finger tapped a field), and, with `touch`, when a real key is pressed. With `on`, its own key closes it for that field until the focus has been elsewhere.
+
+**The desktop moves up; it does not get smaller.** Decision 4 wanted a smaller usable area. Every maximized window would then be sized anew each time a field is tapped, programs would lay out their contents again, and windows on the lower half would have to be moved by somebody and moved back. In its place the picture of the desktop is moved up, as far as the line with the text cursor (or the field) and a little below it needs, and no further. No program is told and no window has another position. All that a program says or hears is in the desktop's coordinates; the server alone adds or takes away the distance, for what it draws and for the pointer. Android's `adjustPan` and iOS's scrolling to the first responder do the like. The candidate list and a floating input bar are placed in the part that is seen; a docked bar stays in the Task Bar.
+
+**It waits for a second tap.** Opening, closing, changing its keys and moving the desktop come 400 ms after a tap, the time of a double tap (ADR-0240): else the second tap of two would hit what came under the finger meanwhile. With `on`, a mouse's double click is waited for likewise. Its own Hide key and a real keyboard close it at once. Nothing opens, closes by itself or moves while a finger is down or a window has the pointer.
+
+**Its keys** are the session's layout (`DEVINFO=KBD`, ADR-0139) in their places, with what Shift gives in a corner. Shift, Ctrl, Alt and AltGr hold for one key, Shift tapped twice stays; `Fn` changes the digits into F1 to F12; a key held repeats. Several fingers type at once: a key is pressed as it is touched, before gestures are made of it. The keycaps' names (`Tab`, `Enter`) are not translated, as on real keyboards.
+
+- A field that takes digits alone has a pad of digits.
+- `InputType::Address` is new, `WRP_INPUT_ADDRESS` for programs: an e-mail or web address. `@`, `.` and `/` are beside the space bar, and the input method is off until the user switches it on, as for single keys. No control of PM's says so by itself.
+
+**An engine labels the keys.** The messages of engines are at version 4: `Hello` brings `labels`, words of a key's character and its label (`1ㄅ`). Bopomofo has the DaChen keyboard's, a table its `%keyname`s (Cangjie's `日`, Array's `1-`). They are shown while the engine is on in the window typed into, never for a password. An engine of version 3, which has none, is still understood.
+
+**The host's own on-screen keyboard** is asked not to come (`SDL_ENABLE_SCREEN_KEYBOARD`) unless this one is `off`. A Wayland compositor that shows its own whenever text is typed may still do so; that has not been tried.
+
+**Not taken:**
+
+- *A window of a program's:* it would take the focus from the text, and what types for all programs should not be a program.
+- *Layouts of its own, as phones have* (fewer keys, signs on another page): the engines and the programs' shortcuts are made for the keys of a keyboard.
+
+**Left:** letters with accents by holding a key; a shape for text of several lines; a place in System Setup; it is closed after a crash of the desktop server, until the next tap; without a desktop server (`WARPINE_DESKTOP=local`) there is none. It has not been tried on a real touch screen.
+
+**Twelve factors:** when it opens is in the settings ([config](https://12factor.net/config)); the protocol tells a version from the next, and old engines keep working ([build, release, run](https://12factor.net/build-release-run)).
+
+**Warpine's own (unverified):** all of it.
+
+Tests: `gui_the_on_screen_keyboard_types_where_a_finger_taps`, `gui_the_on_screen_keyboard_follows_its_setting`, `gui_the_on_screen_keyboard_types_through_the_engine` (golden pictures), `screen_keyboard::`; `samples/we_test_engine` (the labels in C); fuzz targets `desktop_proto`, `input_engine`.
