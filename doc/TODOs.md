@@ -206,7 +206,12 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] **Japanese:** Mozc's conversion core, after a trial of its libraries as WE code and a licence check.
 - [ ] **Stage 7:** the on-screen keyboard.
 - [ ] **Until then, with the host's:** its candidate window's place on several monitors is seen by no GUI script, only by unit tests.
-- [ ] **Touch input** (an ADR first): fingers as pointers, gestures, targets large enough; the on-screen keyboard needs it on a device without a pointer.
+- [ ] **Touch input** (ADR-0240): what is left.
+  - [ ] A try on a real touch screen; the gestures are tested by script only.
+  - [ ] Scrolling that runs on after a flick, and zooming with two fingers.
+  - [ ] Sizing a frame from outside its border.
+  - [ ] Text windows (VIO): a finger is only the mouse there.
+  - [ ] Calls for programs that want the fingers themselves, once one needs them.
 
 **Host and session**
 - [ ] **System Setup** (`apps/config`, ADR-0204: host settings in `settings.toml`, language, region and code page in CONFIG.SYS, colours in the user profile)

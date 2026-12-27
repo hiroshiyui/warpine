@@ -13,6 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - Programs that make their own printer data (`SplQmWrite`, `DEVESC_RAWDATA`) can print: the data become a file in `C:\SPOOL` as they are.
   - `samples/pm_printer_test` shows the calls, as a 32-bit and as a WE program.
 - **Printed pages are text and lines, not pictures** (round seventy-five, ADR-0239). The text of a printed file can be searched, copied and read aloud, and it is sharp at any size. Files of text are much smaller. What PDF has no equal for (XOR drawing, patterns, bitmaps) is a picture in its place.
+- **Touch screens** (round seventy-six, ADR-0240). Every program can be used with fingers, as if they were a mouse:
+  - a tap chooses, two taps are a double click;
+  - holding still for half a second opens the context menu, and moving on from there drags an object;
+  - one finger scrolls lists, texts and windows with a scroll bar; two fingers scroll anything that scrolls, sideways too;
+  - a tap a little beside a dialog's button still presses it, and a window's border can be pulled from just inside it.
+  - It is tested by script (`samples/pm_touch_test`), not on a touch screen yet.
+
+### Changed
+- **The mouse wheel scrolls list boxes.**
 
 ### Fixed
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
