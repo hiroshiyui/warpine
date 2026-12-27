@@ -57,7 +57,13 @@ fn find_or_build(compiler: &str) -> Sdk {
     let folder = all.join(format!("{prefix}{:016x}", what_goes_in(compiler)));
     std::fs::create_dir_all(all).expect("cargo's folder for tests");
     let lock = File::options().create(true).truncate(false).write(true).open(folder.with_extension("lock")).expect("the SDK's lock");
-    // Another process (a second `cargo test`) may be building it.
+    // Another process (a second `cargo test`) may be building it, or using
+    // it. The lock is held shared for as long as a process runs, so nobody
+    // waits for it alone unless there is something to build: two processes
+    // waiting for each other's compiler's would never end.
+    lock.lock_shared().expect("share the SDK");
+    if folder.join(WHOLE).exists() { return Sdk { folder, _in_use: lock }; }
+    lock.unlock().expect("give the SDK's lock back");
     lock.lock().expect("lock the SDK");
     if !folder.join(WHOLE).exists() {
         let _ = std::fs::remove_dir_all(&folder);
