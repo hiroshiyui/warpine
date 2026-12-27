@@ -65,7 +65,7 @@ For a device without a keyboard, a panel at the desktop's edge:
 - it opens when a text field gets the focus by touch, and its shape follows the field's type (digits, an address);
 - the desktop's usable area shrinks while it is open, and the field with the focus stays visible.
 
-Touch input itself (fingers as pointers, gestures, larger targets) is a separate decision; the panel works with a pointer until then.
+Touch input itself (fingers as pointers, gestures, larger targets) is a separate decision (ADR-0240).
 
 ### 5. Each window states what it takes
 
