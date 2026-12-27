@@ -125,6 +125,16 @@ fn compared(variables: &Variables) -> (Vec<&'static str>, Vec<&'static str>) {
     (of(true), of(false))
 }
 
+/// A program started, and what it is to have: the variables of its parent's
+/// own it got, those it got anew, and its OS/2 command line.
+struct Start<'a> {
+    seen: &'a Seen,
+    program: &'a str,
+    old: &'a [&'a str],
+    new: &'a [&'a str],
+    command_line: Option<&'a str>,
+}
+
 #[test]
 fn every_start_gives_a_child_its_own_variables() {
     if !can_run(CMD_TOOL) || !can_run(STARTS_APPS) { return; }
@@ -139,27 +149,37 @@ fn every_start_gives_a_child_its_own_variables() {
     // Its first copy is the shell's child, the second WinStartApp's.
     seen.extend(children_of("APPS", FROM_THE_PARENT, &[], |seen| count(seen, "APPS.EXE") >= 2,
                             |c| { std::fs::copy(sample_path(STARTS_APPS), c.join("APPS.EXE")).unwrap(); }));
-    // Each program, by what started it, with the parent's own variables it
-    // got, and those it got anew.
-    let starts: [(&str, &[&str], &[&str]); 6] = [
+    // A program's own start of the Shell.
+    let shell = "WARPINE/SHELL/WPSHELL.EXE";
+    let of_a_program = children_of("OPENS open C:\\", FROM_THE_PARENT, &["OPENS.EXE", shell], |seen| count(seen, "WPSHELL.EXE") > 0, |_| {});
+    // Each program, by what started it.
+    let starts = [
         // A program CMD.EXE runs.
-        ("RUN.EXE", &["DETACHED", "HOST_DUMP"], &["OS2CWD", "KBD_RELAY", "KBD_REPORT"]),
+        Start { seen: &seen, program: "RUN.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2CWD", "KBD_RELAY", "KBD_REPORT"],
+                command_line: None },
         // DETACH.
-        ("DETACHED.EXE", &["KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2CWD"]),
+        Start { seen: &seen, program: "DETACHED.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2CWD"],
+                command_line: None },
         // START.
-        ("STARTED.EXE", &["KBD_RELAY_NOECHO", "DETACHED"], &["OS2CWD"]),
+        Start { seen: &seen, program: "STARTED.EXE", old: &["DETACHED"], new: &["OS2CWD"],
+                command_line: None },
         // DosExecPgm.
-        ("EXECS.EXE", &["DETACHED", "HOST_DUMP"], &["OS2ARG0", "OS2CWD", "KBD_RELAY", "KBD_REPORT"]),
+        Start { seen: &seen, program: "EXECS.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2ARG0", "OS2CWD", "KBD_RELAY", "KBD_REPORT"],
+                command_line: Some("cwd") },
         // The Workplace Shell, started for a REXX program.
-        ("WPSHELL.EXE", &["KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2ARG0", "OS2CWD"]),
+        Start { seen: &seen, program: "WPSHELL.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2ARG0", "OS2CWD"],
+                command_line: None },
+        // The same, for a program CMD.EXE gave the keys of its window.
+        Start { seen: &of_a_program, program: "WPSHELL.EXE", old: &["DETACHED", "HOST_DUMP"], new: &["OS2ARG0", "OS2CWD"],
+                command_line: Some("") },
         // WinStartApp.
-        ("APPS.EXE", &[], &["STARTAPP", "OS2ARG0", "OS2CWD"]),
+        Start { seen: &seen, program: "APPS.EXE", old: &[], new: &["STARTAPP", "OS2ARG0", "OS2CWD"],
+                command_line: Some("frame") },
     ];
-    for (program, old, new) in starts {
-        let variables = variables_of(&seen, program);
+    for Start { seen, program, old, new, command_line } in starts {
+        let variables = variables_of(seen, program);
         assert_eq!(compared(variables), (old.to_vec(), new.to_vec()), "{program}: (its parent's, new ones)");
         for name in ITS_OWN { assert!(variables.contains_key(*name), "{program} without {name}"); }
-        let command_line = if program == "EXECS.EXE" { Some("cwd") } else if program == "APPS.EXE" { Some("frame") } else { None };
         assert_eq!(variables.get(ARGS).map(String::as_str), command_line, "{program}: its command line");
     }
 }

@@ -42,6 +42,9 @@ impl NewChild {
         // Started by a confined Warpine process (ADR-0169 addendum):
         // a package it starts may run without namespaces.
         cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
+        // What this process got from its own parent is not its child's: each
+        // start gives it its own.
+        inherit::clear_parent_vars(&mut cmd);
         let admission = inherit::admit_child(shared, &mut cmd).map_err(NotStarted::Limit)?;
         // The session's folder of named pipes: a child without it made a
         // session of its own in a private one (found 2026-12-27).

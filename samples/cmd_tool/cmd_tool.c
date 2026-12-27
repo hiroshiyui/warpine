@@ -22,6 +22,9 @@
  *             runs itself in `cwd` mode with DosExecPgm (EXEC_SYNC): the
  *             child prints the directory it started in. The child mode
  *             starts nothing, so the program never starts itself twice.
+ *   open DIR  opens DIR's folder on the desktop (WinQueryObject, then
+ *             WinOpenObject): the Workplace Shell does it, started for the
+ *             call when none runs
  *
  * Anything else prints "cmd_tool: usage" and ends with exit code 2. The
  * program uses DosRead and DosWrite on handles 0 and 1 only, so it reads
@@ -30,12 +33,17 @@
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
+#define INCL_WINWORKPLACE
 #include <os2.h>
 #include <string.h>
 
 #define STDIN  0
 #define STDOUT 1
 #define STDERR 2
+
+#ifndef OPEN_DEFAULT
+#define OPEN_DEFAULT 0 /* the object's default view (<wpobject.h>) */
+#endif
 
 static void write_stdout( const char *s, ULONG len )
 {
@@ -162,6 +170,12 @@ static int do_touch( const char *name )
     return 0;
 }
 
+static int do_open( const char *dir )
+{
+    HOBJECT h = WinQueryObject( (PSZ)dir );
+    return h != NULLHANDLE && WinOpenObject( h, OPEN_DEFAULT, TRUE ) ? 0 : 1;
+}
+
 int main( int argc, char **argv )
 {
     const char *mode = argc >= 2 ? argv[1] : "";
@@ -172,6 +186,7 @@ int main( int argc, char **argv )
     if( strcmp( mode, "count" ) == 0 ) return do_count();
     if( strcmp( mode, "cwd" ) == 0 ) return do_cwd();
     if( strcmp( mode, "exec" ) == 0 && argc >= 3 ) return do_exec( argv[2] );
+    if( strcmp( mode, "open" ) == 0 && argc >= 3 ) return do_open( argv[2] );
     if( strcmp( mode, "touch" ) == 0 && argc >= 3 ) return do_touch( argv[2] );
     if( strcmp( mode, "yes" ) == 0 ) return do_yes();
     write_str( "cmd_tool: usage\r\n" );

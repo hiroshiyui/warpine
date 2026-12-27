@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`warpine --try-engine` leaves its session** when it ends; its record stayed until another program started.
 - **A program run by `CMD.EXE` no longer opens as its shell was started.** When a program had started `CMD.EXE` with `WinStartApp`, maximized or with a place and size, each program run from that shell opened that way too.
 - **A private session stays one session.** With `WARPINE_SESSION=private`, each program run from `CMD.EXE` made a session and a desktop of its own. Now they share the shell's.
+- **A Workplace Shell started for a program** no longer takes over what that program was given for its keyboard, and a program begun with `START` echoes what is typed for the programs it runs, whatever its shell's output was.
 
 ## [0.7.0] - 2026-12-27
 

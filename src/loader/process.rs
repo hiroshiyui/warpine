@@ -169,9 +169,6 @@ impl super::Loader {
         // Whether the child gets key records, a relay of its own or this
         // process's own records passed through.
         let mut gets_keys = false;
-        cmd.env_remove(KBD_RELAY_ENV);
-        cmd.env_remove(super::kbd_reading::KBD_REPORT_ENV);
-        cmd.env_remove(super::key_relay::KBD_RELAY_NOECHO_ENV);
         match self.child_stdio(0) {
             ChildStdio::Host(s) => {
                 cmd.stdin(s);
@@ -635,8 +632,6 @@ impl super::Loader {
         let (arg0, args) = self.read_arg_block(p_arg);
         cmd.env(ARG0_ENV, escape(&arg0));
         cmd.env(ARGS_ENV, escape(&args));
-        // WinStartApp's options are for that program only.
-        cmd.env_remove(super::pm_startapp::START_ENV);
         let mut block = join_env(env);
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(ENV_ENV, escape(&block));

@@ -133,10 +133,9 @@ impl CmdShell {
 
     /// Give a child of the shell its environment and current drive and
     /// directories (OS/2 paths; the host's working directory is not
-    /// involved), and nothing the shell got from its own parent.
+    /// involved).
     fn set_child_startup(&self, cmd: &mut std::process::Command) {
-        use crate::loader::inherit::{clear_parent_vars, cwd_strings, escape, CWD_ENV, ENV_ENV};
-        clear_parent_vars(cmd);
+        use crate::loader::inherit::{cwd_strings, escape, CWD_ENV, ENV_ENV};
         let codepage = self.shared.active_codepage.load(Ordering::Relaxed);
         cmd.env(ENV_ENV, escape(&env_block(&self.env.borrow(), codepage)));
         cmd.env(CWD_ENV, escape(&cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None)));
@@ -362,7 +361,6 @@ impl CmdShell {
         // The bytes of a pipe or `< file` go to the program's standard
         // input, which then ends; they are used up either way. The output
         // of a program before it in the pipeline is its input directly.
-        cmd.env_remove(crate::loader::key_relay::KBD_RELAY_NOECHO_ENV);
         // Data on its standard input, the window's keys beside it (round
         // eight C3): MORE reads the one and waits for the other.
         let mut keys_beside = |cmd: &mut std::process::Command| {

@@ -447,9 +447,6 @@ impl super::Loader {
         let mut new = NewChild::admit(&self.shared).map_err(|_| PMERR_CANNOT_START)?;
         let cmd = &mut new.cmd;
         prog_path.command_arg(cmd);
-        // A session of its own: nothing of this process's start-up or
-        // handles, only what is set here.
-        inherit::clear_parent_vars(cmd);
         // A session of its own is not detached, whoever starts it.
         cmd.env_remove(super::signals::DETACHED_ENV);
         cmd.env(START_ENV, start.encode());
