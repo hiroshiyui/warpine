@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What a program is given by whatever starts it.
+#[path = "integration/child_starts.rs"]
+mod child_starts;
 /// Warpine's own commands, asked wrongly.
 #[path = "integration/commands.rs"]
 mod commands;
