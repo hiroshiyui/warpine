@@ -8,6 +8,7 @@ use std::io::Read;
 use std::sync::Arc;
 use log::{debug, warn};
 
+use super::child_start::{pass_pipe_folder, NewChild, NotStarted};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::doscalls::HandleTarget;
@@ -279,35 +280,22 @@ impl super::Loader {
             return ERROR_BAD_EXE_FORMAT;
         }
 
-        // Find the warpine executable path (ourselves)
-        let warpine_exe = match std::env::current_exe() {
-            Ok(p) => p,
-            Err(_) => {
+        let mut new = match NewChild::admit(&self.shared) {
+            Ok(new) => new,
+            Err(NotStarted::NoWarpine(_)) => {
                 warn!("  DosExecPgm: cannot find warpine executable");
                 return ERROR_FILE_NOT_FOUND;
             }
+            Err(NotStarted::Limit(_)) => return super::inherit::ERROR_NO_PROC_SLOTS,
         };
-
-        // Build command: warpine <child.exe> [args...]
-        let mut cmd = Command::new(&warpine_exe);
-        // Started by a confined Warpine process (ADR-0169 addendum):
-        // a package it starts may run without namespaces.
-        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
-        // Bounded nesting and number of children (inherit.rs).
-        // A slot of the session's THREADS= limit for the child's thread 1
-        // is reserved too: ERROR_NO_PROC_SLOTS when there is none.
-        // The child's process id is chosen here too (WARPINE_PID): what
-        // EXEC_ASYNC returns and DosWaitChild / DosKillProcess take.
-        let Ok(slot) = self.admit_child(&mut cmd) else {
-            return super::inherit::ERROR_NO_PROC_SLOTS;
-        };
-        let child_pid = slot.pid;
-        prog_path.command_arg(&mut cmd);
+        // What EXEC_ASYNC returns and DosWaitChild / DosKillProcess take.
+        let child_pid = new.pid;
+        prog_path.command_arg(&mut new.cmd);
         let env = if p_env != 0 { self.read_env_block(p_env) } else { self.own_environment() };
-        self.set_child_startup(&mut cmd, p_arg, &env);
+        self.set_child_startup(&mut new.cmd, p_arg, &env);
         // Pipe handles the child inherits; kept open until it has started.
         let child_handles = self.child_handles();
-        child_handles.apply(&mut cmd);
+        child_handles.apply(&mut new.cmd);
 
         // The child's command line goes in `set_child_startup`'s variables
         // only: host arguments after the program would be split at blanks
@@ -324,12 +312,11 @@ impl super::Loader {
                 // The child runs on these streams (`text_screen::streams_for`).
                 // Standard handles the parent redirected go to the same file
                 // or pipe instead.
-                let mut relay = self.set_child_stdio(&mut cmd, true, true);
+                let mut relay = self.set_child_stdio(&mut new.cmd, true, true);
 
-                let spawned = cmd.spawn();
+                let spawned = new.spawn();
                 if let Some(r) = relay.as_mut() { r.spawned(); }
                 drop(child_handles);
-                self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
                 match spawned {
                     Ok(mut child) => {
                         // The child's output is relayed on this thread
@@ -385,17 +372,16 @@ impl super::Loader {
                 // The window's keys go to a child not waited for too, while
                 // it runs (round four, ADR-0014 addendum); its relay ends by
                 // itself with the child. A detached one has no keyboard.
-                let relay = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND, false);
+                let relay = self.set_child_stdio(&mut new.cmd, exec_flag != EXEC_BACKGROUND, false);
                 // A detached process is in no screen group: it never takes
                 // the terminal's signal focus (signals.rs).
-                if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
-                let spawned = cmd.spawn();
+                if exec_flag == EXEC_BACKGROUND { new.cmd.env(super::signals::DETACHED_ENV, "1"); }
+                let spawned = new.spawn();
                 if let Some(mut relay) = relay {
                     relay.spawned();
                     relay.detach();
                 }
                 drop(child_handles);
-                self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
                 match spawned {
                     Ok(mut child) => {
                         let stdout_pipe = child.stdout.take();
@@ -435,7 +421,7 @@ impl super::Loader {
                 }
             }
             _ => {
-                self.child_started(slot, None);
+                new.give_up();
                 warn!("  DosExecPgm: unsupported execFlag={}", exec_flag);
                 ERROR_INVALID_FUNCTION
             }
@@ -664,10 +650,7 @@ impl super::Loader {
         let mut block = join_env(env);
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(ENV_ENV, escape(&block));
-        match self.shared.npipes.lock_or_recover().dir.path() {
-            Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
-            None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
-        }
+        pass_pipe_folder(&self.shared, cmd);
         let cwd = super::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
         cmd.env(super::inherit::CWD_ENV, escape(&cwd));
     }
@@ -706,19 +689,12 @@ fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedState>) {
 pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: &str,
                                     startup: impl FnOnce(&mut Command)) -> Option<Arc<std::sync::atomic::AtomicBool>> {
     let prog_path = shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
-    let warpine_exe = std::env::current_exe().ok()?;
-    let mut cmd = Command::new(&warpine_exe);
-    // Started by a confined Warpine process (ADR-0169 addendum):
-    // a package it starts may run without namespaces.
-    cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
-    let slot = super::inherit::admit_child(shared, &mut cmd).ok()?;
-    cmd.arg(crate::settings::start::END_OF_OPTIONS).arg(&prog_path);
-    startup(&mut cmd);
-    cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let spawned = cmd.spawn();
-    super::inherit::child_started(shared, slot, spawned.as_ref().ok().map(std::process::Child::id));
-    let Ok(mut child) = spawned else {
+    let mut new = NewChild::admit(shared).ok()?;
+    ProgramFile::Host(prog_path).command_arg(&mut new.cmd);
+    startup(&mut new.cmd);
+    new.cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
+    new.cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = new.spawn() else {
         warn!("  cannot start {os2_path}");
         return None;
     };
@@ -1194,9 +1170,9 @@ impl ProgramFile {
 
     /// The environment a program of a package is started with (its path
     /// in the package; for one named from outside it, the package file's
-    /// identity), set again after `inherit::admit_child`, which takes
-    /// them from every child's environment.
-    pub(crate) fn package_env(&self, cmd: &mut Command) {
+    /// identity), after `inherit::admit_child`, which takes them from every
+    /// child's environment.
+    fn package_env(&self, cmd: &mut Command) {
         match self {
             ProgramFile::Host(_) => {}
             ProgramFile::Packaged { program, .. } => { cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program); }

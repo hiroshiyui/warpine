@@ -533,16 +533,6 @@ impl super::SharedState {
 }
 
 impl super::Loader {
-    /// [`admit_child`] for this process.
-    pub(crate) fn admit_child(&self, cmd: &mut std::process::Command) -> Result<Admission, ChildLimit> {
-        admit_child(&self.shared, cmd)
-    }
-
-    /// [`child_started`] for this process.
-    pub(crate) fn child_started(&self, adm: Admission, pid: Option<u32>) {
-        child_started(&self.shared, adm, pid)
-    }
-
     /// Put this process's id and its parent's into the PIB (`pib_ulpid`,
     /// `pib_ulppid`).
     pub(crate) fn write_pib_process_ids(&self) {
@@ -1249,7 +1239,7 @@ mod tests {
         let l = Loader::new_mock();
         assert_eq!(live_children(&l.shared), 0);
         let mut cmd = std::process::Command::new("true");
-        assert!(l.admit_child(&mut cmd).is_ok() || own_depth() >= MAX_PROCESS_DEPTH);
+        assert!(admit_child(&l.shared, &mut cmd).is_ok() || own_depth() >= MAX_PROCESS_DEPTH);
     }
 
     #[test]
@@ -1295,7 +1285,7 @@ mod tests {
             .find(|(k, _)| *k == OsStr::new(name)).and_then(|(_, v)| v)
             .and_then(|v| v.to_str()).map(str::to_owned);
         let mut cmd = std::process::Command::new("true");
-        let a = l.admit_child(&mut cmd).unwrap();
+        let a = admit_child(&l.shared, &mut cmd).unwrap();
         assert_eq!(a.pid, FIRST_CHILD_PROCESS_ID);
         assert_eq!(env_of(&cmd, PID_ENV), Some(a.pid.to_string()));
         assert_eq!(env_of(&cmd, PPID_ENV), Some((PROCESS_ID + 1).to_string()));
@@ -1303,19 +1293,19 @@ mod tests {
         assert_eq!(env_of(&cmd, KBD_LAYOUT_ENV), None, "no layout chosen");
         l.shared.console_mgr.lock_or_recover().kbd.layout = super::super::kbd_layout::find("GR", None).ok();
         let mut cmd2 = std::process::Command::new("true");
-        let _child = l.admit_child(&mut cmd2).unwrap();
+        let _child = admit_child(&l.shared, &mut cmd2).unwrap();
         assert_eq!(env_of(&cmd2, KBD_LAYOUT_ENV), Some("GR".into()), "KEYB's layout");
         l.shared.clock.set_now_ms(4_102_444_800_000); // 2100-01-01 UTC
         let mut cmd3 = std::process::Command::new("true");
-        let c = l.admit_child(&mut cmd3).unwrap();
+        let c = admit_child(&l.shared, &mut cmd3).unwrap();
         let offset: i64 = env_of(&cmd3, super::super::clock::CLOCK_OFFSET_ENV).unwrap().parse().unwrap();
         assert!((offset - l.shared.clock.offset_ms()).abs() < 1000, "the child gets the offset");
-        l.child_started(c, None);
+        child_started(&l.shared, c, None);
         let mut cmd2 = std::process::Command::new("true");
-        let b = l.admit_child(&mut cmd2).unwrap();
+        let b = admit_child(&l.shared, &mut cmd2).unwrap();
         assert_ne!(a.pid, b.pid);
-        l.child_started(a, None);
-        l.child_started(b, None);
+        child_started(&l.shared, a, None);
+        child_started(&l.shared, b, None);
     }
 
     #[test]

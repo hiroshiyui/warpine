@@ -48,12 +48,13 @@
 // over the program's own.
 
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::Duration;
 
 use log::{debug, warn};
 
+use super::child_start::NewChild;
 use super::constants::*;
 use super::inherit;
 use super::mutex_ext::MutexExt;
@@ -442,48 +443,31 @@ impl super::Loader {
         if self.shared.window_mgr.lock_or_recover().apps.len() >= MAX_APPS {
             return Err(PMERR_CANNOT_START);
         }
-        let warpine = std::env::current_exe().map_err(|_| PMERR_CANNOT_START)?;
-        let mut cmd = Command::new(warpine);
-        // Started by a confined Warpine process (ADR-0169 addendum):
-        // a package it starts may run without namespaces.
-        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
-        // Bounded nesting and number of children (inherit.rs).
-        // A slot of the session's THREADS= limit too (no PM error of its
-        // own in <pmerr.h>: PMERR_CANNOT_START).
-        let slot = self.admit_child(&mut cmd).map_err(|_| PMERR_CANNOT_START)?;
-        prog_path.command_arg(&mut cmd);
+        // A limit has no PM error of its own in <pmerr.h>.
+        let mut new = NewChild::admit(&self.shared).map_err(|_| PMERR_CANNOT_START)?;
+        let cmd = &mut new.cmd;
+        prog_path.command_arg(cmd);
         // A session of its own: nothing of this process's start-up or
         // handles, only what is set here.
-        inherit::clear_parent_vars(&mut cmd);
+        inherit::clear_parent_vars(cmd);
         // A session of its own is not detached, whoever starts it.
         cmd.env_remove(super::signals::DETACHED_ENV);
-        // A scripted session (tests) drives this process's desktop only.
-        cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
-        // Nor writes its host-pixel dump (code review 2026-12-09).
-        cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
         cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));
         let mut block = inherit::join_env(&merge_env(super::locale::for_own_languages(self.shared.locale().for_new_program(self.own_environment()), &extra_env), extra_env));
         block.pop(); // the strings with their NULs; the reader adds the end
         cmd.env(inherit::ENV_ENV, inherit::escape(&block));
-        match self.shared.npipes.lock_or_recover().dir.path() {
-            Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
-            None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
-        }
-        // A text program opens a window, whatever this process's own
-        // standard output is.
-        crate::text_screen::window_for(&mut cmd);
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
-        cmd.stdin(Stdio::null());
         // A session of its own: its own host process group, so its own
         // screen group and signal focus, apart from its starter's
         // (ADR-0093 addendum 2026-12-10); the terminal's Ctrl+C is not its.
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        std::os::unix::process::CommandExt::process_group(cmd, 0);
+        new.pass_pipe_folder();
+        new.begin_session();
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let child_app = start.options & SAF_STARTCHILDAPP != 0;
-        let spawned = if child_app { spawn_following(cmd) } else { cmd.spawn() };
-        self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
+        let spawned = if child_app { new.spawn_following() } else { new.spawn() };
         let child = spawned.map_err(|e| {
             warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START

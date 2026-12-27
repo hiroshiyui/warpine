@@ -16,6 +16,8 @@ const DETACHED_POLL: std::time::Duration = std::time::Duration::from_millis(200)
 /// a signal, or after a trap): Warpine's choice, unverified (ADR-0077).
 const RC_PROGRAM_KILLED: u32 = 255;
 
+use crate::loader::child_start::{pass_pipe_folder, NewChild, NotStarted};
+use crate::loader::inherit::ChildLimit;
 use crate::loader::process::ProgramFile;
 
 impl CmdShell {
@@ -111,48 +113,33 @@ impl CmdShell {
     /// and an admission under the session's limits (nesting, children,
     /// THREADS=). `None`, with an error written, when it may not start.
     fn child_command(&self, program: &ProgramFile, args: &[&str])
-                     -> Option<(std::process::Command, crate::loader::inherit::Admission)> {
-        let warpine_exe = match std::env::current_exe() {
-            Ok(p) => p,
+                     -> Option<NewChild> {
+        let mut new = match NewChild::admit(&self.shared) {
+            Ok(new) => new,
             Err(e) => {
-                self.fail(texts::CMD_NO_WARPINE, &[("why", &e)]);
+                match e {
+                    NotStarted::NoWarpine(e) => self.fail(texts::CMD_NO_WARPINE, &[("why", &e)]),
+                    NotStarted::Limit(ChildLimit::Threads) => self.fail(texts::CMD_THREADS_LIMIT, &[]),
+                    NotStarted::Limit(_) => self.fail(texts::CMD_TOO_MANY_PROCESSES, &[]),
+                }
                 return None;
             }
         };
+        program.command_arg(&mut new.cmd);
+        new.cmd.args(args);
+        self.set_child_startup(&mut new.cmd);
+        Some(new)
+    }
 
-        let mut cmd = std::process::Command::new(&warpine_exe);
-        // Started by a confined Warpine process (ADR-0169 addendum):
-        // a package it starts may run without namespaces.
-        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
-        program.command_arg(&mut cmd);
-        for a in args { cmd.arg(a); }
-        // What this process got from its own parent is not the child's;
-        // the child's environment is the shell's.
-        crate::loader::inherit::clear_parent_vars(&mut cmd);
-        let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        cmd.env(crate::loader::inherit::ENV_ENV, crate::loader::inherit::escape(&env_block(&self.env.borrow(), codepage)));
-        // Bounded nesting and number of children, and a slot of the
-        // session's THREADS= limit (inherit.rs).
-        let slot = match crate::loader::inherit::admit_child(&self.shared, &mut cmd) {
-            Ok(slot) => slot,
-            Err(crate::loader::inherit::ChildLimit::Threads) => {
-                self.fail(texts::CMD_THREADS_LIMIT, &[]);
-                return None;
-            }
-            Err(_) => {
-                self.fail(texts::CMD_TOO_MANY_PROCESSES, &[]);
-                return None;
-            }
-        };
-
-        // A program of a package: its path in it, and the package file's
-        // identity, which admit_child took from the environment.
-        program.package_env(&mut cmd);
-        // The shell's current drive and directories (OS/2 paths; the
-        // host's working directory is not involved).
-        let cwd = crate::loader::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
-        cmd.env(crate::loader::inherit::CWD_ENV, crate::loader::inherit::escape(&cwd));
-        Some((cmd, slot))
+    /// Give a child of the shell its environment and current drive and
+    /// directories (OS/2 paths; the host's working directory is not
+    /// involved), and nothing the shell got from its own parent.
+    fn set_child_startup(&self, cmd: &mut std::process::Command) {
+        use crate::loader::inherit::{clear_parent_vars, cwd_strings, escape, CWD_ENV, ENV_ENV};
+        clear_parent_vars(cmd);
+        let codepage = self.shared.active_codepage.load(Ordering::Relaxed);
+        cmd.env(ENV_ENV, escape(&env_block(&self.env.borrow(), codepage)));
+        cmd.env(CWD_ENV, escape(&cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None)));
     }
 
     /// Start the OS/2 program at `os2_path` as a process of the session that
@@ -161,16 +148,9 @@ impl CmdShell {
     /// shell's environment and current directories and the session's pipe
     /// directory; as `Loader::start_session_program` does for a program.
     pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         crate::loader::process::start_session_process(&self.shared, os2_path, |cmd| {
-            crate::loader::inherit::clear_parent_vars(cmd);
-            cmd.env(crate::loader::inherit::ENV_ENV, crate::loader::inherit::escape(&env_block(&self.env.borrow(), codepage)));
-            let cwd = crate::loader::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
-            cmd.env(crate::loader::inherit::CWD_ENV, crate::loader::inherit::escape(&cwd));
-            match self.shared.npipes.lock_or_recover().dir.path() {
-                Some(dir) => { cmd.env(crate::loader::npipe::PIPE_DIR_ENV, dir); }
-                None => { cmd.env_remove(crate::loader::npipe::PIPE_DIR_ENV); }
-            }
+            self.set_child_startup(cmd);
+            pass_pipe_folder(&self.shared, cmd);
         })
     }
 
@@ -188,24 +168,21 @@ impl CmdShell {
             Some((_, true)) => return self.fail(texts::CMD_DETACH_SCRIPT, &[]),
             Some((path, false)) => path,
         };
-        let Some((mut cmd, slot)) = self.child_command(&path, args) else { return };
-        cmd.stdin(std::process::Stdio::null())
-           .stdout(std::process::Stdio::null())
-           .stderr(std::process::Stdio::null());
-        if let Some(pid) = self.start_in_background(cmd, slot, name) {
+        let Some(mut new) = self.child_command(&path, args) else { return };
+        new.cmd.stdin(std::process::Stdio::null())
+               .stdout(std::process::Stdio::null())
+               .stderr(std::process::Stdio::null());
+        if let Some(pid) = self.start_in_background(new, name) {
             self.say(texts::CMD_DETACHED, &[("pid", &pid)]);
         }
     }
 
-    /// Start `cmd` and go on without waiting: it counts as one of the
+    /// Start `new` and go on without waiting: it counts as one of the
     /// shell's children (the session's limits hold) until a reaper thread
     /// sees it end. Its process id, or `None` with an error written.
-    fn start_in_background(&self, mut cmd: std::process::Command, slot: crate::loader::inherit::Admission,
-                           name: &str) -> Option<u32> {
-        let pid = slot.pid;
-        let spawned = cmd.spawn();
-        crate::loader::inherit::child_started(&self.shared, slot, spawned.as_ref().ok().map(std::process::Child::id));
-        let child = match spawned {
+    fn start_in_background(&self, mut new: NewChild, name: &str) -> Option<u32> {
+        let pid = new.pid;
+        let child = match new.spawn() {
             Ok(child) => child,
             Err(e) => {
                 self.fail(texts::CMD_CANNOT_START_NAMED, &[("program", &name), ("why", &e)]);
@@ -302,24 +279,18 @@ impl CmdShell {
             }
         };
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let Some((mut cmd, slot)) = self.child_command(&path, &arg_refs) else { return };
+        let Some(mut new) = self.child_command(&path, &arg_refs) else { return };
         if !inherit_env {
             let codepage = self.shared.active_codepage.load(Ordering::Relaxed);
             // The environment CONFIG.SYS gives (`config_sys.rs`).
             let default: Vec<String> = self.shared.initial_environment().iter()
                 .map(|s| crate::loader::codepage::cp_decode(s, codepage)).collect();
             let default = parse_env(&default);
-            cmd.env(crate::loader::inherit::ENV_ENV, crate::loader::inherit::escape(&env_block(&default, codepage)));
+            new.cmd.env(crate::loader::inherit::ENV_ENV, crate::loader::inherit::escape(&env_block(&default, codepage)));
         }
-        // A session of its own: no GUI script of this one's (tests), the
-        // console as it is, no input of this shell's.
-        cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
-        // Nor writes its host-pixel dump (code review 2026-12-09).
-        cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
-        crate::text_screen::window_for(&mut cmd);
-        if let Some(title) = &title { cmd.env(crate::gui::vio_window::SESSION_TITLE_ENV, title); }
-        cmd.stdin(std::process::Stdio::null());
-        let _ = self.start_in_background(cmd, slot, word);
+        new.begin_session();
+        if let Some(title) = &title { new.cmd.env(crate::gui::vio_window::SESSION_TITLE_ENV, title); }
+        let _ = self.start_in_background(new, word);
     }
 
     /// A program's standard error, as `2>` says: a file, nothing, the
@@ -358,7 +329,8 @@ impl CmdShell {
     /// is its standard input; else it shares the shell's. Returns its
     /// return code.
     pub(super) fn spawn_external(&self, program: &ProgramFile, args: &[&str]) -> u32 {
-        let Some((mut cmd, slot)) = self.child_command(program, args) else { return RC_BUILTIN_FAILED };
+        let Some(mut new) = self.child_command(program, args) else { return RC_BUILTIN_FAILED };
+        let cmd = &mut new.cmd;
 
         // Feeding the next command: it reads this program's output while
         // this one runs (ADR-0082), through a pipe of the shell's own, so
@@ -386,7 +358,7 @@ impl CmdShell {
             None => std::process::Stdio::piped(),
         };
         cmd.stdout(stdout);
-        self.set_child_stderr(&mut cmd, pipe.as_ref().map(|(_, w)| w));
+        self.set_child_stderr(cmd, pipe.as_ref().map(|(_, w)| w));
         let (pipe_read, pipe_write) = pipe.unzip();
         // The keys of the shell's window, while it waits for the program
         // (ADR-0014 addendum).
@@ -408,12 +380,12 @@ impl CmdShell {
         let input = match std::mem::replace(&mut *self.input_source.borrow_mut(), InputSource::Kbd) {
             InputSource::Data(data) => {
                 cmd.stdin(std::process::Stdio::piped());
-                keys_beside(&mut cmd);
+                keys_beside(cmd);
                 Some(Vec::from(data))
             }
             InputSource::Pipe(pipe) => {
                 cmd.stdin(std::process::Stdio::from(pipe));
-                keys_beside(&mut cmd);
+                keys_beside(cmd);
                 None
             }
             InputSource::Kbd => {
@@ -426,14 +398,14 @@ impl CmdShell {
                 if key_relay::wanted(&self.shared) && !key_relay::relaying(&self.shared) {
                     if let Some((read, r)) = key_relay::start(&self.shared) {
                         cmd.stdin(std::process::Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
-                        crate::loader::kbd_reading::pass_to(&self.shared, &mut cmd);
+                        crate::loader::kbd_reading::pass_to(&self.shared, cmd);
                         if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                         relay = Some(r);
                     }
                 } else if self.shared.console_mgr.lock_or_recover().key_relay {
                     // The shell's own key records are its program's too.
                     cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
-                    crate::loader::kbd_reading::pass_on(&mut cmd);
+                    crate::loader::kbd_reading::pass_on(cmd);
                     if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                 }
                 None
@@ -442,13 +414,11 @@ impl CmdShell {
 
         let to_vio = matches!(&*self.output_sink.borrow(), OutputSink::Vio);
 
-        let spawned = cmd.spawn();
+        let spawned = new.spawn();
         if let Some(r) = relay.as_mut() { r.spawned(); }
         // The write ends are the program's alone now, so the next command
         // sees the pipe end when it does.
-        drop((cmd, pipe_write));
-        crate::loader::inherit::child_started(&self.shared, slot,
-                                      spawned.as_ref().ok().map(std::process::Child::id));
+        drop((new, pipe_write));
         match spawned {
             Err(e) => {
                 self.fail(texts::CMD_CANNOT_SPAWN, &[("why", &e)]);

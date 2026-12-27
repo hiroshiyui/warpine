@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Starting a program as a Warpine process of its own (ADR-0020): the part
+//! `DosExecPgm`, `WinStartApp`, CMD.EXE and the session programs started on
+//! demand share. A [`NewChild`] is Warpine's own command with everything
+//! `inherit::admit_child` gives a child; its starter adds the program, its
+//! command line, environment and streams, and spawns it.
+
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+
+use super::inherit::{self, Admission, ChildLimit};
+use super::mutex_ext::MutexExt;
+use super::SharedState;
+
+/// Why no child can be started.
+#[derive(Debug)]
+pub(crate) enum NotStarted {
+    /// The host does not say where Warpine's own program is.
+    NoWarpine(std::io::Error),
+    /// This process or its session is at a limit.
+    Limit(ChildLimit),
+}
+
+/// A child admitted under the session's limits and not yet spawned.
+#[must_use = "a child is spawned or given up"]
+pub(crate) struct NewChild {
+    pub cmd: Command,
+    shared: Arc<SharedState>,
+    /// The child's OS/2 process id.
+    pub pid: u32,
+    /// Until it is spawned.
+    admission: Option<Admission>,
+}
+
+impl NewChild {
+    /// Admit a child of the process of `shared`: the nesting, the number of
+    /// children and the session's `THREADS=` are bounded (`inherit.rs`).
+    pub fn admit(shared: &Arc<SharedState>) -> Result<NewChild, NotStarted> {
+        let mut cmd = Command::new(std::env::current_exe().map_err(NotStarted::NoWarpine)?);
+        // Started by a confined Warpine process (ADR-0169 addendum):
+        // a package it starts may run without namespaces.
+        cmd.env(crate::namespace::STARTED_CONFINED_ENV, "1");
+        let admission = inherit::admit_child(shared, &mut cmd).map_err(NotStarted::Limit)?;
+        Ok(NewChild { cmd, shared: Arc::clone(shared), pid: admission.pid, admission: Some(admission) })
+    }
+
+    /// Give it the session's folder of named pipes.
+    pub fn pass_pipe_folder(&mut self) { pass_pipe_folder(&self.shared, &mut self.cmd); }
+
+    /// Make it a session of its own (`START`, `WinStartApp`): a text
+    /// program opens a window whatever this process's own standard output
+    /// is, and it gets no input of this process's.
+    pub fn begin_session(&mut self) {
+        // A scripted session (tests) drives this process's desktop only.
+        self.cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
+        // Nor does it write its host-pixel dump (code review 2026-12-09).
+        self.cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
+        crate::text_screen::window_for(&mut self.cmd);
+        self.cmd.stdin(Stdio::null());
+    }
+
+    /// Spawn it. The command stays, with this process's copies of the
+    /// streams given to it, until the `NewChild` is dropped.
+    pub fn spawn(&mut self) -> std::io::Result<Child> {
+        let spawned = self.cmd.spawn();
+        self.settle(&spawned);
+        spawned
+    }
+
+    /// Spawn it so that it ends however this process does
+    /// (`pm_startapp::spawn_following`).
+    pub fn spawn_following(&mut self) -> std::io::Result<Child> {
+        // The thread that forks it takes the command itself.
+        let cmd = std::mem::replace(&mut self.cmd, Command::new(""));
+        let spawned = super::pm_startapp::spawn_following(cmd);
+        self.settle(&spawned);
+        spawned
+    }
+
+    /// It is not started after all.
+    pub fn give_up(mut self) {
+        if let Some(admission) = self.admission.take() { inherit::child_started(&self.shared, admission, None); }
+    }
+
+    /// What was reserved for it is its own now, or given back.
+    fn settle(&mut self, spawned: &std::io::Result<Child>) {
+        if let Some(admission) = self.admission.take() {
+            inherit::child_started(&self.shared, admission, spawned.as_ref().ok().map(Child::id));
+        }
+    }
+}
+
+/// Give the child `cmd` starts the session's folder of named pipes.
+pub(crate) fn pass_pipe_folder(shared: &SharedState, cmd: &mut Command) {
+    match shared.npipes.lock_or_recover().dir.path() {
+        Some(dir) => { cmd.env(super::npipe::PIPE_DIR_ENV, dir); }
+        None => { cmd.env_remove(super::npipe::PIPE_DIR_ENV); }
+    }
+}

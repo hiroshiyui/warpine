@@ -223,6 +223,7 @@ mod npipe_dir;
 mod npipe_api;
 mod npipe_sem;
 pub mod inherit;
+mod child_start;
 pub mod config_sys;
 pub mod config_sys_parse;
 pub mod session_records;
