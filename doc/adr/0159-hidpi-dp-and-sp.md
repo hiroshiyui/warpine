@@ -323,3 +323,20 @@ Drawings with another mix than overpaint (XOR rubber bands and tracking rectangl
 
 **Tests:** `pm_pointer.rs`'s `bitmap_arrays_give_larger_and_mini_entries`; `pm_winutil.rs`'s `dp_mini_draws_the_mini_icon_or_the_picture_reduced`; `surface.rs`'s `blits_at_a_scale_are_applied_to_the_host_pixels` (stretched sources, a target larger than the part drawn, 1.5×) and `host_blocks_follow_their_cells_at_any_scale`; `pm_types.rs`'s `bitmaps_keep_host_copies_within_their_bound`; the `pointer` fuzz target checks the larger and mini entries; `samples/pm_hidpi_test` (12 checks; `gui_pm_hidpi_test_draws_icons_and_bitmaps`) and its goldens at scales 1 and 2 (`gui_pictures_at_scale_two_match_the_golden`: the icon from its 64-pel entry, the blue mini icon, the bitmap's text as it is and stretched from its host pixels), looked at in host pixels.
 
+## Addendum (2026-12-27): the mouse pointer at the scale, and sources past an edge (round eighty-two)
+
+**Context.** Two things of step 5 were left. The host's pointer kept its 32-pel picture. On a Wayland display the system enlarges it with the window, so it had the right size and was soft. Under X11, where a window's points are the display's pixels, and wherever `WARPINE_SCALE` differs from the display's own scale, it was not enlarged at all: at scale 2, half as large as the pels beside it. And a blit whose source rectangle passes its surface's edge was drawn from enlarged pels.
+
+**Decision.**
+
+- **As large as its pels:** a cursor is made at the window's points a pel (`CursorScale`, `scale::points_per_pel`), the measure SDL takes a cursor's size in. This needs nothing past the safe API.
+- **As sharp as its picture:** where the display has more pixels than the window points, the cursor's surface also gets the picture in the display's pixels, and SDL shows that one (its Wayland back end picks among a surface's images). `SDL_AddSurfaceAlternateImage` is not in the safe `sdl3` crate, and nothing safe does the same. It is Warpine's one direct call of SDL, in a module of its own outside the GUI (`src/sdl_images.rs`), behind a safe function; `src/gui` stays free of `unsafe`. When the crate wraps it, the module goes.
+- **From larger pictures:** the system pointers have 64-pel renders of the same Breeze files beside the 32-pel ones (`assets/pointers/64/`, 90 KB). `cursor_pictures` takes the larger one wherever the pels would be enlarged. Each pixel is the mean of what it covers, so a pointer without a larger picture keeps sharp pels at a whole scale.
+- **When the scale changes** (the window comes to another display), the cursors are made again and the one shown is shown again. The GUI loop looks at the window's density each round. The desktop server makes one cursor a round, the last asked for, as a program may ask for any number.
+- **A source past its surface's edge:** `Surface::host_source` gives the part on the surface and where it lies in the whole rectangle (`HostSource::left`, `bottom`, `whole`), so what is on the surface comes from its host pixels.
+
+**Left:** a pointer of a program's own (a lazy drag's too) is enlarged from its pels in a desktop served by the desktop server, as its larger entry does not go through the protocol; icons without larger entries; bitmaps past the bound.
+
+**Warpine's own (unverified):** the reduction by means; a source rectangle of more than 2^26 host pixels a side drawn from the pels.
+
+**Tests:** `pointer.rs`'s `cursors_are_as_large_as_the_pels_beside_them` (X11, Wayland, and scale 1 asked for on a display of 2), `cursors_take_the_larger_picture` and `the_packs_pointers_have_larger_pictures`; `sdl_images.rs`'s `a_surface_keeps_its_other_sizes`; `surface.rs`'s `a_source_past_the_edge_gives_the_part_on_the_surface` and `blits_at_a_scale_are_applied_to_the_host_pixels`. `pm_hidpi_test` stretches from beyond its bitmap's edge (15 checks, and the goldens at scales 1 and 2); `pm_lazydrag.rs`'s `the_lazy_pointer_is_the_arrow_with_a_case` looks at the larger picture too. What a real display shows is not tested: SDL's `dummy` driver has no cursors.

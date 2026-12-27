@@ -35,9 +35,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The SDK's headers name whose loop a message filter is called from (`MSGF_DIALOGBOX`, `MSGF_MESSAGEBOX`, `MSGF_TRACK`).
 
 ### Changed
+- **The system's mouse pointers are sharp on HiDPI displays**, and every pointer is as large as everything else there: under X11, or with a scale of your own (`WARPINE_SCALE`), it was half as large at scale 2.
 - **The mouse wheel scrolls list boxes.**
 
 ### Fixed
+- **A picture stretched from beyond its bitmap's edge** is as sharp as any other at a display scale.
 - **A window is told when a drag over it ends with its program.** When the dragging program was ended or crashed, the window under the pointer never got `DM_DRAGLEAVE` and stayed emphasized.
 - **A drag to another program is not lost at its first step.** A target that let go of the drag's data after each message, as the documentation asks for, was never asked again and took no drop. The same went for files dropped from the host.
 - **Pictures on the clipboard are freed** when it is emptied or takes another one: a program that copied many ran out of bitmaps. When another program copies something, the formats that only this one knows go too, as they stood for what is no longer there.

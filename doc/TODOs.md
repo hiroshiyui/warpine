@@ -192,8 +192,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
-- [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1–4, 6 and 7 done 2026-12-09, step 5 but the host pointer 2026-12-13)
-  - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
+- [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1–4, 6 and 7 done 2026-12-09, step 5 2026-12-13 and 2026-12-27)
+  - [ ] Step 5, what is left (ADR-0159 addenda): a look at the pointer on real displays (Wayland and X11, at a whole and a fractional scale); a program's own pointer sent to the desktop server with its larger picture (a protocol change); bitmaps past `MAX_BITMAP_HOST_PX` stay their pels enlarged.
 
 
 **Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 5, the service, the candidate list, the mode indicator, text windows, the engine interface, engines as packages, the calls for programs and System Setup's page, are there since round sixty-one, but for the text around the caret; stage 7, the on-screen keyboard, since round seventy-seven)
