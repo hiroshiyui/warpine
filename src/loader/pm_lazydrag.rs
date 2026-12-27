@@ -110,37 +110,60 @@ pub fn lazy_pointer() -> PointerShape {
     };
     let mut img: PointerImage = (*arrow).clone();
     let (w, h) = (img.width as i32, img.height as i32);
+    draw_case((w, h), &mut |i, argb| {
+        let Some([r, g, b, a]) = img.rgba.as_chunks_mut::<4>().0.get_mut(i) else { return 0 };
+        if let Some(ink) = argb { let [ia, ir, ig, ib] = u32::to_be_bytes(ink); (*r, *g, *b, *a) = (ir, ig, ib, ia); }
+        *a
+    });
+    // On the larger picture too, which a display scale shows.
+    if let Some(hi) = img.hi.as_mut().map(Arc::make_mut) {
+        let (w, h) = (hi.w as i32, hi.h as i32);
+        draw_case((w, h), &mut |i, argb| {
+            let Some(p) = hi.argb.get_mut(i) else { return 0 };
+            if let Some(ink) = argb { *p = ink; }
+            p.to_be_bytes()[0]
+        });
+    }
+    PointerShape::Image(Arc::new(img))
+}
+
+/// Draw the lazy pointer's case on a picture of `w` × `h` pels of the
+/// arrow. `pel` sets pel number `i` to a colour (ARGB), when given one,
+/// and tells its alpha.
+fn draw_case((w, h): (i32, i32), pel: &mut dyn FnMut(usize, Option<u32>) -> u8) {
+    /// The pels a side of the picture whose lines are one pel wide.
+    const PLAIN_SIDE: i32 = 32;
+    const INK: u32 = 0xFF20_1000;
+    const LEATHER: u32 = 0xFF9A_5B1E;
     // Where the arrow is drawn: the bounds of its opaque pels.
     let (mut bx, mut by) = (0, 0);
     for y in 0..h {
         for x in 0..w {
-            if img.rgba[((y * w + x) * 4 + 3) as usize] != 0 { bx = bx.max(x); by = by.max(y); }
+            if pel((y * w + x) as usize, None) != 0 { bx = bx.max(x); by = by.max(y); }
         }
     }
     // The case: a dark outlined brown box with a handle, at the arrow's
     // lower right, about half the arrow's height.
-    let side = (by / 2).clamp(6, w.min(h) / 2);
-    let (x0, y0) = ((bx - side / 3).min(w - side - 1), (by - side / 2).min(h - side * 3 / 4 - 1));
-    let (x1, y1) = (x0 + side, y0 + side * 3 / 4);
-    let mut put = |x: i32, y: i32, rgba: [u8; 4]| {
-        if x < 0 || y < 0 || x >= w || y >= h { return; }
-        let i = ((y * w + x) * 4) as usize;
-        img.rgba[i..i + 4].copy_from_slice(&rgba);
+    let line = (w.min(h) / PLAIN_SIDE).max(1);
+    let side = (by / 2).clamp((6 * line).min(w.min(h) / 2), w.min(h) / 2);
+    let (x0, y0) = ((bx - side / 3).min(w - side - line), (by - side / 2).min(h - side * 3 / 4 - line));
+    let (x1, y1) = (x0 + side + line - 1, y0 + side * 3 / 4 + line - 1);
+    let mut put = |x: i32, y: i32, argb: u32| {
+        if x >= 0 && y >= 0 && x < w && y < h { pel((y * w + x) as usize, Some(argb)); }
     };
-    const INK: [u8; 4] = [0x20, 0x10, 0x00, 0xFF];
-    const LEATHER: [u8; 4] = [0x9A, 0x5B, 0x1E, 0xFF];
     for y in y0..=y1 {
         for x in x0..=x1 {
-            let edge = x == x0 || x == x1 || y == y0 || y == y1;
+            let edge = x < x0 + line || x > x1 - line || y < y0 + line || y > y1 - line;
             put(x, y, if edge { INK } else { LEATHER });
         }
     }
     // The handle on top.
     let (hx0, hx1) = (x0 + side / 3, x1 - side / 3);
-    for x in hx0..=hx1 { put(x, y0 - 2, INK); }
-    put(hx0, y0 - 1, INK);
-    put(hx1, y0 - 1, INK);
-    PointerShape::Image(Arc::new(img))
+    for y in y0 - 2 * line..y0 {
+        for x in hx0..=hx1 {
+            if y < y0 - line || x < hx0 + line || x > hx1 - line { put(x, y, INK); }
+        }
+    }
 }
 
 impl WindowManager {
@@ -469,5 +492,19 @@ mod tests {
         assert_ne!(img.rgba, arrow.rgba, "the case is drawn on it");
         // Its upper left, where the arrow points, is unchanged.
         assert_eq!(img.rgba[..16], arrow.rgba[..16]);
+        // The larger picture has the case too, in the same place.
+        let (hi, plain) = (img.hi.as_ref().unwrap(), arrow.hi.as_ref().unwrap());
+        assert_eq!((hi.w, hi.h), (plain.w, plain.h));
+        assert_eq!(hi.argb[..4], plain.argb[..4]);
+        let changed = |at: &dyn Fn(u32, u32) -> bool, w: u32, h: u32| {
+            let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| at(x, y)) {
+                (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+            }
+            [l * 64 / w, t * 64 / h, r * 64 / w, b * 64 / h]
+        };
+        let small = changed(&|x, y| { let i = ((y * img.width + x) * 4) as usize; img.rgba[i..i + 4] != arrow.rgba[i..i + 4] }, img.width, img.height);
+        let large = changed(&|x, y| { let i = (y * hi.w + x) as usize; hi.argb[i] != plain.argb[i] }, hi.w, hi.h);
+        assert!(small.iter().zip(large).all(|(a, b)| a.abs_diff(b) <= 4), "{small:?} against {large:?}");
     }
 }

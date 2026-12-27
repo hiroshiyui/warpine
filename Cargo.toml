@@ -15,7 +15,7 @@ landlock = "=0.4.7"
 seccompiler = "=0.5.0"
 log = "0.4"
 # SDL3 via the system library (pkg-config). Only the safe sdl3-rs API is
-# used: no `unsafe_textures`, no direct sdl3-sys calls.
+# used: no `unsafe_textures`, and one direct sdl3-sys call (src/sdl_images.rs).
 sdl3 = { version = "0.22.1", features = ["use-pkg-config"] }
 bytemuck = "1"
 tracing = "0.1"

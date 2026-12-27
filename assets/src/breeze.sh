@@ -4,7 +4,8 @@
 # (ADR-0147): the SVG sources, pinned by commit and checked by SHA-256,
 # are copied into assets/src/breeze/ (their preferred form, LGPL-3.0-or-later)
 # and rendered with Inkscape to the 32 x 32 PNGs in assets/icons and
-# assets/pointers. A pointer's hot spot is its metadata.json's, in pels of
+# assets/pointers, and to 64 x 64 ones in their folders 64 for a display
+# scale (ADR-0159). A pointer's hot spot is its metadata.json's, in pels of
 # the SVG canvas (svg-cursor-format.md), scaled to 32 and rounded down
 # (src/gui/assets.rs's manifest lists the result). text-plain,
 # document-multiple and size_all are links in the sources: their targets
@@ -22,7 +23,7 @@ ICONS_URL="https://raw.githubusercontent.com/KDE/breeze-icons/$ICONS/icons"
 SRC=assets/src/breeze
 SIZE=32
 
-mkdir -p "$SRC/icons" "$SRC/cursors" assets/icons assets/pointers
+mkdir -p "$SRC/icons" "$SRC/cursors" assets/icons assets/pointers/64
 
 # fetch URL FILE SHA256: download into FILE and check it.
 fetch() {
@@ -46,6 +47,7 @@ pointer() {
     fetch "$CURSORS_URL/$2/$3" "$SRC/cursors/$1.svg" "$4"
     curl -sfL "$CURSORS_URL/$2/metadata.json" -o "$SRC/cursors/$1.json"
     inkscape -w $SIZE -h $SIZE "$SRC/cursors/$1.svg" -o "assets/pointers/$1.png" 2>/dev/null
+    inkscape -w 64 -h 64 "$SRC/cursors/$1.svg" -o "assets/pointers/64/$1.png" 2>/dev/null
 }
 
 icon error        status/64/dialog-error.svg                  "$(sed -n 's/^error  //p' assets/src/breeze.sha256)"
@@ -89,6 +91,7 @@ pointer illegal   not-allowed  not-allowed.svg  "$(sed -n 's/^illegal  //p' asse
 for i in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do
     fetch "$CURSORS_URL/wait/wait-$i.svg" "$SRC/cursors/wait-$i.svg" "$(sed -n "s/^wait-$i  //p" assets/src/breeze.sha256)"
     inkscape -w $SIZE -h $SIZE "$SRC/cursors/wait-$i.svg" -o "assets/pointers/wait-$i.png" 2>/dev/null
+    inkscape -w 64 -h 64 "$SRC/cursors/wait-$i.svg" -o "assets/pointers/64/wait-$i.png" 2>/dev/null
 done
 
 # The hot spots, scaled to the PNGs' size.

@@ -983,6 +983,7 @@ impl Server {
             timeout = timeout.min(next.saturating_duration_since(now));
         }
         // The animated wait pointer's next frame.
+        self.pointer.settle(super::pointer::CursorScale::of(super::scale::active_dp(), self.comp.window().pixel_density()));
         if let Some(next) = self.pointer.tick(now) {
             timeout = timeout.min(next.saturating_duration_since(now));
         }
@@ -1638,7 +1639,7 @@ impl Server {
                         Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))),
                 };
                 let confined = self.is_confined(slot);
-                if let Some(shape) = self.owners.asked(slot, confined, shape) { self.pointer.apply(shape); }
+                if let Some(shape) = self.owners.asked(slot, confined, shape) { self.pointer.ask(shape); }
             }
             ClientMsg::WarpPointer { .. } if self.is_confined(slot) && !self.may_take_pointer(slot) => {}
             // Nor onto a button of the process manager's (ADR-0231).

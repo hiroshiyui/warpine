@@ -91,6 +91,7 @@ its SHA-256, and listed below with their source.
 | `pointers/move.png` | `SPTR_MOVE`, `SPTR_SIZE`: Breeze cursor `size_all` (`fleur`) | `src/breeze.sh` |
 | `pointers/sizewe.png`, `sizens.png`, `sizenwse.png`, `sizenesw.png` | `SPTR_SIZEWE`, `SPTR_SIZENS`, `SPTR_SIZENWSE`, `SPTR_SIZENESW`: Breeze cursors `size_hor`, `size_ver`, `size_fdiag`, `size_bdiag` | `src/breeze.sh` |
 | `pointers/illegal.png` | `SPTR_ILLEGAL`: Breeze cursor `not-allowed` | `src/breeze.sh` |
+| `pointers/64/*.png` | The same pointers at 64 × 64, shown in place of the 32-pel ones at a display scale (ADR-0159) | `src/breeze.sh` |
 | `sounds/warning.wav` | `WA_WARNING`: two chimes falling a fourth | `src/sounds.py` |
 | `sounds/note.wav` | `WA_NOTE`: one bright chime | `src/sounds.py` |
 | `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |

@@ -10,7 +10,8 @@
  *   - a memory presentation space's bitmap with text, blitted to the
  *     window as it is and stretched twice its size (GpiBitBlt with four
  *     points): the stretched pels are the source's, each twice; at a
- *     display scale both come from the bitmap's host pixels
+ *     display scale both come from the bitmap's host pixels, as does a
+ *     stretched part of a rectangle that begins outside the bitmap
  *
  * The checks run at scale 1 (pels); the window then stays, painted, for
  * the scripted golden pictures, until it is closed.
@@ -39,6 +40,7 @@
 #endif
 #define BMP_CX     64
 #define BMP_CY     24
+#define OUTSIDE    8      /* pels of a source past the bitmap's edges */
 
 static HAB      hab;
 static HPOINTER sizes;
@@ -154,6 +156,12 @@ static void paint_scene( HPS hps )
     pts[0].x = 10; pts[0].y = 20; pts[1].x = 10 + 2 * BMP_CX; pts[1].y = 20 + 2 * BMP_CY;
     pts[2].x = 0; pts[2].y = 0; pts[3].x = BMP_CX; pts[3].y = BMP_CY;
     GpiBitBlt( hps, mem_ps, 4, pts, ROP_SRCCOPY, BBO_IGNORE );
+    /* From beyond the bitmap's left and lower edges, half as large again:
+     * what is on the bitmap, as sharp as the others. */
+    pts[0].x = 180; pts[0].y = 20;
+    pts[1].x = 180 + 3 * ( BMP_CX + OUTSIDE ) / 2; pts[1].y = 20 + 3 * ( BMP_CY + OUTSIDE ) / 2;
+    pts[2].x = -OUTSIDE; pts[2].y = -OUTSIDE; pts[3].x = BMP_CX; pts[3].y = BMP_CY;
+    GpiBitBlt( hps, mem_ps, 4, pts, ROP_SRCCOPY, BBO_IGNORE );
 }
 
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -201,6 +209,17 @@ static void blit_checks( HWND client )
     check( "the source's black column, twice as wide",
            pel( hps, 120, 5 ) == RGB_BLACK && pel( hps, 121, 5 ) == RGB_BLACK, TRUE );
     check( "... and white beside it", pel( hps, 119, 5 ) == RGB_WHITE && pel( hps, 122, 5 ) == RGB_WHITE, TRUE );
+    /* From 8 pels left of and below the bitmap: its column comes at
+     * 2 * (60 + 8), and what is not on the bitmap is not drawn. */
+    fill( hps, 0, 0, 200, 80, RGB_RED );
+    pts[1].x = 2 * ( BMP_CX + OUTSIDE ); pts[1].y = 2 * ( BMP_CY + OUTSIDE );
+    pts[2].x = -OUTSIDE; pts[2].y = -OUTSIDE;
+    check( "GpiBitBlt stretched from beyond the bitmap's edge",
+           GpiBitBlt( hps, mem_ps, 4, pts, ROP_SRCCOPY, BBO_IGNORE ), GPI_OK );
+    check( "... the column where the whole rectangle puts it",
+           pel( hps, 135, 20 ) == RGB_WHITE && pel( hps, 136, 20 ) == RGB_BLACK &&
+           pel( hps, 137, 20 ) == RGB_BLACK && pel( hps, 138, 20 ) == RGB_WHITE, TRUE );
+    check( "... nothing outside the bitmap", pel( hps, 15, 20 ) == RGB_RED && pel( hps, 20, 15 ) == RGB_RED, TRUE );
     WinReleasePS( hps );
 }
 

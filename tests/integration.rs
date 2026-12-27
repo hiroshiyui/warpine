@@ -7630,7 +7630,7 @@ fn gui_icons_from_handles_at_scale_two_match_the_golden() {
 /// closes the window the goldens show.
 #[test]
 fn gui_pm_hidpi_test_draws_icons_and_bitmaps() {
-    assert_scripted_checks_pass("samples/pm_hidpi_test/pm_hidpi_test.exe", "pm_hidpi_test", 12,
+    assert_scripted_checks_pass("samples/pm_hidpi_test/pm_hidpi_test.exe", "pm_hidpi_test", 15,
         "1500 key alt+f4\n5000 quit\n");
 }
 

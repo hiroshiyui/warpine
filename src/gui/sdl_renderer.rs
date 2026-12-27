@@ -4136,7 +4136,13 @@ impl PmRenderer for SdlRenderer {
         let script_next = self.script.as_ref().and_then(GuiScript::next_due);
         // The animated wait pointer's next frame (on a local desktop; the
         // desktop server animates its own).
-        let pointer_next = match &mut self.host { Host::Local(l) => l.pointer.tick(Instant::now()), Host::Remote(_) => None };
+        let pointer_next = match &mut self.host {
+            Host::Local(l) => {
+                l.pointer.set_scale(super::pointer::CursorScale::of(super::scale::active_dp(), l.desktop.window().pixel_density()));
+                l.pointer.tick(Instant::now())
+            }
+            Host::Remote(_) => None,
+        };
         let chrome_next = self.pending_chrome.as_ref().map(|p| p.at + CHROME_ANSWER_WAIT);
         let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next)
             .chain(chrome_next).chain(self.touch.deadline()).min();

@@ -519,6 +519,8 @@ pub struct HiRes {
 /// clipping, which may be larger than the part drawn), stretched or
 /// compressed to its host pixels: at a fractional scale a source's cells
 /// and a target's can differ in size, and a stretched blit's always do.
+/// Where the source rectangle passes its surface's edge, `image` is the
+/// part on it, `(left, bottom)` host pixels into the `whole` rectangle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSource {
     pub image: Arc<HostImage>,
@@ -526,11 +528,19 @@ pub struct HostSource {
     pub y: i32,
     pub w: u32,
     pub h: u32,
+    pub left: i64,
+    pub bottom: i64,
+    pub whole: (i64, i64),
 }
+
+/// The largest source rectangle, in host pixels a side, that a blit takes
+/// from the host pixels: past it (a stretched blit whose source reaches far
+/// off its surface) the pels are enlarged.
+const MAX_HOST_SOURCE: i64 = 1 << 26;
 
 /// A picture larger than the pels it is drawn as (HiDPI step 5): `w` ×
 /// `h` ARGB pixels, top row first, alpha in the high byte.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostImage {
     pub w: u32,
     pub h: u32,
@@ -758,6 +768,23 @@ impl Surface {
         Some(Arc::new(HostImage { w: bw as u32, h: hr.height() as u32, argb }))
     }
 
+    /// The host pixels of the source rectangle `(x, y, w, h)` (pels, PM)
+    /// for a blit onto the target rectangle `onto`: those of the part on
+    /// the surface, when it has a copy.
+    pub fn host_source(&mut self, (x, y, w, h): (i64, i64, i64, i64), onto: (i64, i64, i64, i64)) -> Option<HostSource> {
+        let dp = self.hires.as_ref()?.dp;
+        let (x1, y1) = (x.checked_add(w)?, y.checked_add(h)?);
+        let (cx, cy) = (x.max(0), y.max(0));
+        let g = |v: i64| (v as f64 * dp).round() as i64;
+        let whole = (g(x1).checked_sub(g(x))?, g(y1).checked_sub(g(y))?);
+        if whole.0.max(whole.1) > MAX_HOST_SOURCE { return None; }
+        let image = self.host_block(cx, cy, x1.min(self.width.into()) - cx, y1.min(self.height.into()) - cy)?;
+        Some(HostSource {
+            image, left: g(cx) - g(x), bottom: g(cy) - g(y), whole,
+            x: onto.0.try_into().ok()?, y: onto.1.try_into().ok()?, w: onto.2.try_into().ok()?, h: onto.3.try_into().ok()?,
+        })
+    }
+
     /// Host-pixel rows (from the top) of pel row `sy` (from the top).
     fn host_rows(&self, h: &HiRes, sy: i32) -> std::ops::Range<i32> {
         let (ph, hh) = (self.height as i32, h.surface.height as i32);
@@ -908,11 +935,12 @@ impl Surface {
         // target rectangle they span (i64: its corners come from the guest).
         let hi_src = hi_src.as_ref().and_then(|s| {
             let img = &*s.image;
-            let ok = img.w > 0 && img.h > 0 && img.argb.len() == img.w as usize * img.h as usize;
+            let ok = img.w > 0 && img.h > 0 && img.argb.len() == img.w as usize * img.h as usize
+                && (1..=MAX_HOST_SOURCE).contains(&s.whole.0) && (1..=MAX_HOST_SOURCE).contains(&s.whole.1);
             let g = |v: i64| (v as f64 * h.dp).round() as i64;
             let (tx, ty) = (g(i64::from(s.x)), g(i64::from(s.y)));
             let (tw, th) = (g(i64::from(s.x) + i64::from(s.w)) - tx, g(i64::from(s.y) + i64::from(s.h)) - ty);
-            (ok && tw > 0 && th > 0).then_some((img, tx, ty, tw, th))
+            (ok && tw > 0 && th > 0).then_some((s, tx, ty, tw, th))
         });
         let (hw, hh) = (h.surface.width as i64, h.surface.height as i64);
         // The pels whose cells lie on the copy (i64: x, y, w, h come from
@@ -937,11 +965,11 @@ impl Surface {
                     let row = (hh as i32 - 1 - hy) as usize * hw as usize;
                     for hx in hx0..hx1 {
                         let s = match hi_src {
-                            Some((img, tx, ty, tw, th)) => {
-                                let (iw, ih) = (i64::from(img.w), i64::from(img.h));
-                                let sx = ((i64::from(hx) - tx) * iw).div_euclid(tw).clamp(0, iw - 1);
-                                let sy = ((i64::from(hy) - ty) * ih).div_euclid(th).clamp(0, ih - 1);
-                                img.argb[((ih - 1 - sy) * iw + sx) as usize]
+                            Some((from, tx, ty, tw, th)) => {
+                                let (iw, ih) = (i64::from(from.image.w), i64::from(from.image.h));
+                                let sx = (((i64::from(hx) - tx) * from.whole.0).div_euclid(tw) - from.left).clamp(0, iw - 1);
+                                let sy = (((i64::from(hy) - ty) * from.whole.1).div_euclid(th) - from.bottom).clamp(0, ih - 1);
+                                from.image.argb[((ih - 1 - sy) * iw + sx) as usize]
                             }
                             None => s,
                         };
@@ -2240,7 +2268,9 @@ mod tests {
         let mut s = Surface::new(4, 4);
         s.set_dp(2.0);
         let src = || Some(vec![Some(0x111111), Some(0x222222)]);
-        let at = |w, h, argb: Vec<u32>, (x, y, tw, th)| Some(HostSource { image: Arc::new(HostImage { w, h, argb }), x, y, w: tw, h: th });
+        let at = |w, h, argb: Vec<u32>, (x, y, tw, th)| Some(HostSource {
+            whole: (i64::from(w), i64::from(h)), left: 0, bottom: 0,
+            image: Arc::new(HostImage { w, h, argb }), x, y, w: tw, h: th });
         let blit = |s: &mut Surface, hi_src| s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: src(), rop: 0xCC,
                                                                   pattern: Pattern::solid(0), hi_src });
         blit(&mut s, at(4, 2, (0..8).map(|i| 0x010101 * i).collect(), (1, 1, 2, 1)));
@@ -2261,6 +2291,11 @@ mod tests {
         f.draw(DrawOp::Blit { x: 0, y: 0, w: 2, h: 1, src: src(), rop: 0xCC, pattern: Pattern::solid(0),
                               hi_src: at(3, 2, vec![5, 6, 7, 5, 6, 7], (0, 0, 2, 1)) });
         assert_eq!((0..3).map(|x| host_at(&mut f, x, 0)).collect::<Vec<_>>(), vec![5, 6, 7]);
+        // An image of the source's right half: the left half's host pixels
+        // take its edge.
+        let Some(half) = at(2, 1, vec![8, 9], (1, 1, 2, 1)) else { unreachable!() };
+        blit(&mut s, Some(HostSource { left: 2, whole: (4, 1), ..half }));
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![8, 8, 8, 9]);
         // A source of no size is left for the pels.
         blit(&mut s, at(0, 0, Vec::new(), (1, 1, 2, 1)));
         assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x111111, 0x111111, 0x222222, 0x222222]);
@@ -2285,6 +2320,26 @@ mod tests {
         let b = f.host_block(1, 1, 1, 1).expect("one pel");
         assert_eq!((b.w, b.h), (1, 1), "pel 1's cell is host pixels 2..3 (rounded)");
         assert!(Surface::new(6, 4).host_block(0, 0, 2, 2).is_none(), "no copy at 1");
+    }
+
+    /// A source rectangle past its surface's edge gives the part on it and
+    /// where that lies in the whole; one wholly off it, or far too large,
+    /// gives none.
+    #[test]
+    fn a_source_past_the_edge_gives_the_part_on_the_surface() {
+        let mut s = Surface::new(6, 4);
+        s.set_dp(1.5);
+        let onto = (10, 20, 30, 40);
+        let h = s.host_source((-2, 1, 4, 5), onto).expect("a part");
+        assert_eq!((h.x, h.y, h.w, h.h), (10, 20, 30, 40), "the whole target");
+        assert_eq!((h.image.w, h.image.h), (3, 4), "pels 0..2 and 1..4");
+        assert_eq!((h.left, h.bottom, h.whole), (3, 0, (6, 7)));
+        let h = s.host_source((0, 0, 6, 4), onto).expect("all of it");
+        assert_eq!((h.left, h.bottom, h.whole), (0, 0, (i64::from(h.image.w), i64::from(h.image.h))));
+        assert!(s.host_source((6, 0, 3, 3), onto).is_none(), "off the surface");
+        assert!(s.host_source((0, 0, MAX_HOST_SOURCE, 1), onto).is_none(), "too large");
+        assert!(s.host_source((i64::MAX, 0, 2, 1), onto).is_none());
+        assert!(Surface::new(6, 4).host_source((0, 0, 2, 2), onto).is_none(), "no copy at 1");
     }
 
     /// A picture covers the finer pixels of what was drawn at the scale,

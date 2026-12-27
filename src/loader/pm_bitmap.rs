@@ -47,7 +47,7 @@ use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{DeviceContext, DrawTarget};
 use super::ApiResult;
-use crate::gui::surface::{DrawOp, HostSource, SharedSurface};
+use crate::gui::surface::{DrawOp, SharedSurface};
 
 /// Guest coordinates for bit-block transfers are clamped to ± this, far
 /// outside any surface, so the scaling arithmetic cannot overflow.
@@ -413,7 +413,8 @@ impl super::Loader {
         // A source with a host-pixel copy (a window, or a memory bitmap, at
         // a display scale) also gives its host pixels (ADR-0159 addenda):
         // copied unstretched, the block under the part drawn; stretched or
-        // compressed, the whole source rectangle over the whole target.
+        // compressed, the whole source rectangle (its part on the source's
+        // surface) over the whole target.
         let (pels, hi_src) = match src {
             BlitSource::None => (None, None),
             BlitSource::Shared(s, origin) => {
@@ -423,12 +424,7 @@ impl super::Loader {
                 } else {
                     ((sx0, sy0, sw, sh), (tx0, ty0, tw, th))
                 };
-                let onto = (i32::try_from(onto.0), i32::try_from(onto.1), u32::try_from(onto.2), u32::try_from(onto.3));
-                let hi = match onto {
-                    (Ok(x), Ok(y), Ok(w), Ok(h)) => s.host_block(block.0 + origin.0, block.1 + origin.1, block.2, block.3)
-                        .map(|image| HostSource { image, x, y, w, h }),
-                    _ => None,
-                };
+                let hi = s.host_source((block.0 + origin.0, block.1 + origin.1, block.2, block.3), onto);
                 (Some(sample(&s, origin)), hi)
             }
             BlitSource::Local(s) => (Some(sample(s, (0, 0))), None),

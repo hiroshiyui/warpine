@@ -136,48 +136,51 @@ pub fn rgba_to_argb(rgba: &[u8]) -> Vec<u32> {
         .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect()
 }
 
-/// The pointers' manifest: each system pointer, its file and its hot spot
+/// A pointer's PNGs: 32 × 32 pels, and 64 × 64 for a display scale.
+type Sizes = (&'static [u8], &'static [u8]);
+
+/// The pointers' manifest: each system pointer, its files and its hot spot
 /// (pels from the top-left; Breeze's `metadata.json`, as `assets/src/breeze.sh`
 /// prints it).
-static POINTERS: [(SystemPointer, &[u8], (i32, i32)); 9] = [
-    (SystemPointer::Arrow, asset!("pointers/arrow.png"), (4, 4)),
-    (SystemPointer::Text, asset!("pointers/text.png"), (16, 15)),
-    (SystemPointer::Wait, asset!("pointers/wait.png"), (16, 15)),
-    (SystemPointer::Move, asset!("pointers/move.png"), (15, 15)),
-    (SystemPointer::SizeNwse, asset!("pointers/sizenwse.png"), (16, 15)),
-    (SystemPointer::SizeNesw, asset!("pointers/sizenesw.png"), (16, 15)),
-    (SystemPointer::SizeWe, asset!("pointers/sizewe.png"), (16, 15)),
-    (SystemPointer::SizeNs, asset!("pointers/sizens.png"), (16, 15)),
-    (SystemPointer::Illegal, asset!("pointers/illegal.png"), (16, 15)),
+static POINTERS: [(SystemPointer, Sizes, (i32, i32)); 9] = [
+    (SystemPointer::Arrow, (asset!("pointers/arrow.png"), asset!("pointers/64/arrow.png")), (4, 4)),
+    (SystemPointer::Text, (asset!("pointers/text.png"), asset!("pointers/64/text.png")), (16, 15)),
+    (SystemPointer::Wait, (asset!("pointers/wait.png"), asset!("pointers/64/wait.png")), (16, 15)),
+    (SystemPointer::Move, (asset!("pointers/move.png"), asset!("pointers/64/move.png")), (15, 15)),
+    (SystemPointer::SizeNwse, (asset!("pointers/sizenwse.png"), asset!("pointers/64/sizenwse.png")), (16, 15)),
+    (SystemPointer::SizeNesw, (asset!("pointers/sizenesw.png"), asset!("pointers/64/sizenesw.png")), (16, 15)),
+    (SystemPointer::SizeWe, (asset!("pointers/sizewe.png"), asset!("pointers/64/sizewe.png")), (16, 15)),
+    (SystemPointer::SizeNs, (asset!("pointers/sizens.png"), asset!("pointers/64/sizens.png")), (16, 15)),
+    (SystemPointer::Illegal, (asset!("pointers/illegal.png"), asset!("pointers/64/illegal.png")), (16, 15)),
 ];
 
 static DECODED_POINTERS: OnceLock<Vec<Option<Arc<PointerImage>>>> = OnceLock::new();
 
 /// The wait pointer's later frames (Breeze's `wait-02` … `wait-23`; the
 /// first is `pointers/wait.png`), shown in turn every [`WAIT_FRAME_MS`].
-static WAIT_FRAMES: [&[u8]; 22] = [
-    asset!("pointers/wait-02.png"),
-    asset!("pointers/wait-03.png"),
-    asset!("pointers/wait-04.png"),
-    asset!("pointers/wait-05.png"),
-    asset!("pointers/wait-06.png"),
-    asset!("pointers/wait-07.png"),
-    asset!("pointers/wait-08.png"),
-    asset!("pointers/wait-09.png"),
-    asset!("pointers/wait-10.png"),
-    asset!("pointers/wait-11.png"),
-    asset!("pointers/wait-12.png"),
-    asset!("pointers/wait-13.png"),
-    asset!("pointers/wait-14.png"),
-    asset!("pointers/wait-15.png"),
-    asset!("pointers/wait-16.png"),
-    asset!("pointers/wait-17.png"),
-    asset!("pointers/wait-18.png"),
-    asset!("pointers/wait-19.png"),
-    asset!("pointers/wait-20.png"),
-    asset!("pointers/wait-21.png"),
-    asset!("pointers/wait-22.png"),
-    asset!("pointers/wait-23.png"),
+static WAIT_FRAMES: [Sizes; 22] = [
+    (asset!("pointers/wait-02.png"), asset!("pointers/64/wait-02.png")),
+    (asset!("pointers/wait-03.png"), asset!("pointers/64/wait-03.png")),
+    (asset!("pointers/wait-04.png"), asset!("pointers/64/wait-04.png")),
+    (asset!("pointers/wait-05.png"), asset!("pointers/64/wait-05.png")),
+    (asset!("pointers/wait-06.png"), asset!("pointers/64/wait-06.png")),
+    (asset!("pointers/wait-07.png"), asset!("pointers/64/wait-07.png")),
+    (asset!("pointers/wait-08.png"), asset!("pointers/64/wait-08.png")),
+    (asset!("pointers/wait-09.png"), asset!("pointers/64/wait-09.png")),
+    (asset!("pointers/wait-10.png"), asset!("pointers/64/wait-10.png")),
+    (asset!("pointers/wait-11.png"), asset!("pointers/64/wait-11.png")),
+    (asset!("pointers/wait-12.png"), asset!("pointers/64/wait-12.png")),
+    (asset!("pointers/wait-13.png"), asset!("pointers/64/wait-13.png")),
+    (asset!("pointers/wait-14.png"), asset!("pointers/64/wait-14.png")),
+    (asset!("pointers/wait-15.png"), asset!("pointers/64/wait-15.png")),
+    (asset!("pointers/wait-16.png"), asset!("pointers/64/wait-16.png")),
+    (asset!("pointers/wait-17.png"), asset!("pointers/64/wait-17.png")),
+    (asset!("pointers/wait-18.png"), asset!("pointers/64/wait-18.png")),
+    (asset!("pointers/wait-19.png"), asset!("pointers/64/wait-19.png")),
+    (asset!("pointers/wait-20.png"), asset!("pointers/64/wait-20.png")),
+    (asset!("pointers/wait-21.png"), asset!("pointers/64/wait-21.png")),
+    (asset!("pointers/wait-22.png"), asset!("pointers/64/wait-22.png")),
+    (asset!("pointers/wait-23.png"), asset!("pointers/64/wait-23.png")),
 ];
 /// The delay between the wait pointer's frames (Breeze's metadata.json).
 pub const WAIT_FRAME_MS: u64 = 30;
@@ -188,11 +191,7 @@ static DECODED_WAIT: OnceLock<Vec<Arc<PointerImage>>> = OnceLock::new();
 pub fn wait_frames() -> &'static [Arc<PointerImage>] {
     DECODED_WAIT.get_or_init(|| {
         let Some(first) = pointer(SystemPointer::Wait) else { return Vec::new() };
-        let rest: Option<Vec<_>> = WAIT_FRAMES.iter().map(|png| {
-            let (width, height, rgba) = decode_rgba(png)?;
-            (width == ICON_SIZE && height == ICON_SIZE)
-                .then(|| Arc::new(PointerImage { width, height, hot_x: first.hot_x, hot_y: first.hot_y, rgba, hi: None }))
-        }).collect();
+        let rest: Option<Vec<_>> = WAIT_FRAMES.iter().map(|&pngs| decode_pointer(pngs, (first.hot_x, first.hot_y))).collect();
         rest.map_or_else(Vec::new, |r| std::iter::once(first).chain(r).collect())
     })
 }
@@ -201,13 +200,19 @@ pub fn wait_frames() -> &'static [Arc<PointerImage>] {
 /// its file did not decode): the host's own cursor shows then.
 pub fn pointer(sp: SystemPointer) -> Option<Arc<PointerImage>> {
     let at = POINTERS.iter().position(|&(p, _, _)| p == sp)?;
-    let all = DECODED_POINTERS.get_or_init(|| POINTERS.iter().map(|&(_, png, (hot_x, hot_y))| {
-        let (width, height, rgba) = decode_rgba(png)?;
-        let fits = width == ICON_SIZE && height == ICON_SIZE && (0..width as i32).contains(&hot_x)
-                   && (0..height as i32).contains(&hot_y);
-        fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))
-    }).collect());
+    let all = DECODED_POINTERS.get_or_init(|| POINTERS.iter().map(|&(_, pngs, hot)| decode_pointer(pngs, hot)).collect());
     all[at].clone()
+}
+
+/// A pointer of its two PNGs, `None` when the smaller does not decode to its
+/// size with the hot spot on it; without a larger picture when the other
+/// does not.
+fn decode_pointer((small, large): Sizes, (hot_x, hot_y): (i32, i32)) -> Option<Arc<PointerImage>> {
+    let (width, height, rgba) = decode_rgba(small)?;
+    let fits = width == ICON_SIZE && height == ICON_SIZE && (0..width as i32).contains(&hot_x)
+               && (0..height as i32).contains(&hot_y);
+    let hi = decode_rgba(large).map(|(w, h, rgba)| Arc::new(HostImage { w, h, argb: rgba_to_argb(&rgba) }));
+    fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi }))
 }
 
 /// The alarms' manifest: each `WA_*` and its WAV.
