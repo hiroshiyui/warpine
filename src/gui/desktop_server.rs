@@ -95,7 +95,7 @@ use crate::loader::MutexExt;
 
 use super::damage::{Damage, Rect};
 use crate::input::proto::{Bar, ChoiceMsg, Methods};
-use super::desktop_events::{to_input, SYSTEM_POINTERS};
+use super::desktop_events::{is_mouse, is_touch, to_input, SYSTEM_POINTERS};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
 use super::pointer::{HostPointer, PointerImage, PointerShape, SystemPointer};
@@ -538,6 +538,8 @@ struct Server {
     /// What the host's input method was last told the focused control
     /// takes: the active client's (ADR-0197 addendum 2026-12-16).
     text_kind: crate::desktop::proto::TextKind,
+    /// The fingers on the screen (ADR-0240).
+    touch: super::touch::Touch,
     /// Keys through the input service, and the link to it (ADR-0215).
     typing: typing::Typing,
     overlays: overlays::Overlays,
@@ -676,6 +678,7 @@ impl Server {
         // The end signals are Warpine's (`desktop::shutdown`): SDL's handlers
         // would only queue a quit event.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
+        super::desktop_events::take_fingers_from_sdl();
         let sdl = sdl3::init().map_err(std::io::Error::other)?;
         let video = sdl.video().map_err(std::io::Error::other)?;
         info!("desktop server: SDL video driver {}", video.current_video_driver());
@@ -768,7 +771,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, overlays: Default::default(), processes: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -933,6 +936,7 @@ impl Server {
             }
             for c in self.clients.values() { c.flush(); }
             self.run_script();
+            self.rested();
             self.typing.tick(&mut self.queue, Instant::now());
             self.dispatch_input();
             self.check_stall();
@@ -972,6 +976,9 @@ impl Server {
             timeout = timeout.min(OUTBOX_RETRY);
         }
         if let Some(at) = self.processes.deadline() {
+            timeout = timeout.min(at.saturating_duration_since(now));
+        }
+        if let Some(at) = self.touch.deadline() {
             timeout = timeout.min(at.saturating_duration_since(now));
         }
         if let Some(at) = self.typing.deadline() {
@@ -1034,6 +1041,10 @@ impl Server {
                 }
             }
             e => {
+                if let Some(f) = super::desktop_events::finger(&e, self.comp.size()) {
+                    return self.on_finger(f, Instant::now());
+                }
+                if is_mouse(&e) { self.pointer.moved_by_touch(is_touch(&e)); }
                 if let Some(input) = to_input(&e) {
                     if let Input::Motion { x, y, .. } | Input::Button { x, y, .. } | Input::Wheel { x, y, .. } = input {
                         self.last_pointer = (x, y);
@@ -1044,12 +1055,27 @@ impl Server {
         }
     }
 
+    fn on_finger(&mut self, finger: super::touch::Finger, now: Instant) {
+        let acts = self.touch.finger(finger, now);
+        self.act(acts);
+    }
+
+    /// A finger that has rested long enough.
+    fn rested(&mut self) {
+        let acts = self.touch.tick(Instant::now());
+        self.act(acts);
+    }
+
+    fn act(&mut self, acts: Vec<super::touch::Act>) {
+        for a in acts { self.on_sdl(super::desktop_events::touch_event(a)); }
+    }
+
     /// Queue `input`, unless it is the process manager's (ADR-0231);
     /// pointer moves waiting next to each other become one.
     fn queue_input(&mut self, input: Input) {
         if self.manage(&input) { return; }
-        if let (Some(Input::Motion { x, y, dx, dy, buttons }), Input::Motion { x: nx, y: ny, dx: ndx, dy: ndy, buttons: nb })
-            = (self.queue.back_mut(), &input) {
+        if let (Some(Input::Motion { x, y, dx, dy, buttons, touch }), Input::Motion { x: nx, y: ny, dx: ndx, dy: ndy, buttons: nb, touch: nt })
+            = (self.queue.back_mut(), &input) && touch == nt {
             (*x, *y, *buttons) = (*nx, *ny, *nb);
             *dx = dx.saturating_add(*ndx);
             *dy = dy.saturating_add(*ndy);
@@ -1084,6 +1110,10 @@ impl Server {
                     // effect before the clock moves.
                     self.compose();
                     if let Some(e) = &mut self.effects { e.step(Duration::from_millis(ms)); }
+                }
+                gui_script::Input::Finger { at, id, phase, x, y } => {
+                    let now = self.script.as_ref().map_or_else(Instant::now, |s| s.moment(at));
+                    self.on_finger(super::touch::Finger { id: (0, id), phase, x: x as f32, y: y as f32 }, now);
                 }
                 step => {
                     if let Some(e) = script_input_to_event(&step) {
@@ -2588,9 +2618,9 @@ mod tests {
 
     #[test]
     fn only_pointer_moves_and_wheel_turns_leave_the_input_where_it_is() {
-        assert!(!moves_input(&Input::Motion { x: 0, y: 0, dx: 1, dy: 1, buttons: 0 }));
-        assert!(!moves_input(&Input::Wheel { x: 0, y: 0, steps: 1, h_steps: 0 }));
-        assert!(moves_input(&Input::Button { down: true, button: 1, clicks: 1, x: 0, y: 0 }));
+        assert!(!moves_input(&Input::Motion { x: 0, y: 0, dx: 1, dy: 1, buttons: 0, touch: false }));
+        assert!(!moves_input(&Input::Wheel { x: 0, y: 0, steps: 1, h_steps: 0, touch: false }));
+        assert!(moves_input(&Input::Button { down: true, button: 1, clicks: 1, x: 0, y: 0, touch: false }));
         assert!(moves_input(&Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false }));
         assert!(moves_input(&Input::Text("a".into())));
         assert!(moves_input(&Input::Drop { x: 0, y: 0, paths: vec![] }));
@@ -2659,8 +2689,8 @@ mod tests {
         model.update(1, &update(1, 0, frame(1)), |f| f >> 20 == 1);
         model.update(2, &update(2, 200, 0), |f| f >> 20 == 2);
         assert_eq!(model.key_target(), Some(1));
-        let motion = |x| Input::Motion { x, y: 10, dx: 1, dy: 0, buttons: 0 };
-        let press = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 10 };
+        let motion = |x| Input::Motion { x, y: 10, dx: 1, dy: 0, buttons: 0, touch: false };
+        let press = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 10, touch: false };
         let key = Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false };
         let mut queue = VecDeque::from([motion(10), motion(250), press(true, 250), key.clone(), motion(20)]);
         let mut flight = InFlight::default();
@@ -2712,7 +2742,7 @@ mod tests {
         t.set_engine(true, &mut VecDeque::new());
         let place = Rect::at(50, 50, 20, 20);
         t.bar_is(Some(typing::BarPlace { area: place, cells: vec![(place, typing::Cell::Mode)] }));
-        let click = |down| Input::Button { down, button: 1, clicks: 1, x: 55, y: 55 };
+        let click = |down| Input::Button { down, button: 1, clicks: 1, x: 55, y: 55, touch: false };
         let (mut q, mut flight) = (VecDeque::from([click(true), click(false)]), InFlight::default());
         for _ in 0..2 { t.queued(); }
         flight.sent(1, 2, true, Instant::now());
@@ -2759,7 +2789,7 @@ mod tests {
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, frame(1), false), |f| f >> 20 == 1);
         model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
-        let press = |x| Input::Button { down: true, button: 1, clicks: 1, x, y: 50 };
+        let press = |x| Input::Button { down: true, button: 1, clicks: 1, x, y: 50, touch: false };
         let key = Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false };
         let flight = InFlight::default();
         let go = |m: &mut DesktopModel, input: Input| {
@@ -2772,12 +2802,12 @@ mod tests {
         assert_eq!(model.held_by(), None, "and not routed");
         assert_eq!(go(&mut model, key.clone()), Some(Some(2)), "keys go to the box's program");
         assert_eq!(go(&mut model, press(250)), Some(Some(2)), "its own windows take clicks");
-        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 250, y: 50 });
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 250, y: 50, touch: false });
         // Its frame no longer drawn: it holds nothing.
         model.update(2, &update(2, 200, 0, false), |f| f >> 20 == 2);
         assert_eq!(model.system_modal(), None);
         assert_eq!(go(&mut model, press(50)), Some(Some(1)));
-        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50 });
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50, touch: false });
         // Ended by its program.
         model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
         assert!(model.set_system_modal(2, boxed(2)));
@@ -2790,7 +2820,7 @@ mod tests {
         model.remove_client(2);
         assert_eq!(model.system_modal(), None);
         assert_eq!(go(&mut model, press(50)), Some(Some(1)));
-        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50 });
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50, touch: false });
         // A package's process is refused.
         model.update(3, &update(3, 400, 0, true), |f| f >> 20 == 3);
         model.confine(3);
@@ -2817,7 +2847,7 @@ mod tests {
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, false), |f| f >> 20 == 1);
         model.update(2, &update(2, 200, true), |f| f >> 20 == 2);
-        let button = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 50 };
+        let button = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 50, touch: false };
         let flight = InFlight::default();
         let go = |m: &mut DesktopModel, input: Input| {
             let mut q = VecDeque::from([input]);

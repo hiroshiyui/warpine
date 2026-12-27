@@ -55,6 +55,13 @@
 //!   [`DRAG_STEP_MS`]: as often as a real mouse reports, to measure
 //!   smoothness (`ci/measure_smoothness.sh`). The time on its line is
 //!   ignored.
+//! * `tap X Y`, `dbltap X Y` — a finger taps at `(X, Y)`, once or twice
+//!   (ADR-0240). `hold X Y MS` — it rests there for `MS` milliseconds (500
+//!   are a long press).
+//! * `swipe X1 Y1 X2 Y2 MS` — a finger comes down at `(X1, Y1)`, goes to
+//!   `(X2, Y2)` over `MS` milliseconds and lifts; `swipe2` — two do, the
+//!   second 40 pels right of the first; `holdswipe` — one that rests for a
+//!   long press first.
 //! * `rdrag X1 Y1 X2 Y2` — the same with the right button, OS/2's drag
 //!   button; `[MOD+]...rdrag` holds modifier keys until the release (`ctrl+rdrag`
 //!   copies in a PM drag).
@@ -105,6 +112,8 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use super::touch::Phase;
 
 /// Environment variable naming the script file.
 pub const SCRIPT_ENV: &str = "WARPINE_GUI_SCRIPT";
@@ -263,6 +272,13 @@ pub enum Action {
     /// The wheel turned `steps` notches and tilted `h_steps` at `(x, y)`
     /// (`wheel X Y N [H]`).
     Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
+    /// A finger taps at `(x, y)`, `taps` times in quick succession
+    /// (`tap X Y`, `dbltap X Y`; ADR-0240).
+    Tap { x: i32, y: i32, taps: u8 },
+    /// `fingers` side by side come down at `(x1, y1)`, rest for `hold` ms,
+    /// go to `(x2, y2)` over `ms` and lift (`swipe X1 Y1 X2 Y2 MS`, `swipe2`
+    /// with two, `hold X Y MS`, `holdswipe X1 Y1 X2 Y2 MS`).
+    Swipe { fingers: u8, x1: i32, y1: i32, x2: i32, y2: i32, hold: u64, ms: u64, step: u64 },
     /// Two left clicks in quick succession (`dblclick X Y`).
     DblClick { x: i32, y: i32 },
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
@@ -317,6 +333,9 @@ pub enum Input {
     /// The wheel turned `steps` notches (up positive) and tilted `h_steps`
     /// (right positive) at `(x, y)`.
     Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
+    /// What a finger did, at its time in the script: whether it rests is
+    /// told by that and not by how fast the machine is.
+    Finger { at: u64, id: u64, phase: Phase, x: i32, y: i32 },
     /// Host file `path` dropped at `(x, y)`.
     Drop { x: i32, y: i32, path: String },
     /// Write the desktop to the path; with `Some((x, y))` the pointer is
@@ -411,6 +430,27 @@ fn push_drag_moves(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1
     out.push((at + (n as u64 + 1) * step, Input::MouseUp { button, x: x2, y: y2 }));
 }
 
+/// The ms a scripted tap takes, and those before the next of two.
+const TAP_MS: u64 = 40;
+/// The ms a scripted long press rests before it moves: past
+/// [`super::touch::LONG_PRESS`].
+const HOLD_MS: u64 = 600;
+/// How far apart the fingers of a scripted swipe are, in pels.
+const FINGERS_APART: i32 = 40;
+
+/// Append `n` fingers' swipe (see [`Action::Swipe`]), one move every `step`
+/// ms.
+fn push_swipe(out: &mut Vec<(u64, Input)>, at: u64, n: u8, (x1, y1): (i32, i32), (x2, y2): (i32, i32), (hold, ms, step): (u64, u64, u64)) {
+    let mut put = |at, phase, x, y| for id in 0..u64::from(n) {
+        out.push((at, Input::Finger { at, id, phase, x: x + id as i32 * FINGERS_APART, y }));
+    };
+    put(at, Phase::Down, x1, y1);
+    let (begin, moves) = (at + hold, if (x1, y1) == (x2, y2) { 0 } else { glide_moves(ms, step) });
+    let way = |a: i32, b: i32, i: u64| (i64::from(a) + (i64::from(b) - i64::from(a)) * i as i64 / moves.max(1) as i64) as i32;
+    for i in 1..=moves { put(begin + i * step, Phase::Move, way(x1, x2, i), way(y1, y2, i)); }
+    put(begin + ms.max(moves * step), Phase::Up, x2, y2);
+}
+
 impl Action {
     /// The primitive events this action consists of, starting at `at` ms,
     /// each with the time it becomes due. Times never decrease.
@@ -433,6 +473,11 @@ impl Action {
                 out.push((at, Input::MouseUp { button: Button::Right, x, y }));
             }),
             &Action::Wheel { x, y, steps, h_steps } => out.push((at, Input::Wheel { x, y, steps, h_steps })),
+            &Action::Tap { x, y, taps } => for i in 0..u64::from(taps) {
+                push_swipe(&mut out, at + i * TAP_MS * 2, 1, (x, y), (x, y), (0, TAP_MS, 1));
+            },
+            &Action::Swipe { fingers, x1, y1, x2, y2, hold, ms, step } =>
+                push_swipe(&mut out, at, fingers, (x1, y1), (x2, y2), (hold, ms, step)),
             &Action::DblClick { x, y } => {
                 let button = Button::Left;
                 out.push((at, Input::MouseDown { button, x, y }));
@@ -555,6 +600,17 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                         .map(|[x, y, steps]| Action::Wheel { x, y, steps, h_steps: 0 }))
                     .ok_or_else(|| err("wheel needs X Y and notches from -64 to 64 (and a tilt, likewise)"))?
             }
+            "tap" => coords(args).map(|[x, y]| Action::Tap { x, y, taps: 1 })
+                .ok_or_else(|| err("tap needs X and Y"))?,
+            "dbltap" => coords(args).map(|[x, y]| Action::Tap { x, y, taps: 2 })
+                .ok_or_else(|| err("dbltap needs X and Y"))?,
+            "hold" => coords(args).and_then(|[x, y, ms]| Some(Action::Swipe {
+                    fingers: 1, x1: x, y1: y, x2: x, y2: y, hold: u64::try_from(ms).ok()?, ms: 0, step }))
+                .ok_or_else(|| err("hold needs X Y MS"))?,
+            "swipe" | "swipe2" | "holdswipe" => coords(args).and_then(|[x1, y1, x2, y2, ms]| Some(Action::Swipe {
+                    fingers: if name == "swipe2" { 2 } else { 1 }, x1, y1, x2, y2,
+                    hold: if name == "holdswipe" { HOLD_MS } else { 0 }, ms: u64::try_from(ms).ok()?, step }))
+                .ok_or_else(|| err("swipe needs X1 Y1 X2 Y2 MS"))?,
             "dblclick" => coords(args).map(|[x, y]| Action::DblClick { x, y })
                 .ok_or_else(|| err("dblclick needs X and Y"))?,
             "drag" | "rdrag" if args.split_whitespace().count() == 5 => {
@@ -608,7 +664,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
-                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, compose, dump, effects or quit)")),
+                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, compose, dump, effects, tap, dbltap, hold, swipe, swipe2, holdswipe or quit)")),
         };
         steps.push(Step { at_ms, action });
     }
@@ -652,7 +708,7 @@ impl GuiScript {
             match input {
                 Input::MouseDown { x, y, .. } | Input::MouseDoubleDown { x, y, .. } | Input::MouseDrag { x, y, .. }
                 | Input::MouseMove { x, y } | Input::MouseUp { x, y, .. } | Input::Wheel { x, y, .. }
-                | Input::Drop { x, y, .. } => at = Some((*x, *y)),
+                | Input::Finger { x, y, .. } | Input::Drop { x, y, .. } => at = Some((*x, *y)),
                 Input::Dump(_, p @ Some(_)) => *p = at,
                 _ => {}
             }
@@ -716,6 +772,11 @@ impl GuiScript {
             None => due,
         };
         self.pending.drain(..n).map(|e| e.1).collect()
+    }
+
+    /// The moment `ms` of a script that has begun.
+    pub fn moment(&self, ms: u64) -> Instant {
+        self.started.unwrap_or_else(Instant::now) + std::time::Duration::from_millis(ms)
     }
 
     /// When the next event becomes due, so the GUI loop can sleep until
@@ -990,6 +1051,30 @@ mod tests {
         assert!(parse("1 text").unwrap_err().contains("text needs a string"));
         assert!(parse("1 fly").unwrap_err().contains("rclick, dblclick, drag, key, dragkey, text"));
         assert!(parse("1 super+click 1 2").unwrap_err().contains("unknown modifier"));
+    }
+
+    /// The fingers' times are the script's, whenever they are read.
+    #[test]
+    fn fingers_tap_rest_and_swipe() {
+        let fingers = |line: &str| -> Vec<(u64, u64, Phase, i32, i32)> {
+            let steps = parse(line).unwrap_or_else(|e| panic!("{e}"));
+            steps[0].action.expand(100).into_iter().map(|(due, i)| match i {
+                Input::Finger { at, id, phase, x, y } => { assert_eq!(due, at); (at, id, phase, x, y) }
+                other => panic!("{other:?}"),
+            }).collect()
+        };
+        use Phase::{Down, Move, Up};
+        assert_eq!(fingers("1 tap 5 6"), [(100, 0, Down, 5, 6), (140, 0, Up, 5, 6)]);
+        assert_eq!(fingers("1 dbltap 5 6")[2..], [(180, 0, Down, 5, 6), (220, 0, Up, 5, 6)]);
+        assert_eq!(fingers("1 hold 5 6 700"), [(100, 0, Down, 5, 6), (800, 0, Up, 5, 6)]);
+        let swipe = fingers("1 swipe 0 0 100 50 200");
+        assert_eq!((swipe[0], swipe[1].2, *swipe.last().unwrap()), ((100, 0, Down, 0, 0), Move, (300, 0, Up, 100, 50)));
+        assert_eq!(swipe[swipe.len() - 2], (300, 0, Move, 100, 50), "there before it lifts");
+        let two = fingers("1 swipe2 0 0 0 50 200");
+        assert_eq!(two[..2], [(100, 0, Down, 0, 0), (100, 1, Down, FINGERS_APART, 0)]);
+        let held = fingers("1 holdswipe 0 0 0 50 200");
+        assert!(held[1].0 - held[0].0 > super::super::touch::LONG_PRESS.as_millis() as u64);
+        for bad in ["1 tap 5", "1 hold 5 6", "1 hold 5 6 -1", "1 swipe 1 2 3 4"] { assert!(parse(bad).is_err(), "{bad}"); }
     }
 
     #[test]

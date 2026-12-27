@@ -822,6 +822,7 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str,
     if let Some(other) = std::env::var_os(text_screen::VIO_ENV).filter(|v| !v.eq_ignore_ascii_case(text_screen::VIO_WINDOW)) {
         eprintln!("warpine: {}={} is not {}; ignored", text_screen::VIO_ENV, other.to_string_lossy(), text_screen::VIO_WINDOW);
     }
+    gui::desktop_events::take_fingers_from_sdl();
     let sdl = sdl3::init().expect("Failed to initialise SDL");
     let (gui_sender, gui_rx) = gui::create_gui_channel();
     shared.window_mgr.lock_or_recover().gui_tx = Some(gui_sender);
@@ -1198,6 +1199,7 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
     if is_pm {
         // PM app: SDL must be initialised on the main thread.
+        gui::desktop_events::take_fingers_from_sdl();
         let sdl = sdl3::init().expect("Failed to initialise SDL");
         let (gui_sender, gui_rx) = gui::create_gui_channel();
 

@@ -31,6 +31,7 @@ pub mod page_record;
 pub mod canvas;
 pub mod assets;
 pub mod clicks;
+pub mod touch;
 pub mod audio;
 pub mod audio_capture;
 pub mod audio_record;

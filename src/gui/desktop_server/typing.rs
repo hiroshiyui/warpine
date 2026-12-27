@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(d.sees([held(LCtrl, false)]), 0);
         assert_eq!(d.sees(chord.clone()), 0);
         assert_eq!(d.sees(chord.clone()), 1);
-        for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1 }] {
+        for between in [held(A, true), Input::Button { down: true, button: 1, x: 0, y: 0, clicks: 1, touch: false }] {
             assert_eq!(d.sees([held(LCtrl, true), held(LShift, true), between, held(LShift, false), held(LCtrl, false)]), 0, "a shortcut");
         }
         assert_eq!(d.sees([held(LCtrl, true), held(LCtrl, false), held(LShift, true), held(LShift, false)]), 0, "one after the other");
@@ -1143,8 +1143,8 @@ mod tests {
         let (grip, name, dock) = (Rect::at(100, 50, 10, 20), Rect::at(110, 50, 60, 20), Rect::at(170, 50, 16, 20));
         d.t.bar_is(Some(BarPlace { area: Rect::at(100, 50, 86, 20), cells: vec![(grip, Cell::Grip), (name, Cell::Name), (dock, Cell::Dock)] }));
         let mouse = |d: &mut Desk, i| { d.q.push_back(i); d.t.queued(); d.t.on_overlay(&mut d.q, Some(PROGRAM), false, d.now).is_some() };
-        let button = |down, x, y| Input::Button { down, button: LEFT_BUTTON, x, y, clicks: 1 };
-        let to = |x, y| Input::Motion { x, y, dx: 0, dy: 0, buttons: 0 };
+        let button = |down, x, y| Input::Button { down, button: LEFT_BUTTON, x, y, clicks: 1, touch: false };
+        let to = |x, y| Input::Motion { x, y, dx: 0, dy: 0, buttons: 0, touch: false };
         assert!(mouse(&mut d, button(true, 104, 55)));
         assert_eq!(d.t.dragged(), None, "a click moves nothing");
         assert!(mouse(&mut d, to(604, 355)));
@@ -1173,7 +1173,7 @@ mod tests {
     fn a_press_waiting_as_the_bar_moves_is_for_where_it_was() {
         let mut d = Desk::new();
         d.t.set_methods(&Methods { bar: Bar::Floating, ..methods(2, NextKey::None) });
-        let press = |x| Input::Button { down: true, button: RIGHT_BUTTON, x, y: 12, clicks: 1 };
+        let press = |x| Input::Button { down: true, button: RIGHT_BUTTON, x, y: 12, clicks: 1, touch: false };
         let taken = |d: &mut Desk| d.t.on_overlay(&mut d.q, None, false, d.now).is_some();
         d.t.bar_is(Some(mode_alone(Rect::at(10, 10, 20, 20))));
         for x in [12, 212] { d.q.push_back(press(x)); d.t.queued(); }
@@ -1228,7 +1228,7 @@ mod tests {
         let mut d = Desk::new();
         d.t.bar_is(Some(mode_alone(Rect::at(10, 10, 20, 20))));
         let click = |d: &mut Desk, button| {
-            for down in [true, false] { d.q.push_back(Input::Button { down, button, x: 12, y: 12, clicks: 1 }); d.t.queued(); }
+            for down in [true, false] { d.q.push_back(Input::Button { down, button, x: 12, y: 12, clicks: 1, touch: false }); d.t.queued(); }
             while d.t.on_overlay(&mut d.q, None, false, d.now).is_some() {}
             assert!(d.q.is_empty());
             d.t.asks().contains(&Ask::Next)
@@ -1273,7 +1273,7 @@ mod tests {
         let mut d = Desk::new();
         d.compose('k', "k");
         d.took();
-        let click = Input::Button { down: true, button: 1, clicks: 1, x: 5, y: 6 };
+        let click = Input::Button { down: true, button: 1, clicks: 1, x: 5, y: 6, touch: false };
         d.type_in(press('x').into_iter().chain([click.clone()]).chain(press('y')));
         d.field(takes(Some(InputType::Text)));
         d.answer(Answer { commit: "か".into(), ..Default::default() });
@@ -1374,7 +1374,7 @@ mod tests {
         d.took();
         d
     }
-    fn button(down: bool, button: u8, x: i32, y: i32) -> Input { Input::Button { down, button, clicks: 1, x, y } }
+    fn button(down: bool, button: u8, x: i32, y: i32) -> Input { Input::Button { down, button, clicks: 1, x, y, touch: false } }
     /// What the list takes of `inputs`, one at a time.
     fn on_list(d: &mut Desk, held: bool, inputs: &[Input]) -> Vec<bool> {
         inputs.iter().map(|i| {
@@ -1404,7 +1404,7 @@ mod tests {
     #[test]
     fn the_list_takes_the_pointer_over_it_only() {
         let mut d = offering();
-        let motion = |x| Input::Motion { x, y: 125, dx: 0, dy: 0, buttons: 0 };
+        let motion = |x| Input::Motion { x, y: 125, dx: 0, dy: 0, buttons: 0, touch: false };
         let greyed = [button(true, 1, 120, 115), button(false, 1, 120, 115), button(true, 3, 120, 105), button(false, 3, 120, 105)];
         assert_eq!(on_list(&mut d, false, &greyed), [true; 4]);
         assert!(!d.t.waits(), "nothing chosen");

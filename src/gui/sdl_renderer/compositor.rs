@@ -30,6 +30,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FRect, Texture, TextureCreator};
 use sdl3::video::{Window, WindowContext};
 use crate::gui::cursor::CursorMark;
+use crate::gui::desktop_events;
 use crate::gui::scale;
 use sdl3::render::ScaleMode;
 use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
@@ -392,9 +393,10 @@ fn canvas_pels(canvas: &mut Canvas<Window>) -> (u32, u32) {
     (w, h)
 }
 
-/// A host event's pointer position in pels of `canvas`'s desktop.
+/// A host event's pointer position in pels of `canvas`'s desktop. A finger's
+/// stays a part of the window, which `desktop_events::finger` turns into pels.
 fn event_to_pels(canvas: &Canvas<Window>, e: &mut sdl3::event::Event) {
-    if scale::active_dp() != 1.0 { e.convert_coords(canvas); }
+    if scale::active_dp() != 1.0 && desktop_events::is_mouse(e) { e.convert_coords(canvas); }
 }
 
 /// Create the desktop window and a `kind` compositor for it. A layered

@@ -39,6 +39,7 @@ pub mod pm_drag;
 pub mod pm_dragimage;
 pub mod pm_lazydrag;
 pub mod pm_scrollbar;
+pub(crate) mod pm_touch;
 pub mod pm_cursor;
 mod pm_destroy;
 pub mod pm_pointer;
@@ -1824,7 +1825,7 @@ impl Loader {
 
             LM_QUERYITEMTEXT | LM_QUERYITEMTEXTLENGTH | LM_SETITEMTEXT | LM_SETITEMHANDLE
             | LM_QUERYITEMHANDLE | LM_SEARCHSTRING | LM_SETTOPINDEX | LM_QUERYTOPINDEX
-            | LM_SETITEMHEIGHT if class_name == pm_controls::CLASS_LISTBOX => {
+            | LM_SETITEMHEIGHT | WM_VSCROLL if class_name == pm_controls::CLASS_LISTBOX => {
                 self.listbox_message(hwnd, msg, mp1, mp2)
             }
 

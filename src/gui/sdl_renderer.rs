@@ -42,6 +42,7 @@ use super::damage::{Damage, Rect, blit_clipped};
 use super::cursor::CursorMark;
 
 mod frame_effects;
+mod touch_press;
 pub(crate) mod compositor;
 use compositor::{Compositor, CompositorKind, Overlay, Scene, SceneFrame};
 use super::frame_stats::FrameStats;
@@ -690,10 +691,10 @@ fn menu_command_msg(styles: &HashMap<u32, u16>, id: u32) -> u32 {
 /// The scroll messages a wheel event makes: `steps` notches up (positive)
 /// or down as `WM_VSCROLL` `SB_LINEUP` / `SB_LINEDOWN`, and `h_steps`
 /// right (positive) or left as `WM_HSCROLL` `SB_LINERIGHT` / `SB_LINELEFT`,
-/// each `WHEEL_LINES` lines a notch (round six: the horizontal wheel).
-fn wheel_scrolls(steps: i32, h_steps: i32) -> Vec<(u32, u32)> {
+/// each `lines_each` lines (round six: the horizontal wheel).
+fn wheel_scrolls(steps: i32, h_steps: i32, lines_each: u32) -> Vec<(u32, u32)> {
     use crate::loader::constants::{SB_LINEDOWN, SB_LINELEFT, SB_LINERIGHT, SB_LINEUP, WM_HSCROLL, WM_VSCROLL};
-    let lines = |n: i32| n.unsigned_abs() as usize * loader_input::WHEEL_LINES as usize;
+    let lines = |n: i32| n.unsigned_abs() as usize * lines_each as usize;
     let v = (WM_VSCROLL, if steps > 0 { SB_LINEUP } else { SB_LINEDOWN });
     let h = (WM_HSCROLL, if h_steps > 0 { SB_LINERIGHT } else { SB_LINELEFT });
     std::iter::repeat_n(v, lines(steps)).chain(std::iter::repeat_n(h, lines(h_steps))).collect()
@@ -1507,6 +1508,10 @@ pub struct SdlRenderer {
     /// the pointer moves `DRAG_THRESHOLD` pels with the button held
     /// (`pm_drag.rs`).
     drag_press: Option<DragPress>,
+    /// The fingers on the screen of a program that draws its desktop
+    /// itself, and what the one that pressed button 1 does (ADR-0240).
+    touch: super::touch::Touch,
+    touch_press: touch_press::TouchPress,
     /// Ctrl, Shift and Alt as the last key event left them: button 2's
     /// lazy drag gestures (ADR-0045 addendum).
     held_mods: (bool, bool, bool),
@@ -1552,6 +1557,8 @@ pub struct SdlRenderer {
     /// the pointer is, the keys held (scan and key code), and the pointer's
     /// shape it was last given: for when it dies (ADR-0224).
     remote_buttons: (u8, (i32, i32)),
+    /// Those of them a finger holds.
+    remote_touch: u8,
     remote_keys: Vec<(i32, u32)>,
     remote_shape: Option<Option<super::pointer::PointerShape>>,
     /// The desktop server asks what the focused window takes (ADR-0215),
@@ -2306,6 +2313,8 @@ impl SdlRenderer {
             stats: FrameStats::new(now),
             drag_state: None,
             drag_press: None,
+            touch: Default::default(),
+            touch_press: Default::default(),
             held_mods: (false, false, false),
             resize_state: None,
             pending_chrome: None,
@@ -2343,6 +2352,7 @@ impl SdlRenderer {
             ime_composing: false,
             ime_kind: Default::default(),
             remote_buttons: (0, (0, 0)),
+            remote_touch: 0,
             remote_keys: Vec::new(),
             remote_shape: None,
             field_ask: None,
@@ -2428,8 +2438,9 @@ impl SdlRenderer {
         use crate::desktop::proto::Input;
         match *input {
             Input::Motion { x, y, .. } => self.remote_buttons.1 = (x, y),
-            Input::Button { down, button, x, y, .. } if (1..=u8::BITS as u8).contains(&button) => {
+            Input::Button { down, button, x, y, touch, .. } if (1..=u8::BITS as u8).contains(&button) => {
                 let bit = 1 << (button - 1);
+                self.remote_touch = if touch && down { self.remote_touch | bit } else { self.remote_touch & !bit };
                 self.remote_buttons.0 = if down { self.remote_buttons.0 | bit } else { self.remote_buttons.0 & !bit };
                 self.remote_buttons.1 = (x, y);
             }
@@ -2454,15 +2465,17 @@ impl SdlRenderer {
             if let Some(event) = super::desktop_events::to_event(&up) { self.handle_sdl_event(event, shared); }
         }
         let (x, y) = self.remote_buttons.1;
+        // A finger's press the program has not heard of is none.
+        if self.touch_press.forget_unheard() { self.remote_buttons.0 &= !1; }
         for button in 1..=u8::BITS as u8 {
             if self.remote_buttons.0 & 1 << (button - 1) == 0 { continue; }
-            let up = crate::desktop::proto::Input::Button { down: false, button, clicks: 1, x, y };
+            let up = crate::desktop::proto::Input::Button { down: false, button, clicks: 1, x, y, touch: self.remote_touch & 1 << (button - 1) != 0 };
             if let Some(event) = super::desktop_events::to_event(&up) {
                 let event = self.pm_mouse(shared, event, true);
                 self.handle_sdl_event(event, shared);
             }
         }
-        self.remote_buttons.0 = 0;
+        (self.remote_buttons.0, self.remote_touch) = (0, 0);
         self.ime_area = None;
         // The last server's question: its answer is none to this one's.
         self.field_ask = None;
@@ -3136,7 +3149,7 @@ impl SdlRenderer {
                 time_ms: wm.sys_value(SV_DBLCLKTIME).max(0) as u32,
                 cx: wm.sys_value(SV_CXDBLCLK),
                 cy: wm.sys_value(SV_CYDBLCLK),
-                swap: wm.sys_value(SV_SWAPBUTTON) != 0,
+                swap: wm.sys_value(SV_SWAPBUTTON) != 0 && !super::desktop_events::is_touch(&event),
             }
         };
         match event {
@@ -3151,7 +3164,19 @@ impl SdlRenderer {
         }
     }
 
+    /// What fingers did, as the mouse events of a program that draws its
+    /// desktop itself.
+    fn touch_events(&mut self, shared: &SharedState, acts: Vec<super::touch::Act>) -> Vec<Event> {
+        if !acts.is_empty() && let Host::Local(l) = &mut self.host { l.pointer.moved_by_touch(true); }
+        acts.into_iter().map(|a| self.pm_mouse(shared, super::desktop_events::touch_event(a), true)).collect()
+    }
+
     fn handle_sdl_event(&mut self, event: Event, shared: &Arc<SharedState>) -> bool {
+        self.touched(shared, event).into_iter().all(|e| self.handle_input(e, shared))
+    }
+
+    /// An event as the program gets it (see [`Self::handle_sdl_event`]).
+    fn handle_input(&mut self, event: Event, shared: &Arc<SharedState>) -> bool {
         if matches!(event, Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. }
                     | Event::MouseWheel { .. } | Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. }) {
             self.stats.record_input(Instant::now());
@@ -3307,11 +3332,13 @@ impl SdlRenderer {
             // notch, to the window under the pointer when it is read; its
             // tilt likewise WM_HSCROLL SB_LINELEFT / SB_LINERIGHT (round six,
             // Warpine's own: PM documents no horizontal wheel).
-            Event::MouseWheel { x, y, integer_x, integer_y, direction, mouse_x, mouse_y, .. } => {
+            Event::MouseWheel { x, y, integer_x, integer_y, direction, mouse_x, mouse_y, which, .. } => {
+                // (What fingers scroll is counted in lines.)
+                let touch = which == super::desktop_events::TOUCH;
                 let (px, py) = (mouse_x as i32, (dh as i32 - 1) - mouse_y as i32);
                 let steps = super::desktop_events::wheel_steps(y, integer_y, direction);
                 let h_steps = super::desktop_events::wheel_steps(x, integer_x, direction);
-                for (msg, cmd) in wheel_scrolls(steps, h_steps) {
+                for (msg, cmd) in wheel_scrolls(steps, h_steps, if touch { 1 } else { loader_input::WHEEL_LINES as u32 }) {
                     push_pointer(shared, msg, px, py, cmd << 16);
                 }
             }
@@ -3914,7 +3941,17 @@ impl PmRenderer for SdlRenderer {
             // Host pixels to pels (ADR-0159 addendum).
             .map(|mut e| { if let Host::Local(l) = &self.host { l.desktop.to_pels(&mut e); } e })
             .collect();
-        let mut events: Vec<_> = raw.into_iter().map(|e| self.pm_mouse(shared, e, true)).collect();
+        let mut events = Vec::new();
+        let size = self.desktop_size();
+        for e in raw {
+            match super::desktop_events::finger(&e, size) {
+                Some(f) => { let acts = self.touch.finger(f, Instant::now()); events.extend(self.touch_events(shared, acts)); }
+                None => {
+                    if super::desktop_events::is_mouse(&e) && let Host::Local(l) = &mut self.host { l.pointer.moved_by_touch(false); }
+                    events.push(self.pm_mouse(shared, e, true));
+                }
+            }
+        }
 
         // Scripted session: turn due steps into input events and captures.
         let scripted = self.script.as_mut().map(GuiScript::due).unwrap_or_default();
@@ -3963,14 +4000,24 @@ impl PmRenderer for SdlRenderer {
                     let dh = self.desktop_size().1 as i32;
                     host_drop(shared, x, (dh - 1) - y, vec![path]);
                 }
+                gui_script::Input::Finger { at, id, phase, x, y } => {
+                    let now = self.script.as_ref().map_or_else(Instant::now, |s| s.moment(at));
+                    let acts = self.touch.finger(super::touch::Finger { id: (0, id), phase, x: x as f32, y: y as f32 }, now);
+                    events.extend(self.touch_events(shared, acts));
+                }
                 // A script's presses say themselves whether they are double
                 // clicks; swapped buttons apply to them too.
                 input => if let Some(e) = script_input_to_event(&input) {
+                    if super::desktop_events::is_mouse(&e) && let Host::Local(l) = &mut self.host { l.pointer.moved_by_touch(false); }
                     let e = self.pm_mouse(shared, e, false);
                     events.push(e);
                 },
             }
         }
+
+        // A finger that has rested long enough.
+        let acts = self.touch.tick(Instant::now());
+        events.extend(self.touch_events(shared, acts));
 
         for event in events {
             if !self.handle_sdl_event(event, shared) {
@@ -4091,7 +4138,7 @@ impl PmRenderer for SdlRenderer {
         let pointer_next = match &mut self.host { Host::Local(l) => l.pointer.tick(Instant::now()), Host::Remote(_) => None };
         let chrome_next = self.pending_chrome.as_ref().map(|p| p.at + CHROME_ANSWER_WAIT);
         let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next)
-            .chain(chrome_next).min();
+            .chain(chrome_next).chain(self.touch.deadline()).min();
         let mut timeout = wait_timeout(Instant::now(), self.next_frame, busy, timed_next);
         if resize_wait {
             timeout = timeout.min(RESIZE_SYNC_POLL);
@@ -4247,6 +4294,7 @@ pub(crate) fn is_host_input(event: &Event) -> bool {
         Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. }
         | Event::MouseWheel { .. } | Event::KeyDown { .. } | Event::KeyUp { .. }
         | Event::TextInput { .. } | Event::TextEditing { .. }
+        | Event::FingerDown { .. } | Event::FingerMotion { .. } | Event::FingerUp { .. } | Event::FingerCanceled { .. }
         | Event::DropBegin { .. } | Event::DropFile { .. } | Event::DropText { .. } | Event::DropComplete { .. })
 }
 
@@ -4970,7 +5018,7 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
             mouse_x: *x as f32, mouse_y: *y as f32, integer_x: *h_steps, integer_y: *steps,
         },
         Input::Quit => Event::Quit { timestamp },
-        Input::Dump(..) | Input::Effects(_) => return None,
+        Input::Dump(..) | Input::Effects(_) | Input::Finger { .. } => return None,
     })
 }
 
@@ -5916,14 +5964,14 @@ mod script_tests {
     fn the_wheels_tilt_scrolls_sideways() {
         use crate::loader::constants::{SB_LINEDOWN, SB_LINELEFT, SB_LINERIGHT, SB_LINEUP, WM_HSCROLL, WM_VSCROLL};
         let lines = loader_input::WHEEL_LINES as usize;
-        assert_eq!(wheel_scrolls(1, 0), vec![(WM_VSCROLL, SB_LINEUP); lines]);
-        assert_eq!(wheel_scrolls(-1, 0), vec![(WM_VSCROLL, SB_LINEDOWN); lines]);
-        assert_eq!(wheel_scrolls(0, 2), vec![(WM_HSCROLL, SB_LINERIGHT); 2 * lines]);
-        assert_eq!(wheel_scrolls(0, -1), vec![(WM_HSCROLL, SB_LINELEFT); lines]);
-        let both = wheel_scrolls(1, -1);
+        assert_eq!(wheel_scrolls(1, 0, lines as u32), vec![(WM_VSCROLL, SB_LINEUP); lines]);
+        assert_eq!(wheel_scrolls(-1, 0, lines as u32), vec![(WM_VSCROLL, SB_LINEDOWN); lines]);
+        assert_eq!(wheel_scrolls(0, 2, lines as u32), vec![(WM_HSCROLL, SB_LINERIGHT); 2 * lines]);
+        assert_eq!(wheel_scrolls(0, -1, lines as u32), vec![(WM_HSCROLL, SB_LINELEFT); lines]);
+        let both = wheel_scrolls(1, -1, lines as u32);
         assert_eq!(both.len(), 2 * lines);
         assert_eq!((both[0], both[lines]), ((WM_VSCROLL, SB_LINEUP), (WM_HSCROLL, SB_LINELEFT)), "the turn, then the tilt");
-        assert!(wheel_scrolls(0, 0).is_empty());
+        assert!(wheel_scrolls(0, 0, lines as u32).is_empty());
     }
     use super::gui_script::{Input, Key, Mods};
     use sdl3::mouse::MouseButton;

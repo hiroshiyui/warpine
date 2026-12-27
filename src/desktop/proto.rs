@@ -43,8 +43,9 @@
 /// the engine has selection keys, ADR-0228; 43 `InputMethods`, ADR-0215 stage 5;
 /// 44 `UnreadAsk` / `Unread`, `CloseWindows` and `ShowProcesses`, the process
 /// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233;
-/// 46 `LANGUAGE=` in `Locale`, ADR-0236).
-pub const PROTOCOL_VERSION: u32 = 46;
+/// 46 `LANGUAGE=` in `Locale`, ADR-0236; 47 `touch` in `Input::Motion`,
+/// `Input::Button` and `Input::Wheel`, ADR-0240).
+pub const PROTOCOL_VERSION: u32 = 47;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -653,10 +654,11 @@ pub enum InputWant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     /// The pointer moved by `(dx, dy)` to `(x, y)`; `buttons` the SDL
-    /// button mask.
-    Motion { x: i32, y: i32, dx: i32, dy: i32, buttons: u32 },
-    /// SDL button number, its click count.
-    Button { down: bool, button: u8, clicks: u8, x: i32, y: i32 },
+    /// button mask; `touch`: a finger did it (ADR-0240).
+    Motion { x: i32, y: i32, dx: i32, dy: i32, buttons: u32, touch: bool },
+    /// SDL button number, its click count (0 for a finger's release that the
+    /// host took back: nothing is dropped); `touch`: a finger did it.
+    Button { down: bool, button: u8, clicks: u8, x: i32, y: i32, touch: bool },
     /// SDL scancode, keycode and modifier bits.
     Key { down: bool, scancode: i32, keycode: u32, mods: u16, repeat: bool },
     Text(String),
@@ -667,8 +669,9 @@ pub enum Input {
     Compose { text: String, start: i32, length: i32, detail: Box<ComposeDetail> },
     /// The mouse wheel turned `steps` notches (up positive) and tilted
     /// `h_steps` (right positive) with the pointer at `(x, y)`; each at
-    /// most `MAX_WHEEL_STEPS` either way.
-    Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
+    /// most `MAX_WHEEL_STEPS` either way. `touch`: fingers did it, and
+    /// these are lines (ADR-0240).
+    Wheel { x: i32, y: i32, steps: i32, h_steps: i32, touch: bool },
     /// Host files dropped on the desktop with the pointer at `(x, y)`:
     /// their host paths, at most `MAX_DROP_FILES` of at most
     /// `MAX_DROP_PATH` bytes each (ADR-0068).
@@ -1528,11 +1531,11 @@ impl ServerMsg {
                 w = Writer::new(tag::INPUT);
                 w.u64(*token);
                 match input {
-                    Input::Motion { x, y, dx, dy, buttons } => {
-                        w.u8(tag::IN_MOTION); w.i32(*x); w.i32(*y); w.i32(*dx); w.i32(*dy); w.u32(*buttons);
+                    Input::Motion { x, y, dx, dy, buttons, touch } => {
+                        w.u8(tag::IN_MOTION); w.i32(*x); w.i32(*y); w.i32(*dx); w.i32(*dy); w.u32(*buttons); w.bool(*touch);
                     }
-                    Input::Button { down, button, clicks, x, y } => {
-                        w.u8(tag::IN_BUTTON); w.bool(*down); w.u8(*button); w.u8(*clicks); w.i32(*x); w.i32(*y);
+                    Input::Button { down, button, clicks, x, y, touch } => {
+                        w.u8(tag::IN_BUTTON); w.bool(*down); w.u8(*button); w.u8(*clicks); w.i32(*x); w.i32(*y); w.bool(*touch);
                     }
                     Input::Key { down, scancode, keycode, mods, repeat } => {
                         w.u8(tag::IN_KEY); w.bool(*down); w.i32(*scancode); w.u32(*keycode); w.u16(*mods);
@@ -1543,8 +1546,8 @@ impl ServerMsg {
                         w.u8(tag::IN_COMPOSE); w.text_max(text, MAX_COMPOSE_TEXT); w.i32(*start); w.i32(*length);
                         w.compose_detail(detail);
                     }
-                    Input::Wheel { x, y, steps, h_steps } => {
-                        w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); w.i32(*h_steps);
+                    Input::Wheel { x, y, steps, h_steps, touch } => {
+                        w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); w.i32(*h_steps); w.bool(*touch);
                     }
                     Input::Drop { x, y, paths } => {
                         // The sender keeps to the limits (`drop_input`);
@@ -1606,9 +1609,9 @@ impl ServerMsg {
                 let token = r.u64()?;
                 let input = match r.u8()? {
                     tag::IN_MOTION => Input::Motion { x: r.coord()?, y: r.coord()?, dx: r.coord()?,
-                                                      dy: r.coord()?, buttons: r.u32()? },
+                                                      dy: r.coord()?, buttons: r.u32()?, touch: r.bool()? },
                     tag::IN_BUTTON => Input::Button { down: r.bool()?, button: r.u8()?, clicks: r.u8()?,
-                                                      x: r.coord()?, y: r.coord()? },
+                                                      x: r.coord()?, y: r.coord()?, touch: r.bool()? },
                     tag::IN_KEY => Input::Key { down: r.bool()?, scancode: r.i32()?, keycode: r.u32()?,
                                                 mods: r.u16()?, repeat: r.bool()? },
                     tag::IN_TEXT => Input::Text(r.text()?),
@@ -1618,7 +1621,7 @@ impl ServerMsg {
                         let (x, y, steps, h_steps) = (r.coord()?, r.coord()?, r.i32()?, r.i32()?);
                         let within = |n: i32| (-MAX_WHEEL_STEPS..=MAX_WHEEL_STEPS).contains(&n);
                         if !within(steps) || !within(h_steps) { return Err(DecodeError::BadValue); }
-                        Input::Wheel { x, y, steps, h_steps }
+                        Input::Wheel { x, y, steps, h_steps, touch: r.bool()? }
                     }
                     tag::IN_DROP => {
                         let (x, y) = (r.coord()?, r.coord()?);
@@ -1784,8 +1787,8 @@ mod tests {
     fn server_msgs() -> Vec<ServerMsg> {
         vec![
             ServerMsg::Welcome { version: 1, slot: 2, width: 1024, height: 768, frame_ns: 16_666_667, scale: 1500, text_scale: 1250 },
-            ServerMsg::Input { token: 1, input: Input::Motion { x: 1, y: 2, dx: -1, dy: 0, buttons: 1 } },
-            ServerMsg::Input { token: 2, input: Input::Button { down: true, button: 1, clicks: 2, x: 3, y: 4 } },
+            ServerMsg::Input { token: 1, input: Input::Motion { x: 1, y: 2, dx: -1, dy: 0, buttons: 1, touch: true } },
+            ServerMsg::Input { token: 2, input: Input::Button { down: true, button: 1, clicks: 2, x: 3, y: 4, touch: true } },
             ServerMsg::Input { token: 3, input: Input::Key { down: false, scancode: 4, keycode: 97, mods: 1,
                                                               repeat: true } },
             ServerMsg::Input { token: 4, input: Input::Text("é".into()) },
@@ -1797,7 +1800,7 @@ mod tests {
             ServerMsg::InputSwitch { window: 0x30_0010, on: true },
             ServerMsg::UnreadAsk,
             ServerMsg::CloseWindows,
-            ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2 } },
+            ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2, touch: false } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },
             ServerMsg::Resized { width: 800, height: 600 },
@@ -2041,9 +2044,9 @@ mod tests {
 
     #[test]
     fn wheel_steps_are_bounded() {
-        let too_many = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: MAX_WHEEL_STEPS + 1, h_steps: 0 } }.encode();
+        let too_many = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: MAX_WHEEL_STEPS + 1, h_steps: 0, touch: false } }.encode();
         assert_eq!(ServerMsg::decode(&too_many), Err(DecodeError::BadValue));
-        let ok = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: -MAX_WHEEL_STEPS, h_steps: MAX_WHEEL_STEPS } }.encode();
+        let ok = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: -MAX_WHEEL_STEPS, h_steps: MAX_WHEEL_STEPS, touch: true } }.encode();
         assert!(ServerMsg::decode(&ok).is_ok());
     }
 

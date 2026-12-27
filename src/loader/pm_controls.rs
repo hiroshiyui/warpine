@@ -1750,6 +1750,27 @@ impl Loader {
                 if ok { self.repaint_control(hwnd); }
                 ApiResult::Normal(ok as u32)
             }
+            // The wheel and fingers (it draws no scroll bar).
+            WM_VSCROLL => {
+                let moved = {
+                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let Some((hidden, page)) = wm.get_window(hwnd).map(|w| (wm.list_rows_hidden(w), rows_of(w.cy, list_row_h(&wm, w)))) else {
+                        return ApiResult::Normal(0)
+                    };
+                    let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
+                    let top = w.top_row.min(hidden);
+                    let next = match mp2 >> 16 {
+                        SB_LINEUP => top.saturating_sub(1),
+                        SB_LINEDOWN => top + 1,
+                        SB_PAGEUP => top.saturating_sub(page.max(1)),
+                        SB_PAGEDOWN => top + page.max(1),
+                        _ => top,
+                    }.min(hidden);
+                    std::mem::replace(&mut w.top_row, next) != next
+                };
+                if moved { self.repaint_control(hwnd); }
+                ApiResult::Normal(0)
+            }
             LM_QUERYTOPINDEX => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let Some(w) = wm.get_window(hwnd) else { return ApiResult::Normal(LIT_NONE as u32) };
@@ -3791,6 +3812,21 @@ bbbb");
     fn put_str(fx: &Fixture, at: u32, t: &str) -> u32 {
         fx.loader.guest_write_bytes(at, format!("{t}\0").as_bytes()).unwrap();
         at
+    }
+
+    /// The wheel's and a finger's scrolling (ADR-0240): within the list, the
+    /// selection left as it is.
+    #[test]
+    fn a_list_box_scrolls_by_lines_and_pages() {
+        let fx = fixture();
+        let list = list_with(&fx, 30);
+        let page = fx.with(list, |w| { w.cy = 5 * CONTROL_LINE_H + 4; rows_of(w.cy, CONTROL_LINE_H) as u32 });
+        let scrolled = |command: u32| { fx.send(list, WM_VSCROLL, 0, command << 16); fx.send(list, LM_QUERYTOPINDEX, 0, 0) };
+        assert_eq!([SB_LINEUP, SB_LINEDOWN, SB_LINEDOWN, SB_LINEUP].map(scrolled), [0, 1, 2, 1]);
+        assert_eq!([SB_PAGEDOWN, SB_ENDSCROLL, SB_PAGEUP, SB_PAGEUP].map(scrolled), [1 + page, 1 + page, 1, 0]);
+        for _ in 0..40 { scrolled(SB_LINEDOWN); }
+        assert_eq!(scrolled(SB_LINEDOWN), 30 - page, "the last page");
+        assert_eq!(fx.send(list, LM_QUERYSELECTION, LIT_FIRST as u32, 0), LIT_NONE as u32);
     }
 
     #[test]

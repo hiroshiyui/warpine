@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <os2.h>
+#include "pm_touch_test.h"
+
+DLGTEMPLATE ID_DIALOG
+BEGIN
+    DIALOG "Near miss", ID_DIALOG, 10, 10, 120, 60, WS_VISIBLE, FCF_TITLEBAR
+    BEGIN
+        PUSHBUTTON "~Done", ID_BUTTON, 30, 20, 50, 14
+    END
+END

@@ -45,6 +45,9 @@ pub struct ClickTracker {
 }
 
 impl ClickTracker {
+    /// The last press was none: it scrolls (ADR-0240).
+    pub fn forget(&mut self) { self.last = None; }
+
     /// A press of `button` at `(x, y)` at time `at`: 2 when it is the second
     /// press of a double click (the same button, within the time and the
     /// area of the first), else 1.

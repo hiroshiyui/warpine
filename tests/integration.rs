@@ -8280,6 +8280,25 @@ fn gui_system_colours_match_golden() {
         "6000 dump {dump}\n6100 quit\n");
 }
 
+/// The fingers of [`gui_pm_touch_test_gets_fingers_as_the_mouse`]: a tap, a
+/// double tap, a rest, a rest and a drag, and a drag on the client's own
+/// area; a swipe and a tap on the list box; one finger, two, and one along a
+/// line on the text; one across the frame's right border; a tap a little
+/// beside the dialog's button.
+const TOUCH_STEPS: &str = "1800 tap 224 483\n2600 dbltap 300 500\n3400 hold 224 483 700\n4500 holdswipe 224 483 300 483 200\n\
+    5700 swipe 224 483 284 483 200\n6300 swipe 454 293 454 229 200\n6900 tap 454 293\n7500 swipe 224 293 224 229 200\n\
+    8100 swipe2 150 293 150 245 200\n8700 swipe 120 293 190 293 200\n9300 swipe 590 483 650 483 200\n10200 tap 752 412\n30000 quit\n";
+
+/// pm_touch_test (ADR-0240): what a program gets of fingers on the screen,
+/// from the desktop server, which tells their gestures apart, and in a
+/// program that draws its desktop itself.
+#[test]
+fn gui_pm_touch_test_gets_fingers_as_the_mouse() {
+    for desktop in ["session", "local"] {
+        assert_scripted_checks_pass_env("samples/pm_touch_test/pm_touch_test.exe", "pm_touch_test", 15, TOUCH_STEPS, &[("WARPINE_DESKTOP", desktop)]);
+    }
+}
+
 /// pm_mle_scroll_test (ADR-0148 addendum): an MLE with scroll bars holding
 /// the Universal Declaration of Human Rights — the line messages
 /// (MLM_QUERYLINECOUNT, MLM_CHARFROMLINE, MLM_LINEFROMCHAR,

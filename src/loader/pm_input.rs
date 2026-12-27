@@ -59,7 +59,7 @@ use super::constants::{
     KC_CHAR, WS_DISABLED, WM_ACTIVATE, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
     WM_BUTTON2DOWN, WM_BUTTON3DBLCLK, WM_BUTTON3DOWN, WM_CHAR, WM_CHAR_REPEAT_SHIFT, WM_MOUSEMOVE,
     WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT,
-    WM_VSCROLL, WM_HSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB,
+    WM_VSCROLL, WM_HSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB, SBS_VERT,
 };
 use super::mutex_ext::MutexExt;
 use super::pm_types::{OS2Message, WindowManager};
@@ -751,11 +751,17 @@ impl WindowManager {
                 }
             }
             // The wheel (WM_VSCROLL, its tilt WM_HSCROLL): the window under
-            // the pointer, or for a scroll bar its owner, with mp1 0 rather
-            // than a point.
+            // the pointer, or for a scroll bar its owner, with the id of
+            // the scroll bar it scrolls by (0: none) rather than a point.
             let (hwnd, mp1) = if msg == WM_VSCROLL || msg == WM_HSCROLL {
                 let over_bar = self.get_window(t.hwnd).is_some_and(|w| w.class_name == "WC_SCROLLBAR");
-                (if over_bar { self.notify_target(t.hwnd) } else { t.hwnd }, 0)
+                let vertical = msg == WM_VSCROLL;
+                if over_bar {
+                    let id = self.get_window(t.hwnd).filter(|w| (w.style & SBS_VERT != 0) == vertical).map_or(0, |w| w.id);
+                    (self.notify_target(t.hwnd), id)
+                } else {
+                    (t.hwnd, self.bar_of(t.hwnd, vertical, (t.x, t.y)))
+                }
             } else {
                 (t.hwnd, pack_point(t.x, t.y))
             };
@@ -1682,14 +1688,18 @@ mod tests {
         let (mut wm, [q1, _], [_, c1, ..], _) = placed_frames();
         let down = crate::loader::constants::SB_LINEDOWN << 16;
         wm.post_input(InputEvent::Pointer { msg: WM_VSCROLL, x: 100, y: 100, mp2: down });
-        assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 0, down)), "mp1 0, not a point");
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 0, down)), "no scroll bar, and no point");
         // Over a scroll bar: its owner scrolls.
         let bar = wm.create_window("WC_SCROLLBAR".into(), c1, q1);
         let w = wm.get_window_mut(bar).unwrap();
         (w.x, w.y, w.cx, w.cy, w.visible, w.owner) = (0, 0, 300, 280, true, c1);
         wm.post_input(InputEvent::Pointer { msg: WM_VSCROLL, x: 100, y: 100, mp2: down });
-        assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 0, down)));
-        // Round six: its tilt (WM_HSCROLL) goes the same way, mp1 0.
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 0, down)), "a horizontal one's id is not its");
+        let w = wm.get_window_mut(bar).unwrap();
+        (w.style, w.id) = (SBS_VERT, 7);
+        wm.post_input(InputEvent::Pointer { msg: WM_VSCROLL, x: 100, y: 100, mp2: down });
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 7, down)));
+        // Round six: its tilt (WM_HSCROLL) goes the same way.
         let right = crate::loader::constants::SB_LINERIGHT << 16;
         wm.post_input(InputEvent::Pointer { msg: WM_HSCROLL, x: 100, y: 100, mp2: right });
         assert_eq!(take(&mut wm, q1), Some((c1, WM_HSCROLL, 0, right)), "the scroll bar's owner, mp1 0");

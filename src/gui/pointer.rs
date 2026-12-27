@@ -89,19 +89,34 @@ pub struct HostPointer {
     wait: Vec<Cursor>,
     frame: usize,
     next_frame: Option<Instant>,
+    /// Fingers moved it last.
+    touched: bool,
 }
 
 impl HostPointer {
     pub fn new(mouse: MouseUtil) -> Self {
         HostPointer { mouse, system: HashMap::new(), image: None,
                       shown: Some(PointerShape::System(SystemPointer::Arrow)),
-                      wait: Vec::new(), frame: 0, next_frame: None }
+                      wait: Vec::new(), frame: 0, next_frame: None, touched: false }
     }
 
     /// Show `shape`, or hide the cursor for `None`. A cursor SDL cannot
     /// create (the `dummy` video driver has none) leaves the old one: the
     /// program does not notice.
     pub fn apply(&mut self, shape: Option<PointerShape>) {
+        self.show(shape);
+        if self.touched { self.mouse.show_cursor(false); }
+    }
+
+    /// Whether fingers move the pointer now: it is hidden then, whatever
+    /// programs ask for.
+    pub fn moved_by_touch(&mut self, touched: bool) {
+        if touched == self.touched { return; }
+        self.touched = touched;
+        self.mouse.show_cursor(!touched && self.shown.is_some());
+    }
+
+    fn show(&mut self, shape: Option<PointerShape>) {
         if shape == self.shown { return; }
         self.next_frame = None;
         if shape == Some(PointerShape::System(SystemPointer::Wait)) && self.start_wait() {
@@ -142,6 +157,7 @@ impl HostPointer {
     /// assets pack, the wait pointer's current frame), for a `pdump`;
     /// `None` when hidden or without an image.
     pub fn current_image(&self) -> Option<Arc<PointerImage>> {
+        if self.touched { return None; }
         match self.shown.as_ref()? {
             PointerShape::Image(img) => Some(img.clone()),
             PointerShape::System(SystemPointer::Wait) if self.next_frame.is_some() =>

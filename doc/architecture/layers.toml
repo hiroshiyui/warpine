@@ -179,7 +179,7 @@ zone = "host"
 label = "Built-in controls: statics, buttons, entry fields, MLE, list box, scroll bar, combo box, spin button, slider, value set, notebook, container (records in guest memory, ADR-0043; sorting by chained guest calls, ADR-0044), drag and drop (ADR-0045; between programs, ADR-0057), owner draw (ADR-0025)"
 modules = [
   "loader/pm_controls.rs", "loader/pm_button.rs", "loader/pm_list.rs", "loader/pm_edit.rs", "loader/pm_mle.rs",
-  "loader/pm_scrollbar.rs", "loader/pm_combo.rs", "loader/pm_spin.rs", "loader/pm_owner.rs",
+  "loader/pm_scrollbar.rs", "loader/pm_touch.rs", "loader/pm_combo.rs", "loader/pm_spin.rs", "loader/pm_owner.rs",
   "loader/pm_static.rs", "loader/pm_notebook.rs", "loader/pm_container.rs", "loader/pm_drag.rs", "loader/pm_dragimage.rs", "loader/pm_lazydrag.rs",
   "loader/pm_slider.rs", "loader/pm_circslider.rs", "loader/pm_valueset.rs",
 ]
@@ -212,9 +212,9 @@ zone = "host"
 label = "PM desktop front end: surfaces, compositor, chrome, fonts, assets (ADR-0011, ADR-0012, ADR-0141)"
 modules = [
   "gui/mod.rs", "gui/renderer.rs", "gui/sdl_renderer.rs", "gui/sdl_renderer/compositor.rs",
-  "gui/surface.rs", "gui/page_record.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/effects.rs", "gui/window_effects.rs", "gui/menu_fade.rs", "gui/motion.rs", "gui/sdl_renderer/frame_effects.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
+  "gui/surface.rs", "gui/page_record.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/shadow.rs", "gui/effects.rs", "gui/window_effects.rs", "gui/menu_fade.rs", "gui/motion.rs", "gui/sdl_renderer/frame_effects.rs", "gui/sdl_renderer/touch_press.rs", "gui/contrast.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
   "gui/cursor.rs", "gui/popup_menu.rs", "gui/preedit.rs", "gui/face.rs", "gui/host_fonts.rs", "gui/fontconfig_conf.rs", "gui/sfnt_names.rs", "gui/system_menu.rs", "gui/frame_track.rs",
-  "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/audio_record.rs", "gui/assets.rs", "gui/clicks.rs",
+  "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/audio_capture.rs", "gui/audio_record.rs", "gui/assets.rs", "gui/clicks.rs", "gui/touch.rs",
   "gui/sdl_renderer/compositor/remote.rs",
 ]
 

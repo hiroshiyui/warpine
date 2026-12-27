@@ -263,9 +263,9 @@ impl Manager {
                 if self.buttons & bit(BUTTON_1) != 0 && let Some(w) = &mut self.window { w.motion(*x, *y); self.dirty = true; }
                 Outcome::Taken
             }
-            Input::Wheel { x, y, steps, .. } if self.has_pointer(*x, *y) => {
-                let steps = *steps;
-                self.act(|w| { if w.question.is_none() { w.scroll_to(w.top as i32 - steps.saturating_mul(WHEEL_ROWS)); } Step::Stay })
+            Input::Wheel { x, y, steps, touch, .. } if self.has_pointer(*x, *y) => {
+                let rows = steps.saturating_mul(if *touch { 1 } else { WHEEL_ROWS });
+                self.act(|w| { if w.question.is_none() { w.scroll_to(w.top as i32 - rows); } Step::Stay })
             }
             // Files are for a program.
             Input::Drop { x, y, .. } if self.has_pointer(*x, *y) => Outcome::Taken,

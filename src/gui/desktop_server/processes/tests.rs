@@ -40,7 +40,7 @@ fn key_of(m: &mut Manager, scancode: Scancode, keycode: u32, mods: Mod) -> Outco
 
 fn letter(m: &mut Manager, c: char, mods: Mod) -> Outcome { key_of(m, Scancode::A, c as u32, mods) }
 
-fn button(down: bool, x: i32, y: i32) -> Input { Input::Button { down, button: BUTTON_1, clicks: 1, x, y } }
+fn button(down: bool, x: i32, y: i32) -> Input { Input::Button { down, button: BUTTON_1, clicks: 1, x, y, touch: false } }
 
 fn click(m: &mut Manager, (x, y): (i32, i32)) -> Outcome {
     let outcome = m.input(&button(true, x, y));
@@ -280,12 +280,12 @@ fn the_pointer_works_it_and_a_press_outside_goes_past() {
     assert_eq!(click(&mut m, middle(buttons[0])), Outcome::End(vec![who(12)]));
     // Dragged by its title, and kept on the desktop.
     m.input(&button(true, area.x0 + 100, area.y0 + 5));
-    m.input(&Input::Motion { x: -500, y: 9, dx: 0, dy: 0, buttons: 1 });
+    m.input(&Input::Motion { x: -500, y: 9, dx: 0, dy: 0, buttons: 1, touch: false });
     m.input(&button(false, -500, 9));
     assert_eq!(m.window().unwrap().at, (0, 4));
     // Outside: the program's, the release too, and the keys from then on.
     assert_eq!(m.input(&button(true, 1000, 760)), Outcome::Passed);
-    assert_eq!(m.input(&Input::Motion { x: 10, y: 10, dx: 0, dy: 0, buttons: 1 }), Outcome::Passed, "a program's drag");
+    assert_eq!(m.input(&Input::Motion { x: 10, y: 10, dx: 0, dy: 0, buttons: 1, touch: false }), Outcome::Passed, "a program's drag");
     assert_eq!(m.input(&button(false, 10, 10)), Outcome::Passed);
     assert_eq!(key(&mut m, Scancode::Return, Mod::empty()), Outcome::Passed);
     assert!(m.window().is_some() && !m.is_active());
@@ -324,7 +324,7 @@ fn a_long_list_scrolls_with_the_selection() {
     key(&mut m, Scancode::End, Mod::empty());
     assert_eq!(m.window().unwrap().top, 60 - visible);
     let (x, y) = middle(m.window().unwrap().area());
-    m.input(&Input::Wheel { x, y, steps: 1000, h_steps: 0 });
+    m.input(&Input::Wheel { x, y, steps: 1000, h_steps: 0, touch: false });
     assert_eq!(m.window().unwrap().top, 0);
     let bar = m.window().unwrap().bar().unwrap();
     let area = m.window().unwrap().area();
