@@ -10,6 +10,7 @@ use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NO
                        FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, FIL_QUERYEASIZEL, NO_ERROR};
 use super::guest_ptr::{GuestPtr, NO_MEMORY, Span, THROUGH_LOW_MAX};
 use super::mutex_ext::MutexExt;
+use super::spl_records::SplObject;
 use super::uconv::Conversion;
 use super::vm_backend::VcpuBackend;
 use super::we_structs::{widen_back, EAOP2};
@@ -305,6 +306,28 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // program's width, its pointers the buffer's own addresses (stage 5b).
     WeNative { module: "PMWP", name: "WinEnumObjectClasses",
                handler: |l, _v, _i, a| ApiResult::Normal(l.win_enum_object_classes_at(GuestPtr::wide(a[0]), GuestPtr::wide(a[1]))) },
+    // The spooler's queries (`pmspl.rs`, ADR-0238): records at the program's
+    // width, with pointers into its own buffer.
+    // SplEnum…(pszComputerName, ulLevel, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved).
+    WeNative { module: "PMSPL", name: "SplEnumQueue",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::Queue, value(a[1]), room(l, a[2], a[3]), [0, 2, 4, 5, 6].map(|n| GuestPtr::wide(a[n])))) },
+    WeNative { module: "PMSPL", name: "SplEnumDevice",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::Device, value(a[1]), room(l, a[2], a[3]), [0, 2, 4, 5, 6].map(|n| GuestPtr::wide(a[n])))) },
+    WeNative { module: "PMSPL", name: "SplEnumDriver",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::Driver, value(a[1]), room(l, a[2], a[3]), [0, 2, 4, 5, 6].map(|n| GuestPtr::wide(a[n])))) },
+    WeNative { module: "PMSPL", name: "SplEnumPort",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::Port, value(a[1]), room(l, a[2], a[3]), [0, 2, 4, 5, 6].map(|n| GuestPtr::wide(a[n])))) },
+    WeNative { module: "PMSPL", name: "SplEnumQueueProcessor",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::QueueProcessor, value(a[1]), room(l, a[2], a[3]), [0, 2, 4, 5, 6].map(|n| GuestPtr::wide(a[n])))) },
+    // SplEnumPrinter(pszComputerName, uLevel, flType, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved).
+    WeNative { module: "PMSPL", name: "SplEnumPrinter",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.spl_enum(SplObject::Printer(value(a[2])), value(a[1]), room(l, a[3], a[4]),
+                                                                    [0, 3, 5, 6, 7].map(|n| GuestPtr::wide(a[n])))) },
+    // SplQueryQueue(pszComputerName, pszQueueName, ulLevel, pBuf, cbBuf, pcbNeeded) / SplQueryDevice.
+    WeNative { module: "PMSPL", name: "SplQueryQueue",
+               handler: |l, _v, i, a| ApiResult::Normal(l.spl_query(i, SplObject::Queue, value(a[2]), room(l, a[3], a[4]), [0, 1, 3, 5].map(|n| GuestPtr::wide(a[n])))) },
+    WeNative { module: "PMSPL", name: "SplQueryDevice",
+               handler: |l, _v, i, a| ApiResult::Normal(l.spl_query(i, SplObject::Device, value(a[2]), room(l, a[3], a[4]), [0, 1, 3, 5].map(|n| GuestPtr::wide(a[n])))) },
     // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQuerySysInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_info(value(a[0]), value(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },

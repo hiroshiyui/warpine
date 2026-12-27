@@ -28,7 +28,7 @@ use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, T
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
                        REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE, OS2IM_BASE, VULKAN_BASE, OPENGL_BASE, EGL_BASE, GLESV2_BASE, LIBUNI_BASE,
                        module_base};
-use super::pmspl::SplEnum;
+use super::spl_records::SplObject;
 use super::rexxapi::{Kind, RexxSignal};
 use super::ApiResult;
 use super::guest_ptr::GuestPtr;
@@ -908,7 +908,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: HELPMGR_BASE + 56, module: "HELPMGR", name: "WinCreateHelpTable",       argc: 2,
                handler: |l,_v,i,a| ApiResult::Normal(l.win_create_help_table(i,a[0],a[1])) },
 
-    // ── PMSPL — spooler without printers (base PMSPL_BASE = 18432; pmspl.rs) ─
+    // ── PMSPL — the PDF printer's spooler (base PMSPL_BASE = 18432; pmspl.rs) ─
     ApiEntry { ordinal: PMSPL_BASE + 301, module: "PMSPL", name: "SplQmOpen",             argc: 3,
                handler: |l,_v,i,a| ApiResult::Normal(l.spl_qm_open(i,a[1],a[2])) },
     ApiEntry { ordinal: PMSPL_BASE + 302, module: "PMSPL", name: "SplQmStartDoc",         argc: 2,
@@ -924,21 +924,21 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: PMSPL_BASE + 308, module: "PMSPL", name: "SplQmAbortDoc",         argc: 1,
                handler: |l,_v,i,_a| ApiResult::Normal(l.spl_qm_invalid(i)) },
     ApiEntry { ordinal: PMSPL_BASE + 381, module: "PMSPL", name: "SplQueryDevice",        argc: 6,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_query(a[0],a[5],super::pmspl::NERR_DestNotFound)) },
+               handler: |l,_v,i,a| ApiResult::Normal(l.spl_query(i,SplObject::Device,a[2],a[4],[0,1,3,5].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 382, module: "PMSPL", name: "SplEnumDevice",         argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Device,a[0],a[1],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::Device,a[1],a[3],[0,2,4,5,6].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 397, module: "PMSPL", name: "SplQueryQueue",         argc: 6,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_query(a[0],a[5],super::pmspl::NERR_QNotFound)) },
+               handler: |l,_v,i,a| ApiResult::Normal(l.spl_query(i,SplObject::Queue,a[2],a[4],[0,1,3,5].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 399, module: "PMSPL", name: "SplEnumQueue",          argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Queue,a[0],a[1],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::Queue,a[1],a[3],[0,2,4,5,6].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 406, module: "PMSPL", name: "SplEnumDriver",         argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Other,a[0],a[1],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::Driver,a[1],a[3],[0,2,4,5,6].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 407, module: "PMSPL", name: "SplEnumQueueProcessor", argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Other,a[0],a[1],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::QueueProcessor,a[1],a[3],[0,2,4,5,6].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 408, module: "PMSPL", name: "SplEnumPort",           argc: 8,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Other,a[0],a[1],a[4],a[5],a[6])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::Port,a[1],a[3],[0,2,4,5,6].map(|n| GuestPtr::narrow(a[n])))) },
     ApiEntry { ordinal: PMSPL_BASE + 441, module: "PMSPL", name: "SplEnumPrinter",        argc: 9,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplEnum::Printer,a[0],a[1],a[5],a[6],a[7])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.spl_enum(SplObject::Printer(a[2]),a[1],a[4],[0,3,5,6,7].map(|n| GuestPtr::narrow(a[n])))) },
 
     // ── PMCTLS — standard dialogs (base PMCTLS_BASE = 19456; pm_filedlg.rs, pm_fontdlg.rs)
     ApiEntry { ordinal: PMCTLS_BASE + 2, module: "PMCTLS", name: "WinFontDlg",         argc: 3,

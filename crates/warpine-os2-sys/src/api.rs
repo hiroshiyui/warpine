@@ -7749,6 +7749,368 @@ pub type HSPL = LHANDLE;
 
 pub type PQMOPENDATA = *mut PSZ;
 
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRQINFO3 {
+    pub pszName: PSZ,
+    pub uPriority: USHORT,
+    pub uStartTime: USHORT,
+    pub uUntilTime: USHORT,
+    pub fsType: USHORT,
+    pub pszSepFile: PSZ,
+    pub pszPrProc: PSZ,
+    pub pszParms: PSZ,
+    pub pszComment: PSZ,
+    pub fsStatus: USHORT,
+    pub cJobs: USHORT,
+    pub pszPrinters: PSZ,
+    pub pszDriverName: PSZ,
+    pub pDriverData: PDRIVDATA,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRQINFO3>() == 44);
+    assert!(align_of::<_PRQINFO3>() == 4);
+    assert!(offset_of!(_PRQINFO3, pszName) == 0);
+    assert!(offset_of!(_PRQINFO3, uPriority) == 4);
+    assert!(offset_of!(_PRQINFO3, uStartTime) == 6);
+    assert!(offset_of!(_PRQINFO3, uUntilTime) == 8);
+    assert!(offset_of!(_PRQINFO3, fsType) == 10);
+    assert!(offset_of!(_PRQINFO3, pszSepFile) == 12);
+    assert!(offset_of!(_PRQINFO3, pszPrProc) == 16);
+    assert!(offset_of!(_PRQINFO3, pszParms) == 20);
+    assert!(offset_of!(_PRQINFO3, pszComment) == 24);
+    assert!(offset_of!(_PRQINFO3, fsStatus) == 28);
+    assert!(offset_of!(_PRQINFO3, cJobs) == 30);
+    assert!(offset_of!(_PRQINFO3, pszPrinters) == 32);
+    assert!(offset_of!(_PRQINFO3, pszDriverName) == 36);
+    assert!(offset_of!(_PRQINFO3, pDriverData) == 40);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRQINFO3 {
+    pub pszName: PSZ,
+    pub uPriority: USHORT,
+    pub uStartTime: USHORT,
+    pub uUntilTime: USHORT,
+    pub fsType: USHORT,
+    pub pszSepFile: PSZ,
+    pub pszPrProc: PSZ,
+    pub pszParms: PSZ,
+    pub pszComment: PSZ,
+    pub fsStatus: USHORT,
+    pub cJobs: USHORT,
+    pub pszPrinters: PSZ,
+    pub pszDriverName: PSZ,
+    pub pDriverData: PDRIVDATA,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRQINFO3>() == 76);
+    assert!(align_of::<_PRQINFO3>() == 4);
+    assert!(offset_of!(_PRQINFO3, pszName) == 0);
+    assert!(offset_of!(_PRQINFO3, uPriority) == 8);
+    assert!(offset_of!(_PRQINFO3, uStartTime) == 10);
+    assert!(offset_of!(_PRQINFO3, uUntilTime) == 12);
+    assert!(offset_of!(_PRQINFO3, fsType) == 14);
+    assert!(offset_of!(_PRQINFO3, pszSepFile) == 16);
+    assert!(offset_of!(_PRQINFO3, pszPrProc) == 24);
+    assert!(offset_of!(_PRQINFO3, pszParms) == 32);
+    assert!(offset_of!(_PRQINFO3, pszComment) == 40);
+    assert!(offset_of!(_PRQINFO3, fsStatus) == 48);
+    assert!(offset_of!(_PRQINFO3, cJobs) == 50);
+    assert!(offset_of!(_PRQINFO3, pszPrinters) == 52);
+    assert!(offset_of!(_PRQINFO3, pszDriverName) == 60);
+    assert!(offset_of!(_PRQINFO3, pDriverData) == 68);
+};
+
+pub type PRQINFO3 = _PRQINFO3;
+
+pub type PPRQINFO3 = *mut _PRQINFO3;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRQINFO6 {
+    pub pszName: PSZ,
+    pub uPriority: USHORT,
+    pub uStartTime: USHORT,
+    pub uUntilTime: USHORT,
+    pub fsType: USHORT,
+    pub pszSepFile: PSZ,
+    pub pszPrProc: PSZ,
+    pub pszParms: PSZ,
+    pub pszComment: PSZ,
+    pub fsStatus: USHORT,
+    pub cJobs: USHORT,
+    pub pszPrinters: PSZ,
+    pub pszDriverName: PSZ,
+    pub pDriverData: PDRIVDATA,
+    pub pszRemoteComputerName: PSZ,
+    pub pszRemoteQueueName: PSZ,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRQINFO6>() == 52);
+    assert!(align_of::<_PRQINFO6>() == 4);
+    assert!(offset_of!(_PRQINFO6, pszName) == 0);
+    assert!(offset_of!(_PRQINFO6, uPriority) == 4);
+    assert!(offset_of!(_PRQINFO6, uStartTime) == 6);
+    assert!(offset_of!(_PRQINFO6, uUntilTime) == 8);
+    assert!(offset_of!(_PRQINFO6, fsType) == 10);
+    assert!(offset_of!(_PRQINFO6, pszSepFile) == 12);
+    assert!(offset_of!(_PRQINFO6, pszPrProc) == 16);
+    assert!(offset_of!(_PRQINFO6, pszParms) == 20);
+    assert!(offset_of!(_PRQINFO6, pszComment) == 24);
+    assert!(offset_of!(_PRQINFO6, fsStatus) == 28);
+    assert!(offset_of!(_PRQINFO6, cJobs) == 30);
+    assert!(offset_of!(_PRQINFO6, pszPrinters) == 32);
+    assert!(offset_of!(_PRQINFO6, pszDriverName) == 36);
+    assert!(offset_of!(_PRQINFO6, pDriverData) == 40);
+    assert!(offset_of!(_PRQINFO6, pszRemoteComputerName) == 44);
+    assert!(offset_of!(_PRQINFO6, pszRemoteQueueName) == 48);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRQINFO6 {
+    pub pszName: PSZ,
+    pub uPriority: USHORT,
+    pub uStartTime: USHORT,
+    pub uUntilTime: USHORT,
+    pub fsType: USHORT,
+    pub pszSepFile: PSZ,
+    pub pszPrProc: PSZ,
+    pub pszParms: PSZ,
+    pub pszComment: PSZ,
+    pub fsStatus: USHORT,
+    pub cJobs: USHORT,
+    pub pszPrinters: PSZ,
+    pub pszDriverName: PSZ,
+    pub pDriverData: PDRIVDATA,
+    pub pszRemoteComputerName: PSZ,
+    pub pszRemoteQueueName: PSZ,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRQINFO6>() == 92);
+    assert!(align_of::<_PRQINFO6>() == 4);
+    assert!(offset_of!(_PRQINFO6, pszName) == 0);
+    assert!(offset_of!(_PRQINFO6, uPriority) == 8);
+    assert!(offset_of!(_PRQINFO6, uStartTime) == 10);
+    assert!(offset_of!(_PRQINFO6, uUntilTime) == 12);
+    assert!(offset_of!(_PRQINFO6, fsType) == 14);
+    assert!(offset_of!(_PRQINFO6, pszSepFile) == 16);
+    assert!(offset_of!(_PRQINFO6, pszPrProc) == 24);
+    assert!(offset_of!(_PRQINFO6, pszParms) == 32);
+    assert!(offset_of!(_PRQINFO6, pszComment) == 40);
+    assert!(offset_of!(_PRQINFO6, fsStatus) == 48);
+    assert!(offset_of!(_PRQINFO6, cJobs) == 50);
+    assert!(offset_of!(_PRQINFO6, pszPrinters) == 52);
+    assert!(offset_of!(_PRQINFO6, pszDriverName) == 60);
+    assert!(offset_of!(_PRQINFO6, pDriverData) == 68);
+    assert!(offset_of!(_PRQINFO6, pszRemoteComputerName) == 76);
+    assert!(offset_of!(_PRQINFO6, pszRemoteQueueName) == 84);
+};
+
+pub type PRQINFO6 = _PRQINFO6;
+
+pub type PPRQINFO6 = *mut _PRQINFO6;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRDINFO3 {
+    pub pszPrinterName: PSZ,
+    pub pszUserName: PSZ,
+    pub pszLogAddr: PSZ,
+    pub uJobId: USHORT,
+    pub fsStatus: USHORT,
+    pub pszStatus: PSZ,
+    pub pszComment: PSZ,
+    pub pszDrivers: PSZ,
+    pub time: USHORT,
+    pub usTimeOut: USHORT,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRDINFO3>() == 32);
+    assert!(align_of::<_PRDINFO3>() == 4);
+    assert!(offset_of!(_PRDINFO3, pszPrinterName) == 0);
+    assert!(offset_of!(_PRDINFO3, pszUserName) == 4);
+    assert!(offset_of!(_PRDINFO3, pszLogAddr) == 8);
+    assert!(offset_of!(_PRDINFO3, uJobId) == 12);
+    assert!(offset_of!(_PRDINFO3, fsStatus) == 14);
+    assert!(offset_of!(_PRDINFO3, pszStatus) == 16);
+    assert!(offset_of!(_PRDINFO3, pszComment) == 20);
+    assert!(offset_of!(_PRDINFO3, pszDrivers) == 24);
+    assert!(offset_of!(_PRDINFO3, time) == 28);
+    assert!(offset_of!(_PRDINFO3, usTimeOut) == 30);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRDINFO3 {
+    pub pszPrinterName: PSZ,
+    pub pszUserName: PSZ,
+    pub pszLogAddr: PSZ,
+    pub uJobId: USHORT,
+    pub fsStatus: USHORT,
+    pub pszStatus: PSZ,
+    pub pszComment: PSZ,
+    pub pszDrivers: PSZ,
+    pub time: USHORT,
+    pub usTimeOut: USHORT,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRDINFO3>() == 56);
+    assert!(align_of::<_PRDINFO3>() == 4);
+    assert!(offset_of!(_PRDINFO3, pszPrinterName) == 0);
+    assert!(offset_of!(_PRDINFO3, pszUserName) == 8);
+    assert!(offset_of!(_PRDINFO3, pszLogAddr) == 16);
+    assert!(offset_of!(_PRDINFO3, uJobId) == 24);
+    assert!(offset_of!(_PRDINFO3, fsStatus) == 26);
+    assert!(offset_of!(_PRDINFO3, pszStatus) == 28);
+    assert!(offset_of!(_PRDINFO3, pszComment) == 36);
+    assert!(offset_of!(_PRDINFO3, pszDrivers) == 44);
+    assert!(offset_of!(_PRDINFO3, time) == 52);
+    assert!(offset_of!(_PRDINFO3, usTimeOut) == 54);
+};
+
+pub type PRDINFO3 = _PRDINFO3;
+
+pub type PPRDINFO3 = *mut _PRDINFO3;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRINTERINFO {
+    pub flType: ULONG,
+    pub pszComputerName: PSZ,
+    pub pszPrintDestinationName: PSZ,
+    pub pszDescription: PSZ,
+    pub pszLocalName: PSZ,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRINTERINFO>() == 20);
+    assert!(align_of::<_PRINTERINFO>() == 4);
+    assert!(offset_of!(_PRINTERINFO, flType) == 0);
+    assert!(offset_of!(_PRINTERINFO, pszComputerName) == 4);
+    assert!(offset_of!(_PRINTERINFO, pszPrintDestinationName) == 8);
+    assert!(offset_of!(_PRINTERINFO, pszDescription) == 12);
+    assert!(offset_of!(_PRINTERINFO, pszLocalName) == 16);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRINTERINFO {
+    pub flType: ULONG,
+    pub pszComputerName: PSZ,
+    pub pszPrintDestinationName: PSZ,
+    pub pszDescription: PSZ,
+    pub pszLocalName: PSZ,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRINTERINFO>() == 36);
+    assert!(align_of::<_PRINTERINFO>() == 4);
+    assert!(offset_of!(_PRINTERINFO, flType) == 0);
+    assert!(offset_of!(_PRINTERINFO, pszComputerName) == 4);
+    assert!(offset_of!(_PRINTERINFO, pszPrintDestinationName) == 12);
+    assert!(offset_of!(_PRINTERINFO, pszDescription) == 20);
+    assert!(offset_of!(_PRINTERINFO, pszLocalName) == 28);
+};
+
+pub type PRINTERINFO = _PRINTERINFO;
+
+pub type PPRINTERINFO = *mut _PRINTERINFO;
+
+#[cfg(target_arch = "x86")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRPORTINFO1 {
+    pub pszPortName: PSZ,
+    pub pszPortDriverName: PSZ,
+    pub pszPortDriverPathName: PSZ,
+}
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<_PRPORTINFO1>() == 12);
+    assert!(align_of::<_PRPORTINFO1>() == 4);
+    assert!(offset_of!(_PRPORTINFO1, pszPortName) == 0);
+    assert!(offset_of!(_PRPORTINFO1, pszPortDriverName) == 4);
+    assert!(offset_of!(_PRPORTINFO1, pszPortDriverPathName) == 8);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+pub struct _PRPORTINFO1 {
+    pub pszPortName: PSZ,
+    pub pszPortDriverName: PSZ,
+    pub pszPortDriverPathName: PSZ,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_PRPORTINFO1>() == 24);
+    assert!(align_of::<_PRPORTINFO1>() == 4);
+    assert!(offset_of!(_PRPORTINFO1, pszPortName) == 0);
+    assert!(offset_of!(_PRPORTINFO1, pszPortDriverName) == 8);
+    assert!(offset_of!(_PRPORTINFO1, pszPortDriverPathName) == 16);
+};
+
+pub type PRPORTINFO1 = _PRPORTINFO1;
+
+pub type PPRPORTINFO1 = *mut _PRPORTINFO1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _PRPORTINFO {
+    pub szPortName: [CHAR; 9],
+}
+const _: () = {
+    assert!(size_of::<_PRPORTINFO>() == 9);
+    assert!(align_of::<_PRPORTINFO>() == 1);
+    assert!(offset_of!(_PRPORTINFO, szPortName) == 0);
+};
+
+pub type PRPORTINFO = _PRPORTINFO;
+
+pub type PPRPORTINFO = *mut _PRPORTINFO;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _PRDRIVINFO {
+    pub szDrivName: [CHAR; 41],
+}
+const _: () = {
+    assert!(size_of::<_PRDRIVINFO>() == 41);
+    assert!(align_of::<_PRDRIVINFO>() == 1);
+    assert!(offset_of!(_PRDRIVINFO, szDrivName) == 0);
+};
+
+pub type PRDRIVINFO = _PRDRIVINFO;
+
+pub type PPRDRIVINFO = *mut _PRDRIVINFO;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _PRQPROCINFO {
+    pub szQProcName: [CHAR; 13],
+}
+const _: () = {
+    assert!(size_of::<_PRQPROCINFO>() == 13);
+    assert!(align_of::<_PRQPROCINFO>() == 1);
+    assert!(offset_of!(_PRQPROCINFO, szQProcName) == 0);
+};
+
+pub type PRQPROCINFO = _PRQPROCINFO;
+
+pub type PPRQPROCINFO = *mut _PRQPROCINFO;
+
 unsafe extern "C" {
     pub fn SplQmOpen(pszToken: PCSZ, lCount: LONG, pqmdopData: PQMOPENDATA) -> HSPL;
 }
@@ -13657,6 +14019,21 @@ pub const HMERR_OPEN_LIB_FILE: ULONG = 0x2003;
 pub const HMERR_INVALID_LIB_FILE: ULONG = 0x2006;
 pub const HMERR_PANEL_NOT_FOUND: ULONG = 0x2010;
 pub const SPL_ERROR: ULONG = 0;
+pub const PDLEN: ULONG = 8;
+pub const QNLEN: ULONG = 12;
+pub const DRIV_NAME_SIZE: ULONG = 8;
+pub const DRIV_DEVICENAME_SIZE: ULONG = 31;
+pub const PRINTERNAME_SIZE: ULONG = 32;
+pub const FORMNAME_SIZE: ULONG = 31;
+pub const PRQ_MAX_PRIORITY: ULONG = 1;
+pub const PRQ_DEF_PRIORITY: ULONG = 5;
+pub const PRQ_MIN_PRIORITY: ULONG = 9;
+pub const PRQ_NO_PRIORITY: ULONG = 0;
+pub const PRQ3_PAUSED: ULONG = 0x1;
+pub const PRQ3_PENDING: ULONG = 0x2;
+pub const PRQ3_TYPE_RAW: ULONG = 0x1;
+pub const PRQ3_TYPE_BYPASS: ULONG = 0x2;
+pub const PRQ3_TYPE_APPDEFAULT: ULONG = 0x4;
 pub const CA_CONTAINERTITLE: ULONG = 0x200;
 pub const CA_TITLESEPARATOR: ULONG = 0x400;
 pub const CA_TITLELEFT: ULONG = 0x800;

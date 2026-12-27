@@ -145,6 +145,7 @@ pub mod pm_palette;
 pub mod pm_segment;
 pub mod pm_jobdlg;
 pub mod print_forms;
+pub mod spl_records;
 pub mod print_pdf;
 mod pm_region;
 pub mod pm_answering;

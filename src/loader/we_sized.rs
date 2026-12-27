@@ -388,21 +388,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMSHAPI", "WinQueryTaskSizePos", &[w(2, Bytes(SWP))]),
     // ── PMSPL ───────────────────────────────────────────────────────────
     ("PMSPL", "SplQmOpen", &[r(0, Str)]),
-    // The spooler's queries (`pmspl.rs`): there is no queue, device,
-    // driver or port, so a computer's name is looked at for being one
-    // (its first byte), the counts are written as none, and the buffer
-    // and the name asked for are never touched. A handler that writes
-    // records one day writes pointers into its own buffer: they would
-    // have to name the program's, not a copy.
-    ("PMSPL", "SplQueryDevice", &[r(0, Bytes(1)), r(1, Unused), w(3, Unused), w(5, Bytes(LONG))]),
-    ("PMSPL", "SplQueryQueue", &[r(0, Bytes(1)), r(1, Unused), w(3, Unused), w(5, Bytes(LONG))]),
-    ("PMSPL", "SplEnumDevice", ENUM),
-    ("PMSPL", "SplEnumQueue", ENUM),
-    ("PMSPL", "SplEnumDriver", ENUM),
-    ("PMSPL", "SplEnumQueueProcessor", ENUM),
-    ("PMSPL", "SplEnumPort", ENUM),
-    // (pszComputerName, uLevel, flType, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved)
-    ("PMSPL", "SplEnumPrinter", &[r(0, Bytes(1)), w(3, Unused), w(5, Bytes(LONG)), w(6, Bytes(LONG)), w(7, Bytes(LONG)), r(8, Unused)]),
+    // The enumerations and queries are `we_native.rs`'s: their records have
+    // pointers into the program's own buffer.
     ("PMSPL", "SplQmStartDoc", &[r(1, Str)]),
     // No spooler handle is valid: its data is never read.
     ("PMSPL", "SplQmWrite", &[r(2, Unused)]),
@@ -491,10 +478,6 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpIoSubmit2", &[r(1, UCount { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
     ("WARPINE", "WrpIoWait", &[w(1, UCount { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
 ];
-
-/// A spooler enumeration's pointers:
-/// (pszComputerName, uLevel, pBuf, cbBuf, pcReturned, pcTotal, pcbNeeded, pReserved).
-const ENUM: &[Sized] = &[r(0, Bytes(1)), w(2, Unused), w(4, Bytes(LONG)), w(5, Bytes(LONG)), w(6, Bytes(LONG)), r(7, Unused)];
 
 /// The registry's calls whose handlers take a pointer where it is
 /// (`we_exec::pointer`), as `WHOLE`'s: a place written after the call

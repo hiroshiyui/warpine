@@ -96,6 +96,21 @@ fn titles_image(lay: &ListLayout, base: u64, programs: &[(u32, u32, &[u8])]) -> 
     }
     out
 }
+/// The value of `key` in `app`: what the profile has, else what the system
+/// itself has to say. That is the default queue and printer (application
+/// `PM_SPOOLER`), Warpine's PDF printer (ADR-0238): no installation wrote
+/// them down.
+fn stored_value(table: &ProfileTable, dm: &super::vfs::DriveManager, hini: u32, app: &[u8], key: &[u8]) -> PrfResult<Vec<u8>> {
+    /// A name of the list these keys hold ends in a semicolon.
+    const DEFAULT_PRINTER: &[u8] = b"PDF;\0";
+    let found = table.query_value(dm, hini, app, key);
+    let system = hini == HINI_PROFILE || hini == HINI_SYSTEMPROFILE;
+    match (&found, app, key) {
+        (Err(PMERR_NOT_IN_IDX), b"PM_SPOOLER", b"QUEUE" | b"PRINTER") if system => Ok(DEFAULT_PRINTER.to_vec()),
+        _ => found,
+    }
+}
+
 /// `PROG_DEFAULT` (`pmshl.h`).
 const PROG_DEFAULT: u32 = 0;
 
@@ -753,7 +768,7 @@ impl super::Loader {
             let dm = self.shared.drive_mgr.lock_or_recover();
             match (&app, &key) {
                 (Some(a), Some(k)) => {
-                    let found = match table.query_value(&dm, hini, a, k) {
+                    let found = match stored_value(&table, &dm, hini, a, k) {
                         Err(code) if code != PMERR_NOT_IN_IDX => return Err(code),
                         r => r,
                     };
@@ -826,7 +841,7 @@ impl super::Loader {
         let table = self.profile_table();
         let dm = self.shared.drive_mgr.lock_or_recover();
         match (app, key) {
-            (Some(a), Some(k)) => table.query_value(&dm, hini, &a, &k),
+            (Some(a), Some(k)) => stored_value(&table, &dm, hini, &a, &k),
             (app, _) => table.query_names(&dm, hini, app.as_deref()),
         }
     }
@@ -1150,6 +1165,21 @@ mod tests {
         prfprofile(&l, BUF, (64, BUF + 0x100), (64, BUF + 0x200));
         assert_eq!(l.prf_query_profile(TID, 0, BUF), 1);
         assert_eq!(read(&l, BUF + 0x100, 12), b"C:\\HOME.INI\0");
+    }
+
+    /// ADR-0238: the default printer is the PDF printer until a profile
+    /// says otherwise; no other key of the spooler's is made up.
+    #[test]
+    fn the_default_printer_is_the_pdf_printer() {
+        let (l, _tmp) = loader();
+        let ask = |hini: u32, key: &[u8]| query_string(&l, hini, Some(b"PM_SPOOLER"), Some(key), Some(b"none"), 64).1;
+        for key in [&b"QUEUE"[..], b"PRINTER"] {
+            assert_eq!((ask(HINI_PROFILE, key), ask(HINI_SYSTEMPROFILE, key)), (b"PDF;\0".to_vec(), b"PDF;\0".to_vec()));
+            assert_eq!(ask(HINI_USERPROFILE, key), b"none\0", "the user profile has none");
+        }
+        assert_eq!(ask(HINI_PROFILE, b"DIR"), b"none\0");
+        assert_eq!(write_string(&l, HINI_SYSTEMPROFILE, b"PM_SPOOLER", b"QUEUE", b"MINE;"), 1);
+        assert_eq!((ask(HINI_PROFILE, b"QUEUE"), ask(HINI_PROFILE, b"PRINTER")), (b"MINE;\0".to_vec(), b"PDF;\0".to_vec()));
     }
 
     #[test]

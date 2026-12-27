@@ -1,22 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Printing: the PMSPL spooler and the printer side of PMGPI's device
-//! contexts — without any printer.
-//!
-//! Warpine has no printer drivers, print queues or ports, and printing is
-//! not supported. Programs commonly ask the spooler what there is at
-//! start-up or when the user opens a print dialog, and must be told
-//! "nothing" in the documented ways rather than crash on a missing entry
-//! point:
+//! contexts, with one printer: Warpine's PDF printer (ADR-0202, ADR-0238).
 //!
 //! * The enumerations (`SplEnumQueue`, `SplEnumPrinter`, `SplEnumDevice`,
-//!   `SplEnumDriver`, `SplEnumPort`, `SplEnumQueueProcessor`) succeed with
-//!   an empty list: `*pcReturned = *pcTotal = *pcbNeeded = 0` and
-//!   `NO_ERROR`. An information level outside the documented ones is
-//!   `ERROR_INVALID_LEVEL`; a computer name (a network spooler) is
-//!   `NERR_InvalidComputer` — unverified: Warpine has no network.
-//! * `SplQueryQueue` / `SplQueryDevice` name a queue / device that does not
-//!   exist: `NERR_QNotFound` / `NERR_DestNotFound`.
+//!   `SplEnumDriver`, `SplEnumPort`, `SplEnumQueueProcessor`) and queries
+//!   (`SplQueryQueue`, `SplQueryDevice`) tell of it, its queue, port, driver
+//!   and queue processor: the records are `spl_records.rs`'s. A computer
+//!   name (a network spooler) is `NERR_InvalidComputer` (unverified:
+//!   Warpine has no network spooler).
 //! * `SplQmOpen` fails (`SPL_ERROR`, a NULL handle) with
 //!   `PMERR_SPL_QUEUE_NOT_FOUND` when the open data names a queue and
 //!   `PMERR_SPL_NO_DEFAULT_QUEUE` when it does not (both unverified as the
@@ -40,8 +32,10 @@
 //! unverified above.
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::pm_types::DeviceContext;
 use super::print_forms::{self, Given, JobProps};
+use super::spl_records::{records, Records, SplObject, PDF_QUEUE};
 use super::Loader;
 
 // ── Return values and errors (<pmspl.h>, <pmerr.h>, <pmdev.h>) ──────────────
@@ -88,9 +82,6 @@ pub const DEVESC_ABORTDOC: u32 = 8153;
 pub const DEVESC_NEWFRAME: u32 = 16300;
 /// `DEV_OK` (`<pmdev.h>`): an escape that worked.
 pub const DEV_OK_ESC: i32 = 1;
-/// The PDF printer's queue name (`DEVOPENSTRUC.pszLogAddress`; none names
-/// it too).
-pub const PDF_QUEUE: &str = "PDF";
 /// Where its jobs go: OS/2's spool path.
 pub const SPOOL_DIR: &str = "C:\\SPOOL";
 /// The driver name of the display's own device contexts, which an
@@ -223,42 +214,6 @@ fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page
     Some(PageRgb { width: surface.width, height: surface.height, rgb: out })
 }
 
-/// The spooler enumerations and the information levels each documents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplEnum {
-    Queue,
-    Printer,
-    Device,
-    /// Drivers, ports and queue processors: any level (the levels each
-    /// accepts are not checked — unverified).
-    Other,
-}
-
-impl SplEnum {
-    /// Whether `level` is a documented information level of this
-    /// enumeration: `PRQINFO0..6`, printers level 0 only, `PRDINFO0..3`.
-    pub fn level_ok(self, level: u32) -> bool {
-        match self {
-            SplEnum::Queue => level <= 6,
-            SplEnum::Printer => level == 0,
-            SplEnum::Device => level <= 3,
-            SplEnum::Other => true,
-        }
-    }
-}
-
-/// The result of an enumeration with no entries: the error code, before
-/// any count is written. `computer` = a computer name was given.
-pub fn enum_result(kind: SplEnum, level: u32, computer: bool) -> u32 {
-    if computer {
-        NERR_InvalidComputer
-    } else if !kind.level_ok(level) {
-        ERROR_INVALID_LEVEL
-    } else {
-        NO_ERROR
-    }
-}
-
 /// The error of `SplQmOpen` with `named` = the open data names a queue.
 pub fn qm_open_error(named: bool) -> u32 {
     if named { PMERR_SPL_QUEUE_NOT_FOUND } else { PMERR_SPL_NO_DEFAULT_QUEUE }
@@ -270,33 +225,58 @@ impl Loader {
         psz != 0 && self.guest_read::<u8>(psz).is_some_and(|b| b != 0)
     }
 
-    /// Write 0 to each of the guest ULONGs at `ptrs` that is not NULL;
-    /// false, nothing written, when one cannot take it (ADR-0193 rule 6).
-    fn spl_zero(&self, ptrs: &[u32]) -> bool {
-        if !ptrs.iter().all(|&p| p == 0 || self.guest_output_ok(p, 4)) { return false; }
-        for &p in ptrs.iter().filter(|&&p| p != 0) { self.write_out::<u32>(p, 0); }
-        true
+    /// Whether a computer is named, whose spooler is asked: there is none
+    /// but this one.
+    fn other_computer(&self, computer: GuestPtr) -> bool {
+        self.read_at::<u8>(computer).is_some_and(|b| b != 0)
     }
 
-    /// `SplEnumQueue` / `SplEnumDevice` / `SplEnumDriver` / … : an empty list.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spl_enum(&self, kind: SplEnum, psz_computer: u32, level: u32,
-                    pc_returned: u32, pc_total: u32, pcb_needed: u32) -> u32 {
-        let rc = enum_result(kind, level, self.spl_named(psz_computer));
-        if rc == NO_ERROR && !self.spl_zero(&[pc_returned, pc_total, pcb_needed]) {
+    /// `SplEnumQueue` / `SplEnumPrinter` / `SplEnumDevice` / …: the records
+    /// of `object` at `level`. The places are the call's computer name,
+    /// buffer (of `room` bytes) and counts returned, there and needed.
+    pub(crate) fn spl_enum(&self, object: SplObject, level: u32, room: u32, places: [GuestPtr; 5]) -> u32 {
+        let [computer, buffer, returned, total, needed] = places;
+        if self.other_computer(computer) { return NERR_InvalidComputer; }
+        let Some(records) = records(object, level) else { return ERROR_INVALID_LEVEL };
+        let count = records.count() as u32;
+        self.spl_answer(&records, buffer, room, &[(returned, count), (total, count)], needed)
+    }
+
+    /// `SplQueryQueue` / `SplQueryDevice`: the record at `level` of the one
+    /// there is, by its name. The places are the call's computer name, name
+    /// asked for, buffer (of `room` bytes) and count needed.
+    pub(crate) fn spl_query(&self, tid: u32, object: SplObject, level: u32, room: u32, places: [GuestPtr; 4]) -> u32 {
+        let [computer, name, buffer, needed] = places;
+        if self.other_computer(computer) { return NERR_InvalidComputer; }
+        let asked = if name.is_null() { String::new() } else { self.string_cp_at(name, self.thread_codepage(tid)) };
+        if !asked.eq_ignore_ascii_case(PDF_QUEUE) {
+            // The call fails either way; the size is a courtesy.
+            self.write_out_at::<u32>(needed, 0);
+            return if object == SplObject::Queue { NERR_QNotFound } else { NERR_DestNotFound };
+        }
+        let Some(records) = records(object, level) else { return ERROR_INVALID_LEVEL };
+        self.spl_answer(&records, buffer, room, &[], needed)
+    }
+
+    /// Write `records` into `buffer`, how many there are into `counts` (the
+    /// first is those returned: none when they have no room) and the bytes
+    /// they take into `needed`; nothing at all when a place cannot take its
+    /// answer (ADR-0193 rule 6).
+    fn spl_answer(&self, records: &Records, buffer: GuestPtr, room: u32, counts: &[(GuestPtr, u32)], needed: GuestPtr) -> u32 {
+        let (base, wide) = match buffer { GuestPtr::Narrow(a) => (u64::from(a), false), GuestPtr::Wide(a) => (a, true) };
+        let image = records.image(base, wide, &self.default_job_props().to_bytes());
+        let too_large = image.too_large_for(if buffer.is_null() { 0 } else { room as usize });
+        let places_ok = counts.iter().map(|c| c.0).chain([needed]).all(|p| p.is_null() || self.output_ok_at(p, 4));
+        if !places_ok || (too_large.is_none() && !image.bytes.is_empty() && !self.output_ok_at(buffer, image.bytes.len())) {
             return ERROR_INVALID_PARAMETER;
         }
-        rc
-    }
-
-    /// `SplQueryQueue` / `SplQueryDevice`: the name given is not there.
-    pub fn spl_query(&self, psz_computer: u32, pcb_needed: u32, not_found: u32) -> u32 {
-        if self.spl_named(psz_computer) {
-            return NERR_InvalidComputer;
+        for (i, &(place, count)) in counts.iter().enumerate() {
+            self.write_out_at::<u32>(place, if i == 0 && too_large.is_some() { 0 } else { count });
         }
-        // The call fails either way; the size is a courtesy.
-        let _ = self.spl_zero(&[pcb_needed]);
-        not_found
+        self.write_out_at::<u32>(needed, image.bytes.len() as u32);
+        if let Some(rc) = too_large { return rc; }
+        if !image.bytes.is_empty() && self.write_bytes_at(buffer, &image.bytes).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
     }
 
     /// `SplQmOpen(pszToken, lCount, pqmdopData)`: no queue to open. The
@@ -406,13 +386,13 @@ impl Loader {
         let field = |i: u32| if i < count && pdop != 0 { self.guest_read::<u32>(pdop.checked_add(4 * i)?) } else { Some(0) };
         let text = |psz: u32| if psz == 0 { String::new() } else { self.read_guest_string(psz) };
         let (queue, driver, pdriv) = (text(field(0)?), text(field(1)?), field(2)?);
-        let given = if pdriv == 0 { Given::Nothing } else { self.given_job_props(super::guest_ptr::GuestPtr::narrow(pdriv))? };
+        let given = if pdriv == 0 { Given::Nothing } else { self.given_job_props(GuestPtr::narrow(pdriv))? };
         Some(OpenData { queue, driver, given })
     }
 
     /// The job properties in the `DRIVDATA` at `p`, no more of it read than
     /// its `cb` says there is; `None` when it cannot be read.
-    pub(super) fn given_job_props(&self, p: super::guest_ptr::GuestPtr) -> Option<Given> {
+    pub(super) fn given_job_props(&self, p: GuestPtr) -> Option<Given> {
         let cb = self.read_at::<u32>(p)? as usize;
         Some(print_forms::given(&self.read_bytes_at(p, cb.clamp(4, print_forms::DRIVDATA_LEN))?))
     }
@@ -550,6 +530,7 @@ impl Loader {
 mod tests {
     use super::*;
     use crate::loader::api_registry;
+    use crate::loader::spl_records::NERR_BufTooSmall;
     use crate::loader::mutex_ext::MutexExt;
     use crate::loader::vm_backend::mock::MockVcpu;
     use crate::loader::ApiResult;
@@ -583,52 +564,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn levels_and_computer_names() {
-        assert_eq!(enum_result(SplEnum::Queue, 3, false), NO_ERROR);
-        assert_eq!(enum_result(SplEnum::Queue, 6, false), NO_ERROR);
-        assert_eq!(enum_result(SplEnum::Queue, 7, false), ERROR_INVALID_LEVEL);
-        assert_eq!(enum_result(SplEnum::Printer, 0, false), NO_ERROR);
-        assert_eq!(enum_result(SplEnum::Printer, 1, false), ERROR_INVALID_LEVEL);
-        assert_eq!(enum_result(SplEnum::Device, 3, false), NO_ERROR);
-        assert_eq!(enum_result(SplEnum::Device, 4, false), ERROR_INVALID_LEVEL);
-        assert_eq!(enum_result(SplEnum::Other, 99, false), NO_ERROR);
-        assert_eq!(enum_result(SplEnum::Queue, 3, true), NERR_InvalidComputer, "no network spooler");
-        assert_eq!(qm_open_error(true), PMERR_SPL_QUEUE_NOT_FOUND);
-        assert_eq!(qm_open_error(false), PMERR_SPL_NO_DEFAULT_QUEUE);
+    const COUNTS: [u32; 3] = [BUF, BUF + 4, BUF + 8];
+    const RECORDS: u32 = BUF + 64;
+
+    /// `SplEnum…` ordinal `ord` at `level` into `room` bytes at `RECORDS`:
+    /// its result, and the counts returned, there and needed.
+    fn enumerate(l: &Loader, ord: u32, level: u32, room: u32) -> (u32, [u32; 3]) {
+        for p in COUNTS { l.guest_write::<u32>(p, 0xDEAD).unwrap(); }
+        let [ret, tot, need] = COUNTS;
+        let rc = if ord == 441 { spl(l, ord, &[0, level, 7, RECORDS, room, ret, tot, need, 0]) } else { spl(l, ord, &[0, level, RECORDS, room, ret, tot, need, 0]) };
+        (rc, COUNTS.map(|p| l.guest_read::<u32>(p).unwrap()))
     }
 
     #[test]
-    fn enumerations_return_empty_lists() {
+    fn enumerations_list_the_pdf_printer() {
         let l = Loader::new_mock();
-        for p in 0..3 { l.guest_write::<u32>(BUF + 4 * p, 0xDEAD).unwrap(); }
-        let (ret, tot, need) = (BUF, BUF + 4, BUF + 8);
-        // SplEnumQueue(NULL, 3, pBuf, cbBuf, &ret, &tot, &need, NULL)
-        assert_eq!(spl(&l, 399, &[0, 3, BUF + 64, 256, ret, tot, need, 0]), NO_ERROR);
-        for p in [ret, tot, need] { assert_eq!(l.guest_read::<u32>(p), Some(0)); }
-        // SplEnumPrinter(NULL, 0, SPL_PR_QUEUE, …)
-        l.guest_write::<u32>(ret, 7).unwrap();
-        assert_eq!(spl(&l, 441, &[0, 0, 1, BUF + 64, 256, ret, tot, need, 0]), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(ret), Some(0));
-        assert_eq!(spl(&l, 441, &[0, 1, 1, BUF + 64, 256, ret, tot, need, 0]), ERROR_INVALID_LEVEL);
-        for ord in [382, 406, 407, 408] {
-            assert_eq!(spl(&l, ord, &[0, 0, 0, 0, ret, tot, need, 0]), NO_ERROR, "ordinal {ord}");
+        for (ord, level, count) in [(399, 3, 1), (399, 6, 1), (441, 0, 2), (382, 3, 1), (406, 0, 1), (407, 0, 1), (408, 1, 1)] {
+            let (rc, [returned, there, needed]) = enumerate(&l, ord, level, 256);
+            assert_eq!((rc, returned, there), (NO_ERROR, count, count), "ordinal {ord}");
+            // One byte less, and it does not fit; none, and not even the record.
+            assert_eq!(enumerate(&l, ord, level, needed - 1), (if ord == 406 || ord == 407 { NERR_BufTooSmall } else { ERROR_MORE_DATA }, [0, count, needed]), "ordinal {ord}");
+            assert_eq!(enumerate(&l, ord, level, 0), (NERR_BufTooSmall, [0, count, needed]), "ordinal {ord}");
+            assert_eq!(enumerate(&l, ord, 9, 256).0, ERROR_INVALID_LEVEL, "ordinal {ord}");
         }
-        // NULL count pointers are not written.
-        assert_eq!(spl(&l, 399, &[0, 0, 0, 0, 0, 0, 0, 0]), NO_ERROR);
-        // A computer name.
+        assert_eq!(enumerate(&l, 399, 5, 256), (NO_ERROR, [1, 1, 8]));
+        assert_eq!(l.guest_read_bytes(RECORDS, 8).unwrap(), [&(RECORDS + 4).to_le_bytes()[..], b"PDF\0"].concat(), "a PSZ into the buffer");
+        // The queue's job properties are the user's defaults.
+        assert_eq!(enumerate(&l, 399, 3, 256).0, NO_ERROR);
+        assert_eq!(l.guest_read_bytes(l.guest_read::<u32>(RECORDS + 40).unwrap(), 48).unwrap(), l.default_job_props().to_bytes());
+    }
+
+    #[test]
+    fn enumerations_check_their_places() {
+        let l = Loader::new_mock();
+        // NULL counts are not written.
+        assert_eq!(spl(&l, 399, &[0, 5, RECORDS, 8, 0, 0, 0, 0]), NO_ERROR);
+        let [ret, tot, need] = COUNTS;
+        const NOWHERE: u32 = 0xFFFF_FFF0;
+        for (case, args) in [("the buffer", [0, 5, NOWHERE, 8, ret, tot, need, 0]), ("a count", [0, 5, RECORDS, 8, ret, NOWHERE, need, 0])] {
+            for p in COUNTS { l.guest_write::<u32>(p, 0xDEAD).unwrap(); }
+            assert_eq!(spl(&l, 399, &args), ERROR_INVALID_PARAMETER, "{case}");
+            assert_eq!(COUNTS.map(|p| l.guest_read::<u32>(p).unwrap()), [0xDEAD; 3], "{case}: nothing written");
+        }
         l.guest_write_bytes(BUF + 32, b"\\\\SERVER\0").unwrap();
         assert_eq!(spl(&l, 399, &[BUF + 32, 3, 0, 0, ret, tot, need, 0]), NERR_InvalidComputer);
+        assert_eq!(spl(&l, 397, &[BUF + 32, 0, 3, 0, 0, need]), NERR_InvalidComputer);
     }
 
     #[test]
-    fn queries_find_nothing() {
+    fn queries_know_the_pdf_printer_alone() {
         let l = Loader::new_mock();
-        l.guest_write_bytes(BUF + 32, b"LPT1Q\0").unwrap();
-        l.guest_write::<u32>(BUF, 99).unwrap();
-        assert_eq!(spl(&l, 397, &[0, BUF + 32, 3, BUF + 64, 256, BUF]), NERR_QNotFound);
-        assert_eq!(l.guest_read::<u32>(BUF), Some(0));
-        assert_eq!(spl(&l, 381, &[0, BUF + 32, 0, BUF + 64, 256, BUF]), NERR_DestNotFound);
+        for (name, queue, device) in [(&b"LPT1Q\0"[..], NERR_QNotFound, NERR_DestNotFound), (b"pdf\0", NO_ERROR, NO_ERROR)] {
+            l.guest_write_bytes(BUF + 32, name).unwrap();
+            l.guest_write::<u32>(BUF, 99).unwrap();
+            assert_eq!(spl(&l, 397, &[0, BUF + 32, 5, RECORDS, 256, BUF]), queue);
+            assert_eq!(l.guest_read::<u32>(BUF), Some(if queue == NO_ERROR { 8 } else { 0 }));
+            assert_eq!(spl(&l, 381, &[0, BUF + 32, 0, RECORDS, 256, BUF]), device);
+        }
+        assert_eq!(l.guest_read_bytes(RECORDS, 9).unwrap(), b"PDF\0\0\0\0\0\0");
+        assert_eq!(spl(&l, 397, &[0, 0, 5, RECORDS, 256, BUF]), NERR_QNotFound, "no name");
+        assert_eq!(spl(&l, 397, &[0, BUF + 32, 2, RECORDS, 256, BUF]), ERROR_INVALID_LEVEL);
     }
 
     #[test]
@@ -639,6 +634,7 @@ mod tests {
         l.guest_write::<u32>(BUF, BUF + 32).unwrap();
         assert_eq!(spl(&l, 301, &[BUF + 40, 4, BUF]), SPL_ERROR);
         assert_eq!(last_error(&l), PMERR_SPL_QUEUE_NOT_FOUND);
+        assert_eq!((qm_open_error(true), qm_open_error(false)), (PMERR_SPL_QUEUE_NOT_FOUND, PMERR_SPL_NO_DEFAULT_QUEUE));
         assert_eq!(spl(&l, 301, &[0, 0, 0]), SPL_ERROR);
         assert_eq!(last_error(&l), PMERR_SPL_NO_DEFAULT_QUEUE);
         for (ord, args) in [(302, vec![1, 0]), (303, vec![1]), (304, vec![1, 4, BUF]),

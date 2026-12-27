@@ -145,17 +145,17 @@ static void check_printing( void )
 
     rc = SplEnumQueue( NULL, 3, buf, sizeof( buf ), &ret, &total, &needed, NULL );
     check( "SplEnumQueue", rc, NO_ERROR );
-    check( "SplEnumQueue no queues", ret + total + needed, 0 );
+    check( "SplEnumQueue the PDF printer's queue", ret, 1 );
     ret = 99;
     rc = SplEnumPrinter( NULL, 0, SPL_PR_QUEUE | SPL_PR_DIRECT_DEVICE, buf, sizeof( buf ),
                          &ret, &total, &needed, NULL );
     check( "SplEnumPrinter", rc, NO_ERROR );
-    check( "SplEnumPrinter no printers", ret, 0 );
+    check( "SplEnumPrinter its printer", ret, 1 );
     check( "SplEnumPrinter bad level", SplEnumPrinter( NULL, 1, SPL_PR_QUEUE, buf, sizeof( buf ),
                                                        &ret, &total, &needed, NULL ), ERROR_INVALID_LEVEL );
     ret = 99;
     check( "SplEnumDevice", SplEnumDevice( NULL, 0, buf, sizeof( buf ), &ret, &total, &needed, NULL ), NO_ERROR );
-    check( "SplEnumDevice no devices", ret, 0 );
+    check( "SplEnumDevice its device", ret, 1 );
     check( "SplQueryQueue", SplQueryQueue( NULL, "LPT1Q", 3, buf, sizeof( buf ), &needed ), NERR_QNotFound );
 
     dop[0] = "LPT1Q"; dop[1] = "IBMNULL"; dop[2] = NULL; dop[3] = "PM_Q_STD";

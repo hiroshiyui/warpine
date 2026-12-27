@@ -10022,7 +10022,7 @@ const STDDLG_STEPS: &str = "\
 /// passes on to WinDefFileDlgProc) returns the typed file in its on-disk
 /// case and WinFontDlg the picked family and an FATTRS GpiCreateLogFont
 /// takes; a font dialog with FNTS_OWNERDRAWPREVIEW has its owner draw the
-/// sample (WM_DRAWITEM) and writes flStyleMask back; the spooler reports no queues or printers, SplQm* / DevOpenDC
+/// sample (WM_DRAWITEM) and writes flStyleMask back; the spooler reports the PDF printer alone, SplQm* / DevOpenDC
 /// (OD_QUEUED / OD_DIRECT) / DevEscape / DevPostDeviceModes fail with the
 /// documented errors — checked from the guest side.
 #[test]
