@@ -8,6 +8,9 @@ use log::debug;
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
+use super::pm_startapp::{SAF_BACKGROUND, SAF_MAXIMIZED, SAF_MINIMIZED, StartOptions};
+use super::pm_structs::CreateStruct;
+use super::pm_types::{MenuItem, WindowManager};
 use super::ApiResult;
 
 /// Bound guest-supplied window geometry `(x, y, cx, cy)` to
@@ -81,6 +84,89 @@ pub(super) struct CreateWindowArgs {
     pub(super) pres_ptr: GuestPtr,
 }
 
+/// What WinCreateStdWindow makes its frame from, read and loaded before the
+/// window manager is locked.
+struct StdFrame {
+    class_name: String,
+    title: String,
+    /// `flCreateFlags` (`FCF_*`).
+    flags: u32,
+    /// `FCF_MENU`: the items of the menu bar.
+    menu_items: Option<Vec<MenuItem>>,
+    /// `FCF_ACCELTABLE`: the accelerator table.
+    accel: Option<u32>,
+    /// `FCF_ICON`: the icon, set once the frame exists.
+    icon: Option<u32>,
+    /// `FCF_TASKLIST`: the switch-list title, in the thread's codepage and
+    /// decoded.
+    tasklist_title: Option<(Vec<u8>, String)>,
+    /// The thread's codepage.
+    codepage: u32,
+}
+
+/// The windows WinCreateStdWindow made.
+struct MadeStdWindow {
+    frame: u32,
+    client: u32,
+    /// The client's window procedure; 0: none of the program's.
+    client_proc: u32,
+    /// WinStartApp's options, which the first frame takes (pm_startapp.rs).
+    start: Option<StartOptions>,
+}
+
+impl WindowManager {
+    /// Set up a new standard frame: its place, identity, style and title.
+    /// The place is the default one (a cascade from the desktop's top-left
+    /// corner, so that successive windows do not stack exactly on top of
+    /// each other), or the one WinStartApp gave.
+    fn init_std_frame(&mut self, h_frame: u32, args: &StdWindowArgs, frame: &StdFrame, start: Option<&StartOptions>) {
+        // The default size, so that WinQueryWindowRect returns correct
+        // dimensions before the first resize.
+        let (cx, cy) = (FRAME_DEFAULT_CX, FRAME_DEFAULT_CY);
+        let (x, y) = default_frame_pos(self.frame_to_client.len() - 1, cx, cy, self.work_area());
+        let place = match start.and_then(|s| s.swp) {
+            Some((_, x, y, cx, cy)) if cx > 0 && cy > 0 => (x, y, cx, cy),
+            _ => (x, y, cx, cy),
+        };
+        let Some(win) = self.get_window_mut(h_frame) else { return };
+        (win.x, win.y, win.cx, win.cy) = place;
+        win.frame_flags = frame.flags;
+        // ulFrameId: the frame window's identifier, as well as its
+        // resources' (PM Reference).
+        win.id = args.id_resources & 0xFFFF;
+        // The frame's FS_* border style follows its flags, as
+        // WM_UPDATEFRAME reads it back (pm_frame.rs).
+        win.style = args.style | super::pm_frame::border_style(frame.flags);
+        win.visible = args.style & WS_VISIBLE != 0;
+        win.text = frame.title.clone();
+        // The frame runs the system frame procedure, not the client's
+        // (subclassing gives it one: pm_window.rs).
+        win.pfn_wp = 0;
+    }
+
+    /// Set up a standard frame's client, its frame control FID_CLIENT. It
+    /// takes flClientStyle (the PM Guide's samples pass WS_VISIBLE there to
+    /// "make client window visible").
+    fn init_std_client(&mut self, h_client: u32, client_style: u32, class_name: &str) {
+        let class_style = self.class_window_style(class_name);
+        let Some(win) = self.get_window_mut(h_client) else { return };
+        win.id = FID_CLIENT;
+        win.style = client_style | class_style;
+        win.visible = client_style & WS_VISIBLE != 0;
+    }
+
+    /// Give a new standard frame its menu bar, with `items`.
+    fn add_std_menu(&mut self, h_frame: u32, items: Vec<MenuItem>) {
+        let h_menu = self.create_window("#Menu".to_string(), h_frame, 0);
+        if let Some(win) = self.get_window_mut(h_menu) {
+            win.menu_items = items;
+            win.id = FID_MENU;
+            win.owner = h_frame;
+        }
+        if let Some(win) = self.get_window_mut(h_frame) { win.menu_hwnd = h_menu; }
+    }
+}
+
 impl super::Loader {
     /// WinRegisterClass: a class of the program's, with its window procedure.
     pub(super) fn win_register_class(&self, vcpu_id: u32, psz_class_name_ptr: GuestPtr, pfn_wp: u32, style: u32,
@@ -96,196 +182,144 @@ impl super::Loader {
     /// WinCreateStdWindow: a frame with its controls and its client; the
     /// client gets WM_CREATE before the call returns.
     pub(super) fn win_create_std_window(&self, vcpu_id: u32, args: StdWindowArgs) -> ApiResult {
-        let StdWindowArgs {
-            parent, style, pfc_flags_ptr, psz_class_name_ptr, psz_title_ptr, client_style, hmod,
-            id_resources, phwnd_client_ptr,
-        } = args;
         // A parent that is no window (PMERR_INVALID_HWND), as
         // WinCreateWindow refuses one; NULL taken as before (round
         // three's PMWIN table).
         // check only: the frame is made in steps that send messages,
         // each looking its parent up again; a parent gone fails there.
-        if !self.pm_check_hwnd(vcpu_id, parent, true) { return ApiResult::Normal(0); }
+        if !self.pm_check_hwnd(vcpu_id, args.parent, true) { return ApiResult::Normal(0); }
         // The client's handle goes there: checked before anything is
         // made (ADR-0193 rule 6).
-        if !phwnd_client_ptr.is_null() && !self.output_ok_at(phwnd_client_ptr, 4) {
+        if !args.phwnd_client_ptr.is_null() && !self.output_ok_at(args.phwnd_client_ptr, 4) {
             return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
         }
-        let class_name = self.string_at(psz_class_name_ptr);
-        let title = if !psz_title_ptr.is_null() {
-            self.string_cp_at(psz_title_ptr, self.thread_codepage(vcpu_id))
-        } else { "Warpine Window".to_string() };
+        let mut frame = self.read_std_frame(vcpu_id, &args);
+        debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}",
+               vcpu_id, frame.class_name, frame.title, args.parent, args.style, frame.flags);
+        let made = self.make_std_window(vcpu_id, &args, &mut frame);
+
+        if let Some(hptr) = frame.icon { self.frame_icon_message(made.frame, WM_SETICON, hptr); }
+        if let Some(start) = &made.start { self.apply_start_options(vcpu_id, made.frame, start); }
+        if !args.phwnd_client_ptr.is_null() {
+            // best effort: checked before anything was made.
+            let _ = self.write_at::<u32>(args.phwnd_client_ptr, made.client);
+        }
+        // The user's kept background choices (ADR-0208).
+        self.apply_user_presparams_on_create(made.frame);
+
+        if made.client_proc != 0 { return self.create_std_client(vcpu_id, &args, made); }
+        ApiResult::Normal(made.frame)
+    }
+
+    /// Read WinCreateStdWindow's strings and flags, and load the resources
+    /// its `FCF_*` flags ask for: all have the id `idResources`, and a
+    /// missing one simply leaves the frame without it.
+    fn read_std_frame(&self, vcpu_id: u32, args: &StdWindowArgs) -> StdFrame {
+        let codepage = self.thread_codepage(vcpu_id);
+        let class_name = self.string_at(args.psz_class_name_ptr);
+        let title = if args.psz_title_ptr.is_null() { "Warpine Window".to_string() }
+                    else { self.string_cp_at(args.psz_title_ptr, codepage) };
         // VDR-C1: read the flCreateFlags (FCF_* bits) from the PULONG argument.
-        let fl_create_flags = if !pfc_flags_ptr.is_null() {
-            self.read_at::<u32>(pfc_flags_ptr).unwrap_or(0)
-        } else { 0 };
-        debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}", vcpu_id, class_name, title, parent, style, fl_create_flags);
+        let flags = if args.pfc_flags_ptr.is_null() { 0 }
+                    else { self.read_at::<u32>(args.pfc_flags_ptr).unwrap_or(0) };
+        let asks = |flag: u32| flags & flag != 0;
+        let (hmod, id) = (args.hmod, args.id_resources);
+        let menu_items = if asks(FCF_MENU) { self.load_menu_resource(hmod, id, vcpu_id) } else { None };
+        let accel = if asks(FCF_ACCELTABLE) { self.load_accel_table(hmod, id) } else { None };
+        let icon = if asks(FCF_ICON) { self.load_frame_icon(hmod, id, vcpu_id) } else { None };
+        let tasklist_title = asks(FCF_TASKLIST)
+            .then(|| (super::codepage::cp_encode(&title, codepage), title.clone()));
+        StdFrame { class_name, title, flags, menu_items, accel, icon, tasklist_title, codepage }
+    }
 
-        // FCF_MENU: the frame loads its menu bar from the RT_MENU resource
-        // whose id is the idResources argument. A missing resource simply
-        // leaves the frame without a menu.
-        let fcf_menu_items = if fl_create_flags & FCF_MENU != 0 {
-            self.load_menu_resource(hmod, id_resources, vcpu_id)
-        } else { None };
-        // FCF_ACCELTABLE: the frame's accelerator table is the RT_ACCELTABLE
-        // resource with the same id.
-        let fcf_accel = if fl_create_flags & FCF_ACCELTABLE != 0 {
-            self.load_accel_table(hmod, id_resources)
-        } else { None };
-        // FCF_ICON: the frame's icon is the RT_POINTER resource with
-        // that id (set once the frame exists, below).
-        let fcf_icon = if fl_create_flags & FCF_ICON != 0 {
-            self.load_frame_icon(hmod, id_resources, vcpu_id)
-        } else { None };
+    /// Make the frame, its controls and its client, laid out, on top and
+    /// with the focus, under one lock of the window manager.
+    fn make_std_window(&self, vcpu_id: u32, args: &StdWindowArgs, frame: &mut StdFrame) -> MadeStdWindow {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
+        let h_frame = wm.create_window(frame.class_name.clone(), args.parent, hmq);
+        let start = wm.start_options.take();
+        let h_client = wm.create_window(frame.class_name.clone(), h_frame, hmq);
+        wm.frame_to_client.insert(h_frame, h_client);
+        wm.init_std_frame(h_frame, args, frame, start.as_ref());
+        wm.init_std_client(h_client, args.client_style, &frame.class_name);
+        if let Some(items) = frame.menu_items.take() { wm.add_std_menu(h_frame, items); }
+        if let Some(haccel) = frame.accel { wm.set_window_accel(h_frame, haccel); }
+        // FCF_VERTSCROLL / FCF_HORZSCROLL (pm_frame.rs).
+        Self::add_frame_scroll_bars(&mut wm, h_frame, frame.flags, hmq);
+        // The title bar, system menu and min / max controls (ADR-0142).
+        Self::add_frame_title_controls(&mut wm, h_frame, frame.flags, hmq);
+        // Client fills the frame below the title bar and menu bar.
+        wm.layout_frame(h_frame);
+        // VDR-B1/E1: register in Z-order stack (top-most) and set focus.
+        wm.z_push_top(h_frame);
+        let background = start.as_ref().is_some_and(|s| s.options & SAF_BACKGROUND != 0);
+        if !background { wm.focused_hwnd = h_frame; }
+        // FCF_TASKLIST: a switch-list entry with the frame's title
+        // (WinStartApp's, if it gave one), removed with the frame
+        // (pm_switch.rs). A full list leaves the frame without one.
+        if let Some((mut bytes, mut text)) = frame.tasklist_title.take() {
+            if let Some(given) = start.as_ref().and_then(|s| s.title.clone()) {
+                text = super::codepage::cp_decode(&given, frame.codepage);
+                bytes = given;
+            }
+            wm.add_frame_switch(h_frame, bytes, text);
+        }
+        // The frame is composited once it has a surface.
+        wm.frame_surface(h_frame);
+        // The new client is invalid: it paints on creation, the frame having
+        // it erase its background first.
+        wm.invalidate(h_client, None, false);
+        wm.queue_erase_background(h_client);
+        let client_proc = wm.get_window(h_client).map(|w| w.pfn_wp).unwrap_or(0);
+        MadeStdWindow { frame: h_frame, client: h_client, client_proc, start }
+    }
 
-        // The switch-list title, in the thread's codepage (taken
-        // before the window manager is locked).
-        let tasklist_title = (fl_create_flags & FCF_TASKLIST != 0)
-            .then(|| (super::codepage::cp_encode(&title, self.thread_codepage(vcpu_id)), title.clone()));
-        // Taken before the window manager is locked (it locks it).
-        let thread_cp = self.thread_codepage(vcpu_id);
-        let (h_frame, h_client, pfn_wp_client, start) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
-            let h_frame = wm.create_window(class_name.clone(), parent, hmq);
-            // The first frame takes WinStartApp's options (pm_startapp.rs).
-            let start = wm.start_options.take();
-            let h_client = wm.create_window(class_name.clone(), h_frame, hmq);
-            wm.frame_to_client.insert(h_frame, h_client);
-            // Initialise both windows to the default SDL window size so that
-            // WinQueryWindowRect returns correct dimensions before the first resize.
-            // Default placement: cascade from the desktop's top-left corner
-            // so successive windows do not stack exactly on top of each other.
-            let area = wm.work_area();
-            let (def_x, def_y) = default_frame_pos(
-                wm.frame_to_client.len() - 1, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY, area);
-            if let Some(win) = wm.get_window_mut(h_frame)  {
-                win.x = def_x; win.y = def_y;
-                win.cx = FRAME_DEFAULT_CX; win.cy = FRAME_DEFAULT_CY;
-                win.frame_flags = fl_create_flags;
-                // ulFrameId: the frame window's identifier, as well
-                // as its resources' (PM Reference).
-                win.id = id_resources & 0xFFFF;
-                // The frame's FS_* border style follows its flags,
-                // as WM_UPDATEFRAME reads it back (pm_frame.rs).
-                win.style = style | super::pm_frame::border_style(fl_create_flags);
-                win.visible = style & WS_VISIBLE != 0;
-                win.text = title.clone();
-                if let Some((_, x, y, cx, cy)) = start.as_ref().and_then(|s| s.swp).filter(|s| s.3 > 0 && s.4 > 0) {
-                    (win.x, win.y, win.cx, win.cy) = (x, y, cx, cy);
-                }
-                // The frame runs the system frame procedure, not the
-                // client's (subclassing gives it one: pm_window.rs).
-                win.pfn_wp = 0;
-            }
-            // The client takes flClientStyle (the PM Guide's samples
-            // pass WS_VISIBLE there to "make client window visible").
-            let class_style = wm.class_window_style(&class_name);
-            if let Some(win) = wm.get_window_mut(h_client) {
-                // A standard frame's client is its frame control FID_CLIENT.
-                win.id = FID_CLIENT;
-                win.style = client_style | class_style;
-                win.visible = client_style & WS_VISIBLE != 0;
-            }
-            if let Some(items) = fcf_menu_items {
-                let h_menu = wm.create_window("#Menu".to_string(), h_frame, 0);
-                if let Some(win) = wm.get_window_mut(h_menu) {
-                    win.menu_items = items;
-                    win.id = FID_MENU;
-                    win.owner = h_frame;
-                }
-                if let Some(win) = wm.get_window_mut(h_frame) { win.menu_hwnd = h_menu; }
-            }
-            if let Some(haccel) = fcf_accel {
-                wm.set_window_accel(h_frame, haccel);
-            }
-            // FCF_VERTSCROLL / FCF_HORZSCROLL (pm_frame.rs).
-            Self::add_frame_scroll_bars(&mut wm, h_frame, fl_create_flags, hmq);
-            // The title bar, system menu and min / max controls (ADR-0142).
-            Self::add_frame_title_controls(&mut wm, h_frame, fl_create_flags, hmq);
-            // Client fills the frame below the title bar and menu bar.
-            wm.layout_frame(h_frame);
-            // VDR-B1/E1: register in Z-order stack (top-most) and set focus.
-            wm.z_push_top(h_frame);
-            let background = start.as_ref().is_some_and(|s| s.options & super::pm_startapp::SAF_BACKGROUND != 0);
-            if !background { wm.focused_hwnd = h_frame; }
-            // FCF_TASKLIST: a switch-list entry with the frame's
-            // title (WinStartApp's, if it gave one), removed with the
-            // frame (pm_switch.rs). A full list leaves the frame
-            // without one.
-            let tasklist_title = match (tasklist_title, start.as_ref().and_then(|s| s.title.clone())) {
-                (Some(_), Some(t)) => Some((t.clone(), super::codepage::cp_decode(&t, thread_cp))),
-                (t, _) => t,
-            };
-            if let Some((bytes, text)) = tasklist_title {
-                wm.add_frame_switch(h_frame, bytes, text);
-            }
-
-            // The frame is composited once it has a surface.
-            wm.frame_surface(h_frame);
-
-            // The new client is invalid: it paints on creation,
-            // the frame having it erase its background first.
-            wm.invalidate(h_client, None, false);
-            wm.queue_erase_background(h_client);
-
-            let pfn_wp = wm.get_window(h_client).map(|w| w.pfn_wp).unwrap_or(0);
-            (h_frame, h_client, pfn_wp, start)
-        };
-        if let Some(hptr) = fcf_icon { self.frame_icon_message(h_frame, WM_SETICON, hptr); }
-        // WinStartApp's pszIcon, over FCF_ICON's (round seven P6).
-        if let Some(hptr) = start.as_ref().and_then(|s| s.icon.as_deref()).and_then(|i| self.start_icon(vcpu_id, i)) {
+    /// What WinStartApp asked of the program's first frame, once it is made:
+    /// its icon, over FCF_ICON's (round seven P6), and its state.
+    fn apply_start_options(&self, vcpu_id: u32, h_frame: u32, start: &StartOptions) {
+        if let Some(hptr) = start.icon.as_deref().and_then(|i| self.start_icon(vcpu_id, i)) {
             self.frame_icon_message(h_frame, WM_SETICON, hptr);
         }
         // SAF_MAXIMIZED / SAF_MINIMIZED (maximized wins).
-        if let Some(o) = start.as_ref().map(|s| s.options) {
-            let sc = if o & super::pm_startapp::SAF_MAXIMIZED != 0 { SC_MAXIMIZE }
-                     else if o & super::pm_startapp::SAF_MINIMIZED != 0 { SC_MINIMIZE } else { 0 };
-            if sc != 0 { self.post_to_window(h_frame, WM_SYSCOMMAND, sc, 0); }
-        }
+        let command = if start.options & SAF_MAXIMIZED != 0 { SC_MAXIMIZE }
+                      else if start.options & SAF_MINIMIZED != 0 { SC_MINIMIZE }
+                      else { return };
+        self.post_to_window(h_frame, WM_SYSCOMMAND, command, 0);
+    }
 
-        if !phwnd_client_ptr.is_null() {
-            // best effort: checked before anything was made.
-            let _ = self.write_at::<u32>(phwnd_client_ptr, h_client);
+    /// WM_CREATE to a standard window's client, before h_frame is returned
+    /// to the guest. This mirrors real OS/2 PM behaviour: controls and
+    /// timers set up in WM_CREATE are ready before WinCreateStdWindow
+    /// returns. Its TRUE fails the call: the frame is destroyed and
+    /// NULLHANDLE returned (PM Reference, WM_CREATE; round twelve P1, it was
+    /// ignored).
+    fn create_std_client(&self, vcpu_id: u32, args: &StdWindowArgs, made: MadeStdWindow) -> ApiResult {
+        let MadeStdWindow { frame: h_frame, client: h_client, client_proc, start } = made;
+        debug!("  [VCPU {}] WinCreateStdWindow: dispatching WM_CREATE to pfn_wp=0x{:08X}", vcpu_id, client_proc);
+        // The client as made: its class, its style and place in the frame,
+        // owned by it, FID_CLIENT; no text, control data or presentation
+        // parameters (Warpine's reading).
+        let (class_low, class_wide) = self.split_pointer(args.psz_class_name_ptr);
+        let create = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.start_given = start.map(|s| (h_frame, s));
+            let w = wm.get_window(h_client);
+            CreateStruct {
+                id: FID_CLIENT, insert_behind: HWND_TOP, owner: h_frame, parent: h_frame,
+                cy: w.map_or(0, |w| w.cy), cx: w.map_or(0, |w| w.cx), y: w.map_or(0, |w| w.y), x: w.map_or(0, |w| w.x),
+                style: args.client_style, class: class_low, class_wide, ..Default::default()
+            }
+        };
+        ApiResult::WmCreateCallback {
+            wnd_proc: client_proc,
+            hwnd: h_client,
+            h_frame,
+            ctl_data: 0,
+            veto: true,
+            create,
+            client_out: args.phwnd_client_ptr,
         }
-        // The user's kept background choices (ADR-0208).
-        self.apply_user_presparams_on_create(h_frame);
-
-        // Dispatch WM_CREATE synchronously to the client window procedure
-        // before returning h_frame to the guest.  This mirrors real OS/2 PM
-        // behaviour: controls and timers set up in WM_CREATE are ready before
-        // WinCreateStdWindow returns.
-        // Its TRUE fails the call: the frame is destroyed and
-        // NULLHANDLE returned (PM Reference, WM_CREATE; round twelve
-        // P1, it was ignored).
-        if pfn_wp_client != 0 {
-            debug!("  [VCPU {}] WinCreateStdWindow: dispatching WM_CREATE to pfn_wp=0x{:08X}", vcpu_id, pfn_wp_client);
-            // The client as made: its class, its style and place in
-            // the frame, owned by it, FID_CLIENT; no text, control
-            // data or presentation parameters (Warpine's reading).
-            let (class_low, class_wide) = self.split_pointer(psz_class_name_ptr);
-            let create = {
-                let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.start_given = start.clone().map(|s| (h_frame, s));
-                let w = wm.get_window(h_client);
-                super::pm_structs::CreateStruct {
-                    id: FID_CLIENT, insert_behind: HWND_TOP, owner: h_frame, parent: h_frame,
-                    cy: w.map_or(0, |w| w.cy), cx: w.map_or(0, |w| w.cx), y: w.map_or(0, |w| w.y), x: w.map_or(0, |w| w.x),
-                    style: client_style, class: class_low, class_wide, ..Default::default()
-                }
-            };
-            return ApiResult::WmCreateCallback {
-                wnd_proc: pfn_wp_client,
-                hwnd: h_client,
-                h_frame,
-                ctl_data: 0,
-                veto: true,
-                create,
-                client_out: phwnd_client_ptr,
-            };
-        }
-
-        ApiResult::Normal(h_frame)
     }
 
     /// WinCreateWindow: a window of a built-in class, or of one of the
@@ -319,26 +353,7 @@ impl super::Loader {
             return ApiResult::Normal(0);
         }
 
-        // MAKEINTATOM atoms have high word 0xFFFF; also accept bare
-        // small integers (< 0x10000) for robustness.
-        // A name in the area has no 32-bit address (`psz_class` 0),
-        // and is a string, never an atom.
-        let class_name = if class_wide != 0 {
-            self.string_at(class_ptr)
-        } else if (psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000 {
-            resolve_class_atom(psz_class, String::new())
-        } else {
-            resolve_class_atom(psz_class, self.string_at(class_ptr))
-        };
-        // A WC_MENU window is a menu like WinCreateMenu's (class
-        // "#Menu", which the menu code knows); its pCtlData is the
-        // menu template, NULL an empty menu (PM Reference,
-        // WinCreateWindow's remarks).
-        let (class_name, menu_items) = if class_name == "WC_MENU" {
-            ("#Menu".to_string(), Some(self.read_menu_template_at(ctl_ptr)))
-        } else {
-            (class_name, None)
-        };
+        let (class_name, menu_items) = self.new_window_class(class_ptr, ctl_ptr);
         let text = if !name_ptr.is_null() { self.window_text_at(name_ptr, self.thread_codepage(vcpu_id)) } else { String::new() };
         debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
@@ -365,6 +380,59 @@ impl super::Loader {
         // then the user's kept choices for it (ADR-0208).
         self.apply_guest_presparams(hwnd, pres_ptr);
         self.apply_user_presparams_on_create(hwnd);
+        self.init_new_control(hwnd, &class_name, ctl_ptr);
+
+        // A visible new window is invalid: it draws itself on creation.
+        if fl_style & WS_VISIBLE != 0 {
+            self.shared.window_mgr.lock_or_recover().invalidate_window_only(hwnd);
+        }
+        // A program's class gets WM_CREATE before the call returns,
+        // its control data in mp1; TRUE discards the window (PM
+        // Reference, WM_CREATE). Built-in classes have no procedure
+        // of the program's.
+        let pfn_wp = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
+        if pfn_wp != 0 {
+            // mp2: what it was made with, the program's own
+            // pointers (round twelve P1).
+            let create = CreateStruct {
+                pres_params: p_pres_params, ctl_data: p_ctl_data, id, insert_behind, owner: hwnd_owner,
+                cy, cx, y, x, style: fl_style, text: psz_name, class: psz_class, parent: hwnd_parent,
+                text_wide, class_wide, pres_params_wide, ctl_data_wide,
+            };
+            return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true,
+                                                 create, client_out: GuestPtr::narrow(0) };
+        }
+        ApiResult::Normal(hwnd)
+    }
+
+    /// WinCreateWindow's class name; and, for a menu, its items.
+    fn new_window_class(&self, class_ptr: GuestPtr, ctl_ptr: GuestPtr) -> (String, Option<Vec<MenuItem>>) {
+        let (psz_class, class_wide) = self.split_pointer(class_ptr);
+        // MAKEINTATOM atoms have high word 0xFFFF; also accept bare
+        // small integers (< 0x10000) for robustness.
+        // A name in the area has no 32-bit address (`psz_class` 0),
+        // and is a string, never an atom.
+        let class_name = if class_wide != 0 {
+            self.string_at(class_ptr)
+        } else if (psz_class & 0xFFFF_0000) == 0xFFFF_0000 || psz_class < 0x10000 {
+            resolve_class_atom(psz_class, String::new())
+        } else {
+            resolve_class_atom(psz_class, self.string_at(class_ptr))
+        };
+        // A WC_MENU window is a menu like WinCreateMenu's (class
+        // "#Menu", which the menu code knows); its pCtlData is the
+        // menu template, NULL an empty menu (PM Reference,
+        // WinCreateWindow's remarks).
+        if class_name == "WC_MENU" {
+            ("#Menu".to_string(), Some(self.read_menu_template_at(ctl_ptr)))
+        } else {
+            (class_name, None)
+        }
+    }
+
+    /// The state a new window of a built-in class starts with, from its
+    /// control data at `ctl_ptr`: each step does nothing for another class.
+    fn init_new_control(&self, hwnd: u32, class_name: &str, ctl_ptr: GuestPtr) {
         if class_name == "WC_SCROLLBAR" {
             self.scrollbar_init(hwnd, ctl_ptr);
         }
@@ -381,28 +449,6 @@ impl super::Loader {
         // on the desktop is composited from the start.
         self.adopt_frame_client(hwnd);
         self.show_created_frame(hwnd);
-
-        // A visible new window is invalid: it draws itself on creation.
-        if fl_style & WS_VISIBLE != 0 {
-            self.shared.window_mgr.lock_or_recover().invalidate_window_only(hwnd);
-        }
-        // A program's class gets WM_CREATE before the call returns,
-        // its control data in mp1; TRUE discards the window (PM
-        // Reference, WM_CREATE). Built-in classes have no procedure
-        // of the program's.
-        let pfn_wp = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.pfn_wp);
-        if pfn_wp != 0 {
-            // mp2: what it was made with, the program's own
-            // pointers (round twelve P1).
-            let create = super::pm_structs::CreateStruct {
-                pres_params: p_pres_params, ctl_data: p_ctl_data, id, insert_behind, owner: hwnd_owner,
-                cy, cx, y, x, style: fl_style, text: psz_name, class: psz_class, parent: hwnd_parent,
-                text_wide, class_wide, pres_params_wide, ctl_data_wide,
-            };
-            return ApiResult::WmCreateCallback { wnd_proc: pfn_wp, hwnd, h_frame: hwnd, ctl_data: p_ctl_data, veto: true,
-                                                 create, client_out: GuestPtr::narrow(0) };
-        }
-        ApiResult::Normal(hwnd)
     }
 }
 

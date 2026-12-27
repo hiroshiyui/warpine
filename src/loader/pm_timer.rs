@@ -9,7 +9,7 @@ use log::debug;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::pm_types::{OS2Message, TimerStop};
+use super::pm_types::{OS2Message, TimerStop, WindowManager};
 use super::ApiResult;
 
 /// The most PM timers a process has at once (Warpine's limit; code
@@ -20,118 +20,139 @@ const MAX_PM_TIMERS: usize = 1024;
 /// their windows' timers; Warpine's choice, unverified).
 const NULL_TIMER_ID_BASE: u32 = 0x8000;
 
+/// A timer as `WindowManager::timers` keeps it: its stop signal and its
+/// thread (none for a reserved id).
+type Timer = (Arc<TimerStop>, Option<thread::JoinHandle<()>>);
+
+/// Stop `timer` and wait for its thread to end: at once, the thread sleeps
+/// on its [`TimerStop`]. Not under the window manager's lock, which the
+/// thread takes.
+fn end_timer((stop, handle): Timer) {
+    stop.stop();
+    if let Some(h) = handle { let _ = h.join(); }
+}
+
+impl WindowManager {
+    /// Whether timer `key` (window, id) may be started: there are fewer than
+    /// [`MAX_PM_TIMERS`], or it replaces one.
+    fn has_timer_room(&self, key: (u32, u32)) -> bool {
+        self.timers.len() < MAX_PM_TIMERS || self.timers.contains_key(&key)
+    }
+
+    /// Pick a NULLHANDLE timer's id for queue `hmq` and reserve it (a
+    /// stopped placeholder in `timers`, replaced when the timer is
+    /// recorded): two threads picking at once took the same id, and the
+    /// second's timer replaced the first's (code review 2026-12-12). None
+    /// when there are too many timers.
+    fn reserve_null_timer(&mut self, hmq: u32) -> Option<u32> {
+        if self.timers.len() >= MAX_PM_TIMERS { return None; }
+        let id = (NULL_TIMER_ID_BASE..=u32::from(u16::MAX)).find(|id| !self.timers.contains_key(&(0, *id)))?;
+        // Its queue with it, so WinStopTimer's owner check holds for the
+        // reservation too.
+        self.timers.insert((0, id), (Arc::new(TimerStop::default()), None));
+        self.null_timer_queues.insert(id, hmq);
+        Some(id)
+    }
+
+    /// Give a reserved id back, its timer not having started.
+    fn unreserve_null_timer(&mut self, id: u32) {
+        self.timers.remove(&(0, id));
+        self.null_timer_queues.remove(&id);
+    }
+
+    /// Post timer `id`'s WM_TIMER for `hwnd` to `queue` (none: the queue of
+    /// the window), unless one is waiting there already.
+    fn post_timer(&self, queue: Option<u32>, hwnd: u32, id: u32) {
+        let hmq = queue.or_else(|| self.find_hmq_for_hwnd(hwnd));
+        let Some(mq_arc) = hmq.and_then(|hmq| self.get_mq(hmq)) else { return };
+        let mut mq = mq_arc.lock_or_recover();
+        let waiting = mq.messages.iter().any(|m| m.msg == WM_TIMER && m.hwnd == hwnd && m.mp1 == id);
+        if !waiting {
+            let _ = mq.post(OS2Message {
+                hwnd, msg: WM_TIMER, mp1: id, mp2: 0,
+                time: 0, x: 0, y: 0, wide: None,
+            });
+        }
+    }
+
+    /// Record a started timer, a NULLHANDLE one with its `queue`: the timer
+    /// it replaces, or why it is refused. The window, and the cap, are
+    /// checked again under the lock the timer is recorded under (ADR-0191
+    /// rule 2): the window may have gone, or other timers come, since the
+    /// first check.
+    fn record_timer(&mut self, hwnd: u32, id: u32, queue: Option<u32>, timer: Timer) -> Result<Option<Timer>, u32> {
+        if hwnd != 0 && !super::pm_error::valid_hwnd(self, hwnd) { return Err(PMERR_INVALID_HWND); }
+        if !self.has_timer_room((hwnd, id)) { return Err(PMERR_INSUFFICIENT_MEMORY); }
+        let replaced = self.timers.insert((hwnd, id), timer);
+        if let Some(hmq) = queue { self.null_timer_queues.insert(id, hmq); }
+        Ok(replaced)
+    }
+}
+
 impl super::Loader {
     /// WinStartTimer: a thread that posts WM_TIMER every `dt_timeout` ms,
     /// until WinStopTimer or the window's end.
+    ///
+    /// A window of the session, or NULLHANDLE: a timer of the calling
+    /// thread's queue, which gets a unique id (PM Reference). At most
+    /// MAX_PM_TIMERS at once, the interval at least a clock tick, and at
+    /// most one WM_TIMER of a timer waiting in its queue (code review
+    /// 2026-12-03: a thread per call, without limit, spinning at 0 ms).
     pub(super) fn win_start_timer(&self, vcpu_id: u32, hwnd: u32, id_timer: u32, dt_timeout: u32) -> ApiResult {
         debug!("  [VCPU {}] WinStartTimer: hwnd={}, id={}, timeout={}ms", vcpu_id, hwnd, id_timer, dt_timeout);
-        // A window of the session, or NULLHANDLE: a timer of the
-        // calling thread's queue, which gets a unique id (PM
-        // Reference). At most MAX_PM_TIMERS at once, the interval
-        // at least a clock tick, and at most one WM_TIMER of a timer
-        // waiting in its queue (code review 2026-12-03: a thread
-        // per call, without limit, spinning at 0 ms).
         let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0) };
-        // A NULLHANDLE timer's id is reserved where it is picked (a
-        // stopped placeholder in `timers`, replaced when the timer
-        // is recorded): two threads picking at once took the same
-        // id, and the second's timer replaced the first's (code
-        // review 2026-12-12).
-        let (target_hmq, id_timer) = {
-            if hwnd == 0 {
-                let Some(hmq) = wm.thread_queue(vcpu_id) else { return ApiResult::Normal(0) };
-                if wm.timers.len() >= MAX_PM_TIMERS {
-                    drop(wm);
-                    return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
-                }
-                let Some(id) = (NULL_TIMER_ID_BASE..=u32::from(u16::MAX))
-                    .find(|id| !wm.timers.contains_key(&(0, *id))) else {
-                    drop(wm);
-                    return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
-                };
-                // Its queue with it, so WinStopTimer's owner check
-                // holds for the reservation too.
-                wm.timers.insert((0, id), (Arc::new(TimerStop::default()), None));
-                wm.null_timer_queues.insert(id, hmq);
-                (Some(hmq), id)
-            } else {
-                (None, id_timer)
-            }
+        let (queue, id_timer) = if hwnd == 0 {
+            let Some(hmq) = wm.thread_queue(vcpu_id) else { return ApiResult::Normal(0) };
+            let Some(id) = wm.reserve_null_timer(hmq) else {
+                drop(wm);
+                return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
+            };
+            (Some(hmq), id)
+        } else {
+            (None, id_timer)
         };
-        let full = wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer));
+        let room = wm.has_timer_room((hwnd, id_timer));
         drop(wm);
-        // A reserved id given back on a failure before it is recorded.
-        let unreserve = || if hwnd == 0 {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            wm.timers.remove(&(0, id_timer));
-            wm.null_timer_queues.remove(&id_timer);
-        };
-        if full { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
+        if !room { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
 
-        let stop = Arc::new(TimerStop::default());
-        let stop_clone = stop.clone();
-        let shared = Arc::clone(&self.shared);
-
-        // Stop any existing timer with the same id (immediate: its
-        // thread sleeps on its TimerStop). A NULLHANDLE timer's id
+        // Stop any existing timer with the same id. A NULLHANDLE timer's id
         // is new: its reservation stays until the timer replaces it.
         let old = if hwnd == 0 { None } else { self.shared.window_mgr.lock_or_recover().timers.remove(&(hwnd, id_timer)) };
-        if let Some((old_stop, old_handle)) = old {
-            old_stop.stop();
-            if let Some(h) = old_handle { let _ = h.join(); }
-        }
+        if let Some(old) = old { end_timer(old); }
 
-        let timeout = super::dostimer::rounded_interval(dt_timeout);
-        let spawned = thread::Builder::new().name("pm-timer".into()).spawn(move || {
-            while !stop_clone.is_stopped()
-                && !shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) {
-                if stop_clone.sleep(timeout) { break; }
-                let wm = shared.window_mgr.lock_or_recover();
-                let hmq = target_hmq.or_else(|| wm.find_hmq_for_hwnd(hwnd));
-                if let Some(hmq) = hmq
-                    && let Some(mq_arc) = wm.get_mq(hmq) {
-                        let mut mq = mq_arc.lock_or_recover();
-                        let waiting = mq.messages.iter()
-                            .any(|m| m.msg == WM_TIMER && m.hwnd == hwnd && m.mp1 == id_timer);
-                        if !waiting {
-                            let _ = mq.post(OS2Message {
-                                hwnd, msg: WM_TIMER, mp1: id_timer, mp2: 0,
-                                time: 0, x: 0, y: 0, wide: None,
-                            });
-                        }
-                }
-            }
-        });
-        let Ok(join_handle) = spawned else {
-            unreserve();
+        let stop = Arc::new(TimerStop::default());
+        let Ok(thread) = self.spawn_timer_thread(&stop, queue, hwnd, id_timer, dt_timeout) else {
+            if hwnd == 0 { self.shared.window_mgr.lock_or_recover().unreserve_null_timer(id_timer); }
             return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
         };
-        // The window, and the cap, checked again under the lock the
-        // timer is recorded under (ADR-0191 rule 2): the window may
-        // have gone, or other timers come, since the first check. A
-        // timer another thread started meanwhile under the same id
-        // is stopped, not left running unrecorded.
-        let (refused, replaced) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            if hwnd != 0 && !super::pm_error::valid_hwnd(&wm, hwnd) {
-                (Some(PMERR_INVALID_HWND), None)
-            } else if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {
-                (Some(PMERR_INSUFFICIENT_MEMORY), None)
-            } else {
-                let replaced = wm.timers.insert((hwnd, id_timer), (Arc::clone(&stop), Some(join_handle)));
-                if let Some(hmq) = target_hmq { wm.null_timer_queues.insert(id_timer, hmq); }
-                (None, replaced)
+        let recorded = self.shared.window_mgr.lock_or_recover()
+            .record_timer(hwnd, id_timer, queue, (Arc::clone(&stop), Some(thread)));
+        match recorded {
+            // A timer another thread started meanwhile under the same id is
+            // stopped, not left running unrecorded.
+            Ok(replaced) => {
+                if let Some(other) = replaced { end_timer(other); }
+                ApiResult::Normal(id_timer) // Return the timer ID
             }
-        };
-        if let Some((old_stop, old_handle)) = replaced {
-            old_stop.stop();
-            if let Some(h) = old_handle { let _ = h.join(); }
+            Err(code) => {
+                stop.stop();
+                self.pm_fail(vcpu_id, code)
+            }
         }
-        if let Some(code) = refused {
-            stop.stop();
-            return self.pm_fail(vcpu_id, code);
-        }
-        ApiResult::Normal(id_timer) // Return the timer ID
+    }
+
+    /// The thread of a timer: every `dt_timeout` ms (rounded as DOSCALLS'
+    /// timers are) a WM_TIMER, until `stop` or the process's end.
+    fn spawn_timer_thread(&self, stop: &Arc<TimerStop>, queue: Option<u32>, hwnd: u32, id_timer: u32,
+                          dt_timeout: u32) -> std::io::Result<thread::JoinHandle<()>> {
+        let (stop, shared) = (Arc::clone(stop), Arc::clone(&self.shared));
+        let timeout = super::dostimer::rounded_interval(dt_timeout);
+        thread::Builder::new().name("pm-timer".into()).spawn(move || {
+            while !stop.is_stopped() && !shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) {
+                if stop.sleep(timeout) { break; }
+                shared.window_mgr.lock_or_recover().post_timer(queue, hwnd, id_timer);
+            }
+        })
     }
 
     /// WinStopTimer: stop a timer and wait for its thread to end.
