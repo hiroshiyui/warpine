@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A private session stays one session.** With `WARPINE_SESSION=private`, each program run from `CMD.EXE` made a session and a desktop of its own. Now they share the shell's.
 - **A Workplace Shell started for a program** no longer takes over what that program was given for its keyboard, and a program begun with `START` echoes what is typed for the programs it runs, whatever its shell's output was.
 - **`CMD.EXE` gives a thread back** when it could not make a pipe for a program it was to run. Each such failure had taken one from the session's `THREADS=` until the shell ended.
+- **`DosExecPgm` names the program that could not be started** when it is not waited for too (`EXEC_ASYNC`, `EXEC_ASYNCRESULT`, `EXEC_BACKGROUND`), as it did for `EXEC_SYNC`.
 
 ## [0.7.0] - 2026-12-27
 

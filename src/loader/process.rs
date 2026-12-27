@@ -301,6 +301,7 @@ impl super::Loader {
                 }
                 Err(e) => {
                     warn!("  DosExecPgm: spawn failed: {}", e);
+                    self.report_failing_name(p_objname, cb_objname, &prog_name);
                     ERROR_FILE_NOT_FOUND
                 }
             },
@@ -875,6 +876,33 @@ mod tests {
         // The file is back at its start (LIBCN0.DLL did not load).
         let mut file = std::io::Cursor::new(b"LX\0\0");
         assert_eq!((new_header_signature(&mut file), file.position()), (Some(*b"LX"), 0));
+    }
+
+    /// A program the host does not start is named as the failing object,
+    /// waited for or not. The host refuses an environment variable of 128 KB
+    /// or more, which an environment of nearly 64 KB becomes when each byte
+    /// is escaped to two.
+    #[test]
+    fn a_program_the_host_refuses_is_named() {
+        use super::super::constants::*;
+        use super::super::inherit::{own_depth, MAX_ENV_BLOCK, MAX_PROCESS_DEPTH};
+        if own_depth() >= MAX_PROCESS_DEPTH { return; }
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
+        std::fs::write(dir.path().join("APP.EXE"), b"LX\0\0").unwrap();
+        let (p_name, p_obj, p_env) = (0x3000u32, 0x3100u32, 0x1_0000u32);
+        loader.guest_write_bytes(p_name, b"C:\\APP.EXE\0").unwrap();
+        let mut env = b"A=".to_vec();
+        env.resize(MAX_ENV_BLOCK - 4, 1);
+        env.extend([0, 0]);
+        loader.guest_write_bytes(p_env, &env).unwrap();
+        for flag in [EXEC_SYNC, EXEC_ASYNC, EXEC_ASYNCRESULT, EXEC_BACKGROUND] {
+            loader.guest_write_bytes(p_obj, &[0xFF; 32]).unwrap();
+            assert_eq!(loader.dos_exec_pgm(p_obj, 32, flag, 0, p_env, 0, p_name), ERROR_FILE_NOT_FOUND, "execFlag {flag}");
+            assert_eq!(loader.read_guest_string(p_obj), "C:\\APP.EXE", "execFlag {flag}");
+        }
     }
 
     #[test]
