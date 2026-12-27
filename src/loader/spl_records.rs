@@ -7,7 +7,7 @@
 //! `pmspl.rs` has the calls.
 
 use super::constants::ERROR_MORE_DATA;
-use super::print_forms::{DEVICE_NAME, DRIVER_AND_DEVICE, DRIVER_NAME};
+use super::print_forms::DRIVER_AND_DEVICE;
 
 /// The name of the queue, the printer and the port alike (ADR-0202).
 pub const PDF_QUEUE: &str = "PDF";
@@ -73,16 +73,17 @@ pub fn records(object: SplObject, level: u32) -> Option<Records> {
     let remote = || { let mut f = queue(); f.extend([Text(None), Text(None)]); f };
     let printer = |kind: u32| vec![Long(kind), Text(None), text(PDF_QUEUE), text(COMMENT), text(PDF_QUEUE)];
     Some(Records(match (object, level) {
-        // Levels 4 and 7 add the queue's jobs: there never is one.
-        (SplObject::Queue, 3 | 4) => vec![queue()],
+        // Level 4 is level 3, and level 7 too, with the queue's jobs after
+        // it: there never is one.
+        (SplObject::Queue, 3 | 4 | 7) => vec![queue()],
         (SplObject::Queue, 5) => vec![vec![text(PDF_QUEUE)]],
-        (SplObject::Queue, 6 | 7) => vec![remote()],
+        (SplObject::Queue, 6) => vec![remote()],
         (SplObject::Printer(kinds), 0) => [SPL_PR_QUEUE, SPL_PR_QUEUED_DEVICE].into_iter().filter(|k| kinds & k != 0).map(printer).collect(),
         (SplObject::Device, 0) => vec![vec![Name(PDF_QUEUE, PORT_ROOM)]],
         (SplObject::Device, 2) => vec![vec![text(PDF_QUEUE)]],
         (SplObject::Device, 3) => vec![vec![text(PDF_QUEUE), text(""), text(PDF_QUEUE), Short(0), Short(0), text(""), text(COMMENT),
                                             text(DRIVER_AND_DEVICE), Short(0), Short(0)]],
-        (SplObject::Driver, 0) => vec![vec![Name(DRIVER_NAME, DRIVER_ROOM), Name(DEVICE_NAME, DEVICE_ROOM)]],
+        (SplObject::Driver, 0) => vec![vec![Name(DRIVER_AND_DEVICE, DRIVER_ROOM + DEVICE_ROOM)]],
         (SplObject::Port, 0) => vec![vec![Name(PDF_QUEUE, PORT_ROOM)]],
         // The port driver is Warpine itself: no file is.
         (SplObject::Port, 1) => vec![vec![text(PDF_QUEUE), text(PDF_QUEUE), text("")]],
@@ -198,12 +199,13 @@ mod tests {
                    ["PDF", "", "PMPRINT", "", COMMENT, "PDF", DRIVER_AND_DEVICE]);
         assert_eq!([long(68), long(76), long(84)], [BASE + 92, 0, 0], "job properties; no other computer");
         assert_eq!(b[92..96], PROPS);
+        assert_eq!(records(SplObject::Queue, 7), records(SplObject::Queue, 3), "level 7 is level 3 with its jobs");
     }
 
     #[test]
     fn names_within_a_record_fill_their_room() {
         let b = image(SplObject::Driver, 0, 0, false);
-        assert_eq!((b.len(), &b[..4], &b[9..29]), (41, &b"PDF\0"[..], &b"Warpine PDF Printer\0"[..]));
+        assert_eq!((b.len(), &b[..24]), (41, &b"PDF.Warpine PDF Printer\0"[..]), "one name, DRIVER.DEVICE");
         assert_eq!(image(SplObject::QueueProcessor, 0, 0, true).len(), 13);
         assert_eq!([SplObject::Device, SplObject::Port].map(|o| image(o, 0, 0, false)), [b"PDF\0\0\0\0\0\0"; 2].map(|b| b.to_vec()));
     }

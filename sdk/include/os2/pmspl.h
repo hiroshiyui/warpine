@@ -25,7 +25,7 @@ typedef PSZ *PQMOPENDATA;
 #define FORMNAME_SIZE        31
 
 #pragma pack(push, 4)
-/* A queue: levels 3 and 4 (which adds its jobs), 6 and 7 with the two
+/* A queue: levels 3, and 4 and 7 (which add its jobs); level 6 with the two
  * remote names. Level 5 is a PSZ, the queue's name. */
 typedef struct _PRQINFO3 {
     PSZ       pszName;
@@ -98,7 +98,7 @@ typedef struct _PRPORTINFO {
     CHAR szPortName[PDLEN + 1];
 } PRPORTINFO, *PPRPORTINFO;
 
-/* A presentation driver: its name, then its device's. */
+/* A presentation driver: one name, DRIVER.DEVICE. */
 typedef struct _PRDRIVINFO {
     CHAR szDrivName[DRIV_NAME_SIZE + 1 + DRIV_DEVICENAME_SIZE + 1];
 } PRDRIVINFO, *PPRDRIVINFO;

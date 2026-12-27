@@ -71,15 +71,29 @@ static BOOL page_is( HDC hdc, LONG cx, LONG cy )
 
 /* ---------- job properties ---------- */
 
-static BYTE props[64], other[64];
+/* A WE program has these past 4 GB when its memory is there. */
+#ifndef OBJ_ANY
+#define OBJ_ANY 0
+#endif
+#define PROPS_SIZE   64
+#define RECORDS_SIZE 512
+static BYTE  *props, other[PROPS_SIZE];
+static ULONG *records;
 #define PROPS ( (PDRIVDATA)props )
+
+static PVOID any_memory( ULONG size )
+{
+    PVOID p = NULL;
+    DosAllocMem( &p, size, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY );
+    return( p );
+}
 
 static void check_job_properties( void )
 {
     LONG size = DevPostDeviceModes( hab, NULL, DRIVER, DEVICE, NULL, DPDM_POSTJOBPROP );
     HDC  hdc;
 
-    check( "job properties have a size", size > (LONG)sizeof( DRIVDATA ) && size <= (LONG)sizeof( props ), TRUE );
+    check( "job properties have a size", size > (LONG)sizeof( DRIVDATA ) && size <= (LONG)PROPS_SIZE, TRUE );
     check( "the defaults", DevPostDeviceModes( hab, PROPS, DRIVER, DEVICE, NULL, DPDM_QUERYJOBPROP ), DEV_OK );
     check( "they are as long as that", PROPS->cb, size );
     check_str( "and the device's", PROPS->szDeviceName, DEVICE );
@@ -184,7 +198,6 @@ static void check_page( void )
 
 /* ---------- the spooler ---------- */
 
-static ULONG records[128];
 static ULONG returned, there, needed;
 
 static LONG enum_queues( ULONG level, ULONG room )
@@ -201,8 +214,8 @@ static void check_spooler( void )
     PRPORTINFO1 *port = (PRPORTINFO1 *)records;
     char         text[64];
 
-    check( "the queues", enum_queues( 3, sizeof( records ) ), NO_ERROR );
-    check( "are one", returned == 1 && there == 1 && needed > sizeof( PRQINFO3 ) && needed <= sizeof( records ), TRUE );
+    check( "the queues", enum_queues( 3, RECORDS_SIZE ), NO_ERROR );
+    check( "are one", returned == 1 && there == 1 && needed > sizeof( PRQINFO3 ) && needed <= RECORDS_SIZE, TRUE );
     check_str( "its name", q->pszName, "PDF" );
     check_str( "its driver and device", q->pszDriverName, "PDF.Warpine PDF Printer" );
     check_str( "its queue processor", q->pszPrProc, "PMPRINT" );
@@ -214,21 +227,21 @@ static void check_spooler( void )
     check( "a buffer too small for the names", enum_queues( 3, needed - 1 ), ERROR_MORE_DATA );
     check( "holds none", returned == 0 && there == 1, TRUE );
     check( "no buffer", enum_queues( 3, 0 ), NERR_BufTooSmall );
-    check( "a level there is not", enum_queues( 2, sizeof( records ) ), ERROR_INVALID_LEVEL );
-    check( "the queue by its name", SplQueryQueue( NULL, "PDF", 5, records, sizeof( records ), &needed ), NO_ERROR );
+    check( "a level there is not", enum_queues( 2, RECORDS_SIZE ), ERROR_INVALID_LEVEL );
+    check( "the queue by its name", SplQueryQueue( NULL, "PDF", 5, records, RECORDS_SIZE, &needed ), NO_ERROR );
     check_str( "a name alone", *(PSZ *)records, "PDF" );
-    check( "another queue", SplQueryQueue( NULL, "LPT1Q", 3, records, sizeof( records ), &needed ), NERR_QNotFound );
+    check( "another queue", SplQueryQueue( NULL, "LPT1Q", 3, records, RECORDS_SIZE, &needed ), NERR_QNotFound );
 
-    check( "the printers", SplEnumPrinter( NULL, 0, SPL_PR_QUEUE | SPL_PR_LOCAL_ONLY, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check( "the printers", SplEnumPrinter( NULL, 0, SPL_PR_QUEUE | SPL_PR_LOCAL_ONLY, records, RECORDS_SIZE, &returned, &there, &needed, NULL ), NO_ERROR );
     check( "are the queue", returned == 1 && p->flType == SPL_PR_QUEUE, TRUE );
     check_str( "to print to", p->pszPrintDestinationName, "PDF" );
-    check( "the devices", SplEnumDevice( NULL, 3, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check( "the devices", SplEnumDevice( NULL, 3, records, RECORDS_SIZE, &returned, &there, &needed, NULL ), NO_ERROR );
     check_str( "print at a port", returned == 1 ? d->pszLogAddr : NULL, "PDF" );
-    check( "the ports", SplEnumPort( NULL, 1, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check( "the ports", SplEnumPort( NULL, 1, records, RECORDS_SIZE, &returned, &there, &needed, NULL ), NO_ERROR );
     check_str( "have their name", returned == 1 ? port->pszPortName : NULL, "PDF" );
-    check( "the drivers", SplEnumDriver( NULL, 0, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
-    check_str( "have a device", returned == 1 ? (char *)records + DRIV_NAME_SIZE + 1 : NULL, DEVICE );
-    check( "the queue processors", SplEnumQueueProcessor( NULL, 0, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check( "the drivers", SplEnumDriver( NULL, 0, records, RECORDS_SIZE, &returned, &there, &needed, NULL ), NO_ERROR );
+    check_str( "have a device", returned == 1 ? (char *)records : NULL, DRIVER "." DEVICE );
+    check( "the queue processors", SplEnumQueueProcessor( NULL, 0, records, RECORDS_SIZE, &returned, &there, &needed, NULL ), NO_ERROR );
     check_str( "print spool files", returned == 1 ? (char *)records : NULL, "PMPRINT" );
     PrfQueryProfileString( HINI_PROFILE, "PM_SPOOLER", "QUEUE", "none;", text, sizeof( text ) );
     check_str( "the profile's default queue", text, "PDF;" );
@@ -296,6 +309,12 @@ int main( void )
     frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &fcf, "PrinterTest", "The PDF printer", 0, NULLHANDLE, 1, &client );
     WinSetWindowPos( frame, HWND_TOP, 60, 60, 480, 360, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE | SWP_ZORDER );
 
+    props = any_memory( PROPS_SIZE );
+    records = any_memory( RECORDS_SIZE );
+    if( props == NULL || records == NULL ) {
+        printf( "pm_printer_test: no memory: FAIL\n" );
+        return( 1 );
+    }
     check_job_properties();
     check_dialog();
     check_forms();

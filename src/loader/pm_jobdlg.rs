@@ -250,6 +250,11 @@ mod tests {
         let letter = print_forms::Form::named("Letter").unwrap();
         assert_eq!(l.guest_read_bytes(DATA, 48).unwrap(), JobProps { form: letter, landscape: true }.to_bytes());
         assert_eq!(l.std_dialog_return(dialog, DID_CANCEL), DEV_OK, "DEV_OK, whichever button");
+        // Destroyed under the call.
+        let dialog = open();
+        l.shared.window_mgr.lock_or_recover().destroy_window(dialog);
+        assert_eq!(l.std_dialog_return(dialog, DID_CANCEL), DPDM_ERROR as u32);
+        assert_eq!(l.guest_read_bytes(DATA, 48).unwrap(), before);
     }
 
     /// Its texts fit their controls, in each language.

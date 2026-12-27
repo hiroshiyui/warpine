@@ -159,9 +159,14 @@ pub struct SpoolHandles {
 }
 
 impl PrintJob {
-    /// Raw data after what the job has. The pages, if any, are no more
-    /// part of it.
+    /// Raw data after what the job has. A file of raw data has no place for
+    /// pages: those there are go.
     fn add_raw(&mut self, data: &[u8]) {
+        if !self.pages.is_empty() {
+            log::warn!("  PDF printer: the job's {} pages are left out: it has raw data", self.pages.len());
+            self.pages.clear();
+            self.bytes = 0;
+        }
         self.raw.extend_from_slice(data);
         self.bytes += data.len();
     }
@@ -347,10 +352,11 @@ impl Loader {
     /// fields.
     pub fn spl_qm_open(&self, tid: u32, count: u32, pqmdop: u32) -> u32 {
         use super::mutex_ext::MutexExt;
-        if (count as i32) < 0 { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
+        if (count as i32) <= 0 { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
         let Some(data) = self.open_data(count, pqmdop) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
         if !data.queue.is_empty() && !data.queue.eq_ignore_ascii_case(PDF_QUEUE) { return self.spl_fail(tid, PMERR_SPL_QUEUE_NOT_FOUND); }
         if !data.driver.is_empty() && !print_forms::is_driver(&data.driver) { return self.spl_fail(tid, PMERR_INV_DRIVER_NAME); }
+        if matches!(data.given, Given::Foreign) { return self.spl_fail(tid, PMERR_INV_DRIVER_DATA); }
         if data.data_type.eq_ignore_ascii_case(STANDARD_DATA) { return self.spl_fail(tid, PMERR_SPL_INV_DATATYPE); }
         let handle = self.shared.window_mgr.lock_or_recover().spool_handles.open();
         handle.unwrap_or_else(|| self.spl_fail(tid, PMERR_INSUFFICIENT_MEMORY))
@@ -383,14 +389,19 @@ impl Loader {
         if started == SPL_ERROR { return SPL_ERROR; }
         if !(1..=MAX_QM_WRITE).contains(&(count as i32)) { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
         let Some(bytes) = self.read_bytes_at(data, count as usize) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
-        let held = held_bytes(&self.shared.window_mgr.lock_or_recover());
-        self.with_spool_job(tid, hspl, |job| {
-            // Another thread may have ended the document meanwhile.
-            if job.doc.is_none() { return Err(PMERR_STARTDOC_NOT_ISSUED); }
-            if !job_room(held, job, bytes.len()) { return Err(PMERR_SPL_NO_DISK_SPACE); }
-            job.add_raw(&bytes);
-            Ok(())
-        })
+        let written = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let held = held_bytes(&wm);
+            match wm.spool_handles.jobs.get_mut(&hspl) {
+                // Another thread may have closed the handle meanwhile, or
+                // ended the document.
+                None => Err(PMERR_SPL_INV_HSPL),
+                Some(job) if job.doc.is_none() => Err(PMERR_STARTDOC_NOT_ISSUED),
+                Some(job) if !job_room(held, job, bytes.len()) => Err(PMERR_SPL_NO_DISK_SPACE),
+                Some(job) => { job.add_raw(&bytes); Ok(1) }
+            }
+        };
+        written.unwrap_or_else(|error| self.spl_fail(tid, error))
     }
 
     /// `SplQmEndDoc(hspl)`: the job written to its file; its number.
@@ -415,9 +426,15 @@ impl Loader {
     /// latter.
     pub fn spl_qm_close(&self, tid: u32, hspl: u32, abort: bool) -> u32 {
         use super::mutex_ext::MutexExt;
-        let closed = self.with_spool_job(tid, hspl, |job| if abort || job.doc.is_none() { Ok(()) } else { Err(PMERR_ENDDOC_NOT_ISSUED) });
-        if closed != SPL_ERROR { self.shared.window_mgr.lock_or_recover().spool_handles.jobs.remove(&hspl); }
-        closed
+        let closed = {
+            let jobs = &mut self.shared.window_mgr.lock_or_recover().spool_handles.jobs;
+            match jobs.get(&hspl) {
+                None => Err(PMERR_SPL_INV_HSPL),
+                Some(job) if job.doc.is_some() && !abort => Err(PMERR_ENDDOC_NOT_ISSUED),
+                Some(_) => { jobs.remove(&hspl); Ok(1) }
+            }
+        };
+        closed.unwrap_or_else(|error| self.spl_fail(tid, error))
     }
 
     /// PMGPI's printer calls; `None` for other ordinals.
@@ -426,7 +443,7 @@ impl Loader {
             605 => {
                 // DevEscape(HDC hdc, LONG lCode, LONG lInCount, PBYTE pbInData,
                 //           PLONG plOutCount, PBYTE pbOutData) → LONG
-                self.dev_escape(tid, arg(4), arg(8), arg(12), arg(16), arg(20), arg(24)) as u32
+                self.dev_escape(tid, arg(4), arg(8), arg(12), super::we_exec::pointer(3, arg(16)), arg(20), arg(24)) as u32
             }
             608 => {
                 // DevQueryHardcopyCaps(HDC hdc, LONG lStartForm, LONG lForms,
@@ -440,7 +457,7 @@ impl Loader {
     /// DevEscape on `hdc`: the PDF printer's document escapes (ADR-0202);
     /// Warpine's other device contexts implement none.
     #[allow(clippy::too_many_arguments)]
-    fn dev_escape(&self, tid: u32, hdc: u32, code: u32, in_count: u32, in_data: u32, pout_count: u32, out_data: u32) -> i32 {
+    fn dev_escape(&self, tid: u32, hdc: u32, code: u32, in_count: u32, in_data: GuestPtr, pout_count: u32, out_data: u32) -> i32 {
         use super::mutex_ext::MutexExt;
         let dc = self.shared.window_mgr.lock_or_recover().dcs.get(&hdc).copied();
         let page = match dc {
@@ -450,7 +467,7 @@ impl Loader {
         };
         match code {
             DEVESC_QUERYESCSUPPORT => {
-                let asked = if in_count >= 4 { self.guest_read::<u32>(in_data) } else { None };
+                let asked = if in_count >= 4 { self.read_at::<u32>(in_data) } else { None };
                 match asked {
                     Some(DEVESC_QUERYESCSUPPORT | DEVESC_STARTDOC | DEVESC_ENDDOC | DEVESC_ABORTDOC | DEVESC_NEWFRAME | DEVESC_RAWDATA) => DEV_OK_ESC,
                     _ => DEVESC_NOTIMPLEMENTED,
@@ -458,7 +475,7 @@ impl Loader {
             }
             DEVESC_STARTDOC => {
                 let n = (in_count as usize).min(MAX_DOC_NAME);
-                let bytes = if in_data != 0 && n > 0 { self.guest_read_bytes(in_data, n).unwrap_or_default() } else { Vec::new() };
+                let bytes = if in_data.is_null() || n == 0 { Vec::new() } else { self.read_bytes_at(in_data, n).unwrap_or_default() };
                 let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
                 let doc = super::codepage::cp_decode(&bytes[..end], self.thread_codepage(tid));
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -471,13 +488,16 @@ impl Loader {
             DEVESC_RAWDATA => {
                 let len = in_count as usize;
                 if in_count as i32 <= 0 || len > MAX_JOB_BYTES { self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT); return DEVESC_ERROR; }
-                let Some(data) = self.guest_read_bytes(in_data, len) else { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEVESC_ERROR };
+                let Some(data) = self.read_bytes_at(in_data, len) else { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEVESC_ERROR };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let held = held_bytes(&wm);
                 match wm.print_jobs.get_mut(&hdc) {
-                    Some(job) if job_room(held, job, len) => { job.add_raw(&data); DEV_OK_ESC }
-                    _ => DEVESC_ERROR,
+                    Some(job) if job_room(held, job, len) => { job.add_raw(&data); return DEV_OK_ESC; }
+                    _ => {}
                 }
+                drop(wm);
+                self.pm_error(tid, PMERR_SPL_NO_DISK_SPACE);
+                DEVESC_ERROR
             }
             DEVESC_ABORTDOC => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -595,9 +615,11 @@ impl Loader {
     }
 
     /// The page drawn so far added to `hdc`'s job, and a white one started;
-    /// false past the job's bounds.
+    /// false past the job's bounds. A job of raw data has no pages: their
+    /// ends are its program's own affair.
     fn finish_page(&self, hdc: u32, page: u32) -> bool {
         use super::mutex_ext::MutexExt;
+        if self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc).is_some_and(|j| !j.raw.is_empty()) { return true; }
         let Some(PageRgb { width, height, rgb }) = page_rgb(&self.shared.window_mgr, page) else { return false };
         let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
         let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -810,13 +832,18 @@ mod tests {
                                       ("the spool format", open("PDF", "PDF", RECORDS), PMERR_SPL_INV_DATATYPE)] {
             assert_eq!(result, (SPL_ERROR, error), "{case}");
         }
-        assert_eq!((spl(&l, 301, &[0, u32::MAX, BUF]), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_LENGTH_OR_COUNT));
+        for count in [0, u32::MAX] {
+            assert_eq!((spl(&l, 301, &[0, count, BUF]), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_LENGTH_OR_COUNT));
+        }
+        let foreign = open_data(&l, "PDF", "PDF", b"\x30\0\0\0another driver's");
+        assert_eq!((spl(&l, 301, &[0, 3, foreign]), last_error(&l)), (SPL_ERROR, PMERR_INV_DRIVER_DATA));
         assert_eq!((spl(&l, 301, &[0, 1, 0xFFFF_FFF0]), last_error(&l)), (SPL_ERROR, PMERR_INVALID_PARM));
         for (ord, args) in [(302, vec![1, 0]), (303, vec![1]), (304, vec![1, 4, BUF]), (305, vec![1]), (306, vec![1]), (308, vec![1])] {
             assert_eq!((spl(&l, ord, &args), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_HSPL), "ordinal {ord}");
         }
         // The default queue, a call in the wrong place each.
-        let hspl = spl(&l, 301, &[0, 0, 0]);
+        let name = open_data(&l, "", "", &[]);
+        let hspl = spl(&l, 301, &[0, 1, name]);
         let fails = |ord: u32, args: &[u32], error: u32| assert_eq!((spl(&l, ord, args), last_error(&l)), (SPL_ERROR, error), "ordinal {ord}");
         fails(304, &[hspl, 4, BUF], PMERR_STARTDOC_NOT_ISSUED);
         fails(303, &[hspl], PMERR_STARTDOC_NOT_ISSUED);
@@ -830,7 +857,7 @@ mod tests {
         fails(308, &[hspl], PMERR_STARTDOC_NOT_ISSUED);
         assert_eq!((spl(&l, 302, &[hspl, 0]), spl(&l, 305, &[hspl])), (1, 1), "aborted with its document");
         fails(302, &[hspl, 0], PMERR_SPL_INV_HSPL);
-        let given: Vec<u32> = (0..=MAX_SPOOL_HANDLES).map(|_| spl(&l, 301, &[0, 0, 0])).collect();
+        let given: Vec<u32> = (0..=MAX_SPOOL_HANDLES).map(|_| spl(&l, 301, &[0, 1, name])).collect();
         assert_eq!(given.iter().filter(|&&h| h != SPL_ERROR).count(), MAX_SPOOL_HANDLES);
     }
 
@@ -842,7 +869,7 @@ mod tests {
         assert!(job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 5) && !job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 6));
         assert!(!job_room(usize::MAX, &job(usize::MAX), usize::MAX));
         let l = Loader::new_mock();
-        let hspl = spl(&l, 301, &[0, 0, 0]);
+        let hspl = spl(&l, 301, &[0, 1, open_data(&l, "", "", &[])]);
         assert_eq!(spl(&l, 302, &[hspl, 0]), 1);
         l.shared.window_mgr.lock_or_recover().print_jobs.insert(0x6000, job(MAX_PROCESS_JOB_BYTES));
         assert_eq!((spl(&l, 304, &[hspl, 1, BUF]), last_error(&l)), (SPL_ERROR, PMERR_SPL_NO_DISK_SPACE), "a DC's job counts");
@@ -853,13 +880,22 @@ mod tests {
     fn raw_data_of_a_printer_dc_is_its_job() {
         let (l, dir) = with_drive();
         let hdc = l.open_printer_dc(0, 0, 0);
-        let escape = |code: u32, count: u32, data: u32| l.dev_escape(0, hdc, code, count, data, 0, 0);
+        let escape = |code: u32, count: u32, data: u32| l.dev_escape(0, hdc, code, count, GuestPtr::narrow(data), 0, 0);
         l.guest_write::<u32>(BUF, DEVESC_RAWDATA).unwrap();
         assert_eq!(escape(DEVESC_QUERYESCSUPPORT, 4, BUF), DEV_OK_ESC);
         l.guest_write_bytes(BUF, b"Raw\0^XA^XZ").unwrap();
         assert_eq!([escape(DEVESC_STARTDOC, 4, BUF), escape(DEVESC_NEWFRAME, 0, 0), escape(DEVESC_RAWDATA, 6, BUF + 4), escape(DEVESC_ENDDOC, 0, 0)], [DEV_OK_ESC; 4]);
         let files: Vec<_> = std::fs::read_dir(dir.path().join("SPOOL")).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!((files.len(), files[0].extension().unwrap().to_str(), std::fs::read(&files[0]).unwrap()), (1, Some("PRN"), b"^XA^XZ".to_vec()));
+        // The page ends of a raw job make no pages, which would count.
+        escape(DEVESC_STARTDOC, 0, 0);
+        escape(DEVESC_NEWFRAME, 0, 0);
+        let held = |l: &Loader| { let wm = l.shared.window_mgr.lock_or_recover(); let j = &wm.print_jobs[&hdc]; (j.pages.len(), j.bytes) };
+        assert_eq!(held(&l).0, 1);
+        for _ in 0..MAX_JOB_PAGES + 1 { assert_eq!([escape(DEVESC_RAWDATA, 1, BUF + 4), escape(DEVESC_NEWFRAME, 0, 0)], [DEV_OK_ESC; 2]); }
+        assert_eq!(held(&l), (0, MAX_JOB_PAGES + 1));
+        l.shared.window_mgr.lock_or_recover().print_jobs.insert(0x6000, PrintJob { bytes: MAX_PROCESS_JOB_BYTES, ..Default::default() });
+        assert_eq!((escape(DEVESC_RAWDATA, 1, BUF), last_error(&l)), (DEVESC_ERROR, PMERR_SPL_NO_DISK_SPACE));
         for (count, data, error) in [(0, BUF, PMERR_INV_LENGTH_OR_COUNT), (u32::MAX, BUF, PMERR_INV_LENGTH_OR_COUNT), (16, 0xFFFF_FFF8, PMERR_INVALID_PARAMETERS)] {
             assert_eq!((escape(DEVESC_RAWDATA, count, data), last_error(&l)), (DEVESC_ERROR, error));
         }

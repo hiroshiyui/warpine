@@ -345,7 +345,8 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("PMGPI", "GpiSetBitmapBits", &[r(4, With(bitmap_info::<4>))]),
     ("PMGPI", "GpiDrawBits", &[r(2, With(bitmap_info::<2>)), r(4, Count { arg: 3, unit: POINTL })]),
     // (hdc, lCode, lInCount, pbInData, plOutCount, pbOutData)
-    ("PMGPI", "DevEscape", &[r(3, Count { arg: 2, unit: 1 }), w(4, Bytes(LONG)), w(5, With(escape_out))]),
+    // The data are taken where they are (`WHOLE`): raw data of any length.
+    ("PMGPI", "DevEscape", &[w(4, Bytes(LONG)), w(5, With(escape_out))]),
     ("PMGPI", "DevQueryCaps", &[w(3, Count { arg: 2, unit: LONG })]),
     // (hdc, lStartForm, lForms, phciHcInfo): no more than there are.
     ("PMGPI", "DevQueryHardcopyCaps", &[w(3, CountMax { arg: 2, unit: super::pmspl::HCINFO_LEN as u32, max: HCINFOS_MAX })]),
@@ -509,6 +510,7 @@ pub(crate) const WHOLE: &[(&str, u16)] = &[
     ("GpiSetBitmapBits", 0b01000),
     ("GpiDrawBits", 0b00010),
     ("DevPostDeviceModes", 0b00010),
+    ("DevEscape", 0b01000),
 ];
 
 /// The pointers of `module`'s call `name` this table sizes.

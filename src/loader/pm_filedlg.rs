@@ -1691,7 +1691,11 @@ mod tests {
         // Destroyed with the modal loop's end: the state goes too.
         l.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
         assert!(l.shared.window_mgr.lock_or_recover().std_dialogs.get(dlg).is_none());
-        assert_eq!(l.std_dialog_return(dlg, DID_CANCEL), DID_CANCEL);
+        assert_eq!(l.std_dialog_return(dlg, DID_CANCEL), DID_CANCEL, "asked once a dialog");
+        // One the program destroys under the call: it failed.
+        let dlg = open(&l, frame);
+        l.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
+        assert_eq!(l.std_dialog_return(dlg, DID_CANCEL), 0);
     }
 
     #[test]

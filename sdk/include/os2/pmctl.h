@@ -647,7 +647,6 @@ typedef struct _MLEOVERFLOW {
 #define PMERR_INV_COORD_SPACE            0x205A
 #define PMERR_INV_COORDINATE             0x205B
 #define PMERR_INV_DC_TYPE                0x2060
-#define PMERR_INV_DC_TYPE                0x2060
 #define PMERR_INV_DEVICE_NAME            0x2061
 #define PMERR_INV_DRIVER_DATA            0x2066
 #define PMERR_INV_DRIVER_NAME            0x2067

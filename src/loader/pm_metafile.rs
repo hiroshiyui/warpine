@@ -79,8 +79,8 @@ const SUP_SUPPRESS: u32 = 2;
 /// header names.
 const MAX_PLAY_OPTIONS: u32 = 13;
 
-/// A metafile's page in pels: the PDF printer's page (ADR-0202), A4 at 96
-/// dots an inch.
+/// A metafile's page in pels: A4 at 96 dots an inch (ADR-0212), whatever
+/// paper the PDF printer has.
 pub const PAGE_CX: u32 = 794;
 pub const PAGE_CY: u32 = 1123;
 

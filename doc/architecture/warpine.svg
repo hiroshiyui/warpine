@@ -403,9 +403,9 @@
 <path fill="#bbdefb" stroke="black" d="M567.17,-1989.53C567.17,-1989.53 346.82,-1989.53 346.82,-1989.53 340.82,-1989.53 334.82,-1983.53 334.82,-1977.53 334.82,-1977.53 334.82,-1911.01 334.82,-1911.01 334.82,-1905.01 340.82,-1899.01 346.82,-1899.01 346.82,-1899.01 567.17,-1899.01 567.17,-1899.01 573.17,-1899.01 579.17,-1905.01 579.17,-1911.01 579.17,-1911.01 579.17,-1977.53 579.17,-1977.53 579.17,-1983.53 573.17,-1989.53 567.17,-1989.53"/>
 <text xml:space="preserve" text-anchor="start" x="377.12" y="-1974.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Standard dialogs and printing:</text>
 <text xml:space="preserve" text-anchor="start" x="367.75" y="-1963.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMCTLS file and font dialogs built</text>
-<text xml:space="preserve" text-anchor="start" x="377.88" y="-1952.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in memory of built&#45;in controls,</text>
-<text xml:space="preserve" text-anchor="start" x="364" y="-1941.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PMSPL spooler and device escapes</text>
-<text xml:space="preserve" text-anchor="start" x="383.88" y="-1930.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">without printers (ADR&#45;0029)</text>
+<text xml:space="preserve" text-anchor="start" x="368.12" y="-1952.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in memory of built&#45;in controls, the</text>
+<text xml:space="preserve" text-anchor="start" x="370.38" y="-1941.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">PDF printer, its queue and device</text>
+<text xml:space="preserve" text-anchor="start" x="374.12" y="-1930.32" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">escapes (ADR&#45;0202, 0238, 0239)</text>
 <text xml:space="preserve" text-anchor="start" x="345.62" y="-1922.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_stddlg.rs, loader/pm_filedlg.rs, loader/pm_fontdlg.rs</text>
 <text xml:space="preserve" text-anchor="start" x="352.38" y="-1914.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pm_jobdlg.rs, loader/pmspl.rs, loader/spl_records.rs</text>
 <text xml:space="preserve" text-anchor="start" x="385" y="-1906.17" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/print_forms.rs, loader/print_pdf.rs</text>

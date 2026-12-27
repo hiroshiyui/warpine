@@ -132,11 +132,24 @@ pub struct StdDialogs {
     pending: HashMap<u32, Vec<StdSend>>,
     /// What the messages being sent to each dialog's procedure are for.
     in_flight: HashMap<u32, Vec<StdTag>>,
+    /// What the call showing each modal dialog returns should the program
+    /// destroy the dialog under it.
+    if_lost: HashMap<u32, u32>,
 }
 
 impl StdDialogs {
     pub fn insert(&mut self, hwnd: u32, d: StdDialog) {
+        self.if_lost.remove(&hwnd);
         self.dialogs.insert(hwnd, d);
+    }
+    /// The modal loop of `hwnd` begins.
+    fn begin_modal(&mut self, hwnd: u32) {
+        let failure = match self.dialogs.get(&hwnd) {
+            Some(StdDialog::Job(_)) => super::pmspl::DPDM_ERROR as u32,
+            Some(StdDialog::File(_) | StdDialog::Font(_)) => 0,
+            None => return,
+        };
+        self.if_lost.insert(hwnd, failure);
     }
     pub fn get(&self, hwnd: u32) -> Option<&StdDialog> {
         self.dialogs.get(&hwnd)
@@ -517,6 +530,7 @@ impl Loader {
             wm.focus_new_dialog(focus);
             if !modeless {
                 wm.begin_modal_dialog(hwnd, true);
+                wm.std_dialogs.begin_modal(hwnd);
             }
         }
         // As the program has it: its own structure's address raised (ADR-0187).
@@ -553,10 +567,13 @@ impl Loader {
 
     /// The value a modal dialog call returns when the loop of `hwnd` ends
     /// with `result`: TRUE for `WinFileDlg` / `WinFontDlg` (the outcome is
-    /// in `lReturn`), which is `DevPostDeviceModes`' `DEV_OK` too, `result`
-    /// for every other dialog.
+    /// in `lReturn`), which is `DevPostDeviceModes`' `DEV_OK` too; their
+    /// failure when the program destroyed the dialog; `result` for every
+    /// other dialog.
     pub(crate) fn std_dialog_return(&self, hwnd: u32, result: u32) -> u32 {
-        if self.shared.window_mgr.lock_or_recover().std_dialogs.get(hwnd).is_some() { 1 } else { result }
+        let dialogs = &mut self.shared.window_mgr.lock_or_recover().std_dialogs;
+        let lost = dialogs.if_lost.remove(&hwnd);
+        if dialogs.get(hwnd).is_some() { 1 } else { lost.unwrap_or(result) }
     }
 
     /// Take a dismissed modeless standard dialog off the screen.

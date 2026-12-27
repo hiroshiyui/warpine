@@ -445,13 +445,13 @@
     /* SplQmStartDoc: not made, no spooler handle. */
     /* SplQmWrite: not made, no spooler handle. */
     { "SplQueryDevice", F(SplQueryDevice), 6, 1, B_NONE, R_SAME, { STRING("", 0), STRING("PDF", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumDevice", F(SplEnumDevice), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumDevice", F(SplEnumDevice), 8, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "SplQueryQueue", F(SplQueryQueue), 6, 1, B_NONE, R_SAME, { STRING("", 0), STRING("PDF", 0), VALUE(0x3), DATA(64, 0), VALUE(0x0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumQueue", F(SplEnumQueue), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0x3), DATA(64, 0), VALUE(0x0), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumDriver", F(SplEnumDriver), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumQueueProcessor", F(SplEnumQueueProcessor), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumPort", F(SplEnumPort), 8, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "SplEnumPrinter", F(SplEnumPrinter), 9, 1, B_NONE, R_SAME, { STRING("NOSUCH.TMP", 0), VALUE(0), VALUE(0x1), DATA(16, 0), VALUE(0x0), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumQueue", F(SplEnumQueue), 8, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0x3), DATA(64, 0), VALUE(0x0), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumDriver", F(SplEnumDriver), 8, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumQueueProcessor", F(SplEnumQueueProcessor), 8, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumPort", F(SplEnumPort), 8, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0x0), DATA(64, 0), VALUE(0x40), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
+    { "SplEnumPrinter", F(SplEnumPrinter), 9, 1, B_NONE, R_SAME, { STRING("", 0), VALUE(0), VALUE(0x1), DATA(16, 0), VALUE(0x0), DATA(4, 0), DATA(4, 0), DATA(4, 0), DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     /* WinFontDlg: not made, a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinDefFontDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinFileDlg: not made, a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB. */

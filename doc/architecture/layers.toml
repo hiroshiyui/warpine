@@ -203,7 +203,7 @@ modules = ["loader/pmshapi.rs", "loader/profile.rs", "loader/profile_text.rs", "
 [[layer]]
 id = "stddlg"
 zone = "host"
-label = "Standard dialogs and printing: PMCTLS file and font dialogs built in memory of built-in controls, PMSPL spooler and device escapes without printers (ADR-0029)"
+label = "Standard dialogs and printing: PMCTLS file and font dialogs built in memory of built-in controls, the PDF printer, its queue and device escapes (ADR-0202, 0238, 0239)"
 modules = ["loader/pm_stddlg.rs", "loader/pm_filedlg.rs", "loader/pm_fontdlg.rs", "loader/pm_jobdlg.rs", "loader/pmspl.rs", "loader/spl_records.rs", "loader/print_forms.rs", "loader/print_pdf.rs"]
 
 [[layer]]

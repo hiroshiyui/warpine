@@ -27,6 +27,8 @@ const TOOLS: [&str; 3] = [env!("CARGO_BIN_EXE_lx_link"), env!("CARGO_BIN_EXE_som
 
 /// Written last into a whole build.
 const WHOLE: &str = "whole";
+/// How long to wait before looking again whether a build is there.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// A build, held by its shared lock for as long as this process runs.
 struct Sdk {
@@ -59,13 +61,17 @@ fn find_or_build(compiler: &str) -> Sdk {
     let lock = File::options().create(true).truncate(false).write(true).open(folder.with_extension("lock")).expect("the SDK's lock");
     // Another process (a second `cargo test`) may be building it, or using
     // it. The lock is held shared for as long as a process runs, so nobody
-    // waits for it alone unless there is something to build: two processes
-    // waiting for each other's compiler's would never end.
-    lock.lock_shared().expect("share the SDK");
-    if folder.join(WHOLE).exists() { return Sdk { folder, _in_use: lock }; }
-    lock.unlock().expect("give the SDK's lock back");
-    lock.lock().expect("lock the SDK");
-    if !folder.join(WHOLE).exists() {
+    // waits for it alone: two processes waiting for each other's compiler's
+    // would never end. Waiting to share it ends with the build it waits for.
+    loop {
+        lock.lock_shared().expect("share the SDK");
+        if folder.join(WHOLE).exists() { return Sdk { folder, _in_use: lock }; }
+        lock.unlock().expect("give the SDK's lock back");
+        if lock.try_lock().is_err() {
+            // Somebody builds it, or looks as this process did.
+            std::thread::sleep(LOOK_AGAIN);
+            continue;
+        }
         let _ = std::fs::remove_dir_all(&folder);
         remove_unused(all, &prefix);
         let jobs = std::thread::available_parallelism().map_or(1, usize::from);
@@ -75,9 +81,8 @@ fn find_or_build(compiler: &str) -> Sdk {
             .output().expect("run make");
         assert!(out.status.success(), "make -C sdk ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         std::fs::write(folder.join(WHOLE), "").unwrap();
+        lock.unlock().expect("give the SDK's lock back");
     }
-    lock.lock_shared().expect("share the SDK");
-    Sdk { folder, _in_use: lock }
 }
 
 /// The builds of before whose sources are no more, unless a process uses
