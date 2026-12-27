@@ -7,7 +7,9 @@
 #include <types.h>
 
 typedef u_short n_short;   /* a short in network order */
-typedef u_long  n_long;    /* a long in network order */
-typedef u_long  n_time;    /* milliseconds since midnight UT, network order */
+/* 32 bits on the wire, so in both program kinds (u_long is 64-bit in a WE
+ * program). */
+typedef u_int   n_long;    /* a long in network order */
+typedef u_int   n_time;    /* milliseconds since midnight UT, network order */
 
 #endif

@@ -124,7 +124,9 @@ int APIENTRY getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host,
                          char *serv, socklen_t servlen, int flags);
 const char * APIENTRY gai_strerror(int ecode);
 #endif
-#define h_errno (tcp_h_errno())
+#ifndef __x86_64__
+#define h_errno (tcp_h_errno())   /* TCP32DLL's; TCPIP64 has none */
+#endif
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2
 #define NO_RECOVERY    3

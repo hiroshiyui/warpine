@@ -34,7 +34,7 @@ struct icmp {
         struct id_ip {
             struct ip idi_ip;        /* the IP header of the datagram in error */
         } id_ip;
-        u_long id_mask;
+        n_long id_mask;
         char   id_data[1];
     } icmp_dun;
 #define icmp_otime  icmp_dun.id_ts.its_otime

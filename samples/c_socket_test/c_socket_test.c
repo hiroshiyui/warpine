@@ -18,9 +18,14 @@
 #include <netdb.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
+#include <netinet/ip_icmp.h>
 #include <sys/uio.h>
 #include <resolv.h>
 #include <nerrno.h>
+
+/* An ICMP message is as it is on the wire in both program kinds (RFC 792:
+ * three times of 32 bits; the longest member is an IPv4 header). */
+_Static_assert(ICMP_TSLEN == 20 && sizeof(struct icmp) == 28, "struct icmp");
 
 static int has_loopback(int s);
 
