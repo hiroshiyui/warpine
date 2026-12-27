@@ -27,6 +27,7 @@ pub mod message;
 pub mod pointer;
 pub mod renderer;
 pub mod surface;
+pub mod page_record;
 pub mod canvas;
 pub mod assets;
 pub mod clicks;

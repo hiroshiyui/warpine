@@ -114,11 +114,15 @@ const HCAPS_SELECTABLE: u32 = 2;
 /// `HCINFO` (`<pmdev.h>`): the form's name, then nine `LONG`s.
 const HCINFO_NAME: usize = 32;
 pub const HCINFO_LEN: usize = HCINFO_NAME + 9 * 4;
-/// Most pages, and compressed bytes, a job holds (Warpine's bounds).
+/// Most pages, and bytes of their items, a job holds (Warpine's bounds).
 pub const MAX_JOB_PAGES: usize = 1000;
 pub const MAX_JOB_BYTES: usize = 64 << 20;
-/// Most compressed pages all of a process's jobs hold together.
+/// Most bytes the finished pages and raw data of a process's jobs hold
+/// together, and most printer DCs it has open: the page each draws on holds
+/// up to 8 MB of items beside its pels (`page_record.rs`), so these can
+/// come to as much again.
 pub const MAX_PROCESS_JOB_BYTES: usize = 256 << 20;
+const MAX_PRINTER_DCS: usize = 32;
 /// Most spool file numbers tried for a new file (job numbers are
 /// `USHORT`s).
 const MAX_SPOOL_TRIES: u32 = u16::MAX as u32;
@@ -263,27 +267,10 @@ fn clear_page(wm: &mut super::pm_types::WindowManager, page: u32) {
     }
 }
 
-/// A page's picture: RGB rows, top first.
-struct PageRgb {
-    width: u32,
-    height: u32,
-    rgb: Vec<u8>,
-}
-
-/// Printer page bitmap `page`'s picture; `None` when the bitmap is gone.
-fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page: u32) -> Option<PageRgb> {
+/// Printer page bitmap `page`'s surface; `None` when the bitmap is gone.
+fn page_surface(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page: u32) -> Option<crate::gui::surface::SharedSurface> {
     use super::mutex_ext::MutexExt;
-    // The page's surface, read after the window manager's lock: 2.7 MB of
-    // pels are copied for an A4 one (code review 2026-12-16).
-    let shared = wm.lock_or_recover().bitmaps.get(&page)?.surface.clone();
-    let surface = shared.lock_or_recover();
-    let mut out = Vec::with_capacity(surface.width as usize * surface.height as usize * 3);
-    for y in (0..surface.height as i32).rev() {
-        for p in surface.row_pels(y)? {
-            out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
-        }
-    }
-    Some(PageRgb { width: surface.width, height: surface.height, rgb: out })
+    Some(wm.lock_or_recover().bitmaps.get(&page)?.surface.clone())
 }
 
 impl Loader {
@@ -510,7 +497,8 @@ impl Loader {
                 // is raw data.
                 let (some, raw) = self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc)
                     .map_or((false, false), |j| (!j.pages.is_empty(), !j.raw.is_empty()));
-                let blank = some && page_rgb(&self.shared.window_mgr, page).is_none_or(|p| p.rgb.iter().all(|&b| b == 0xFF));
+                let blank = some && page_surface(&self.shared.window_mgr, page)
+                    .is_none_or(|s| s.lock_or_recover().buffer.iter().all(|p| p & PAGE_WHITE == PAGE_WHITE));
                 if !raw && !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
                 let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
                 let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
@@ -606,8 +594,11 @@ impl Loader {
         };
         let (page_cx, page_cy) = props.pels();
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        if !wm.bitmap_room(page_cx, page_cy) { drop(wm); return fail(PMERR_INSUFFICIENT_MEMORY); }
-        let page = wm.create_bitmap(crate::gui::surface::Surface::new(page_cx, page_cy), 24, 1);
+        let open = wm.dcs.values().filter(|dc| matches!(dc, DeviceContext::Printer(..))).count();
+        if open >= MAX_PRINTER_DCS || !wm.bitmap_room(page_cx, page_cy) { drop(wm); return fail(PMERR_INSUFFICIENT_MEMORY); }
+        let mut surface = crate::gui::surface::Surface::new(page_cx, page_cy);
+        surface.record_page();
+        let page = wm.create_bitmap(surface, 24, 1);
         clear_page(&mut wm, page);
         let hdc = wm.open_dc(DeviceContext::Printer(page, props));
         wm.print_jobs.insert(hdc, PrintJob::default());
@@ -615,19 +606,31 @@ impl Loader {
     }
 
     /// The page drawn so far added to `hdc`'s job, and a white one started;
-    /// false past the job's bounds. A job of raw data has no pages: their
+    /// false past the job's bounds. A page the job has no room for is added
+    /// as one picture, which takes less than many items. A job of raw data has no pages: their
     /// ends are its program's own affair.
     fn finish_page(&self, hdc: u32, page: u32) -> bool {
         use super::mutex_ext::MutexExt;
         if self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc).is_some_and(|j| !j.raw.is_empty()) { return true; }
-        let Some(PageRgb { width, height, rgb }) = page_rgb(&self.shared.window_mgr, page) else { return false };
-        let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
+        let Some(shared) = page_surface(&self.shared.window_mgr, page) else { return false };
+        // The last pictures are made outside the window manager's lock: a
+        // page of pels takes a while to compress.
+        let bytes = shared.lock_or_recover().page_bytes();
+        let has_room = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.print_jobs.get(&hdc).is_some_and(|job| job_room(held_bytes(&wm), job, bytes))
+        };
+        if !has_room { shared.lock_or_recover().flatten_page(); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let held = held_bytes(&wm);
         let Some(job) = wm.print_jobs.get_mut(&hdc) else { return false };
-        if job.pages.len() >= MAX_JOB_PAGES || !job_room(held, job, zlib_rgb.len()) { return false; }
-        job.bytes += zlib_rgb.len();
-        job.pages.push(super::print_pdf::Page { width, height, zlib_rgb });
+        {
+            let mut surface = shared.lock_or_recover();
+            let bytes = surface.page_bytes();
+            if job.pages.len() >= MAX_JOB_PAGES || !job_room(held, job, bytes) { return false; }
+            job.bytes += bytes;
+            job.pages.push(super::print_pdf::Page { width: surface.width, height: surface.height, items: surface.take_page() });
+        }
         clear_page(&mut wm, page);
         true
     }
@@ -643,7 +646,7 @@ impl Loader {
         let doc = job.doc.clone().unwrap_or_default();
         let pages;
         let (bytes, extension) = if job.raw.is_empty() {
-            pages = super::print_pdf::document(&doc, &job.pages, print_forms::PRINTER_DPI);
+            pages = super::print_pdf::document(&doc, &job.pages, print_forms::PRINTER_DPI)?;
             (&pages, "PDF")
         } else {
             (&job.raw, if job.raw.starts_with(PDF_MARK) { "PDF" } else { "PRN" })
@@ -950,6 +953,38 @@ mod tests {
         assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 0, 0)), desktop, "the display's");
         let pdop = open_data(&l, "LPT1", "DISPLAY", &[]);
         assert_eq!(caps(l.dev_open_dc(0, OD_INFO, 3, pdop)), desktop);
+    }
+
+    /// A page the job has no room for is kept as one picture, and a process
+    /// opens so many printers.
+    #[test]
+    fn a_page_past_the_jobs_room_is_one_picture() {
+        use crate::gui::page_record::PageDrawing;
+        use crate::gui::surface::{DrawOp, Mix};
+        let l = Loader::new_mock();
+        let hdc = l.open_printer_dc(0, 0, 0);
+        let Some(&DeviceContext::Printer(page, _)) = l.shared.window_mgr.lock_or_recover().dcs.get(&hdc) else { panic!("no printer") };
+        let draw = |color| {
+            let surface = page_surface(&l.shared.window_mgr, page).unwrap();
+            for x in 0..100 { surface.lock_or_recover().draw(DrawOp::Box { x1: 3 * x, y1: 5, x2: 3 * x, y2: 5, color, fill: true, mix: Mix::Overpaint }); }
+        };
+        let kinds = || {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.print_jobs[&hdc].pages.last().unwrap().items.iter().map(|i| matches!(i.drawing, PageDrawing::Picture { .. })).collect::<Vec<_>>()
+        };
+        draw(1);
+        assert!(l.finish_page(hdc, page));
+        assert_eq!(kinds(), [false; 100]);
+        l.shared.window_mgr.lock_or_recover().print_jobs.get_mut(&hdc).unwrap().bytes = MAX_JOB_BYTES - 6000;
+        draw(2);
+        assert!(l.finish_page(hdc, page), "less as a picture");
+        assert_eq!(kinds(), [true]);
+        l.shared.window_mgr.lock_or_recover().print_jobs.get_mut(&hdc).unwrap().bytes = MAX_JOB_BYTES - 10;
+        draw(3);
+        assert!(!l.finish_page(hdc, page));
+
+        let opened = (1..40).filter(|_| l.open_printer_dc(0, 0, 0) != DEV_ERROR).count();
+        assert_eq!(opened, MAX_PRINTER_DCS - 1);
     }
 
     #[test]

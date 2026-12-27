@@ -971,6 +971,80 @@ pub(crate) fn glyph_shape(ch: char, spec: FontSpec) -> GlyphShape {
     }
 }
 
+/// What a character's shape is taken from, for writing it elsewhere than in
+/// pels (a printed page, ADR-0239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GlyphFace {
+    /// Outline face `n` of those Warpine draws with.
+    Outline(usize),
+    /// GNU Unifont's bitmaps, and characters without a shape.
+    Bitmap,
+}
+
+/// The em of [`GlyphFace::Bitmap`], in its units: its 16 rows, a pel each.
+const BITMAP_EM: f32 = UNIFONT_CELL_H as f32;
+
+/// The face `ch` is drawn from in `spec`, and that face's em in pels.
+pub fn glyph_face(ch: char, spec: FontSpec) -> (GlyphFace, f32) {
+    match resolve(ch, spec) {
+        GlyphSource::Outline { face: id, .. } => {
+            let em = face(id).map_or(0.0, |f| f.units_per_em().unwrap_or(1000.0) * f.scale_factor(scale_for(id, spec)).horizontal);
+            (GlyphFace::Outline(id), em)
+        }
+        GlyphSource::BitmapNarrow(_) | GlyphSource::BitmapWide(_) | GlyphSource::Blank => (GlyphFace::Bitmap, BITMAP_EM),
+    }
+}
+
+/// A face's em in its own units, those of [`glyph_curves`].
+pub fn face_em(from: GlyphFace) -> f32 {
+    match from {
+        GlyphFace::Outline(id) => face(id).and_then(|f| f.units_per_em()).unwrap_or(1000.0),
+        GlyphFace::Bitmap => BITMAP_EM,
+    }
+}
+
+/// The shape of `ch` in face `from`, and its advance, in the face's units
+/// from its origin on the baseline (y up).
+pub fn glyph_curves(from: GlyphFace, ch: char) -> (Vec<super::face::OutlineCurve>, f32) {
+    match from {
+        GlyphFace::Outline(id) => face(id).map_or_else(Default::default, |f| {
+            let gid = f.glyph_id(ch);
+            // (A face `height_unscaled` pels high has a scale of 1.)
+            (f.outline(gid).map(|o| o.curves).unwrap_or_default(), f.h_advance(gid, f.height_unscaled()))
+        }),
+        GlyphFace::Bitmap => {
+            let narrow = get_glyph_for_char(ch);
+            let wide = get_glyph_dbcs(ch);
+            let (rows, width): (Vec<u16>, i32) = if narrow.iter().any(|&b| b != 0) || wide.iter().all(|&b| b == 0) {
+                (narrow.iter().map(|&b| u16::from(b) << 8).collect(), UNIFONT_NARROW_W)
+            } else {
+                (wide.as_chunks::<2>().0.iter().map(|&pair| u16::from_be_bytes(pair)).collect(), UNIFONT_WIDE_W)
+            };
+            (bitmap_curves(&rows), width as f32)
+        }
+    }
+}
+
+/// The set pels of a bitmap glyph (a row a word, its leftmost pel in the
+/// top bit) as rectangles, one a run.
+fn bitmap_curves(rows: &[u16]) -> Vec<super::face::OutlineCurve> {
+    use super::face::{point, OutlineCurve::Line};
+    let mut out = Vec::new();
+    for (r, &bits) in rows.iter().enumerate() {
+        let top = (UNIFONT_CELL_H - UNIFONT_DESCENT - r as i32) as f32;
+        let mut col = 0;
+        while col < u16::BITS {
+            let set = (bits << col).leading_ones();
+            if set == 0 { col += 1; continue; }
+            let (x0, x1) = (col as f32, (col + set) as f32);
+            let corners = [point(x0, top - 1.0), point(x1, top - 1.0), point(x1, top), point(x0, top)];
+            out.extend((0..4).map(|i| Line(corners[i], corners[(i + 1) % 4])));
+            col += set;
+        }
+    }
+    out
+}
+
 /// Blend `color` (0x00RRGGBB) over `dst` with 8-bit coverage `cov`.
 pub(crate) fn blend(dst: u32, color: u32, cov: u8) -> u32 {
     if cov == 255 {

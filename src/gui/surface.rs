@@ -18,6 +18,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::damage::{Damage, Rect, fill_clipped};
+use super::page_record::{PageItem, PageRecord};
 use super::region::{self, FillRule, Region};
 use super::font::{self, CjkRegion, FontSpec};
 use super::glyph_transform;
@@ -491,6 +492,8 @@ pub struct Surface {
     /// what was drawn as well as the resulting pixels.
     #[cfg(test)]
     pub record: Option<Vec<DrawOp>>,
+    /// A printer page's items, told of everything drawn (ADR-0239).
+    page: Option<Box<PageRecord>>,
 }
 
 /// A surface's copy in host pixels (ADR-0159, addendum 2026-12-09). The
@@ -653,6 +656,7 @@ impl Surface {
             pel_space: None,
             #[cfg(test)]
             record: None,
+            page: None,
         }
     }
 
@@ -1092,6 +1096,12 @@ impl Surface {
         self.changed.take()
     }
 
+    /// Pels written past the drawing operations.
+    fn note_pels(&mut self, r: Rect) {
+        self.tell_page(|page, surface| page.note_pels(r, surface));
+        self.note_change(r);
+    }
+
     fn note_change(&mut self, r: Rect) {
         self.changed.add(r);
     }
@@ -1163,7 +1173,7 @@ impl Surface {
         self.height as i32 - 1 - y
     }
 
-    fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         Rect::at(0, 0, self.width as i32, self.height as i32)
     }
 
@@ -1217,7 +1227,7 @@ impl Surface {
     pub fn put_row(&mut self, y: i32, pels: &[u32]) {
         if let Some(i) = self.index(0, y) {
             self.generation += 1;
-            self.note_change(Rect::at(0, self.row(y), self.width as i32, 1));
+            self.note_pels(Rect::at(0, self.row(y), self.width as i32, 1));
             let n = pels.len().min(self.width as usize);
             for (d, &p) in self.buffer[i..i + n].iter_mut().zip(pels) {
                 *d = p & RGB_MASK;
@@ -1248,7 +1258,7 @@ impl Surface {
         }
         self.snap_hires(r);
         self.generation += 1;
-        self.note_change(r.intersect(&self.bounds()));
+        self.note_pels(r.intersect(&self.bounds()));
     }
 
     pub fn put_span(&mut self, x: i32, y: i32, pels: &[u32]) {
@@ -1259,7 +1269,7 @@ impl Surface {
         let n = (pels.len() - skip).min((self.width as i32 - x0) as usize);
         let Some(i) = self.index(x0, y) else { return };
         self.generation += 1;
-        self.note_change(Rect::at(x0, self.row(y), n as i32, 1));
+        self.note_pels(Rect::at(x0, self.row(y), n as i32, 1));
         for (d, &p) in self.buffer[i..i + n].iter_mut().zip(&pels[skip..]) {
             *d = p & RGB_MASK;
         }
@@ -1295,7 +1305,7 @@ impl Surface {
         }
         self.generation += 1;
         let moved = Rect::new(x0, self.row(y1 - 1), x1, self.row(y0) + 1);
-        self.note_change(moved);
+        self.note_pels(moved);
         // The copy in host pixels: moved as well at a whole scale, so what
         // was drawn crisp stays so; at a fractional one the cells do not
         // move by whole host pixels, and the moved pels are enlarged.
@@ -1327,6 +1337,7 @@ impl Surface {
     /// Apply `op`.
     pub fn draw(&mut self, op: DrawOp) {
         let touched = self.op_bounds(&op);
+        self.tell_page(|page, surface| page.note(&op, touched, surface));
         // Pels written past the operations (`put_span`, `put_pixels` …)
         // into the copy first: what the operation leaves of them must not
         // be taken into the snapshot unenlarged (code review 2026-12-09).
@@ -1357,6 +1368,34 @@ impl Surface {
         }
     }
 
+    /// Keep what is drawn from here on as a printer page's items too.
+    pub fn record_page(&mut self) {
+        self.page = Some(Box::default());
+    }
+
+    fn tell_page(&mut self, tell: impl FnOnce(&mut PageRecord, &Surface)) {
+        if let Some(mut page) = self.page.take() {
+            tell(&mut page, self);
+            self.page = Some(page);
+        }
+    }
+
+    /// The bytes a printer page's items take, the last pels among them; 0
+    /// for any other surface.
+    pub fn page_bytes(&mut self) -> usize {
+        self.tell_page(PageRecord::settle);
+        self.page.as_ref().map_or(0, |p| p.bytes())
+    }
+
+    /// Make a printer page's items one picture of it.
+    pub fn flatten_page(&mut self) { self.tell_page(PageRecord::flatten); }
+
+    /// A printer page's items so far; it starts again with none.
+    pub fn take_page(&mut self) -> Vec<PageItem> {
+        self.tell_page(PageRecord::settle);
+        self.page.as_mut().map_or_else(Vec::new, |p| std::mem::take(&mut **p).into_items())
+    }
+
     /// Apply `op`, keeping only the pels inside `clip` (PM coordinates of
     /// the surface; `None` = unclipped, as fast as [`Surface::draw`]).
     ///
@@ -1378,6 +1417,7 @@ impl Surface {
             region::Overlap::Outside => return,
             region::Overlap::Partial => {}
         }
+        if let Some(page) = &mut self.page { page.set_clip(Some(clip)); }
         // The copy up to date before its block is saved (as in `draw`).
         self.sync_hires(touched);
         let (w, tw) = (self.width as usize, touched.width() as usize);
@@ -1396,6 +1436,7 @@ impl Surface {
             (rows, cols, block)
         });
         self.draw(op);
+        if let Some(page) = &mut self.page { page.set_clip(None); }
         for (r, sy) in (touched.y0..touched.y1).enumerate() {
             let y = self.height as i32 - 1 - sy;
             let row = &mut self.buffer[sy as usize * w..][touched.x0 as usize..touched.x1 as usize];

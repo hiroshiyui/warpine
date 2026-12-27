@@ -4975,8 +4975,9 @@ fn text_editor_session(compiler: &str, we: bool) {
     run_with(&["C:\\REPL.TXT"], "1200 key f10\n1400 text f\n1600 text j\n2200 key down\n2400 key tab\n2600 key right\n2800 key enter\n\
                                   3300 key f10\n3500 text f\n3700 text p\n4700 key enter\n5100 key alt+f4\n20000 quit\n");
     let printed = std::fs::read_dir(drive_c.join("SPOOL")).ok().and_then(|mut d| d.next()?.ok()).map(|e| std::fs::read(e.path()).unwrap());
-    let printed = String::from_utf8_lossy(&printed.expect("a print")).into_owned();
-    assert!(printed.contains("/MediaBox [0 0 1008.00 612.00]"), "{compiler}: Legal on its side: {}", &printed[..300.min(printed.len())]);
+    let (_, pages) = super::pdf_reader::read(&printed.expect("a print"));
+    assert_eq!((pages.len(), pages[0].size), (1, (1008.0, 612.0)), "{compiler}: Legal on its side");
+    assert_eq!(pages[0].text().trim(), "x A b a", "{compiler}: its text is text");
     let _ = std::fs::remove_dir_all(drive_c.join("SPOOL"));
     assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
             "{compiler}: saved through the prompt");

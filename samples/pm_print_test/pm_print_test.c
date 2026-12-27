@@ -61,7 +61,8 @@ static void spool_checks( USHORT job )
     DosClose( h );
     check( "a PDF 1.4 header", got > 9 && memcmp( file, "%PDF-1.4\n", 9 ) == 0, TRUE );
     check( "two pages", count( file, got, "/Type /Page " ), 2 );
-    check( "two page pictures", count( file, got, "/Subtype /Image" ), 2 );
+    check( "one picture, of what is XORed", count( file, got, "/Subtype /Image" ), 1 );
+    check( "fonts for the text", count( file, got, "/ToUnicode " ) > 0, TRUE );
     check( "the document's title", count( file, got, "/Title (Report)" ), 1 );
     check( "its end", got > 6 && memcmp( file + got - 6, "%%EOF\n", 6 ) == 0, TRUE );
 }
@@ -97,6 +98,16 @@ int main( void )
     GpiSetColor( hps, CLR_BLUE );
     p.x = 100; p.y = 100; GpiMove( hps, &p );
     p.x = 600; p.y = 900; GpiBox( hps, DRO_FILL, &p, 0, 0 );
+    GpiSetColor( hps, CLR_RED );
+    p.x = 100; p.y = 1000; GpiCharStringAt( hps, &p, 9, "Page one." );
+    GpiSetLineType( hps, LINETYPE_SHORTDASH );
+    p.y = 990; GpiMove( hps, &p );
+    p.x = 600; GpiLine( hps, &p );
+    GpiSetLineType( hps, LINETYPE_SOLID );
+    GpiSetMix( hps, FM_XOR );       /* no PDF has this: a picture of it */
+    p.x = 550; p.y = 850; GpiMove( hps, &p );
+    p.x = 649; p.y = 949; GpiBox( hps, DRO_FILL, &p, 0, 0 );
+    GpiSetMix( hps, FM_OVERPAINT );
     check( "DEVESC_NEWFRAME", DevEscape( hdc, DEVESC_NEWFRAME, 0, NULL, NULL, NULL ), DEV_OK );
     r.xLeft = 100; r.yBottom = 500; r.xRight = 700; r.yTop = 560;
     WinDrawText( hps, -1, "The second page", &r, CLR_BLACK, CLR_WHITE, DT_LEFT | DT_VCENTER );

@@ -21,6 +21,9 @@ mod commands;
 #[path = "integration/own_builds.rs"]
 mod own_builds;
 /// The process manager's tests.
+#[path = "integration/pdf_reader.rs"]
+mod pdf_reader;
+
 #[path = "integration/processes.rs"]
 mod processes;
 /// The C SDK those tests share.
@@ -6328,14 +6331,32 @@ fn pm_presentation_space_defaults() {
 
 /// pm_print_test: Warpine's PDF printer (ADR-0202): a queued printer DC,
 /// a document of two pages through DevEscape, and the PDF file the job
-/// left in C:\SPOOL, read back by the program.
+/// becomes. Its text is read back from the file, and its lines are lines
+/// (ADR-0239).
 #[test]
 fn pm_printing_makes_a_pdf_in_the_spool_folder() {
     let sample = "samples/pm_print_test/pm_print_test.exe";
     if !can_run(sample) { return; }
-    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("WARPINE_PAPER", "a4"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_print_test: done 20/20"), "{out}");
+    let home = tempfile::tempdir().expect("tempdir");
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("WARPINE_PAPER", "a4"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy"),
+                                                   ("XDG_DATA_HOME", home.path().to_str().unwrap())]);
+    assert!(!out.contains("FAIL") && out.contains("pm_print_test: done 21/21"), "{out}");
     assert_eq!(code, 0, "{out}");
+    let spool = home.path().join("warpine/drive_c/SPOOL");
+    let file = std::fs::read_dir(&spool).expect("the spool folder").next().expect("a file").unwrap().path();
+    let (title, pages) = pdf_reader::read(&std::fs::read(&file).unwrap());
+    assert_eq!((title.as_str(), pages.len()), ("(Report)", 2));
+    let [first, second] = &pages[..] else { unreachable!() };
+    assert_eq!((first.text().as_str(), second.text().as_str()), ("Page one.", "The second page"));
+    let place = (first.shown[0].x, first.shown[0].y);
+    assert_eq!((place, first.size), ((100.0, 1000.0), (595.5, 842.25)), "where GpiCharStringAt put it");
+    for part in ["0 0 1 rg\n", "1 0 0 RG\n", "100 990.5 m\n601 990.5 l\nS\n", "q 100 0 0 100 550 850 cm /Im0 Do Q\n"] {
+        assert!(first.content.contains(part), "{part:?} in\n{}", first.content);
+    }
+    let (w, h, rgb) = &first.pictures[0];
+    assert_eq!((*w, *h, second.pictures.len()), (100, 100, 0));
+    let pel = |x: usize, y: usize| &rgb[3 * (y * 100 + x)..][..3];
+    assert_eq!((pel(0, 99), pel(99, 0)), (&[255, 0, 255][..], &[0, 255, 255][..]), "red XOR blue, red XOR white");
 }
 
 /// pm_printer_test (ADR-0238): in the first job properties dialog the next
