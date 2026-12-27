@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 4832 unit tests (4563 warpine + 49 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales) + 657 integration tests
+cargo test                                 # 4838 unit tests (4563 warpine + 55 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales) + 659 integration tests
 cargo clippy --all-targets -- -D warnings  # the pre-commit hook runs it, with cargo deny
 ci/run.sh push                             # the suite as the pre-push hook runs it, once per push, in CI's pinned image (WARPINE_TEST_ON_HOST=1: the host's compilers); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -39,7 +39,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 - **Host settings** (`src/settings/`, ADR-0225): a new user setting is a row of `table.rs` (then `WARPINE_UPDATE_SETTINGS=1 cargo test --bin warpine settings::table`), any other `WARPINE_*` variable goes into its `NOT_SETTINGS`; code reads the variable. What starts Warpine for a guest puts `--` (`END_OF_OPTIONS`) before the program; what starts a process serving the session calls `without_run_only`.
 - **CI** (ADR-0106): `ci/run.sh [watcom|own-builds|push|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang]` runs the workflow's matrix locally. A package-list change bumps `IMAGE_REVISION`; after a pin change, add the digest line to `ci/image.digest`. After pushing, check the Actions run; never release on a red CI.
 - **Generators** (`ci/gen.sh write` runs them; each has a test that fails when stale):
-  - `gen_api`: `targets/os2api.def` is the single source of ordinals. After a header changes: `gen-we-calls` and `gen-rust-sys`. What a call or header promises is its line in `targets/api_marks.toml` (ADR-0243: stable, provisional, private), then `gen-marks`; an ordinal is never used twice.
+  - `gen_api`: `targets/os2api.def` is the single source of ordinals. After a header changes: `gen-we-calls` and `gen-rust-sys`. What a call or header promises is its line in `targets/api_marks.toml` (ADR-0243: stable, provisional, private), then `gen-marks`; then `gen-record` writes it down (`targets/api_record.txt`), and refuses when a stable thing changed: delete its line only if that is meant. An ordinal is never used twice. Programs of older releases (`tests/old_programs`) are never built again.
   - `gen_arch` (ADR-0021): a new, renamed or removed module needs `doc/architecture/layers.toml` and `-- render`.
   - `gen_compat -- render` (ADR-0033): after an API is added, removed or stubbed.
   - `gen_locales` (ADR-0234, after `./vendor/setup_cldr.sh`): `src/uls/texts.rs`, after a language or territory joins `settings/locale_names.rs`.

@@ -16,10 +16,12 @@ Every item below serves these goals, in this order:
 
 ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
 
-- [ ] **A guard:** a recorded list of the stable ordinals, prototypes, constants and layouts, which later changes are compared with; a few programs built with an older SDK, run in CI.
 - [ ] **The calls under abuse** (ADR-0244 to be written): wrong pointers, sizes, handles and orders, several threads, full tables, a sudden end; nothing crashes, hangs or is left over.
 - [ ] **A missing call or a newer format is told:** an import by name that is not there leaves a bad address today, and many missing ordinals are noticed only when called. A way for a program to ask for Warpine's version.
 - [ ] **Warpine's own calls, once more:** `WrpIoSubmit` and `WrpIoSubmit2`, the three host notification calls, `ulUser`, sizes in structures that may grow. The four time calls (`WrpTime64` and its like) are in no header, so a WE program cannot make them.
+- [ ] **34 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`), the four time calls among them: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat`, five of UCONV, `bsdselect` and 19 of TCPIP32. Each gets a prototype, or is no longer marked stable.
+- [ ] **The record's gaps:** the bodies of inline functions (the VIO, KBD and MOU wrappers), and the C++ headers.
+- [ ] **`h_errno` for WE programs:** TCPIP64 has no `tcp_h_errno`, so a WE program cannot ask why a name was not found but by `getaddrinfo`.
 - [ ] **Each stable call's parameters, limits and errors** against the public references, with tests: the kernel; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library. A stub among them that reports success for nothing done should fail instead.
   - [ ] **`DosCopy` ignores its options** (found 2026-12-27; `stubs.rs`). It always replaces the target, also without `DCPY_EXISTING`, where the [documentation](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/198_L2H_DosCopyParameteropti.html) has the call fail; `DCPY_APPEND` replaces instead of appending: a program can lose data by both. It copies no folders, and does not refuse unknown option bits.
   - [ ] Stubs a program may count on: `DosSetPriority`, `DosDevIOCtl` (no device has any function), `DosError`, `DosQuerySysState`.

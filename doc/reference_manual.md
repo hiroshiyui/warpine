@@ -1024,6 +1024,7 @@ What a program may count on in a later Warpine (ADR-0243). Every call and every 
 **Until 1.0.0 the marks are the goal.** A minor version may still change anything, and a call that is not robust and sound by 1.0.0 is released as provisional.
 
 - **Stable covers** the module, name and ordinal; the prototype, the constants' values and the structures' layouts at both widths; the behaviour this manual describes, error codes included; and for WE programs the format, the calling convention, the data model and the rules on where memory and code may lie ([The WE Platform](#the-we-platform)).
+- **It is written down.** `targets/api_record.txt` holds every ordinal and, for what is stable, each header, prototype, constant, macro, type and structure at both widths. A change that breaks one of them fails Warpine's tests, and programs built with older releases' SDKs are run with every change (`tests/old_programs`).
 - **It does not cover** speed, the look to the pixel, the text of messages and logs, the addresses memory lies at, what this manual does not describe, or a limit being raised.
 - **What OS/2 fixes stays fixed whatever the mark:** the public ordinals, names, prototypes and 32-bit layouts of its calls. There, provisional is about what the call does.
 - **An ordinal is never used twice.** A provisional or private call of Warpine's own that changes incompatibly gets a new one, and the old one fails with an error. One of OS/2's keeps its ordinal, as its prototype cannot change.

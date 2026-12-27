@@ -117,3 +117,23 @@ By the twelve factors (https://12factor.net/): a release has its own number and 
 **Tests:** `gen_api`'s `every_call_and_header_has_its_mark`, `each_mistake_is_named` and `the_list_counts_each_call_by_its_own_mark`; `api_registry.rs`'s `the_report_says_what_each_call_promises` and `the_manuals_summary_has_the_reports_counts`; `api_marks.rs`'s own.
 
 **Corrected after the round's review (2026-12-27):** the 11 LIBUNI calls in the C library are stable by rule 4, which nothing had checked; `DosError`, `DosSetPriority`, `DosDevIOCtl` and `DosQuerySysState` are stubs the list of stubs had missed; the new-ordinal rule is for Warpine's own calls. Before: 1,022 stable and 1,424 provisional. Test: `a_library_calls_nothing_that_promises_less`.
+
+## Addendum (2026-12-27): the guard
+
+The promise needs something outside the headers to be compared with. Two things are kept:
+
+- **The record,** `targets/api_record.txt`: every ordinal, whatever its mark, and for what is stable the mark itself, each header and whether `os2.h` includes it, prototype, variable, type, structure with its fields, constant and macro with its text, at both widths, as clang reads them. `gen_api gen-record` only adds. A line that changed or went away fails `check-record` (a unit test, `ci/gen.sh` and CI's lint job), and has to be deleted by hand to be written anew, so every broken promise is a visible line in a commit.
+- **Old programs,** `tests/old_programs/v0.7.0`: 25 programs (13 32-bit, 12 WE) built once with v0.7.0's SDK, compared by their SHA-256, run by `old_programs_still_run` on each change. They hold what a record cannot: the C library, the start-up code, the linker's output and the calling rules inside a program that is not built again. From 1.0.0 on each minor release adds its own.
+
+A name's type is written resolved (`HWND` is `u32`), so a changed typedef shows wherever it is used, and `const` counts. This is stricter than the ABI: such a line is deleted with a word in the commit.
+
+**What it found at once:**
+
+- Between v0.7.0 and today one stable thing changed: `PDRIVDATA` was `void *` and points to its structure now, and with it `DEVOPENSTRUC`'s `pdriv` and `DevPostDeviceModes`. The binary interface is the same.
+- `struct icmp` was wrong for WE programs: `n_time`, `n_long` and `id_mask` had 64 bits, and the wire has 32 (RFC 792). It is corrected before it is recorded.
+- `h_errno` was defined for WE programs too, which have no `tcp_h_errno`: the macro could not be used. It is the 32-bit programs' alone now. A macro that is an expression for one kind of program only fails the check.
+- 34 stable calls are in no header (`NO_PROTOTYPE` in `record.rs`): `WrpTime64` and its three companions, `DosRawReadNPipe`, five of UCONV, 19 of TCPIP32 and others. Each gets a prototype or loses its mark before 1.0.0.
+
+**Left out:** the bodies of inline functions, the C++ headers, and `const` or `volatile` of a pointer itself. Ordinals given up before this record began (sockets' of 0.0.30, SOM's own) are not listed as gone: no version since 0.1 has them.
+
+**Tests:** `record.rs`'s `a_record_reads_as_it_was_written`, `what_is_new_is_counted_only`, `what_changed_or_went_away_is_named`, `a_change_of_a_header_or_a_mark_breaks_the_record`, `a_missing_record_is_an_error`; `gen_api`'s `what_is_promised_is_kept`; `old_programs_still_run`, `every_release_kept_is_run`.

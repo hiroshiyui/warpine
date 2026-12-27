@@ -37,12 +37,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **C++ exceptions may leave more of Warpine's calls** (round eighty-one, ADR-0207): one thrown in a window's drag messages, or in a message that arrives while the program waits for its own send, reaches the `catch` around `DrgDrag` or `WinSendMsg`. It ended the program before. The drag ends as a cancelled one, the send is given up.
   - The SDK's headers name whose loop a message filter is called from (`MSGF_DIALOGBOX`, `MSGF_MESSAGEBOX`, `MSGF_TRACK`).
 - **What a program may count on in later versions** (ADR-0243). Every call and header is now marked stable, provisional or private: the reference manual's *What Stays the Same* lists them, `warpine --compat` shows them, and `os2/warpine.h` names the calls that are only for Warpine's own Shell and System Setup. From 1.0.0 on, a program that keeps to the stable ones runs unchanged on every 1.x.
+  - What is promised is written down in `targets/api_record.txt`, and a change that breaks it fails the tests. Programs built with v0.7.0's SDK are kept and run with every change.
 
 ### Changed
 - **The system's mouse pointers are sharp on HiDPI displays**, and every pointer is as large as everything else there: under X11, or with a scale of your own (`WARPINE_SCALE`), it was half as large at scale 2.
 - **The mouse wheel scrolls list boxes.**
 
 ### Fixed
+- **`struct icmp` in WE programs:** `n_time`, `n_long` and the address mask had 64 bits, so an ICMP timestamp or mask message was not as it is on the wire. They have 32 now; build such a program again.
+- **`h_errno` in `netdb.h`** is defined for 32-bit programs only. A WE program that used it did not compile.
 - **`warpine --compat` no longer calls the program list a stub.** The six calls (`PrfAddProgram`, `PrfQueryDefinition` and their like) have worked for weeks. Several counts of the reference manual were wrong too; a test compares its summary with the program now.
 - **A picture stretched from beyond its bitmap's edge** is as sharp as any other at a display scale.
 - **A window is told when a drag over it ends with its program.** When the dragging program was ended or crashed, the window under the pointer never got `DM_DRAGLEAVE` and stayed emphasized.
