@@ -51,6 +51,7 @@ samples/rust_we_socket/target/
 samples/rust_pm_hello/target/
 samples/rust_pm_controls/target/
 samples/rust_pm_more/target/
+samples/rust_pm_data/target/
 apps/find/target/
 apps/sort/target/
 apps/more/target/

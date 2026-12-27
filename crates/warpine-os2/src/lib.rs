@@ -706,6 +706,32 @@ pub mod pm {
     pub struct Anchor(sys::HAB);
 
     impl Anchor {
+        /// Handle this thread's messages, as [`run`](Anchor::run) does, until
+        /// `done` says so or `WM_QUIT` comes, which stays for `run`. `done`
+        /// is asked after each message, and ten times a second: a message
+        /// another program sends is handled within `WinGetMsg`, which goes
+        /// on waiting.
+        pub fn run_until(&self, done: impl Fn() -> bool) {
+            const ASK_EVERY_MS: u32 = 100;
+            if done() { return; }
+            // SAFETY: QMSG is plain data, valid zeroed.
+            let mut msg: sys::QMSG = unsafe { core::mem::zeroed() };
+            // SAFETY: plain values; a timer of the queue's, no window's.
+            let timer = unsafe { sys::WinStartTimer(self.0, 0, 0, ASK_EVERY_MS) };
+            while !done() {
+                // SAFETY: `msg` is writable; plain values.
+                unsafe {
+                    if sys::WinGetMsg(self.0, &mut msg, 0, 0, 0) == 0 {
+                        sys::WinPostQueueMsg(sys::HMQ_CURRENT, sys::WM_QUIT, core::ptr::null_mut(), core::ptr::null_mut());
+                        break;
+                    }
+                    sys::WinDispatchMsg(self.0, &mut msg);
+                }
+            }
+            // SAFETY: plain values; the timer started above.
+            if timer != 0 { unsafe { sys::WinStopTimer(self.0, 0, timer) }; }
+        }
+
         /// Initialize PM for this thread; `None` when it refuses.
         pub fn new() -> Option<Self> {
             // SAFETY: plain values.
@@ -1513,81 +1539,352 @@ pub mod pm {
         }
     }
 
-    /// A container (`WC_CONTAINER`) of text records (`CM_*`): the records
-    /// are PM's (`CM_ALLOCRECORD`), at the program's width; their texts
-    /// are `'static`, as the container keeps their pointers.
+    /// A container (`WC_CONTAINER`): records in the view of its choice
+    /// (`CM_*`), as a list, as icons, as a tree or with columns. Its
+    /// records are PM's (`CM_ALLOCRECORD`), at the program's width; their
+    /// texts are `'static`, as the container keeps their pointers.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Container(pub sys::HWND);
 
+    /// A record of a container, as it names it. One that was removed names
+    /// nothing any more, and what is asked of it fails, until a record made
+    /// later takes its place in memory.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Record(sys::PRECORDCORE);
+
+    /// What a new record shows: its text in every view, its icon (0: none),
+    /// and what stands in the columns of the details view, each of its
+    /// column's kind; those left out are empty.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Row<'a> {
+        pub text: &'static CStr,
+        pub icon: sys::HPOINTER,
+        pub cells: &'a [Cell],
+    }
+
+    /// What a column of the details view shows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ColumnKind { Text, Number, Date, Time, Icon }
+
+    /// What stands in a column.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Cell {
+        Text(&'static CStr),
+        Number(u32),
+        Date { year: u16, month: u8, day: u8 },
+        Time { hours: u8, minutes: u8, seconds: u8 },
+        Icon(sys::HPOINTER),
+    }
+
+    /// A column of the details view: its title, what it shows, and how
+    /// (`CFA_RIGHT`, `CFA_SEPARATOR` …; the kind is added).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Column {
+        pub title: &'static CStr,
+        pub kind: ColumnKind,
+        pub style: u32,
+    }
+
+    /// Behind a `RECORDCORE` each column has a place of this size, which
+    /// takes a pointer of either width.
+    const CELL_BYTES: usize = 8;
+    /// The kinds of a column, as PM has them in `flData`.
+    const CELL_KINDS: [(ColumnKind, u32); 5] = [(ColumnKind::Text, sys::CFA_STRING), (ColumnKind::Number, sys::CFA_ULONG), (ColumnKind::Date, sys::CFA_DATE),
+        (ColumnKind::Time, sys::CFA_TIME), (ColumnKind::Icon, sys::CFA_BITMAPORICON)];
+    /// More columns than anybody looks at.
+    const MAX_COLUMNS: usize = 256;
+
+    impl Cell {
+        fn kind(&self) -> ColumnKind {
+            match self {
+                Cell::Text(_) => ColumnKind::Text,
+                Cell::Number(_) => ColumnKind::Number,
+                Cell::Date { .. } => ColumnKind::Date,
+                Cell::Time { .. } => ColumnKind::Time,
+                Cell::Icon(_) => ColumnKind::Icon,
+            }
+        }
+    }
+
     impl Container {
-        /// `CM_SETCNRINFO`: the view (`CV_TEXT`, `CV_NAME`, `CV_ICON` …).
-        pub fn set_view(self, view: u32) -> bool {
+        fn set_info(self, fill: impl FnOnce(&mut sys::CNRINFO), what: u32) -> bool {
             // SAFETY: CNRINFO is plain data, valid zeroed.
             let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
             info.cb = core::mem::size_of::<sys::CNRINFO>() as u32;
-            info.flWindowAttr = view;
-            send(self.0, sys::CM_SETCNRINFO, mp_from_ptr(&info as *const sys::CNRINFO),
-                 mp_from_long(sys::CMA_FLWINDOWATTR)) as usize != 0
+            fill(&mut info);
+            send(self.0, sys::CM_SETCNRINFO, mp_from_ptr(&info as *const sys::CNRINFO), mp_from_long(what)) as usize != 0
+        }
+
+        fn info(self) -> Option<sys::CNRINFO> {
+            // SAFETY: as in `set_info`.
+            let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
+            let cb = core::mem::size_of::<sys::CNRINFO>() as u32;
+            let got = long_from_mp(send(self.0, sys::CM_QUERYCNRINFO, mp_from_ptr(&mut info as *mut sys::CNRINFO), mp_from_long(cb)));
+            (got != 0).then_some(info)
+        }
+
+        /// `CM_SETCNRINFO`: the view (`CV_TEXT`, `CV_NAME`, `CV_ICON`,
+        /// `CV_TREE`, `CV_DETAIL` … with `CA_DETAILSVIEWTITLES`,
+        /// `CA_TREELINE` and the like).
+        pub fn set_view(self, view: u32) -> bool {
+            self.set_info(|i| i.flWindowAttr = view, sys::CMA_FLWINDOWATTR)
+        }
+
+        /// The view it has.
+        pub fn view(self) -> u32 { self.info().map_or(0, |i| i.flWindowAttr) }
+
+        /// `CMA_CNRTITLE`: the title above it, which the view shows with
+        /// `CA_CONTAINERTITLE`.
+        pub fn set_title(self, title: &'static CStr) -> bool {
+            self.set_info(|i| i.pszCnrTitle = title.as_ptr().cast_mut().cast(), sys::CMA_CNRTITLE)
+        }
+
+        /// `CMA_TREEICON`: what stands before a record with others below
+        /// it, open and closed, in place of the `+` and `-`; `size` in pels,
+        /// and by how much each level is indented.
+        pub fn set_tree_icons(self, open: sys::HPOINTER, closed: sys::HPOINTER, size: i32, indent: i32) -> bool {
+            self.set_info(|i| {
+                (i.hptrExpanded, i.hptrCollapsed) = (open, closed);
+                i.slTreeBitmapOrIcon = sys::SIZEL { cx: size, cy: size };
+                i.cxTreeIndent = indent;
+            }, sys::CMA_TREEICON | sys::CMA_SLTREEBITMAPORICON | sys::CMA_CXTREEINDENT)
+        }
+
+        /// `CM_ARRANGE`: the icons in rows.
+        pub fn arrange(self) -> bool {
+            send(self.0, sys::CM_ARRANGE, core::ptr::null_mut(), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// Give the details view its columns (`CM_INSERTDETAILFIELDINFO`),
+        /// once, before the first record: a record has a place for each.
+        pub fn set_columns(self, columns: &[Column]) -> bool {
+            if columns.is_empty() || columns.len() > MAX_COLUMNS || self.count() != 0 || !self.columns().is_empty() { return false; }
+            let first = send(self.0, sys::CM_ALLOCDETAILFIELDINFO, mp_from_long(columns.len() as u32), core::ptr::null_mut()) as sys::PFIELDINFO;
+            if first.is_null() { return false; }
+            let mut field = first;
+            let mut fields = alloc::vec::Vec::with_capacity(columns.len());
+            for (i, c) in columns.iter().enumerate() {
+                if field.is_null() { return false; }
+                fields.push(field);
+                let kind = CELL_KINDS.iter().find(|k| k.0 == c.kind).map_or(0, |k| k.1);
+                let mask = CELL_KINDS.iter().fold(0, |all, k| all | k.1);
+                // SAFETY: `field` is one of the FIELDINFOs the container
+                // just made for this program, in a chain (packed: unaligned).
+                unsafe {
+                    // The texts are `'static`: nobody edits them in place.
+                    core::ptr::addr_of_mut!((*field).flData).write_unaligned(c.style & !mask | kind | sys::CFA_FIREADONLY);
+                    core::ptr::addr_of_mut!((*field).flTitle).write_unaligned(sys::CFA_FITITLEREADONLY);
+                    core::ptr::addr_of_mut!((*field).pTitleData).write_unaligned(c.title.as_ptr().cast_mut().cast());
+                    core::ptr::addr_of_mut!((*field).offStruct).write_unaligned(Self::place(i) as u32);
+                    field = core::ptr::addr_of!((*field).pNextFieldInfo).read_unaligned();
+                }
+            }
+            // SAFETY: FIELDINFOINSERT is plain data, valid zeroed.
+            let mut ins: sys::FIELDINFOINSERT = unsafe { core::mem::zeroed() };
+            ins.cb = core::mem::size_of::<sys::FIELDINFOINSERT>() as u32;
+            ins.pFieldInfoOrder = sys::CMA_FIRST as usize as sys::PFIELDINFO;
+            ins.fInvalidateFieldInfo = 1;
+            ins.cFieldInfoInsert = columns.len() as u32;
+            if long_from_mp(send(self.0, sys::CM_INSERTDETAILFIELDINFO, first.cast(), mp_from_ptr(&ins as *const sys::FIELDINFOINSERT))) != 0 { return true; }
+            send(self.0, sys::CM_FREEDETAILFIELDINFO, mp_from_ptr(fields.as_ptr()), mp_from_2short(columns.len() as u16, 0));
+            false
+        }
+
+        /// Where column `i`'s place is in a record.
+        const fn place(i: usize) -> usize { core::mem::size_of::<sys::RECORDCORE>() + i * CELL_BYTES }
+
+        /// Whether it is a container of this program that is still there: no
+        /// other's answers are pointers to memory of this program's.
+        fn is_there(self) -> bool { is_own(self.0) && self.info().is_some() }
+
+        /// What its columns show, in order, as the container has them.
+        fn columns(self) -> alloc::vec::Vec<ColumnKind> {
+            if !self.is_there() { return alloc::vec::Vec::new(); }
+            let ask = |from: sys::PFIELDINFO, which: u32| send(self.0, sys::CM_QUERYDETAILFIELDINFO, from.cast(), mp_from_long(which)) as sys::PFIELDINFO;
+            let mut kinds = alloc::vec::Vec::new();
+            let mut field = ask(core::ptr::null_mut(), sys::CMA_FIRST);
+            while !field.is_null() && field as usize as u32 != u32::MAX && kinds.len() < MAX_COLUMNS {
+                // SAFETY: a FIELDINFO of this container, as it gave it.
+                let (data, place) = unsafe { (core::ptr::addr_of!((*field).flData).read_unaligned(), core::ptr::addr_of!((*field).offStruct).read_unaligned()) };
+                // Columns that are not `set_columns`'s are none of ours.
+                let Some(kind) = CELL_KINDS.iter().find(|k| data & k.1 != 0).filter(|_| place as usize == Self::place(kinds.len())) else { return alloc::vec::Vec::new() };
+                kinds.push(kind.0);
+                field = ask(field, sys::CMA_NEXT);
+            }
+            kinds
         }
 
         /// A record of `text` (its icon, name and text) after the last.
         pub fn push(self, text: &'static CStr) -> bool {
-            let rec = send(self.0, sys::CM_ALLOCRECORD, core::ptr::null_mut(), mp_from_long(1)) as sys::PRECORDCORE;
-            if rec.is_null() { return false; }
-            let p = text.as_ptr().cast_mut().cast();
+            self.insert(None, &Row { text, ..Row::default() }).is_some()
+        }
+
+        /// A record after the last one below `parent` (`None`: at the top),
+        /// by `CM_ALLOCRECORD` and `CM_INSERTRECORD`. `None` when a cell is
+        /// not of its column's kind, or there is no such column or parent;
+        /// and for a container of small records (`CCS_MINIRECORDCORE`),
+        /// which have no place for what a row has.
+        pub fn insert(self, parent: Option<Record>, row: &Row) -> Option<Record> {
+            if !self.is_there() { return None; }
+            let columns = self.columns();
+            if row.cells.len() > columns.len() || row.cells.iter().zip(&columns).any(|(c, k)| c.kind() != *k) { return None; }
+            if parent.is_some_and(|p| !self.has(p)) { return None; }
+            let more = (columns.len() * CELL_BYTES) as u32;
+            let rec = send(self.0, sys::CM_ALLOCRECORD, mp_from_long(more), mp_from_long(1)) as sys::PRECORDCORE;
+            if rec.is_null() { return None; }
+            let free = |mut rec: sys::PRECORDCORE| { send(self.0, sys::CM_FREERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, 0)); };
+            if !Self::is_whole(rec) {
+                free(rec);
+                return None;
+            }
+            let p = row.text.as_ptr().cast_mut().cast();
             // SAFETY: `rec` is the record the container just made for this
-            // program; its fields are written in place (packed: unaligned).
+            // program, with `more` bytes behind it, all zero; its fields are
+            // written in place (packed: unaligned).
             unsafe {
                 core::ptr::addr_of_mut!((*rec).pszIcon).write_unaligned(p);
                 core::ptr::addr_of_mut!((*rec).pszName).write_unaligned(p);
                 core::ptr::addr_of_mut!((*rec).pszText).write_unaligned(p);
+                core::ptr::addr_of_mut!((*rec).pszTree).write_unaligned(p);
+                core::ptr::addr_of_mut!((*rec).hptrIcon).write_unaligned(row.icon);
+                core::ptr::addr_of_mut!((*rec).hptrMiniIcon).write_unaligned(row.icon);
+                let attributes = core::ptr::addr_of_mut!((*rec).flRecordAttr);
+                attributes.write_unaligned(attributes.read_unaligned() | sys::CRA_RECORDREADONLY);
             }
+            for (i, cell) in row.cells.iter().enumerate() { Self::write_cell(rec, i, cell); }
             // SAFETY: RECORDINSERT is plain data, valid zeroed.
             let mut ins: sys::RECORDINSERT = unsafe { core::mem::zeroed() };
             ins.cb = core::mem::size_of::<sys::RECORDINSERT>() as u32;
             ins.pRecordOrder = sys::CMA_END as usize as sys::PRECORDCORE;
+            ins.pRecordParent = parent.map_or(core::ptr::null_mut(), |p| p.0);
             ins.zOrder = sys::CMA_TOP;
             ins.cRecordsInsert = 1;
             ins.fInvalidateRecord = 1;
-            long_from_mp(send(self.0, sys::CM_INSERTRECORD, rec.cast(), mp_from_ptr(&ins as *const sys::RECORDINSERT))) != 0
+            let count = long_from_mp(send(self.0, sys::CM_INSERTRECORD, rec.cast(), mp_from_ptr(&ins as *const sys::RECORDINSERT)));
+            if count == 0 {
+                free(rec);
+                return None;
+            }
+            Some(Record(rec))
+        }
+
+        /// Whether `rec`, a record the container made or knows, is a whole
+        /// `RECORDCORE`, not a `MINIRECORDCORE`.
+        fn is_whole(rec: sys::PRECORDCORE) -> bool {
+            // SAFETY: both kinds begin with their size (packed: unaligned).
+            unsafe { core::ptr::addr_of!((*rec).cb).read_unaligned() as usize >= core::mem::size_of::<sys::RECORDCORE>() }
+        }
+
+        /// Write `cell` into place `i` of `rec`, which must have one of its
+        /// kind there: `insert` and `set_cell` look.
+        fn write_cell(rec: sys::PRECORDCORE, i: usize, cell: &Cell) {
+            // SAFETY: the record was made with a place for each column, and
+            // no kind takes more than CELL_BYTES (asserted below).
+            unsafe {
+                let at = rec.cast::<u8>().add(Self::place(i));
+                match *cell {
+                    Cell::Text(t) => at.cast::<sys::PSZ>().write_unaligned(t.as_ptr().cast_mut().cast()),
+                    Cell::Number(n) => at.cast::<sys::ULONG>().write_unaligned(n),
+                    Cell::Date { year, month, day } => at.cast::<sys::CDATE>().write_unaligned(sys::CDATE { day, month, year }),
+                    Cell::Time { hours, minutes, seconds } => at.cast::<sys::CTIME>().write_unaligned(sys::CTIME { hours, minutes, seconds, ucReserved: 0 }),
+                    Cell::Icon(h) => at.cast::<sys::HPOINTER>().write_unaligned(h),
+                }
+            }
+        }
+
+        /// What stands in column `i` of `rec`; `None` for an empty text, and
+        /// without such a record or column.
+        pub fn cell(self, rec: Record, i: usize) -> Option<Cell> {
+            let kind = *self.columns().get(i)?;
+            if !self.has(rec) { return None; }
+            // SAFETY: as in `write_cell`; what is there was written by it,
+            // or is zero, which every kind but the text can be.
+            unsafe {
+                let at = rec.0.cast::<u8>().add(Self::place(i));
+                Some(match kind {
+                    ColumnKind::Text => {
+                        let text = at.cast::<sys::PSZ>().read_unaligned();
+                        if text.is_null() { return None; }
+                        // One of this program's `'static` texts.
+                        Cell::Text(CStr::from_ptr(text.cast()))
+                    }
+                    ColumnKind::Number => Cell::Number(at.cast::<sys::ULONG>().read_unaligned()),
+                    ColumnKind::Date => {
+                        let d = at.cast::<sys::CDATE>().read_unaligned();
+                        Cell::Date { year: d.year, month: d.month, day: d.day }
+                    }
+                    ColumnKind::Time => {
+                        let t = at.cast::<sys::CTIME>().read_unaligned();
+                        Cell::Time { hours: t.hours, minutes: t.minutes, seconds: t.seconds }
+                    }
+                    ColumnKind::Icon => Cell::Icon(at.cast::<sys::HPOINTER>().read_unaligned()),
+                })
+            }
+        }
+
+        /// Put `cell` into column `i` of `rec`, and show it
+        /// (`CM_INVALIDATERECORD`); FALSE for one of another kind.
+        pub fn set_cell(self, rec: Record, i: usize, cell: Cell) -> bool {
+            if self.columns().get(i) != Some(&cell.kind()) || !self.has(rec) { return false; }
+            Self::write_cell(rec.0, i, &cell);
+            let mut rec = rec.0;
+            send(self.0, sys::CM_INVALIDATERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE), mp_from_2short(1, sys::CMA_TEXTCHANGED as u16)) as usize != 0
         }
 
         /// `CM_QUERYCNRINFO`: how many records it holds.
-        pub fn count(self) -> u32 {
-            // SAFETY: as in `set_view`.
-            let mut info: sys::CNRINFO = unsafe { core::mem::zeroed() };
-            let cb = core::mem::size_of::<sys::CNRINFO>() as u32;
-            let got = long_from_mp(send(self.0, sys::CM_QUERYCNRINFO, mp_from_ptr(&mut info as *mut sys::CNRINFO), mp_from_long(cb)));
-            if got == 0 { 0 } else { info.cRecords }
+        pub fn count(self) -> u32 { self.info().map_or(0, |i| i.cRecords) }
+
+        /// `CM_QUERYRECORD`: from `rec` on, by `which`.
+        fn ask(self, rec: Option<Record>, which: u32) -> Option<Record> {
+            if !self.is_there() { return None; }
+            let from = rec.map_or(core::ptr::null_mut(), |r| r.0);
+            let found = send(self.0, sys::CM_QUERYRECORD, from.cast(), mp_from_2short(which as u16, sys::CMA_ITEMORDER as u16)) as sys::PRECORDCORE;
+            (!Self::no_record(found)).then_some(Record(found))
+        }
+
+        /// Whether `rec` is one of its records, and one `insert` could have
+        /// made: it answers for no other.
+        fn has(self, rec: Record) -> bool {
+            if !self.is_there() { return false; }
+            let found = send(self.0, sys::CM_QUERYRECORD, rec.0.cast(), mp_from_2short(sys::CMA_PARENT as u16, sys::CMA_ITEMORDER as u16));
+            found as usize as u32 != u32::MAX && Self::is_whole(rec.0)
+        }
+
+        /// The first record at the top, and the one after `rec` beside it.
+        pub fn first(self) -> Option<Record> { self.ask(None, sys::CMA_FIRST) }
+        pub fn next(self, rec: Record) -> Option<Record> { self.ask(Some(rec), sys::CMA_NEXT) }
+
+        /// The first record below `rec`, and the one `rec` is below.
+        pub fn first_child(self, rec: Record) -> Option<Record> { self.ask(Some(rec), sys::CMA_FIRSTCHILD) }
+        pub fn parent(self, rec: Record) -> Option<Record> { self.ask(Some(rec), sys::CMA_PARENT) }
+
+        /// Open or close `rec` in the tree view (`CM_EXPANDTREE`,
+        /// `CM_COLLAPSETREE`).
+        pub fn expand(self, rec: Record, open: bool) -> bool {
+            self.has(rec) && send(self.0, if open { sys::CM_EXPANDTREE } else { sys::CM_COLLAPSETREE }, rec.0.cast(), core::ptr::null_mut()) as usize != 0
+        }
+
+        /// Whether `rec` has `emphasis` (`CRA_EXPANDED`, `CRA_SELECTED`,
+        /// `CRA_CURSORED` …).
+        pub fn is(self, rec: Record, emphasis: u32) -> bool {
+            if !self.has(rec) { return false; }
+            // The container brings the record up to date first.
+            let mut p = rec.0;
+            send(self.0, sys::CM_QUERYRECORDINFO, mp_from_ptr(&mut p as *mut sys::PRECORDCORE), mp_from_long(1));
+            // SAFETY: a record of this container.
+            unsafe { core::ptr::addr_of!((*rec.0).flRecordAttr).read_unaligned() & emphasis != 0 }
         }
 
         /// `CM_QUERYRECORD` (`CMA_FIRST`): the first record's text, in
         /// `buf` (empty without records).
-        pub fn first_text<'b>(self, buf: &'b mut [u8]) -> &'b [u8] {
-            let rec = send(self.0, sys::CM_QUERYRECORD, core::ptr::null_mut(),
-                           mp_from_2short(sys::CMA_FIRST as u16, sys::CMA_ITEMORDER as u16)) as sys::PRECORDCORE;
-            if rec.is_null() { return &[]; }
-            // SAFETY: a record of this container, as it gave it; its text
-            // is one of this program's `'static` strings.
-            let text = unsafe { core::ptr::addr_of!((*rec).pszText).read_unaligned() };
-            if text.is_null() { return &[]; }
-            // SAFETY: the string is NUL-terminated (`push`).
-            let bytes = unsafe { CStr::from_ptr(text.cast()) }.to_bytes();
-            let n = bytes.len().min(buf.len());
-            buf[..n].copy_from_slice(&bytes[..n]);
-            &buf[..n]
-        }
+        pub fn first_text<'b>(self, buf: &'b mut [u8]) -> &'b [u8] { self.text_at(0, buf) }
 
-        /// Record `index` in the order they are shown (`CM_QUERYRECORD`,
-        /// `CMA_FIRST` then `CMA_NEXT`); NULL past the last.
-        fn record(self, index: u32) -> sys::PRECORDCORE {
-            let order = |from: u32| mp_from_2short(from as u16, sys::CMA_ITEMORDER as u16);
-            let mut rec = send(self.0, sys::CM_QUERYRECORD, core::ptr::null_mut(), order(sys::CMA_FIRST)) as sys::PRECORDCORE;
-            for _ in 0..index {
-                if Self::no_record(rec) { break; }
-                rec = send(self.0, sys::CM_QUERYRECORD, rec.cast(), order(sys::CMA_NEXT)) as sys::PRECORDCORE;
-            }
-            if Self::no_record(rec) { core::ptr::null_mut() } else { rec }
+        /// Record `index` at the top, in the order they are shown
+        /// (`CM_QUERYRECORD`, `CMA_FIRST` then `CMA_NEXT`).
+        pub fn record(self, index: u32) -> Option<Record> {
+            let mut rec = self.first()?;
+            for _ in 0..index { rec = self.next(rec)?; }
+            Some(rec)
         }
 
         /// Whether a query's answer names no record: NULL, or the -1 of
@@ -1596,14 +1893,14 @@ pub mod pm {
             rec.is_null() || rec as usize as u32 == u32::MAX
         }
 
-        /// The text of `rec`, a record of this container or NULL, in `buf`.
-        fn record_text(rec: sys::PRECORDCORE, buf: &mut [u8]) -> &[u8] {
-            if rec.is_null() { return &[]; }
-            // SAFETY: a record of this container, as it gave it; its text
-            // is one of this program's `'static` strings.
-            let text = unsafe { core::ptr::addr_of!((*rec).pszText).read_unaligned() };
+        /// The text of `rec`, in `buf` (empty without such a record).
+        pub fn text_of<'b>(self, rec: Record, buf: &'b mut [u8]) -> &'b [u8] {
+            if !self.has(rec) { return &[]; }
+            // SAFETY: a record of this container; its text is one of this
+            // program's `'static` strings.
+            let text = unsafe { core::ptr::addr_of!((*rec.0).pszText).read_unaligned() };
             if text.is_null() { return &[]; }
-            // SAFETY: the string is NUL-terminated (`push`).
+            // SAFETY: the string is NUL-terminated (`insert`).
             let bytes = unsafe { CStr::from_ptr(text.cast()) }.to_bytes();
             let n = bytes.len().min(buf.len());
             buf[..n].copy_from_slice(&bytes[..n]);
@@ -1612,30 +1909,36 @@ pub mod pm {
 
         /// Record `index`'s text, in `buf` (empty past the last record).
         pub fn text_at<'b>(self, index: u32, buf: &'b mut [u8]) -> &'b [u8] {
-            Self::record_text(self.record(index), buf)
+            match self.record(index) {
+                Some(rec) => self.text_of(rec, buf),
+                None => &[],
+            }
         }
 
         /// `CM_SETRECORDEMPHASIS` (`CRA_SELECTED`): select record `index`,
         /// or take its selection away.
         pub fn select(self, index: u32, on: bool) -> bool {
-            let rec = self.record(index);
-            !rec.is_null()
-                && send(self.0, sys::CM_SETRECORDEMPHASIS, rec.cast(), mp_from_2short(u16::from(on), sys::CRA_SELECTED as u16)) as usize != 0
+            self.record(index).is_some_and(|rec| send(self.0, sys::CM_SETRECORDEMPHASIS, rec.0.cast(), mp_from_2short(u16::from(on), sys::CRA_SELECTED as u16)) as usize != 0)
         }
 
         /// `CM_QUERYRECORDEMPHASIS` (`CRA_SELECTED`): the first selected
         /// record's text, in `buf`; `None` when none is selected.
         pub fn selected<'b>(self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+            if !self.is_there() { return None; }
             let rec = send(self.0, sys::CM_QUERYRECORDEMPHASIS, mp_from_long(sys::CMA_FIRST), mp_from_long(sys::CRA_SELECTED))
                 as sys::PRECORDCORE;
             if Self::no_record(rec) { return None; }
-            Some(Self::record_text(rec, buf))
+            Some(self.text_of(Record(rec), buf))
         }
 
         /// `CM_REMOVERECORD` of record `index`, freed (`CMA_FREE`).
-        pub fn remove(self, index: u32) -> bool {
-            let mut rec = self.record(index);
-            if rec.is_null() { return false; }
+        pub fn remove(self, index: u32) -> bool { self.record(index).is_some_and(|rec| self.remove_record(rec)) }
+
+        /// `CM_REMOVERECORD` of `rec` and those below it, freed
+        /// (`CMA_FREE`).
+        pub fn remove_record(self, rec: Record) -> bool {
+            if !self.has(rec) { return false; }
+            let mut rec = rec.0;
             // -1 says the record was not removed.
             long_from_mp(send(self.0, sys::CM_REMOVERECORD, mp_from_ptr(&mut rec as *mut sys::PRECORDCORE),
                               mp_from_2short(1, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16))) as i32 != -1
@@ -1648,6 +1951,9 @@ pub mod pm {
                               mp_from_2short(0, (sys::CMA_FREE | sys::CMA_INVALIDATE) as u16)))
         }
     }
+
+    const _: () = assert!(core::mem::size_of::<sys::PSZ>() <= CELL_BYTES && core::mem::size_of::<sys::CDATE>() <= CELL_BYTES
+        && core::mem::size_of::<sys::CTIME>() <= CELL_BYTES && core::mem::size_of::<sys::HPOINTER>() <= CELL_BYTES);
 
     /// A value set (`WC_VALUESET`): a grid of items, one of them
     /// selected (`VM_*`). Rows and columns count from 1.
@@ -1701,16 +2007,82 @@ pub mod pm {
         }
     }
 
+    /// Whether `window` is one of this program's.
+    fn is_own(window: sys::HWND) -> bool {
+        let (mut pid, mut tid) = (0, 0);
+        let mut pib: sys::PPIB = core::ptr::null_mut();
+        // SAFETY: places for what the calls write; the PIB stays where it
+        // is while the program runs.
+        unsafe {
+            sys::WinQueryWindowProcess(window, &mut pid, &mut tid) != 0
+                && sys::DosGetInfoBlocks(core::ptr::null_mut(), &mut pib) == 0
+                && core::ptr::addr_of!((*pib).pib_ulpid).read_unaligned() == pid
+        }
+    }
+
     // ── The clipboard ────────────────────────────────────────────────────
 
     /// The clipboard, open for this thread (`WinOpenClipbrd`) and closed
     /// when dropped.
     pub struct Clipboard(sys::HAB);
 
-    /// The shared block of the text this program last put on the
-    /// clipboard ([`Clipboard::set_text`]), 0 for none: freed once the
-    /// clipboard no longer names it.
-    static OWN_TEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    /// A format of the clipboard's with a name. Warpine carries the text
+    /// from one program to another, not these nor bitmaps: they stay
+    /// within the program, and go when another one copies something.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Format(u32);
+
+    impl Format {
+        /// The format called `name`: the same one whoever asks by this
+        /// name (an atom of the system's table, which it stays in). `None`
+        /// for `"#1"` and the like, which name the system's formats.
+        pub fn named(name: &CStr) -> Option<Format> {
+            /// Atoms from here on have names; those below are numbers.
+            const FIRST_NAMED: u32 = 0xC000;
+            // SAFETY: plain values; a NUL-terminated name.
+            let atom = unsafe { sys::WinAddAtom(sys::WinQuerySystemAtomTable(), name.as_ptr().cast()) };
+            (atom >= FIRST_NAMED).then_some(Format(atom))
+        }
+    }
+
+    /// One of the forms in which something is put on the clipboard.
+    pub enum Content<'a> {
+        Text(&'a [u8]),
+        /// It is the clipboard's from then on.
+        Bitmap(gpi::Bitmap),
+        /// The bytes of a program's own format. Whoever reads them gets
+        /// whole pages: their length must be in them if it matters.
+        Own(Format, &'a [u8]),
+    }
+
+    /// The bytes of a page of memory.
+    const PAGE: u32 = 4096;
+
+    /// The most forms of one thing on the clipboard.
+    const MAX_CONTENTS: usize = 8;
+
+    /// The shared blocks this program last put on the clipboard
+    /// ([`Clipboard::set`]), 0 for none: freed once the clipboard no longer
+    /// names them.
+    static OWN_BLOCKS: [core::sync::atomic::AtomicU32; MAX_CONTENTS] = [const { core::sync::atomic::AtomicU32::new(0) }; MAX_CONTENTS];
+
+    /// `bytes` in giveable shared memory, which lies below 4 GB at both
+    /// widths: the clipboard's calls take the address as a ULONG.
+    fn shared_copy(bytes: &[u8]) -> Option<u32> {
+        let size = u32::try_from(bytes.len()).ok()?;
+        let mut block: sys::PVOID = core::ptr::null_mut();
+        let flags = sys::PAG_COMMIT | sys::PAG_READ | sys::PAG_WRITE | sys::OBJ_GIVEABLE;
+        // SAFETY: `block` is a valid place for the address.
+        if unsafe { sys::DosAllocSharedMem(&mut block, core::ptr::null(), size.max(1), flags) } != 0 || block.is_null() { return None; }
+        let Ok(at) = u32::try_from(block as usize) else {
+            // SAFETY: the block just allocated.
+            unsafe { sys::DosFreeMem(block) };
+            return None;
+        };
+        // SAFETY: the block holds `size` bytes, and nobody else knows it.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), block.cast::<u8>(), bytes.len()) };
+        Some(at)
+    }
 
     impl Clipboard {
         /// Open it; `None` when it cannot be opened.
@@ -1719,57 +2091,97 @@ pub mod pm {
             (unsafe { sys::WinOpenClipbrd(anchor.handle()) } != 0).then_some(Clipboard(anchor.handle()))
         }
 
-        /// Empty it (`WinEmptyClipbrd`). The block of a text this
-        /// program put there is freed.
+        /// Empty it (`WinEmptyClipbrd`). The memory of what this program
+        /// put there is freed.
         pub fn clear(&self) -> bool {
             // SAFETY: plain values.
             if unsafe { sys::WinEmptyClipbrd(self.0) } == 0 { return false; }
-            let old = OWN_TEXT.swap(0, core::sync::atomic::Ordering::Relaxed);
-            if old != 0 {
-                // SAFETY: a block `set_text` allocated, which the emptied
-                // clipboard no longer names; nothing else holds it.
-                unsafe { sys::DosFreeMem(old as usize as sys::PVOID) };
+            for block in &OWN_BLOCKS {
+                let old = block.swap(0, core::sync::atomic::Ordering::Relaxed);
+                // SAFETY: a block `set` made, which the emptied clipboard
+                // no longer names; nothing else holds it.
+                if old != 0 { unsafe { sys::DosFreeMem(old as usize as sys::PVOID) }; }
             }
             true
         }
 
-        /// Put `text` on it as `CF_TEXT`, in place of everything it
-        /// holds: a copy with its NUL in giveable shared memory, which
-        /// stays until this program empties the clipboard or sets another
-        /// text. FALSE for a text with a NUL in it or without memory.
-        pub fn set_text(&self, text: &[u8]) -> bool {
-            if text.contains(&0) { return false; }
-            let Some(size) = u32::try_from(text.len()).ok().and_then(|n| n.checked_add(1)) else { return false };
-            let mut block: sys::PVOID = core::ptr::null_mut();
-            let flags = sys::PAG_COMMIT | sys::PAG_READ | sys::PAG_WRITE | sys::OBJ_GIVEABLE;
-            // SAFETY: `block` is a valid place for the address.
-            if unsafe { sys::DosAllocSharedMem(&mut block, core::ptr::null(), size, flags) } != 0 || block.is_null() { return false; }
-            // Shared memory lies below 4 GB at both widths: the address
-            // is the call's ULONG.
-            let Ok(addr) = u32::try_from(block as usize) else {
-                // SAFETY: the block just allocated.
-                unsafe { sys::DosFreeMem(block) };
-                return false;
+        /// Put one thing on it, in place of everything it holds: in each
+        /// form of `contents`, of which a program takes the one it likes
+        /// best. FALSE, with the clipboard empty, for a text with a NUL in
+        /// it, more than eight forms, or without memory.
+        pub fn set<'a>(&self, contents: impl IntoIterator<Item = Content<'a>>) -> bool {
+            if !self.clear() { return false; }
+            let mut places = OWN_BLOCKS.iter();
+            for content in contents {
+                let done = places.next().is_some_and(|place| self.put(content, place));
+                if !done {
+                    self.clear();
+                    return false;
+                }
+            }
+            true
+        }
+
+        /// Add `content`; a block made for it is kept in `place`.
+        fn put(&self, content: Content, place: &core::sync::atomic::AtomicU32) -> bool {
+            let (format, bytes) = match content {
+                Content::Bitmap(bitmap) => {
+                    let handle = bitmap.into_handle();
+                    // SAFETY: plain values; the bitmap is the clipboard's now.
+                    if unsafe { sys::WinSetClipbrdData(self.0, handle, sys::CF_BITMAP, sys::CFI_HANDLE) } != 0 { return true; }
+                    // SAFETY: not taken: it is this program's still.
+                    unsafe { sys::GpiDeleteBitmap(handle) };
+                    return false;
+                }
+                Content::Text(text) if text.contains(&0) => return false,
+                Content::Text(text) => (sys::CF_TEXT, alloc::borrow::Cow::Owned([text, b"\0"].concat())),
+                Content::Own(format, bytes) => (format.0, alloc::borrow::Cow::Borrowed(bytes)),
             };
-            // SAFETY: the block holds `size` bytes, `text` and its NUL.
-            unsafe {
-                core::ptr::copy_nonoverlapping(text.as_ptr(), block.cast::<u8>(), text.len());
-                block.cast::<u8>().add(text.len()).write(0);
-            }
-            // The clipboard must not name the block `clear` frees.
-            if !self.clear() {
-                // SAFETY: the block is still this program's.
-                unsafe { sys::DosFreeMem(block) };
-                return false;
-            }
+            let Some(at) = shared_copy(&bytes) else { return false };
             // SAFETY: plain values; the clipboard names the memory.
-            if unsafe { sys::WinSetClipbrdData(self.0, addr, sys::CF_TEXT, sys::CFI_POINTER) } != 0 {
-                OWN_TEXT.store(addr, core::sync::atomic::Ordering::Relaxed);
+            if unsafe { sys::WinSetClipbrdData(self.0, at, format, sys::CFI_POINTER) } != 0 {
+                place.store(at, core::sync::atomic::Ordering::Relaxed);
                 return true;
             }
             // SAFETY: the block is still this program's.
-            unsafe { sys::DosFreeMem(block) };
+            unsafe { sys::DosFreeMem(at as usize as sys::PVOID) };
             false
+        }
+
+        /// Put `text` on it as `CF_TEXT`, in place of everything it
+        /// holds. FALSE for a text with a NUL in it or without memory.
+        pub fn set_text(&self, text: &[u8]) -> bool { !text.contains(&0) && self.set([Content::Text(text)]) }
+
+        /// Its data in a program's own `format`, in `buf`: as much as fits,
+        /// and no more than the memory there is, which is whole pages.
+        pub fn own<'b>(&self, format: Format, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+            // SAFETY: plain values.
+            let (at, flags) = unsafe {
+                let mut flags = 0;
+                if sys::WinQueryClipbrdFmtInfo(self.0, format.0, &mut flags) == 0 { return None; }
+                (sys::WinQueryClipbrdData(self.0, format.0), flags)
+            };
+            if at == 0 || flags & sys::CFI_POINTER == 0 { return None; }
+            // The call counts from the start of the page.
+            let into_page = at % PAGE;
+            let (mut size, mut state) = (u32::try_from(buf.len()).unwrap_or(u32::MAX).saturating_add(into_page), 0);
+            // SAFETY: the call reads no memory of the address, which may be
+            // none, and writes the two words.
+            if unsafe { sys::DosQueryMem(at as usize as sys::PVOID, &mut size, &mut state) } != 0 || state & sys::PAG_READ == 0 || state & sys::PAG_COMMIT == 0 { return None; }
+            let n = buf.len().min(size.saturating_sub(into_page) as usize);
+            // SAFETY: `size` bytes from there on are committed and can be
+            // read, as asked just now; the clipboard is open, so nobody
+            // takes them away.
+            unsafe { core::ptr::copy_nonoverlapping(at as usize as *const u8, buf.as_mut_ptr(), n) };
+            Some(&buf[..n])
+        }
+
+        /// A copy of its picture (`CF_BITMAP`); `None` when it holds none.
+        pub fn bitmap(&self, anchor: &Anchor) -> Option<gpi::Bitmap> {
+            // SAFETY: plain values.
+            let handle = unsafe { sys::WinQueryClipbrdData(self.0, sys::CF_BITMAP) };
+            // The clipboard's own, and let go so: it is not to be deleted.
+            if handle == 0 { None } else { gpi::Bitmap::copy_of(anchor, handle) }
         }
 
         /// Its `CF_TEXT`, in `buf` (as much as fits, without the NUL);
@@ -1847,7 +2259,8 @@ pub mod pm {
     /// Direct manipulation (`Drg*`): what a source offers, and what a
     /// target is told in its `DM_*` messages.
     pub mod drag {
-        use super::sys;
+        use super::{is_own, sys};
+        use alloc::rc::Rc;
         use core::ffi::CStr;
 
         /// One object offered: its type (`"Plain Text"`), rendering
@@ -1881,7 +2294,18 @@ pub mod pm {
         /// names ([`Info::access`], let go when dropped).
         pub struct Info {
             info: sys::PDRAGINFO,
-            own: bool,
+            hold: Hold,
+        }
+
+        /// What dropping an [`Info`] gives back.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Hold {
+            /// All of it, with its strings: `new` made it.
+            Made,
+            /// This program's access to another's.
+            Given,
+            /// Nothing: a drag within the program, whose source has it.
+            Lent,
         }
 
         impl Info {
@@ -1891,7 +2315,7 @@ pub mod pm {
                 // SAFETY: plain values.
                 let info = unsafe { sys::DrgAllocDraginfo(count) };
                 if info.is_null() { return None; }
-                let made = Info { info, own: true };
+                let made = Info { info, hold: Hold::Made };
                 // SAFETY: the DRAGINFO just allocated, written in place
                 // (packed: unaligned).
                 unsafe { core::ptr::addr_of_mut!((*info).hwndSource).write_unaligned(source) };
@@ -1932,17 +2356,41 @@ pub mod pm {
             /// `mp1` must be the first parameter of such a message, while
             /// its window procedure handles it, and the value must be
             /// dropped before that procedure returns: later its address
-            /// may name another drag's `DRAGINFO`.
+            /// may name another drag's `DRAGINFO`. Only what a target keeps
+            /// for a [`Transfer`] the source agreed to may live on, until
+            /// the source was told its end: it keeps the `DRAGINFO` so long.
             pub unsafe fn access(mp1: sys::MPARAM) -> Option<Info> {
                 let info = mp1 as sys::PDRAGINFO;
                 // SAFETY: the caller's word: a drag's DRAGINFO.
-                (!info.is_null() && unsafe { sys::DrgAccessDraginfo(info) } != 0).then_some(Info { info, own: false })
+                if info.is_null() || unsafe { sys::DrgAccessDraginfo(info) } == 0 { return None; }
+                let mut got = Info { info, hold: Hold::Given };
+                if is_own(got.source()) { got.hold = Hold::Lent; }
+                Some(got)
             }
 
             /// How many items it holds.
             pub fn count(&self) -> u32 {
                 // SAFETY: a DRAGINFO this value holds.
                 unsafe { sys::DrgQueryDragitemCount(self.info) }
+            }
+
+            /// The window it comes from.
+            pub fn source(&self) -> sys::HWND {
+                // SAFETY: a DRAGINFO this value holds, read in place (packed).
+                unsafe { core::ptr::addr_of!((*self.info).hwndSource).read_unaligned() }
+            }
+
+            /// The source is told that item `index` was taken or not, which
+            /// ends what the two say to each other of it
+            /// (`DM_ENDCONVERSATION`).
+            pub fn end(&self, index: u32, taken: bool) {
+                let item = self.item(index);
+                if item.is_null() { return; }
+                // SAFETY: an item of this DRAGINFO, read in place (packed).
+                let (window, id) = unsafe { (core::ptr::addr_of!((*item).hwndItem).read_unaligned(), core::ptr::addr_of!((*item).ulItemID).read_unaligned()) };
+                let how = if taken { sys::DMFL_TARGETSUCCESSFUL } else { sys::DMFL_TARGETFAIL };
+                // SAFETY: plain values.
+                unsafe { sys::DrgSendTransferMsg(window, sys::DM_ENDCONVERSATION, super::mp_from_long(id), super::mp_from_long(how)) };
             }
 
             fn item(&self, index: u32) -> sys::PDRAGITEM {
@@ -1965,10 +2413,7 @@ pub mod pm {
                         Name::Target => core::ptr::addr_of!((*item).hstrTargetName).read_unaligned(),
                     }
                 };
-                let max = u32::try_from(buf.len()).unwrap_or(u32::MAX);
-                // SAFETY: `buf` is writable for `max` bytes.
-                let n = unsafe { sys::DrgQueryStrName(hstr, max, buf.as_mut_ptr().cast()) } as usize;
-                &buf[..n.min(buf.len())]
+                string(hstr, buf)
             }
 
             /// The operations item `index` allows (0 past the last).
@@ -2010,9 +2455,202 @@ pub mod pm {
             }
         }
 
+        /// What a target asks the source of a drag for (a `DRAGTRANSFER`):
+        /// that it makes one of its items into something the target can
+        /// take. The target asks in `DM_DROP`, and when the source says it
+        /// will, keeps this value until `DM_RENDERCOMPLETE` names it
+        /// ([`is_named_by`](Transfer::is_named_by)). The drag's
+        /// [`Info`] lives as long.
+        pub struct Transfer {
+            transfer: sys::PDRAGTRANSFER,
+            info: Rc<Info>,
+            index: u32,
+        }
+
+        impl Transfer {
+            /// Ask for item `index` of `info` for window `target`: by `rmf`,
+            /// one pair of the item's (`"<DRM_OS2FILE,DRF_TEXT>"`), under the
+            /// name `to`, for `operation` (`DO_COPY` …).
+            pub fn new(target: sys::HWND, info: &Rc<Info>, index: u32, rmf: &CStr, to: &CStr, operation: u16) -> Option<Transfer> {
+                let item = info.item(index);
+                if item.is_null() { return None; }
+                // SAFETY: plain values.
+                let transfer = unsafe { sys::DrgAllocDragtransfer(1) };
+                if transfer.is_null() { return None; }
+                let made = Transfer { transfer, info: info.clone(), index };
+                // SAFETY: the DRAGTRANSFER just made, all zero but its `cb`,
+                // written in place (packed: unaligned); the strings are
+                // NUL-terminated. `drop` gives the handles back.
+                unsafe {
+                    core::ptr::addr_of_mut!((*transfer).hwndClient).write_unaligned(target);
+                    core::ptr::addr_of_mut!((*transfer).pditem).write_unaligned(item);
+                    core::ptr::addr_of_mut!((*transfer).hstrSelectedRMF).write_unaligned(sys::DrgAddStrHandle(rmf.as_ptr().cast()));
+                    core::ptr::addr_of_mut!((*transfer).hstrRenderToName).write_unaligned(sys::DrgAddStrHandle(to.as_ptr().cast()));
+                    core::ptr::addr_of_mut!((*transfer).usOperation).write_unaligned(operation);
+                }
+                let (rmf, to) = strings(transfer);
+                (rmf != 0 && to != 0).then_some(made)
+            }
+
+            fn send(&self, message: sys::ULONG) -> bool {
+                let item = self.info.item(self.index);
+                if item.is_null() { return false; }
+                // SAFETY: an item of the DRAGINFO this value keeps, and its
+                // own DRAGTRANSFER.
+                unsafe {
+                    let window = core::ptr::addr_of!((*item).hwndItem).read_unaligned();
+                    super::long_from_mp(sys::DrgSendTransferMsg(window, message, self.transfer.cast(), core::ptr::null_mut())) != 0
+                }
+            }
+
+            /// The source is to get ready (`DM_RENDERPREPARE`), before
+            /// [`render`](Transfer::render).
+            pub fn prepare(&self) -> bool { self.send(sys::DM_RENDERPREPARE) }
+
+            /// Ask the source for it (`DM_RENDER`): `true` when it will, and
+            /// then says how it went by `DM_RENDERCOMPLETE`. When not,
+            /// [`is_native`](Transfer::is_native) says whether the target is
+            /// to do it itself.
+            pub fn render(&self) -> bool { self.send(sys::DM_RENDER) }
+
+            /// The source left it to the target (`DMFL_NATIVERENDER`).
+            pub fn is_native(&self) -> bool {
+                // SAFETY: this value's own DRAGTRANSFER (packed).
+                unsafe { u32::from(core::ptr::addr_of!((*self.transfer).fsReply).read_unaligned()) & sys::DMFL_NATIVERENDER != 0 }
+            }
+
+            /// Whether the first parameter of a `DM_RENDERCOMPLETE` names it.
+            pub fn is_named_by(&self, mp1: sys::MPARAM) -> bool { core::ptr::eq(mp1.cast(), self.transfer) }
+
+            /// The source is told whether the target has it
+            /// ([`Info::end`]), and this is let go.
+            pub fn end(self, taken: bool) { self.info.end(self.index, taken); }
+        }
+
+        impl Drop for Transfer {
+            fn drop(&mut self) {
+                let (rmf, to) = strings(self.transfer);
+                for hstr in [rmf, to] {
+                    // SAFETY: plain values.
+                    if hstr != 0 { unsafe { sys::DrgDeleteStrHandle(hstr) }; }
+                }
+                // SAFETY: the DRAGTRANSFER `new` made.
+                unsafe { sys::DrgFreeDragtransfer(self.transfer) };
+            }
+        }
+
+        /// How a rendering went, as the source says it
+        /// (`DM_RENDERCOMPLETE`).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Rendered {
+            Done,
+            Failed,
+            /// It failed, and the target may ask for it once more.
+            TryAgain,
+        }
+
+        impl Rendered {
+            /// What the second parameter of a `DM_RENDERCOMPLETE` says.
+            pub fn from_mp(mp2: sys::MPARAM) -> Rendered {
+                let flags = super::long_from_mp(mp2);
+                if flags & sys::DMFL_RENDEROK != 0 { Rendered::Done } else if flags & sys::DMFL_RENDERRETRY != 0 { Rendered::TryAgain } else { Rendered::Failed }
+            }
+        }
+
+        /// A target's [`Transfer`], as the source sees it in `DM_RENDER` and
+        /// `DM_RENDERPREPARE`. It answers the message with
+        /// [`mp_from_long`](super::mp_from_long)`(1)` when it can render the
+        /// item, and tells the target when that is done.
+        pub struct Request(sys::PDRAGTRANSFER);
+
+        impl Drop for Request {
+            fn drop(&mut self) {
+                // SAFETY: as in `leave_to_target`; another program's, of
+                // which this one was given its access.
+                if !is_own(self.target()) { unsafe { sys::DrgFreeDragtransfer(self.0) }; }
+            }
+        }
+
+        impl Request {
+            /// The `DRAGTRANSFER` such a message names in its first
+            /// parameter.
+            ///
+            /// # Safety
+            /// `mp1` must be the first parameter of such a message, and the
+            /// value may be used while its window procedure handles it; when
+            /// that answers TRUE, until [`complete`](Request::complete) was
+            /// called.
+            pub unsafe fn access(mp1: sys::MPARAM) -> Option<Request> {
+                (!mp1.is_null()).then_some(Request(mp1.cast()))
+            }
+
+            /// It is left to the target, with FALSE as the answer to
+            /// `DM_RENDER`.
+            pub fn leave_to_target(&self) {
+                // SAFETY: a DRAGTRANSFER, by the word given to `access`
+                // (packed: unaligned).
+                unsafe { core::ptr::addr_of_mut!((*self.0).fsReply).write_unaligned(sys::DMFL_NATIVERENDER as u16) };
+            }
+
+            /// The source's own number for the item asked for.
+            pub fn item_id(&self) -> u32 {
+                // SAFETY: as in `leave_to_target`; the item is the drag's.
+                unsafe {
+                    let item = core::ptr::addr_of!((*self.0).pditem).read_unaligned();
+                    if item.is_null() { 0 } else { core::ptr::addr_of!((*item).ulItemID).read_unaligned() }
+                }
+            }
+
+            /// The window that asks.
+            pub fn target(&self) -> sys::HWND {
+                // SAFETY: as in `leave_to_target`.
+                unsafe { core::ptr::addr_of!((*self.0).hwndClient).read_unaligned() }
+            }
+
+            /// What for (`DO_COPY`, `DO_MOVE` …).
+            pub fn operation(&self) -> u16 {
+                // SAFETY: as in `leave_to_target`.
+                unsafe { core::ptr::addr_of!((*self.0).usOperation).read_unaligned() }
+            }
+
+            /// By which mechanism and in which format, in `buf`.
+            pub fn rmf<'b>(&self, buf: &'b mut [u8]) -> &'b [u8] { string(strings(self.0).0, buf) }
+
+            /// Under which name, in `buf`.
+            pub fn to<'b>(&self, buf: &'b mut [u8]) -> &'b [u8] { string(strings(self.0).1, buf) }
+
+            /// Tell the target how it went (`DM_RENDERCOMPLETE`, posted).
+            pub fn complete(self, how: Rendered) -> bool {
+                let flags = match how {
+                    Rendered::Done => sys::DMFL_RENDEROK,
+                    Rendered::Failed => sys::DMFL_RENDERFAIL,
+                    Rendered::TryAgain => sys::DMFL_RENDERFAIL | sys::DMFL_RENDERRETRY,
+                };
+                // SAFETY: as in `leave_to_target`.
+                unsafe { sys::DrgPostTransferMsg(self.target(), sys::DM_RENDERCOMPLETE, self.0, flags, 0, 1) != 0 }
+            }
+        }
+
+        /// The string handles of `transfer`, a DRAGTRANSFER: the mechanism
+        /// and format, and the name.
+        fn strings(transfer: sys::PDRAGTRANSFER) -> (sys::HSTR, sys::HSTR) {
+            // SAFETY: the callers' own one, or one `access` was given (packed).
+            unsafe { (core::ptr::addr_of!((*transfer).hstrSelectedRMF).read_unaligned(), core::ptr::addr_of!((*transfer).hstrRenderToName).read_unaligned()) }
+        }
+
+        /// The string of handle `hstr`, in `buf`.
+        fn string(hstr: sys::HSTR, buf: &mut [u8]) -> &[u8] {
+            if buf.is_empty() { return &[]; }
+            let max = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+            // SAFETY: `buf` is writable for `max` bytes.
+            let n = unsafe { sys::DrgQueryStrName(hstr, max, buf.as_mut_ptr().cast()) } as usize;
+            &buf[..n.min(buf.len())]
+        }
+
         impl Drop for Info {
             fn drop(&mut self) {
-                if self.own {
+                if self.hold == Hold::Lent { return; }
+                if self.hold == Hold::Made {
                     // One reference back for each field `new` took one
                     // for (`DrgDeleteDraginfoStrHandles` would give back
                     // one a distinct handle only).
@@ -2028,9 +2666,15 @@ pub mod pm {
                         }
                     }
                 }
+                // Files from outside have no source window: what they are
+                // called is the target's to give back. Before the drop both
+                // calls leave all where it is.
                 // SAFETY: the DRAGINFO this value holds: the source's
                 // own, or the access a message gave.
-                unsafe { sys::DrgFreeDraginfo(self.info) };
+                unsafe {
+                    if self.hold == Hold::Given && self.source() == 0 { sys::DrgDeleteDraginfoStrHandles(self.info); }
+                    sys::DrgFreeDraginfo(self.info);
+                }
             }
         }
     }
@@ -2117,9 +2761,12 @@ pub mod pm {
     // ── Drawing (GPI) ────────────────────────────────────────────────────
 
     /// Drawing on a presentation space (inside [`paint`]): the current
-    /// colour and position, lines and boxes.
+    /// colour and position, lines and boxes, text in a font of one's
+    /// choice, and bitmaps.
     pub mod gpi {
-        use super::sys;
+        use super::{sys, Anchor};
+        use alloc::vec::Vec;
+        use core::ffi::CStr;
 
         /// Set the colour of what is drawn next (`CLR_*`, as a `LONG`).
         pub fn set_color(hps: sys::HPS, color: i32) -> bool {
@@ -2149,6 +2796,224 @@ pub mod pm {
             let control = if filled { sys::DRO_OUTLINEFILL } else { sys::DRO_OUTLINE };
             // SAFETY: as in `move_to`.
             unsafe { sys::GpiBox(hps, control as sys::LONG, &mut corner, 0, 0) != sys::GPI_ERROR as sys::LONG }
+        }
+
+        /// A font to write in: its family (`"IBM Plex Sans"`; empty: the
+        /// default one), its height in pels, and how it looks.
+        #[derive(Clone, Copy, Debug)]
+        pub struct Font<'a> {
+            pub family: &'a CStr,
+            pub height: u16,
+            pub bold: bool,
+            pub italic: bool,
+            pub underlined: bool,
+            pub struck_out: bool,
+        }
+
+        impl<'a> Font<'a> {
+            /// `family` at `height`, upright and plain.
+            pub fn new(family: &'a CStr, height: u16) -> Font<'a> {
+                Font { family, height, bold: false, italic: false, underlined: false, struck_out: false }
+            }
+        }
+
+        /// The numbers [`with_font`] gives its fonts in a presentation
+        /// space, from the last there is down: a program that numbers its
+        /// own does so from 1 up.
+        const FONTS: core::ops::RangeInclusive<sys::LONG> = 200..=254;
+
+        /// `draw` with `font` (`GpiCreateLogFont`, `GpiSetCharSet`), and the
+        /// font that was there before afterwards. A family that is not there
+        /// is one that is like it, or the default one. `None`, with nothing
+        /// drawn, for a family's name that is too long. One within another
+        /// is fine, to a depth of fifty.
+        pub fn with_font<R>(hps: sys::HPS, font: &Font, draw: impl FnOnce(sys::HPS) -> R) -> Option<R> {
+            // SAFETY: FATTRS is plain data, valid zeroed.
+            let mut f: sys::FATTRS = unsafe { core::mem::zeroed() };
+            let name = font.family.to_bytes_with_nul();
+            let mut face = f.szFacename;
+            if name.len() > face.len() { return None; }
+            for (to, from) in face.iter_mut().zip(name) { *to = *from as _; }
+            f.szFacename = face;
+            f.usRecordLength = core::mem::size_of::<sys::FATTRS>() as u16;
+            f.lMaxBaselineExt = font.height.into();
+            let looks = [(font.bold, sys::FATTR_SEL_BOLD), (font.italic, sys::FATTR_SEL_ITALIC), (font.underlined, sys::FATTR_SEL_UNDERSCORE), (font.struck_out, sys::FATTR_SEL_STRIKEOUT)];
+            f.fsSelection = looks.iter().filter(|l| l.0).fold(0, |all, l| all | l.1) as u16;
+            // SAFETY: CHARBUNDLE is plain data, valid zeroed; the call
+            // writes it.
+            let before = unsafe {
+                let mut now: sys::CHARBUNDLE = core::mem::zeroed();
+                if sys::GpiQueryAttrs(hps, sys::PRIM_CHAR as i32, sys::CBB_SET, (&raw mut now).cast()) == sys::GPI_ALTERROR { return None; }
+                sys::LONG::from(now.usSet)
+            };
+            // One within another takes the number below it.
+            let id = if FONTS.contains(&before) { before - 1 } else { *FONTS.end() };
+            if !FONTS.contains(&id) { return None; }
+            // SAFETY: `f` is a FATTRS the call reads.
+            if unsafe { sys::GpiCreateLogFont(hps, core::ptr::null_mut(), id, &mut f) } == sys::GPI_ERROR as sys::LONG { return None; }
+            // SAFETY: plain values, here and below.
+            let done = (unsafe { sys::GpiSetCharSet(hps, id) } != 0).then(|| draw(hps));
+            unsafe {
+                sys::GpiSetCharSet(hps, before);
+                sys::GpiDeleteSetId(hps, id);
+            }
+            done
+        }
+
+        /// How wide `text` is in the current font: where the next one would
+        /// begin.
+        pub fn text_width(hps: sys::HPS, text: &[u8]) -> Option<i32> {
+            let mut points = [sys::POINTL { x: 0, y: 0 }; sys::TXTBOX_COUNT as usize];
+            let n = i32::try_from(text.len()).ok()?;
+            // SAFETY: `text` has `n` bytes, which the call only reads, and
+            // `points` has as many as named.
+            let ok = unsafe { sys::GpiQueryTextBox(hps, n, text.as_ptr().cast_mut().cast(), sys::TXTBOX_COUNT as i32, points.as_mut_ptr()) };
+            (ok != 0).then_some(points[sys::TXTBOX_CONCAT as usize].x)
+        }
+
+        /// A presentation space of memory: what is drawn on it goes into a
+        /// [`Bitmap`].
+        pub struct Memory { dc: sys::HDC, ps: sys::HPS }
+
+        impl Memory {
+            pub fn new(anchor: &Anchor) -> Option<Memory> {
+                // SAFETY: plain values; a NUL-terminated token, no data.
+                let dc = unsafe { sys::DevOpenDC(anchor.handle(), sys::OD_MEMORY as i32, c"*".as_ptr().cast(), 0, core::ptr::null_mut(), 0) };
+                if dc == 0 { return None; }
+                let mut size = sys::SIZEL { cx: 0, cy: 0 };
+                // SAFETY: `size` is a SIZEL the call reads.
+                let ps = unsafe { sys::GpiCreatePS(anchor.handle(), dc, &mut size, sys::PU_PELS | sys::GPIT_MICRO | sys::GPIA_ASSOC) };
+                // Closed when dropped, without a space too.
+                let made = Memory { dc, ps };
+                (ps != 0).then_some(made)
+            }
+
+            /// `draw` with `bitmap` as what is drawn on; what was before is
+            /// again afterwards.
+            pub fn with<R>(&self, bitmap: &Bitmap, draw: impl FnOnce(sys::HPS) -> R) -> Option<R> { self.with_handle(bitmap.0, draw) }
+
+            fn with_handle<R>(&self, bitmap: sys::HBITMAP, draw: impl FnOnce(sys::HPS) -> R) -> Option<R> {
+                // SAFETY: plain values.
+                let before = unsafe { sys::GpiSetBitmap(self.ps, bitmap) };
+                if before == sys::HBM_ERROR { return None; }
+                let done = draw(self.ps);
+                // SAFETY: as above.
+                unsafe { sys::GpiSetBitmap(self.ps, before) };
+                Some(done)
+            }
+        }
+
+        impl Drop for Memory {
+            fn drop(&mut self) {
+                // SAFETY: plain values; made in `new`.
+                unsafe {
+                    if self.ps != 0 { sys::GpiDestroyPS(self.ps); }
+                    sys::DevCloseDC(self.dc);
+                }
+            }
+        }
+
+        /// A bitmap of 24 bits a pel, deleted when dropped.
+        #[derive(Debug)]
+        pub struct Bitmap(sys::HBITMAP);
+
+        /// The bytes of a pel, and what the bytes of a row are a multiple of.
+        const PEL: usize = 3;
+        const ROW: usize = 4;
+        /// The longest side.
+        const MAX_SIDE: u32 = 16384;
+
+        /// The bytes of a row of `cx` pels, of a side that is allowed.
+        fn row(cx: u32) -> usize { (cx as usize * PEL).next_multiple_of(ROW) }
+
+        /// Room for the rows of `cx` by `cy` pels, black; `None` without the
+        /// memory.
+        fn rows(cx: u32, cy: u32) -> Option<Vec<u8>> {
+            let (size, mut bytes) = (row(cx) * cy as usize, Vec::new());
+            bytes.try_reserve_exact(size).ok()?;
+            bytes.resize(size, 0);
+            Some(bytes)
+        }
+
+        fn header(cx: u32, cy: u32) -> sys::BITMAPINFO2 {
+            // SAFETY: BITMAPINFO2 is plain data, valid zeroed.
+            let mut h: sys::BITMAPINFO2 = unsafe { core::mem::zeroed() };
+            h.cbFix = core::mem::size_of::<sys::BITMAPINFOHEADER2>() as u32;
+            (h.cx, h.cy, h.cPlanes, h.cBitCount) = (cx, cy, 1, 8 * PEL as u16);
+            h
+        }
+
+        impl Bitmap {
+            /// `cx` by `cy` pels. `pels`: each one's red, green and blue,
+            /// row by row from the lowest one up; none for a black one.
+            pub fn new(memory: &Memory, cx: u32, cy: u32, pels: Option<&[[u8; PEL]]>) -> Option<Bitmap> {
+                if ![cx, cy].iter().all(|n| (1..=MAX_SIDE).contains(n)) { return None; }
+                if pels.is_some_and(|p| p.len() != cx as usize * cy as usize) { return None; }
+                let mut bytes = rows(cx, cy)?;
+                if let Some(pels) = pels {
+                    for (to, from) in bytes.chunks_mut(row(cx)).zip(pels.chunks(cx as usize)) {
+                        // PM has the blue first.
+                        for (to, [r, g, b]) in to.chunks_mut(PEL).zip(from) { to.copy_from_slice(&[*b, *g, *r]); }
+                    }
+                }
+                let mut info = header(cx, cy);
+                let info = &raw mut info;
+                // SAFETY: a BITMAPINFO2 begins with a BITMAPINFOHEADER2; the
+                // rows the header names are in `bytes`. All is only read.
+                let made = unsafe { sys::GpiCreateBitmap(memory.ps, info.cast(), sys::CBM_INIT, bytes.as_mut_ptr().cast(), info) };
+                (made != 0 && made != sys::GPI_ERROR as sys::HBITMAP).then_some(Bitmap(made))
+            }
+
+            /// Its width and height.
+            pub fn size(&self) -> Option<(u32, u32)> { size(self.0) }
+
+            /// Its pels, as [`new`](Bitmap::new) takes them.
+            pub fn pels(&self, memory: &Memory) -> Option<Vec<[u8; PEL]>> { pels(memory, self.0) }
+
+            /// Draw it with its lower left corner at (`x`, `y`).
+            pub fn draw(&self, hps: sys::HPS, x: i32, y: i32) -> bool {
+                let mut at = sys::POINTL { x, y };
+                // SAFETY: `at` is a POINTL the call reads; the whole bitmap.
+                unsafe { sys::WinDrawBitmap(hps, self.0, core::ptr::null_mut(), &mut at, 0, 0, sys::DBM_NORMAL) != 0 }
+            }
+
+            /// A copy of the bitmap `handle`, another's.
+            pub(super) fn copy_of(anchor: &Anchor, handle: sys::HBITMAP) -> Option<Bitmap> {
+                let (memory, (cx, cy)) = (Memory::new(anchor)?, size(handle)?);
+                Bitmap::new(&memory, cx, cy, Some(&pels(&memory, handle)?))
+            }
+
+            /// Its handle, which the caller deletes or gives away.
+            pub fn into_handle(self) -> sys::HBITMAP {
+                let handle = self.0;
+                core::mem::forget(self);
+                handle
+            }
+        }
+
+        fn size(bitmap: sys::HBITMAP) -> Option<(u32, u32)> {
+            // SAFETY: BITMAPINFOHEADER2 is plain data, valid zeroed.
+            let mut h: sys::BITMAPINFOHEADER2 = unsafe { core::mem::zeroed() };
+            h.cbFix = core::mem::size_of::<sys::BITMAPINFOHEADER2>() as u32;
+            // SAFETY: the call writes the header, as long as it says.
+            (unsafe { sys::GpiQueryBitmapInfoHeader(bitmap, &mut h) } != 0).then_some((h.cx, h.cy))
+        }
+
+        fn pels(memory: &Memory, bitmap: sys::HBITMAP) -> Option<Vec<[u8; PEL]>> {
+            let (cx, cy) = size(bitmap).filter(|(cx, cy)| [cx, cy].iter().all(|n| (1..=MAX_SIDE).contains(*n)))?;
+            let mut bytes = rows(cx, cy)?;
+            let mut info = header(cx, cy);
+            // SAFETY: `bytes` takes all the rows, in the form `info` names.
+            let rows = memory.with_handle(bitmap, |hps| unsafe { sys::GpiQueryBitmapBits(hps, 0, cy as i32, bytes.as_mut_ptr().cast(), &mut info) })?;
+            if rows != cy as i32 { return None; }
+            Some(bytes.chunks(row(cx)).flat_map(|r| r.chunks_exact(PEL).take(cx as usize).map(|p| [p[2], p[1], p[0]])).collect())
+        }
+
+        impl Drop for Bitmap {
+            fn drop(&mut self) {
+                // SAFETY: plain values; this value's own.
+                unsafe { sys::GpiDeleteBitmap(self.0) };
+            }
         }
     }
 }

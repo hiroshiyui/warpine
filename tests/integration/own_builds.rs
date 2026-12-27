@@ -165,6 +165,29 @@ fn rust_pm_more_runs_as_lx_and_we() {
     }
 }
 
+/// What a Rust program shows and hands on (round eighty):
+/// samples/rust_pm_data, one source for 32-bit and WE: a container with
+/// columns, a tree and icons, fonts, bitmaps, the clipboard's pictures and
+/// own formats (one golden picture for both widths), and a drag whose
+/// source renders an item and leaves another to the target: within the
+/// program, then to itself started a second time.
+#[test]
+fn gui_rust_pm_data_runs_as_lx_and_we() {
+    if !kvm_available() { return; }
+    for target in ["i686-warpine-os2", "x86_64-warpine-we"] {
+        let Some(exe) = build_rust_sample("rust_pm_data", target) else { return };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (script, dump) = (dir.path().join("session.script"), dir.path().join("window.ppm"));
+        std::fs::write(&script, format!("2500 dump {}\n3000 rdrag 300 120 380 140\n9000 rdrag 300 120 840 280 1500\n30000 quit\n", dump.display())).unwrap();
+        let out = run_gui_script_env(&exe, &script, true, &[]);
+        assert!(!out.contains("FAIL"), "{target}:\n{out}");
+        assert_eq!(out.matches("rust_pm_data: ok").count(), 59, "{target}:\n{out}");
+        assert!(out.contains("rust_pm_data: done"), "{target}:\n{out}");
+        let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).unwrap());
+        assert_matches_golden("rust_pm_data", w, h, &rgb, true);
+    }
+}
+
 /// Presentation Manager from Rust (ADR-0015 addendum 2026-12-11): one
 /// source, samples/rust_pm_hello, built for 32-bit and for WE over the
 /// bindings generated from the C SDK's headers, opens a window, paints,
