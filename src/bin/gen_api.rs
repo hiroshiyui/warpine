@@ -15,6 +15,8 @@
 //   gen-trace   Emit Rust source for ordinal_to_name() + module_for_ordinal()
 //   gen-def     Re-emit a canonically sorted os2api.def
 //   check-headers  Check the SDK's C headers (sdk/include) against os2api.def
+//   check-marks    Check targets/api_marks.toml and the manual's list (ADR-0243)
+//   gen-marks      Write that list
 //   we-calls-report  What memory past 4 GB asks of each module's WE calls
 
 /// The calls WE programs may make, from the SDK headers (ADR-0180).
@@ -22,6 +24,9 @@
 mod we_calls;
 #[path = "gen_api/rust_sys.rs"]
 mod rust_sys;
+/// What each call and header promises (ADR-0243).
+#[path = "gen_api/marks.rs"]
+mod marks;
 /// The generated Rust bindings compile for the host, which lays structures
 /// out as WE programs do: their `x86_64` layout assertions hold.
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -1282,6 +1287,11 @@ fn cmd_check_headers(entries: &[OrdEntry], include_dir: &Path, src_dir: &Path) -
     true
 }
 
+/// The calls by module and name.
+fn calls_of(entries: &[OrdEntry]) -> Vec<(&str, &str)> {
+    entries.iter().map(|e| (e.module.as_str(), e.name.as_str())).collect()
+}
+
 // ── CLI parsing ───────────────────────────────────────────────────────────────
 
 struct Config {
@@ -1306,6 +1316,8 @@ fn usage_and_exit() -> ! {
            gen-we-calls  Write src/loader/we_calls.rs, the calls WE programs may make (ADR-0180)\n\
            check-we-calls Check that src/loader/we_calls.rs is current\n\
            we-calls-report What memory past 4 GB asks of each module's WE calls (ADR-0203)\n\
+           check-marks   Check that every call and header has its mark, and the manual's list (ADR-0243)\n\
+           gen-marks     Write that list from targets/api_marks.toml\n\
          \n\
          Options:\n\
            --def PATH          Path to os2api.def        (default: targets/os2api.def)\n\
@@ -1482,6 +1494,15 @@ fn main() {
             if stale { process::exit(1); }
         }
 
+        // The marks (ADR-0243): check them, or write the manual's list too.
+        "check-marks" | "gen-marks" => match marks::run(&calls_of(&entries), &cfg.headers, Path::new(marks::MANUAL), cfg.command == "gen-marks") {
+            Ok(summary) => println!("{summary}"),
+            Err(problems) => {
+                for p in problems { eprintln!("✗  {p}"); }
+                process::exit(1);
+            }
+        },
+
         other => {
             eprintln!("unknown command: {other:?}");
             usage_and_exit();
@@ -1519,6 +1540,16 @@ mod tests {
         assert_eq!(counts.len(), 5, "{all}");
         assert_eq!(counts[0], fs::read_to_string(WE_CALLS_PATH).unwrap().matches("WeCall {").count(), "every call");
         assert!(counts[1..].iter().all(|&c| c > 0), "{real}");
+    }
+
+    /// Every call and header has its mark, and the manual lists them
+    /// (ADR-0243): a new module or header fails here until it is marked.
+    #[test]
+    fn every_call_and_header_has_its_mark() {
+        let entries = parse_def(Path::new("targets/os2api.def")).expect("the def");
+        if let Err(problems) = marks::run(&calls_of(&entries), Path::new("sdk/include"), Path::new(marks::MANUAL), false) {
+            panic!("{}", problems.join("\n"));
+        }
     }
 
     fn sample_entries() -> Vec<OrdEntry> {

@@ -1,0 +1,225 @@
+# What programs may count on (ADR-0243): the mark of every call of
+# targets/os2api.def and of every header of sdk/include.
+#
+#   stable       a program built for 1.0.0 runs unchanged on every 1.x
+#   provisional  may change in a minor version; the changelog says so
+#   private      for Warpine's own programs: no promise at all
+#
+# A table is a module. Its `mark` holds for all its calls but those named
+# below it, each as "mark: reason". `cargo run --bin gen_api -- check-marks`
+# (and a test) fails for a module or header without a mark, for a name that
+# is no call, and when the manual's list is not made from this file:
+# `-- gen-marks` writes that. `warpine --compat` shows the marks.
+#
+# Until 1.0.0 the marks are the goal: a call that is not robust and sound
+# by then is released as provisional (ADR-0243 rule 6).
+
+[DOSCALLS]
+mark = "stable"
+DOS16REQUESTVDD = "provisional: a stub"
+DosFSCtl = "provisional: a stub"
+DosDebug = "provisional: a stub"
+DosShutdown = "provisional: a stub"
+
+[QUECALLS]
+mark = "stable"
+
+[NLS]
+mark = "stable"
+
+[MSG]
+mark = "stable"
+
+[UCONV]
+mark = "stable"
+
+[VIOCALLS]
+mark = "stable"
+
+[KBDCALLS]
+mark = "stable"
+
+[MOUCALLS]
+mark = "stable"
+
+[PMWIN]
+mark = "stable"
+
+[PMGPI]
+mark = "stable"
+GpiLoadFonts = "provisional: a stub"
+GpiLoadPublicFonts = "provisional: a stub"
+GpiUnloadPublicFonts = "provisional: a stub"
+
+[PMSHAPI]
+mark = "stable"
+
+[PMCTLS]
+mark = "stable"
+
+[PMDRAG]
+mark = "stable"
+
+[PMSPL]
+mark = "stable"
+
+[HELPMGR]
+mark = "stable"
+
+[SO32DLL]
+mark = "stable"
+
+[TCP32DLL]
+mark = "stable"
+
+[TCPIP32]
+mark = "stable"
+
+[TCPIP64]
+mark = "stable"
+
+[SOM]
+mark = "provisional"
+
+[PMWP]
+mark = "provisional"
+
+[LIBUNI]
+mark = "provisional"
+
+[OS2IM]
+mark = "provisional"
+
+[REXX]
+mark = "provisional"
+
+[REXXAPI]
+mark = "provisional"
+
+[MDM]
+mark = "provisional"
+
+[OPENGL]
+mark = "provisional"
+
+[EGL]
+mark = "provisional"
+
+[GLESV2]
+mark = "provisional"
+
+[VULKAN]
+mark = "provisional"
+
+# Warpine's own calls: the bus, asynchronous I/O, host notifications, icons
+# and packages are provisional, and so is what the Workplace Shell's classes
+# (libwps) in a program call: WrpWpsReserveHandle, WrpSetDesktopWindow.
+[WARPINE]
+mark = "provisional"
+WrpTime64 = "stable: time"
+WrpGetDateTime64 = "stable: time"
+WrpLocalTime64 = "stable: time"
+WrpMakeTime64 = "stable: time"
+WrpAllocMem = "stable: memory"
+WrpSetMem = "stable: memory"
+WrpQueryMem = "stable: memory"
+WrpQueryLocale = "stable: the user's locale"
+WrpQueryLanguages = "stable: the user's locale"
+# A program carries the runtime that makes these: no program should itself.
+WrpRegisterUnwindTables = "stable: for language runtimes only"
+WrpDeregisterUnwindTables = "stable: for language runtimes only"
+WrpQueryUnwindTables = "stable: for language runtimes only"
+WrpQueryRuntimeBlock = "stable: for language runtimes only"
+WrpQueryCallbackCaller = "stable: for language runtimes only"
+WrpLeaveCallback = "stable: for language runtimes only"
+WrpSetTaskbarWindow = "private: the Workplace Shell's"
+WrpSetTaskbarButtonRect = "private: the Workplace Shell's"
+WrpQueryPipeClient = "private: the Workplace Shell's"
+WrpGrantFile = "private: the Workplace Shell's"
+WrpSetSessionCountry = "private: System Setup's"
+WrpSetSessionLocale = "private: System Setup's"
+WrpQueryLocaleInfo = "private: System Setup's"
+WrpQueryHostLocale = "private: System Setup's"
+WrpApplyInputMethods = "private: System Setup's"
+WrpClearEngineData = "private: System Setup's"
+WrpQueryEngineLanguages = "private: System Setup's"
+WrpQueryPackageGrants = "private: System Setup's"
+WrpBuiltinWindowProc = "private: programs get its address from PM"
+
+# The headers, by their path in sdk/include; a name ending in / is a folder,
+# one in * every header that begins so.
+[headers]
+"os2.h" = "stable"
+"os2/os2def.h" = "stable"
+"os2/dos.h" = "stable"
+"os2/errors.h" = "stable"
+"os2/sub.h" = "stable"
+"os2/pm.h" = "stable"
+"os2/pmctl.h" = "stable"
+"os2/pmhelp.h" = "stable"
+"os2/pmshl.h" = "stable"
+"os2/pmspl.h" = "stable"
+"os2/pmstddlg.h" = "stable"
+"os2/uconv.h" = "stable"
+"pmerr.h" = "stable"
+"uconv.h" = "stable"
+"assert.h" = "stable: the C library"
+"ctype.h" = "stable: the C library"
+"errno.h" = "stable: the C library"
+"fenv.h" = "stable: the C library"
+"inttypes.h" = "stable: the C library"
+"limits.h" = "stable: the C library"
+"locale.h" = "stable: the C library"
+"math.h" = "stable: the C library"
+"setjmp.h" = "stable: the C library"
+"stdint.h" = "stable: the C library"
+"stdio.h" = "stable: the C library"
+"stdlib.h" = "stable: the C library"
+"string.h" = "stable: the C library"
+"time.h" = "stable: the C library"
+"uchar.h" = "stable: the C library"
+"unistd.h" = "stable: the C library"
+"wchar.h" = "stable: the C library"
+"c++/" = "stable: the C++ runtime"
+"unwind.h" = "stable: the C++ runtime"
+"arpa/" = "stable: sockets"
+"net/" = "stable: sockets"
+"netinet/" = "stable: sockets"
+"sys/" = "stable: sockets"
+"netdb.h" = "stable: sockets"
+"nerrno.h" = "stable: sockets"
+"poll.h" = "stable: sockets"
+"resolv.h" = "stable: sockets"
+"types.h" = "stable: sockets"
+"os2/warpine.h" = "provisional: each call by its own mark"
+"os2/im.h" = "provisional: OS/2's input method calls"
+"os2im.h" = "provisional: OS/2's input method calls"
+"os2/unidef.h" = "provisional: LIBUNI"
+"os2/ulsitem.h" = "provisional: LIBUNI"
+"os2/ulserrno.h" = "provisional: LIBUNI"
+"unidef.h" = "provisional: LIBUNI"
+"ulsitem.h" = "provisional: LIBUNI"
+"ulserrno.h" = "provisional: LIBUNI"
+"os2me.h" = "provisional: multimedia"
+"rexxsaa.h" = "provisional: REXX"
+"som*" = "provisional: SOM"
+"attribdf.idl" = "provisional: SOM"
+"constdef.idl" = "provisional: SOM"
+"containd.idl" = "provisional: SOM"
+"containr.idl" = "provisional: SOM"
+"excptdef.idl" = "provisional: SOM"
+"intfacdf.idl" = "provisional: SOM"
+"moduledf.idl" = "provisional: SOM"
+"operatdf.idl" = "provisional: SOM"
+"paramdef.idl" = "provisional: SOM"
+"repostry.idl" = "provisional: SOM"
+"typedef.idl" = "provisional: SOM"
+"wp*" = "provisional: the Workplace Shell's classes"
+"wrpsvc.idl" = "provisional: services on the message bus"
+"wrpime.h" = "provisional: input method engines"
+"wrpvk.h" = "provisional: Vulkan"
+"GL/" = "provisional: OpenGL"
+"EGL/" = "provisional: OpenGL ES"
+"GLES2/" = "provisional: OpenGL ES"
+"GLES3/" = "provisional: OpenGL ES"
+"KHR/" = "provisional: OpenGL ES"

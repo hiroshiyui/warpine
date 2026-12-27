@@ -22,10 +22,11 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 applicati
 10. [GDB Debugging](#gdb-debugging)
 11. [Crash Dumps](#crash-dumps)
 12. [API Compatibility Report](#api-compatibility-report)
-13. [Implemented APIs](#implemented-apis)
-14. [The WE Platform](#the-we-platform)
-15. [OS/2 Error Codes](#os2-error-codes)
-16. [Guest Memory Layout](#guest-memory-layout)
+13. [What Stays the Same](#what-stays-the-same)
+14. [Implemented APIs](#implemented-apis)
+15. [The WE Platform](#the-we-platform)
+16. [OS/2 Error Codes](#os2-error-codes)
+17. [Guest Memory Layout](#guest-memory-layout)
 
 ---
 
@@ -999,14 +1000,97 @@ $ warpine --compat
 Warpine OS/2 API Compatibility Report
 ======================================
 
-DOSCALLS  (171 implemented, 4 stub)
+DOSCALLS  (175 implemented, 4 stub), stable
           [   8]  DosGetInfoSeg
           [  75]  DosQueryFileMode16
           [  84]  DosSetFileMode
   ...
 ```
 
-APIs marked `[stub]` accept calls and return `NO_ERROR` but perform no operation.
+APIs marked `[stub]` accept calls and return `NO_ERROR` but perform no operation. The word after a module's counts, or after a call that differs from its module, is what it promises: [What Stays the Same](#what-stays-the-same).
+
+---
+
+## What Stays the Same
+
+What a program may count on in a later Warpine (ADR-0243). Every call and every header of the SDK has one of three marks:
+
+| Mark | A program built for 1.0.0 | Who should use it |
+|---|---|---|
+| **stable** | runs unchanged on every 1.x | everybody |
+| **provisional** | may need a change or a new build after a minor version; the changelog says so | those who can follow |
+| **private** | has no promise at all | Warpine's own programs |
+
+**Until 1.0.0 the marks are the goal.** A minor version may still change anything, and a call that is not robust and sound by 1.0.0 is released as provisional.
+
+- **Stable covers** the module, name and ordinal; the prototype, the constants' values and the structures' layouts at both widths; the behaviour this manual describes, error codes included; and for WE programs the format, the calling convention, the data model and the rules on where memory and code may lie ([The WE Platform](#the-we-platform)).
+- **It does not cover** speed, the look to the pixel, the text of messages and logs, the addresses memory lies at, what this manual does not describe, or a limit being raised.
+- **What OS/2 fixes stays fixed whatever the mark:** the public ordinals, names, prototypes and 32-bit layouts of its calls. There, provisional is about what the call does.
+- **An ordinal is never used twice.** A provisional or private call that changes incompatibly gets a new one, and the old one fails with an error.
+- **A stable call that is replaced** is marked deprecated, names what replaces it, and works through all of 1.x.
+- **Two reasons outweigh the promise:** a security or soundness fix, and a public source that shows OS/2 does otherwise than Warpine guessed. The changelog names both.
+- **Outside the calls:** the package format, the `.msg` format, the settings file, and the command line options and variables under [Settings](#settings) are stable. Any other `WARPINE_…` variable is private.
+
+A header has the mark of what it declares. `os2/warpine.h` is mixed: each of its calls has its own, and the comments of the private ones say so.
+
+<!-- api-marks:begin (gen_api gen-marks) -->
+
+| Module | Calls | Mark | But for |
+|---|---:|---|---|
+| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown` |
+| QUECALLS | 8 | stable |  |
+| NLS | 4 | stable |  |
+| MSG | 4 | stable |  |
+| UCONV | 9 | stable |  |
+| VIOCALLS | 50 | stable |  |
+| KBDCALLS | 18 | stable |  |
+| MOUCALLS | 27 | stable |  |
+| PMWIN | 221 | stable |  |
+| PMGPI | 190 | stable | **provisional**, a stub: `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` |
+| PMSHAPI | 29 | stable |  |
+| PMCTLS | 6 | stable |  |
+| PMDRAG | 41 | stable |  |
+| PMSPL | 15 | stable |  |
+| HELPMGR | 6 | stable |  |
+| SO32DLL | 30 | stable |  |
+| TCP32DLL | 54 | stable |  |
+| TCPIP32 | 95 | stable |  |
+| TCPIP64 | 28 | stable |  |
+| SOM | 187 | provisional |  |
+| PMWP | 19 | provisional |  |
+| LIBUNI | 69 | provisional |  |
+| OS2IM | 47 | provisional |  |
+| REXX | 5 | provisional |  |
+| REXXAPI | 24 | provisional |  |
+| MDM | 6 | provisional |  |
+| OPENGL | 410 | provisional |  |
+| EGL | 44 | provisional |  |
+| GLESV2 | 358 | provisional |  |
+| VULKAN | 217 | provisional |  |
+| WARPINE | 59 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionCountry`, `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc` |
+
+In all 2,459 calls: 1,022 stable, 1,424 provisional, 13 private.
+
+Headers:
+
+- **stable**: `os2.h`, `os2/os2def.h`, `os2/dos.h`, `os2/errors.h`, `os2/sub.h`, `os2/pm.h`, `os2/pmctl.h`, `os2/pmhelp.h`, `os2/pmshl.h`, `os2/pmspl.h`, `os2/pmstddlg.h`, `os2/uconv.h`, `pmerr.h`, `uconv.h`
+- **stable**, the C library: `assert.h`, `ctype.h`, `errno.h`, `fenv.h`, `inttypes.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `string.h`, `time.h`, `uchar.h`, `unistd.h`, `wchar.h`
+- **stable**, the C++ runtime: `c++/`, `unwind.h`
+- **stable**, sockets: `arpa/`, `net/`, `netinet/`, `sys/`, `netdb.h`, `nerrno.h`, `poll.h`, `resolv.h`, `types.h`
+- **provisional**, each call by its own mark: `os2/warpine.h`
+- **provisional**, OS/2's input method calls: `os2/im.h`, `os2im.h`
+- **provisional**, LIBUNI: `os2/unidef.h`, `os2/ulsitem.h`, `os2/ulserrno.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`
+- **provisional**, multimedia: `os2me.h`
+- **provisional**, REXX: `rexxsaa.h`
+- **provisional**, SOM: `som*`, `attribdf.idl`, `constdef.idl`, `containd.idl`, `containr.idl`, `excptdef.idl`, `intfacdf.idl`, `moduledf.idl`, `operatdf.idl`, `paramdef.idl`, `repostry.idl`, `typedef.idl`
+- **provisional**, the Workplace Shell's classes: `wp*`
+- **provisional**, services on the message bus: `wrpsvc.idl`
+- **provisional**, input method engines: `wrpime.h`
+- **provisional**, Vulkan: `wrpvk.h`
+- **provisional**, OpenGL: `GL/`
+- **provisional**, OpenGL ES: `EGL/`, `GLES2/`, `GLES3/`, `KHR/`
+
+<!-- api-marks:end -->
 
 ---
 
@@ -1176,7 +1260,7 @@ DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryC
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
 
-### Sockets (SO32DLL 30, TCP32DLL 53 APIs)
+### Sockets (SO32DLL 30, TCP32DLL 54 APIs)
 
 BSD socket calls on Linux sockets. `sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035). C programs built with the SDK declare the calls through its TCP/IP headers (`<sys/socket.h>` …; TCP/IP 4.0 layouts). Socket options use OS/2's BSD numbering (`SOL_SOCKET` 0xFFFF, `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_LINGER`, `SO_SNDBUF` / `SO_RCVBUF`, `SO_ERROR`, `SO_TYPE`, …, and `TCP_NODELAY`) and are translated, as are `SO_SNDTIMEO` / `SO_RCVTIMEO` (0x1005 / 0x1006, a `struct timeval` of two `long`s, converted to the host's; a negative or short one is `SOCEINVAL`), `IPPROTO_IP`'s options as Open Watcom's `netinet/in.h` numbers them (`IP_MULTICAST_IF` 2, `IP_MULTICAST_TTL` 3, `IP_MULTICAST_LOOP` 4, `IP_ADD_MEMBERSHIP` / `IP_DROP_MEMBERSHIP` 5 / 6 with `struct ip_mreq`, `IP_TOS` 8, `IP_TTL` 9) and `IPPROTO_IPV6` (41)'s, Warpine's own numbers, BSD's (`IPV6_UNICAST_HOPS` 4, `IPV6_MULTICAST_IF` 9, `IPV6_MULTICAST_HOPS` 10, `IPV6_MULTICAST_LOOP` 11, `IPV6_JOIN_GROUP` / `IPV6_LEAVE_GROUP` 12 / 13, `IPV6_V6ONLY` 27; ADR-0181); other options fail with `SOCENOPROTOOPT`.
 
@@ -1322,7 +1406,7 @@ On streams: a waiting `KbdCharIn` / `KbdStringIn` at the end of standard input e
 
 MouGetPtrShape (1), MouSetPtrShape (2), MouGetNumMickeys (3), MouGetScaleFact (6), MouFlushQue (7), MouGetNumButtons (8), MouClose (9), MouSetScaleFact (11), MouGetNumQueEl (13), MouGetEventMask (15), MouSetEventMask (16), MouOpen (17), MouRemovePtr (18), MouGetPtrPos (19), MouReadEventQue (20), MouSetPtrPos (21), MouGetDevStatus (22), MouGetHotKey (4), MouSetHotKey (10), MouDeRegister (14), MouSynch (23, no operation), MouRegister (24), MouSetDevStatus (25), MouDrawPtr (26), MouInitReal (27), MouGetThreshold (29), MouSetThreshold (30). Positions are text cells. Events come from the VIO window; one mouse handle, a queue of 64 events, 3 buttons. `MouOpen` fails with `ERROR_MOUSE_NO_DEVICE` without a window (on streams). The desktop's pointer is the one shown; `MouDrawPtr` and `MouRemovePtr` check their arguments and draw nothing. The hot key is a set of buttons 1–3 (`ERROR_MOUSE_INV_PARMS` for other bits). `MouGetThreshold` / `MouSetThreshold` keep a `THRESHOLD` (its `usLength` must be at least its size; the device handle 0 or the open one); the levels change nothing, as the host accelerates the pointer. `MouRegister` is refused (`ERROR_MOUSE_REGISTER`) and `MouDeRegister` is `ERROR_MOUSE_DEREGISTER` (ADR-0220). `MouInitReal` returns `ERROR_MOUSE_SMG_ONLY` (the Base Video Subsystem's call).
 
-### PMSHAPI — profiles (10 APIs)
+### PMSHAPI — profiles and the program list (16 APIs)
 
 PrfQueryProfileSize (101), PrfOpenProfile (102), PrfCloseProfile (103), PrfQueryProfile (107), PrfReset (108), PrfQueryProfileInt (114), PrfQueryProfileString (115), PrfWriteProfileString (116), PrfQueryProfileData (117), PrfWriteProfileData (118)
 
@@ -1458,7 +1542,7 @@ EGL 1.5 and OpenGL ES 2.0 to 3.2, by Khronos' specifications. The headers are `<
 
 ### WE programs' calls (ADR-0180)
 
-A WE program (Warpine's own 64-bit format, ADR-0179) may make 1061 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
+A WE program (Warpine's own 64-bit format, ADR-0179) may make 1062 of these calls, and TCPIP64's below, with System V arguments. Its calling convention, its memory, how each module takes its pointers, the calls into the program and what is not there are a chapter of their own: [The WE Platform](#the-we-platform).
 
 ### TCPIP64 — WE programs' sockets (ADR-0181)
 
@@ -1674,7 +1758,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 - `wpclsQueryObject` and `wpclsQueryObjectFromPath` return the object locked (the Reference): unlock it with `wpUnlockObject` when done.
 - Make a class (`<Class>NewClass`, or `_Class` alone) before calling its class methods: `_wpclsNew( _Card, … )` may read the method's token before `_Card` makes the class.
 
-### WARPINE — Warpine's own extensions (56 APIs)
+### WARPINE — Warpine's own extensions (59 APIs)
 
 `WARPINE.DLL` is not an OS/2 module: a program that can be recompiled loads it with `DosLoadModule("WARPINE")` (which fails on OS/2, so it can fall back) and finds the calls with `DosQueryProcAddr` by name or ordinal. They are `_System` (`APIENTRY`) calls returning an `APIRET`, and they take a signed 64-bit count of seconds since 1970-01-01 00:00 UTC (`long long`) on the session clock:
 
@@ -2003,7 +2087,7 @@ A container posted `WM_PICKUP` tells its owner `CN_PICKUP` (mp2 a `CNRDRAGINIT`,
 
 **Keyboard and mouse input (type-ahead).** Input waits in one system queue and is routed when a thread reads it with `WinGetMsg` or `WinPeekMsg` (or inside a modal dialog), as in PM: a key goes to the window that has the focus at that moment, so keys typed while a program is busy follow a focus change the program makes when it handles an earlier key. A thread gets its posted messages first (in the order they were posted), then input, then `WM_PAINT`, then `WM_TIMER`; input is handed out in order: an event for another thread's window waits until that thread reads it. Typed characters are encoded in the codepage of the queue that receives them. A mouse message goes to the deepest visible window under the pointer — a child window of any class, a control, a grandchild — unless the capture or a built-in control held with button 1 takes it; static controls let it through, a disabled window passes it to its parent (ADR-0058). A window whose class has `CS_HITTEST` is first sent `WM_HITTEST` (mp1 = the point in its coordinates, mp2 = 0) when the message is read: `HT_TRANSPARENT` passes it to the windows beneath, `HT_DISCARD` drops it, `HT_ERROR` drops it but still activates the frame of a press; `WinDefWindowProc` answers `HT_ERROR` for a disabled window, else `HT_NORMAL`. A mouse move right behind a move not yet read replaces it. `WinQueryQueueStatus(HWND_DESKTOP)` returns the `QS_*` kinds waiting for the calling thread (posted messages, input, `WM_PAINT`, `WM_TIMER`, `WM_SEMn`, messages sent from other programs) in the high word and those added since its previous call in the low word. Unverified: statics letting the pointer through, no alarm for `HT_ERROR`, only `WinQueryQueueStatus` resetting the low word.
 
-### PMGPI (189 APIs: 186 implemented, 3 stub)
+### PMGPI (190 APIs: 187 implemented, 3 stub)
 
 Drawing primitives (incl. arcs, area patterns and line widths), fonts, mix modes and read-back, colour tables, line types, memory device contexts, bitmaps (uncompressed 1/4/8/24/32-bit or RLE4 / RLE8 / RLE24) and bit-block transfers (the `Dev*` entry points are exported by PMGPI too). Resource calls — `GpiLoadBitmap`, `WinLoadString`, `WinLoadMenu`, `WinLoadAccelTable`, `WinDlgBox` / `WinLoadDlg`, `WinCreateStdWindow(FCF_MENU)`, `DosGetResource`, `DosQueryResourceSize` — load from the module their `hmod` names: `NULLHANDLE` for the executable, else a DLL loaded with `DosLoadModule` (or imported). **Pattern sets** (round eight P7): `GpiSetBitmapId` tags a bitmap with a local identifier (1–254, not one a logical font or another bitmap holds: `PMERR_SETID_IN_USE`), `GpiQueryBitmapHandle` gives it back, and `GpiSetPatternSet` with it makes the bitmap's lower-left 8 × 8 pels the area pattern (black pels clear, the others in the foreground colour, repeated from the reference point); `LCID_DEFAULT` brings the `PATSYM_*` symbols back, as `GpiDeleteSetId` of the identifier does; a font's identifier is refused (`PMERR_INV_PATTERN_SET_ATTR`).
 
@@ -2041,7 +2125,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs`, `pm_psstate.rs` and `pm_palette.rs`, `pm_segment.rs`, 511 ordinals; `--compat` prints the same counts, and unit tests check this table against them and the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -2056,9 +2140,9 @@ Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and 
 | VIOCALLS | sub-dispatcher | 53 | 0 | 53 |
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
-| PMSHAPI (profiles, applications, switch list) | registry | 23 | 6 | 29 |
+| PMSHAPI (profiles, applications, switch list) | registry | 29 | 0 | 29 |
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
-| PMSPL (no queues) | registry | 15 | 0 | 15 |
+| PMSPL (the PDF printer's queue) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
 | WARPINE (Warpine's own extensions) | registry | 60 | 0 | 60 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
@@ -2076,7 +2160,7 @@ Counts are taken from the static registry (`api_registry.rs`, 1875 entries) and 
 | EGL (WE programs' EGL 1.5) | registry | 44 | 0 | 44 |
 | GLESV2 (WE programs' OpenGL ES) | registry | 358 | 0 | 358 |
 | LIBUNI (locales, characters, strings) | registry | 69 | 0 | 69 |
-| **Total** | | **2315** | **71** | **2386** |
+| **Total** | | **2358** | **28** | **2386** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
@@ -2126,21 +2210,21 @@ A WE program calls the same entry points as a 32-bit program, by the System V AM
 
 ### What a WE program may call
 
-Only the 1061 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
+Only the 1062 calls of Warpine's table of WE calls (generated from the SDK headers' prototypes, `we_calls.rs`), a few the call boundary serves itself (`DosCreateThread`, `DosExitList`, `DosGetInfoBlocks`, `DosGetMessage`, SOM's `somInitMIClass`), TCPIP64's, Vulkan's (*Vulkan*, below), OpenGL's and OpenGL ES' (under *Implemented APIs*). Any other returns `ERROR_INVALID_FUNCTION` (1); one of a PM module answers 0 with `PMERR_INVALID_PARAMETERS`.
 
 `DosGetInfoBlocks` gives the 64-bit TIB and PIB (`os2/dos.h` under `__x86_64__`: pointers 8 bytes, the other members as in a 32-bit program).
 
 | Modules | Calls | How their pointers are taken |
 |---|---|---|
-| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 180 | at the program's width: where they are, or in the area as copies for the call |
+| DOSCALLS, QUECALLS, NLS, MSG, UCONV | 181 | at the program's width: where they are, or in the area as copies for the call |
 | LIBUNI | its own table | where they are |
 | TCPIP64 (under *Implemented APIs*; not SO32DLL / TCP32DLL) | its own table | where they are; in the area as copies for the call |
 | VIOCALLS, KBDCALLS, MOUCALLS | 95 | where they are; one in the area as a copy for the call |
 | PMWIN | 219 | strings, buffers, records and message parameters where they are |
-| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 303 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data, the program list's queries and the spooler's where they are; help tables and the standard dialogs' structures through stand-ins |
+| PMGPI, PMSHAPI, PMSPL, PMDRAG, PMWP, PMCTLS, HELPMGR | 306 | in the area as copies as long as the call reads or writes; a bitmap's and a metafile's bits, a profile's data, the program list's queries and the spooler's where they are; help tables and the standard dialogs' structures through stand-ins |
 | SOM | 160 | in the area through stand-ins the kernel follows to the program's own address |
 | OS2IM | 46 | in the area as copies for the call |
-| WARPINE | 51 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
+| WARPINE | 55 | the bus calls as SOM's; the memory calls with 64-bit sizes whole; the others as copies |
 
 ### Where a call's memory may lie
 

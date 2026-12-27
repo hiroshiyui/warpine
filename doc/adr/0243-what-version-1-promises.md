@@ -111,3 +111,7 @@ By the twelve factors (https://12factor.net/): a release has its own number and 
 **Warpine's choices:** all of it; OS/2 published no such marks.
 
 **Sources:** Semantic Versioning 2.0.0, https://semver.org/; The Twelve-Factor App, https://12factor.net/.
+
+**As built (2026-12-27):** `targets/api_marks.toml`; `src/loader/api_marks.rs` reads it for `--compat` and `gen_api`; `gen_api check-marks` / `gen-marks` (`src/bin/gen_api/marks.rs`) check it against the calls and headers and write the manual's *What Stays the Same*. `WrpStartProcess` (WARPINE.6), where Warpine starts a program that has DLLs, is no call of the list and shown as private.
+
+**Tests:** `gen_api`'s `every_call_and_header_has_its_mark`, `each_mistake_is_named` and `the_list_counts_each_call_by_its_own_mark`; `api_registry.rs`'s `the_report_says_what_each_call_promises` and `the_manuals_summary_has_the_reports_counts`; `api_marks.rs`'s own.

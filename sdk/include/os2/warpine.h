@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* os2/warpine.h - Warpine's own extensions (module WARPINE) that the
- * SDK's run-time libraries use (ADR-0107). They are not OS/2 calls: a
- * program that uses them runs on Warpine only. */
+/* os2/warpine.h - Warpine's own extensions (module WARPINE). They are not
+ * OS/2 calls: a program that uses them runs on Warpine only.
+ *
+ * What a later Warpine keeps (ADR-0243; the reference manual's What Stays
+ * the Same lists every call): the time, memory and locale calls are stable,
+ * so is what the language runtimes in every program use. Most others are
+ * provisional: they may change in a minor version. A few are private, and
+ * their comments say so: they are for Warpine's own Workplace Shell and
+ * System Setup, and may change or go at any time. The messages WM_WRP...
+ * and MLM_WRP... and the drag formats are provisional. */
 #ifndef WARPINE_OS2_WARPINE_H
 #define WARPINE_OS2_WARPINE_H
 
@@ -13,7 +20,10 @@ extern "C" {
  * lx-link places at __EH_FRAME_BEGIN__, ending with a zero word. A
  * runtime registers its module's tables when it starts and deregisters
  * them when it ends; an unwinder that reaches another module's frame asks
- * for that module's tables by an address in its code. */
+ * for that module's tables by an address in its code.
+ *
+ * Stable, but for language runtimes only (ADR-0243): the SDK's runtime in
+ * every program makes these calls. */
 APIRET APIENTRY WrpRegisterUnwindTables(PVOID pBegin);
 APIRET APIENTRY WrpDeregisterUnwindTables(PVOID pBegin);
 APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
@@ -72,7 +82,10 @@ APIRET APIENTRY WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag);
  * when the thread starts, that every module of the process shares on
  * that thread (the same address on every thread). Words 0 and 1 belong to
  * the SDK's C++ runtime (the caught exceptions, the uncaught count); the
- * others are reserved. */
+ * others are reserved.
+ *
+ * Stable, but for language runtimes only (ADR-0243): the SDK's runtime in
+ * every program makes this call. */
 #define WRP_RUNTIME_BLOCK_SIZE  64
 #define WRP_RUNTIME_CXX_WORD    0
 APIRET APIENTRY WrpQueryRuntimeBlock(PULONG *ppBlock);
@@ -329,7 +342,8 @@ APIRET APIENTRY WrpSetDesktopWindow(HWND hwndFrame);
  * named pipe, as Warpine names it (the client cannot choose it), NUL-ended
  * in pszProgram (cb bytes). ERROR_BAD_PIPE for a handle that is no pipe's
  * server end, ERROR_PIPE_NOT_CONNECTED without a client,
- * ERROR_BUFFER_OVERFLOW when it does not fit. */
+ * ERROR_BUFFER_OVERFLOW when it does not fit.
+ * Private (ADR-0243): WrpQueryPipeClient. */
 APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
 
 /* The Workplace Shell's Task Bar (ADR-0192): frame hwndFrame of the calling
@@ -338,7 +352,8 @@ APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
  * session's work area leaves free. 0 gives the place up. Only the installed
  * shell may: ERROR_ACCESS_DENIED for any other program, ERROR_INVALID_HANDLE
  * for a window that is not one of its frames, ERROR_INVALID_PARAMETER for an
- * unknown edge or a strip over 256 pels. */
+ * unknown edge or a strip over 256 pels.
+ * Private (ADR-0243): WrpSetTaskbarWindow. */
 #define WRP_EDGE_TOP    0
 #define WRP_EDGE_BOTTOM 1
 #define WRP_EDGE_LEFT   2
@@ -351,7 +366,8 @@ APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness
  * may, once it has a Task Bar: ERROR_ACCESS_DENIED otherwise,
  * ERROR_INVALID_HANDLE for frame 0, ERROR_INVALID_PARAMETER for an empty
  * rectangle or a coordinate below 0 or past 32767, ERROR_NOT_ENOUGH_MEMORY
- * past 128 buttons. */
+ * past 128 buttons.
+ * Private (ADR-0243): WrpSetTaskbarButtonRect. */
 APIRET APIENTRY WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl);
 /* What window hwnd of this process takes of the user's input method
  * (ADR-0215), whether or not it makes input method calls (<os2im.h>):
@@ -430,7 +446,10 @@ HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
  * ERROR_INVALID_PARAMETER when no call is there. WE programs make them
  * too (round nine follow-ups): their code and stacks lie below 4 GB, so the
  * values are 32-bit at both widths, and ERROR_NOT_SUPPORTED answers one
- * that is not. */
+ * that is not.
+ *
+ * Stable, but for language runtimes only (ADR-0243): the SDK's runtime in
+ * every program makes these calls. */
 #define CALLBACK_RET_TRAP  0x010003FEUL
 APIRET APIENTRY WrpQueryCallbackCaller(ULONG ulCfa, PULONG pulEip, PULONG pulEsp);
 APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
@@ -439,7 +458,8 @@ APIRET APIENTRY WrpLeaveCallback(ULONG ulCfa);
  * own call): this program's DosQueryCtryInfo gives it and its formats at
  * once, every other program's from its next message, and programs started
  * later get it too; the code page is kept. ERROR_INVALID_PARAMETER for 0
- * or past 999, ERROR_ACCESS_DENIED in a package's process. */
+ * or past 999, ERROR_ACCESS_DENIED in a package's process.
+ * Private (ADR-0243): WrpSetSessionCountry. */
 APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
 
 /* The user's locale by aspect (ADR-0233, Warpine's own calls): a language
@@ -461,7 +481,9 @@ APIRET APIENTRY WrpSetSessionCountry(ULONG ulCountry);
  * WrpQueryLocaleInfo gives what DosQueryCtryInfo would after
  * WrpSetSessionLocale(pszLocale), or gives now when pszLocale is NULL, in
  * code page ulCodePage (0: the process's), and changes nothing; cb is
- * sizeof(COUNTRYINFO), else ERROR_INVALID_PARAMETER. */
+ * sizeof(COUNTRYINFO), else ERROR_INVALID_PARAMETER.
+ *
+ * Private (ADR-0243): WrpSetSessionLocale, WrpQueryLocaleInfo. */
 #define WRP_LC_MESSAGES  0
 #define WRP_LC_CTYPE     1
 #define WRP_LC_COLLATE   2
@@ -497,7 +519,8 @@ APIRET APIENTRY WrpQueryLanguages(PCSZ pszOffered, PSZ pszLanguages, ULONG cb);
  * COUNTRY=, CODEPAGE= and SET LANG= in C:\CONFIG.SYS then have no effect;
  * WRP_HOST_ASPECTS for a SET LC_...= or several; and
  * WRP_HOST_ENGINE for the input method engine, which stands above those the
- * user profile names. */
+ * user profile names.
+ * Private (ADR-0243): WrpQueryHostLocale. */
 #define WRP_HOST_COUNTRY   0x00000001
 #define WRP_HOST_CODEPAGE  0x00000002
 #define WRP_HOST_ENGINE    0x00000004
@@ -519,7 +542,9 @@ ULONG  APIENTRY WrpQueryHostLocale(VOID);
  * that runs starts again with nothing. Both are ERROR_ACCESS_DENIED in a
  * package's process and ERROR_NOT_SUPPORTED without a shared desktop.
  * WrpQueryEngineLanguages gives the languages of the engine in package file
- * pszPackage, ", " between two; ERROR_NOT_SUPPORTED when it is no engine. */
+ * pszPackage, ", " between two; ERROR_NOT_SUPPORTED when it is no engine.
+ * Private (ADR-0243): WrpApplyInputMethods, WrpClearEngineData,
+ * WrpQueryEngineLanguages. */
 #define WRP_INPUT_APP      "Warpine_Input"
 #define WRP_INPUT_ENGINES  "Engines"
 #define WRP_INPUT_NEXTKEY  "NextKey"
@@ -537,6 +562,7 @@ APIRET APIENTRY WrpQueryEngineLanguages(PCSZ pszPackage, PSZ pszLanguages, ULONG
  * WRP_GRANT_KEEP. Only the installed Shell may call it
  * (ERROR_ACCESS_DENIED); ERROR_INVALID_PARAMETER for a name that is no
  * file's, no package ID, or a file of C:\OS2 or C:\WARPINE.
+ * Private (ADR-0243): WrpGrantFile.
  *
  * WRP_FDS_KEEPBOX in a FILEDLG's fl adds a check box, WRP_DID_KEEP_CB,
  * to the standard file dialog: "Keep for this program's next runs". */
@@ -565,7 +591,8 @@ APIRET APIENTRY WrpGrantFile(PCSZ pszPackage, PCSZ pszFile, ULONG fl);
  * the run going. An empty string when there are none.
  * ERROR_ACCESS_DENIED in a package's process, ERROR_BAD_FORMAT for a file
  * that is no package, ERROR_BUFFER_OVERFLOW when cbBuf is too small. The
- * settings are those this program started with. */
+ * settings are those this program started with.
+ * Private (ADR-0243): WrpQueryPackageGrants. */
 APIRET APIENTRY WrpQueryPackageGrants(PCSZ pszPackage, PSZ pszBuf, ULONG cbBuf);
 
 /* A wallpaper behind a window (ADR-0208): Warpine's presentation

@@ -10,8 +10,9 @@
 #
 # write runs gen_api's gen-we-calls (src/loader/we_calls.rs) and
 # gen-rust-sys (the Rust crate's bindings, with clang): run it after a
-# header of sdk/include changes. The checks are gen_api's check,
-# validate-doc, check-headers, check-we-calls and check-rust-sys, and
+# header of sdk/include changes; and gen-marks (the manual's list of what
+# is stable, ADR-0243). The checks are gen_api's check,
+# validate-doc, check-headers, check-marks, check-we-calls and check-rust-sys, and
 # gen_arch's, gen_vulkan's, gen_gl's and gen_locales' checks (the last three
 # need vendor/setup_vulkan_headers.sh, vendor/setup_opengl_registry.sh and
 # vendor/setup_cldr.sh once, else they skip). A failing step prints its output; the exit code is
@@ -42,6 +43,7 @@ step() {
 if [ "$mode" != check ]; then
     step gen_api gen-we-calls
     step gen_api gen-rust-sys
+    step gen_api gen-marks
     [ -e vendor/vulkan/vk.xml ] && step gen_vulkan write
     [ -e vendor/opengl/gl.xml ] && step gen_gl write
     [ -e vendor/cldr/VERSION ] && step gen_locales write
@@ -53,6 +55,7 @@ fi
 step gen_api check
 step gen_api validate-doc
 step gen_api check-headers
+step gen_api check-marks
 step gen_api check-we-calls
 step gen_api check-rust-sys
 step gen_arch check

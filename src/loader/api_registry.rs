@@ -2974,9 +2974,6 @@ const STUB_ORDINALS: &[u32] = &[
     // The REXX macro space is not there (ADR-0085).
     REXXAPI_BASE + 22, REXXAPI_BASE + 23, REXXAPI_BASE + 24, REXXAPI_BASE + 25,
     REXXAPI_BASE + 26, REXXAPI_BASE + 27, REXXAPI_BASE + 28,
-    // The 1.x program list: empty, no public description (TODOs).
-    PMSHAPI_BASE + 104, PMSHAPI_BASE + 106, PMSHAPI_BASE + 109, PMSHAPI_BASE + 110,
-    PMSHAPI_BASE + 111, PMSHAPI_BASE + 113,
     // Words to register, dialogs, private calls and a program's own strings:
     // no engine offers them (im32.rs).
     OS2IM_BASE + 107, OS2IM_BASE + 109, OS2IM_BASE + 110, OS2IM_BASE + 111, OS2IM_BASE + 112,
@@ -2985,6 +2982,10 @@ const STUB_ORDINALS: &[u32] = &[
     // described nowhere (ADR-0217).
     OPENGL_BASE + 134, OPENGL_BASE + 135, OPENGL_BASE + 186, OPENGL_BASE + 225, OPENGL_BASE + 288,
 ];
+
+/// The one entry that is no call of the def: Warpine starts programs there
+/// itself (`WARPINE.6`).
+const START_THUNK: (&str, &str) = ("WARPINE", "WrpStartProcess");
 
 /// VIOCALLS ordinals of `viocalls.rs`, `vio_lvb.rs` and `vio_fullscreen.rs`.
 const VIOCALLS_ORDINALS: u32 = 53;
@@ -3009,7 +3010,9 @@ const SUB_DISPATCHER_ORDINALS: u32 =
 /// Generate a human-readable OS/2 API compatibility report.
 ///
 /// Sections:
-/// 1. Per-module table of all registry entries (implemented vs. stub)
+/// 1. Per-module table of all registry entries (implemented vs. stub), with
+///    what each promises (ADR-0243): the module's mark, and a call's own
+///    where it differs
 /// 2. Sub-dispatcher summaries for VIOCALLS, KBDCALLS, MOUCALLS, PMWIN, PMGPI
 /// 3. Aggregate statistics
 pub fn compat_report() -> String {
@@ -3025,6 +3028,15 @@ pub fn compat_report() -> String {
         by_module.entry(entry.module).or_default().push(entry);
     }
 
+    let marks = super::api_marks::parse(super::api_marks::MARKS).expect("targets/api_marks.toml, checked by a test");
+    let of_module = |module: &str| marks.iter().find(|t| t.name == module);
+    let mark = |module: &str| of_module(module).and_then(|t| t.mark).map_or("", |m| m.word());
+    let own_mark = |module: &str, call: &str| match of_module(module).and_then(|t| t.of(call)) {
+        _ if (module, call) == START_THUNK => "  private: where a program with DLLs starts".to_owned(),
+        Some((m, why)) if !why.is_empty() => format!("  {}: {why}", m.word()),
+        _ => String::new(),
+    };
+
     let mut total_impl  = 0u32;
     let mut total_stubs = 0u32;
 
@@ -3032,12 +3044,12 @@ pub fn compat_report() -> String {
         let module_stubs = entries.iter().filter(|e| STUB_ORDINALS.contains(&e.ordinal)).count();
         let module_impl  = entries.len() - module_stubs;
         out.push_str(&format!(
-            "{module}  ({} implemented, {} stub)\n",
-            module_impl, module_stubs
+            "{module}  ({} implemented, {} stub), {}\n",
+            module_impl, module_stubs, mark(module)
         ));
         for e in entries {
             let tag = if STUB_ORDINALS.contains(&e.ordinal) { "[stub]" } else { "      " };
-            out.push_str(&format!("  {tag}  [{:>4}]  {}\n", e.ordinal, e.name));
+            out.push_str(&format!("  {tag}  [{:>4}]  {}{}\n", e.ordinal, e.name, own_mark(module, e.name)));
         }
         out.push('\n');
         total_impl  += module_impl  as u32;
@@ -3047,7 +3059,7 @@ pub fn compat_report() -> String {
     // Sub-dispatcher summaries
     out.push_str("Sub-dispatchers (separate from registry)\n");
     out.push_str("----------------------------------------\n");
-    out.push_str(&format!("  VIOCALLS   {VIOCALLS_ORDINALS} implemented  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
+    out.push_str(&format!("  VIOCALLS   {VIOCALLS_ORDINALS} implemented, {}  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
                   VioGetCurPos, VioScrollUp, VioScrollDn, VioWrtCharStrAtt, VioWrtCellStr, VioWrtNCell, \
                   VioWrtNAttr, VioReadCellStr, VioSetCurType, VioGetCurType, VioGetConfig, VioGetAnsi, VioSetAnsi, \
                   VioCheckCharType, VioWrtCharStr, VioWrtNChar, VioReadCharStr, VioScrollLf, VioScrollRt, \
@@ -3056,20 +3068,20 @@ pub fn compat_report() -> String {
                   VioSavRedrawWait, VioSavRedrawUndo, VioModeWait, VioModeUndo, VioGetFont, VioSetFont, \
                   VioRegister, VioDeRegister, VioGlobalReg, VioPrtSc, VioPrtScToggle, \
                   VioCreatePS, VioDestroyPS, VioAssociate, VioShowPS, VioGetOrg, VioSetOrg, \
-                  VioGetDeviceCellSize, VioSetDeviceCellSize)\n"));
-    out.push_str(&format!("  KBDCALLS   {KBDCALLS_ORDINALS} implemented  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
+                  VioGetDeviceCellSize, VioSetDeviceCellSize)\n", mark("VIOCALLS")));
+    out.push_str(&format!("  KBDCALLS   {KBDCALLS_ORDINALS} implemented, {}  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
                   KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdSetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch, \
-                  KbdRegister, KbdDeRegister, KbdSetCustXt, KbdSetFgnd)\n"));
-    out.push_str(&format!("  MOUCALLS   {MOUCALLS_ORDINALS} implemented  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \
+                  KbdRegister, KbdDeRegister, KbdSetCustXt, KbdSetFgnd)\n", mark("KBDCALLS")));
+    out.push_str(&format!("  MOUCALLS   {MOUCALLS_ORDINALS} implemented, {}  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \
                   MouGetNumQueEl, MouGet/SetPtrPos, MouGetNumButtons, MouGetNumMickeys, \
                   MouGet/SetDevStatus, MouGet/SetEventMask, MouGet/SetScaleFact, \
                   MouDrawPtr, MouRemovePtr, MouGet/SetPtrShape, MouSynch, MouRegister, MouDeRegister, \
-                  MouGet/SetHotKey, MouGet/SetThreshold, MouInitReal)\n"));
-    out.push_str(&format!("  PMWIN     {PMWIN_ORDINALS} implemented  (WinInitialize, message queues, hooks, broadcasts, window mgmt, \
-                  input, paint, timers, menus, dialogs, controls, clipboard, resources, regions, atoms, DDE)\n"));
-    out.push_str(&format!("  PMGPI     {} implemented, {PMGPI_STUBS} stub  (presentation spaces, colour and mix, \
+                  MouGet/SetHotKey, MouGet/SetThreshold, MouInitReal)\n", mark("MOUCALLS")));
+    out.push_str(&format!("  PMWIN     {PMWIN_ORDINALS} implemented, {}  (WinInitialize, message queues, hooks, broadcasts, window mgmt, \
+                  input, paint, timers, menus, dialogs, controls, clipboard, resources, regions, atoms, DDE)\n", mark("PMWIN")));
+    out.push_str(&format!("  PMGPI     {} implemented, {PMGPI_STUBS} stub, {}  (presentation spaces, colour and mix, \
                   lines, boxes, arcs, text, text layout and character attributes, logical fonts, font metrics, bitmaps, regions, clipping, \
-                  areas, paths, curves, transforms, save / restore)\n", PMGPI_ORDINALS - PMGPI_STUBS));
+                  areas, paths, curves, transforms, save / restore)\n", PMGPI_ORDINALS - PMGPI_STUBS, mark("PMGPI")));
     out.push('\n');
 
     // Aggregate statistics
@@ -3153,6 +3165,31 @@ mod tests {
             super::STUB_ORDINALS.len());
     }
 
+    /// The manual's summary table is this report's: a row for each module,
+    /// and the total (the program list stood there as stubs for weeks).
+    #[test]
+    fn the_manuals_summary_has_the_reports_counts() {
+        let manual = include_str!("../../doc/reference_manual.md");
+        let table = manual.split_once("| Module | Dispatch |").expect("the summary table").1;
+        let rows: Vec<Vec<&str>> = table.lines().skip(2).take_while(|l| l.starts_with('|'))
+            .map(|l| l.split('|').map(|c| c.trim().trim_matches('*')).collect()).collect();
+        let count = |module: &str, entries: usize, stubs: usize| {
+            let row = rows.iter().find(|r| r[1].split(' ').next() == Some(module)).unwrap_or_else(|| panic!("no row for {module}"));
+            assert_eq!(row[3..6], [(entries - stubs).to_string(), stubs.to_string(), entries.to_string()], "{module}");
+        };
+        let modules: std::collections::BTreeSet<&str> = REGISTRY.iter().map(|e| e.module).collect();
+        for module in &modules {
+            let of = REGISTRY.iter().filter(|e| e.module == *module);
+            count(module, of.clone().count(), of.filter(|e| super::STUB_ORDINALS.contains(&e.ordinal)).count());
+        }
+        for (module, n, stubs) in [("VIOCALLS", super::VIOCALLS_ORDINALS, 0), ("KBDCALLS", super::KBDCALLS_ORDINALS, 0), ("MOUCALLS", super::MOUCALLS_ORDINALS, 0),
+                                   ("PMWIN", super::PMWIN_ORDINALS, 0), ("PMGPI", super::PMGPI_ORDINALS, super::PMGPI_STUBS)] {
+            count(module, n as usize, stubs as usize);
+        }
+        count("Total", REGISTRY.len() + super::SUB_DISPATCHER_ORDINALS as usize, super::STUB_ORDINALS.len() + super::PMGPI_STUBS as usize);
+        assert_eq!(rows.len(), modules.len() + 6, "a row for a module that is not there");
+    }
+
     /// Distinct ordinals of the `N => {` arms followed by a `// ApiName(`
     /// comment, the form every PM sub-dispatcher arm takes.
     fn dispatched_ordinals(sources: &[&str]) -> std::collections::BTreeSet<u32> {
@@ -3188,6 +3225,22 @@ mod tests {
         assert_eq!(names("PMGPI"), gpi, "PMGPI name table");
     }
 
+    /// What a call promises (ADR-0243): the module's mark beside its
+    /// counts, a call's own where it has one.
+    #[test]
+    fn the_report_says_what_each_call_promises() {
+        let report = super::compat_report();
+        let line = |name: &str| report.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("no {name}"));
+        assert!(line("SOM  (").ends_with("provisional"), "{}", line("SOM  ("));
+        assert!(line("  DosDebug").ends_with("DosDebug  provisional: a stub"));
+        assert!(line("  DosOpen").ends_with("DosOpen"), "as its module");
+        assert!(line("  WrpAllocMem").ends_with("stable: memory"));
+        assert!(line("  WrpStartProcess").contains("private"));
+        for module in ["VIOCALLS", "KBDCALLS", "MOUCALLS", "PMWIN", "PMGPI"] {
+            assert!(report.lines().any(|l| l.trim_start().starts_with(module) && l.contains(", stable  (")), "{module}");
+        }
+    }
+
     #[test]
     fn test_compat_report_marks_only_no_op_stubs() {
         // SEH works: DosRaiseException / DosUnwindException are not stubs.
@@ -3195,7 +3248,9 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (175 implemented, 4 stub)"), "{report}");
+        assert!(report.contains("DOSCALLS  (175 implemented, 4 stub), stable"), "{report}");
+        // The program list is built (WPProgram objects), all six calls of it.
+        assert!(report.contains("PMSHAPI  (29 implemented, 0 stub), stable"), "{report}");
     }
 
     // ── registry ─────────────────────────────────────────────────────────────

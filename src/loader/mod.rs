@@ -87,6 +87,7 @@ pub mod portal;
 pub mod vm_backend;
 pub mod api_trace;
 pub mod api_registry;
+mod api_marks;
 mod kvm_backend;
 mod guest_mem;
 mod guest_ptr;

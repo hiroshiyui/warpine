@@ -12,6 +12,17 @@ Every item below serves these goals, in this order:
 4. **Usability and accessibility matter, and are always to be considered.**
 5. **Not only keeping the OS/2 API alive, but giving it new life: able to support modern operating-system and computing concepts.**
 
+## Stable APIs before 1.0.0
+
+ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
+
+- [ ] **A guard:** a recorded list of the stable ordinals, prototypes, constants and layouts, which later changes are compared with; a few programs built with an older SDK, run in CI.
+- [ ] **The calls under abuse** (ADR-0244 to be written): wrong pointers, sizes, handles and orders, several threads, full tables, a sudden end; nothing crashes, hangs or is left over.
+- [ ] **A missing call or a newer format is told:** an import by name that is not there leaves a bad address today, and many missing ordinals are noticed only when called. A way for a program to ask for Warpine's version.
+- [ ] **Warpine's own calls, once more:** `WrpIoSubmit` and `WrpIoSubmit2`, the three host notification calls, `ulUser`, sizes in structures that may grow. The four time calls (`WrpTime64` and its like) are in no header, so a WE program cannot make them.
+- [ ] **Each stable call's parameters, limits and errors** against the public references, with tests: the kernel; windows and controls; drawing, profiles, printing, drag and drop, help; console, sockets, the C library. A stub among them that reports success for nothing done should fail instead.
+- [ ] **Files and upgrades:** each format's version, and the data of older releases.
+
 ## Security
 
 - [ ] **Namespaces for packages** (ADR-0169; steps 1, 2 and 4 done and on by default, `WARPINE_NAMESPACES=off` turns them off)
