@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `./vendor/setup_mozc.sh`, then `make -C apps/japanese install-package`.
 - **More of Presentation Manager from Rust** (round eighty): `warpine-os2` has safe calls for containers with columns, trees and icons, for pictures and a program's own formats on the clipboard, for fonts and bitmaps, and for files that a drag's source makes for its target. `samples/rust_pm_data` shows them, as a 32-bit and as a WE program.
 - **WE programs can use more than 48 GB of memory** (round eighty-three, ADR-0242), as much as the machine has. Raise `--high-memory-frames` (to 512G at most) and the session's limit, `WARPINE_SESSION_MEMORY_MAX`; past 64 GB `--high-memory-area` too. The defaults stay: 3 GB for a program, 8 GB for a session.
+- **Cangjie, fifth generation** (倉頡五代, ADR-0228 addendum), as the package `org.warpine.cangjie5`, by the table of its inventor's own studio: `make -C apps/tableinput install-package`, then System Setup's Input page.
 - **C++ exceptions may leave more of Warpine's calls** (round eighty-one, ADR-0207): one thrown in a window's drag messages, or in a message that arrives while the program waits for its own send, reaches the `catch` around `DrgDrag` or `WinSendMsg`. It ended the program before. The drag ends as a cancelled one, the send is given up.
   - The SDK's headers name whose loop a message filter is called from (`MSGF_DIALOGBOX`, `MSGF_MESSAGEBOX`, `MSGF_TRACK`).
 

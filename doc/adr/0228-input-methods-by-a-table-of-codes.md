@@ -31,7 +31,7 @@ Tables have been passed around as `.cin` files since xcin, so a user of a rarer 
    |---|---|---|
    | Cangjie 3 | `tcj.cin` (Chao Wei-Lun, 1999) | GPL, stated in the file without a version |
    | Array 30 | `array30.cin`, `array-shortcode.cin` | the inventor's statement; since the addendum his public licence |
-   | Cangjie 5 | `cj5.cin` | none stated, so it is not passed on; `make own-package` makes a user's own package of it |
+   | Cangjie 5 | `cj5.cin` | none stated, so it is not passed on; `make own-package` makes a user's own package of it *(since 2026-12-27 a package, from its inventor's own table: the addendum)* |
 
    **The inventor's statement** ([kept in the wiki of the tables' editor](https://github.com/gontera/array30/wiki)) gives "the method itself and its code tables" for free to the makers of Chinese systems, for any of them, with no contract, fee or notice, and has him answer for the right to do so. OpenVanilla's `lookup-array30.cin`, an earlier release by the same editor, says it is as public as the originals, or under the GPL 2 or later. The present release states no licence itself; its head names the editor's site and wiki, where the statement is. That the statement covers the editor's tables, which are made from the inventor's, is Warpine's reading. It is what sets this table apart from `cj5.cin` and `array40.cin`, for which there is no statement at all.
 
@@ -70,3 +70,20 @@ The 30-key table's own home is [gontera/array30](https://github.com/gontera/arra
 The list of 60,000 phrases stays out: its home gives it "for the development of Array input methods", which is narrower than the licence.
 
 Test: `input::sdk_tests::array_with_40_keys_chooses_by_signs`.
+
+## Addendum 2026-12-27: Cangjie's fifth generation, from its inventor's site
+
+The maintainer pointed out that Chu Bong-Foo gave up the patent for Cangjie in 1982 ([Wikipedia](https://en.wikipedia.org/wiki/Cangjie_input_method)), and to the table his studio offers for Linux ([the page](http://cbflabs.com/index.php?id=135), [`linuxcjbig5.zip`](http://cbflabs.com/upfile/135/linuxcjbig5.zip), 2002, "supplied by Mr. Chu"; both read 2026-12-27).
+
+**Decision (the maintainer's):** `org.warpine.cangjie5` is that table, the second exception to OpenVanilla as the only source: its origin is certain. `make_tables.py` takes the archive by its SHA-256.
+
+**What it rests on,** so that a later reader can judge it anew:
+
+- The method is free for all: its patent was given up.
+- The table is a work of its own, and the archive names no licence. Its head says 「此源碼表完整放出，以方便個人修改」, "this source table is released in full, to make it easy for people to modify".
+- The foot of every page of the site says 「本站之資料、著作歡迎網友註明出處後轉載，但嚴禁以商業行為牟利」: material and works of this site may be copied with the source named, commercial gain is strictly forbidden. A table under that condition could not be passed on under the GPL. The maintainer reads it as being about the web pages, not about the table.
+- If that reading should turn out wrong, the package goes and nothing else changes. A table of the fifth generation under the MIT licence exists: [Jackchows/Cangjie5](https://github.com/Jackchows/Cangjie5), revised by users of Cangjie, with codes that differ in places.
+
+**Made from it:** 14,843 codes, the characters of Big-5. The file is in Big-5 with ETEN's radicals and signs. 139 codes of characters in the studio's own fonts, which have no Unicode, are left out, and so is the code of the full-width space, which the format cannot tell from a gap. The engine needed no change.
+
+Test: `input::sdk_tests::cangjie_5_differs_where_its_inventor_changed_it`; `the_table_engine_types_by_the_table_of_its_package` types by the package.

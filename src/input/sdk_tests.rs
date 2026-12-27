@@ -336,13 +336,28 @@ fn cangjie_is_typed_by_its_table() {
     }
 }
 
+/// The fifth generation's own table (ADR-0228 addendum 2026-12-27): the
+/// codes its inventor changed, a radical of Big-5's extension, a sign, and
+/// nothing of the fonts that have no Unicode.
+#[test]
+fn cangjie_5_differs_where_its_inventor_changed_it() {
+    let mut third = compose::Composer::new(table_of("cangjie3.cin"));
+    let mut fifth = compose::Composer::new(table_of("cangjie5.cin"));
+    for (text, old, new) in [("黃", "tmwc_", "tlwc_"), ("倉", "omar_", "oiar_"), ("鬼", "hi_1", "hui_"), ("以", "lio_", "vio_")] {
+        assert_eq!((&*spelt(&mut third, old), &*spelt(&mut fifth, new)), (text, text));
+        assert_ne!(spelt(&mut fifth, old), text, "{old}");
+    }
+    assert_eq!(["hqi_", "l_", "nnk_", "zxab_"].map(|k| spelt(&mut fifth, k)), ["我", "中", "廴", "，"]);
+    assert_eq!(spelt(&mut fifth, "zzaaa_"), "", "a character of the studio's font");
+}
+
 /// A composer of a table with these heads, keys and codes.
 fn composer(head: &str, names: &str, codes: &str) -> compose::Composer {
     let file = format!("{head}\n%keyname begin\n{names}\n%keyname end\n%chardef begin\n{codes}\n%chardef end\n");
     compose::Composer::new(table::Table::parse(file.as_bytes()).unwrap())
 }
 
-/// OpenVanilla's table of the fifth generation, which a user packs: codes in
+/// OpenVanilla's table of the fifth generation, as a user may pack one: codes in
 /// capitals behind spaces, signs that are codes of their own and end one.
 #[test]
 fn a_table_written_as_openvanillas_cangjie_5_types() {

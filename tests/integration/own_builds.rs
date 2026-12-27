@@ -1639,6 +1639,8 @@ fn the_table_engine_types_by_the_table_of_its_package() {
         ("array40", "text aadd\ntext [\n", ["key [: taken, commits 刓, mode 行40", "key a: taken, composes 1- with the cursor at 2, offers 一 and chose 一, mode 行40, keys '[]-=\"{}_"]),
         ("cangjie3", "text om\nkey space\nkey 2\n", ["key o: taken, composes 人 with the cursor at 1, offers 人 and chose 人, mode 倉3, keys 123456789",
                                                       "key 2: taken, commits 仜, mode 倉3"]),
+        ("cangjie5", "text om\nkey space\nkey esc\ntext hqi\nkey enter\n", ["key o: taken, composes 人 with the cursor at 1, offers 人 and chose 人, mode 倉5, keys 123456789",
+                                                                       "key enter: taken, commits 我, mode 倉5"]),
         ("cangjie3", "text hqi\nkey enter\nkey shift+space\n", ["key enter: taken, commits 我, mode 倉3", "key shift+space: taken, mode 全倉3"]),
     ] {
         let text = tried(dir.path(), Path::new(&format!("org.warpine.{id}")), &format!("engine\nfocus text\n{steps}"));
