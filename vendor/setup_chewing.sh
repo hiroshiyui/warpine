@@ -21,7 +21,9 @@
 # git checks what it fetched against (symbols.dat is one of theirs); the
 # language model (git LFS), the crate and the three files built are refused
 # unless their SHA-256 match. The tool's
-# crates come by libchewing's own Cargo.lock. To move to a newer libchewing,
+# crates come by libchewing's own Cargo.lock. What is there already (CI keeps
+# git's objects and the two downloads between runs, ADR-0106) is checked
+# again as if it had just come: every object against its name. To move to a newer libchewing,
 # change the commits, then the digests the script names, and the patches.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -65,22 +67,32 @@ download() {
     mv -- "$1.part" "$1"
 }
 
+# <directory> <commit>: the commit is there whole, and every object is what
+# its name says. git itself does not look at that when it checks out.
+sound() {
+    git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null || return 1
+    echo "$2" > "$1/.git/shallow"
+    git -C "$1" fsck --full --no-dangling "$2" >/dev/null 2>&1
+}
+
 # <directory> <repository> <commit>: that commit alone, no hooks, no LFS.
 checkout() {
     local git=(git -C "$1" -c protocol.allow=never -c protocol.https.allow=always -c core.hooksPath=/dev/null) i
     export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
-    if [ ! -d "$1/.git" ]; then
-        mkdir -p "$1"
-        git -C "$1" init -q
-    fi
+    mkdir -p "$1"
+    # Of a kept one only the objects are there.
+    git -C "$1" init -q
     # One that was interrupted leaves its locks, and nobody else works here.
     rm -f -- "$1/.git/index.lock" "$1/.git/shallow.lock"
-    if ! "${git[@]}" cat-file -e "$3^{commit}" 2>/dev/null; then
+    if ! sound "$1" "$3"; then
+        rm -rf -- "$1/.git"
+        git -C "$1" init -q
         for i in 1 2 3 4 5; do
             "${git[@]}" fetch -q --depth 1 "$SITE/$2" "$3" && break
             [ "$i" = 5 ] && { say "cannot fetch $2 at $3" >&2; exit 1; }
             sleep $((i * 10))
         done
+        sound "$1" "$3" || { say "$2 at $3 is damaged" >&2; exit 1; }
     fi
     "${git[@]}" checkout -q --force "$3"
 }

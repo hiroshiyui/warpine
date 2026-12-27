@@ -129,3 +129,15 @@ A run took as long as its slowest entry, `watcom`, about 30 minutes; `gcc` and `
 **Warpine's choices (unverified):** a hash of the contents and not make's timestamps, which a fresh checkout or a switched branch gets wrong.
 
 **Consequences.** All integration tests take 6 and a half minutes on the same machine (383 s in place of 771 to 851). Nothing is tested less, but one thing is tested once and not many times: that a makefile gets the SDK built when it is missing. What is left is mostly waiting, for scripted sessions that run by the clock.
+
+## Addendum (2026-12-27): libchewing kept between runs
+
+codeberg.org was down for hours, and `own-builds` failed in two runs in a row, five attempts each: it fetches libchewing and its dictionary there (ADR-0229), and GitHub's copies of the two repositories lack the pinned commits.
+
+**Decision.** That job keeps what `vendor/setup_chewing.sh` downloads with the same pinned `actions/cache`: git's objects of the two commits, the language model and the crate. The rule of the crates' cache holds, that only what is checked again when it is used may be kept:
+
+- **Git's objects** are checked with `git fsck` against their names, starting from the pinned commit. git does not do that when it checks out, so the script does, also after a fetch. The repository around them (its configuration, hooks and index) is not kept but made anew, as git would run what it names.
+- **The language model and the crate** are refused unless their SHA-256 match, as before.
+- What does not pass is thrown away and fetched again.
+
+**Consequences.** A run fails for codeberg.org only when that site is down and the cache is empty: the first time, after the cache was dropped (GitHub does so after seven days without use), or when the pinned commits changed. The cache is saved only by a run whose tests passed.

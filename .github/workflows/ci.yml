@@ -6,7 +6,7 @@
 #
 # Supply chain: one action, GitHub's own actions/cache, pinned to a full
 # commit SHA (ADR-0106 addendum, 2026-12-09), keeps the crates cargo fetches
-# between runs; no other actions. The checkout is plain git, and everything
+# and libchewing's sources between runs; no other actions. The checkout is plain git, and everything
 # else runs in the image, whose inputs are pinned by digest, snapshot date
 # and SHA-256. ci/run.sh runs the same entries on a workstation.
 name: CI
@@ -79,6 +79,23 @@ jobs:
             target/ci-cargo-home/git/db
           key: crates-v2-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
           restore-keys: crates-v2-
+
+      # What vendor/setup_chewing.sh fetches from codeberg.org, so that a run
+      # does not fail when that site is down (ADR-0106 addendum,
+      # 2026-12-27). Only what the script checks again: git's objects
+      # (against their names, from the pinned commits) and the files with a
+      # SHA-256; never a repository's configuration or a checked-out source.
+      - name: Keep libchewing between runs
+        if: matrix.entry == 'own-builds'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            vendor/chewing/dl/code/.git/objects
+            vendor/chewing/dl/data/.git/objects
+            vendor/chewing/dl/static_lm.arpa
+            vendor/chewing/dl/*.crate
+          key: chewing-v1-${{ hashFiles('vendor/setup_chewing.sh') }}
+          restore-keys: chewing-v1-
 
       - name: Run the matrix entry in the pinned image
         env:

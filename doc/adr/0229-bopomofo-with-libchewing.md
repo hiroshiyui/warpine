@@ -32,7 +32,7 @@ Two things stand in the way. It uses Rust's `std`, and Warpine's guest targets h
 ## Consequences
 
 - Building the engine's package needs the net once, and a few minutes.
-- CI fetches from codeberg.org in one job (`own-builds`); when that site is down, the job fails.
+- CI fetches from codeberg.org in one job (`own-builds`). Since 2026-12-27 it keeps what it fetched between runs (ADR-0106 addendum), so the job fails only when that site is down and nothing is kept.
 - A newer libchewing means new commits, new digests, and a look at the patch.
 - `std-subset` will grow with the next ported library.
 
