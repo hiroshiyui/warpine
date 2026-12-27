@@ -119,7 +119,7 @@ pub struct StartOptions {
 /// directly, and `x + cx` must not overflow (code review 2026-12-08).
 fn bounded_swp(fl: u32, x: i64, y: i64, cx: i64, cy: i64) -> (u32, i32, i32, i32, i32) {
     let v = |n: i64| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    let (x, y, cx, cy) = super::pm_win::bound_window_geometry(v(x), v(y), v(cx), v(cy));
+    let (x, y, cx, cy) = super::pm_create::bound_window_geometry(v(x), v(y), v(cx), v(cy));
     (fl, x, y, cx, cy)
 }
 

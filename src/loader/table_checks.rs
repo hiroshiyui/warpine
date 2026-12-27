@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The consistency checks of the kernel's tables (ADR-0193 rule 8): in debug
+//! builds each table's invariants after a DOSCALLS call, and the tables
+//! against each other, also at the process's end.
+
+use super::mutex_ext::MutexExt;
+
+/// Tables up to this many entries are checked after every call
+/// (`check_kernel_invariants`); larger ones less often.
+const KERNEL_CHECK_FULL: usize = 256;
+
+/// Calls checked so far, for spacing the checks of large tables.
+static KERNEL_CHECK_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The kernel's tables against each other (round eight K2, ADR-0193
+/// rule 8): every mutex held is held by a running thread, and the pipe
+/// table holds exactly the numbers the drive manager reserved for it.
+/// Sound with other threads running (ADR-0193 addendum, round
+/// forty-eight): a thread gives up its mutexes before the thread table says
+/// it ended, and its number is never another's; the pipe table's lock is
+/// held through every change of the two tables (`add_pipe_handle`,
+/// `put_pipe_handle_at`, `close_pipe_handle`), so both are read under it. A
+/// table whose lock is busy is left for a later call, as in
+/// `check_kernel_invariants`. `handle_mgr` comes before `drive_mgr`.
+pub fn cross_table_invariants(shared: &super::SharedState) -> Result<(), String> {
+    compare_tables(shared, false).map(|_| ())
+}
+
+/// The comparisons of [`cross_table_invariants`]: whether each was made
+/// (mutexes, pipes), or left as a table was busy; with `wait`, both are.
+fn compare_tables(shared: &super::SharedState, wait: bool) -> Result<(bool, bool), String> {
+    let held = shared.sem_mgr.lock_or_recover().held_mutexes();
+    let threads = if wait { Some(shared.threads.table.lock_or_recover()) } else { shared.threads.table.try_lock().ok() };
+    let stale: Option<Vec<(u32, u32)>> = threads.map(|threads| held.into_iter()
+        .filter(|&(_, v)| !threads.is_running(super::threads::tid_of_vcpu(v))).collect());
+    let mutexes = stale.is_some();
+    // A thread that ended between the two looks gave up its mutexes
+    // before the thread table said so (`owner_ended` first): looked at
+    // again, only one still held is broken.
+    if let Some(stale) = stale.filter(|s| !s.is_empty()) {
+        let now = shared.sem_mgr.lock_or_recover().held_mutexes();
+        if let Some((h, v)) = stale.iter().find(|p| now.contains(p)) {
+            return Err(format!("mutex {h:#x} held by thread {} (vCPU {v}), which is not running",
+                               super::threads::tid_of_vcpu(*v)));
+        }
+    }
+    let hm = if wait { Some(shared.handle_mgr.lock_or_recover()) } else { shared.handle_mgr.try_lock() };
+    let Some(hm) = hm else { return Ok((mutexes, false)) };
+    let dm = if wait { Some(shared.drive_mgr.lock_or_recover()) } else { shared.drive_mgr.try_lock() };
+    let Some(dm) = dm else { return Ok((mutexes, false)) };
+    let (pipes, reserved) = (hm.numbers(), dm.pipe_handle_numbers());
+    if pipes != reserved {
+        return Err(format!("the pipe table holds {pipes:?}, the drive manager reserved {reserved:?}"));
+    }
+    Ok((mutexes, true))
+}
+
+/// At the process's end, after its threads ended (round eight K2): the
+/// cross-table checks in debug builds; a broken one panics.
+pub fn check_tables_at_end(shared: &super::SharedState) {
+    if !cfg!(debug_assertions) { return; }
+    // Mutexes of threads that ended went to the owner-died state, so
+    // none is held now; pipes as after any call.
+    // No later call looks again: the locks are waited for.
+    if let Err(e) = compare_tables(shared, true) {
+        panic!("the process ended with its kernel tables inconsistent with each other: {e}");
+    }
+}
+
+impl super::Loader {
+    /// The kernel's tables' invariants (ADR-0193 rule 8), checked after
+    /// each DOSCALLS call in debug builds: a call that leaves one broken
+    /// panics there, naming itself. Each manager's lock is taken alone.
+    pub(crate) fn check_kernel_invariants(&self, ordinal: u32) {
+        if !cfg!(debug_assertions) { return; }
+        // One table at a time: guards made inside one expression would all
+        // live to its end, holding `sem_mgr` (40) while `queue_mgr` (30) is
+        // taken.
+        // A walk of every table after every call is quadratic in a program
+        // filling a table (65,536 semaphores, `semquery_test`): past
+        // `KERNEL_CHECK_FULL` entries a table is walked every
+        // size / `KERNEL_CHECK_FULL` calls, so checking costs about the
+        // same per call at any size.
+        let calls = KERNEL_CHECK_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let due = |size: usize| calls.is_multiple_of((size / KERNEL_CHECK_FULL).max(1) as u64);
+        let check = |size: usize, run: &dyn Fn() -> Result<(), String>| if due(size) { run() } else { Ok(()) };
+        let memory = { let m = self.shared.mem_mgr.lock_or_recover(); check(m.table_size(), &|| m.check_invariants()) };
+        let queues = { let q = self.shared.queue_mgr.lock_or_recover(); check(q.table_size(), &|| q.check_invariants()) };
+        let semaphores = { let s = self.shared.sem_mgr.lock_or_recover(); check(s.table_size(), &|| s.check_invariants()) };
+        // These tables' locks are held across waits (a blocked thread's
+        // bookkeeping, a file call in a FIFO's open): taken only if free,
+        // a busy one checked at a later call.
+        let threads = self.shared.threads.table.try_lock().map_or(Ok(()), |t| t.check_invariants());
+        let crit = self.shared.threads.crit.try_lock().map_or(Ok(()), |c| c.check_invariants());
+        let files = self.shared.drive_mgr.try_lock().map_or(Ok(()), |d| check(d.table_size(), &|| d.check_invariants()));
+        for (what, r) in [("memory", memory), ("queues", queues), ("semaphores", semaphores), ("thread", threads),
+                          ("critical section", crit), ("file handle", files)] {
+            if let Err(e) = r { panic!("DOSCALLS.{ordinal} left the {what} table inconsistent: {e}"); }
+        }
+        // Across tables, spaced by the semaphore table's size, as the walks
+        // above are.
+        let sems = self.shared.sem_mgr.lock_or_recover().table_size();
+        if due(sems) && let Err(e) = cross_table_invariants(&self.shared) {
+            panic!("DOSCALLS.{ordinal} left the kernel's tables inconsistent with each other: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mutex_ext::MutexExt;
+    use super::super::Loader;
+
+    /// Round eight K2: the kernel's tables are held to each other. A mutex
+    /// held by a thread that is not running, and a pipe-table number the
+    /// drive manager did not reserve (or one reserved for nothing), are
+    /// caught; a sound state passes.
+    #[test]
+    fn cross_table_checks_catch_a_dead_owner_and_unreserved_pipes() {
+        use super::super::threads::MAIN_VCPU_ID;
+        let loader = Loader::new_mock();
+        let shared = &loader.shared;
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // Thread 1 holds a mutex: sound while it runs.
+        let h = shared.sem_mgr.lock_or_recover().create_mutex(None, 0, Some(MAIN_VCPU_ID)).expect("mutex");
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // Held by vCPU 7, a thread that never started.
+        let other = shared.sem_mgr.lock_or_recover().create_mutex(None, 0, Some(7)).expect("mutex");
+        let e = super::cross_table_invariants(shared).expect_err("a mutex of a thread not running");
+        assert!(e.contains("not running"), "{e}");
+        let _ = (h, other);
+        let loader = Loader::new_mock();
+        let shared = &loader.shared;
+        // A pipe number reserved, but the pipe table empty.
+        let n = shared.drive_mgr.lock_or_recover().reserve_pipe_handle();
+        assert!(super::cross_table_invariants(shared).expect_err("reserved, no pipe").contains("pipe table"));
+        // The pipe put there: sound again.
+        let (r, _w) = std::io::pipe().expect("pipe");
+        let file = std::fs::File::from(std::os::fd::OwnedFd::from(r));
+        shared.handle_mgr.lock_or_recover().replace(n, super::super::managers::PipeHandle {
+            obj: super::super::managers::PipeObject::Host(std::sync::Arc::new(file)), fh_state: 0 });
+        assert_eq!(super::cross_table_invariants(shared), Ok(()));
+        // The reservation dropped while the pipe stays.
+        shared.drive_mgr.lock_or_recover().release_pipe_handle(n);
+        assert!(super::cross_table_invariants(shared).is_err());
+    }
+
+    /// Round forty-eight: the cross-table checks hold while other threads
+    /// change both tables: pipes made, replaced and closed, mutexes taken by
+    /// threads that then end.
+    #[test]
+    fn cross_table_checks_hold_while_threads_change_the_tables() {
+        use super::super::managers::{PipeHandle, PipeObject};
+        use super::super::threads::ThreadMemory;
+        let loader = Loader::new_mock();
+        let shared = &loader.shared;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let checks = std::thread::scope(|s| {
+            let pipes = s.spawn(|| {
+                let null = std::sync::Arc::new(std::fs::File::open("/dev/null").expect("/dev/null"));
+                let pipe = || PipeHandle { obj: PipeObject::Host(null.clone()), fh_state: 0 };
+                for _ in 0..3000 {
+                    let h = loader.add_pipe_handle(pipe());
+                    loader.put_pipe_handle_at(h + 1, pipe());
+                    assert!(loader.close_pipe_handle(h) && loader.close_pipe_handle(h + 1));
+                }
+            });
+            let threads = s.spawn(|| for _ in 0..3000 {
+                let tid = {
+                    let mut t = shared.threads.table.lock_or_recover();
+                    let tid = t.next_tid().expect("a tid");
+                    t.start(tid, ThreadMemory { stack: 0, tib: 0, paging: 0 });
+                    tid
+                };
+                let h = shared.sem_mgr.lock_or_recover().create_mutex(None, 0, Some(tid)).expect("mutex");
+                // As a thread ends (`vcpu.rs`): its mutexes first.
+                shared.sem_mgr.lock_or_recover().owner_ended(tid, tid);
+                shared.threads.table.lock_or_recover().end(tid);
+                shared.sem_mgr.lock_or_recover().close(super::super::ipc::SemKind::Mutex, h);
+            });
+            let checker = s.spawn(|| {
+                let mut made = (0, 0);
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let (mutexes, pipes) = super::compare_tables(shared, false).expect("the tables agree");
+                    made = (made.0 + usize::from(mutexes), made.1 + usize::from(pipes));
+                }
+                assert_eq!(super::compare_tables(shared, true), Ok((true, true)));
+                made
+            });
+            let ended = (pipes.join(), threads.join());
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(ended.0.is_ok() && ended.1.is_ok());
+            checker.join().expect("the tables agree throughout")
+        });
+        assert!(checks.0 > 0 && checks.1 > 0, "both were compared meanwhile: {checks:?}");
+    }
+}

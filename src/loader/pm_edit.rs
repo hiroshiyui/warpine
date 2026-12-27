@@ -781,6 +781,11 @@ pub fn scroll_to_row(row: usize, top: usize, visible: usize, count: usize) -> us
 
 #[cfg(test)]
 mod tests {
+    use super::super::mutex_ext::MutexExt;
+    use super::super::ApiResult;
+    use super::super::Loader;
+    use super::super::vm_backend::mock::MockVcpu;
+    use super::super::pm_win::tests::{call_pmwin, window_with_entry, write_stack};
     use super::*;
     use crate::gui::font::{self, FontSpec};
 
@@ -1465,5 +1470,99 @@ mod tests {
         buf.apply(EditKey::Backspace, false, &mono);
         buf.apply(EditKey::Backspace, false, &mono);
         assert_eq!(rows_of(&buf), ["o two"]);
+    }
+
+    /// ADR-0184 step 5: an entry field in a queue of codepage 1208 puts a
+    /// character in once its last UTF-8 byte came, a WM_CHAR a byte; the
+    /// window text reads back in UTF-8. WinQueryCpList lists 1208 for an
+    /// opted-in program.
+    #[test]
+    fn an_entry_field_assembles_utf8_bytes_typed_a_message_each() {
+        use super::super::constants::{WM_CHAR, KC_CHAR};
+        super::super::codepage::opt_in_utf8();
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, entry) = window_with_entry(&loader);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.find_hmq_for_hwnd(entry).unwrap();
+            wm.get_mq(hmq).unwrap().lock_or_recover().codepage = super::super::codepage::CP_UTF8;
+        }
+        let mut vcpu = MockVcpu::new();
+        let (qmsg, buf) = (0x2000u32, 0x2100u32);
+        for b in "日é!".bytes() {
+            for (i, v) in [entry, WM_CHAR, KC_CHAR, u32::from(b)].into_iter().enumerate() {
+                loader.guest_write::<u32>(qmsg + i as u32 * 4, v).unwrap();
+            }
+            call_pmwin(&loader, &mut vcpu, 912, &[0, qmsg]);
+        }
+        let n = call_pmwin(&loader, &mut vcpu, 841, &[entry, 16, buf]);
+        // The fixture's field holds "ab", the caret before it.
+        assert_eq!(loader.guest_read_bytes(buf, n as usize).unwrap(), "日é!ab".as_bytes());
+        assert!(super::super::stubs::pm_codepages().contains(&1208));
+    }
+
+    /// End to end through the PMWIN API: a click and keystrokes dispatched
+    /// with WinDispatchMsg (912) edit the entry field, WinQueryWindowText
+    /// (841) returns the edited text, EN_CHANGE goes to the owner given to
+    /// WinCreateWindow, and WinSetWindowText (877) still replaces the text.
+    #[test]
+    fn test_entry_field_editing_through_dispatch_and_window_text() {
+        use super::super::constants::{WM_CHAR, WM_BUTTON1DOWN, WM_CONTROL, EN_CHANGE,
+                                      KC_CHAR, KC_VIRTUALKEY, VK_BACKSPACE, WM_CHAR_VKEY_SHIFT};
+        let loader = Loader::new_mock();
+        let (_frame, _client, owner, entry) = window_with_entry(&loader);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(entry).unwrap().owner, owner);
+
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        let (qmsg, buf, p_new) = (0x2000u32, 0x2100u32, 0x2200u32);
+        vcpu.regs.rsp = esp as u64;
+        let mut call = |ordinal: u32, args: &[u32]| {
+            write_stack(&loader, esp, args);
+            match loader.handle_pmwin_call(&mut vcpu, 0, ordinal) {
+                ApiResult::Normal(v) => v,
+                _ => panic!("expected a plain return value"),
+            }
+        };
+        let mut dispatch = |msg: u32, mp1: u32, mp2: u32| {
+            for (i, v) in [entry, msg, mp1, mp2].into_iter().enumerate() {
+                loader.guest_write::<u32>(qmsg + i as u32 * 4, v).unwrap();
+            }
+            call(912, &[0, qmsg]);
+        };
+        // Click at the far right (x=190, y=12 inside the field): caret after "ab".
+        dispatch(WM_BUTTON1DOWN, 190 | (12 << 16), 0);
+        dispatch(WM_CHAR, KC_CHAR, b'c' as u32);
+        dispatch(WM_CHAR, KC_CHAR, b'd' as u32);
+        dispatch(WM_CHAR, KC_VIRTUALKEY, VK_BACKSPACE << WM_CHAR_VKEY_SHIFT);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, entry);
+
+        let text_of = |n: u32| {
+            (0..n).map(|i| loader.guest_read::<u8>(buf + i).unwrap() as char).collect::<String>()
+        };
+        // WinQueryWindowText(hwnd, cchMax, pchBuffer)
+        assert_eq!(text_of(call(841, &[entry, 16, buf])), "abc");
+
+        // Three text changes → three EN_CHANGE notifications to the owner.
+        let notes: Vec<(u32, u32, u32)> = {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.find_hmq_for_hwnd(owner).unwrap()).unwrap();
+            let mq = mq.lock_or_recover();
+            mq.messages.iter().filter(|m| m.msg == WM_CONTROL && m.mp1 >> 16 == EN_CHANGE)
+                .map(|m| (m.hwnd, m.mp1, m.mp2)).collect()
+        };
+        assert_eq!(notes, vec![(owner, (EN_CHANGE << 16) | 7, entry); 3]);
+
+        // WinSetWindowText with a shorter text; typing continues at its end.
+        for (i, b) in "x\0".bytes().enumerate() {
+            loader.guest_write::<u8>(p_new + i as u32, b).unwrap();
+        }
+        call(877, &[entry, p_new]);
+        assert_eq!(text_of(call(841, &[entry, 16, buf])), "x");
+        for (i, v) in [entry, WM_CHAR, KC_CHAR, b'y' as u32].into_iter().enumerate() {
+            loader.guest_write::<u32>(qmsg + i as u32 * 4, v).unwrap();
+        }
+        call(912, &[0, qmsg]);
+        assert_eq!(text_of(call(841, &[entry, 16, buf])), "xy");
     }
 }

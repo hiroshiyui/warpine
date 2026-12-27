@@ -489,6 +489,8 @@ pub(crate) fn frame_passes_on(msg: u32, mp1: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::vm_backend::mock::MockVcpu;
+    use super::super::pm_win::tests::{call_pmwin, window_with_entry, write_stack};
     use super::*;
     use crate::loader::constants::*;
     use crate::loader::pm_types::{DeviceContext, PsOrigin};
@@ -898,5 +900,29 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp = 0x5678;
         let (sent, _) = drive(&loader, loader.win_destroy_window(0, frame), |_| {});
         assert_eq!(sent, vec![frame, client, a, b]);
+    }
+
+    /// WinDestroyWindow sends WM_DESTROY to the client (the frame and the
+    /// entry field have Warpine's default handling), then removes the
+    /// windows; WinIsWindow then reports FALSE.
+    #[test]
+    fn test_win_destroy_window_and_is_window() {
+        let loader = Loader::new_mock();
+        let (frame, client, _, entry) = window_with_entry(&loader);
+        let mut vcpu = MockVcpu::new();
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 772, &[0, entry]), 1);
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        write_stack(&loader, esp, &[frame]);
+        let ApiResult::DestroyWindows { mut chain, hwnd, wnd_proc } = loader.handle_pmwin_call(&mut vcpu, 0, 728)
+            else { panic!("WM_DESTROY goes to the client's procedure") };
+        assert_eq!((hwnd, wnd_proc), (client, 0x1234));
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 772, &[0, entry]), 1, "still there during WM_DESTROY");
+        assert_eq!(loader.advance_destroy(&mut chain), None);
+        assert_eq!(chain.result, 1);
+        for h in [frame, client, entry] {
+            assert_eq!(call_pmwin(&loader, &mut vcpu, 772, &[0, h]), 0);
+        }
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 728, &[frame]), 0, "already destroyed");
     }
 }

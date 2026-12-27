@@ -47,6 +47,8 @@
 //! `WM_MSGBOXDISMISS` are posted, not sent; that a box without
 //! `MB_MOVEABLE` keeps its title bar.
 
+use log::info;
+
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::pm_edit::EditBuffer;
@@ -536,6 +538,32 @@ impl Loader {
             }
             _ => self.def_dlg_proc(hwnd, msg, mp1, mp2),
         }
+    }
+}
+
+impl Loader {
+    /// WinMessageBox: a modal PM dialog (pm_msgbox.rs) run by the dialog loop;
+    /// other windows keep running. A program without a PM desktop (a text-mode
+    /// program) gets MBID_OK at once.
+    pub(super) fn win_message_box(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, psz_text_ptr: GuestPtr,
+                       psz_caption_ptr: GuestPtr, style: u32) -> ApiResult {
+        // A parent or owner that is no window: MBID_ERROR
+        // (PMERR_INVALID_HWND; round three's PMWIN table).
+        // check only: the box is made later, in steps that look its
+        // parent and owner up again.
+        if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
+            return ApiResult::Normal(MBID_ERROR);
+        }
+
+        let cp      = self.thread_codepage(vcpu_id);
+        let text    = self.string_cp_at(psz_text_ptr, cp);
+        let caption = self.string_cp_at(psz_caption_ptr, cp);
+        info!("  [VCPU {}] WinMessageBox '{}' : '{}'", vcpu_id, caption, text);
+        let has_desktop = self.shared.window_mgr.lock_or_recover().gui_tx.is_some();
+        if !has_desktop {
+            return ApiResult::Normal(MBID_OK);
+        }
+        self.message_box(vcpu_id, hwnd_owner, caption, &text, style)
     }
 }
 

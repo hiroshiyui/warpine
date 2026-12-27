@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Accelerator tables made by the application: `WinCreateAccelTable`,
-//! `WinDestroyAccelTable`, `WinCopyAccelTable` and `WinQueryAccelTable`.
+//! `WinDestroyAccelTable`, `WinCopyAccelTable` and `WinQueryAccelTable`;
+//! and their use: `WinSetAccelTable` and `WinTranslateAccel`.
 //! Tables live in `WindowManager::accel_tables` beside the ones loaded
 //! from `RT_ACCELTABLE` resources (`WinLoadAccelTable`, `FCF_ACCELTABLE`)
 //! and are translated the same way (`pm_dialog::accel_matches`).
@@ -22,12 +23,15 @@
 //! `MAX_ACCEL_TABLES` tables (`PMERR_HEAP_OUT_OF_MEMORY` beyond), whose
 //! handles wrap and skip the ones in use.
 
+use log::debug;
+
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_dialog::{parse_accel_table, ACCEL_SIZE, AT_HEADER_SIZE};
 use super::pm_types::{AccelEntry, WindowManager};
 use super::{ApiResult, Loader};
+use crate::lx::header::RT_ACCELTABLE;
 
 /// Lay out `entries` as an `ACCELTABLE` of `codepage`.
 pub fn serialize_accel_table(entries: &[AccelEntry], codepage: u16) -> Vec<u8> {
@@ -122,8 +126,58 @@ impl Loader {
     }
 }
 
+impl Loader {
+    /// WinSetAccelTable: a window's accelerator table, or none.
+    pub(super) fn win_set_accel_table(&self, vcpu_id: u32, haccel: u32, hwnd: u32) -> ApiResult {
+        debug!("  [VCPU {}] WinSetAccelTable haccel={} hwnd={}", vcpu_id, haccel, hwnd);
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0); };
+        if haccel != 0 && wm.accel_table(haccel).is_none() {
+            drop(wm);
+            return self.pm_fail(vcpu_id, PMERR_INVALID_HACCEL);
+        }
+        wm.set_window_accel(hwnd, haccel);
+        ApiResult::Normal(1)
+    }
+
+    /// WinTranslateAccel: a WM_CHAR in *pqmsg that is a key of table `haccel`
+    /// becomes the command it stands for, addressed to `hwnd`.
+    pub(super) fn win_translate_accel(&self, vcpu_id: u32, hwnd: u32, haccel: u32, pqmsg: u32) -> ApiResult {
+        // check only: the message is read from guest memory and its
+        // command written there; the window itself is not used.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+        if pqmsg == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
+        if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
+        let mp1 = self.guest_read::<u32>(pqmsg.wrapping_add(8)).unwrap_or(0);
+        let mp2 = self.guest_read::<u32>(pqmsg.wrapping_add(12)).unwrap_or(0);
+        let entry = self.shared.window_mgr.lock_or_recover().accel_table(haccel)
+            .and_then(|t| t.iter().find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned());
+        let Some(entry) = entry else { return ApiResult::Normal(0) };
+        let (msg, mp1, mp2) = super::pm_dialog::accel_message(&entry);
+        // The QMSG's hwnd, msg, mp1 and mp2, rewritten in one piece.
+        let out: Vec<u8> = [hwnd, msg, mp1, mp2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        if self.guest_write_bytes(pqmsg, &out).is_none() {
+            return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+        }
+        ApiResult::Normal(1)
+    }
+
+    /// Load accelerator table `id` (RT_ACCELTABLE) of module `hmod` and
+    /// return its handle, or `None` without such a resource.
+    pub(super) fn load_accel_table(&self, hmod: u32, id: u32) -> Option<u32> {
+        let (addr, size) = self.shared.resource_mgr.lock_or_recover().find(hmod, RT_ACCELTABLE, id as u16)?;
+        let data = self.guest_read_bytes(addr, size as usize)?;
+        let entries = super::pm_dialog::parse_accel_table(&data);
+        debug!("  WinLoadAccelTable id={}: {} entries", id, entries.len());
+        // ACCELTABLE.codepage follows cAccel.
+        let codepage = data.get(2..4).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        Some(self.shared.window_mgr.lock_or_recover().create_accel_table(entries, codepage))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::pm_win::tests::{ORD_WIN_TRANSLATE_ACCEL, call_pmwin, f3_press, minmax_window, read_qmsg};
     use super::*;
     use super::super::pm_error::error_id;
     use super::super::vm_backend::mock::MockVcpu;
@@ -231,5 +285,31 @@ mod tests {
         // A copy to an unwritable buffer fails.
         assert_eq!(call(&loader, ORD_WIN_COPY_ACCEL_TABLE, &[h, 0xFFFF_FFFE, 100]), 0);
         assert_eq!(call(&loader, ORD_WIN_QUERY_ACCEL_TABLE, &[MOCK_HAB, 0xDEAD]), 0);
+    }
+
+    /// WinTranslateAccel uses the table it is given and the window it names.
+    #[test]
+    fn test_win_translate_accel_rewrites_the_message() {
+        use super::super::constants::*;
+        use super::super::pm_types::AccelEntry;
+        let loader = Loader::new_mock();
+        let haccel = loader.shared.window_mgr.lock_or_recover()
+            .add_accel_table(vec![AccelEntry { flags: AF_VIRTUALKEY | AF_HELP, key: VK_F3 as u16, cmd: 5 }]);
+        let (mp1, mp2) = f3_press();
+        let pqmsg = 0x13200;
+        for (o, v) in [(0, 0x55), (4, WM_CHAR), (8, mp1), (12, mp2)] {
+            loader.guest_write::<u32>(pqmsg + o, v).unwrap();
+        }
+        let mut vcpu = MockVcpu::new();
+        // A window of the session (round three: a window that is none fails).
+        let (_, w) = minmax_window(&loader);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, 0x66, haccel, pqmsg]), 0,
+                   "no such window");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel + 1, pqmsg]), 0,
+                   "unknown table");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel, pqmsg]), 1);
+        assert_eq!(read_qmsg(&loader, pqmsg), (w, WM_HELP, 5, CMDSRC_ACCELERATOR));
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_TRANSLATE_ACCEL, &[0, w, haccel, pqmsg]), 0,
+                   "no longer a WM_CHAR");
     }
 }

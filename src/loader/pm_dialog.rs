@@ -2,6 +2,8 @@
 
 //! Dialog windows and keyboard accelerators.
 //!
+//! * `WinDlgBox`, `WinProcessDlg`, `WinQueryDlgItemText`,
+//!   `WinSetDlgItemText` and `WinSendDlgItemMsg`.
 //! * [`parse_dlg_template`] reads a `DLGTEMPLATE` resource (`<pmwin.h>`): a
 //!   14-byte header, then 30-byte `DLGTITEM`s in tree order — the dialog
 //!   frame first, each item followed by its `cChildren` descendants — with
@@ -24,7 +26,10 @@
 //! compositor: [`Loader::paint_embedded_dialog_chrome`] draws the title bar
 //! and border its template asks for inside its own rectangle (ADR-0069).
 
+use log::debug;
+
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::pm_hook::{CallChain, CallStep, ChainThen};
 use super::pm_types::{AccelEntry, OS2Message};
 use super::{pm_button, ApiResult, Loader, MutexExt};
@@ -152,7 +157,7 @@ fn border_flags(style: u32) -> u32 {
 /// given as atoms named after the predefined classes; the frame flags with
 /// the border the dialog's `FS_*` style asks for.
 pub(super) fn parse_dlg_template(data: &[u8], fallback_cp: u32) -> Option<DlgTemplate> {
-    let class_atom = |atom: u16| super::pm_win::resolve_class_atom(CLASS_ATOM_BASE | atom as u32, String::new());
+    let class_atom = |atom: u16| super::pm_create::resolve_class_atom(CLASS_ATOM_BASE | atom as u32, String::new());
     let mut t = super::res_templates::parse_dlg_template(data, fallback_cp, &super::codepage::cp_decode, &class_atom)?;
     t.frame_flags |= border_flags(t.dialog.style);
     Some(t)
@@ -970,7 +975,7 @@ impl Loader {
             }
             // A dialog's menu bar (WinLoadMenu / WinSetParent, then
             // WM_UPDATEFRAME): shown, clicked and hovered as a standard
-            // frame's, by the window procedure's defaults (pm_win.rs), which
+            // frame's, by the window procedure's defaults (pm_defproc.rs), which
             // need no caller vCPU for these.
             WM_UPDATEFRAME | WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_MOUSEMOVE => {
                 self.def_window_proc(0, hwnd, msg, mp1, mp2)
@@ -983,8 +988,117 @@ impl Loader {
     }
 }
 
+impl Loader {
+    /// WinDlgBox: a dialog from a resource, run until it is dismissed.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn win_dlg_box(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32, hmod: u32, id_dlg: u32,
+                   create_params: GuestPtr) -> ApiResult {
+        if pfn_dlg_proc == 0 {
+            self.pm_error(vcpu_id, PMERR_INVALID_PARAMETERS);
+            return ApiResult::Normal(DID_ERROR);
+        }
+        let made = self.make_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, hmod, id_dlg);
+        // No dialog made (a parent or owner that is gone): no loop.
+        if made.0 == 0 { return ApiResult::Normal(DID_ERROR); }
+        // WM_INITDLG sent, then the modal loop (round eight R3).
+        self.start_dialog(vcpu_id, made, pfn_dlg_proc, self.mparam_of(create_params), true)
+    }
+
+    /// WinProcessDlg: run the modal dialog loop.
+    pub(super) fn win_process_dlg(&self, vcpu_id: u32, hwnd_dlg: u32) -> ApiResult {
+        debug!("  [VCPU {}] WinProcessDlg hwnd={}", vcpu_id, hwnd_dlg);
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(DID_CANCEL) };
+        let pfn_wp = wm.get_window(hwnd_dlg).map(|w| w.pfn_wp).unwrap_or(0);
+        let hmq = wm.find_hmq_for_hwnd(hwnd_dlg).unwrap_or(0);
+        if pfn_wp == 0 || hmq == 0 {
+            return ApiResult::Normal(DID_CANCEL);
+        }
+        // "This function shows the window, if it is hidden" (the PM
+        // Reference; here as the loop starts, round eight P3): a
+        // dialog loaded without WS_VISIBLE, or dismissed and run
+        // again.
+        if !wm.get_window(hwnd_dlg).is_some_and(|w| w.visible) {
+            wm.show_window(hwnd_dlg, true);
+            if wm.is_top_dialog(hwnd_dlg) { wm.z_push_top(hwnd_dlg); }
+        }
+        // Modal until dismissed; the dialog stays for WinDestroyWindow.
+        wm.begin_modal_dialog(hwnd_dlg, false);
+        drop(wm);
+        ApiResult::DlgRunLoop { dlg_proc: pfn_wp, hwnd_dlg, hmq }
+    }
+
+    /// WinQueryDlgItemText: the text of a dialog's item.
+    pub(super) fn win_query_dlg_item_text(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, cch_max: usize,
+                               buffer_ptr: GuestPtr) -> ApiResult {
+        let process_cp = self.process_codepage();
+        let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
+        let cp = wm.queue_codepage(hwnd_dlg).unwrap_or(process_cp);
+        let item = wm.find_child_by_id(hwnd_dlg, id_item);
+        let text = item.and_then(|h| wm.get_window(wm.text_window(h)))
+            .map(|w| w.text.clone())
+            .unwrap_or_default();
+        drop(wm);
+        // An item the dialog does not have is an invalid window
+        // (PM Reference: PMERR_INVALID_HWND); the buffer gets an
+        // empty string.
+        if item.is_none() {
+            self.pm_error(vcpu_id, PMERR_INVALID_HWND);
+            // The empty string, where there is room.
+            if cch_max > 0 { let _ = self.write_bytes_at(buffer_ptr, &[0]); } // best effort: the call fails with PMERR_INVALID_HWND either way
+            return ApiResult::Normal(0);
+        }
+        // WinQueryWindowText on the item (ADR-0209).
+        if let Some(item) = item && let Some(r) = self.query_text_through_proc(vcpu_id, item, cch_max, buffer_ptr) { return r; }
+        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+            Some(n) => ApiResult::Normal(n),
+            None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
+        }
+    }
+
+    /// WinSetDlgItemText: the text of a dialog's item, set.
+    pub(super) fn win_set_dlg_item_text(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, psz_text: GuestPtr) -> ApiResult {
+        // check only: the text is read from guest memory first;
+        // set_dlg_item_text looks the item up again under its lock.
+        if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
+        let text = self.window_text_at(psz_text, self.window_codepage(hwnd_dlg));
+        // An item with a procedure of the program's sets it itself
+        // (ADR-0209: WinSetWindowText on the item).
+        let item = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd_dlg, id_item);
+        if let Some(item) = item && let Some(r) = self.set_text_through_proc(vcpu_id, item, &text) { return r; }
+        // An item the dialog does not have is an invalid window
+        // (PM Reference: PMERR_INVALID_HWND, FALSE).
+        if !self.set_dlg_item_text(hwnd_dlg, id_item, text) {
+            self.pm_error(vcpu_id, PMERR_INVALID_HWND);
+            return ApiResult::Normal(0);
+        }
+        ApiResult::Normal(1)
+    }
+
+    /// WinSendDlgItemMsg: a message to a dialog's item.
+    pub(super) fn win_send_dlg_item_msg(&self, vcpu_id: u32, hwnd_dlg: u32, id_item: u32, msg: u32, mp1: u32,
+                             mp2: u32) -> ApiResult {
+        let (child_hwnd, pfn_wp) = {
+            let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
+            if let Some(ch) = wm.find_child_by_id(hwnd_dlg, id_item) {
+                (ch, wm.get_window(ch).map(|w| w.pfn_wp).unwrap_or(0))
+            } else { (0, 0) }
+        };
+        // No such item: as WinSendMsg(WinWindowFromID(...)) to NULLHANDLE.
+        if child_hwnd == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_HWND); }
+        // A WE program's message parameters whole (ADR-0188 addendum 2).
+        let (mp1, mp2) = (super::we_exec::mparam(3, mp1), super::we_exec::mparam(4, mp2));
+        if pfn_wp != 0 {
+            return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
+        }
+        self.with_builtin_message(child_hwnd, msg, mp1, mp2, |mp1, mp2| self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2))
+            .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::vm_backend::mock::MockVcpu;
+    use super::super::pm_win::tests::{TEST_CODEPAGE, write_stack};
     use super::*;
     use super::super::res_templates::{ctl_data_at, DlgItem, DI_OFF_PRESPARAMS, DLGTITEM_SIZE, DT_HEADER_SIZE, NO_OFFSET};
 
@@ -2243,5 +2357,133 @@ pub(super) mod tests {
         assert!(wm.is_window(dlg));
         assert!(wm.frame_disabled(frame));
         assert_eq!(wm.finish_modal_dialog(0xDEAD), DID_CANCEL);
+    }
+
+    /// WinDismissDlg (729) must set dialog_dismissed and dialog_result on the window.
+    #[test]
+    fn test_win_dismiss_dlg_sets_flag() {
+        use super::super::mutex_ext::MutexExt;
+        let loader = Loader::new_mock();
+        let hwnd = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(TEST_CODEPAGE);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.create_window("#Dialog".to_string(), 0, hmq)
+        };
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        write_stack(&loader, esp, &[hwnd, 42]);
+        let result = loader.handle_pmwin_call(&mut vcpu, 0, 729); // WinDismissDlg
+        assert!(matches!(result, ApiResult::Normal(1)));
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let win = wm.get_window(hwnd).unwrap();
+        assert!(win.dialog_dismissed, "dialog_dismissed should be true");
+        assert_eq!(win.dialog_result, 42, "dialog_result should be 42");
+    }
+
+    /// DLGTEMPLATE geometry is in dialog units; the created dialog and its
+    /// children must be scaled to pixels.
+    #[test]
+    fn test_create_dialog_scales_dialog_units_to_pixels() {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::res_templates::{DlgItem, DlgTemplate};
+        let loader = Loader::new_mock();
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(TEST_CODEPAGE);
+            wm.tid_to_hmq.insert(0, hmq);
+        }
+        use super::super::constants::{dlg_units_to_px_x as dx, dlg_units_to_px_y as dy,
+                                      HWND_DESKTOP, FCF_TITLEBAR, FCF_DLGBORDER, WS_VISIBLE};
+        let item = |class: &str, text: &str, x, y, cx, cy, id| DlgItem {
+            class_name: class.to_string(), text: text.to_string(),
+            x, y, cx, cy, id, style: WS_VISIBLE, parent: None, pres_params: Vec::new(), ctl_data: Vec::new(),
+            offsets: Default::default(),
+        };
+        let template = DlgTemplate {
+            dialog: item("WC_FRAME", "About", 40, 40, 180, 80, 101),
+            frame_flags: FCF_TITLEBAR | FCF_DLGBORDER,
+            focus: None,
+            items: vec![item("WC_BUTTON", "OK", 70, 10, 40, 14, 1)],
+        };
+        let (hwnd_dlg, _, _) = loader.create_dialog(0, HWND_DESKTOP, 0, 0, Some(template.clone()));
+        // One horizontal unit is 1/4 of the system font's average character
+        // width, one vertical unit 1/8 of its 16-px line height (= 2 px).
+        let avg_w = crate::gui::font::metrics(crate::gui::font::FontSpec::system()).avg_char_width;
+        assert_eq!(dx(4), avg_w);
+        assert_eq!(dy(8), 16);
+        assert!(dx(180) > 180 && dx(180) < 360, "dialogs are scaled, but no longer by a fixed 8-px cell");
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let dlg = wm.get_window(hwnd_dlg).unwrap();
+            // Parent is the desktop: template position is desktop-relative.
+            assert_eq!((dlg.x, dlg.y, dlg.cx, dlg.cy), (dx(40), dy(40), dx(180), dy(80)));
+            assert_eq!(dlg.frame_flags & (FCF_TITLEBAR | FCF_DLGBORDER), FCF_TITLEBAR | FCF_DLGBORDER,
+                       "dialogs use the standard compositor chrome");
+            let child = wm.get_window(dlg.children[0]).unwrap();
+            assert_eq!((child.x, child.y, child.cx, child.cy), (dx(70), dy(10), dx(40), dy(14)));
+        }
+
+        // The newest dialog on the desktop is the active window until it
+        // is removed.
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            assert_eq!(wm.focused_hwnd, hwnd_dlg);
+            wm.z_remove(hwnd_dlg);
+            assert_ne!(wm.focused_hwnd, hwnd_dlg);
+        }
+
+        // Parent is a window: the dialog is embedded in it (ADR-0042), its
+        // template position relative to that window, and it takes no
+        // activation or Z-order place.
+        let client = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window("F".to_string(), 0, 0);
+            let client = wm.create_window("C".to_string(), frame, 0);
+            wm.frame_to_client.insert(frame, client);
+            let f = wm.get_window_mut(frame).unwrap();
+            f.x = 300; f.y = 200;
+            client
+        };
+        let active = loader.shared.window_mgr.lock_or_recover().focused_hwnd;
+        let (hwnd_dlg, _, focus) = loader.create_dialog(0, client, client, 0, Some(template));
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let dlg = wm.get_window(hwnd_dlg).unwrap();
+        assert_eq!((dlg.x, dlg.y), (dx(40), dy(40)));
+        assert!(wm.is_embedded_dialog(hwnd_dlg));
+        assert!(!wm.z_order.contains(&hwnd_dlg));
+        assert_eq!(wm.focused_hwnd, active);
+        assert_eq!(focus, 0);
+    }
+
+    /// WinSendDlgItemMsg (903) routes to a child control's built-in handler.
+    #[test]
+    fn test_win_send_dlg_item_msg_routes_to_child() {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::LM_INSERTITEM;
+        let loader = Loader::new_mock();
+        let (dlg_hwnd, _list_hwnd) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(TEST_CODEPAGE);
+            wm.tid_to_hmq.insert(0, hmq);
+            let dlg = wm.create_window("#Dialog".to_string(), 0, hmq);
+            let list = wm.create_window("WC_LISTBOX".to_string(), dlg, hmq);
+            wm.get_window_mut(list).unwrap().id = 101;
+            (dlg, list)
+        };
+        // Write "ItemA\0" into guest RAM at 0x3000
+        let text_ptr: u32 = 0x3000;
+        for (i, &b) in b"ItemA\0".iter().enumerate() {
+            loader.guest_write::<u8>(text_ptr + i as u32, b).unwrap();
+        }
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        // WinSendDlgItemMsg(dlg, id=101, LM_INSERTITEM, LIT_END, text_ptr)
+        write_stack(&loader, esp, &[dlg_hwnd, 101, LM_INSERTITEM, 0xFFFF_FFFF, text_ptr]);
+        let result = loader.handle_pmwin_call(&mut vcpu, 0, 903);
+        // Should return index 0 (first inserted item)
+        assert!(matches!(result, ApiResult::Normal(0)), "Expected index 0, got {:?}", result);
     }
 }

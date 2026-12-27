@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Window tree and window-word calls that were missing from PMWIN:
+//! Window tree, window-word, window-text, focus and capture calls:
 //! `WinIsWindowVisible`, `WinQueryWindowTextLength`, `WinSetParent`,
-//! `WinSetOwner`, `WinQueryWindowPtr` and `WinSetWindowPtr`.
+//! `WinSetOwner`, `WinQueryWindowPtr`, `WinSetWindowPtr`,
+//! `WinSetWindowUShort`, `WinSubclassWindow`, `WinEnableWindow`,
+//! `WinSetFocus`, `WinSetCapture`, `WinQueryWindowText` and
+//! `WinSetWindowText`.
 //!
 //! Behaviour follows the PM Reference pages of each call:
 //! - `WinIsWindowVisible`: TRUE when the window "and all its parents have
@@ -34,17 +37,16 @@
 //! replaces the window procedure as `WinSubclassWindow` does; the window
 //! position stays relative to the new parent (the reference does not say).
 
+use log::debug;
+
+use super::constants::*;
 use super::guest_ptr::GuestPtr;
-use super::constants::{
-    HWND_DESKTOP, HWND_OBJECT, PMERR_INVALID_HWND, PMERR_PARAMETER_OUT_OF_RANGE, QWP_PFNWP,
-    WM_ACTIVATE, WM_QUERYWINDOWPARAMS, WM_SETWINDOWPARAMS, WPM_CBCTLDATA, WPM_CBPRESPARAMS,
-    WPM_CCHTEXT, WPM_CTLDATA, WPM_PRESPARAMS, WPM_TEXT, WRP_BUILTIN_WINDOW_PROC, WS_DISABLED, WS_MINIMIZED,
-};
 use super::guest_mem::MAX_WINDOW_TEXT_LEN;
 use super::mutex_ext::MutexExt;
 use super::pm_structs::{WndParamsLayout, WNDPARAMS_32, WNDPARAMS_WE};
 use super::pm_types::WindowManager;
 use super::ApiResult;
+use crate::gui::GUIMessage;
 
 /// Whether `hwnd` stands for the desktop as a parent: `HWND_DESKTOP`, or 0
 /// for windows created before a parent was recorded.
@@ -553,8 +555,181 @@ impl super::Loader {
     }
 }
 
+impl super::Loader {
+    /// WinSubclassWindow: replace the window's procedure with `pfn_wp` and
+    /// return the previous one. The caller is responsible for chaining.
+    pub(super) fn win_subclass_window(&self, vcpu_id: u32, hwnd: u32, pfn_wp: u32) -> ApiResult {
+        debug!("  [VCPU {}] WinSubclassWindow hwnd={} pfn_wp=0x{:08X}", vcpu_id, hwnd, pfn_wp);
+        // check only: set_window_proc takes the lock itself and gives
+        // None for a window gone.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+        // A built-in window's previous procedure is the built-in one
+        // (WrpBuiltinWindowProc), which the new one chains to.
+        ApiResult::Normal(self.set_window_proc(hwnd, pfn_wp).unwrap_or(0))
+    }
+
+    /// WinEnableWindow: sets or clears the WS_DISABLED style bit and returns
+    /// TRUE: the PM Reference defines the result as "enabled state
+    /// successfully updated", not the previous state.
+    pub(super) fn win_enable_window(&self, vcpu_id: u32, hwnd: u32, enable: bool) -> ApiResult {
+        debug!("  [VCPU {}] WinEnableWindow hwnd={} enable={}", vcpu_id, hwnd, enable);
+        {
+            let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+            let mut repaint = false;
+            if let Some(win) = wm.get_window_mut(hwnd) {
+                let before = win.style;
+                if enable {
+                    win.style &= !WS_DISABLED;
+                } else {
+                    win.style |= WS_DISABLED;
+                }
+                // A built-in control redraws itself on WM_ENABLE (a
+                // disabled button's label is greyed): Warpine paints
+                // them, so it repaints one whose state changed.
+                repaint = win.style != before && win.class_name.starts_with("WC_");
+            }
+            if repaint {
+                wm.invalidate_window_only(hwnd);
+            }
+            // Notify the window proc of the state change via WM_ENABLE.
+            wm.post_msg(hwnd, WM_ENABLE, enable as u32, 0);
+        }
+
+        ApiResult::Normal(1)
+    }
+
+    /// WinSetFocus: the focus window receives keyboard input; NULLHANDLE means
+    /// no window has the focus (keys go to the active frame's client). A
+    /// desktop window means the same (PM Reference, WinSetFocus remarks: no
+    /// window on that desktop receives the focus).
+    pub(super) fn win_set_focus(&self, vcpu_id: u32, hwnd: u32) -> ApiResult {
+        // Checked once (ADR-0191 rule 2): `set_focus_sending` takes
+        // the window manager itself and sends messages, so it cannot
+        // run under the check's guard; it looks the window up again.
+        // check only: set_focus_sending sends WM_SETFOCUS (maybe to
+        // another thread) and checks again under the lock the focus
+        // changes under.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+        let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
+        self.set_focus_sending(vcpu_id, hwnd)
+    }
+
+    /// WinSetCapture: the window that gets every mouse message, or none.
+    pub(super) fn win_set_capture(&self, vcpu_id: u32, hwnd: u32) -> ApiResult {
+        debug!("  [VCPU {}] WinSetCapture hwnd={}", vcpu_id, hwnd);
+        let wm = if hwnd == HWND_THREADCAPTURE { Some(self.shared.window_mgr.lock_or_recover()) }
+                 else { self.checked_hwnd(vcpu_id, hwnd, true) };
+        let Some(mut wm) = wm else { return ApiResult::Normal(0) };
+        wm.capture_hwnd = hwnd;
+        if let Some(ref sender) = wm.gui_tx {
+            let _ = sender.send(GUIMessage::SetMouseCapture(hwnd));
+        }
+        ApiResult::Normal(1)
+    }
+
+    /// WinQueryWindowText: the window's text in its queue's codepage.
+    pub(super) fn win_query_window_text(&self, vcpu_id: u32, hwnd: u32, cch_max: usize, buffer_ptr: GuestPtr) -> ApiResult {
+        // A window that is none gets the error and an empty string.
+        let process_cp = self.process_codepage();
+        let (cp, text) = match self.checked_hwnd(vcpu_id, hwnd, false) {
+            Some(wm) => (wm.queue_codepage(hwnd).unwrap_or(process_cp),
+                         wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()),
+            None => (process_cp, String::new()),
+        };
+        // A window with a procedure of the program's gives its text
+        // itself (ADR-0209).
+        if let Some(r) = self.query_text_through_proc(vcpu_id, hwnd, cch_max, buffer_ptr) { return r; }
+        match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+            Some(n) => ApiResult::Normal(n),
+            None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
+        }
+    }
+
+    /// WinSetWindowText: the window's text, read in its queue's codepage.
+    pub(super) fn win_set_window_text(&self, vcpu_id: u32, hwnd: u32, psz_text: GuestPtr) -> ApiResult {
+        // check only: the text is read from guest memory first;
+        // set_window_text looks the window up again under its lock.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+        let text = self.window_text_at(psz_text, self.window_codepage(hwnd));
+        // Through the window's procedure, when it has one of the
+        // program's (ADR-0209); else set here.
+        if let Some(r) = self.set_text_through_proc(vcpu_id, hwnd, &text) { return r; }
+        self.set_window_text(hwnd, text);
+        ApiResult::Normal(1)
+    }
+
+    /// `WinSetWindowText`: the window's text (a frame's in its title bar,
+    /// a combination box's or spin button's in its field).
+    pub(super) fn set_window_text(&self, hwnd: u32, text: String) {
+        // Read before the window manager's lock (ADR-0191 rule 5).
+        let process_cp = self.process_codepage();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let target = wm.text_window(hwnd);
+        // A FCF_TASKLIST frame's switch entry follows its title (PM Guide:
+        // the Window List shows the frame's title; round five P2).
+        // The frame named, not its title bar the text goes to.
+        if wm.is_frame_window(hwnd) {
+            let cp = wm.queue_codepage(hwnd).unwrap_or(process_cp);
+            let bytes = super::codepage::cp_encode(&text, cp);
+            wm.switch_list.retitle_frame(hwnd, bytes, text.clone());
+        }
+        let (mut entry_field, mut shows_it) = (false, false);
+        if let Some(win) = wm.get_window_mut(target) {
+            win.text = text;
+            entry_field = win.class_name == "WC_ENTRYFIELD";
+            shows_it = win.visible && matches!(win.class_name.as_str(), "WC_STATIC" | "WC_BUTTON");
+        }
+        // Text and buttons draw themselves again: a dialog's status line
+        // kept its first text until something uncovered it (found
+        // 2026-12-25 by System Setup's Input page).
+        if shows_it { wm.invalidate_window_only(target); }
+        wm.mark_dirty(hwnd); // VDR-B4: title bar text changed
+        if target != hwnd { wm.mark_dirty(target); }
+        drop(wm);
+        // The field of a combination box / spin button shows it, and so
+        // does an entry field of its own: its caret and scroll position
+        // were the old text's, and it painted that until its next input
+        // (found 2026-12-18 by System Setup's Keyboard page).
+        if target != hwnd || entry_field {
+            self.set_field_text_done(target);
+        }
+    }
+
+    /// A text output of at most `cch_max` bytes, its NUL included, at
+    /// `buf` (ADR-0193 rule 6): `text` cut to fit and written in one piece.
+    /// The bytes copied, NUL not counted; `None` when the buffer cannot
+    /// take them. Nothing is written for a buffer of no bytes.
+    pub(super) fn write_text_out(&self, buf: GuestPtr, cch_max: usize, text: &[u8]) -> Option<u32> {
+        if cch_max == 0 { return Some(0); }
+        let n = text.len().min(cch_max - 1);
+        let mut out = text[..n].to_vec();
+        out.push(0);
+        self.write_bytes_at(buf, &out)?;
+        Some(n as u32)
+    }
+
+    /// WinSetWindowUShort: a 16-bit window word, or one of the QWS_* values.
+    pub(super) fn win_set_window_ushort(&self, vcpu_id: u32, hwnd: u32, index: i32, value: u16) -> ApiResult {
+        if !self.pm_check_window_word(vcpu_id, hwnd, index, 2) { return ApiResult::Normal(0); }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let wm_is_frame = wm.is_frame_window(hwnd);
+        if let Some(win) = wm.get_window_mut(hwnd) {
+            // QWS_ID changes the window's identity; a frame's
+            // QWS_FLAGS is its state, not changed by a write
+            // (Warpine's own, unverified).
+            if index == QWS_ID { win.id = value as u32; }
+            else if index != QWS_FLAGS || !wm_is_frame { win.window_ushort.insert(index, value); }
+        }
+        ApiResult::Normal(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::pm_hook::CallStep;
+    use std::sync::atomic::Ordering;
+    use super::super::pm_win::tests::{ORD_WIN_QUERY_WINDOW_USHORT,
+        ORD_WIN_SET_WINDOW_USHORT, call_pmwin, minmax_window, window_with_entry, write_stack};
     use super::super::constants::*;
     use super::super::pm_structs::WNDPARAMS_32;
     const WNDPARAMS_BYTES: u32 = WNDPARAMS_32.size;
@@ -994,5 +1169,243 @@ mod tests {
         let msgs: Vec<(u32, u32, u32)> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
             .filter(|m| m.msg == WM_SETFOCUS).map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
         assert_eq!(msgs, vec![(client, child, 0), (child, client, 1)]);
+    }
+
+    /// Window text is converted with the codepage of the window's message
+    /// queue, not the process codepage.
+    #[test]
+    fn test_window_text_uses_the_queue_codepage() {
+        let loader = Loader::new_mock();
+        loader.shared.active_codepage.store(437, Ordering::Relaxed);
+        let (frame, client, _, entry) = window_with_entry(&loader);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.find_hmq_for_hwnd(client).unwrap();
+            wm.get_mq(hmq).unwrap().lock_or_recover().codepage = 932;
+        }
+        let mut vcpu = MockVcpu::new();
+        // "日本" in CP932.
+        let (text, buf) = (0x13400u32, 0x13500u32);
+        for (i, b) in [0x93u8, 0xFA, 0x96, 0x7B, 0].iter().enumerate() {
+            loader.guest_write::<u8>(text + i as u32, *b).unwrap();
+        }
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 877, &[frame, text]), 1); // WinSetWindowText
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(frame).unwrap().text, "日本");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 841, &[frame, 16, buf]), 4); // WinQueryWindowText
+        assert_eq!(loader.guest_read_bytes(buf, 5).unwrap(), vec![0x93, 0xFA, 0x96, 0x7B, 0]);
+        assert_eq!(loader.window_codepage(entry), 932);
+        assert_eq!(loader.thread_codepage(0), 932, "the calling thread's queue");
+        assert_eq!(loader.thread_codepage(99), 437, "no queue: the process codepage");
+        assert_eq!(loader.window_codepage(0xDEAD), 437);
+    }
+
+    /// WinQueryWindowText (ordinal 841) must encode the stored UTF-8 window
+    /// title back into the guest's active codepage before writing to guest RAM.
+    #[test]
+    fn test_win_query_window_text_encodes_to_active_codepage() {
+        let loader = Loader::new_mock();
+        // Store a window with a non-ASCII title (CP850: é = 0x82)
+        let hwnd = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window("WC_FRAME".to_string(), 0, 1);
+            wm.get_window_mut(h).unwrap().text = "caf\u{00E9}".to_string(); // "café"
+            h
+        };
+        // Switch active codepage to CP850
+        loader.shared.active_codepage.store(850, Ordering::Relaxed);
+
+        let mut vcpu = MockVcpu::new();
+        let esp: u32    = 0x1000;
+        let buf_ptr: u32 = 0x2000;
+        vcpu.regs.rsp = esp as u64;
+        // WinQueryWindowText(hwnd, cchMax=16, pchBuffer)
+        write_stack(&loader, esp, &[hwnd, 16, buf_ptr]);
+        let result = loader.handle_pmwin_call(&mut vcpu, 0, 841);
+        assert!(matches!(result, ApiResult::Normal(4))); // "café" = 4 bytes in CP850
+
+        // CP850: 'c'=0x63, 'a'=0x61, 'f'=0x66, 'é'=0x82
+        assert_eq!(loader.guest_read::<u8>(buf_ptr).unwrap(),     b'c');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(1)).unwrap(), b'a');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(2)).unwrap(), b'f');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(3)).unwrap(), 0x82); // é in CP850
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(4)).unwrap(), 0x00); // NUL terminator
+    }
+
+    /// WinQueryWindowText with ASCII-only text must still work after the
+    /// codepage-encode path (ASCII encodes identically in all supported CPs).
+    #[test]
+    fn test_win_query_window_text_ascii_roundtrip() {
+        let loader = Loader::new_mock();
+        let hwnd = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window("WC_FRAME".to_string(), 0, 1);
+            wm.get_window_mut(h).unwrap().text = "Hello".to_string();
+            h
+        };
+        let mut vcpu = MockVcpu::new();
+        let esp: u32     = 0x1000;
+        let buf_ptr: u32 = 0x2000;
+        vcpu.regs.rsp = esp as u64;
+        write_stack(&loader, esp, &[hwnd, 16, buf_ptr]);
+        let result = loader.handle_pmwin_call(&mut vcpu, 0, 841);
+        assert!(matches!(result, ApiResult::Normal(5)));
+        assert_eq!(&loader.guest_read::<u8>(buf_ptr).unwrap(),     &b'H');
+        assert_eq!(&loader.guest_read::<u8>(buf_ptr.wrapping_add(4)).unwrap(), &b'o');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(5)).unwrap(),   0x00);
+    }
+
+    /// QWS_ID is the window's identity (WinSetWindowUShort changes it) and
+    /// QWL_HMQ its message queue.
+    #[test]
+    fn test_window_words_for_identity_and_queue() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        let mut vcpu = MockVcpu::new();
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().id = FID_CLIENT;
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_USHORT, &[client, QWS_ID as u32]), FID_CLIENT);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_USHORT, &[client, QWS_ID as u32, 77]), 1);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_USHORT, &[client, QWS_ID as u32]), 77);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.find_child_by_id(frame, 77), Some(client));
+        let hmq = wm.get_window(client).unwrap().hmq;
+        drop(wm);
+        assert_ne!(hmq, 0);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_ULONG, &[client, QWL_HMQ as u32]), hmq);
+    }
+
+    /// WinSetFocus (860) / WinQueryFocus (817): the focus window defaults to
+    /// the active frame's client, can be moved to a control and cleared, and
+    /// a bad handle is rejected without changing it.
+    #[test]
+    fn test_win_set_focus_and_query_focus() {
+        let loader = Loader::new_mock();
+        let (_frame, client, _owner, entry) = window_with_entry(&loader);
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        // WM_SETFOCUS sent to the calling thread's windows with a procedure
+        // of their own, as the chain's calls (PM sends it).
+        let sent = std::cell::RefCell::new(Vec::new());
+        let mut call = |ordinal: u32, args: &[u32]| {
+            write_stack(&loader, esp, args);
+            match loader.handle_pmwin_call(&mut vcpu, 0, ordinal) {
+                ApiResult::Normal(v) => v,
+                ApiResult::CallChain(c) => {
+                    for step in &c.steps {
+                        let CallStep::Guest { args, .. } = step else { panic!("{step:?}") };
+                        assert_eq!(args[1], super::super::constants::WM_SETFOCUS);
+                        sent.borrow_mut().push((args[0], args[2], args[3]));
+                    }
+                    assert_eq!(c.then, super::super::pm_hook::ChainThen::Return(1));
+                    1
+                }
+                _ => panic!("expected a plain return value or WM_SETFOCUS sends"),
+            }
+        };
+        const HWND_DESKTOP: u32 = 1;
+        assert_eq!(call(817, &[HWND_DESKTOP]), client, "default focus: the client");
+        assert_eq!(call(860, &[HWND_DESKTOP, entry]), 1);
+        assert_eq!(call(817, &[HWND_DESKTOP]), entry);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().key_target(), entry);
+        assert_eq!(call(860, &[HWND_DESKTOP, 0xDEAD]), 0, "unknown window");
+        assert_eq!(call(817, &[HWND_DESKTOP]), entry, "focus unchanged");
+        sent.borrow_mut().clear();
+        assert_eq!(call(860, &[HWND_DESKTOP, client]), 1);
+        assert_eq!(sent.borrow().as_slice(), &[(client, entry, 1)], "the client told it gained the focus from the entry field");
+        assert_eq!(call(817, &[HWND_DESKTOP]), client);
+        sent.borrow_mut().clear();
+        assert_eq!(call(860, &[HWND_DESKTOP, entry]), 1);
+        assert_eq!(sent.borrow().as_slice(), &[(client, entry, 0)], "and that it lost it");
+        assert_eq!(call(860, &[HWND_DESKTOP, 0]), 1, "NULLHANDLE clears the focus");
+        assert_eq!(call(817, &[HWND_DESKTOP]), client);
+        // A desktop window as the new focus: no window gets it.
+        assert_eq!(call(860, &[HWND_DESKTOP, entry]), 1);
+        assert_eq!(call(860, &[HWND_DESKTOP, HWND_DESKTOP]), 1, "the desktop clears the focus");
+        assert_eq!(call(817, &[HWND_DESKTOP]), client);
+    }
+
+    /// WinSetActiveWindow posts WM_ACTIVATE to the clients of the frames
+    /// (where clicks and minimizing post it): FALSE to the old active frame's
+    /// client, then TRUE to the new one's.
+    #[test]
+    fn test_win_set_active_window_notifies_the_clients() {
+        use super::super::constants::{HWND_DESKTOP, WM_ACTIVATE};
+        let loader = Loader::new_mock();
+        let (frame, client, _owner, _entry) = window_with_entry(&loader);
+        let (frame2, client2, hmq) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = *wm.tid_to_hmq.get(&0).unwrap();
+            let frame2 = wm.create_window("App".into(), 0, hmq);
+            let client2 = wm.create_window("App".into(), frame2, hmq);
+            wm.frame_to_client.insert(frame2, client2);
+            wm.get_mq(hmq).unwrap().lock_or_recover().messages.clear();
+            (frame2, client2, hmq)
+        };
+        let mut vcpu = MockVcpu::new();
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 851, &[HWND_DESKTOP, frame2]), 1);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.focused_hwnd, frame2);
+        let acts: Vec<_> = wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter()
+            .filter(|m| m.msg == WM_ACTIVATE).map(|m| (m.hwnd, m.mp1, m.mp2)).collect();
+        assert_eq!(acts, vec![(client, 0, frame2), (client2, 1, frame)]);
+    }
+
+    /// WinEnableWindow returns TRUE whenever it updates the state, whatever
+    /// the state was before (PM Reference: "enabled state successfully
+    /// updated"), and FALSE only for a handle that is no window.
+    #[test]
+    fn test_win_enable_window_returns_success() {
+        use super::super::constants::WS_DISABLED;
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, entry) = window_with_entry(&loader);
+        let mut vcpu = MockVcpu::new();
+        let disabled = || loader.shared.window_mgr.lock_or_recover()
+            .get_window(entry).is_some_and(|w| w.style & WS_DISABLED != 0);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[entry, 1]), 1, "already enabled");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[entry, 0]), 1);
+        assert!(disabled());
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[entry, 0]), 1, "already disabled");
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[entry, 1]), 1);
+        assert!(!disabled());
+        assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[0xDEAD, 1]), 0, "no window");
+    }
+
+    /// A new text set on an entry field is shown from its start with the
+    /// caret behind it: the caret, selection and scroll position of the
+    /// old text are not kept (it painted the old text until its next
+    /// input).
+    #[test]
+    fn a_text_set_on_an_entry_field_resets_its_caret_and_scroll() {
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, entry) = window_with_entry(&loader);
+        if let Some(w) = loader.shared.window_mgr.lock_or_recover().get_window_mut(entry) {
+            w.text = "a long old text".into();
+            (w.edit_anchor, w.edit_caret, w.edit_scroll) = (0, 15, 9);
+        }
+        loader.shared.window_mgr.lock_or_recover().dirty.clear();
+        loader.set_window_text(entry, "GR".into());
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(entry).unwrap();
+        assert_eq!((w.text.as_str(), w.edit_anchor, w.edit_caret, w.edit_scroll), ("GR", 2, 2, 0));
+    }
+
+    /// A new text of a static text or a button is drawn; a hidden one's when
+    /// it is shown.
+    #[test]
+    fn a_text_set_on_a_static_or_a_button_is_drawn() {
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, control) = window_with_entry(&loader);
+        for (class, visible) in [("WC_STATIC", true), ("WC_BUTTON", true), ("WC_STATIC", false)] {
+            {
+                let mut wm = loader.shared.window_mgr.lock_or_recover();
+                let w = wm.get_window_mut(control).unwrap();
+                w.class_name = class.into();
+                w.visible = visible;
+                w.update = Default::default();
+            }
+            loader.set_window_text(control, "Saved.".into());
+            assert_eq!(!loader.shared.window_mgr.lock_or_recover().get_window(control).unwrap().update.is_empty(), visible, "{class}");
+        }
     }
 }

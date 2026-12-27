@@ -1027,6 +1027,8 @@ fn swallow(msg: &mut OS2Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ApiResult;
+    use super::super::pm_win::tests::TEST_CODEPAGE;
     use super::*;
 
     fn item(id: u16, text: &str, children: Vec<MenuItem>) -> MenuItem {
@@ -1377,5 +1379,150 @@ mod tests {
         let mut click = OS2Message { hwnd: f.client, msg: WM_BUTTON1DOWN, mp1: 0, mp2: 0, time: 0, x: 0, y: 0, wide: None };
         f.l.translate_queued_accelerator(&mut click);
         assert_eq!((click.msg, f.mode()), (WM_BUTTON1DOWN, None));
+    }
+
+    /// dispatch_builtin_control #Menu WM_BUTTON1DOWN must toggle the open-item
+    /// state when clicking a top-level SUBMENU item, and must post WM_COMMAND
+    /// to the client window when a child item is clicked.
+    #[test]
+    fn test_menu_bar_click_opens_submenu_and_posts_command() {
+        menu_click_posts_command(0);
+    }
+
+    /// An `MIA_NODISMISS` item posts its command and leaves its pull-down
+    /// open (PM Reference, menu item attributes).
+    #[test]
+    fn a_nodismiss_item_posts_its_command_and_stays_open() {
+        menu_click_posts_command(super::super::constants::MIA_NODISMISS);
+    }
+
+    /// The pointer over an open pull-down highlights the row under it:
+    /// an owner-drawn row is redrawn highlighted, the one it leaves
+    /// redrawn plain, and WM_MENUSELECT names the new item; a move within
+    /// the same row, or onto nothing, changes nothing (pm_menubar.rs).
+    #[test]
+    fn the_pointer_highlights_pull_down_rows() {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::{WM_BUTTON1DOWN, WM_MOUSEMOVE, MIS_TEXT, MIS_OWNERDRAW};
+        use super::super::pm_owner::OwnerCallKind;
+        use super::super::pm_menubar::HOVER_ROW_KEY;
+        let loader = Loader::new_mock();
+        let (_frame, menu, _client, _hmq) = menu_fixture(&loader, MIS_TEXT | MIS_OWNERDRAW, 0);
+        loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 6 | (445 << 16), 0);
+        let take = || {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            std::mem::take(&mut wm.owner_calls).into_iter().map(|c| c.kind).collect::<Vec<_>>()
+        };
+        let hover = || loader.shared.window_mgr.lock_or_recover().get_window(menu).unwrap()
+            .window_ulong.get(&HOVER_ROW_KEY).copied().unwrap_or(0);
+        take();
+        // Rows of 16 pels below the bar's bottom at 440: About [424, 440), Exit [408, 424).
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        assert_eq!(hover(), 1, "About highlighted");
+        assert_eq!(take(), vec![OwnerCallKind::MenuSelect { id: 201, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 8 | (428 << 16), 0);
+        assert!(take().is_empty(), "the same row: nothing");
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (415 << 16), 0);
+        assert_eq!(hover(), 2, "Exit highlighted");
+        assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(true) },
+                                OwnerCallKind::MenuSelect { id: 202, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(false) },
+                                OwnerCallKind::MenuSelect { id: 201, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 600 | (200 << 16), 0);
+        assert!(take().is_empty() && hover() == 1, "off the pull-down the highlight stays");
+        loader.close_pulldown(menu);
+        assert_eq!(hover(), 0, "a closed pull-down has none");
+    }
+
+    /// A frame (cy 480) with a client and a menu bar (y 440, cy 20) whose
+    /// "File" (200) holds "About" (201) and "Exit" (202, `exit_style`,
+    /// `exit_attr`): (frame, menu, client, queue).
+    fn menu_fixture(loader: &Loader, exit_style: u16, exit_attr: u16) -> (u32, u32, u32, u32) {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::{MIS_SUBMENU, MIS_TEXT, menu_bar_height, chrome_title_height};
+        use super::super::pm_types::MenuItem;
+        // Build: frame (cy=480) → menu window (y=440, cy=20) with one SUBMENU "File"
+        //        containing two children: "About" (id=201) and "Exit" (id=202).
+        //        Menu sits just below the title bar: y = frame_cy - chrome_title_height() - menu_bar_height().
+        //        Also create a client window so frame_to_client resolves.
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(TEST_CODEPAGE);
+            wm.tid_to_hmq.insert(0, hmq);
+            let frame = wm.create_window("TestClass".to_string(), 0, hmq);
+            let client = wm.create_window("TestClass".to_string(), frame, hmq);
+            wm.frame_to_client.insert(frame, client);
+            let menu = wm.create_window("#Menu".to_string(), frame, hmq);
+            // Position frame and menu windows
+            let frame_cy = 480i32;
+            wm.get_window_mut(frame).unwrap().cy = frame_cy;
+            wm.get_window_mut(menu).unwrap().y = frame_cy - chrome_title_height() - menu_bar_height() as i32;
+            wm.get_window_mut(menu).unwrap().cy = menu_bar_height() as i32;
+            wm.get_window_mut(menu).unwrap().cx = 640;
+            wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
+            // Load items: "~File" SUBMENU with two children
+            let file_item = MenuItem {
+                id: 200, style: MIS_TEXT | MIS_SUBMENU, attr: 0,
+                text: "~File".to_string(),
+                children: vec![
+                    MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
+                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
+                ],
+                image: None, row_h: 0, col_w: 0, handle: 0,
+            };
+            wm.get_window_mut(menu).unwrap().menu_items = vec![file_item];
+            (frame, menu, client, hmq)
+        }
+    }
+
+    /// Open "File" with a click, click "Exit" (attributes `exit_attr`):
+    /// the command is posted; the pull-down closes unless `MIA_NODISMISS`.
+    fn menu_click_posts_command(exit_attr: u16) {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::{WM_BUTTON1DOWN, WM_COMMAND};
+
+        let loader = Loader::new_mock();
+        let (_frame_hwnd, menu_hwnd, client_hwnd, hmq) = menu_fixture(&loader, super::super::constants::MIS_TEXT, exit_attr);
+
+        // --- Step 1: click on "File" in the menu bar (x=6, y=445) ---
+        // item_x starts at x+4 = 0+4 = 4; "File" label_w = 4*8+8 = 40 (stripping ~)
+        // click_x=6 is within [4, 44), click_y=445 >= y=440 (menu bar occupies [440,460))
+        let mp1_bar: u32 = 6u32 | (445u32 << 16);
+        let res = loader.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1_bar, 0);
+        assert!(matches!(res, ApiResult::Normal(0)));
+        // open_item should now be 1 (1-based index 0)
+        let open_item = loader.shared.window_mgr.lock_or_recover()
+            .get_window(menu_hwnd).unwrap()
+            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
+        assert_eq!(open_item, 1, "open_item should be 1 after clicking File");
+
+        // --- Step 2: click on "Exit" (child index 1) in the dropdown ---
+        // Dropdown y range: [y - 2*16, y] = [440 - 32, 440] = [408, 440]
+        // Exit is child index 1: item_y range [440 - 32, 440 - 16] = [408, 424]
+        // Click at (x=6, y=415) → child_idx = (440-1-415)/16 = 24/16 = 1 → Exit (id=202)
+        let mp1_drop: u32 = 6u32 | (415u32 << 16);
+        let res = loader.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1_drop, 0);
+        assert!(matches!(res, ApiResult::Normal(0)));
+        // Dropdown should be closed
+        let open_item = loader.shared.window_mgr.lock_or_recover()
+            .get_window(menu_hwnd).unwrap()
+            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
+        let keeps = exit_attr & super::super::constants::MIA_NODISMISS != 0;
+        assert_eq!(open_item, u32::from(keeps), "the pull-down closes after Exit unless MIA_NODISMISS");
+        // WM_MENUSELECT(TRUE) decides; without a window procedure the
+        // command is posted (pm_menubar.rs).
+        loader.drain_owner_calls(|_| 1);
+        // WM_COMMAND with id=202 should be in the client's message queue
+        let mq_arc = loader.shared.window_mgr.lock_or_recover()
+            .get_mq(hmq).expect("mq should exist");
+        let mq = mq_arc.lock_or_recover();
+        let cmd_msg = mq.messages.iter().find(|m| m.msg == WM_COMMAND);
+        assert!(cmd_msg.is_some(), "WM_COMMAND should be posted");
+        let cmd = cmd_msg.unwrap();
+        assert_eq!(cmd.hwnd, client_hwnd);
+        // CMDMSG: mp1 = command id, mp2 = MPFROM2SHORT(source, fPointer).
+        assert_eq!(cmd.mp1, 202); // Exit
+        assert_eq!(cmd.mp2, super::super::constants::CMDSRC_MENU | (1 << 16), "menu, by the pointer");
     }
 }

@@ -3,8 +3,7 @@
 // OS/2 bitmaps on surfaces: RT_BITMAP resources (BITMAPFILEHEADER /
 // BITMAPARRAYFILEHEADER) decoded with the codec of `bitmap_codec.rs`, and
 // the GPI / DEV entry points for device contexts, bitmaps and bit-block
-// transfers (dispatched from `pm_gpi.rs`, `WinDrawBitmap` from
-// `pm_win.rs`), which copy data in and out of guest memory with the
+// transfers and `WinDrawBitmap`, which copy data in and out of guest memory with the
 // bounds-checked helpers.
 
 pub use super::bitmap_codec::*;
@@ -41,12 +40,13 @@ pub fn parse_bitmap_resource(res: &[u8]) -> Option<(BitmapFormat, Surface)> {
     Some((fmt, surface))
 }
 
-// ── The GPI / DEV entry points (dispatched from pm_gpi.rs / pm_win.rs) ──────
+// ── The GPI / DEV entry points and WinDrawBitmap ────────────────────────────
 
 use super::constants::*;
 use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{DeviceContext, DrawTarget};
+use super::ApiResult;
 use crate::gui::surface::{DrawOp, HostSource, SharedSurface};
 
 /// Guest coordinates for bit-block transfers are clamped to ± this, far
@@ -559,6 +559,44 @@ fn stretched(src: &Surface, w: u32, h: u32) -> Surface {
         out.put_row(y as i32, &row);
     }
     out
+}
+
+impl super::Loader {
+    /// WinDrawBitmap: `pdst` is a RECTL with DBM_STRETCH, else a POINTL.
+    /// DBM_INVERT and DBM_XOR select the raster operation; DBM_HALFTONE /
+    /// DBM_IMAGEATTRS (monochrome colouring) are ignored.
+    pub(super) fn win_draw_bitmap(&self, vcpu_id: u32, hps: u32, hbm: u32, psrc: GuestPtr, pdst: GuestPtr,
+                       fl: u32) -> ApiResult {
+        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+            return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+        }
+        let rect = |p: GuestPtr| -> Option<(i64, i64, i64, i64)> {
+            let v = |i: u64| self.i32_at(p, 4 * i).map(|v| v as i64);
+            Some((v(0)?, v(1)?, v(2)?, v(3)?))
+        };
+        let src = if !psrc.is_null() {
+            match rect(psrc) { Some(r) => Some(r), None => return ApiResult::Normal(0) }
+        } else { None };
+        let dst = if fl & DBM_STRETCH != 0 {
+            rect(pdst)
+        } else {
+            let size = src.map(|(x0, y0, x1, y1)| (x1 - x0, y1 - y0)).or_else(|| {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                wm.bitmaps.get(&hbm).map(|b| {
+                    let s = b.surface.lock_or_recover();
+                    (s.width as i64, s.height as i64)
+                })
+            });
+            match (self.i32_at(pdst, 0), self.i32_at(pdst, 4), size) {
+                (Some(x), Some(y), Some((w, h))) => Some((x as i64, y as i64, x as i64 + w, y as i64 + h)),
+                _ => None,
+            }
+        };
+        let Some(dst) = dst else { return ApiResult::Normal(0) };
+        let rop = if fl & DBM_INVERT != 0 { ROP_NOTSRCCOPY }
+            else if fl & DBM_XOR != 0 { ROP_SRCINVERT } else { ROP_SRCCOPY };
+        ApiResult::Normal(self.draw_bitmap(hps, hbm, src, dst, rop))
+    }
 }
 
 #[cfg(test)]

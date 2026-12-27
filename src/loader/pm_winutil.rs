@@ -9,7 +9,7 @@
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::pm_win::Got;
+use super::pm_msgqueue::Got;
 use super::pm_types::PsOrigin;
 use super::ApiResult;
 use crate::gui::surface::{DrawOp, Mix};

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Window painting: update rectangles, `WinScrollWindow`, `WinDrawBorder`.
+//! Window painting: update rectangles, `WinBeginPaint`, `WinEndPaint`,
+//! `WinFillRect`, `WinScrollWindow`, `WinDrawBorder`.
 //!
 //! Every window has an update rectangle ([`OS2Window::update`](super::pm_types::OS2Window),
 //! window coordinates, exclusive at the right and top). PM keeps an update
@@ -33,7 +34,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use crate::gui::region::{RRect, Region, SetOp};
 use super::pm_rect::{Rectl, EMPTY_RECTL};
-use super::pm_types::{OS2Message, WindowManager};
+use super::pm_types::{OS2Message, PsOrigin, WindowManager};
 use super::{ApiResult, Loader};
 use crate::gui::surface::{AreaFill, Pattern};
 use crate::gui::{DrawOp, Mix};
@@ -623,8 +624,8 @@ impl Loader {
         let Some(t) = self.ps_target(hps) else { return self.pm_fail(tid, PMERR_INV_HPS) };
         let Some(rc) = self.read_rectl_at(prcl) else { return ApiResult::Normal(0) };
         let (cx, cy) = if fl & DB_STANDARD != 0 {
-            (cx.saturating_mul(super::pm_win::sys_value(SV_CXBORDER)),
-             cy.saturating_mul(super::pm_win::sys_value(SV_CYBORDER)))
+            (cx.saturating_mul(super::pm_sysvalue::sys_value(SV_CXBORDER)),
+             cy.saturating_mul(super::pm_sysvalue::sys_value(SV_CYBORDER)))
         } else {
             (cx, cy)
         };
@@ -675,8 +676,108 @@ impl Loader {
     }
 }
 
+impl Loader {
+    /// WinBeginPaint: with hps = 0 a presentation space is created for the
+    /// paint and freed by WinEndPaint; otherwise the given one is used.
+    pub(super) fn win_begin_paint(&self, vcpu_id: u32, hwnd: u32, hps_in: u32, prcl: GuestPtr) -> ApiResult {
+        // Checked and the PS made under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+        // A presentation space given must be one (PM Reference:
+        // PMERR_INV_HPS, NULLHANDLE returned).
+        if hps_in != 0 && !wm.ps_map.contains_key(&hps_in) {
+            drop(wm);
+            self.pm_error(vcpu_id, PMERR_INV_HPS);
+            return ApiResult::Normal(0);
+        }
+        let hps = if hps_in != 0 {
+            hps_in
+        } else {
+            let h = wm.create_ps(hwnd);
+            if let Some(ps) = wm.ps_map.get_mut(&h) { ps.origin = PsOrigin::Paint; }
+            h
+        };
+        drop(wm);
+        // prclPaint receives the update rectangle, which is emptied
+        // (pm_paint.rs); the PS is clipped to it until WinEndPaint.
+        let r = self.begin_paint_region(hwnd, prcl);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // The window destroyed by another thread meanwhile takes its
+        // presentation spaces: none is handed back (ADR-0191 rule 2;
+        // code review 2026-12-12).
+        if !wm.ps_map.contains_key(&hps) {
+            drop(wm);
+            self.pm_error(vcpu_id, PMERR_INVALID_HWND);
+            return ApiResult::Normal(0);
+        }
+        wm.set_paint_clip(hps, Some(r));
+        if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = Some(std::time::Instant::now()); }
+        ApiResult::Normal(hps)
+    }
+
+    /// WinEndPaint: the end of the paint WinBeginPaint began.
+    pub(super) fn win_end_paint(&self, vcpu_id: u32, hps: u32) -> ApiResult {
+        // Round three's PMWIN table: a PS that is none fails.
+        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+            return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+        }
+        let (frame_hwnd, controls) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let ps_hwnd = wm.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0);
+            (wm.client_to_frame(ps_hwnd), wm.builtin_control_descendants(ps_hwnd))
+        };
+        // Child controls share the window's FrameBuffer, so whatever the
+        // window just painted (typically a full background fill) has
+        // covered them. Repaint them on top before presenting (a
+        // subclassed one through its subclass, round eight P3).
+        for hwnd_ctl in controls {
+            self.repaint_control(hwnd_ctl);
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Dialogs embedded in the window (ADR-0042) paint over it again.
+        let ps_hwnd = wm.ps_map.get(&hps).map(|ps| ps.hwnd).unwrap_or(0);
+        for d in wm.embedded_dialogs(ps_hwnd) {
+            wm.invalidate_window_only(d);
+        }
+        wm.mark_dirty(frame_hwnd);
+        if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = None; }
+        // A presentation space WinBeginPaint created ends with the
+        // paint; one the program passed in loses the paint clip.
+        if wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == PsOrigin::Paint) {
+            wm.remove_ps(hps);
+        } else {
+            wm.set_paint_clip(hps, None);
+        }
+        ApiResult::Normal(1)
+    }
+
+    /// WinFillRect: a rectangle filled with one colour.
+    pub(super) fn win_fill_rect(&self, vcpu_id: u32, hps: u32, prcl: GuestPtr, color_idx: u32) -> ApiResult {
+        // The colour as the presentation space's colour table gives it
+        // (RGB after GpiCreateLogColorTable(LCOLF_RGB)), as WinDrawText's.
+        let resolved = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps)
+            .map(|ps| ps.resolve_color(color_idx));
+        let color = resolved.unwrap_or_else(|| self.map_color(color_idx));
+        let (x_left, y_bottom, x_right, y_top) = (
+            self.i32_at(prcl, 0).unwrap_or(0),
+            self.i32_at(prcl, 4).unwrap_or(0),
+            self.i32_at(prcl, 8).unwrap_or(0),
+            self.i32_at(prcl, 12).unwrap_or(0),
+        );
+        // Into whatever the PS draws into (its window or a bitmap),
+        // through its clip region.
+        let Some(t) = self.ps_target(hps) else { return self.pm_fail(vcpu_id, PMERR_INV_HPS) };
+        // RECTL is exclusive at the top and right.
+        self.draw_ps(&t, DrawOp::Box {
+            x1: x_left, y1: y_bottom, x2: x_right - 1, y2: y_top - 1,
+            color, fill: true, mix: Mix::Overpaint,
+        });
+        ApiResult::Normal(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::pm_win::tests::call_pmwin;
     use super::*;
     use crate::loader::vm_backend::mock::MockVcpu;
     use crate::loader::pm_error::error_id;
@@ -1353,5 +1454,37 @@ mod tests {
         assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, 0, 1, 1, 0, 0, 0]), 0, "NULL rectangle");
         put_rect(&loader, RC, Rectl::new(10, 10, 0, 0));
         assert_eq!(call(&loader, WIN_DRAW_BORDER, &[hps, RC, 1, 1, 0, 0, 0]), 1, "empty: nothing to draw");
+    }
+
+    /// WinFillRect on a memory presentation space fills the bitmap selected
+    /// into it (it used to look for the PS's window and draw nothing).
+    #[test]
+    fn test_win_fill_rect_fills_the_bitmap_of_a_memory_ps() {
+        use crate::gui::surface::Surface;
+        /// `CLR_RED` (`<pmgpi.h>`).
+        const CLR_RED: u32 = 2;
+        const ORD_WIN_FILL_RECT: u32 = 743;
+        let loader = Loader::new_mock();
+        let (hps, hbm) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hbm = wm.create_bitmap(Surface::new(8, 8), 24, 1);
+            let hps = wm.create_ps(0);
+            wm.ps_map.get_mut(&hps).unwrap().bitmap = hbm;
+            (hps, hbm)
+        };
+        let prcl = 0x0008_0000;
+        for (i, v) in [1i32, 1, 4, 4].into_iter().enumerate() {
+            loader.guest_write::<i32>(prcl + 4 * i as u32, v).unwrap();
+        }
+        let mut vcpu = MockVcpu::new();
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_FILL_RECT, &[hps, prcl, CLR_RED]), 1);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let s = wm.bitmaps[&hbm].surface.lock_or_recover();
+        assert_eq!(s.pel(1, 1), Some(0xFF_0000));
+        assert_eq!(s.pel(3, 3), Some(0xFF_0000));
+        assert_ne!(s.pel(4, 4), Some(0xFF_0000), "RECTL exclusive at the top and right");
+        drop(s);
+        drop(wm);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_FILL_RECT, &[0xDEAD, prcl, 0]), 0, "no such PS");
     }
 }

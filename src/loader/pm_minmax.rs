@@ -27,6 +27,7 @@
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::{OS2Message, WindowManager};
+use super::ApiResult;
 
 /// Position and size of a window, in desktop coordinates (bottom-left origin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,8 +649,28 @@ impl WindowManager {
     }
 }
 
+impl super::Loader {
+    /// Minimize, maximize or restore `frame` (`op`) to `target`, prepared by
+    /// `WindowManager::begin_minmax`: `WM_MINMAXFRAME` goes to its client
+    /// first (a dialog's to its own procedure), which can stop the change
+    /// by returning TRUE. A client without a window procedure is not
+    /// asked. The API returns `ret`.
+    pub(super) fn send_minmax(&self, frame: u32, op: u32, target: WinRect, ret: u32) -> ApiResult {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let client = wm.frame_msg_target(frame);
+        let wnd_proc = wm.get_window(client).map_or(0, |w| w.pfn_wp);
+        if wnd_proc != 0 {
+            return ApiResult::MinMaxFrame { wnd_proc, client, frame, op, target, ret };
+        }
+        wm.finish_minmax(frame, op, target);
+        ApiResult::Normal(ret)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::Loader;
+    use super::super::pm_win::tests::minmax_window;
     use super::*;
 
     const HMQ_CP: u32 = 437;
@@ -1174,6 +1195,23 @@ mod tests {
         assert_eq!(minmax_swp(7, SWP_MAXIMIZE, t),
                    [SWP_MAXIMIZE | SWP_MOVE | SWP_SIZE, 20, 10, 4, (-2i32) as u32, 0, 7, 0, 0]);
         assert_eq!(minmax_swp(7, 0, t).len() as u32 * 4, SWP_STRUCT_SIZE);
+    }
+
+    /// Switching to a minimized frame (the Window List, WinSwitchToProgram)
+    /// restores it where it was (round four: it stayed minimized).
+    #[test]
+    fn switching_to_a_minimized_frame_restores_it() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, _client) = minmax_window(&loader);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let target = wm.begin_minmax(frame, SWP_MINIMIZE, None, None).unwrap();
+        wm.finish_minmax(frame, SWP_MINIMIZE, target);
+        assert_eq!(wm.minmax_state(frame), WS_MINIMIZED);
+        assert!(wm.switch_to_frame(frame));
+        assert_eq!(wm.minmax_state(frame), 0, "restored");
+        let w = wm.get_window(frame).unwrap();
+        assert_eq!((w.x, w.y, w.cx, w.cy), (50, 60, 640, 480), "where it was");
     }
 }
 

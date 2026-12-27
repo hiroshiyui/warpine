@@ -3,7 +3,8 @@
 //! Window coordinates and lookups: `WinMapWindowPoints`,
 //! `WinWindowFromPoint`, `WinQueryDesktopWindow`, `WinQueryAnchorBlock`,
 //! `WinIsChild`, `WinQueryWindowProcess`, `WinMultWindowFromIDs`,
-//! `WinEnumDlgItem`, `WinQueryClassName` and `WinQueryClassInfo`.
+//! `WinEnumDlgItem`, `WinQueryClassName`, `WinQueryClassInfo`,
+//! `WinWindowFromID`, `WinQueryWindowRect` and `WinQueryWindowPos`.
 //!
 //! From the PM Reference:
 //! - `WinMapWindowPoints(hwndFrom, hwndTo, aptl, cwpt)`: `cwpt` points, from
@@ -491,8 +492,78 @@ impl super::Loader {
     }
 }
 
+impl super::Loader {
+    /// WinWindowFromID: the child of a window with an identifier.
+    pub(super) fn win_window_from_id(&self, vcpu_id: u32, hwnd_parent: u32, id: u32) -> ApiResult {
+        // Checked and acted on under one lock (ADR-0191 rule 2).
+        let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd_parent, false) else { return ApiResult::Normal(0); };
+        // A frame's system menu window is made when first asked
+        // for (pm_menuitems.rs).
+        let result = match wm.find_child_by_id(hwnd_parent, id) {
+            None if id == FID_SYSMENU => wm.system_menu_window(hwnd_parent).unwrap_or(0),
+            found => found.unwrap_or(0),
+        };
+        ApiResult::Normal(result)
+    }
+
+    /// WinQueryWindowRect: the window's size, as a rectangle from (0, 0).
+    pub(super) fn win_query_window_rect(&self, vcpu_id: u32, hwnd: u32, prcl_ptr: GuestPtr) -> ApiResult {
+        let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+        let (cx, cy) = wm.get_window(hwnd).map(|w| (w.cx, w.cy)).unwrap_or((640, 480));
+        drop(wm);
+        if !prcl_ptr.is_null() {
+            // RECTL: xLeft, yBottom, xRight, yTop.
+            let rect: Vec<u8> = [0, 0, cx, cy].iter().flat_map(|v| v.to_le_bytes()).collect();
+            if self.write_bytes_at(prcl_ptr, &rect).is_none() {
+                return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+            }
+        }
+        ApiResult::Normal(1) // TRUE
+    }
+
+    /// WinQueryWindowPos: fills in the whole 36-byte SWP structure
+    /// (<pmwin.h>) with the window's current position and size.
+    ///
+    /// ```text
+    /// LONG   fl;               +0  SWP_MOVE | SWP_SIZE, plus
+    ///                              SWP_MINIMIZE / SWP_MAXIMIZE and
+    ///                              SWP_ACTIVATE / SWP_DEACTIVATE
+    ///                              (`WindowManager::query_swp_flags`)
+    /// LONG   cy;               +4  height
+    /// LONG   cx;               +8  width
+    /// LONG   y;                +12 y position
+    /// LONG   x;                +16 x position
+    /// HWND   hwndInsertBehind; +20 (always 0 here)
+    /// HWND   hwnd;             +24 window handle
+    /// ULONG  ulReserved1;      +28 0
+    /// ULONG  ulReserved2;      +32 0
+    /// ```
+    pub(super) fn win_query_window_pos(&self, vcpu_id: u32, hwnd: u32, pswp_ptr: GuestPtr) -> ApiResult {
+        let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+        if pswp_ptr.is_null() {
+            drop(wm);
+            return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        let (x, y, cx, cy) = wm.get_window(hwnd)
+            .map(|w| (w.x, w.y, w.cx, w.cy))
+            .unwrap_or((0, 0, 0, 0));
+        // fl: position and size, minimized / maximized, active.
+        let fl = wm.query_swp_flags(hwnd);
+        drop(wm);
+        // The SWP in one piece (ADR-0193 rule 6): fl, cy, cx, y, x,
+        // hwndInsertBehind, hwnd, the two reserved words.
+        let swp: Vec<u8> = [fl, cy as u32, cx as u32, y as u32, x as u32, 0, hwnd, 0, 0]
+            .iter().flat_map(|v| v.to_le_bytes()).collect();
+        if self.write_bytes_at(pswp_ptr, &swp).is_none() {
+            return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        ApiResult::Normal(1) // TRUE
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::pm_win::tests::{ORD_WIN_QUERY_WINDOW_POS, call_pmwin, minmax_window};
     use super::*;
     use super::super::pm_error::error_id;
     use super::super::vm_backend::mock::MockVcpu;
@@ -884,5 +955,35 @@ mod tests {
         assert_eq!(class_atom_of_name("App"), None);
         assert_eq!(class_atom_of_window_class("WC_ATOM_12"), Some(12));
         assert_eq!(class_atom_of_window_class("App"), None);
+    }
+
+    /// WinQueryWindowPos: fl holds SWP_MOVE | SWP_SIZE, SWP_MINIMIZE or
+    /// SWP_MAXIMIZE for a minimized or maximized frame, and the frame's
+    /// activation state.
+    #[test]
+    fn test_win_query_window_pos_reports_the_state() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().pfn_wp = 0;
+        let pswp = 0x13400;
+        let mut vcpu = MockVcpu::new();
+        let mut fl = |hwnd: u32| {
+            assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_POS, &[hwnd, pswp]), 1);
+            loader.guest_read::<u32>(pswp).unwrap()
+        };
+        assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_ACTIVATE);
+        assert_eq!(fl(client), SWP_MOVE | SWP_SIZE, "not a frame");
+        loader.shared.window_mgr.lock_or_recover().set_minmax(frame, SWP_MINIMIZE);
+        assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MINIMIZE | SWP_ACTIVATE, "the only frame stays active");
+        loader.shared.window_mgr.lock_or_recover().set_minmax(frame, SWP_MAXIMIZE);
+        assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_ACTIVATE);
+        loader.shared.window_mgr.lock_or_recover().focused_hwnd = 0;
+        assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_DEACTIVATE);
+        // The whole 36-byte SWP is written: the reserved words are cleared.
+        loader.guest_write::<u32>(pswp.wrapping_add(28), 0xDEAD_BEEF).unwrap();
+        loader.guest_write::<u32>(pswp.wrapping_add(32), 0xDEAD_BEEF).unwrap();
+        fl(frame);
+        assert_eq!((loader.guest_read::<u32>(pswp.wrapping_add(28)).unwrap(), loader.guest_read::<u32>(pswp.wrapping_add(32)).unwrap()), (0, 0));
     }
 }

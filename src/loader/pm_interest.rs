@@ -230,7 +230,7 @@ mod tests {
     fn the_hooks_are_asked_and_the_queue_follows_the_interest() {
         use crate::loader::{ApiResult, Loader};
         use crate::loader::pm_hook::{CallStep, ChainEnd, HK_MSGCONTROL};
-        use crate::loader::pm_win::Got;
+        use crate::loader::pm_msgqueue::Got;
         use crate::loader::constants::{MOCK_HAB, PM_REMOVE, WM_QUIT};
         let l = Loader::new_mock();
         let (hmq, win) = {

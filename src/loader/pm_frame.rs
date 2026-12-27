@@ -840,7 +840,7 @@ impl Loader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn set_window_pos(&self, hwnd: u32, hwnd_behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32)
                                  -> Option<(u32, WinRect)> {
-        let (x, y, cx, cy) = super::pm_win::bound_window_geometry(x, y, cx, cy);
+        let (x, y, cx, cy) = super::pm_create::bound_window_geometry(x, y, cx, cy);
         let mut wm = self.shared.window_mgr.lock_or_recover();
 
         // SWP_MINIMIZE / SWP_MAXIMIZE / SWP_RESTORE of a standard
@@ -986,8 +986,32 @@ impl Loader {
     }
 }
 
+impl Loader {
+    /// WinSetWindowPos: `place` is the new (x, y, cx, cy), bounded in
+    /// set_window_pos (pm_frame.rs).
+    pub(super) fn win_set_window_pos(&self, vcpu_id: u32, hwnd: u32, hwnd_behind: u32, place: (i32, i32, i32, i32),
+                          fl: u32) -> ApiResult {
+        let (x, y, cx, cy) = place;
+        debug!("  [VCPU {}] WinSetWindowPos hwnd={} behind={} x={} y={} cx={} cy={} fl=0x{:04X}",
+               vcpu_id, hwnd, hwnd_behind, x, y, cx, cy, fl);
+        // check only: set_window_pos takes the lock in steps, sending
+        // messages between them, and looks the window up each time.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+        // The user's kept backgrounds at a first show (ADR-0208).
+        if fl & SWP_SHOW != 0 { self.apply_user_presparams_on_show(hwnd, true); }
+        // pm_frame.rs; a state change asks the client first.
+        if let Some((op, target)) = self.set_window_pos(hwnd, hwnd_behind, x, y, cx, cy, fl) {
+            return self.send_minmax(hwnd, op, target, 1);
+        }
+        ApiResult::Normal(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::pm_win::tests::{ORD_WIN_QUERY_WINDOW_ULONG,
+        ORD_WIN_QUERY_WINDOW_USHORT, ORD_WIN_SET_WINDOW_POS, ORD_WIN_SET_WINDOW_USHORT, call_pmwin,
+        call_pmwin_raw, drain_queue, minmax_window};
     use super::*;
     use super::super::pm_error::error_id;
     use super::super::vm_backend::mock::MockVcpu;
@@ -1678,5 +1702,122 @@ mod tests {
         (k.x, k.y, k.cx, k.cy) = (10, 20, 30, 40);
         assert_eq!(wm.get_abs_rect_in_frame(kid), (10, 20, 30, 40), "not moved by the frame's own position");
         assert_eq!(wm.find_frame_for_hwnd(kid), frame);
+    }
+
+    /// CS_MOVENOTIFY: a move posts WM_MOVE to the window, and a frame's
+    /// move to its client; a class without the style hears nothing, nor
+    /// does a window put where it already is.
+    #[test]
+    fn a_move_tells_cs_movenotify_windows() {
+        use super::super::constants::*;
+        use super::super::pm_paint_style::CS_MOVENOTIFY;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        drain_queue(&loader);
+        let mut vcpu = MockVcpu::new();
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 70, 80, 0, 0, SWP_MOVE]);
+        assert!(!drain_queue(&loader).iter().any(|m| m.1 == WM_MOVE), "no CS_MOVENOTIFY: no WM_MOVE");
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let (class, pfn) = wm.get_window(client).map(|w| (w.class_name.clone(), w.pfn_wp)).unwrap();
+            wm.register_class(class, pfn, CS_MOVENOTIFY);
+        }
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 90, 100, 0, 0, SWP_MOVE]);
+        assert_eq!(drain_queue(&loader).into_iter().filter(|m| m.1 == WM_MOVE).collect::<Vec<_>>(),
+                   vec![(client, WM_MOVE, 0, 0)], "the client of the moved frame");
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 90, 100, 0, 0, SWP_MOVE]);
+        assert!(!drain_queue(&loader).iter().any(|m| m.1 == WM_MOVE), "not moved: nothing");
+    }
+
+    /// WinSetWindowPos with SWP_MINIMIZE / SWP_RESTORE (any frame, buttons
+    /// or not), the restore and icon positions in the frame's window words,
+    /// and WS_MINIMIZED in QWL_STYLE.
+    #[test]
+    fn test_win_set_window_pos_minimize_and_restore() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        {
+            // A client without a window procedure is not asked.
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(client).unwrap().pfn_wp = 0;
+            wm.get_window_mut(frame).unwrap().frame_flags = FCF_TITLEBAR | FCF_SIZEBORDER;
+        }
+        let mut vcpu = MockVcpu::new();
+        let ushort = |vcpu: &mut MockVcpu, i: i32| call_pmwin(&loader, vcpu, ORD_WIN_QUERY_WINDOW_USHORT, &[frame, i as u32]);
+        assert_eq!(ushort(&mut vcpu, QWS_XMINIMIZE), 0xFFFF);
+        assert_eq!(call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 0, 0, SWP_MINIMIZE]), 1);
+        let style = call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_ULONG, &[frame, QWL_STYLE as u32]);
+        assert_ne!(style & WS_MINIMIZED, 0);
+        assert_eq!(style & WS_MAXIMIZED, 0);
+        let pos = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
+        assert_eq!(pos(&loader), (ICON_AREA_GAP, ICON_AREA_GAP, MINIMIZED_CX, MINIMIZED_CY));
+        assert_eq!(ushort(&mut vcpu, QWS_XMINIMIZE), ICON_AREA_GAP as u32);
+        assert_eq!((ushort(&mut vcpu, QWS_XRESTORE), ushort(&mut vcpu, QWS_YRESTORE)), (50, 60));
+        assert_eq!((ushort(&mut vcpu, QWS_CXRESTORE), ushort(&mut vcpu, QWS_CYRESTORE)), (640, 480));
+        // Minimizing again has no effect; mutually exclusive flags neither.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 0, 0, SWP_MINIMIZE]);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 0, 0, SWP_MAXIMIZE | SWP_RESTORE]);
+        assert_eq!(pos(&loader).2, MINIMIZED_CX);
+        // A changed restore width is honoured.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_USHORT, &[frame, QWS_CXRESTORE as u32, 300]);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 0, 0, SWP_RESTORE]);
+        assert_eq!(pos(&loader), (50, 60, 300, 480));
+        let style = call_pmwin(&loader, &mut vcpu, ORD_WIN_QUERY_WINDOW_ULONG, &[frame, QWL_STYLE as u32]);
+        assert_eq!(style & (WS_MINIMIZED | WS_MAXIMIZED), 0);
+        // Restoring a normal window only moves it as asked.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 7, 8, 0, 0, SWP_RESTORE | SWP_MOVE]);
+        assert_eq!(pos(&loader), (7, 8, 300, 480));
+        // Maximized, then restored to an explicit position and size.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 0, 0, SWP_MAXIMIZE]);
+        assert_eq!(pos(&loader).0, -CHROME_BORDER_W);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 10, 20, 200, 100, SWP_RESTORE | SWP_MOVE | SWP_SIZE]);
+        assert_eq!(pos(&loader), (10, 20, 200, 100));
+    }
+
+    /// WinSetWindowPos(SWP_SIZE): a frame's client is told its old and new
+    /// size with WM_SIZE (then WM_PAINT); another window is told its own;
+    /// a size that does not change sends nothing.
+    #[test]
+    fn test_win_set_window_pos_size_sends_wm_size() {
+        use super::super::constants::*;
+        use super::super::pm_minmax::pack_size;
+        let loader = Loader::new_mock();
+        let (frame, client) = minmax_window(&loader);
+        let entry = loader.shared.window_mgr.lock_or_recover()
+            .get_window(client).unwrap().children[0];
+        drain_queue(&loader);
+        let mut vcpu = MockVcpu::new();
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 400, 300, SWP_SIZE]);
+        let title = chrome_title_height();
+        // Shrunk, without CS_SIZEREDRAW: nothing uncovered to paint
+        // (pm_paint_style.rs).
+        assert_eq!(drain_queue(&loader), vec![
+            (client, WM_SIZE, pack_size((640, 480 - title)), pack_size((400, 300 - title))),
+        ]);
+        // Grown: the uncovered band is painted.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 500, 300, SWP_SIZE]);
+        assert_eq!(drain_queue(&loader), vec![
+            (client, WM_SIZE, pack_size((400, 300 - title)), pack_size((500, 300 - title))),
+            (client, WM_PAINT, 0, 0),
+        ]);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().update_rect(client),
+                   super::super::pm_rect::Rectl::new(400, 0, 500, 300 - title));
+        loader.shared.window_mgr.lock_or_recover().begin_paint(client);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 400, 300, SWP_SIZE]);
+        drain_queue(&loader);
+        // Same size again, or a move only: no WM_SIZE.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 5, 5, 400, 300, SWP_SIZE | SWP_MOVE]);
+        assert!(drain_queue(&loader).is_empty());
+        // A control: WM_SIZE to itself.
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[entry, 0, 0, 0, 100, 30, SWP_SIZE]);
+        assert_eq!(drain_queue(&loader), vec![
+            (entry, WM_SIZE, pack_size((200, 25)), pack_size((100, 30))),
+            (entry, WM_PAINT, 0, 0),
+        ]);
+        // A state change sends its own WM_SIZE (after WM_MINMAXFRAME), not this one.
+        assert!(matches!(call_pmwin_raw(&loader, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 10, 10, SWP_MAXIMIZE | SWP_SIZE]),
+                         ApiResult::MinMaxFrame { .. }));
+        assert!(drain_queue(&loader).is_empty());
     }
 }

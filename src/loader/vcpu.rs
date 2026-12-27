@@ -254,7 +254,7 @@ impl super::Loader {
         self.wait_for_process_end();
         // Every thread has ended: the kernel's tables against each other
         // (debug builds, round eight K2).
-        super::pm_win::check_tables_at_end(&self.shared);
+        super::table_checks::check_tables_at_end(&self.shared);
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
@@ -286,7 +286,7 @@ impl super::Loader {
         self.wait_for_process_end();
         // Every thread has ended: the kernel's tables against each other
         // (debug builds, round eight K2).
-        super::pm_win::check_tables_at_end(&self.shared);
+        super::table_checks::check_tables_at_end(&self.shared);
         self.shared.npipes.lock_or_recover().close_all();
         self.shared.pipe_sems.lock_or_recover().stop_all();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).

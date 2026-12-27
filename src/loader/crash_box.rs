@@ -141,20 +141,20 @@ impl super::Loader {
             let dismissed = self.shared.window_mgr.lock_or_recover().get_window(hwnd_dlg).is_none_or(|w| w.dialog_dismissed);
             if dismissed || start.elapsed() > MAX_WAIT { break; }
             match self.take_message(CRASH_BOX_TID, 0, 0, 0, PM_REMOVE, false, false, false) {
-                Some(super::pm_win::Taken::Message(m)) => {
+                Some(super::pm_msgqueue::Taken::Message(m)) => {
                     let builtin = self.shared.window_mgr.lock_or_recover().get_window(m.hwnd).is_some_and(|w| w.pfn_wp == 0);
                     // As a modal dialog's loop passes them (vcpu.rs).
                     if builtin && !(m.msg == WM_PAINT && self.repaint_control(m.hwnd)) {
                         let _ = self.dispatch_builtin_control(m.hwnd, m.msg, m.mp1, m.mp2);
                     }
                 }
-                Some(super::pm_win::Taken::HitTest(a)) => {
+                Some(super::pm_msgqueue::Taken::HitTest(a)) => {
                     self.shared.window_mgr.lock_or_recover().hit_test_answered(a.hwnd, super::pm_input::HT_NORMAL);
                 }
                 // Nothing sends to Warpine's own box; nothing waits for it.
-                Some(super::pm_win::Taken::Sent(_)) => {}
+                Some(super::pm_msgqueue::Taken::Sent(_)) => {}
                 // No interest is set for Warpine's own box.
-                Some(super::pm_win::Taken::AutoDispatch(..) | super::pm_win::Taken::CheckFilter) => {}
+                Some(super::pm_msgqueue::Taken::AutoDispatch(..) | super::pm_msgqueue::Taken::CheckFilter) => {}
                 None => {
                     // Wait for input as WinGetMsg does, a little at a time.
                     let mq = self.shared.window_mgr.lock_or_recover().get_mq(hmq);

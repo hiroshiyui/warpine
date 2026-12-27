@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! PM message calls beyond posting and sending to one window:
+//! PM message calls (reading a queue is in `pm_msgqueue.rs`):
+//! `WinPostMsg` (919), `WinDispatchMsg` (912),
 //! `WinSendMsg` (920) with its send hooks and inter-thread sends,
 //! `WinPostQueueMsg` (902), `WinBroadcastMsg` (901), `WinInSendMsg` (761),
 //! `WinWaitMsg` (897), `WinWaitEventSem` (978), `WinRequestMutexSem` (979),
@@ -24,6 +25,8 @@
 //! waits (`WinGetMsg`, `WinPeekMsg`, `WinWaitMsg`, modal loops, a send to
 //! another program) run them; `WinWaitEventSem` / `WinRequestMutexSem` do
 //! not.
+
+use log::debug;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -266,14 +269,14 @@ impl Loader {
         if !self.has_msg_queue(tid) { return self.pm_fail(tid, PMERR_NO_MSG_QUEUE); }
         match self.next_message(tid, 0, 0, first, last, 0, true, true) {
             // A message from another program runs, then the wait goes on.
-            Some(super::pm_win::Got::Sent(s)) =>
+            Some(super::pm_msgqueue::Got::Sent(s)) =>
                 self.run_sent(tid, s, super::pm_remote::AfterSent::Rerun(super::pm_remote::ORD_WAIT_MSG)),
-            Some(super::pm_win::Got::HitTest(a)) =>
+            Some(super::pm_msgqueue::Got::HitTest(a)) =>
                 self.hit_test_chain(tid, a, super::pm_remote::AfterSent::Rerun(super::pm_remote::ORD_WAIT_MSG)),
             // Taken out to be sent (code review: it was lost), then the
             // wait goes on.
-            Some(super::pm_win::Got::AutoDispatch(m, wide)) => self.auto_dispatch(tid, m, wide, super::pm_remote::ORD_WAIT_MSG),
-            Some(super::pm_win::Got::CheckFilter) => self.check_filter_chain(tid, super::pm_remote::ORD_WAIT_MSG),
+            Some(super::pm_msgqueue::Got::AutoDispatch(m, wide)) => self.auto_dispatch(tid, m, wide, super::pm_remote::ORD_WAIT_MSG),
+            Some(super::pm_msgqueue::Got::CheckFilter) => self.check_filter_chain(tid, super::pm_remote::ORD_WAIT_MSG),
             found => ApiResult::Normal(found.is_some() as u32),
         }
     }
@@ -351,6 +354,81 @@ impl Loader {
         };
         let procs = self.hooks_to_call(tid, hmq, HK_HELP);
         self.help_hooks_then_manager(tid, hwnd, procs, (mode, topic, sub), rect)
+    }
+}
+
+impl Loader {
+    /// WinDispatchMsg: the message to its window's procedure, the program's or
+    /// a built-in one.
+    pub(super) fn win_dispatch_msg(&self, vcpu_id: u32, pqmsg_ptr: u32) -> ApiResult {
+        debug!("  [VCPU {}] WinDispatchMsg called.", vcpu_id);
+        if pqmsg_ptr == 0 { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE); }
+
+        let (hwnd, msg, mp1, mp2) = (
+            self.guest_read::<u32>(pqmsg_ptr).unwrap_or(0),
+            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(4)).unwrap_or(0),
+            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(8)).unwrap_or(0),
+            self.guest_read::<u32>(pqmsg_ptr.wrapping_add(12)).unwrap_or(0),
+        );
+
+        // A frame not subclassed: its frame control, or the
+        // client it passes the message to (round nine P2).
+        let (pfn_wp, to) = self.shared.window_mgr.lock_or_recover().message_route(hwnd, msg, mp1);
+
+        // A WE program's QMSG: its message parameters whole
+        // (ADR-0188 addendum 2).
+        let [wide1, wide2] = super::we_exec::qmsg_mparams([mp1, mp2]);
+        // The Shell's Shut down: this program recorded for the
+        // next session first (ADR-0199).
+        if msg == WM_SAVEAPPLICATION { self.record_session_entry(hwnd); }
+        // A window made visible and built: the user's kept
+        // choices again (ADR-0208).
+        self.apply_user_presparams_on_show(hwnd, false);
+        // A palette's choice posted to any window (ADR-0208):
+        // Warpine's to apply, before the window's procedure.
+        if let Some(r) = self.palette_apply_message(hwnd, msg, mp1, mp2) { return r; }
+        if pfn_wp != 0 {
+            debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
+            return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: to, msg, mp1: wide1, mp2: wide2 };
+        }
+        // pfn_wp == 0: route to built-in control handler (WC_BUTTON, WC_STATIC, …)
+        // A queued WM_PAINT for a control (creation, focus change) is
+        // painted and presented; nothing else will present it.
+        if msg == WM_PAINT && self.repaint_control(to) {
+            return ApiResult::Normal(0);
+        }
+        self.with_builtin_message(to, msg, wide1, wide2, |mp1, mp2| self.dispatch_builtin_control(to, msg, mp1, mp2))
+            .unwrap_or_else(|| self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE))
+    }
+
+    /// WinPostMsg: a message into the queue of its window's thread; a WE
+    /// program's message parameters whole (ADR-0188 addendum 2).
+    pub(super) fn win_post_msg(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> ApiResult {
+        // check only: the send is a guest call chain, which cannot run
+        // under the lock; it looks the window up again.
+        if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+        // A window of Warpine's own handling reads 32 bits: a
+        // pointer above 4 GB is lowered for it; one into the
+        // reservation area stays whole in the queue, for the
+        // handler that takes it there when it is dispatched
+        // (ADR-0213 stage 5b).
+        let builtin = hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.pfn_wp == 0);
+        let (mp1, mp2) = if builtin {
+            // A value the window keeps for the program stays
+            // whole too (ADR-0214).
+            let values = self.value_mparams(hwnd, msg, mp1, mp2);
+            let low = |i: u8, v: u64| if values & (1 << i) != 0 { Some(v) }
+                else { self.builtin_mparam(v).map(u64::from).or_else(|| self.ext_offset(v).map(|_| v)) };
+            let (Some(a), Some(b)) = (low(0, mp1), low(1, mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
+            (a, b)
+        } else { (mp1, mp2) };
+        let wm = self.shared.window_mgr.lock_or_recover();
+        // NULLHANDLE posts to the calling thread's queue (PM
+        // Reference; code review 2026-12-03: it went to any queue).
+        let hmq = if hwnd == 0 { wm.thread_queue(vcpu_id) } else { wm.find_hmq_for_hwnd(hwnd) };
+        // FALSE when there is no queue to post to (e.g. destroyed)
+        // or it is full.
+        ApiResult::Normal(hmq.is_some_and(|hmq| wm.post_wide_to_queue(hmq, hwnd, msg, mp1, mp2)) as u32)
     }
 }
 

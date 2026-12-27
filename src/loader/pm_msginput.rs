@@ -188,7 +188,7 @@ mod tests {
     use super::*;
     use crate::loader::Loader;
     use crate::loader::constants::{PM_REMOVE, WM_CHAR, WM_MOUSEMOVE, WM_PAINT};
-    use crate::loader::pm_win::Got;
+    use crate::loader::pm_msgqueue::Got;
 
     const HOOK: u32 = 0x7400;
     const SECOND: u32 = 0x7500;

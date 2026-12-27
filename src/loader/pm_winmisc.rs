@@ -2,7 +2,8 @@
 
 //! Smaller PMWIN calls: `WinLoadMessage` (and the string-bundle reading it
 //! shares with `WinLoadString`), `WinQueryVersion`, `WinSetWindowBits`,
-//! `WinSetDlgItemShort` and `WinQueryDlgItemShort`.
+//! `WinSetDlgItemShort`, `WinQueryDlgItemShort`, `WinAlarm`,
+//! `WinEmptyClipbrd` and `WinSetClipbrdData`.
 //!
 //! Behaviour follows the PM Reference pages of the calls:
 //! - `RT_STRING` and `RT_MESSAGE` resources hold bundles of 16 strings:
@@ -24,6 +25,8 @@
 //! around the number, takes a leading `+` (and `-` when signed), fails on
 //! anything else or out of range, and leaves `*psResult` alone when it
 //! fails; a missing string or bundle fails with `PMERR_RESOURCE_NOT_FOUND`.
+
+use log::debug;
 
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
@@ -167,6 +170,66 @@ impl Loader {
             Some(v) if !presult.is_null() && self.write_at::<u16>(presult, v).is_some() => ApiResult::Normal(1),
             _ => ApiResult::Normal(0),
         }
+    }
+}
+
+impl Loader {
+    /// WinAlarm: play alarm `kind`'s sound from the assets pack (ADR-0141)
+    /// without waiting for it, when `SV_ALARM` is on and audio is there
+    /// (silent otherwise, as headless). An unknown kind is refused with
+    /// PMERR_INVALID_FLAG (TODO(unverified): the PM Reference gives no
+    /// error for it).
+    pub(super) fn win_alarm(&self, vcpu_id: u32, kind: u32) -> bool {
+        let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else {
+            self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
+            return false;
+        };
+        if self.query_sys_value(SV_ALARM) != 0 {
+            let _ = self.shared.audio.play(*spec, pcm.clone(), crate::gui::audio::FULL_LEVELS);
+        }
+        true
+    }
+
+    /// WinEmptyClipbrd: the owner is posted WM_DESTROYCLIPBOARD and stops being
+    /// the owner. A metafile there goes for the session too (pm_metafile.rs).
+    pub(super) fn win_empty_clipbrd(&self) -> ApiResult {
+        self.clipboard_empty();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        wm.clipboard.clear();
+        wm.clipboard_info.clear();
+        wm.clipboard_changed = true;
+        let owner = std::mem::take(&mut wm.clipboard_owner);
+        if owner != 0 { wm.post_msg(owner, WM_DESTROYCLIPBOARD, 0, 0); }
+        ApiResult::Normal(1)
+    }
+
+    /// WinSetClipbrdData: data in one format, for every program.
+    pub(super) fn win_set_clipbrd_data(&self, vcpu_id: u32, data: u32, fmt: u32, flags: u32) -> ApiResult {
+        // A metafile is the session's too, in its stored form
+        // (pm_metafile.rs, ADR-0212 step 4); a handle that is none
+        // is refused.
+        if fmt == CF_METAFILE && data != 0 && !self.clipboard_set_metafile(vcpu_id, data) {
+            return ApiResult::Normal(0);
+        }
+        // Without a handle, the clipboard's metafile goes (code
+        // review 2026-12-19: it stayed, owned by nothing).
+        if fmt == CF_METAFILE && data == 0 { self.clipboard_empty_metafile(); }
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.clipboard_info.insert(fmt, flags);
+            wm.clipboard_changed = true;
+        }
+        // CF_TEXT is the session's clipboard text too, taken by the
+        // desktop server before the call returns (pm_remote.rs).
+        if fmt == CF_TEXT && data != 0 {
+            let text = self.read_guest_string_cp(data, self.thread_codepage(vcpu_id));
+            debug!("  [VCPU {}] WinSetClipbrdData CF_TEXT: {:?}", vcpu_id, text);
+            self.clipboard_put(text, data);
+        } else {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.clipboard.insert(fmt, data);
+        }
+        ApiResult::Normal(1)
     }
 }
 

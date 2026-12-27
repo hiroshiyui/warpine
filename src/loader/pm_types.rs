@@ -914,7 +914,7 @@ pub struct WindowManager {
     pub first_scroll_rate_ms: u32,
     pub scroll_rate_ms: u32,
     /// The other system values set with `WinSetSysValue`, by index
-    /// (`pm_win.rs`, `SETTABLE_SYS_VALUES`); an index not here has its
+    /// (`pm_sysvalue.rs`, `SETTABLE_SYS_VALUES`); an index not here has its
     /// default.
     pub sys_values: HashMap<i32, i32>,
     /// A cascade waiting under the resting pointer to open

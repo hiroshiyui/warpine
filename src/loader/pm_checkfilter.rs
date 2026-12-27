@@ -130,7 +130,7 @@ impl Loader {
 mod tests {
     use super::*;
     use crate::loader::constants::{PM_REMOVE, WM_QUIT};
-    use crate::loader::pm_win::Got;
+    use crate::loader::pm_msgqueue::Got;
 
     const HOOK: u32 = 0x7400;
     const GET: u32 = 915;

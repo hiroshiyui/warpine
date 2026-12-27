@@ -37,7 +37,7 @@
 use super::guest_ptr::GuestPtr;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::pm_win::Taken;
+use super::pm_msgqueue::Taken;
 use super::track::{Rectl, TrackInfo, Tracker, TI_RCL_TRACK, TRACKINFO_SIZE};
 /// A `RECTL`'s size: four LONGs.
 const RECTL_BYTES: usize = 16;

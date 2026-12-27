@@ -86,7 +86,7 @@ use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
 use super::we_exec::mparam;
 use crate::gui::GUIMessage;
-use super::pm_win::bound_window_geometry;
+use super::pm_create::bound_window_geometry;
 use super::{ApiResult, Loader};
 use crate::desktop::client::{CallState, CallWaker, Responder};
 use crate::desktop::proto::{slot_address, ServerMsg, WinCall, WinReply, WindowInfo, MAX_COORD, MAX_HANDLES, SERVER_ADDRESS};
