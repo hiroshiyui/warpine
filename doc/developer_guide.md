@@ -428,7 +428,15 @@ Tests: pure parts and the dialogs on a mock loader with a temporary drive (`pm_f
 
 ### Printing (PMSPL, src/loader/pmspl.rs)
 
-Printing is not supported: there are no printer drivers, queues or ports. The `PMSPL` enumerations (`SplEnumQueue` 399, `SplEnumPrinter` 441, `SplEnumDevice` 382, `SplEnumDriver` 406, `SplEnumQueueProcessor` 407, `SplEnumPort` 408) return `NO_ERROR` with zero counts (`ERROR_INVALID_LEVEL` for an undocumented level, `NERR_InvalidComputer` for a computer name); `SplQueryQueue` / `SplQueryDevice` return `NERR_QNotFound` / `NERR_DestNotFound`; `SplQmOpen` fails with `PMERR_SPL_QUEUE_NOT_FOUND` (or `PMERR_SPL_NO_DEFAULT_QUEUE`) and the other `SplQm*` calls with `PMERR_SPL_INV_HSPL`. In PMGPI, `DevOpenDC(OD_QUEUED / OD_DIRECT)` fails with `PMERR_DRIVER_NOT_FOUND` (other unsupported types `PMERR_INV_DC_TYPE`), `DevEscape` (605) returns `DEVESC_NOTIMPLEMENTED` on Warpine's DCs and `DEVESC_ERROR` / `PMERR_INV_HDC` otherwise, and `DevPostDeviceModes` (609) returns `DPDM_ERROR` (`handle_print_call`, chained from `handle_pmgpi_call`; its source is in the PMGPI arm-count test's list).
+One printer, the PDF printer (ADR-0202, ADR-0238), in five modules:
+
+- `print_forms.rs`: the papers (`FORMS`) and the job properties (`JobProps`) with their `DRIVDATA` (`to_bytes`, `given`: the program's bytes, fuzzed by `print_forms`). The paper numbers in it are kept in programs' files: they never change their meaning.
+- `pmspl.rs`: the printer's device contexts (`DeviceContext::Printer`, a page bitmap, and `PrinterInfo`), the document escapes, `DevQueryHardcopyCaps`, the `SplEnum*` / `SplQuery*` handlers, and jobs: a `PrintJob` a printer DC (`WindowManager::print_jobs`) or an `SplQmOpen` handle (`SpoolHandles`), pages or raw data, bounded one by one and together (`job_room`). `write_spool_file` writes the file outside the locks.
+- `spl_records.rs`: what the queries tell, as records of `Field`s; `Records::image` lays them out at either width with the program's own addresses. A new information level is an arm of `records`.
+- `pm_jobdlg.rs`: `DevPostDeviceModes` and its dialog, a `StdDialog::Job` (`pm_stddlg.rs`). The call has the `DRIVDATA` where the program has it (`we_sized.rs`'s `WHOLE`): it is written when the dialog ends, after the call's copies would be gone.
+- `print_pdf.rs`: the PDF file.
+
+The default printer of `PM_SPOOLER` is `stored_value` in `pmshapi.rs`. Tests: unit tests in each, `samples/pm_print_test`, `samples/pm_printer_test` (also as a WE program, with its memory in the area).
 
 ### Switch list (PMSHAPI, src/loader/pm_switch.rs)
 
@@ -2257,7 +2265,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`. The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is: on a busy disk a session waits for it.
 
-The unit tests (4716: 4455 warpine + 41 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4739: 4478 warpine + 41 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2637,7 +2645,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4716 unit tests (4455 warpine + 41 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 646 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4739 unit tests (4478 warpine + 41 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 648 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

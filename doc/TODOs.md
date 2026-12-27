@@ -158,9 +158,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A desktop `WinTrackRect` outline's overlay is a picture of its whole bounding box, rebuilt at each move (code review 2026-12-17, round nine P5): only its strips need pels.
   - [ ] Transforms for glyphs, the char box and blits (geometric line widths scale with the transform since round eight P8).
   - [ ] Per-primitive colour and mix.
-- [ ] **Printing** (ADR-0202: the PDF printer, page pictures in `C:\SPOOL`):
+- [ ] **Printing** (ADR-0202, ADR-0238: the PDF printer, page pictures in `C:\SPOOL`):
   - [ ] Metafiles (ADR-0212, accepted 2026-12-18): steps 1 to 4 are built as recorded pictures (`pm_metafile.rs`, `metafile_codec.rs`). Left: drawing orders (step 5, undecided: a resolution-independent metafile, white a recording drew told from the page, smoothed text without pale edges, and whether IBM's `.MET` files become readable); a clipboard metafile stored in more than 96 KB reaching other programs (a memory file passed to the desktop server, in place of a protocol message); tests of a write that fails and of a package's inactive process being refused the clipboard. The clipboard viewer hears of another program's change only when its program opens the clipboard (round ten K2), not when the server pushes the new text.
-  - [ ] The PDF printer as a spooler queue (`SplEnumQueue`, `SplQueryQueue`, `SplQm*`), job properties and other page sizes (`DevPostDeviceModes`, `DRIVDATA`), `DEVESC_RAWDATA`.
   - [ ] Text and vectors drawn into the PDF file rather than pels; jobs passed to a host printer.
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] **OpenGL and Vulkan** (ADR-0217; built: stage 1, the graphics process and a swapchain in a PM window, stage 2, the rest of Vulkan 1.3, stages 3 and 4, OpenGL 1.1 with GLU and PGL, and stage 5, shared memory; addenda 2026-12-25 and 26):

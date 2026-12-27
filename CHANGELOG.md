@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **The PDF printer is a real printer to programs** (round seventy-four, ADR-0238). Programs that ask which printers there are now find it, with its queue, port and driver (`SplEnumQueue`, `SplEnumPrinter`, `SplQueryQueue` and the others), and it is the default printer.
+  - **Paper and orientation:** a program can ask for them in a dialog (`DevPostDeviceModes`): A3, A4, A5, B5, Letter, Legal or Tabloid, upright or lying. The Text Editor has it as File > Job properties.
+  - Without a choice, a job is on the paper of your region. `--paper` (setting `locale.paper`, `WARPINE_PAPER`) names another.
+  - Programs that make their own printer data (`SplQmWrite`, `DEVESC_RAWDATA`) can print: the data become a file in `C:\SPOOL` as they are.
+  - `samples/pm_printer_test` shows the calls, as a 32-bit and as a WE program.
+
 ### Fixed
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
 - **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.
