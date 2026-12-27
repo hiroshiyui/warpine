@@ -246,3 +246,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0238](0238-the-pdf-printers-queue-and-job-properties.md) | The PDF printer's queue and job properties | Accepted | 2026-12-27 |
 | [0239](0239-text-and-lines-in-the-pdf.md) | Text and lines in the printed PDF | Accepted | 2026-12-27 |
 | [0240](0240-touch-input.md) | Touch input | Accepted | 2026-12-27 |
+| [0241](0241-japanese-with-mozcs-dictionary.md) | Japanese with Mozc's dictionary and an engine of our own | Accepted | 2026-12-27 |
