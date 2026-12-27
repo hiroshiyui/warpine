@@ -114,7 +114,7 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 **The keyboard on the screen** (ADR-0215 stage 7), opened by a finger's tap in the text; the input method labels its keys.
 
-![System Setup's Input page: the input methods used and the others installed, the keys to the next one, and where the input bar is](doc/screenshots/system_setup_input.png)
+![System Setup's Input page: Bopomofo, Cangjie 5, Japanese and the host's input method in use, five others installed, the keys to the next one, and where the input bar is](doc/screenshots/system_setup_input.png)
 
 **Input methods in System Setup** (ADR-0215): which, in what order, and how to change between them.
 
@@ -124,7 +124,11 @@ Warpine runs 32-bit OS/2 (LX) programs on Linux under KVM, as WINE does for Wind
 
 ![The Workplace Shell in Taiwanese Mandarin: the desktop, the System folder with its menu open, and its Settings](doc/screenshots/wps_mandarin.webp)
 
-**Warpine in your language** (ADR-0237): the Workplace Shell in Taiwanese Mandarin; Japanese is there too. The folders keep their names on the disk.
+**Warpine in your language** (ADR-0237): the Workplace Shell in Taiwanese Mandarin. The folders keep their names on the disk.
+
+![The Workplace Shell in Japanese: the System folder with its menu open, and its Settings, on a desktop with ramen, rice and a beer](doc/screenshots/wps_japanese.webp)
+
+**The same in Japanese.** The language is a setting of its own: it does not follow from the region (ADR-0233).
 
 ![A folder's tree view beside its Settings notebook's View page](doc/screenshots/wps_tree_view_page.png)
 

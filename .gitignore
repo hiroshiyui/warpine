@@ -64,4 +64,5 @@ apps/codeinput/rust-target-codeinput/
 apps/tableinput/rust-target-tableinput/
 apps/bopomofo/rust-target-bopomofo/
 apps/pinyin/rust-target-pinyin/
+apps/japanese/rust-target-japanese/
 apps/hostname/rust-target-hostname/
