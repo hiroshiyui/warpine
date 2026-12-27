@@ -5,7 +5,7 @@ description: Refactor Warpine's code for readability and maintainability by well
 
 Refactoring changes the structure of code, **never what it does**: what a guest program, a file on disk, a protocol or the user sees stays the same, error codes and log lines tests read included. A bug found on the way is not fixed inside a refactoring: report it, and fix it separately when the user agrees.
 
-This skill edits the tree. It neither commits nor pushes unless the user asks.
+**The user's approval of a target covers its whole flow:** the steps, their commits, the push, the test suites and the CI run, without asking again. It covers that target only: no other one, no fix of a bug found on the way, no release. Until a target is approved (a survey's proposals are not), nothing is changed.
 
 ## 1. Choose the target
 
@@ -62,14 +62,21 @@ Stop when the agreed target is done, even if the code beside it asks for more: n
 
 ## 6. Check the whole
 
-- `cargo test --bin warpine`, and the integration tests of what was touched. The hooks run clippy at the commit and the full suite at the push.
+- `cargo test --bin warpine`, and the integration tests of what was touched, before each commit. The hooks run clippy at the commit and the full suite at the push: not beforehand as well.
 - `ci/gen.sh check` when a module, a header or a table moved.
 - On a hot path (VMEXIT dispatch, guest memory, drawing), compare a release build before and after (`ci/measure_smoothness.sh` for drawing).
 - Read `git diff` once as a reviewer: every hunk is explained by the refactoring, and nothing else came along.
 
-## 7. Report
+## 7. Commit, push, CI
+
+By the `commit-and-push` skill's rules:
+- one commit per topic, `refactor(scope): …`, saying what is easier to read now and that nothing else changed; tests that pin the old behaviour go before it;
+- one push for the approved target, from a clean tree, once the previous push's CI is green;
+- watch the Actions run to its end. A red run is fixed and pushed again before the report.
+
+## 8. Report
 
 - each step: the smell, the refactoring, the files;
 - how it was shown that the behaviour stayed: which tests, and which were added first;
 - bugs and further candidates found, not acted on;
-- commits proposed, as `refactor(scope): …`, one per topic; `/commit-changes-by-topic` makes them once the user asks.
+- the commits, and CI's result.
