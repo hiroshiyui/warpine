@@ -1665,6 +1665,41 @@ fn pinyin(dir: &Path) -> Option<PathBuf> {
     Some(dir.join("pinyin.wap"))
 }
 
+/// The Japanese engine's package (ADR-0241), built in `dir`; `None` where it
+/// cannot be, and without Mozc's dictionary (`./vendor/setup_mozc.sh`).
+fn japanese(dir: &Path) -> Option<PathBuf> {
+    if !Path::new("vendor/mozc/state").exists() {
+        println!("skip: no vendor/mozc (./vendor/setup_mozc.sh)");
+        return None;
+    }
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !guest_rust_toolchain("the Japanese engine") { return None; }
+    install_rust_tool("japanese", "package", dir, dir);
+    Some(dir.join("japanese.wap"))
+}
+
+/// The Japanese engine (ADR-0241) as its package, with Mozc's dictionary: a
+/// sentence, another choice that comes first after a restart, what goes to
+/// the program. The rest of its behaviour is tested on the host
+/// (`input::sdk_tests`).
+#[test]
+fn the_japanese_engine_types_and_learns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(package) = japanese(dir.path()) else { return };
+    let typed = |steps: &str, lines: &[&str]| {
+        let text = tried(dir.path(), &package, &format!("engine\nfocus text\n{steps}"));
+        for line in lines { assert!(text.lines().any(|l| l == *line), "no {line}\n{text}"); }
+    };
+    typed("text kyouhaiitenkidesune\nkey space\nkey enter\nkey enter\nkey ctrl+c\n", &[
+        "key enter: taken, commits 今日はいい天気ですね, mode あ",
+        "key enter: passed on, mode あ",
+        "key ctrl+c: passed on, mode あ",
+    ]);
+    typed("text kaki\nkey space\nkey space\nkey enter\n", &[]);
+    let file = std::fs::read_to_string(dir.path().join("state/warpine-engine-data/org.warpine.japanese/LEARNED.DAT")).expect("the file of what was chosen");
+    let chosen = file.lines().find_map(|l| l.strip_prefix("かき\t")).unwrap_or_else(|| panic!("{file}"));
+    typed("text kaki\nkey space\nkey enter\n", &[&format!("key enter: taken, commits {chosen}, mode あ")]);
+}
+
 /// The Pinyin engine (ADR-0230) as its package: a sentence, a phrase put
 /// together of single words and kept, what goes to the program, and a
 /// damaged file of learned words is as none. The rest of its behaviour is
@@ -7895,6 +7930,22 @@ fn gui_pm_ime_test_types_pinyin() {
     const LEARNED: &str = "warpine-engine-data";
     std::fs::rename(dir.path().join(LEARNED), next.path().join(LEARNED)).expect("something was learned");
     assert_eq!(typed(next.path(), "3000 text shijie\n3600 key space"), "视界");
+}
+
+/// Japanese typed into an entry field (ADR-0241), as a user does: a sentence
+/// in two phrases, another choice for the first from the list (golden
+/// picture), and Katakana.
+#[test]
+fn gui_pm_ime_test_types_japanese() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(package) = japanese(dir.path()) else { return };
+    let dump = dir.path().join("list.ppm");
+    let out = type_with_the_engine(dir.path(), &package, &format!("1000 click 140 316\n3000 text kisyagakisyasita\n3700 key space\n4000 key space\n5000 dump {}\n\
+        5200 key enter\n5500 text wa-pu\n5800 key f7\n6000 key enter\n8000 key alt+f4\n30000 quit\n", dump.display()), || {});
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).unwrap());
+    assert_matches_golden("pm_ime_test_japanese", w, h, &rgb, true);
+    assert_eq!(holds(&out, "entry"), "貴社が帰社したワープ");
 }
 
 /// Bopomofo typed into an entry field (ADR-0229), as a user does: a word, one

@@ -107,6 +107,10 @@ case "$MODE" in
         # (ADR-0175 addendum), so that ported_libcn_tools_load does not skip.
         step "ported software (pinned packages)"
         ./vendor/setup_ported.sh
+        # Mozc's dictionary (pinned commit), so that the test of the Japanese
+        # engine's conversion does not skip.
+        step "Mozc's dictionary (pinned commit)"
+        ./vendor/setup_mozc.sh
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS" --skip "$OWN_BUILDS"
         ;;
@@ -123,6 +127,8 @@ case "$MODE" in
         # Bopomofo engine do not skip.
         step "libchewing (pinned commits)"
         ./vendor/setup_chewing.sh
+        step "Mozc's dictionary (pinned commit)"
+        ./vendor/setup_mozc.sh
         # Khronos' Vulkan headers (pinned commit), so that Vulkan's tests do
         # not skip.
         step "Vulkan headers (pinned commit)"

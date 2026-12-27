@@ -11,6 +11,7 @@ Applications that come with Warpine (ADR-0148): OS/2 programs of our own, built 
 | [`tableinput`](tableinput/) | **Cangjie 3, Array 30 and Array 40** (`org.warpine.cangjie3` ..., ADR-0228): an input method engine, in Rust, that types by a table of codes; a package for each table, and `make own-package` for a `.cin` file of your own (Cangjie 5, for one). The tables and their licences: [`tables/README.md`](tableinput/tables/README.md). |
 | [`bopomofo`](bopomofo/) | **Bopomofo** (`org.warpine.bopomofo`, ADR-0229): Chinese by its sounds in Zhuyin, whole sentences at a time, with libchewing and its dictionary. After `./vendor/setup_chewing.sh`. Licences: [`LICENCES.md`](bopomofo/LICENCES.md). |
 | [`pinyin`](pinyin/) | **Pinyin** (`org.warpine.pinyin`, ADR-0230): Simplified Chinese by its sounds in Latin letters, whole sentences at a time, in Rust, with the word list of Android's PinyinIME. Licences: [`LICENCES.md`](pinyin/LICENCES.md). |
+| [`japanese`](japanese/) | **Japanese** (`org.warpine.japanese`, ADR-0241): Japanese by its sounds in Latin letters, whole sentences at a time, in Rust, with Mozc's dictionary. After `./vendor/setup_mozc.sh`. Licences: [`LICENCES.md`](japanese/LICENCES.md). |
 
 Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `make -C apps CC=clang` for clang), then run one with `warpine apps/textedit/textedit.exe [file]`.
 

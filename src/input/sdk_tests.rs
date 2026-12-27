@@ -4,8 +4,9 @@
 //! SDK's `crates/warpine-os2/src/ime_wire.rs`, the code lookup engine's
 //! `apps/codeinput/src/lookup.rs` and the table engine's
 //! `apps/tableinput/src/` (`table.rs`, `compose.rs`), and the file of the Bopomofo engine's learned
-//! words, `apps/bopomofo/src/saved.rs`, and the Pinyin engine's `apps/pinyin/src/`. All are pure code, tested here as the
-//! guest crates have no test runner.
+//! words, `apps/bopomofo/src/saved.rs`, the Pinyin engine's `apps/pinyin/src/`
+//! and the Japanese engine's `apps/japanese/src/`. All are pure code, tested
+//! here as the guest crates have no test runner.
 
 #[path = "../../crates/warpine-os2/src/ime_wire.rs"]
 #[allow(dead_code)]
@@ -27,6 +28,17 @@ mod saved;
 mod pinyin {
     use super::ime;
     pub mod words;
+    pub mod convert;
+    pub mod learned;
+    pub mod compose;
+}
+/// The Japanese engine's.
+#[allow(dead_code)]
+#[path = "../../apps/japanese/src"]
+mod japanese {
+    use super::ime;
+    pub mod dictionary;
+    pub mod kana;
     pub mod convert;
     pub mod learned;
     pub mod compose;
@@ -661,4 +673,308 @@ fn pinyin_files_that_are_damaged_are_refused() {
     // Only so many are kept.
     for i in 0..5000u32 { learned.taken(reading(&["a"]), &char::from_u32(0x4E00 + i).unwrap().to_string(), 1, 1); }
     assert_eq!(learned.pack(&syllables).iter().filter(|&&b| b == b'\n').count(), 4096 + 2);
+}
+
+use japanese::{compose::{self as ja, Composer as Japanese}, convert::convert, dictionary::Dictionary, kana::{self, Romaji}, learned::Learned as Choices};
+
+impl ja::Keeper for Kept {
+    fn keep(&mut self, what: &[u8]) { *self.0.borrow_mut() = what.to_vec(); }
+}
+
+const ROMAJI: &str = "-\tー\n.\t。\na\tあ\ni\tい\nu\tう\nku\tく\nki\tき\nha\tは\nhi\tひ\nka\tか\nkya\tきゃ\nn\tん\nnn\tん\nna\tな\nshi\tし\nsi\tし\nta\tた\ntt\tっ\tt\nwa\tわ\nwo\tを\nww\tっ\tw\nwww\tw\tww\n";
+
+/// A dictionary of a few words (`apps/japanese/src/dictionary.rs` says how
+/// it is laid out). Its classes: the ends, nouns, particles, verbs, what is
+/// unknown, numbers. A phrase ends behind a particle and before a noun or a
+/// verb.
+fn few_words() -> Vec<u8> {
+    const WORDS: [(&str, &str, u16, u16); 12] = [("いく", "行く", 3, 3000), ("いく", "幾", 1, 5000), ("か", "蚊", 1, 6000), ("かき", "柿", 1, 4000), ("かき", "牡蠣", 1, 4100),
+        ("かき", "カキ", 1, 4200), ("か", "か", 2, 1000), ("きた", "来た", 3, 3000), ("きた", "北", 1, 3500), ("は", "は", 2, 500), ("わたし", "私", 1, 2000), ("わたし", "渡し", 1, 5000)];
+    const CLASSES: usize = 6;
+    let u16s = |v: &[u16]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let u32s = |v: &[usize]| v.iter().flat_map(|n| (*n as u32).to_le_bytes()).collect::<Vec<u8>>();
+    let letters: std::collections::BTreeSet<char> = WORDS.iter().flat_map(|w| w.0.chars()).collect();
+    let mut words: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+    for w in WORDS { words.entry(w.0).or_default().push(w); }
+    let (mut at, mut readings, mut first, mut packed, mut texts) = (vec![0], Vec::new(), vec![0], Vec::new(), String::new());
+    for (reading, list) in words {
+        readings.extend(reading.chars().map(|c| letters.iter().position(|l| *l == c).unwrap() as u8));
+        at.push(readings.len());
+        first.push(first.last().unwrap() + list.len());
+        for (_, text, class, cost) in list {
+            let place = if text == reading { u32::MAX } else if text == japanese::dictionary::katakana(reading) { u32::MAX - 1 } else { texts.len() as u32 };
+            packed.extend(place.to_le_bytes());
+            packed.extend(u16s(&[class, class, cost]));
+            packed.extend([if place < u32::MAX - 1 { texts.push_str(text); text.len() as u8 } else { 0 }, 0]);
+        }
+    }
+    let each: Vec<u16> = (0..CLASSES as u16).collect();
+    // By the left side of the right word, then the right side of the left.
+    let costs: Vec<u16> = each.iter().flat_map(|l| each.iter().map(move |r| match (r, l) { (1, 2) | (2, 3) => 0, (0, 2) => 9000, _ => 1000 })).collect();
+    let ends: Vec<u8> = each.iter().flat_map(|r| each.iter().map(move |l| u8::from(*l != 2 && (*r, *l) != (4, 4)))).collect();
+    let none = u16s(&[0; CLASSES]);
+    let parts = [u32s(&letters.iter().map(|c| *c as usize).collect::<Vec<_>>()), u32s(&at), readings, u32s(&first), packed, texts.into_bytes(), u16s(&each), u16s(&each), u16s(&costs),
+        u16s(&each), u16s(&each), ends, none.clone(), none, vec![0; CLASSES], u16s(&[4, 5, CLASSES as u16, CLASSES as u16]), ROMAJI.into(), "かき\t垣 牡蠣 夏期\nわ\t和 輪\n".into(), "牡蠣は来た\n".into()];
+    let mut file = b"WJD1".to_vec();
+    file.extend(u32s(&parts.iter().map(Vec::len).collect::<Vec<_>>()));
+    for p in parts { file.extend(&p); file.resize(file.len().next_multiple_of(4), 0); }
+    file
+}
+
+/// The phrases of `reading`, each with its offers.
+fn phrases(d: &Dictionary, reading: &str, cuts: &[usize]) -> Vec<Vec<String>> {
+    let letters: Vec<char> = reading.chars().collect();
+    let phrases = convert(d, &letters, cuts, 200);
+    let mut at = 0;
+    for p in &phrases {
+        assert!(p.letters.start == at && p.letters.end > at && !p.offers.is_empty(), "{reading}: {phrases:?}");
+        at = p.letters.end;
+    }
+    assert_eq!(at, letters.len(), "{reading}");
+    phrases.into_iter().map(|p| p.offers.into_iter().map(|o| o.text).collect()).collect()
+}
+fn sentence(d: &Dictionary, reading: &str) -> String { phrases(d, reading, &[]).iter().map(|p| &*p[0]).collect() }
+
+#[test]
+fn japanese_letters_become_kana() {
+    let table = Romaji::parse(ROMAJI);
+    let typed = |keys: &str| {
+        let mut r = kana::Reading::default();
+        for c in keys.chars() { r.letter(&table, c); }
+        r
+    };
+    for (keys, shown) in [("kya", "きゃ"), ("k", "k"), ("kan", "かn"), ("kanta", "かんた"), ("kannna", "かんな"), ("kitta", "きった"), ("kitt", "きっt"), ("shi", "し"), ("kx", "kx"), ("ta-", "たー"),
+                          ("ka?3", "か？3"), ("q", "q")] {
+        assert_eq!(typed(keys).text().0, shown, "{keys}");
+    }
+    let letters = |r: &kana::Reading| r.kana.iter().map(|k| k.typed.as_str()).chain([r.waiting.as_str()]).collect::<String>();
+    let mut r = typed("kan");
+    r.settle(&table, true);
+    assert_eq!((r.text(), &*letters(&r)), (("かん".into(), 2), "kan"));
+    let mut r = typed("att");
+    r.settle(&table, true);
+    assert_eq!(r.text().0, "あっt", "nothing comes behind it");
+    for n in 1..6 {
+        let mut r = typed(&"w".repeat(n));
+        r.settle(&table, true);
+        assert_eq!((r.text().0, letters(&r)), ("w".repeat(n), "w".repeat(n)), "a laugh");
+    }
+    assert_eq!(typed("wwa").text().0, "っわ");
+    // The letters of a part, and of a part of what one go made.
+    let r = typed("kyakya");
+    assert_eq!([0..4, 0..2, 0..1, 1..4, 1..2, 1..3].map(|p| r.letters(p)), ["kyakya", "kya", "き", "ゃkya", "ゃ", "ゃき"]);
+    // A table that would not end.
+    assert_eq!({ let mut r = kana::Reading::default(); r.letter(&Romaji::parse("a\tあ\ta\n"), 'a'); r.text().0 }, "a");
+    // Taking back, and going within it.
+    let mut r = typed("kyawo");
+    r.go(&table, -1);
+    r.back();
+    assert_eq!((r.text(), &*letters(&r)), (("きを".into(), 1), "きwo"));
+    r.letter(&table, 't');
+    assert_eq!(r.text(), ("きtを".into(), 2));
+    r.back();
+    r.delete(&table);
+    r.delete(&table);
+    assert_eq!(r.text(), ("き".into(), 1));
+    r.go(&table, isize::MIN);
+    r.back();
+    assert_eq!(r.text(), ("き".into(), 0));
+    assert_eq!((kana::half("がっこうー。"), kana::wide('A'), kana::wide('～')), ("ｶﾞｯｺｳｰ｡".into(), 'Ａ', '～'));
+}
+
+#[test]
+fn japanese_finds_phrases() {
+    let d = Dictionary::new(few_words()).unwrap();
+    assert_eq!(phrases(&d, "わたしはいく", &[]).iter().map(|p| &*p[0]).collect::<Vec<_>>(), ["私は", "行く"]);
+    let offers = phrases(&d, "かき", &[]).remove(0);
+    assert_eq!(offers[..3], ["柿", "牡蠣", "カキ"]);
+    assert!(["かき", "垣", "夏期"].iter().all(|t| offers.iter().filter(|o| o == t).count() == 1), "{offers:?}");
+    // Words that belong together, over two phrases.
+    assert_eq!((sentence(&d, "かきはいく"), sentence(&d, "かきはきた")), ("柿は行く".into(), "牡蠣は来た".into()));
+    // Where the user has it end.
+    assert_eq!(phrases(&d, "わたしはいく", &[3, 4]).iter().map(|p| &*p[0]).collect::<Vec<_>>(), ["私", "は", "行く"]);
+    assert_eq!(phrases(&d, "わたしはいく", &[6]).len(), 1);
+    // What is no word.
+    assert_eq!(phrases(&d, "abc", &[]), [["abc"]]);
+    assert_eq!(sentence(&d, "漢わたしは12"), "漢私は12");
+    assert_eq!(sentence(&d, "わわわ"), "わわわ");
+    assert!(convert(&d, &[], &[], 9).is_empty() && convert(&d, &['わ'; 1000], &[], 9).is_empty());
+    // However a file is damaged, it is refused or can be used.
+    let whole = few_words();
+    for n in 0..whole.len() { assert!(Dictionary::new(whole[..n].to_vec()).is_err(), "{n}"); }
+    for i in 0..whole.len() {
+        for bit in [0x01, 0x80] {
+            let mut file = whole.clone();
+            file[i] ^= bit;
+            if let Ok(d) = Dictionary::new(file) {
+                phrases(&d, "わたしはかきかきたいく", &[]);
+                // `japanese_types` looks at each answer.
+                japanese_types(&mut Japanese::new(d, None, Kept::default()), "kittawww [right]  [f10][enter]");
+            }
+        }
+    }
+}
+
+/// Type `keys`: a word in brackets is a key by name.
+fn japanese_types(p: &mut Japanese<Kept>, keys: &str) -> (String, Answer) {
+    let (mut typed, mut last) = (String::new(), Answer::default());
+    for part in keys.split_inclusive(']').flat_map(|s| s.split_once('[').map_or(vec![(s, false)], |(a, b)| vec![(a, false), (b, true)])) {
+        let mut key = |vk: u16, ch: Option<char>, shift: bool| {
+            last = p.key(Key { vk, ch, flags: if shift { 0x08 } else { 0 }, ..Key::default() });
+            last.check().unwrap();
+            typed += &last.commit;
+            if !last.taken { typed.extend(ch.filter(|c| *c != '\n')); }
+        };
+        if !part.1 {
+            for c in part.0.chars() { key(if c == ' ' { VK_SPACE } else { 0 }, Some(c), false); }
+            continue;
+        }
+        let name = part.0.trim_end_matches(']');
+        let (shift, name) = name.strip_prefix('+').map_or((false, name), |n| (true, n));
+        let vk = match name {
+            "enter" => VK_NEWLINE, "esc" => VK_ESC, "bs" => VK_BACKSPACE, "del" => ja::VK_DELETE, "left" => ja::VK_LEFT, "right" => ja::VK_RIGHT, "up" => ja::VK_UP, "down" => ja::VK_DOWN,
+            "home" => ja::VK_HOME, "end" => ja::VK_END, "pgdn" => ja::VK_PAGEDOWN, "space" => VK_SPACE,
+            _ => ja::VK_F6 - 6 + name.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).unwrap_or_else(|| panic!("{name}")),
+        };
+        key(vk, (vk == VK_SPACE).then_some(' '), shift);
+    }
+    (typed, last)
+}
+
+#[test]
+fn japanese_is_typed_phrase_by_phrase() {
+    let mut p = Japanese::new(Dictionary::new(few_words()).unwrap(), None, Kept::default());
+    let mut shown = |keys: &str| {
+        let (typed, a) = japanese_types(&mut p, keys);
+        (typed, a.composition, a.candidates.get(a.selected).cloned().unwrap_or_default())
+    };
+    let is = |typed: &str, composition: &str, chosen: &str| (typed.to_string(), composition.to_string(), chosen.to_string());
+    assert_eq!(shown("watashihaiku"), is("", "わたしはいく", ""));
+    assert_eq!(shown(" "), is("", "私は行く", ""));
+    assert_eq!(shown(" "), is("", "渡しは行く", "渡しは"), "the next for the first phrase");
+    assert_eq!(shown("[right] "), is("", "渡しは幾", "幾"));
+    assert_eq!(shown("[+space]"), is("", "渡しは行く", "行く"));
+    assert_eq!(shown("[enter]"), is("渡しは行く", "", ""));
+    // A digit takes one of the list, and is typed without it.
+    assert_eq!(shown("kaki  "), is("", "牡蠣", "牡蠣"));
+    assert_eq!(shown("1"), is("", "柿", ""));
+    assert_eq!(shown("2"), is("柿", "2", ""), "typing on takes what was converted");
+    assert_eq!(shown("[esc]"), is("", "", ""));
+    // A phrase longer and shorter; those behind it are found anew.
+    assert_eq!(shown("watashihaiku [+left]"), is("", "私は行く", ""));
+    assert_eq!(shown("[+right][+right]"), is("", "私はいく", ""));
+    assert_eq!(shown("[esc]"), is("", "わたしはいく", ""), "back to Kana");
+    assert_eq!(shown("[home][del][end][bs][enter]"), is("たしはい", "", ""));
+    // Other scripts.
+    assert_eq!(shown("kaki[f7]"), is("", "カキ", ""));
+    assert_eq!(shown("[f8]"), is("", "ｶｷ", ""));
+    assert_eq!(shown("[f9]"), is("", "ｋａｋｉ", ""));
+    assert_eq!(shown("[f10]"), is("", "kaki", ""));
+    assert_eq!(shown("[f6][enter]"), is("かき", "", ""));
+    // From a capital on, Latin letters.
+    assert_eq!(shown("OS is[enter]"), is("OS is", "", ""));
+    assert_eq!(shown(" "), is("\u{3000}", "", ""));
+    assert_eq!(shown("ka[bs][bs]"), is("", "", ""));
+    assert_eq!(shown("[enter][left][bs]"), is("", "", ""));
+    assert_eq!(shown("[+space]kaki"), is("", "カキ", ""), "Katakana");
+    assert_eq!(shown("[enter][+space]"), is("カキ", "", ""));
+    // Space converts what is in another script.
+    assert_eq!(shown("kaki[f7] "), is("", "柿", "柿"));
+    assert_eq!(shown("[esc][esc]"), is("", "", ""));
+    // Left of the first phrase is the last one.
+    assert_eq!(shown("watashihaiku [left] ").2, "幾");
+    assert_eq!(shown("[right] ").2, "私は", "behind what was chosen above");
+    assert_eq!(shown("[esc][esc]"), is("", "", ""));
+    // A part of what one go made has no letters of its own.
+    assert_eq!(shown("kya [+left][right][f10][left][f10][enter]"), is("きゃ", "", ""));
+    // Longer than the list shows: chosen and typed whole.
+    let (_, long, listed) = shown(&("kaki".repeat(20) + "[f7] [up]"));
+    assert_eq!((long, listed), ("カキ".repeat(20), "カキ".repeat(MAX_CANDIDATE / 2)));
+    assert_eq!(shown("[enter]").0, "カキ".repeat(20));
+    // Far more than is composed: typed as it goes, and nothing lost.
+    const FULL: usize = MAX_SEGMENTS - 8;
+    let (typed, rest, _) = shown(&"kaki".repeat(100));
+    assert_eq!((typed.replace("牡蠣", "柿").chars().count() * 2, rest.chars().count()), (200 / FULL * FULL, 200 % FULL), "{typed}");
+    assert_eq!(shown("[esc]").0, "");
+    assert_eq!(shown(&("I ".repeat(50) + "[enter]")).0, "I ".repeat(50));
+    assert_eq!(shown(&("a".repeat(FULL) + "[left]i[enter]")).0, "あ".repeat(FULL), "no room within it");
+    shown(&"kaki".repeat(FULL / 2));
+    let a = japanese_types(&mut p, "  [pgdn]").1;
+    assert!(a.composition.chars().count() <= MAX_COMPOSITION && !a.candidates.is_empty());
+    assert_eq!(p.focus(true).composition, "");
+    // What is the program's.
+    for key in [Key { vk: ja::VK_LEFT, ..Key::default() }, Key { vk: 0, ch: Some('c'), flags: 0x10, ..Key::default() }] { assert!(!p.key(key).taken); }
+}
+
+/// Whatever is typed, each answer is one Warpine takes (`japanese_types`
+/// looks), and what comes out has no end of its own.
+#[test]
+fn japanese_answers_any_keys() {
+    const KEYS: [&str; 40] = ["k", "ya", "wa", "ta", "shi", "ka", "ki", "i", "ku", "ha", "n", "t", "w", "w", "x", "?", "7", "A", "z", " ", " ", " ", "[+space]", "[enter]", "[esc]", "[bs]", "[del]",
+        "[left]", "[right]", "[+left]", "[+right]", "[up]", "[down]", "[home]", "[end]", "[pgdn]", "[f7]", "[f8]", "[f9]", "[f10]"];
+    let mut p = Japanese::new(Dictionary::new(few_words()).unwrap(), None, Kept::default());
+    let mut n = 1u32;
+    for _ in 0..40_000 {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        japanese_types(&mut p, KEYS[(n >> 16) as usize % KEYS.len()]);
+    }
+}
+
+#[test]
+fn japanese_learns_what_was_chosen() {
+    let kept = Kept::default();
+    let new = |file: Option<&[u8]>| Japanese::new(Dictionary::new(few_words()).unwrap(), file, kept.clone());
+    let mut p = new(None);
+    assert_eq!(japanese_types(&mut p, "kaki [enter]").0, "柿");
+    assert!(kept.0.borrow().is_empty(), "the first offer teaches nothing");
+    assert_eq!(japanese_types(&mut p, "kaki  [enter]").0, "牡蠣");
+    let file = kept.0.borrow().clone();
+    assert_eq!(String::from_utf8_lossy(&file), "WJA1\nかき\t牡蠣\nend 1\n");
+    assert_eq!(japanese_types(&mut p, "kaki [enter]").0, "牡蠣");
+    assert_eq!(japanese_types(&mut new(Some(&file)), "kaki [enter]").0, "牡蠣");
+    assert_eq!(japanese_types(&mut new(Some(&file[..file.len() - 1])), "kaki [enter]").0, "柿", "cut short");
+    // The last three of a reading, and so many in all.
+    let mut c = Choices::default();
+    for t in ["a", "b", "c", "d", "b"] { c.chosen("か", t); }
+    assert_eq!(c.of("か").collect::<Vec<_>>(), ["b", "d", "c"]);
+    for i in 0..9000 { c.chosen(&i.to_string(), "x"); }
+    assert_eq!((c.of("か").count(), c.of("8999").count()), (0, 1));
+    let file = c.pack();
+    assert_eq!(Choices::unpack(&file).as_ref(), Some(&c));
+    assert_eq!(Choices::unpack(b"WJA1\nx\nend 1\n"), Some(Choices::default()), "a line that is none");
+}
+
+/// Mozc's own dictionary (`./vendor/setup_mozc.sh`) and the sentences it is
+/// judged by: each with what Mozc makes of it, right or wrong, and many with
+/// what is right.
+#[test]
+fn japanese_converts_as_mozc_does() {
+    let Ok(file) = std::fs::read("vendor/mozc/dict.dat") else { return println!("skip: no vendor/mozc (./vendor/setup_mozc.sh)") };
+    let d = Dictionary::new(file).unwrap();
+    // One more or less by a change of the conversion is not wrong by itself.
+    const AS_MOZC: usize = 580;
+    const RIGHT: usize = 230;
+    let table = std::fs::read_to_string("vendor/mozc/src/data/dictionary_oss/evaluation.tsv").unwrap();
+    // Mozc writes numbers and signs wide.
+    let narrow = |s: &str| s.chars().map(|c| if matches!(c, '！'..='～') { char::from_u32(c as u32 - 0xFEE0).unwrap() } else { c }).collect::<String>();
+    let (mut all, mut other) = (0, Vec::new());
+    // Of those that are to be one text at once: right here, and by Mozc.
+    let (mut right, mut right_by_mozc) = (0, 0);
+    for f in table.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.get(3).is_some_and(|c| c.starts_with("Conversion"))) {
+        all += 1;
+        let ours = sentence(&d, f[1]);
+        if f[3] == "Conversion Expected" && let Some(wanted) = f.get(4) {
+            right += usize::from(narrow(&ours) == narrow(wanted));
+            right_by_mozc += usize::from(f[0] == "OK:");
+        }
+        if narrow(&ours) != narrow(f[2]) { other.push(format!("{}: {ours}, not {}", f[1], f[2])); }
+    }
+    assert!(all > 600 && all - other.len() >= AS_MOZC, "{} of {all} as Mozc\n{}", all - other.len(), other.join("\n"));
+    assert!(right >= RIGHT, "{right} right, {right_by_mozc} by Mozc");
+    assert!(phrases(&d, "から", &[])[0].contains(&"空".into()));
+    // Verbs in a form that what stands behind them does not take, and names
+    // that are rare.
+    assert!(!phrases(&d, "かいます", &[])[0].contains(&"書います".into()) && !phrases(&d, "かいて", &[])[0].contains(&"買いて".into()));
+    assert!(phrases(&d, "こうき", &[])[0].len() > 170);
+    assert!(phrases(&d, "やじるし", &[])[0].contains(&"→".into()), "a sign by its name");
 }

@@ -1,0 +1,15 @@
+# The manifest of the Japanese engine's package (ADR-0241). An engine is
+# granted nothing.
+
+[package]
+format = "5"
+id = "org.warpine.japanese"
+name = "Japanese"
+version = "1.0"
+program = "JAPANESE.DLL"
+description = "Japanese by its sounds in Latin letters, with Mozc's dictionary"
+icon = "input-keyboard"
+
+[input-engine]
+languages = ["ja"]
+modes = ["あ", "ア"]

@@ -230,6 +230,16 @@ pub mod file {
         pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, u32> {
             read_handle(self.0, buf)
         }
+
+        /// How many bytes it has now.
+        pub fn size(&self) -> Result<usize, u32> {
+            // SAFETY: FILESTATUS3 is plain data, valid zeroed.
+            let mut status: sys::FILESTATUS3 = unsafe { core::mem::zeroed() };
+            let size = core::mem::size_of::<sys::FILESTATUS3>() as sys::ULONG;
+            // SAFETY: `status` is a FILESTATUS3 of the size given.
+            let rc = unsafe { sys::DosQueryFileInfo(self.0, sys::FIL_STANDARD, (&raw mut status).cast(), size) };
+            if rc == 0 { Ok(status.cbFile as usize) } else { Err(rc) }
+        }
     }
 
     impl Drop for File {
@@ -245,14 +255,23 @@ pub mod file {
         const STEP: usize = 64 * 1024;
         let mut file = File::open(name)?;
         let (mut whole, mut used) = (alloc::vec::Vec::new(), 0);
+        // Room for all of it at once, and for a byte more, which shows its
+        // end: a large file fits no second time beside itself. It may still
+        // have grown.
+        let mut room = file.size()?.min(most) + 1;
         loop {
-            whole.try_reserve(STEP).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
-            whole.resize(used + STEP, 0);
-            let n = file.read(&mut whole[used..])?;
-            used += n;
-            whole.truncate(used);
-            if n == 0 { return Ok(whole); }
-            if used > most { return Err(sys::ERROR_BUFFER_OVERFLOW); }
+            whole.try_reserve_exact(room).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
+            whole.resize(used + room, 0);
+            while used < whole.len() {
+                let n = file.read(&mut whole[used..])?;
+                used += n;
+                if used > most { return Err(sys::ERROR_BUFFER_OVERFLOW); }
+                if n == 0 {
+                    whole.truncate(used);
+                    return Ok(whole);
+                }
+            }
+            room = STEP;
         }
     }
 
