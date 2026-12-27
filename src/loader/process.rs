@@ -248,37 +248,13 @@ impl super::Loader {
         let prog_name = self.read_guest_string(p_name);
         debug!("  DosExecPgm(prog='{}', execFlag={})", prog_name, exec_flag);
 
-        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell: a child
-        // process as any other (`warpine CMD.EXE`), with its own process id
-        // for DosWaitChild and DosKillProcess (code review 2026-12-08). Run
-        // synchronously from a program in a window it gets the window's
-        // keys (`key_relay.rs`, ADR-0014 addendum), so it no longer runs in
-        // this process.
-        let builtin_shell = is_builtin_shell(&prog_name);
-
-        let prog_path = if builtin_shell {
-            // `warpine CMD.EXE` runs the built-in shell (main.rs); its
-            // command line and environment come as any child's.
-            ProgramFile::Host(std::path::PathBuf::from(BUILTIN_SHELL_ARG))
-        } else {
-            match self.resolve_program(&prog_name) {
-                Some(p) => p,
-                None => {
-                    warn!("  DosExecPgm: cannot resolve '{}' via VFS", prog_name);
-                    self.report_failing_name(p_objname, cb_objname, &prog_name);
-                    return ERROR_FILE_NOT_FOUND;
-                }
+        let program = match self.program_to_run(&prog_name) {
+            Ok(program) => program,
+            Err(code) => {
+                self.report_failing_name(p_objname, cb_objname, &prog_name);
+                return code;
             }
         };
-
-        // A 16-bit program is no longer run (ADR-0220): refused here, with
-        // the file's name as for any program that cannot start, before a
-        // child is made.
-        if !builtin_shell && is_16_bit(&self.shared, &prog_path) {
-            warn!("  DosExecPgm: '{prog_name}': {NO_16_BIT_PROGRAMS}");
-            self.report_failing_name(p_objname, cb_objname, &prog_name);
-            return ERROR_BAD_EXE_FORMAT;
-        }
 
         let mut new = match NewChild::admit(&self.shared) {
             Ok(new) => new,
@@ -289,143 +265,157 @@ impl super::Loader {
             Err(NotStarted::Limit(_)) => return super::inherit::ERROR_NO_PROC_SLOTS,
         };
         // What EXEC_ASYNC returns and DosWaitChild / DosKillProcess take.
-        let child_pid = new.pid;
-        prog_path.command_arg(&mut new.cmd);
-        let env = if p_env != 0 { self.read_env_block(p_env) } else { self.own_environment() };
-        self.set_child_startup(&mut new.cmd, p_arg, &env);
-        // Pipe handles the child inherits; kept open until it has started.
-        let child_handles = self.child_handles();
-        child_handles.apply(&mut new.cmd);
-
+        let pid = new.pid;
         // The child's command line goes in `set_child_startup`'s variables
         // only: host arguments after the program would be split at blanks
         // and lose their quoting (code review 2026-12-08: a second, unused
         // copy of them went there).
+        program.command_arg(&mut new.cmd);
+        let env = if p_env != 0 { self.read_env_block(p_env) } else { self.own_environment() };
+        self.set_child_startup(&mut new.cmd, p_arg, &env);
 
         match exec_flag {
-            0 => {
-                // EXEC_SYNC: pipe only stdout so the child's program output
-                // appears in the same window (or streams) as the
-                // parent (e.g. 4OS2).  stderr is left inherited so warpine's
-                // own diagnostic log messages continue going to the terminal
-                // and do NOT clutter the SDL window.
-                // The child runs on these streams (`text_screen::streams_for`).
-                // Standard handles the parent redirected go to the same file
-                // or pipe instead.
-                let mut relay = self.set_child_stdio(&mut new.cmd, true, true);
-
-                let spawned = new.spawn();
-                if let Some(r) = relay.as_mut() { r.spawned(); }
-                drop(child_handles);
-                match spawned {
-                    Ok(mut child) => {
-                        // The child's output is relayed on this thread
-                        // until it closes it, then the child is waited
-                        // for: no host thread the host could refuse
-                        // (security review 2026-12-08).
-                        if let Some(pipe) = child.stdout.take() {
-                            relay_pipe_to_vio(pipe, self.shared.clone());
-                        }
-
-                        let host = child.id();
-                        let status = child.wait();
-                        // The window's keys are this process's again.
-                        drop(relay);
-
-                        match status {
-                            Ok(status) => {
-                                let exit_code = self.shared.child_exit_code(host, status).unwrap_or(1);
-                                if p_res != 0 {
-                                    // How it ended, as DosWaitChild reports
-                                    // it (code review 2026-12-04: always 0).
-                                    self.write_out::<u32>(p_res, self.child_termination_code(child_pid, exit_code));
-                                    self.write_out::<u32>(p_res.wrapping_add(4), exit_code);
-                                }
-                                NO_ERROR
-                            }
-                            Err(e) => {
-                                warn!("  DosExecPgm: wait failed: {}", e);
-                                ERROR_FILE_NOT_FOUND
-                            }
-                        }
+            EXEC_SYNC => match self.run_and_wait(new) {
+                Ok(Some(exit_code)) => {
+                    if p_res != 0 {
+                        // How it ended, as DosWaitChild reports it (code
+                        // review 2026-12-04: always 0).
+                        self.write_out::<u32>(p_res, self.child_termination_code(pid, exit_code));
+                        self.write_out::<u32>(p_res.wrapping_add(4), exit_code);
                     }
-                    Err(e) => {
-                        warn!("  DosExecPgm: spawn failed: {}", e);
-                        if p_objname != 0 && cb_objname > 0 {
-                            let bytes = prog_name.as_bytes();
-                            let n = bytes.len().min(cb_objname as usize - 1);
-                            self.write_out_bytes(p_objname, &bytes[..n]);
-                            self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
-                        }
-                        ERROR_FILE_NOT_FOUND
-                    }
+                    NO_ERROR
                 }
-            }
-            1 | 2 | 4 => {
-                // EXEC_ASYNC / EXEC_ASYNCRESULT / EXEC_BACKGROUND: pipe stdout
-                // (the child runs on its streams, `text_screen::streams_for`).
-                // stderr inherits so warpine diagnostics reach the terminal.
-                // A background relay thread forwards the child's stdout to the
-                // parent's VioManager so the output appears in the same
-                // window as the parent (e.g. 4OS2). Redirected standard
-                // handles go to their file or pipe instead.
-                // The window's keys go to a child not waited for too, while
-                // it runs (round four, ADR-0014 addendum); its relay ends by
-                // itself with the child. A detached one has no keyboard.
-                let relay = self.set_child_stdio(&mut new.cmd, exec_flag != EXEC_BACKGROUND, false);
-                // A detached process is in no screen group: it never takes
-                // the terminal's signal focus (signals.rs).
-                if exec_flag == EXEC_BACKGROUND { new.cmd.env(super::signals::DETACHED_ENV, "1"); }
-                let spawned = new.spawn();
-                if let Some(mut relay) = relay {
-                    relay.spawned();
-                    relay.detach();
+                Ok(None) => ERROR_FILE_NOT_FOUND,
+                Err(e) => {
+                    warn!("  DosExecPgm: spawn failed: {}", e);
+                    self.report_failing_name(p_objname, cb_objname, &prog_name);
+                    ERROR_FILE_NOT_FOUND
                 }
-                drop(child_handles);
-                match spawned {
-                    Ok(mut child) => {
-                        let stdout_pipe = child.stdout.take();
-                        let shared_out = self.shared.clone();
-                        let mut proc_mgr = self.shared.process_mgr.lock_or_recover();
-                        let pid = child_pid;
-                        // EXEC_ASYNC / EXEC_BACKGROUND discard the result:
-                        // the child is forgotten once it ends (code review
-                        // 2026-12-04: such children filled the 16 slots).
-                        if exec_flag == EXEC_ASYNCRESULT {
-                            proc_mgr.insert_child(pid, child);
-                        } else {
-                            proc_mgr.insert_child_discarding(pid, child);
-                        }
-                        if let Some(pipe) = stdout_pipe {
-                            // A thread the host refuses (security review
-                            // 2026-12-08) leaves the child's output unread:
-                            // its writes fail once the pipe is closed.
-                            match std::thread::Builder::new().spawn(move || relay_pipe_to_vio(pipe, shared_out)) {
-                                Ok(relay) => proc_mgr.add_relay_thread(pid, relay),
-                                Err(e) => warn!("  DosExecPgm: no thread to relay the child's output: {}", e),
-                            }
-                        }
-                        drop(proc_mgr);
-                        // "The PID is stored in the codeTerminate field"
-                        // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
-                        if p_res != 0 {
-                            self.write_out::<u32>(p_res, pid);
-                            self.write_out::<u32>(p_res.wrapping_add(4), 0);
-                        }
-                        NO_ERROR
+            },
+            EXEC_ASYNC | EXEC_ASYNCRESULT | EXEC_BACKGROUND => match self.run_beside(new, exec_flag) {
+                Ok(()) => {
+                    // "The PID is stored in the codeTerminate field"
+                    // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
+                    if p_res != 0 {
+                        self.write_out::<u32>(p_res, pid);
+                        self.write_out::<u32>(p_res.wrapping_add(4), 0);
                     }
-                    Err(e) => {
-                        warn!("  DosExecPgm: spawn failed: {}", e);
-                        ERROR_FILE_NOT_FOUND
-                    }
+                    NO_ERROR
                 }
-            }
+                Err(e) => {
+                    warn!("  DosExecPgm: spawn failed: {}", e);
+                    ERROR_FILE_NOT_FOUND
+                }
+            },
             _ => {
                 new.give_up();
                 warn!("  DosExecPgm: unsupported execFlag={}", exec_flag);
                 ERROR_INVALID_FUNCTION
             }
         }
+    }
+
+    /// The program `DosExecPgm` is asked to run, or its error.
+    fn program_to_run(&self, prog_name: &str) -> Result<ProgramFile, u32> {
+        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell: a child
+        // process as any other (`warpine CMD.EXE`: main.rs), with its own
+        // process id for DosWaitChild and DosKillProcess (code review
+        // 2026-12-08). Run synchronously from a program in a window it gets
+        // the window's keys (`key_relay.rs`, ADR-0014 addendum), so it no
+        // longer runs in this process.
+        if is_builtin_shell(prog_name) { return Ok(ProgramFile::Host(std::path::PathBuf::from(BUILTIN_SHELL_ARG))); }
+        let Some(program) = self.resolve_program(prog_name) else {
+            warn!("  DosExecPgm: cannot resolve '{}' via VFS", prog_name);
+            return Err(ERROR_FILE_NOT_FOUND);
+        };
+        // A 16-bit program is no longer run (ADR-0220): refused here,
+        // before a child is made.
+        if is_16_bit(&self.shared, &program) {
+            warn!("  DosExecPgm: '{prog_name}': {NO_16_BIT_PROGRAMS}");
+            return Err(ERROR_BAD_EXE_FORMAT);
+        }
+        Ok(program)
+    }
+
+    /// `EXEC_SYNC`: run `new` to its end; its exit code, or `None` when
+    /// that cannot be known. An error: it did not start.
+    ///
+    /// Only its stdout is piped, so that its output appears in the same
+    /// window (or streams) as the parent's (e.g. 4OS2); stderr is left
+    /// inherited, so Warpine's own diagnostics go on to the terminal and do
+    /// not clutter the window. The child runs on these streams
+    /// (`text_screen::streams_for`). Standard handles the parent redirected
+    /// go to the same file or pipe instead.
+    fn run_and_wait(&self, mut new: NewChild) -> std::io::Result<Option<u32>> {
+        // Pipe handles the child inherits; kept open until it has started.
+        let child_handles = self.child_handles();
+        child_handles.apply(&mut new.cmd);
+        let mut relay = self.set_child_stdio(&mut new.cmd, true, true);
+        let spawned = new.spawn();
+        if let Some(r) = relay.as_mut() { r.spawned(); }
+        drop(child_handles);
+        let mut child = spawned?;
+        // The child's output is relayed on this thread until it closes it,
+        // then the child is waited for: no host thread the host could
+        // refuse (security review 2026-12-08).
+        if let Some(pipe) = child.stdout.take() { relay_pipe_to_vio(pipe, self.shared.clone()); }
+        let host = child.id();
+        let status = child.wait();
+        // The window's keys are this process's again.
+        drop(relay);
+        match status {
+            Ok(status) => Ok(Some(self.shared.child_exit_code(host, status).unwrap_or(1))),
+            Err(e) => {
+                warn!("  DosExecPgm: wait failed: {}", e);
+                Ok(None)
+            }
+        }
+    }
+
+    /// `EXEC_ASYNC` / `EXEC_ASYNCRESULT` / `EXEC_BACKGROUND`: start `new`
+    /// and go on. An error: it did not start.
+    ///
+    /// Its streams are those of [`Self::run_and_wait`], but a thread
+    /// forwards its stdout.
+    fn run_beside(&self, mut new: NewChild, exec_flag: u32) -> std::io::Result<()> {
+        // Pipe handles the child inherits; kept open until it has started.
+        let child_handles = self.child_handles();
+        child_handles.apply(&mut new.cmd);
+        // The window's keys go to a child not waited for too, while it runs
+        // (round four, ADR-0014 addendum); its relay ends by itself with
+        // the child. A detached one has no keyboard.
+        let relay = self.set_child_stdio(&mut new.cmd, exec_flag != EXEC_BACKGROUND, false);
+        // A detached process is in no screen group: it never takes the
+        // terminal's signal focus (signals.rs).
+        if exec_flag == EXEC_BACKGROUND { new.cmd.env(super::signals::DETACHED_ENV, "1"); }
+        let spawned = new.spawn();
+        if let Some(mut relay) = relay {
+            relay.spawned();
+            relay.detach();
+        }
+        drop(child_handles);
+        let mut child = spawned?;
+        let stdout_pipe = child.stdout.take();
+        let shared_out = self.shared.clone();
+        let mut proc_mgr = self.shared.process_mgr.lock_or_recover();
+        // EXEC_ASYNC / EXEC_BACKGROUND discard the result: the child is
+        // forgotten once it ends (code review 2026-12-04: such children
+        // filled the 16 slots).
+        if exec_flag == EXEC_ASYNCRESULT {
+            proc_mgr.insert_child(new.pid, child);
+        } else {
+            proc_mgr.insert_child_discarding(new.pid, child);
+        }
+        if let Some(pipe) = stdout_pipe {
+            // A thread the host refuses (security review 2026-12-08) leaves
+            // the child's output unread: its writes fail once the pipe is
+            // closed.
+            match std::thread::Builder::new().spawn(move || relay_pipe_to_vio(pipe, shared_out)) {
+                Ok(relay) => proc_mgr.add_relay_thread(new.pid, relay),
+                Err(e) => warn!("  DosExecPgm: no thread to relay the child's output: {}", e),
+            }
+        }
+        Ok(())
     }
 
     /// The file of program `prog_name` (DosExecPgm, WinStartApp,
@@ -659,7 +649,7 @@ impl super::Loader {
 /// Read from `pipe` in a loop and write every chunk to the parent's
 /// VioManager so the child's text output appears in the same
 /// window, or on the same streams, as the parent process's.
-fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedState>) {
+pub(crate) fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedState>) {
     use super::mutex_ext::MutexExt;
     let mut buf = [0u8; 512];
     loop {

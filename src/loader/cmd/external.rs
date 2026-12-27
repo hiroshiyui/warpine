@@ -445,20 +445,7 @@ impl CmdShell {
                     // Real-time relay to VioManager.
                     let shared_relay = Arc::clone(&self.shared);
                     let relay = child.stdout.take().and_then(move |pipe| {
-                        spawn_helper(move || {
-                            let mut buf = [0u8; 512];
-                            let mut r = pipe;
-                            loop {
-                                match r.read(&mut buf) {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(n) => {
-                                        let cp = shared_relay.active_codepage.load(Ordering::Relaxed);
-                                        let mut vio = shared_relay.console_mgr.lock_or_recover();
-                                        vio.write_tty(&buf[..n], cp);
-                                    }
-                                }
-                            }
-                        })
+                        spawn_helper(move || crate::loader::process::relay_pipe_to_vio(pipe, shared_relay))
                     });
                     let status = self.wait_child(&mut child);
                     if let Some(t) = relay { let _ = t.join(); }
