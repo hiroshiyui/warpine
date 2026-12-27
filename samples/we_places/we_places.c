@@ -332,7 +332,8 @@ static void make(const PLACECALL *c)
     }
     made++;
     /* DOSCALLS' calls answer NO_ERROR, PM's anything but 0. */
-    if (c->pm ? result[0] != 0 : result[0] == NO_ERROR) succeeded++;
+    /* (The spooler's enumerations and queries answer as DOSCALLS does.) */
+    if (c->pm && !(strncmp(c->name, "Spl", 3) == 0 && strncmp(c->name, "SplQm", 5) != 0) ? result[0] != 0 : result[0] == NO_ERROR) succeeded++;
     if (failed == before_failed) printf("ok   %s: 0x%llx at the three places\n", c->name, (unsigned long long)result[0]);
 }
 
