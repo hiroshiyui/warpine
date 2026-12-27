@@ -307,6 +307,8 @@ Recording (round nine C3) runs the other way. `AudioService::start_recording` ma
 
 Window management APIs — 169 ordinals (see the reference manual for the list) including WinInitialize, WinCreateMsgQueue, WinRegisterClass, WinCreateStdWindow, WinGetMsg, WinDispatchMsg, WinSendMsg, WinPostMsg, WinDefWindowProc, WinBeginPaint, WinEndPaint, WinMessageBox, WinStartTimer, WinStopTimer, clipboard operations, and dialog support.
 
+`Loader::pmwin_with` only dispatches: an arm names its call in a comment (tests read `N => {` and that line), reads the arguments, and calls a `win_…` method, in `pm_win.rs` or in the module of its subject (`pm_frame.rs`, `pm_paint.rs`, …). A call of a few lines may stay in its arm.
+
 #### Built-in window class atoms (MAKEINTATOM encoding)
 
 OS/2 PM identifies built-in window classes (`WC_BUTTON`, `WC_STATIC`, etc.) via numeric atoms encoded as **`MAKEINTATOM(n) = 0xFFFF0000 | n`**, *not* as bare integers.  The Open Watcom `<pmwin.h>` header defines them as:
