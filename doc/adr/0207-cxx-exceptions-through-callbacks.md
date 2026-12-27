@@ -168,3 +168,28 @@ No defect of memory safety or isolation: a frame is taken off the thread's stack
 - **`finish_track` freed its block under the window manager's lock**, against the locks' order; it is freed after. The code is older, but an exception out of `WM_QUERYTRACKINFO` now reaches it.
 - **The sample's checks said less than their names**: the dialogs' handles are checked gone, the sends counted as not made, and the refused run's `std::terminate` handler prints a line the test waits for; its pointer moves go on for eight seconds, so a slow start still gets one.
 
+## Addendum 2026-12-27: drags and half-made sends (round eighty-one)
+
+Two of the kinds refused above are left now. What remains refused is a REXX handler and a DLL's `_DLL_InitTerm` before the program's entry.
+
+**A drag** was refused because its end sends messages, which cannot be made while the program unwinds. It ends without making any:
+
+- **The source's side** (a throw out of one of its own windows' `DM_DRAGOVER`, or out of any message it runs while `DrgDrag` waits): the drag is over as a cancelled one, before the program goes on at its `catch`. `Loader::drag_left` gives the pointer, the container's emphasis and the input back.
+- **The window under it is told later, not now.** One that had been asked `DM_DRAGOVER`, and neither got the drop nor was left, gets `DM_DRAGLEAVE` with its thread's next messages, or, in another program, by a call nobody waits for.
+- **The `DRAGINFO` stays for that message.** The program may free it at once in its `catch`; its memory goes only after the message (`DragTable::late_leaves`). Two drags left with one `DRAGINFO` keep it for both messages, and a window cannot free it from its handler, as in a drag. In another program that program's own access keeps it: a window that gives its access up after each message has none left, and its `DrgAccessDraginfo` fails if the source has freed the block by then.
+- **A new drag begins with the late message:** a program that drags again in its `catch` has it handled before the new drag's first `DM_DRAGOVER`.
+- **The target's side** (a throw out of a drag message from another program, a host drop's or a lazy drag's step): the window answers as one that takes no drop, and the drag goes on.
+
+**A message answered during a send of the thread's own:** the send is given up. Its answer is dropped when it comes, the calls it had still to make to other windows are not made, and a send around it goes on (`Loader::own_send_left`).
+
+**A thread that ends in a drag** goes the same way, so the window under it hears `DM_DRAGLEAVE` too. When the whole program ends in its drag, the desktop server says it: it notes the window each program's drag is over (`DragsUnderWay`, `desktop/calls.rs`) and calls it in the gone program's place. Until now such a window kept its emphasis.
+
+**Warpine's choices (unverified):** all of it, as before; in particular that `DM_DRAGLEAVE` comes after the exception was caught, and that no `DM_ENDCONVERSATION` or `DM_DROPHELP` is sent for a drag left so.
+
+Tests: the kinds that no test had thrown in are thrown in now.
+
+- `cxx_callback_test` (55 checks at both widths): a container's sort and filter functions, a dialog within a dialog, a system-modal box, an owner's `WM_MEASUREITEM` and `WM_DRAWITEM`, and a thread that ends in a dialog's procedure. Its `refused` mode throws from a REXX function (32-bit only).
+- Its mode `pair` (22 checks), with a second program and a script: every case above, a sent message in a message box's loop, `WinTrackRect`'s message filter, and a program killed in the middle of its drag.
+- Unit tests: `callback_leave.rs` (a playback, a message-input hook and a hit test in a modal loop; SOM's walks, scratch words and loading steps; the send given up; the answers of a drag's messages) and `pm_drag.rs` (each stage of a drag; a host drop; a drop's `DM_DRAGERROR`).
+
+Left open: a dialog's item of the program's own class whose `WM_CREATE` throws, and a standard dialog left this way, whose structure gets no `lReturn` (both as above).

@@ -31,11 +31,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - F6 to F10 change to Hiragana, Katakana, narrow Katakana and Latin letters. What you choose comes first the next time.
   - `./vendor/setup_mozc.sh`, then `make -C apps/japanese install-package`.
 - **More of Presentation Manager from Rust** (round eighty): `warpine-os2` has safe calls for containers with columns, trees and icons, for pictures and a program's own formats on the clipboard, for fonts and bitmaps, and for files that a drag's source makes for its target. `samples/rust_pm_data` shows them, as a 32-bit and as a WE program.
+- **C++ exceptions may leave more of Warpine's calls** (round eighty-one, ADR-0207): one thrown in a window's drag messages, or in a message that arrives while the program waits for its own send, reaches the `catch` around `DrgDrag` or `WinSendMsg`. It ended the program before. The drag ends as a cancelled one, the send is given up.
+  - The SDK's headers name whose loop a message filter is called from (`MSGF_DIALOGBOX`, `MSGF_MESSAGEBOX`, `MSGF_TRACK`).
 
 ### Changed
 - **The mouse wheel scrolls list boxes.**
 
 ### Fixed
+- **A window is told when a drag over it ends with its program.** When the dragging program was ended or crashed, the window under the pointer never got `DM_DRAGLEAVE` and stayed emphasized.
 - **A drag to another program is not lost at its first step.** A target that let go of the drag's data after each message, as the documentation asks for, was never asked again and took no drop. The same went for files dropped from the host.
 - **Pictures on the clipboard are freed** when it is emptied or takes another one: a program that copied many ran out of bitmaps. When another program copies something, the formats that only this one knows go too, as they stood for what is no longer there.
 - **Underlined and struck-out fonts have their lines.** `GpiCreateLogFont` took no notice of `FATTR_SEL_UNDERSCORE` and `FATTR_SEL_STRIKEOUT`. Now `GpiCharString` and `WinDrawText` draw them and `GpiQueryFontMetrics` reports them.
