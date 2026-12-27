@@ -6350,10 +6350,11 @@ const PRINTER_STEPS: &str = "\
     20000 quit\n";
 
 /// pm_printer_test: the PDF printer's job properties and their dialog, its
-/// forms and information context, and a page of the paper chosen there.
+/// forms and information context, a page of the paper chosen there, what
+/// the spooler tells of it, and jobs of raw data.
 #[test]
 fn gui_pm_printer_test_sets_up_a_job() {
-    assert_scripted_checks_pass_env("samples/pm_printer_test/pm_printer_test.exe", "pm_printer_test", 27, PRINTER_STEPS, &[("WARPINE_PAPER", "a4")]);
+    assert_scripted_checks_pass_env("samples/pm_printer_test/pm_printer_test.exe", "pm_printer_test", 68, PRINTER_STEPS, &[("WARPINE_PAPER", "a4")]);
 }
 
 /// pm_metafile_test: metafiles as recorded pictures (ADR-0212): a metafile

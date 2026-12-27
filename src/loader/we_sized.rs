@@ -391,8 +391,6 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     // The enumerations and queries are `we_native.rs`'s: their records have
     // pointers into the program's own buffer.
     ("PMSPL", "SplQmStartDoc", &[r(1, Str)]),
-    // No spooler handle is valid: its data is never read.
-    ("PMSPL", "SplQmWrite", &[r(2, Unused)]),
     // ── PMDRAG ──────────────────────────────────────────────────────────
     // A DRAGINFO is shared memory Warpine gave (DrgAllocDraginfo), never
     // in the area, and a DRAGITEM is told by its address in one.

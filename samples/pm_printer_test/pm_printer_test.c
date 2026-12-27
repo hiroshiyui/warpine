@@ -5,7 +5,9 @@
  * defaults, the dialog, in which the script picks the next paper on its
  * side and then cancels another), its forms (DevQueryHardcopyCaps), its
  * information context (DevOpenDC OD_INFO), and a page of the paper chosen,
- * read back from the PDF file.
+ * read back from the PDF file. Then what the spooler tells of the queue,
+ * the printer, its port and driver (SplEnum*, SplQuery*), and jobs of raw
+ * data (SplQm*, DEVESC_RAWDATA), their files read back.
  *
  * Each check prints "pm_printer_test: <name>: ok" or ": FAIL ...", then
  * "pm_printer_test: done <passed>/<total>". Runs with WARPINE_PAPER=a4.
@@ -180,6 +182,96 @@ static void check_page( void )
     check( "the PDF page is A5 on its side", holds( len, "/MediaBox [0 0 595.50 419.25]" ), TRUE );
 }
 
+/* ---------- the spooler ---------- */
+
+static ULONG records[128];
+static ULONG returned, there, needed;
+
+static LONG enum_queues( ULONG level, ULONG room )
+{
+    returned = there = needed = 99;
+    return( (LONG)SplEnumQueue( NULL, level, records, room, &returned, &there, &needed, NULL ) );
+}
+
+static void check_spooler( void )
+{
+    PRQINFO3    *q = (PRQINFO3 *)records;
+    PRDINFO3    *d = (PRDINFO3 *)records;
+    PRINTERINFO *p = (PRINTERINFO *)records;
+    PRPORTINFO1 *port = (PRPORTINFO1 *)records;
+    char         text[64];
+
+    check( "the queues", enum_queues( 3, sizeof( records ) ), NO_ERROR );
+    check( "are one", returned == 1 && there == 1 && needed > sizeof( PRQINFO3 ) && needed <= sizeof( records ), TRUE );
+    check_str( "its name", q->pszName, "PDF" );
+    check_str( "its driver and device", q->pszDriverName, "PDF.Warpine PDF Printer" );
+    check_str( "its queue processor", q->pszPrProc, "PMPRINT" );
+    check( "it is the default queue", q->fsType, PRQ3_TYPE_APPDEFAULT );
+    check( "with no job", q->cJobs, 0 );
+    memset( other, 0, sizeof( other ) );
+    DevPostDeviceModes( hab, (PDRIVDATA)other, DRIVER, DEVICE, NULL, DPDM_QUERYJOBPROP );
+    check( "its job properties are the defaults", memcmp( q->pDriverData, other, ( (PDRIVDATA)other )->cb ), 0 );
+    check( "a buffer too small for the names", enum_queues( 3, needed - 1 ), ERROR_MORE_DATA );
+    check( "holds none", returned == 0 && there == 1, TRUE );
+    check( "no buffer", enum_queues( 3, 0 ), NERR_BufTooSmall );
+    check( "a level there is not", enum_queues( 2, sizeof( records ) ), ERROR_INVALID_LEVEL );
+    check( "the queue by its name", SplQueryQueue( NULL, "PDF", 5, records, sizeof( records ), &needed ), NO_ERROR );
+    check_str( "a name alone", *(PSZ *)records, "PDF" );
+    check( "another queue", SplQueryQueue( NULL, "LPT1Q", 3, records, sizeof( records ), &needed ), NERR_QNotFound );
+
+    check( "the printers", SplEnumPrinter( NULL, 0, SPL_PR_QUEUE | SPL_PR_LOCAL_ONLY, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check( "are the queue", returned == 1 && p->flType == SPL_PR_QUEUE, TRUE );
+    check_str( "to print to", p->pszPrintDestinationName, "PDF" );
+    check( "the devices", SplEnumDevice( NULL, 3, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check_str( "print at a port", returned == 1 ? d->pszLogAddr : NULL, "PDF" );
+    check( "the ports", SplEnumPort( NULL, 1, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check_str( "have their name", returned == 1 ? port->pszPortName : NULL, "PDF" );
+    check( "the drivers", SplEnumDriver( NULL, 0, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check_str( "have a device", returned == 1 ? (char *)records + DRIV_NAME_SIZE + 1 : NULL, DEVICE );
+    check( "the queue processors", SplEnumQueueProcessor( NULL, 0, records, sizeof( records ), &returned, &there, &needed, NULL ), NO_ERROR );
+    check_str( "print spool files", returned == 1 ? (char *)records : NULL, "PMPRINT" );
+    PrfQueryProfileString( HINI_PROFILE, "PM_SPOOLER", "QUEUE", "none;", text, sizeof( text ) );
+    check_str( "the profile's default queue", text, "PDF;" );
+}
+
+/* ---------- raw data ---------- */
+
+static void check_raw_data( void )
+{
+    static char label[] = "^XA^FDhello^XZ";
+    PSZ    open[4];
+    HSPL   hspl;
+    ULONG  job;
+    LONG   out = sizeof( USHORT );
+    USHORT number = 0;
+    HDC    hdc;
+
+    memset( open, 0, sizeof( open ) );
+    open[0] = "PDF"; open[1] = DRIVER; open[3] = "PM_Q_STD";
+    check( "a queue for the spool format", SplQmOpen( "*", 4, open ), SPL_ERROR );
+    check( "is not there", last_error(), PMERR_SPL_INV_DATATYPE );
+    open[3] = "PM_Q_RAW";
+    hspl = SplQmOpen( "*", 4, open );
+    check( "one for raw data", hspl != SPL_ERROR, TRUE );
+    check( "no document yet", SplQmWrite( hspl, sizeof( label ) - 1, label ), FALSE );
+    check( "is an error of its own", last_error(), PMERR_STARTDOC_NOT_ISSUED );
+    check( "a document", SplQmStartDoc( hspl, "Label" ), TRUE );
+    check( "its data", SplQmWrite( hspl, 6, label ) && SplQmWrite( hspl, sizeof( label ) - 1 - 6, label + 6 ), TRUE );
+    check( "cannot be left open", SplQmClose( hspl ), FALSE );
+    job = SplQmEndDoc( hspl );
+    check( "is a job", job != SPL_ERROR, TRUE );
+    check( "closed", SplQmClose( hspl ), TRUE );
+    check( "the job's file", read_job( "LABEL", (USHORT)job, "PRN" ), sizeof( label ) - 1 );
+    check( "is the data", memcmp( file, label, sizeof( label ) - 1 ), 0 );
+
+    hdc = open_printer( OD_QUEUED, DRIVER, PROPS );
+    DevEscape( hdc, DEVESC_STARTDOC, 5, (PBYTE)"Tape", NULL, NULL );
+    check( "raw data of a printer", DevEscape( hdc, DEVESC_RAWDATA, sizeof( label ) - 1, (PBYTE)label, NULL, NULL ), DEV_OK );
+    DevEscape( hdc, DEVESC_ENDDOC, 0, NULL, &out, (PBYTE)&number );
+    DevCloseDC( hdc );
+    check( "are its file too", read_job( "TAPE", number, "PRN" ) == sizeof( label ) - 1 && memcmp( file, label, sizeof( label ) - 1 ) == 0, TRUE );
+}
+
 static MRESULT EXPENTRY WndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_PAINT ) {
@@ -208,6 +300,8 @@ int main( void )
     check_dialog();
     check_forms();
     check_page();
+    check_spooler();
+    check_raw_data();
     printf( "pm_printer_test: done %d/%d\n", passed, total );
     fflush( stdout );
     WinDestroyWindow( frame );

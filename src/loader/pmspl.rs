@@ -9,11 +9,11 @@
 //!   and queue processor: the records are `spl_records.rs`'s. A computer
 //!   name (a network spooler) is `NERR_InvalidComputer` (unverified:
 //!   Warpine has no network spooler).
-//! * `SplQmOpen` fails (`SPL_ERROR`, a NULL handle) with
-//!   `PMERR_SPL_QUEUE_NOT_FOUND` when the open data names a queue and
-//!   `PMERR_SPL_NO_DEFAULT_QUEUE` when it does not (both unverified as the
-//!   exact codes); every other `SplQm*` call is given a handle no
-//!   `SplQmOpen` returned: `SPL_ERROR` with `PMERR_SPL_INV_HSPL`.
+//! * `SplQmOpen` opens the queue for a job of raw data, which `SplQmWrite`
+//!   adds to and `SplQmEndDoc` writes as it is, as `DEVESC_RAWDATA` does for
+//!   a printer DC. Data in the spool format (`PM_Q_STD`) is refused: that
+//!   format is not published. Another queue is `PMERR_SPL_QUEUE_NOT_FOUND`,
+//!   a handle `SplQmOpen` did not give `PMERR_SPL_INV_HSPL`.
 //! * `DevOpenDC(OD_QUEUED / OD_DIRECT)` opens the PDF printer (ADR-0202):
 //!   a page bitmap its presentation spaces draw into, and a job of pages
 //!   that `DevEscape`'s document escapes make and `DEVESC_ENDDOC` writes as
@@ -55,8 +55,19 @@ pub const NERR_InvalidComputer: u32 = 2351;
 pub const PMERR_SPL_INV_HSPL: u32 = 0x4005;
 /// `PMERR_SPL_QUEUE_NOT_FOUND`: the queue named does not exist.
 pub const PMERR_SPL_QUEUE_NOT_FOUND: u32 = 0x4024;
-/// `PMERR_SPL_NO_DEFAULT_QUEUE`: no queue named and no default queue.
-pub const PMERR_SPL_NO_DEFAULT_QUEUE: u32 = 0x4028;
+/// `PMERR_SPL_NO_DATA`: a job of nothing.
+const PMERR_SPL_NO_DATA: u32 = 0x400D;
+/// `PMERR_SPL_INV_DATATYPE`: a data type the queue does not take.
+const PMERR_SPL_INV_DATATYPE: u32 = 0x400F;
+/// `PMERR_SPL_INV_LENGTH_OR_COUNT`: a count outside the call's bounds.
+const PMERR_SPL_INV_LENGTH_OR_COUNT: u32 = 0x401A;
+/// `PMERR_SPL_NO_DISK_SPACE`: the spool file could not be written, or the
+/// job is past Warpine's bounds.
+const PMERR_SPL_NO_DISK_SPACE: u32 = 0x4006;
+/// `PMERR_STARTDOC_NOT_ISSUED`, `PMERR_ENDDOC_NOT_ISSUED`: a call before the
+/// document began, or while one is open.
+const PMERR_STARTDOC_NOT_ISSUED: u32 = 0x2104;
+const PMERR_ENDDOC_NOT_ISSUED: u32 = 0x210B;
 /// `PMERR_DRIVER_NOT_FOUND`: no such presentation driver.
 pub const PMERR_DRIVER_NOT_FOUND: u32 = 0x2026;
 /// `PMERR_INV_DC_TYPE`: a `DevOpenDC` type Warpine does not open.
@@ -80,6 +91,7 @@ pub const DEVESC_STARTDOC: u32 = 8150;
 pub const DEVESC_ENDDOC: u32 = 8151;
 pub const DEVESC_ABORTDOC: u32 = 8153;
 pub const DEVESC_NEWFRAME: u32 = 16300;
+pub const DEVESC_RAWDATA: u32 = 16303;
 /// `DEV_OK` (`<pmdev.h>`): an escape that worked.
 pub const DEV_OK_ESC: i32 = 1;
 /// Where its jobs go: OS/2's spool path.
@@ -110,18 +122,72 @@ pub const MAX_PROCESS_JOB_BYTES: usize = 256 << 20;
 /// Most spool file numbers tried for a new file (job numbers are
 /// `USHORT`s).
 const MAX_SPOOL_TRIES: u32 = u16::MAX as u32;
+/// The bytes one `SplQmWrite` gives (the reference's bounds).
+const MAX_QM_WRITE: i32 = 65535;
+/// The data type `SplQmOpen` refuses: OS/2's own spool format.
+const STANDARD_DATA: &str = "PM_Q_STD";
+/// `DEVOPENSTRUC.pszDataType`'s place among the fields.
+const FIELD_DATA_TYPE: u32 = 3;
+/// First handle `SplQmOpen` gives, and the most a process has open
+/// (Warpine's own).
+const FIRST_SPOOL_HANDLE: u32 = 0x0053_0001;
+const MAX_SPOOL_HANDLES: usize = 256;
+/// How a PDF file begins: raw data that does is one.
+const PDF_MARK: &[u8] = b"%PDF-";
 /// Longest document name kept.
 const MAX_DOC_NAME: usize = 255;
 /// White, a page's colour.
 const PAGE_WHITE: u32 = 0x00FF_FFFF;
 
-/// A PDF printer job: the pages finished so far and the document's name
-/// once `DEVESC_STARTDOC` named it.
+/// A PDF printer job: the document's name once it was started
+/// (`DEVESC_STARTDOC`, `SplQmStartDoc`), and the pages finished so far, or
+/// the raw data the program gave in their place.
 #[derive(Default)]
 pub struct PrintJob {
     pub doc: Option<String>,
     pub pages: Vec<super::print_pdf::Page>,
+    pub raw: Vec<u8>,
+    /// What both take.
     pub bytes: usize,
+}
+
+/// The queue as `SplQmOpen` opened it, by handle: the job of each.
+#[derive(Default)]
+pub struct SpoolHandles {
+    given: u32,
+    jobs: std::collections::HashMap<u32, PrintJob>,
+}
+
+impl PrintJob {
+    /// Raw data after what the job has. The pages, if any, are no more
+    /// part of it.
+    fn add_raw(&mut self, data: &[u8]) {
+        self.raw.extend_from_slice(data);
+        self.bytes += data.len();
+    }
+}
+
+impl SpoolHandles {
+    /// A new handle with no document; `None` past Warpine's bound.
+    fn open(&mut self) -> Option<u32> {
+        if self.jobs.len() >= MAX_SPOOL_HANDLES { return None; }
+        let handle = FIRST_SPOOL_HANDLE.checked_add(self.given)?;
+        self.given += 1;
+        self.jobs.insert(handle, PrintJob::default());
+        Some(handle)
+    }
+}
+
+/// Whether the process's jobs, `held` bytes together, and this one have
+/// room for `more`.
+fn job_room(held: usize, job: &PrintJob, more: usize) -> bool {
+    held.saturating_add(more) <= MAX_PROCESS_JOB_BYTES && job.bytes.saturating_add(more) <= MAX_JOB_BYTES
+}
+
+/// The bytes all of the process's jobs hold: a job a DC, one a spooler
+/// handle.
+fn held_bytes(wm: &super::pm_types::WindowManager) -> usize {
+    wm.print_jobs.values().chain(wm.spool_handles.jobs.values()).map(|j| j.bytes).sum()
 }
 
 /// The fields of a `DEVOPENSTRUC` that say which printer, and how: an
@@ -130,6 +196,7 @@ struct OpenData {
     queue: String,
     driver: String,
     given: Given,
+    data_type: String,
 }
 
 /// The `HCINFO` of the form of `props`, `current` when it is the device
@@ -214,17 +281,7 @@ fn page_rgb(wm: &super::mutex_ext::Ordered<super::pm_types::WindowManager>, page
     Some(PageRgb { width: surface.width, height: surface.height, rgb: out })
 }
 
-/// The error of `SplQmOpen` with `named` = the open data names a queue.
-pub fn qm_open_error(named: bool) -> u32 {
-    if named { PMERR_SPL_QUEUE_NOT_FOUND } else { PMERR_SPL_NO_DEFAULT_QUEUE }
-}
-
 impl Loader {
-    /// Whether the string at `psz` is non-empty (`psz` may be NULL).
-    fn spl_named(&self, psz: u32) -> bool {
-        psz != 0 && self.guest_read::<u8>(psz).is_some_and(|b| b != 0)
-    }
-
     /// Whether a computer is named, whose spooler is asked: there is none
     /// but this one.
     fn other_computer(&self, computer: GuestPtr) -> bool {
@@ -279,21 +336,88 @@ impl Loader {
         NO_ERROR
     }
 
-    /// `SplQmOpen(pszToken, lCount, pqmdopData)`: no queue to open. The
-    /// first field of the open data (`QMOPENDATA`, as `DEVOPENSTRUC`) is the
-    /// queue name.
-    pub fn spl_qm_open(&self, tid: u32, l_count: u32, pqmdop: u32) -> u32 {
-        let named = l_count as i32 >= 1 && pqmdop != 0
-            && self.guest_read::<u32>(pqmdop).is_some_and(|p| self.spl_named(p));
-        self.pm_error(tid, qm_open_error(named));
+    /// A failed `SplQm…` call.
+    fn spl_fail(&self, tid: u32, error: u32) -> u32 {
+        self.pm_error(tid, error);
         SPL_ERROR
     }
 
-    /// `SplQmStartDoc` / `SplQmWrite` / `SplQmEndDoc` / `SplQmClose` /
-    /// `SplQmAbort` / `SplQmAbortDoc`: no handle is valid.
-    pub fn spl_qm_invalid(&self, tid: u32) -> u32 {
-        self.pm_error(tid, PMERR_SPL_INV_HSPL);
-        SPL_ERROR
+    /// `SplQmOpen(pszToken, lCount, pqmdopData)`: the queue opened for a
+    /// job of raw data. The open data are a `DEVOPENSTRUC`'s first `lCount`
+    /// fields.
+    pub fn spl_qm_open(&self, tid: u32, count: u32, pqmdop: u32) -> u32 {
+        use super::mutex_ext::MutexExt;
+        if (count as i32) < 0 { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
+        let Some(data) = self.open_data(count, pqmdop) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
+        if !data.queue.is_empty() && !data.queue.eq_ignore_ascii_case(PDF_QUEUE) { return self.spl_fail(tid, PMERR_SPL_QUEUE_NOT_FOUND); }
+        if !data.driver.is_empty() && !print_forms::is_driver(&data.driver) { return self.spl_fail(tid, PMERR_INV_DRIVER_NAME); }
+        if data.data_type.eq_ignore_ascii_case(STANDARD_DATA) { return self.spl_fail(tid, PMERR_SPL_INV_DATATYPE); }
+        let handle = self.shared.window_mgr.lock_or_recover().spool_handles.open();
+        handle.unwrap_or_else(|| self.spl_fail(tid, PMERR_INSUFFICIENT_MEMORY))
+    }
+
+    /// `f` on the job of spooler handle `hspl`: TRUE, or its error.
+    fn with_spool_job(&self, tid: u32, hspl: u32, f: impl FnOnce(&mut PrintJob) -> Result<(), u32>) -> u32 {
+        use super::mutex_ext::MutexExt;
+        let result = match self.shared.window_mgr.lock_or_recover().spool_handles.jobs.get_mut(&hspl) {
+            Some(job) => f(job),
+            None => Err(PMERR_SPL_INV_HSPL),
+        };
+        result.map_or_else(|error| self.spl_fail(tid, error), |()| 1)
+    }
+
+    /// `SplQmStartDoc(hspl, pszDocName)`.
+    pub fn spl_qm_start_doc(&self, tid: u32, hspl: u32, name: u32) -> u32 {
+        let doc: String = if name == 0 { String::new() } else { self.read_guest_string(name).chars().take(MAX_DOC_NAME).collect() };
+        self.with_spool_job(tid, hspl, |job| {
+            if job.doc.is_some() { return Err(PMERR_ENDDOC_NOT_ISSUED); }
+            *job = PrintJob { doc: Some(doc), ..Default::default() };
+            Ok(())
+        })
+    }
+
+    /// `SplQmWrite(hspl, lCount, pData)`: 1 to 65535 bytes of the job.
+    pub(crate) fn spl_qm_write(&self, tid: u32, hspl: u32, count: u32, data: GuestPtr) -> u32 {
+        use super::mutex_ext::MutexExt;
+        let started = self.with_spool_job(tid, hspl, |job| job.doc.as_ref().map(|_| ()).ok_or(PMERR_STARTDOC_NOT_ISSUED));
+        if started == SPL_ERROR { return SPL_ERROR; }
+        if !(1..=MAX_QM_WRITE).contains(&(count as i32)) { return self.spl_fail(tid, PMERR_SPL_INV_LENGTH_OR_COUNT); }
+        let Some(bytes) = self.read_bytes_at(data, count as usize) else { return self.spl_fail(tid, PMERR_INVALID_PARM) };
+        let held = held_bytes(&self.shared.window_mgr.lock_or_recover());
+        self.with_spool_job(tid, hspl, |job| {
+            // Another thread may have ended the document meanwhile.
+            if job.doc.is_none() { return Err(PMERR_STARTDOC_NOT_ISSUED); }
+            if !job_room(held, job, bytes.len()) { return Err(PMERR_SPL_NO_DISK_SPACE); }
+            job.add_raw(&bytes);
+            Ok(())
+        })
+    }
+
+    /// `SplQmEndDoc(hspl)`: the job written to its file; its number.
+    pub fn spl_qm_end_doc(&self, tid: u32, hspl: u32) -> u32 {
+        let mut ended = PrintJob::default();
+        let taken = self.with_spool_job(tid, hspl, |job| {
+            if job.doc.is_none() { return Err(PMERR_STARTDOC_NOT_ISSUED); }
+            ended = std::mem::take(job);
+            if ended.raw.is_empty() { Err(PMERR_SPL_NO_DATA) } else { Ok(()) }
+        });
+        if taken == SPL_ERROR { return SPL_ERROR; }
+        self.write_spool_file(&ended).map_or_else(|| self.spl_fail(tid, PMERR_SPL_NO_DISK_SPACE), u32::from)
+    }
+
+    /// `SplQmAbortDoc(hspl)`: the job forgotten.
+    pub fn spl_qm_abort_doc(&self, tid: u32, hspl: u32) -> u32 {
+        self.with_spool_job(tid, hspl, |job| std::mem::take(job).doc.map(|_| ()).ok_or(PMERR_STARTDOC_NOT_ISSUED))
+    }
+
+    /// `SplQmClose(hspl)`, `SplQmAbort(hspl)` (`abort`): the handle given
+    /// back; a document still open is the former's error, and goes with the
+    /// latter.
+    pub fn spl_qm_close(&self, tid: u32, hspl: u32, abort: bool) -> u32 {
+        use super::mutex_ext::MutexExt;
+        let closed = self.with_spool_job(tid, hspl, |job| if abort || job.doc.is_none() { Ok(()) } else { Err(PMERR_ENDDOC_NOT_ISSUED) });
+        if closed != SPL_ERROR { self.shared.window_mgr.lock_or_recover().spool_handles.jobs.remove(&hspl); }
+        closed
     }
 
     /// PMGPI's printer calls; `None` for other ordinals.
@@ -328,7 +452,7 @@ impl Loader {
             DEVESC_QUERYESCSUPPORT => {
                 let asked = if in_count >= 4 { self.guest_read::<u32>(in_data) } else { None };
                 match asked {
-                    Some(DEVESC_QUERYESCSUPPORT | DEVESC_STARTDOC | DEVESC_ENDDOC | DEVESC_ABORTDOC | DEVESC_NEWFRAME) => DEV_OK_ESC,
+                    Some(DEVESC_QUERYESCSUPPORT | DEVESC_STARTDOC | DEVESC_ENDDOC | DEVESC_ABORTDOC | DEVESC_NEWFRAME | DEVESC_RAWDATA) => DEV_OK_ESC,
                     _ => DEVESC_NOTIMPLEMENTED,
                 }
             }
@@ -344,6 +468,17 @@ impl Loader {
                 DEV_OK_ESC
             }
             DEVESC_NEWFRAME => if self.finish_page(hdc, page) { DEV_OK_ESC } else { DEVESC_ERROR },
+            DEVESC_RAWDATA => {
+                let len = in_count as usize;
+                if in_count as i32 <= 0 || len > MAX_JOB_BYTES { self.pm_error(tid, PMERR_INV_LENGTH_OR_COUNT); return DEVESC_ERROR; }
+                let Some(data) = self.guest_read_bytes(in_data, len) else { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return DEVESC_ERROR };
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let held = held_bytes(&wm);
+                match wm.print_jobs.get_mut(&hdc) {
+                    Some(job) if job_room(held, job, len) => { job.add_raw(&data); DEV_OK_ESC }
+                    _ => DEVESC_ERROR,
+                }
+            }
             DEVESC_ABORTDOC => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 wm.print_jobs.insert(hdc, PrintJob::default());
@@ -351,10 +486,12 @@ impl Loader {
                 DEV_OK_ESC
             }
             DEVESC_ENDDOC => {
-                // The last page, unless it is blank after others.
-                let some = self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc).is_some_and(|j| !j.pages.is_empty());
+                // The last page, unless it is blank after others, or the job
+                // is raw data.
+                let (some, raw) = self.shared.window_mgr.lock_or_recover().print_jobs.get(&hdc)
+                    .map_or((false, false), |j| (!j.pages.is_empty(), !j.raw.is_empty()));
                 let blank = some && page_rgb(&self.shared.window_mgr, page).is_none_or(|p| p.rgb.iter().all(|&b| b == 0xFF));
-                if !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
+                if !raw && !blank && !self.finish_page(hdc, page) { return DEVESC_ERROR; }
                 let job = self.shared.window_mgr.lock_or_recover().print_jobs.insert(hdc, PrintJob::default()).unwrap_or_default();
                 let Some(id) = self.write_spool_file(&job) else { return DEVESC_ERROR };
                 // The job's number, a USHORT, when the program left room.
@@ -380,14 +517,14 @@ impl Loader {
         JobProps::upright(print_forms::default_form(setting.as_deref(), territory.is_none_or(crate::uls::locale::writes_on_a4)))
     }
 
-    /// The first three fields of the `DEVOPENSTRUC` at `pdop`, as many as
+    /// The first four fields of the `DEVOPENSTRUC` at `pdop`, as many as
     /// `count` says are there; `None` for one that cannot be read.
     fn open_data(&self, count: u32, pdop: u32) -> Option<OpenData> {
         let field = |i: u32| if i < count && pdop != 0 { self.guest_read::<u32>(pdop.checked_add(4 * i)?) } else { Some(0) };
         let text = |psz: u32| if psz == 0 { String::new() } else { self.read_guest_string(psz) };
-        let (queue, driver, pdriv) = (text(field(0)?), text(field(1)?), field(2)?);
+        let (queue, driver, pdriv, data_type) = (text(field(0)?), text(field(1)?), field(2)?, text(field(FIELD_DATA_TYPE)?));
         let given = if pdriv == 0 { Given::Nothing } else { self.given_job_props(GuestPtr::narrow(pdriv))? };
-        Some(OpenData { queue, driver, given })
+        Some(OpenData { queue, driver, given, data_type })
     }
 
     /// The job properties in the `DRIVDATA` at `p`, no more of it read than
@@ -464,18 +601,17 @@ impl Loader {
         let Some(PageRgb { width, height, rgb }) = page_rgb(&self.shared.window_mgr, page) else { return false };
         let zlib_rgb = super::print_pdf::compress_rgb(&rgb);
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        // The process's jobs together are bounded too: a job a DC.
-        let held: usize = wm.print_jobs.values().map(|j| j.bytes).sum();
-        if held.saturating_add(zlib_rgb.len()) > MAX_PROCESS_JOB_BYTES { return false; }
+        let held = held_bytes(&wm);
         let Some(job) = wm.print_jobs.get_mut(&hdc) else { return false };
-        if job.pages.len() >= MAX_JOB_PAGES || job.bytes.saturating_add(zlib_rgb.len()) > MAX_JOB_BYTES { return false; }
+        if job.pages.len() >= MAX_JOB_PAGES || !job_room(held, job, zlib_rgb.len()) { return false; }
         job.bytes += zlib_rgb.len();
         job.pages.push(super::print_pdf::Page { width, height, zlib_rgb });
         clear_page(&mut wm, page);
         true
     }
 
-    /// Write `job` as a PDF file in `SPOOL_DIR`, named after its document
+    /// Write `job` as a PDF file in `SPOOL_DIR`, or its raw data as they
+    /// are (`.PRN`, unless they are a PDF file), named after its document
     /// and its number, never replacing a file; the number.
     fn write_spool_file(&self, job: &PrintJob) -> Option<u16> {
         use super::mutex_ext::MutexExt;
@@ -483,7 +619,13 @@ impl Loader {
         use std::sync::atomic::{AtomicU16, Ordering};
         static NEXT_JOB: AtomicU16 = AtomicU16::new(1);
         let doc = job.doc.clone().unwrap_or_default();
-        let bytes = super::print_pdf::document(&doc, &job.pages, print_forms::PRINTER_DPI);
+        let pages;
+        let (bytes, extension) = if job.raw.is_empty() {
+            pages = super::print_pdf::document(&doc, &job.pages, print_forms::PRINTER_DPI);
+            (&pages, "PDF")
+        } else {
+            (&job.raw, if job.raw.starts_with(PDF_MARK) { "PDF" } else { "PRN" })
+        };
         let base = spool_name(&doc);
         let (handle, target, id, name) = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
@@ -493,7 +635,7 @@ impl Loader {
             // are passed over, so a file is never replaced.
             for _ in 0..MAX_SPOOL_TRIES {
                 let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed).max(1);
-                let name = format!("{SPOOL_DIR}\\{base}-{id}.PDF");
+                let name = format!("{SPOOL_DIR}\\{base}-{id}.{extension}");
                 match dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyNone,
                                    OpenFlags::from_raw(SPOOL_OPEN_FLAGS), FileAttribute::NORMAL) {
                     Ok((h, _)) => { found = Some((h, id, name)); break; }
@@ -626,21 +768,100 @@ mod tests {
         assert_eq!(spl(&l, 397, &[0, BUF + 32, 2, RECORDS, 256, BUF]), ERROR_INVALID_LEVEL);
     }
 
+    /// A loader whose drive C is a folder of its own.
+    fn with_drive() -> (Loader, tempfile::TempDir) {
+        let l = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(backend));
+        (l, dir)
+    }
+
+    /// Raw data through the spooler become a file as they are.
+    #[test]
+    fn a_raw_job_is_written_as_it_is() {
+        let (l, dir) = with_drive();
+        l.guest_write_bytes(RECORDS, b"My label\0").unwrap();
+        for (data, extension) in [(&b"\x1bE raw \0 bytes"[..], "PRN"), (b"%PDF-1.7 of its own", "PDF")] {
+            let hspl = spl(&l, 301, &[0, 2, open_data(&l, "PDF", "PDF", &[])]);
+            assert_ne!(hspl, SPL_ERROR);
+            assert_eq!(spl(&l, 302, &[hspl, RECORDS]), 1);
+            for part in data.chunks(5) {
+                l.guest_write_bytes(BUF, part).unwrap();
+                assert_eq!(spl(&l, 304, &[hspl, part.len() as u32, BUF]), 1);
+            }
+            let job = spl(&l, 303, &[hspl]);
+            assert_eq!(std::fs::read(dir.path().join(format!("SPOOL/MY_LABEL-{job}.{extension}"))).unwrap(), data);
+            assert_eq!(spl(&l, 306, &[hspl]), 1);
+            assert_eq!((spl(&l, 306, &[hspl]), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_HSPL), "closed");
+        }
+    }
+
     #[test]
     fn queue_manager_calls_fail_with_the_documented_errors() {
         let l = Loader::new_mock();
-        // DEVOPENSTRUC-like data: queue name first.
-        l.guest_write_bytes(BUF + 32, b"PRINTQ\0").unwrap();
-        l.guest_write::<u32>(BUF, BUF + 32).unwrap();
-        assert_eq!(spl(&l, 301, &[BUF + 40, 4, BUF]), SPL_ERROR);
-        assert_eq!(last_error(&l), PMERR_SPL_QUEUE_NOT_FOUND);
-        assert_eq!((qm_open_error(true), qm_open_error(false)), (PMERR_SPL_QUEUE_NOT_FOUND, PMERR_SPL_NO_DEFAULT_QUEUE));
-        assert_eq!(spl(&l, 301, &[0, 0, 0]), SPL_ERROR);
-        assert_eq!(last_error(&l), PMERR_SPL_NO_DEFAULT_QUEUE);
-        for (ord, args) in [(302, vec![1, 0]), (303, vec![1]), (304, vec![1, 4, BUF]),
-                            (305, vec![1]), (306, vec![1]), (308, vec![1])] {
-            assert_eq!(spl(&l, ord, &args), SPL_ERROR, "ordinal {ord}");
-            assert_eq!(last_error(&l), PMERR_SPL_INV_HSPL, "ordinal {ord}");
+        let open = |queue: &str, driver: &str, data_type: u32| {
+            let data = open_data(&l, queue, driver, &[]);
+            l.guest_write::<u32>(data + 12, data_type).unwrap();
+            (spl(&l, 301, &[0, 4, data]), l.shared.pm_errors.take(0) & 0xFFFF)
+        };
+        l.guest_write_bytes(RECORDS, b"PM_Q_STD\0").unwrap();
+        for (case, result, error) in [("another queue", open("PRINTQ", "PDF", 0), PMERR_SPL_QUEUE_NOT_FOUND), ("another driver", open("PDF", "PSCRIPT", 0), PMERR_INV_DRIVER_NAME),
+                                      ("the spool format", open("PDF", "PDF", RECORDS), PMERR_SPL_INV_DATATYPE)] {
+            assert_eq!(result, (SPL_ERROR, error), "{case}");
+        }
+        assert_eq!((spl(&l, 301, &[0, u32::MAX, BUF]), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_LENGTH_OR_COUNT));
+        assert_eq!((spl(&l, 301, &[0, 1, 0xFFFF_FFF0]), last_error(&l)), (SPL_ERROR, PMERR_INVALID_PARM));
+        for (ord, args) in [(302, vec![1, 0]), (303, vec![1]), (304, vec![1, 4, BUF]), (305, vec![1]), (306, vec![1]), (308, vec![1])] {
+            assert_eq!((spl(&l, ord, &args), last_error(&l)), (SPL_ERROR, PMERR_SPL_INV_HSPL), "ordinal {ord}");
+        }
+        // The default queue, a call in the wrong place each.
+        let hspl = spl(&l, 301, &[0, 0, 0]);
+        let fails = |ord: u32, args: &[u32], error: u32| assert_eq!((spl(&l, ord, args), last_error(&l)), (SPL_ERROR, error), "ordinal {ord}");
+        fails(304, &[hspl, 4, BUF], PMERR_STARTDOC_NOT_ISSUED);
+        fails(303, &[hspl], PMERR_STARTDOC_NOT_ISSUED);
+        fails(308, &[hspl], PMERR_STARTDOC_NOT_ISSUED);
+        assert_eq!(spl(&l, 302, &[hspl, 0]), 1);
+        fails(302, &[hspl, 0], PMERR_ENDDOC_NOT_ISSUED);
+        fails(306, &[hspl], PMERR_ENDDOC_NOT_ISSUED);
+        for count in [0, 65536, u32::MAX] { fails(304, &[hspl, count, BUF], PMERR_SPL_INV_LENGTH_OR_COUNT); }
+        fails(304, &[hspl, 16, 0xFFFF_FFF8], PMERR_INVALID_PARM);
+        fails(303, &[hspl], PMERR_SPL_NO_DATA);
+        fails(308, &[hspl], PMERR_STARTDOC_NOT_ISSUED);
+        assert_eq!((spl(&l, 302, &[hspl, 0]), spl(&l, 305, &[hspl])), (1, 1), "aborted with its document");
+        fails(302, &[hspl, 0], PMERR_SPL_INV_HSPL);
+        let given: Vec<u32> = (0..=MAX_SPOOL_HANDLES).map(|_| spl(&l, 301, &[0, 0, 0])).collect();
+        assert_eq!(given.iter().filter(|&&h| h != SPL_ERROR).count(), MAX_SPOOL_HANDLES);
+    }
+
+    /// Jobs are bounded, one alone and a process's together.
+    #[test]
+    fn jobs_are_bounded() {
+        let job = |bytes| PrintJob { bytes, ..Default::default() };
+        assert!(job_room(0, &job(MAX_JOB_BYTES - 5), 5) && !job_room(0, &job(MAX_JOB_BYTES - 5), 6));
+        assert!(job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 5) && !job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 6));
+        assert!(!job_room(usize::MAX, &job(usize::MAX), usize::MAX));
+        let l = Loader::new_mock();
+        let hspl = spl(&l, 301, &[0, 0, 0]);
+        assert_eq!(spl(&l, 302, &[hspl, 0]), 1);
+        l.shared.window_mgr.lock_or_recover().print_jobs.insert(0x6000, job(MAX_PROCESS_JOB_BYTES));
+        assert_eq!((spl(&l, 304, &[hspl, 1, BUF]), last_error(&l)), (SPL_ERROR, PMERR_SPL_NO_DISK_SPACE), "a DC's job counts");
+    }
+
+    /// DEVESC_RAWDATA: the job is that data alone, whatever was drawn.
+    #[test]
+    fn raw_data_of_a_printer_dc_is_its_job() {
+        let (l, dir) = with_drive();
+        let hdc = l.open_printer_dc(0, 0, 0);
+        let escape = |code: u32, count: u32, data: u32| l.dev_escape(0, hdc, code, count, data, 0, 0);
+        l.guest_write::<u32>(BUF, DEVESC_RAWDATA).unwrap();
+        assert_eq!(escape(DEVESC_QUERYESCSUPPORT, 4, BUF), DEV_OK_ESC);
+        l.guest_write_bytes(BUF, b"Raw\0^XA^XZ").unwrap();
+        assert_eq!([escape(DEVESC_STARTDOC, 4, BUF), escape(DEVESC_NEWFRAME, 0, 0), escape(DEVESC_RAWDATA, 6, BUF + 4), escape(DEVESC_ENDDOC, 0, 0)], [DEV_OK_ESC; 4]);
+        let files: Vec<_> = std::fs::read_dir(dir.path().join("SPOOL")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!((files.len(), files[0].extension().unwrap().to_str(), std::fs::read(&files[0]).unwrap()), (1, Some("PRN"), b"^XA^XZ".to_vec()));
+        for (count, data, error) in [(0, BUF, PMERR_INV_LENGTH_OR_COUNT), (u32::MAX, BUF, PMERR_INV_LENGTH_OR_COUNT), (16, 0xFFFF_FFF8, PMERR_INVALID_PARAMETERS)] {
+            assert_eq!((escape(DEVESC_RAWDATA, count, data), last_error(&l)), (DEVESC_ERROR, error));
         }
     }
 

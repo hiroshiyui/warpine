@@ -169,6 +169,7 @@ static void struct_w1_checks(HAB hab)
     POLYGON poly;
     POINTL at = { 4, 4 };
     HDC hdc, mem;
+    HSPL hspl;
     HPS hps;
     HBITMAP hbm;
 
@@ -183,9 +184,8 @@ static void struct_w1_checks(HAB hab)
     check("... and the PDF printer's queue opens", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
     hdc = DevOpenDC(hab, OD_QUEUED, "*", 12, (PDEVOPENDATA)&dop, NULLHANDLE);
     check("... a count past DEVOPENSTRUC's 9 fields reads no further", hdc != DEV_ERROR && DevCloseDC(hdc) == DEV_OK);
-    check("SplQmOpen reads a 64-bit DEVOPENSTRUC: no queue",
-          SplQmOpen("*", 2, (PQMOPENDATA)&dop) == NULLHANDLE
-          && ERRORIDERROR(WinGetLastError(hab)) == PMERR_SPL_QUEUE_NOT_FOUND);
+    hspl = SplQmOpen("*", 2, (PQMOPENDATA)&dop);
+    check("SplQmOpen reads a 64-bit DEVOPENSTRUC", hspl != NULLHANDLE && SplQmClose(hspl));
     mem = DevOpenDC(hab, OD_MEMORY, "*", 0, NULL, NULLHANDLE);
     hps = GpiCreatePS(hab, mem, &sizl, PU_PELS | GPIT_MICRO | GPIA_ASSOC);
     memset(&bmi, 0, sizeof bmi);

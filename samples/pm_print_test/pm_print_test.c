@@ -5,7 +5,7 @@
  * presentation space associated with it, a document of two pages
  * (DevEscape DEVESC_STARTDOC, drawing, DEVESC_NEWFRAME, DEVESC_ENDDOC),
  * then the PDF file the job left in C:\SPOOL, read back: its header, its
- * two pages and its end.
+ * two pages and its end. Runs with WARPINE_PAPER=a4 (ADR-0238).
  *
  * Each check prints "pm_print_test: <name>: ok" or ": FAIL ...", then
  * "pm_print_test: done <passed>/<total>".
@@ -89,8 +89,8 @@ int main( void )
     check( "DevQueryCaps", DevQueryCaps( hdc, CAPS_WIDTH, 2, caps ), TRUE );
     check( "an A4 page at 96 dpi", caps[ 0 ] == 794 && caps[ 1 ] == 1123, TRUE );
     check( "DEVESC_QUERYESCSUPPORT: NEWFRAME", DevEscape( hdc, DEVESC_QUERYESCSUPPORT, 4, (PBYTE)&esc, NULL, NULL ), DEV_OK );
-    esc = DEVESC_RAWDATA;
-    check( "DEVESC_QUERYESCSUPPORT: not RAWDATA", DevEscape( hdc, DEVESC_QUERYESCSUPPORT, 4, (PBYTE)&esc, NULL, NULL ), DEVESC_NOTIMPLEMENTED );
+    esc = DEVESC_DRAFTMODE;
+    check( "DEVESC_QUERYESCSUPPORT: not DRAFTMODE", DevEscape( hdc, DEVESC_QUERYESCSUPPORT, 4, (PBYTE)&esc, NULL, NULL ), DEVESC_NOTIMPLEMENTED );
     hps = GpiCreatePS( hab, hdc, &sizl, PU_PELS | GPIA_ASSOC );
     check( "a presentation space on it", hps != NULLHANDLE, TRUE );
     check( "DEVESC_STARTDOC", DevEscape( hdc, DEVESC_STARTDOC, 7, (PBYTE)"Report", NULL, NULL ), DEV_OK );

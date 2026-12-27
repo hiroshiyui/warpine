@@ -328,6 +328,9 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, i, a| ApiResult::Normal(l.spl_query(i, SplObject::Queue, value(a[2]), room(l, a[3], a[4]), [0, 1, 3, 5].map(|n| GuestPtr::wide(a[n])))) },
     WeNative { module: "PMSPL", name: "SplQueryDevice",
                handler: |l, _v, i, a| ApiResult::Normal(l.spl_query(i, SplObject::Device, value(a[2]), room(l, a[3], a[4]), [0, 1, 3, 5].map(|n| GuestPtr::wide(a[n])))) },
+    // SplQmWrite(hspl, lCount, pData).
+    WeNative { module: "PMSPL", name: "SplQmWrite",
+               handler: |l, _v, i, a| ApiResult::Normal(l.spl_qm_write(i, value(a[0]), value(a[1]), GuestPtr::wide(a[2]))) },
     // DosQuerySysInfo(iStart, iLast, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQuerySysInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_info(value(a[0]), value(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },

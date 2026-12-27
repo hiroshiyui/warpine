@@ -965,6 +965,8 @@ pub struct WindowManager {
     pub dcs: HashMap<u32, DeviceContext>,
     /// The PDF printer's jobs, by printer DC (ADR-0202, `pmspl.rs`).
     pub print_jobs: HashMap<u32, super::pmspl::PrintJob>,
+    /// The PDF printer's queue as `SplQmOpen` opened it (ADR-0238).
+    pub spool_handles: super::pmspl::SpoolHandles,
     /// Metafiles and the recordings still open (ADR-0212, `pm_metafile.rs`).
     pub metafiles: super::pm_metafile::Metafiles,
     /// Palettes (`GpiCreatePalette`, `pm_palette.rs`).
@@ -1263,6 +1265,7 @@ impl WindowManager {
             palettes: Default::default(),
             dcs: HashMap::new(),
             print_jobs: HashMap::new(),
+            spool_handles: Default::default(),
             metafiles: Default::default(),
             next_hbm: 0x7000,
             next_hdc: 0x6000,
@@ -3439,7 +3442,7 @@ mod tests {
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture_hwnd: _, tracks: _, desktop_outline: _, desktop_outline_changed: _, track_held: _, mult_minmax: _, msg_interest: _, filter_checks: _, message_input: _, interest_asked: _, find_word: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, metafiles: _, hit_ask: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, minimized_surfaces: _, deferred_focus: _, dcs: _, print_jobs: _, spool_handles: _, metafiles: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, taskbar_buttons: _, session_taskbar: _,
             desktop_frame: _, dialog_builds: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _, im32: _,
