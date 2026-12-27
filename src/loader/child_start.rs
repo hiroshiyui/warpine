@@ -22,8 +22,8 @@ pub(crate) enum NotStarted {
     Limit(ChildLimit),
 }
 
-/// A child admitted under the session's limits and not yet spawned.
-#[must_use = "a child is spawned or given up"]
+/// A child admitted under the session's limits, to be spawned; dropped
+/// before that, it is not started after all.
 pub(crate) struct NewChild {
     pub cmd: Command,
     shared: Arc<SharedState>,
@@ -85,15 +85,36 @@ impl NewChild {
         spawned
     }
 
-    /// It is not started after all.
-    pub fn give_up(mut self) {
-        if let Some(admission) = self.admission.take() { inherit::child_started(&self.shared, admission, None); }
-    }
-
     /// What was reserved for it is its own now, or given back.
     fn settle(&mut self, spawned: &std::io::Result<Child>) {
         if let Some(admission) = self.admission.take() {
             inherit::child_started(&self.shared, admission, spawned.as_ref().ok().map(Child::id));
         }
+    }
+}
+
+impl Drop for NewChild {
+    /// One that was never spawned gives back what was reserved for it.
+    fn drop(&mut self) {
+        if let Some(admission) = self.admission.take() { inherit::child_started(&self.shared, admission, None); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child admitted and then not spawned (CMD.EXE, when it could make
+    /// no pipe for its output) keeps no thread of the session's.
+    #[test]
+    fn a_child_not_spawned_gives_its_slot_back() {
+        if inherit::own_depth() >= inherit::MAX_PROCESS_DEPTH { return; }
+        let d = tempfile::tempdir().unwrap();
+        // Room for this process's thread 1 and one child's.
+        let l = crate::loader::session_threads::tests::loader_in_session(d.path(), 2);
+        let first = NewChild::admit(&l.shared).expect("the first child");
+        assert!(matches!(NewChild::admit(&l.shared), Err(NotStarted::Limit(ChildLimit::Threads))), "no room for a second");
+        drop(first);
+        assert!(NewChild::admit(&l.shared).is_ok(), "the first one's slot is free again");
     }
 }

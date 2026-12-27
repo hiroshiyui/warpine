@@ -305,7 +305,6 @@ impl super::Loader {
                 }
             },
             _ => {
-                new.give_up();
                 warn!("  DosExecPgm: unsupported execFlag={}", exec_flag);
                 ERROR_INVALID_FUNCTION
             }

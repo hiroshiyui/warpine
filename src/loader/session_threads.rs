@@ -1139,7 +1139,7 @@ impl super::SharedState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -1599,7 +1599,7 @@ mod tests {
 
     /// A loader whose session (in `dir`) allows `limit` threads and runs
     /// thread 1 already.
-    fn loader_in_session(dir: &std::path::Path, limit: u32) -> super::super::Loader {
+    pub(crate) fn loader_in_session(dir: &std::path::Path, limit: u32) -> super::super::Loader {
         let procs = Procs::default();
         let mut s = procs.session(dir, limit, 4242);
         s.join(None).unwrap();
