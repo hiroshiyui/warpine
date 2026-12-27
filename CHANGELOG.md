@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - one finger scrolls lists, texts and windows with a scroll bar; two fingers scroll anything that scrolls, sideways too;
   - a tap a little beside a dialog's button still presses it, and a window's border can be pulled from just inside it.
   - It is tested by script (`samples/pm_touch_test`), not on a touch screen yet.
+- **A keyboard on the screen** (round seventy-seven, ADR-0215 stage 7). Tap a text field with a finger, and it opens along the lower edge.
+  - It has the keys of your keyboard layout, with Ctrl, Alt, the arrows and the function keys, or digits alone where only digits are taken.
+  - The desktop moves up when the field would be covered. No program notices.
+  - Input methods work with it. Bopomofo, Cangjie and Array show their signs on the keys.
+  - `--screen-keyboard` (setting `input.screen-keyboard`, `WARPINE_SCREEN_KEYBOARD`): `touch`, `on` for a mouse too, or `off`.
+  - For programs: `WRP_INPUT_ADDRESS`, a field for addresses. For input method engines: labels for the keys, in C and Rust; engines built before keep working.
 
 ### Changed
 - **The mouse wheel scrolls list boxes.**

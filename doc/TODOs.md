@@ -194,17 +194,21 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
 
 
-**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 5, the service, the candidate list, the mode indicator, text windows, the engine interface, engines as packages, the calls for programs and System Setup's page, are there since round sixty-one, but for the text around the caret)
+**Input methods** (ADR-0215: a framework and service of Warpine's own, so that text input does not depend on the host; without an engine the host's fcitx5 / IBus reaches programs through SDL3, which stays as a bridge; stages 1 to 5, the service, the candidate list, the mode indicator, text windows, the engine interface, engines as packages, the calls for programs and System Setup's page, are there since round sixty-one, but for the text around the caret; stage 7, the on-screen keyboard, since round seventy-seven)
 - [ ] **The rest of stage 4:**
   - [ ] The text around the caret for an engine, from the built-in controls and by a call; with the first engine that uses it (stage 6).
-  - [ ] Input types for several lines and for addresses, once an engine or the on-screen keyboard tells them apart.
+  - [ ] An input type for several lines, once an engine or the on-screen keyboard tells it apart.
   - [ ] OS2IM's stubs: a program's own conversion strings (`ImSetConversionString`, `ImConvertString`), registered words, an engine's dialogs; readings of what was typed. The engine interface has none of these.
   - [ ] Composition along another angle than the x axis (`ImSetConversionAngle`).
   - [ ] Text programs: their editions' calls for VIO are not looked for.
 - [ ] **Stage 6:** engines with a dictionary (sources and licences looked up 2026-12-24; each checked file by file again before it is ported, ADR-0175).
   - [ ] **Pinyin's next steps** (ADR-0230): sounds that are mixed up (`z` for `zh`), double Pinyin (Shuangpin), a cursor within the letters.
   - [ ] **Japanese:** Mozc's conversion core, after a trial of its libraries as WE code and a licence check.
-- [ ] **Stage 7:** the on-screen keyboard.
+- [ ] **Stage 7:** the on-screen keyboard is there since round seventy-seven; what is left:
+  - [ ] A try on a real touch screen.
+  - [ ] Letters with accents by holding a key.
+  - [ ] Its setting on System Setup's *Input* page.
+  - [ ] It stays open over a new start of the desktop server.
 - [ ] **Until then, with the host's:** its candidate window's place on several monitors is seen by no GUI script, only by unit tests.
 - [ ] **Touch input** (ADR-0240): what is left.
   - [ ] A try on a real touch screen; the gestures are tested by script only.
