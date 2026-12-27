@@ -538,7 +538,7 @@ impl super::Loader {
         if let Some(old) = wm.clipboard.insert(CF_METAFILE, hmf).filter(|&old| old != hmf) { drop_metafile(&mut wm, old); }
         if let Some(serial) = taken {
             wm.metafiles.clip_bits = bits;
-            if let Some(s) = serial { wm.clipboard_serials.1 = s; }
+            if let Some(s) = serial { (wm.clipboard_serials.1, wm.clipboard_own.1) = (s, s); }
         }
         true
     }
@@ -561,7 +561,10 @@ impl super::Loader {
         }
         let reply = self.shared.desktop_link.get()
             .and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardSetMetafile { bits: Vec::new() }));
-        if let Some(WinReply::Value(serial)) = reply { self.shared.window_mgr.lock_or_recover().clipboard_serials.1 = serial; }
+        if let Some(WinReply::Value(serial)) = reply {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            (wm.clipboard_serials.1, wm.clipboard_own.1) = (serial, serial);
+        }
     }
 
     /// `WinEmptyClipbrd`: the clipboard's metafile freed, and the session's
@@ -579,8 +582,10 @@ impl super::Loader {
         let reply = self.shared.desktop_link.get().and_then(|link| link.call(SERVER_ADDRESS, WinCall::ClipboardEmpty));
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(WinReply::Serials { text, metafile }) = reply {
-            wm.clipboard_serials = (text, metafile);
+            (wm.clipboard_serials, wm.clipboard_own) = ((text, metafile), (text, metafile));
             wm.clipboard_text.clear();
+            // The GUI thread remembers it as its own, as a text that is set.
+            if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetClipboardText(String::new())); }
         }
     }
 

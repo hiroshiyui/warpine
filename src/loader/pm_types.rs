@@ -886,6 +886,9 @@ pub struct WindowManager {
     /// process last set or read them from the desktop server (round ten
     /// K2); 0 for never.
     pub clipboard_serials: (u32, u32),
+    /// The serials since which nobody else changed the clipboard, as far as
+    /// this process has seen: its own set's or another program's last one.
+    pub clipboard_own: (u32, u32),
     /// The block Warpine last made to hold `clipboard_text` for
     /// `WinQueryClipbrdData(CF_TEXT)` (round eight P4), freed when another
     /// replaces it.
@@ -1243,6 +1246,7 @@ impl WindowManager {
             desktop_outline_changed: false,
             clipboard_text: String::new(),
             clipboard_serials: (0, 0),
+            clipboard_own: (0, 0),
             clipboard_given: None,
             accel_tables: HashMap::new(),
             window_accel: HashMap::new(),
@@ -3466,7 +3470,7 @@ mod tests {
             // of handle, settings, counters, values.
             classes: _, msg_queues: _, tid_to_hmq: _, gui_tx: _, null_timer_queues: _, clipboard: _,
             clipboard_info: _, clipboard_changed: _, error_infos: _, user_msgs: _, user_datatypes: _,
-            clipboard_open: _, clipboard_opener: _, clipboard_text: _, clipboard_serials: _, clipboard_given: _, accel_tables: _, accel_codepages: _,
+            clipboard_open: _, clipboard_opener: _, clipboard_text: _, clipboard_serials: _, clipboard_own: _, clipboard_given: _, accel_tables: _, accel_codepages: _,
             keep_minimized: _, next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,

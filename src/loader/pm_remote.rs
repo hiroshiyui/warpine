@@ -810,6 +810,10 @@ impl Loader {
                 (Some(id), _) => if let Some(link) = self.shared.desktop_link.get() { link.answer(id, WinReply::Failed); },
                 // The DRAGINFO it named may go.
                 (None, SentKind::Drag { msg: super::pm_drag::DM_DRAGLEAVE, pdinfo, .. }) => self.late_leave_done(pdinfo),
+                (None, SentKind::HostDrop { drop, x, y, stage, pdinfo }) => {
+                    self.shared.window_mgr.lock_or_recover().drag.host_drops.remove(&drop);
+                    self.host_drop_step_done(s.hwnd, stage, pdinfo, (x, y), 0, false);
+                }
                 (None, _) => {}
             }
         }
@@ -966,7 +970,7 @@ impl Loader {
             .and_then(|r| if let WinReply::Value(s) = r { Some(s) } else { None });
         let gui = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if let Some(s) = serial { wm.clipboard_serials.0 = s; }
+            if let Some(s) = serial { (wm.clipboard_serials.0, wm.clipboard_own.0) = (s, s); }
             wm.clipboard_text = text.clone();
             wm.clipboard.insert(CF_TEXT, handle);
             wm.gui_tx.clone()
@@ -981,9 +985,13 @@ impl Loader {
     /// ten K2): the text and the metafile each only when its serial moved,
     /// and a change of either seen by the clipboard viewer at
     /// `WinCloseClipbrd`. Without a server, or when it refuses, nothing.
-    /// Not under the window manager's lock.
+    /// The formats this process alone knows go with another program's
+    /// change, which is told by `clipboard_own`: a serial forgotten to have
+    /// the text read again is none (they went when a package's window became
+    /// active, before 0.8.0 came out). Not under the window manager's lock.
     pub(super) fn clipboard_catch_up(&self) {
         let Some(link) = self.shared.desktop_link.get() else { return };
+        let own = self.shared.window_mgr.lock_or_recover().clipboard_own;
         let Some(WinReply::Serials { text, metafile }) = link.call(SERVER_ADDRESS, WinCall::ClipboardSerials) else { return };
         let known = self.shared.window_mgr.lock_or_recover().clipboard_serials;
         // A format read again only when it moved; a read that failed (the
@@ -994,7 +1002,12 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let (serials, changed) = caught_up(known, (text, metafile), text_read, metafile_read);
         wm.clipboard_serials = serials;
-        if serials != known { wm.clipboard_drop_own_formats(); }
+        // (Another thread may have set the clipboard since the server
+        // answered.)
+        if (text, metafile) != own && (text, metafile) != wm.clipboard_own {
+            wm.clipboard_own = (text, metafile);
+            wm.clipboard_drop_own_formats();
+        }
         if changed { wm.clipboard_changed = true; }
     }
 
@@ -1761,7 +1774,57 @@ pub(super) fn caught_up(known: (u32, u32), now: (u32, u32), text_read: bool, met
 
 #[cfg(test)]
 mod clipboard_tests {
-    use super::caught_up;
+    use super::{caught_up, CF_TEXT};
+    use crate::desktop::proto::{ClientMsg, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION};
+    use crate::loader::{mutex_ext::MutexExt, Loader};
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    /// A picture that this program copied stays on the clipboard until
+    /// another program changes that. What only makes the text be read again
+    /// does not (release review of 0.8.0: the server's word at a package's
+    /// becoming active took the picture away).
+    #[test]
+    fn an_own_picture_stays_until_another_program_copies() {
+        use crate::desktop::{client::DesktopLink, transport::Conn};
+        let (client, server) = Conn::pair().unwrap();
+        let text = std::sync::Arc::new(AtomicU32::new(1));
+        let serial = text.clone();
+        std::thread::spawn(move || {
+            let _ = server.recv().unwrap().unwrap(); // Hello
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600,
+                                              frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+            while let Ok(Some((p, _))) = server.recv() {
+                let Ok(ClientMsg::Call { id, call, .. }) = ClientMsg::decode(&p) else { continue };
+                let reply = match call {
+                    WinCall::ClipboardEmpty => WinReply::Serials { text: serial.fetch_add(1, SeqCst) + 1, metafile: 1 },
+                    WinCall::ClipboardSerials => WinReply::Serials { text: serial.load(SeqCst), metafile: 1 },
+                    WinCall::ClipboardGet => WinReply::Clipboard(String::new()),
+                    WinCall::ClipboardGetMetafile => WinReply::Bytes(Vec::new()),
+                    other => panic!("{other:?}"),
+                };
+                server.send(&ServerMsg::Answered { id, reply }.encode(), None).unwrap();
+            }
+        });
+        let l = Loader::new_mock();
+        let _ = l.shared.desktop_link.set(DesktopLink::handshake(client).unwrap());
+        let (tx, gui) = crate::gui::create_gui_channel();
+        l.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
+        l.clipboard_catch_up();
+        let _ = l.win_empty_clipbrd();
+        assert!(matches!(gui.try_recv(), Ok(crate::gui::GUIMessage::SetClipboardText(t)) if t.is_empty()), "the GUI thread knows");
+        const OWN: u32 = 0xC123;
+        let _ = l.win_set_clipbrd_data(0, 0x4000, OWN, 0x0400);
+        let there = |l: &Loader| l.shared.window_mgr.lock_or_recover().clipboard.contains_key(&OWN);
+        l.clipboard_catch_up();
+        assert!(there(&l), "nothing changed");
+        l.shared.window_mgr.lock_or_recover().clipboard_serials.0 = 0;
+        l.clipboard_catch_up();
+        assert!(there(&l), "the text read again");
+        text.fetch_add(1, SeqCst);
+        l.clipboard_catch_up();
+        assert!(!there(&l), "another program's change");
+        assert!(!l.shared.window_mgr.lock_or_recover().clipboard.contains_key(&CF_TEXT));
+    }
 
     /// Round ten K2's catch-up: a format is recorded only when it was read,
     /// and the viewer hears of a change once.

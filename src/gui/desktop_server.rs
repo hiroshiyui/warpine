@@ -295,11 +295,13 @@ struct ClipboardWatch {
     /// time.
     echoes: u32,
     last_set: Instant,
+    /// The text that was on the clipboard when a program emptied it.
+    emptied: Option<String>,
 }
 
 impl ClipboardWatch {
     fn new(now: Instant) -> Self {
-        ClipboardWatch { read: now, outside: false, echoes: 0, last_set: now }
+        ClipboardWatch { read: now, outside: false, echoes: 0, last_set: now, emptied: None }
     }
 
     /// The server set the host's clipboard.
@@ -307,6 +309,17 @@ impl ClipboardWatch {
         self.echoes = (self.echoes + 1).min(MAX_CLIPBOARD_ECHOES);
         self.last_set = now;
     }
+
+    /// A program put `new` where `old` was.
+    fn replaced(&mut self, old: String, new: &str) {
+        if !new.is_empty() { self.emptied = None; } else if !old.is_empty() { self.emptied = Some(old); }
+    }
+
+    /// Whether the host's `text` is the one a program took away: a clipboard
+    /// manager that suffers no empty clipboard puts it back. That is nobody's
+    /// new copy, and what the program put there besides stays (release review
+    /// of 0.8.0).
+    fn is_put_back(&mut self, text: &str) -> bool { self.emptied.take().is_some_and(|t| t == text) }
 
     /// The host sent a clipboard event: an echo of the server's own set,
     /// when one is due, else an outside change.
@@ -1041,6 +1054,8 @@ impl Server {
                 WindowEvent::FocusGained => self.sync_clipboard(),
                 WindowEvent::FocusLost => {
                     self.typing.focus_lost();
+                    let acts = self.touch.forget(Instant::now());
+                    self.act(acts);
                     for i in self.screen_keyboard.forget() { self.queue_input(i); }
                 }
                 _ => {}
@@ -1743,8 +1758,11 @@ impl Server {
                     }
                     // PM coordinates (bottom-left origin) to the desktop's.
                     WinCall::FrameAt { x, y } => {
-                        let h = self.comp.size().1 as i32;
-                        WinReply::Value(self.model.frame_at(x, h - 1 - y).unwrap_or(0))
+                        let y = self.comp.size().1 as i32 - 1 - y;
+                        // No drop on what cannot be seen.
+                        let pan = self.screen_keyboard.pan();
+                        let covered = self.screen_keyboard.is_at((x, y - pan)) || self.processes.manager.is_at(x, y - pan);
+                        WinReply::Value(self.model.frame_at(x, y).filter(|_| !covered).unwrap_or(0))
                     }
                     _ => {
                         let switch_gen = self.services.switch_generation();
@@ -1867,7 +1885,8 @@ impl Server {
             Ok(()) => self.clipboard_watch.set_by_us(Instant::now()),
             Err(e) => warn!("[desktop] cannot set the host clipboard: {e}"),
         }
-        self.clipboard = text;
+        let old = std::mem::replace(&mut self.clipboard, text);
+        self.clipboard_watch.replaced(old, &self.clipboard);
         self.clipboard_serials.text = next_serial(self.clipboard_serials.text);
         self.send_clipboard(Some(slot));
     }
@@ -2007,8 +2026,8 @@ impl Server {
         self.clipboard_watch.was_read(Instant::now());
         if let Ok(text) = self.video.clipboard().clipboard_text()
             && text != self.clipboard {
+            if !self.clipboard_watch.is_put_back(&text) { self.clipboard_serials.text = next_serial(self.clipboard_serials.text); }
             self.clipboard = text;
-            self.clipboard_serials.text = next_serial(self.clipboard_serials.text);
             self.send_clipboard(None);
         }
     }
@@ -2580,6 +2599,21 @@ mod tests {
         w.event(ms(0) + CLIPBOARD_ECHO + Duration::from_millis(1));
         w.was_read(ms(600));
         assert!(!w.reread(ms(700)), "a late event is the host's");
+    }
+
+    #[test]
+    fn a_text_the_clipboard_manager_puts_back_is_no_new_copy() {
+        let mut w = super::ClipboardWatch::new(std::time::Instant::now());
+        assert!(!w.is_put_back(""));
+        w.replaced("old".into(), "");
+        w.replaced(String::new(), "");
+        assert!(w.is_put_back("old"));
+        assert!(!w.is_put_back("old"), "once");
+        w.replaced("old".into(), "");
+        assert!(!w.is_put_back("new") && !w.is_put_back("old"));
+        w.replaced("old".into(), "");
+        w.replaced(String::new(), "new");
+        assert!(!w.is_put_back("old"), "the program copied a text of its own");
     }
 
     /// The host pointer follows the program the pointer is with: a

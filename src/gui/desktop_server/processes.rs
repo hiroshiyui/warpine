@@ -19,6 +19,7 @@ use sdl3::keyboard::{Mod, Scancode};
 
 use crate::desktop::proto::Input;
 use crate::gui::damage::Rect;
+use crate::gui::desktop_events::CANCELLED;
 use crate::gui::vio_view::{BarHit, ScrollBar};
 use crate::keeper::proto::{Kind, Row};
 use crate::loader::session_threads::Identity;
@@ -224,8 +225,10 @@ impl Manager {
             Input::Text(_) if self.last_key.is_some_and(|k| self.keys.contains(&k)) => return Outcome::Taken,
             // What went down here comes up here, though it has closed.
             Input::Key { down: false, scancode, .. } => return if self.keys.remove(&scancode) { Outcome::Taken } else { Outcome::Passed },
-            Input::Button { down: false, button, x, y, .. } if self.buttons & bit(button) != 0 => {
+            Input::Button { down: false, button, clicks, x, y, touch } if self.buttons & bit(button) != 0 => {
                 self.buttons &= !bit(button);
+                // The host took the finger: it presses nothing.
+                if touch && clicks == CANCELLED && let Some(w) = &mut self.window { (w.held, self.dirty) = (Held::Nothing, true); }
                 return match &mut self.window { Some(_) if button == BUTTON_1 => self.act(|w| w.release(x, y)), _ => Outcome::Taken };
             }
             Input::Button { down: false, button, .. } => { self.elsewhere &= !bit(button); return Outcome::Passed; }
@@ -272,6 +275,9 @@ impl Manager {
             _ => Outcome::Passed,
         }
     }
+
+    /// Whether its window lies at point `(x, y)` of the screen.
+    pub fn is_at(&self, x: i32, y: i32) -> bool { self.window.as_ref().is_some_and(|w| w.contains(x, y)) }
 
     fn act(&mut self, what: impl FnOnce(&mut Window) -> Step) -> Outcome {
         let Some(w) = &mut self.window else { return Outcome::Taken };

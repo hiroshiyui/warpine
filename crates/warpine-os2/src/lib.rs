@@ -258,7 +258,8 @@ pub mod file {
         // Room for all of it at once, and for a byte more, which shows its
         // end: a large file fits no second time beside itself. It may still
         // have grown.
-        let mut room = file.size()?.min(most) + 1;
+        // (A pipe or a device has no size.)
+        let mut room = file.size().unwrap_or(STEP).min(most) + 1;
         loop {
             whole.try_reserve_exact(room).map_err(|_| sys::ERROR_NOT_ENOUGH_MEMORY)?;
             whole.resize(used + room, 0);

@@ -52,6 +52,7 @@ $(BUILD)/textedit.wap: $(BUILD)/textedit.exe textedit.hlp $(OS2_TRANSLATIONS) WA
 	cp $(BUILD)/textedit.exe $(PKG)/TEXTEDIT.EXE
 	cp textedit.hlp $(PKG)/TEXTEDIT.HLP
 	cp -r $(BUILD)/LANG $(PKG)/LANG
+	cp ../../LICENSE $(PKG)/GPL3.TXT
 	$(OS2_WAP) build $(PKG) -o $@
 	$(OS2_WAP) verify $@ > /dev/null
 

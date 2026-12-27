@@ -2,11 +2,11 @@
 /*
  * pm_touch_test.c - what a program gets of fingers on the screen (ADR-0240):
  * the mouse it knows. A GUI script gives the fingers (tap, dbltap, hold,
- * swipe, swipe2, holdswipe); the program knows nothing of them.
+ * holdtaken, swipe, swipe2, holdswipe); the program knows nothing of them.
  *
  *   a tap                             a click where the finger came down
  *   two taps                          a double click
- *   a finger that rests               WM_CONTEXTMENU
+ *   a finger that rests               WM_CONTEXTMENU, unless the host takes it
  *   one that rests, then moves        WM_BEGINDRAG, WM_ENDDRAG (button 2)
  *   one that moves                    a drag with button 1, or
  *     up in a list or a text          that scrolls, and nothing is selected

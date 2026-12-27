@@ -2273,7 +2273,7 @@ The hooks (`githooks/`; `git config core.hooksPath githooks`) split them: the pr
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`. The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is: on a busy disk a session waits for it.
 
-The unit tests (4838: 4563 warpine + 55 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4843: 4568 warpine + 55 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2535,7 +2535,7 @@ Coordinates are desktop pixels with the origin at the top-left.
 | `pdump PATH` | The same with the pointer drawn in: the host pointer's current image (an animated pointer's current frame), its hot spot at the scripted pointer's last place (`draw_pointer_into`). `snap.sh`'s `SNAP_ANIMATE` takes a series of them for animated screenshots. Dumps keep their own time, falling among a drag's or glide's moves (other steps wait for a running one); before any scripted pointer event, no pointer is drawn. |
 | `effects MS` | Move the window effects' clock (ADR-0216) on by `MS` ms (1–60000). In a script with such a line that clock stands still but for them, so a `dump` shows a chosen moment of an effect. The run needs `WARPINE_ANIMATIONS=on` (the tests' `PINNED_ENV` says `off`). It works on the shared desktop and on a program's own alike. |
 | `tap X Y`, `dbltap X Y` | A finger taps once, or twice (ADR-0240). |
-| `hold X Y MS` | A finger rests for `MS` ms; from 500 on it is a long press. |
+| `hold X Y MS`, `holdtaken X Y MS` | A finger rests for `MS` ms; from 500 on it is a long press. With `holdtaken` the host then takes the finger, for a gesture of its own. |
 | `swipe X1 Y1 X2 Y2 MS`, `swipe2 …`, `holdswipe …` | A finger moves over `MS` ms; two fingers, 40 pels apart; one that rests for a long press first. |
 | `quit` | End the session as if the desktop window had been closed. |
 
@@ -2656,7 +2656,7 @@ An NE loader and the 16-bit API were built from Phase 5 on (ADR-0134 to 0138) an
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4838 unit tests (4563 warpine + 55 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 659 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4843 unit tests (4568 warpine + 55 gen_api + 56 lx_link + 21 os2rc + 32 somidl + 6 os2msg + 58 wap + 6 gen_arch + 15 gen_compat + 4 guest_text + 3 gen_vulkan + 3 gen_gl + 16 gen_locales), 659 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

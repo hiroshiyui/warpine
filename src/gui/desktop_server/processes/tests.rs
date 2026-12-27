@@ -267,6 +267,9 @@ fn the_pointer_works_it_and_a_press_outside_goes_past() {
     let (x, y) = on(l.buttons[0]);
     m.input(&button(true, x, y));
     assert_eq!(m.input(&button(false, 0, 0)), Outcome::Taken);
+    // A finger the host takes away presses nothing either.
+    m.input(&button(true, x, y));
+    assert_eq!(m.input(&Input::Button { down: false, button: BUTTON_1, clicks: crate::gui::desktop_events::CANCELLED, x, y, touch: true }), Outcome::Taken);
     click(&mut m, on(l.buttons[1]));
     let asked = m.window().unwrap().question_area().unwrap();
     let buttons = draw::question_buttons(m.window().unwrap().question.as_ref().unwrap(), asked);

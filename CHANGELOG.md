@@ -24,8 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The desktop moves up when the field would be covered. No program notices.
   - Input methods work with it. Bopomofo, Cangjie and Array show their signs on the keys.
   - `--screen-keyboard` (setting `input.screen-keyboard`, `WARPINE_SCREEN_KEYBOARD`): `touch`, `on` for a mouse too, or `off`.
-  - For programs: `WRP_INPUT_ADDRESS`, a field for addresses. For input method engines: labels for the keys, in C and Rust; engines built before keep working.
-
+  - For programs: `WRP_INPUT_ADDRESS`, a field for addresses. For input method engines: labels for the keys, in C and Rust; engines built before keep working. One built with this SDK needs Warpine 0.8.0.
 - **Japanese input** (rounds seventy-eight and seventy-nine, ADR-0241): `apps/japanese`, an engine of Warpine's own with the dictionary of Mozc, the open part of Google Japanese Input. Type the sounds in Latin letters and press Space: whole sentences are converted, phrase by phrase.
   - Space goes on through what a phrase can be, the arrows go to another phrase, and with Shift they make it longer or shorter.
   - F6 to F10 change to Hiragana, Katakana, narrow Katakana and Latin letters. What you choose comes first the next time.
@@ -33,7 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **More of Presentation Manager from Rust** (round eighty): `warpine-os2` has safe calls for containers with columns, trees and icons, for pictures and a program's own formats on the clipboard, for fonts and bitmaps, and for files that a drag's source makes for its target. `samples/rust_pm_data` shows them, as a 32-bit and as a WE program.
 - **WE programs can use more than 48 GB of memory** (round eighty-three, ADR-0242), as much as the machine has. Raise `--high-memory-frames` (to 512G at most) and the session's limit, `WARPINE_SESSION_MEMORY_MAX`; past 64 GB `--high-memory-area` too. The defaults stay: 3 GB for a program, 8 GB for a session.
 - **System Setup's Input page lists the methods not in use by name,** and says that Cangjie and Array 40 type Traditional Chinese only: their tables have no simplified characters.
-- **Cangjie, fifth generation** (倉頡五代, ADR-0228 addendum), as the package `org.warpine.cangjie5`, by the table of its inventor's own studio: `make -C apps/tableinput install-package`, then System Setup's Input page.
+- **Cangjie, fifth generation** (倉頡五代, ADR-0228 addendum), as the package `org.warpine.cangjie5`, by the table of its inventor's own studio: `make -C apps/tableinput install-package`, then System Setup's Input page. No licence is stated with that table (`apps/tableinput/tables/README.md`); who passes Warpine on may leave the file out.
 - **C++ exceptions may leave more of Warpine's calls** (round eighty-one, ADR-0207): one thrown in a window's drag messages, or in a message that arrives while the program waits for its own send, reaches the `catch` around `DrgDrag` or `WinSendMsg`. It ended the program before. The drag ends as a cancelled one, the send is given up.
   - The SDK's headers name whose loop a message filter is called from (`MSGF_DIALOGBOX`, `MSGF_MESSAGEBOX`, `MSGF_TRACK`).
 - **What a program may count on in later versions** (ADR-0243). Every call and header is now marked stable, provisional or private: the reference manual's *What Stays the Same* lists them, `warpine --compat` shows them, and `os2/warpine.h` names the calls that are only for Warpine's own Shell and System Setup. From 1.0.0 on, a program that keeps to the stable ones runs unchanged on every 1.x.
@@ -42,6 +41,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Changed
 - **The system's mouse pointers are sharp on HiDPI displays**, and every pointer is as large as everything else there: under X11, or with a scale of your own (`WARPINE_SCALE`), it was half as large at scale 2.
 - **The mouse wheel scrolls list boxes.**
+- **`DEVOPENSTRUC.pdriv` is a `PDRIVDATA`** in the SDK, as in the Toolkit; it was a plain pointer. C++ and Rust programs that put another pointer there need a cast, and a program that declared `DRIVDATA`, `HCINFO` or `PRQINFO3` for itself takes the SDK's now. Programs already built run as before.
+- **Packages of Warpine's own applications hold the GPL's text** (`GPL3.TXT`): the Text Editor, and the engines for tables and internal codes had none.
 
 ### Fixed
 - **`struct icmp` in WE programs:** `n_time`, `n_long` and the address mask had 64 bits, so an ICMP timestamp or mask message was not as it is on the wire. They have 32 now; build such a program again.
@@ -50,7 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A picture stretched from beyond its bitmap's edge** is as sharp as any other at a display scale.
 - **A window is told when a drag over it ends with its program.** When the dragging program was ended or crashed, the window under the pointer never got `DM_DRAGLEAVE` and stayed emphasized.
 - **A drag to another program is not lost at its first step.** A target that let go of the drag's data after each message, as the documentation asks for, was never asked again and took no drop. The same went for files dropped from the host.
+- **Files dropped from the host on a window that closes just then** no longer leave their `DRAGINFO` in memory.
 - **Pictures on the clipboard are freed** when it is emptied or takes another one: a program that copied many ran out of bitmaps. When another program copies something, the formats that only this one knows go too, as they stood for what is no longer there.
+- **Raw print data after large pages** is not refused any more for the room of the pages it replaces.
 - **Underlined and struck-out fonts have their lines.** `GpiCreateLogFont` took no notice of `FATTR_SEL_UNDERSCORE` and `FATTR_SEL_STRIKEOUT`. Now `GpiCharString` and `WinDrawText` draw them and `GpiQueryFontMetrics` reports them.
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
 - **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.

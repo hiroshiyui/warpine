@@ -57,7 +57,8 @@
 //!   ignored.
 //! * `tap X Y`, `dbltap X Y` — a finger taps at `(X, Y)`, once or twice
 //!   (ADR-0240). `hold X Y MS` — it rests there for `MS` milliseconds (500
-//!   are a long press).
+//!   are a long press); `holdtaken X Y MS` — and then the host takes it, for
+//!   a gesture of its own.
 //! * `swipe X1 Y1 X2 Y2 MS` — a finger comes down at `(X1, Y1)`, goes to
 //!   `(X2, Y2)` over `MS` milliseconds and lifts; `swipe2` — two do, the
 //!   second 40 pels right of the first; `holdswipe` — one that rests for a
@@ -277,8 +278,9 @@ pub enum Action {
     Tap { x: i32, y: i32, taps: u8 },
     /// `fingers` side by side come down at `(x1, y1)`, rest for `hold` ms,
     /// go to `(x2, y2)` over `ms` and lift (`swipe X1 Y1 X2 Y2 MS`, `swipe2`
-    /// with two, `hold X Y MS`, `holdswipe X1 Y1 X2 Y2 MS`).
-    Swipe { fingers: u8, x1: i32, y1: i32, x2: i32, y2: i32, hold: u64, ms: u64, step: u64 },
+    /// with two, `hold X Y MS`, `holdswipe X1 Y1 X2 Y2 MS`), or the host
+    /// takes them (`end`; `holdtaken X Y MS`).
+    Swipe { fingers: u8, x1: i32, y1: i32, x2: i32, y2: i32, hold: u64, ms: u64, step: u64, end: Phase },
     /// Two left clicks in quick succession (`dblclick X Y`).
     DblClick { x: i32, y: i32 },
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
@@ -440,7 +442,7 @@ const FINGERS_APART: i32 = 40;
 
 /// Append `n` fingers' swipe (see [`Action::Swipe`]), one move every `step`
 /// ms.
-fn push_swipe(out: &mut Vec<(u64, Input)>, at: u64, n: u8, (x1, y1): (i32, i32), (x2, y2): (i32, i32), (hold, ms, step): (u64, u64, u64)) {
+fn push_swipe(out: &mut Vec<(u64, Input)>, at: u64, n: u8, (x1, y1): (i32, i32), (x2, y2): (i32, i32), (hold, ms, step): (u64, u64, u64), end: Phase) {
     let mut put = |at, phase, x, y| for id in 0..u64::from(n) {
         out.push((at, Input::Finger { at, id, phase, x: x + id as i32 * FINGERS_APART, y }));
     };
@@ -448,7 +450,7 @@ fn push_swipe(out: &mut Vec<(u64, Input)>, at: u64, n: u8, (x1, y1): (i32, i32),
     let (begin, moves) = (at + hold, if (x1, y1) == (x2, y2) { 0 } else { glide_moves(ms, step) });
     let way = |a: i32, b: i32, i: u64| (i64::from(a) + (i64::from(b) - i64::from(a)) * i as i64 / moves.max(1) as i64) as i32;
     for i in 1..=moves { put(begin + i * step, Phase::Move, way(x1, x2, i), way(y1, y2, i)); }
-    put(begin + ms.max(moves * step), Phase::Up, x2, y2);
+    put(begin + ms.max(moves * step), end, x2, y2);
 }
 
 impl Action {
@@ -474,10 +476,10 @@ impl Action {
             }),
             &Action::Wheel { x, y, steps, h_steps } => out.push((at, Input::Wheel { x, y, steps, h_steps })),
             &Action::Tap { x, y, taps } => for i in 0..u64::from(taps) {
-                push_swipe(&mut out, at + i * TAP_MS * 2, 1, (x, y), (x, y), (0, TAP_MS, 1));
+                push_swipe(&mut out, at + i * TAP_MS * 2, 1, (x, y), (x, y), (0, TAP_MS, 1), Phase::Up);
             },
-            &Action::Swipe { fingers, x1, y1, x2, y2, hold, ms, step } =>
-                push_swipe(&mut out, at, fingers, (x1, y1), (x2, y2), (hold, ms, step)),
+            &Action::Swipe { fingers, x1, y1, x2, y2, hold, ms, step, end } =>
+                push_swipe(&mut out, at, fingers, (x1, y1), (x2, y2), (hold, ms, step), end),
             &Action::DblClick { x, y } => {
                 let button = Button::Left;
                 out.push((at, Input::MouseDown { button, x, y }));
@@ -604,12 +606,13 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 .ok_or_else(|| err("tap needs X and Y"))?,
             "dbltap" => coords(args).map(|[x, y]| Action::Tap { x, y, taps: 2 })
                 .ok_or_else(|| err("dbltap needs X and Y"))?,
-            "hold" => coords(args).and_then(|[x, y, ms]| Some(Action::Swipe {
-                    fingers: 1, x1: x, y1: y, x2: x, y2: y, hold: u64::try_from(ms).ok()?, ms: 0, step }))
+            "hold" | "holdtaken" => coords(args).and_then(|[x, y, ms]| Some(Action::Swipe {
+                    fingers: 1, x1: x, y1: y, x2: x, y2: y, hold: u64::try_from(ms).ok()?, ms: 0, step,
+                    end: if name == "hold" { Phase::Up } else { Phase::Cancel } }))
                 .ok_or_else(|| err("hold needs X Y MS"))?,
             "swipe" | "swipe2" | "holdswipe" => coords(args).and_then(|[x1, y1, x2, y2, ms]| Some(Action::Swipe {
                     fingers: if name == "swipe2" { 2 } else { 1 }, x1, y1, x2, y2,
-                    hold: if name == "holdswipe" { HOLD_MS } else { 0 }, ms: u64::try_from(ms).ok()?, step }))
+                    hold: if name == "holdswipe" { HOLD_MS } else { 0 }, ms: u64::try_from(ms).ok()?, step, end: Phase::Up }))
                 .ok_or_else(|| err("swipe needs X1 Y1 X2 Y2 MS"))?,
             "dblclick" => coords(args).map(|[x, y]| Action::DblClick { x, y })
                 .ok_or_else(|| err("dblclick needs X and Y"))?,
@@ -1063,10 +1066,11 @@ mod tests {
                 other => panic!("{other:?}"),
             }).collect()
         };
-        use Phase::{Down, Move, Up};
+        use Phase::{Cancel, Down, Move, Up};
         assert_eq!(fingers("1 tap 5 6"), [(100, 0, Down, 5, 6), (140, 0, Up, 5, 6)]);
         assert_eq!(fingers("1 dbltap 5 6")[2..], [(180, 0, Down, 5, 6), (220, 0, Up, 5, 6)]);
         assert_eq!(fingers("1 hold 5 6 700"), [(100, 0, Down, 5, 6), (800, 0, Up, 5, 6)]);
+        assert_eq!(fingers("1 holdtaken 5 6 700"), [(100, 0, Down, 5, 6), (800, 0, Cancel, 5, 6)]);
         let swipe = fingers("1 swipe 0 0 100 50 200");
         assert_eq!((swipe[0], swipe[1].2, *swipe.last().unwrap()), ((100, 0, Down, 0, 0), Move, (300, 0, Up, 100, 50)));
         assert_eq!(swipe[swipe.len() - 2], (300, 0, Move, 100, 50), "there before it lifts");

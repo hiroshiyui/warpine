@@ -141,6 +141,14 @@ impl Touch {
         acts
     }
 
+    /// Nothing more may be heard of the fingers that are down: the host has
+    /// taken them.
+    pub fn forget(&mut self, now: Instant) -> Vec<Act> {
+        let mut acts = Vec::new();
+        while let Some(&(id, (x, y))) = self.down.first() { acts.extend(self.lifted(Finger { id, phase: Phase::Cancel, x, y }, now)); }
+        acts
+    }
+
     fn moved(&mut self, (x, y): (i32, i32), held: Option<Button>) -> Act {
         let (dx, dy) = (x.saturating_sub(self.at.0), y.saturating_sub(self.at.1));
         self.at = (x, y);
@@ -237,6 +245,17 @@ impl Touch {
 mod tests {
     use super::*;
     use Button::{First, Second};
+
+    #[test]
+    fn fingers_the_host_keeps_to_itself_are_taken_back() {
+        let (mut t, now) = (Touch::default(), Instant::now());
+        for (id, x) in [(1, 10.0), (2, 90.0)] { t.finger(Finger { id: (1, id), phase: Phase::Down, x, y: 10.0 }, now); }
+        assert!(t.forget(now).is_empty() && !t.is_touched(), "two scroll");
+        t.finger(Finger { id: (1, 1), phase: Phase::Down, x: 10.0, y: 10.0 }, now);
+        t.finger(Finger { id: (1, 1), phase: Phase::Move, x: 60.0, y: 10.0 }, now);
+        assert_eq!(t.forget(now), [Act::Release { button: First, x: 60, y: 10, cancelled: true }]);
+        assert!(!t.is_touched() && t.deadline().is_none());
+    }
 
     /// Fingers `(ms, finger, phase, x, y)` one after another, and all they
     /// made; the clock runs on to `end`.

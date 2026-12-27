@@ -3328,7 +3328,10 @@ impl SdlRenderer {
             }
             Event::MouseMotion { x, y, .. } => return self.on_mouse_motion(shared, dh, x, y),
             Event::MouseButtonDown { mouse_btn, clicks, x, y, .. } => return self.on_mouse_down(shared, dh, mouse_btn, clicks, x, y),
-            Event::MouseButtonUp { mouse_btn, x, y, .. } => return self.on_mouse_up(shared, dh, mouse_btn, x, y),
+            Event::MouseButtonUp { mouse_btn, clicks, x, y, .. } => {
+                let taken_back = super::desktop_events::is_touch(&event) && clicks == super::desktop_events::CANCELLED;
+                return self.on_mouse_up(shared, dh, mouse_btn, x, y, taken_back);
+            }
             // The wheel: WM_VSCROLL SB_LINEUP / SB_LINEDOWN, WHEEL_LINES a
             // notch, to the window under the pointer when it is read; its
             // tilt likewise WM_HSCROLL SB_LINELEFT / SB_LINERIGHT (round six,
@@ -3711,8 +3714,8 @@ impl SdlRenderer {
         true
     }
 
-    /// A button went up (`Event::MouseButtonUp`): drags and resizes end, clicks. Whether the session goes on, as [`Self::handle_sdl_event`].
-    fn on_mouse_up(&mut self, shared: &Arc<SharedState>, dh: u32, mouse_btn: sdl3::mouse::MouseButton, x: f32, y: f32) -> bool {
+    /// A button went up (`Event::MouseButtonUp`): drags and resizes end, clicks. `taken_back`: the host took the finger that held it, which chooses nothing. Whether the session goes on, as [`Self::handle_sdl_event`].
+    fn on_mouse_up(&mut self, shared: &Arc<SharedState>, dh: u32, mouse_btn: sdl3::mouse::MouseButton, x: f32, y: f32, taken_back: bool) -> bool {
         // SDL3 reports float pixels; PM works in whole pels.
         let (x, y) = (x as i32, y as i32);
         let left = mouse_btn == sdl3::mouse::MouseButton::Left;
@@ -3725,7 +3728,7 @@ impl SdlRenderer {
         };
         // Button 2 coming up without having started a drag is the
         // context-menu gesture (WM_CONTEXTMENU after WM_BUTTON2UP).
-        let context_click = number == 2 && self.drag_press.as_ref().is_some_and(|p| !p.fired);
+        let context_click = number == 2 && !taken_back && self.drag_press.as_ref().is_some_and(|p| !p.fired);
         // Button 2 coming up after WM_BEGINDRAG, with no drag
         // (DrgDrag) running, ends the gesture: WM_ENDDRAG.
         let end_drag = number == 2 && self.drag_press.as_ref().is_some_and(|p| p.fired && p.target.is_some());
@@ -3742,7 +3745,7 @@ impl SdlRenderer {
         // A pop-up menu chooses the item the button comes up over.
         if (1..=3).contains(&number) && self.popup_buttons & (1 << (number - 1)) != 0
             && let Some(p) = self.popup.as_mut() && p.is_pressed() {
-            let action = p.release(x, y);
+            let action = if taken_back { p.let_go() } else { p.release(x, y) };
             return self.popup_action(shared, action, true);
         }
         // The release of a click that closed a pop-up menu.

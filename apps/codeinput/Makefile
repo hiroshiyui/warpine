@@ -23,6 +23,7 @@ $(BUILD)/codeinput.wap: $(BUILD)/codeinput.dll WAP.TOML $(OS2_WAP)
 	mkdir -p $(PKG)
 	cp WAP.TOML $(PKG)/WAP.TOML
 	cp $(BUILD)/codeinput.dll $(PKG)/CODEINP.DLL
+	cp ../../LICENSE $(PKG)/GPL3.TXT
 	$(OS2_WAP) build $(PKG) -o $@
 	$(OS2_WAP) verify $@ > /dev/null
 

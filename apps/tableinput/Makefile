@@ -47,6 +47,7 @@ define pack
 	sed -e 's|@ID@|$(3)|; s|@NAME@|$(4)|; s|@WHAT@|$(5)|; s|@MODE@|$(6)|g; s|@LANGUAGES@|$(foreach l,$(LANGUAGES),"$(l)",)|' WAP.TOML.in > $(PKG)/$(1)/WAP.TOML
 	cp $(BUILD)/tableinput.dll $(PKG)/$(1)/TABLEIN.DLL
 	cp "$(2)" $(PKG)/$(1)/TABLE.CIN
+	cp ../../LICENSE $(PKG)/$(1)/GPL3.TXT
 	$(7)
 	$(OS2_WAP) build $(PKG)/$(1) -o $(BUILD)/$(1).wap
 	$(OS2_WAP) verify $(BUILD)/$(1).wap > /dev/null

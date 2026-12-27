@@ -196,6 +196,8 @@ pub struct Panel {
     /// What it is to be once the fingers rest.
     wanted: Option<Shape>,
     rests: Option<Instant>,
+    /// Until when the next tap on its keys may follow the last one.
+    typed: Option<Instant>,
     /// The focused window, while it takes text.
     into: Option<Takes>,
     /// Where a finger came down last.
@@ -219,7 +221,7 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(opens: Opens, layout: &'static Layout) -> Panel {
-        Panel { opens, layout, open: None, wanted: None, rests: None, into: None, landed: (0, 0), tapped: None, unwanted: None, changed: Changed::default(), held: Vec::new(), buttons: Vec::new(), pan: 0,
+        Panel { opens, layout, open: None, wanted: None, rests: None, typed: None, into: None, landed: (0, 0), tapped: None, unwanted: None, changed: Changed::default(), held: Vec::new(), buttons: Vec::new(), pan: 0,
                 screen: (0, 0), labels: String::new(), several: false, picture: None, last_id: 0 }
     }
 
@@ -286,9 +288,17 @@ impl Panel {
     pub fn settle(&mut self, line: Option<Rect>, busy: bool, now: Instant) -> bool {
         if self.rests.is_some_and(|at| now < at) { return false; }
         self.rests = None;
+        if self.typed.is_some_and(|at| now >= at) { self.typed = None; }
         if busy { return false; }
         let before = self.pan;
         if self.open != self.wanted {
+            // Not under the fingers that type: the next tap would be for
+            // what lies beneath.
+            if self.typed.is_some() || !self.held.is_empty() {
+                // (What is held was for the field left.)
+                for h in &mut self.held { h.again.clear(); }
+                return false;
+            }
             self.let_go();
             self.open = self.wanted;
         }
@@ -306,7 +316,7 @@ impl Panel {
     pub fn keyboard_used(&mut self) { if self.opens == Opens::ByTouch { self.close(); } }
 
     fn close(&mut self) {
-        (self.open, self.wanted, self.rests) = (None, None, None);
+        (self.open, self.wanted, self.rests, self.typed) = (None, None, None, None);
         self.let_go();
     }
 
@@ -401,7 +411,7 @@ impl Panel {
     }
 
     /// Whether point `at` of the screen is on it.
-    fn is_at(&self, (x, y): (i32, i32)) -> bool { self.area().contains(&Rect::at(x, y, 1, 1)) }
+    pub fn is_at(&self, (x, y): (i32, i32)) -> bool { self.area().contains(&Rect::at(x, y, 1, 1)) }
 
     /// Whether `who` pressed on it and has not let go.
     fn holds(&self, who: Who) -> bool { self.held.iter().any(|h| h.who == who) }
@@ -413,6 +423,7 @@ impl Panel {
         let before = self.held.iter().position(|h| h.who == who).map_or_else(Vec::new, |i| self.held.remove(i).up);
         let (mut did, mut up, mut again) = (Did { inputs: before, next_method: false }, Vec::new(), Vec::new());
         if self.held.len() >= MAX_HELD { return did; }
+        if !matches!(key, None | Some(Does::Hide)) { self.typed = Some(now + DOUBLE_TAP_TIME); }
         let c = &mut self.changed;
         match key {
             None | Some(Does::Hide) => {}
@@ -445,7 +456,10 @@ impl Panel {
 
     /// When there is something to do: a key that is held repeats, or the
     /// fingers have rested.
-    pub fn deadline(&self) -> Option<Instant> { self.held.iter().filter(|h| !h.again.is_empty()).map(|h| h.next).chain(self.rests).min() }
+    pub fn deadline(&self) -> Option<Instant> {
+        let typed = self.typed.filter(|_| self.open != self.wanted && self.rests.is_none() && self.held.is_empty());
+        self.held.iter().filter(|h| !h.again.is_empty()).map(|h| h.next).chain(self.rests).chain(typed).min()
+    }
 
     pub fn tick(&mut self, now: Instant) -> Vec<Input> {
         let mut out = Vec::new();
@@ -1024,6 +1038,28 @@ mod tests {
         p.saw(3, &Input::Button { down: false, button: LEFT_BUTTON, clicks: CANCELLED, x: 110, y: 610, touch: true }, now);
         p.saw(3, &Input::Button { down: false, button: LEFT_BUTTON, clicks: 1, x: 110, y: 610, touch: false }, now);
         assert!(p.tapped.is_none() && p.rests.is_none());
+    }
+
+    /// Enter closes the dialog that is typed into, Tab goes to a field of
+    /// digits: the keys stay under the fingers until they rest.
+    #[test]
+    fn it_stays_under_the_fingers_that_type() {
+        for next in [None, Some(field(InputType::Digits))] {
+            let mut p = panel(us(), InputType::Text);
+            let (at, now) = (centre(&p, Does::Presses(Key::Enter)), Instant::now());
+            p.press(F, at, now);
+            p.takes(3, next);
+            p.settle(None, false, now + DOUBLE_TAP_TIME);
+            assert_eq!(p.open, Some(Shape::Letters), "a finger is down");
+            p.release(F, at);
+            p.press(F, at, now + DOUBLE_TAP_TIME);
+            p.release(F, at);
+            p.settle(None, false, now + DOUBLE_TAP_TIME);
+            assert_eq!(p.open, Some(Shape::Letters), "the next tap may come");
+            assert_eq!(p.deadline(), Some(now + 2 * DOUBLE_TAP_TIME));
+            p.settle(None, false, now + 2 * DOUBLE_TAP_TIME);
+            assert_eq!((p.open, p.deadline()), (next.map(|_| Shape::Digits), None));
+        }
     }
 
     #[test]

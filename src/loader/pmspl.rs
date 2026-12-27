@@ -165,6 +165,9 @@ pub struct SpoolHandles {
 impl PrintJob {
     /// Raw data after what the job has. A file of raw data has no place for
     /// pages: those there are go.
+    /// The bytes of its pages that raw data leaves out.
+    fn left_out(&self) -> usize { if self.pages.is_empty() { 0 } else { self.bytes } }
+
     fn add_raw(&mut self, data: &[u8]) {
         if !self.pages.is_empty() {
             log::warn!("  PDF printer: the job's {} pages are left out: it has raw data", self.pages.len());
@@ -191,6 +194,12 @@ impl SpoolHandles {
 /// room for `more`.
 fn job_room(held: usize, job: &PrintJob, more: usize) -> bool {
     held.saturating_add(more) <= MAX_PROCESS_JOB_BYTES && job.bytes.saturating_add(more) <= MAX_JOB_BYTES
+}
+
+/// The same for `more` bytes of raw data, which replace its pages.
+fn raw_room(held: usize, job: &PrintJob, more: usize) -> bool {
+    let left = job.left_out();
+    held.saturating_sub(left).saturating_add(more) <= MAX_PROCESS_JOB_BYTES && (job.bytes - left).saturating_add(more) <= MAX_JOB_BYTES
 }
 
 /// The bytes all of the process's jobs hold: a job a DC, one a spooler
@@ -384,7 +393,7 @@ impl Loader {
                 // ended the document.
                 None => Err(PMERR_SPL_INV_HSPL),
                 Some(job) if job.doc.is_none() => Err(PMERR_STARTDOC_NOT_ISSUED),
-                Some(job) if !job_room(held, job, bytes.len()) => Err(PMERR_SPL_NO_DISK_SPACE),
+                Some(job) if !raw_room(held, job, bytes.len()) => Err(PMERR_SPL_NO_DISK_SPACE),
                 Some(job) => { job.add_raw(&bytes); Ok(1) }
             }
         };
@@ -479,7 +488,7 @@ impl Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let held = held_bytes(&wm);
                 match wm.print_jobs.get_mut(&hdc) {
-                    Some(job) if job_room(held, job, len) => { job.add_raw(&data); return DEV_OK_ESC; }
+                    Some(job) if raw_room(held, job, len) => { job.add_raw(&data); return DEV_OK_ESC; }
                     _ => {}
                 }
                 drop(wm);
@@ -871,6 +880,11 @@ mod tests {
         assert!(job_room(0, &job(MAX_JOB_BYTES - 5), 5) && !job_room(0, &job(MAX_JOB_BYTES - 5), 6));
         assert!(job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 5) && !job_room(MAX_PROCESS_JOB_BYTES - 5, &job(0), 6));
         assert!(!job_room(usize::MAX, &job(usize::MAX), usize::MAX));
+        // Raw data takes the place of the pages before it, not of raw data.
+        let mut full = job(MAX_JOB_BYTES);
+        assert!(!raw_room(MAX_JOB_BYTES, &full, 1));
+        full.pages.push(super::super::print_pdf::Page { width: 1, height: 1, items: Default::default() });
+        assert!(raw_room(MAX_JOB_BYTES, &full, MAX_JOB_BYTES) && !raw_room(MAX_JOB_BYTES, &full, MAX_JOB_BYTES + 1));
         let l = Loader::new_mock();
         let hspl = spl(&l, 301, &[0, 1, open_data(&l, "", "", &[])]);
         assert_eq!(spl(&l, 302, &[hspl, 0]), 1);

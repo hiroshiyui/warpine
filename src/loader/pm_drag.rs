@@ -600,13 +600,15 @@ impl DragChannel {
         if !f.active { *f = DragFeed::default(); }
     }
 
-    /// Esc: the running drag ends without a drop.
+    /// Esc, or the host took the dragging finger: the drag ends without a
+    /// drop; whether one runs. Kept while armed, as a release is, which
+    /// would drop then.
     pub fn cancel(&self) -> bool {
         let mut f = self.feed.lock_or_recover();
-        if !f.active { return false; }
+        if !f.active && f.armed.is_none() { return false; }
         f.cancelled = true;
         self.cond.notify_all();
-        true
+        f.active
     }
 
     /// F1: the running drag ends without a drop, and the window under the
@@ -3209,6 +3211,7 @@ mod tests {
         assert!(!ch.released(2, (7, 8)), "not active yet: the release is routed too");
         assert_eq!(ch.feed.lock_or_recover().released, Some(2));
         assert_eq!(ch.feed.lock_or_recover().armed, Some(2), "kept for a DrgDrag that starts late");
+        assert!(!ch.cancel() && ch.feed.lock_or_recover().cancelled, "and so is its end without a drop");
         ch.reset_if_idle();
         assert_eq!(*ch.feed.lock_or_recover(), DragFeed::default());
     }
@@ -3448,6 +3451,35 @@ mod tests {
         assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
         assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "gone once the window freed it");
         assert!(l.shared.window_mgr.lock_or_recover().drag.host_infos.is_empty());
+    }
+
+    /// The window's queue goes away with a step of a host drop in it, the
+    /// first or a later one: nothing of the drop stays.
+    #[test]
+    fn a_host_drop_whose_window_goes_first_leaves_nothing() {
+        use super::super::pm_remote::AfterSent;
+        for steps in 0..2 {
+            let l = Loader::new_mock();
+            let (_frame, client, _cnr) = desk(&l);
+            let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+            let next = |l: &Loader| {
+                let wm = l.shared.window_mgr.lock_or_recover();
+                wm.thread_queue(0).and_then(|h| wm.take_sent(h))
+            };
+            assert!(l.shared.window_mgr.lock_or_recover().queue_host_drop(ox + 150, oy + 50, vec![("C:\\IN\\a.txt".to_string(), false)]));
+            let mut pd = 0;
+            if steps > 0 {
+                let over = run_sent_chain(&l, l.run_sent(0, next(&l).unwrap(), AfterSent::Rerun(0)), DOR_NODROP);
+                pd = over[0][2];
+                assert_eq!(l.shared.window_mgr.lock_or_recover().drag.host_infos.len(), 1);
+            }
+            let waiting = next(&l).expect("the next step");
+            l.refuse_sent(vec![waiting]);
+            let wm = l.shared.window_mgr.lock_or_recover();
+            assert!(wm.drag.host_infos.is_empty() && wm.drag.host_drops.is_empty(), "after {steps} steps");
+            drop(wm);
+            if pd != 0 { assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "the DRAGINFO is freed"); }
+        }
     }
 
     /// A lazy drag (ADR-0045 addendum): `DrgLazyDrag` returns at once and

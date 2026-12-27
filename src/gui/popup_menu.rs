@@ -581,6 +581,12 @@ impl PopupMenu {
         }
     }
 
+    /// Button 1 is up again and chooses nothing.
+    pub fn let_go(&mut self) -> PopupAction {
+        self.pressed = false;
+        PopupAction::Stay
+    }
+
     /// Whether button 1 went down on the menu and is still held.
     pub fn is_pressed(&self) -> bool {
         self.pressed
