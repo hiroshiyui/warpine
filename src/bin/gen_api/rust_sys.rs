@@ -91,7 +91,7 @@ pub enum Arch {
 }
 
 impl Arch {
-    const ALL: [Arch; 2] = [Arch::X86, Arch::X86_64];
+    pub const ALL: [Arch; 2] = [Arch::X86, Arch::X86_64];
 
     fn flag(self) -> &'static str {
         match self { Arch::X86 => "-m32", Arch::X86_64 => "-m64" }
@@ -106,7 +106,7 @@ impl Arch {
 
 /// Run `clang` on `source` (C, from standard input) for `arch` with the
 /// SDK's headers, returning its standard output.
-fn run_clang(clang: &str, include: &Path, arch: Arch, source: &str, extra: &[&str]) -> Result<String, String> {
+pub fn run_clang(clang: &str, include: &Path, arch: Arch, source: &str, extra: &[&str]) -> Result<String, String> {
     use std::io::Write;
     let mut child = Command::new(clang)
         .args([arch.flag(), "-std=gnu2x", "-ffreestanding", "-fsyntax-only", "-ferror-limit=0", "-w", "-I"])
@@ -143,7 +143,7 @@ fn is_os2_header(file: &str) -> bool {
 /// from the last one it wrote, so the files are followed through the text
 /// in order (a parsed `Value` keeps no key order); `includedFrom` objects
 /// name another file and are left out.
-fn top_level_files(json: &str) -> Vec<String> {
+pub fn top_level_files(json: &str) -> Vec<String> {
     let b = json.as_bytes();
     let mut files = Vec::new();
     let mut current = String::new();
@@ -196,7 +196,7 @@ fn top_level_files(json: &str) -> Vec<String> {
 
 /// A C type as clang prints it, parsed.
 #[derive(Debug, Clone, PartialEq)]
-enum CTy {
+pub enum CTy {
     /// A builtin (`unsigned long`) or a typedef's name, and whether it is
     /// `const`.
     Named { name: String, konst: bool },
@@ -212,7 +212,7 @@ enum CTy {
 }
 
 impl CTy {
-    fn is_const(&self) -> bool {
+    pub fn is_const(&self) -> bool {
         matches!(self, CTy::Named { konst: true, .. } | CTy::Tag { konst: true, .. })
     }
 }
@@ -259,6 +259,8 @@ fn tokens(s: &str) -> (Vec<Tok>, bool) {
             out.push(Tok::Ident(word.to_owned()));
             continue;
         }
+        // `union outer::(anonymous at …)`: a nameless one inside another.
+        if s[i..].starts_with("::(") { out.pop(); i += 2; continue; }
         if c.is_ascii_digit() {
             let start = i;
             while i < b.len() && (b[i] as char).is_ascii_alphanumeric() { i += 1; }
@@ -393,7 +395,7 @@ impl TypeParser {
 }
 
 /// Parse a type as clang prints it.
-fn parse_type(s: &str) -> Result<CTy, String> {
+pub fn parse_type(s: &str) -> Result<CTy, String> {
     let (toks, stdcall) = tokens(s);
     let mut p = TypeParser { toks, pos: 0 };
     let base = p.specifiers()?;
@@ -425,7 +427,7 @@ struct Names {
 }
 
 /// Rust's spelling of a builtin for `arch`.
-fn builtin(name: &str, arch: Arch) -> Option<&'static str> {
+pub fn builtin(name: &str, arch: Arch) -> Option<&'static str> {
     let long = |signed: bool| match (arch, signed) {
         (Arch::X86, true) => "i32", (Arch::X86, false) => "u32",
         (Arch::X86_64, true) => "i64", (Arch::X86_64, false) => "u64",

@@ -17,6 +17,8 @@
 //   check-headers  Check the SDK's C headers (sdk/include) against os2api.def
 //   check-marks    Check targets/api_marks.toml and the manual's list (ADR-0243)
 //   gen-marks      Write that list
+//   check-record   Compare the SDK with targets/api_record.txt, what is promised (ADR-0243)
+//   gen-record     Add to it what is new
 //   we-calls-report  What memory past 4 GB asks of each module's WE calls
 
 /// The calls WE programs may make, from the SDK headers (ADR-0180).
@@ -27,6 +29,9 @@ mod rust_sys;
 /// What each call and header promises (ADR-0243).
 #[path = "gen_api/marks.rs"]
 mod marks;
+/// What is promised, written down (ADR-0243).
+#[path = "gen_api/record.rs"]
+mod record;
 /// The generated Rust bindings compile for the host, which lays structures
 /// out as WE programs do: their `x86_64` layout assertions hold.
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -1318,6 +1323,8 @@ fn usage_and_exit() -> ! {
            we-calls-report What memory past 4 GB asks of each module's WE calls (ADR-0203)\n\
            check-marks   Check that every call and header has its mark, and the manual's list (ADR-0243)\n\
            gen-marks     Write that list from targets/api_marks.toml\n\
+           check-record  Compare the SDK with what is promised, targets/api_record.txt (ADR-0243)\n\
+           gen-record    Add to it what is new\n\
          \n\
          Options:\n\
            --def PATH          Path to os2api.def        (default: targets/os2api.def)\n\
@@ -1503,6 +1510,19 @@ fn main() {
             }
         },
 
+        // What is promised (ADR-0243): compare with it, or add what is new.
+        "check-record" | "gen-record" => {
+            let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".to_owned());
+            let calls: Vec<_> = entries.iter().map(|e| (e.module.as_str(), e.name.as_str(), e.local_ordinal)).collect();
+            match record::run(&clang, &calls, &cfg.headers, Path::new(record::RECORD), cfg.command == "gen-record") {
+                Ok(summary) => println!("{summary}"),
+                Err(broken) => {
+                    for b in broken { eprintln!("✗  {b}"); }
+                    process::exit(1);
+                }
+            }
+        }
+
         other => {
             eprintln!("unknown command: {other:?}");
             usage_and_exit();
@@ -1550,6 +1570,21 @@ mod tests {
         if let Err(problems) = marks::run(&calls_of(&entries), Path::new("sdk/include"), Path::new(marks::MANUAL), false) {
             panic!("{}", problems.join("\n"));
         }
+    }
+
+    /// Every ordinal and stable thing is as the record has it (ADR-0243),
+    /// and every new one is in it. Without clang only the ordinals.
+    #[test]
+    fn what_is_promised_is_kept() {
+        let entries = parse_def(Path::new("targets/os2api.def")).expect("the def");
+        let calls: Vec<_> = entries.iter().map(|e| (e.module.as_str(), e.name.as_str(), e.local_ordinal)).collect();
+        let kept = if rust_sys::clang_major("clang").is_some() {
+            record::run("clang", &calls, Path::new("sdk/include"), Path::new(record::RECORD), false).map(|_| ())
+        } else {
+            eprintln!("skipping all but the ordinals: no clang");
+            record::ordinals_kept(&calls, Path::new(record::RECORD))
+        };
+        if let Err(broken) = kept { panic!("{}", broken.join("\n")); }
     }
 
     fn sample_entries() -> Vec<OrdEntry> {

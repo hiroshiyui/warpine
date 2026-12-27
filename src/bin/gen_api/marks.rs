@@ -4,14 +4,14 @@
 //! made from it.
 
 #[path = "../../loader/api_marks.rs"]
-mod api_marks;
+pub mod api_marks;
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use api_marks::{parse, Entry, Mark, Table, HEADERS, MARKS};
+use api_marks::{parse, Entry, Mark, Table, CONSTANTS, HEADERS, MARKS};
 
 /// The document with the list, and the comments the list stands between.
 pub const MANUAL: &str = "doc/reference_manual.md";
@@ -23,7 +23,7 @@ const PRIVATE_NOTE: &str = "Private (ADR-0243): ";
 
 /// The word in a header's reason when some of its calls have another mark
 /// than it.
-const MIXED: &str = "mixed";
+pub const HEADER_MIXED: &str = "mixed";
 
 /// The libraries programs carry inside themselves, with the least their
 /// calls must promise (ADR-0243 rule 4).
@@ -31,7 +31,7 @@ const CARRIED: [(&str, Mark); 4] = [("sdk/libc", Mark::Stable), ("sdk/libcxx", M
 
 /// Whether a line of the headers' table is about `header`: its path, a
 /// folder (`c++/`), or the beginning of names (`som*`).
-fn covers(name: &str, header: &str) -> bool {
+pub fn covers(name: &str, header: &str) -> bool {
     match name.strip_suffix('*') {
         Some(start) => header.starts_with(start),
         None if name.ends_with('/') => header.starts_with(name),
@@ -40,7 +40,7 @@ fn covers(name: &str, header: &str) -> bool {
 }
 
 /// Every file below `dir`, by its path from there.
-fn files_below(dir: &Path) -> io::Result<Vec<String>> {
+pub fn files_below(dir: &Path) -> io::Result<Vec<String>> {
     let (mut found, mut left) = (Vec::new(), vec![PathBuf::new()]);
     while let Some(at) = left.pop() {
         for entry in fs::read_dir(dir.join(&at))? {
@@ -96,7 +96,7 @@ fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[Source], carrie
     for module in calls.iter().map(|c| c.0).collect::<BTreeSet<_>>() {
         if !tables.iter().any(|t| t.name == module && t.mark.is_some()) { wrong.push(format!("module {module} has no mark")); }
     }
-    for table in tables.iter().filter(|t| t.name != HEADERS) {
+    for table in tables.iter().filter(|t| t.name != HEADERS && t.name != CONSTANTS) {
         if !calls.iter().any(|c| c.0 == table.name) { wrong.push(format!("[{}] is no module", table.name)); }
         for e in &table.entries {
             if !calls.contains(&(table.name, e.name)) { wrong.push(format!("[{}] {}: no such call", table.name, e.name)); }
@@ -115,8 +115,8 @@ fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[Source], carrie
         match of[..] {
             [e] => {
                 let other: Vec<&str> = declared.iter().filter(|d| d.1 != e.mark).map(|d| d.0.as_str()).collect();
-                if !other.is_empty() && !e.why.contains(MIXED) { wrong.push(format!("header {path} is {} but not {MIXED}: {}", e.mark.word(), other.join(", "))); }
-                if other.is_empty() && e.why.contains(MIXED) { wrong.push(format!("header {path} is not {MIXED}")); }
+                if !other.is_empty() && !e.why.contains(HEADER_MIXED) { wrong.push(format!("header {path} is {} but not {HEADER_MIXED}: {}", e.mark.word(), other.join(", "))); }
+                if other.is_empty() && e.why.contains(HEADER_MIXED) { wrong.push(format!("header {path} is not {HEADER_MIXED}")); }
             }
             [] => wrong.push(format!("header {path} has no mark")),
             _ => wrong.push(format!("header {path} has {} marks", of.len())),
@@ -165,7 +165,7 @@ fn by_reason(entries: &[Entry]) -> String {
 fn render(tables: &[Table], calls: &[(&str, &str)]) -> String {
     let mut out = String::from("| Module | Calls | Mark | But for |\n|---|---:|---|---|\n");
     let mut counts = [0usize; 3];
-    for table in tables.iter().filter(|t| t.name != HEADERS) {
+    for table in tables.iter().filter(|t| t.name != HEADERS && t.name != CONSTANTS) {
         let of_module: Vec<&str> = calls.iter().filter(|c| c.0 == table.name).map(|c| c.1).collect();
         for (mark, _) in of_module.iter().filter_map(|name| table.of(name)) { counts[mark as usize] += 1; }
         let mark = table.mark.map_or("", Mark::word);

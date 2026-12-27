@@ -150,6 +150,7 @@ case "$MODE" in
         cargo run -q --bin gen_api -- check
         cargo run -q --bin gen_api -- validate-doc
         cargo run -q --bin gen_api -- check-headers
+        cargo run -q --bin gen_api -- check-record
         cargo run -q --bin gen_arch -- check
         # Khronos' registry (pinned commit), which the Vulkan tables follow.
         ./vendor/setup_vulkan_headers.sh

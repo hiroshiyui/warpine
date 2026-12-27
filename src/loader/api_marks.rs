@@ -7,9 +7,15 @@
 /// The file, as built in.
 pub const MARKS: &str = include_str!("../../targets/api_marks.toml");
 
-/// The table of the headers' marks; every other table is a module's.
+/// The table of the headers' marks. But for it and [`CONSTANTS`] every
+/// table is a module's.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const HEADERS: &str = "headers";
+
+/// The table of constants with another mark than their header. Only
+/// `gen_api` asks for it.
+#[allow(dead_code)]
+pub const CONSTANTS: &str = "constants";
 
 /// The key of a module's own mark.
 const MODULE_MARK: &str = "mark";

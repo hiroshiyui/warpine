@@ -241,3 +241,16 @@ WrpBuiltinWindowProc = "private: programs get its address from PM"
 "GLES2/" = "provisional: OpenGL ES"
 "GLES3/" = "provisional: OpenGL ES"
 "KHR/" = "provisional: OpenGL ES"
+
+# Constants whose header has another mark; what the C library uses of a header
+# is stable without a line here (rule 4).
+[constants]
+WRP_FAPPTYP_WE = "stable: the WE format"
+WRP_OBJ_AREA = "stable: WrpAllocMem"
+"WRP_LC_*" = "stable: WrpQueryLocale"
+WRP_LANGUAGES_MAX = "stable: WrpQueryLanguages"
+XCPT_RET_TRAP = "stable: the C runtime"
+CALLBACK_RET_TRAP = "stable: the C runtime"
+"WRP_RUNTIME_*" = "stable: WrpQueryRuntimeBlock"
+WRP_RT_FLAGS = "stable: WrpQueryRuntimeBlock"
+WRP_FLAG_UTF8 = "stable: WrpQueryRuntimeBlock"
