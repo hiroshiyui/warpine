@@ -143,15 +143,15 @@ fn every_start_gives_a_child_its_own_variables() {
     // got, and those it got anew.
     let starts: [(&str, &[&str], &[&str]); 6] = [
         // A program CMD.EXE runs.
-        ("RUN.EXE", &["STARTAPP", "DETACHED", "HOST_DUMP"], &["OS2CWD", "KBD_RELAY", "KBD_REPORT"]),
+        ("RUN.EXE", &["DETACHED", "HOST_DUMP"], &["OS2CWD", "KBD_RELAY", "KBD_REPORT"]),
         // DETACH.
-        ("DETACHED.EXE", &["STARTAPP", "KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2CWD"]),
+        ("DETACHED.EXE", &["KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2CWD"]),
         // START.
-        ("STARTED.EXE", &["STARTAPP", "KBD_RELAY_NOECHO", "DETACHED"], &["OS2CWD"]),
+        ("STARTED.EXE", &["KBD_RELAY_NOECHO", "DETACHED"], &["OS2CWD"]),
         // DosExecPgm.
         ("EXECS.EXE", &["DETACHED", "HOST_DUMP"], &["OS2ARG0", "OS2CWD", "KBD_RELAY", "KBD_REPORT"]),
         // The Workplace Shell, started for a REXX program.
-        ("WPSHELL.EXE", &["STARTAPP", "KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2ARG0", "OS2CWD"]),
+        ("WPSHELL.EXE", &["KBD_RELAY_NOECHO", "DETACHED", "HOST_DUMP"], &["OS2ARG0", "OS2CWD"]),
         // WinStartApp.
         ("APPS.EXE", &[], &["STARTAPP", "OS2ARG0", "OS2CWD"]),
     ];

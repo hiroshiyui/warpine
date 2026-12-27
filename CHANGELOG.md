@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A command window closes at once.** The built-in `CMD.EXE` did not hear that its window or the desktop was closed, and was ended five seconds later. Now it asks the program it runs to end, starts no further command, and ends.
 - **Private sessions leave nothing behind:** the `…-services` folder of a session started with `WARPINE_SESSION=private` stayed in the runtime folder until the host restarted. The next program removes it now, with the rest of that session.
 - **`warpine --try-engine` leaves its session** when it ends; its record stayed until another program started.
+- **A program run by `CMD.EXE` no longer opens as its shell was started.** When a program had started `CMD.EXE` with `WinStartApp`, maximized or with a place and size, each program run from that shell opened that way too.
 
 ## [0.7.0] - 2026-12-27
 

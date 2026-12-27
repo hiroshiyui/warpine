@@ -546,10 +546,11 @@ impl super::Loader {
 
 /// Remove the variables a parent passed to this process from `cmd`, so a
 /// child started without `DosExecPgm`'s set-up (the built-in CMD.EXE) does
-/// not take this process's command line, environment or handles.
+/// not take this process's command line, environment or handles, nor the
+/// options `WinStartApp` started this process with.
 pub fn clear_parent_vars(cmd: &mut std::process::Command) {
     for var in [HANDLES_ENV, ARG0_ENV, ARGS_ENV, ENV_ENV, CWD_ENV, super::key_relay::KBD_RELAY_ENV,
-                super::kbd_reading::KBD_REPORT_ENV] {
+                super::kbd_reading::KBD_REPORT_ENV, super::pm_startapp::START_ENV] {
         cmd.env_remove(var);
     }
 }
