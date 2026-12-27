@@ -248,3 +248,4 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0240](0240-touch-input.md) | Touch input | Accepted | 2026-12-27 |
 | [0241](0241-japanese-with-mozcs-dictionary.md) | Japanese with Mozc's dictionary and an engine of our own | Accepted | 2026-12-27 |
 | [0242](0242-physical-address-width-of-a-programs-cpu.md) | The physical address width a program's CPU names | Accepted | 2026-12-27 |
+| [0243](0243-what-version-1-promises.md) | What version 1.0 promises to programs | Accepted | 2026-12-27 |

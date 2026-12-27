@@ -1,0 +1,113 @@
+# 0243. What version 1.0 promises to programs
+
+- **Status:** Accepted
+- **Date:** 2026-12-27
+
+## Context
+
+The maintainer wants the fundamental APIs stable, robust and sound before 1.0.0. Today no document says what a program may count on in a later Warpine. Every change is decided for itself, and the tests compare the ordinals and layouts with today's headers, so a change made in both places passes.
+
+Three kinds of thing are mixed in one list of 2,459 entry points (`targets/os2api.def`):
+
+- **OS/2's own calls.** Their names, prototypes and 32-bit layouts are OS/2's and cannot change. What they do can, where Warpine had to guess (`doc/unverified.md`).
+- **Warpine's own calls and modules,** the WE platform among them. Nothing but Warpine's own word holds them still. Some are a few days old.
+- **Calls made for Warpine's own programs,** such as the Task Bar's. They are in a public header, and nothing tells a reader not to use them.
+
+A program also carries parts of Warpine inside itself: the C library, the C++ runtime and the Workplace Shell classes are linked into it. An old program therefore goes on making the calls that the SDK of its day made.
+
+## Decision
+
+### 1. Every call and header has one of three marks
+
+| Mark | A program built for 1.0.0 | Who should use it |
+|---|---|---|
+| **stable** | runs unchanged on every 1.x | everybody |
+| **provisional** | may need a change or a new build after a minor version; the changelog says so | those who can follow |
+| **private** | has no promise at all | Warpine's own programs |
+
+What OS/2 fixes stays fixed whatever the mark: the public ordinals, names, prototypes and 32-bit layouts of its calls. For such a call "provisional" is about what it does.
+
+### 2. What "stable" covers
+
+- the module, name and ordinal, Warpine's own ordinals included;
+- the prototype, the values of its constants, and the layout of its structures, at both widths;
+- the behaviour the reference manual describes, its error codes included;
+- for WE programs: the format, the calling convention, the data model, and the rules on where memory and code may lie (the manual's chapter *The WE Platform*).
+
+It does not cover how long a call takes, what a window looks like to the pixel, the text of messages and logs, the addresses memory lies at, what the manual does not describe, or a limit being raised. A limit is not lowered.
+
+### 3. The marks
+
+A module's mark holds for all its calls but those named.
+
+| Mark | Modules | But for |
+|---|---|---|
+| **stable** (1,022) | DOSCALLS, QUECALLS, NLS, MSG, UCONV; VIOCALLS, KBDCALLS, MOUCALLS; PMWIN, PMGPI, PMSHAPI, PMCTLS, PMDRAG, PMSPL, HELPMGR; SO32DLL, TCP32DLL, TCPIP32, TCPIP64 | the stubs: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `GpiLoadFonts`, `GpiLoadPublicFonts`, `GpiUnloadPublicFonts` are provisional |
+| **provisional** (1,424 with those) | SOM, PMWP, LIBUNI, OS2IM, REXX, REXXAPI, MDM, OPENGL, EGL, GLESV2, VULKAN | |
+
+Warpine's own module, WARPINE, call by call:
+
+| Mark | Calls |
+|---|---|
+| **stable** (15) | time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; locale: `WrpQueryLocale`, `WrpQueryLanguages`; and what the C and C++ runtime in every program calls: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback` |
+| **provisional** (31) | the bus: the 15 `WrpBus…` calls; asynchronous I/O: `WrpIoOpenQueue`, `WrpIoSubmit`, `WrpIoSubmit2`, `WrpIoWait`, `WrpIoCloseQueue`; host notifications: `WrpShowHostNotification`, `…Icon`, `…Ex`; icons and packages: `WrpLoadIcon`, `WrpLoadPackageIcon`, `WrpLoadModuleIcon`, `WrpQueryPackageInfo`, `WrpQueryPackageSigner`; `WrpSetWindowInputType`; and what the Workplace Shell's classes in a program call: `WrpWpsReserveHandle`, `WrpSetDesktopWindow` |
+| **private** (13) | the Shell's and System Setup's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpSetSessionCountry`, `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpGrantFile`, `WrpQueryPackageGrants`; and `WrpBuiltinWindowProc`, whose address programs get from PM |
+
+Headers follow the calls they declare:
+
+- **stable:** `os2.h` with `os2def.h`, `dos.h`, `errors.h`, `sub.h`, `pm.h`, `pmctl.h`, `pmhelp.h`, `pmshl.h`, `pmspl.h`, `pmstddlg.h` and `uconv.h`; the C library's and the socket headers.
+- **provisional:** `im.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`; SOM's and the Workplace Shell's headers and IDL files; `wrpime.h` and the engines' protocol; `wrpsvc.idl`; `rexxsaa.h`; OpenGL's, EGL's and `wrpvk.h`; the libc++ configuration; the Rust crates.
+- **mixed:** `warpine.h`, declaration by declaration. Its `WM_WRP…`, `MLM_WRP…` and drag formats are provisional.
+
+Outside the calls: the package format, the `.msg` format, the settings file, and the command line options and variables listed in `settings/table.rs` are stable. Any other `WARPINE_…` variable is private. So are the desktop, graphics and session protocols between Warpine's own processes, which always come from one build.
+
+### 4. What a program carries keeps working
+
+A call that a library linked into programs makes has at least the library's mark. This is why the six runtime calls are stable though no program should call them itself, and the header says so beside them.
+
+### 5. Adding, replacing, retiring
+
+- **Adding** is a minor version: a new call under an ordinal never used before.
+- **Room to grow is kept shut.** A stable call refuses flag bits and reserved fields it does not know, so that they can mean something later. A structure of Warpine's own that may grow begins with its size.
+- **An ordinal is never used twice,** whatever its mark, from this record on. A provisional or private call that changes incompatibly gets a new ordinal, and the old one fails with an error. An old program then hears "no" and never has its arguments misread.
+- **Retiring a stable call:** it is marked deprecated in the header, the manual and the changelog, names what replaces it, and works through all of 1.x. Only 2.0 may drop it.
+- **A provisional call becomes stable** in any minor version, once it meets rule 6. The way back does not exist within 1.x.
+
+### 6. A call is stable only when it is robust and sound
+
+The marks above are the goal for 1.0.0. A call keeps "stable" only if, by then, its errors are documented and tested, it survives the abuse test (planned as ADR-0244) at both widths, and it meets the rules of ADR-0191 and ADR-0193. One that does not is released as provisional.
+
+### 7. Two reasons outweigh the promise
+
+- **Security and soundness.** A fix may change a stable call in 1.x when nothing else helps.
+- **A public source that shows a guess wrong.** Warpine follows OS/2.
+
+The changelog names both under "Changed", with what a program may notice.
+
+### 8. Versions
+
+From 1.0.0 on, Warpine's version follows [Semantic Versioning](https://semver.org/) for what is stable. Before that, a minor version may still change anything; the marks say what is meant to stay.
+
+### 9. Where the marks live
+
+One file, `targets/api_marks.toml`, holds a line per module and the exceptions with their reasons. `gen_api` checks it (every module has a mark, every exception exists), and makes the manual's list from it. `warpine --compat` shows the marks. The recorded state that later changes are compared with is the next round's work.
+
+By the twelve factors (https://12factor.net/): a release has its own number and is never changed afterwards (factor V), and a program can say what it depends on and be told when it is missing (factor II).
+
+## Considered
+
+- **Stable or not, two marks:** then the Task Bar's calls would be either promised for ever or look like the bus calls that others are invited to use.
+- **SOM stable for 32-bit programs, provisional for WE:** the calls are the same and share their handlers. OS/2's part of it is fixed anyway (rule 1), and no round before 1.0 examines the rest.
+- **REXX and MMPM/2 stable:** they are OS/2's too, but have open gaps (the macro space, few of the multimedia calls), and no round examines them.
+- **All of it stable:** 1,098 of the 2,459 entry points (OpenGL, OpenGL ES, EGL, Vulkan, LIBUNI) are days old. A promise nobody has tested is worth little.
+
+## Consequences
+
+- An author can look up what will hold. A reader of a change can ask one question: is this call stable?
+- Changes to stable calls cost more: a new call instead of an edited one.
+- Warpine's own calls have one last round for corrections before 1.0.0 (round 5 of the plan). What it changes there moves to new ordinals too.
+- An older Shell or System Setup left on a drive C gets errors from private calls that changed, not wrong behaviour.
+
+**Warpine's choices:** all of it; OS/2 published no such marks.
+
+**Sources:** Semantic Versioning 2.0.0, https://semver.org/; The Twelve-Factor App, https://12factor.net/.
