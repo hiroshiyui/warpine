@@ -80,7 +80,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use sdl3::event::{Event, WindowEvent};
 
-use crate::desktop::calls::{random_start, server_answer, CallRouter, Refusal, Route};
+use crate::desktop::calls::{random_start, server_answer, CallRouter, DragsUnderWay, Refusal, Route};
 use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::{Namespace, Services};
@@ -533,6 +533,8 @@ struct Server {
     model: DesktopModel,
     /// Calls on other programs' windows in flight.
     calls: CallRouter,
+    /// The drags between programs, ended here for a program that goes.
+    drags: DragsUnderWay,
     /// The session's switch list and system atom table (ADR-0056).
     services: Services,
     /// The active frame last announced to the clients.
@@ -785,7 +787,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), screen_keyboard, hosts_list_at: None, engine_labels: String::new(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), drags: Default::default(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), screen_keyboard, hosts_list_at: None, engine_labels: String::new(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -1769,6 +1771,7 @@ impl Server {
                         // A confined callee may answer an activation asked
                         // of it by taking it (code review of c390ac8f).
                         if asks_activation(&call) { self.model.activation_asked(callee); }
+                        self.drags.passed(slot, hwnd, &call);
                         self.clients[&callee].send(&ServerMsg::Called { id, hwnd, call });
                     }
                     Route::Refuse => self.refuse(vec![(slot, id)]),
@@ -1945,6 +1948,11 @@ impl Server {
         self.forget_program(slot);
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
+        // Nobody waits for the answer: it goes under id 0, no call's.
+        if let Some((callee, hwnd, call)) = self.drags.client_gone(slot)
+            && let Some(c) = self.clients.get(&callee) {
+            c.send(&ServerMsg::Called { id: 0, hwnd, call });
+        }
         self.in_flight.gone(slot);
         self.typing.gone(slot, &mut self.queue);
         self.overlays.gone(slot);

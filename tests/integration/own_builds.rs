@@ -2972,10 +2972,12 @@ fn sdk_macros_expand_with_gcc_and_clang() {
 /// and Warpine's calls go on. The calls whose API has work left are left
 /// too, Warpine finishing it (round thirty-one): a message box's and a
 /// dialog's loop, a dialog's creation, owner drawing, and the hooks of
-/// WinSetMsgInterest, WinSendMsg, WinGetMsg and WinDrawText. One thrown in
-/// a drag's DM_DRAGOVER (the session's script moves the pointer over the
-/// window), whose end sends messages, ends the program through
-/// std::terminate. A throw out of a DLL's initialization or
+/// WinSetMsgInterest, WinSendMsg, WinGetMsg and WinDrawText; since round
+/// eighty-one also a container's sort and filter functions, dialogs in
+/// dialogs, and, with a second program and the session's script, a drag's
+/// messages, a send another program's message comes into, and WinTrackRect.
+/// One thrown in a REXX program's external function ends the program
+/// through std::terminate. A throw out of a DLL's initialization or
 /// termination is caught around DosLoadModule or DosFreeModule, and one out
 /// of WM_DESTROY around WinDestroyWindow, the windows gone (ADR-0207
 /// addenda 2026-12-18). As a WE program too
@@ -3004,19 +3006,27 @@ fn cxx_exceptions_leave_calls_into_the_program(compiler: &str) {
         let (out, code) = run_sample(exe.to_str().unwrap(), 30);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{cxx} {name}: {failures:?}\n{out}");
-        assert!(out.contains("cxx_callback_test: done 40/40"), "{cxx} {name}:\n{out}");
+        assert!(out.contains("cxx_callback_test: done 55/55"), "{cxx} {name}:\n{out}");
         assert_eq!(code, 0, "{cxx} {name}:\n{out}");
 
-        // The refused kind: the pointer moves over the window (PM's
-        // (0, 0) to (600, 400), the screen's bottom left) while it drags.
-        let script = dir.path().join("drag.script");
-        // The moves go on for a while: a slow start still gets some.
-        let moves: String = (0..40).map(|i| format!("{} move {} {}\n", 1000 + 200 * i, 100 + 5 * (i % 8), 700 - 5 * (i % 8))).collect();
-        std::fs::write(&script, format!("{moves}12000 quit\n")).unwrap();
-        let out = run_gui_script_args(exe.to_str().unwrap(), &["refused"], &script, true, &[]);
-        assert!(out.contains("cxx_callback_test: throwing from DM_DRAGOVER"), "{cxx} {name}:\n{out}");
+        // Drags, sends and tracking with a second program: button 2 goes
+        // from the left window to the right one, over and over, and button
+        // 1 a little way in the left one, until the program has all it
+        // waits for.
+        let script = dir.path().join("pair.script");
+        let mouse: String = (0..18).map(|i| 2000 + 1500 * i)
+            .map(|t| format!("{t} rdrag 200 500 640 500 700\n{} drag 200 520 230 530 200\n", t + 950)).collect();
+        std::fs::write(&script, format!("{mouse}29000 quit\n")).unwrap();
+        let out = run_gui_script_args(exe.to_str().unwrap(), &["pair"], &script, true, &[]);
+        assert!(!out.contains("FAIL"), "{cxx} {name} pair:\n{out}");
+        assert!(out.contains("cxx_callback_test: done 22/22"), "{cxx} {name} pair:\n{out}");
+
+        // The refused kind: WE programs have no REXX.
+        if name.contains("_we") { continue; }
+        let (out, _) = run_sample_args(exe.to_str().unwrap(), &["refused"], 30, &[]);
+        assert!(out.contains("cxx_callback_test: throwing from a REXX function"), "{cxx} {name}:\n{out}");
         assert!(out.contains("cxx_callback_test: std::terminate"), "{cxx} {name}: its terminate handler ran\n{out}");
-        // Not caught around DrgDrag, which never returns either
+        // Not caught around RexxStart, which never returns either
         // (each would print a FAIL line).
         assert!(!out.contains("FAIL"), "{cxx} {name}:\n{out}");
     }

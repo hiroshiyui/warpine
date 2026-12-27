@@ -40,9 +40,9 @@
 //!   dialogs), `MSGF_MESSAGEBOX` in `WinMessageBox`. The `QMSG` lies on the
 //!   stack below the loop's caller; the hooks may change it, and the loop
 //!   dispatches what they leave there. A hook returning TRUE swallows the
-//!   message: the loop takes the next one. Warpine has no guest-side
-//!   tracking loop (frames are moved and sized by the GUI thread), so
-//!   `MSGF_TRACK` is never passed.
+//!   message: the loop takes the next one. `WinTrackRect`'s loop passes
+//!   `MSGF_TRACK` (`pm_track.rs`); frames moved and sized by the user do
+//!   not (the GUI thread tracks them).
 //! * `HK_HELP` — `BOOL HelpHook(HAB, ULONG usMode, ULONG idTopic,
 //!   ULONG idSubTopic, PRECTL prcPosition)`: by `WinDefWindowProc` for a
 //!   `WM_HELP` that reaches a frame or a frame's client (`pm_message.rs`).

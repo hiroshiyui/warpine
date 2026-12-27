@@ -9,16 +9,20 @@
 // left too, Warpine finishing it (round thirty-one): a modal loop
 // (WinMessageBox, WinProcessDlg), a dialog's creation (WM_INITDLG), owner
 // drawing (BN_PAINT), and the hooks of WinSetMsgInterest, WinSendMsg,
-// WinGetMsg and WinDrawText. With the argument "refused", an exception
-// thrown in a drag's DM_DRAGOVER (a drag ends with messages to its windows,
-// calls that cannot be made while the program unwinds) ends the program
-// through std::terminate; the session's script moves the pointer over the
-// window. An exception thrown in a DLL's
+// WinGetMsg and WinDrawText; more of them are in more_calls.cc, and with
+// the argument "pair" in two_programs.cc (drags, sends between programs,
+// tracking). With the argument "refused", an exception thrown in a REXX
+// program's external function (the interpreter waits for its answer in the
+// middle of the script) ends the 32-bit program through std::terminate. An
+// exception thrown in a DLL's
 // initialization (cbinit.cc) is caught around DosLoadModule, which gives
 // no handle (ADR-0207 addendum 2026-12-18); one thrown in a DLL's
 // termination (cbterm.cc) around DosFreeModule, the module gone (second
 // addendum of 2026-12-18).
-#include <os2.h>
+#include "cxx_callback_test.h"
+#if !defined(__x86_64__)
+#include <rexxsaa.h>   // WE programs have no REXX
+#endif
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -26,22 +30,22 @@
 
 static int passed, total;
 
-static void check(const char *what, bool ok)
+void check(const char *what, bool ok)
 {
     total++;
     if (ok) passed++;
     std::printf("cxx_callback_test: %s %s\n", ok ? "ok  " : "FAIL", what);
 }
 
-struct Thrown { int code; };
+int done()
+{
+    std::printf("cxx_callback_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}
 
-// Counts its destructor's runs: frames left by an exception run them.
-static int guards_ended;
-struct Guard { ~Guard() { guards_ended++; } };
+int guards_ended;
 
-static const ULONG UM_THROW = WM_USER + 1;   // throws Thrown{mp1}
 static const ULONG UM_NESTED = WM_USER + 2;  // sends UM_THROW, catches it, returns 42
-static const ULONG UM_PLAIN = WM_USER + 3;   // returns 7
 static const ULONG ID_BUTTON = 7;
 static bool throw_destroy, throw_paint, throw_init;
 static int paints, dlg_destroys, plains;
@@ -75,10 +79,6 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             return 0;
         }
         break;
-    case DM_DRAGOVER:
-        std::printf("cxx_callback_test: throwing from DM_DRAGOVER\n");
-        std::fflush(stdout);
-        throw Thrown{10};
     case WM_DESTROY:
         if (throw_destroy) {
             Guard g;
@@ -146,7 +146,6 @@ static MRESULT EXPENTRY dlg_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 }
 
 // The dialog of the program's resources (cxx_callback_test.rc).
-static const ULONG ID_DLG = 100;
 static HWND make_dialog(HWND owner) { return WinLoadDlg(HWND_DESKTOP, owner, dlg_proc, NULLHANDLE, ID_DLG, NULL); }
 
 // Read and dispatch what waits, up to `tries` times 20 ms, until `*seen`.
@@ -158,8 +157,6 @@ static void drain(HAB hab, const int *seen, int tries)
         if (*seen == 0) DosSleep(20);
     }
 }
-
-template <typename F> static PFN as_pfn(F *f) { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(f)); }
 
 // The calls whose API has something to finish after the program returns
 // (round thirty-one): left by an exception, Warpine finishes it.
@@ -307,8 +304,14 @@ static void work_left_checks(HAB hab, HMQ hmq, HWND frame, HWND client)
     WinDestroyWindow(button);
 }
 
-// A hook as WinSetHook takes it (through a function type any converts to).
-static PFN hook_pfn() { return reinterpret_cast<PFN>(reinterpret_cast<void (*)()>(filter_hook)); }
+#if !defined(__x86_64__)
+// An external function of a REXX program's.
+static ULONG APIENTRY rexx_function(PUCHAR, ULONG, PRXSTRING, PSZ, PRXSTRING)
+{
+    std::printf("cxx_callback_test: throwing from a REXX function\n");
+    std::fflush(stdout);
+    throw Thrown{10};
+}
 
 // std::terminate's handler: says so on the output the tests read.
 static void ended()
@@ -317,10 +320,12 @@ static void ended()
     std::fflush(stdout);
     std::abort();
 }
+#endif
 
 int main(int argc, char **argv)
 {
-    bool refused = argc > 1 && std::strcmp(argv[1], "refused") == 0;
+    const char *mode = argc > 1 ? argv[1] : "";
+    if (std::strncmp(mode, "pair", 4) == 0) return two_programs(std::strcmp(mode, "pair-child") == 0);
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     WinRegisterClass(hab, "CxxCallback", client_proc, 0, 0);
@@ -331,37 +336,26 @@ int main(int argc, char **argv)
 
     WinSetWindowPos(frame, HWND_TOP, 0, 0, 600, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE);
 
-    if (refused) {
+#if !defined(__x86_64__)
+    if (std::strcmp(mode, "refused") == 0) {
+        static char script[] = "/* */ x = throws()";
         std::set_terminate(ended);
-        // A drag over the program's own window: the session's script
-        // moves the pointer, and the client is sent DM_DRAGOVER.
-        DRAGITEM di;
-        DRAGIMAGE img;
-        PDRAGINFO pdi = DrgAllocDraginfo(1);
-        std::memset(&di, 0, sizeof di);
-        di.hwndItem = client;
-        di.ulItemID = 1;
-        di.hstrType = DrgAddStrHandle("Plain Text");
-        di.hstrRMF = DrgAddStrHandle("<DRM_SHAREDMEM,DRF_TEXT>");
-        di.hstrContainerName = DrgAddStrHandle("C:\\");
-        di.hstrSourceName = DrgAddStrHandle("a.txt");
-        di.hstrTargetName = DrgAddStrHandle("a.txt");
-        di.fsSupportedOps = DO_COPYABLE | DO_MOVEABLE;
-        DrgSetDragitem(pdi, &di, sizeof di, 0);
-        pdi->hwndSource = client;
-        std::memset(&img, 0, sizeof img);
-        img.cb = sizeof img;
-        img.hImage = WinQuerySysPointer(HWND_DESKTOP, SPTR_FILE, FALSE);
-        img.fl = DRG_ICON;
+        RXSTRING instore[2], result;
+        SHORT code = 0;
+        MAKERXSTRING(instore[0], script, sizeof script - 1);
+        MAKERXSTRING(instore[1], NULL, 0);
+        MAKERXSTRING(result, NULL, 0);
+        RexxRegisterFunctionExe("THROWS", as_pfn(rexx_function));
         try {
-            DrgDrag(client, pdi, &img, 1, VK_ENDDRAG, NULL);
+            RexxStart(0, NULL, "THROWS.CMD", instore, "CMD", RXCOMMAND, NULL, &code, &result);
         } catch (const Thrown &) {
-            std::printf("cxx_callback_test: FAIL caught around DrgDrag\n");
+            std::printf("cxx_callback_test: FAIL caught around RexxStart\n");
             return 1;
         }
-        std::printf("cxx_callback_test: FAIL DrgDrag returned\n");
+        std::printf("cxx_callback_test: FAIL RexxStart returned\n");
         return 1;
     }
+#endif
 
     // Thrown in a procedure WinSendMsg called.
     int caught = 0;
@@ -393,7 +387,7 @@ int main(int argc, char **argv)
     // Thrown in a hook WinCallMsgFilter called.
     caught = 0;
     guards_ended = 0;
-    check("the message-filter hook set", WinSetHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE));
+    check("the message-filter hook set", WinSetHook(hab, hmq, HK_MSGFILTER, as_pfn(filter_hook), NULLHANDLE));
     std::memset(&qmsg, 0, sizeof qmsg);
     try {
         WinCallMsgFilter(hab, &qmsg, 3);
@@ -410,10 +404,11 @@ int main(int argc, char **argv)
         caught = t.code;
     }
     check("the hook called again after a throw out of it", caught == 4);
-    WinReleaseHook(hab, hmq, HK_MSGFILTER, hook_pfn(), NULLHANDLE);
+    WinReleaseHook(hab, hmq, HK_MSGFILTER, as_pfn(filter_hook), NULLHANDLE);
     check("no hook: WinCallMsgFilter returns FALSE", !WinCallMsgFilter(hab, &qmsg, 3));
 
     work_left_checks(hab, hmq, frame, client);
+    more_checks(hab, frame, client);
 
     // The unwinder's calls outside every call into the program.
     ULONG eip = 0, esp = 0;
@@ -476,6 +471,5 @@ int main(int argc, char **argv)
     check("-> WinDestroyWindow on it again: FALSE", !WinDestroyWindow(frame));
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
-    std::printf("cxx_callback_test: done %d/%d\n", passed, total);
-    return passed == total ? 0 : 1;
+    return done();
 }

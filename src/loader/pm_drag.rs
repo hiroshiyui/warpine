@@ -420,6 +420,17 @@ struct DragRun {
 /// The process's drag state: string handles, the `DRAGINFO`s and
 /// `DRAGTRANSFER` arrays in guest memory (by address), and the running
 /// drag.
+/// The `DM_DRAGLEAVE`s queued for a `DRAGINFO` whose drag was left.
+#[derive(Debug, Default)]
+struct LateLeaves {
+    queued: u32,
+    /// The window hears one of them just now.
+    is_running: bool,
+    /// The program has freed the `DRAGINFO` meanwhile: its memory goes
+    /// after the last of them.
+    is_freed: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct DragTable {
     pub strings: StrHandles,
@@ -458,6 +469,9 @@ pub struct DragTable {
     /// the first of the source and the target to free one only lets go of
     /// it, the second frees it.
     help_holds: std::collections::HashSet<u32>,
+    /// `DRAGINFO`s that queued `DM_DRAGLEAVE`s still name
+    /// ([`Loader::leave_later`]).
+    late_leaves: HashMap<u32, LateLeaves>,
     /// The running lazy drag (`pm_lazydrag.rs`, ADR-0045 addendum).
     pub lazy: Option<super::pm_lazydrag::LazyDrag>,
     /// The pointer the windows set while the lazy drag shows its own: put
@@ -642,22 +656,16 @@ impl DragTable {
         if self.cnr_pending.as_ref().is_some_and(|(h, _)| doomed.contains(h)) { self.cnr_pending = None; }
     }
 
-    /// Thread `vcpu` ended: a modal drag it was running ends with it, so
-    /// another may start (it left PMERR_ALREADY_DRAGGING for good;
-    /// ADR-0191 addendum). The session dropped, for the rest of its end
-    /// outside the window manager's lock (`Loader::drag_thread_ended`).
-    pub fn forget_thread(&mut self, vcpu: u32) -> Option<DragSession> {
-        if !self.session.as_ref().is_some_and(|s| s.tid == vcpu) { return None; }
-        self.run = DragRun::default();
-        self.image = None;
-        self.cnr_pending = None;
-        self.help = None;
-        self.session.take()
-    }
-
-    /// Whether a running drag uses `DRAGINFO` `pdinfo`.
+    /// Whether a running drag uses `DRAGINFO` `pdinfo`, or a window hears
+    /// just now that the drag is over: the source's to free, not its.
     pub fn in_drag(&self, pdinfo: u32) -> bool {
         self.session.is_some_and(|s| s.pdinfo == pdinfo)
+            || self.late_leaves.get(&pdinfo).is_some_and(|l| l.is_running)
+    }
+
+    /// The queued `DM_DRAGLEAVE` for `pdinfo` is about to run.
+    pub fn late_leave_runs(&mut self, pdinfo: u32) {
+        if let Some(l) = self.late_leaves.get_mut(&pdinfo) { l.is_running = true; }
     }
 
     /// The `DRAGINFO` that the item at `pditem` belongs to, with the
@@ -782,6 +790,11 @@ impl Loader {
 
     /// Let a drag block go (an arena block: this process's hold on it).
     fn drag_block_free(&self, p: u32) -> bool {
+        // A DM_DRAGLEAVE on its way still names it: freed after that.
+        if let Some(l) = self.shared.window_mgr.lock_or_recover().drag.late_leaves.get_mut(&p) {
+            l.is_freed = true;
+            return true;
+        }
         if in_arena(p) {
             return self.arena_free(p) == Some(NO_ERROR);
         }
@@ -1781,6 +1794,14 @@ impl Loader {
         loop {
             if f.cancelled { f.cancelled = false; return FeedStep::Cancel; }
             if f.help { f.help = false; return FeedStep::Help; }
+            // The window a drag before this one was left over hears of that
+            // first, or it would take its DM_DRAGLEAVE for this drag's.
+            if let Some(s) = hmq.and_then(|h| {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                if wm.drag.late_leaves.is_empty() { None } else { wm.take_sent(h) }
+            }) {
+                return FeedStep::Sent(s);
+            }
             if f.moved { f.moved = false; return FeedStep::Move(f.pos); }
             if let Some(b) = f.released.take() {
                 if b == button { return FeedStep::Release(b); }
@@ -1990,17 +2011,66 @@ impl Loader {
         ApiResult::Normal(result)
     }
 
-    /// The rest of `drag_end` for a drag whose thread ended in it (a window
-    /// procedure it called exited the thread or trapped): the GUI's input
-    /// is no longer the drag's, the pointer and the container's target
-    /// emphasis go back, and a `DrgDragFiles` DRAGINFO is let go (code
-    /// review 2026-12-12: the GUI kept every pointer event for the drag,
-    /// so the program had no mouse any more).
-    pub(super) fn drag_thread_ended(&self, s: DragSession) {
-        self.set_container_target(s.target, None);
-        *self.shared.drag_channel.feed.lock_or_recover() = DragFeed::default();
-        self.drag_feedback(true, 0);
-        if s.files { self.discard_draginfo(s.pdinfo); }
+    /// The drag thread `tid` runs, if it runs one, is over: an exception
+    /// left it (`callback_leave.rs`), or the thread ended in it (a window
+    /// procedure it called exited the thread or trapped; code review
+    /// 2026-12-12: the GUI kept every pointer event for the drag, so the
+    /// program had no mouse any more). It ends as a cancelled one, `unmade`
+    /// the messages its chain had still to send, but no call is made for
+    /// it: a window that had been asked `DM_DRAGOVER`, and neither told of
+    /// the drop nor that the drag left it, hears `DM_DRAGLEAVE` later
+    /// ([`Self::leave_later`]).
+    pub(super) fn drag_left(&self, tid: u32, unmade: usize) {
+        let (s, asked, waiting) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(s) = wm.drag.session.filter(|s| s.tid == tid) else { return };
+            // F1 before it: no DM_DROPHELP for a drag given up.
+            wm.drag.help = None;
+            let run = &mut wm.drag.run;
+            // The question to the window under the pointer is its step's
+            // last message.
+            let asked = !run.active || run.stage == DRAG_STAGE_OVER && unmade == 0 && run.actions.is_empty();
+            (s, asked && s.target != 0, run.waiting.take())
+        };
+        if let (Some(id), Some(link)) = (waiting, self.shared.desktop_link.get()) { link.abandon_call(id); }
+        if asked { self.leave_later(&s); }
+        self.drag_end(0);
+    }
+
+    /// Tell the window under drag `s` `DM_DRAGLEAVE` without waiting: another
+    /// program's by a call nobody waits for, this one's by a message its
+    /// thread runs with those other programs send (as a host drop's). The
+    /// memory of the `DRAGINFO` it names stays until then, though the
+    /// source may free it at once ([`Self::late_leave_done`]).
+    fn leave_later(&self, s: &DragSession) {
+        use super::pm_remote::{SentKind, SentMessage};
+        if s.target_pid != 0 {
+            if let Some(link) = self.shared.desktop_link.get() {
+                // best effort: a program that has gone has no window to tell.
+                link.notify(s.target, WinCall::Drag { msg: DM_DRAGLEAVE, pdinfo: s.pdinfo, x: 0, y: 0 });
+            }
+            return;
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let m = SentMessage { id: None, hwnd: s.target, kind: SentKind::Drag { msg: DM_DRAGLEAVE, pdinfo: s.pdinfo, x: 0, y: 0 } };
+        if wm.find_hmq_for_hwnd(s.target).is_some_and(|hmq| wm.queue_sent(hmq, m)) {
+            wm.drag.late_leaves.entry(s.pdinfo).or_default().queued += 1;
+        }
+    }
+
+    /// The `DM_DRAGLEAVE` of [`Self::leave_later`] was run: a `DRAGINFO` the
+    /// program freed meanwhile goes now.
+    pub(super) fn late_leave_done(&self, pdinfo: u32) {
+        let is_freed = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(l) = wm.drag.late_leaves.get_mut(&pdinfo) else { return };
+            l.queued = l.queued.saturating_sub(1);
+            l.is_running = false;
+            // Another drag with the same DRAGINFO was left too.
+            if l.queued != 0 { return; }
+            wm.drag.late_leaves.remove(&pdinfo).is_some_and(|l| l.is_freed)
+        };
+        if is_freed { self.drag_block_free(pdinfo); }
     }
 
     /// Go on with the drag: wait for input and send what it asks for.
@@ -2077,7 +2147,12 @@ impl Loader {
                     }
                     return self.drag_leave_and_end(s);
                 }
-                FeedStep::Interrupted => return self.drag_end(0),
+                // The thread is killed, or a signal's handler continued: no
+                // call into a window here, it hears of it later.
+                FeedStep::Interrupted => {
+                    self.drag_left(s.tid, 0);
+                    return ApiResult::Normal(0);
+                }
                 FeedStep::Sent(m) => return self.run_sent(s.tid, m, super::pm_remote::AfterSent::Drag),
             }
         }
@@ -2145,8 +2220,8 @@ impl Loader {
                     return self.run_sent(tid, s, super::pm_remote::AfterSent::Drag);
                 }
                 if self.interrupted() {
-                    if let Some(l) = link { l.abandon_call(id); }
-                    return self.drag_end(0);
+                    self.drag_left(tid, 0);
+                    return ApiResult::Normal(0);
                 }
                 if let Some((cond, lock)) = &wait {
                     let g = lock.lock_or_recover();
@@ -2331,6 +2406,11 @@ fn chain_end(r: ApiResult) -> ChainEnd {
 mod tests {
     use super::*;
 
+    /// The frame of `chain`, for an exception to leave.
+    fn left_chain(chain: Box<CallChain>) -> crate::loader::CallbackFrame {
+        crate::loader::callback_leave::tests::frame(0x9000, crate::loader::FrameKind::CallChain { chain, stops: false })
+    }
+
     use crate::loader::pm_hook::ChainEnd;
 
     const BUF: u32 = 0x3000;
@@ -2379,13 +2459,150 @@ mod tests {
                               tid: 7, target_pid: 0, awaiting: false, files: false };
         l.shared.window_mgr.lock_or_recover().drag.session = Some(s);
         l.shared.drag_channel.feed.lock_or_recover().active = true;
-        let other = l.shared.window_mgr.lock_or_recover().forget_thread(8);
-        assert!(other.is_none(), "another thread's end leaves the drag");
-        let dropped = l.shared.window_mgr.lock_or_recover().forget_thread(7);
-        assert_eq!(dropped, Some(s));
-        l.drag_thread_ended(s);
+        l.drag_left(8, 0);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.session, Some(s), "another thread's end leaves the drag");
+        l.drag_left(7, 0);
         assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none());
         assert!(!l.shared.drag_channel.active(), "the GUI's input is its own again");
+    }
+
+    /// Round eighty-one: a drag an exception left is over at once, and the
+    /// window under it hears DM_DRAGLEAVE later if it had been asked
+    /// DM_DRAGOVER: when that is what threw, or while the drag waited for
+    /// input. Not when it was still to be asked (the window left before
+    /// threw), nor when the drop or the drag's end had come.
+    #[test]
+    fn a_drag_left_tells_its_window_later() {
+        use super::super::pm_remote::{AfterSent, SentKind};
+        /// The drag's thread, whose windows `desk` made.
+        const TID: u32 = 0;
+        let l = Loader::new_mock();
+        let (_frame, client, _cnr) = desk(&l);
+        let sent = || {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(TID).and_then(|h| wm.take_sent(h))
+        };
+        let drag = |run: DragRun, unmade: usize, files: bool| {
+            let pd = ok(l.drg_alloc_draginfo(TID, 1));
+            {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false,
+                                                     pointer: 0, tid: TID, target_pid: 0, awaiting: false, files });
+                wm.drag.run = run;
+            }
+            l.shared.drag_channel.feed.lock_or_recover().active = true;
+            l.drag_left(TID, unmade);
+            assert!(l.shared.window_mgr.lock_or_recover().drag.session.is_none());
+            assert!(!l.shared.drag_channel.active());
+            pd
+        };
+        let run = |stage| DragRun { active: true, stage, ..DragRun::default() };
+        for (state, unmade, hears) in [(DragRun::default(), 0, true), (run(DRAG_STAGE_OVER), 0, true), (run(DRAG_STAGE_OVER), 1, false),
+                                       (run(DRAG_STAGE_DROP), 0, false), (run(DRAG_STAGE_END), 0, false)] {
+            let what = format!("{state:?}, {unmade} unmade");
+            let pd = drag(state, unmade, false);
+            let s = sent();
+            assert_eq!(s.is_some(), hears, "{what}");
+            assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 1, "the source frees it at once: {what}");
+            let Some(s) = s else { continue };
+            assert_eq!(s.kind, SentKind::Drag { msg: DM_DRAGLEAVE, pdinfo: pd, x: 0, y: 0 });
+            assert_eq!((s.id, s.hwnd), (None, client), "nobody waits for it");
+            let block = |p: u32| l.shared.mem_mgr.lock_or_recover().block_size(p).is_some();
+            assert!(block(pd), "its memory stays for the message");
+            let calls = run_sent_chain(&l, l.run_sent(TID, s, AfterSent::Rerun(0)), 0);
+            assert_eq!((calls[0][0], calls[0][1], calls[0][2]), (client, DM_DRAGLEAVE, pd));
+            assert!(!block(pd), "and goes after it");
+        }
+        // Freed only afterwards: by the program, as ever.
+        let pd = drag(run(DRAG_STAGE_OVER), 0, false);
+        run_sent_chain(&l, l.run_sent(TID, sent().unwrap(), AfterSent::Rerun(0)), 0);
+        assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 1);
+        // DrgDragFiles' own goes with the drag, its memory after the message.
+        let pd = drag(run(DRAG_STAGE_OVER), 0, true);
+        assert_eq!(ok(l.drg_access_draginfo(TID, pd)), 0);
+        run_sent_chain(&l, l.run_sent(TID, sent().unwrap(), AfterSent::Rerun(0)), 0);
+        assert!(l.shared.window_mgr.lock_or_recover().drag.late_leaves.is_empty());
+        // The same DRAGINFO dragged and left twice: its memory stays for
+        // both messages.
+        let block = |p: u32| l.shared.mem_mgr.lock_or_recover().block_size(p).is_some();
+        let pd = drag(run(DRAG_STAGE_OVER), 0, false);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.drag.session = Some(DragSession { source: client, pdinfo: pd, button: 2, target: client, reply: 0, never: false,
+                                                 pointer: 0, tid: TID, target_pid: 0, awaiting: false, files: false });
+            wm.drag.help = Some((client, 0));
+        }
+        // It waits for the pointer, which has moved: the message of the
+        // drag before comes first.
+        l.shared.drag_channel.feed.lock_or_recover().moved = true;
+        let FeedStep::Sent(first) = l.drag_wait(TID, 2) else { panic!("the pointer's move came first") };
+        l.drag_left(TID, 0);
+        assert!(l.shared.window_mgr.lock_or_recover().drag.help.is_none());
+        assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 1);
+        run_sent_chain(&l, l.run_sent(TID, first, AfterSent::Rerun(0)), 0);
+        assert!(block(pd), "the second message names it still");
+        run_sent_chain(&l, l.run_sent(TID, sent().unwrap(), AfterSent::Rerun(0)), 0);
+        assert!(!block(pd));
+        assert!(sent().is_none(), "no DM_DROPHELP either");
+        // While the window hears it, the DRAGINFO is not the window's to
+        // free.
+        let pd = drag(run(DRAG_STAGE_OVER), 0, false);
+        l.shared.window_mgr.lock_or_recover().drag.late_leave_runs(pd);
+        assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 0);
+        l.late_leave_done(pd);
+        assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 1);
+        assert!(sent().is_some());
+        // The queue goes with the message in it: the memory goes too.
+        let pd = drag(run(DRAG_STAGE_OVER), 0, false);
+        assert_eq!(ok(l.drg_free_draginfo(TID, pd)), 1);
+        let hmq = l.shared.window_mgr.lock_or_recover().thread_queue(TID).unwrap();
+        let dropped = l.shared.window_mgr.lock_or_recover().drain_sent(hmq);
+        l.refuse_sent(dropped);
+        assert!(!block(pd) && sent().is_none());
+        // Another thread's drag is not this one's to end.
+        l.shared.window_mgr.lock_or_recover().drag.session = None;
+        l.drag_left(TID, 0);
+        assert!(sent().is_none());
+    }
+
+    /// Round eighty-one: files dropped from the host on a window that
+    /// throws when it is asked are not dropped; it is told that they left.
+    #[test]
+    fn a_host_drop_whose_window_throws_is_no_drop() {
+        use super::super::pm_remote::{AfterSent, SentFinish, SentKind};
+        let l = Loader::new_mock();
+        let (_frame, client, _cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let sent = || {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(0).and_then(|h| wm.take_sent(h))
+        };
+        assert!(l.shared.window_mgr.lock_or_recover().queue_host_drop(ox + 150, oy + 50, vec![("C:\\a.txt".into(), false)]));
+        let ApiResult::CallChain(chain) = l.run_sent(0, sent().unwrap(), AfterSent::Rerun(0)) else { panic!("no chain") };
+        let ChainThen::AnswerSent { id, hwnd, finish: finish @ SentFinish::HostDrop { pdinfo, .. }, .. } = chain.then else { panic!("{:?}", chain.then) };
+        let _ = (id, hwnd, finish);
+        l.let_go(left_chain(chain));
+        let s = sent().expect("DM_DRAGLEAVE follows");
+        assert!(matches!(s.kind, SentKind::HostDrop { stage: HOST_DROP_LEAVE, .. }));
+        run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), 0);
+        assert!(sent().is_none());
+        assert_eq!(ok(l.drg_access_draginfo(0, pdinfo)), 0, "its DRAGINFO is gone");
+    }
+
+    /// Round eighty-one: a drop's DM_DRAGERROR that throws fails its item
+    /// and the ones after it for the source.
+    #[test]
+    fn a_failed_drop_left_fails_the_rest_of_its_items() {
+        let l = Loader::new_mock();
+        let (_frame, client, _cnr) = desk(&l);
+        let pd = ok(l.drg_alloc_draginfo(0, 3));
+        l.write_out::<u32>(pd.wrapping_add(DI_HWND_SOURCE), client);
+        let then = ChainThen::DropFileError { hwnd: client, pdinfo: pd, item: 1, tries: 0 };
+        l.let_go(left_chain(Box::new(CallChain::new(0, Vec::new(), false, then))));
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
+        let told = mq.lock_or_recover().messages.iter().filter(|m| m.msg == DM_ENDCONVERSATION && m.mp2 == DMFL_TARGETFAIL).count();
+        assert_eq!(told, 2, "the second and the third");
     }
 
     #[test]

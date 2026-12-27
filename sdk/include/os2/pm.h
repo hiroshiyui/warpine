@@ -1264,6 +1264,11 @@ BOOL    APIENTRY WinTranslateAccel(HAB hab, HWND hwnd, HACCEL haccel, PQMSG pqms
 #define HK_LOCKUP           23
 #define HK_FLUSHBUF         24
 
+/* Whose loop an HK_MSGFILTER hook's message is in */
+#define MSGF_DIALOGBOX      1
+#define MSGF_MESSAGEBOX     2
+#define MSGF_TRACK          8
+
 BOOL    APIENTRY WinSetHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod);
 BOOL    APIENTRY WinReleaseHook(HAB hab, HMQ hmq, LONG iHook, PFN pfnHook, HMODULE hmod);
 BOOL    APIENTRY WinCallMsgFilter(HAB hab, PQMSG pqmsg, ULONG msgf);

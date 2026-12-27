@@ -197,13 +197,19 @@ pub(crate) enum SentFinish {
     Reply,
     /// Change frame `hwnd`'s state unless the client said TRUE.
     MinMax { op: u32, target: WinRect },
-    /// The reply to drag message `msg`; a window that took no part never
-    /// accepts.
-    Drag { msg: u32 },
+    /// The reply to drag message `msg` about `DRAGINFO` `pdinfo`; a window
+    /// that took no part never accepts.
+    Drag { msg: u32, pdinfo: u32 },
     /// Step `stage` of a host drop with `DRAGINFO` `pdinfo` at `(x, y)`.
     HostDrop { stage: u8, pdinfo: u32, x: i32, y: i32 },
     /// Step `stage` of a lazy drag with `DRAGINFO` `pdinfo` at `(x, y)`.
     LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32 },
+}
+
+/// The answer of a window that takes no part in a drag to its message
+/// `msg`: `DM_DRAGOVER` hears that it never takes a drop.
+fn no_drop(msg: u32) -> WinReply {
+    WinReply::Value(if msg == DM_DRAGOVER { DOR_NEVERDROP } else { 0 })
 }
 
 /// What a thread does once it has run a [`SentMessage`].
@@ -244,7 +250,7 @@ struct Batch {
 }
 
 impl RemoteSends {
-    fn begin(&mut self, tid: u32, calls: Vec<(u32, WinCall)>) {
+    pub(super) fn begin(&mut self, tid: u32, calls: Vec<(u32, WinCall)>) {
         self.stacks.entry(tid).or_default().push(Batch { current: None, rest: calls.into(), replies: Vec::new() });
     }
 
@@ -275,6 +281,17 @@ impl RemoteSends {
         if s.is_empty() { self.stacks.remove(&tid); }
         b.map(|b| b.replies).unwrap_or_default()
     }
+
+    /// The innermost batch is given up: the call it was waiting for.
+    fn give_up(&mut self, tid: u32) -> Option<u32> {
+        let current = self.top(tid).and_then(|b| b.current);
+        self.end(tid);
+        current
+    }
+
+    /// How many of thread `tid`'s calls wait within one another.
+    #[cfg(test)]
+    pub fn depth(&self, tid: u32) -> usize { self.stacks.get(&tid).map_or(0, Vec::len) }
 
     /// Thread `tid` ended: the calls it was waiting for.
     pub fn forget_thread(&mut self, tid: u32) -> Vec<u32> {
@@ -310,10 +327,10 @@ impl WindowManager {
         self.get_mq(hmq)?.lock_or_recover().sent.pop_front()
     }
 
-    /// The ids of all messages from other programs waiting in queue `hmq`,
-    /// taken out (the queue goes away).
-    pub fn drain_sent(&self, hmq: u32) -> Vec<u64> {
-        self.get_mq(hmq).map_or_else(Vec::new, |mq| mq.lock_or_recover().sent.drain(..).filter_map(|s| s.id).collect())
+    /// All sent messages waiting in queue `hmq`, taken out (the queue goes
+    /// away; [`Loader::refuse_sent`]).
+    pub fn drain_sent(&self, hmq: u32) -> Vec<SentMessage> {
+        self.get_mq(hmq).map_or_else(Vec::new, |mq| mq.lock_or_recover().sent.drain(..).collect())
     }
 }
 
@@ -631,7 +648,8 @@ impl Loader {
                 let local = self.shared.window_mgr.lock_or_recover().window_under(x, y)
                     .filter(|w| w.0 == s.hwnd).map_or((0, 0), |w| (w.1, w.2));
                 let steps = self.drag_step(s.hwnd, msg, pdinfo, (x, y), local, false).into_iter().collect();
-                (steps, SentFinish::Drag { msg })
+                if s.id.is_none() { self.shared.window_mgr.lock_or_recover().drag.late_leave_runs(pdinfo); }
+                (steps, SentFinish::Drag { msg, pdinfo })
             }
             SentKind::HostDrop { drop, x, y, stage, pdinfo } => {
                 use super::pm_drag::{HOST_DROP_DROP, HOST_DROP_OVER};
@@ -674,11 +692,11 @@ impl Loader {
             // nine W2).
             SentFinish::Reply if complete && calls > 0 => send_reply(chain.last, chain.last_wide),
             SentFinish::Reply => WinReply::Failed,
-            SentFinish::Drag { msg } if complete && calls > 0 => {
+            SentFinish::Drag { msg, .. } if complete && calls > 0 => {
                 if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, chain.last); }
                 WinReply::Value(chain.last)
             }
-            SentFinish::Drag { msg } => WinReply::Value(if msg == DM_DRAGOVER { DOR_NEVERDROP } else { 0 }),
+            SentFinish::Drag { msg, .. } => no_drop(msg),
             SentFinish::HostDrop { stage, pdinfo, x, y } => {
                 let took_part = complete && calls > 0;
                 let reply = if took_part { chain.last } else { DOR_NEVERDROP };
@@ -698,12 +716,7 @@ impl Loader {
                 WinReply::Value(1)
             }
         };
-        if let (Some(id), Some(link)) = (id, self.shared.desktop_link.get()) {
-            // What the window changed in another program's DRAGTRANSFER
-            // goes back before the answer (round nine follow-ups).
-            self.mirror_back();
-            link.answer(id, reply);
-        }
+        self.answer_sent(id, finish, reply);
         match after {
             AfterSent::Rerun(ordinal) => ChainEnd::Rerun(ordinal),
             AfterSent::Resume(ordinal) => {
@@ -713,6 +726,53 @@ impl Loader {
             AfterSent::ModalLoop { dlg_proc, hwnd_dlg, hmq } => ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
             AfterSent::Drag => self.drag_after_sent(),
         }
+    }
+
+    /// Answer message `id`, run as `finish` says; one of this program's own
+    /// (`None`) has nobody waiting.
+    fn answer_sent(&self, id: Option<u64>, finish: SentFinish, reply: WinReply) {
+        match (id, self.shared.desktop_link.get()) {
+            (Some(id), Some(link)) => {
+                // What the window changed in another program's DRAGTRANSFER
+                // goes back before the answer (round nine follow-ups).
+                self.mirror_back();
+                link.answer(id, reply);
+            }
+            (None, _) if let SentFinish::Drag { msg: super::pm_drag::DM_DRAGLEAVE, pdinfo } = finish => self.late_leave_done(pdinfo),
+            _ => {}
+        }
+    }
+
+    /// An exception left the calls of a [`SentMessage`] for window `hwnd`
+    /// (`callback_leave.rs`): a send is answered as failed, a frame keeps
+    /// its state, and a drag's step is over as if the window had answered
+    /// that it takes no drop.
+    pub(super) fn sent_left(&self, id: Option<u64>, hwnd: u32, finish: SentFinish) {
+        let reply = match finish {
+            SentFinish::Reply | SentFinish::MinMax { .. } => WinReply::Failed,
+            SentFinish::Drag { msg, .. } => {
+                if msg == DM_DRAGOVER { self.container_drag_reply(hwnd, DOR_NEVERDROP); }
+                no_drop(msg)
+            }
+            SentFinish::HostDrop { stage, pdinfo, x, y } => {
+                self.host_drop_step_done(hwnd, stage, pdinfo, (x, y), DOR_NEVERDROP, true);
+                WinReply::Value(DOR_NEVERDROP)
+            }
+            SentFinish::LazyDrag { stage, pdinfo, x, y } => {
+                self.lazy_drag_step_done(hwnd, stage, pdinfo, (x, y), DOR_NEVERDROP, true);
+                WinReply::Value(DOR_NEVERDROP)
+            }
+        };
+        self.answer_sent(id, finish, reply);
+    }
+
+    /// An exception left thread `tid`'s own call to another program, thrown
+    /// by a message it ran while it waited: the call is given up. Its
+    /// answer, when it comes, is dropped, and what it had still to ask of
+    /// other windows is not asked.
+    pub(super) fn own_send_left(&self, tid: u32) {
+        let waiting = self.shared.window_mgr.lock_or_recover().remote_sends.give_up(tid);
+        if let (Some(id), Some(link)) = (waiting, self.shared.desktop_link.get()) { link.abandon_call(id); }
     }
 
     /// Ask window `ask.hwnd` `WM_HITTEST` for the pointer event at the head
@@ -744,10 +804,13 @@ impl Loader {
 
     /// Answer `Failed` to messages from other programs that will not run
     /// (their queue went away).
-    pub(super) fn refuse_sent(&self, ids: Vec<u64>) {
-        if let Some(link) = self.shared.desktop_link.get() {
-            for id in ids {
-                link.answer(id, WinReply::Failed);
+    pub(super) fn refuse_sent(&self, messages: Vec<SentMessage>) {
+        for s in messages {
+            match (s.id, s.kind) {
+                (Some(id), _) => if let Some(link) = self.shared.desktop_link.get() { link.answer(id, WinReply::Failed); },
+                // The DRAGINFO it named may go.
+                (None, SentKind::Drag { msg: super::pm_drag::DM_DRAGLEAVE, pdinfo, .. }) => self.late_leave_done(pdinfo),
+                (None, _) => {}
             }
         }
     }
@@ -1339,7 +1402,7 @@ mod tests {
         }
         assert_eq!(loader.answer(99, frame, &send(1)), Some(WinReply::Failed));
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.drain_sent(hmq), (0..MAX_SENT_MESSAGES as u64).collect::<Vec<_>>());
+        assert_eq!(wm.drain_sent(hmq).into_iter().filter_map(|s| s.id).collect::<Vec<_>>(), (0..MAX_SENT_MESSAGES as u64).collect::<Vec<_>>());
         assert_eq!(wm.take_sent(hmq), None);
     }
 
@@ -1615,7 +1678,7 @@ mod tests {
         let s = SentMessage { id: None, hwnd: client, kind: SentKind::Drag { msg: DM_DROP, pdinfo: 0x3000, x: 0, y: 0 } };
         let c = chain(loader.run_sent(TID, s, AfterSent::Rerun(1)));
         assert!(c.steps.is_empty());
-        let ChainThen::AnswerSent { finish: SentFinish::Drag { msg: DM_DROP }, calls: 0, .. } = c.then else { panic!() };
+        let ChainThen::AnswerSent { finish: SentFinish::Drag { msg: DM_DROP, .. }, calls: 0, .. } = c.then else { panic!() };
     }
 
     #[test]

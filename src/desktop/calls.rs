@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use super::model::ClientId;
 use super::proto::{WinCall, WinReply};
+use crate::loader::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER};
 use crate::loader::pm_types::handle_slot;
 
 /// Most calls one client may have in flight.
@@ -72,6 +73,37 @@ pub type Refusal = (ClientId, u32);
 pub struct CallRouter {
     pending: HashMap<u64, Pending>,
     next: u64,
+}
+
+/// The drags between programs under way: which window of another program
+/// each dragging client asked last (`DM_DRAGOVER`). A client that goes in
+/// the middle of its drag cannot tell that window that the drag has left
+/// it, so the server does.
+#[derive(Debug, Default)]
+pub struct DragsUnderWay {
+    /// The dragging client: the window and the `DRAGINFO` it was told of.
+    over: HashMap<ClientId, (u32, u32)>,
+}
+
+impl DragsUnderWay {
+    /// Client `caller`'s `call` on window `hwnd` is passed on.
+    pub fn passed(&mut self, caller: ClientId, hwnd: u32, call: &WinCall) {
+        let WinCall::Drag { msg, pdinfo, .. } = *call else { return };
+        if msg == DM_DRAGOVER {
+            self.over.insert(caller, (hwnd, pdinfo));
+        } else if self.over.get(&caller).is_some_and(|&(h, _)| h == hwnd) {
+            self.over.remove(&caller);
+        }
+    }
+
+    /// Client `slot` left: the client and window to tell that its drag is
+    /// over, with the call that says so. A drag over its own window has
+    /// nobody left to tell.
+    pub fn client_gone(&mut self, slot: ClientId) -> Option<(ClientId, u32, WinCall)> {
+        self.over.retain(|_, &mut (hwnd, _)| handle_slot(hwnd) != Some(slot));
+        let (hwnd, pdinfo) = self.over.remove(&slot)?;
+        Some((handle_slot(hwnd)?, hwnd, WinCall::Drag { msg: DM_DRAGLEAVE, pdinfo, x: 0, y: 0 }))
+    }
 }
 
 /// A number to count up from that no earlier server counted near, with room
@@ -171,6 +203,36 @@ mod tests {
         assert_eq!(r.answer(2, id), Some((1, 7)));
         assert_eq!(r.answer(2, id), None, "once");
         assert!(r.is_empty());
+    }
+
+    /// Round 81: a program that goes in the middle of a drag leaves the
+    /// window it was over with nobody to tell it so; the server does, once,
+    /// and not after a drop or when that window's program went first.
+    #[test]
+    fn a_drag_whose_program_goes_is_ended_for_the_window_under_it() {
+        use crate::loader::pm_drag::DM_DROP;
+        let drag = |msg| WinCall::Drag { msg, pdinfo: 0x3000, x: 5, y: 6 };
+        let leave = |slot, hwnd| Some((slot, hwnd, WinCall::Drag { msg: DM_DRAGLEAVE, pdinfo: 0x3000, x: 0, y: 0 }));
+        let mut d = DragsUnderWay::default();
+        d.passed(1, win(2), &drag(DM_DRAGOVER));
+        d.passed(1, win(2), &WinCall::Describe);
+        assert_eq!(d.client_gone(3), None, "another program");
+        assert_eq!(d.client_gone(1), leave(2, win(2)));
+        assert_eq!(d.client_gone(1), None, "once");
+        // It moved on to a third program's window before it went.
+        d.passed(1, win(2), &drag(DM_DRAGOVER));
+        d.passed(1, win(2), &drag(DM_DRAGLEAVE));
+        assert_eq!(d.client_gone(1), None, "nothing under it");
+        d.passed(1, win(2), &drag(DM_DRAGOVER));
+        d.passed(1, win(2), &drag(DM_DRAGLEAVE));
+        d.passed(1, win(3), &drag(DM_DRAGOVER));
+        assert_eq!(d.client_gone(1), leave(3, win(3)));
+        d.passed(1, win(2), &drag(DM_DRAGOVER));
+        d.passed(1, win(2), &drag(DM_DROP));
+        assert_eq!(d.client_gone(1), None, "it was dropped");
+        d.passed(1, win(2), &drag(DM_DRAGOVER));
+        assert_eq!(d.client_gone(2), None);
+        assert_eq!(d.client_gone(1), None, "the window went first");
     }
 
     #[test]

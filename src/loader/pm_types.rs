@@ -1535,9 +1535,9 @@ impl WindowManager {
     ///
     /// Its error-info blocks go back to the allocator with the guest
     /// blocks pending (`free_pending_guest_blocks`; code review
-    /// 2026-12-12: they were forgotten, and so never freed). The drag it
-    /// was running is returned, to be ended outside this lock.
-    pub fn forget_thread(&mut self, vcpu: u32) -> Option<super::pm_drag::DragSession> {
+    /// 2026-12-12: they were forgotten, and so never freed). A drag it was
+    /// running has been ended before (`Loader::drag_left`).
+    pub fn forget_thread(&mut self, vcpu: u32) {
         if let Some(notes) = self.deferred_focus.remove(&vcpu) {
             DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
         }
@@ -1556,7 +1556,6 @@ impl WindowManager {
         }
         self.filter_checks.remove(&vcpu);
         self.message_input.forget_thread(vcpu);
-        self.drag.forget_thread(vcpu)
     }
 
     /// WinDestroyMsgQueue: destroy queue `hmq` of thread `tid`, dropping the

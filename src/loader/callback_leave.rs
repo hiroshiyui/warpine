@@ -25,8 +25,7 @@
 
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{self, ChainThen};
-use super::pm_remote::{AfterSent, SentFinish};
-use crate::desktop::proto::WinReply;
+use super::pm_remote::AfterSent;
 use super::{CallbackFrame, FrameKind, Loader};
 use crate::loader::constants::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NO_ERROR};
 
@@ -71,28 +70,11 @@ pub(crate) enum Leave {
     Refused(&'static str),
 }
 
-/// A drag ends with messages to the windows that took part
-/// (`DM_DRAGLEAVE`, `DM_DROPHELP`, `DM_ENDCONVERSATION`), some of them in
-/// other programs that hold its `DRAGINFO`.
-const DRAG: &str = "a drag's end sends messages to the windows that took part: calls that cannot be made while the program unwinds";
-/// The thread waits in `WinSendMsg` or `WinSetWindowPos` for another
-/// program's answer; the message it ran meanwhile was thrown out of.
-const OWN_SEND: &str = "the thread's own call to another program is half made: its answer would arrive for a call that is gone";
 /// The interpreter runs on a host thread of its own and waits for the
 /// handler's answer in the middle of a script.
 const REXX: &str = "the REXX interpreter waits for the handler's answer in the middle of a script";
 /// `WrpStartProcess`' `_DLL_InitTerm`s run before the program's entry.
 const NOT_STARTED: &str = "the program has not started: there is no caller to go on in";
-
-/// What follows a message another program sent, or a `WM_HITTEST`.
-fn leave_of_after(after: &AfterSent) -> Leave {
-    match after {
-        AfterSent::Rerun(_) => Leave::Nothing,
-        AfterSent::ModalLoop { .. } => Leave::Finish,
-        AfterSent::Resume(_) => Leave::Refused(OWN_SEND),
-        AfterSent::Drag => Leave::Refused(DRAG),
-    }
-}
 
 /// How a chain is left, by what its end does. Every ending is named: a
 /// new one does not compile until it is decided here and in
@@ -117,15 +99,14 @@ fn leave_of_chain(then: &ChainThen) -> Leave {
         | ChainThen::LoadModule { .. } | ChainThen::SomFree { .. } | ChainThen::SomConstructed { .. }
         | ChainThen::SomReturnScratch { .. } | ChainThen::LoadLibrary { .. }
         | ChainThen::SomModuleLoaded { .. } | ChainThen::FreeModule { .. } | ChainThen::SomWalkDone { .. } | ChainThen::SomClassLoaded { .. }
-        | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. } => Leave::Finish,
+        | ChainThen::SomIrClassLoaded { .. } | ChainThen::SomDllName { .. } | ChainThen::DropFileError { .. }
         // The pointer event that waited for the answer is dropped.
-        ChainThen::HitTest { after, .. } => match leave_of_after(after) { Leave::Nothing => Leave::Finish, other => other },
-        // The sender is answered as failed; a frame it asked to change
-        // state keeps its state.
-        ChainThen::AnswerSent { finish: SentFinish::Reply | SentFinish::MinMax { .. }, after, .. } =>
-            match leave_of_after(after) { Leave::Nothing => Leave::Finish, other => other },
-        ChainThen::AnswerSent { finish: SentFinish::Drag { .. } | SentFinish::HostDrop { .. } | SentFinish::LazyDrag { .. }, .. }
-        | ChainThen::Drag => Leave::Refused(DRAG),
+        | ChainThen::HitTest { .. }
+        // The sender is answered, as failed or as a window that takes no
+        // drop; the thread's own call to another program is given up.
+        | ChainThen::AnswerSent { .. }
+        // The drag is over; the window under it hears so later.
+        | ChainThen::Drag => Leave::Finish,
         ChainThen::Rexx { .. } => Leave::Refused(REXX),
         ChainThen::StartProcess => Leave::Refused(NOT_STARTED),
     }
@@ -218,9 +199,15 @@ impl Loader {
         }
     }
 
-    /// What follows a sent message or a `WM_HITTEST` that was left.
-    fn after_left(&self, after: AfterSent) {
-        if let AfterSent::ModalLoop { hwnd_dlg, .. } = after { self.dialog_left(hwnd_dlg, false); }
+    /// What the thread `tid` was in when it ran a sent message or a
+    /// `WM_HITTEST` that was left: the exception goes through it too.
+    fn after_left(&self, tid: u32, after: AfterSent) {
+        match after {
+            AfterSent::Rerun(_) => {}
+            AfterSent::ModalLoop { hwnd_dlg, .. } => self.dialog_left(hwnd_dlg, false),
+            AfterSent::Resume(_) => self.own_send_left(tid),
+            AfterSent::Drag => self.drag_left(tid, 0),
+        }
     }
 
     /// What chain `chain` holds, let go, and what its API had begun,
@@ -235,7 +222,8 @@ impl Loader {
             | ChainThen::DialogMnemonic { .. } | ChainThen::MleOverflow { .. } | ChainThen::SomStoreLast { .. }
             | ChainThen::SomFindClassNamed { .. } | ChainThen::SomFindInFile { .. }
             | ChainThen::SomIrRepository { .. } | ChainThen::HelpSubitemNotFound { .. } | ChainThen::HelpKeys { .. }
-            | ChainThen::HelpAfterHooks { .. } | ChainThen::Drag | ChainThen::Rexx { .. } | ChainThen::StartProcess => {}
+            | ChainThen::HelpAfterHooks { .. } | ChainThen::Rexx { .. } | ChainThen::StartProcess => {}
+            ChainThen::Drag => self.drag_left(tid, chain.steps.len()),
             // No frame changes its state: the innermost call's list goes.
             ChainThen::MultMinMax => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -325,12 +313,13 @@ impl Loader {
             // The pointer event that waited for the answer is dropped.
             ChainThen::HitTest { hwnd, after } => {
                 self.shared.window_mgr.lock_or_recover().hit_test_answered(hwnd, super::pm_input::HT_DISCARD);
-                self.after_left(after);
+                self.after_left(tid, after);
             }
-            // The program that sent the message gets no result.
-            ChainThen::AnswerSent { id, after, .. } => {
-                if let (Some(id), Some(link)) = (id, self.shared.desktop_link.get()) { link.answer(id, WinReply::Failed); }
-                self.after_left(after);
+            // The program that sent the message gets no result, and a drag
+            // no window that takes its drop.
+            ChainThen::AnswerSent { id, hwnd, after, finish, .. } => {
+                self.sent_left(id, hwnd, finish);
+                self.after_left(tid, after);
             }
         }
     }
@@ -350,14 +339,16 @@ impl Loader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::desktop::proto::{WinCall, WinReply};
+    use super::super::pm_remote::SentFinish;
 
     /// The procedure's CFA for a frame whose API caller's stack is at
     /// `saved_rsp`: its call is set up just below.
     const BELOW: u64 = 0x100;
 
-    fn frame(saved_rsp: u64, kind: FrameKind) -> CallbackFrame {
+    pub(in crate::loader) fn frame(saved_rsp: u64, kind: FrameKind) -> CallbackFrame {
         CallbackFrame { saved_rip: saved_rsp + 0x100, saved_rsp, call_cfa: saved_rsp - BELOW, kind }
     }
 
@@ -402,26 +393,24 @@ mod tests {
 
     /// Round thirty-one: the kinds that stay refused, each with its
     /// reason; every other ending is left (the match in `leave_of_chain`
-    /// names them all, so a new one is decided before it compiles).
+    /// names them all, so a new one is decided before it compiles). A drag
+    /// and a message run during a send of the thread's own are left since
+    /// round eighty-one.
     #[test]
     fn the_refused_kinds_have_their_reasons() {
         use crate::loader::pm_minmax::WinRect;
         let refused = |then: ChainThen| match leave_of(&chain_frame(0, then).kind) { Leave::Refused(why) => Some(why), _ => None };
-        assert_eq!(refused(ChainThen::Drag), Some(DRAG));
         assert_eq!(refused(ChainThen::Rexx { session: 1 }), Some(REXX));
         assert_eq!(refused(ChainThen::StartProcess), Some(NOT_STARTED));
         let sent = |finish, after| ChainThen::AnswerSent { id: Some(1), hwnd: 2, after, finish, calls: 1 };
-        assert_eq!(refused(sent(SentFinish::Reply, AfterSent::Resume(1))), Some(OWN_SEND));
-        assert_eq!(refused(sent(SentFinish::Reply, AfterSent::Drag)), Some(DRAG));
-        assert_eq!(refused(sent(SentFinish::Drag { msg: 1 }, AfterSent::Rerun(1))), Some(DRAG));
-        assert_eq!(refused(sent(SentFinish::HostDrop { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1))), Some(DRAG));
-        assert_eq!(refused(sent(SentFinish::LazyDrag { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1))), Some(DRAG));
-        assert_eq!(refused(ChainThen::HitTest { hwnd: 1, after: AfterSent::Resume(1) }), Some(OWN_SEND));
-        // Left now: a sent message in a modal loop, a state change asked
-        // by another program, and the kinds with work after the call.
         let modal = AfterSent::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3 };
         let target = WinRect { x: 0, y: 0, cx: 1, cy: 1 };
-        for then in [sent(SentFinish::Reply, modal), sent(SentFinish::MinMax { op: 1, target }, AfterSent::Rerun(1)),
+        for then in [ChainThen::Drag, sent(SentFinish::Reply, AfterSent::Resume(1)), sent(SentFinish::Reply, AfterSent::Drag),
+                     sent(SentFinish::Drag { msg: 1, pdinfo: 0 }, AfterSent::Rerun(1)),
+                     sent(SentFinish::HostDrop { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1)),
+                     sent(SentFinish::LazyDrag { stage: 0, pdinfo: 0, x: 0, y: 0 }, AfterSent::Rerun(1)),
+                     ChainThen::HitTest { hwnd: 1, after: AfterSent::Resume(1) },
+                     sent(SentFinish::Reply, modal), sent(SentFinish::MinMax { op: 1, target }, AfterSent::Rerun(1)),
                      ChainThen::HitTest { hwnd: 1, after: modal }, ChainThen::ModalLoop { dlg_proc: 1, hwnd_dlg: 2, hmq: 3, pqmsg: 0 },
                      ChainThen::MsgInterest { buf: 0 }, ChainThen::FindWord { ordinal: 1, buf: 0, len: 0 },
                      ChainThen::ContainerSort { hwnd: 1, job: 1, ret: 1, keep: false }, ChainThen::GluJob { job: 1 }, ChainThen::SomConstructed { cds: 1 },
@@ -433,10 +422,73 @@ mod tests {
         assert_eq!(leave_of(&FrameKind::PmCallback), Leave::Nothing);
         // A call inside a refused one is not left either.
         let l = Loader::new_mock();
-        let mut stack = vec![chain_frame(0, ChainThen::Drag), frame(0x7000, FrameKind::PmCallback)];
+        let mut stack = vec![chain_frame(0, ChainThen::Rexx { session: 1 }), frame(0x7000, FrameKind::PmCallback)];
         let cfa = stack[0].call_cfa as u32;
         assert_eq!(l.callback_query(&mut stack, CallbackQuery::Leave { cfa }), ERROR_NOT_SUPPORTED);
         assert_eq!(stack.len(), 2, "nothing dropped");
+    }
+
+    /// Round eighty-one: every ending that ran in a modal loop takes the
+    /// dialog with it: a playback, a message-input hook, a message another
+    /// program sent, a hit test.
+    #[test]
+    fn leaving_a_call_in_a_modal_loop_ends_the_dialog() {
+        let endings: [fn(u32) -> ChainThen; 4] = [
+            |dlg| ChainThen::Playback { ordinal: 1, buf: 0, modal: Some([0x1234, dlg, 1]) },
+            |dlg| ChainThen::MessageInput { ordinal: 1, buf: 0, modal: Some([0x1234, dlg, 1]) },
+            |dlg| ChainThen::AnswerSent { id: None, hwnd: 1, after: AfterSent::ModalLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq: 1 },
+                                          finish: SentFinish::Reply, calls: 1 },
+            |dlg| ChainThen::HitTest { hwnd: 1, after: AfterSent::ModalLoop { dlg_proc: 0x1234, hwnd_dlg: dlg, hmq: 1 } }];
+        for then in endings {
+            let l = Loader::new_mock();
+            let (owner, dlg) = modal_dialog(&l, true);
+            l.let_go(chain_frame(0, then(dlg)));
+            assert!(!disabled(&l, owner), "{:?}", then(dlg));
+            assert!(!l.shared.window_mgr.lock_or_recover().is_window(dlg), "{:?}", then(dlg));
+        }
+    }
+
+    /// Round eighty-one: SOM's endings free the words a walk, a scratch
+    /// argument or a class's loading had, and an object being freed may be
+    /// freed again.
+    #[test]
+    fn leaving_soms_calls_frees_their_words() {
+        use crate::loader::som::{DllNameFor, SomLoad};
+        let l = Loader::new_mock();
+        let endings: [fn(u32) -> ChainThen; 5] = [
+            |at| ChainThen::SomWalkDone { ctrl: at, obj: 0x6000, result: 0 },
+            |at| ChainThen::SomReturnScratch { at },
+            |at| ChainThen::SomClassLoaded { id: 1, block: at, how: SomLoad::Program, first: 0, major: 0, minor: 0 },
+            |at| ChainThen::SomIrClassLoaded { block: at },
+            |at| ChainThen::SomDllName { id: 1, block: at, why: DllNameFor::Locate }];
+        for then in endings {
+            let at = l.som_scratch(16).unwrap();
+            l.shared.som.lock_or_recover().freeing.insert(0x6000);
+            l.let_go(chain_frame(0, then(at)));
+            assert!(!l.som_free_mem(at), "{:?}: freed already", then(at));
+        }
+        l.let_go(chain_frame(0, ChainThen::SomWalkDone { ctrl: 0, obj: 0x6000, result: 0 }));
+        assert!(!l.shared.som.lock_or_recover().freeing.contains(&0x6000));
+    }
+
+    /// Round eighty-one: the thread's own call to another program, left by
+    /// a message it ran while it waited, is given up: the calls it had
+    /// still to make are forgotten, and an outer one goes on.
+    #[test]
+    fn leaving_a_send_during_a_send_gives_the_outer_one_up() {
+        const TID: u32 = 3;
+        for then in [ChainThen::AnswerSent { id: None, hwnd: 1, after: AfterSent::Resume(1), finish: SentFinish::Reply, calls: 1 },
+                     ChainThen::HitTest { hwnd: 1, after: AfterSent::Resume(1) }] {
+            let l = Loader::new_mock();
+            {
+                let mut wm = l.shared.window_mgr.lock_or_recover();
+                for _ in 0..2 { wm.remote_sends.begin(TID, vec![(0x77, WinCall::Drag { msg: 1, pdinfo: 0, x: 0, y: 0 })]); }
+            }
+            l.let_go(chain_frame(TID, then));
+            assert_eq!(l.shared.window_mgr.lock_or_recover().remote_sends.depth(TID), 1, "the innermost only: {then:?}");
+            l.let_go(chain_frame(TID, then));
+            assert_eq!(l.shared.window_mgr.lock_or_recover().remote_sends.depth(TID), 0);
+        }
     }
 
     /// A modal dialog with its owner's frame, as `WinDlgBox` runs it.
@@ -648,12 +700,14 @@ mod tests {
 
     /// Code review 2026-12-17: the program waiting for the answer to a
     /// message this thread was running when it left the call (or ended)
-    /// gets one.
+    /// gets one. A drag's message is answered as by a window that takes no
+    /// drop (round eighty-one): the drag of the other program goes on.
     #[test]
     fn a_send_left_unanswered_is_refused() {
         use crate::desktop::client::DesktopLink;
         use crate::desktop::proto::{ClientMsg, ServerMsg, PROTOCOL_VERSION};
         use crate::desktop::transport::Conn;
+        use crate::loader::pm_drag::{DM_DRAGOVER, DM_DROP, DOR_NEVERDROP};
         use crate::loader::pm_hook::CallChain;
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
@@ -667,10 +721,14 @@ mod tests {
         server.set_recv_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let l = Loader::new_mock();
         let _ = l.shared.desktop_link.set(link);
-        let then = ChainThen::AnswerSent { id: Some(77), hwnd: 1, after: AfterSent::Rerun(1), finish: SentFinish::Reply, calls: 1 };
-        let chain = Box::new(CallChain::new(0, Vec::new(), false, then));
-        l.let_go(frame(0x9000, FrameKind::CallChain { chain, stops: false }));
-        let (p, _) = server.recv().unwrap().unwrap();
-        assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Answer { id: 77, reply: WinReply::Failed }));
+        for (finish, want) in [(SentFinish::Reply, WinReply::Failed),
+                               (SentFinish::Drag { msg: DM_DRAGOVER, pdinfo: 0 }, WinReply::Value(DOR_NEVERDROP)),
+                               (SentFinish::Drag { msg: DM_DROP, pdinfo: 0 }, WinReply::Value(0))] {
+            let then = ChainThen::AnswerSent { id: Some(77), hwnd: 1, after: AfterSent::Rerun(1), finish, calls: 1 };
+            let chain = Box::new(CallChain::new(0, Vec::new(), false, then));
+            l.let_go(frame(0x9000, FrameKind::CallChain { chain, stops: false }));
+            let (p, _) = server.recv().unwrap().unwrap();
+            assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Answer { id: 77, reply: want }), "{finish:?}");
+        }
     }
 }

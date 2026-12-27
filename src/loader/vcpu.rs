@@ -448,6 +448,8 @@ impl super::Loader {
         // A tracking it was in ends (pm_track.rs): the capture goes back.
         let track = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu_id).copied();
         if let Some(s) = track { self.finish_track(vcpu_id, &s); }
+        // So does a drag it was running (pm_drag.rs), so another may start.
+        self.drag_left(vcpu_id, 0);
         // A thread's PM message queue goes with it, so that input for its
         // windows is dropped instead of waiting for a reader that is gone.
         {
@@ -463,9 +465,8 @@ impl super::Loader {
             // So do its hook and send-call state (pm_hook.rs), and what else
             // PM keeps by thread (ADR-0191 addendum, ADR-0193 rule 4).
             wm.hooks.forget_thread(vcpu_id);
-            let drag = wm.forget_thread(vcpu_id);
+            wm.forget_thread(vcpu_id);
             drop(wm);
-            if let Some(s) = drag { self.drag_thread_ended(s); }
             self.free_pending_guest_blocks();
             // Its last error is no later thread's on this vCPU, and its
             // pointers are the process's (pointers before window_mgr: taken
