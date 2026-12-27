@@ -33,6 +33,7 @@ use super::guest_ptr::GuestPtr;
 use super::ApiResult;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
 use super::pm_rect::Rectl;
 use crate::gui::font::{self, CjkRegion, FontSpec};
 use crate::gui::surface::{DrawOp, Mix};
@@ -234,11 +235,12 @@ impl super::Loader {
                 self.draw_ps(&t, box_op(x, bottom, x + text_w - 1, y + m.ascent - 1, bg, mix));
             }
             self.draw_ps(&t, DrawOp::TextFont { x, y, text: text.clone(), color: fg, font, mix: t.mix });
-            if flags & DT_UNDERSCORE != 0 {
+            let lines = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(0, |ps| ps.font_lines());
+            if flags & DT_UNDERSCORE != 0 || lines & FATTR_SEL_UNDERSCORE != 0 {
                 let uy = bottom + UNDERLINE_RISE;
                 self.draw_ps(&t, box_op(x, uy, x + text_w - 1, uy, fg, t.mix));
             }
-            if flags & DT_STRIKEOUT != 0 {
+            if flags & DT_STRIKEOUT != 0 || lines & FATTR_SEL_STRIKEOUT != 0 {
                 let sy = y + m.x_height / 2;
                 self.draw_ps(&t, box_op(x, sy, x + text_w - 1, sy, fg, t.mix));
             }
@@ -511,6 +513,35 @@ mod tests {
         assert_eq!(drawn[0].2, "File", "prefix not drawn");
         assert_eq!(drawn[0].3, 0x0000_00FF, "the PS colour");
         assert!(rec.iter().skip(2).any(|op| matches!(op, DrawOp::Box { .. })), "mnemonic underline");
+    }
+
+    /// The lines of the presentation space's logical font (`fsSelection`)
+    /// are drawn as `DT_UNDERSCORE` and `DT_STRIKEOUT` draw them, once.
+    #[test]
+    fn a_fonts_lines_are_drawn() {
+        let drawn = |lines: u16, flags: u32| {
+            let loader = Loader::new_mock();
+            let (hps, surface) = window_ps(&loader);
+            if let Some(ps) = loader.shared.window_mgr.lock_or_recover().ps_map.get_mut(&hps) {
+                ps.log_fonts.insert(1, super::super::pm_types::LogFont { spec: FontSpec::system(), lines });
+                ps.char_set = 1;
+            }
+            put_text(&loader, b"File");
+            assert!(loader.write_rectl(RC, Rectl::new(0, 0, 199, 99)));
+            draw(&loader, hps, -1, flags);
+            let boxes: Vec<_> = surface.lock().unwrap().record.as_ref().unwrap().iter().filter_map(|op| match op {
+                DrawOp::Box { x1, y1, x2, y2, .. } => Some((*x1, *y1, *x2, *y2)),
+                _ => None,
+            }).collect();
+            boxes
+        };
+        assert_eq!(drawn(0, DT_LEFT), []);
+        for (line, flag) in [(FATTR_SEL_UNDERSCORE, DT_UNDERSCORE), (FATTR_SEL_STRIKEOUT, DT_STRIKEOUT)] {
+            let by_font = drawn(line, DT_LEFT);
+            assert_eq!(by_font.len(), 1);
+            assert_eq!(by_font, drawn(0, DT_LEFT | flag));
+            assert_eq!(by_font, drawn(line, DT_LEFT | flag));
+        }
     }
 
     #[test]

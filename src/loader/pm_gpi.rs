@@ -9,7 +9,8 @@ use log::{debug, warn};
 use super::mutex_ext::MutexExt;
 use super::ApiResult;
 use super::constants::*;
-use super::pm_types::{DeviceContext, DrawTarget};
+use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
+use super::pm_types::{DeviceContext, DrawTarget, LogFont};
 use crate::gui::font::{self, FontFamily, FontSpec};
 use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, MAX_STROKE_WIDTH, SOLID_LINE};
 use super::pm_shapes::{self, ArcParams};
@@ -31,6 +32,8 @@ const FATTRS_OFF_MAXBASELINEEXT: u32 = 44; // LONG lMaxBaselineExt
 const FACESIZE: usize = 32;
 const FATTR_SEL_ITALIC: u16 = 0x0001;
 const FATTR_SEL_BOLD:   u16 = 0x0020;
+/// `fsSelection`'s lines: what `LogFont::lines` keeps.
+const FATTR_SEL_LINES:  u16 = FATTR_SEL_UNDERSCORE | FATTR_SEL_STRIKEOUT;
 
 /// Upper bound on the string length GpiQueryTextBox, GpiCharString and
 /// GpiCharStringAt read from the guest (bounds the host allocation).
@@ -618,7 +621,7 @@ impl super::Loader {
                     self.pm_error(vcpu_id, PMERR_SETID_IN_USE);
                     return ApiResult::Normal(GPI_ERROR);
                 }
-                let (spec, ret) = if pfat != 0 {
+                let (font, ret) = if pfat != 0 {
                     let selection = self.guest_read::<u16>(pfat.wrapping_add(FATTRS_OFF_SELECTION)).unwrap_or(0);
                     let face_bytes: Vec<u8> = (0..FACESIZE as u32)
                         .map(|i| self.guest_read::<u8>(pfat.wrapping_add(FATTRS_OFF_FACENAME).wrapping_add(i)).unwrap_or(0))
@@ -633,13 +636,13 @@ impl super::Loader {
                         max_ext.max(0) as u32,
                     );
                     debug!("  GpiCreateLogFont(hps={}, lcid={}, face='{}') → {:?}", hps, lcid, facename, spec);
-                    (spec, FONT_MATCH)
+                    (LogFont { spec, lines: selection & FATTR_SEL_LINES }, FONT_MATCH)
                 } else {
                     debug!("  GpiCreateLogFont(hps={}, lcid={}) → system font", hps, lcid);
-                    (FontSpec::system(), FONT_DEFAULT)
+                    (LogFont { spec: FontSpec::system(), lines: 0 }, FONT_DEFAULT)
                 };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.log_fonts.insert(lcid, spec); }
+                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.log_fonts.insert(lcid, font); }
                 ApiResult::Normal(ret)
             }
             378 => {
@@ -843,7 +846,8 @@ impl super::Loader {
                 debug!("  GpiQueryFontMetrics(hps={}, cb={}, pfm=0x{:08X})", hps, cb, pfm);
                 if pfm != 0 {
                     let font = self.ps_font(hps);
-                    if !self.write_font_metrics(pfm, cb, font) {
+                    let lines = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map_or(0, |ps| ps.font_lines());
+                    if !self.write_font_metrics(pfm, cb, LogFont { spec: font, lines }) {
                         return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                     }
                 }
@@ -883,7 +887,7 @@ impl super::Loader {
                     return ApiResult::Normal(self.pm_fail_value(vcpu_id, PMERR_INVALID_PARAMETERS, GPI_ALTERROR as u32));
                 }
                 for (i, &(spec, matched)) in fonts.iter().take(n).enumerate() {
-                    self.write_font_metrics_matched(afm.wrapping_add((i * cb as usize) as u32), cb, spec, matched);
+                    self.write_font_metrics_matched(afm.wrapping_add((i * cb as usize) as u32), cb, LogFont { spec, lines: 0 }, matched);
                 }
                 self.write_out::<i32>(pl_req, n as i32);
                 ApiResult::Normal((fonts.len() - n) as u32)
@@ -1467,13 +1471,13 @@ impl super::Loader {
     /// bytes so callers that request a partial struct still get the data they fit.
     /// False, nothing written, when those bytes cannot take it (ADR-0193
     /// rule 6: checked first, then written).
-    fn write_font_metrics(&self, addr: u32, cb: u32, spec: FontSpec) -> bool {
-        self.write_font_metrics_matched(addr, cb, spec, 0)
+    fn write_font_metrics(&self, addr: u32, cb: u32, font: LogFont) -> bool {
+        self.write_font_metrics_matched(addr, cb, font, 0)
     }
 
     /// [`Self::write_font_metrics`] with `lMatch` (`GpiQueryFonts` numbers
     /// its fonts from 1; 0 for the selected font's metrics).
-    fn write_font_metrics_matched(&self, addr: u32, cb: u32, spec: FontSpec, matched: i32) -> bool {
+    fn write_font_metrics_matched(&self, addr: u32, cb: u32, LogFont { spec, lines }: LogFont, matched: i32) -> bool {
         // A listing (`GpiQueryFonts`, `matched` its number) reads no host
         // font file whole: a face not drawn yet lists IBM Plex's metrics of
         // its pitch (`font::listed`).
@@ -1535,7 +1539,7 @@ impl super::Loader {
         write_i16(FM_OFF_WIDTHCLASS, FWIDTH_NORMAL);
         write_i16(FM_OFF_TYPE, if spec.family.fixed() { FM_TYPE_FIXED } else { 0 } as i16);
         write_i16(FM_OFF_DEFN, FM_DEFN_OUTLINE as i16);
-        write_i16(FM_OFF_SELECTION, (if spec.bold { FM_SEL_BOLD } else { 0 } | if spec.italic { FM_SEL_ITALIC } else { 0 }) as i16);
+        write_i16(FM_OFF_SELECTION, (lines | if spec.bold { FM_SEL_BOLD } else { 0 } | if spec.italic { FM_SEL_ITALIC } else { 0 }) as i16);
         write_i32(FM_OFF_MATCH, matched);
         true
     }
@@ -2256,6 +2260,22 @@ mod tests {
         assert_eq!(loader.guest_read::<i32>(pfm + super::FM_OFF_AVECHWIDTH).unwrap(), m.avg_char_width);
         let name: Vec<u8> = (0..13).map(|i| loader.guest_read::<u8>(pfm + super::FM_OFF_FACENAME + i).unwrap()).collect();
         assert_eq!(&name, b"IBM Plex Mono");
+
+        // The font's lines are drawn with its text, two more operations, and
+        // once each when the call asks for them too.
+        loader.guest_write::<u16>(pfat + super::FATTRS_OFF_SELECTION, super::FATTR_SEL_LINES).unwrap();
+        assert_eq!(call_gpi(&loader, 368, &[hps, 0, 8, pfat]), super::FONT_MATCH);
+        assert_eq!(call_gpi(&loader, 513, &[hps, 8]), 1);
+        recorded(&surface);
+        call_gpi(&loader, 359, &[hps, ppt, 5, ptext]);
+        let ops = recorded(&surface);
+        assert!(matches!(&ops[..], [DrawOp::TextFont { .. }, DrawOp::Shape { .. }, DrawOp::Shape { .. }]), "{ops:?}");
+        use super::super::pm_text::{CHS_STRIKEOUT, CHS_UNDERSCORE};
+        call_gpi(&loader, 581, &[hps, ppt, 0, CHS_UNDERSCORE | CHS_STRIKEOUT, 5, ptext, 0]);
+        assert_eq!(recorded(&surface).len(), 3);
+        call_gpi(&loader, 453, &[hps, super::FM_SIZE, pfm]);
+        assert_eq!(loader.guest_read::<u16>(pfm + super::FM_OFF_SELECTION).unwrap(), super::FATTR_SEL_LINES);
+        call_gpi(&loader, 513, &[hps, 7]);
 
         // GpiDeleteSetId drops the logical font and falls back to the system font.
         assert_eq!(call_gpi(&loader, 378, &[hps, 7]), 1);

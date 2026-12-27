@@ -111,7 +111,7 @@ impl Loader {
         let known = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(ps) = wm.ps_map.get(&word(1)) else { return false };
-            ps.log_fonts.get(&word(3)).copied()
+            ps.log_fonts.get(&word(3)).map(|f| f.spec)
         };
         let spec = known.unwrap_or_else(|| choice_from_fattrs(&attributes).spec());
         let cp = u32::from(u16::from_le_bytes([attributes[FATTRS_CODEPAGE], attributes[FATTRS_CODEPAGE + 1]]));
@@ -123,7 +123,7 @@ impl Loader {
     pub(super) fn pgl_use_font_of_id(&self, id: u32, first: u32, count: u32, base: u32) -> bool {
         let found = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.ps_map.values().filter(|ps| ps.log_fonts.contains_key(&id)).max_by_key(|ps| ps.hps).map(|ps| (ps.hps, ps.log_fonts[&id]))
+            wm.ps_map.values().filter(|ps| ps.log_fonts.contains_key(&id)).max_by_key(|ps| ps.hps).map(|ps| (ps.hps, ps.log_fonts[&id].spec))
         };
         let (hps, spec) = match found { Some(f) => f, None if id == 0 => (0, FontSpec::system()), None => return false };
         self.pgl_lists(spec, self.ps_codepage(hps), first, count, base)

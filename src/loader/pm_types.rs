@@ -415,6 +415,15 @@ pub enum PsOrigin {
     Cached,
 }
 
+/// A logical font (`GpiCreateLogFont`): the face, and the lines drawn with
+/// its text (`FATTR_SEL_UNDERSCORE`, `FATTR_SEL_STRIKEOUT`), which no face
+/// has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogFont {
+    pub spec: FontSpec,
+    pub lines: u16,
+}
+
 #[derive(Clone)]
 pub struct PresentationSpace {
     pub hps: u32,
@@ -478,7 +487,7 @@ pub struct PresentationSpace {
     /// `GpiQueryCharBox`; `None` until it is set.
     pub char_box_fx: Option<(i32, i32)>,
     /// Logical fonts created by `GpiCreateLogFont`, keyed by LCID.
-    pub log_fonts: HashMap<u32, FontSpec>,
+    pub log_fonts: HashMap<u32, LogFont>,
     /// Bitmaps tagged with a local identifier (`GpiSetBitmapId`), keyed by
     /// LCID; a pattern set may name one (round eight P7).
     pub bitmap_ids: HashMap<u32, u32>,
@@ -654,11 +663,17 @@ impl PresentationSpace {
     /// selected by `GpiSetCharSet` (the system font for LCID 0 or an unknown
     /// LCID), resized by a `GpiSetCharBox` character box when one is set.
     pub fn current_font(&self) -> FontSpec {
-        let mut spec = self.log_fonts.get(&self.char_set).copied().unwrap_or(FontSpec::system());
+        let mut spec = self.log_fonts.get(&self.char_set).map_or(FontSpec::system(), |f| f.spec);
         if self.char_box.1 > 0 {
             spec.px = crate::gui::font::clamp_px(self.char_box.1 as u32);
         }
         spec
+    }
+
+    /// The lines of the selected logical font: `FATTR_SEL_UNDERSCORE` and
+    /// `FATTR_SEL_STRIKEOUT`.
+    pub fn font_lines(&self) -> u16 {
+        self.log_fonts.get(&self.char_set).map_or(0, |f| f.lines)
     }
 }
 

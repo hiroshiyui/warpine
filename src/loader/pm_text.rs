@@ -32,6 +32,7 @@
 use super::constants::*;
 use super::locale::is_dbcs_lead_byte;
 use super::mutex_ext::MutexExt;
+use super::pm_fontdlg::{FATTR_SEL_STRIKEOUT, FATTR_SEL_UNDERSCORE};
 use crate::gui::font::{self, CjkRegion, FontMetricsPx, FontSpec};
 use crate::gui::glyph_transform::{Matrix, IDENTITY};
 use crate::gui::region::RRect;
@@ -659,7 +660,7 @@ impl super::Loader {
 
     fn draw_string(&self, hps: u32, bytes: &[u8], call: StringCall) -> u32 {
         let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
-        let attrs = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.text).unwrap_or_default();
+        let (attrs, lines) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| (ps.text, ps.font_lines())).unwrap_or_default();
         let start = call.at.unwrap_or(t.pos);
         let (units, font) = self.text_units(hps, bytes);
         let fb = FontBox::from(font::metrics(font));
@@ -746,8 +747,8 @@ impl super::Loader {
             }).collect();
             draw(DrawOp::GlyphRun { glyphs, color: t.color, font, mix: t.mix, matrix: attrs.glyph_matrix() });
         }
-        for (flag, which) in [(CHS_UNDERSCORE, Decoration::Underscore), (CHS_STRIKEOUT, Decoration::Strikeout)] {
-            if call.options & flag != 0 {
+        for (flag, of_font, which) in [(CHS_UNDERSCORE, FATTR_SEL_UNDERSCORE, Decoration::Underscore), (CHS_STRIKEOUT, FATTR_SEL_STRIKEOUT, Decoration::Strikeout)] {
+            if call.options & flag != 0 || lines & of_font != 0 {
                 for band in decoration_bands(&units, &lay, &attrs, font, which) {
                     draw(DrawOp::Shape {
                         points: band.iter().map(|&p| world(p)).collect(), closed: true,
