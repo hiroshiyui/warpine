@@ -24,6 +24,9 @@ samples/rust_we_hello/target/
 *.err
 *.res
 *.map
+# Programs built with older releases' SDKs, kept (ADR-0243)
+!/tests/old_programs/**/*.exe
+!/tests/old_programs/**/*.dll
 # Import libraries Open Watcom writes for a sample's DLL (samples/exepack_test)
 samples/**/*.lib
 # Warpine Application Packages and their staging folders (ADR-0165)

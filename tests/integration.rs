@@ -17,6 +17,9 @@ mod child_starts;
 /// Warpine's own commands, asked wrongly.
 #[path = "integration/commands.rs"]
 mod commands;
+/// Programs of older releases.
+#[path = "integration/old_programs.rs"]
+mod old_programs;
 /// The tests that build the programs they run.
 #[path = "integration/own_builds.rs"]
 mod own_builds;
