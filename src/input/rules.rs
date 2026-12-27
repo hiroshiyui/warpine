@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use super::proto::{Answer, EngineMsg, Field, Request, ServiceMsg, VERSION};
+use super::proto::{Answer, EngineMsg, Field, Request, ServiceMsg, OLDEST, VERSION};
 
 /// How long an engine may take to say hello: it starts a program and may
 /// read a dictionary.
@@ -114,9 +114,9 @@ impl Core {
     pub fn answered(&mut self, message: EngineMsg, now: Instant) -> Vec<Do> {
         let mut out = Vec::new();
         match (message, self.engine, self.asked) {
-            (EngineMsg::Hello { version: VERSION }, Engine::Starting { .. }, _) => {
+            (EngineMsg::Hello { version: OLDEST..=VERSION, labels }, Engine::Starting { .. }, _) => {
                 self.engine = Engine::Ready;
-                out.push(Do::Desktop(ServiceMsg::Engine { ready: true }));
+                out.push(Do::Desktop(ServiceMsg::Engine { ready: true, labels }));
                 if self.field == Some(Field::Text) { self.tell(What::Catchup, now + ANSWER_LIMIT, &mut out); }
             }
             (EngineMsg::Hello { .. }, Engine::Starting { .. }, _) => self.lose("it speaks another version", &mut out),
@@ -201,7 +201,7 @@ impl Core {
         let ready = self.engine == Engine::Ready;
         (self.engine, self.told) = (Engine::None, false);
         out.push(Do::EngineLost(why));
-        if ready { out.push(Do::Desktop(ServiceMsg::Engine { ready: false })); }
+        if ready { out.push(Do::Desktop(ServiceMsg::Engine { ready: false, labels: String::new() })); }
         if let Some(asked) = self.asked.take() && asked.what != What::Catchup { self.answer(Answer::default(), out); }
         // Without an engine nothing is asked, so all of it goes.
         while let Some((_, request)) = self.waiting.pop_front() {
@@ -221,14 +221,15 @@ mod tests {
     fn key(seq: u32) -> Request { Request::Key { seq, key: Key { ch: seq, ..Key::default() } } }
     fn focus(seq: u32, field: Option<Field>) -> Request { Request::Focus { seq, field } }
     fn passed(seq: u32) -> Do { Do::Desktop(ServiceMsg::Answer { seq, answer: Answer::default() }) }
-    fn hello() -> EngineMsg { EngineMsg::Hello { version: VERSION } }
+    fn there(ready: bool) -> ServiceMsg { ServiceMsg::Engine { ready, labels: String::new() } }
+    fn hello() -> EngineMsg { EngineMsg::Hello { version: VERSION, labels: String::new() } }
 
     /// A core whose engine is ready and in a text field; its requests are
     /// numbered from 2.
     fn typing(now: Instant) -> Core {
         let mut c = Core::default();
         assert_eq!(c.engine_started(now), [Do::Engine(Request::Hello { version: VERSION })]);
-        assert_eq!(c.answered(hello(), now), [Do::Desktop(ServiceMsg::Engine { ready: true })]);
+        assert_eq!(c.answered(hello(), now), [Do::Desktop(there(true))]);
         assert_eq!(c.request(focus(10, Some(Field::Text)), now), [Do::Engine(focus(1, Some(Field::Text)))]);
         assert_eq!(c.answered(EngineMsg::Answer { seq: 1, answer: Answer::default() }, now), [passed(10)]);
         c
@@ -268,7 +269,7 @@ mod tests {
         c.engine_failed("");
         c.request(focus(15, Some(Field::Password)), now);
         c.engine_started(now);
-        assert_eq!(c.answered(hello(), now), [Do::Desktop(ServiceMsg::Engine { ready: true })]);
+        assert_eq!(c.answered(hello(), now), [Do::Desktop(there(true))]);
         assert_eq!(c.request(key(16), now), [passed(16)]);
     }
 
@@ -297,7 +298,7 @@ mod tests {
         c.request(focus(13, None), now);
         assert_eq!(c.due(), Some(now + ANSWER_LIMIT), "of the key asked about");
         assert_eq!(c.tick(now + ANSWER_LIMIT / 2), []);
-        assert_eq!(c.tick(now + ANSWER_LIMIT), [Do::EngineLost("it does not answer"), Do::Desktop(ServiceMsg::Engine { ready: false }),
+        assert_eq!(c.tick(now + ANSWER_LIMIT), [Do::EngineLost("it does not answer"), Do::Desktop(there(false)),
                                                  passed(11), passed(12), passed(13)]);
         assert_eq!(c.request(key(14), now), [passed(14)]);
         // Its late answer is nobody's, and its stream's end is no second loss.
@@ -325,7 +326,7 @@ mod tests {
         assert_eq!(c.request(focus(1, Some(Field::Text)), now), [passed(1)]);
         c.engine_started(now);
         assert_eq!(c.request(key(2), now), [passed(2)], "until it is there the keys are the program's");
-        assert_eq!(c.answered(hello(), now), [Do::Desktop(ServiceMsg::Engine { ready: true }), Do::Engine(focus(1, Some(Field::Text)))]);
+        assert_eq!(c.answered(hello(), now), [Do::Desktop(there(true)), Do::Engine(focus(1, Some(Field::Text)))]);
         assert_eq!(c.request(key(3), now), []);
         assert!(matches!(c.answered(EngineMsg::Answer { seq: 1, answer: Answer::default() }, now)[..], [Do::Engine(Request::Key { seq: 2, .. })]));
         // Lost while it is told of the field: no answer the desktop did not ask for.
@@ -333,7 +334,19 @@ mod tests {
         c.request(focus(1, Some(Field::Text)), now);
         c.engine_started(now);
         c.answered(hello(), now);
-        assert_eq!(c.engine_failed("it ended"), [Do::EngineLost("it ended"), Do::Desktop(ServiceMsg::Engine { ready: false })]);
+        assert_eq!(c.engine_failed("it ended"), [Do::EngineLost("it ended"), Do::Desktop(there(false))]);
+    }
+
+    /// It cannot label the keys, and is ready all the same.
+    #[test]
+    fn an_engine_of_the_version_before_is_understood() {
+        let now = Instant::now();
+        let mut c = Core::default();
+        c.engine_started(now);
+        let ready = c.answered(EngineMsg::Hello { version: OLDEST, labels: String::new() }, now);
+        assert!(ready.contains(&Do::Desktop(ServiceMsg::Engine { ready: true, labels: String::new() })), "{ready:?}");
+        c.engine_started(now);
+        assert!(matches!(c.answered(EngineMsg::Hello { version: OLDEST - 1, labels: String::new() }, now)[..], [Do::EngineLost(_), ..]));
     }
 
     #[test]
@@ -341,9 +354,9 @@ mod tests {
         let now = Instant::now();
         for message in [hello(), EngineMsg::Answer { seq: 9, answer: Answer::default() }] {
             let mut c = typing(now);
-            assert!(matches!(c.answered(message, now)[..], [Do::EngineLost(_), Do::Desktop(ServiceMsg::Engine { ready: false })]));
+            assert!(matches!(c.answered(message, now)[..], [Do::EngineLost(_), Do::Desktop(ServiceMsg::Engine { ready: false, .. })]));
         }
-        for message in [EngineMsg::Hello { version: VERSION + 1 }, EngineMsg::Answer { seq: 0, answer: Answer::default() }] {
+        for message in [EngineMsg::Hello { version: VERSION + 1, labels: String::new() }, EngineMsg::Answer { seq: 0, answer: Answer::default() }] {
             let mut c = Core::default();
             c.engine_started(now);
             assert!(matches!(c.answered(message, now)[..], [Do::EngineLost(_)]), "never ready: nothing to tell the desktop");

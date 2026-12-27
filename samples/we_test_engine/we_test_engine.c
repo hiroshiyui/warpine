@@ -198,7 +198,7 @@ static VOID key(PVOID pv, const WRPIMEKEY *k, PWRPIMEANSWER a)
     if (said[0]) a->pszCommit = said;
 }
 
-static const WRPIMEENGINE ENGINE = { focus, key, choose };
+static const WRPIMEENGINE ENGINE = { focus, key, choose, "a1- ;ㄤ" };
 
 static APIRET hear(PVOID p, ULONG cb, PULONG pcb) { return DosRead(0, p, cb, pcb); }
 
@@ -285,10 +285,10 @@ static APIRET serve(const WRPIMEENGINE *engine, ULONG by)
 int check(void)
 {
     static const char *const LIST[] = { "日本", "二本" };
-    static const WRPIMEENGINE CARELESS = { focus, key, too_much };
+    static const WRPIMEENGINE CARELESS = { focus, key, too_much, "a1- ;ㄤ" }, LOUD = { focus, key, choose, "a\tb" };
     static const unsigned char REPLIES[] = {
-        /* The version; request 5: "k" composed, mode あ. */
-        5, 0, 0, 0, 1, 3, 0, 0, 0,
+        /* The version, the labels; request 5: "k" composed, mode あ. */
+        15, 0, 0, 0, 1, 4, 0, 0, 0, 8, 0, 'a', '1', '-', ' ', ';', 0xE3, 0x84, 0xA4,
         26, 0, 0, 0, 4, 5, 0, 0, 0, 1, 0, 0, 1, 0, 'k', 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xE3, 0x81, 0x82, 0, 0,
     };
     WRPIMESEGMENT parts[2] = { { 1, WRPIME_CONVERTED }, { 1, WRPIME_SELECTED } };
@@ -349,6 +349,9 @@ int check(void)
     ok(serve(&CARELESS, 64) == ERROR_INVALID_DATA && taken == sizeof REPLIES, "an answer that is none is not sent");
     there -= 1;
     ok(serve(&ENGINE, 64) == ERROR_BAD_FORMAT, "a request cut short is told");
+    there = 0;
+    ask("\x01\x02\0\0\0", 5);
+    ok(serve(&LOUD, 64) == ERROR_INVALID_DATA && !taken, "a control character is no label");
     there = 0;
     ask("\x07\x01\0\0\0", 5);
     ok(serve(&ENGINE, 64) == ERROR_BAD_FORMAT && !taken, "so is one it does not know");

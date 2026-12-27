@@ -143,6 +143,15 @@ impl WindowManager {
         Some((w.x.saturating_add(border), w.y))
     }
 
+    /// Where window `hwnd` is on a desktop `desk_h` high, from its top left;
+    /// nowhere for none.
+    pub fn area_on_desktop(&self, hwnd: u32, desk_h: i32) -> crate::desktop::proto::Area {
+        use crate::desktop::proto::{Area, MAX_COORD};
+        let (Some(w), Some((x, y))) = (self.get_window(hwnd), self.window_origin(hwnd)) else { return Area::default() };
+        let on = |v: i32| v.clamp(-MAX_COORD, MAX_COORD);
+        Area::new(on(x), on(desk_h.saturating_sub(y).saturating_sub(w.cy)), w.cx.clamp(0, MAX_COORD), w.cy.clamp(0, MAX_COORD))
+    }
+
     /// Desktop coordinates of `hwnd`'s bottom-left corner: (0, 0) for the
     /// desktop and object pseudo windows, `None` for an unknown window. A
     /// main window or a dialog is placed on the desktop; every other

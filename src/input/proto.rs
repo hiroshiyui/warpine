@@ -18,8 +18,10 @@
 //! bounds here, and fuzzed (`fuzz/fuzz_targets/input_engine.rs`). This file
 //! names no other module of Warpine, for that target's sake.
 
-/// The version of these messages.
-pub const VERSION: u32 = 3;
+/// The version of these messages, and the oldest engine's that is understood:
+/// one that has no labels for its keys.
+pub const VERSION: u32 = 4;
+pub const OLDEST: u32 = 3;
 /// The largest message, its length not counted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// The longest composition, in characters (as `gui::preedit`'s).
@@ -36,6 +38,8 @@ pub const MAX_CANDIDATE: usize = 32;
 pub const MAX_MODE: usize = 8;
 /// The most selection keys, which is the most candidates a page has.
 pub const MAX_KEYS: usize = 10;
+/// The longest text of labels, in characters.
+pub const MAX_LABELS: usize = 512;
 /// The selection keys of an engine that names none.
 pub const USUAL_KEYS: &str = "123456789";
 /// The most bytes of a character in UTF-8.
@@ -129,16 +133,19 @@ pub struct Answer {
 /// What an engine sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineMsg {
-    Hello { version: u32 },
+    /// `labels`: what the keys of a keyboard on the screen are labelled with,
+    /// words apart by spaces, each a key's character and its label (`1ㄅ`).
+    Hello { version: u32, labels: String },
     Answer { seq: u32, answer: Answer },
 }
 
 /// What the service tells the desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceMsg {
-    /// Whether an engine is there. Without one every key is the program's,
-    /// and what was being composed is over.
-    Engine { ready: bool },
+    /// Whether an engine is there, and what it calls the keys
+    /// ([`EngineMsg::Hello`]). Without one every key is the program's, and
+    /// what was being composed is over.
+    Engine { ready: bool, labels: String },
     Answer { seq: u32, answer: Answer },
 }
 
@@ -355,7 +362,11 @@ impl Request {
 impl EngineMsg {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            EngineMsg::Hello { version } => hello(*version),
+            EngineMsg::Hello { version, labels } => {
+                let mut m = hello(*version);
+                if *version > OLDEST { text(&mut m, labels); }
+                m
+            }
             EngineMsg::Answer { seq, answer } => answered(*seq, answer),
         }
     }
@@ -363,7 +374,13 @@ impl EngineMsg {
     pub fn decode(message: &[u8]) -> Result<EngineMsg, Bad> {
         let mut r = Reader(message);
         let m = match r.u8()? {
-            HELLO => EngineMsg::Hello { version: r.u32()? },
+            HELLO => {
+                let version = r.u32()?;
+                // (Of a later version, nothing else is known.)
+                let labels = if version == VERSION { r.text(MAX_LABELS)? } else { String::new() };
+                if version > VERSION { return Ok(EngineMsg::Hello { version, labels }); }
+                EngineMsg::Hello { version, labels }
+            }
             ANSWER => EngineMsg::Answer { seq: r.u32()?, answer: r.answer()? },
             _ => return Err(Bad::Tag),
         };
@@ -374,7 +391,7 @@ impl EngineMsg {
 impl ServiceMsg {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            ServiceMsg::Engine { ready } => vec![ENGINE, u8::from(*ready)],
+            ServiceMsg::Engine { ready, labels } => { let mut m = vec![ENGINE, u8::from(*ready)]; text(&mut m, labels); m }
             ServiceMsg::Answer { seq, answer } => answered(*seq, answer),
         }
     }
@@ -382,7 +399,7 @@ impl ServiceMsg {
     pub fn decode(packet: &[u8]) -> Result<ServiceMsg, Bad> {
         let mut r = Reader(packet);
         let m = match r.u8()? {
-            ENGINE => ServiceMsg::Engine { ready: r.bool()? },
+            ENGINE => ServiceMsg::Engine { ready: r.bool()?, labels: r.text(MAX_LABELS)? },
             ANSWER => ServiceMsg::Answer { seq: r.u32()?, answer: r.answer()? },
             _ => return Err(Bad::Tag),
         };
@@ -638,8 +655,15 @@ mod tests {
             let m = ServiceMsg::Answer { seq: 5, answer };
             assert_eq!(ServiceMsg::decode(&m.encode()), Ok(m));
         }
-        assert_eq!(EngineMsg::decode(&hello(1)), Ok(EngineMsg::Hello { version: 1 }));
-        assert_eq!(ServiceMsg::decode(&ServiceMsg::Engine { ready: true }.encode()), Ok(ServiceMsg::Engine { ready: true }));
+        for (version, labels) in [(OLDEST, ""), (VERSION, ""), (VERSION, "1ㄅ a1-")] {
+            let m = EngineMsg::Hello { version, labels: labels.into() };
+            assert_eq!(EngineMsg::decode(&m.encode()), Ok(m));
+        }
+        assert_eq!(EngineMsg::decode(&hello(VERSION)), Err(Bad::Short), "without its labels");
+        assert_eq!(EngineMsg::decode(&EngineMsg::Hello { version: VERSION, labels: "a".repeat(MAX_LABELS + 1) }.encode()), Err(Bad::Long));
+        assert_eq!(EngineMsg::decode(&[&hello(VERSION + 1)[..], &[9; 9]].concat()), Ok(EngineMsg::Hello { version: VERSION + 1, labels: String::new() }));
+        let m = ServiceMsg::Engine { ready: true, labels: "1ㄅ".into() };
+        assert_eq!(ServiceMsg::decode(&m.encode()), Ok(m));
         for m in [LaunchMsg::Desktop, LaunchMsg::Engine, LaunchMsg::EngineLost] { assert_eq!(LaunchMsg::decode(&m.encode()), Ok(m)); }
     }
 

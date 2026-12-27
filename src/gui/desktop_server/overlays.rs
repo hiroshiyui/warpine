@@ -88,13 +88,14 @@ impl Layout {
     }
 }
 
-/// Where a list of `size` goes on a `screen`: under the text cursor, above
-/// it where there is no room below, and always on the desktop.
-fn place(size: (i32, i32), cursor: &Area, screen: (i32, i32)) -> (i32, i32) {
+/// Where a list of `size` goes in `view`, the desktop as far as it is seen:
+/// under the text cursor, above it where there is no room below, and always
+/// in view.
+fn place(size: (i32, i32), cursor: &Area, view: &Rect) -> (i32, i32) {
     let below = cursor.y.saturating_add(cursor.h);
     let above = cursor.y.saturating_sub(size.1);
-    let y = if below.saturating_add(size.1) > screen.1 && above >= 0 { above } else { below };
-    (cursor.x.min(screen.0 - size.0).max(0), y.min(screen.1 - size.1).max(0))
+    let y = if below.saturating_add(size.1) > view.y1 && above >= view.y0 { above } else { below };
+    (cursor.x.min(view.x1 - size.0).max(view.x0), y.min(view.y1 - size.1).max(view.y0))
 }
 
 /// Whether the program can get `text` in its code page.
@@ -156,8 +157,10 @@ impl Picture {
 /// The darkness under a system-modal box, over everything else.
 pub struct Veil(Picture);
 
-/// The numbers of the process manager's pictures (ADR-0231) begin here.
+/// The numbers of the process manager's pictures (ADR-0231) begin here, and
+/// those of the on-screen keyboard's.
 pub const PROCESSES_ID: u32 = 1 << 31;
+pub const KEYBOARD_ID: u32 = 1 << 30;
 /// The veil's picture, a number no other reaches, and how opaque it is (of
 /// 255).
 const VEIL_ID: u32 = u32::MAX;
@@ -208,9 +211,10 @@ fn distance(r: &Rect, c: &Rect) -> i32 {
     apart((r.x0, r.x1), (c.x0, c.x1)).max(apart((r.y0, r.y1), (c.y0, c.y1)))
 }
 
-/// The desktop, and what of it the Task Bar leaves free.
+/// The desktop, what of it is in view (not under the on-screen keyboard),
+/// and what of that the Task Bar leaves free.
 #[derive(Debug, Clone, Copy)]
-pub struct Screen { pub size: (i32, i32), pub free: Rect }
+pub struct Screen { pub size: (i32, i32), pub view: Rect, pub free: Rect }
 
 /// A program's text cursor: the line it is in, where in it, whether the
 /// program shows a composition there, and where in the line that begins.
@@ -289,8 +293,8 @@ fn draw_bar(look: &Look, floats: bool, (w, h): (i32, i32), cells: &[(Rect, Cell)
     }
 }
 
-/// What a list was drawn from: the offer's number, the cursor, the screen.
-type ListOf = (u32, Area, (i32, i32));
+/// What a list was drawn from: the offer's number, the cursor, the view.
+type ListOf = (u32, Area, Rect);
 
 #[derive(Default)]
 pub struct Overlays {
@@ -315,23 +319,27 @@ impl Overlays {
         };
         self.cursors.insert(slot, Cursor { line, at, composing, start });
     }
+    /// The line program `slot`'s text cursor is in.
+    pub fn line_of(&self, slot: u32) -> Option<Rect> {
+        self.cursors.get(&slot).map(|c| Rect::at(c.line.x, c.line.y, c.line.w.max(1), c.line.h.max(1)))
+    }
     pub fn gone(&mut self, slot: u32) { self.cursors.remove(&slot); }
 
     /// Show `offer`, if any, once its program shows the composition. What
     /// is to be drawn again, and where the list is now, if that changed.
-    pub fn list(&mut self, offer: Option<&Offer>, colors: &MenuColors, screen: (i32, i32)) -> Option<(Vec<Area>, Option<Place>)> {
+    pub fn list(&mut self, offer: Option<&Offer>, colors: &MenuColors, view: Rect) -> Option<(Vec<Area>, Option<Place>)> {
         let wanted = offer.and_then(|o| {
             let c = self.cursors.get(&o.slot)?;
             let text = Area { x: c.line.x.saturating_add(c.start.clamp(0, c.line.w.max(0))), ..c.line };
             c.composing.then_some((o, o.near.unwrap_or(text)))
         });
-        if wanted.map(|(o, a)| (o.number, a, screen)) == self.list.as_ref().map(|s| s.0) { return None; }
+        if wanted.map(|(o, a)| (o.number, a, view)) == self.list.as_ref().map(|s| s.0) { return None; }
         let mut damage = self.list.take().map_or_else(Vec::new, |s| item_damage(&s.1.item));
         let Some((offer, cursor)) = wanted else { return Some((damage, None)) };
         let face = FontSpec { cjk: CjkRegion::from_codepage(offer.codepage), ..FontSpec::system() };
-        let l = layout(offer, face, screen.0);
+        let l = layout(offer, face, view.width());
         let usable: Vec<bool> = offer.candidates.iter().map(|c| has(offer.codepage, c)).collect();
-        let (x, y) = place((l.w, l.h), &cursor, screen);
+        let (x, y) = place((l.w, l.h), &cursor, &view);
         self.last_id = self.last_id.wrapping_add(1);
         let area = Rect::at(x, y, l.w, l.h);
         let Some(picture) = Picture::new(self.last_id, area, SHADOW_MENU, |cv| l.draw(offer, &usable, cv, colors, face)) else {
@@ -340,7 +348,7 @@ impl Overlays {
         damage.extend(item_damage(&picture.item));
         let rows = (l.first..offer.candidates.len().min(l.first + l.rows)).filter(|&i| usable[i])
             .map(|i| (l.row(i - l.first).offset(x, y), i as u16)).collect();
-        self.list = Some(((offer.number, cursor, screen), picture));
+        self.list = Some(((offer.number, cursor, view), picture));
         Some((damage, Some(Place { area, rows })))
     }
 
@@ -353,7 +361,10 @@ impl Overlays {
             let (size, cells) = cells(&look, docked.map(|r| (r.width(), r.height())), face);
             let area = match home {
                 Home::Docked(_) => docked?,
-                Home::Dragged((x, y)) => Rect::at(x.min(screen.size.0 - size.0).max(0), y.min(screen.size.1 - size.1).max(0), size.0, size.1),
+                Home::Dragged((x, y)) => {
+                    let v = screen.view;
+                    Rect::at(x.min(v.x1 - size.0).max(v.x0), y.min(v.y1 - size.1).max(v.y0), size.0, size.1)
+                }
                 Home::Beside { slot, frame, window } => self.beside(size, slot, (frame, window), &screen)?,
             };
             (!hidden(&area)).then_some((look, docked.is_none(), area, cells))
@@ -425,7 +436,8 @@ mod tests {
     use crate::loader::codepage::CP_UTF8;
 
     const SCREEN: (i32, i32) = (1024, 768);
-    const WHOLE: Screen = Screen { size: SCREEN, free: Rect { x0: 0, y0: 0, x1: SCREEN.0, y1: SCREEN.1 } };
+    const VIEW: Rect = Rect { x0: 0, y0: 0, x1: 1024, y1: 768 };
+    const WHOLE: Screen = Screen { size: SCREEN, view: Rect { x0: 0, y0: 0, x1: SCREEN.0, y1: SCREEN.1 }, free: Rect { x0: 0, y0: 0, x1: SCREEN.0, y1: SCREEN.1 } };
     const CURSOR: Area = Area { x: 100, y: 200, w: 2, h: 16 };
 
     fn offer(n: usize, selected: usize) -> Offer {
@@ -434,11 +446,14 @@ mod tests {
 
     #[test]
     fn it_lies_beside_the_cursor_and_on_the_desktop() {
-        assert_eq!(place((80, 100), &CURSOR, SCREEN), (100, 216));
-        assert_eq!(place((80, 100), &Area::new(1000, 700, 2, 16), SCREEN), (944, 600), "above, and left of the edge");
-        assert_eq!(place((80, 100), &Area::new(-50, -90, 2, 16), SCREEN), (0, 0));
-        assert_eq!(place((80, 100), &Area::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX), SCREEN), (944, 668), "a program's nonsense");
-        assert_eq!(place((80, 900), &CURSOR, SCREEN), (100, 0), "higher than the desktop");
+        assert_eq!(place((80, 100), &CURSOR, &VIEW), (100, 216));
+        assert_eq!(place((80, 100), &Area::new(1000, 700, 2, 16), &VIEW), (944, 600), "above, and left of the edge");
+        assert_eq!(place((80, 100), &Area::new(-50, -90, 2, 16), &VIEW), (0, 0));
+        assert_eq!(place((80, 100), &Area::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX), &VIEW), (944, 668), "a program's nonsense");
+        assert_eq!(place((80, 900), &CURSOR, &VIEW), (100, 0), "higher than the desktop");
+        let seen = Rect { y0: 150, y1: 300, ..VIEW };
+        assert_eq!(place((80, 100), &CURSOR, &seen), (100, 200), "no room above it either");
+        assert_eq!(place((80, 40), &CURSOR, &seen), (100, 216));
     }
 
     #[test]
@@ -462,20 +477,20 @@ mod tests {
     fn it_shows_while_the_program_composes() {
         let (mut c, colors) = (Overlays::default(), MenuColors::default());
         let o = offer(12, 0);
-        assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "no cursor known");
+        assert!(c.list(Some(&o), &colors, VIEW).is_none(), "no cursor known");
         c.cursor(3, CURSOR, 0, false);
-        assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "nothing composed yet");
+        assert!(c.list(Some(&o), &colors, VIEW).is_none(), "nothing composed yet");
         c.cursor(3, CURSOR, 0, true);
-        let (damage, at) = c.list(Some(&o), &colors, SCREEN).expect("it shows");
+        let (damage, at) = c.list(Some(&o), &colors, VIEW).expect("it shows");
         let at = at.unwrap();
         assert_eq!((at.area.x0, at.area.y0, at.rows.len()), (100, 216, 9));
         assert!(at.rows.iter().all(|(r, _)| at.area.contains(r)));
         assert!(!damage.is_empty() && c.placed().count() == 1);
-        assert!(c.list(Some(&o), &colors, SCREEN).is_none(), "as it is");
+        assert!(c.list(Some(&o), &colors, VIEW).is_none(), "as it is");
         c.cursor(3, Area { x: 300, ..CURSOR }, 0, true);
-        assert_eq!(c.list(Some(&o), &colors, SCREEN).unwrap().1.unwrap().area.x0, 300);
+        assert_eq!(c.list(Some(&o), &colors, VIEW).unwrap().1.unwrap().area.x0, 300);
         c.cursor(3, CURSOR, 0, false);
-        let (damage, at) = c.list(Some(&o), &colors, SCREEN).unwrap();
+        let (damage, at) = c.list(Some(&o), &colors, VIEW).unwrap();
         assert!(at.is_none() && !damage.is_empty() && c.placed().count() == 0);
     }
 
@@ -508,7 +523,7 @@ mod tests {
         let (mut c, colors, line) = (Overlays::default(), MenuColors::default(), Area::new(100, 200, 600, 16));
         let mut x = |line, at, composing| {
             c.cursor(3, line, at, composing);
-            c.list(Some(&offer(2, 0)), &colors, SCREEN);
+            c.list(Some(&offer(2, 0)), &colors, VIEW);
             c.list.as_ref().map(|(_, p)| p.item.x)
         };
         assert_eq!(x(line, 0, false), None);
@@ -525,7 +540,7 @@ mod tests {
         let size = (100, 24);
         let (cursor, window) = (Rect::at(100, 200, 2, 16), Rect::at(50, 50, 400, 250));
         let beside = |size, line: &Rect, window: &Rect, list: Option<&Rect>, screen| beside(size, line, line, window, list, &screen);
-        let below = Screen { size: SCREEN, free: Rect::at(0, 28, SCREEN.0, SCREEN.1 - 28) };
+        let below = Screen { view: WHOLE.view, size: SCREEN, free: Rect::at(0, 28, SCREEN.0, SCREEN.1 - 28) };
         assert_eq!(beside(size, &Rect::at(100, 60, 2, 16), &Rect::at(50, 40, 400, 400), None, below).y0, 92, "not on the Task Bar");
         assert_eq!(beside(size, &cursor, &window, None, WHOLE), Rect::at(100, 304, 100, 24), "below the window");
         assert_eq!(beside(size, &cursor, &Rect::at(0, 0, 1024, 768), None, WHOLE), Rect::at(100, 160, 100, 24), "a line above");
@@ -570,6 +585,9 @@ mod tests {
         assert_eq!((place.area.x1, place.area.y0, ids(&o)), (SCREEN.0, 0, id), "on the desktop, the same picture");
         assert!(damage.len() >= 2);
         assert_eq!(place.cells.iter().map(|c| c.1).collect::<Vec<_>>(), [Cell::Grip, Cell::Name, Cell::Mode, Cell::Dock]);
+        let seen = Screen { view: Rect::at(0, 200, SCREEN.0, SCREEN.1 - 200), ..WHOLE };
+        let moved = o.bar(Some((look(Some("Engine"), "あ"), Home::Dragged((5000, -20)))), &colors, seen, |_| false).1.unwrap();
+        assert_eq!(moved.area.y0, 200, "in view while the desktop is moved up");
         assert!(place.cells.iter().all(|(r, _)| place.area.contains(r)));
         assert!(o.bar(Some((look(None, "A"), Home::Beside { slot: 9, frame: 1, window })), &colors, WHOLE, |_| false).1.is_none(), "no cursor known");
         assert!(o.bar(Some((look(None, "A"), Home::Docked(None))), &colors, WHOLE, |_| true).1.is_none(), "under a menu");
@@ -582,7 +600,7 @@ mod tests {
         let candidates: Vec<String> = ["日本", "한국", "ab"].map(String::from).into();
         let rows = |c: &mut Overlays, number, codepage| {
             let o = Offer { slot: 3, number, candidates: candidates.clone(), selected: 0, keys: USUAL_KEYS.into(), codepage, shown: true, near: None };
-            c.list(Some(&o), &MenuColors::default(), SCREEN).unwrap().1.unwrap().rows.iter().map(|r| r.1).collect::<Vec<_>>()
+            c.list(Some(&o), &MenuColors::default(), VIEW).unwrap().1.unwrap().rows.iter().map(|r| r.1).collect::<Vec<_>>()
         };
         assert_eq!(rows(&mut c, 1, 932), [0, 2]);
         assert_eq!(rows(&mut c, 2, 850), [2]);

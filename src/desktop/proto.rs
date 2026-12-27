@@ -44,8 +44,9 @@
 /// 44 `UnreadAsk` / `Unread`, `CloseWindows` and `ShowProcesses`, the process
 /// manager, ADR-0231; 45 `Locale` in place of `Country`, ADR-0233;
 /// 46 `LANGUAGE=` in `Locale`, ADR-0236; 47 `touch` in `Input::Motion`,
-/// `Input::Button` and `Input::Wheel`, ADR-0240).
-pub const PROTOCOL_VERSION: u32 = 47;
+/// `Input::Button` and `Input::Wheel`, ADR-0240; 48 `Field::area` and
+/// `InputType::Address`, ADR-0215 stage 7).
+pub const PROTOCOL_VERSION: u32 = 48;
 /// What a focused control takes, as the host's input method is told
 /// (ADR-0197 addendum 2026-12-16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,11 +92,14 @@ pub enum InputType {
     /// Single keys, read by a program in a text window: the user can switch
     /// the input method on for it.
     Raw = 3,
+    /// An e-mail or web address: as for single keys, the input method is off
+    /// until the user switches it on.
+    Address = 4,
 }
 
 impl InputType {
     fn from_wire(byte: u8) -> Option<InputType> {
-        [InputType::Text, InputType::Password, InputType::Digits, InputType::Raw].into_iter().find(|t| *t as u8 == byte)
+        [InputType::Text, InputType::Password, InputType::Digits, InputType::Raw, InputType::Address].into_iter().find(|t| *t as u8 == byte)
     }
 }
 
@@ -618,8 +622,8 @@ pub enum ClientMsg {
     /// shows no text cursor), whether it still shows a composition, and the
     /// code page it gets text in; whether the program switched the input
     /// method on or off for that window itself (`ImSetIMMode`; `None`: as
-    /// the user has it for the session).
-    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32, on: Option<bool> },
+    /// the user has it for the session); and where that window is.
+    Field { id: u32, window: u32, takes: Option<InputType>, composing: bool, codepage: u32, on: Option<bool>, area: Area },
     /// What this program's input method calls ask for (ADR-0215 stage 4).
     InputMethod(InputWant),
     /// The answer to `UnreadAsk` (ADR-0231): for how many milliseconds the
@@ -1422,9 +1426,9 @@ impl ClientMsg {
                     }
                 }
             }
-            ClientMsg::Field { id, window, takes, composing, codepage, on } => {
+            ClientMsg::Field { id, window, takes, composing, codepage, on, area } => {
                 w = Writer::new(tag::FIELD); w.u32(*id); w.u32(*window); w.u8(takes.map_or(NO_TEXT, |k| k as u8)); w.bool(*composing); w.u32(*codepage);
-                w.u8(on.map_or(AS_THE_SESSION, u8::from));
+                w.u8(on.map_or(AS_THE_SESSION, u8::from)); w.area(area);
             }
         }
         finish(w)
@@ -1502,6 +1506,7 @@ impl ClientMsg {
                 },
                 composing: r.bool()?, codepage: r.u32()?,
                 on: match r.u8()? { AS_THE_SESSION => None, 0 => Some(false), 1 => Some(true), _ => return Err(DecodeError::BadValue) },
+                area: r.area()?,
             },
             tag::INPUT_METHOD => ClientMsg::InputMethod(match r.u8()? {
                 tag::WANT_JOIN => InputWant::Join,
@@ -1711,8 +1716,8 @@ mod tests {
             ClientMsg::Unread { ms: 5001 },
             ClientMsg::ShowProcesses,
             ClientMsg::TextKind(TextKind::Text),
-            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932, on: Some(true) },
-            ClientMsg::Field { id: u32::MAX, window: 0, takes: None, composing: false, codepage: 0, on: None },
+            ClientMsg::Field { id: 7, window: 0x8000_0010, takes: Some(InputType::Raw), composing: true, codepage: 932, on: Some(true), area: Area::new(-3, 4, 50, 6) },
+            ClientMsg::Field { id: u32::MAX, window: 0, takes: Some(InputType::Address), composing: false, codepage: 0, on: None, area: Area::default() },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },

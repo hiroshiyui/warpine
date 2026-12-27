@@ -253,6 +253,8 @@ fn wide(c: char) -> Option<char> {
 }
 
 impl Engine for Composer {
+    fn labels(&self) -> String { self.table.labels() }
+
     fn focus(&mut self, _text: bool) -> Answer {
         self.clear();
         self.state(false)

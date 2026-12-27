@@ -229,7 +229,13 @@ fn push(text: &mut String, segments: &mut Vec<(usize, Kind)>, chars: impl Iterat
     if n > 0 { segments.push((n, kind)); }
 }
 
+/// The DaChen keyboard, which is on the keycaps of every keyboard sold in
+/// Taiwan.
+const LABELS: &str = "1ㄅ qㄆ aㄇ zㄈ 2ㄉ wㄊ sㄋ xㄌ 3ˇ eㄍ dㄎ cㄏ 4ˋ rㄐ fㄑ vㄒ 5ㄓ tㄔ gㄕ bㄖ 6ˊ yㄗ hㄘ nㄙ 7˙ uㄧ jㄨ mㄩ 8ㄚ iㄛ kㄜ ,ㄝ 9ㄞ oㄟ lㄠ .ㄡ 0ㄢ pㄣ ;ㄤ /ㄥ -ㄦ";
+
 impl<K: Keeper> Engine for Composer<K> {
+    fn labels(&self) -> String { LABELS.into() }
+
     fn focus(&mut self, _text: bool) -> Answer {
         self.editor.clear();
         self.editor.ack();

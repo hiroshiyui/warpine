@@ -147,8 +147,8 @@ impl<W: Write> Bench<W> {
                     self.link = None;
                     self.lost("the service ended")?;
                 }
-                Heard::Said(ServiceMsg::Engine { ready: false }) => self.lost("the engine is gone")?,
-                Heard::Said(ServiceMsg::Engine { ready: true }) => self.ready = true,
+                Heard::Said(ServiceMsg::Engine { ready: false, .. }) => self.lost("the engine is gone")?,
+                Heard::Said(ServiceMsg::Engine { ready: true, .. }) => self.ready = true,
                 Heard::Said(answer) => if done(self, Some(&answer)) { return Ok(()) },
             }
         }

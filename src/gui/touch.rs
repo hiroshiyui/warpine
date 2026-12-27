@@ -17,7 +17,7 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Pels of movement for one line scrolled.
 pub const LINE_PELS: f32 = 16.0;
 /// A second tap this soon and this near is put where the first was.
-const DOUBLE_TAP_TIME: Duration = Duration::from_millis(400);
+pub const DOUBLE_TAP_TIME: Duration = Duration::from_millis(400);
 const DOUBLE_TAP_PELS: i32 = 16;
 /// Fingers followed at once; more are no hand's.
 const MAX_FINGERS: usize = 10;
@@ -112,6 +112,9 @@ impl Default for Touch {
 }
 
 impl Touch {
+    /// Whether a finger is down.
+    pub fn is_touched(&self) -> bool { !self.down.is_empty() }
+
     /// When [`Self::tick`] has something to do, if nothing happens before.
     pub fn deadline(&self) -> Option<Instant> {
         match self.doing { Doing::Waiting(since) => Some(since + LONG_PRESS), _ => None }

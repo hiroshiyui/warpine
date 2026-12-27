@@ -59,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
                 core.tick(now)
             }
             6 => core.answered(EngineMsg::Answer { seq: last, answer: Answer { taken: true, ..Answer::default() } }, now),
-            7 => core.answered(EngineMsg::Hello { version: proto::VERSION }, now),
+            7 => core.answered(EngineMsg::Hello { version: proto::VERSION, labels: "1x".into() }, now),
             _ => {
                 let n = data.len().min(usize::from(op));
                 let (bytes, rest) = data.split_at(n);

@@ -32,7 +32,7 @@ mod pinyin {
     pub mod compose;
 }
 
-use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_KEYS, MAX_MODE, MAX_SEGMENTS};
+use ime::{serve, Answer, Engine, Key, Kind, Stop, MAX_CANDIDATES, MAX_CANDIDATE, MAX_COMMIT, MAX_COMPOSITION, MAX_KEYS, MAX_LABELS, MAX_MODE, MAX_SEGMENTS};
 use lookup::{character, Code, Lookup, VK_BACKSPACE, VK_ENTER, VK_ESC, VK_NEWLINE, VK_SPACE};
 use super::proto::{self, EngineMsg, Field, Frames, Request};
 
@@ -40,8 +40,8 @@ use super::proto::{self, EngineMsg, Field, Frames, Request};
 #[test]
 fn an_engine_s_bounds_are_warpines() {
     assert_eq!(ime::VERSION, proto::VERSION);
-    assert_eq!([MAX_COMMIT, MAX_COMPOSITION, MAX_SEGMENTS, MAX_CANDIDATES, MAX_CANDIDATE, MAX_MODE, MAX_KEYS],
-        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS]);
+    assert_eq!([MAX_COMMIT, MAX_COMPOSITION, MAX_SEGMENTS, MAX_CANDIDATES, MAX_CANDIDATE, MAX_MODE, MAX_KEYS, MAX_LABELS],
+        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS, proto::MAX_LABELS]);
 }
 
 /// So are the C interface's, `sdk/include/wrpime.h` and `sdk/libc/wrpime.c`
@@ -53,8 +53,8 @@ fn the_c_interfaces_bounds_are_warpines() {
         let line = header.lines().find_map(|l| l.strip_prefix(&format!("#define WRPIME_{name} "))).unwrap_or_else(|| panic!("WRPIME_{name}"));
         line.split_whitespace().next().unwrap().parse().unwrap()
     };
-    assert_eq!(["MAX_COMMIT", "MAX_COMPOSITION", "MAX_SEGMENTS", "MAX_CANDIDATES", "MAX_CANDIDATE", "MAX_MODE", "MAX_KEYS"].map(defined),
-        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS]);
+    assert_eq!(["MAX_COMMIT", "MAX_COMPOSITION", "MAX_SEGMENTS", "MAX_CANDIDATES", "MAX_CANDIDATE", "MAX_MODE", "MAX_KEYS", "MAX_LABELS"].map(defined),
+        [proto::MAX_COMMIT, proto::MAX_COMPOSITION, proto::MAX_SEGMENTS, proto::MAX_CANDIDATES, proto::MAX_CANDIDATE, proto::MAX_MODE, proto::MAX_KEYS, proto::MAX_LABELS]);
     assert_eq!(["RAW", "CONVERTED", "SELECTED"].map(defined), [Kind::Raw, Kind::Converted, Kind::Selected].map(|k| k as usize));
     let source = include_str!("../../sdk/libc/wrpime.c");
     assert!(source.contains(&format!("enum {{ VERSION = {} }};", proto::VERSION)));
@@ -84,6 +84,7 @@ fn framed(requests: &[Request]) -> Vec<u8> { requests.iter().flat_map(|r| proto:
 /// Says back what it was asked.
 struct Echo(Vec<String>, Answer);
 impl Engine for Echo {
+    fn labels(&self) -> String { "1ㄅ".into() }
     fn focus(&mut self, text: bool) -> Answer { self.0.push(format!("focus {text}")); self.1.clone() }
     fn key(&mut self, key: Key) -> Answer { self.0.push(format!("{key:?}")); self.1.clone() }
     fn choose(&mut self, index: usize) -> Answer { self.0.push(format!("choose {index}")); self.1.clone() }
@@ -106,7 +107,7 @@ fn an_engine_hears_and_says_what_warpine_does() {
         assert_eq!(end, Ok(()));
         assert_eq!(echo.0, ["focus true".into(), format!("{:?}", Key { flags: 0x1B, vk: 7, scan: 30, ch: Some('ß') }),
             format!("{:?}", Key::default()), "choose 258".into(), "focus false".into()]);
-        assert_eq!(said[0], EngineMsg::Hello { version: proto::VERSION });
+        assert_eq!(said[0], EngineMsg::Hello { version: proto::VERSION, labels: "1ㄅ".into() });
         let seqs: Vec<u32> = said[1..].iter().map(|m| match m { EngineMsg::Answer { seq, .. } => *seq, m => panic!("{m:?}") }).collect();
         assert_eq!(seqs, [1, 0x0102_0304, 3, 4, 5]);
         let EngineMsg::Answer { answer, .. } = &said[1] else { panic!() };

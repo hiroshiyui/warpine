@@ -8280,6 +8280,90 @@ fn gui_system_colours_match_golden() {
         "6000 dump {dump}\n6100 quit\n");
 }
 
+/// `sample` under the GUI script `script` in a session of its own in `dir`,
+/// run to its end: what it said. `during` runs meanwhile.
+fn said_in_session(sample: &str, dir: &std::path::Path, script: &str, env: &[(&str, &str)], during: impl FnOnce()) -> String {
+    let file = dir.join("session.script");
+    std::fs::write(&file, script).unwrap();
+    let mut env = env.to_vec();
+    env.push(("WARPINE_GUI_SCRIPT", file.to_str().unwrap()));
+    let mut child = spawn_in_session(sample, &[], dir, &env);
+    let out = read_while_it_runs(child.stdout.take());
+    during();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+    let _ = child.kill();
+    let _ = child.wait();
+    out.join().unwrap()
+}
+
+/// The on-screen keyboard (ADR-0215 stage 7): a finger's tap on a text field
+/// opens it, what is tapped on it is typed there, and it hides with its key
+/// (golden pictures). A window it would cover moves up with the desktop, and
+/// fingers find what they see then. It has digits alone for a numeric field.
+#[test]
+fn gui_the_on_screen_keyboard_types_where_a_finger_taps() {
+    const SAMPLE: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = |n: &str| dir.path().join(format!("{n}.ppm"));
+    // Shift, h, i; the password's; Hide. The program's own window with "k";
+    // the MLE, seen where the desktop is moved to, with "o"; a real key.
+    let script = format!("1000 tap 140 316\n1900 tap 70 692\n2100 tap 494 644\n2300 tap 612 597\n2800 dump {}\n3000 tap 140 356\n3700 tap 612 597\n\
+        4000 tap 986 692\n4400 dump {}\n4600 tap 140 548\n5400 tap 630 644\n6000 dump {}\n6300 tap 140 386\n7100 tap 680 597\n7500 key right\n8000 dump {}\n8300 key alt+f4\n30000 quit\n",
+        dump("typed").display(), dump("hidden").display(), dump("moved").display(), dump("closed").display());
+    let out = said_in_session(SAMPLE, dir.path(), &script, &[], || {});
+    for held in ["entry [Hi]", "password [i]", "mle [o]", "own [k]"] { assert!(out.contains(&format!("pm_ime_test: {held}")), "{held}:\n{out}"); }
+    for n in ["typed", "hidden", "moved", "closed"] {
+        let (w, h, rgb) = parse_ppm(&std::fs::read(dump(n)).unwrap());
+        assert_matches_golden(&format!("screen_keyboard_{n}"), w, h, &rgb, true);
+    }
+    const SPIN: &str = "samples/pm_combo_spin_test/pm_combo_spin_test.exe";
+    if !can_run(SPIN) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("digits.ppm");
+    said_in_session(SPIN, dir.path(), &format!("1500 tap 94 299\n2500 dump {}\n2700 key alt+f4\n6000 quit\n", dump.display()), &[], || {});
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).unwrap());
+    assert_matches_golden("screen_keyboard_digits", w, h, &rgb, true);
+}
+
+/// `WARPINE_SCREEN_KEYBOARD`: "on" opens it for a mouse too, whose clicks
+/// type; "off" for nobody.
+#[test]
+fn gui_the_on_screen_keyboard_follows_its_setting() {
+    const SAMPLE: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    if !can_run(SAMPLE) { return; }
+    for (setting, script, held) in [("on", "1000 click 140 316\n1900 click 494 644\n2300 click 612 597\n2800 key alt+f4\n30000 quit\n", "entry [hi]"),
+                                    ("off", "1000 tap 140 316\n1900 tap 494 644\n2800 key alt+f4\n30000 quit\n", "entry []")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = said_in_session(SAMPLE, dir.path(), script, &[("WARPINE_SCREEN_KEYBOARD", setting)], || {});
+        assert!(out.contains(&format!("pm_ime_test: {held}")), "{setting}:\n{out}");
+    }
+}
+
+/// A finger's tap on a field of another program opens it there: that program
+/// is asked what it takes once it is active, and the one before has none.
+#[test]
+fn gui_the_on_screen_keyboard_opens_in_the_program_tapped() {
+    const SAMPLE: &str = "samples/pm_ime_test/pm_ime_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The second one's window comes over the first's: moved beside it.
+    let script = "4000 drag 200 278 660 278\n4800 tap 140 316\n5700 tap 494 644\n6100 tap 600 316\n7000 tap 612 597\n\
+        7500 key alt+f4\n8100 click 240 278\n8600 key alt+f4\n30000 quit\n";
+    let mut other = None;
+    let out = said_in_session(SAMPLE, dir.path(), script, &[], || {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut child = spawn_in_session(SAMPLE, &[], dir.path(), &[]);
+        other = Some((read_while_it_runs(child.stdout.take()), child));
+    });
+    let (said, mut child) = other.unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    let said = said.join().unwrap();
+    assert!(out.contains("pm_ime_test: entry [h]") && said.contains("pm_ime_test: entry [i]"), "{out}\n{said}");
+}
+
 /// The fingers of [`gui_pm_touch_test_gets_fingers_as_the_mouse`]: a tap, a
 /// double tap, a rest, a rest and a drag, and a drag on the client's own
 /// area; a swipe and a tap on the list box; one finger, two, and one along a

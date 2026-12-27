@@ -690,9 +690,9 @@
 <text xml:space="preserve" text-anchor="start" x="1737" y="-868.43" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0052–0057)</text>
 <text xml:space="preserve" text-anchor="start" x="1634.62" y="-860.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server.rs, gui/desktop_server/effects.rs, gui/desktop_server/overlays.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1584.75" y="-852.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server/processes.rs, gui/desktop_server/processes/draw.rs, gui/desktop_server/processes/serve.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1630.5" y="-844.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server/processes/tests.rs, gui/desktop_server/typing.rs, desktop/model.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1680" y="-836.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/calls.rs, desktop/services.rs, desktop/shutdown.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1753.88" y="-828.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/state.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1590.75" y="-844.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server/processes/tests.rs, gui/desktop_server/screen_keyboard.rs, gui/desktop_server/typing.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1686.38" y="-836.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/model.rs, desktop/calls.rs, desktop/services.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1714.88" y="-828.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/shutdown.rs, desktop/state.rs</text>
 </g>
 <!-- desklink&#45;&gt;deskserver -->
 <g id="edge38" class="edge">

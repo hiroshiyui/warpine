@@ -138,6 +138,8 @@ pub const SETTINGS: &[Setting] = {
             "the directories the host's fonts come from"),
         row("input.engine", "input-engine", Same("WARPINE_INPUT_ENGINE"), PackageId, Session, "System Setup's, else the host's input method",
             "the package of the input method engine that is asked about typed text"),
+        row("input.screen-keyboard", "screen-keyboard", Same("WARPINE_SCREEN_KEYBOARD"), Choice(&["touch", "on", "off"]), Session, "touch",
+            "a keyboard on the screen: where a finger taps a text field, for every text field, or never"),
         row("graphics.vulkan", "vulkan", Flag("WARPINE_GPU", Some("on"), Some("off")), Bool, Kept, "on",
             "programs may use the graphics card, through Vulkan, OpenGL or OpenGL ES"),
         row("sound.enabled", "sound", Flag("WARPINE_NO_SOUND", Some("0"), Some("1")), Bool, Kept, "on",

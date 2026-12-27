@@ -366,6 +366,8 @@ APIRET APIENTRY WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl);
  * WRP_INPUT_DIGITS   digits only, which no input method is asked about
  * WRP_INPUT_KEYS     single keys: the input method is off until the user
  *                    switches it on for this window
+ * WRP_INPUT_ADDRESS  an e-mail or web address: as for single keys, and the
+ *                    keyboard on the screen has the signs of one
  * An ES_UNREADABLE entry field stays a password field.
  * ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER. */
 #define WRP_INPUT_DEFAULT  0
@@ -374,6 +376,7 @@ APIRET APIENTRY WrpSetTaskbarButtonRect(HWND hwndFrame, PRECTL prcl);
 #define WRP_INPUT_PASSWORD 3
 #define WRP_INPUT_DIGITS   4
 #define WRP_INPUT_KEYS     5
+#define WRP_INPUT_ADDRESS  6
 APIRET APIENTRY WrpSetWindowInputType(HWND hwnd, ULONG ulType);
 /* Icon resource idIcon of module pszModule (a module name, searched for as
  * DosLoadModule searches, or a path, inside a .WAP too) as a new pointer,

@@ -191,8 +191,8 @@ mod tests {
             let (ours, theirs) = UnixStream::pair().unwrap();
             self.launcher.send(&LaunchMsg::Engine.encode(), Some(OwnedFd::from(theirs).as_fd())).unwrap();
             assert_eq!(read(&ours), Request::Hello { version: VERSION });
-            write(&ours, &EngineMsg::Hello { version: VERSION });
-            assert_eq!(self.told(), ServiceMsg::Engine { ready: true });
+            write(&ours, &EngineMsg::Hello { version: VERSION, labels: "1ㄅ".into() });
+            assert_eq!(self.told(), ServiceMsg::Engine { ready: true, labels: "1ㄅ".into() });
             ours
         }
 
@@ -257,7 +257,7 @@ mod tests {
             b.ask(key(n));
             assert!(matches!(read(&e), Request::Key { .. }));
             fail(e);
-            assert_eq!(b.told(), ServiceMsg::Engine { ready: false });
+            assert_eq!(b.told(), ServiceMsg::Engine { ready: false, labels: String::new() });
             assert_eq!(b.told(), passed(n));
             assert_eq!(b.launcher.recv().unwrap().unwrap().0, LaunchMsg::EngineLost.encode());
         }
@@ -270,7 +270,7 @@ mod tests {
         let b = bench();
         let e = b.engine();
         b.launcher.send(&LaunchMsg::Drop.encode(), None).unwrap();
-        assert_eq!(b.told(), ServiceMsg::Engine { ready: false });
+        assert_eq!(b.told(), ServiceMsg::Engine { ready: false, labels: String::new() });
         assert_eq!((&e).read(&mut [0; 1]).unwrap(), 0);
         assert_eq!(b.launcher.recv().unwrap().unwrap().0, LaunchMsg::EngineLost.encode());
         // Without one there is nothing to say.

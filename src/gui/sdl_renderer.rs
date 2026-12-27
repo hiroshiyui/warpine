@@ -2579,8 +2579,9 @@ impl SdlRenderer {
         // since its window was last brought up to date.
         if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
         self.tell_text_area(shared);
+        let area = shared.window_mgr.lock_or_recover().area_on_desktop(window, self.desktop_size().1 as i32);
         if let Host::Remote(r) = &self.host {
-            r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage, on }, None);
+            r.link().send(&crate::desktop::proto::ClientMsg::Field { id, window, takes, composing, codepage, on, area }, None);
         }
         self.field_ask = None;
     }

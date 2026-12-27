@@ -55,7 +55,7 @@ const MAX_HELD: usize = 64;
 /// The most windows that read single keys with the engine switched on.
 const MAX_BY_HAND: usize = crate::desktop::state::MAX_INPUT_ON;
 /// SDL's numbers of the mouse buttons.
-const LEFT_BUTTON: u8 = 1;
+pub const LEFT_BUTTON: u8 = 1;
 const RIGHT_BUTTON: u8 = 3;
 /// The most requests of programs that wait for a question's answer.
 const MAX_WANTS: usize = 32;
@@ -225,6 +225,8 @@ pub struct Typing {
     /// The service left a question unanswered: it is asked no more until it
     /// answers.
     silent: bool,
+    /// Each window typed into is asked about, without an engine too.
+    watched: bool,
     /// The user went to the next: this one is asked no more, what it would
     /// compose now being lost.
     leaving: bool,
@@ -329,6 +331,10 @@ impl Typing {
 
     fn is_on(&self, h: Here) -> bool { h.on.unwrap_or_else(|| if h.raw { self.by_hand.contains(&h.at) } else { !self.off }) }
 
+    /// Whether an engine is on where text is typed now; `None` while that is
+    /// not known.
+    pub fn is_on_here(&self) -> Option<bool> { if self.engine { self.here.map(|h| self.is_on(h)) } else { Some(false) } }
+
     /// What the programs that joined are told: whether there is an engine,
     /// whether it is on for text windows, its name for its mode.
     pub fn state(&self) -> (bool, bool, &str) { (self.engine, !self.off, &self.mode) }
@@ -408,7 +414,13 @@ impl Typing {
         }
     }
 
-    /// The user goes to the next input method. What is composed is typed.
+    /// The user goes to the next input method.
+    pub fn next_method(&mut self, queue: &mut VecDeque<Input>) { self.go_to_next(queue); }
+
+    /// Whether there is another one to go to.
+    pub fn has_several(&self) -> bool { self.several }
+
+    /// The next input method. What is composed is typed.
     fn go_to_next(&mut self, queue: &mut VecDeque<Input>) {
         if !self.several { return; }
         if let Some(slot) = self.shown { self.complete(slot, queue); }
@@ -447,11 +459,17 @@ impl Typing {
         self.here = here;
     }
 
+    /// Whether what the focused window takes is asked for the bar's sake.
+    fn asks_for_the_bar(&self) -> bool { if self.engine { !self.silent } else { self.several } }
+
+    /// The on-screen keyboard wants to know it too, or not.
+    pub fn watch(&mut self, watched: bool) { self.watched = watched; }
+
     /// Another window has become active, of program `target`, which is asked
     /// what it takes, for the indicator. Nothing waits for that.
     pub fn moved(&mut self, target: Option<u32>) {
         (self.here, self.look) = (None, None);
-        let Some(slot) = target.filter(|_| if self.engine { !self.silent } else { self.several }) else { return };
+        let Some(slot) = target.filter(|_| self.watched || self.asks_for_the_bar()) else { return };
         // A key's question tells it too, and a program answers only the
         // last one it got.
         if self.asked.as_ref().is_some_and(|a| a.slot == slot && matches!(a.stage, Stage::Field(_))) { return; }
@@ -641,9 +659,9 @@ impl Typing {
     pub fn field(&mut self, slot: u32, said: FieldAnswer, queue: &mut VecDeque<Input>, now: Instant) {
         if self.late.get(&slot) == Some(&said.id) { self.late.remove(&slot); }
         let at = (slot, said.window);
-        let here = Here { at, raw: said.takes == Some(InputType::Raw), on: said.on };
+        let here = Here { at, raw: matches!(said.takes, Some(InputType::Raw | InputType::Address)), on: said.on };
         if self.look.take_if(|l| *l == (slot, said.id)).is_some() {
-            self.here = said.takes.map(|_| here);
+            self.here = said.takes.filter(|_| self.asks_for_the_bar()).map(|_| here);
             return;
         }
         let Some(mut asked) = self.asked.take_if(|a| a.slot == slot && a.stage == Stage::Field(said.id)) else { return };
@@ -657,7 +675,7 @@ impl Typing {
         if self.shown.is_none() && said.composing { (self.shown, self.shown_text) = (Some(slot), String::new()); }
         asked.codepage = said.codepage;
         match &asked.what {
-            What::Key(key @ Input::Key { scancode, .. }, _) if is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw)) => {
+            What::Key(key @ Input::Key { scancode, .. }, _) if is_switch(key) && matches!(said.takes, Some(InputType::Text | InputType::Raw | InputType::Address)) => {
                 self.switch(here, queue);
                 hold(&mut self.taken, *scancode);
                 return;
@@ -668,7 +686,7 @@ impl Typing {
             _ => {}
         }
         let on = match said.takes {
-            Some(InputType::Text | InputType::Raw) => self.is_on(here),
+            Some(InputType::Text | InputType::Raw | InputType::Address) => self.is_on(here),
             // The service is told of these as none, and no key.
             Some(InputType::Password | InputType::Digits) | None => false,
         };

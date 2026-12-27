@@ -15,7 +15,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::ime::{MAX_CANDIDATE, MAX_KEYS, MAX_MODE};
+use super::ime::{MAX_CANDIDATE, MAX_KEYS, MAX_LABELS, MAX_MODE};
 
 /// The longest code, in characters.
 pub const MAX_CODE: usize = 16;
@@ -152,6 +152,12 @@ impl Table {
 
     /// What key `key` is called, if the table has it.
     pub fn name(&self, key: char) -> Option<&str> { self.names.iter().find(|(k, _)| *k == key).map(|(_, n)| &**n) }
+
+    /// What the keys are called, for the keyboard on the screen.
+    pub fn labels(&self) -> String {
+        let all = self.names.iter().filter(|(k, n)| !k.is_whitespace() && !k.is_control() && !n.contains(char::is_whitespace)).map(|(k, n)| alloc::format!("{k}{n}")).collect::<Vec<_>>().join(" ");
+        if all.chars().count() > MAX_LABELS { String::new() } else { all }
+    }
 
     fn range(&self, pairs: &Pairs, code: &str) -> core::ops::Range<usize> {
         let first = pairs.0.partition_point(|p| cut(&self.text, p.code) < code);

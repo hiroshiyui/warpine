@@ -146,6 +146,7 @@ const WRP_INPUT_TEXT: u32 = 2;
 const WRP_INPUT_PASSWORD: u32 = 3;
 const WRP_INPUT_DIGITS: u32 = 4;
 const WRP_INPUT_KEYS: u32 = 5;
+const WRP_INPUT_ADDRESS: u32 = 6;
 
 /// `CONVERSIONPOS` and `CANDIDATEPOS` as words.
 const CONVERSIONPOS_WORDS: usize = 7;
@@ -779,6 +780,7 @@ impl super::Loader {
             WRP_INPUT_PASSWORD => Some(Some(InputType::Password)),
             WRP_INPUT_DIGITS => Some(Some(InputType::Digits)),
             WRP_INPUT_KEYS => Some(Some(InputType::Raw)),
+            WRP_INPUT_ADDRESS => Some(Some(InputType::Address)),
             _ => return ERROR_INVALID_PARAMETER,
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1583,6 +1585,7 @@ mod tests {
         assert_eq!(takes(WRP_INPUT_PASSWORD), (Some(InputType::Password), TextKind::Password, true));
         assert_eq!(takes(WRP_INPUT_DIGITS).0, Some(InputType::Digits));
         assert_eq!(takes(WRP_INPUT_KEYS).0, Some(InputType::Raw));
+        assert_eq!(takes(WRP_INPUT_ADDRESS), (Some(InputType::Address), TextKind::Text, true));
         {
             let mut wm = l.shared.window_mgr.lock_or_recover();
             let entry = wm.get_window_mut(client).unwrap();
@@ -1592,7 +1595,7 @@ mod tests {
         assert_eq!((none.0, none.1), (None, TextKind::Password), "a field that is to get plain keys, from the host's input method too");
         l.shared.window_mgr.lock_or_recover().get_window_mut(client).unwrap().style |= ES_UNREADABLE;
         assert_eq!(takes(WRP_INPUT_TEXT).0, Some(InputType::Password));
-        assert_eq!(l.wrp_set_window_input_type(client, 6), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_set_window_input_type(client, WRP_INPUT_ADDRESS + 1), ERROR_INVALID_PARAMETER);
         assert_eq!(l.wrp_set_window_input_type(frame + 0x5000, WRP_INPUT_TEXT), ERROR_INVALID_HANDLE);
     }
 

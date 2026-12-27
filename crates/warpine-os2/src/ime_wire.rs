@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The version of the messages.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The longest text one answer commits, in characters.
 pub const MAX_COMMIT: usize = 1024;
 /// The longest composition, in characters.
@@ -23,6 +23,8 @@ pub const MAX_CANDIDATE: usize = 32;
 pub const MAX_MODE: usize = 8;
 /// The most selection keys, which is the most candidates a page has.
 pub const MAX_KEYS: usize = 10;
+/// The longest text of labels, in characters.
+pub const MAX_LABELS: usize = 512;
 /// The longest message, which Warpine refuses past it.
 const MAX_MESSAGE: usize = 64 * 1024;
 /// Longer than any request there is.
@@ -157,6 +159,10 @@ pub trait Engine {
     fn key(&mut self, key: Key) -> Answer;
     /// The user pointed at candidate `index` of the last answer.
     fn choose(&mut self, index: usize) -> Answer;
+    /// What the keys of the keyboard on the screen are labelled with, beside
+    /// their letters: words apart by spaces, each a key's character and its
+    /// label (`1ㄅ qㄆ`). Asked once, first of all.
+    fn labels(&self) -> String { String::new() }
 }
 
 /// Why an engine stopped serving, but for the end of its requests.
@@ -189,6 +195,9 @@ pub fn serve(engine: &mut impl Engine, mut read: impl FnMut(&mut [u8]) -> Result
             [HELLO, _, _, _, _] => {
                 let mut m = Vec::from([HELLO]);
                 m.extend(VERSION.to_le_bytes());
+                let labels = engine.labels();
+                if labels.chars().any(char::is_control) || labels.chars().count() > MAX_LABELS { return Err(Stop::Answer("the labels are too long, or have a control character")); }
+                text(&mut m, &labels);
                 m
             }
             [FOCUS, a, b, c, d, field] => said(engine.focus(field != 0), [a, b, c, d])?,

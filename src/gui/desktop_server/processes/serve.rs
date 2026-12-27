@@ -199,11 +199,12 @@ impl Server {
     pub fn draw_processes(&mut self) {
         let p = &mut self.processes;
         if !std::mem::take(&mut p.manager.dirty) { return; }
-        self.damage.extend(p.pictures.drain(..).flat_map(|p| item_damage(&p.item)));
+        let mut damage: Vec<_> = p.pictures.drain(..).flat_map(|p| item_damage(&p.item)).collect();
         // Never the number of a picture that was just shown.
         p.last_id = (p.last_id + 2) % (PROCESSES_ID / 2);
         if let Some(w) = p.manager.window() { p.pictures = w.pictures(PROCESSES_ID | p.last_id, &self.sys_colors); }
-        self.damage.extend(p.pictures.iter().flat_map(|p| item_damage(&p.item)));
+        damage.extend(p.pictures.iter().flat_map(|p| item_damage(&p.item)));
+        self.damage_screen(damage);
     }
 }
 

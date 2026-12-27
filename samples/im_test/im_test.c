@@ -220,6 +220,7 @@ static void types(HWND frame)
     check(!WrpSetWindowInputType(win[PLACED], WRP_INPUT_NONE) && !WrpSetWindowInputType(win[OWN], WRP_INPUT_TEXT)
           && !WrpSetWindowInputType(win[NONE], WRP_INPUT_KEYS), "WrpSetWindowInputType");
     check(!WrpSetWindowInputType(frame, WRP_INPUT_PASSWORD) && !WrpSetWindowInputType(frame, WRP_INPUT_DEFAULT), "and back");
+    check(!WrpSetWindowInputType(frame, WRP_INPUT_ADDRESS) && !WrpSetWindowInputType(frame, WRP_INPUT_DEFAULT), "an address, and back");
     check(WrpSetWindowInputType(win[OWN], 77) == ERROR_INVALID_PARAMETER && WrpSetWindowInputType(0x7FFFFFF0, WRP_INPUT_TEXT) == ERROR_INVALID_HANDLE, "its errors");
 }
 

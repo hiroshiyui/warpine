@@ -136,6 +136,8 @@ fn desktop_server(rest: &[String]) -> i32 {
     // are for the user's language; drive C is out of its reach once it is
     // confined.
     let locale = loader::locale::Os2Locale::of_session();
+    // The on-screen keyboard has the keys of the session's.
+    let layout = loader::kbd_layout::of_session();
     // The server reaches the session and the display only (ADR-0111): its
     // services directory granted by name, as it may lie outside the runtime
     // directory (`WARPINE_PIPE_DIR`).
@@ -145,7 +147,7 @@ fn desktop_server(rest: &[String]) -> i32 {
     if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
         eprintln!("warpine: desktop server cannot watch for signals: {e}");
     }
-    gui::desktop_server::run(dir, input, keeper, locale)
+    gui::desktop_server::run(dir, input, keeper, locale, layout)
 }
 
 /// The input service (ADR-0215), started by its launcher with their link as

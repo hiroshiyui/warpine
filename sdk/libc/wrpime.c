@@ -8,7 +8,7 @@
 #include <string.h>
 
 enum { HELLO = 1, FOCUS = 2, KEY = 3, ANSWER = 4, CHOOSE = 9 };
-enum { VERSION = 3 };
+enum { VERSION = 4 };
 /* The longest message Warpine takes, and longer than any request. */
 enum { MAX_MESSAGE = 64 * 1024, MAX_REQUEST = 64 };
 /* A message's length goes before it. */
@@ -134,6 +134,8 @@ APIRET WrpImeServeOver( const WRPIMEENGINE *pEngine, PVOID pv, PFNWRPIMEREAD pfn
         if( in[0] == HELLO && cb == 5 ) {
             put8( HELLO );
             put32( VERSION );
+            if( characters( pEngine->pszLabels, WRPIME_MAX_LABELS ) < 0 ) return( ERROR_INVALID_DATA );
+            put_text( pEngine->pszLabels );
         } else {
             /* The request's number is in[1..5]. */
             if( in[0] == FOCUS && cb == 6 ) {

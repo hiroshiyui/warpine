@@ -108,6 +108,8 @@ impl HostPointer {
         if self.touched { self.mouse.show_cursor(false); }
     }
 
+    pub fn is_touched(&self) -> bool { self.touched }
+
     /// Whether fingers move the pointer now: it is hidden then, whatever
     /// programs ask for.
     pub fn moved_by_touch(&mut self, touched: bool) {

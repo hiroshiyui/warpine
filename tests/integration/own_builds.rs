@@ -1269,7 +1269,7 @@ fn an_input_method_engine_is_asked_through_the_service() {
     let checked = Command::new("timeout").arg("30").arg(warpine()).arg(engine.with_extension("exe")).envs(PINNED_ENV.iter().copied())
         .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_DATA_HOME", dir.path()).output().expect("run warpine");
     let said = String::from_utf8_lossy(&checked.stdout);
-    assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 18, "{said}");
+    assert!(checked.status.success() && !said.contains("FAIL") && said.matches("ok: ").count() == 19, "{said}");
     let once = |steps: &str| {
         let mut child = trial(dir.path(), &engine).spawn().expect("run warpine");
         child.stdin.take().unwrap().write_all(steps.as_bytes()).unwrap();
@@ -7870,17 +7870,7 @@ fn shells_task_bar(we: bool) {
 /// pm_ime_test's window under `script` with the test engine, in a session
 /// of its own in `dir`; `during` runs meanwhile.
 fn type_with_the_engine(dir: &Path, engine: &Path, script: &str, during: impl FnOnce()) -> String {
-    let file = dir.join("session.script");
-    std::fs::write(&file, script).unwrap();
-    let mut child = spawn_in_session("samples/pm_ime_test/pm_ime_test.exe", &[], dir,
-        &[("WARPINE_GUI_SCRIPT", file.to_str().unwrap()), ("WARPINE_INPUT_ENGINE", engine.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")]);
-    let out = read_while_it_runs(child.stdout.take());
-    during();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
-    let _ = child.kill();
-    let _ = child.wait();
-    let text = out.join().unwrap();
+    let text = said_in_session("samples/pm_ime_test/pm_ime_test.exe", dir, script, &[("WARPINE_INPUT_ENGINE", engine.to_str().unwrap()), ("WARPINE_CODEPAGE", "1208")], during);
     assert!(text.contains("pm_ime_test: list ["), "it did not end by itself:\n{text}");
     text
 }
@@ -7924,6 +7914,25 @@ fn gui_pm_ime_test_types_bopomofo() {
     const LEARNED: &str = "warpine-engine-data";
     std::fs::rename(dir.path().join(LEARNED), next.path().join(LEARNED)).expect("something was learned");
     assert_eq!(typed(next.path(), "3000 text hk4g4\n3600 key enter"), "側室");
+}
+
+/// An input method typed with on the on-screen keyboard (ADR-0215 stage 7),
+/// whose keys have the engine's labels, but not for a password.
+#[test]
+fn gui_the_on_screen_keyboard_types_through_the_engine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    if !sample_exists("samples/pm_ime_test/pm_ime_test.exe") { return; }
+    let Some(engine) = test_engine(dir.path()) else { return };
+    let dump = |n: &str| dir.path().join(format!("{n}.ppm"));
+    // k, a, space bar.
+    let script = format!("1000 tap 140 316\n1900 tap 630 644\n2100 tap 155 644\n2400 dump {}\n2600 tap 545 740\n3000 tap 943 644\n3500 tap 140 356\n4200 tap 155 644\n4600 dump {}\n\
+        5000 key alt+f4\n30000 quit\n", dump("labels").display(), dump("password").display());
+    let out = type_with_the_engine(dir.path(), &engine, &script, || {});
+    assert_eq!(["entry", "password"].map(|f| holds(&out, f)), ["か", "a"], "{out}");
+    for n in ["labels", "password"] {
+        let (w, h, rgb) = parse_ppm(&std::fs::read(dump(n)).unwrap());
+        assert_matches_golden(&format!("screen_keyboard_{n}"), w, h, &rgb, true);
+    }
 }
 
 /// What pm_ime_test's `field` holds, by its report.
@@ -8295,7 +8304,7 @@ fn gui_im_test_windows_say_what_they_take() {
         3800 click 240 448\n4100 text ka\n4400 key ctrl+space\n4700 text ka\n5000 key space\n5300 key enter\n5700 key alt+f4\n30000 quit\n";
     for program in &programs {
         let (out, home) = run_im_test(program, script, &["/TYPE"], &[("WARPINE_INPUT_ENGINE", engine.to_str().unwrap())]);
-        assert!(out.contains("im_test: done 3/3"), "{out}");
+        assert!(out.contains("im_test: done 4/4"), "{out}");
         assert_eq!(["placed", "own", "none", "told"].map(|w| told(&out, w)), ["ka", "か", "kaか", ""], "{out}");
         let (w, h, rgb) = parse_ppm(&std::fs::read(home.path().join("type.ppm")).unwrap());
         assert_matches_golden("im_test_type", w, h, &rgb, true);

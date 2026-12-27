@@ -37,6 +37,7 @@ extern "C" {
 #define WRPIME_MAX_CANDIDATE   32    /* characters */
 #define WRPIME_MAX_MODE        8     /* characters */
 #define WRPIME_MAX_KEYS        10    /* characters, and candidates to a page */
+#define WRPIME_MAX_LABELS      512   /* characters */
 
 /* A key, as WM_CHAR tells it, with its character in Unicode. */
 typedef struct _WRPIMEKEY {
@@ -86,6 +87,10 @@ typedef struct _WRPIMEENGINE {
     VOID (*pfnKey)(PVOID pv, const WRPIMEKEY *pKey, PWRPIMEANSWER pAnswer);
     /* The user pointed at candidate ulIndex of the last answer. */
     VOID (*pfnChoose)(PVOID pv, ULONG ulIndex, PWRPIMEANSWER pAnswer);
+    /* What the keys of the keyboard on the screen are labelled with, beside
+     * their letters: words apart by spaces, each a key's character and its
+     * label ("1\u3105 q\u3106"). NULL: nothing. */
+    PCSZ pszLabels;
 } WRPIMEENGINE, *PWRPIMEENGINE;
 
 /* What an engine's DLL exports; its result is the process's. */

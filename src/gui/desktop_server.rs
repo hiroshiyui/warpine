@@ -64,6 +64,7 @@
 mod effects;
 mod overlays;
 mod processes;
+pub mod screen_keyboard;
 mod typing;
 pub(crate) use typing::FIELD_LIMIT;
 
@@ -89,6 +90,7 @@ use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
 use crate::loader::session_threads::{proc_start_time, Identity};
+use crate::loader::kbd_layout::Layout;
 use crate::loader::locale::Os2Locale;
 use crate::settings::locale_names::{Said, MAX_SAID};
 use crate::loader::MutexExt;
@@ -499,8 +501,8 @@ const _: () = assert!(MAX_SAID <= crate::desktop::proto::MAX_NAME, "a locale's t
 /// `input`: the input methods' launcher, started before this process was
 /// confined (ADR-0215), and `keeper`: the process keeper, as well (ADR-0231). `locale`: the
 /// session's as drive C has it, read before that too.
-pub fn run(dir: &Path, input: Option<crate::input::client::Launched>, keeper: Option<crate::keeper::client::Keeper>, locale: Os2Locale) -> i32 {
-    match Server::start(dir, input, locale) {
+pub fn run(dir: &Path, input: Option<crate::input::client::Launched>, keeper: Option<crate::keeper::client::Keeper>, locale: Os2Locale, layout: &'static Layout) -> i32 {
+    match Server::start(dir, input, locale, layout) {
         Ok(mut s) => {
             s.set_keeper(keeper);
             s.run()
@@ -544,6 +546,13 @@ struct Server {
     typing: typing::Typing,
     overlays: overlays::Overlays,
     processes: processes::serve::Processes,
+    /// The on-screen keyboard (ADR-0215 stage 7), and what the engine's keys
+    /// are labelled with.
+    screen_keyboard: screen_keyboard::Panel,
+    /// The text cursor's line on the desktop and where it is in it, where
+    /// the host's input method shows its list.
+    hosts_list_at: Option<(Area, i32)>,
+    engine_labels: String,
     /// With its number: what an earlier one said still comes after it.
     input_service: Option<(u32, Arc<crate::input::client::Link>)>,
     /// The launcher, the user's input methods, and the programs' calls about
@@ -663,7 +672,7 @@ impl Server {
         }
     }
 
-    fn start(dir: &Path, input: Option<crate::input::client::Launched>, first_locale: Os2Locale) -> std::io::Result<Server> {
+    fn start(dir: &Path, input: Option<crate::input::client::Launched>, first_locale: Os2Locale, layout: &'static Layout) -> std::io::Result<Server> {
         // A server that died left what its programs need (ADR-0224). This one
         // is started under the desktop lock, so no other writes it.
         let clock = state_clock();
@@ -679,6 +688,9 @@ impl Server {
         // would only queue a quit event.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
         super::desktop_events::take_fingers_from_sdl();
+        let opens = screen_keyboard::Opens::from_env();
+        // One keyboard on the screen is enough.
+        if opens != screen_keyboard::Opens::Never { sdl3::hint::set("SDL_ENABLE_SCREEN_KEYBOARD", "0"); }
         let sdl = sdl3::init().map_err(std::io::Error::other)?;
         let video = sdl.video().map_err(std::io::Error::other)?;
         info!("desktop server: SDL video driver {}", video.current_video_driver());
@@ -762,6 +774,8 @@ impl Server {
             // again.
             serials = ClipboardSerials { text: next_serial(s.clipboard.0), metafile: next_serial(s.clipboard.1) };
         }
+        let mut screen_keyboard = screen_keyboard::Panel::new(opens, layout);
+        screen_keyboard.resized((w as i32, h as i32));
         let mut typing = typing::Typing::default();
         // Its lower half is as random.
         typing.number_from(random_start() as u32);
@@ -771,7 +785,7 @@ impl Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
-            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services, announced_active: left.as_ref().map_or(0, |s| s.active), text_kind: Default::default(), typing, touch: Default::default(), overlays: Default::default(), processes: Default::default(), screen_keyboard, hosts_list_at: None, engine_labels: String::new(), input_service: None, engine_due: None, look_after: None, input_launcher: None, method_left: None, methods: Default::default(), input_calls: HashMap::new(), work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: random_start(), damage: Vec::new(), full: true, veil: None, veiled_for: None, effects: animated.then(|| effects::ServerEffects::new(stepped)), motion, backlog: false,
             next_frame: now, frame_period,
@@ -937,6 +951,7 @@ impl Server {
             for c in self.clients.values() { c.flush(); }
             self.run_script();
             self.rested();
+            self.keep_screen_keyboard();
             self.typing.tick(&mut self.queue, Instant::now());
             self.dispatch_input();
             self.check_stall();
@@ -978,7 +993,7 @@ impl Server {
         if let Some(at) = self.processes.deadline() {
             timeout = timeout.min(at.saturating_duration_since(now));
         }
-        if let Some(at) = self.touch.deadline() {
+        if let Some(at) = self.touch.deadline().into_iter().chain(self.screen_keyboard.deadline()).min() {
             timeout = timeout.min(at.saturating_duration_since(now));
         }
         if let Some(at) = self.typing.deadline() {
@@ -1013,6 +1028,7 @@ impl Server {
                     let (w, h) = crate::gui::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
                     self.comp.resize(w, h);
                     self.model.set_screen(w, h);
+                    self.screen_keyboard.resized((w as i32, h as i32));
                     if let Some(p) = self.processes.manager.window_mut() { p.resized((w as i32, h as i32)); self.processes.manager.dirty = true; }
                     self.full = true;
                     self.broadcast(&ServerMsg::Resized { width: w, height: h });
@@ -1020,7 +1036,10 @@ impl Server {
                 }
                 WindowEvent::Exposed => self.full = true,
                 WindowEvent::FocusGained => self.sync_clipboard(),
-                WindowEvent::FocusLost => self.typing.focus_lost(),
+                WindowEvent::FocusLost => {
+                    self.typing.focus_lost();
+                    for i in self.screen_keyboard.forget() { self.queue_input(i); }
+                }
                 _ => {}
             },
             Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => self.full = true,
@@ -1045,6 +1064,7 @@ impl Server {
                     return self.on_finger(f, Instant::now());
                 }
                 if is_mouse(&e) { self.pointer.moved_by_touch(is_touch(&e)); }
+                if matches!(e, Event::KeyDown { .. }) { self.screen_keyboard.keyboard_used(); }
                 if let Some(input) = to_input(&e) {
                     if let Input::Motion { x, y, .. } | Input::Button { x, y, .. } | Input::Wheel { x, y, .. } = input {
                         self.last_pointer = (x, y);
@@ -1055,7 +1075,19 @@ impl Server {
         }
     }
 
+    /// Tell the host's input method where the text cursor is on the screen.
+    fn place_hosts_list(&mut self) {
+        let Some((area, cursor)) = self.hosts_list_at else { return };
+        // The window's points (ADR-0159 addendum).
+        let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
+        let px = |v: i32| (v as f32 * k).round() as i32;
+        let y = area.y.saturating_sub(self.screen_keyboard.pan());
+        let rect = sdl3::rect::Rect::new(px(area.x), px(y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
+        self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
+    }
+
     fn on_finger(&mut self, finger: super::touch::Finger, now: Instant) {
+        if self.finger_on_screen_keyboard(&finger, now) { return; }
         let acts = self.touch.finger(finger, now);
         self.act(acts);
     }
@@ -1070,10 +1102,14 @@ impl Server {
         for a in acts { self.on_sdl(super::desktop_events::touch_event(a)); }
     }
 
-    /// Queue `input`, unless it is the process manager's (ADR-0231);
-    /// pointer moves waiting next to each other become one.
-    fn queue_input(&mut self, input: Input) {
-        if self.manage(&input) { return; }
+    /// Queue `input`, unless it is the process manager's (ADR-0231) or the
+    /// on-screen keyboard's; pointer moves waiting next to each other become
+    /// one. It comes at a point of the screen, and goes on at the desktop's.
+    fn queue_input(&mut self, mut input: Input) {
+        if self.manage(&input) || self.on_screen_keyboard(&input) { return; }
+        if let Input::Motion { y, .. } | Input::Button { y, .. } | Input::Wheel { y, .. } | Input::Drop { y, .. } = &mut input {
+            *y = y.saturating_add(self.screen_keyboard.pan()).min(crate::desktop::proto::MAX_COORD);
+        }
         if let (Some(Input::Motion { x, y, dx, dy, buttons, touch }), Input::Motion { x: nx, y: ny, dx: ndx, dy: ndy, buttons: nb, touch: nt })
             = (self.queue.back_mut(), &input) && touch == nt {
             (*x, *y, *buttons) = (*nx, *ny, *nb);
@@ -1147,6 +1183,7 @@ impl Server {
             if pointer_input && let Some(shape) = self.owners.entered(slot) {
                 self.pointer.apply(shape);
             }
+            self.screen_keyboard.saw(slot, &input, Instant::now());
             client.send(&ServerMsg::Input { token, input });
             if !client.unresponsive {
                 self.in_flight.sent(token, slot, moves_focus, Instant::now());
@@ -1169,7 +1206,8 @@ impl Server {
         let offer = self.typing.offer().filter(|o| typed_into == Some(o.slot));
         let (w, h) = self.comp.size();
         let colors = super::popup_menu::MenuColors::of(&self.sys_colors);
-        if let Some((damage, place)) = self.overlays.list(offer, &colors, (w as i32, h as i32)) {
+        let view = self.screen_keyboard.view((w as i32, h as i32));
+        if let Some((damage, place)) = self.overlays.list(offer, &colors, view) {
             self.damage.extend(damage);
             self.typing.placed(place);
         }
@@ -1184,7 +1222,7 @@ impl Server {
         // Under an open menu, it is not seen.
         let model = &self.model;
         let free = model.work_area().map(|(x, y, w, h)| Rect::at(x, y, w as i32, h as i32));
-        let screen = overlays::Screen { size: (w as i32, h as i32), free: free.unwrap_or(Rect::at(0, 0, w as i32, h as i32)) };
+        let screen = overlays::Screen { size: (w as i32, h as i32), view, free: free.map_or(view, |f| f.intersect(&view)) };
         let (damage, place) = self.overlays.bar(wanted, &colors, screen, |r| model.menu_over(&Area::new(r.x0, r.y0, r.width(), r.height())));
         self.damage.extend(damage);
         self.typing.bar_is(place);
@@ -1413,7 +1451,10 @@ impl Server {
             Incoming::InputChoice(ChoiceMsg::Done { call, ok }) => self.input_done(call, ok),
             Incoming::InputChoice(_) => {}
             Incoming::InputSays(n, _) if self.input_service.as_ref().is_none_or(|(m, _)| *m != n) => {}
-            Incoming::InputSays(_, crate::input::proto::ServiceMsg::Engine { ready }) => self.set_engine(ready),
+            Incoming::InputSays(_, crate::input::proto::ServiceMsg::Engine { ready, labels }) => {
+                self.engine_labels = labels;
+                self.set_engine(ready);
+            }
             Incoming::InputSays(_, crate::input::proto::ServiceMsg::Answer { seq, answer }) => {
                 self.typing.answer(seq, answer, &mut self.queue, Instant::now());
             }
@@ -1518,7 +1559,12 @@ impl Server {
                 if let Some(c) = self.clients.get_mut(&slot) { c.text_kind = kind; }
                 if self.is_active(slot) { self.follow_text_kind(); }
             }
-            ClientMsg::Field { id, window, takes, composing, codepage, on } => {
+            ClientMsg::Field { id, window, takes, composing, codepage, on, area } => {
+                // (No window: its keys are a menu's for now.)
+                if self.is_active(slot) && (window != 0 || takes.is_some()) {
+                    let area = Rect::at(area.x, area.y, area.w, area.h);
+                    self.screen_keyboard.takes(slot, takes.map(|kind| screen_keyboard::Takes { slot, window, kind, area }));
+                }
                 self.typing.field(slot, typing::FieldAnswer { id, window, takes, composing, codepage, on }, &mut self.queue, Instant::now());
             }
             ClientMsg::Unread { ms } => if let Some(c) = self.clients.get_mut(&slot) {
@@ -1544,6 +1590,8 @@ impl Server {
                 }
                 if options & LCOL_RESET != 0 { self.sys_colors.reset(); }
                 self.damage.extend(self.overlays.redraw());
+                let keyboard = self.screen_keyboard.redraw();
+                self.damage_screen(keyboard);
                 self.processes.manager.dirty = true;
                 for (clr, rgb) in pairs {
                     self.sys_colors.set(clr, rgb);
@@ -1596,17 +1644,15 @@ impl Server {
             ClientMsg::WarpPointer { x, y } => {
                 if self.script.is_none() {
                     let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
+                    let y = y.saturating_sub(self.screen_keyboard.pan());
                     self.mouse.warp_mouse_in_window(self.comp.window(), x as f32 * k, y as f32 * k);
                 }
             }
             ClientMsg::TextArea { area, cursor, composing } => {
                 self.overlays.cursor(slot, area, cursor, composing);
                 if self.is_active(slot) { self.typing.cursor_moved(slot); }
-                // The window's points (ADR-0159 addendum).
-                let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
-                let px = |v: i32| (v as f32 * k).round() as i32;
-                let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
-                self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
+                self.hosts_list_at = Some((area, cursor));
+                self.place_hosts_list();
             }
             // A package reaches the host's desktop only through the
             // Workplace Shell (ADR-0171).
@@ -1987,8 +2033,10 @@ impl Server {
         if full {
             damage.add_all();
         }
+        // The desktop is seen from where the on-screen keyboard moved it to.
+        let pan = self.screen_keyboard.pan();
         for a in self.damage.drain(..) {
-            damage.add(Rect::at(a.x, a.y, a.w, a.h));
+            damage.add(Rect::at(a.x, a.y.saturating_sub(pan), a.w, a.h));
         }
         if damage.is_empty() && !self.effects_due() { return; }
         let list = self.model.draw_list();
@@ -2000,7 +2048,7 @@ impl Server {
                 bar: bar.as_ref().map(rect).unwrap_or_default(),
                 buttons: buttons.iter().map(|(f, a)| (*f, rect(a))).collect(),
             };
-            for r in e.update(&list, &pixmap, (w as i32, h as i32), &homes) { damage.add(r); }
+            for r in e.update(&list, &pixmap, (w as i32, h as i32), &homes) { damage.add(r.offset(0, -pan)); }
         }
         if damage.is_empty() {
             // An effect seen nowhere is paced all the same.
@@ -2022,6 +2070,8 @@ impl Server {
             items.splice(at..at, under);
         }
         items.extend(overlays);
+        for i in &mut items { i.y = i.y.saturating_sub(pan); }
+        items.extend(self.screen_keyboard.placed());
         // Over everything, a system-modal box and its veil too (ADR-0231).
         items.extend(self.processes.placed());
         let started = Instant::now();

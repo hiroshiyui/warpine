@@ -616,6 +616,11 @@ pub fn us() -> &'static Layout {
     &LAYOUTS[0]
 }
 
+/// The layout the session starts with: CONFIG.SYS `DEVINFO=KBD`'s, else US.
+pub fn of_session() -> &'static Layout {
+    super::config_sys::load(&super::vfs::DriveManager::of_session()).devinfo_kbd.as_deref().and_then(from_devinfo).unwrap_or_else(us)
+}
+
 /// Why a layout cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutError {
