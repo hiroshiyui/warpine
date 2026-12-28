@@ -1148,6 +1148,10 @@ H(UconvObject)
     { "MouInitReal", F(MouInitReal), M_MOUCALLS, R_CODE, T_NONE, 1, { { K_TEXT, T_NONE, 0, "pszDvrName" }, } },
     { "MouGetThreshold", F(MouGetThreshold), M_MOUCALLS, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PTHRESHOLD)0), "pthreshold" }, { K_HANDLE, T_HMOU, 0, "hmou" }, } },
     { "MouSetThreshold", F(MouSetThreshold), M_MOUCALLS, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PTHRESHOLD)0), "pthreshold" }, { K_HANDLE, T_HMOU, 0, "hmou" }, } },
+    { "WrpTime64", F(WrpTime64), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "pllTime" }, } },
+    { "WrpGetDateTime64", F(WrpGetDateTime64), M_WARPINE, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PDATETIME)0), "pdt" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "pllTime" }, } },
+    { "WrpLocalTime64", F(WrpLocalTime64), M_WARPINE, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "pllTime" }, { K_DATA, T_NONE, sizeof(*(PDATETIME)0), "pdt" }, } },
+    { "WrpMakeTime64", F(WrpMakeTime64), M_WARPINE, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, sizeof(*(PDATETIME)0), "pdt" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "pllTime" }, } },
     /* WrpRegisterUnwindTables: not made: the C library's own: the program then unwinds by what it is given. */
     /* WrpDeregisterUnwindTables: not made: the C library's own: the program can no longer unwind. */
     { "WrpQueryUnwindTables", F(WrpQueryUnwindTables), M_WARPINE, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, 0, "pCode" }, { K_POINTER_OUT, T_NONE, sizeof(*(PVOID *)0), "ppBegin" }, } },
@@ -1159,6 +1163,7 @@ H(UconvObject)
     { "WrpAllocMem", F(WrpAllocMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_POINTER_OUT, T_NONE, sizeof(*(PPVOID)0), "ppb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_FLAGS, T_NONE, 0, "flag" }, } },
     { "WrpSetMem", F(WrpSetMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, 0, "pb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_FLAGS, T_NONE, 0, "flag" }, } },
     { "WrpQueryMem", F(WrpQueryMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, 0, "pb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pflag" }, } },
+    { "WrpSetWindowInputType", F(WrpSetWindowInputType), M_WARPINE, R_CODE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "ulType" }, } },
     { "WrpQueryLocale", F(WrpQueryLocale), M_WARPINE, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulCategory" }, { K_TEXT, T_NONE, 0, "pszName" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), M_WARPINE, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszOffered" }, { K_TEXT, T_NONE, 0, "pszLanguages" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryVersion", F(WrpQueryVersion), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPVERSION)0), "pver" }, } },

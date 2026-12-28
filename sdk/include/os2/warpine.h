@@ -3,19 +3,36 @@
  * OS/2 calls: a program that uses them runs on Warpine only.
  *
  * What a later Warpine keeps (ADR-0243; the reference manual's What Stays
- * the Same lists every call): the memory, locale and version calls are stable, so is
- * what the language runtimes in every program use, and so are the time calls
- * (WrpTime64 ...), which no header declares yet. Most others are
+ * the Same lists every call): the time, memory, locale and version calls,
+ * asynchronous I/O, WrpNotifyHost and WrpSetWindowInputType are stable, and
+ * so is what the language runtimes in every program use. Most others are
  * provisional: they may change in a minor version. A few are private, and
  * their comments say so: they are for Warpine's own Workplace Shell and
  * System Setup, and may change or go at any time. The messages WM_WRP...
- * and MLM_WRP... and the drag formats are provisional. */
+ * (but WM_WRPHOSTNOTE) and MLM_WRP... and the drag formats are provisional.
+ *
+ * A structure that begins with its size, cb, may get members in a later
+ * Warpine (ADR-0246). One a program gives is taken when it says nothing this
+ * Warpine does not know, else the call fails with ERROR_INVALID_PARAMETER;
+ * one Warpine fills is filled as far as cb goes, and cb is then the bytes
+ * filled. */
 #ifndef WARPINE_OS2_WARPINE_H
 #define WARPINE_OS2_WARPINE_H
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Time past 2038: seconds since 1970-01-01 00:00 UTC in 64 bits (DosGetInfo's
+ * QSV_TIME has 32), and the local DATETIME of them, years 1 to 9999.
+ * WrpGetDateTime64 gives both of one reading. pdt's hundredths, weekday and
+ * time zone are ignored by WrpMakeTime64, and its hundredths are 0 from
+ * WrpLocalTime64. ERROR_INVALID_PARAMETER for a NULL pointer or a year
+ * outside those, ERROR_TS_DATETIME for a day or time there is not. */
+APIRET APIENTRY WrpTime64(PLONGLONG pllTime);
+APIRET APIENTRY WrpGetDateTime64(PDATETIME pdt, PLONGLONG pllTime);
+APIRET APIENTRY WrpLocalTime64(PLONGLONG pllTime, PDATETIME pdt);
+APIRET APIENTRY WrpMakeTime64(PDATETIME pdt, PLONGLONG pllTime);
 
 /* The unwind tables of a module's C++ runtime: the .eh_frame records
  * lx-link places at __EH_FRAME_BEGIN__, ending with a zero word. A
@@ -81,9 +98,10 @@ APIRET APIENTRY WrpQueryMem(PVOID pb, PULONGLONG pcb, PULONG pflag);
 
 /* The calling thread's runtime block: WRP_RUNTIME_BLOCK_SIZE bytes, zero
  * when the thread starts, that every module of the process shares on
- * that thread (the same address on every thread). Words 0 and 1 belong to
- * the SDK's C++ runtime (the caught exceptions, the uncaught count); the
- * others are reserved.
+ * that thread (the same address on every thread). Its first two words
+ * belong to the SDK's C++ runtime in a 32-bit program (the caught exceptions,
+ * the uncaught count), its first four in a WE program, whose pointer takes
+ * two; the others are reserved.
  *
  * Stable, but for language runtimes only (ADR-0243): the SDK's runtime in
  * every program makes this call. */

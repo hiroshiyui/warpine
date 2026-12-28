@@ -457,6 +457,10 @@
     /* WinFileDlg: not made, a dialog runs, its structure laid out by the program: we_pm_test makes it past 4 GB. */
     /* WinDefFileDlgProc: not made, its message parameters are pointers only by the message: we_pm_controls holds them. */
     /* WinFreeFileDlgList: not made, its structure is memory Warpine gives, at one place. */
+    { "WrpTime64", F(WrpTime64), 1, 1, B_NONE, R_SAME, { DATA(8, AF_VOLATILE) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpGetDateTime64", F(WrpGetDateTime64), 2, 1, B_NONE, R_SAME, { DATA(12, AF_VOLATILE), DATA(8, AF_VOLATILE) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpLocalTime64", F(WrpLocalTime64), 2, 1, B_NONE, R_SAME, { DATA(8, 0), DATA(12, 0) }, 1, { { 0, 0, 0, 0x80000000 } } },
+    { "WrpMakeTime64", F(WrpMakeTime64), 2, 1, B_NONE, R_SAME, { DATA(12, 0), DATA(8, 0) }, 1, { { 0, 4, 0, 0x7EA0101 } } },
     /* WrpBuiltinWindowProc: not made, its parameters are a message's: we_pm_controls sends them. */
     { "WrpRegisterUnwindTables", F(WrpRegisterUnwindTables), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpDeregisterUnwindTables", F(WrpDeregisterUnwindTables), 1, 1, B_NONE, R_SAME, { DATA(8, 0) }, 0, { { 0, 0, 0, 0 } } },

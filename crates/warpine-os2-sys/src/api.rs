@@ -11142,6 +11142,22 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    pub fn WrpTime64(pllTime: PLONGLONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpGetDateTime64(pdt: PDATETIME, pllTime: PLONGLONG) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpLocalTime64(pllTime: PLONGLONG, pdt: PDATETIME) -> APIRET;
+}
+
+unsafe extern "C" {
+    pub fn WrpMakeTime64(pdt: PDATETIME, pllTime: PLONGLONG) -> APIRET;
+}
+
+unsafe extern "C" {
     pub fn WrpRegisterUnwindTables(pBegin: PVOID) -> APIRET;
 }
 

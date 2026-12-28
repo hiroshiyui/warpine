@@ -130,9 +130,8 @@ mark = "provisional"
 [VULKAN]
 mark = "provisional"
 
-# Warpine's own calls: the bus, icons
-# and packages are provisional, and so is what the Workplace Shell's classes
-# (libwps) in a program call: WrpWpsReserveHandle, WrpSetDesktopWindow.
+# Warpine's own calls: the bus, icons and packages are provisional, and so is
+# what the Workplace Shell's classes (libwps) in a program call: WrpWpsReserveHandle, WrpSetDesktopWindow.
 [WARPINE]
 mark = "provisional"
 WrpTime64 = "stable: time"
@@ -150,6 +149,7 @@ WrpIoStart = "stable: asynchronous I/O"
 WrpIoCollect = "stable: asynchronous I/O"
 WrpIoCloseQueue = "stable: asynchronous I/O"
 WrpNotifyHost = "stable: a notification on the host's desktop"
+WrpSetWindowInputType = "stable: what a window takes of the input method"
 # A program carries the runtime that makes these: no program should itself.
 WrpRegisterUnwindTables = "stable: for language runtimes only"
 WrpDeregisterUnwindTables = "stable: for language runtimes only"
@@ -268,6 +268,7 @@ WRP_LANGUAGES_MAX = "stable: WrpQueryLanguages"
 "WRPIO_*" = "stable: asynchronous I/O"
 "WRPNOTE_*" = "stable: WrpNotifyHost"
 WM_WRPHOSTNOTE = "stable: WrpNotifyHost"
+"WRP_INPUT_*" = "stable: WrpSetWindowInputType"
 XCPT_RET_TRAP = "stable: the C runtime"
 CALLBACK_RET_TRAP = "stable: the C runtime"
 "WRP_RUNTIME_*" = "stable: WrpQueryRuntimeBlock"

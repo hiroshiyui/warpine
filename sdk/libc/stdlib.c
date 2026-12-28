@@ -32,12 +32,12 @@ int *__errno_location(void)
     return tls_words ? (int *)&tls_words[TLS_ERRNO] : &errno_before_init;
 }
 
-/* The C++ runtime's two words per thread (ADR-0107): in Warpine's runtime
- * block, which every module of the process shares, so an exception thrown
+/* The C++ runtime's part of a thread's memory, a pointer and a count
+ * (ADR-0107): in Warpine's runtime block, which every module of the process shares, so an exception thrown
  * in one module and caught in another is counted once. Its address is the
  * same on every thread. */
 static ULONG *runtime_block;
-static ULONG cxx_fallback[2];
+static ULONG cxx_fallback[2 * sizeof(PVOID) / sizeof(ULONG)];
 
 void *__libc_cxx_globals(void)
 {

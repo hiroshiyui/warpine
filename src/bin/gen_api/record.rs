@@ -27,10 +27,10 @@ pub const CARRIED: &str = "sdk/libc";
 
 /// Stable calls no header declares, so the record holds their ordinals only.
 /// The list gets shorter, never longer.
-pub const NO_PROTOTYPE: [&str; 34] = [
+pub const NO_PROTOTYPE: [&str; 30] = [
     "DosQueryFileMode16", "DosRawReadNPipe", "DosRawWriteNPipe", "DosFlatToSel", "DosSelToFlat", "UniQueryUconvObject",
-    "UniSetUconvObject", "UniMapCpToUcsCp", "UniStrFromUcs", "UniStrToUcs", "bsdselect", "WrpTime64", "WrpGetDateTime64",
-    "WrpLocalTime64", "WrpMakeTime64", "tcpip32_set_errno", "tcpip32_getshort", "tcpip32_getlong", "tcpip32_tcp_h_errno1",
+    "UniSetUconvObject", "UniMapCpToUcsCp", "UniStrFromUcs", "UniStrToUcs", "bsdselect",
+    "tcpip32_set_errno", "tcpip32_getshort", "tcpip32_getlong", "tcpip32_tcp_h_errno1",
     "tcpip32_os2_ioctl", "tcpip32_TCPFDIsSet", "tcpip32_herror", "tcpip32_hstrerror", "tcpip32_gethostbyname2",
     "tcpip32_inet_aton", "tcpip32_inet_neta", "tcpip32_inet_net_ntop", "tcpip32_inet_net_pton", "tcpip32_inet_nsap_addr",
     "tcpip32_inet_nsap_ntoa", "tcpip32_socketpair", "tcpip32_sock_strerror", "tcpip32_accept_and_recv", "tcpip32_send_file",

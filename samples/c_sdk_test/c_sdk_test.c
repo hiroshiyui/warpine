@@ -937,6 +937,22 @@ static void test_version(void)
     check(WrpQueryVersion(&ver) == ERROR_INVALID_PARAMETER, "... and refuses one without a field");
 }
 
+/* Time past 2038 (WARPINE.1 to 4, ADR-0246): a second that 32 bits hold no
+ * more, there and back. */
+static void test_wide_time(void)
+{
+    LONGLONG now = 0, then = 0x80000000LL + 86400, back = 0;
+    DATETIME dt;
+
+    check(WrpGetDateTime64(&dt, &now) == NO_ERROR && now > 0 && WrpMakeTime64(&dt, &back) == NO_ERROR && back == now,
+          "WrpGetDateTime64 gives one reading as seconds and as a date");
+    check(WrpLocalTime64(&then, &dt) == NO_ERROR && dt.year == 2038 && WrpMakeTime64(&dt, &back) == NO_ERROR && back == then,
+          "a second past what 32 bits hold has its date, and back");
+    dt.month = 13;
+    check(WrpMakeTime64(&dt, &back) == ERROR_TS_DATETIME && WrpTime64(NULL) == ERROR_INVALID_PARAMETER,
+          "... no thirteenth month, and no NULL");
+}
+
 /* Warpine's memory calls with 64-bit sizes from a 32-bit program
  * (WARPINE.48 to 50, ADR-0210 addendum 2026-12-20): the sizes ULONGLONGs
  * behind a pointer, the calls as DosAllocMem / DosSetMem / DosQueryMem,
@@ -1001,6 +1017,7 @@ int main(int argc, char **argv, char **envp)
     test_vio();
     test_wide_memory();
     test_version();
+    test_wide_time();
     printf("c_sdk_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }

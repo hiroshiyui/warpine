@@ -72,6 +72,8 @@ const POINTL: u32 = 8;
 const RECTL: u32 = 16;
 const SIZEL: u32 = 8;
 const LONG: u32 = 4;
+const LONGLONG: u32 = 8;
+const DATETIME: u32 = 11;
 /// A `MATRIXLF`, or as many of its nine elements as a count says.
 const MATRIXLF: u32 = 36;
 const FATTRS: u32 = 56;
@@ -445,6 +447,10 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpQueryLocale", &[w(1, Room { arg: 2 })]),
     ("WARPINE", "WrpQueryLocaleInfo", &[r(0, Strz), w(2, Room { arg: 3 })]),
     ("WARPINE", "WrpQueryLanguages", &[r(0, Strz), w(1, Room { arg: 2 })]),
+    ("WARPINE", "WrpTime64", &[w(0, Bytes(LONGLONG))]),
+    ("WARPINE", "WrpGetDateTime64", &[w(0, Bytes(DATETIME)), w(1, Bytes(LONGLONG))]),
+    ("WARPINE", "WrpLocalTime64", &[r(0, Bytes(LONGLONG)), w(1, Bytes(DATETIME))]),
+    ("WARPINE", "WrpMakeTime64", &[r(0, Bytes(DATETIME)), w(1, Bytes(LONGLONG))]),
     ("WARPINE", "WrpQueryVersion", &[w(0, Own { min: 4, max: WRPVERSION })]),
     ("WARPINE", "WrpGrantFile", &[r(0, Str), r(1, Str)]),
     ("WARPINE", "WrpSetTaskbarButtonRect", &[r(1, Bytes(RECTL))]),

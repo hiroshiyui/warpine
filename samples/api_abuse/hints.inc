@@ -271,6 +271,7 @@ H(WrpQueryVersion, W(0, 0, 16))
 H(WrpIoOpenQueue, V(1, 4))
 H(WrpIoStart, V(2, 1), W(1, 0, sizeof(WRPIOREQUEST)), W(1, 4, WRPIO_READ))
 H(WrpIoCollect, V(2, 1), B(B_RESULT))
+H(WrpMakeTime64, W(0, 4, 0x07EA0101))      /* 1 January 2026 */
 /* Not shown: the test's desktop is Warpine's own. */
 H(WrpNotifyHost, W(0, 0, sizeof(WRPHOSTNOTE)), P(0, 8, "abuse"))
 /* PMGPI */

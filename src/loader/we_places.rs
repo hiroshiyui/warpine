@@ -591,6 +591,11 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpLoadIcon", strings: &[(0, "folder")], values: &[(1, Lit(32))], result: Res::Volatile, ..H },
     Hint { name: "WrpLoadPackageIcon", strings: &[(0, "org.warpine.nobody")], values: &[(1, Lit(32))], ..H },
     Hint { name: "WrpLoadModuleIcon", strings: &[(0, "NOBODY")], values: &[(1, Lit(1))], ..H },
+    Hint { name: "WrpTime64", volatile: &[0], ..H },
+    Hint { name: "WrpGetDateTime64", volatile: &[0, 1], ..H },
+    // A second that 32 bits hold no more; 1 January 2026.
+    Hint { name: "WrpLocalTime64", pokes: &[(0, 0, Lit(0x8000_0000))], ..H },
+    Hint { name: "WrpMakeTime64", pokes: &[(0, 4, Lit(0x07EA_0101))], ..H },
     Hint { name: "WrpQueryPackage", strings: &[(0, "org.warpine.nobody")], sizes: &[(1, 1388)], pokes: &[(1, 0, Lit(1388))], ..H },
     Hint { name: "WrpQueryPackageSigner", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpClearEngineData", strings: &[(0, "no ID")], ..H },
