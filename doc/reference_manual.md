@@ -1346,6 +1346,66 @@ Two DLLs that import from each other are not linked both ways: what the one load
 
 ## Implemented APIs
 
+### What the kernel's calls answer
+
+[`targets/call_errors.toml`](../targets/call_errors.toml) says for each error on a kernel call's page in the *Control Program Programming Reference* when the call gives it, or why it does not (ADR-0247).
+The sample `kernel_errors` shows each of them at both widths; one that no program can provoke names the unit test that does.
+Where the call's behaviour and the page differ, the page wins; a later addendum wins over the book, and the remarks over the bare list of errors.
+
+These are the errors of the files' calls, without `ERROR_`; those *in italics* are Warpine's own choice, not on the call's page.
+The other kernel calls are not in the list yet.
+
+<!-- call-errors:begin (gen_compat render) -->
+
+| Calls | Errors |
+|---|---|
+| `DosCancelLockRequest`, `DosCancelLockRequestL` | *`ACCESS_DENIED`*, `CANCEL_VIOLATION`, `INVALID_HANDLE`, `INVALID_PARAMETER` |
+| `DosClose`, `DosProtectClose` | `ACCESS_DENIED`, `INVALID_HANDLE` |
+| `DosCopy` | `ACCESS_DENIED`, `DIRECTORY`, `DISK_FULL`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosCreateDir` | `ACCESS_DENIED`, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `INVALID_EA_NAME`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
+| `DosDelete` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosDeleteDir` | `ACCESS_DENIED`, `CURRENT_DIRECTORY`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`WRITE_PROTECT`* |
+| `DosDevIOCtl` | `INVALID_FUNCTION`, `INVALID_HANDLE` |
+| `DosDupHandle` | *`ACCESS_DENIED`*, `INVALID_HANDLE`, `INVALID_TARGET_HANDLE`, `TOO_MANY_OPEN_FILES` |
+| `DosEditName` | *`BUFFER_OVERFLOW`*, `INVALID_NAME`, `INVALID_PARAMETER` |
+| `DosEnumAttribute`, `DosProtectEnumAttribute` | `ACCESS_DENIED`, `BUFFER_OVERFLOW`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INVALID_HANDLE`, `INVALID_LEVEL`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, *`SHARING_VIOLATION`* |
+| `DosFSCtl` | `BUFFER_OVERFLOW`, *`FILENAME_EXCED_RANGE`*, `INVALID_FSD_NAME`, `INVALID_FUNCTION`, `INVALID_HANDLE`, `INVALID_LEVEL`, `INVALID_PARAMETER`, *`PATH_NOT_FOUND`* |
+| `DosFindClose` | `INVALID_HANDLE` |
+| `DosFindFirst` | *`ACCESS_DENIED`*, `BUFFER_OVERFLOW`, `EAS_DIDNT_FIT`, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `INVALID_EA_NAME`, `INVALID_HANDLE`, *`INVALID_LEVEL`*, `INVALID_PARAMETER`, `NO_MORE_FILES`, `NO_MORE_SEARCH_HANDLES`, `PATH_NOT_FOUND` |
+| `DosFindNext` | `BUFFER_OVERFLOW`, `EAS_DIDNT_FIT`, `INVALID_HANDLE`, `INVALID_PARAMETER`, `NO_MORE_FILES` |
+| `DosForceDelete` | as `DosDelete`, and `INVALID_NAME` |
+| `DosListIO`, `DosListIOL` | `ACCESS_DENIED`, *`DISK_FULL`*, *`INVALID_FUNCTION`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`NEGATIVE_SEEK`*, *`SEEK_ON_DEVICE`*, `WRITE_FAULT` |
+| `DosMove` | `ACCESS_DENIED`, `CIRCULARITY_REQUESTED`, `DIRECTORY_IN_CDS`, *`DISK_FULL`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `NOT_SAME_DEVICE`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosOpen`, `DosOpenL`, `DosProtectOpen`, `DosProtectOpenL` | `ACCESS_DENIED`, `DISK_FULL`, *`EA_LIST_INCONSISTENT`*, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, *`INTERRUPT`*, `INVALID_ACCESS`, *`INVALID_EA_NAME`*, *`INVALID_NAME`*, `INVALID_PARAMETER`, `OPEN_FAILED`, `PATH_NOT_FOUND`, `PIPE_BUSY`, `SHARING_VIOLATION`, `TOO_MANY_OPEN_FILES`, *`WRITE_PROTECT`* |
+| `DosQueryCurrentDir` | `BUFFER_OVERFLOW`, `INVALID_DRIVE` |
+| `DosQueryCurrentDisk` | none |
+| `DosQueryFHState`, `DosProtectQueryFHState` | *`ACCESS_DENIED`*, `INVALID_HANDLE` |
+| `DosQueryFSAttach` | `BUFFER_OVERFLOW`, `INVALID_DRIVE`, `INVALID_LEVEL`, `NO_MORE_ITEMS` |
+| `DosQueryFSInfo` | `BUFFER_OVERFLOW`, `INVALID_DRIVE`, `INVALID_LEVEL` |
+| `DosQueryFileInfo`, `DosProtectQueryFileInfo` | `ACCESS_DENIED`, `BUFFER_OVERFLOW`, `EA_LIST_INCONSISTENT`, `INVALID_EA_NAME`, `INVALID_HANDLE`, `INVALID_LEVEL` |
+| `DosQueryHType` | `INVALID_HANDLE` |
+| `DosQueryPathInfo` | *`ACCESS_DENIED`*, `BUFFER_OVERFLOW`, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, *`FILE_NOT_FOUND`*, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `PATH_NOT_FOUND`, `SHARING_VIOLATION` |
+| `DosQueryVerify` | none |
+| `DosRead`, `DosProtectRead` | `ACCESS_DENIED`, *`INTERRUPT`*, `INVALID_HANDLE`, `LOCK_VIOLATION`, `MORE_DATA`, `NO_DATA`, *`PIPE_NOT_CONNECTED`* |
+| `DosResetBuffer` | `INVALID_HANDLE` |
+| `DosSearchPath` | `BUFFER_OVERFLOW`, `ENVVAR_NOT_FOUND`, `FILE_NOT_FOUND`, `INVALID_PARAMETER` |
+| `DosSetCurrentDir` | `ACCESS_DENIED`, `FILENAME_EXCED_RANGE`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND` |
+| `DosSetDefaultDisk` | `INVALID_DRIVE` |
+| `DosSetFHState`, `DosProtectSetFHState` | *`ACCESS_DENIED`*, `INVALID_HANDLE`, `INVALID_PARAMETER` |
+| `DosSetFSInfo` | *`ACCESS_DENIED`*, `INSUFFICIENT_BUFFER`, `INVALID_DRIVE`, `INVALID_LEVEL`, `INVALID_NAME`, `LABEL_TOO_LONG`, *`WRITE_PROTECT`* |
+| `DosSetFileInfo`, `DosProtectSetFileInfo` | `ACCESS_DENIED`, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `INSUFFICIENT_BUFFER`, `INVALID_EA_NAME`, `INVALID_HANDLE`, `INVALID_LEVEL`, `INVALID_PARAMETER` |
+| `DosSetFileLocks`, `DosProtectSetFileLocks`, `DosProtectSetFileLocksL`, `DosSetFileLocksL` | *`ACCESS_DENIED`*, `INTERRUPT`, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION` |
+| `DosSetFilePtr`, `DosProtectSetFilePtr`, `DosProtectSetFilePtrL`, `DosSetFilePtrL` | *`ACCESS_DENIED`*, `INVALID_FUNCTION`, `INVALID_HANDLE`, `NEGATIVE_SEEK`, `SEEK_ON_DEVICE` |
+| `DosSetFileSize`, `DosProtectSetFileSize`, `DosProtectSetFileSizeL`, `DosSetFileSizeL` | `ACCESS_DENIED`, `DISK_FULL`, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION` |
+| `DosSetMaxFH` | `INVALID_PARAMETER` |
+| `DosSetPathInfo` | *`ACCESS_DENIED`*, *`DISK_FULL`*, `EA_LIST_INCONSISTENT`, `FILENAME_EXCED_RANGE`, `FILE_NOT_FOUND`, `INSUFFICIENT_BUFFER`, `INVALID_EA_NAME`, `INVALID_LEVEL`, *`INVALID_NAME`*, `INVALID_PARAMETER`, `PATH_NOT_FOUND`, `SHARING_VIOLATION`, *`WRITE_PROTECT`* |
+| `DosSetRelMaxFH` | none |
+| `DosSetVerify` | `INVALID_VERIFY_SWITCH` |
+| `DosWrite`, `DosProtectWrite` | `ACCESS_DENIED`, `BROKEN_PIPE`, `DISK_FULL`, *`INTERRUPT`*, `INVALID_HANDLE`, `INVALID_PARAMETER`, `LOCK_VIOLATION`, *`PIPE_NOT_CONNECTED`*, `WRITE_FAULT` |
+| every call | *`INVALID_PARAMETER`*, *`NOT_ENOUGH_MEMORY`*, *`TOO_MANY_OPEN_FILES`* |
+
+<!-- call-errors:end -->
+
 ### DOSCALLS (179 APIs: 171 implemented, 8 stub)
 
 **Smaller calls (ADR-0086):**

@@ -140,6 +140,7 @@ mod pm_menu;
 mod pm_sysvalue;
 mod pm_defproc;
 mod table_checks;
+mod call_errors;
 mod pm_gpi;
 pub mod pm_text;
 mod bitmap_codec;

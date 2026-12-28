@@ -5,8 +5,26 @@
 //! failed changed none of them (ADR-0244 rule 4).
 
 use super::api_trace::module_for_ordinal;
+use super::call_errors::CallErrors;
 use super::constants::NO_ERROR;
 use super::mutex_ext::MutexExt;
+
+/// The errors of the kernel's calls (ADR-0247).
+static CALL_ERRORS: std::sync::LazyLock<Result<CallErrors<'static>, String>> =
+    std::sync::LazyLock::new(|| CallErrors::parse(include_str!("../../targets/call_errors.toml")));
+static ERROR_NUMBERS: std::sync::LazyLock<std::collections::BTreeMap<&str, u32>> =
+    std::sync::LazyLock::new(|| super::call_errors::numbers(include_str!("../../sdk/include/os2/errors.h")));
+
+/// What is wrong with the call `name` answering `rc`: nothing for a call
+/// the list has no table of.
+fn unlisted_answer(name: &str, rc: u32) -> Option<String> {
+    let list = match &*CALL_ERRORS { Ok(list) => list, Err(e) => return Some(e.clone()) };
+    if rc == NO_ERROR || !list.calls.contains_key(name) { return None; }
+    let mut errors = ERROR_NUMBERS.iter().filter(|&(_, &n)| n == rc).map(|(e, _)| *e).peekable();
+    let error = *errors.peek().unwrap_or(&"no error of the SDK");
+    if errors.any(|e| list.entry(name, e).is_some_and(|e| e.fate.is_given())) { return None; }
+    Some(format!("{name} answered {rc} ({error}), which {} does not have for it", super::call_errors::LIST))
+}
 
 /// How many things the kernel's tables hold for the program: memory blocks
 /// (Warpine's own left out), semaphores, queues, pipes, and files.
@@ -105,8 +123,8 @@ impl super::Loader {
 
     /// After a call of either width, in debug builds: the tables it may
     /// have changed are consistent, and when it is a kernel call that
-    /// failed (`rc`), they hold as much as `before`. A broken one panics,
-    /// naming the call.
+    /// failed (`rc`), they hold as much as `before` and the error is one of
+    /// the call's (ADR-0247). A broken one panics, naming the call.
     pub(crate) fn check_call(&self, ordinal: u32, before: Option<Holdings>, rc: Option<u32>) {
         if !cfg!(debug_assertions) { return; }
         let module = module_for_ordinal(ordinal);
@@ -114,8 +132,10 @@ impl super::Loader {
         if matches!(module, "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") { self.check_window_invariants(module, ordinal); }
         if !is_kernel_call(ordinal) { return; }
         self.check_kernel_invariants(ordinal);
-        let (Some(before), Some(rc)) = (before, rc.filter(|&rc| rc != NO_ERROR)) else { return };
+        let Some(rc) = rc.filter(|&rc| rc != NO_ERROR) else { return };
         let name = super::api_registry::find(ordinal).map_or("?", |e| e.name);
+        if let Some(wrong) = unlisted_answer(name, rc) { panic!("{wrong}"); }
+        let Some(before) = before else { return };
         if FAILS_AFTER_A_CHANGE.iter().any(|&(n, code, _)| n == name && code.is_none_or(|c| c == rc)) { return; }
         let now = self.holdings();
         assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
@@ -168,6 +188,56 @@ fn is_kernel_call(ordinal: u32) -> bool {
 mod tests {
     use super::super::mutex_ext::MutexExt;
     use super::super::Loader;
+    use super::super::call_errors::{numbers, Fate};
+    use super::CallErrors;
+    use std::collections::BTreeMap;
+
+    const LIST_OF_ERRORS: &str = "# x\n[every call]\nERROR_E = \"own: any\"\n[A]\nERROR_X = \"answers: then\"\nERROR_Y = \"never: not here\"\n\
+                          [B]\nlike = \"A\"\nERROR_Y = \"own (a_test): there\"\n";
+
+    #[test]
+    fn a_call_like_another_has_its_errors_and_its_own() {
+        let list = CallErrors::parse(LIST_OF_ERRORS).unwrap();
+        let fate = |call, error| list.entry(call, error).map(|e| e.fate);
+        assert_eq!([fate("A", "ERROR_X"), fate("A", "ERROR_Y"), fate("A", "ERROR_E"), fate("A", "ERROR_Z")],
+                   [Some(Fate::Answers), Some(Fate::Never), Some(Fate::Own), None]);
+        assert_eq!([fate("B", "ERROR_X"), fate("B", "ERROR_Y"), fate("C", "ERROR_E")], [Some(Fate::Answers), Some(Fate::Own), None]);
+        assert_eq!(list.entry("B", "ERROR_Y").unwrap().test, Some("a_test"));
+        assert_eq!(numbers("#define NO_ERROR 0\n#define ERROR_X   5\nx\n"), BTreeMap::from([("ERROR_X", 5)]));
+    }
+
+    #[test]
+    fn a_line_that_says_nothing_is_named() {
+        for (text, what) in [("ERROR_X = \"never: x\"", ":1: before"), ("[A]\nERROR_X = \"never\"", ":2: no text"), ("[A]\nERROR_X = \"maybe: x\"", ":2: no such fate"),
+                             ("[A]\n[A]", ":2: a call twice"), ("[A]\nlike = \"B\"", "no table"), ("[A]\nERROR_X = \"never (t): x\"", ":2: a test"),
+                             ("[A]\nERROR_X = \"never: x\"\nERROR_X = \"never: x\"", ":3: an error twice"), ("[A\n", ":1: no closing")] {
+            let e = CallErrors::parse(text).unwrap_err();
+            assert!(e.contains(what), "{text:?}: {e}");
+        }
+    }
+
+    /// ADR-0247: the list is well formed, each of its calls and errors
+    /// exists, and so does each test it names; an answer it does not have
+    /// is named, for a call it has.
+    #[test]
+    fn a_calls_answers_are_those_of_the_list() {
+        use super::super::call_errors::EVERY_CALL;
+        let list = super::CALL_ERRORS.as_ref().expect("targets/call_errors.toml");
+        let sources: Vec<String> = std::fs::read_dir("src/loader").unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        for &name in list.calls.keys().filter(|&&n| n != EVERY_CALL) {
+            assert!(super::super::api_registry::find_by_module_and_name("DOSCALLS", name).is_some(), "{name} is no call");
+        }
+        for (name, error, entry) in list.calls.iter().flat_map(|(n, c)| c.errors.iter().map(move |(e, entry)| (n, e, entry))) {
+            assert!(super::ERROR_NUMBERS.contains_key(error), "{name}: the SDK has no {error}");
+            let Some(test) = entry.test else { continue };
+            assert!(sources.iter().any(|s| s.contains(&format!("    #[test]\n    fn {test}()"))), "{name} {error}: no test {test}");
+        }
+        let wrong = super::unlisted_answer;
+        for (name, rc) in [("DosOpen", 0), ("DosOpen", 2), ("DosOpenL", 2), ("DosClose", 87), ("DosBeep", 9999)] { assert_eq!(wrong(name, rc), None); }
+        assert!(wrong("DosClose", 2).unwrap().contains("DosClose answered 2 (ERROR_FILE_NOT_FOUND)"), "never given");
+        assert!(wrong("DosDupHandle", 9999).unwrap().contains("no error of the SDK"));
+    }
 
     /// Round eight K2: the kernel's tables are held to each other. A mutex
     /// held by a thread that is not running, and a pipe-table number the

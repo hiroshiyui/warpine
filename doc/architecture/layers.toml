@@ -119,7 +119,7 @@ id = "kernel"
 zone = "host"
 label = "Kernel APIs: DOSCALLS, QUECALLS, MSG, processes and WinStartApp (nesting limit, ADR-0028), CONFIG.SYS THREADS= session limit, IPC, named pipes (ADR-0022), shared memory and semaphores across processes (ADR-0049, ADR-0050), timers, session clock and WARPINE.DLL 64-bit time (ADR-0039), 16-bit information segments (ADR-0040), the built-in CMD.EXE and its REXX, REXX.DLL / REXXAPI.DLL for programs (ADR-0077–0085)"
 modules = [
-  "loader/doscalls.rs", "loader/dos_misc.rs", "loader/table_checks.rs", "loader/stubs.rs", "loader/process.rs", "loader/exit_report.rs", "loader/ipc.rs", "loader/queue_remote.rs",
+  "loader/doscalls.rs", "loader/dos_misc.rs", "loader/table_checks.rs", "loader/call_errors.rs", "loader/stubs.rs", "loader/process.rs", "loader/exit_report.rs", "loader/ipc.rs", "loader/queue_remote.rs",
   "loader/dostimer.rs", "loader/modpath.rs", "loader/suballoc.rs", "loader/suballoc_table.rs", "loader/cmd.rs",
   "loader/cmd/batch.rs", "loader/cmd/builtins.rs", "loader/cmd/env.rs", "loader/cmd/external.rs", "loader/cmd/files.rs", "loader/cmd/prompt.rs", "loader/cmd/rexx_host.rs", "loader/cmd/system.rs", "loader/cmd/filetools.rs",
   "loader/rexx.rs", "loader/rexx/builtins.rs", "loader/rexx/condition.rs", "loader/rexx/expr.rs", "loader/rexx/interp.rs", "loader/rexx/lexer.rs",
@@ -242,7 +242,7 @@ id = "tools"
 zone = "build"
 label = "Build tools: lx-link, os2rc, os2msg, somidl (with the shared C preprocessor), wap (packages and their signatures), gen_api, gen_arch, gen_compat (ADR-0006, ADR-0015, ADR-0021, ADR-0033, ADR-0099, ADR-0105, ADR-0122, ADR-0145, ADR-0165)"
 modules = ["bin/lx_link.rs", "bin/os2rc.rs", "rc.rs", "bin/os2msg.rs", "bin/somidl.rs", "cpp.rs", "somidl/mod.rs", "somidl/ast.rs",
-  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_api/we_calls.rs", "bin/gen_api/abuse.rs", "bin/gen_api/marks.rs", "bin/gen_api/record.rs", "bin/gen_api/rust_sys.rs", "bin/gen_arch.rs", "bin/gen_compat.rs", "bin/gen_compat/missing.rs", "bin/gen_vulkan.rs", "bin/gen_gl.rs", "bin/gen_locales.rs",
+  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_api/we_calls.rs", "bin/gen_api/abuse.rs", "bin/gen_api/marks.rs", "bin/gen_api/record.rs", "bin/gen_api/rust_sys.rs", "bin/gen_arch.rs", "bin/gen_compat.rs", "bin/gen_compat/errors.rs", "bin/gen_compat/missing.rs", "bin/gen_vulkan.rs", "bin/gen_gl.rs", "bin/gen_locales.rs",
   "bin/wap.rs", "bin/wap/gpg.rs", "wap/mod.rs", "wap/zip.rs", "wap/manifest.rs", "wap/imports.rs", "wap/sig.rs", "wap/pgp.rs"]
 
 [[layer]]

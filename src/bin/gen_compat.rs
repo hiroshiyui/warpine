@@ -40,6 +40,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[path = "gen_compat/errors.rs"]
+mod errors;
 #[path = "gen_compat/missing.rs"]
 mod missing;
 
@@ -570,12 +572,14 @@ fn charts(root: &Path) -> Result<(String, String), String> {
     Ok((render(&rows, &d, &LIGHT, ""), render(&rows, &d, &DARK, " (dark)")))
 }
 
-/// The manual with its list of the missing calls as it should be.
+/// The manual with its lists of the missing calls and of the kernel
+/// calls' errors as they should be.
 fn manual(root: &Path) -> Result<String, String> {
     let (d, imp) = (dated(root)?, implemented(root)?);
     let missing: Vec<(&str, &str)> = d.exports.iter().chain(&d.undated).filter(|e| e.table != Table::Far16 && !imp.has(e))
         .map(|e| (e.module.as_str(), e.name.as_str())).collect();
-    missing::manual_with_list(&read(root, missing::ANSWERS)?, &missing, &read(root, missing::MANUAL)?)
+    let manual = missing::manual_with_list(&read(root, missing::ANSWERS)?, &missing, &read(root, missing::MANUAL)?)?;
+    errors::manual_with_list(&read(root, errors::LIST)?, &manual)
 }
 
 /// What this program writes: each file and its text.
@@ -596,7 +600,7 @@ fn main() -> ExitCode {
         "check" => outputs(&root).and_then(|files| {
             let stale: Vec<&str> = files.iter().filter(|(path, text)| read(&root, path).ok().as_ref() != Some(text)).map(|(path, _)| *path).collect();
             if stale.is_empty() {
-                println!("✓  the charts and the list of missing calls are up to date");
+                println!("✓  the charts and the lists of missing calls and of errors are up to date");
                 Ok(())
             } else {
                 Err(format!("{} out of date: run `cargo run --bin gen_compat -- render`", stale.join(", ")))

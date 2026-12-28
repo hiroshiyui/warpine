@@ -1,0 +1,463 @@
+# What becomes of each error on the pages of the kernel's calls (ADR-0247).
+#
+# A table is a call, with a line for each error its page in the Control
+# Program Programming Reference lists, and for each other one it answers:
+#
+#   ERROR = "answers: when"   the call gives it then
+#   ERROR = "own: when"       the page does not list it: Warpine's own choice
+#   ERROR = "never: why"      it cannot happen here
+#   ERROR = "unsaid: what"    the page names no case; what Warpine does
+#   like = "Call"             the errors of that call, and those listed here
+#
+# The sample `kernel_errors` shows each error a call gives, a line each; one
+# that no program can provoke names the unit test that does: "answers
+# (test_name): when". A call `like` another shows one at least, and what it
+# shows holds for the other. [every call] is for all of them.
+#
+# `cargo test` holds the sample's lines and this list against each other, a
+# debug build ends the program when a listed call answers an error that its
+# table does not have (`table_checks.rs`), and `gen_compat render` makes the
+# manual's list from it. The files' calls are here; those of programs,
+# threads and memory, then of semaphores, pipes, queues and languages follow.
+
+[every call]
+ERROR_INVALID_PARAMETER = "own: a pointer the program has no memory at"
+ERROR_NOT_ENOUGH_MEMORY = "own (host_errors_have_their_os2_ones): the host is out of memory"
+ERROR_TOO_MANY_OPEN_FILES = "own (host_errors_have_their_os2_ones): the host lets Warpine open no more files"
+ERROR_NOT_DOS_DISK = "never: a drive is a host folder, whose format is always known"
+ERROR_DRIVE_LOCKED = "never: no program can lock a drive"
+ERROR_SHARING_BUFFER_EXCEEDED = "never: the host keeps the marks, without a table that fills up"
+ERROR_DIRECT_ACCESS_HANDLE = "never: no handle is opened to a whole drive"
+
+# Opening files, and their handles.
+
+[DosOpen]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there and is not to be made; no such named pipe"
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_TOO_MANY_OPEN_FILES = "answers: the program has as many handles as `DosSetMaxFH` allows"
+ERROR_ACCESS_DENIED = "answers: a folder, a whole drive, a read-only file to write, or a file the package or the host keeps from the program"
+ERROR_INVALID_ACCESS = "answers: an access mode other than reading, writing and both"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a file to write on a read-only drive or in a package"
+ERROR_SHARING_VIOLATION = "answers: another opener's sharing mode does not allow this access, or its access not this sharing mode"
+ERROR_CANNOT_MAKE = "unsaid: a file that cannot be made is `ERROR_ACCESS_DENIED`"
+ERROR_INVALID_PARAMETER = "answers: a reserved bit, no sharing mode, no such action, or a size for a new file that is opened to read"
+ERROR_DEVICE_IN_USE = "never: every device can be opened more than once"
+ERROR_OPEN_FAILED = "answers: the file is there, and the call is to fail then"
+ERROR_DISK_FULL = "answers: the disk has no room for a new file, or for its size"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_PIPE_BUSY = "answers: every instance of the named pipe is in use"
+ERROR_INVALID_NAME = "own: a new name with a sign that no name may have"
+ERROR_INVALID_EA_NAME = "own: an extended attribute with such a name"
+ERROR_EA_LIST_INCONSISTENT = "own: a list of extended attributes whose lengths do not fit"
+ERROR_INTERRUPT = "own (a_fifo_on_a_drive_waits_in_steps_a_signal_ends): a signal while the open of a host FIFO waits for a reader"
+
+[DosOpenL]
+like = "DosOpen"
+
+[DosProtectOpen]
+like = "DosOpen"
+
+[DosProtectOpenL]
+like = "DosOpen"
+
+[DosClose]
+ERROR_FILE_NOT_FOUND = "unsaid: the file is not looked for again"
+ERROR_ACCESS_DENIED = "answers: a protected handle, without its lock"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+
+[DosProtectClose]
+like = "DosClose"
+
+[DosDupHandle]
+ERROR_TOO_MANY_OPEN_FILES = "answers: a new handle, when the program has as many as it may"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_ACCESS_DENIED = "own: a protected handle"
+ERROR_INVALID_TARGET_HANDLE = "answers: the number asked for is neither an open handle's nor a standard one's"
+
+[DosQueryHType]
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+
+[DosQueryFHState]
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_ACCESS_DENIED = "own: a protected handle, without its lock"
+
+[DosProtectQueryFHState]
+like = "DosQueryFHState"
+
+[DosSetFHState]
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_INVALID_PARAMETER = "answers: a bit that cannot be set: the access and sharing modes, or a reserved one"
+ERROR_ACCESS_DENIED = "own: a protected handle, without its lock"
+
+[DosProtectSetFHState]
+like = "DosSetFHState"
+
+[DosSetMaxFH]
+ERROR_NOT_ENOUGH_MEMORY = "never: the limit is a number, for which nothing is allocated"
+ERROR_INVALID_PARAMETER = "answers: fewer handles than are open, or more than 32768"
+
+[DosSetRelMaxFH]
+
+# Reading and writing.
+
+[DosRead]
+ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_ACCESS_DENIED = "answers: a handle opened only to write, or a pipe's writing end"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_LOCK_VIOLATION = "answers: another handle has part of the range locked for itself"
+ERROR_BROKEN_PIPE = "never: a pipe whose other end is closed reads as 0 bytes, as the remarks say"
+ERROR_NO_DATA = "answers: an empty named pipe that does not wait"
+ERROR_MORE_DATA = "answers: the rest of a message that is longer than the buffer"
+ERROR_PIPE_NOT_CONNECTED = "own: a named pipe's server end without a client"
+ERROR_INTERRUPT = "own (a_fifo_on_a_drive_waits_in_steps_a_signal_ends): a signal while the read waits"
+
+[DosProtectRead]
+like = "DosRead"
+
+[DosWrite]
+ERROR_ACCESS_DENIED = "answers: a handle opened only to read, or a pipe's reading end"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_WRITE_PROTECT = "never: a read-only drive refuses the open"
+ERROR_WRITE_FAULT = "answers (a_full_disk_takes_nothing): the host's device failed"
+ERROR_LOCK_VIOLATION = "answers: part of the range is locked, by another handle or shared"
+ERROR_BROKEN_PIPE = "answers: nobody has the pipe's reading end any more"
+ERROR_DISK_FULL = "answers (a_full_disk_takes_nothing): the disk has no room for all of it; the file keeps its size"
+ERROR_DISCARDED = "never: a pipe closed with data unread is `ERROR_BROKEN_PIPE`"
+ERROR_INVALID_PARAMETER = "answers: a buffer or a count that is no memory"
+ERROR_PIPE_NOT_CONNECTED = "own: a named pipe's server end without a client"
+ERROR_INTERRUPT = "own (a_fifo_on_a_drive_waits_in_steps_a_signal_ends): a signal while the write waits"
+
+[DosProtectWrite]
+like = "DosWrite"
+
+[DosListIO]
+ERROR_ACCESS_DENIED = "answers: an entry's handle was not opened for it"
+ERROR_INVALID_HANDLE = "answers: an entry's handle is not open"
+ERROR_WRITE_PROTECT = "never: a read-only drive refuses the open"
+ERROR_WRITE_FAULT = "answers (a_full_disk_takes_nothing): the host's device failed"
+ERROR_LOCK_VIOLATION = "answers: a range is locked"
+ERROR_INVALID_PARAMETER = "answers: no such mode or operation, or more than 4096 entries"
+ERROR_BROKEN_PIPE = "never: each entry moves the pointer first, which a pipe does not have"
+ERROR_MORE_DATA = "never: each entry moves the pointer first, which a pipe does not have"
+ERROR_INVALID_FUNCTION = "own: an entry's position is from something other than the start, the pointer and the end"
+ERROR_SEEK_ON_DEVICE = "own: an entry's handle is a pipe's or a device's"
+ERROR_NEGATIVE_SEEK = "own: an entry's position is before the start"
+ERROR_DISK_FULL = "own (a_full_disk_takes_nothing): the disk has no room for an entry"
+
+[DosListIOL]
+like = "DosListIO"
+
+[DosResetBuffer]
+ERROR_FILE_NOT_FOUND = "unsaid: never"
+ERROR_ACCESS_DENIED = "unsaid: never"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+
+[DosSetFilePtr]
+ERROR_INVALID_FUNCTION = "answers: a method other than 0, 1 and 2"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_SEEK = "never: no program reads a disk's sectors"
+ERROR_NEGATIVE_SEEK = "answers: before the start; for a 32-bit pointer also past 4 GB, where it cannot be told"
+ERROR_SEEK_ON_DEVICE = "answers: a pipe, or a device"
+ERROR_ACCESS_DENIED = "own: a protected handle, without its lock"
+
+[DosSetFilePtrL]
+like = "DosSetFilePtr"
+
+[DosProtectSetFilePtr]
+like = "DosSetFilePtr"
+
+[DosProtectSetFilePtrL]
+like = "DosSetFilePtr"
+
+[DosSetFileSize]
+ERROR_ACCESS_DENIED = "answers: a handle opened only to read, a pipe or a device"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_LOCK_VIOLATION = "answers: part of what is cut off, or added, is locked"
+ERROR_INVALID_PARAMETER = "answers: a size below 0"
+ERROR_DISK_FULL = "answers: the disk has no room for the size"
+
+[DosSetFileSizeL]
+like = "DosSetFileSize"
+
+[DosProtectSetFileSize]
+like = "DosSetFileSize"
+
+[DosProtectSetFileSizeL]
+like = "DosSetFileSize"
+
+[DosSetFileLocks]
+ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
+ERROR_LOCK_VIOLATION = "answers: another handle has part of the range; no range to lock or unlock; a range to unlock that is not locked so"
+ERROR_INVALID_PARAMETER = "answers: a reserved flag, or an atomic change of two different ranges"
+ERROR_INTERRUPT = "answers: a signal, or `DosCancelLockRequest`, while the call waits"
+ERROR_ATOMIC_LOCK_NOT_SUPPORTED = "never: the host's file systems have them"
+ERROR_READ_LOCKS_NOT_SUPPORTED = "never: the host's file systems have them"
+ERROR_ACCESS_DENIED = "own: a protected handle, without its lock"
+
+[DosSetFileLocksL]
+like = "DosSetFileLocks"
+
+[DosProtectSetFileLocks]
+like = "DosSetFileLocks"
+
+[DosProtectSetFileLocksL]
+like = "DosSetFileLocks"
+
+[DosCancelLockRequest]
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_INVALID_PARAMETER = "answers: no range"
+ERROR_CANCEL_VIOLATION = "answers: no thread waits for the range"
+ERROR_ACCESS_DENIED = "own: a protected handle"
+
+[DosCancelLockRequestL]
+like = "DosCancelLockRequest"
+
+# What files are: information and extended attributes.
+
+[DosQueryFileInfo]
+ERROR_ACCESS_DENIED = "answers: a handle opened only to write"
+ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
+ERROR_BUFFER_OVERFLOW = "answers: the buffer is too short for the level, or for the extended attributes"
+ERROR_INVALID_LEVEL = "answers: a level other than 1, 2, 3, 11, 12 and 13"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute asked for by a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+
+[DosProtectQueryFileInfo]
+like = "DosQueryFileInfo"
+
+[DosSetFileInfo]
+ERROR_INVALID_FUNCTION = "unsaid: never"
+ERROR_ACCESS_DENIED = "answers: a handle opened only to read"
+ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
+ERROR_INVALID_PARAMETER = "answers: a date or a time that is none"
+ERROR_INSUFFICIENT_BUFFER = "answers: the buffer is too short for the level"
+ERROR_INVALID_LEVEL = "answers: a level other than 1, 2, 11 and 12"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute with a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+ERROR_DISK_FULL = "own (drive_helper_files_are_written_beneath_the_root): the extended attributes do not fit"
+
+[DosProtectSetFileInfo]
+like = "DosSetFileInfo"
+
+[DosQueryPathInfo]
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_SHARING_VIOLATION = "answers: another program keeps the file from being read"
+ERROR_BUFFER_OVERFLOW = "answers: the buffer is too short for the level, or for the extended attributes"
+ERROR_INVALID_LEVEL = "answers: a level other than 1, 2, 3, 5, 11, 12 and 13"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute asked for by a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+ERROR_FILE_NOT_FOUND = "own: the file is not there"
+ERROR_INVALID_NAME = "own: the file is not there, and its name has a sign that none may have"
+ERROR_ACCESS_DENIED = "own (a_hidden_folder_reads_only_what_is_left_to_the_guest): the package or the host keeps the file from the program"
+
+[DosSetPathInfo]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there"
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_SHARING_VIOLATION = "answers: another program keeps the file from being written"
+ERROR_INVALID_PARAMETER = "answers: a reserved option, a date or a time that is none, or no list of attributes"
+ERROR_INVALID_LEVEL = "answers: a level other than 1, 2, 11 and 12"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INSUFFICIENT_BUFFER = "answers: the buffer is too short for the level"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute with a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+ERROR_INVALID_NAME = "own: the file is not there, and its name has a sign that none may have"
+ERROR_ACCESS_DENIED = "own (a_hidden_folder_reads_only_what_is_left_to_the_guest): the package or the host keeps the file from the program"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+ERROR_DISK_FULL = "own (drive_helper_files_are_written_beneath_the_root): the extended attributes do not fit"
+
+[DosEnumAttribute]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there"
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_ACCESS_DENIED = "answers (a_hidden_folder_reads_only_what_is_left_to_the_guest): the package or the host keeps the file from the program"
+ERROR_INVALID_HANDLE = "answers: the handle is not an open file's"
+ERROR_INVALID_PARAMETER = "answers: entry 0, or neither a path nor a handle"
+ERROR_SHARING_VIOLATION = "own: another program keeps the file from being read"
+ERROR_BUFFER_OVERFLOW = "answers: the first entry does not fit"
+ERROR_INVALID_LEVEL = "answers: a level other than 1"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_NAME = "own: the file is not there, and its name has a sign that none may have"
+
+[DosProtectEnumAttribute]
+like = "DosEnumAttribute"
+
+# Folders, and searching them.
+
+[DosCreateDir]
+ERROR_PATH_NOT_FOUND = "answers: the folder it is to be in, or the drive, is not there"
+ERROR_ACCESS_DENIED = "answers: the name is there already or a device's, or the package or the host refuses"
+ERROR_INVALID_PARAMETER = "answers: extended attributes without a list"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute with a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+# Its page also names ERROR_EA_VALUE_UNSUPPORTABLE, whose number no public
+# source gives; every value can be kept.
+ERROR_INVALID_NAME = "own: a sign that no name may have"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+ERROR_DISK_FULL = "own (host_errors_have_their_os2_ones): the disk has no room"
+
+[DosDeleteDir]
+ERROR_FILE_NOT_FOUND = "answers: the folder is not there"
+ERROR_PATH_NOT_FOUND = "answers: the folder it is in, or the drive, is not there"
+ERROR_ACCESS_DENIED = "answers: a file, the root, a folder that is not empty, or one the package or the host keeps"
+ERROR_CURRENT_DIRECTORY = "answers: the current folder of the program"
+ERROR_INVALID_PARAMETER = "answers: no name"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_NAME = "own: the folder is not there, and its name has a sign that none may have"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+
+[DosSetCurrentDir]
+ERROR_FILE_NOT_FOUND = "unsaid: a folder that is not there is `ERROR_PATH_NOT_FOUND`"
+ERROR_PATH_NOT_FOUND = "answers: the folder is not there, or is a file"
+ERROR_ACCESS_DENIED = "answers (a_hidden_folder_reads_only_what_is_left_to_the_guest): a folder the package keeps from the program"
+ERROR_INVALID_PARAMETER = "answers: no name"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_NAME = "own: the folder is not there, and its name has a sign that none may have"
+
+[DosQueryCurrentDir]
+ERROR_INVALID_DRIVE = "answers: no such drive"
+ERROR_BUFFER_OVERFLOW = "answers: the path and its NUL do not fit"
+
+[DosSetDefaultDisk]
+ERROR_INVALID_DRIVE = "answers: no such drive"
+
+[DosQueryCurrentDisk]
+
+[DosFindFirst]
+ERROR_FILE_NOT_FOUND = "unsaid: nothing by that name is `ERROR_NO_MORE_FILES`"
+ERROR_PATH_NOT_FOUND = "answers: the folder to search, or the drive, is not there"
+ERROR_INVALID_HANDLE = "answers: a handle that is no search's, neither `HDIR_CREATE` nor `HDIR_SYSTEM`"
+ERROR_BAD_FORMAT = "never: the list of the attributes asked for is read once"
+ERROR_NO_MORE_FILES = "answers: nothing by that name with these attributes"
+ERROR_INVALID_PARAMETER = "answers: a reserved attribute"
+ERROR_BUFFER_OVERFLOW = "answers: the first entry does not fit"
+ERROR_NO_MORE_SEARCH_HANDLES = "answers: the program has 1024 searches"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_META_EXPANSION_TOO_LONG = "never: a name is compared, not expanded"
+ERROR_INVALID_EA_NAME = "answers: an extended attribute asked for by a name that none may have"
+ERROR_EA_LIST_INCONSISTENT = "answers: a list whose lengths do not fit"
+ERROR_EAS_DIDNT_FIT = "answers: the first entry fits, its extended attributes do not"
+ERROR_INVALID_LEVEL = "own: a level other than 1, 2, 3, 11, 12 and 13"
+ERROR_ACCESS_DENIED = "own (a_hidden_folder_reads_only_what_is_left_to_the_guest): the package or the host keeps the folder from the program"
+
+[DosFindNext]
+ERROR_INVALID_HANDLE = "answers: the handle is no search's"
+ERROR_NO_MORE_FILES = "answers: nothing is left"
+ERROR_INVALID_PARAMETER = "answers: a buffer that is no memory"
+ERROR_BUFFER_OVERFLOW = "answers: the next entry does not fit; it comes again"
+ERROR_EAS_DIDNT_FIT = "answers: the next entry fits, its extended attributes do not"
+
+[DosFindClose]
+ERROR_INVALID_HANDLE = "answers: the handle is no search's"
+
+[DosSearchPath]
+ERROR_INVALID_FUNCTION = "unsaid: a reserved flag is `ERROR_INVALID_PARAMETER`"
+ERROR_FILE_NOT_FOUND = "answers: no folder of the path has the file"
+ERROR_INVALID_PARAMETER = "answers: a reserved flag, or no path or name"
+ERROR_BUFFER_OVERFLOW = "answers: the name and its NUL do not fit"
+ERROR_ENVVAR_NOT_FOUND = "answers: the environment has no such variable"
+
+[DosEditName]
+ERROR_INVALID_PARAMETER = "answers: a level other than 1"
+ERROR_INVALID_NAME = "answers: a path, or a sign that no name may have"
+ERROR_BUFFER_OVERFLOW = "own: the name and its NUL do not fit"
+
+# Deleting, moving and copying.
+
+[DosDelete]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there"
+ERROR_PATH_NOT_FOUND = "answers: a folder on the path, or the drive, is not there"
+ERROR_ACCESS_DENIED = "answers: a folder, a read-only file, or one the package or the host keeps"
+ERROR_SHARING_VIOLATION = "answers: a program has the file open"
+ERROR_INVALID_PARAMETER = "answers: no name"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_INVALID_NAME = "own: the file is not there, and its name has a sign that none may have"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+
+[DosForceDelete]
+like = "DosDelete"
+ERROR_INVALID_NAME = "answers: the file is not there, and its name has a sign that none may have"
+
+[DosMove]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there"
+ERROR_PATH_NOT_FOUND = "answers: a folder on either path, or a drive, is not there"
+ERROR_ACCESS_DENIED = "answers: the new name is there already, or the package or the host refuses"
+ERROR_NOT_SAME_DEVICE = "answers (a_file_does_not_move_to_another_drive): the new name is on another drive"
+ERROR_SHARING_VIOLATION = "answers: a program has the file open, or this one a file in the folder"
+ERROR_INVALID_PARAMETER = "answers: no name"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_CIRCULARITY_REQUESTED = "answers: a folder into itself"
+ERROR_DIRECTORY_IN_CDS = "answers: the current folder of the program, or one above it"
+ERROR_DISK_FULL = "own (host_errors_have_their_os2_ones): the disk has no room for the new name"
+ERROR_INVALID_NAME = "own: a sign that no name may have"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+
+[DosCopy]
+ERROR_FILE_NOT_FOUND = "answers: the file is not there"
+ERROR_PATH_NOT_FOUND = "answers: a folder on either path, or a drive, is not there"
+ERROR_ACCESS_DENIED = "answers: the target is there and is not to be replaced, or is read-only; a device to copy from; or the package or the host refuses"
+ERROR_SHARING_VIOLATION = "answers: another opener keeps the file from being read, or the target from being replaced"
+ERROR_INVALID_PARAMETER = "answers: a reserved option"
+ERROR_DISK_FULL = "answers (whole_reads_and_copies_run_outside_the_drive_managers_lock): the target's disk has no room"
+ERROR_FILENAME_EXCED_RANGE = "answers: a name over 254 bytes, or a path over 259"
+ERROR_DIRECTORY = "answers: a folder onto a file or a device, or into itself"
+ERROR_EAS_NOT_SUPPORTED = "never: every drive that can be written keeps extended attributes"
+ERROR_NEED_EAS_FOUND = "never: every drive that can be written keeps extended attributes"
+ERROR_INVALID_NAME = "own: a sign that no name may have"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+ERROR_INTERRUPT = "own (a_failed_copy_is_taken_back): the program ends meanwhile"
+
+# Drives and their file systems.
+
+[DosQueryFSInfo]
+ERROR_INVALID_DRIVE = "answers: no such drive"
+ERROR_BUFFER_OVERFLOW = "answers: the buffer is too short for the level"
+ERROR_INVALID_LEVEL = "answers: a level other than 1 and 2"
+ERROR_NO_VOLUME_LABEL = "never: a drive without a label has an empty one, as the remarks say"
+
+[DosSetFSInfo]
+ERROR_INVALID_DRIVE = "answers: no such drive"
+ERROR_CANNOT_MAKE = "unsaid: a label takes no entry of the root folder here"
+ERROR_INSUFFICIENT_BUFFER = "answers: the buffer is shorter than the label says"
+ERROR_INVALID_NAME = "answers: a sign that no label may have"
+ERROR_INVALID_LEVEL = "answers: a level other than 2"
+ERROR_LABEL_TOO_LONG = "answers: a label over 11 bytes"
+ERROR_ACCESS_DENIED = "own (host_errors_have_their_os2_ones): the host refuses"
+ERROR_WRITE_PROTECT = "own (the_settings_drives_are_mounted_and_a_read_only_one_refuses_changes): a read-only drive, or a package"
+
+[DosQueryFSAttach]
+ERROR_INVALID_DRIVE = "answers: no such drive or device"
+ERROR_BUFFER_OVERFLOW = "answers: the names do not fit"
+ERROR_INVALID_LEVEL = "answers: a level other than 1, 2 and 3"
+ERROR_NO_MORE_ITEMS = "answers: ordinal 0, or past the last"
+
+[DosSetVerify]
+ERROR_INVALID_VERIFY_SWITCH = "answers: neither 0 nor 1"
+
+[DosQueryVerify]
+
+[DosFSCtl]
+ERROR_INVALID_FUNCTION = "answers: every function but `FSCTL_MAX_EASIZE`"
+ERROR_INVALID_HANDLE = "answers: the request goes by a handle that is not open"
+ERROR_INVALID_PARAMETER = "answers: a path or a name together with a handle"
+ERROR_INTERRUPT = "never: the one function there is does not wait"
+ERROR_BUFFER_OVERFLOW = "answers: the answer does not fit; its length is told"
+ERROR_INVALID_CATEGORY = "unsaid: the call has no category"
+ERROR_INVALID_LEVEL = "answers: a method other than `FSCTL_HANDLE`, `FSCTL_PATHNAME` and `FSCTL_FSDNAME`"
+ERROR_INVALID_FSD_NAME = "answers: no drive has such a file system"
+ERROR_PATH_NOT_FOUND = "own: a path on a drive that is not there"
+ERROR_FILENAME_EXCED_RANGE = "own: a name over 254 bytes, or a path over 259"
+
+[DosDevIOCtl]
+ERROR_INVALID_FUNCTION = "answers: every function: no device has one"
+ERROR_INVALID_HANDLE = "answers: the handle is not open"
+ERROR_INVALID_DRIVE = "never: no device has a function"
+ERROR_GEN_FAILURE = "never: no device has a function"
+ERROR_INVALID_PARAMETER = "never: no device has a function"
+ERROR_BUFFER_OVERFLOW = "never: no device has a function"
+ERROR_PROTECTION_VIOLATION = "never: no device has a function"
+ERROR_INVALID_CATEGORY = "never: no device has a function"
+ERROR_BAD_DRIVER_LEVEL = "never: no device has a function"
+ERROR_UNCERTAIN_MEDIA = "never: no device has a function"
+ERROR_MONITORS_NOT_SUPPORTED = "never: no device has a function"

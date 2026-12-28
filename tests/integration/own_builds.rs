@@ -22,6 +22,8 @@ macro_rules! tests {
 
 #[path = "abuse.rs"]
 mod abuse;
+#[path = "kernel_errors.rs"]
+mod kernel_errors;
 
 /// rust_hello: Rust guest binary built with the warpine-os2 crate family,
 /// linked by this build's `lx-link` (with `--gc-sections`, as rustc asks).
