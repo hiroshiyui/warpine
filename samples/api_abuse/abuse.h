@@ -80,6 +80,7 @@ typedef struct {
     jmp_buf back;                   /* out of an exception in a call */
     volatile int guarded;
     volatile ULONG since;           /* when the call now being made began; 0: none */
+    volatile ULONG_PTR socket;      /* what a socket call now being made works on; 0: none */
     const char *volatile making;
     int which_arg, which_way;       /* what is wrong about it */
     ULONG step, calls, good, raised;

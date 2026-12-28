@@ -580,6 +580,7 @@ static int make(THREAD *t, const CALL *c, ARGS *a)
 #endif
     }
     t->calls++;
+    t->socket = is_socket_call(c) && c->argc && c->arg[0].kind == K_HANDLE ? a->value[0] : 0;
     t->since = now_ms();
     if (setjmp(t->back)) {
         t->since = 0;
@@ -724,6 +725,9 @@ static const char *skipped(const CALL *c)
 #define MAX_THREADS 8
 static THREAD *threads[MAX_THREADS];
 #define HANG_MS 10000
+/* Threads share their sockets: one may let a socket wait just before another
+ * accepts on it. Such a wait is right, and ends with the socket. */
+#define SOCKET_WAIT_MS 3000
 
 static THREAD *of_tid(ULONG tid)
 {
@@ -768,6 +772,11 @@ static VOID APIENTRY watch(ULONG_PTR unused)
         for (int i = 0; i < MAX_THREADS; i++) {
             THREAD *t = threads[i];
             ULONG since = t ? t->since : 0;
+            if (since && t->socket && (LONG)(now - since) >= SOCKET_WAIT_MS) {
+                ULONG_PTR s = t->socket;
+                t->socket = 0;
+                end_thing(t, T_SOCKET, s);
+            }
             if (!since || (LONG)(now - since) < HANG_MS) continue;
             fail("HANGS", t);
             DosExit(EXIT_PROCESS, 3);
