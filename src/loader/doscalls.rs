@@ -2446,6 +2446,12 @@ impl super::Loader {
     /// process's of the session (ADR-0172) — and its owner's process id at
     /// `ppid`.
     pub fn dos_open_queue(&self, ppid_ptr: u32, phq_ptr: u32, psz_name_ptr: u32) -> u32 {
+        // Its outputs, checked before anything is opened (ADR-0193 rule 6):
+        // closing what was found instead closed the program's own queue,
+        // which has one handle however often it is opened (ADR-0244).
+        if !self.guest_output_ok(phq_ptr, 4) || (ppid_ptr != 0 && !self.guest_output_ok(ppid_ptr, 4)) {
+            return ERROR_INVALID_PARAMETER;
+        }
         let name = self.read_guest_string(psz_name_ptr);
         let found = self.shared.queue_mgr.lock_or_recover().find_by_name(&name);
         let (h, owner) = match found {
@@ -2456,11 +2462,8 @@ impl super::Loader {
                 (self.shared.queue_mgr.lock_or_recover().open_remote(remote), owner)
             }
         };
-        if self.guest_write::<u32>(phq_ptr, h).is_none()
-            || (ppid_ptr != 0 && self.guest_write::<u32>(ppid_ptr, owner).is_none()) {
-            self.shared.queue_mgr.lock_or_recover().close(h);
-            return ERROR_INVALID_PARAMETER;
-        }
+        self.write_out::<u32>(phq_ptr, h);
+        if ppid_ptr != 0 { self.write_out::<u32>(ppid_ptr, owner); }
         NO_ERROR
     }
 
@@ -3995,6 +3998,22 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(0x5000), Some(1), "still there");
         assert_eq!(loader.dos_read_queue(hq, 0, 0x6000, 0x6004, 0, 0, 0, 0), NO_ERROR);
         assert_eq!(loader.dos_close_queue(hq), NO_ERROR);
+    }
+
+    /// ADR-0244: DosOpenQueue with a place it cannot write closed the
+    /// program's own queue, which has one handle however often it is opened.
+    #[test]
+    fn a_failed_open_leaves_the_programs_own_queue() {
+        let loader = Loader::new_mock();
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\STAYS\0").unwrap();
+        assert_eq!(loader.dos_create_queue(0x2000, 0, 0x3000), NO_ERROR);
+        let hq = loader.guest_read::<u32>(0x2000).unwrap();
+        for (ppid, phq) in [(0x5000, 0xFFFF_FFF0), (0xFFFF_FFF0, 0x5000)] {
+            assert_eq!(loader.dos_open_queue(ppid, phq, 0x3000), ERROR_INVALID_PARAMETER);
+            assert_eq!(loader.dos_query_queue(hq, 0x5000), NO_ERROR, "it is still open");
+        }
+        assert_eq!(loader.dos_open_queue(0x5000, 0x5004, 0x3000), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(0x5004), Some(hq));
     }
 
     /// A queue holds at most MAX_QUEUE_ITEMS elements (security audit
