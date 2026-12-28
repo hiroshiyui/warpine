@@ -20,8 +20,8 @@ const ADDRESS_SPACE_END: u64 = 1 << 32;
 /// What applying fixups needs from the loader.
 pub trait FixupHost {
     /// The address an import (`ExternalOrdinal` / `ExternalName`) resolves
-    /// to: `Ok(None)` for one left as the linker wrote it (an unknown
-    /// name), `Err` for one that fails the load.
+    /// to: `Ok(None)` for one left as the linker wrote it, `Err` for one
+    /// that fails the load.
     fn import(&self, lx: &LxFile, target: &FixupTarget) -> Result<Option<u32>, String>;
     /// A 16:16 pointer's offset and selector for `target` at `addr`.
     fn far16(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u16, u16);
@@ -49,6 +49,23 @@ pub fn fixup_source_width(src_type: u8) -> u64 {
 pub fn internal_entry_target(lx: &LxFile, entry_ordinal: u16) -> Option<FixupTarget> {
     let export = lx.exports.iter().find(|e| e.ordinal == u32::from(entry_ordinal))?;
     Some(FixupTarget::Internal { object_num: export.object_num, target_offset: export.offset })
+}
+
+/// Each import of `lx` once, in the order its fixups name them, but those
+/// only 16-bit pointers reach (source types 2 and 3): these are 16-bit
+/// calls, with their own answer.
+pub fn imports(lx: &LxFile) -> Vec<&FixupTarget> {
+    let mut seen = std::collections::HashSet::new();
+    lx.fixup_records_by_page.iter().flatten()
+        .filter(|r| !matches!(r.source_type & 0x0F, 0x02 | 0x03))
+        .filter_map(|r| {
+            let key = match r.target {
+                FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } => (module_ordinal, false, proc_ordinal),
+                FixupTarget::ExternalName { module_ordinal, proc_name_offset } => (module_ordinal, true, proc_name_offset),
+                FixupTarget::Internal { .. } | FixupTarget::InternalEntry { .. } => return None,
+            };
+            seen.insert(key).then_some(&r.target)
+        }).collect()
 }
 
 /// Apply the fixups of `lx`, whose object `i` (from 0) lies at `bases[i]`.

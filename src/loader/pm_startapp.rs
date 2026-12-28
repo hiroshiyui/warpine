@@ -417,6 +417,10 @@ impl super::Loader {
         let exe_name = super::codepage::cp_decode(&exe, cp);
         let prog_path = self.resolve_program(&exe_name)
             .filter(|p| super::process::is_executable(&self.shared, p)).ok_or(PMERR_INVALID_APPL)?;
+        if let Some((_, why)) = self.refused_for_calls(&prog_path) {
+            log::warn!("WinStartApp: {why}");
+            return Err(PMERR_INVALID_APPL);
+        }
         // The child's OS/2 current drive and directories: this process's,
         // with the start directory (if it resolves) as the current one.
         let start_dir = start_dir.filter(|d| !d.is_empty()).map(|d| super::codepage::cp_decode(&d, cp));

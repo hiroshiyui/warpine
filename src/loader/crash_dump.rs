@@ -43,6 +43,8 @@ pub enum CrashContext {
     /// `XCPT_*` number and the address it was raised at. The report's
     /// registers are those of its context record.
     PassedOn { exception: u32, address: u32 },
+    /// It called an import that leads nowhere (ADR-0245, `missing.rs`).
+    MissingCall { call: String, why: super::missing::Why },
 }
 
 // ── Report struct ─────────────────────────────────────────────────────────────
@@ -101,6 +103,8 @@ impl Loader {
                 }
             }
             CrashContext::PassedOn { address, .. } => *address,
+            // The caller's code: the thunk says nothing.
+            CrashContext::MissingCall { .. } => self.guest_read::<u32>(regs.rsp as u32).unwrap_or(regs.rip as u32),
             _ => regs.rip as u32,
         };
 
@@ -258,6 +262,7 @@ fn format_brief_report(r: &CrashReport) -> String {
         CrashContext::UnexpectedBreakpoint => "Unexpected breakpoint".into(),
         CrashContext::Requested => "Process dump the program asked for".into(),
         CrashContext::PassedOn { exception, .. } => format!("Exception {}, passed on by every handler", xcpt_name(*exception)),
+        CrashContext::MissingCall { .. } => "A call that is missing".into(),
     };
     format!("Warpine Guest Crash Dump  {}\nProcess : {}\nContext : {what}\n\
              (an input method engine: the rest is left out, as it may hold what was typed; run the program itself with --try-engine for all)\n",
@@ -313,6 +318,9 @@ fn format_crash_report(r: &CrashReport) -> String {
             let _ = writeln!(out, "Context : Exception 0x{:08X} — {}, passed on by every handler",
                              exception, xcpt_name(*exception));
             let _ = writeln!(out, "Fault   : address 0x{:08X} (registers from its context record)", address);
+        }
+        CrashContext::MissingCall { call, why } => {
+            let _ = writeln!(out, "Context : It called {call}, {}", why.words());
         }
     }
     let _ = writeln!(out);

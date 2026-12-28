@@ -211,6 +211,9 @@ own_texts! {
     CRASH_PASSED_ON = "{what} at {place}, which its exception handlers passed on";
     CRASH_TRIPLE_FAULT = "a triple fault";
     CRASH_BREAKPOINT = "an unexpected breakpoint";
+    CRASH_MISSING_CALL = "it called {call}, which Warpine {version} does not have";
+    CRASH_MISSING_EXPORT = "it called {call}, which its module does not have";
+    CRASH_MISSING_MODULE = "it called {call}, whose module could not be loaded";
     CRASH_DETAILS = "Show ~details";
 
     // The process manager

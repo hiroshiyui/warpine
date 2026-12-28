@@ -294,7 +294,9 @@ H(UconvObject)
     { "WinPeekMsg", F(WinPeekMsg), M_PMWIN, R_VALUE, T_NONE, 6, { { K_HANDLE, T_HAB, 0, "hab" }, { K_DATA, T_NONE, sizeof(*(PQMSG)0), "pqmsg" }, { K_HANDLE, T_HWND, 0, "hwndFilter" }, { K_VALUE, T_NONE, 0, "msgFilterFirst" }, { K_VALUE, T_NONE, 0, "msgFilterLast" }, { K_FLAGS, T_NONE, 0, "fl" }, } },
     { "WinPostMsg", F(WinPostMsg), M_PMWIN, R_VALUE, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "mp1" }, { K_DATA, T_NONE, 0, "mp2" }, } },
     { "WinSendMsg", F(WinSendMsg), M_PMWIN, R_POINTER, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "mp1" }, { K_DATA, T_NONE, 0, "mp2" }, } },
+#ifndef __x86_64__
     { "WinCreateDlg", F(WinCreateDlg), M_PMWIN, R_HANDLE, T_HWND, 5, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_DATA, T_NONE, 0, "pdlgt" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
+#endif
     { "WinDlgBox", F(WinDlgBox), M_PMWIN, R_VALUE, T_NONE, 6, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_HANDLE, T_HMODULE, 0, "hmod" }, { K_VALUE, T_NONE, 0, "idDlg" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
     { "WinLoadDlg", F(WinLoadDlg), M_PMWIN, R_HANDLE, T_HWND, 6, { { K_HANDLE, T_HWND, 0, "hwndParent" }, { K_HANDLE, T_HWND, 0, "hwndOwner" }, { K_FUNCTION, T_NONE, 0, "pfnDlgProc" }, { K_HANDLE, T_HMODULE, 0, "hmod" }, { K_VALUE, T_NONE, 0, "idDlg" }, { K_DATA, T_NONE, 0, "pCreateParams" }, } },
     { "WinQueryClassInfo", F(WinQueryClassInfo), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HAB, 0, "hab" }, { K_TEXT, T_NONE, 0, "pszClassName" }, { K_DATA, T_NONE, sizeof(*(PCLASSINFO)0), "pClassInfo" }, } },
@@ -308,7 +310,9 @@ H(UconvObject)
     { "WinRemovePresParam", F(WinRemovePresParam), M_PMWIN, R_VALUE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "id" }, } },
     { "WinRealizePalette", F(WinRealizePalette), M_PMWIN, R_VALUE, T_NONE, 3, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_HANDLE, T_HPS, 0, "hps" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcclr" }, } },
     { "WinCreatePointerIndirect", F(WinCreatePointerIndirect), M_PMWIN, R_HANDLE, T_HPOINTER, 2, { { K_HANDLE, T_HWND, 0, "hwndDesktop" }, { K_DATA, T_NONE, sizeof(*(PPOINTERINFO)0), "pptri" }, } },
+#ifndef __x86_64__
     { "WinSetErrorInfo", F(WinSetErrorInfo), M_PMWIN, R_VALUE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "errorid" }, { K_FLAGS, T_NONE, 0, "fsOptions" }, } },
+#endif
     { "WinWaitEventSem", F(WinWaitEventSem), M_PMWIN, R_CODE, T_NONE, 2, { { K_HANDLE, T_HEV, 0, "hev" }, { K_TIME, T_NONE, 0, "ulTimeout" }, } },
     { "WinRequestMutexSem", F(WinRequestMutexSem), M_PMWIN, R_CODE, T_NONE, 2, { { K_HANDLE, T_HMTX, 0, "hmtx" }, { K_TIME, T_NONE, 0, "ulTimeout" }, } },
     { "WinWaitMuxWaitSem", F(WinWaitMuxWaitSem), M_PMWIN, R_CODE, T_NONE, 3, { { K_HANDLE, T_HMUX, 0, "hmux" }, { K_TIME, T_NONE, 0, "ulTimeout" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulUser" }, } },
@@ -605,7 +609,9 @@ H(UconvObject)
     { "DosSetFileMode", F(DosSetFileMode), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_FLAGS, T_NONE, 0, "usAttr" }, { K_VALUE, T_NONE, 0, "ulReserved" }, } },
     { "DosForceDelete", F(DosForceDelete), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_TEXT, T_NONE, 0, "pszFile" }, } },
     { "DosKillThread", F(DosKillThread), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_HANDLE, T_TID, 0, "tid" }, } },
+#ifndef __x86_64__
     { "DosDumpProcess", F(DosDumpProcess), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_FLAGS, T_NONE, 0, "Flag" }, { K_VALUE, T_NONE, 0, "Drive" }, { K_HANDLE, T_PID, 0, "Pid" }, } },
+#endif
     { "DosSetMaxFH", F(DosSetMaxFH), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "cFH" }, } },
     { "DosSetVerify", F(DosSetVerify), M_DOSCALLS, R_CODE, T_NONE, 1, { { K_FLAGS, T_NONE, 0, "fVerify" }, } },
     { "DosErrClass", F(DosErrClass), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_VALUE, T_NONE, 0, "code" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pClass" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pAction" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pLocus" }, } },
@@ -756,37 +762,25 @@ H(UconvObject)
     { "DosSetExtLIBPATH", F(DosSetExtLIBPATH), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_TEXT, T_NONE, 0, "pszExtLIBPATH" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosQueryExtLIBPATH", F(DosQueryExtLIBPATH), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_TEXT, T_NONE, 0, "pszExtLIBPATH" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosSysCtl", F(DosSysCtl), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "ulFunction" }, { K_DATA, T_NONE, 0, "pvData" }, } },
-#ifdef __x86_64__
-    { "DosOpenL", F(DosOpenL), M_DOSCALLS, R_CODE, T_NONE, 8, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_SIZE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, } },
-#else
+#ifndef __x86_64__
     { "DosOpenL", F(DosOpenL), M_DOSCALLS, R_CODE, T_NONE, 8, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_WIDE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, } },
 #endif
-#ifdef __x86_64__
-    { "DosProtectOpenL", F(DosProtectOpenL), M_DOSCALLS, R_CODE, T_NONE, 9, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_SIZE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, { K_HANDLE_OUT, T_FHLOCK, sizeof(*(PFHLOCK)0), "pfhFileHandleLockID" }, } },
-#else
+#ifndef __x86_64__
     { "DosProtectOpenL", F(DosProtectOpenL), M_DOSCALLS, R_CODE, T_NONE, 9, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_WIDE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, { K_HANDLE_OUT, T_FHLOCK, sizeof(*(PFHLOCK)0), "pfhFileHandleLockID" }, } },
 #endif
     { "DosProtectSetFileLocksL", F(DosProtectSetFileLocksL), M_DOSCALLS, R_CODE, T_NONE, 6, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflUnlock" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, { K_TIME, T_NONE, 0, "timeout" }, { K_FLAGS, T_NONE, 0, "flags" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
-#ifdef __x86_64__
-    { "DosProtectSetFilePtrL", F(DosProtectSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_VALUE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
-#else
+#ifndef __x86_64__
     { "DosProtectSetFilePtrL", F(DosProtectSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
 #endif
-#ifdef __x86_64__
-    { "DosProtectSetFileSizeL", F(DosProtectSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_SIZE, T_NONE, 0, "cbSize" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
-#else
+#ifndef __x86_64__
     { "DosProtectSetFileSizeL", F(DosProtectSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "cbSize" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
 #endif
     { "DosSetFileLocksL", F(DosSetFileLocksL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflUnlock" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, { K_TIME, T_NONE, 0, "timeout" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosCancelLockRequestL", F(DosCancelLockRequestL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, } },
-#ifdef __x86_64__
-    { "DosSetFilePtrL", F(DosSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_VALUE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, } },
-#else
+#ifndef __x86_64__
     { "DosSetFilePtrL", F(DosSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, } },
 #endif
-#ifdef __x86_64__
-    { "DosSetFileSizeL", F(DosSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_SIZE, T_NONE, 0, "cbSize" }, } },
-#else
+#ifndef __x86_64__
     { "DosSetFileSizeL", F(DosSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "cbSize" }, } },
 #endif
     { "DosListIOL", F(DosListIOL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "CmdMode" }, { K_VALUE, T_NONE, 0, "NumEntries" }, { K_DATA, T_NONE, sizeof(*(PLISTIOL)0), "pListIO" }, } },
@@ -936,10 +930,18 @@ H(UconvObject)
 #ifndef __x86_64__
     { "sock_errno", F(sock_errno), M_SO32DLL, R_VALUE, T_NONE, 0, { { 0, 0, 0, 0 } } },
 #endif
+#ifndef __x86_64__
     { "recvmsg", F(recvmsg), M_SO32DLL, R_VALUE, T_NONE, 3, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_DATA, T_NONE, sizeof(*(struct msghdr *)0), "msg" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
+#endif
+#ifndef __x86_64__
     { "sendmsg", F(sendmsg), M_SO32DLL, R_VALUE, T_NONE, 3, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_DATA, T_NONE, sizeof(*(struct msghdr *)0), "msg" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
+#endif
+#ifndef __x86_64__
     { "readv", F(readv), M_SO32DLL, R_VALUE, T_NONE, 3, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_DATA, T_NONE, sizeof(*(struct iovec *)0), "iov" }, { K_VALUE, T_NONE, 0, "iovcnt" }, } },
+#endif
+#ifndef __x86_64__
     { "writev", F(writev), M_SO32DLL, R_VALUE, T_NONE, 3, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_DATA, T_NONE, sizeof(*(struct iovec *)0), "iov" }, { K_VALUE, T_NONE, 0, "iovcnt" }, } },
+#endif
 #ifndef __x86_64__
     { "shutdown", F(shutdown), M_SO32DLL, R_VALUE, T_NONE, 2, { { K_HANDLE, T_SOCKET, 0, "s" }, { K_VALUE, T_NONE, 0, "how" }, } },
 #endif
@@ -1040,30 +1042,66 @@ H(UconvObject)
 #ifndef __x86_64__
     { "gethostent", F(gethostent), M_TCP32DLL, R_POINTER, T_NONE, 0, { { 0, 0, 0, 0 } } },
 #endif
+#ifndef __x86_64__
     { "dn_expand", F(dn_expand), M_TCP32DLL, R_VALUE, T_NONE, 5, { { K_DATA, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "eomorig" }, { K_DATA, T_NONE, 0, "comp_dn" }, { K_DATA, T_NONE, 0, "exp_dn" }, { K_SIZE, T_NONE, 0, "length" }, } },
+#endif
+#ifndef __x86_64__
     { "dn_comp", F(dn_comp), M_TCP32DLL, R_VALUE, T_NONE, 5, { { K_DATA, T_NONE, 0, "exp_dn" }, { K_DATA, T_NONE, 0, "comp_dn" }, { K_SIZE, T_NONE, 0, "length" }, { K_POINTER_OUT, T_NONE, sizeof(*(u_char **)0), "dnptrs" }, { K_POINTER_OUT, T_NONE, sizeof(*(u_char **)0), "lastdnptr" }, } },
+#endif
+#ifndef __x86_64__
     { "dn_skipname", F(dn_skipname), M_TCP32DLL, R_VALUE, T_NONE, 2, { { K_DATA, T_NONE, 0, "comp_dn" }, { K_DATA, T_NONE, 0, "eom" }, } },
+#endif
+#ifndef __x86_64__
     { "dn_find", F(dn_find), M_TCP32DLL, R_VALUE, T_NONE, 4, { { K_DATA, T_NONE, 0, "exp_dn" }, { K_DATA, T_NONE, 0, "msg" }, { K_POINTER_OUT, T_NONE, sizeof(*(u_char **)0), "dnptrs" }, { K_POINTER_OUT, T_NONE, sizeof(*(u_char **)0), "lastdnptr" }, } },
+#endif
+#ifndef __x86_64__
     { "_getshort", F(_getshort), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_DATA, T_NONE, 0, "msgp" }, } },
+#endif
+#ifndef __x86_64__
     { "_getlong", F(_getlong), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_DATA, T_NONE, 0, "msgp" }, } },
+#endif
+#ifndef __x86_64__
     { "putshort", F(putshort), M_TCP32DLL, R_NONE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "s" }, { K_DATA, T_NONE, 0, "msgp" }, } },
+#endif
+#ifndef __x86_64__
     { "putlong", F(putlong), M_TCP32DLL, R_NONE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "l" }, { K_DATA, T_NONE, 0, "msgp" }, } },
+#endif
+#ifndef __x86_64__
     { "res_init", F(res_init), M_TCP32DLL, R_VALUE, T_NONE, 0, { { 0, 0, 0, 0 } } },
+#endif
+#ifndef __x86_64__
     { "res_mkquery", F(res_mkquery), M_TCP32DLL, R_VALUE, T_NONE, 9, { { K_VALUE, T_NONE, 0, "op" }, { K_DATA, T_NONE, 0, "dname" }, { K_VALUE, T_NONE, 0, "qclass" }, { K_VALUE, T_NONE, 0, "type" }, { K_DATA, T_NONE, 0, "data" }, { K_SIZE, T_NONE, 0, "datalen" }, { K_DATA, T_NONE, 0, "newrr" }, { K_DATA, T_NONE, 0, "buf" }, { K_SIZE, T_NONE, 0, "buflen" }, } },
+#endif
+#ifndef __x86_64__
     { "res_send", F(res_send), M_TCP32DLL, R_VALUE, T_NONE, 4, { { K_DATA, T_NONE, 0, "msg" }, { K_SIZE, T_NONE, 0, "msglen" }, { K_DATA, T_NONE, 0, "answer" }, { K_SIZE, T_NONE, 0, "anslen" }, } },
+#endif
 #ifndef __x86_64__
     { "gethostname", F(gethostname), M_TCP32DLL, R_VALUE, T_NONE, 2, { { K_DATA, T_NONE, 0, "name" }, { K_SIZE, T_NONE, 0, "namelen" }, } },
 #endif
 #ifndef __x86_64__
     { "tcp_h_errno", F(tcp_h_errno), M_TCP32DLL, R_VALUE, T_NONE, 0, { { 0, 0, 0, 0 } } },
 #endif
+#ifndef __x86_64__
     { "res_search", F(res_search), M_TCP32DLL, R_VALUE, T_NONE, 5, { { K_DATA, T_NONE, 0, "dname" }, { K_VALUE, T_NONE, 0, "qclass" }, { K_VALUE, T_NONE, 0, "type" }, { K_DATA, T_NONE, 0, "answer" }, { K_SIZE, T_NONE, 0, "anslen" }, } },
+#endif
+#ifndef __x86_64__
     { "res_query", F(res_query), M_TCP32DLL, R_VALUE, T_NONE, 5, { { K_DATA, T_NONE, 0, "dname" }, { K_VALUE, T_NONE, 0, "qclass" }, { K_VALUE, T_NONE, 0, "type" }, { K_DATA, T_NONE, 0, "answer" }, { K_SIZE, T_NONE, 0, "anslen" }, } },
+#endif
+#ifndef __x86_64__
     { "res_querydomain", F(res_querydomain), M_TCP32DLL, R_VALUE, T_NONE, 6, { { K_DATA, T_NONE, 0, "name" }, { K_DATA, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "qclass" }, { K_VALUE, T_NONE, 0, "type" }, { K_DATA, T_NONE, 0, "answer" }, { K_SIZE, T_NONE, 0, "anslen" }, } },
+#endif
+#ifndef __x86_64__
     { "htonl", F(htonl), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "x" }, } },
+#endif
+#ifndef __x86_64__
     { "htons", F(htons), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "x" }, } },
+#endif
+#ifndef __x86_64__
     { "ntohl", F(ntohl), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "x" }, } },
+#endif
+#ifndef __x86_64__
     { "ntohs", F(ntohs), M_TCP32DLL, R_VALUE, T_NONE, 1, { { K_VALUE, T_NONE, 0, "x" }, } },
+#endif
 #ifndef __x86_64__
     { "getaddrinfo", F(getaddrinfo), M_TCP32DLL, R_VALUE, T_NONE, 4, { { K_TEXT, T_NONE, 0, "node" }, { K_TEXT, T_NONE, 0, "service" }, { K_INPUT, T_NONE, sizeof(*(const struct addrinfo *)0), "hints" }, { K_POINTER_OUT, T_NONE, sizeof(*(struct addrinfo **)0), "res" }, } },
 #endif

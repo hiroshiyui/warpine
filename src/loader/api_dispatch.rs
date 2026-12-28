@@ -96,6 +96,8 @@ impl super::Loader {
                 o if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&o) => {
                     self.handle_moucalls(vcpu, vcpu_id, o - MOUCALLS_BASE)
                 }
+                // A missing import that is to answer (ADR-0245).
+                o if let Some(failure) = self.missing_answer(o) => ApiResult::Normal(failure),
                 _ => {
                     // An entry point Warpine does not implement: the
                     // Control Program's modules return APIRET, so a clear
@@ -103,8 +105,7 @@ impl super::Loader {
                     // (code review 2026-12-03); the others return a BOOL or
                     // handle, where 0 is the failure.
                     warn!("[STUB] unimplemented API ordinal {} ({}) on VCPU {}", ordinal, api_name, vcpu_id);
-                    let apiret = matches!(api_mod, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM");
-                    ApiResult::Normal(if apiret { ERROR_INVALID_FUNCTION } else { super::libuni::unbuilt(ordinal) })
+                    ApiResult::Normal(if api_trace::returns_a_code(api_mod) { ERROR_INVALID_FUNCTION } else { super::libuni::unbuilt(ordinal) })
                 }
             }
         };
@@ -241,8 +242,7 @@ mod tests {
     }
 
     /// A call of LIBUNI that is not built says so; one that gives a count
-    /// or a pointer has 0 for it, and so has the trap of unknown imports,
-    /// the last ordinal of the stub area.
+    /// or a pointer has 0 for it, and so has a thunk no import has.
     #[test]
     fn libunis_missing_calls_fail() {
         use super::super::constants::{LIBUNI_BASE, STUB_AREA_SIZE};

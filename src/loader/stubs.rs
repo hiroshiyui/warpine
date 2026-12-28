@@ -555,26 +555,14 @@ impl super::Loader {
 
         // For builtin modules, compute the thunk stub address directly.
         let addr = if let Some(mod_name) = maybe_name {
-            if ordinal != 0 {
-                // An ordinal Warpine does not implement is not found, so a
-                // program (or its C runtime) probing for an optional call,
-                // such as DosOpenL, falls back as on a system without it.
-                // PMWIN and PMGPI know their dispatched calls (build.rs);
-                // the VIO / KBD / MOU ordinals are not in the registry and
-                // are resolved as before.
-                const SUB_DISPATCHED: [&str; 3] = ["VIOCALLS", "KBDCALLS", "MOUCALLS"];
-                let known = super::descriptors::pm_ordinal_is_dispatched(&mod_name, ordinal)
-                    .unwrap_or_else(|| SUB_DISPATCHED.contains(&mod_name.as_str())
-                        || super::constants::module_base(&mod_name)
-                            .is_some_and(|base| super::api_registry::find(base + ordinal).is_some()));
-                // 0: past the module's ordinals (resolve_import).
-                known.then(|| self.resolve_import(&mod_name, ordinal) as u32).filter(|&a| a != 0)
-            } else if !name.is_empty() {
-                // By name: the module's name table or the registry (0 = unknown).
-                Some(self.resolve_import_by_name(&mod_name, &name) as u32).filter(|&a| a != 0)
-            } else {
-                None
-            }
+            // What Warpine does not have is not found (ADR-0245), so a
+            // program (or its C runtime) asking for an optional call falls
+            // back as on a system without it. DOSCALLS' values (the TIB's
+            // selector) are no calls.
+            use super::missing::Entry;
+            let entry = if ordinal != 0 { Some(Entry::Ordinal(ordinal)) } else { (!name.is_empty()).then_some(Entry::Name(name)) };
+            entry.filter(|e| !matches!(e, Entry::Ordinal(n) if super::descriptors::is_absolute_import(&mod_name, *n)))
+                .and_then(|e| self.find_import(&mod_name, &e).ok())
         } else {
             maybe_addr
         };

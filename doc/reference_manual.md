@@ -179,6 +179,7 @@ No program running in Warpine can read or change the file.
 | The memory that may lie behind it | `high-memory.frames` | `--high-memory-frames` | `WARPINE_HIGH_MEMORY_FRAMES` | gigabytes as 1G to 512G | 3G |
 | Each process's memory starts at a random place | `protection.aslr` | `--aslr` | `WARPINE_ASLR`: `1`, `0` | on or off | off |
 | A crashed PM program shows what happened | `crash.dialog` | `--crash-dialog` | `WARPINE_CRASH_DIALOG`: `on`, `off` | on or off | on |
+| A 32-bit program that makes a call Warpine does not have ends, or gets an error | `calls.missing` | `--missing-calls` | `WARPINE_MISSING_CALLS` | stop or fail | stop |
 | What is logged: a level, or module=level,... | `log.level` | `--log-level` | `RUST_LOG` | off, error, warn, info, debug or trace, or module=level with commas between | info |
 | Each API call is logged, as text or as JSON | `log.trace` | `--trace` | `WARPINE_TRACE` | off, strace or json | off |
 | Landlock and the system-call filter confine every process | for one run only | `--sandbox` | `WARPINE_SANDBOX`: `on`, `off` | on or off | on |

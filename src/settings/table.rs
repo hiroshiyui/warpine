@@ -178,6 +178,8 @@ pub const SETTINGS: &[Setting] = {
             "each process's memory starts at a random place"),
         row("crash.dialog", "crash-dialog", Flag("WARPINE_CRASH_DIALOG", Some("on"), Some("off")), Bool, Kept, "on",
             "a crashed PM program shows what happened"),
+        row("calls.missing", "missing-calls", Same("WARPINE_MISSING_CALLS"), Choice(&["stop", "fail"]), Kept, "stop",
+            "a 32-bit program that makes a call Warpine does not have ends, or gets an error"),
         row("log.level", "log-level", Same("RUST_LOG"), LogFilter, Kept, "info", "what is logged: a level, or module=level,..."),
         row("log.trace", "trace", Same("WARPINE_TRACE"), Choice(&["off", "strace", "json"]), Kept, "off",
             "each API call is logged, as text or as JSON"),

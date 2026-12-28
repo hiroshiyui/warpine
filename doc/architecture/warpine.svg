@@ -139,23 +139,23 @@
 <!-- loading -->
 <g id="node5" class="node">
 <title>loading</title>
-<path fill="#bbdefb" stroke="black" d="M1415.92,-2637.36C1415.92,-2637.36 1194.08,-2637.36 1194.08,-2637.36 1188.08,-2637.36 1182.08,-2631.36 1182.08,-2625.36 1182.08,-2625.36 1182.08,-2553.84 1182.08,-2553.84 1182.08,-2547.84 1188.08,-2541.84 1194.08,-2541.84 1194.08,-2541.84 1415.92,-2541.84 1415.92,-2541.84 1421.92,-2541.84 1427.92,-2547.84 1427.92,-2553.84 1427.92,-2553.84 1427.92,-2625.36 1427.92,-2625.36 1427.92,-2631.36 1421.92,-2637.36 1415.92,-2637.36"/>
-<text xml:space="preserve" text-anchor="start" x="1209.38" y="-2622.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loading and guest memory: objects,</text>
-<text xml:space="preserve" text-anchor="start" x="1222.5" y="-2611.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">fixups, GDT / IDT, imports, page</text>
-<text xml:space="preserve" text-anchor="start" x="1214.25" y="-2600.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">tables (ADR&#45;0088), the guests&#39; ring</text>
-<text xml:space="preserve" text-anchor="start" x="1210.5" y="-2589.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0113), page states (ADR&#45;0114)</text>
-<text xml:space="preserve" text-anchor="start" x="1205.25" y="-2581" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1200.75" y="-2573" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/far16.rs, loader/far16_signal.rs, loader/far16_sub.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1192.88" y="-2565" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/descriptors.rs, loader/guest_mem.rs, loader/guest_ptr.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1212" y="-2557" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/paging.rs, loader/ring.rs, loader/page_map.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1245.38" y="-2549" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vmem.rs, loader/we_ext.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1416.42,-2637.36C1416.42,-2637.36 1191.58,-2637.36 1191.58,-2637.36 1185.58,-2637.36 1179.58,-2631.36 1179.58,-2625.36 1179.58,-2625.36 1179.58,-2553.84 1179.58,-2553.84 1179.58,-2547.84 1185.58,-2541.84 1191.58,-2541.84 1191.58,-2541.84 1416.42,-2541.84 1416.42,-2541.84 1422.42,-2541.84 1428.42,-2547.84 1428.42,-2553.84 1428.42,-2553.84 1428.42,-2625.36 1428.42,-2625.36 1428.42,-2631.36 1422.42,-2637.36 1416.42,-2637.36"/>
+<text xml:space="preserve" text-anchor="start" x="1208.38" y="-2622.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Loading and guest memory: objects,</text>
+<text xml:space="preserve" text-anchor="start" x="1221.5" y="-2611.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">fixups, GDT / IDT, imports, page</text>
+<text xml:space="preserve" text-anchor="start" x="1213.25" y="-2600.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">tables (ADR&#45;0088), the guests&#39; ring</text>
+<text xml:space="preserve" text-anchor="start" x="1209.5" y="-2589.15" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0113), page states (ADR&#45;0114)</text>
+<text xml:space="preserve" text-anchor="start" x="1204.25" y="-2581" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/lx_loader.rs, loader/lx_fixup.rs, loader/lx_image.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1204.62" y="-2573" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/missing.rs, loader/far16.rs, loader/far16_signal.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1190.38" y="-2565" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/far16_sub.rs, loader/descriptors.rs, loader/guest_mem.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1213.62" y="-2557" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/guest_ptr.rs, loader/paging.rs, loader/ring.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1206.12" y="-2549" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/page_map.rs, loader/vmem.rs, loader/we_ext.rs</text>
 </g>
 <!-- entry&#45;&gt;loading -->
 <g id="edge3" class="edge">
 <title>entry&#45;&gt;loading</title>
-<path fill="none" stroke="#455a64" d="M986.12,-2730.84C1000.26,-2721.91 1014.81,-2713.24 1029,-2705.61 1073.96,-2681.44 1125.11,-2658.87 1171.05,-2640.23"/>
-<polygon fill="#455a64" stroke="#455a64" points="1172.32,-2643.5 1180.29,-2636.52 1169.7,-2637 1172.32,-2643.5"/>
-<text xml:space="preserve" text-anchor="middle" x="1089.07" y="-2679.06" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">load</text>
+<path fill="none" stroke="#455a64" d="M986.13,-2730.86C1000.26,-2721.92 1014.81,-2713.25 1029,-2705.61 1073.18,-2681.83 1123.33,-2659.56 1168.6,-2641.08"/>
+<polygon fill="#455a64" stroke="#455a64" points="1169.73,-2644.4 1177.69,-2637.4 1167.1,-2637.91 1169.73,-2644.4"/>
+<text xml:space="preserve" text-anchor="middle" x="1088.9" y="-2679.06" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">load</text>
 </g>
 <!-- systemd -->
 <g id="node40" class="node">
@@ -177,9 +177,9 @@
 <!-- loading&#45;&gt;program -->
 <g id="edge4" class="edge">
 <title>loading&#45;&gt;program</title>
-<path fill="none" stroke="#455a64" d="M1428.3,-2555.64C1473.61,-2542.03 1524.85,-2524.85 1570,-2505.34 1589.92,-2496.73 1611.64,-2486.61 1630.21,-2477.74"/>
-<polygon fill="#455a64" stroke="#455a64" points="1631.59,-2480.96 1639.09,-2473.47 1628.56,-2474.65 1631.59,-2480.96"/>
-<text xml:space="preserve" text-anchor="middle" x="1598.73" y="-2515.29" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">map pages, apply fixups</text>
+<path fill="none" stroke="#455a64" d="M1428.71,-2555.24C1473.93,-2541.67 1524.96,-2524.62 1570,-2505.34 1590.11,-2496.73 1612.02,-2486.54 1630.68,-2477.6"/>
+<polygon fill="#455a64" stroke="#455a64" points="1632.11,-2480.8 1639.6,-2473.31 1629.07,-2474.49 1632.11,-2480.8"/>
+<text xml:space="preserve" text-anchor="middle" x="1598.63" y="-2515.29" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">map pages, apply fixups</text>
 </g>
 <!-- vcpu&#45;&gt;program -->
 <g id="edge9" class="edge">

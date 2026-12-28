@@ -176,24 +176,10 @@ impl super::Loader {
 
 impl super::lx_fixup::FixupHost for super::Loader {
     fn import(&self, lx: &LxFile, target: &FixupTarget) -> Result<Option<u32>, String> {
-        let module_of = |ordinal: u16| lx.imported_modules.get((ordinal as usize).wrapping_sub(1))
-            .map(String::as_str).unwrap_or("");
-        match target {
-            FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } => {
-                let module = module_of(*module_ordinal);
-                match self.resolve_import(module, *proc_ordinal) {
-                    0 => Err(format!("the import {module}.{proc_ordinal} names no entry point of {module}")),
-                    at => Ok(Some(at as u32)),
-                }
-            }
-            FixupTarget::ExternalName { module_ordinal, proc_name_offset } => {
-                let module = module_of(*module_ordinal);
-                let name = lx.get_proc_name(*proc_name_offset).unwrap_or_default();
-                // 0: not found (resolve_import_by_name warns); left as it is.
-                Ok(Some(self.resolve_import_by_name(module, &name) as u32).filter(|&a| a != 0))
-            }
-            _ => Ok(None),
-        }
+        let (module, entry) = (super::missing::module_of(lx, target), super::missing::entry_of(lx, target));
+        // One that leads nowhere has a place too: `check_imports` has
+        // refused a WE module for it, and told of a 32-bit one's.
+        Ok(Some(self.find_import(&module, &entry).unwrap_or_else(|why| self.missing_import(module, entry, why))))
     }
     fn far16(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u16, u16) { far16_target(lx, target, addr) }
     fn far32(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u32, u16) { far32_target(lx, target, addr) }
@@ -373,6 +359,8 @@ impl super::Loader {
         // They stay as long as it runs.
         self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new(), &mut Vec::new())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.message))?;
+        self.check_imports(&path.file_name().to_ascii_uppercase(), lx_file, &HashSet::new())
+            .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.message))?;
         self.apply_fixups(lx_file, &object_bases)?;
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().zip(&object_bases)
@@ -388,7 +376,7 @@ impl super::Loader {
     /// other width, a resource past its object) fails the load, naming it
     /// (code review of round eleven: it was only logged, the importer
     /// starting with its imports from it left at 0); a module not found is
-    /// still only logged, as before. The handles of those loaded go into
+    /// told of with what is imported from it (`check_imports`). The handles of those loaded go into
     /// `imports`, a use counted for each (ADR-0219).
     fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>,
                          imports: &mut Vec<u32>) -> Result<(), DllLoadError> {
@@ -406,7 +394,7 @@ impl super::Loader {
             }
             // Cycle guard.
             if loading.contains(&dep_upper) {
-                warn!("DLL '{}': circular import '{}', skipping", owner, dep_upper);
+                debug!("DLL '{}': circular import '{}'", owner, dep_upper);
                 continue;
             }
             match self.find_dll_path(&dep_upper) {
@@ -419,7 +407,7 @@ impl super::Loader {
                         }
                     }
                 }
-                None => warn!("'{}': dependency '{}' not found on host", owner, dep_upper),
+                None => debug!("'{}': dependency '{}' not found on host", owner, dep_upper),
             }
         }
         Ok(())
@@ -576,7 +564,7 @@ impl super::Loader {
         }
 
         // 3.5. Recursively load imported user-DLL dependencies before applying
-        //      fixups, so that `resolve_import` finds them in `dll_mgr`.
+        //      fixups, so that `find_import` finds them in `dll_mgr`.
         loading.insert(dll_name_upper.clone());
         //      A load that fails from here on gives them back.
         let mut imports = Vec::new();
@@ -588,12 +576,15 @@ impl super::Loader {
         }
 
         // 4. Apply fixups using the allocated (rebased) object addresses.
-        //    Dependencies are now in `dll_mgr`, so `resolve_import` can find them.
-        if let Err(e) = self.apply_fixups(&lx_file, &object_bases) {
+        //    Dependencies are now in `dll_mgr`, so `find_import` can find them.
+        let linked = self.check_imports(&format!("{dll_name_upper}.DLL"), &lx_file, loading).and_then(|()| {
+            self.apply_fixups(&lx_file, &object_bases).map_err(|e| format!("DLL fixup error for '{dll_name_upper}': {e}").into())
+        });
+        if let Err(e) = linked {
             loading.remove(&dll_name_upper);
             self.free_module_objects(object_bases);
             self.drop_imports(imports);
-            return Err(format!("DLL fixup error for '{}': {}", dll_name_upper, e).into());
+            return Err(e);
         }
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
@@ -962,12 +953,12 @@ mod tests {
 
     /// Code review 2026-12-08: a fixup to an internal entry (target type
     /// 3) goes to the object and offset its ordinal gives; one to an entry
-    /// the module lacks, to an object it lacks, or to an ordinal outside a
-    /// built-in module's thunks fails the load instead of being skipped or
-    /// reaching another API.
+    /// the module lacks or to an object it lacks fails the load instead of
+    /// being skipped; one to an ordinal outside a built-in module's thunks
+    /// is a missing call (ADR-0245), and reaches no other API.
     #[test]
     fn fixups_to_entries_and_imports_are_checked() {
-        use super::super::constants::{MAGIC_API_BASE, EXIT_TRAP_ADDR};
+        use super::super::constants::{MAGIC_API_BASE, EXIT_TRAP_ADDR, MISSING_BASE};
         use crate::lx::header::FixupTarget;
         let l = Loader::new_mock();
         let bases = [0x0001_0000u32, 0x0002_0000];
@@ -979,12 +970,16 @@ mod tests {
         l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases)
             .expect("SOM has 4096 ordinals");
         for bad in [FixupTarget::InternalEntry { entry_ordinal: 6 },
-                    FixupTarget::Internal { object_num: 3, target_offset: 0 },
-                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 0 },
-                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: EXIT_TRAP_ADDR - MAGIC_API_BASE as u32 },
-                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 2048 + 909 }] {
+                    FixupTarget::Internal { object_num: 3, target_offset: 0 }] {
             let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases).expect_err(&format!("{bad:?} refused"));
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+        // SOM.3000 took the first place: no call has that ordinal.
+        for (at, proc_ordinal) in (1..).zip([0, EXIT_TRAP_ADDR - MAGIC_API_BASE as u32, 2048 + 909]) {
+            let module = module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal });
+            l.apply_fixups(&module, &bases).unwrap();
+            assert_eq!(word(), MAGIC_API_BASE as u32 + MISSING_BASE + at, "DOSCALLS.{proc_ordinal}");
+            assert!(l.missing_call(MISSING_BASE + at).is_some());
         }
     }
 

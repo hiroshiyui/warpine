@@ -40,6 +40,19 @@ pub const NOT_MADE: &[(&str, &str)] = &[
     ("WrpDeregisterUnwindTables", "the C library's own: the program can no longer unwind"),
 ];
 
+/// The answers for the calls Warpine lacks (ADR-0245); its table `[WE]` has
+/// those only WE programs lack, which a test of `loader/missing.rs` holds
+/// against the loader.
+const MISSING_CALLS: &str = include_str!("../../../targets/missing_calls.toml");
+
+/// Whether a WE program lacks `call` of `module`: one that names it does not
+/// start, so the WE program of the sample leaves it out.
+fn we_lacks(module: &str, call: &str) -> bool {
+    MISSING_CALLS.lines().skip_while(|l| *l != "[WE]").skip(1).take_while(|l| !l.starts_with('['))
+        .filter_map(|l| l.split_once(" = "))
+        .any(|(name, _)| name == module || name.split_once('.') == Some((module, call)))
+}
+
 /// The module whose entry serves socket call `name` of `module` too, when
 /// it is made there: TCPIP32's calls are SO32DLL's and TCP32DLL's (ADR-0182),
 /// and in a WE program (`arch`) those are TCPIP64's by link name.
@@ -205,6 +218,7 @@ fn rows(clang: &str, include: &Path, arch: Arch, stable: &Stable, source: &str) 
         // The calls of the def it is.
         let same = |n: &str| n == link || n == name || n.strip_prefix(SAME_AS).is_some_and(|n| n == link || n == name);
         for (module, call, _) in stable.calls.iter().filter(|c| same(c.1) && stable.call(c.0, c.1) && made_elsewhere(stable, c.0, c.1, arch).is_none()) {
+            if arch == Arch::X86_64 && we_lacks(module, call) { continue; }
             rows.insert(((*module).to_owned(), (*call).to_owned()), row(&types, module, call, name, d, written, arch));
         }
     }

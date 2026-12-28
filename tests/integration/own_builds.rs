@@ -486,11 +486,10 @@ tests! {
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
-/// ERROR_INVALID_PARAMETER, a PM call WE programs cannot make (the
-/// variadic WinSetErrorInfo) fails with PMERR_INVALID_PARAMETERS, and a
-/// fault ends the
-/// program as a trap, its report naming the page fault
-/// (ADR-0180 addendum): built from a small source here.
+/// ERROR_INVALID_PARAMETER, and a fault ends the program as a trap, its
+/// report naming the page fault (ADR-0180 addendum): built from a small
+/// source here. One that imports a PM call WE programs cannot make (the
+/// variadic WinSetErrorInfo) does not start, and is told why (ADR-0245).
 #[test]
 fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
     if !kvm_available() || !compiler_available("gcc") { return; }
@@ -501,36 +500,84 @@ typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
 ULONG WinSetErrorInfo(ULONG err, ULONG flags);
-ULONG WinGetLastError(ULONG hab);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x200000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    // A PM call WE programs may not make (a variadic one; WinSetHook was
-    // until round eight W2) fails as PM calls do: 0, with
-    // PMERR_INVALID_PARAMETERS (ADR-0188 addendum 7).
-    say(WinSetErrorInfo(0x1001, 0) == 0 && (WinGetLastError(0) & 0xFFFF) == 0x1208
-        ? "ok unavailable call\n" : "FAIL unavailable call\n");
+#ifdef UNAVAILABLE
+    WinSetErrorInfo(0x1001, 0);
+#endif
     say("faulting\n");
     *(volatile int *)16 = 1;
     say("FAIL after the fault\n");
     DosExit(1, 0);
 }
 "#).expect("write the source");
-    let obj = dir.path().join("edge.o");
-    let out = Command::new("gcc").args(["-m64", "-O1", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
-        .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let exe = dir.path().join("edge.exe");
-    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe)
-        .output().expect("run lx-link");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
-    assert!(out.contains("ok high pointer") && out.contains("ok unavailable call") && out.contains("faulting"), "{out}");
+    let build = |name: &str, more: &[&str]| {
+        let (obj, exe) = (dir.path().join(format!("{name}.o")), dir.path().join(format!("{name}.exe")));
+        let out = Command::new("gcc").args(["-m64", "-O1", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+            .args(more).arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe)
+            .output().expect("run lx-link");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        exe
+    };
+    let (out, code) = run_and_hear(&build("needs", &["-DUNAVAILABLE"]), dir.path());
+    assert!(out.contains("NEEDS.EXE needs calls that Warpine") && out.contains("\n  PMWIN.977 WinSetErrorInfo\n"), "{out}");
+    assert!(!out.contains("ok high pointer") && code != 0, "it does not start:\n{out}");
+    let (out, code) = run_sample_args(build("edge", &[]).to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(out.contains("ok high pointer") && out.contains("faulting"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_ne!(code, 0, "the fault ends the program:\n{out}");
     // Through WE's 64-bit IDT, not a triple fault (ADR-0180 addendum).
     assert!(out.contains("CPU Exception #14") && !out.contains("Triple Fault"), "{out}");
+}
+
+/// What `exe` prints and Warpine says of it, without the log, and the exit
+/// code; `home` has its drive C.
+fn run_and_hear(exe: &Path, home: &Path) -> (String, i32) {
+    let out = Command::new("timeout").arg("20").arg(warpine()).arg(exe)
+        .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", home).env("XDG_STATE_HOME", home).env("XDG_RUNTIME_DIR", home)
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null()).output().expect("run warpine");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (text.replace('\r', ""), out.status.code().unwrap_or(-1))
+}
+
+/// ADR-0245: a WE program or DLL that needs a call Warpine lacks, or a DLL
+/// that is nowhere, is refused before it runs, with everything it needs in
+/// one message; DosExecPgm and DosLoadModule give the error, and
+/// DosQueryProcAddr finds no call that only 32-bit programs have
+/// (samples/missing_call_test, we.mk).
+fn test_we_missing_calls(compiler: &str) {
+    if !kvm_available() || !compiler_available(compiler) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new("make").args(["-s", "-C", "samples/missing_call_test", "-f", "we.mk", &format!("CC={compiler}"), &shared_sdk::build(compiler),
+                                         shared_sdk::READY, &format!("BUILD={}", dir.path().display()), &format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))])
+        .output().expect("run make");
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // On drive C, where DosExecPgm looks.
+    let drive = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive).expect("drive C");
+    for name in ["we_missing_test.exe", "we_needs.exe", "we_needs.dll", "we_nowhere.exe", "we_nowhr.dll"] {
+        std::fs::copy(dir.path().join(name), drive.join(name)).expect("copy to drive C");
+    }
+    let run = |name: &str| run_and_hear(&drive.join(name), dir.path());
+    let (out, code) = run("we_needs.exe");
+    let text = format!("WE_NEEDS.EXE needs calls that Warpine {} does not have:\n  PMGPI.366 GpiCorrelateChain\nA newer Warpine may have them.\n", env!("CARGO_PKG_VERSION"));
+    assert!(out.contains(&text) && !out.contains("FAIL") && code == 1, "{compiler}: {code}\n{out}");
+    let (out, code) = run("we_nowhere.exe");
+    assert!(out.contains("WE_NOWHERE.EXE needs modules that cannot be loaded:\n  NOWHERE.DLL, which was not found\n") && code == 1, "{compiler}: {code}\n{out}");
+    let (out, code) = run("we_missing_test.exe");
+    assert!(!out.contains("FAIL") && out.contains("we_missing_test: done") && code == 0, "{compiler}: {code}\n{out}");
+    assert_eq!(out.matches("ok   ").count(), WE_MISSING_CHECKS, "{compiler}:\n{out}");
+}
+/// The checks of we_missing_test.
+const WE_MISSING_CHECKS: usize = 8;
+
+tests! {
+    test_we_missing_calls_from_gcc: test_we_missing_calls("gcc");
+    test_we_missing_calls_from_clang: test_we_missing_calls("clang");
 }
 
 /// A freestanding WE program from `body` (C after the OS/2 declarations,

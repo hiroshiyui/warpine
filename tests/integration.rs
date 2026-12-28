@@ -3876,8 +3876,11 @@ fn ported_libcn_tools_load() {
     for tool in &tools {
         let (stdout, stderr, code, crashed) = run(tool, &[], &[]);
         let name = tool.file_name().unwrap().to_string_lossy();
-        // LIBCX0.DLL's 13 TCPIP32 imports resolve too (ADR-0182).
-        for refused in ["Failed to load executable", "' failed:", "Unknown import module", "no such ordinal", "resolve_import_by_name"] {
+        // LIBCX0.DLL's 13 TCPIP32 imports resolve too (ADR-0182); one call it
+        // needs is not there yet (ADR-0245, round 6), and is told.
+        let told = concat!("LIBCX0.DLL needs calls that Warpine ", env!("CARGO_PKG_VERSION"), " does not have:\n  SESMGR.37 DosStartSession\nA newer");
+        let stderr = stderr.replace(told, "");
+        for refused in ["Failed to load executable", "' failed:", "needs calls that", "needs what its modules", "needs modules that"] {
             assert!(!stderr.contains(refused), "{name}: {refused}\n{stderr}");
         }
         assert!(!crashed, "{name} crashed\n{stderr}");
@@ -4157,6 +4160,30 @@ fn run_exitlist_variant(exe: &str, code_want: i32, runs: bool, tc: u32) -> Optio
     }
     assert_eq!(code, code_want, "{out}");
     Some(out)
+}
+
+/// missing_call_test (ADR-0245): a 32-bit program that imports calls and a
+/// DLL Warpine lacks starts, and ends when it makes such a call, by
+/// ordinal or by name: the report names it, the exit list runs, and
+/// nothing after the call does. With `calls.missing = "fail"` it gets an
+/// error, or 0, and goes on. DosQueryProcAddr finds none of them.
+#[test]
+fn test_a_missing_call_ends_a_32_bit_program() {
+    let sample = "samples/missing_call_test/missing_call_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    for (mode, says, answer) in [
+        (None, format!("It called DOSCALLS.114 DosSuppressPopUps, which Warpine {} does not have", env!("CARGO_PKG_VERSION")), 1),
+        (Some("module"), "It called NOWHERE.7, whose module was not found".to_string(), 0),
+        (Some("name"), "It called NOWHERE.GoneByName, whose module was not found".to_string(), 0)] {
+        let args: Vec<&str> = mode.into_iter().collect();
+        let (out, code) = run_sample_args(sample, &args, 20, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert_eq!(out.matches(": ok").count(), 12, "{mode:?}:\n{out}");
+        assert!(!out.contains("FAIL") && !out.contains("answered"), "{mode:?}:\n{out}");
+        assert!(out.contains(&says) && out.contains("the exit list runs, after an exception: ok") && code != 0, "{mode:?}: {code}\n{out}");
+        let (out, code) = run_sample_args(sample, &args, 20, &[("WARPINE_MISSING_CALLS", "fail")]);
+        assert!(out.contains(&format!("missing_call_test: answered {answer}\r\n")) && code == 0, "{mode:?}: {code}\n{out}");
+        assert_eq!((out.matches(": ok").count(), out.contains("FAIL")), (11, false), "{mode:?}:\n{out}");
+    }
 }
 
 /// exitlist_test: DosExitList error codes; DosExit(EXIT_PROCESS, 3) from

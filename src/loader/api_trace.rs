@@ -908,7 +908,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
         },
 
         // ── LIBUNI ─────────────────────────────────────────────
-        o if (LIBUNI_BASE..STUB_AREA_SIZE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
+        o if (LIBUNI_BASE..MISSING_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
 
         // ── EGL and GLESV2 ─────────────────────────────────────
         o if (EGL_BASE..LIBUNI_BASE).contains(&o) => super::api_registry::find(o).map_or("?", |e| e.name),
@@ -1142,8 +1142,14 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < EGL_BASE     { "OPENGL" }    // 33792–34815
     else if ordinal < GLESV2_BASE  { "EGL" }       // 34816–35839
     else if ordinal < LIBUNI_BASE  { "GLESV2" }    // 35840–36863
-    else if ordinal < STUB_AREA_SIZE { "LIBUNI" }  // 36864–37887
+    else if ordinal < MISSING_BASE { "LIBUNI" }    // 36864–37887
     else                            { "?" }
+}
+
+/// Whether the calls of `module` answer with an error code (`APIRET`): the
+/// Control Program's; the others give a BOOL, a handle or a count.
+pub fn returns_a_code(module: &str) -> bool {
+    matches!(module, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM" | "VIOCALLS" | "KBDCALLS" | "MOUCALLS")
 }
 
 // ── Ordinal → argument names ──────────────────────────────────────────────────
@@ -1854,8 +1860,8 @@ mod tests {
         assert_eq!(module_for_ordinal(EGL_BASE - 1), "OPENGL");
         assert_eq!(module_for_ordinal(GLESV2_BASE - 1), "EGL");
         assert_eq!(module_for_ordinal(LIBUNI_BASE - 1), "GLESV2");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "LIBUNI");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE),     "?");
+        assert_eq!(module_for_ordinal(MISSING_BASE - 1), "LIBUNI");
+        assert_eq!(module_for_ordinal(MISSING_BASE),     "?");
     }
 
     #[test]

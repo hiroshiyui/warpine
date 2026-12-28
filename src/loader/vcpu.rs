@@ -1541,6 +1541,18 @@ impl super::Loader {
                                 None => continue,
                             }
                         }
+                        // What the program imported and Warpine does not
+                        // have (ADR-0245): the program ends as after an
+                        // error it did not handle.
+                        if let Some(missing) = self.missing_call(ordinal) {
+                            let report = self.collect_crash_report(&*vcpu, vcpu_id, missing);
+                            let path = self.dump_crash_report(&report);
+                            self.show_crash_box(&report, &path);
+                            match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, callback_stack, TC_EXCEPTION) {
+                                Some(end) => return end,
+                                None => continue,
+                            }
+                        }
                         // Calls into the program it left by a longjmp end.
                         self.let_go_of_left(vcpu_id, callback_stack, esp);
                         // A blocking call may be interrupted (interrupt.rs): a

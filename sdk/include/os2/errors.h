@@ -64,6 +64,7 @@
 #define ERROR_SIGNAL_REFUSED          156
 #define ERROR_MAX_THRDS_REACHED       164
 #define ERROR_BUSY                    170
+#define ERROR_INVALID_ORDINAL         182
 #define ERROR_ALREADY_EXISTS          183
 #define ERROR_SEM_NOT_FOUND           187
 #define ERROR_BAD_EXE_FORMAT          193

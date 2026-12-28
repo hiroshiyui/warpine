@@ -22,12 +22,48 @@
 //    emitted as $OUT_DIR/pm_dispatch_names.rs, two name-sorted
 //    `&[(&str, u32)]` tables for `DosQueryProcAddr` by name. The arms are
 //    the one source: the tables cannot list a call that is not dispatched.
+//
+// 4. The public names of ordinals ($OUT_DIR/public_names.rs), from the
+//    tables of doc/compat, for messages about calls Warpine does not have;
+//    and the VIO, KBD and MOU calls ($OUT_DIR/text_names.rs), from
+//    targets/os2api.def.
 
 fn main() {
     generate_rom_fonts();
     generate_unifont_sbcs();
     generate_unifont_wide();
     generate_pm_dispatch_names();
+    generate_public_names();
+}
+
+/// Emit $OUT_DIR/public_names.rs, `PUBLIC_NAMES`: (module, ordinal, name)
+/// of every public call with a known ordinal, sorted; and
+/// $OUT_DIR/text_names.rs, `TEXT_NAMES`: (module, name, ordinal) of the
+/// text modules' calls.
+fn generate_public_names() {
+    let read = |path: &str| {
+        println!("cargo:rerun-if-changed={path}");
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+    };
+    let mut names = std::collections::BTreeMap::new();
+    for path in ["doc/compat/os2_api_versions.tsv", "doc/compat/other_api_versions.tsv"] {
+        for line in read(path).lines().skip(1) {
+            let mut cols = line.split('\t');
+            let (Some(module), Some(ordinal), Some(name)) = (cols.next(), cols.next(), cols.next()) else { continue };
+            let Ok(ordinal) = ordinal.parse::<u32>() else { continue };
+            names.entry((module.to_string(), ordinal)).or_insert_with(|| name.to_string());
+        }
+    }
+    let rows: String = names.iter().map(|((m, o), n)| format!("    (\"{m}\", {o}, \"{n}\"),\n")).collect();
+    let text: String = read("targets/os2api.def").lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let (module, ordinal) = words.next()?.split_once('.')?;
+        let (ordinal, name) = (ordinal.parse::<u32>().ok()?, words.next()?);
+        ["VIOCALLS", "KBDCALLS", "MOUCALLS"].contains(&module).then(|| format!("    (\"{module}\", \"{name}\", {ordinal}),\n"))
+    }).collect();
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
+    std::fs::write(format!("{out_dir}/public_names.rs"), format!("pub static PUBLIC_NAMES: &[(&str, u32, &str)] = &[\n{rows}];\n")).expect("write public_names.rs");
+    std::fs::write(format!("{out_dir}/text_names.rs"), format!("pub static TEXT_NAMES: &[(&str, &str, u32)] = &[\n{text}];\n")).expect("write text_names.rs");
 }
 
 /// The source files of the PMWIN and PMGPI sub-dispatchers' arms. The

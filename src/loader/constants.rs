@@ -172,7 +172,11 @@ pub const EGL_BASE: u32      = OPENGL_BASE + 1024; // 34816
 pub const GLESV2_BASE: u32   = EGL_BASE + 1024; // 35840
 /// LIBUNI, locales and characters (ADR-0234, `libuni.rs`).
 pub const LIBUNI_BASE: u32   = GLESV2_BASE + 1024; // 36864
-pub const STUB_AREA_SIZE: u32 = LIBUNI_BASE + 1024; // 37888
+/// The thunks of what programs import and Warpine does not have, one each
+/// (ADR-0245, `missing.rs`).
+pub const MISSING_BASE: u32  = LIBUNI_BASE + 1024; // 37888
+pub const MISSING_SLOTS: u32 = 4096;
+pub const STUB_AREA_SIZE: u32 = MISSING_BASE + MISSING_SLOTS; // 41984
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -231,7 +235,7 @@ pub fn module_base(module: &str) -> Option<u32> {
 }
 
 // Compile-time bounds checks: each module range is 1024 ordinals wide,
-// except SOM (SOM_ORDINALS); the last one must fit within STUB_AREA_SIZE.
+// except SOM (SOM_ORDINALS); the missing imports' follow.
 const _: () = assert!(TCP32DLL_BASE + 1024 <= MOUCALLS_BASE);
 const _: () = assert!(MOUCALLS_BASE + 1024 <= PMSHAPI_BASE);
 const _: () = assert!(PMSHAPI_BASE + 1024 <= HELPMGR_BASE);
@@ -251,7 +255,7 @@ const _: () = assert!(VULKAN_BASE + 1024 <= OPENGL_BASE);
 const _: () = assert!(OPENGL_BASE + 1024 <= EGL_BASE);
 const _: () = assert!(EGL_BASE + 1024 <= GLESV2_BASE);
 const _: () = assert!(GLESV2_BASE + 1024 <= LIBUNI_BASE);
-const _: () = assert!(LIBUNI_BASE + 1024 <= STUB_AREA_SIZE);
+const _: () = assert!(LIBUNI_BASE + 1024 <= MISSING_BASE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // A Far16 call addresses its stub with a 16-bit offset.
@@ -1353,6 +1357,8 @@ pub const FSAIL_DRVNUMBER: u32 = 3;
 pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const ERROR_PROC_NOT_FOUND: u32 = 127;
+/// "The ordinal is not valid": a program needs a call its module lacks.
+pub const ERROR_INVALID_ORDINAL: u32 = 182;
 /// A module that is no executable of the kind asked for: a damaged one,
 /// or a DLL of the other width (a WE DLL in a 32-bit process, an LX DLL in
 /// a WE one, ADR-0198).

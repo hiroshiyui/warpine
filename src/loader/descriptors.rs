@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::constants::*;
-use super::mutex_ext::MutexExt;
 use log::debug;
 
 /// A present 32-bit TSS, busy (Intel SDM vol. 3, 3.5): TR is loaded with
@@ -19,6 +18,45 @@ mod pm_names {
     include!(concat!(env!("OUT_DIR"), "/pm_dispatch_names.rs"));
 }
 
+/// The VIO, KBD and MOU calls, `(module, name, ordinal)`: build.rs, from
+/// the def.
+mod text_names {
+    include!(concat!(env!("OUT_DIR"), "/text_names.rs"));
+}
+
+/// Those only the system makes, which answer with their error (ADR-0220).
+const REFUSED_TEXT_CALLS: &[(&str, &str, u32)] = &[
+    ("VIOCALLS", "VioDeRegister", 6), ("VIOCALLS", "VioRegister", 45), ("VIOCALLS", "VioGlobalReg", 70),
+    ("KBDCALLS", "KbdRegister", 8), ("KBDCALLS", "KbdDeRegister", 20),
+];
+
+/// The calls of the text modules, `(module, name, ordinal)`.
+fn text_calls() -> impl Iterator<Item = &'static (&'static str, &'static str, u32)> {
+    text_names::TEXT_NAMES.iter().chain(REFUSED_TEXT_CALLS)
+}
+
+/// Whether thunk `ordinal` is a call of the modules that are not in the
+/// registry (VIO, KBD, MOU, PMWIN, PMGPI).
+pub(crate) fn is_sub_dispatched(ordinal: u32) -> bool {
+    let module = super::api_trace::module_for_ordinal(ordinal);
+    let Some(own) = module_base(module).and_then(|base| ordinal.checked_sub(base)) else { return false };
+    pm_dispatched(module).is_some_and(|t| t.iter().any(|&(_, o)| o == own)) || text_calls().any(|&(m, _, o)| m == module && o == own)
+}
+
+/// The ordinal of what an import names in Warpine's own `module` (in
+/// capitals); a name in any case but the registry's, which has its rules.
+pub(crate) fn builtin_ordinal(module: &str, entry: &super::missing::Entry) -> Option<u32> {
+    let name = match entry {
+        super::missing::Entry::Ordinal(n) => return Some(*n),
+        super::missing::Entry::Name(name) => name,
+    };
+    match module {
+        "VIOCALLS" | "KBDCALLS" | "MOUCALLS" => text_calls().find(|(m, n, _)| *m == module && n.eq_ignore_ascii_case(name)).map(|&(.., o)| o),
+        "PMWIN" | "PMGPI" => pm_ordinal_by_name(module, name),
+        _ => super::api_registry::find_by_module_and_name(module, name),
+    }
+}
+
 /// The dispatched calls of a sub-dispatched PM module, or None for any other.
 pub(super) fn pm_dispatched(module: &str) -> Option<&'static [(&'static str, u32)]> {
     match module {
@@ -34,16 +72,10 @@ pub(crate) fn pm_ordinal_by_name(module: &str, name: &str) -> Option<u32> {
     pm_dispatched(module)?.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, o)| o)
 }
 
-/// Whether `ordinal` of a PMWIN or PMGPI is dispatched; None for any other module.
-pub(crate) fn pm_ordinal_is_dispatched(module: &str, ordinal: u32) -> Option<bool> {
-    pm_dispatched(module).map(|t| t.iter().any(|&(_, o)| o == ordinal))
-}
-
 /// Ordinals of the built-in modules: each has 1024 thunks from its base
 /// (SOM `SOM_ORDINALS`), ordinal 0 unused; DOSCALLS' last thunk is the exit
-/// trap (`EXIT_TRAP_ADDR`) and the stub area's last (LIBUNI's) the trap of
-/// an unknown module's import, so neither is an ordinal. An import at or past the limit names no
-/// API of its module.
+/// trap (`EXIT_TRAP_ADDR`), no ordinal. An import at or past the limit
+/// names no API of its module.
 pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     const MODULE_ORDINALS: u32 = 1024;
     const DOSCALLS_LAST: u32 = (EXIT_TRAP_ADDR as u64 - MAGIC_API_BASE) as u32;
@@ -51,7 +83,6 @@ pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     match module {
         "SOM" => SOM_ORDINALS,
         "DOSCALLS" => DOSCALLS_LAST,
-        "LIBUNI" => STUB_AREA_SIZE - 1 - LIBUNI_BASE,
         _ => MODULE_ORDINALS,
     }
 }
@@ -102,122 +133,12 @@ impl super::Loader {
         limit_lo | (limit_hi << 16)
     }
 
-    /// Resolve an import by procedure name rather than ordinal.
-    ///
-    /// Used for `FixupTarget::ExternalName` fixups where the linker emits a
-    /// name-based fixup instead of an ordinal (e.g. a program that imports
-    /// `VioCheckCharType` by name, which `os2386.lib` has only as
-    /// `VIO16CHECKCHARTYPE`, ordinal 75).
-    ///
-    /// Returns 0 if the name cannot be resolved.
-    pub(crate) fn resolve_import_by_name(&self, module: &str, proc_name: &str) -> u64 {
-        // Module names in any case, as OS/2's (LIBCN0.DLL imports `doscalls`).
-        let module = module.to_ascii_uppercase();
-        let module = module.as_str();
-        // VIOCALLS name → ordinal table (OS/2 Warp 4 / Warp Server ordinals).
-        static VIOCALLS_NAMES: &[(&str, u32)] = &[
-            ("VioGetAnsi",        3),
-            ("VioSetAnsi",        5),
-            ("VioScrollUp",       7),
-            ("VioScrollDn",      47),
-            ("VioGetCurPos",      9),
-            ("VioWrtCellStr",    10),
-            ("VioSetCurPos",     15),
-            ("VioWrtTTY",        19),
-            ("VioGetMode",       21),
-            ("VioSetMode",       22),
-            ("VioReadCellStr",   24),
-            ("VioWrtNAttr",      26),
-            ("VioGetBuf",        31),
-            ("VioSetCurType",    32),
-            ("VioGetCurType",    27),
-            ("VioCheckCharType", 75),
-            ("VioSetCp",         42),
-            ("VioShowBuf",       43),
-            ("VioGetConfig",     46),  // was incorrectly 6 (VIO16DEREGISTER); real ord = 46
-            ("VioWrtCharStrAtt", 48),
-            ("VioSetState",      51),
-            ("VioWrtNCell",      52),
-        ];
-        // KBDCALLS name → ordinal table.
-        static KBDCALLS_NAMES: &[(&str, u32)] = &[
-            ("KbdCharIn",      4),   // was incorrectly 10 (KbdGetStatus); real ord = 4
-            ("KbdStringIn",    9),
-            ("KbdGetStatus",  10),
-            ("KbdFlushBuffer", 6),
-        ];
-        // MOUCALLS name → ordinal table (Open Watcom os2386.lib MOU16* exports).
-        static MOUCALLS_NAMES: &[(&str, u32)] = &[
-            ("MouGetPtrShape",    1),
-            ("MouSetPtrShape",    2),
-            ("MouGetNumMickeys",  3),
-            ("MouGetHotKey",      4),
-            ("MouGetScaleFact",   6),
-            ("MouFlushQue",       7),
-            ("MouGetNumButtons",  8),
-            ("MouClose",          9),
-            ("MouSetHotKey",     10),
-            ("MouSetScaleFact",  11),
-            ("MouGetNumQueEl",   13),
-            ("MouDeRegister",    14),
-            ("MouGetEventMask",  15),
-            ("MouSetEventMask",  16),
-            ("MouOpen",          17),
-            ("MouRemovePtr",     18),
-            ("MouGetPtrPos",     19),
-            ("MouReadEventQue",  20),
-            ("MouSetPtrPos",     21),
-            ("MouGetDevStatus",  22),
-            ("MouSynch",         23),
-            ("MouRegister",      24),
-            ("MouSetDevStatus",  25),
-            ("MouDrawPtr",       26),
-            ("MouInitReal",      27),
-            ("MouGetThreshold",  29),
-            ("MouSetThreshold",  30),
-        ];
-
-        let ordinal = match module {
-            "VIOCALLS" => {
-                VIOCALLS_NAMES.iter().find(|(n, _)| *n == proc_name).map(|(_, o)| *o)
-            }
-            "KBDCALLS" => {
-                KBDCALLS_NAMES.iter().find(|(n, _)| *n == proc_name).map(|(_, o)| *o)
-            }
-            "MOUCALLS" => {
-                MOUCALLS_NAMES.iter().find(|(n, _)| *n == proc_name).map(|(_, o)| *o)
-            }
-            "PMWIN" | "PMGPI" => pm_ordinal_by_name(module, proc_name),
-            // A loaded DLL's export by its name (bitwiseworks' LIBCN0.DLL
-            // exports most of LIBCn by name only): before 2026-12-09 only
-            // Warpine's own tables were searched, and every such import
-            // was left unresolved.
-            _ if module_base(module).is_none() => {
-                let found = self.shared.dll_mgr.lock_or_recover().resolve_name(module, proc_name);
-                if let Some(addr) = found { return u64::from(addr); }
-                log::warn!("resolve_import_by_name: {}.{} not found", module, proc_name);
-                return 0;
-            }
-            _ => {
-                // For registry-based modules (DOSCALLS, PMSHAPI, etc.) search api_registry.
-                super::api_registry::find_by_module_and_name(module, proc_name)
-            }
-        };
-
-        if let Some(ord) = ordinal {
-            log::debug!("resolve_import_by_name: {}.{} → ordinal {}", module, proc_name, ord);
-            self.resolve_import(module, ord)
-        } else {
-            log::warn!("resolve_import_by_name: {}.{} not found", module, proc_name);
-            0
-        }
-    }
-
-    /// The address an import `module.ordinal` resolves to: a built-in
-    /// module's thunk, a loaded DLL's export, or the trap of an unknown
-    /// module. 0 for an ordinal outside a built-in module's range, which
-    /// fails the load (code review 2026-12-08: it reached the next
-    /// module's thunks, another API, or DOSCALLS.1023 the exit trap).
+    /// The value of Warpine's own `module.ordinal`: its thunk, whether or
+    /// not the call is there (`missing.rs` asks that), or what the ordinal
+    /// stands for where it is no call. 0 for an ordinal outside the
+    /// module's range (code review 2026-12-08: it reached the next module's
+    /// thunks, another API, or DOSCALLS.1023 the exit trap), and for a
+    /// module that is not Warpine's.
     pub(crate) fn resolve_import(&self, module: &str, ordinal: u32) -> u64 {
         // Module names in any case, as OS/2's (LIBCN0.DLL imports `doscalls`).
         let module = module.to_ascii_uppercase();
@@ -237,21 +158,9 @@ impl super::Loader {
         if module == "SOM" && let Some(at) = self.som_data_address(ordinal) {
             return at as u64;
         }
-        if let Some(base) = module_base(module) {
-            if ordinal == 0 || ordinal >= builtin_ordinal_limit(module) {
-                log::warn!("Import {module}.{ordinal}: no such ordinal");
-                return 0;
-            }
-            MAGIC_API_BASE + base as u64 + ordinal as u64
-        } else {
-            // Check loaded user DLLs
-            let dll_mgr = self.shared.dll_mgr.lock_or_recover();
-            if let Some(addr) = dll_mgr.resolve_ordinal(module, ordinal) {
-                return addr as u64;
-            }
-            drop(dll_mgr);
-            log::warn!("Unknown import module: {} ordinal {}", module, ordinal);
-            MAGIC_API_BASE + (STUB_AREA_SIZE as u64 - 1)
+        match module_base(module) {
+            Some(base) if ordinal != 0 && ordinal < builtin_ordinal_limit(module) => MAGIC_API_BASE + u64::from(base) + u64::from(ordinal),
+            _ => 0,
         }
     }
 
@@ -394,6 +303,8 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::mutex_ext::MutexExt;
+    use super::super::missing::{Entry, Why};
 
     /// Code review 2026-12-08: an import past a built-in module's
     /// ordinals resolves to nothing, not to the next module's thunks or
@@ -406,7 +317,7 @@ mod tests {
         assert_eq!(l.resolve_import("DOSCALLS", 1024 + 1), 0, "QUECALLS' range");
         assert_eq!(l.resolve_import("PMWIN", 1024 + 356), 0, "PMGPI's range");
         assert_eq!(l.resolve_import("PMWIN", 0), 0);
-        assert_eq!(l.resolve_import("LIBUNI", 1023), 0, "the unknown-import trap");
+        assert_eq!(l.resolve_import("LIBUNI", 1024), 0, "the missing imports' thunks");
         assert_eq!(l.resolve_import("TCPIP32", 1023), MAGIC_API_BASE + (TCPIP32_BASE + 1023) as u64, "TCPIP32 has all 1024 now");
         assert_eq!(l.resolve_import("TCPIP64", 1023), MAGIC_API_BASE + (TCPIP64_BASE + 1023) as u64, "TCPIP64 has all 1024 now");
         assert_eq!(l.resolve_import("PMWP", 1023), MAGIC_API_BASE + (PMWP_BASE + 1023) as u64, "PMWP has all 1024 now");
@@ -431,15 +342,16 @@ mod tests {
                                                 ("TWIN".to_string(), 0x0203_0060)]), ref_count: 1, initterm_addr: None,
                 is_builtin: false });
         }
-        assert_eq!(l.resolve_import_by_name("LIBCN0", "___read"), 0x0203_0040);
-        assert_eq!(l.resolve_import_by_name("libcn0", "___read"), 0x0203_0040);
-        assert_eq!(l.resolve_import_by_name("LIBCN0", "___READ"), 0x0203_0040, "another case: the one match");
-        assert_eq!(l.resolve_import_by_name("LIBCN0", "___write"), 0);
+        let find = |module: &str, name: &str| l.find_import(module, &Entry::Name(name.into()));
+        assert_eq!(find("LIBCN0", "___read"), Ok(0x0203_0040));
+        assert_eq!(find("LIBCN0", "___READ"), Ok(0x0203_0040), "another case: the one match");
+        assert_eq!(find("LIBCN0", "___write"), Err(Why::NoExport));
         // Names differing only in case keep their own addresses (code review 2026-12-09).
-        assert_eq!((l.resolve_import_by_name("LIBCN0", "Twin"), l.resolve_import_by_name("LIBCN0", "TWIN")), (0x0203_0050, 0x0203_0060));
-        assert_eq!(l.resolve_import_by_name("LIBCN0", "twin"), 0, "ambiguous in another case");
-        assert_eq!(l.resolve_import_by_name("LIBCX0", "___read"), 0);
-        assert_eq!(l.resolve_import_by_name("DOSCALLS", "DosSleep"), MAGIC_API_BASE + 229, "built-in modules as before");
+        assert_eq!((find("LIBCN0", "Twin"), find("LIBCN0", "TWIN")), (Ok(0x0203_0050), Ok(0x0203_0060)));
+        assert_eq!(find("LIBCN0", "twin"), Err(Why::NoExport), "ambiguous in another case");
+        assert_eq!(find("LIBCX0", "___read"), Err(Why::NoModule));
+        assert_eq!(find("DOSCALLS", "DosSleep"), Ok(MAGIC_API_BASE as u32 + 229), "built-in modules as before");
+        assert_eq!(find("DOSCALLS", "DosNoSuchCall"), Err(Why::NoCall));
     }
 
     /// DOS32TIB (DOSCALLS 419) is an absolute symbol: an import gets the
@@ -478,11 +390,24 @@ mod tests {
     }
 
     #[test]
-    fn only_dispatched_pm_ordinals_are_known() {
-        assert_eq!(pm_ordinal_is_dispatched("PMWIN", 909), Some(true));
-        assert_eq!(pm_ordinal_is_dispatched("PMWIN", 0), Some(false));
-        assert_eq!(pm_ordinal_is_dispatched("PMGPI", 356), Some(true));
-        assert_eq!(pm_ordinal_is_dispatched("VIOCALLS", 3), None);
+    fn only_dispatched_ordinals_are_known() {
+        let there = |module: &str, ordinal: u32| is_sub_dispatched(module_base(module).unwrap() + ordinal);
+        assert!(there("PMWIN", 909) && there("PMGPI", 356) && there("VIOCALLS", 19) && there("KBDCALLS", 13) && there("MOUCALLS", 30));
+        assert!(!there("PMWIN", 0) && !there("PMGPI", 366) && !there("VIOCALLS", 4) && !there("KBDCALLS", 6) && !there("MOUCALLS", 5));
+        assert!(!there("DOSCALLS", 234), "in the registry");
+    }
+
+    /// The text modules' calls are the arms of their dispatchers.
+    #[test]
+    fn text_calls_are_those_dispatched() {
+        for (module, src) in [("VIOCALLS", include_str!("viocalls.rs")), ("KBDCALLS", include_str!("kbdcalls.rs")), ("MOUCALLS", include_str!("moucalls.rs"))] {
+            let src = src.split("#[cfg(test)]").next().unwrap();
+            let arms: std::collections::BTreeSet<u32> = src.lines().map(str::trim).filter_map(|l| l.split_once("=>"))
+                .flat_map(|(ords, _)| ords.split('|').map(|o| o.trim().parse().ok()).collect::<Option<Vec<u32>>>().unwrap_or_default()).collect();
+            let named: std::collections::BTreeSet<u32> = text_calls().filter(|(m, ..)| *m == module).map(|&(.., o)| o).collect();
+            assert!(named.iter().all(|o| arms.contains(o)), "{module}: {named:?} are not all dispatched");
+            assert!(named.len() >= 18, "{module}");
+        }
     }
 
     #[test]

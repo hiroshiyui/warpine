@@ -1186,14 +1186,18 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     let loaded = if engine {
         // An input method engine is a DLL (ADR-0215 addendum 2026-12-24): it
         // is loaded as one, and what it exports is what this process runs.
-        loader.load_library_program(&mut lx_file, &module, input::engine::EXPORT)
+        loader.load_library_program(&mut lx_file, &module, input::engine::EXPORT).map_err(|e| format!("Failed to load executable: {e}"))
     } else {
         // A stack object past the program area, placed in the allocator
         // (ADR-0094 addendum).
-        loader.place_large_stack(&mut lx_file).and_then(|stack| loader.load_placed(&lx_file, &module, stack).map_err(|e| e.to_string()))
+        loader.place_large_stack(&mut lx_file).and_then(|stack| loader.load_placed(&lx_file, &module, stack).map_err(|e| match e.kind() {
+            // What it needs and this computer, or Warpine, does not have.
+            std::io::ErrorKind::Unsupported => e.to_string(),
+            _ => format!("Failed to load executable: {e}"),
+        }))
     };
     if let Err(e) = loaded {
-        eprintln!("Failed to load executable: {e}");
+        eprintln!("{e}");
         shared.leave_thread_session();
         std::process::exit(1);
     }

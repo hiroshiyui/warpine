@@ -95,6 +95,7 @@ pub(crate) mod lx_loader;
 pub(crate) mod lx_fixup;
 pub(crate) mod lx_image;
 pub(crate) mod module_table;
+pub(crate) mod missing;
 mod far16;
 mod descriptors;
 mod ring;
@@ -645,6 +646,8 @@ pub struct SharedState {
     /// Audio output, played by the main-thread loop (`gui::audio`).
     pub audio: crate::gui::audio::AudioService,
     pub dll_mgr: Mutex<DllManager>,
+    /// What the program and its DLLs import and Warpine does not have.
+    pub(crate) missing_imports: Mutex<missing::Imports>,
     /// Held while a load reads its modules' files (`module_load.rs`): one
     /// load at a time. Taken before every other lock, never while the
     /// program runs.
@@ -949,6 +952,7 @@ impl Loader {
                 audio
             },
             dll_mgr: Mutex::new(DllManager::new()),
+            missing_imports: Mutex::default(),
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
@@ -1108,6 +1112,7 @@ impl Loader {
             mmpm_mgr:     Mutex::new(mmpm::MmpmManager::new()),
             audio:        Default::default(),
             dll_mgr:      Mutex::new(DllManager::new()),
+            missing_imports: Mutex::default(),
             module_loads: Mutex::new(()),
             module_ready: Default::default(),
             uconv_mgr:    Mutex::new(uconv::UconvManager::new()),

@@ -356,7 +356,24 @@ impl super::Loader {
             warn!("  DosExecPgm: '{prog_name}' is no program");
             return Err(ERROR_BAD_EXE_FORMAT);
         }
+        // Nor a WE program that needs calls WE programs do not have
+        // (ADR-0245). A DLL it lacks is found out by its own process.
+        if let Some((code, why)) = self.refused_for_calls(&program) {
+            warn!("  DosExecPgm: {why}");
+            return Err(code);
+        }
         Ok(program)
+    }
+
+    /// The error of WE program `program` that needs calls Warpine does not
+    /// have, and its message.
+    pub(super) fn refused_for_calls(&self, program: &ProgramFile) -> Option<(u32, String)> {
+        let module = program.module();
+        let mut file = module.open(&self.shared).ok()?;
+        if new_header_signature(&mut *file) != Some(*b"WE") { return None; }
+        file.rewind().ok()?;
+        let lx = crate::lx::LxFile::parse_any(&mut file).ok()?;
+        super::missing::refused_program(&module.file_name().to_ascii_uppercase(), &lx)
     }
 
     /// `EXEC_SYNC`: run `new` to its end; its exit code, or `None` when
