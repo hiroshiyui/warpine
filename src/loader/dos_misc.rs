@@ -218,10 +218,13 @@ impl super::Loader {
     /// FHLOCK.
     #[allow(clippy::too_many_arguments)]
     pub fn dos_protect_open(&self, name: u32, phf: u32, paction: u32, flags: u32, mode: u32, peaop2: u32, plock: u32) -> u32 {
+        // Before anything is opened: a file whose lock the program cannot
+        // be told of stayed open (ADR-0193 rule 6).
+        if !self.guest_output_ok(plock, 4) { return ERROR_INVALID_PARAMETER; }
         let rc = self.dos_open_with_eas(name, phf, paction, flags, mode, peaop2);
         if rc == NO_ERROR {
             let hf = self.guest_read::<u32>(phf).unwrap_or(0);
-            if plock == 0 || self.guest_write::<u32>(plock, fh_lock(hf)).is_none() { return ERROR_INVALID_PARAMETER; }
+            self.write_out::<u32>(plock, fh_lock(hf));
         }
         rc
     }
@@ -334,5 +337,26 @@ mod tests {
         assert_ne!(fh_lock(3), fh_lock(4));
         assert_eq!(fh_lock(3), fh_lock(3));
         assert_ne!(fh_lock(0), 0);
+    }
+
+    /// ADR-0244: a file whose lock has no place to go stayed open, with
+    /// nobody told its handle.
+    #[test]
+    fn a_protected_open_without_a_place_for_the_lock_opens_nothing() {
+        let l = super::super::Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.DAT"), b"x").unwrap();
+        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
+        let (name, phf, plock) = (0x3000u32, 0x3100u32, 0x3200u32);
+        l.guest_write_bytes(name, b"C:\\A.DAT\0").unwrap();
+        let before = l.shared.drive_mgr.lock_or_recover().table_size();
+        let open = |plock| l.dos_protect_open(name, phf, 0, 0x01, 0x40, 0, plock);
+        for wrong in [0, 0xFFFF_FFF0, GDT_BASE] {
+            assert_eq!(open(wrong), ERROR_INVALID_PARAMETER, "{wrong:#x}");
+            assert_eq!(l.shared.drive_mgr.lock_or_recover().table_size(), before, "{wrong:#x}");
+        }
+        assert_eq!(open(plock), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(plock), l.guest_read::<u32>(phf).map(fh_lock));
     }
 }
