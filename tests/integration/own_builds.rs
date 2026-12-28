@@ -20,6 +20,9 @@ macro_rules! tests {
     ($($(#[$doc:meta])* $name:ident: $check:expr;)*) => { $($(#[$doc])* #[test] fn $name() { $check })* };
 }
 
+#[path = "abuse.rs"]
+mod abuse;
+
 /// rust_hello: Rust guest binary built with the warpine-os2 crate family,
 /// linked by this build's `lx-link` (with `--gc-sections`, as rustc asks).
 ///

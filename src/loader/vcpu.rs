@@ -1553,7 +1553,11 @@ impl super::Loader {
                         // A WE program's call: System V arguments, its own
                         // return (ADR-0180).
                         let we_result = if self.is_we() {
+                            let before = self.watch_call(ordinal);
                             let end = self.we_api_call(&mut *vcpu, vcpu_id, ordinal);
+                            // As after a 32-bit program's (`handle_api_call_ex`).
+                            let rc = matches!(end, super::we_exec::WeCallEnd::Continue).then(|| vcpu.get_regs().ok().map(|r| r.rax as u32)).flatten();
+                            self.check_call(ordinal, before, rc);
                             interrupt::end_call();
                             match end {
                                 super::we_exec::WeCallEnd::Continue => {

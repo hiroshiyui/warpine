@@ -71,19 +71,11 @@ impl super::Loader {
             if super::tcpip32::is_tcpip32(ordinal) {
                 self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
             }
+            // What the call leaves behind is checked in debug builds
+            // (ADR-0191 addendum, rule 5; ADR-0193 rule 8; ADR-0244 rule 4).
+            let before = self.watch_call(ordinal);
             let r = (entry.handler)(self, vcpu, vcpu_id, args);
-            // The other PM modules' calls change the window manager too:
-            // its invariants are checked after them as after PMWIN's and
-            // PMGPI's (ADR-0191 addendum, rule 5; debug builds).
-            if cfg!(debug_assertions)
-                && matches!(api_trace::module_for_ordinal(ordinal), "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") {
-                self.check_window_invariants(api_trace::module_for_ordinal(ordinal), ordinal);
-            }
-            // So are the kernel's after its calls and the queue calls
-            // (ADR-0193 rule 8).
-            if cfg!(debug_assertions) && matches!(api_trace::module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS") {
-                self.check_kernel_invariants(ordinal);
-            }
+            self.check_call(ordinal, before, if let ApiResult::Normal(rc) = &r { Some(*rc) } else { None });
             r
         } else {
             // Registry covers DOSCALLS, QUECALLS, NLS, and MDM.

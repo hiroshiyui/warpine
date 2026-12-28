@@ -19,6 +19,8 @@
 //   gen-marks      Write that list
 //   check-record   Compare the SDK with targets/api_record.txt, what is promised (ADR-0243)
 //   gen-record     Add to it what is new
+//   check-abuse    Check samples/api_abuse's table of the stable calls (ADR-0244)
+//   gen-abuse      Write it
 //   we-calls-report  What memory past 4 GB asks of each module's WE calls
 
 /// The calls WE programs may make, from the SDK headers (ADR-0180).
@@ -32,6 +34,9 @@ mod marks;
 /// What is promised, written down (ADR-0243).
 #[path = "gen_api/record.rs"]
 mod record;
+/// The table of the calls under abuse (ADR-0244).
+#[path = "gen_api/abuse.rs"]
+mod abuse;
 /// The generated Rust bindings compile for the host, which lays structures
 /// out as WE programs do: their `x86_64` layout assertions hold.
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -1325,6 +1330,8 @@ fn usage_and_exit() -> ! {
            gen-marks     Write that list from targets/api_marks.toml\n\
            check-record  Compare the SDK with what is promised, targets/api_record.txt (ADR-0243)\n\
            gen-record    Add to it what is new\n\
+           check-abuse   Check that samples/api_abuse/calls.inc has every stable call (ADR-0244)\n\
+           gen-abuse     Write it\n\
          \n\
          Options:\n\
            --def PATH          Path to os2api.def        (default: targets/os2api.def)\n\
@@ -1518,6 +1525,19 @@ fn main() {
                 Ok(summary) => println!("{summary}"),
                 Err(broken) => {
                     for b in broken { eprintln!("✗  {b}"); }
+                    process::exit(1);
+                }
+            }
+        }
+
+        // The calls api_abuse misuses (ADR-0244).
+        "check-abuse" | "gen-abuse" => {
+            let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".to_owned());
+            let calls: Vec<_> = entries.iter().map(|e| (e.module.as_str(), e.name.as_str(), e.local_ordinal)).collect();
+            match abuse::run(&clang, &calls, &cfg.headers, cfg.command == "gen-abuse") {
+                Ok(summary) => println!("{summary}"),
+                Err(problems) => {
+                    for p in problems { eprintln!("✗  {p}"); }
                     process::exit(1);
                 }
             }
@@ -2019,6 +2039,20 @@ mod tests {
         assert!(source.contains("args: 9, pointers: 0b0000, null_only: 0b1110, pointer_outs: 0b0000") && source.contains("\"DrgDragFiles\""),
                 "DrgDragFiles' tables of names are read: NULL only");
         assert!(!source.contains("\"DosGetInfoBlocks\""), "a handler reading the vCPU is left out");
+    }
+
+    /// ADR-0244: a stable call that joins the headers joins the calls under
+    /// abuse, or the list of those not made.
+    #[test]
+    fn test_the_calls_under_abuse_are_current() {
+        let entries = parse_def(Path::new("targets/os2api.def")).expect("parse os2api.def");
+        let calls: Vec<_> = entries.iter().map(|e| (e.module.as_str(), e.name.as_str(), e.local_ordinal)).collect();
+        if process::Command::new("clang").arg("--version").output().is_err() { return; }
+        abuse::run("clang", &calls, Path::new("sdk/include"), false).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+        for (name, why) in abuse::NOT_MADE {
+            assert!(calls.iter().any(|c| c.1 == *name), "{name} is no call");
+            assert!(!why.is_empty());
+        }
     }
 
     #[test]

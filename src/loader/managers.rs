@@ -124,6 +124,9 @@ impl<A: Address> MemoryManager<A> {
         }
     }
 
+    /// How many blocks are the program's, Warpine's own not counted.
+    pub fn program_blocks(&self) -> usize { self.allocated.len().saturating_sub(self.warpine_owned.len()) }
+
     /// How many entries `check_invariants` walks.
     pub fn table_size(&self) -> usize { self.allocated.len() + self.free.len() }
 

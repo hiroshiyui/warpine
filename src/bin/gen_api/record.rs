@@ -23,11 +23,11 @@ pub const RECORD: &str = "targets/api_record.txt";
 
 /// The library in every program: what it uses of a header is as stable as
 /// it is (ADR-0243 rule 4).
-const CARRIED: &str = "sdk/libc";
+pub const CARRIED: &str = "sdk/libc";
 
 /// Stable calls no header declares, so the record holds their ordinals only.
 /// The list gets shorter, never longer.
-const NO_PROTOTYPE: [&str; 34] = [
+pub const NO_PROTOTYPE: [&str; 34] = [
     "DosQueryFileMode16", "DosRawReadNPipe", "DosRawWriteNPipe", "DosFlatToSel", "DosSelToFlat", "UniQueryUconvObject",
     "UniSetUconvObject", "UniMapCpToUcsCp", "UniStrFromUcs", "UniStrToUcs", "bsdselect", "WrpTime64", "WrpGetDateTime64",
     "WrpLocalTime64", "WrpMakeTime64", "tcpip32_set_errno", "tcpip32_getshort", "tcpip32_getlong", "tcpip32_tcp_h_errno1",
@@ -37,7 +37,7 @@ const NO_PROTOTYPE: [&str; 34] = [
 ];
 
 /// TCPIP32's calls are SO32DLL's and TCP32DLL's, under this prefix in the def.
-const SAME_AS: &str = "tcpip32_";
+pub const SAME_AS: &str = "tcpip32_";
 
 /// What an ordinal nobody may use again says after its name.
 const GONE: &str = " gone: ";
@@ -321,7 +321,7 @@ fn probe(clang: &str, include: &Path, arch: Arch, source: &str, asks: &[Ask], ty
 }
 
 /// What is asked of the marks: whether something is stable.
-struct Stable<'a> { tables: &'a [Table<'a>], calls: &'a [(&'a str, &'a str, u32)], carried: BTreeSet<String> }
+pub struct Stable<'a> { pub tables: &'a [Table<'a>], pub calls: &'a [(&'a str, &'a str, u32)], pub carried: BTreeSet<String> }
 
 impl Stable<'_> {
     fn header(&self, header: &str) -> bool {
@@ -329,7 +329,7 @@ impl Stable<'_> {
             .is_some_and(|t| t.entries.iter().any(|e| covers(e.name, header) && e.mark == Mark::Stable))
     }
 
-    fn call(&self, module: &str, name: &str) -> bool {
+    pub fn call(&self, module: &str, name: &str) -> bool {
         self.tables.iter().find(|t| t.name == module).and_then(|t| t.of(name)).is_some_and(|m| m.0 == Mark::Stable)
     }
 
@@ -350,7 +350,7 @@ impl Stable<'_> {
 
 /// The headers whose declarations may be stable, as a program that
 /// includes them all.
-fn all_headers(tables: &[Table], include: &Path) -> Result<String, String> {
+pub fn all_headers(tables: &[Table], include: &Path) -> Result<String, String> {
     let marked = tables.iter().find(|t| t.name == HEADERS).ok_or("no headers' table")?;
     let mut names = files_below(include).map_err(|e| format!("{}: {e}", include.display()))?;
     names.retain(|h| h.ends_with(".h") && marked.entries.iter().any(|e| covers(e.name, h) && (e.mark == Mark::Stable || e.why.contains(HEADER_MIXED))));
@@ -503,7 +503,7 @@ fn read_headers(record: &mut Record, clang: &str, include: &Path, arch: Arch, st
 }
 
 /// The words of the C library's sources.
-fn carried_words(dir: &Path) -> Result<BTreeSet<String>, String> {
+pub fn carried_words(dir: &Path) -> Result<BTreeSet<String>, String> {
     let mut words = BTreeSet::new();
     for f in files_below(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let text = std::fs::read_to_string(dir.join(&f)).map_err(|e| format!("{f}: {e}"))?;

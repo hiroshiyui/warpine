@@ -1,9 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The consistency checks of the kernel's tables (ADR-0193 rule 8): in debug
 //! builds each table's invariants after a DOSCALLS call, and the tables
-//! against each other, also at the process's end.
+//! against each other, also at the process's end; and that a call that
+//! failed changed none of them (ADR-0244 rule 4).
 
+use super::api_trace::module_for_ordinal;
+use super::constants::NO_ERROR;
 use super::mutex_ext::MutexExt;
+
+/// How many things the kernel's tables hold for the program: memory blocks
+/// (Warpine's own left out), semaphores, queues, pipes, and files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Holdings { memory: usize, semaphores: usize, queues: usize, pipes: usize, files: usize }
+
+/// Calls that may fail and still have ended or made something, and why.
+const FAILS_AFTER_A_CHANGE: &[(&str, &str)] = &[
+    ("DosClose", "a file is closed even when its last write failed"),
+    ("DosLoadModule", "a DLL whose initialization failed ran, and what it made is its own"),
+];
 
 /// Tables up to this many entries are checked after every call
 /// (`check_kernel_invariants`); larger ones less often.
@@ -68,6 +82,43 @@ pub fn check_tables_at_end(shared: &super::SharedState) {
 }
 
 impl super::Loader {
+    /// Before a call of either width, in debug builds: what the kernel's
+    /// tables hold, for [`Self::check_call`]. `None` when it is no kernel
+    /// call, or when they may change meanwhile, another thread running.
+    pub(crate) fn watch_call(&self, ordinal: u32) -> Option<Holdings> {
+        if !cfg!(debug_assertions) || !is_kernel_call(ordinal) { return None; }
+        if self.shared.threads.table.try_lock().ok()?.running_count() != 1 { return None; }
+        Some(self.holdings())
+    }
+
+    fn holdings(&self) -> Holdings {
+        // One lock at a time: guards in one expression live to its end.
+        let memory = self.shared.mem_mgr.lock_or_recover().program_blocks();
+        let semaphores = self.shared.sem_mgr.lock_or_recover().table_size();
+        let queues = self.shared.queue_mgr.lock_or_recover().table_size();
+        let pipes = self.shared.handle_mgr.lock_or_recover().table_size();
+        let files = self.shared.drive_mgr.lock_or_recover().table_size();
+        Holdings { memory, semaphores, queues, pipes, files }
+    }
+
+    /// After a call of either width, in debug builds: the tables it may
+    /// have changed are consistent, and when it is a kernel call that
+    /// failed (`rc`), they hold as much as `before`. A broken one panics,
+    /// naming the call.
+    pub(crate) fn check_call(&self, ordinal: u32, before: Option<Holdings>, rc: Option<u32>) {
+        if !cfg!(debug_assertions) { return; }
+        let module = module_for_ordinal(ordinal);
+        // PMWIN's and PMGPI's check their own (`handle_pmwin_call`).
+        if matches!(module, "PMDRAG" | "HELPMGR" | "PMWP" | "PMCTLS" | "PMSHAPI") { self.check_window_invariants(module, ordinal); }
+        if !is_kernel_call(ordinal) { return; }
+        self.check_kernel_invariants(ordinal);
+        let (Some(before), Some(rc)) = (before, rc.filter(|&rc| rc != NO_ERROR)) else { return };
+        let name = super::api_registry::find(ordinal).map_or("?", |e| e.name);
+        if FAILS_AFTER_A_CHANGE.iter().any(|(n, _)| *n == name) { return; }
+        let now = self.holdings();
+        assert!(now == before, "{name} failed with error {rc} and changed what the program holds: {before:?}, now {now:?}");
+    }
+
     /// The kernel's tables' invariants (ADR-0193 rule 8), checked after
     /// each DOSCALLS call in debug builds: a call that leaves one broken
     /// panics there, naming itself. Each manager's lock is taken alone.
@@ -104,6 +155,11 @@ impl super::Loader {
             panic!("DOSCALLS.{ordinal} left the kernel's tables inconsistent with each other: {e}");
         }
     }
+}
+
+/// Whether `ordinal` is a call on the kernel's tables.
+fn is_kernel_call(ordinal: u32) -> bool {
+    matches!(module_for_ordinal(ordinal), "DOSCALLS" | "QUECALLS")
 }
 
 #[cfg(test)]
@@ -193,5 +249,23 @@ mod tests {
             checker.join().expect("the tables agree throughout")
         });
         assert!(checks.0 > 0 && checks.1 > 0, "both were compared meanwhile: {checks:?}");
+    }
+
+    /// ADR-0244 rule 4: a kernel call that failed holds what it held.
+    #[test]
+    fn a_failed_call_that_changed_a_table_is_told() {
+        use crate::loader::constants::ERROR_INVALID_PARAMETER;
+        const DOS_CREATE_EVENT_SEM: u32 = 324;
+        let l = crate::loader::Loader::new_mock();
+        let before = l.watch_call(DOS_CREATE_EVENT_SEM);
+        assert!(before.is_some(), "one thread runs");
+        l.check_call(DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
+        l.shared.sem_mgr.lock_or_recover().create_event(None, 0, false).unwrap();
+        l.check_call(DOS_CREATE_EVENT_SEM, before, Some(0));
+        let told = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            l.check_call(DOS_CREATE_EVENT_SEM, before, Some(ERROR_INVALID_PARAMETER));
+        })).unwrap_err();
+        let text = told.downcast_ref::<String>().unwrap();
+        assert!(text.contains("DosCreateEventSem failed with error 87"), "{text}");
     }
 }

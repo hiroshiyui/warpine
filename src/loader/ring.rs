@@ -233,7 +233,7 @@ impl super::Loader {
         for (i, word) in frame.iter_mut().enumerate() {
             *word = self.system_read::<u32>(at + 4 * i as u32).ok_or_else(|| "the ring-0 stack cannot be read".to_string())?;
         }
-        let [_vector, _error, _eip, cs, _eflags, esp, ss] = frame;
+        let [vector, error, eip, cs, _eflags, esp, ss] = frame;
         if cs & 3 != 3 {
             return Ok(None);
         }
@@ -249,7 +249,8 @@ impl super::Loader {
         };
         for (i, &word) in frame[..RING0_FRAME_DWORDS as usize].iter().enumerate() {
             self.guest_write::<u32>(linear.wrapping_add(4 * i as u32), word)
-                .ok_or_else(|| format!("the guest's stack at 0x{linear:08X} cannot take the exception's frame"))?;
+                .ok_or_else(|| format!("the guest's stack at 0x{linear:08X} cannot take the frame of exception {vector} \
+                                        (error 0x{error:X}) at EIP 0x{eip:08X}"))?;
         }
         regs.rsp = u64::from(new_esp);
         vcpu.set_regs(&regs)?;
