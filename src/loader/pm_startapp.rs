@@ -339,24 +339,6 @@ pub fn merge_env(base: Vec<Vec<u8>>, extra: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     out
 }
 
-/// Whether program file `file` is a file that starts like an OS/2
-/// executable (an MZ stub, or a bare LX header) and is no 16-bit program
-/// (ADR-0220), or a package
-/// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
-/// `warpine` runs as its program.
-fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile) -> bool {
-    let package = match file {
-        super::process::ProgramFile::Host(p) => {
-            if !p.is_file() { return false; }
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
-        }
-        super::process::ProgramFile::Packaged { .. } | super::process::ProgramFile::InPackage { .. } => false,
-    };
-    let mut sig = [0u8; 2];
-    file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
-        && (matches!(&sig, b"MZ" | b"LX") && !super::process::is_16_bit(shared, file) || package && &sig == b"PK")
-}
-
 impl super::Loader {
     /// `pszIcon` fully qualified by the starter's current directory, as
     /// the program it names reads it from its own (`pszStartupDir`; code
@@ -434,7 +416,7 @@ impl super::Loader {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
         let prog_path = self.resolve_program(&exe_name)
-            .filter(|p| is_executable(&self.shared, p)).ok_or(PMERR_INVALID_APPL)?;
+            .filter(|p| super::process::is_executable(&self.shared, p)).ok_or(PMERR_INVALID_APPL)?;
         // The child's OS/2 current drive and directories: this process's,
         // with the start directory (if it resolves) as the current one.
         let start_dir = start_dir.filter(|d| !d.is_empty()).map(|d| super::codepage::cp_decode(&d, cp));
@@ -571,7 +553,7 @@ mod tests {
 
     #[test]
     fn executables_are_recognised_by_their_signature() {
-        use super::super::process::ProgramFile::Host;
+        use super::super::process::{is_executable, ProgramFile::Host};
         let l = super::super::Loader::new_mock();
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("a.exe");

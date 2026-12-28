@@ -126,6 +126,24 @@ pub(super) fn is_16_bit(shared: &super::SharedState, file: &ProgramFile) -> bool
     file.module().open(shared).ok().and_then(|mut f| new_header_signature(&mut *f)) == Some(*b"NE")
 }
 
+/// Whether program file `file` is a file that starts like an OS/2
+/// executable (an MZ stub, or a bare LX header) and is no 16-bit program
+/// (ADR-0220), or a package
+/// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
+/// `warpine` runs as its program.
+pub(super) fn is_executable(shared: &super::SharedState, file: &ProgramFile) -> bool {
+    let package = match file {
+        ProgramFile::Host(p) => {
+            if !p.is_file() { return false; }
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
+        }
+        ProgramFile::Packaged { .. } | ProgramFile::InPackage { .. } => false,
+    };
+    let mut sig = [0u8; 2];
+    file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
+        && (matches!(&sig, b"MZ" | b"LX") && !is_16_bit(shared, file) || package && &sig == b"PK")
+}
+
 impl super::Loader {
     /// What the child of `DosExecPgm` inherits for standard handle `hf`: a
     /// handle the parent redirected (`DosDupHandle(hFile, &1)`, as shells do
@@ -329,6 +347,12 @@ impl super::Loader {
         // before a child is made.
         if is_16_bit(&self.shared, &program) {
             warn!("  DosExecPgm: '{prog_name}': {NO_16_BIT_PROGRAMS}");
+            return Err(ERROR_BAD_EXE_FORMAT);
+        }
+        // Nor is what cannot be a program: a folder, a text (ADR-0244: the
+        // call said NO_ERROR, and the child ended at once).
+        if !is_executable(&self.shared, &program) {
+            warn!("  DosExecPgm: '{prog_name}' is no program");
             return Err(ERROR_BAD_EXE_FORMAT);
         }
         Ok(program)
@@ -876,6 +900,25 @@ mod tests {
         // The file is back at its start (LIBCN0.DLL did not load).
         let mut file = std::io::Cursor::new(b"LX\0\0");
         assert_eq!((new_header_signature(&mut file), file.position()), (Some(*b"LX"), 0));
+    }
+
+    /// ADR-0244: what cannot be a program is refused before a child is made
+    /// (the call said NO_ERROR for a folder, and the child ended at once).
+    #[test]
+    fn a_folder_or_a_text_is_not_started() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        let c = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(c));
+        std::fs::create_dir(dir.path().join("FOLDER")).unwrap();
+        std::fs::write(dir.path().join("TEXT.EXE"), b"no program").unwrap();
+        let (p_name, p_obj) = (0x3000u32, 0x3100u32);
+        for name in ["C:\\FOLDER", "C:\\TEXT.EXE"] {
+            loader.guest_write_bytes(p_name, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(loader.dos_exec_pgm(p_obj, 32, EXEC_ASYNC, 0, 0, 0, p_name), ERROR_BAD_EXE_FORMAT, "{name}");
+            assert_eq!(loader.read_guest_string(p_obj), name);
+        }
     }
 
     /// A program the host does not start is named as the failing object,
