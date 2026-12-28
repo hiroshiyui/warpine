@@ -486,6 +486,26 @@ struct OpenFileState {
     mode: OpenMode,
     /// A FIFO or a character device (ADR-0035 addendum).
     stream: bool,
+    /// The ranges locked through it (`DosSetFileLocks`): the host's locks
+    /// tell only what others hold.
+    locks: Mutex<Vec<HeldLock>>,
+    /// Whether the host's file went to another (a child, a portal's client):
+    /// it stays open there, with its marks, when this handle closes.
+    given: AtomicBool,
+}
+
+/// A range of a file locked through one of its open handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldLock {
+    range: FileLockRange,
+    shared: bool,
+}
+
+impl HeldLock {
+    fn overlaps(&self, other: FileLockRange) -> bool {
+        self.range.offset < other.offset.saturating_add(other.length)
+            && other.offset < self.range.offset.saturating_add(self.range.length)
+    }
 }
 
 impl OpenFileState {
@@ -496,11 +516,77 @@ impl OpenFileState {
         if self.mode == not { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
     }
 
-    /// `ERROR_LOCK_VIOLATION` when another handle's lock forbids reading
-    /// (`write`: writing) `len` bytes at the file's position.
-    fn need_free(&self, len: usize, write: bool) -> VfsResult<()> {
-        let Ok(at) = (&self.file).stream_position() else { return Ok(()) };
-        if file_sharing::range_is_free(&self.file, at, len as u64, write) { Ok(()) } else { Err(Os2Error::LOCK_VIOLATION) }
+    /// The handle's position in the file.
+    fn position(&self) -> VfsResult<u64> {
+        (&self.file).stream_position().map_err(|e| HostDirBackend::map_io_error(&e))
+    }
+
+    /// `ERROR_LOCK_VIOLATION` when a lock forbids reading (`write`: writing)
+    /// `len` bytes at `at`: another handle's, or for writing a shared one of
+    /// its own.
+    fn need_free(&self, at: u64, len: u64, write: bool) -> VfsResult<()> {
+        let wanted = FileLockRange { offset: at, length: len };
+        let own = write && self.held().iter().any(|h| h.shared && h.overlaps(wanted));
+        if !own && file_sharing::range_is_free(&self.file, at, len, write) { Ok(()) } else { Err(Os2Error::LOCK_VIOLATION) }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<HeldLock>> {
+        self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Lock `range`; one it holds already in the same way is held twice.
+    fn lock(&self, range: FileLockRange, shared: bool) -> VfsResult<()> {
+        let mut held = self.held();
+        let new = HeldLock { range, shared };
+        if held.iter().any(|h| *h != new && h.overlaps(range) && !(h.shared && shared)) { return Err(Os2Error::LOCK_VIOLATION); }
+        self.take(new)?;
+        held.push(new);
+        Ok(())
+    }
+
+    /// The host's lock for `lock`. A handle open for reading takes only
+    /// shared ones there.
+    fn take(&self, lock: HeldLock) -> VfsResult<()> {
+        let shared = lock.shared || self.mode == OpenMode::ReadOnly;
+        match file_sharing::lock_range(&self.file, lock.range.offset, lock.range.length, shared) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Os2Error::LOCK_VIOLATION),
+            Err(e) => Err(HostDirBackend::map_io_error(&e)),
+        }
+    }
+
+    /// Unlock `range`, which this handle must have locked as it is.
+    fn unlock(&self, range: FileLockRange) -> VfsResult<()> {
+        let mut held = self.held();
+        let i = held.iter().position(|h| h.range == range).ok_or(Os2Error::LOCK_VIOLATION)?;
+        let gone = held.remove(i);
+        if held.contains(&gone) { return Ok(()); }
+        file_sharing::unlock_range(&self.file, range.offset, range.length).map_err(|e| HostDirBackend::map_io_error(&e))?;
+        // The host's locks do not count: what else is held of it again.
+        for &rest in held.iter().filter(|h| h.overlaps(range)) { let _ = self.take(rest); }
+        Ok(())
+    }
+
+    /// Write all of `buf` at `at` with `write`, or nothing: when the disk is
+    /// full the file gets its old size again. Bytes inside the old size that
+    /// were written over stay so.
+    fn write_whole(&self, at: u64, buf: &[u8], write: impl Fn(&[u8], u64) -> std::io::Result<usize>) -> VfsResult<usize> {
+        let size = self.file.metadata().map_or(u64::MAX, |m| m.len());
+        let mut done = 0;
+        while done < buf.len() {
+            let error = match write(&buf[done..], at.saturating_add(done as u64)) {
+                Ok(n) if n > 0 => { done += n; continue; }
+                Ok(_) => Os2Error::DISK_FULL,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => Os2Error::WRITE_FAULT,
+                Err(e) => HostDirBackend::map_io_error(&e),
+            };
+            // Not when another program has made the file longer meanwhile.
+            let end = at.saturating_add(done as u64);
+            if end > size && self.file.metadata().is_ok_and(|m| m.len() == end) { let _ = self.file.set_len(size); }
+            return Err(error);
+        }
+        Ok(done)
     }
 }
 
@@ -795,6 +881,28 @@ impl HostDirBackend {
         kept
     }
 
+    /// Give `file`, just made as `host` or emptied to be made anew, the
+    /// `attributes` its open asked for: read-only, hidden and system, and
+    /// archived as every new file.
+    fn new_file(&self, host: &Path, file: &File, attributes: FileAttribute) {
+        let asked = attributes.0 & (FileAttribute::READONLY.0 | FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0);
+        let Ok(meta) = file.metadata() else { return };
+        if let Err(e) = self.apply_attributes(host, file.as_fd(), &meta, FileAttribute(asked | FileAttribute::ARCHIVE.0)) {
+            debug!("{}: attributes {asked:#x} not kept: {e}", host.display());
+        }
+    }
+
+    /// Remove the extended attributes of `host` (open as `fd`).
+    fn forget_eas(&self, host: &Path, fd: BorrowedFd<'_>) {
+        if self.xattr_supported.load(Ordering::Relaxed) {
+            for ea in Self::xattr_list_eas(fd).unwrap_or_default() { let _ = Self::xattr_remove_ea(fd, &ea.name); }
+        }
+        let _held = self.sidecar_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(side) = sidecar_ea_path(host) && self.beneath.symlink_metadata(&side).is_ok() {
+            let _ = self.beneath.unlink(&side, false);
+        }
+    }
+
     /// A file opened for writing (as `fd`) is archived again (when its
     /// archive attribute was cleared).
     fn mark_archived(&self, host: &Path, fd: BorrowedFd<'_>) {
@@ -863,7 +971,7 @@ impl HostDirBackend {
             _ => {
                 // Check for disk full via raw OS error
                 if let Some(os_err) = e.raw_os_error() {
-                    if os_err == libc::ENOSPC { return Os2Error::DISK_FULL; }
+                    if matches!(os_err, libc::ENOSPC | libc::EDQUOT | libc::EFBIG) { return Os2Error::DISK_FULL; }
                     if matches!(os_err, libc::EMFILE | libc::ENFILE) { return Os2Error::TOO_MANY_OPEN_FILES; }
                     if os_err == libc::ENOMEM { return Os2Error::NOT_ENOUGH_MEMORY; }
                     if os_err == libc::EINTR { return Os2Error::INTERRUPT; }
@@ -1052,7 +1160,7 @@ impl VfsBackend for HostDirBackend {
         mode: OpenMode,
         sharing: SharingMode,
         flags: OpenFlags,
-        _attributes: FileAttribute,
+        attributes: FileAttribute,
     ) -> VfsResult<(VfsFileHandle, OpenAction)> {
         // Try case-insensitive resolution of existing file
         let existing = self.resolve_ci(path)?;
@@ -1070,7 +1178,7 @@ impl VfsBackend for HostDirBackend {
             // the drive (code review 2026-12-03: an existence oracle).
             (Some(p), ExistAction::Fail, _) => {
                 self.enforce_sandbox(p)?;
-                return Err(Os2Error::FILE_EXISTS);
+                return Err(Os2Error::OPEN_FAILED);
             }
             // File does not exist
             (None, _, NewAction::Create) => {
@@ -1078,7 +1186,8 @@ impl VfsBackend for HostDirBackend {
                 (p, OpenAction::Created)
             }
             (None, _, NewAction::Fail) => {
-                return Err(Os2Error::FILE_NOT_FOUND);
+                // Its folder may be what is missing.
+                return Err(self.resolve_for_create(path).err().unwrap_or(Os2Error::FILE_NOT_FOUND));
             }
         };
 
@@ -1102,11 +1211,17 @@ impl VfsBackend for HostDirBackend {
             && let Some(parent) = host_path.parent() {
                 self.dir_cache.invalidate(parent);
         }
-        // Writing archives the file again (its attribute was kept cleared).
-        if mode != OpenMode::ReadOnly || action == OpenAction::Replaced {
-            self.mark_archived(&host_path, file.as_fd());
+        match action {
+            _ if stream => {}
+            // Writing archives the file again (its attribute was kept cleared).
+            OpenAction::Existed => if mode != OpenMode::ReadOnly { self.mark_archived(&host_path, file.as_fd()) },
+            OpenAction::Created => self.new_file(&host_path, &file, attributes),
+            OpenAction::Replaced => {
+                self.forget_eas(&host_path, file.as_fd());
+                self.new_file(&host_path, &file, attributes);
+            }
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream }));
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream, locks: Mutex::default(), given: AtomicBool::new(false) }));
         Ok((VfsFileHandle(handle_id), action))
     }
 
@@ -1114,6 +1229,7 @@ impl VfsBackend for HostDirBackend {
         let entry = self.files.lock().unwrap().remove(&handle.0)
             .ok_or(Os2Error::INVALID_HANDLE)?;
         self.sharing.lock().unwrap().remove(&entry.host_path, handle.0);
+        if !entry.stream && !entry.given.load(Ordering::Relaxed) { file_sharing::release(&entry.file); }
         Ok(())
     }
 
@@ -1123,39 +1239,76 @@ impl VfsBackend for HostDirBackend {
     fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
         let entry = self.open_file(handle)?;
         entry.may(false)?;
-        entry.need_free(buf.len(), false)?;
+        if buf.is_empty() { return Ok(0); }
+        if !entry.stream { entry.need_free(entry.position()?, buf.len() as u64, false)?; }
         (&entry.file).read(buf).map_err(|e| Self::map_io_error(&e))
+    }
+
+    fn read_at(&self, handle: VfsFileHandle, offset: u64, buf: &mut [u8]) -> VfsResult<usize> {
+        let entry = self.open_file(handle)?;
+        entry.may(false)?;
+        entry.need_free(offset, buf.len() as u64, false)?;
+        std::os::unix::fs::FileExt::read_at(&entry.file, buf, offset).map_err(|e| Self::map_io_error(&e))
     }
 
     fn write(&self, handle: VfsFileHandle, buf: &[u8]) -> VfsResult<usize> {
         let entry = self.open_file(handle)?;
         entry.may(true)?;
-        entry.need_free(buf.len(), true)?;
-        (&entry.file).write(buf).map_err(|e| Self::map_io_error(&e))
+        if buf.is_empty() { return Ok(0); }
+        if entry.stream { return (&entry.file).write(buf).map_err(|e| Self::map_io_error(&e)); }
+        let at = entry.position()?;
+        entry.need_free(at, buf.len() as u64, true)?;
+        entry.write_whole(at, buf, |rest, _| (&entry.file).write(rest))
+            .inspect_err(|_| { let _ = (&entry.file).seek(SeekFrom::Start(at)); })
+    }
+
+    fn write_at(&self, handle: VfsFileHandle, offset: u64, buf: &[u8]) -> VfsResult<usize> {
+        let entry = self.open_file(handle)?;
+        entry.may(true)?;
+        entry.need_free(offset, buf.len() as u64, true)?;
+        entry.write_whole(offset, buf, |rest, at| std::os::unix::fs::FileExt::write_at(&entry.file, rest, at))
     }
 
     fn seek(&self, handle: VfsFileHandle, offset: i64, mode: SeekMode) -> VfsResult<u64> {
         let entry = self.open_file(handle)?;
+        if entry.stream { return Err(Os2Error::SEEK_ON_DEVICE); }
         let seek_from = match mode {
             SeekMode::Begin => SeekFrom::Start(offset as u64),
             SeekMode::Current => SeekFrom::Current(offset),
             SeekMode::End => SeekFrom::End(offset),
         };
-        (&entry.file).seek(seek_from).map_err(|e| Self::map_io_error(&e))
+        // Before the file's start, or past the largest position there is.
+        (&entry.file).seek(seek_from).map_err(|e| match e.raw_os_error() {
+            Some(libc::EINVAL | libc::EOVERFLOW) => Os2Error::NEGATIVE_SEEK,
+            _ => Self::map_io_error(&e),
+        })
     }
 
     fn set_file_size(&self, handle: VfsFileHandle, size: u64) -> VfsResult<()> {
         let entry = self.open_file(handle)?;
         entry.may(true)?;
+        let old = entry.file.metadata().map_err(|e| Self::map_io_error(&e))?.len();
+        // The bytes cut off, or added, must not be locked.
+        entry.need_free(old.min(size), old.abs_diff(size), true)?;
+        // The host makes a hole that a later write may not fill: more than
+        // is free now is refused here.
+        if size > old && let Ok(disk) = super::vfs_beneath::statvfs(entry.file.as_fd())
+            && size - old > disk.f_bavail.saturating_mul(disk.f_frsize) {
+            return Err(Os2Error::DISK_FULL);
+        }
         entry.file.set_len(size).map_err(|e| Self::map_io_error(&e))
     }
 
     fn flush(&self, handle: VfsFileHandle) -> VfsResult<()> {
-        (&self.open_file(handle)?.file).flush().map_err(|e| Self::map_io_error(&e))
+        let entry = self.open_file(handle)?;
+        if entry.stream { return Ok(()); }
+        entry.file.sync_all().map_err(|e| Self::map_io_error(&e))
     }
 
     fn clone_host_file(&self, handle: VfsFileHandle) -> Option<File> {
-        self.files.lock().unwrap().get(&handle.0)?.file.try_clone().ok()
+        let entry = self.open_file(handle).ok()?;
+        entry.given.store(true, Ordering::Relaxed);
+        entry.file.try_clone().ok()
     }
 
     fn adopt_host_file(&self, path: &str, file: File, mode: OpenMode, sharing: SharingMode) -> VfsResult<VfsFileHandle> {
@@ -1170,7 +1323,7 @@ impl VfsBackend for HostDirBackend {
             self.sharing.lock().unwrap().remove(&host_path, handle_id);
             return Err(Os2Error::SHARING_VIOLATION);
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream: false }));
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, mode, stream: false, locks: Mutex::default(), given: AtomicBool::new(false) }));
         Ok(VfsFileHandle(handle_id))
     }
 
@@ -1563,16 +1716,19 @@ impl VfsBackend for HostDirBackend {
         shared: bool,
     ) -> VfsResult<()> {
         let entry = self.open_file(handle)?;
-        let map = |e: std::io::Error| Self::map_io_error(&e);
-        for range in unlock {
-            file_sharing::unlock_range(&entry.file, range.offset, range.length).map_err(map)?;
-        }
-        let shared = shared || entry.mode == OpenMode::ReadOnly;
-        for range in lock {
-            if !file_sharing::lock_range(&entry.file, range.offset, range.length, shared).map_err(map)? {
-                return Err(Os2Error::LOCK_VIOLATION);
-            }
-        }
+        for range in unlock { entry.unlock(*range)?; }
+        for range in lock { entry.lock(*range, shared)?; }
+        Ok(())
+    }
+
+    fn convert_file_lock(&self, handle: VfsFileHandle, range: FileLockRange, shared: bool) -> VfsResult<()> {
+        let entry = self.open_file(handle)?;
+        let mut held = entry.held();
+        let i = held.iter().position(|h| h.range == range).ok_or(Os2Error::LOCK_VIOLATION)?;
+        let new = HeldLock { range, shared };
+        if !shared && held.iter().enumerate().any(|(j, h)| j != i && h.overlaps(range)) { return Err(Os2Error::LOCK_VIOLATION); }
+        entry.take(new)?;
+        held[i] = new;
         Ok(())
     }
 
@@ -2540,6 +2696,84 @@ mod tests {
         backend.seek(b, 0, SeekMode::Begin).unwrap();
         assert_eq!(backend.write(b, b"xx"), Err(Os2Error::LOCK_VIOLATION), "but not write");
         for h in [a, b] { backend.close(h).unwrap(); }
+    }
+
+    /// ADR-0247: what is unlocked must be locked as it is; a kind changes
+    /// with nobody getting in between; an unlocked range leaves the others.
+    #[test]
+    fn a_handles_locks_are_kept_range_by_range() {
+        let (_tmp, backend) = create_temp_backend();
+        let open = || backend.open("held.txt", OpenMode::ReadWrite, SharingMode::DenyNone,
+            OpenFlags::from_raw(0x0011), FileAttribute::NORMAL).unwrap().0;
+        let (a, b) = (open(), open());
+        let at = |offset, length| FileLockRange { offset, length };
+        let lock = |h, r, shared| backend.set_file_locks(h, &[], &[r], shared);
+        let unlock = |h, r| backend.set_file_locks(h, &[r], &[], false);
+        assert_eq!(unlock(a, at(0, 4)), Err(Os2Error::LOCK_VIOLATION), "nothing locked");
+        lock(a, at(0, 10), true).unwrap();
+        lock(a, at(4, 10), true).unwrap();
+        assert_eq!(lock(a, at(2, 1), false), Err(Os2Error::LOCK_VIOLATION), "over its own shared one");
+        assert_eq!(unlock(a, at(0, 5)), Err(Os2Error::LOCK_VIOLATION), "a part");
+        unlock(a, at(0, 10)).unwrap();
+        assert_eq!(lock(b, at(8, 1), false), Err(Os2Error::LOCK_VIOLATION), "the second still covers it");
+        lock(b, at(0, 4), false).unwrap();
+        assert_eq!(backend.convert_file_lock(b, at(0, 3), true), Err(Os2Error::LOCK_VIOLATION));
+        backend.convert_file_lock(b, at(0, 4), true).unwrap();
+        lock(a, at(0, 4), true).unwrap();
+        assert_eq!(backend.convert_file_lock(b, at(0, 4), false), Err(Os2Error::LOCK_VIOLATION), "shared by another now");
+        // A shared lock keeps its holder from writing too.
+        assert_eq!(backend.write_at(b, 0, b"x"), Err(Os2Error::LOCK_VIOLATION));
+        assert_eq!(backend.write_at(b, 20, b"x"), Ok(1));
+        assert_eq!(backend.set_file_size(b, 6), Err(Os2Error::LOCK_VIOLATION), "cuts what is locked");
+        assert_eq!(backend.query_file_info(b, 1).unwrap().file_size, 21);
+    }
+
+    /// ADR-0247: a write the disk has no room for leaves the file its size
+    /// and position; a size it has none for is refused.
+    #[test]
+    fn a_full_disk_takes_nothing() {
+        let (_tmp, backend) = create_temp_backend();
+        let (h, _) = backend.open("full.txt", OpenMode::ReadWrite, SharingMode::DenyNone,
+            OpenFlags::from_raw(0x0011), FileAttribute::NORMAL).unwrap();
+        assert_eq!(backend.write(h, b"01234567"), Ok(8));
+        let entry = backend.open_file(h).unwrap();
+        for (errno, want) in [(libc::ENOSPC, Os2Error::DISK_FULL), (libc::EIO, Os2Error::WRITE_FAULT)] {
+            // Three bytes fit, then no more.
+            let rc = entry.write_whole(6, b"abcdefgh", |rest, at| {
+                if at >= 9 { return Err(std::io::Error::from_raw_os_error(errno)); }
+                std::os::unix::fs::FileExt::write_at(&entry.file, &rest[..3], at)
+            });
+            assert_eq!(rc, Err(want));
+            assert_eq!(entry.file.metadata().unwrap().len(), 8);
+        }
+        assert_eq!(backend.seek(h, 0, SeekMode::Current), Ok(8));
+        assert_eq!(backend.set_file_size(h, 1 << 60), Err(Os2Error::DISK_FULL));
+        assert_eq!(backend.query_file_info(h, 1).unwrap().file_size, 8);
+        assert_eq!(backend.seek(h, -9, SeekMode::End), Err(Os2Error::NEGATIVE_SEEK));
+        assert_eq!(backend.seek(h, 0, SeekMode::Current), Ok(8), "where it was");
+    }
+
+    /// ADR-0247: a file made or replaced has the attributes asked for, and
+    /// a replaced one none of the old one's EAs.
+    #[test]
+    fn a_new_file_has_its_attributes_and_no_old_eas() {
+        let (_tmp, backend) = create_temp_backend();
+        let open = |flags, attrs| {
+            let (h, action) = backend.open("made.txt", OpenMode::ReadWrite, SharingMode::DenyNone, OpenFlags::from_raw(flags), FileAttribute(attrs)).unwrap();
+            let status = backend.query_file_info(h, 1).unwrap();
+            backend.close(h).unwrap();
+            (action, status.attributes.0)
+        };
+        assert_eq!(open(0x11, 0x02), (OpenAction::Created, 0x22));
+        assert_eq!(open(0x11, 0x04), (OpenAction::Existed, 0x22));
+        backend.set_ea("made.txt", &EaEntry { name: "KEPT".into(), value: b"x".to_vec(), flags: 0 }).unwrap();
+        assert_eq!(open(0x01, 0), (OpenAction::Existed, 0x22));
+        assert!(backend.get_ea("made.txt", "KEPT").is_ok());
+        assert_eq!(open(0x12, 0x04), (OpenAction::Replaced, 0x24));
+        assert!(backend.get_ea("made.txt", "KEPT").is_err());
+        assert!(backend.enum_ea("made.txt").unwrap().is_empty());
+        assert_eq!(backend.open("made.txt", OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags::from_raw(0x10), FileAttribute::NORMAL).unwrap_err(), Os2Error::OPEN_FAILED);
+        assert_eq!(backend.open("none/made.txt", OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags::from_raw(0x01), FileAttribute::NORMAL).unwrap_err(), Os2Error::PATH_NOT_FOUND);
     }
 
     #[test]

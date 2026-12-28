@@ -190,7 +190,7 @@ mod tests {
         let loader = Loader::new_mock();
         let shared = &loader.shared;
         // A pipe number reserved, but the pipe table empty.
-        let n = shared.drive_mgr.lock_or_recover().reserve_pipe_handle();
+        let n = shared.drive_mgr.lock_or_recover().reserve_pipe_handle().expect("a handle");
         assert!(super::cross_table_invariants(shared).expect_err("reserved, no pipe").contains("pipe table"));
         // The pipe put there: sound again.
         let (r, _w) = std::io::pipe().expect("pipe");
@@ -218,7 +218,7 @@ mod tests {
                 let null = std::sync::Arc::new(std::fs::File::open("/dev/null").expect("/dev/null"));
                 let pipe = || PipeHandle { obj: PipeObject::Host(null.clone()), fh_state: 0 };
                 for _ in 0..3000 {
-                    let h = loader.add_pipe_handle(pipe());
+                    let h = loader.add_pipe_handle(pipe()).expect("a handle");
                     loader.put_pipe_handle_at(h + 1, pipe());
                     assert!(loader.close_pipe_handle(h) && loader.close_pipe_handle(h + 1));
                 }

@@ -14,7 +14,7 @@
 
 use super::guest_ptr::{GuestPtr, NO_MEMORY};
 use std::fs::File;
-use std::io::{Read, Write, Seek, SeekFrom};
+use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -130,6 +130,15 @@ fn pipe_status(meta: &std::fs::Metadata) -> FileStatus {
     }
 }
 
+/// What `DosOpen` gives a file it makes or replaces.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NewFile {
+    /// Its size at once.
+    pub size: i64,
+    /// Its `FILE_*` attributes.
+    pub attributes: u32,
+}
+
 /// What a file handle leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HandleTarget {
@@ -143,12 +152,13 @@ pub(crate) enum HandleTarget {
 
 impl super::Loader {
     /// Put `entry` in the pipe table under a new number. Files and pipes
-    /// share one handle space (as in OS/2), the lowest free number from 3.
-    pub(crate) fn add_pipe_handle(&self, entry: super::managers::PipeHandle) -> u32 {
+    /// share one handle space (as in OS/2), the lowest free number from 3,
+    /// and one limit (`ERROR_TOO_MANY_OPEN_FILES`).
+    pub(crate) fn add_pipe_handle(&self, entry: super::managers::PipeHandle) -> Result<u32, u32> {
         let mut hm = self.shared.handle_mgr.lock_or_recover();
-        let h = self.shared.drive_mgr.lock_or_recover().reserve_pipe_handle();
+        let h = self.shared.drive_mgr.lock_or_recover().reserve_pipe_handle().map_err(|e| e.0)?;
         hm.replace(h, entry);
-        h
+        Ok(h)
     }
 
     /// Put `entry` in the pipe table at number `h`, closing what `h` was.
@@ -185,18 +195,36 @@ impl super::Loader {
 
     // ── File I/O (via DriveManager → VfsBackend) ──
 
-    pub fn dos_open(&self, psz_name_ptr: u32, phf_ptr: u32, pul_action_ptr: u32, fs_open_flags: u32, fs_open_mode: u32) -> u32 {
-        self.dos_open_with_eas(psz_name_ptr, phf_ptr, pul_action_ptr, fs_open_flags, fs_open_mode, 0)
+    #[cfg(test)]
+    pub fn dos_open(&self, name: u32, phf: u32, paction: u32, flags: u32, mode: u32) -> u32 {
+        self.dos_open_as(name, phf, paction, NewFile::default(), flags, mode, 0)
     }
 
-    /// DosOpen / DosOpenL with their `EAOP2` (`peaop2`, 0 for none): its
+    /// DosOpen (ordinal 273) and DosOpenL (981), whose size is a `LONGLONG`.
+    ///
+    /// The size and the attributes are those of a file made or replaced; a
+    /// size with read-only access is `ERROR_INVALID_PARAMETER` then
+    /// (Control Program Reference), and one the disk has no room for leaves
+    /// the file empty ("a recommended size ... the open request may still
+    /// succeed"). A reserved bit set, an action or a sharing mode that is
+    /// not defined is `ERROR_INVALID_PARAMETER`, an access mode
+    /// `ERROR_INVALID_ACCESS`. A drive cannot be opened itself
+    /// (`OPEN_FLAGS_DASD`: `ERROR_ACCESS_DENIED`, unverified).
+    ///
+    /// The `EAOP2` at `peaop2` (0 for none): its
     /// `FEA2LIST` is checked before anything is opened (a list not well
     /// formed: `ERROR_EA_LIST_INCONSISTENT`, `oError` naming the entry) and
     /// set on the file when the open created, replaced or truncated it, not
     /// when it opened one that existed (Warpine's reading of the Reference,
     /// unverified). A named pipe keeps none.
-    pub fn dos_open_with_eas(&self, psz_name_ptr: u32, phf_ptr: u32, pul_action_ptr: u32,
-                             fs_open_flags: u32, fs_open_mode: u32, peaop2: u32) -> u32 {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dos_open_as(&self, psz_name_ptr: u32, phf_ptr: u32, pul_action_ptr: u32, new: NewFile,
+                              fs_open_flags: u32, fs_open_mode: u32, peaop2: u32) -> u32 {
+        // `DosProtectOpen`'s own bit, checked and answered there.
+        let checked = fs_open_mode & !OPEN_FLAGS_PROTECTED_HANDLE;
+        if checked & OPEN_MODE_RESERVED != 0 || new.attributes & OPEN_ATTRIBUTES_RESERVED != 0 || new.size < 0 {
+            return ERROR_INVALID_PARAMETER;
+        }
         // Where the handle and the action go, checked before anything is
         // opened: a handle the program cannot be told of stayed open
         // (ADR-0193 rule 6).
@@ -207,30 +235,37 @@ impl super::Loader {
             0 => None,
             p => match self.read_set_eas(p, EAOP2_SIZE) { Ok(eas) => Some(eas), Err(e) => return e },
         };
+        let (mode, sharing, flags) = match (OpenMode::from_raw(fs_open_mode), SharingMode::from_raw(fs_open_mode),
+                                            OpenFlags::checked(fs_open_flags)) {
+            (Ok(m), Ok(s), Ok(f)) => (m, s, f),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return e.0,
+        };
         let name = self.read_guest_string(psz_name_ptr);
         if super::npipe::is_pipe_name(&name) {
             // The client end of a named pipe (`npipe_api.rs`).
             return self.np_open_client(&name, phf_ptr, pul_action_ptr, fs_open_mode);
         }
-        let mode = match OpenMode::from_raw(fs_open_mode) {
-            Ok(m) => m,
-            Err(e) => return e.0,
-        };
+        if fs_open_mode & OPEN_FLAGS_DASD != 0 { return ERROR_ACCESS_DENIED; }
         // A file inside a `.WAP`: the package read with the lock let go.
         super::vfs::ready_package(&self.shared.drive_mgr, &name);
         if let Some(device) = super::vfs::DriveManager::check_device_name(&name) {
             return self.open_device(device, mode, fs_open_mode, phf_ptr, pul_action_ptr);
         }
-        let sharing = SharingMode::from_raw(fs_open_mode);
-        let flags = OpenFlags::from_raw(fs_open_flags);
+        // A file with a size, made by a handle that cannot write it: only an
+        // existing one can be opened so.
+        let sized_unwritable = new.size > 0 && mode == OpenMode::ReadOnly;
+        if sized_unwritable && flags.exist_action != ExistAction::Open { return ERROR_INVALID_PARAMETER; }
+        let creates = flags.new_action == NewAction::Create;
+        let flags = if sized_unwritable { OpenFlags { new_action: NewAction::Fail, ..flags } } else { flags };
 
         // A FIFO opened for writing waits for a reader in steps a signal
         // or the thread's end can stop (ADR-0035 addendum); the drive
         // manager's lock is not held while it waits.
         const FIFO_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
         let (handle, action) = loop {
-            match super::vfs::open_file(&self.shared.drive_mgr, &name, mode, sharing, flags, FileAttribute::NORMAL) {
+            match super::vfs::open_file(&self.shared.drive_mgr, &name, mode, sharing, flags, FileAttribute(new.attributes)) {
                 Ok(r) => break r,
+                Err(e) if e == Os2Error::FILE_NOT_FOUND && sized_unwritable && creates => return ERROR_INVALID_PARAMETER,
                 Err(e) if e == Os2Error::PIPE_NOT_CONNECTED => {
                     if self.stop_or_restart() { return ERROR_INTERRUPT; }
                     std::thread::sleep(FIFO_OPEN_RETRY);
@@ -238,7 +273,12 @@ impl super::Loader {
                 Err(e) => return e.0,
             }
         };
-        let target = self.shared.drive_mgr.lock_or_recover().file_path(handle).ok();
+        let target = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            dm.set_fh_state(handle, fs_open_mode);
+            if new.size > 0 && action != OpenAction::Existed { let _ = dm.set_file_size(handle, new.size as u64); }
+            dm.file_path(handle).ok()
+        };
         self.write_out::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 {
             self.write_out::<u32>(pul_action_ptr, action as u32);
@@ -260,26 +300,32 @@ impl super::Loader {
     fn open_device(&self, device: &str, mode: OpenMode, fs_open_mode: u32, phf_ptr: u32, pul_action_ptr: u32) -> u32 {
         use super::managers::{PipeHandle, PipeObject};
         if self.guest_slice_mut(phf_ptr, 4).is_none() { return ERROR_INVALID_PARAMETER; }
-        let handle = match device {
+        let made = match device {
             "NUL" => {
                 let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") else {
                     return ERROR_OPEN_FAILED;
                 };
-                let fh_state = fs_open_mode & (OPEN_ACCESS_MASK | OPEN_FLAGS_NOINHERIT);
-                self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(std::sync::Arc::new(null)), fh_state })
+                self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(std::sync::Arc::new(null)), fh_state: fs_open_mode })
             }
             "CON" | "KBD$" | "SCREEN$" => {
                 let stream = match (device, mode) {
                     ("KBD$", _) | ("CON", OpenMode::ReadOnly) => 0,
                     _ => STDOUT_HANDLE,
                 };
-                self.shared.drive_mgr.lock_or_recover().dup_console(stream, None)
+                let mut dm = self.shared.drive_mgr.lock_or_recover();
+                dm.dup_console(stream, None).map_err(|e| e.0).inspect(|&h| dm.set_fh_state(h, fs_open_mode))
             }
             _ => return ERROR_ACCESS_DENIED,
         };
+        let handle = match made { Ok(h) => h, Err(e) => return e };
         self.write_out::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 { self.write_out::<u32>(pul_action_ptr, FILE_EXISTED); }
         NO_ERROR
+    }
+
+    /// The access (`OPEN_ACCESS_*`) pipe-table handle `hf` was made with.
+    fn pipe_access(&self, hf: u32) -> Option<u32> {
+        self.shared.handle_mgr.lock_or_recover().entry(hf).map(|e| e.fh_state & OPEN_ACCESS_MASK)
     }
 
     /// Whether pipe-table handle `hf` is the NUL device (`/dev/null`).
@@ -378,6 +424,7 @@ impl super::Loader {
             let Some(file) = self.shared.handle_mgr.lock_or_recover().host_file(hf) else {
                 return ERROR_INVALID_HANDLE;
             };
+            if self.pipe_access(hf) == Some(OPEN_ACCESS_WRITEONLY) { return ERROR_ACCESS_DENIED; }
             // Wait for data (or the writer's end) in steps, so that a
             // signal or the end of the process can interrupt the read; an
             // interrupted read has taken nothing and is made again.
@@ -700,6 +747,7 @@ impl super::Loader {
                 // bytes a signal ends the write short (DosWrite's
                 // cbActual says how much went).
                 let file = self.shared.handle_mgr.lock_or_recover().host_file(fd).ok_or(ERROR_INVALID_HANDLE)?;
+                if self.pipe_access(fd) == Some(OPEN_ACCESS_READONLY) { return Err(ERROR_ACCESS_DENIED); }
                 use std::os::fd::AsRawFd;
                 match self.write_fd_steps(file.as_raw_fd(), data, true) {
                     Ok(n) => Ok(n as u32),
@@ -730,30 +778,32 @@ impl super::Loader {
 
     /// Move `hf`'s file pointer (`FILE_BEGIN` / `FILE_CURRENT` /
     /// `FILE_END`); the new position. Another method is
-    /// `ERROR_INVALID_FUNCTION`, for files and pipes alike (unverified).
-    fn seek(&self, hf: u32, offset: i64, method: u32) -> Result<u64, u32> {
-        const FILE_END: u32 = 2;
-        if method > FILE_END { return Err(ERROR_INVALID_FUNCTION); }
-        if self.handle_target(hf) == Some(HandleTarget::Pipe) || hf >= PIPE_HANDLE_BASE {
-            let file = self.shared.handle_mgr.lock_or_recover().host_file(hf).ok_or(ERROR_INVALID_HANDLE)?;
-            let pos = match method {
-                0 => SeekFrom::Start(u64::try_from(offset).map_err(|_| ERROR_NEGATIVE_SEEK)?),
-                1 => SeekFrom::Current(offset),
-                2 => SeekFrom::End(offset),
-                _ => return Err(ERROR_INVALID_FUNCTION),
-            };
-            return (&*file).seek(pos).map_err(|_| ERROR_INVALID_FUNCTION);
+    /// `ERROR_INVALID_FUNCTION` (unverified), a device or a pipe
+    /// `ERROR_SEEK_ON_DEVICE`, and a position before the file's start, or
+    /// past `max`, `ERROR_NEGATIVE_SEEK` with the pointer where it was.
+    fn seek(&self, hf: u32, offset: i64, method: u32, max: u64) -> Result<u64, u32> {
+        let mode = SeekMode::from_raw(method).map_err(|_| ERROR_INVALID_FUNCTION)?;
+        match self.handle_target(hf) {
+            None => return Err(ERROR_INVALID_HANDLE),
+            Some(HandleTarget::Pipe | HandleTarget::Console(_)) => return Err(ERROR_SEEK_ON_DEVICE),
+            Some(HandleTarget::File) => {}
         }
-        let mode = SeekMode::from_raw(method).map_err(|e| e.0)?;
         let target = self.shared.drive_mgr.lock_or_recover().io_target(hf).map_err(|e| e.0)?;
-        target.seek(offset, mode).map_err(|e| e.0)
+        let before = target.seek(0, SeekMode::Current).map_err(|e| e.0)?;
+        let new = target.seek(offset, mode).map_err(|e| e.0)?;
+        if new > max {
+            let _ = target.seek(before as i64, SeekMode::Begin);
+            return Err(ERROR_NEGATIVE_SEEK);
+        }
+        Ok(new)
     }
 
     /// DosSetFilePtr (ordinal 256): the new position to `*actual_ptr`.
     pub fn dos_set_file_ptr(&self, hf: u32, offset: i32, method: u32, actual_ptr: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
-        match self.seek(hf, offset as i64, method) {
+        // A position past 4 GB can only be told by DosSetFilePtrL.
+        match self.seek(hf, offset as i64, method, if actual_ptr == 0 { u64::MAX } else { u64::from(u32::MAX) }) {
             Ok(new_pos) => {
                 if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, new_pos as u32); }
                 NO_ERROR
@@ -765,11 +815,10 @@ impl super::Loader {
     /// DosSetFilePtrL (ordinal 988): DosSetFilePtr with a 64-bit offset;
     /// the new position as a `LONGLONG` to `*actual_ptr`.
     pub fn dos_set_file_ptr_l(&self, hf: u32, offset: i64, method: u32, actual_ptr: u32) -> u32 {
-        match self.seek(hf, offset, method) {
+        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 8) { return ERROR_INVALID_PARAMETER; }
+        match self.seek(hf, offset, method, u64::MAX) {
             Ok(new_pos) => {
-                if actual_ptr != 0 && self.guest_write::<u64>(actual_ptr, new_pos).is_none() {
-                    return ERROR_INVALID_PARAMETER;
-                }
+                if actual_ptr != 0 { self.write_out::<u64>(actual_ptr, new_pos); }
                 NO_ERROR
             }
             Err(e) => e,
@@ -778,12 +827,11 @@ impl super::Loader {
 
     /// Change `hf`'s file size.
     fn set_size(&self, hf: u32, new_size: u64) -> u32 {
-        if self.handle_target(hf) == Some(HandleTarget::Pipe) || hf >= PIPE_HANDLE_BASE {
-            let file = self.shared.handle_mgr.lock_or_recover().host_file(hf);
-            return match file {
-                Some(file) => if file.set_len(new_size).is_ok() { NO_ERROR } else { ERROR_ACCESS_DENIED },
-                None => ERROR_INVALID_HANDLE,
-            };
+        match self.handle_target(hf) {
+            None => return ERROR_INVALID_HANDLE,
+            // Neither a pipe nor a device has a size to change.
+            Some(HandleTarget::Pipe | HandleTarget::Console(_)) => return ERROR_ACCESS_DENIED,
+            Some(HandleTarget::File) => {}
         }
         let target = self.shared.drive_mgr.lock_or_recover().io_target(hf);
         match target.and_then(|t| t.set_size(new_size)) {
@@ -812,7 +860,8 @@ impl super::Loader {
     ///
     /// OS/2 signature: DosSetFileLocks(hFile, pUnlock, pLock, timeout, flags)
     /// - pUnlock/pLock: pointer to FILELOCK struct { offset(4), range(4) }, or 0 if none
-    /// - flags: bit 0 = atomic (unlock+lock in one operation), bit 1 = shared lock
+    /// - flags: bit 0 = shared lock, bit 1 = atomic (the range unlocked is
+    ///   the one locked, and changes its kind without being free in between)
     pub fn dos_set_file_locks(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32) -> u32 {
         debug!("  DosSetFileLocks(hf={}, timeout={})", hf, timeout);
         let read = |p: u32| self.read_lock_range(p, false);
@@ -851,28 +900,50 @@ impl super::Loader {
 
     /// Apply the ranges; a range another handle holds is retried until
     /// `timeout` ms have passed (OS/2's wait; code review 2026-12-03: it
-    /// was ignored), with the drive manager's lock released between tries
-    /// and a signal ending the wait. `flags` bit 1: a shared lock.
+    /// was ignored), with the drive manager's lock released between tries.
+    /// A signal and `DosCancelLockRequest` end the wait with
+    /// `ERROR_INTERRUPT` (the second unverified). What was unlocked stays so
+    /// when the lock fails, but for an atomic request, which changes nothing.
     fn set_lock_ranges(&self, hf: u32, unlock: Option<FileLockRange>, lock: Option<FileLockRange>, timeout: u32, flags: u32) -> u32 {
-        /// `DosSetFileLocks`' flags: the lock may be shared.
-        const LOCK_SHARED: u32 = 0x0002;
+        /// `DosSetFileLocks`' flags: others may lock the range so too.
+        const LOCK_SHARED: u32 = 0x0001;
+        /// The range unlocked becomes the range locked.
+        const LOCK_ATOMIC: u32 = 0x0002;
         /// How often a held range is tried again.
         const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
-        if unlock.is_none() && lock.is_none() { return NO_ERROR; }
-        let (unlock, lock): (Vec<_>, Vec<_>) = (unlock.into_iter().collect(), lock.into_iter().collect());
+        if self.handle_target(hf) != Some(HandleTarget::File) { return ERROR_INVALID_HANDLE; }
+        if flags & !(LOCK_SHARED | LOCK_ATOMIC) != 0 { return ERROR_INVALID_PARAMETER; }
+        let (shared, atomic) = (flags & LOCK_SHARED != 0, flags & LOCK_ATOMIC != 0);
+        if unlock.is_none() && lock.is_none() { return ERROR_LOCK_VIOLATION; }
+        if atomic && lock.is_some() && unlock.is_some() && unlock != lock { return ERROR_INVALID_PARAMETER; }
+        let atomic = atomic && unlock == lock;
+        if !atomic && let Some(range) = unlock
+            && let Err(e) = self.shared.drive_mgr.lock_or_recover().set_file_locks(hf, &[range], &[], shared) {
+            return e.0;
+        }
+        let Some(range) = lock else { return NO_ERROR };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout));
-        loop {
-            let r = self.shared.drive_mgr.lock_or_recover().set_file_locks(hf, &unlock, &lock, flags & LOCK_SHARED != 0);
-            match r {
-                Ok(()) => return NO_ERROR,
-                Err(e) if e == super::vfs::Os2Error::LOCK_VIOLATION && std::time::Instant::now() < deadline => {
-                    if self.interrupted() { return ERROR_INTERRUPT; }
-                    if self.shutting_down() { return super::vfs::Os2Error::LOCK_VIOLATION.0; }
+        let mut waiting = None;
+        let rc = loop {
+            // Tried and, when it is to wait, said to wait in one step: a
+            // cancel comes before or after both.
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            let tried = if atomic { dm.convert_file_lock(hf, range, shared) } else { dm.set_file_locks(hf, &[], &[range], shared) };
+            match tried {
+                Ok(()) => break NO_ERROR,
+                Err(e) if e == Os2Error::LOCK_VIOLATION && std::time::Instant::now() < deadline => {
+                    let cancelled = waiting.get_or_insert_with(|| dm.lock_wait_begins(hf, range));
+                    if cancelled.load(Ordering::Relaxed) { break ERROR_INTERRUPT; }
+                    drop(dm);
+                    if self.interrupted() { break ERROR_INTERRUPT; }
+                    if self.shutting_down() { break ERROR_LOCK_VIOLATION; }
                     std::thread::sleep(LOCK_RETRY);
                 }
-                Err(e) => return e.0,
+                Err(e) => break e.0,
             }
-        }
+        };
+        if let Some(cancelled) = waiting { self.shared.drive_mgr.lock_or_recover().lock_wait_ends(&cancelled); }
+        rc
     }
 
     /// DosProtectSetFileLocks (ordinal 639): DosSetFileLocks on a protected
@@ -1001,7 +1072,10 @@ impl super::Loader {
         }
     }
 
+    /// DosQueryFileInfo (ordinal 279): the file must be open for reading
+    /// (Control Program Reference).
     pub fn dos_query_file_info(&self, hf: u32, level: u32, buf_ptr: u32, buf_len: u32) -> u32 {
+        if let Err(e) = self.may_use_info(hf, false) { return e; }
         match level {
             FIL_QUERYEASFROMLIST | FIL_QUERYEASFROMLISTL => {
                 return match self.ea_handle(hf) {
@@ -1029,6 +1103,19 @@ impl super::Loader {
         }
     }
 
+    /// Whether file `hf` was opened to read (`write`: to write), as the
+    /// calls on its information need it; nothing is asked of a pipe.
+    pub(crate) fn may_use_info(&self, hf: u32, write: bool) -> Result<(), u32> {
+        match self.handle_target(hf) {
+            None | Some(HandleTarget::Console(_)) => Err(ERROR_INVALID_HANDLE),
+            Some(HandleTarget::Pipe) => Ok(()),
+            Some(HandleTarget::File) => {
+                let target = self.shared.drive_mgr.lock_or_recover().io_target(hf);
+                target.and_then(|t| t.may(write)).map_err(|e| e.0)
+            }
+        }
+    }
+
     /// Write `status` as level `level` wants it (`status_room` checked
     /// first): a FILESTATUS3 (1), FILESTATUS4 (2: and the EA list's size),
     /// FILESTATUS3L (11) or FILESTATUS4L (12).
@@ -1049,32 +1136,26 @@ impl super::Loader {
         true
     }
 
+    /// DosResetBuffer (ordinal 254): what was written to `hf` (0xFFFFFFFF:
+    /// to every open file) is on the disk when the call returns.
     pub fn dos_reset_buffer(&self, hf: u32) -> u32 {
+        const ALL_HANDLES: u32 = 0xFFFF_FFFF;
         debug!("DosResetBuffer(hf={})", hf);
-        if hf == 0xFFFFFFFF {
-            // Flush all handles in both managers
-            self.shared.drive_mgr.lock_or_recover().flush_all();
-            self.shared.handle_mgr.lock_or_recover().flush_all();
-            0
-        } else if self.handle_target(hf) == Some(HandleTarget::Pipe) || hf >= PIPE_HANDLE_BASE {
-            let h_mgr = self.shared.handle_mgr.lock_or_recover();
-            match h_mgr.entry(hf) {
-                Some(e) => {
-                    if let super::managers::PipeObject::Host(f) = &e.obj { let _ = (&**f).flush(); }
-                    NO_ERROR
-                }
-                None => ERROR_INVALID_HANDLE,
-            }
-        } else if let Some(HandleTarget::Console(_)) = self.handle_target(hf) {
-            // Console output is not buffered.
-            0
+        // The disk is waited for without the drive manager's lock.
+        let targets = if hf == ALL_HANDLES {
+            self.shared.drive_mgr.lock_or_recover().io_targets()
         } else {
-            let target = self.shared.drive_mgr.lock_or_recover().io_target(hf);
-            match target.and_then(|t| t.flush()) {
-                Ok(()) => 0,
-                Err(e) => e.0,
+            match self.handle_target(hf) {
+                None => return ERROR_INVALID_HANDLE,
+                // Warpine buffers nothing of a pipe or the console.
+                Some(HandleTarget::Pipe | HandleTarget::Console(_)) => return NO_ERROR,
+                Some(HandleTarget::File) => match self.shared.drive_mgr.lock_or_recover().io_target(hf) {
+                    Ok(t) => vec![t],
+                    Err(e) => return e.0,
+                },
             }
-        }
+        };
+        targets.iter().map(|t| t.flush()).fold(NO_ERROR, |rc, done| if rc != NO_ERROR { rc } else { done.err().map_or(NO_ERROR, |e| e.0) })
     }
 
     // ── Extended Attributes ──
@@ -1897,8 +1978,14 @@ impl super::Loader {
         let Ok((r, w)) = std::io::pipe() else { return ERROR_NOT_ENOUGH_MEMORY };
         let f_read = File::from(std::os::fd::OwnedFd::from(r));
         let f_write = File::from(std::os::fd::OwnedFd::from(w));
-        let h_read = self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(Arc::new(f_read)), fh_state: OPEN_ACCESS_READONLY });
-        let h_write = self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(Arc::new(f_write)), fh_state: OPEN_ACCESS_WRITEONLY });
+        let h_read = match self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(Arc::new(f_read)), fh_state: OPEN_ACCESS_READONLY }) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let h_write = match self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(Arc::new(f_write)), fh_state: OPEN_ACCESS_WRITEONLY }) {
+            Ok(h) => h,
+            Err(e) => { self.close_pipe_handle(h_read); return e; }
+        };
         if self.guest_write::<u32>(phf_read_ptr, h_read).is_none()
             || self.guest_write::<u32>(phf_write_ptr, h_write).is_none() {
             self.close_pipe_handle(h_read);
@@ -2696,6 +2783,8 @@ impl super::Loader {
     /// DosDupHandle (ordinal 260): duplicate `old_hf` into the handle at
     /// `*p_new_hf` — closing what that handle was — or, when it is
     /// `NEW_HANDLE_REQUEST` (0xFFFFFFFF), into a new handle written back.
+    /// A number that is neither a standard handle's nor an open handle's is
+    /// `ERROR_INVALID_TARGET_HANDLE`.
     /// Works for files, pipes and the console alike, so a shell can redirect
     /// standard output to a file (`DosDupHandle(hFile, &1)`) and back to a
     /// saved duplicate of the console.
@@ -2710,10 +2799,6 @@ impl super::Loader {
         if requested == Some(old_hf) {
             return NO_ERROR;
         }
-        if let Some(n) = requested && n >= PIPE_HANDLE_BASE && target != HandleTarget::Pipe {
-            // Numbers from PIPE_HANDLE_BASE on belong to the pipe table.
-            return ERROR_INVALID_HANDLE;
-        }
         let new_h = match target {
             HandleTarget::Pipe => {
                 // The duplicate shares the pipe end and copies the handle
@@ -2723,11 +2808,12 @@ impl super::Loader {
                     return ERROR_INVALID_HANDLE;
                 };
                 match requested {
+                    Some(n) if !self.shared.drive_mgr.lock_or_recover().may_dup_into(n) => return ERROR_INVALID_TARGET_HANDLE,
                     Some(n) => {
                         self.put_pipe_handle_at(n, dup);
                         n
                     }
-                    None => self.add_pipe_handle(dup),
+                    None => match self.add_pipe_handle(dup) { Ok(h) => h, Err(e) => return e },
                 }
             }
             HandleTarget::File | HandleTarget::Console(_) => {
@@ -2737,14 +2823,15 @@ impl super::Loader {
                 let mut hm = self.shared.handle_mgr.lock_or_recover();
                 let mut dm = self.shared.drive_mgr.lock_or_recover();
                 if target == HandleTarget::File && !dm.is_file(old_hf) { return ERROR_INVALID_HANDLE; }
-                if let Some(n) = requested && hm.close(n) { dm.release_pipe_handle(n); }
-                match target {
-                    HandleTarget::Console(stream) => dm.dup_console(stream, requested),
-                    _ => match dm.dup_file(old_hf, requested) {
-                        Ok(h) => h,
-                        Err(e) => return e.0,
-                    },
+                if let Some(n) = requested {
+                    if !dm.may_dup_into(n) { return ERROR_INVALID_TARGET_HANDLE; }
+                    if hm.close(n) { dm.release_pipe_handle(n); }
                 }
+                let made = match target {
+                    HandleTarget::Console(stream) => dm.dup_console(stream, requested),
+                    _ => dm.dup_file(old_hf, requested),
+                };
+                match made { Ok(h) => h, Err(e) => return e.0 }
             }
         };
         if requested.is_none() {
@@ -4215,13 +4302,13 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..PIPE_MAKERS {
                 s.spawn(|| while !done.load(Ordering::Relaxed) {
-                    let h = loader.add_pipe_handle(pipe());
+                    let h = loader.add_pipe_handle(pipe()).expect("a handle");
                     loader.close_pipe_handle(h);
                 });
             }
             let mut broken = None;
             for _ in 0..DUPLICATES {
-                let n = loader.add_pipe_handle(pipe());
+                let n = loader.add_pipe_handle(pipe()).expect("a handle");
                 let rc = dup(&loader, file, n).0;
                 let mut dm = loader.shared.drive_mgr.lock_or_recover();
                 broken = dm.check_invariants().err().or_else(|| (rc != NO_ERROR).then(|| format!("rc {rc}")));
@@ -4421,12 +4508,17 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(0x4600), Some(OPEN_ACCESS_READONLY));
         assert_eq!(loader.dos_query_fh_state(hw, 0x4600), 0);
         assert_eq!(loader.guest_read::<u32>(0x4600), Some(OPEN_ACCESS_WRITEONLY));
-        // Only the settable flags change; the access mode stays.
-        assert_eq!(loader.dos_set_fh_state(hw, OPEN_FLAGS_NOINHERIT | OPEN_ACCESS_READWRITE), 0);
+        // Only the settable flags may be given; the access mode stays.
+        assert_eq!(loader.dos_set_fh_state(hw, OPEN_FLAGS_NOINHERIT | OPEN_ACCESS_READWRITE), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_set_fh_state(hw, OPEN_FLAGS_NOINHERIT), 0);
         assert_eq!(loader.dos_query_fh_state(hw, 0x4600), 0);
         assert_eq!(loader.guest_read::<u32>(0x4600), Some(OPEN_ACCESS_WRITEONLY | OPEN_FLAGS_NOINHERIT));
-        assert_eq!(dup(&loader, hw, 9).0, 0);
-        assert_eq!(loader.dos_query_fh_state(9, 0x4600), 0);
+        assert_eq!(dup(&loader, hw, 9).0, ERROR_INVALID_TARGET_HANDLE, "9 is no open handle");
+        let (rc, second) = dup(&loader, hw, NEW_HANDLE_REQUEST);
+        assert_eq!((rc, loader.dos_query_fh_state(second, 0x4600)), (0, 0));
+        // Neither end does the other's work.
+        assert_eq!(write(&loader, hr, b"x"), ERROR_ACCESS_DENIED);
+        assert_eq!(loader.dos_read(hw, TEXT, 1, PACTUAL), ERROR_ACCESS_DENIED);
         assert_eq!(loader.guest_read::<u32>(0x4600), Some(OPEN_ACCESS_WRITEONLY | OPEN_FLAGS_NOINHERIT));
         // Only the read end is passed to a child (both write handles are not).
         let spec = loader.child_handles().spec();
@@ -4454,8 +4546,7 @@ mod tests {
         assert_eq!(dup(&loader, 0x0FFF, NEW_HANDLE_REQUEST).0, ERROR_INVALID_HANDLE);
         // Dup into itself: nothing to do.
         assert_eq!(dup(&loader, 1, 1).0, 0);
-        // Pipe-table numbers are not for files or the console.
-        assert_eq!(dup(&loader, 1, PIPE_HANDLE_BASE + 5).0, ERROR_INVALID_HANDLE);
+        assert_eq!(dup(&loader, 1, PIPE_HANDLE_BASE + 5).0, ERROR_INVALID_TARGET_HANDLE);
     }
 
     /// DosWrite to the console carries out ANSI sequences (OS/2 routes it

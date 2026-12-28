@@ -150,6 +150,14 @@ fn excluded(file: &File, mode: OpenMode, sharing: SharingMode) -> bool {
         .into_iter().any(|(asked, mark)| asked && set_by_others(file, mark))
 }
 
+/// Give back all `file` holds: its marks and the ranges locked. Closing its
+/// descriptor does so too, but not at once when another thread is starting a
+/// process: that has a copy of every descriptor until it runs its program.
+pub fn release(file: &File) {
+    const TO_THE_END: u64 = 0;
+    let _ = ofd(file, libc::F_OFD_SETLK, libc::F_UNLCK, 0, TO_THE_END);
+}
+
 /// Take the marks off `file`.
 fn clear(file: &File) {
     let _ = ofd(file, libc::F_OFD_SETLK, libc::F_UNLCK, FIRST_BYTE, MARKS);
@@ -238,6 +246,21 @@ mod tests {
         drop(inherited);
         assert!(allows(&b, PathUse::Remove));
         claim(&b, OpenMode::ReadOnly, SharingMode::DenyReadWrite).unwrap();
+    }
+
+    /// A copy of the descriptor, as a process being started has for a
+    /// moment, holds nothing of a file given back.
+    #[test]
+    fn a_file_given_back_is_free_whoever_has_a_copy() {
+        let (_t, a, b) = two();
+        let copy = a.try_clone().unwrap();
+        claim(&a, OpenMode::ReadWrite, SharingMode::DenyReadWrite).unwrap();
+        assert!(lock_range(&a, 0, 10, false).unwrap());
+        release(&a);
+        drop(a);
+        assert!(allows(&b, PathUse::Remove) && range_is_free(&b, 0, 10, true));
+        claim(&b, OpenMode::ReadWrite, SharingMode::DenyReadWrite).unwrap();
+        drop(copy);
     }
 
     #[test]

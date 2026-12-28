@@ -336,9 +336,9 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_info(value(a[0]), value(a[1]), GuestPtr::wide(a[2]), value(a[3]))) },
     // DosRead(hFile, pBuffer, cbRead, pcbActual) / DosWrite.
     WeNative { module: "DOSCALLS", name: "DosRead",
-               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_read_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.plain(value(a[0]), || l.dos_read_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3])))) },
     WeNative { module: "DOSCALLS", name: "DosWrite",
-               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_write_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.plain(value(a[0]), || l.dos_write_at(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3])))) },
     // Stage 2: DOSCALLS' buffers that were refused past 4 GB.
     // DosQueryModuleName(hmod, cbName, pch); DosQueryExtLIBPATH(psz, flags).
     WeNative { module: "DOSCALLS", name: "DosQueryModuleName",
@@ -382,10 +382,10 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // calls that refused memory in the area or took it in part.
     // DosOpen(pszFileName, phf, pulAction, cbFile, ulAttribute, fsOpenFlags, fsOpenMode, peaop2).
     WeNative { module: "DOSCALLS", name: "DosOpen",
-               handler: |l, _v, _i, a| open(l, a, 0, |p, eaop2| l.dos_open_with_eas(p[0], p[1], p[2], value(a[5]), value(a[6]), eaop2)) },
+               handler: |l, _v, _i, a| open(l, a, 0, |p, eaop2| l.dos_open_plain(p[0], p[1], p[2], super::doscalls::NewFile { size: i64::from(value(a[3])), attributes: value(a[4]) }, value(a[5]), value(a[6]), eaop2)) },
     // DosProtectOpen(…, peaop2, pfhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosProtectOpen",
-               handler: |l, _v, _i, a| open(l, a, a[8], |p, eaop2| l.dos_protect_open(p[0], p[1], p[2], value(a[5]), value(a[6]), eaop2, p[3])) },
+               handler: |l, _v, _i, a| open(l, a, a[8], |p, eaop2| l.dos_protect_open(p[0], p[1], p[2], super::doscalls::NewFile { size: i64::from(value(a[3])), attributes: value(a[4]) }, value(a[5]), value(a[6]), eaop2, p[3])) },
     // DosCreateDir(pszDirName, peaop2).
     WeNative { module: "DOSCALLS", name: "DosCreateDir",
                handler: |l, _v, _i, a| ApiResult::Normal(with_eaop2(l, a[1], false, |eaop2| low(l, &[(a[0], Span::Str)], |p| l.dos_create_dir_with_eas(p[0], eaop2)))) },
@@ -396,8 +396,10 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                })) },
     // DosQueryFileInfo(hf, ulInfoLevel, pInfo, cbInfoBuf) / DosProtectQueryFileInfo(…, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosQueryFileInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true,
-                                                                   |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.plain(value(a[0]), || {
+                   info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true,
+                               |buffer| l.dos_query_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))
+               })) },
     WeNative { module: "DOSCALLS", name: "DosProtectQueryFileInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
                    info_buffer(l, value(a[1]), QUERY_EA_LEVELS, a[2], room(l, a[2], a[3]), true,
@@ -410,8 +412,10 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
                })) },
     // DosSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf).
     WeNative { module: "DOSCALLS", name: "DosSetFileInfo",
-               handler: |l, _v, _i, a| ApiResult::Normal(info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(l, a[2], a[3]), false,
-                                                                   |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))) },
+               handler: |l, _v, _i, a| ApiResult::Normal(l.plain(value(a[0]), || {
+                   info_buffer(l, value(a[1]), SET_EA_LEVELS, a[2], room(l, a[2], a[3]), false,
+                               |buffer| l.dos_set_file_info(value(a[0]), value(a[1]), buffer, room(l, a[2], a[3])))
+               })) },
     // DosSetFileMode(pszFileName, ulAttribute, ulReserved).
     WeNative { module: "DOSCALLS", name: "DosSetFileMode",
                handler: |l, _v, _i, a| through(l, &[(a[0], Span::Str)], |p| l.dos_set_file_mode(p[0], value(a[1]))) },
@@ -441,14 +445,14 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosSetFileLocksL(hFile, pflUnlock, pflLock, timeout, flags) / DosProtectSetFileLocksL(…, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosSetFileLocksL",
                handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL), (a[2], FILELOCKL)],
-                                              |p| l.dos_set_file_locks_l(value(a[0]), p[0], p[1], value(a[3]), value(a[4]))) },
+                                              |p| l.plain(value(a[0]), || l.dos_set_file_locks_l(value(a[0]), p[0], p[1], value(a[3]), value(a[4])))) },
     WeNative { module: "DOSCALLS", name: "DosProtectSetFileLocksL",
                handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL), (a[2], FILELOCKL)], |p| {
                    l.dos_protect(value(a[0]), value(a[5]), || l.dos_protect_set_file_locks_l(value(a[0]), p[0], p[1], value(a[3]), value(a[4]), value(a[5])))
                }) },
     // DosCancelLockRequestL(hFile, pflLock).
     WeNative { module: "DOSCALLS", name: "DosCancelLockRequestL",
-               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL)], |p| l.dos_cancel_lock_request(value(a[0]), p[0])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCKL)], |p| l.plain(value(a[0]), || l.dos_cancel_lock_request(value(a[0]), p[0], true))) },
     // DosQueryNPipeInfo(hpipe, infolevel, pBuf, cbBuf).
     WeNative { module: "DOSCALLS", name: "DosQueryNPipeInfo",
                handler: |l, _v, _i, a| through(l, &[(a[2], written(room(l, a[2], a[3])))], |p| l.dos_query_npipe_info(value(a[0]), value(a[1]), p[0], room(l, a[2], a[3]))) },
@@ -524,14 +528,14 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "DOSCALLS", name: "DosQueryHType",
                handler: |l, _v, _i, a| through(l, &[(a[1], PLACE), (a[2], PLACE)], |p| l.dos_query_h_type(value(a[0]), p[0], p[1])) },
     WeNative { module: "DOSCALLS", name: "DosQueryFHState",
-               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_query_fh_state(value(a[0]), p[0])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.plain(value(a[0]), || l.dos_query_fh_state(value(a[0]), p[0]))) },
     WeNative { module: "DOSCALLS", name: "DosProtectQueryFHState",
                handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_protect(value(a[0]), value(a[2]), || l.dos_query_fh_state(value(a[0]), p[0]))) },
     WeNative { module: "DOSCALLS", name: "DosDupHandle",
-               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.dos_dup_handle(value(a[0]), p[0])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], PLACE)], |p| l.plain(value(a[0]), || l.dos_dup_handle(value(a[0]), p[0]))) },
     // DosSetFilePtr(hFile, ib, method, ibActual) / DosProtectSetFilePtr(…, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosSetFilePtr",
-               handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| l.dos_set_file_ptr(value(a[0]), value(a[1]) as i32, value(a[2]), p[0])) },
+               handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| l.plain(value(a[0]), || l.dos_set_file_ptr(value(a[0]), value(a[1]) as i32, value(a[2]), p[0]))) },
     WeNative { module: "DOSCALLS", name: "DosProtectSetFilePtr",
                handler: |l, _v, _i, a| through(l, &[(a[3], PLACE)], |p| {
                    l.dos_protect(value(a[0]), value(a[4]), || l.dos_set_file_ptr(value(a[0]), value(a[1]) as i32, value(a[2]), p[0]))
@@ -543,12 +547,12 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosProtectSetFileLocks(…, fhFileHandleLockID); DosCancelLockRequest(hFile, pflLock).
     WeNative { module: "DOSCALLS", name: "DosSetFileLocks",
                handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK), (a[2], FILELOCK)],
-                                              |p| l.dos_set_file_locks(value(a[0]), p[0], p[1], value(a[3]), value(a[4]))) },
+                                              |p| l.plain(value(a[0]), || l.dos_set_file_locks(value(a[0]), p[0], p[1], value(a[3]), value(a[4])))) },
     WeNative { module: "DOSCALLS", name: "DosProtectSetFileLocks",
                handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK), (a[2], FILELOCK)],
                                               |p| l.dos_protect_set_file_locks(value(a[0]), p[0], p[1], value(a[3]), value(a[4]), value(a[5]))) },
     WeNative { module: "DOSCALLS", name: "DosCancelLockRequest",
-               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK)], |p| l.dos_cancel_lock_request(value(a[0]), p[0])) },
+               handler: |l, _v, _i, a| through(l, &[(a[1], FILELOCK)], |p| l.plain(value(a[0]), || l.dos_cancel_lock_request(value(a[0]), p[0], false))) },
     // DosProtectSetFileInfo(hf, ulInfoLevel, pInfoBuf, cbInfoBuf, fhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosProtectSetFileInfo",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[4]), || {
@@ -816,10 +820,10 @@ mod tests {
     /// The calls that answer a pointer that is no memory with
     /// `ERROR_INVALID_PARAMETER` whatever their other arguments.
     const ONLY_REFUSALS: &[&str] = &[
-        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosSetFileLocksL", "DosDevConfig",
-        "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
-        "DosAllocThreadLocalMemory", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosQueryFHState", "DosDupHandle",
-        "DosSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
+        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
+        "DosProtectSetFileLocksL", "DosDevConfig", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
+        "DosAllocThreadLocalMemory", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
+        "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
         "DosSetSignalExceptionFocus", "DosEnterMustComplete", "DosExitMustComplete", "DosFreeThreadLocalMemory", "DosDebug",
@@ -1235,7 +1239,7 @@ mod tests {
     /// when its initialization runs first.
     #[test]
     fn pools_lists_and_module_handles_in_the_area() {
-        use crate::loader::constants::{DOSSUB_INIT, ERROR_DOSSUB_CORRUPTED, ERROR_DOSSUB_OVERLAP, ERROR_INVALID_HANDLE, LISTIO_ORDERED, LISTIO_READ};
+        use crate::loader::constants::{DOSSUB_INIT, ERROR_DOSSUB_CORRUPTED, ERROR_DOSSUB_OVERLAP, ERROR_INVALID_HANDLE, LISTIO_ORDERED, LISTIO_READ, LISTIO_UNORDERED};
         let (l, at) = loader_with_area();
         let put = |va: u64, bytes: &[u8]| l.write_bytes_at(GuestPtr::wide(va), bytes).expect("the area's memory");
         let wide = |va: u64| l.read_at::<u64>(GuestPtr::wide(va)).expect("the area's memory");
@@ -1284,7 +1288,7 @@ mod tests {
             put(entry + 24, &16u32.to_le_bytes());
             put(entry + 28, &[0xEE; 8]);
         }
-        assert_eq!(call(&l, "DosListIOL", &[u64::from(LISTIO_ORDERED), 2, list]), ERROR_INVALID_HANDLE);
+        assert_eq!(call(&l, "DosListIOL", &[u64::from(LISTIO_UNORDERED), 2, list]), ERROR_INVALID_HANDLE);
         for i in 0..2u64 {
             let entry = list + i * u64::from(LISTIOL.size64);
             assert_eq!((word(entry + 28), word(entry + 32)), (0, ERROR_INVALID_HANDLE), "entry {i}: Actual and RetCode");

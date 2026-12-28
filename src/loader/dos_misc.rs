@@ -130,12 +130,16 @@ impl super::Loader {
         if self.shared.threads.table.lock_or_recover().is_running(tid) { NO_ERROR } else { ERROR_INVALID_THREADID }
     }
 
-    /// DosCancelLockRequest(HFILE hf, PFILELOCK pflLock): Warpine's lock
-    /// requests do not wait in the background, so there is never one to
-    /// cancel; a file handle answers NO_ERROR (unverified).
-    pub fn dos_cancel_lock_request(&self, hf: u32, plock: u32) -> u32 {
+    /// DosCancelLockRequest(HFILE hf, PFILELOCK pflLock) / the L form (a
+    /// `FILELOCKL`, `large`): every thread that waits in `DosSetFileLocks`
+    /// for this range on this handle stops waiting; none does:
+    /// `ERROR_CANCEL_VIOLATION`.
+    pub fn dos_cancel_lock_request(&self, hf: u32, plock: u32, large: bool) -> u32 {
         if plock == 0 { return ERROR_INVALID_PARAMETER; }
-        if self.shared.drive_mgr.lock_or_recover().is_file(hf) { NO_ERROR } else { ERROR_INVALID_HANDLE }
+        let range = match self.read_lock_range(plock, large) { Ok(r) => r, Err(e) => return e };
+        // An empty range is never waited for.
+        let range = range.unwrap_or(super::vfs::FileLockRange { offset: 0, length: 0 });
+        self.shared.drive_mgr.lock_or_recover().cancel_lock_waits(hf, range).map_or_else(|e| e.0, |()| NO_ERROR)
     }
 
     // ── List I/O (DosListIO, DosListIOL) ─────────────────────────────────
@@ -146,11 +150,12 @@ impl super::Loader {
     /// `FILE_BEGIN` / `FILE_CURRENT` / `FILE_END`) to `Offset` and then a
     /// read (`LISTIO_READ`) or write (`LISTIO_WRITE`) of `NumBytes` at
     /// `pBuffer`; each entry gets its `Actual` and `RetCode`.
-    /// `LISTIO_ORDERED` and `LISTIO_UNORDERED` both run the entries in
-    /// order. Warpine's choices (unverified): the result is the first
-    /// entry's error, or `NO_ERROR`; an entry with neither or both of
-    /// `LISTIO_READ` / `LISTIO_WRITE` fails with `ERROR_INVALID_PARAMETER`
-    /// and the others still run; more than `MAX_LISTIO_ENTRIES` is
+    /// Both modes run the entries in order; `LISTIO_ORDERED` leaves those
+    /// after a failed one unissued, `LISTIO_UNORDERED` issues all (Control
+    /// Program Reference). The result is the first entry's error, or
+    /// `NO_ERROR`. Warpine's choices (unverified): an entry with neither or
+    /// both of `LISTIO_READ` / `LISTIO_WRITE` fails with
+    /// `ERROR_INVALID_PARAMETER`; more than `MAX_LISTIO_ENTRIES` is
     /// `ERROR_INVALID_PARAMETER`.
     pub fn dos_list_io(&self, mode: u32, count: u32, plist: u32, large: bool) -> u32 {
         self.dos_list_io_at(mode, count, GuestPtr::narrow(plist), large)
@@ -193,40 +198,55 @@ impl super::Loader {
             };
             self.write_out_at::<u32>(actual, 0);
             let rc = match cmd & (LISTIO_READ | LISTIO_WRITE) {
-                LISTIO_READ | LISTIO_WRITE => match self.dos_set_file_ptr_l(hf, offset, cmd & SEEK_METHOD, 0) {
+                LISTIO_READ | LISTIO_WRITE => self.plain(hf, || match self.dos_set_file_ptr_l(hf, offset, cmd & SEEK_METHOD, 0) {
                     NO_ERROR if cmd & LISTIO_READ != 0 => self.dos_read_at(hf, buf, len, actual),
                     NO_ERROR => self.dos_write_at(hf, buf, len, actual),
                     e => e,
-                },
+                }),
                 _ => ERROR_INVALID_PARAMETER,
             };
             self.write_out_at::<u32>(result, rc);
             if first_error == NO_ERROR { first_error = rc; }
+            if rc != NO_ERROR && mode == LISTIO_ORDERED { break; }
         }
         first_error
     }
 
     // ── File-handle protection (DosProtect*) ────────────────────────────
 
-    /// Whether FHLOCK `lock` protects handle `hf` (else
-    /// ERROR_INVALID_HANDLE).
+    /// Whether a call with FHLOCK `lock` (0: a plain call) may use handle
+    /// `hf`: a protected handle (`OPEN_FLAGS_PROTECTED_HANDLE`) only with its
+    /// own, any other only with 0; else `ERROR_ACCESS_DENIED` (Control
+    /// Program Reference, `DosProtectOpen`; for a plain call on a protected
+    /// handle unverified). A handle that is not open is left to the call.
     fn protected(&self, hf: u32, lock: u32) -> Result<(), u32> {
-        if lock == fh_lock(hf) { Ok(()) } else { Err(ERROR_INVALID_HANDLE) }
+        let Some(state) = self.fh_state(hf) else { return Ok(()) };
+        let own = if state & OPEN_FLAGS_PROTECTED_HANDLE != 0 { fh_lock(hf) } else { 0 };
+        if lock == own { Ok(()) } else { Err(ERROR_ACCESS_DENIED) }
     }
 
-    /// DosProtectOpen(…, pfhFileHandleLockID): DosOpen, and the handle's
-    /// FHLOCK.
+    /// DosProtectOpen(…, pfhFileHandleLockID) and DosProtectOpenL: DosOpen,
+    /// and the handle's FHLOCK, 0 for a handle that is not protected.
     #[allow(clippy::too_many_arguments)]
-    pub fn dos_protect_open(&self, name: u32, phf: u32, paction: u32, flags: u32, mode: u32, peaop2: u32, plock: u32) -> u32 {
+    pub(crate) fn dos_protect_open(&self, name: u32, phf: u32, paction: u32, new: super::doscalls::NewFile, flags: u32, mode: u32,
+                                   peaop2: u32, plock: u32) -> u32 {
         // Before anything is opened: a file whose lock the program cannot
         // be told of stayed open (ADR-0193 rule 6).
         if !self.guest_output_ok(plock, 4) { return ERROR_INVALID_PARAMETER; }
-        let rc = self.dos_open_with_eas(name, phf, paction, flags, mode, peaop2);
+        let rc = self.dos_open_as(name, phf, paction, new, flags, mode, peaop2);
         if rc == NO_ERROR {
             let hf = self.guest_read::<u32>(phf).unwrap_or(0);
-            self.write_out::<u32>(plock, fh_lock(hf));
+            self.write_out::<u32>(plock, if mode & OPEN_FLAGS_PROTECTED_HANDLE != 0 { fh_lock(hf) } else { 0 });
         }
         rc
+    }
+
+    /// DosOpen and DosOpenL, whose handles are never protected.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dos_open_plain(&self, name: u32, phf: u32, paction: u32, new: super::doscalls::NewFile, flags: u32, mode: u32,
+                                 peaop2: u32) -> u32 {
+        if mode & OPEN_FLAGS_PROTECTED_HANDLE != 0 { return ERROR_INVALID_PARAMETER; }
+        self.dos_open_as(name, phf, paction, new, flags, mode, peaop2)
     }
 
     /// The other DosProtect* calls: the plain call, once the FHLOCK is
@@ -234,6 +254,9 @@ impl super::Loader {
     pub fn dos_protect(&self, hf: u32, lock: u32, call: impl FnOnce() -> u32) -> u32 {
         match self.protected(hf, lock) { Ok(()) => call(), Err(rc) => rc }
     }
+
+    /// A call that has no FHLOCK to give.
+    pub fn plain(&self, hf: u32, call: impl FnOnce() -> u32) -> u32 { self.dos_protect(hf, 0, call) }
 
     // ── DosPeekQueue ────────────────────────────────────────────────────
 
@@ -351,12 +374,18 @@ mod tests {
         let (name, phf, plock) = (0x3000u32, 0x3100u32, 0x3200u32);
         l.guest_write_bytes(name, b"C:\\A.DAT\0").unwrap();
         let before = l.shared.drive_mgr.lock_or_recover().table_size();
-        let open = |plock| l.dos_protect_open(name, phf, 0, 0x01, 0x40, 0, plock);
+        let open = |plock| l.dos_protect_open(name, phf, 0, Default::default(), 0x01, OPEN_FLAGS_PROTECTED_HANDLE | 0x40, 0, plock);
         for wrong in [0, 0xFFFF_FFF0, GDT_BASE] {
             assert_eq!(open(wrong), ERROR_INVALID_PARAMETER, "{wrong:#x}");
             assert_eq!(l.shared.drive_mgr.lock_or_recover().table_size(), before, "{wrong:#x}");
         }
         assert_eq!(open(plock), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(plock), l.guest_read::<u32>(phf).map(fh_lock));
+        let hf = l.guest_read::<u32>(phf).unwrap();
+        assert_eq!(l.guest_read::<u32>(plock), Some(fh_lock(hf)));
+        // Only its lock opens it; a handle that is none is the call's to refuse.
+        assert_eq!(l.plain(hf, || NO_ERROR), ERROR_ACCESS_DENIED);
+        assert_eq!(l.dos_protect(hf, fh_lock(hf) + 1, || NO_ERROR), ERROR_ACCESS_DENIED);
+        assert_eq!(l.dos_protect(hf, fh_lock(hf), || l.dos_close(hf)), NO_ERROR);
+        assert_eq!(l.plain(hf, || 99), 99);
     }
 }

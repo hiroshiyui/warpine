@@ -123,7 +123,7 @@ ULONG_PTR make_thing(THREAD *t, int kind)
         HFILE h = 0;
         FHLOCK lock = 0;
         if (DosProtectOpen((PCSZ)THE_FILE, &h, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
-                           OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL, &lock)) return 0;
+                           OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock)) return 0;
         t->things->live[T_PFILE][0] = h;
         t->things->live[T_FHLOCK][0] = lock;
         return kind == T_PFILE ? (ULONG_PTR)h : (ULONG_PTR)lock;

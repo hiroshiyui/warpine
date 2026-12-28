@@ -147,7 +147,7 @@ impl VfsBackend for PackageBackend {
         };
         let Some(i) = node.entry else { return Err(Os2Error::ACCESS_DENIED) };
         match flags.exist_action {
-            ExistAction::Fail => return Err(Os2Error::FILE_EXISTS),
+            ExistAction::Fail => return Err(Os2Error::OPEN_FAILED),
             ExistAction::Replace => return Err(Os2Error::WRITE_PROTECT),
             ExistAction::Open => {}
         }
@@ -926,6 +926,18 @@ impl VfsBackend for MountedBackend {
     fn set_file_locks(&self, h: VfsFileHandle, unlock: &[FileLockRange], lock: &[FileLockRange], shared: bool) -> VfsResult<()> {
         let (w, i) = self.untag(h.0)?;
         self.backend(w).set_file_locks(VfsFileHandle(i), unlock, lock, shared)
+    }
+    fn convert_file_lock(&self, h: VfsFileHandle, range: FileLockRange, shared: bool) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).convert_file_lock(VfsFileHandle(i), range, shared)
+    }
+    fn read_at(&self, h: VfsFileHandle, offset: u64, buf: &mut [u8]) -> VfsResult<usize> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).read_at(VfsFileHandle(i), offset, buf)
+    }
+    fn write_at(&self, h: VfsFileHandle, offset: u64, buf: &[u8]) -> VfsResult<usize> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).write_at(VfsFileHandle(i), offset, buf)
     }
     fn allows(&self, path: &str, wanted: super::file_sharing::PathUse) -> bool {
         let (w, rel) = self.route(path);

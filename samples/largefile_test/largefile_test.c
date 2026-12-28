@@ -116,16 +116,16 @@ int main(void)
     check("DosSetFileLocksL(unlock)", DosSetFileLocksL(hf, &lock, NULL, 0, 0), NO_ERROR);
     lock.lOffset = -1;
     check("DosSetFileLocksL(negative)", DosSetFileLocksL(hf, NULL, &lock, 0, 0), ERROR_INVALID_PARAMETER);
-    check("DosCancelLockRequestL", DosCancelLockRequestL(hf, &lock), NO_ERROR);
+    check("DosCancelLockRequestL", DosCancelLockRequestL(hf, &lock), ERROR_INVALID_PARAMETER);
     check("DosClose", DosClose(hf), NO_ERROR);
 
     /* The protected forms. */
     check("DosProtectOpenL", DosProtectOpenL((PSZ)FILE_NAME, &hf2, &action, 0, FILE_NORMAL,
-          OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL, &fhl), NO_ERROR);
+          OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &fhl), NO_ERROR);
     check("DosProtectSetFilePtrL", DosProtectSetFilePtrL(hf2, FAR_OFF, FILE_BEGIN, &pos, fhl), NO_ERROR);
     check("-> the new position", pos == FAR_OFF, 1);
     check("DosProtectSetFilePtrL(wrong lock)",
-          DosProtectSetFilePtrL(hf2, 0, FILE_BEGIN, &pos, fhl + 1), ERROR_INVALID_HANDLE);
+          DosProtectSetFilePtrL(hf2, 0, FILE_BEGIN, &pos, fhl + 1), ERROR_ACCESS_DENIED);
     check("DosProtectSetFileSizeL(back to 1 KB)", DosProtectSetFileSizeL(hf2, 1024, fhl), NO_ERROR);
     lock.lOffset = 0;
     lock.lRange = 10;

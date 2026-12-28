@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* file_rules_test.c - what the file calls answer (ADR-0247): a file one
    program has open, asked for by another (sharing modes, deleting, moving,
-   its information). The program starts itself as the other one: "child OP
+   its information); then what an open file's handle allows: how it is
+   opened, its pointer and size, locks, its state, protected handles. The program starts itself as the other one: "child OP
    NAME" does one call and ends with its return code. Writes
    "file_rules_test: <name>: ok" or "... FAIL got <v> want <v>", then
    "file_rules_test: done <p>/<t>". */
 #define INCL_DOS
+#define INCL_LONGLONG
 #define INCL_DOSERRORS
 #include <os2.h>
 #include <stdio.h>
@@ -91,8 +93,212 @@ static void sharing(void)
     check("-> it has its new name", DosDelete((PSZ)OTHER), NO_ERROR);
 }
 
+/* DosOpen of NAME with everything given. */
+static APIRET open_full(const char *name, ULONG size, ULONG attrs, ULONG flags, ULONG mode, PEAOP2 eas, PHFILE hf)
+{
+    ULONG action;
+    return DosOpen((PSZ)name, hf, &action, size, attrs, flags, mode, eas);
+}
+
+#define MAKE  (OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS)
+#define RW    (OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE)
+#define NOBODYS_HANDLE  777
+
+static ULONG size_of(HFILE hf)
+{
+    FILESTATUS3 st;
+    return DosQueryFileInfo(hf, FIL_STANDARD, &st, sizeof st) == NO_ERROR ? st.cbFile : 0xFFFFFFFF;
+}
+
+static ULONG position(HFILE hf)
+{
+    ULONG at = 0xFFFFFFFF;
+    DosSetFilePtr(hf, 0, FILE_CURRENT, &at);
+    return at;
+}
+
+/* The bytes of the file's list of extended attributes. */
+static ULONG ea_bytes(const char *name)
+{
+    FILESTATUS4 st;
+    return DosQueryPathInfo((PSZ)name, FIL_QUERYEASIZE, &st, sizeof st) == NO_ERROR ? st.cbList : 0;
+}
+
+static void opening(void)
+{
+    HFILE hf;
+    FILESTATUS3 st;
+    EAOP2 op;
+    static ULONG list[16];
+    PFEA2LIST eas = (PFEA2LIST)list;
+
+    DosDelete((PSZ)NAME);
+    check("no sharing mode", open_full(NAME, 0, 0, MAKE, OPEN_ACCESS_READWRITE, NULL, &hf), ERROR_INVALID_PARAMETER);
+    check("no such access mode", open_full(NAME, 0, 0, MAKE, 3 | OPEN_SHARE_DENYNONE, NULL, &hf), ERROR_INVALID_ACCESS);
+    check("a reserved mode bit", open_full(NAME, 0, 0, MAKE, RW | 0x0800, NULL, &hf), ERROR_INVALID_PARAMETER);
+    check("a reserved attribute", open_full(NAME, 0, 0x40, MAKE, RW, NULL, &hf), ERROR_INVALID_PARAMETER);
+    check("no such action", open_full(NAME, 0, 0, 0x13, RW, NULL, &hf), ERROR_INVALID_PARAMETER);
+    check("a size for a file only read", open_full(NAME, 100, 0, MAKE, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL, &hf),
+          ERROR_INVALID_PARAMETER);
+    check("the drive itself", open_full("C:", 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, RW | OPEN_FLAGS_DASD, NULL, &hf), ERROR_ACCESS_DENIED);
+    check("-> none of them made the file", DosDelete((PSZ)NAME), ERROR_FILE_NOT_FOUND);
+    check("a file that is not there", open_full(NAME, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, RW, NULL, &hf), ERROR_FILE_NOT_FOUND);
+    check("a folder that is not there", open_full("NOFOLDER\\X", 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, RW, NULL, &hf), ERROR_PATH_NOT_FOUND);
+
+    memset(list, 0, sizeof list);
+    eas->list[0].cbName = 4;
+    eas->list[0].cbValue = 3;
+    memcpy(eas->list[0].szName, "RULE\0abc", 8);
+    eas->cbList = 4 + 8 + 5 + 3;
+    op.fpGEA2List = NULL; op.fpFEA2List = eas; op.oError = 0;
+    check("made with a size, attributes and an EA", open_full(NAME, 100, FILE_HIDDEN, MAKE, RW, &op, &hf), NO_ERROR);
+    check("-> its size", size_of(hf), 100);
+    DosClose(hf);
+    DosQueryPathInfo((PSZ)NAME, FIL_STANDARD, &st, sizeof st);
+    check("-> its attributes", st.attrFile & (FILE_HIDDEN | FILE_SYSTEM), FILE_HIDDEN);
+    check("-> its EA", ea_bytes(NAME) > 4, 1);
+    check("there already", open_full(NAME, 0, 0, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS, RW, NULL, &hf), ERROR_OPEN_FAILED);
+    check("replaced", open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf), NO_ERROR);
+    check("-> its size", size_of(hf), 0);
+    DosClose(hf);
+    check("-> the EA is gone", ea_bytes(NAME), 4);
+}
+
+static void pointer_and_size(HFILE hf)
+{
+    HFILE reader, writer;
+    HPIPE rp, wp;
+    ULONG n, at;
+    LONGLONG far_at;
+    FILESTATUS3 st;
+    char buf[8];
+
+    DosWrite(hf, "0123456789", 10, &n);
+    check("before the start", DosSetFilePtr(hf, -11, FILE_END, &at), ERROR_NEGATIVE_SEEK);
+    check("-> the pointer stays", position(hf), 10);
+    check("no such method", DosSetFilePtr(hf, 0, 3, &at), ERROR_INVALID_FUNCTION);
+    check("a position past 4 GB", DosSetFilePtrL(hf, 5000000000LL, FILE_BEGIN, &far_at), NO_ERROR);
+    check("-> has no 32-bit answer", DosSetFilePtr(hf, 1, FILE_CURRENT, &at), ERROR_NEGATIVE_SEEK);
+    check("-> the pointer stays there", DosSetFilePtrL(hf, 0, FILE_CURRENT, &far_at) == NO_ERROR && far_at == 5000000000LL, 1);
+    DosSetFilePtr(hf, 0, FILE_BEGIN, &at);
+    check("a size the disk has no room for", DosSetFileSizeL(hf, 1LL << 60), ERROR_DISK_FULL);
+    check("-> the size stays", size_of(hf), 10);
+    check("no such handle", DosSetFilePtr(NOBODYS_HANDLE, 0, FILE_BEGIN, &at), ERROR_INVALID_HANDLE);
+    DosCreatePipe(&rp, &wp, 0);
+    check("a pipe has no pointer", DosSetFilePtr(rp, 0, FILE_BEGIN, &at), ERROR_SEEK_ON_DEVICE);
+    check("nor does its reading end write", DosWrite(rp, "x", 1, &n), ERROR_ACCESS_DENIED);
+    check("nor its writing end read", DosRead(wp, buf, 1, &n), ERROR_ACCESS_DENIED);
+    DosClose(rp); DosClose(wp);
+
+    open_as(NAME, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, &reader);
+    open_as(NAME, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, &writer);
+    memset(&st, 0, sizeof st);
+    check("a reader does not write", DosWrite(reader, "x", 1, &n), ERROR_ACCESS_DENIED);
+    check("nor set the size", DosSetFileSize(reader, 1), ERROR_ACCESS_DENIED);
+    check("nor the information", DosSetFileInfo(reader, FIL_STANDARD, &st, sizeof st), ERROR_ACCESS_DENIED);
+    check("a writer does not read", DosRead(writer, buf, 1, &n), ERROR_ACCESS_DENIED);
+    check("nor the information", DosQueryFileInfo(writer, FIL_STANDARD, &st, sizeof st), ERROR_ACCESS_DENIED);
+    check("information cut short", DosSetFileInfo(writer, FIL_STANDARD, &st, sizeof st - 1), ERROR_INSUFFICIENT_BUFFER);
+    check("written to the disk", DosResetBuffer(writer), NO_ERROR);
+    check("a function no device has", DosDevIOCtl(writer, 1, 1, NULL, 0, NULL, NULL, 0, NULL), ERROR_INVALID_FUNCTION);
+    check("nor an unopened one", DosDevIOCtl(NOBODYS_HANDLE, 1, 1, NULL, 0, NULL, NULL, 0, NULL), ERROR_INVALID_HANDLE);
+    DosClose(reader); DosClose(writer);
+}
+
+static HFILE waiting_handle;
+static FILELOCK waited_for;
+static volatile APIRET waited;
+
+static void APIENTRY wait_for_lock(ULONG unused)
+{
+    FILELOCK none = { 0, 0 };
+    waited = DosSetFileLocks(waiting_handle, &none, &waited_for, 20000, 0);
+    (void)unused;
+}
+
+static void locks(HFILE a)
+{
+    HFILE b;
+    FILELOCK none = { 0, 0 }, first = { 0, 4 }, part = { 0, 2 };
+    ULONG n, tries = 0;
+    TID tid;
+    char buf[4];
+    enum { SHARED = 1, ATOMIC = 2 };
+
+    open_as(NAME, RW, &b);
+    check("nothing to lock", DosSetFileLocks(a, &none, &none, 0, 0), ERROR_LOCK_VIOLATION);
+    check("a reserved flag", DosSetFileLocks(a, &none, &first, 0, 4), ERROR_INVALID_PARAMETER);
+    check("unlocking what is not locked", DosSetFileLocks(a, &first, &none, 0, 0), ERROR_LOCK_VIOLATION);
+    check("a shared lock", DosSetFileLocks(a, &none, &first, 0, SHARED), NO_ERROR);
+    check("-> another shares it", DosSetFileLocks(b, &none, &first, 0, SHARED), NO_ERROR);
+    check("-> its holder does not write there", DosWrite(a, "x", 1, &n), ERROR_LOCK_VIOLATION);
+    check("-> nor makes it its own", DosSetFileLocks(a, &first, &first, 0, ATOMIC), ERROR_LOCK_VIOLATION);
+    check("-> a part is not unlocked", DosSetFileLocks(b, &part, &none, 0, 0), ERROR_LOCK_VIOLATION);
+    check("-> the whole is", DosSetFileLocks(b, &first, &none, 0, 0), NO_ERROR);
+    check("made its own in one step", DosSetFileLocks(a, &first, &first, 0, ATOMIC), NO_ERROR);
+    check("-> not of two ranges", DosSetFileLocks(a, &first, &part, 0, ATOMIC), ERROR_INVALID_PARAMETER);
+    check("-> no other reads there", DosRead(b, buf, 1, &n), ERROR_LOCK_VIOLATION);
+    check("-> nor cuts it off", DosSetFileSize(b, 2), ERROR_LOCK_VIOLATION);
+    check("-> nor waits for ever", DosSetFileLocks(b, &none, &part, 50, 0), ERROR_LOCK_VIOLATION);
+    check("nobody waits for a lock", DosCancelLockRequest(b, &part), ERROR_CANCEL_VIOLATION);
+    waiting_handle = b;
+    waited_for = part;
+    waited = 9999;
+    DosCreateThread(&tid, wait_for_lock, 0, 0, 65536);
+    while (DosCancelLockRequest(b, &part) != NO_ERROR && tries++ < 500) DosSleep(10);
+    DosWaitThread(&tid, DCWW_WAIT);
+    check("a waiting request cancelled", waited, ERROR_INTERRUPT);
+    check("unlocked", DosSetFileLocks(a, &first, &none, 0, 0), NO_ERROR);
+    DosClose(b);
+}
+
+static void states(HFILE hf)
+{
+    HFILE copy, lone;
+    HPIPE rp, wp;
+    ULONG state = 0, n, lock, action, tries;
+    LISTIO io[2];
+    char buf[4];
+
+    check("the state of a handle", DosQueryFHState(hf, &state), NO_ERROR);
+    check("-> how it was opened", state & 0x77, RW);
+    check("the access cannot be set", DosSetFHState(hf, OPEN_ACCESS_READWRITE), ERROR_INVALID_PARAMETER);
+    check("write-through can", DosSetFHState(hf, OPEN_FLAGS_WRITE_THROUGH), NO_ERROR);
+    DosQueryFHState(hf, &state);
+    check("-> and is told", state & 0xFFFF, RW | OPEN_FLAGS_WRITE_THROUGH);
+    check("no such handle's state", DosQueryFHState(NOBODYS_HANDLE, &state), ERROR_INVALID_HANDLE);
+    copy = NOBODYS_HANDLE;
+    check("a duplicate at no handle's number", DosDupHandle(hf, &copy), ERROR_INVALID_TARGET_HANDLE);
+
+    memset(io, 0, sizeof io);
+    io[0].hFile = NOBODYS_HANDLE; io[0].CmdFlag = LISTIO_READ | FILE_BEGIN; io[0].pBuffer = buf; io[0].NumBytes = 1;
+    io[1] = io[0]; io[1].hFile = hf;
+    check("a list in order", DosListIO(LISTIO_ORDERED, 2, io), ERROR_INVALID_HANDLE);
+    check("-> ends where it fails", io[1].Actual, 0);
+    DosListIO(LISTIO_UNORDERED, 2, io);
+    check("in any order it does not", io[1].Actual, 1);
+
+    check("a protected handle", DosProtectOpen((PSZ)NAME, &lone, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+          RW | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock), NO_ERROR);
+    check("-> takes no plain call", DosRead(lone, buf, 1, &n), ERROR_ACCESS_DENIED);
+    check("-> is not closed by one", DosClose(lone), ERROR_ACCESS_DENIED);
+    check("-> nor by a wrong lock", DosProtectClose(lone, lock + 1), ERROR_ACCESS_DENIED);
+    check("-> its own reads", DosProtectRead(lone, buf, 1, &n, lock), NO_ERROR);
+    check("-> and closes it", DosProtectClose(lone, lock), NO_ERROR);
+    check("one not protected", DosProtectOpen((PSZ)NAME, &lone, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+          RW, NULL, &lock), NO_ERROR);
+    check("-> has no lock", lock, 0);
+    check("-> plain calls take it", DosClose(lone), NO_ERROR);
+
+    /* Pipes are open files too. */
+    for (tries = 0; tries < 2000; tries++)
+        if ((n = DosCreatePipe(&rp, &wp, 0)) != NO_ERROR) break;
+    check("pipes until no handle is left", n, ERROR_TOO_MANY_OPEN_FILES);
+}
+
 int main(int argc, char **argv)
 {
+    HFILE hf;
     PTIB ptib;
     PPIB ppib;
     char *args;
@@ -102,6 +308,13 @@ int main(int argc, char **argv)
     if (strncmp(args, "child ", 6) == 0) return (int)child(args[6], args + 8);
     DosQueryModuleName(ppib->pib_hmte, sizeof program, program);
     sharing();
+    opening();
+    open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
+    pointer_and_size(hf);
+    locks(hf);
+    states(hf);
+    DosClose(hf);
+    DosDelete((PSZ)NAME);
     printf("file_rules_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
     (void)argc; (void)argv;

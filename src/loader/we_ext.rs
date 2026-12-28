@@ -965,6 +965,9 @@ impl super::Loader {
         let count_at = match self.count_place(pcb) { Ok(at) => at, Err(e) => return e };
         let piece = self.write_piece(hf, len);
         let console = matches!(self.handle_target(hf), Some(super::doscalls::HandleTarget::Console(_)));
+        // A file's write is one, whole or not done, whatever its pieces.
+        let file = if self.chunked(hf) && len > piece { self.shared.drive_mgr.lock_or_recover().io_target(hf).ok() } else { None };
+        let before = file.as_ref().and_then(|f| f.mark());
         let mut done = 0u32;
         let mut rc = NO_ERROR;
         loop {
@@ -981,6 +984,10 @@ impl super::Loader {
                 }
                 Err(e) => { rc = e; break; }
             }
+        }
+        if rc != NO_ERROR && let (Some(file), Some(before)) = (&file, before) {
+            file.take_back(before);
+            done = 0;
         }
         self.ext_io_end(rc, done, count_at)
     }

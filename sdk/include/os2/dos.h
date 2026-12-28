@@ -73,6 +73,7 @@ typedef struct _DATETIME {
 #define OPEN_FLAGS_FAIL_ON_ERROR   0x2000
 #define OPEN_FLAGS_WRITE_THROUGH   0x4000
 #define OPEN_FLAGS_DASD            0x8000
+#define OPEN_FLAGS_PROTECTED_HANDLE 0x40000000
 
 /* File attributes; MUST_HAVE_* in DosFindFirst's flAttribute. */
 #define FILE_NORMAL      0x0000

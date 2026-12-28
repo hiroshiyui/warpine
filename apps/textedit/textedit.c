@@ -780,10 +780,11 @@ static BOOL save_file( const char *name )
         }
     }
     len = (LONG)size;
-    ok = DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+    /* Not replaced: a file replaced loses its extended attributes. */
+    ok = DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
                   OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL ) == NO_ERROR;
     if( ok ) {
-        ok = DosWrite( hf, text, len, &written ) == NO_ERROR && written == (ULONG)len;
+        ok = DosWrite( hf, text, len, &written ) == NO_ERROR && written == (ULONG)len && DosSetFileSize( hf, len ) == NO_ERROR;
         DosClose( hf );
     }
     free( text );

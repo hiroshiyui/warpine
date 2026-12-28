@@ -75,6 +75,7 @@ int __libc_errno_of(unsigned long rc)
     case ERROR_INVALID_HANDLE:      return EBADF;
     case ERROR_NOT_ENOUGH_MEMORY:   return ENOMEM;
     case ERROR_FILE_EXISTS:
+    case ERROR_OPEN_FAILED:
     case ERROR_ALREADY_EXISTS:      return EEXIST;
     case ERROR_DISK_FULL:           return ENOSPC;
     case ERROR_BROKEN_PIPE:         return EPIPE;

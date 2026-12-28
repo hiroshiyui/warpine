@@ -33,7 +33,8 @@ fn read_file(backend: &dyn VfsBackend, rel: &str) -> Result<Option<Vec<u8>>, Sto
     let handle = match backend.open(rel, OpenMode::ReadOnly, SharingMode::DenyNone, flags,
                                     FileAttribute::NORMAL) {
         Ok((h, _)) => h,
-        Err(e) if e == super::vfs::Os2Error::FILE_NOT_FOUND => return Ok(None),
+        // Its folder may be missing too, until the first write.
+        Err(super::vfs::Os2Error::FILE_NOT_FOUND | super::vfs::Os2Error::PATH_NOT_FOUND) => return Ok(None),
         Err(_) => return Err(StoreError::Open),
     };
     let mut data = Vec::new();

@@ -259,10 +259,11 @@ impl super::Loader {
             Err(e) => return e,
         };
         if shell { self.shared.wps_shell.store(true, Ordering::SeqCst); }
-        let h = self.add_pipe_handle(PipeHandle {
+        // No handle left: the instance goes with the entry refused.
+        let h = match self.add_pipe_handle(PipeHandle {
             obj: PipeObject::Server(inst),
             fh_state: server_fh_state(open_mode),
-        });
+        }) { Ok(h) => h, Err(e) => return e };
         if self.guest_write::<u32>(ph, h).is_none() {
             self.close_pipe_handle(h);
             return ERROR_INVALID_PARAMETER;
@@ -285,11 +286,10 @@ impl super::Loader {
             Ok(c) => c,
             Err(e) => return e,
         };
-        let fh_state = open_mode & 0x7FFF & !0x0F00;
-        let h = self.add_pipe_handle(PipeHandle {
+        let h = match self.add_pipe_handle(PipeHandle {
             obj: PipeObject::Client(Arc::new(end)),
-            fh_state,
-        });
+            fh_state: open_mode & !0x0F00,
+        }) { Ok(h) => h, Err(e) => return e };
         if self.guest_write::<u32>(phf, h).is_none() {
             self.close_pipe_handle(h);
             return ERROR_INVALID_PARAMETER;
@@ -706,7 +706,7 @@ mod tests {
 
     fn open(l: &Loader, name: &str, mode: u32) -> Result<u32, u32> {
         put(l, NAME, name);
-        match l.dos_open(NAME, PH, PACTION, 0x01, mode) {
+        match l.dos_open(NAME, PH, PACTION, 0x01, mode | OPEN_SHARE_DENYNONE) {
             NO_ERROR => Ok(l.guest_read::<u32>(PH).unwrap()),
             e => Err(e),
         }

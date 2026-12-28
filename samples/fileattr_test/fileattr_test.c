@@ -129,11 +129,14 @@ int main( void )
     DosQueryFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) );
     fs.attrFile &= ~FILE_READONLY;
     memset( &fs.fdateCreation, 0, 3 * ( sizeof( FDATE ) + sizeof( FTIME ) ) );
-    check( "DosSetFileInfo clears FILE_READONLY", DosSetFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ), NO_ERROR );
+    check( "DosSetFileInfo needs a handle that writes", DosSetFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ), ERROR_ACCESS_DENIED );
     DosClose( hf );
-    check( "cleared by handle", attrs_of( TEST_FILE ) & FILE_READONLY, 0 );
+    check( "cleared by path", set_attrs( TEST_FILE, FILE_NORMAL ), NO_ERROR );
     check( "opening for writing works", open_file( TEST_FILE, OPEN_ACCESS_WRITEONLY, &hf ), NO_ERROR );
+    fs.attrFile = FILE_HIDDEN;
+    check( "DosSetFileInfo sets FILE_HIDDEN", DosSetFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ), NO_ERROR );
     DosClose( hf );
+    check( "hidden by handle", attrs_of( TEST_FILE ) & ( FILE_READONLY | FILE_HIDDEN ), FILE_HIDDEN );
     check( "deleting works", DosDelete( (PSZ)TEST_FILE ), NO_ERROR );
 
     /* A read-only directory still takes files. */

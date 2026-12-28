@@ -152,7 +152,7 @@ static void set_up_dos(void)
             OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL);
     /* The same file once more, with a lock for the DosProtect calls. */
     DosProtectOpen((PCSZ)"PLACES.DAT", &pfile, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
-                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL, &lock);
+                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock);
     DosCreateNPipe((PCSZ)"\\PIPE\\PLACES", &pipe, NP_ACCESS_DUPLEX, NP_NOWAIT | 1, 256, 256, 0);
     DosCreateEventSem((PCSZ)"\\SEM32\\PLACES\\EV", &event, 0, FALSE);
     /* Shared, as a named muxwait's semaphores and a timer's must be. */

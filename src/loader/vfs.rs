@@ -33,12 +33,14 @@ impl Os2Error {
     pub const TOO_MANY_OPEN_FILES: Self = Self(4);
     pub const ACCESS_DENIED: Self = Self(5);
     pub const INVALID_HANDLE: Self = Self(6);
+    pub const INVALID_ACCESS: Self = Self(12);
     pub const NOT_ENOUGH_MEMORY: Self = Self(8);
     pub const INVALID_DRIVE: Self = Self(15);
     pub const CURRENT_DIRECTORY: Self = Self(16);
     pub const NOT_SAME_DEVICE: Self = Self(17);
     pub const NO_MORE_FILES: Self = Self(18);
     pub const WRITE_PROTECT: Self = Self(19);
+    pub const WRITE_FAULT: Self = Self(29);
     pub const SHARING_VIOLATION: Self = Self(32);
     pub const LOCK_VIOLATION: Self = Self(33);
     pub const FILE_EXISTS: Self = Self(80);
@@ -49,8 +51,12 @@ impl Os2Error {
     pub const INTERRUPT: Self = Self(95);
     pub const DISK_FULL: Self = Self(112);
     pub const NO_MORE_SEARCH_HANDLES: Self = Self(113);
+    pub const INVALID_TARGET_HANDLE: Self = Self(114);
     pub const INVALID_LEVEL: Self = Self(124);
+    pub const NEGATIVE_SEEK: Self = Self(131);
+    pub const SEEK_ON_DEVICE: Self = Self(132);
     pub const DIRECTORY_NOT_EMPTY: Self = Self(145);
+    pub const CANCEL_VIOLATION: Self = Self(173);
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
     pub const PIPE_NOT_CONNECTED: Self = Self(233);
     pub const CIRCULARITY_REQUESTED: Self = Self(250);
@@ -68,12 +74,14 @@ impl fmt::Debug for Os2Error {
             4 => "TOO_MANY_OPEN_FILES",
             5 => "ACCESS_DENIED",
             6 => "INVALID_HANDLE",
+            12 => "INVALID_ACCESS",
             8 => "NOT_ENOUGH_MEMORY",
             15 => "INVALID_DRIVE",
             16 => "CURRENT_DIRECTORY",
             17 => "NOT_SAME_DEVICE",
             18 => "NO_MORE_FILES",
             19 => "WRITE_PROTECT",
+            29 => "WRITE_FAULT",
             32 => "SHARING_VIOLATION",
             33 => "LOCK_VIOLATION",
             80 => "FILE_EXISTS",
@@ -83,8 +91,12 @@ impl fmt::Debug for Os2Error {
             111 => "BUFFER_OVERFLOW",
             112 => "DISK_FULL",
             113 => "NO_MORE_SEARCH_HANDLES",
+            114 => "INVALID_TARGET_HANDLE",
             124 => "INVALID_LEVEL",
+            131 => "NEGATIVE_SEEK",
+            132 => "SEEK_ON_DEVICE",
             145 => "DIRECTORY_NOT_EMPTY",
+            173 => "CANCEL_VIOLATION",
             206 => "FILENAME_EXCED_RANGE",
             233 => "PIPE_NOT_CONNECTED",
             250 => "CIRCULARITY_REQUESTED",
@@ -120,7 +132,7 @@ impl OpenMode {
             0 => Ok(OpenMode::ReadOnly),
             1 => Ok(OpenMode::WriteOnly),
             2 => Ok(OpenMode::ReadWrite),
-            _ => Err(Os2Error::INVALID_PARAMETER),
+            _ => Err(Os2Error::INVALID_ACCESS),
         }
     }
 }
@@ -139,14 +151,14 @@ pub enum SharingMode {
 }
 
 impl SharingMode {
-    pub fn from_raw(fs_open_mode: u32) -> Self {
+    /// Any other value, 0 included, is invalid (Control Program Reference).
+    pub fn from_raw(fs_open_mode: u32) -> VfsResult<Self> {
         match fs_open_mode & 0x70 {
-            0x10 => SharingMode::DenyReadWrite,
-            0x20 => SharingMode::DenyWrite,
-            0x30 => SharingMode::DenyRead,
-            0x40 => SharingMode::DenyNone,
-            // Default to DenyNone if unspecified (compatibility behavior)
-            _ => SharingMode::DenyNone,
+            0x10 => Ok(SharingMode::DenyReadWrite),
+            0x20 => Ok(SharingMode::DenyWrite),
+            0x30 => Ok(SharingMode::DenyRead),
+            0x40 => Ok(SharingMode::DenyNone),
+            _ => Err(Os2Error::INVALID_PARAMETER),
         }
     }
 }
@@ -179,6 +191,14 @@ pub struct OpenFlags {
 }
 
 impl OpenFlags {
+    /// A program's `fsOpenFlags`: an action it does not define, or one of
+    /// the reserved bits past them, is `ERROR_INVALID_PARAMETER`.
+    pub fn checked(fs_open_flags: u32) -> VfsResult<Self> {
+        if fs_open_flags & 0x0F > 2 || fs_open_flags >> 4 > 1 { return Err(Os2Error::INVALID_PARAMETER); }
+        Ok(Self::from_raw(fs_open_flags))
+    }
+
+    /// Flags of Warpine's own, known to be good.
     pub fn from_raw(fs_open_flags: u32) -> Self {
         let exist_action = match fs_open_flags & 0x0F {
             0 => ExistAction::Fail,
@@ -343,6 +363,8 @@ pub trait VfsBackend: Send + Sync {
     // ── File Operations ──
 
     /// Open or create a file. Returns the VFS handle and what action was taken.
+    /// `attributes` are a new or replaced file's; replacing one forgets its
+    /// extended attributes, as deleting it and making it again would.
     fn open(
         &self,
         path: &str,
@@ -358,7 +380,8 @@ pub trait VfsBackend: Send + Sync {
     /// Read from an open file. Returns the number of bytes read.
     fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize>;
 
-    /// Write to an open file. Returns the number of bytes written.
+    /// Write to an open file: all of `buf`, or none of it (`DISK_FULL`, the
+    /// file's size and position as before).
     fn write(&self, handle: VfsFileHandle, buf: &[u8]) -> VfsResult<usize>;
 
     /// Seek to a position in the file. Returns the new absolute position.
@@ -367,7 +390,7 @@ pub trait VfsBackend: Send + Sync {
     /// Set the file size (truncate or extend).
     fn set_file_size(&self, handle: VfsFileHandle, size: u64) -> VfsResult<()>;
 
-    /// Flush buffered writes to storage.
+    /// Wait until what was written is on the disk.
     fn flush(&self, handle: VfsFileHandle) -> VfsResult<()>;
 
     // ── Directory Enumeration ──
@@ -458,7 +481,8 @@ pub trait VfsBackend: Send + Sync {
 
     /// Apply byte-range unlocks, then locks (`shared`: read locks other
     /// handles may share), once, without waiting: a range another handle
-    /// holds is `LOCK_VIOLATION` (the caller retries until its timeout).
+    /// holds is `LOCK_VIOLATION` (the caller retries until its timeout), and
+    /// so is one to unlock that this handle does not hold.
     fn set_file_locks(
         &self,
         handle: VfsFileHandle,
@@ -466,6 +490,22 @@ pub trait VfsBackend: Send + Sync {
         lock: &[FileLockRange],
         shared: bool,
     ) -> VfsResult<()>;
+
+    /// Make the lock this handle holds on `range` a shared or an exclusive
+    /// one, never letting go of it in between.
+    fn convert_file_lock(&self, _handle: VfsFileHandle, _range: FileLockRange, _shared: bool) -> VfsResult<()> {
+        Err(Os2Error(super::constants::ERROR_ATOMIC_LOCK_NOT_SUPPORTED))
+    }
+
+    /// Read at `offset`, the handle's position left alone.
+    fn read_at(&self, _handle: VfsFileHandle, _offset: u64, _buf: &mut [u8]) -> VfsResult<usize> {
+        Err(Os2Error(super::constants::ERROR_NOT_SUPPORTED))
+    }
+
+    /// Write at `offset`, as [`Self::write`], the handle's position left alone.
+    fn write_at(&self, _handle: VfsFileHandle, _offset: u64, _buf: &[u8]) -> VfsResult<usize> {
+        Err(Os2Error(super::constants::ERROR_NOT_SUPPORTED))
+    }
 
     /// Whether the programs that have `path` open let a call by name use it
     /// so (ADR-0247 decision 3).
@@ -747,12 +787,40 @@ pub enum HostOpen {
 pub struct IoTarget {
     backend: std::sync::Arc<dyn VfsBackend>,
     handle: VfsFileHandle,
+    /// `OPEN_FLAGS_WRITE_THROUGH`: a write waits for the disk.
+    write_through: bool,
     _busy: std::sync::Arc<()>,
 }
 
 impl IoTarget {
     pub fn read(&self, buf: &mut [u8]) -> VfsResult<usize> { self.backend.read(self.handle, buf) }
-    pub fn write(&self, buf: &[u8]) -> VfsResult<usize> { self.backend.write(self.handle, buf) }
+    pub fn write(&self, buf: &[u8]) -> VfsResult<usize> {
+        let n = self.backend.write(self.handle, buf)?;
+        self.written()?;
+        Ok(n)
+    }
+    pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> VfsResult<usize> { self.backend.read_at(self.handle, offset, buf) }
+    pub fn write_at(&self, offset: u64, buf: &[u8]) -> VfsResult<usize> {
+        let n = self.backend.write_at(self.handle, offset, buf)?;
+        self.written()?;
+        Ok(n)
+    }
+    /// After a write: on the disk before the call returns, if the handle
+    /// was opened so.
+    fn written(&self) -> VfsResult<()> {
+        if self.write_through { self.flush().map_err(|_| Os2Error::WRITE_FAULT) } else { Ok(()) }
+    }
+    /// The file's position and size, for [`Self::take_back`].
+    pub fn mark(&self) -> Option<(u64, u64)> {
+        let at = self.backend.seek(self.handle, 0, SeekMode::Current).ok()?;
+        Some((at, self.backend.query_file_info(self.handle, 1).ok()?.file_size))
+    }
+    /// Undo the size and the position of a write in pieces, of which one
+    /// did not fit the disk.
+    pub fn take_back(&self, (at, size): (u64, u64)) {
+        let _ = self.backend.set_file_size(self.handle, size);
+        let _ = self.backend.seek(self.handle, at as i64, SeekMode::Begin);
+    }
     pub fn seek(&self, offset: i64, mode: SeekMode) -> VfsResult<u64> { self.backend.seek(self.handle, offset, mode) }
     pub fn flush(&self) -> VfsResult<()> { self.backend.flush(self.handle) }
     pub fn set_size(&self, size: u64) -> VfsResult<()> { self.backend.set_file_size(self.handle, size) }
@@ -947,6 +1015,14 @@ impl EaPlan {
     }
 }
 
+/// A `DosSetFileLocks` call that waits: its handle, the range it asked for,
+/// and whether `DosCancelLockRequest` ended the wait.
+struct LockWait {
+    handle: u32,
+    range: FileLockRange,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// An open directory search tracked by DriveManager.
 struct FindEntry {
     drive: u8,
@@ -1016,6 +1092,12 @@ pub struct DriveManager {
     console_handles: HashMap<u32, u32>,
     /// Standard handles 0–2 closed with `DosClose` while they were the console.
     closed_std: [bool; STD_HANDLES as usize],
+    /// What `DosOpen` and `DosSetFHState` said of the files and console
+    /// handles open: the access and sharing modes and the flags.
+    fh_states: HashMap<u32, u32>,
+    /// The `DosSetFileLocks` calls waiting for a range another program
+    /// holds, each with what `DosCancelLockRequest` sets.
+    lock_waits: Vec<LockWait>,
     find_handles: HashMap<u32, FindEntry>,
     /// Numbers the pipe table (`HandleManager`) holds: one handle space
     /// for files and pipes, as in OS/2.
@@ -1104,6 +1186,8 @@ impl DriveManager {
             file_handles: HashMap::new(),
             file_refs: HashMap::new(),
             console_handles: HashMap::new(),
+            fh_states: HashMap::new(),
+            lock_waits: Vec::new(),
             closed_std: [false; STD_HANDLES as usize],
             find_handles: HashMap::new(),
             pipe_handles: HashSet::new(),
@@ -1751,7 +1835,7 @@ impl DriveManager {
         let exists = |dm: &Self, d: u8, p: &str| dm.slot(d).is_some_and(|b| b.query_path_info(p, 1).is_ok());
         let (drive, rel_path, changes) = match inside {
             Some((wap, inner)) => {
-                if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES.into()); }
+                self.need_a_handle()?;
                 let view = self.package_view(drive, &wap)?;
                 let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
                     || (flags.new_action == NewAction::Create && !exists(self, view, &inner));
@@ -1773,9 +1857,9 @@ impl DriveManager {
         if changes { self.check_guest_change_at(drive, &rel_path)?; }
         // The process's limit (code review 2026-12-03: it was reported but
         // not kept).
-        if self.open_handle_count() >= self.max_file_handles {
+        if let Err(e) = self.need_a_handle() {
             self.let_go_unused_view(drive);
-            return Err(Os2Error::TOO_MANY_OPEN_FILES.into());
+            return Err(e.into());
         }
         let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, action) = match backend.open(&rel_path, mode, sharing, flags, attributes) {
@@ -1809,7 +1893,7 @@ impl DriveManager {
     /// its drive. The lock was let go meanwhile: the drive must still be
     /// the one asked for, and the process may have used up its handles.
     fn adopt_portal_file(&mut self, ask: PortalAsk, file: std::fs::File, mode: OpenMode, sharing: SharingMode) -> VfsResult<u32> {
-        if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES); }
+        self.need_a_handle()?;
         if !self.slot(ask.drive).is_some_and(|b| std::sync::Arc::ptr_eq(b, &ask.backend)) { return Err(Os2Error::INVALID_DRIVE); }
         let vfs_handle = ask.backend.adopt_host_file(&ask.rel_path, file, mode, sharing)?;
         Ok(self.add_file(ask.drive, vfs_handle, ask.rel_path))
@@ -1861,11 +1945,64 @@ impl DriveManager {
             || self.pipe_handles.contains(&h) || self.closing.iter().any(|(n, busy)| *n == h && busy.strong_count() > 0)
     }
 
-    /// A new handle number for the pipe table.
-    pub fn reserve_pipe_handle(&mut self) -> u32 {
+    /// A new handle number for the pipe table; pipes and devices count as
+    /// the files do.
+    pub fn reserve_pipe_handle(&mut self) -> VfsResult<u32> {
+        self.need_a_handle()?;
         let h = self.alloc_handle();
         self.pipe_handles.insert(h);
-        h
+        Ok(h)
+    }
+
+    /// `TOO_MANY_OPEN_FILES` when the process has all the handles it may.
+    fn need_a_handle(&self) -> VfsResult<()> {
+        if self.open_handle_count() >= self.max_file_handles { Err(Os2Error::TOO_MANY_OPEN_FILES) } else { Ok(()) }
+    }
+
+    /// What `DosQueryFHState` tells of file or console handle `handle`:
+    /// the open mode it got with `DosOpen`, or one that says nothing is
+    /// denied; `None` for a handle that is not open here.
+    pub fn fh_state(&self, handle: u32) -> Option<u32> {
+        use super::constants::{OPEN_ACCESS_READWRITE, OPEN_SHARE_DENYNONE};
+        if !self.is_file(handle) && self.console_stream(handle).is_none() { return None; }
+        Some(self.fh_states.get(&handle).copied().unwrap_or(OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE))
+    }
+
+    /// Keep `state` for open file or console handle `handle`.
+    pub fn set_fh_state(&mut self, handle: u32, state: u32) {
+        self.fh_states.insert(handle, state);
+    }
+
+    /// Whether `new` may be a duplicate's number: a standard handle's, or
+    /// that of a handle open now (Control Program Reference, `DosDupHandle`).
+    pub fn may_dup_into(&self, new: u32) -> bool {
+        new < STD_HANDLES || self.file_handles.contains_key(&new) || self.console_handles.contains_key(&new)
+            || self.pipe_handles.contains(&new)
+    }
+
+    /// A lock request on `handle` begins to wait for `range`; what is given
+    /// becomes true when it is cancelled.
+    pub fn lock_wait_begins(&mut self, handle: u32, range: FileLockRange) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        let cancelled = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        self.lock_waits.push(LockWait { handle, range, cancelled: cancelled.clone() });
+        cancelled
+    }
+
+    /// The wait that `cancelled` belongs to is over.
+    pub fn lock_wait_ends(&mut self, cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.lock_waits.retain(|w| !std::sync::Arc::ptr_eq(&w.cancelled, cancelled));
+    }
+
+    /// End every wait for `range` on `handle`; `CANCEL_VIOLATION` when
+    /// there is none.
+    pub fn cancel_lock_waits(&mut self, handle: u32, range: FileLockRange) -> VfsResult<()> {
+        if !self.file_handles.contains_key(&handle) { return Err(Os2Error::INVALID_HANDLE); }
+        let mut found = false;
+        for w in self.lock_waits.iter().filter(|w| w.handle == handle && w.range == range) {
+            w.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            found = true;
+        }
+        if found { Ok(()) } else { Err(Os2Error::CANCEL_VIOLATION) }
     }
 
     /// Mark `h` as a pipe-table number (a pipe duplicated into it, or
@@ -1889,6 +2026,7 @@ impl DriveManager {
     /// Close a file handle: a file, or a duplicate of the console. The
     /// backend file is closed with the last handle that shares it.
     pub fn close_file(&mut self, handle: u32) -> VfsResult<()> {
+        self.fh_states.remove(&handle);
         if self.console_handles.remove(&handle).is_some() {
             return Ok(());
         }
@@ -1942,6 +2080,7 @@ impl DriveManager {
     /// the console again) until something is duplicated into it.
     pub fn mark_std_closed(&mut self, handle: u32) {
         if handle < STD_HANDLES {
+            self.fh_states.remove(&handle);
             self.closed_std[handle as usize] = true;
         }
     }
@@ -1965,8 +2104,9 @@ impl DriveManager {
         }
         let target = match new {
             Some(n) => { self.release_for_dup(n); n }
-            None => self.alloc_handle(),
+            None => { self.need_a_handle()?; self.alloc_handle() }
         };
+        if let Some(&state) = self.fh_states.get(&old) { self.fh_states.insert(target, state); }
         *self.file_refs.entry((entry.drive, entry.vfs_handle)).or_insert(1) += 1;
         // The new number's own I/O is its own (ADR-0168).
         self.file_handles.insert(target, FileEntry { busy: std::sync::Arc::default(), ..entry });
@@ -1975,15 +2115,15 @@ impl DriveManager {
 
     /// Make a handle refer to console stream `stream` (`DosDupHandle` of a
     /// console handle): into `new` (closing what it was) or a fresh handle.
-    pub fn dup_console(&mut self, stream: u32, new: Option<u32>) -> u32 {
+    pub fn dup_console(&mut self, stream: u32, new: Option<u32>) -> VfsResult<u32> {
         let target = match new {
             Some(n) => { self.release_for_dup(n); n }
-            None => self.alloc_handle(),
+            None => { self.need_a_handle()?; self.alloc_handle() }
         };
         if target != stream {
             self.console_handles.insert(target, stream);
         }
-        target
+        Ok(target)
     }
 
     /// Give this process a portal (ADR-0211 decision 3): a package's
@@ -2002,7 +2142,8 @@ impl DriveManager {
     pub fn io_target(&self, handle: u32) -> VfsResult<IoTarget> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
         let backend = self.slot(entry.drive).cloned().ok_or(Os2Error::INVALID_HANDLE)?;
-        Ok(IoTarget { backend, handle: entry.vfs_handle, _busy: entry.busy.clone() })
+        let write_through = self.fh_states.get(&handle).is_some_and(|s| s & super::constants::OPEN_FLAGS_WRITE_THROUGH != 0);
+        Ok(IoTarget { backend, handle: entry.vfs_handle, write_through, _busy: entry.busy.clone() })
     }
 
     /// Read from an open file.
@@ -2047,13 +2188,15 @@ impl DriveManager {
         backend.set_file_locks(entry.vfs_handle, unlock, lock, shared)
     }
 
-    /// Flush all open file handles.
-    pub fn flush_all(&self) {
-        for entry in self.file_handles.values() {
-            if let Some(backend) = self.slot(entry.drive) {
-                let _ = backend.flush(entry.vfs_handle);
-            }
-        }
+    /// [`VfsBackend::convert_file_lock`] for open file `handle`.
+    pub fn convert_file_lock(&self, handle: u32, range: FileLockRange, shared: bool) -> VfsResult<()> {
+        let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
+        self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?.convert_file_lock(entry.vfs_handle, range, shared)
+    }
+
+    /// The I/O of every open file (`DosResetBuffer` for all of them).
+    pub fn io_targets(&self) -> Vec<IoTarget> {
+        self.file_handles.keys().filter_map(|&h| self.io_target(h).ok()).collect()
     }
 
     // ── Find Handle Management ──
@@ -2509,17 +2652,25 @@ mod tests {
         assert_eq!(OpenMode::from_raw(0x0001).unwrap(), OpenMode::WriteOnly);
         assert_eq!(OpenMode::from_raw(0x0002).unwrap(), OpenMode::ReadWrite);
         assert_eq!(OpenMode::from_raw(0x0042).unwrap(), OpenMode::ReadWrite); // extra bits ignored
-        assert!(OpenMode::from_raw(0x0003).is_err());
+        assert_eq!(OpenMode::from_raw(0x0003), Err(Os2Error::INVALID_ACCESS));
     }
 
     #[test]
     fn test_sharing_mode_from_raw() {
-        assert_eq!(SharingMode::from_raw(0x10), SharingMode::DenyReadWrite);
-        assert_eq!(SharingMode::from_raw(0x20), SharingMode::DenyWrite);
-        assert_eq!(SharingMode::from_raw(0x30), SharingMode::DenyRead);
-        assert_eq!(SharingMode::from_raw(0x40), SharingMode::DenyNone);
-        assert_eq!(SharingMode::from_raw(0x00), SharingMode::DenyNone); // default
-        assert_eq!(SharingMode::from_raw(0x12), SharingMode::DenyReadWrite); // with access bits
+        assert_eq!(SharingMode::from_raw(0x10), Ok(SharingMode::DenyReadWrite));
+        assert_eq!(SharingMode::from_raw(0x20), Ok(SharingMode::DenyWrite));
+        assert_eq!(SharingMode::from_raw(0x30), Ok(SharingMode::DenyRead));
+        assert_eq!(SharingMode::from_raw(0x40), Ok(SharingMode::DenyNone));
+        assert_eq!(SharingMode::from_raw(0x12), Ok(SharingMode::DenyReadWrite), "with access bits");
+        for none in [0x00, 0x50, 0x70, 0x02] { assert_eq!(SharingMode::from_raw(none), Err(Os2Error::INVALID_PARAMETER)); }
+    }
+
+    #[test]
+    fn a_programs_open_flags_are_checked() {
+        for good in [0x01, 0x02, 0x10, 0x11, 0x12] { assert!(OpenFlags::checked(good).is_ok(), "{good:#x}"); }
+        for bad in [0x03, 0x0F, 0x21, 0xF1, 0x0100, 0x8000_0001] {
+            assert!(matches!(OpenFlags::checked(bad), Err(Os2Error::INVALID_PARAMETER)), "{bad:#x}");
+        }
     }
 
     #[test]
@@ -3349,7 +3500,7 @@ mod tests {
         assert_eq!((dm.console_stream(0), dm.console_stream(1), dm.console_stream(2)), (Some(0), Some(1), Some(2)));
         assert_eq!(dm.console_stream(3), None);
         // A duplicate of the console takes the next free number.
-        let saved = dm.dup_console(1, None);
+        let saved = dm.dup_console(1, None).unwrap();
         assert_eq!(saved, 3);
         assert_eq!(dm.console_stream(saved), Some(1));
         // A file opened afterwards skips it.
@@ -3361,7 +3512,7 @@ mod tests {
         assert!(dm.is_file(1));
         assert_eq!(dm.console_stream(1), None);
         // Back to the console through the saved duplicate.
-        assert_eq!(dm.dup_console(1, Some(1)), 1);
+        assert_eq!(dm.dup_console(1, Some(1)), Ok(1));
         assert!(!dm.is_file(1));
         assert_eq!(dm.console_stream(1), Some(1));
         assert!(dm.close_file(saved).is_ok());
@@ -3369,7 +3520,7 @@ mod tests {
         // A closed standard handle stays closed until duplicated into.
         dm.mark_std_closed(2);
         assert_eq!(dm.console_stream(2), None);
-        dm.dup_console(1, Some(2));
+        dm.dup_console(1, Some(2)).unwrap();
         assert_eq!(dm.console_stream(2), Some(1), "handle 2 now writes to the screen");
         dm.mark_std_closed(7); // not a standard handle: no effect
         assert!(dm.close_file(hf).is_ok());

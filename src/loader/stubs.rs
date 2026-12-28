@@ -677,9 +677,11 @@ impl super::Loader {
     /// (`FIL_STANDARD`, a `FILESTATUS3`): see [`Self::set_file_status`];
     /// at level 2 (`FIL_QUERYEASIZE`) its extended attributes, as
     /// `DosSetPathInfo` sets them ([`Self::set_eas`]), on the file the
-    /// handle was opened by. Pipes have no times or EAs to set.
+    /// handle was opened by, which must be open for writing (Control Program
+    /// Reference). Pipes have no times or EAs to set.
     pub fn dos_set_file_info(&self, hf: u32, level: u32, p_info: u32, cb_info: u32) -> u32 {
         debug!("  DosSetFileInfo(hf={}, level={})", hf, level);
+        if let Err(e) = self.may_use_info(hf, true) { return e; }
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
             return match self.ea_handle(hf) {
                 Ok(target) => self.set_eas(target, p_info, cb_info),
@@ -691,10 +693,7 @@ impl super::Loader {
             Ok(None) => return NO_ERROR,
             Err(rc) => return rc,
         };
-        if self.handle_target(hf) == Some(super::doscalls::HandleTarget::Pipe)
-            || hf >= super::managers::PIPE_HANDLE_BASE {
-            return NO_ERROR;
-        }
+        if self.handle_target(hf) == Some(super::doscalls::HandleTarget::Pipe) { return NO_ERROR; }
         match self.shared.drive_mgr.lock_or_recover().set_file_info(hf, FIL_STANDARD, &status) {
             Ok(()) => NO_ERROR,
             Err(e) => e.0,
@@ -764,7 +763,7 @@ impl super::Loader {
     /// one not well formed puts its offset in `oError` and gives
     /// `ERROR_EA_LIST_INCONSISTENT`.
     pub(crate) fn read_set_eas(&self, p_info: u32, cb_info: u32) -> Result<Vec<super::ea_list::Fea2>, u32> {
-        if cb_info < EAOP2_SIZE { return Err(ERROR_BUFFER_OVERFLOW); }
+        if cb_info < EAOP2_SIZE { return Err(ERROR_INSUFFICIENT_BUFFER); }
         // oError is written whatever happens: checked before any EA is set
         // (ADR-0193 rule 6).
         if !self.guest_output_ok(p_info.wrapping_add(EAOP2_ERROR), 4) { return Err(ERROR_INVALID_PARAMETER); }
@@ -820,7 +819,7 @@ impl super::Loader {
             _ => return Err(ERROR_INVALID_LEVEL),
         };
         if cb_info < size {
-            return Err(ERROR_BUFFER_OVERFLOW);
+            return Err(ERROR_INSUFFICIENT_BUFFER);
         }
         let b = self.guest_read_bytes(p_info, size as usize).ok_or(ERROR_INVALID_PARAMETER)?;
         let word = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
@@ -852,29 +851,35 @@ impl super::Loader {
         Ok(Some(status))
     }
 
-    /// DosQueryFHState (ordinal 276): get file handle state. Pipe handles
-    /// report their access and flags (`OPEN_FLAGS_NOINHERIT` …); other
-    /// handles 0.
+    /// DosQueryFHState (ordinal 276): the open mode of a handle, with the
+    /// flags `DosSetFHState` changed since: access, sharing,
+    /// `OPEN_FLAGS_NOINHERIT` and so on.
     pub fn dos_query_fh_state(&self, hf: u32, p_mode: u32) -> u32 {
         debug!("  DosQueryFHState(hf={})", hf);
-        let state = self.shared.handle_mgr.lock_or_recover().entry(hf).map(|e| e.fh_state).unwrap_or(0);
-        // An answer that cannot be written fails the call (ADR-0193 rule 6).
-        if p_mode != 0 && self.guest_write::<u32>(p_mode, state).is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
-        NO_ERROR
+        let Some(state) = self.fh_state(hf) else { return ERROR_INVALID_HANDLE };
+        match self.guest_write::<u32>(p_mode, state) { Some(()) => NO_ERROR, None => ERROR_INVALID_PARAMETER }
     }
 
-    /// DosSetFHState (ordinal 221): set file handle state. On a pipe handle
-    /// the settable flags (`OPEN_FLAGS_NOINHERIT`, `_FAIL_ON_ERROR`,
-    /// `_WRITE_THROUGH`, `_NO_CACHE`) are kept — a non-inheritable handle
-    /// is not passed to child processes; other handles accept the call.
+    /// The state of open handle `hf`: a pipe's, a file's or the console's.
+    pub(crate) fn fh_state(&self, hf: u32) -> Option<u32> {
+        let pipe = self.shared.handle_mgr.lock_or_recover().entry(hf).map(|e| e.fh_state);
+        pipe.or_else(|| self.shared.drive_mgr.lock_or_recover().fh_state(hf))
+    }
+
+    /// DosSetFHState (ordinal 221): set the flags of a handle:
+    /// `OPEN_FLAGS_NOINHERIT` (it is not passed to child processes),
+    /// `_WRITE_THROUGH` (a write waits for the disk), `_FAIL_ON_ERROR` and
+    /// `_NO_CACHE` (kept; nothing in Warpine depends on them). Any other
+    /// bit, so also the access and sharing modes `DosQueryFHState` tells,
+    /// is `ERROR_INVALID_PARAMETER` (Control Program Reference).
     pub fn dos_set_fh_state(&self, hf: u32, mode: u32) -> u32 {
         debug!("  DosSetFHState(hf={}, mode=0x{:04X})", hf, mode);
-        const SETTABLE: u32 = OPEN_FLAGS_NOINHERIT | OPEN_FLAGS_FAIL_ON_ERROR
-            | OPEN_FLAGS_WRITE_THROUGH | OPEN_FLAGS_NO_CACHE;
-        if let Some(e) = self.shared.handle_mgr.lock_or_recover().entry_mut(hf) {
-            e.fh_state = (e.fh_state & !SETTABLE) | (mode & SETTABLE);
+        let Some(state) = self.fh_state(hf) else { return ERROR_INVALID_HANDLE };
+        if mode & !FH_STATE_SETTABLE != 0 { return ERROR_INVALID_PARAMETER; }
+        let state = (state & !FH_STATE_SETTABLE) | mode;
+        match self.shared.handle_mgr.lock_or_recover().entry_mut(hf) {
+            Some(e) => e.fh_state = state,
+            None => self.shared.drive_mgr.lock_or_recover().set_fh_state(hf, state),
         }
         NO_ERROR
     }
@@ -1081,7 +1086,10 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_dev_ioctl(&self, hdev: u32, category: u32, function: u32, _p_params: u32, _cb_params: u32,
                          _pcb_params: u32, _p_data: u32, _cb_data: u32, _pcb_data: u32) -> u32 {
+        /// No handle: the function is for a drive its parameters name.
+        const NO_DEVICE: u32 = 0xFFFF_FFFF;
         debug!("  DosDevIOCtl(hdev={}, cat={}, func={})", hdev, category, function);
+        if hdev != NO_DEVICE && self.handle_target(hdev).is_none() { return ERROR_INVALID_HANDLE; }
         ERROR_INVALID_FUNCTION
     }
 
@@ -1565,7 +1573,7 @@ mod tests {
         assert_eq!(set(&bad), ERROR_EA_LIST_INCONSISTENT);
         assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(4), "oError names the entry");
         assert_eq!(get("MINE").filter(|v| !v.is_empty()), None, "nothing set");
-        assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 8, 0), ERROR_BUFFER_OVERFLOW, "a short EAOP2");
+        assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 8, 0), ERROR_INSUFFICIENT_BUFFER, "a short EAOP2");
         l.guest_write::<u32>(eaop.wrapping_add(4), 0).unwrap();
         assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 12, 0), ERROR_INVALID_PARAMETER, "no FEA2LIST");
         // DosCreateDir sets its EAOP2's EAs on the new directory (code
@@ -1714,21 +1722,21 @@ mod tests {
         let size = set_list(std::slice::from_ref(&one));
         let get = |name: &str| l.shared.drive_mgr.lock_or_recover().backend(2).unwrap().get_ea("sub/NEW.TXT", name).ok().map(|e| e.value);
         // OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS
-        assert_eq!(l.dos_open_with_eas(path, phf, pact, 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
+        assert_eq!(l.dos_open_as(path, phf, pact, Default::default(), 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(pact), Some(FILE_CREATED));
         assert_eq!(get("MADE").as_deref(), Some(&b"at open"[..]));
         assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(0), "oError cleared");
         assert_eq!(l.dos_close(l.guest_read::<u32>(phf).unwrap()), NO_ERROR);
         // Opening it again (OPEN_ACTION_OPEN_IF_EXISTS) sets nothing.
         set_list(&[Fea2 { flags: 0, name: b"MADE".to_vec(), value: b"later".to_vec() }]);
-        assert_eq!(l.dos_open_with_eas(path, phf, pact, 0x01, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
+        assert_eq!(l.dos_open_as(path, phf, pact, Default::default(), 0x01, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(pact), Some(FILE_EXISTED));
         assert_eq!(get("MADE").as_deref(), Some(&b"at open"[..]), "an existing file keeps its EAs");
         assert_eq!(l.dos_close(l.guest_read::<u32>(phf).unwrap()), NO_ERROR);
         // A list not well formed: nothing opened.
         let other = put(&l, 0x0030_0200, "C:\\SUB\\NONE.TXT");
         l.guest_write::<u8>(fea + 4 + 5, 0).unwrap();
-        assert_eq!(l.dos_open_with_eas(other, phf, pact, 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), ERROR_EA_LIST_INCONSISTENT);
+        assert_eq!(l.dos_open_as(other, phf, pact, Default::default(), 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), ERROR_EA_LIST_INCONSISTENT);
         assert!(!tmp.path().join("sub/NONE.TXT").exists() && !tmp.path().join("sub/none.txt").exists());
         // DosFindFirst level 2: this file's list, 4 for none.
         std::fs::write(tmp.path().join("sub/plain.txt"), b"").unwrap();

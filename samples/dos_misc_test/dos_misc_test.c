@@ -74,16 +74,16 @@ int main(void)
     /* A protected file handle. */
     check("DosProtectOpen", DosProtectOpen("PROT.TMP", &hf, &action, 0, FILE_NORMAL,
           OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
-          OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL, &lock) == NO_ERROR);
+          OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock) == NO_ERROR);
     check("DosProtectWrite", DosProtectWrite(hf, (PVOID)"warpine", 7, &n, lock) == NO_ERROR && n == 7);
     check("DosProtectSetFilePtr", DosProtectSetFilePtr(hf, 2, FILE_BEGIN, &n, lock) == NO_ERROR && n == 2);
     check("DosProtectRead", DosProtectRead(hf, buf, 3, &n, lock) == NO_ERROR && n == 3 && memcmp(buf, "rpi", 3) == 0);
     check("DosProtectQueryFHState", DosProtectQueryFHState(hf, &state, lock) == NO_ERROR);
     check("DosProtectQueryFileInfo", DosProtectQueryFileInfo(hf, FIL_STANDARD, &fs3, sizeof fs3, lock) == NO_ERROR && fs3.cbFile == 7);
     check("DosProtectSetFileSize", DosProtectSetFileSize(hf, 4, lock) == NO_ERROR);
-    check("DosProtect wrong lock", DosProtectRead(hf, buf, 1, &n, lock + 2) == ERROR_INVALID_HANDLE);
+    check("DosProtect wrong lock", DosProtectRead(hf, buf, 1, &n, lock + 2) == ERROR_ACCESS_DENIED);
     memset(&fl, 0, sizeof fl);
-    check("DosCancelLockRequest", DosCancelLockRequest(hf, &fl) == NO_ERROR);
+    check("DosCancelLockRequest", DosCancelLockRequest(hf, &fl) == ERROR_ACCESS_DENIED);
     check("DosProtectClose", DosProtectClose(hf, lock) == NO_ERROR);
     DosDelete("PROT.TMP");
 

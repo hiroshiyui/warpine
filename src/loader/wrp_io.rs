@@ -20,7 +20,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -80,7 +79,7 @@ struct Request {
     /// for an offset's I/O): a close and an open of the number between
     /// submit and run cannot give it another file (ADR-0193 rule 1, round
     /// three; the target keeps the number reserved, ADR-0168).
-    file: Option<(super::vfs::IoTarget, Option<std::fs::File>)>,
+    file: Option<super::vfs::IoTarget>,
     /// What a request on a pipe or a socket works on, resolved when
     /// submitted as a file's is (round four, ADR-0193 rule 1): a close and
     /// a reuse of the number in between cannot give it another pipe or
@@ -280,12 +279,7 @@ impl super::Loader {
         if matches!(op, WRPIO_RECV | WRPIO_SEND) && offset != WRPIO_POSITION { return None; }
         let file = (matches!(op, WRPIO_READ | WRPIO_WRITE)
             && matches!(self.handle_target(handle), Some(super::doscalls::HandleTarget::File)))
-            .then(|| {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                let target = dm.io_target(handle).ok()?;
-                let host = (offset != WRPIO_POSITION).then(|| dm.clone_host_file(handle)).flatten();
-                Some((target, host))
-            }).flatten();
+            .then(|| self.shared.drive_mgr.lock_or_recover().io_target(handle).ok()).flatten();
         let kind = if file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(handle) };
         let stream = match op {
             WRPIO_RECV | WRPIO_SEND => self.so_fd(handle).map(Stream::Socket),
@@ -445,7 +439,7 @@ impl super::Loader {
                 Err(ERROR_INVALID_HANDLE)
             }
             (Some(super::doscalls::HandleTarget::File), None) => {
-                let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
+                let Some(target) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     // A FIFO or a device: no offset, and no blocking read.
                     if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
@@ -453,21 +447,10 @@ impl super::Loader {
                     data.truncate(n);
                     return Ok(data);
                 }
-                if req.offset != WRPIO_POSITION {
-                    // Its host file is a copy of the descriptor, which a
-                    // close leaves working: the backend's handle is asked
-                    // first (round three's review).
-                    target.may(false).map_err(|e| e.0)?;
-                    let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
-                    // As DosRead: another handle's lock there refuses it.
-                    if !super::file_sharing::range_is_free(file, req.offset as u64, req.len as u64, false) {
-                        return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
-                    }
-                    let n = file.read_at(&mut data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
-                    data.truncate(n);
-                    return Ok(data);
-                }
-                let n = target.read(&mut data).map_err(|e| e.0)?;
+                let n = match req.offset {
+                    WRPIO_POSITION => target.read(&mut data),
+                    at => target.read_at(at as u64, &mut data),
+                }.map_err(|e| e.0)?;
                 data.truncate(n);
                 Ok(data)
             }
@@ -495,21 +478,15 @@ impl super::Loader {
                 Err(ERROR_INVALID_HANDLE)
             }
             (Some(super::doscalls::HandleTarget::File), None) => {
-                let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
+                let Some(target) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
                     return write_steps(file.as_raw_fd(), &req.data, cancelled);
                 }
-                if req.offset != WRPIO_POSITION {
-                    target.may(true).map_err(|e| e.0)?;
-                    let file = host.as_ref().ok_or(ERROR_NOT_SUPPORTED)?;
-                    if !super::file_sharing::range_is_free(file, req.offset as u64, req.data.len() as u64, true) {
-                        return Err(super::vfs::Os2Error::LOCK_VIOLATION.0);
-                    }
-                    file.write_all_at(&req.data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
-                    return Ok(req.data.len() as u32);
-                }
-                target.write(&req.data).map(|n| n as u32).map_err(|e| e.0)
+                match req.offset {
+                    WRPIO_POSITION => target.write(&req.data),
+                    at => target.write_at(at as u64, &req.data),
+                }.map(|n| n as u32).map_err(|e| e.0)
             }
         }
     }

@@ -2279,7 +2279,7 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
     assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let exe = dir.path().join("we_places.exe");
     // (arguments, the calls made, the fewest that succeed)
-    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 140), (&["pm"][..], WE_PLACES_PM_CALLS, 160)] {
+    for (args, calls, succeed) in [(&[][..], WE_PLACES_DOS_CALLS, 138), (&["pm"][..], WE_PLACES_PM_CALLS, 160)] {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), args, 60, &[("WARPINE_CRASH_DIALOG", "off")]);
         if out.contains("skip the three places") {
             assert!(std::env::var_os("WARPINE_REQUIRE_HIGH_MEMORY").is_none(), "{compiler}: no memory past 4 GB, and it is required:\n{out}");

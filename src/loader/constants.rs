@@ -1326,6 +1326,14 @@ pub const ERROR_GEN_FAILURE: u32 = 31;
 /// A name in use (bseerr.h): a bus name owned by another (ADR-0166).
 pub const ERROR_DUP_NAME: u32 = 52;
 pub const ERROR_NEGATIVE_SEEK: u32 = 131;
+/// `DosSetFileLocks`: another handle holds the range, or there is nothing
+/// to lock or unlock.
+pub const ERROR_LOCK_VIOLATION: u32 = 33;
+/// `DosDupHandle` into a number that is no open handle's.
+pub const ERROR_INVALID_TARGET_HANDLE: u32 = 114;
+/// A buffer passed to a `DosSet*Info` call is too short for its level.
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+pub const ERROR_ATOMIC_LOCK_NOT_SUPPORTED: u32 = 174;
 /// A seek (or a positioned read or write) on a pipe or device.
 pub const ERROR_SEEK_ON_DEVICE: u32 = 132;
 pub const ERROR_BUFFER_OVERFLOW: u32 = 111;
@@ -1536,10 +1544,23 @@ pub const OPEN_ACCESS_WRITEONLY: u32 = 0x0001;
 pub const OPEN_ACCESS_READWRITE: u32 = 0x0002;
 /// The access-mode bits of an open mode (bits 0–2).
 pub const OPEN_ACCESS_MASK: u32 = 0x0007;
+pub const OPEN_SHARE_DENYNONE: u32 = 0x0040;
 pub const OPEN_FLAGS_NOINHERIT: u32 = 0x0080;
 pub const OPEN_FLAGS_NO_CACHE: u32 = 0x1000;
 pub const OPEN_FLAGS_FAIL_ON_ERROR: u32 = 0x2000;
 pub const OPEN_FLAGS_WRITE_THROUGH: u32 = 0x4000;
+/// A whole drive opened, not a file.
+pub const OPEN_FLAGS_DASD: u32 = 0x8000;
+/// `DosProtectOpen`: only the `DosProtect*` calls, with the handle's lock
+/// ID, reach the file.
+pub const OPEN_FLAGS_PROTECTED_HANDLE: u32 = 0x4000_0000;
+/// Reserved in `DosOpen`'s mode: bits 3, 11 and 16 on.
+pub const OPEN_MODE_RESERVED: u32 = 0xFFFF_0808;
+/// What `DosSetFHState` may set; any other bit fails it.
+pub const FH_STATE_SETTABLE: u32 = OPEN_FLAGS_NOINHERIT | OPEN_FLAGS_FAIL_ON_ERROR | OPEN_FLAGS_WRITE_THROUGH | OPEN_FLAGS_NO_CACHE;
+/// Reserved in `DosOpen`'s file attributes: all but read-only, hidden,
+/// system, directory and archive.
+pub const OPEN_ATTRIBUTES_RESERVED: u32 = !0x37;
 /// `DosOpen` action: the file (pipe) existed.
 pub const FILE_EXISTED: u32 = 1;
 /// `DosOpen` action: the file was created.

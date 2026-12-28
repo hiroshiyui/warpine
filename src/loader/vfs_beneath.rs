@@ -482,14 +482,17 @@ impl RootDir {
         (&f).write_all(data)
     }
 
-    /// The root's file system's sizes (`fstatvfs` on its descriptor).
-    pub fn statvfs(&self) -> io::Result<libc::statvfs> {
-        // SAFETY: statvfs is plain old data; all-zero bytes are a valid value.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid descriptor and a writable statvfs.
-        check(unsafe { libc::fstatvfs(self.fd.as_raw_fd(), &mut stat) })?;
-        Ok(stat)
-    }
+    /// The root's file system's sizes.
+    pub fn statvfs(&self) -> io::Result<libc::statvfs> { statvfs(self.fd.as_fd()) }
+}
+
+/// The sizes of the file system that holds the file open as `fd`.
+pub fn statvfs(fd: BorrowedFd<'_>) -> io::Result<libc::statvfs> {
+    // SAFETY: statvfs is plain old data; all-zero bytes are a valid value.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid descriptor and a writable statvfs.
+    check(unsafe { libc::fstatvfs(fd.as_raw_fd(), &mut stat) })?;
+    Ok(stat)
 }
 
 /// Bytes copied between two looks at whether the copy should stop.
