@@ -1479,7 +1479,7 @@ Current directories:
 **`DosCopy`** copies within a drive or to another one:
 - An existing target is replaced with `DCPY_EXISTING` and appended to with `DCPY_APPEND`; without either the call fails (`ERROR_ACCESS_DENIED`), as it does for a read-only target.
 - A folder goes with all it contains. In a folder that is there already the files there stay, or are replaced with `DCPY_EXISTING`. Into itself, or onto a file, is `ERROR_DIRECTORY`.
-- Dates, attributes and extended attributes come along.
+- Dates, attributes and extended attributes come along. `DCPY_FAILEAS` is accepted and changes nothing: every drive that can be written keeps extended attributes.
 - A copy that fails removes the file it made, or sets an appended one back to its size.
 - A copy to `NUL`, `CON` or `SCREEN$` writes to the device.
 - A file is never copied onto itself (`ERROR_ACCESS_DENIED`, unverified), which the host would empty, also not through a link.
