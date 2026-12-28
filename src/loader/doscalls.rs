@@ -150,6 +150,16 @@ pub(crate) enum HandleTarget {
     Console(u32),
 }
 
+/// The names a `GEA2LIST` asks for, or its bad entry and the error: a list
+/// not well formed, or a name none can have.
+fn names_asked(list: &[u8]) -> Result<Vec<Vec<u8>>, (u32, u32)> {
+    let names = super::ea_list::parse_gea2_list(list).map_err(|offset| (offset, ERROR_EA_LIST_INCONSISTENT))?;
+    match names.iter().position(|name| !super::ea_list::valid_name(name)) {
+        Some(bad) => Err((super::ea_list::entry_offset(list, bad), ERROR_INVALID_EA_NAME)),
+        None => Ok(names),
+    }
+}
+
 impl super::Loader {
     /// Put `entry` in the pipe table under a new number. Files and pipes
     /// share one handle space (as in OS/2), the lowest free number from 3,
@@ -240,7 +250,7 @@ impl super::Loader {
             (Ok(m), Ok(s), Ok(f)) => (m, s, f),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return e.0,
         };
-        let name = self.read_guest_string(psz_name_ptr);
+        let name = match self.read_guest_path(psz_name_ptr) { Ok(name) => name, Err(e) => return e };
         if super::npipe::is_pipe_name(&name) {
             // The client end of a named pipe (`npipe_api.rs`).
             return self.np_open_client(&name, phf_ptr, pul_action_ptr, fs_open_mode);
@@ -287,8 +297,11 @@ impl super::Loader {
             Some(eas) if action as u32 != FILE_EXISTED => self.apply_eas(target, eas, peaop2),
             _ => NO_ERROR,
         };
-        // EAs that could not be set: the program gets no handle.
-        if rc != NO_ERROR { self.dos_close(handle); }
+        // EAs that could not be set: the program gets no handle, and no file.
+        if rc != NO_ERROR {
+            self.dos_close(handle);
+            if action == OpenAction::Created { let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&name); }
+        }
         rc
     }
 
@@ -963,7 +976,7 @@ impl super::Loader {
     // ── Path operations (via DriveManager) ──
 
     pub fn dos_delete(&self, psz_name_ptr: u32) -> u32 {
-        let name = self.read_guest_string(psz_name_ptr);
+        let name = match self.read_guest_path(psz_name_ptr) { Ok(name) => name, Err(e) => return e };
         let dm = self.shared.drive_mgr.lock_or_recover();
         match dm.delete_file(&name) {
             Ok(()) => 0,
@@ -972,9 +985,10 @@ impl super::Loader {
     }
 
     pub fn dos_move(&self, psz_old_ptr: u32, psz_new_ptr: u32) -> u32 {
-        let old_name = self.read_guest_string(psz_old_ptr);
-        let new_name = self.read_guest_string(psz_new_ptr);
-        self.move_named(&old_name, &new_name)
+        match self.read_guest_path(psz_old_ptr).and_then(|old| Ok((old, self.read_guest_path(psz_new_ptr)?))) {
+            Ok((old, new)) => self.move_named(&old, &new),
+            Err(e) => e,
+        }
     }
 
     /// `DosMove` of these names: 0 or the error.
@@ -997,28 +1011,31 @@ impl super::Loader {
     }
 
     pub fn dos_create_dir(&self, psz_name_ptr: u32) -> u32 {
-        let name = self.read_guest_string(psz_name_ptr);
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        match dm.create_dir(&name) {
-            Ok(()) => 0,
-            Err(e) => e.0,
-        }
+        self.dos_create_dir_with_eas(psz_name_ptr, 0)
     }
 
-    /// DosCreateDir(pszDirName, peaop2): the directory, then the EAs of
-    /// the `EAOP2` at `peaop2` (0: none) set on it, as DosSetPathInfo's
-    /// `FIL_QUERYEASIZE` sets them (code review 2026-12-11: they were
-    /// dropped; the 16-bit DosMkDir2 set them). Their error is the
-    /// result, the directory kept (as DosMkDir2; unverified).
+    /// DosCreateDir(pszDirName, peaop2): the directory with the EAs of the
+    /// `EAOP2` at `peaop2` (0: none). When they cannot be set, there is no
+    /// directory either.
     pub fn dos_create_dir_with_eas(&self, psz_name_ptr: u32, peaop2: u32) -> u32 {
-        match self.dos_create_dir(psz_name_ptr) {
-            NO_ERROR if peaop2 != 0 => self.dos_set_path_info(psz_name_ptr, FIL_QUERYEASIZE, peaop2, EAOP2_SIZE, 0),
-            rc => rc,
-        }
+        let name = match self.read_guest_path(psz_name_ptr) { Ok(name) => name, Err(e) => return e };
+        let eas = match peaop2 {
+            0 => Vec::new(),
+            p => match self.read_set_eas(p, EAOP2_SIZE) { Ok(eas) => eas, Err(e) => return e },
+        };
+        let target = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            if let Err(e) = dm.create_dir(&name) { return e.0; }
+            dm.resolve_path(&name).ok()
+        };
+        if peaop2 == 0 { return NO_ERROR; }
+        let rc = self.apply_eas(target, eas, peaop2);
+        if rc != NO_ERROR { let _ = self.shared.drive_mgr.lock_or_recover().delete_dir(&name); }
+        rc
     }
 
     pub fn dos_delete_dir(&self, psz_name_ptr: u32) -> u32 {
-        let name = self.read_guest_string(psz_name_ptr);
+        let name = match self.read_guest_path(psz_name_ptr) { Ok(name) => name, Err(e) => return e };
         let dm = self.shared.drive_mgr.lock_or_recover();
         match dm.delete_dir(&name) {
             Ok(()) => 0,
@@ -1027,7 +1044,7 @@ impl super::Loader {
     }
 
     pub fn dos_query_path_info(&self, psz_path_ptr: u32, level: u32, buf_ptr: u32, buf_len: u32) -> u32 {
-        let name = self.read_guest_string(psz_path_ptr);
+        let name = match self.read_guest_path(psz_path_ptr) { Ok(name) => name, Err(e) => return e };
         // A path inside a `.WAP`: the package read with the lock let go.
         super::vfs::ready_package(&self.shared.drive_mgr, &name);
         if level == FIL_QUERYEASFROMLIST || level == FIL_QUERYEASFROMLISTL {
@@ -1178,24 +1195,25 @@ impl super::Loader {
                               pv_buf: u32, cb_buf: u32, pul_count: u32, info_level: u32) -> u32 {
         debug!("  DosEnumAttribute(refType={}, entry={}, level={})", ref_type, ul_entry, info_level);
         if info_level != 1 { return ERROR_INVALID_LEVEL; }
+        // "The value 0 is reserved."
+        let Some(start) = ul_entry.checked_sub(1) else { return ERROR_INVALID_PARAMETER };
 
         let target = match ref_type {
             ENUMEA_REFTYPE_FHANDLE => {
                 let Some(hf) = self.guest_read::<u32>(pv_file) else { return ERROR_INVALID_PARAMETER };
                 self.ea_handle(hf)
             }
-            ENUMEA_REFTYPE_PATH => self.ea_path(&self.read_guest_string(pv_file), PathUse::Query).map(Some),
+            ENUMEA_REFTYPE_PATH => self.read_guest_path(pv_file).and_then(|name| self.ea_path(&name, PathUse::Query)).map(Some),
             _ => Err(ERROR_INVALID_PARAMETER),
         };
         let target = match target { Ok(t) => t, Err(e) => return e };
-        let eas = self.eas_of(target.as_ref());
+        let eas = match self.eas_of(target.as_ref()) { Ok(eas) => eas, Err(e) => return e };
         let wanted = if pul_count != 0 {
             match self.guest_read::<u32>(pul_count) { Some(n) => n as usize, None => return ERROR_INVALID_PARAMETER }
         } else { 1 };
-        // ul_entry is 1-based
-        let start = (ul_entry.max(1) - 1) as usize;
-        let chosen: Vec<_> = eas.into_iter().skip(start).take(wanted).collect();
+        let chosen: Vec<_> = eas.into_iter().skip(start as usize).take(wanted).collect();
         let (bytes, count) = super::ea_list::build_dena2(&chosen, cb_buf as usize);
+        if count == 0 && !chosen.is_empty() { return ERROR_BUFFER_OVERFLOW; }
         if !bytes.is_empty() && self.guest_write_bytes(pv_buf, &bytes).is_none() { return ERROR_INVALID_PARAMETER; }
         if pul_count != 0 && self.guest_write::<u32>(pul_count, count as u32).is_none() {
             return ERROR_INVALID_PARAMETER;
@@ -1208,21 +1226,13 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_find_first(&self, psz_spec_ptr: u32, phdir_ptr: u32, attr: u32, buf_ptr: u32, buf_len: u32, pc_found_ptr: u32, level: u32) -> u32 {
         if FindLayout::of(level).is_none() { return ERROR_INVALID_LEVEL; }
-        let mut spec = self.read_guest_string(psz_spec_ptr);
+        if attr & !(FIND_MAY_HAVE | FIND_MAY_HAVE << MUST_HAVE_SHIFT) != 0 { return ERROR_INVALID_PARAMETER; }
+        let mut spec = match self.read_guest_path(psz_spec_ptr) { Ok(spec) => spec, Err(e) => return e };
         debug!("  DosFindFirst('{}', attr=0x{:04X}, level={}, buf_len={})", spec, attr, level, buf_len);
 
         // If the spec is a bare directory (ends with \ or is just a drive letter),
         // append *.* to list its contents. OS/2 apps may pass "C:\" expecting to
         // enumerate the root directory contents (e.g., 4OS2 `dir` command).
-        // Strip trailing non-printable characters (thunk skip may leave garbage bytes)
-        while spec.ends_with(|c: char| c < ' ') {
-            spec.pop();
-        }
-
-        // If the spec is a bare directory (ends with \ or is just a drive letter),
-        // append *.* to list its contents. OS/2 apps may pass "C:\" expecting to
-        // enumerate the root directory contents (e.g., 4OS2 `dir` command when the
-        // wildcard appending code is in a thunk-skipped path).
         let spec_trimmed = spec.trim_end_matches(&['\\', '/'][..]);
         let is_bare_dir = spec.ends_with('\\') || spec.ends_with('/')
             || (spec_trimmed.len() == 2 && spec_trimmed.as_bytes()[1] == b':');
@@ -1279,6 +1289,7 @@ impl super::Loader {
         for _ in 0..requested {
             match dm.find_next(hdir) {
                 Ok(entry) => entries.push(entry),
+                Err(e) if e == Os2Error::INVALID_HANDLE => return e.0,
                 Err(_) => break,
             }
         }
@@ -1303,7 +1314,7 @@ impl super::Loader {
     // ── Directory / drive state (via DriveManager) ──
 
     pub fn dos_set_current_dir(&self, psz_dir_name: u32) -> u32 {
-        let name = self.read_guest_string(psz_dir_name);
+        let name = match self.read_guest_path(psz_dir_name) { Ok(name) => name, Err(e) => return e };
         debug!("  DosSetCurrentDir('{}')", name);
         let mut dm = self.shared.drive_mgr.lock_or_recover();
         match dm.set_current_dir(&name) {
@@ -1326,22 +1337,18 @@ impl super::Loader {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let dir_bytes = super::codepage::cp_encode(&dir, cp);
 
-        if pcb_buf != 0 {
-            let buf_len = self.guest_read::<u32>(pcb_buf).unwrap_or(0) as usize;
-            if buf_len < dir_bytes.len() + 1 {
-                if self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32).is_none() { return ERROR_INVALID_PARAMETER; }
-                return ERROR_BUFFER_OVERFLOW;
-            }
-            if self.guest_write::<u32>(pcb_buf, (dir_bytes.len() + 1) as u32).is_none() { return ERROR_INVALID_PARAMETER; }
+        let (Some(buf_len), true) = (self.guest_read::<u32>(pcb_buf).filter(|_| pcb_buf != 0), self.guest_output_ok(pcb_buf, 4))
+            else { return ERROR_INVALID_PARAMETER };
+        // The length needed has the NUL, the one returned has not.
+        let len = dir_bytes.len() as u32;
+        if buf_len <= len {
+            self.write_out::<u32>(pcb_buf, len + 1);
+            return ERROR_BUFFER_OVERFLOW;
         }
-
-        if p_buf != 0 {
-            // With its NUL, in one write (code review 2026-12-04: the NUL's
-            // address overflowed near 4 GB).
-            let mut out = dir_bytes;
-            out.push(0);
-            if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
-        }
+        let mut out = dir_bytes;
+        out.push(0);
+        if p_buf == 0 || self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
+        self.write_out::<u32>(pcb_buf, len);
         NO_ERROR
     }
 
@@ -1394,16 +1401,18 @@ impl super::Loader {
         self.shared.drive_mgr.lock_or_recover().file_path(hf).map(Some).map_err(|e| e.0)
     }
 
-    /// Every extended attribute of `target`, names in the process codepage.
-    fn eas_of_locked(&self, dm: &super::vfs::DriveManager, target: Option<&(u8, String)>) -> Vec<super::ea_list::Fea2> {
-        let Some((drive, rel)) = target else { return Vec::new() };
+    /// Every extended attribute of `target`, names in the process codepage;
+    /// a pipe has none.
+    fn eas_of_locked(&self, dm: &super::vfs::DriveManager, target: Option<&(u8, String)>) -> Result<Vec<super::ea_list::Fea2>, u32> {
+        let Some((drive, rel)) = target else { return Ok(Vec::new()) };
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        dm.backend(*drive).ok().and_then(|b| b.enum_ea(rel).ok()).unwrap_or_default().into_iter()
+        let eas = dm.backend(*drive).and_then(|b| b.enum_ea(rel)).map_err(|e| e.0)?;
+        Ok(eas.into_iter()
             .map(|ea| super::ea_list::Fea2 { flags: ea.flags, name: super::codepage::cp_encode(&ea.name, cp), value: ea.value })
-            .collect()
+            .collect())
     }
 
-    fn eas_of(&self, target: Option<&(u8, String)>) -> Vec<super::ea_list::Fea2> {
+    fn eas_of(&self, target: Option<&(u8, String)>) -> Result<Vec<super::ea_list::Fea2>, u32> {
         self.eas_of_locked(&self.shared.drive_mgr.lock_or_recover(), target)
     }
 
@@ -1411,7 +1420,7 @@ impl super::Loader {
     /// `FEA2LIST` that holds every EA of `target` (4 for none), so a buffer
     /// of that size takes them all.
     fn ea_list_size(&self, dm: &super::vfs::DriveManager, target: Option<&(u8, String)>) -> u32 {
-        super::ea_list::build_fea2_list(&self.eas_of_locked(dm, target)).len() as u32
+        super::ea_list::build_fea2_list(&self.eas_of_locked(dm, target).unwrap_or_default()).len() as u32
     }
 
     /// Level 3 (`FIL_QUERYEASFROMLIST`) of `DosQueryPathInfo` /
@@ -1420,8 +1429,8 @@ impl super::Loader {
     /// The buffer gets every EA asked for, in order (one the file lacks
     /// with no value). A `GEA2LIST` not well formed is
     /// `ERROR_EA_LIST_INCONSISTENT` with `oError` naming the entry; a list
-    /// that does not fit is `ERROR_BUFFER_OVERFLOW`, and nothing is written
-    /// (unverified: whether OS/2 writes the size needed).
+    /// that does not fit is `ERROR_BUFFER_OVERFLOW`, `cbList` then the size
+    /// of all the file's EAs, as level 2 tells it.
     fn query_eas(&self, target: Option<(u8, String)>, p_eaop: u32, cb_info: u32) -> u32 {
         const EAOP2_SIZE: u32 = 12;
         const EAOP2_FEA2LIST: u32 = 4;
@@ -1434,21 +1443,24 @@ impl super::Loader {
         let Some(cb_gea) = self.guest_read::<u32>(p_gea) else { return ERROR_INVALID_PARAMETER };
         let cb_gea = (cb_gea as usize).clamp(4, super::ea_list::MAX_FEA2_LIST);
         let Some(gea) = self.guest_read_buffer(p_gea, cb_gea) else { return ERROR_INVALID_PARAMETER };
-        let names = match super::ea_list::parse_gea2_list(&gea) {
+        let names = match names_asked(&gea) {
             Ok(n) => n,
-            Err(offset) => {
+            Err((offset, rc)) => {
                 self.write_out::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), offset);
-                return ERROR_EA_LIST_INCONSISTENT;
+                return rc;
             }
         };
         let Some(room) = self.guest_read::<u32>(p_fea) else { return ERROR_INVALID_PARAMETER };
-        let have = self.eas_of(target.as_ref());
+        let have = match self.eas_of(target.as_ref()) { Ok(eas) => eas, Err(e) => return e };
         let wanted: Vec<_> = names.into_iter().map(|name| {
             have.iter().find(|ea| ea.name.eq_ignore_ascii_case(&name)).cloned()
                 .unwrap_or(super::ea_list::Fea2 { flags: 0, name, value: Vec::new() })
         }).collect();
         let list = super::ea_list::build_fea2_list(&wanted);
-        if list.len() > room as usize { return ERROR_BUFFER_OVERFLOW; }
+        if list.len() > room as usize {
+            if room >= 4 { self.write_out::<u32>(p_fea, super::ea_list::build_fea2_list(&have).len() as u32); }
+            return ERROR_BUFFER_OVERFLOW;
+        }
         if self.guest_write_bytes(p_fea, &list).is_none() { return ERROR_INVALID_PARAMETER; }
         self.write_out::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), 0);
         NO_ERROR
@@ -1586,11 +1598,11 @@ impl super::Loader {
         let Some(cb_gea) = self.read_at::<u32>(p_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
         let cb_gea = (cb_gea as usize).clamp(4, super::ea_list::MAX_FEA2_LIST);
         let Some(gea) = self.read_bytes_at(p_gea, cb_gea) else { return (ERROR_INVALID_PARAMETER, 0) };
-        let names = match super::ea_list::parse_gea2_list(&gea) {
+        let names = match names_asked(&gea) {
             Ok(n) => n,
-            Err(offset) => {
+            Err((offset, rc)) => {
                 self.write_out::<u32>(buf_ptr.wrapping_add(error_at), offset);
-                return (ERROR_EA_LIST_INCONSISTENT, 0);
+                return (rc, 0);
             }
         };
         let cp = self.shared.active_codepage.load(Ordering::Relaxed);
@@ -1600,7 +1612,7 @@ impl super::Loader {
         let mut count = 0u32;
         for entry in entries {
             let target = dm.find_entry_path(hdir, &entry.name);
-            let have = self.eas_of_locked(dm, target.as_ref());
+            let have = self.eas_of_locked(dm, target.as_ref()).unwrap_or_default();
             let wanted: Vec<_> = names.iter().map(|name| {
                 have.iter().find(|ea| ea.name.eq_ignore_ascii_case(name)).cloned()
                     .unwrap_or(super::ea_list::Fea2 { flags: 0, name: name.clone(), value: Vec::new() })

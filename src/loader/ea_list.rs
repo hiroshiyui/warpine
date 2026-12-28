@@ -68,6 +68,18 @@ pub fn parse_fea2_list(list: &[u8]) -> Result<Vec<Fea2>, u32> {
     Ok(out)
 }
 
+/// Where entry `index` of `list` starts, a list that was parsed.
+pub fn entry_offset(list: &[u8], index: usize) -> u32 {
+    let next = |at: usize| list.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    (0..index).fold(4, |at, _| at + next(at)) as u32
+}
+
+/// Whether `name` can be an attribute's: what a file name can hold
+/// (Warpine's reading, unverified: the Reference names no characters).
+pub fn valid_name(name: &[u8]) -> bool {
+    !name.iter().any(|&b| b < b' ' || b"*?<>|\":\\/".contains(&b))
+}
+
 /// The names the `GEA2LIST` in `list` asks for (its `cbList` bytes and no
 /// more); `Err(offset)` names the entry, from the list's start, that is not
 /// well formed (`EAOP2.oError`).
@@ -151,6 +163,15 @@ pub fn build_dena2(eas: &[Fea2], room: usize) -> (Vec<u8>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_is_found_again_and_names_are_checked() {
+        let ea = |name: &str| Fea2 { flags: 0, name: name.into(), value: vec![1; name.len()] };
+        let list = build_fea2_list(&[ea("A"), ea("LONGER.NAME"), ea("B*")]);
+        let at = |i| entry_offset(&list, i) as usize;
+        assert_eq!((at(0), list[at(1) + 8], list[at(2) + 8]), (4, b'L', b'B'));
+        assert!(valid_name(b".LONGNAME") && valid_name(b"\x8F B") && !valid_name(b"B*") && !valid_name(b"A\x01"));
+    }
 
     /// An FEA2LIST of these entries, each padded to four bytes.
     fn list(entries: &[(u8, &[u8], &[u8])]) -> Vec<u8> {

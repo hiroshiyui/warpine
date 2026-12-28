@@ -56,7 +56,6 @@ impl Os2Error {
     pub const INVALID_LEVEL: Self = Self(124);
     pub const NEGATIVE_SEEK: Self = Self(131);
     pub const SEEK_ON_DEVICE: Self = Self(132);
-    pub const DIRECTORY_NOT_EMPTY: Self = Self(145);
     pub const CANCEL_VIOLATION: Self = Self(173);
     pub const INVALID_NAME: Self = Self(super::constants::ERROR_INVALID_NAME);
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
@@ -98,7 +97,6 @@ impl fmt::Debug for Os2Error {
             124 => "INVALID_LEVEL",
             131 => "NEGATIVE_SEEK",
             132 => "SEEK_ON_DEVICE",
-            145 => "DIRECTORY_NOT_EMPTY",
             173 => "CANCEL_VIOLATION",
             206 => "FILENAME_EXCED_RANGE",
             233 => "PIPE_NOT_CONNECTED",
@@ -953,6 +951,25 @@ impl EaPlan {
     /// The file's status (that it exists, before its EAs change).
     pub fn query_path_info(&self, level: u32) -> VfsResult<FileStatus> {
         self.backend.query_path_info(&self.rel, level)
+    }
+
+    /// Set `eas` in order (an empty value removes one). A name that is
+    /// there in another case is that attribute. When one fails (its place
+    /// in `eas` and the error), those before it are as they were.
+    pub fn set_all(&self, eas: &[EaEntry]) -> Result<(), (usize, Os2Error)> {
+        let before = self.backend.enum_ea(&self.rel).map_err(|e| (0, e))?;
+        for (i, ea) in eas.iter().enumerate() {
+            let old = before.iter().find(|old| old.name.eq_ignore_ascii_case(&ea.name));
+            let name = old.map_or_else(|| ea.name.clone(), |old| old.name.clone());
+            if let Err(e) = self.set_ea(&EaEntry { name, value: ea.value.clone(), flags: ea.flags }) {
+                for done in &eas[..i] {
+                    let old = before.iter().find(|old| old.name.eq_ignore_ascii_case(&done.name)).cloned();
+                    let _ = self.set_ea(&old.unwrap_or_else(|| EaEntry { name: done.name.clone(), value: Vec::new(), flags: 0 }));
+                }
+                return Err((i, e));
+            }
+        }
+        Ok(())
     }
 
     /// Set one EA (an empty value removes it).
@@ -2203,7 +2220,7 @@ impl DriveManager {
     /// [`Self::find_first`] with the caller's `*phdir` (code review
     /// 2026-12-04: it was ignored, so searches restarted on one handle
     /// leaked): `HDIR_SYSTEM` or a search still open is reused, its old
-    /// search ended first; `HDIR_CREATE` (or any other value) is a new
+    /// search ended first; `HDIR_CREATE` is a new
     /// handle, the lowest free number past `HDIR_SYSTEM`.
     pub fn find_first_at(
         &mut self,
@@ -2213,6 +2230,7 @@ impl DriveManager {
         hdir: u32,
     ) -> VfsResult<(u32, DirEntry)> {
         let reuse = hdir == HDIR_SYSTEM || self.find_handles.contains_key(&hdir);
+        if !reuse && hdir != HDIR_CREATE { return Err(Os2Error::INVALID_HANDLE); }
         if reuse && self.find_handles.contains_key(&hdir) {
             let _ = self.find_close(hdir);
         }

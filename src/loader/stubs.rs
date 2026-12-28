@@ -603,8 +603,10 @@ impl super::Loader {
     /// DosCopy (ordinal 258): copy a file or a folder (`vfs_copy.rs`), or
     /// write a file to a device.
     pub fn dos_copy(&self, psz_src: u32, psz_dst: u32, option: u32) -> u32 {
-        let src = self.read_guest_string(psz_src);
-        let dst = self.read_guest_string(psz_dst);
+        let (src, dst) = match self.read_guest_path(psz_src).and_then(|src| Ok((src, self.read_guest_path(psz_dst)?))) {
+            Ok(names) => names,
+            Err(e) => return e,
+        };
         // The copy runs without the drive manager's lock (ADR-0168).
         self.copy_named(&src, &dst, option).err().map_or(NO_ERROR, |e| e.0)
     }
@@ -691,7 +693,7 @@ impl super::Loader {
     /// would: `FILE_READONLY` is applied (`vfs_hostdir.rs`), hidden, system
     /// and archive have no host counterpart.
     pub fn dos_set_file_mode(&self, psz_name: u32, attr: u32) -> u32 {
-        let name = self.read_guest_string(psz_name);
+        let name = match self.read_guest_path(psz_name) { Ok(name) => name, Err(e) => return e };
         debug!("  DosSetFileMode('{}', 0x{:04X})", name, attr);
         let status = super::vfs::FileStatus {
             creation_date: 0, creation_time: 0, last_access_date: 0, last_access_time: 0,
@@ -707,10 +709,11 @@ impl super::Loader {
     /// DosSetPathInfo (ordinal 219): set a file's or directory's times by
     /// name, as `DosSetFileInfo` does; at level 2 (`FIL_QUERYEASIZE`) its
     /// extended attributes, from the `EAOP2`'s `FEA2LIST`
-    /// ([`Self::dos_set_path_eas`]). `flOptions` (`DSPI_WRTTHRU`) needs
-    /// nothing on the host.
-    pub fn dos_set_path_info(&self, psz_name: u32, level: u32, p_info: u32, cb_info: u32, _flag: u32) -> u32 {
-        let name = self.read_guest_string(psz_name);
+    /// ([`Self::set_eas`]). `flOptions` (`DSPI_WRTTHRU`) needs nothing on
+    /// the host; its other bits are reserved.
+    pub fn dos_set_path_info(&self, psz_name: u32, level: u32, p_info: u32, cb_info: u32, options: u32) -> u32 {
+        if options & !DSPI_WRTTHRU != 0 { return ERROR_INVALID_PARAMETER; }
+        let name = match self.read_guest_path(psz_name) { Ok(name) => name, Err(e) => return e };
         debug!("  DosSetPathInfo('{}', level={})", name, level);
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
             return match self.ea_path(&name, super::file_sharing::PathUse::Change) {
@@ -735,8 +738,10 @@ impl super::Loader {
     /// order. A list that is not well formed sets nothing: its bad entry's
     /// offset goes to `oError` and the result is
     /// `ERROR_EA_LIST_INCONSISTENT` (Control Program Reference; the offset's
-    /// base, the list's start, is Warpine's reading). EA names are kept as
-    /// given (unverified: OS/2 may upper-case them).
+    /// base, the list's start, is Warpine's reading); a name none can have
+    /// is `ERROR_INVALID_EA_NAME`. One that cannot be set is told the same
+    /// way, those before it as they were. A new EA keeps its name as given
+    /// (unverified: OS/2 may upper-case it).
     fn set_eas(&self, target: Option<(u8, String)>, p_info: u32, cb_info: u32) -> u32 {
         match self.read_set_eas(p_info, cb_info) {
             Ok(eas) => self.apply_eas(target, eas, p_info),
@@ -758,10 +763,12 @@ impl super::Loader {
         let head = self.guest_read_buffer(p_fea, 4).ok_or(ERROR_INVALID_PARAMETER)?;
         let cb_list = (u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize).min(super::ea_list::MAX_FEA2_LIST);
         let list = self.guest_read_buffer(p_fea, cb_list.max(4)).ok_or(ERROR_INVALID_PARAMETER)?;
-        super::ea_list::parse_fea2_list(&list).map_err(|offset| {
-            self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), offset);
-            ERROR_EA_LIST_INCONSISTENT
-        })
+        let told = |offset: u32, rc: u32| { self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), offset); rc };
+        let eas = super::ea_list::parse_fea2_list(&list).map_err(|offset| told(offset, ERROR_EA_LIST_INCONSISTENT))?;
+        match eas.iter().position(|ea| !super::ea_list::valid_name(&ea.name)) {
+            Some(bad) => Err(told(super::ea_list::entry_offset(&list, bad), ERROR_INVALID_EA_NAME)),
+            None => Ok(eas),
+        }
     }
 
     /// Set `eas` on `target` in order (an empty value deletes; `None`, a
@@ -774,10 +781,17 @@ impl super::Loader {
                 Ok(p) => p,
                 Err(e) => return e.0,
             };
-            for ea in eas {
-                let flags = if ea.value.is_empty() { 0 } else { ea.flags };
-                let entry = super::vfs::EaEntry { name: super::codepage::cp_decode(&ea.name, cp), value: ea.value, flags };
-                if let Err(e) = plan.set_ea(&entry) { return e.0; }
+            let eas: Vec<_> = eas.into_iter().map(|ea| super::vfs::EaEntry {
+                name: super::codepage::cp_decode(&ea.name, cp),
+                flags: if ea.value.is_empty() { 0 } else { ea.flags },
+                value: ea.value,
+            }).collect();
+            if let Err((bad, e)) = plan.set_all(&eas) {
+                // The list was read and parsed: it is still the program's.
+                let list = self.guest_read::<u32>(p_info.wrapping_add(EAOP2_FEA2LIST))
+                    .and_then(|at| self.guest_read_buffer(at, (self.guest_read::<u32>(at)? as usize).min(super::ea_list::MAX_FEA2_LIST)));
+                self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), list.map_or(0, |list| super::ea_list::entry_offset(&list, bad)));
+                return e.0;
             }
         }
         self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), 0);
@@ -875,8 +889,6 @@ impl super::Loader {
     /// level 1 → FSALLOCATE (18 bytes); level 2 → FSINFO (volume label, 16+ bytes).
     pub fn dos_query_fs_info(&self, drive: u32, level: u32, p_buf: u32, cb_buf: u32) -> u32 {
         debug!("  DosQueryFSInfo(drive={}, level={})", drive, level);
-        if p_buf == 0 { return ERROR_INVALID_FUNCTION; }
-
         // Resolve drive index (0 = current default)
         // 1 = A: … 26 = Z: (code review 2026-12-04: 259 was cut to C:).
         let drive_idx = if drive == 0 {
@@ -921,8 +933,9 @@ impl super::Loader {
                     },
                     Err(e) => return e.0,
                 };
-                let label = info.label.as_bytes();
-                let label_len = label.len().min(11) as u8;
+                // Without the blanks at its end, as the program writes text.
+                let label = super::codepage::cp_encode(info.label.trim_end_matches(' '), self.process_codepage());
+                let label_len = label.len().min(crate::loader::vfs::MAX_VOLUME_LABEL) as u8;
                 // The serial number, the label's length, the label and its
                 // NUL, in one write.
                 let mut out = info.serial_number.to_le_bytes().to_vec();
@@ -932,7 +945,7 @@ impl super::Loader {
                 if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
                 NO_ERROR
             }
-            _ => ERROR_INVALID_FUNCTION,
+            _ => ERROR_INVALID_LEVEL,
         }
     }
 
@@ -943,10 +956,11 @@ impl super::Loader {
     pub fn dos_set_fs_info(&self, drive: u32, level: u32, p_buf: u32, cb_buf: u32) -> u32 {
         debug!("  DosSetFSInfo(drive={}, level={})", drive, level);
         if level != FSIL_VOLSER { return ERROR_INVALID_LEVEL; }
-        if p_buf == 0 || cb_buf == 0 { return ERROR_INVALID_PARAMETER; }
+        if cb_buf == 0 { return ERROR_INSUFFICIENT_BUFFER; }
+        if p_buf == 0 { return ERROR_INVALID_PARAMETER; }
         let Some(cch) = self.guest_read::<u8>(p_buf) else { return ERROR_INVALID_PARAMETER };
         if cch as usize > crate::loader::vfs::MAX_VOLUME_LABEL { return ERROR_LABEL_TOO_LONG; }
-        if cb_buf < 1 + u32::from(cch) { return ERROR_INVALID_PARAMETER; }
+        if cb_buf < 1 + u32::from(cch) { return ERROR_INSUFFICIENT_BUFFER; }
         let Some(raw) = self.guest_read_bytes(p_buf.wrapping_add(1), cch as usize) else { return ERROR_INVALID_PARAMETER };
         // Up to a NUL, as a C string the count includes.
         let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];

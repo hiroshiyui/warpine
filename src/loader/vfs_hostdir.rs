@@ -23,6 +23,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use log::{debug, warn};
 
+use super::constants::{FIND_MAY_HAVE, MUST_HAVE_SHIFT};
 use super::vfs::*;
 use super::file_sharing::{self, PathUse};
 use super::names::{self, wildcard_match};
@@ -370,18 +371,15 @@ fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache
 
 /// Check if a directory entry's attributes pass the OS/2 DosFindFirst filter.
 ///
-/// OS/2 attribute filtering rules:
-/// - Normal files (no special attributes) are always included
-/// - Hidden, system, and directory entries are only included if the
-///   corresponding bit is set in the attribute filter
-/// - The filter acts as an "include these types too" mask, not "must have"
-pub(crate) fn attributes_match(entry_attrs: FileAttribute, filter: FileAttribute) -> bool {
-    // These attribute types are excluded by default — only included if filter requests them
-    let gated = FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0 | FileAttribute::DIRECTORY.0;
-    let entry_gated = entry_attrs.0 & gated;
-
-    // If the entry has any gated attributes, the filter must include them
-    entry_gated == 0 || (entry_gated & filter.0) == entry_gated
+/// - Hidden, system and directory entries are only included if the filter
+///   has their bit ("may have"). Read-only and archived ones always are: the
+///   page says both this (of `FILE_NORMAL`) and the opposite (unverified).
+/// - A bit eight higher ("must have") leaves only entries with that
+///   attribute, and none when the "may have" bit is not set with it.
+pub(crate) fn attributes_match(entry: FileAttribute, filter: FileAttribute) -> bool {
+    const GATED: u32 = FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0 | FileAttribute::DIRECTORY.0;
+    let must = filter.0 >> MUST_HAVE_SHIFT & FIND_MAY_HAVE;
+    entry.0 & GATED & !filter.0 == 0 && must & !(entry.0 & filter.0) == 0
 }
 
 // ── Sharing mode tracking ──
@@ -950,7 +948,8 @@ impl HostDirBackend {
             ErrorKind::NotFound => Os2Error::FILE_NOT_FOUND,
             ErrorKind::PermissionDenied => Os2Error::ACCESS_DENIED,
             ErrorKind::AlreadyExists => Os2Error::FILE_EXISTS,
-            ErrorKind::DirectoryNotEmpty => Os2Error::DIRECTORY_NOT_EMPTY,
+            // "It must be empty": DosDeleteDir has no error of its own for it.
+            ErrorKind::DirectoryNotEmpty => Os2Error::ACCESS_DENIED,
             _ => {
                 // Check for disk full via raw OS error
                 if let Some(os_err) = e.raw_os_error() {
@@ -2062,6 +2061,16 @@ mod tests {
         }
         assert_eq!(b.delete("none"), Err(Os2Error::FILE_NOT_FOUND));
         assert_eq!(b.delete("*.txt"), Err(Os2Error::INVALID_NAME));
+    }
+
+    /// `DosFindFirst`'s "must have" bits: with their "may have" bit they
+    /// leave only entries with the attribute, without it none.
+    #[test]
+    fn must_have_attributes_narrow_a_search() {
+        let is = |entry: u32, filter: u32| attributes_match(FileAttribute(entry), FileAttribute(filter));
+        assert!(is(0x10, 0x1010) && !is(0, 0x1010) && !is(0x10, 0x1000));
+        assert!(is(0x21, 0x2121) && !is(0x20, 0x2121) && !is(0x20, 0x2000));
+        assert!(is(0x21, 0) && !is(0x02, 0) && !is(0x12, 0x10));
     }
 
     #[test]

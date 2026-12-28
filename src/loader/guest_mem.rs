@@ -731,6 +731,9 @@ impl Drop for GuestMemory {
 /// The longest window text read from a guest (an MLE's whole text; 1 MB).
 pub const MAX_WINDOW_TEXT_LEN: usize = 1 << 20;
 
+/// The longest string read from the guest, but a window's text.
+const MAX_GUEST_STRING_LEN: usize = 4096;
+
 impl super::Loader {
     /// Whether an API call may write its output (`len` bytes) at `offset`:
     /// inside guest memory, not Warpine's protected memory, in a shared
@@ -995,10 +998,24 @@ impl super::Loader {
         self.read_guest_string_cp(ptr, cp)
     }
 
+    /// The path at `ptr`: `ERROR_INVALID_PARAMETER` where the program has no
+    /// memory (an empty path is another thing: the current folder), and
+    /// `ERROR_FILENAME_EXCED_RANGE` for one longer than strings are read.
+    pub fn read_guest_path(&self, ptr: u32) -> Result<String, u32> {
+        if ptr == 0 || self.guest_read::<u8>(ptr).is_none() { return Err(super::constants::ERROR_INVALID_PARAMETER); }
+        let path = self.read_guest_string(ptr);
+        let ends = |at: u32| self.guest_read::<u8>(at).is_none_or(|b| b == 0);
+        // No codepage makes fewer characters of a string than a third of
+        // its bytes.
+        if path.len() >= MAX_GUEST_STRING_LEN / 3 && !(0..MAX_GUEST_STRING_LEN as u32).any(|i| ends(ptr.saturating_add(i))) {
+            return Err(super::vfs::Os2Error::FILENAME_EXCED_RANGE.0);
+        }
+        Ok(path)
+    }
+
     /// [`read_guest_string`](Self::read_guest_string) decoded with codepage
     /// `cp` (PM text uses the codepage of its message queue).
     pub fn read_guest_string_cp(&self, ptr: u32, cp: u32) -> String {
-        const MAX_GUEST_STRING_LEN: usize = 4096;
         self.read_guest_text(ptr, cp, MAX_GUEST_STRING_LEN)
     }
 

@@ -531,6 +531,110 @@ static void naming(void)
     check("a path", edit("A\\B", "*", target, sizeof target), ERROR_INVALID_NAME);
 }
 
+/* One attribute `name` = "v", or the question for it, in a list of its own. */
+static struct { ULONG cbList, oNext; BYTE fEA, cbName; USHORT cbValue; char text[24]; } fea;
+static struct { ULONG cbList, oNext; BYTE cbName; char name[23]; } gea;
+static EAOP2 eaop;
+
+static EAOP2 *one_ea(const char *name)
+{
+    ULONG len = strlen(name);
+    memset(&fea, 0, sizeof fea);
+    fea.cbList = 12 + len + 2;
+    fea.cbName = (BYTE)len;
+    fea.cbValue = 1;
+    strcpy(fea.text, name);
+    fea.text[len + 1] = 'v';
+    memset(&gea, 0, sizeof gea);
+    gea.cbList = 9 + len + 1;
+    gea.cbName = (BYTE)len;
+    strcpy(gea.name, name);
+    eaop.fpGEA2List = (PGEA2LIST)&gea;
+    eaop.fpFEA2List = (PFEA2LIST)&fea;
+    eaop.oError = 0;
+    return &eaop;
+}
+
+static APIRET enumerate(const char *path, ULONG from, ULONG room, ULONG *count)
+{
+    static ULONG buffer[64];
+    *count = 0xFFFFFFFF;
+    return DosEnumAttribute(ENUMEA_REFTYPE_PATH, (PVOID)path, from, buffer, room, count, ENUMEA_LEVEL_NO_VALUE);
+}
+
+static APIRET find(const char *pattern, ULONG attributes, HDIR dir)
+{
+    static FILEFINDBUF3 found;
+    ULONG one = 1;
+    APIRET rc = DosFindFirst((PSZ)pattern, &dir, attributes, &found, sizeof found, &one, FIL_STANDARD);
+    if (rc == NO_ERROR) DosFindClose(dir);
+    return rc;
+}
+
+static void describing(void)
+{
+    static FILEFINDBUF3 found;
+    FILESTATUS3 st;
+    char dir[CCHMAXPATH], info[32];
+    ULONG n, one = 1, disk, map;
+
+    check("a folder with a bad attribute name", DosCreateDir((PSZ)"RULES.D", one_ea("A*B")), ERROR_INVALID_EA_NAME);
+    check("-> told where", eaop.oError, 4);
+    check("-> is not made", DosDeleteDir((PSZ)"RULES.D"), ERROR_FILE_NOT_FOUND);
+    one_ea("A.B");
+    fea.cbName = 60;
+    check("with a list cut short", DosCreateDir((PSZ)"RULES.D", &eaop), ERROR_EA_LIST_INCONSISTENT);
+    check("-> is not made", DosDeleteDir((PSZ)"RULES.D"), ERROR_FILE_NOT_FOUND);
+    check("with a good one", DosCreateDir((PSZ)"RULES.D", one_ea("Rule.One")), NO_ERROR);
+    check("one attribute", enumerate("RULES.D", 1, 256, &n) == NO_ERROR && n == 1, 1);
+    check("-> its other case is the same", DosSetPathInfo((PSZ)"RULES.D", FIL_QUERYEASIZE, one_ea("RULE.ONE"), sizeof eaop, 0), NO_ERROR);
+    check("-> still one", enumerate("RULES.D", 1, 256, &n) == NO_ERROR && n == 1, 1);
+    check("attribute 0", enumerate("RULES.D", 0, 256, &n), ERROR_INVALID_PARAMETER);
+    check("no room for the first", enumerate("RULES.D", 1, 8, &n), ERROR_BUFFER_OVERFLOW);
+    check("past the last", enumerate("RULES.D", 2, 8, &n) == NO_ERROR && n == 0, 1);
+    check("those of no file", enumerate("RULES.X", 1, 256, &n), ERROR_FILE_NOT_FOUND);
+    one_ea("RULE.ONE");
+    fea.cbList = 8;
+    check("no room for a value", DosQueryPathInfo((PSZ)"RULES.D", FIL_QUERYEASFROMLIST, &eaop, sizeof eaop), ERROR_BUFFER_OVERFLOW);
+    check("-> how much there is", fea.cbList >= 4 + 8 + 9 + 1, 1);
+    one_ea("A?");
+    fea.cbList = sizeof fea;
+    check("a bad name asked for", DosQueryPathInfo((PSZ)"RULES.D", FIL_QUERYEASFROMLIST, &eaop, sizeof eaop), ERROR_INVALID_EA_NAME);
+    check("asked of no file", DosQueryPathInfo((PSZ)"RULES.X", FIL_QUERYEASFROMLIST, one_ea("A"), sizeof eaop), ERROR_FILE_NOT_FOUND);
+
+    DosQueryPathInfo((PSZ)"RULES.D", FIL_STANDARD, &st, sizeof st);
+    check("a short buffer to set", DosSetPathInfo((PSZ)"RULES.D", FIL_STANDARD, &st, sizeof st - 1, 0), ERROR_INSUFFICIENT_BUFFER);
+    check("an unknown option", DosSetPathInfo((PSZ)"RULES.D", FIL_STANDARD, &st, sizeof st, 1), ERROR_INVALID_PARAMETER);
+
+    put("RULES.D\\F", "f");
+    check("a folder that is not empty", DosDeleteDir((PSZ)"RULES.D"), ERROR_ACCESS_DENIED);
+    DosDelete((PSZ)"RULES.D\\F");
+
+    check("a reserved attribute", find("*", 0x40, HDIR_CREATE), ERROR_INVALID_PARAMETER);
+    put("RULES.F", "f");
+    check("only folders", find("RULES.F", MUST_HAVE_DIRECTORY | FILE_DIRECTORY, HDIR_CREATE), ERROR_NO_MORE_FILES);
+    check("-> are found", find("RULES.D", MUST_HAVE_DIRECTORY | FILE_DIRECTORY, HDIR_CREATE), NO_ERROR);
+    check("-> not without leave", find("RULES.D", 0x1000, HDIR_CREATE), ERROR_NO_MORE_FILES);
+    DosDelete((PSZ)"RULES.F");
+    check("a search that is none", find("*", FILE_NORMAL, 999), ERROR_INVALID_HANDLE);
+    check("-> has no next", DosFindNext(999, &found, sizeof found, &one), ERROR_INVALID_HANDLE);
+
+    DosSetCurrentDir((PSZ)"RULES.D");
+    n = 7;
+    check("no room for the folder's name", DosQueryCurrentDir(0, (PBYTE)dir, &n), ERROR_BUFFER_OVERFLOW);
+    check("-> 8 needed", n, 8);
+    check("-> are enough", DosQueryCurrentDir(0, (PBYTE)dir, &n), NO_ERROR);
+    check("-> 7 of them the name", n == 7 && strcmp(dir, "RULES.D") == 0, 1);
+    DosSetCurrentDir((PSZ)"\\");
+    check("a folder removed", DosDeleteDir((PSZ)"RULES.D"), NO_ERROR);
+
+    DosQueryCurrentDisk(&disk, &map);
+    check("a level of no drive", DosQueryFSInfo(disk, 9, info, sizeof info), ERROR_INVALID_LEVEL);
+    info[0] = 5;
+    check("a label cut short", DosSetFSInfo(disk, FSIL_VOLSER, info, 3), ERROR_INSUFFICIENT_BUFFER);
+    check("a path that is no memory", DosDelete((PSZ)0), ERROR_INVALID_PARAMETER);
+}
+
 /* `standin`: drive C holds a file whose name no codepage 437 program can
    write, made by the integration test. */
 static int stand_in(void)
@@ -562,6 +666,7 @@ int main(int argc, char **argv)
     inheriting();
     copying();
     naming();
+    describing();
     open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
     pointer_and_size(hf);
     locks(hf);

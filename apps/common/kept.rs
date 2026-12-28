@@ -26,7 +26,7 @@ pub fn read<T>(whole: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
 
 /// The new file takes the old one's place. A failure leaves the new one.
 fn settle() {
-    if matches!(file::delete(KEPT), Ok(()) | Err(sys::ERROR_FILE_NOT_FOUND)) {
+    if matches!(file::delete(KEPT), Ok(()) | Err(sys::ERROR_FILE_NOT_FOUND | sys::ERROR_PATH_NOT_FOUND)) {
         let _ = file::rename(FRESH, KEPT);
     }
 }

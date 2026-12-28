@@ -820,9 +820,9 @@ mod tests {
     /// The calls that answer a pointer that is no memory with
     /// `ERROR_INVALID_PARAMETER` whatever their other arguments.
     const ONLY_REFUSALS: &[&str] = &[
-        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
+        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosCreateDir", "DosSetPathInfo", "DosSetFileMode", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
         "DosProtectSetFileLocksL", "DosDevConfig", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
-        "DosAllocThreadLocalMemory", "DosCopy", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
+        "DosAllocThreadLocalMemory", "DosDelete", "DosForceDelete", "DosDeleteDir", "DosSetCurrentDir", "DosMove", "DosCopy", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
         "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
@@ -1031,8 +1031,8 @@ mod tests {
         put(at + 8, &u64::MAX.to_le_bytes());
         assert_ne!(call(&l, "DosAllocThreadLocalMemory", &[0x1_0000, at + 8]), NO_ERROR);
         assert_eq!(l.read_at::<u64>(GuestPtr::wide(at + 8)), Some(u64::MAX));
-        // Without a length's place the buffer is a path's.
-        assert_eq!(call(&l, "DosQueryCurrentDir", &[0, at + 0x400, 0]), NO_ERROR);
+        // Without a length's place nothing says how long the buffer is.
+        assert_eq!(call(&l, "DosQueryCurrentDir", &[0, at + 0x400, 0]), ERROR_INVALID_PARAMETER);
         // DosQueryCurrentDir(disk, pBuf, pcbBuf): too short says what it
         // needs, long enough is filled.
         let (buffer, length) = (at + 0x100, at + 0x200);

@@ -1342,6 +1342,13 @@ pub const ERROR_INVALID_VERIFY_SWITCH: u32 = 118;
 /// An EA name or list a program passed is not well formed (Open Watcom's
 /// bseerr.h).
 pub const ERROR_INVALID_EA_NAME: u32 = 254;
+
+/// `DosFindFirst`'s attributes: the bits an entry may have, and how far
+/// above them the same bits say what it must have. The others are reserved.
+pub const FIND_MAY_HAVE: u32 = 0x37;
+pub const MUST_HAVE_SHIFT: u32 = 8;
+/// `DosSetPathInfo`'s one option.
+pub const DSPI_WRTTHRU: u32 = 0x10;
 pub const ERROR_EA_LIST_INCONSISTENT: u32 = 255;
 /// `DosFindFirst` / `DosFindNext` at `FIL_QUERYEASFROMLIST`: the first
 /// entry's EAs did not fit, so it came at level 2 (Open Watcom's bseerr.h).

@@ -229,7 +229,7 @@ impl VfsFiles<'_> {
     /// Set extended attribute `ea` of file `name` to `value` (an empty
     /// value removes it): 0 or an OS/2 error code.
     pub fn ea_put(&self, name: &[u8], ea: &[u8], value: &[u8]) -> u32 {
-        let Ok((drive, rel)) = self.ea_path(name) else { return Os2Error::FILE_NOT_FOUND.0 };
+        let (drive, rel) = match self.ea_path(name) { Ok(target) => target, Err(e) => return e };
         if ea.is_empty() || ea.len() > 255 { return Os2Error::INVALID_PARAMETER.0; }
         // Checked under the drive lock, written after it (round eight R1).
         let plan = match self.shared.drive_mgr.lock_or_recover().ea_plan(drive, &rel) {
