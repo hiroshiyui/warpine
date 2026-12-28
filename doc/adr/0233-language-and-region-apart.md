@@ -15,7 +15,9 @@
 
 Somebody from Taiwan who lives and works in Japan pays in yen, writes dates as Japan does, and reads messages in Taiwanese Mandarin. Warpine cannot be told so:
 
-- **One value decides all.** `Os2Locale` takes the first of the host's `LC_ALL`, `LC_CTYPE` and `LANG`, and derives the country, the formats of dates, times and money, and the code page from it. A host that has `LC_TIME` and `LC_MONETARY` set for Japan is not heard.
+- **One value decides all.**
+  `Os2Locale` takes the first of the host's `LC_ALL`, `LC_CTYPE` and `LANG`, and derives the country, the formats of dates, times and money, and the code page from it.
+  A host that has `LC_TIME` and `LC_MONETARY` set for Japan is not heard.
 - **A country brings a code page.** `--country 81` alone also starts programs in code page 932, where most Traditional Chinese text cannot be written.
 - **The yen sign is a byte of code page 437** (0x9D), whatever code page the program has. In 932 and 950 that byte is the first half of a character, so the text after it is spoiled.
 - **The host's number separators do not arrive.** `localeconv()` is read, but nothing calls `setlocale` first, so it probably always answers for the C locale.
@@ -67,7 +69,8 @@ The region of a host is `LC_MONETARY`'s territory. People set `LC_TIME` to a for
 - **`DosQueryCtryInfo`:** the country code is the region's, and each format comes from its own aspect.
 - **The currency** is kept as text and written in the code page that is asked for. Where that has no such sign, the ISO 4217 code stands in (`JPY`).
 - **Formats come from a table of Warpine's own,** the number separators included. `localeconv()` goes, with its `unsafe` blocks, so every host gives the same answer.
-- **The environment** a program starts with has `LANG`, and each `LC_…` that differs from it, as decided above. Ported C programs and LIBUNI then find what they look for. The names are Warpine's own, checked ones: nothing of the host's environment is copied (ADR-0066).
+- **The environment** a program starts with has `LANG`, and each `LC_…` that differs from it, as decided above.
+  Ported C programs and LIBUNI then find what they look for. The names are Warpine's own, checked ones: nothing of the host's environment is copied (ADR-0066).
 - **Han shapes** follow the code page where that tells the language (932, 936, 949, 950 and their relatives), else the characters' locale. Japanese shapes stay the default for other languages.
 
 ### 5. Running programs
@@ -87,7 +90,8 @@ Input methods, the keyboard and the time zone follow neither. A choice for a sin
 
 **Twelve factors:** the locale is configuration, kept in the environment, as separate variables and not as one bundle ([config](https://12factor.net/config)).
 
-**Warpine's own (unverified):** which aspects a language and a region fill, the order between `COUNTRY=` and `LANG`, the host's region from `LC_MONETARY`, the two calls, the currency's stand-in, and the table of formats where IBM's own values are not public.
+**Warpine's own (unverified):**
+which aspects a language and a region fill, the order between `COUNTRY=` and `LANG`, the host's region from `LC_MONETARY`, the two calls, the currency's stand-in, and the table of formats where IBM's own values are not public.
 
 ## Alternatives not taken
 
@@ -115,12 +119,17 @@ Input methods, the keyboard and the time zone follow neither. A choice for a sin
 
 - **A third call:** `WrpQueryLocaleInfo` gives the `COUNTRYINFO` a choice would bring, before it is saved. System Setup's preview needs it, and so has no table of formats of its own.
 - **What the session says stands in CONFIG.SYS's place,** after Warpine's settings and before the host. System Setup saves the same choice there, so a choice taken back does not return from the file read at a program's start.
-- **CONFIG.SYS gets an `LC_…` line only for an aspect that differs** from its region's or its language's, and for the formats of a region whose country code belongs to another first (Argentina and Mexico are both 3). `CODEPAGE=` is written only when the user names one: a code page kept from before would beat the new language's.
+- **CONFIG.SYS gets an `LC_…` line only for an aspect that differs** from its region's or its language's, and for the formats of a region whose country code belongs to another first (Argentina and Mexico are both 3).
+  `CODEPAGE=` is written only when the user names one: a code page kept from before would beat the new language's.
 - **The page is called *Language*,** as a tab has little room; `CONFIG /PAGE COUNTRY` still opens it. A region is listed once, its formats in the language most spoken there.
 - **A language in the settings decides the code page too,** so `WrpQueryHostLocale` reports both.
 - **Sorting** is told to programs (`LC_COLLATE`, `WrpQueryLocale`) and changes nothing in `DosQueryCollate`, which has one table.
-- **Programs that `WinStartApp` starts take the locale of that moment** (the Workplace Shell's, so a language chosen in System Setup shows in the next program opened); `DosExecPgm`'s children inherit the environment, as IBM documents. An environment somebody changed is left alone.
+- **Programs that `WinStartApp` starts take the locale of that moment** (the Workplace Shell's, so a language chosen in System Setup shows in the next program opened); `DosExecPgm`'s children inherit the environment, as IBM documents.
+  An environment somebody changed is left alone.
 - **Dates and clocks are CLDR's too,** after the review; the departures are in the manual's *Locale*.
 - **Some formats changed** where CLDR and Warpine's guesses differed: the euro in Bulgaria, for one.
 
-Tests: `settings::locale_names`, `loader::locale`, `loader::locale_formats` (unit); `a_language_and_a_region_reach_a_program_apart`, `a_program_speaks_one_language_and_counts_in_another_region`, `locale_test_runs_as_a_we_program`, `gui_pm_xcountry_test_running_programs_follow_the_sessions_country`, `system_setup_built_by_…_shows_and_saves_settings`; the fuzz targets `host_settings`, `config_sys`, `desktop_proto` and `desktop_state`.
+Tests:
+`settings::locale_names`, `loader::locale`, `loader::locale_formats` (unit);
+`a_language_and_a_region_reach_a_program_apart`, `a_program_speaks_one_language_and_counts_in_another_region`, `locale_test_runs_as_a_we_program`, `gui_pm_xcountry_test_running_programs_follow_the_sessions_country`, `system_setup_built_by_…_shows_and_saves_settings`;
+the fuzz targets `host_settings`, `config_sys`, `desktop_proto` and `desktop_state`.

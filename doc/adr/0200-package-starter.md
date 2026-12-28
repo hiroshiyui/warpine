@@ -160,28 +160,51 @@ the helper cannot tell from a relay outside packages.
 
 ## Addendum 2026-12-17: hardened after the full review
 
-- **Who is served.** This record said a package's binds leave the services directory out. They do, but a process may hold a way in through what it inherits, and the helper did not look at who asked. It now compares the mount namespace of the process at the other end with its own (as the bus's broker does) and closes the connection when they differ, or when the process has ended or cannot be looked at. `SO_PEERPIDFD` (Linux 6.5) makes sure the process looked at is the one that connected.
-- **Letting go.** A program that ends while children of its own still run only closes its connection: the helper then ends 5 seconds after nothing is held or running. Before, CMD.EXE's end after `START X.WAP` ended the helper between the relay's start and its request, and the package ran without namespaces. A program without children still waits for the helper to clean up.
-- **How a package shows itself** comes from the relay: `WARPINE_HEADLESS`, `WARPINE_DESKTOP` and the session's title are passed on, where the package got those of the program that happened to start the helper. The test aids naming host files (`WARPINE_GUI_SCRIPT`, the host picture dump) are removed from the helper's environment.
+- **Who is served.** This record said a package's binds leave the services directory out.
+  They do, but a process may hold a way in through what it inherits, and the helper did not look at who asked.
+  It now compares the mount namespace of the process at the other end with its own (as the bus's broker does) and closes the connection when they differ, or when the process has ended or cannot be looked at.
+  `SO_PEERPIDFD` (Linux 6.5) makes sure the process looked at is the one that connected.
+- **Letting go.** A program that ends while children of its own still run only closes its connection:
+  the helper then ends 5 seconds after nothing is held or running.
+  Before, CMD.EXE's end after `START X.WAP` ended the helper between the relay's start and its request, and the package ran without namespaces.
+  A program without children still waits for the helper to clean up.
+- **How a package shows itself** comes from the relay:
+  `WARPINE_HEADLESS`, `WARPINE_DESKTOP` and the session's title are passed on, where the package got those of the program that happened to start the helper.
+  The test aids naming host files (`WARPINE_GUI_SCRIPT`, the host picture dump) are removed from the helper's environment.
 - **The helper's standard error** goes to `/dev/null` unless it is a terminal: it outlives its starter, and a reader of the starter's pipe waited for it.
 
 **Warpine's choices (unverified):** all of it; the helper is Warpine's own.
 
 ## Addendum 2026-12-17 (round nine K1): the small ends
 
-- **Descriptors placed by the package itself.** The helper placed a relay's descriptors at their numbers in the forked child, before exec. One could land on the number of the pipe through which Rust's standard library learns of a failed exec, which then wrote its report into the passed descriptor and took the start for a success. Now the child only clears close-on-exec on them, where they sit above every target. The started Warpine places them first thing in its `main` (`package_starter::place_passed_fds`), from `WARPINE_PLACE_FDS=<helper PID>:raw=target,...`. That value is honoured only when the process's parent is that helper, so the package's own children ignore it. It is refused whole unless every raw descriptor is above every target, the targets are distinct and below 1024. A raw descriptor no longer open, or one with close-on-exec set, is skipped: the process ran again in place after placing them, and every descriptor Warpine opened since has the flag (code review of round nine K).
+- **Descriptors placed by the package itself.** The helper placed a relay's descriptors at their numbers in the forked child, before exec.
+  One could land on the number of the pipe through which Rust's standard library learns of a failed exec, which then wrote its report into the passed descriptor and took the start for a success.
+  Now the child only clears close-on-exec on them, where they sit above every target.
+  The started Warpine places them first thing in its `main` (`package_starter::place_passed_fds`), from `WARPINE_PLACE_FDS=<helper PID>:raw=target,...`.
+  That value is honoured only when the process's parent is that helper, so the package's own children ignore it.
+  It is refused whole unless every raw descriptor is above every target, the targets are distinct and below 1024.
+  A raw descriptor no longer open, or one with close-on-exec set, is skipped:
+  the process ran again in place after placing them, and every descriptor Warpine opened since has the flag (code review of round nine K).
 - **A connection past the limit** (64 at once, or one arriving while the helper ends) gets `N` with a reason, where it was closed without a word.
-- **The relay logs every failed hand-over**: a refusal with the helper's reason, no answer, or a package path it could not resolve. In each case it runs the package without namespaces, as before. A missing helper stays silent, as it is the usual case where none was started.
-- **The host settings and the allowed-starts file are read through a bound**: at most 64 KB + 1 and 1024 lines of two IDs, where they were read whole after a look at their size (or, for the allowed-starts file, with no bound at all). A line the bound cuts is left out, as its second ID could be another's beginning.
+- **The relay logs every failed hand-over**: a refusal with the helper's reason, no answer, or a package path it could not resolve.
+  In each case it runs the package without namespaces, as before. A missing helper stays silent, as it is the usual case where none was started.
+- **The host settings and the allowed-starts file are read through a bound**:
+  at most 64 KB + 1 and 1024 lines of two IDs, where they were read whole after a look at their size (or, for the allowed-starts file, with no bound at all).
+  A line the bound cuts is left out, as its second ID could be another's beginning.
 
 **Warpine's choices (unverified):** all of it.
 
 ## Addendum 2026-12-17 (round nine K2): requests from under a package run without namespaces
 
-The helper refused peers in another mount namespace, but a package run without namespaces is in the helper's own. It could ask for a start without its restrictions (`WARPINE_GUEST_READ_ONLY`, `WARPINE_NO_SOUND`, `WARPINE_CLIENT_NETWORK`). The helper now looks at the requester's ancestry: its own process, then its parents (`/proc/<pid>/stat`), up to the helper or init, at most 64 steps. At each step it checks the package records of the session's guarded directories (ADR-0172 addendum part 2), the login's and the request's thread directory's.
+The helper refused peers in another mount namespace, but a package run without namespaces is in the helper's own.
+It could ask for a start without its restrictions (`WARPINE_GUEST_READ_ONLY`, `WARPINE_NO_SOUND`, `WARPINE_CLIENT_NETWORK`).
+The helper now looks at the requester's ancestry: its own process, then its parents (`/proc/<pid>/stat`), up to the helper or init, at most 64 steps.
+At each step it checks the package records of the session's guarded directories (ADR-0172 addendum part 2), the login's and the request's thread directory's.
 
 - **The requester is a package's own process:** refused. A relay never is one, as it hands over before it writes its record, so such a request was made from inside the package.
-- **A process above it is a package's:** the request's restriction variables are dropped. In their place come those the requester was started with, read from its `/proc/<pid>/environ` while it still runs (checked through its pidfd). Those were set by the Warpine code that started it, which no guest reaches. If they cannot be read, the request is refused.
+- **A process above it is a package's:** the request's restriction variables are dropped.
+  In their place come those the requester was started with, read from its `/proc/<pid>/environ` while it still runs (checked through its pidfd).
+  Those were set by the Warpine code that started it, which no guest reaches. If they cannot be read, the request is refused.
 - **Deeper than 64 steps:** taken as a package's.
 
 Left open: a package started by a confined program without a starter cannot write its record (its process is confined already). Processes under it are not known this way, and keep only what they inherited.
@@ -190,23 +213,43 @@ Left open: a package started by a confined program without a starter cannot writ
 
 ## Addendum 2026-12-25: the input methods' launcher (round sixty-one)
 
-The starter also starts the launcher of the input methods (ADR-0215, stage 5) for the desktop server, which is in the sandbox of the program that started it. The request is one packet of its own, `I` and an engine's package ID or nothing, with the descriptor of the launcher's link. No path and no variable can be given, so what it starts is the same whoever asks: the engines the user chose, or an installed one. A request from a package's process, or one started from a package, is refused, and no more than four launchers run at once. A program outside packages whose Warpine process was taken over could ask without being the desktop server. It could then have learned words deleted, which `WrpClearEngineData` offers it anyway, and question an engine that knows them. That is accepted: such a process may be the desktop server itself, which every key goes through.
+The starter also starts the launcher of the input methods (ADR-0215, stage 5) for the desktop server, which is in the sandbox of the program that started it.
+The request is one packet of its own, `I` and an engine's package ID or nothing, with the descriptor of the launcher's link.
+No path and no variable can be given, so what it starts is the same whoever asks: the engines the user chose, or an installed one.
+A request from a package's process, or one started from a package, is refused, and no more than four launchers run at once.
+A program outside packages whose Warpine process was taken over could ask without being the desktop server.
+It could then have learned words deleted, which `WrpClearEngineData` offers it anyway, and question an engine that knows them. That is accepted:
+such a process may be the desktop server itself, which every key goes through.
 
 The launcher holds nothing of the starter's life; it ends with its link.
 
 ## Addendum 2026-12-25: a package starts another from inside its namespaces (round sixty-four)
 
-A package could not start another one: the other's mount folder cannot be made in the starter's namespaces, and the helper serves no process in them. Now the package's **anchor** speaks for it, the process outside that started it and waits for it.
+A package could not start another one: the other's mount folder cannot be made in the starter's namespaces, and the helper serves no process in them.
+Now the package's **anchor** speaks for it, the process outside that started it and waits for it.
 
 A program that took over its Warpine process can send anything over what it holds, so nothing from inside decides what the other package gets.
 
-- **A link in.** The anchor passes the package's first process one end of a socket pair (`WARPINE_START_FD`, named with the kernel's number of the socket, by which the child knows it even when its parent has ended meanwhile, as the bus link is now). A process that starts another sends the anchor one end of a new pair and gives it the other. At most 256 links a package. The anchor never waits to send on one: its package could have filled it.
-- **The request.** Warpine, started for a package file inside another package's namespaces, asks over its link for a connection to the helper. The anchor makes that connection, brings one end to the helper (`U`) with the restrictions the package passes on, and answers with the other. The helper so reads no socket a package's process ever held: one kept there could take away its time limits.
+- **A link in.**
+  The anchor passes the package's first process one end of a socket pair (`WARPINE_START_FD`, named with the kernel's number of the socket, by which the child knows it even when its parent has ended meanwhile, as the bus link is now).
+  A process that starts another sends the anchor one end of a new pair and gives it the other. At most 256 links a package. The anchor never waits to send on one:
+  its package could have filled it.
+- **The request.** Warpine, started for a package file inside another package's namespaces, asks over its link for a connection to the helper.
+  The anchor makes that connection, brings one end to the helper (`U`) with the restrictions the package passes on, and answers with the other.
+  The helper so reads no socket a package's process ever held: one kept there could take away its time limits.
 - **What stays inside.** The package's `BEGINLIBPATH` and `ENDLIBPATH` are not passed on: its folders could give the other package a DLL it lacks.
-- **What is believed.** The restrictions, and whether there is a desktop server, come from the anchor. A request that names them, or says that the package is an input method engine, is refused: an engine started so would answer questions about what the user typed, and a desktop of its own would reach the host's display. The helper takes `U` only from a process outside every package, and only with the folders kept from the package's guest, by which the started package is known as started by it. So all rules for a package started by another hold: its ID the user's to allow or held to a known key, and never asked about on the way.
-- **The started package** runs in namespaces of its own, with its own manifest's files. Of the network and the sound it gets no more than its starter has, whatever its manifest asks for, and so on down the line. Before, the restrictions of a package were passed on but not looked at when the other's sandbox was made.
+- **What is believed.** The restrictions, and whether there is a desktop server, come from the anchor.
+  A request that names them, or says that the package is an input method engine, is refused:
+  an engine started so would answer questions about what the user typed, and a desktop of its own would reach the host's display.
+  The helper takes `U` only from a process outside every package, and only with the folders kept from the package's guest, by which the started package is known as started by it.
+  So all rules for a package started by another hold: its ID the user's to allow or held to a known key, and never asked about on the way.
+- **The started package** runs in namespaces of its own, with its own manifest's files.
+  Of the network and the sound it gets no more than its starter has, whatever its manifest asks for, and so on down the line.
+  Before, the restrictions of a package were passed on but not looked at when the other's sandbox was made.
 - **A package's own ID stays inside.** Another program of the same package runs in its sandbox, as before, and the helper's start of one is refused: a file with the same ID could name more grants than the user saw.
-- **Limits.** A package has at most 8 others running that it started, all packages together half of the helper's 64 connections, as a program outside packages that finds them taken would run its package without namespaces. A request has ten seconds in all, not for each of its packets.
+- **Limits.**
+  A package has at most 8 others running that it started, all packages together half of the helper's 64 connections, as a program outside packages that finds them taken would run its package without namespaces.
+  A request has ten seconds in all, not for each of its packets.
 - **A package that ends first.** The anchor waits up to two seconds for a process its package left behind to have its request brought. One that asks later starts no other package.
 - **The helper still serves no process of a package itself.** What the first addendum of 2026-12-17 says holds. The package records of private sessions are looked at too now, not only the login's.
 

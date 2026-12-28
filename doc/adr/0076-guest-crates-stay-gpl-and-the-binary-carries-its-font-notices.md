@@ -12,7 +12,9 @@
 
 An intellectual-property review left two licensing questions open after ADR-0074.
 
-1. **The guest crates.** `warpine-os2-sys`, `warpine-os2-rt` and `warpine-os2` are linked statically into every OS/2 program built with them. Under GPL-3.0-or-later, each such program is itself covered by the GPL. ADR-0074 asked whether they should offer a linking exception or a more permissive licence. The options weighed were:
+1. **The guest crates.** `warpine-os2-sys`, `warpine-os2-rt` and `warpine-os2` are linked statically into every OS/2 program built with them.
+   Under GPL-3.0-or-later, each such program is itself covered by the GPL.
+   ADR-0074 asked whether they should offer a linking exception or a more permissive licence. The options weighed were:
    - MPL-2.0 (file-level copyleft);
    - MIT OR Apache-2.0;
    - LGPL-3.0-or-later;
@@ -24,12 +26,16 @@ An intellectual-property review left two licensing questions open after ADR-0074
 
 ## Decision
 
-- **The guest crates stay GPL-3.0-or-later.** Programs built with them are covered by the GPL (version 3 or later). This keeps the platform's own runtime and what is built on it Free Software, in line with the project's goal. A program that must not be GPL can still be written against the OS/2 API with another toolchain (Open Watcom's headers and libraries); Warpine runs it either way.
+- **The guest crates stay GPL-3.0-or-later.** Programs built with them are covered by the GPL (version 3 or later).
+  This keeps the platform's own runtime and what is built on it Free Software, in line with the project's goal.
+  A program that must not be GPL can still be written against the OS/2 API with another toolchain (Open Watcom's headers and libraries); Warpine runs it either way.
 - **The binary carries its notices.** `warpine --licenses` prints, from text compiled into the binary (`include_str!`):
   - Warpine's licence notice;
   - IBM Plex's copyright notice and the OFL;
   - GNU Unifont's authors and licence statement (GPL-2.0-or-later with the font embedding exception), and the OFL under which it is also available.
-- **The repository carries Unifont's notices.** `vendor/unifont/LICENSE.txt` holds the "Unifont AUTHORS" and "LICENSE" sections of the release's README, copied unchanged. `vendor/unifont/OFL-1.1.txt` is the release's `OFL-1.1.txt`, unchanged.
+- **The repository carries Unifont's notices.**
+  `vendor/unifont/LICENSE.txt` holds the "Unifont AUTHORS" and "LICENSE" sections of the release's README, copied unchanged.
+  `vendor/unifont/OFL-1.1.txt` is the release's `OFL-1.1.txt`, unchanged.
 
 ## Consequences
 

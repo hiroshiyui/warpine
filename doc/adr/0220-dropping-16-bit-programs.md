@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-12-22); built 2026-12-23
 - **Date:** 2026-12-22
 - **Deciders:** the maintainer, with Claude.
-- **Supersedes:** ADR-0136 (16-bit DLLs), ADR-0137 (registered VIO / KBD / MOU subsystems), ADR-0138 (16-bit code calling 32-bit DLLs); the 16-bit programs' parts of ADR-0050 (OS/2 1.x semaphores), ADR-0049 (shared segments), ADR-0113 (ring 3), ADR-0131 (their exemption from NX) and ADR-0219 (their loads)
+- **Supersedes:**
+  ADR-0136 (16-bit DLLs), ADR-0137 (registered VIO / KBD / MOU subsystems), ADR-0138 (16-bit code calling 32-bit DLLs); the 16-bit programs' parts of ADR-0050 (OS/2 1.x semaphores), ADR-0049 (shared segments), ADR-0113 (ring 3), ADR-0131 (their exemption from NX) and ADR-0219 (their loads)
 - **Keeps:** ADR-0040 (information segments), ADR-0134 (LDT tiling, Far16 calls), ADR-0110's exceptions in 16-bit code
 - **Sources:** Open Watcom's 32-bit headers (`bsesub.h`, `bsedos.h`, `pmavio.h`, `bdcalls.h`: which calls are `APIENTRY16`); the fixups of the pinned LIBCn and LIBCx binaries (`vendor/setup_ported.sh`, ADR-0175) and of Warpine's samples.
 
@@ -11,7 +12,10 @@
 
 Warpine runs 32-bit programs (LX), its own 64-bit ones (WE), and 16-bit programs of OS/2 1.x (NE). The 16-bit side was finished in December 2026 and works.
 
-Who would use it? A 16-bit OS/2 application still in production most likely runs on the real OS/2, in a virtual machine, and its maintainers have no reason to move it here. This is the maintainer's judgement; nobody has been asked. New software is written for the 32-bit API or for WE. Warpine's goal is an API-compatible base for a Free Software platform, with legacy applications handled case by case.
+Who would use it?
+A 16-bit OS/2 application still in production most likely runs on the real OS/2, in a virtual machine, and its maintainers have no reason to move it here.
+This is the maintainer's judgement; nobody has been asked. New software is written for the 32-bit API or for WE.
+Warpine's goal is an API-compatible base for a Free Software platform, with legacy applications handled case by case.
 
 Keeping it has a price:
 
@@ -44,14 +48,18 @@ Keeping it has a price:
 
 ### 3. What a program gets instead
 
-- **Starting an NE program** fails before any of it runs: `DosExecPgm` with `ERROR_BAD_EXE_FORMAT` (193), `WinStartApp` with `PMERR_INVALID_APPL`. (`DosStartSession` starts nothing: it is a stub.) The command line says that the file is a 16-bit OS/2 1.x program and that Warpine no longer runs those. Only the header's signature is looked at.
+- **Starting an NE program** fails before any of it runs: `DosExecPgm` with `ERROR_BAD_EXE_FORMAT` (193), `WinStartApp` with `PMERR_INVALID_APPL`.
+  (`DosStartSession` starts nothing: it is a stub.) The command line says that the file is a 16-bit OS/2 1.x program and that Warpine no longer runs those.
+  Only the header's signature is looked at.
 - **Loading an NE DLL** fails with `ERROR_BAD_EXE_FORMAT`. `wap` refuses to pack an NE program or DLL.
 - **A 32-bit program that calls a 16-bit entry point that went** ends with a report that names the call. Returning from it is not safe: a 16-bit Pascal call removes its own arguments, and only a known call says how many.
 - **`DosQueryAppType`** still says that an NE file is a 16-bit program.
 
 ### 4. Replacing VIO, KBD and MOU calls is refused
 
-A 32-bit program may call `VioRegister`, `KbdRegister` and `MouRegister`, but the routine it registers is 16-bit code, in practice in an NE DLL. The registration fails: `ERROR_VIO_REGISTER`, `ERROR_KBD_REGISTER`, `ERROR_MOUSE_REGISTER`. The router (`ne_register16.rs`, 530 lines) goes. No 32-bit program that needs it is known (decided by the maintainer).
+A 32-bit program may call `VioRegister`, `KbdRegister` and `MouRegister`, but the routine it registers is 16-bit code, in practice in an NE DLL.
+The registration fails: `ERROR_VIO_REGISTER`, `ERROR_KBD_REGISTER`, `ERROR_MOUSE_REGISTER`. The router (`ne_register16.rs`, 530 lines) goes.
+No 32-bit program that needs it is known (decided by the maintainer).
 
 ### 5. When
 
@@ -82,9 +90,13 @@ In a round of its own, before round forty-eight, so that the kernel rounds no lo
 ## As built (2026-12-23)
 
 - **The tag** is `16bit-ne-support-removal`, on the last commit before the change.
-- **A call that went** ends the program as an unhandled exception does: the report names it ("DOSCALLS.49 is a 16-bit OS/2 call Warpine does not provide"), the exit list runs with `TC_EXCEPTION`, the exit code is 1. Found on the way: an exit routine started from 16-bit code ran with 16-bit segments and faulted, so also after a fault in a Far16 thunk; it starts flat now.
+- **A call that went** ends the program as an unhandled exception does:
+  the report names it ("DOSCALLS.49 is a 16-bit OS/2 call Warpine does not provide"), the exit list runs with `TC_EXCEPTION`, the exit code is 1.
+  Found on the way: an exit routine started from 16-bit code ran with 16-bit segments and faulted, so also after a fault in a Far16 thunk; it starts flat now.
 - **`DosSetSigHandler`** keeps a handler and gives it back, and never calls it; **`DosFlagProcess`** tells whether the process is there. A 32-bit program ignored the flags before, too.
-- **Thread 1 in 16-bit code** now takes signals and terminations as in 32-bit code: its handlers and exit routines run flat. Before, 1.x signal handlers had it interrupt a blocking call that a 32-bit program then made again for ever (Ctrl+C at `KbdCharIn` through a thunk), and a termination from another thread skipped the exit list.
-- **The evidence** for the five Control Program calls: the 16:16 imports of every LX program and DLL in the samples, the applications and the pinned ports. Outside VIO, KBD and MOU the only others were `DOSCALLS.69` and `WDIO` in Open Watcom's `parserv.exe`, which Warpine never provided.
+- **Thread 1 in 16-bit code** now takes signals and terminations as in 32-bit code: its handlers and exit routines run flat.
+  Before, 1.x signal handlers had it interrupt a blocking call that a 32-bit program then made again for ever (Ctrl+C at `KbdCharIn` through a thunk), and a termination from another thread skipped the exit list.
+- **The evidence** for the five Control Program calls: the 16:16 imports of every LX program and DLL in the samples, the applications and the pinned ports.
+  Outside VIO, KBD and MOU the only others were `DOSCALLS.69` and `WDIO` in Open Watcom's `parserv.exe`, which Warpine never provided.
 - **The modules:** `loader/far16.rs`, `far16_signal.rs`, `far16_sub.rs`.
 - **The chart:** 5 of 235 calls of the 16-bit Control Program (141 before), 0 of 70 of the shell (24), and 100 of 110 of VIO, KBD and MOU, unchanged. The whole change took about 10000 lines out of the tree.

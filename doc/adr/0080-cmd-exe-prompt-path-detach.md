@@ -4,7 +4,8 @@
 - **Date:** 2026-11-20
 - **Sources:**
   - OS/2's PROMPT (its `$` codes), PATH and DETACH as IBM's public *OS/2 Command Reference* describes them, followed for what is implemented;
-  - the code: `src/loader/cmd/prompt.rs`, `src/loader/cmd/builtins.rs` (`cmd_prompt`, `cmd_path`), `src/loader/cmd/external.rs` (`child_command`, `cmd_detach`), `src/loader/cmd.rs` (`write_prompt`), `src/loader/lx_loader.rs` (`Loader::load`);
+  - the code:
+    `src/loader/cmd/prompt.rs`, `src/loader/cmd/builtins.rs` (`cmd_prompt`, `cmd_path`), `src/loader/cmd/external.rs` (`child_command`, `cmd_detach`), `src/loader/cmd.rs` (`write_prompt`), `src/loader/lx_loader.rs` (`Loader::load`);
   - the samples: `samples/cmd_scripts/session.cmd`, `samples/cmd_tool` (`touch`).
 
 ## Context
@@ -16,7 +17,9 @@ Stage 2's last slice:
 
 START needs several VIO sessions on one desktop, which Warpine does not have yet (`doc/TODOs.md`), so it waits.
 
-While I checked the code for unchecked `length - 1` arithmetic (the `DosEditName` fault, ADR-0079), I found one more case: `Loader::load` did not check the executable's entry and stack object numbers. The LX parser lets 0 through, which is valid for a DLL, so an executable claiming object 0 made `setup_guest` index the object table at `0 - 1` and panic.
+While I checked the code for unchecked `length - 1` arithmetic (the `DosEditName` fault, ADR-0079), I found one more case:
+`Loader::load` did not check the executable's entry and stack object numbers.
+The LX parser lets 0 through, which is valid for a DLL, so an executable claiming object 0 made `setup_guest` index the object table at `0 - 1` and panic.
 
 ## Decision
 

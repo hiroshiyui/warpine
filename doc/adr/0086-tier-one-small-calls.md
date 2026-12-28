@@ -4,7 +4,8 @@
 - **Date:** 2026-11-20
 - **Sources:**
   - Open Watcom's `h/os2/pmwin.h`, `pmwp.h`, `bsedos.h`, `bseerr.h`, `pmsei.h`, `pmtypes.h`;
-  - the OS/2 Warp 4.5 Toolkit's `pmwin.h` and `bsedos.h` at the commit ADR-0072 pins (prototypes Open Watcom lacks: `WinGetDlgMsg`, `WinEnumClipbrdFmts`, `DosVerifyPidTid`, `DosRawReadNPipe`, `DosRawWriteNPipe`; the `ERRINFO` and `POINTERINFO` layouts);
+  - the OS/2 Warp 4.5 Toolkit's `pmwin.h` and `bsedos.h` at the commit ADR-0072 pins (prototypes Open Watcom lacks:
+    `WinGetDlgMsg`, `WinEnumClipbrdFmts`, `DosVerifyPidTid`, `DosRawReadNPipe`, `DosRawWriteNPipe`; the `ERRINFO` and `POINTERINFO` layouts);
   - `doc/os2_ordinals.md` (all the ordinals, PMWP's included);
   - the code:
     - `src/loader/pm_winutil.rs`, `src/loader/dos_misc.rs`;
@@ -13,7 +14,9 @@
 
 ## Context
 
-A survey of the OS/2 2.0 to 4.0 exports Warpine lacked (the Tier 1 list) found small calls that ordinary programs use: string helpers, dialog helpers, painting helpers, waits, pointers made from bitmaps, error information, libraries, the high-resolution timer, protected file handles, queue peeking, and saving a window's position. Each is small; together they close common gaps.
+A survey of the OS/2 2.0 to 4.0 exports Warpine lacked (the Tier 1 list) found small calls that ordinary programs use:
+string helpers, dialog helpers, painting helpers, waits, pointers made from bitmaps, error information, libraries, the high-resolution timer, protected file handles, queue peeking, and saving a window's position.
+Each is small; together they close common gaps.
 
 ## Decision
 
@@ -63,12 +66,16 @@ A survey of the OS/2 2.0 to 4.0 exports Warpine lacked (the Tier 1 list) found s
      - Open, Close, Read, Write, SetFilePtr, SetFileSize, Query/SetFHState, Query/SetFileInfo, EnumAttribute;
      - each is the plain call, once the FHLOCK matches the handle's. An FHLOCK is derived from the handle, so no table is kept.
    - **`DosPeekQueue`:** queue elements now have element codes; `DosReadQueue` reads the element a code names.
-3. **PMWP** becomes a built-in module (base 28672; `STUB_AREA_SIZE` 29696) with `WinStoreWindowPos` / `WinRestoreWindowPos`. These keep Warpine's own record (`WRPWPOS1`: position, size, state, normal position, icon position) in the user profile; OS/2's layout is not public. Restoring a minimized or maximized frame sets its normal position first, then the state.
+3. **PMWP** becomes a built-in module (base 28672; `STUB_AREA_SIZE` 29696) with `WinStoreWindowPos` / `WinRestoreWindowPos`.
+   These keep Warpine's own record (`WRPWPOS1`: position, size, state, normal position, icon position) in the user profile; OS/2's layout is not public.
+   Restoring a minimized or maximized frame sets its normal position first, then the state.
 4. **Fixes found on the way:**
    - `WinFillRect` resolves its colour against its presentation space (RGB after `GpiCreateLogColorTable(LCOLF_RGB)`), as `WinDrawText` does; it used the global colour mapping, so RGB 0 drew the background colour.
    - `DosReadQueue`'s wait flag was inverted: `DCWW_WAIT` (0) now waits, `DCWW_NOWAIT` (1) returns `ERROR_QUE_EMPTY`.
    - Every built-in module (`module_base`), REXX and REXXAPI included, counts as loaded: `DosQueryModuleHandle` gives it a handle on first use, and `DosLoadModule` no longer keeps its own list.
-   - `DosQueryProcAddr` by ordinal on a registry-dispatched built-in module finds only ordinals Warpine implements; any ordinal was resolved before. Open Watcom's C runtime probes DOSCALLS for its large-file calls (`DosOpenL` …) once `DosQueryModuleHandle("DOSCALLS")` answers; it now falls back to `DosOpen`, as on a system without them. Sub-dispatched modules (PMWIN, PMGPI, VIO / KBD / MOU) resolve every ordinal, as before.
+   - `DosQueryProcAddr` by ordinal on a registry-dispatched built-in module finds only ordinals Warpine implements; any ordinal was resolved before.
+     Open Watcom's C runtime probes DOSCALLS for its large-file calls (`DosOpenL` …) once `DosQueryModuleHandle("DOSCALLS")` answers; it now falls back to `DosOpen`, as on a system without them.
+     Sub-dispatched modules (PMWIN, PMGPI, VIO / KBD / MOU) resolve every ordinal, as before.
 5. **Left out:**
    - **No public prototype:** `WinGetErasePS` / `WinReleaseErasePS`, `WinMsgSemWait` / `WinMsgMuxSemWait` appear in no public header; `DosSetCp` is the 16-bit-era call (32-bit programs use `DosSetProcessCp`).
    - **Architectural, for later:**

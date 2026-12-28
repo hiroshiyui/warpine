@@ -6,13 +6,17 @@
 
 ## Context
 
-ADR-0019 gates every commit on `cargo test` and clippy through the pre-commit hook. The integration tests run real Warpine processes, each with a KVM virtual machine (about 290 MB of host memory), and some tests start further Warpine processes (`DosExecPgm`, `WinStartApp`, CMD.EXE pipelines).
+ADR-0019 gates every commit on `cargo test` and clippy through the pre-commit hook.
+The integration tests run real Warpine processes, each with a KVM virtual machine (about 290 MB of host memory), and some tests start further Warpine processes (`DosExecPgm`, `WinStartApp`, CMD.EXE pipelines).
 
-On 2026-11-18 a test program started itself without end. Nothing on the host limited it: the user session had `TasksMax=infinity`. The kernel's out-of-memory killer finally ended processes outside the test run, including the developer's other work. ADR-0028 fixes the cause inside Warpine, but a test run should be contained whatever goes wrong in it.
+On 2026-11-18 a test program started itself without end. Nothing on the host limited it: the user session had `TasksMax=infinity`.
+The kernel's out-of-memory killer finally ended processes outside the test run, including the developer's other work.
+ADR-0028 fixes the cause inside Warpine, but a test run should be contained whatever goes wrong in it.
 
 ## Decision
 
-- **The pre-commit hook runs `cargo test` and `cargo clippy` inside a transient `systemd-run --user --scope`** with `MemoryMax` (default 24G), `MemorySwapMax=0` and `TasksMax` (default 4096). The limits are overridable through `WARPINE_TEST_MEMORY_MAX` / `WARPINE_TEST_TASKS_MAX`.
+- **The pre-commit hook runs `cargo test` and `cargo clippy` inside a transient `systemd-run --user --scope`** with `MemoryMax` (default 24G), `MemorySwapMax=0` and `TasksMax` (default 4096).
+  The limits are overridable through `WARPINE_TEST_MEMORY_MAX` / `WARPINE_TEST_TASKS_MAX`.
 - **Without a user systemd instance** (containers, CI, other systems), the hook prints a warning and runs the checks without caps, as before.
 - **Long or process-starting test runs outside the hook** use the same scope by hand (README, developer guide), and Warpine runs in tests are wrapped in `timeout` and followed by a check that no Warpine process is left.
 

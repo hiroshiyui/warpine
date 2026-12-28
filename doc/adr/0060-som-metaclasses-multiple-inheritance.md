@@ -13,7 +13,9 @@
 Open Watcom's `animals` sample is the next program to run. It uses what stage 1 left out:
 
 - **Metaclasses with data and methods.** `M_Animal` keeps the sequence of live animals in each class object and has the constructor `newAnimal`; its `somInit` runs when a class object is made.
-- **A derived metaclass.** `Dog` asks for the metaclass `Kennel`, while its parent `Animal` has `M_Animal`. Neither metaclass descends from the other, so SOM derives one from both: `Kennel`'s `newDog` calls `M_Animal`'s `newAnimal` on the same class object. The derived metaclass has two parents.
+- **A derived metaclass.** `Dog` asks for the metaclass `Kennel`, while its parent `Animal` has `M_Animal`.
+  Neither metaclass descends from the other, so SOM derives one from both: `Kennel`'s `newDog` calls `M_Animal`'s `newAnimal` on the same class object.
+  The derived metaclass has two parents.
 - **The runtime's own services:**
   - the allocation variables `SOMMalloc`, `SOMRealloc` and `SOMFree`;
   - `somPrintf`;
@@ -28,7 +30,9 @@ Stage 1's tokens could not serve two parents:
 
 ### Tokens
 
-- **Method tokens.** A method token names one method introduced by one class: its index in the runtime's list of all methods, plus one. Each class maps the tokens it supports to its procedures (`SomClass::slots`). So a token works on the introducing class and on every descendant, through any parent.
+- **Method tokens.** A method token names one method introduced by one class: its index in the runtime's list of all methods, plus one.
+  Each class maps the tokens it supports to its procedures (`SomClass::slots`).
+  So a token works on the introducing class and on every descendant, through any parent.
 - **Data tokens.** A data token is the introducing class's object.
   - Each class lists where every ancestor's instance data lies in its instances (`SomClass::parts`).
   - `somDataResolve(obj, token)` looks the token up in the object's class. An unknown token gives 0.
@@ -58,10 +62,13 @@ Stage 1's tokens could not serve two parents:
 
 ### The runtime's services
 
-- **The heap.** `SomHeap` carves 64 KB arenas from the memory manager into blocks rounded to 16 bytes and keeps freed blocks by size; a block over 32 KB gets pages of its own. Objects, method tables, `somId`s, names and `SOMMalloc` blocks all come from it, so an object no longer takes a page.
+- **The heap.**
+  `SomHeap` carves 64 KB arenas from the memory manager into blocks rounded to 16 bytes and keeps freed blocks by size; a block over 32 KB gets pages of its own.
+  Objects, method tables, `somId`s, names and `SOMMalloc` blocks all come from it, so an object no longer takes a page.
 - **Allocation variables.** `SOMMalloc`, `SOMCalloc`, `SOMRealloc` and `SOMFree` are exported data holding the addresses of the runtime's procedures (ordinals 12–15), so a program calls through them and may replace them.
 - **Levels.** `SOM_TraceLevel`, `SOM_WarnLevel` and `SOM_AssertLevel` are exported `long`s. The bindings' `SOM_MethodDebug` prints a line per method entered while `SOM_TraceLevel` is set.
-- **`somPrintf`** formats like C's `printf` (`c_format`: integer, string, character, pointer and floating conversions, flags, width, precision, lengths). It reads at most nine argument words from the call and writes at most 64 KB to standard output.
+- **`somPrintf`** formats like C's `printf` (`c_format`: integer, string, character, pointer and floating conversions, flags, width, precision, lengths).
+  It reads at most nine argument words from the call and writes at most 64 KB to standard output.
 - **New `SOMObject` methods.**
   - `somPrintSelf` writes `{An instance of class C at address A}`.
   - `somDumpSelf(level)` writes that line indented, then calls the object's `somDumpSelfInt`.
@@ -99,4 +106,7 @@ Stage 1's tokens could not serve two parents:
 
 ## Addendum (2026-11-23): `somDataResolve` and an unknown token
 
-IBM's SOM Programming Reference contradicts "an unknown token gives 0": `somDataResolve` treats an object without the token's data as a runtime error, and `somDataResolveChk` is the form that returns NULL. Warpine now raises `SOMERROR_BadArgument` (20199, fatal) through `SOMError`; the code is Warpine's choice, as the Reference names none. `somDataResolveChk` is exported by name at Warpine's ordinal 3079 (ADR-0071), since IBM's is unknown.
+IBM's SOM Programming Reference contradicts "an unknown token gives 0":
+`somDataResolve` treats an object without the token's data as a runtime error, and `somDataResolveChk` is the form that returns NULL.
+Warpine now raises `SOMERROR_BadArgument` (20199, fatal) through `SOMError`; the code is Warpine's choice, as the Reference names none.
+`somDataResolveChk` is exported by name at Warpine's ordinal 3079 (ADR-0071), since IBM's is unknown.

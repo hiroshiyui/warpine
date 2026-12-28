@@ -230,16 +230,20 @@ make -C apps install                                # after the build above: the
 cargo run -- ~/.local/share/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
 ```
 
-- **Things to try:** open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List, or Ctrl+Shift+Esc for the process manager, which closes a program that hangs. **Shut down** is in the desktop's pop-up menu.
+- **Things to try:**
+  open the Drives and Trash Bin folders, drag files between folder views, press Ctrl+Esc for the Window List, or Ctrl+Shift+Esc for the process manager, which closes a program that hangs.
+  **Shut down** is in the desktop's pop-up menu.
 - **As a login session:** with [cage](https://github.com/cage-kiosk/cage) installed, `sudo dist/session/install.sh` adds "Warpine" to the login screen ([ADR-0206](doc/adr/0206-login-session-level-one.md)).
-- **Settings:** in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the language, the region, a package's permissions, ...), as environment variables, or as options for one run: `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
+- **Settings:**
+  in a file, `settings.toml`, which `warpine --settings` shows and changes (host folders as drives, the desktop's size and scale, the language, the region, a package's permissions, ...), as environment variables, or as options for one run:
+  `warpine --scale 1.5 prog.exe` (`warpine --help`; ADR-0204, 0225).
 
 Other toolchains, debugging, tracing and the environment variables are in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
 
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 4872 unit tests and 676 integration tests (these need /dev/kvm)
+cargo test                                  # 4875 unit tests and 676 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 git config core.hooksPath githooks          # once: clippy and cargo deny per commit, the tests per push
 ```
@@ -264,7 +268,9 @@ GNU General Public License, version 3 or (at your option) any later version ([LI
 
 ## Trademarks
 
-Warpine is an independent Free Software project, not affiliated with, endorsed or sponsored by IBM, Microsoft, the Open Watcom project, the WINE project or any other company or project named here. IBM, OS/2, Presentation Manager, Workplace Shell and IBM Plex are trademarks of International Business Machines Corporation; Linux® is the registered trademark of Linus Torvalds; Windows is a trademark of the Microsoft group of companies. They are used only to describe what Warpine is compatible with or built from.
+Warpine is an independent Free Software project, not affiliated with, endorsed or sponsored by IBM, Microsoft, the Open Watcom project, the WINE project or any other company or project named here.
+IBM, OS/2, Presentation Manager, Workplace Shell and IBM Plex are trademarks of International Business Machines Corporation; Linux® is the registered trademark of Linus Torvalds; Windows is a trademark of the Microsoft group of companies.
+They are used only to describe what Warpine is compatible with or built from.
 
 ## Sources
 
@@ -272,4 +278,6 @@ Near-clean-room: API behaviour comes from public documentation and from what pro
 - IBM's OS/2 Toolkit documentation ([EDM/2](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation), [os2.kr](https://www.os2.kr/komh/os2books/os2tk45/), [bitsavers](https://bitsavers.org/pdf/ibm/pc/os2/)), the [Warp 4 Toolkit documents](https://archive.org/details/ToolkitDocs1) and the [SOMobjects 3.0 books](https://archive.org/details/SOMobjectsDevelopersToolkitBooks/);
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2)'s headers and import libraries, and [osFree](https://github.com/osfree-project/osfree) for `SOM.DLL`'s ordinals 1–47.
 
-Related projects: [osFree](https://github.com/osfree-project/osfree), [2ine](https://github.com/icculus/2ine) and [OS2Linux](https://github.com/OS2World/LINUX-SYSTEM-OS2Linux). Thanks to Martin Iturbide for collecting these references in [issue #1](https://github.com/hiroshiyui/warpine/issues/1).
+Related projects:
+[osFree](https://github.com/osfree-project/osfree), [2ine](https://github.com/icculus/2ine) and [OS2Linux](https://github.com/OS2World/LINUX-SYSTEM-OS2Linux).
+Thanks to Martin Iturbide for collecting these references in [issue #1](https://github.com/hiroshiyui/warpine/issues/1).

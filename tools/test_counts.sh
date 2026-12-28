@@ -11,7 +11,7 @@
 # tests/integration.rs, as the documents count), and the integration
 # tests. The
 # line of CLAUDE.md's "Build & test" block is
-#   cargo test    # N unit tests (A warpine + B gen_api + ...) + M integration tests
+#   cargo test    # N unit tests + M integration tests
 # After --check or --write, every other line of README.md, CLAUDE.md and
 # doc/*.md that still names the old totals is printed, to be corrected by
 # hand: their wording differs from document to document.
@@ -46,25 +46,21 @@ for line in open(listing, errors='replace'):
         (units if current[0] else others).append((current[1], int(m.group(1))))
         current = None
 # The documents count every test target but tests/integration.rs among
-# the unit tests (tests/guest_text.rs too), in the order CLAUDE.md's line
-# has them; a new target comes last.
+# the unit tests (tests/guest_text.rs too).
 integration = sum(c for n, c in others if n == 'integration')
 units = [(n, c) for n, c in units + [o for o in others if o[0] != 'integration'] if c]
-line = re.search(r'# \d+ unit tests \(([^)]*)\)', open('CLAUDE.md').read())
-order = re.findall(r'\d+ (\w+)', line.group(1)) if line else []
-units.sort(key=lambda u: order.index(u[0]) if u[0] in order else len(order))
+units.sort(key=lambda u: -u[1])
 unit_total = sum(c for _, c in units)
 for n, c in units:
     print(f'{c:6}  {n}')
 print(f'{unit_total:6}  unit tests in all')
 print(f'{integration:6}  integration tests')
-parts = ' + '.join(f'{c} {n}' for n, c in units)
-want = f'# {unit_total} unit tests ({parts}) + {integration} integration tests'
+want = f'# {unit_total} unit tests + {integration} integration tests'
 print('\nCLAUDE.md: ' + want)
 if mode == 'print':
     sys.exit(0)
 text = open('CLAUDE.md').read()
-m = re.search(r'# (\d+) unit tests \([^)]*\) \+ (\d+) integration tests', text)
+m = re.search(r'# (\d+) unit tests \+ (\d+) integration tests', text)
 if not m:
     print('test_counts.sh: CLAUDE.md has no such line', file=sys.stderr)
     sys.exit(1)

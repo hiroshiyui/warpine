@@ -11,7 +11,9 @@
 
 ## Context
 
-Open Watcom stays the reference toolchain. A modern compiler should build OS/2 programs too, without a compiler fork: GCC and clang emit freestanding i386 ELF objects (`-m32 -ffreestanding -fno-pic`), and `lx-link` turns ELF into LX. `lx-link` was written for rustc's objects and did not hold for theirs:
+Open Watcom stays the reference toolchain. A modern compiler should build OS/2 programs too, without a compiler fork:
+GCC and clang emit freestanding i386 ELF objects (`-m32 -ffreestanding -fno-pic`), and `lx-link` turns ELF into LX.
+`lx-link` was written for rustc's objects and did not hold for theirs:
 - **Wrong section:** a relocation against a section or a local symbol went to the first section *of that name in any object*, so the second object's `.data` was the first's.
 - **Lost addends:** i386 uses REL relocations, whose addend is in the section bytes; `lx-link` overwrote them, so `&msg[8]` became `&msg[0]`. Local symbols also lost their offsets.
 - **Unknown kinds:** relocation types other than the absolute and PC-relative ones were only warned about.

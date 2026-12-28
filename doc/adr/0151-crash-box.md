@@ -5,7 +5,8 @@
 
 ## Context
 
-When a program traps and has no exception handler for it, Warpine writes a crash report (`crash_dump.rs`, `$XDG_STATE_HOME/warpine/warpine-crash-<pid>.txt`) to stderr and to a file, and ends the process. Users who start PM programs from a desktop see only that the windows vanish. The report's path is printed where nobody sees it.
+When a program traps and has no exception handler for it, Warpine writes a crash report (`crash_dump.rs`, `$XDG_STATE_HOME/warpine/warpine-crash-<pid>.txt`) to stderr and to a file, and ends the process.
+Users who start PM programs from a desktop see only that the windows vanish. The report's path is printed where nobody sees it.
 
 OS/2 showed a hard-error box in this case (the SYS3175 trap screen). That box's look and text are IBM's; Warpine needs its own.
 
@@ -39,9 +40,13 @@ The program cannot show a box itself: its thread is dead, and the program's othe
 
 ## Addendum (2026-12-03): traps passed on, a desktop server that dies
 
-- **Traps a program's own handlers pass on.** When the last handler of the chain answers `XCPT_CONTINUE_SEARCH`, the exception is as unhandled as a trap without handlers. Warpine now writes the crash report for it too (`CrashContext::PassedOn`: the `XCPT_*` number, the address, the registers from the exception's context record) and shows the same box, which names the exception "passed on" by the program's handlers (`report_passed_on`, `crash_box.rs`).
+- **Traps a program's own handlers pass on.**
+  When the last handler of the chain answers `XCPT_CONTINUE_SEARCH`, the exception is as unhandled as a trap without handlers.
+  Warpine now writes the crash report for it too (`CrashContext::PassedOn`:
+  the `XCPT_*` number, the address, the registers from the exception's context record) and shows the same box, which names the exception "passed on" by the program's handlers (`report_passed_on`, `crash_box.rs`).
   - Not for `XCPT_SIGNAL`: a Ctrl+C or a kill the program let through ends it as asked, not on an error.
   - Before, such a process ended without a report.
-- **A desktop server that dies.** Its PM programs already ended with it: their link to it is lost, and their GUI loop ends (exit code 1). Each now says so on stderr ("the desktop server has ended; …"). A box is impossible: the desktop is gone with the server.
+- **A desktop server that dies.** Its PM programs already ended with it: their link to it is lost, and their GUI loop ends (exit code 1).
+  Each now says so on stderr ("the desktop server has ended; …"). A box is impossible: the desktop is gone with the server.
 - **Warpine's own (unverified):** the box for passed-on exceptions; leaving `XCPT_SIGNAL` out; the stderr notice.
 

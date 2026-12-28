@@ -24,7 +24,10 @@ R2 adds these.
 ## Decision
 
 1. **Conditions** (`condition.rs`, `interp.rs`):
-   - **The traps.** `SIGNAL ON | OFF cond [NAME label]` and `CALL ON | OFF cond [NAME label]` work for ERROR, FAILURE, HALT, NOTREADY, NOVALUE and SYNTAX; CALL takes neither NOVALUE nor SYNTAX (Error 25). The label is the condition's name unless NAME gives another. The traps are part of a routine's settings: a routine starts with its caller's, and they come back when it returns.
+   - **The traps.**
+     `SIGNAL ON | OFF cond [NAME label]` and `CALL ON | OFF cond [NAME label]` work for ERROR, FAILURE, HALT, NOTREADY, NOVALUE and SYNTAX; CALL takes neither NOVALUE nor SYNTAX (Error 25).
+     The label is the condition's name unless NAME gives another. The traps are part of a routine's settings:
+     a routine starts with its caller's, and they come back when it returns.
    - **SIGNAL ON.** When the condition is raised, the trap is turned off and the program goes to the label as SIGNAL does. The DO and SELECT groups of the routine end, and `SIGL` holds the line. For SYNTAX, `RC` holds the error number.
    - **CALL ON.** The label is called as a subroutine when the clause ends. While it runs, its trap is delayed: the condition is ignored. Afterwards the trap is back on.
    - **Raising:**
@@ -35,9 +38,11 @@ R2 adds these.
      - **HALT** when the host asks the program to stop.
      A condition that is not trapped does nothing, except SYNTAX and HALT, which end the program as errors (HALT as Error 4).
    - **Not the caller's.** A routine's untrapped error is not trapped by its callers; it ends the program.
-   - **`CONDITION([C | D | I | S])`** describes the condition last trapped: its name, its description (the command, the variable's name, the stream's name, a SYNTAX error's detail), the instruction (`SIGNAL` or `CALL`), and its trap's state now (`ON`, `OFF`, `DELAY`).
+   - **`CONDITION([C | D | I | S])`** describes the condition last trapped:
+     its name, its description (the command, the variable's name, the stream's name, a SYNTAX error's detail), the instruction (`SIGNAL` or `CALL`), and its trap's state now (`ON`, `OFF`, `DELAY`).
 2. **Streams** (`stream.rs`):
-   - **The functions.** `CHARIN`, `CHAROUT`, `CHARS`, `LINEIN`, `LINEOUT`, `LINES` and `STREAM` work on files named by OS/2 paths. Files are reached only through new `Host` calls (`full_name`, `file_open`, `file_read`, `file_write`, `file_size`, `file_close`, `file_info`), which the shell implements with the VFS, so streams stay inside the drives.
+   - **The functions.** `CHARIN`, `CHAROUT`, `CHARS`, `LINEIN`, `LINEOUT`, `LINES` and `STREAM` work on files named by OS/2 paths.
+     Files are reached only through new `Host` calls (`full_name`, `file_open`, `file_read`, `file_write`, `file_size`, `file_close`, `file_info`), which the shell implements with the VFS, so streams stay inside the drives.
    - **The standard streams.** `STDIN` (and an omitted name for input) is the shell's input, which PULL also reads. `STDOUT` (and an omitted name for output) is the shell's output, as SAY. `STDERR` is the shell's output in its error colour.
    - **Opening.** A file stream opens on first use: for reading, or for reading and writing once it is written to. A missing file is created when written to.
    - **Positions.** The read position starts at the start, the write position at the end. Each moves with its own operations, or with a `start` / `line` argument.
@@ -50,9 +55,12 @@ R2 adds these.
      - `QUERY EXISTS | SIZE | DATETIME | TIMESTAMP | HANDLE | STREAMTYPE | SEEK | POSITION`.
    - **The end.** Every stream closes when the program ends. `PARSE LINEIN` reads a line of the default input stream.
 3. **TRACE** (`trace.rs`):
-   - **Settings.** `TRACE [setting | VALUE expr]` and `TRACE([setting])` take A(ll), C(ommands), E(rrors), F(ailures), I(ntermediates), L(abels), N(ormal, the default), O(ff) and R(esults). A leading `?` toggles interactive tracing, and a whole number is accepted.
+   - **Settings.**
+     `TRACE [setting | VALUE expr]` and `TRACE([setting])` take A(ll), C(ommands), E(rrors), F(ailures), I(ntermediates), L(abels), N(ormal, the default), O(ff) and R(esults).
+     A leading `?` toggles interactive tracing, and a whole number is accepted.
    - **Clauses.** A traced clause is written with its line number and `*-*`, its own text from the source (tokens record their byte offsets), `*,*` for its continuation lines and `*~*` for INTERPRET's.
-   - **Values.** R writes each instruction's expression result (`>>>`, and `>.>` for a template's placeholder). I also writes each step: `>V>` variable, `>L>` literal, `>F>` function, `>O>` operation, `>P>` prefix operation, `>C>` compound name.
+   - **Values.** R writes each instruction's expression result (`>>>`, and `>.>` for a template's placeholder). I also writes each step:
+     `>V>` variable, `>L>` literal, `>F>` function, `>O>` operation, `>P>` prefix operation, `>C>` compound name.
    - **Failed commands.** A failed command is followed by `+++ RC(n) +++`: under N and F for negative codes, under E, C, A, R and I for any.
    - **Where it goes.** Trace lines go to the shell's output through `Host::trace`.
 4. **`NUMERIC FORM ENGINEERING`** writes exponential numbers with an exponent that is a multiple of three and one to three digits before the point (`Num::format_form`), for every result the interpreter writes.
@@ -80,7 +88,8 @@ R2 adds these.
 - A routine's untrapped condition ending the program rather than reaching its caller's traps.
 - A negative return code as a failure, and an unknown environment's -3.
 - HALT raised once, with 100,000 clauses' grace.
-- TRACE's layout: the six-place line number, `*-*` / `*,*` / `*~*`, values as `>>>` and three blanks before the quoted value, `+++ RC(n) +++`; trace lines going to the output, not a separate error stream; THEN and ELSE not traced on their own.
+- TRACE's layout:
+  the six-place line number, `*-*` / `*,*` / `*~*`, values as `>>>` and three blanks before the quoted value, `+++ RC(n) +++`; trace lines going to the output, not a separate error stream; THEN and ELSE not traced on their own.
 - Interactive tracing (`?`) accepted but never pausing; numbers ignored.
 - `LINES` 1 or 0 by default (ANSI's `N`), counting only with `C`.
 - Streams on first use opening read-only, and read-write once written; OPEN without a mode reading and writing.
@@ -112,7 +121,8 @@ R2 adds these.
 
 - **What.** `SysCurPos`, `SysCurState`, `SysTextScreenSize`, `SysTextScreenRead`, `SysGetKey`, `SysGetEA`, `SysPutEA` and `SysIni`, as IBM's *REXX Reference* describes them (the os2.kr copy of *OS/2 Procedures Language 2/REXX*).
 - **How.**
-  - **Host methods.** The interpreter stays free of Warpine's state; it asks its host through new `Host` methods (`cursor_pos`, `cursor_state`, `screen_size`, `screen_read`, `get_key`, `ea_get`, `ea_put`, `ini`), whose defaults say there is no screen or drive.
+  - **Host methods.**
+    The interpreter stays free of Warpine's state; it asks its host through new `Host` methods (`cursor_pos`, `cursor_state`, `screen_size`, `screen_read`, `get_key`, `ea_get`, `ea_put`, `ini`), whose defaults say there is no screen or drive.
   - **Both hosts** (the built-in CMD.EXE and a program's RexxStart) answer them through `rexx_vfs.rs`:
     - the screen is the text screen (`VioManager`);
     - EAs go through the VFS;
@@ -133,26 +143,39 @@ R2 adds these.
 
 ## Addendum (2026-12-05): REXXUTIL's Workplace Shell functions
 
-- **What.** `SysCreateObject`, `SysDestroyObject`, `SysSetObjectData`, `SysOpenObject`, `SysMoveObject`, `SysCopyObject`, `SysCreateShadow`, `SysRegisterObjectClass`, `SysDeregisterObjectClass` and `SysQueryClassList`, as the *REXX Reference* (os2.kr) describes them: each is the PMWP call of the same purpose (ADR-0130, ADR-0162), its TRUE / FALSE given as 1 / 0. An object or a destination folder is named by its object ID or its fully qualified file name, resolved as `WinQueryObject` resolves it. `SysCreateObject`'s `option` is "fail" (the default), "replace" or "update", by the first letter.
+- **What.**
+  `SysCreateObject`, `SysDestroyObject`, `SysSetObjectData`, `SysOpenObject`, `SysMoveObject`, `SysCopyObject`, `SysCreateShadow`, `SysRegisterObjectClass`, `SysDeregisterObjectClass` and `SysQueryClassList`, as the *REXX Reference* (os2.kr) describes them:
+  each is the PMWP call of the same purpose (ADR-0130, ADR-0162), its TRUE / FALSE given as 1 / 0.
+  An object or a destination folder is named by its object ID or its fully qualified file name, resolved as `WinQueryObject` resolves it.
+  `SysCreateObject`'s `option` is "fail" (the default), "replace" or "update", by the first letter.
 - **How.**
   - **One host method.** `Host::wps` takes a `WpsRequest`; its default (a host without objects) makes every function give 0 and `SysQueryClassList` an empty stem.
-  - **One implementation.** `pmwp_objects.rs`'s `Workplace` holds the object calls by name rather than by guest pointer: the session's state, the codepage and how to start the shell. The PM calls read their strings and call it; so do both REXX hosts (`Workplace::rexx`).
-  - **Starting the shell from CMD.EXE.** The built-in CMD.EXE has no guest program, so it starts `WPSHELL.EXE` with its own environment, current directories and the session's pipe directory (`CmdShell::start_session_program`). It shares `process::start_session_process` with the program's start.
+  - **One implementation.** `pmwp_objects.rs`'s `Workplace` holds the object calls by name rather than by guest pointer:
+    the session's state, the codepage and how to start the shell. The PM calls read their strings and call it; so do both REXX hosts (`Workplace::rexx`).
+  - **Starting the shell from CMD.EXE.**
+    The built-in CMD.EXE has no guest program, so it starts `WPSHELL.EXE` with its own environment, current directories and the session's pipe directory (`CmdShell::start_session_program`).
+    It shares `process::start_session_process` with the program's start.
 - **Not here:** `SysSaveObject` (no `WinSaveObject` yet) and `SysSetIcon`.
 - **Unverified (Warpine's own):**
   - `SysOpenObject`'s view names (`DEFAULT`, `ICON`, `SETTINGS`, `HELP`, `RUNNING`, `PROMPTDLG`, `TREE`, `DETAILS`, `PALETTE`; the reference documents only "the view of an object") and its flag's words `TRUE` / `FALSE` beside 1 / 0;
   - `SysQueryClassList`'s entries as the class's name, a blank and its module's (the reference's example shows only the names);
   - an option other than fail / replace / update, or a flag other than these, being Error 40.
-- **Tests:** `rexx.rs`'s `rexxutil_workplace_objects` (through a test host), `pmwp_objects.rs`'s `rexx_requests_work_on_the_records`, and `rexxwps.cmd` in `workplace_shell_process_carries_out_object_calls` (14 checks: the records without a shell, then `SysOpenObject` starting the shell from CMD.EXE, which moves, copies and shadows).
+- **Tests:**
+  `rexx.rs`'s `rexxutil_workplace_objects` (through a test host), `pmwp_objects.rs`'s `rexx_requests_work_on_the_records`, and `rexxwps.cmd` in `workplace_shell_process_carries_out_object_calls` (14 checks:
+  the records without a shell, then `SysOpenObject` starting the shell from CMD.EXE, which moves, copies and shadows).
 
 ## Addendum (2026-12-16, round seven K7): SysSaveObject, SysSetIcon, SysWaitNamedPipe, SysGetMessage
 
 The last REXXUTIL functions of the REXX reference that were missing, each over the call it names:
 
-- **SysSaveObject(name, fAsync)** asks `WinSaveObject` (PMWP.285, added for it): the Workplace Shell process saves an object it holds (`wpSaveImmediate`, or `wpSaveDeferred` for `fAsync`; the Shell's request 9 on `\PIPE\WARPINE\WPS`, ADR-0162); without a shell, TRUE for an object the profile records or a file's handle, as Warpine's calls write the profile when they change it.
-- **SysSetIcon(file, iconfile)** reads the icon file through the drives and writes it as the file's `.ICON` EA (`EAT_ICON`), as `WinSetFileIcon`'s `ICON_FILE` (PMWP.210, added with it: `ICON_FILE`, `ICON_DATA`, `ICON_CLEAR`; the data must decode as an icon). The reference names "WinSetIcon"; `WinSetFileIcon` is the PM call of that purpose.
+- **SysSaveObject(name, fAsync)** asks `WinSaveObject` (PMWP.285, added for it):
+  the Workplace Shell process saves an object it holds (`wpSaveImmediate`, or `wpSaveDeferred` for `fAsync`; the Shell's request 9 on `\PIPE\WARPINE\WPS`, ADR-0162); without a shell, TRUE for an object the profile records or a file's handle, as Warpine's calls write the profile when they change it.
+- **SysSetIcon(file, iconfile)** reads the icon file through the drives and writes it as the file's `.ICON` EA (`EAT_ICON`), as `WinSetFileIcon`'s `ICON_FILE` (PMWP.210, added with it:
+  `ICON_FILE`, `ICON_DATA`, `ICON_CLEAR`; the data must decode as an icon). The reference names "WinSetIcon"; `WinSetFileIcon` is the PM call of that purpose.
 - **SysWaitNamedPipe(name[, timeout])** is `DosWaitNPipe`, its return code the result; -1 waits until an instance is free, 0 or none uses the pipe's default.
-- **SysGetMessage(num[, file][, str1 … str9])** composes the message as `DosGetMessage` does, from a file in Warpine's own format (ADR-0105; IBM's `MKMSGF` files are not read), `OSO001.MSG` by default, looked for in `C:\`, the current directory and along `DPATH` as the reference says; when there is none, the text `DosGetMessage` gives (`SYS0318: …`). Warpine ships no `OSO001.MSG`: its messages are IBM's.
+- **SysGetMessage(num[, file][, str1 … str9])** composes the message as `DosGetMessage` does, from a file in Warpine's own format (ADR-0105; IBM's `MKMSGF` files are not read), `OSO001.MSG` by default, looked for in `C:\`, the current directory and along `DPATH` as the reference says; when there is none, the text `DosGetMessage` gives (`SYS0318: …`).
+  Warpine ships no `OSO001.MSG`: its messages are IBM's.
 
-Warpine's own (unverified): SysWaitNamedPipe's timeout in milliseconds (DosWaitNPipe's unit; the reference says microseconds); TRUE / FALSE / 1 / 0 for `fAsync`; `WinSaveObject` without a shell answering from the profile, and not reaching an object awake in the calling program's libwps; `ICON_RESOURCE` refused; the errors `WinSetFileIcon` gives.
+Warpine's own (unverified):
+SysWaitNamedPipe's timeout in milliseconds (DosWaitNPipe's unit; the reference says microseconds); TRUE / FALSE / 1 / 0 for `fAsync`; `WinSaveObject` without a shell answering from the profile, and not reaching an object awake in the calling program's libwps; `ICON_RESOURCE` refused; the errors `WinSetFileIcon` gives.
 

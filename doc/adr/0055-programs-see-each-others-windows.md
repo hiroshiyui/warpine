@@ -3,7 +3,8 @@
 - **Status:** Accepted; completes the follow-ups of ADR-0052's phase B; amends ADR-0053 (`WM_MINMAXFRAME`) and ADR-0054 (send hooks)
 - **Date:** 2026-11-19
 - **Sources:**
-  - Calls the server answers itself: `src/desktop/calls.rs` (`server_answer`), `src/desktop/model.rs` (`stacking`), `src/desktop/proto.rs` (`SERVER_ADDRESS`, `slot_address`, `WinCall::{Clients, Stacking, Children, Broadcast}`, `WinReply::Handles`, `MAX_HANDLES`)
+  - Calls the server answers itself:
+    `src/desktop/calls.rs` (`server_answer`), `src/desktop/model.rs` (`stacking`), `src/desktop/proto.rs` (`SERVER_ADDRESS`, `slot_address`, `WinCall::{Clients, Stacking, Children, Broadcast}`, `WinReply::Handles`, `MAX_HANDLES`)
   - Both sides: `src/loader/pm_remote.rs` (`desktop_windows`, `merge_by_stacking`, `broadcast_to_others`, `broadcast_for_other`, `set_pos_for_other`, `SentKind::MinMax`, `remote_wait`, `run_sent`)
   - Window enumeration: `src/loader/pm_enum.rs`
   - Sample `samples/pm_xproc_test`
@@ -56,12 +57,14 @@ After ADR-0053 and ADR-0054 a program could call and send to another program's w
 ### Warpine's choices (unverified against OS/2)
 
 - **Broadcast sends.** Sends a broadcast makes to other programs' windows are not waited for. Within the program they still are, one after the other.
-- **Enumeration snapshots.** A window of the program destroyed after `WinBeginEnumWindows` is skipped, and another program's window is returned as it was. At most 64 enumerations may be open (`PMERR_HEAP_OUT_OF_MEMORY` beyond). The children of `HWND_OBJECT` are the program's object windows, newest first.
+- **Enumeration snapshots.** A window of the program destroyed after `WinBeginEnumWindows` is skipped, and another program's window is returned as it was.
+  At most 64 enumerations may be open (`PMERR_HEAP_OUT_OF_MEMORY` beyond). The children of `HWND_OBJECT` are the program's object windows, newest first.
 - **Where send hooks run.** Send hooks run in the receiving program, like Warpine's in-process sends, which run the hooks of the window's queue.
 
 ## Consequences
 
-- **What works.** A program can list every window on the session's desktop and in other programs' windows, and broadcast to every program. Another program's minimize, maximize and restore now ask the frame's client, which can refuse. `pm_xproc_test` checks all of these.
+- **What works.** A program can list every window on the session's desktop and in other programs' windows, and broadcast to every program.
+  Another program's minimize, maximize and restore now ask the frame's client, which can refuse. `pm_xproc_test` checks all of these.
 - **Costs.**
   - A desktop enumeration makes one call to the server for the programs, one for the stacking, and one per other program.
   - A broadcast to the desktop makes one call per other program.

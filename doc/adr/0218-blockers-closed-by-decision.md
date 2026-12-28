@@ -8,9 +8,12 @@
 
 ## Context
 
-`doc/TODOs.md` holds about thirty items marked 🚧, each waiting for a permissive public source. The *Blockers* section says that where none turns up, an agreed design of Warpine's own may close an item, in an ADR that names the compatibility given up.
+`doc/TODOs.md` holds about thirty items marked 🚧, each waiting for a permissive public source.
+The *Blockers* section says that where none turns up, an agreed design of Warpine's own may close an item, in an ADR that names the compatibility given up.
 
-Most of these items block nothing a program built from source needs. They block running particular IBM-built binaries, or matching behaviour no public document describes. Warpine already has its own designs where it matters: SOM ordinals from 3072 (ADR-0123), its own profile format, its own Interface Repository and metafile formats. A review on 2026-12-21 sorted the items.
+Most of these items block nothing a program built from source needs.
+They block running particular IBM-built binaries, or matching behaviour no public document describes. Warpine already has its own designs where it matters:
+SOM ordinals from 3072 (ADR-0123), its own profile format, its own Interface Repository and metafile formats. A review on 2026-12-21 sorted the items.
 
 ## Decision
 
@@ -45,7 +48,9 @@ Each is recorded in `doc/unverified.md` when built.
 
 ### 3. Still waiting for a public source
 
-DIVE and PGL (lower priority now that ADR-0217 gives graphics a modern route); IBM's `.MET` metafiles and `.ir` files (Warpine reads its own); 16-bit and Huffman-compressed bitmaps; `os2rc`'s `ASSOCTABLE` and `FONTDIR`; TCPIP32's `SIOSTATSO`, `send_file`'s `SF_REUSE` and TCP/IP 4.0's undescribed exports; `THREADS=`'s lower bound; Open32's export list and the dates of `unknown` exports; `ERRINFO`; `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
+DIVE and PGL (lower priority now that ADR-0217 gives graphics a modern route); IBM's `.MET` metafiles and `.ir` files (Warpine reads its own); 16-bit and Huffman-compressed bitmaps; `os2rc`'s `ASSOCTABLE` and `FONTDIR`;
+TCPIP32's `SIOSTATSO`, `send_file`'s `SF_REUSE` and TCP/IP 4.0's undescribed exports; `THREADS=`'s lower bound; Open32's export list and the dates of `unknown` exports; `ERRINFO`;
+`PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
 
 ## Consequences
 
@@ -58,11 +63,24 @@ DIVE and PGL (lower priority now that ADR-0217 gives graphics a modern route); I
 
 Everything in group 2 is built, for 32-bit and WE programs; `samples/pm_extras_test` checks each. All of it stays unverified (`doc/unverified.md`).
 
-- **`DosSysCtl`:** function 2 (LIBCn's `DOSSYSCTL_AM_I_DEBUGGED`) returns 0, every other one `ERROR_INVALID_FUNCTION`. The answer is no under `warpine --gdb` too: a program does the same with a debugger attached as without one (twelve-factor's dev/prod parity), and gdb needs no help from the program to stop at a crash.
-- **`DB_RAISED` / `DB_DEPRESSED`:** the sides towards the light (left and top) in `SYSCLR_BUTTONLIGHT`, the others in `SYSCLR_BUTTONDARK`, or the reverse; the corners are cut on the diagonal, the interior is `clrBack`. Two kinds of border at once fail with `PMERR_INV_DRAW_BORDER_OPTION`.
-- **Regions:** a region holds the pels its shape paints: the ellipse that fills a region's rectangle, `GpiBox`'s rounded box from the current position, `GpiPolygons`' polygons with its options, their edges in as with `POLYGON_INCL`. A program clips to exactly what it draws.
+- **`DosSysCtl`:** function 2 (LIBCn's `DOSSYSCTL_AM_I_DEBUGGED`) returns 0, every other one `ERROR_INVALID_FUNCTION`. The answer is no under `warpine --gdb` too:
+  a program does the same with a debugger attached as without one (twelve-factor's dev/prod parity), and gdb needs no help from the program to stop at a crash.
+- **`DB_RAISED` / `DB_DEPRESSED`:**
+  the sides towards the light (left and top) in `SYSCLR_BUTTONLIGHT`, the others in `SYSCLR_BUTTONDARK`, or the reverse; the corners are cut on the diagonal, the interior is `clrBack`.
+  Two kinds of border at once fail with `PMERR_INV_DRAW_BORDER_OPTION`.
+- **Regions:** a region holds the pels its shape paints:
+  the ellipse that fills a region's rectangle, `GpiBox`'s rounded box from the current position, `GpiPolygons`' polygons with its options, their edges in as with `POLYGON_INCL`.
+  A program clips to exactly what it draws.
 
 Two designs changed while they were built:
 
-- **`FNTM_COLORCHANGED`** goes to the dialog's procedure, not its owner, as every other `FNTM_` message does. No list of colours was added to the dialog. The user gives the sample a colour as any window gets one, from the Shell's Color Palette (ADR-0208): by a drop on it (with Ctrl for the text) or by the keyboard, where a colour applied to the dialog is the sample's. Before, that colour was kept as the program's own presentation parameter, and the program never learned of it. Now it is the dialog's choice: OK and Apply write a changed `clrFore` / `clrBack`, Reset takes it back. mp1 is the `CLR_*` value where the default colour table has the colour, for black as an RGB value is 0, which means `CLR_BACKGROUND`.
-- **The read-only check box** is there only when the program asks, by Warpine's own `WRP_FDS_READONLYBOX` in `FILEDLG.fl`; `WRP_FDS_READONLY` is its state, in and out. In every program's Open dialog it would mislead: no existing program looks at a flag Warpine made up, so a user who ticked it would believe the file is protected when it is not. The dialog the Shell shows for a package has no box yet (`doc/TODOs.md`).
+- **`FNTM_COLORCHANGED`** goes to the dialog's procedure, not its owner, as every other `FNTM_` message does. No list of colours was added to the dialog.
+  The user gives the sample a colour as any window gets one, from the Shell's Color Palette (ADR-0208):
+  by a drop on it (with Ctrl for the text) or by the keyboard, where a colour applied to the dialog is the sample's.
+  Before, that colour was kept as the program's own presentation parameter, and the program never learned of it. Now it is the dialog's choice:
+  OK and Apply write a changed `clrFore` / `clrBack`, Reset takes it back.
+  mp1 is the `CLR_*` value where the default colour table has the colour, for black as an RGB value is 0, which means `CLR_BACKGROUND`.
+- **The read-only check box** is there only when the program asks, by Warpine's own `WRP_FDS_READONLYBOX` in `FILEDLG.fl`; `WRP_FDS_READONLY` is its state, in and out.
+  In every program's Open dialog it would mislead:
+  no existing program looks at a flag Warpine made up, so a user who ticked it would believe the file is protected when it is not.
+  The dialog the Shell shows for a package has no box yet (`doc/TODOs.md`).

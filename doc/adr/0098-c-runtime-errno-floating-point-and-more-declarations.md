@@ -10,7 +10,10 @@
 
 ## Context
 
-ADR-0096's runtime left three things open: `errno` was one variable for the whole process, `printf` could not format floating point, and the headers declared 430 of the def's calls. A per-process `errno` is wrong as soon as a program has two threads. `printf` without `%f` is the first thing a ported program misses. Every undeclared call needs a hand-written prototype in the program.
+ADR-0096's runtime left three things open:
+`errno` was one variable for the whole process, `printf` could not format floating point, and the headers declared 430 of the def's calls.
+A per-process `errno` is wrong as soon as a program has two threads. `printf` without `%f` is the first thing a ported program misses.
+Every undeclared call needs a hand-written prototype in the program.
 
 ## Decision
 
@@ -20,15 +23,23 @@ ADR-0096's runtime left three things open: `errno` was one variable for the whol
    - every thread starts with its thread-local page zeroed, so a new thread's `errno` is 0;
    - before the word exists, and if it cannot be had, a process-wide fallback is used.
 2. **Floating point in `printf`** (`e E f F g G`, with every flag, width and precision; `L` takes a `long double` and rounds it to a double):
-   - **Exact digits** (`dtoa.c`): a finite double is m × 2^e. Its integer part is m shifted and written out in base 10, and each fraction digit is the top of the fraction times 10. Both use word arrays, at most 1074 fraction bits. The expansion is exact and uses no floating-point instruction.
+   - **Exact digits** (`dtoa.c`): a finite double is m × 2^e.
+     Its integer part is m shifted and written out in base 10, and each fraction digit is the top of the fraction times 10.
+     Both use word arrays, at most 1074 fraction bits. The expansion is exact and uses no floating-point instruction.
    - **One rounding:** at the requested precision, ties to even, on the exact digits. So `%.2f` of 2.675 prints `2.67`, and `%.17g` of 0.1 prints `0.10000000000000001`.
    - **Limits:** `inf` / `nan` (upper case for the capital conversions), and a precision capped at 800 digits so the buffers stay bounded.
    - **The buffers are on the stack,** so threads can print at the same time.
 3. **More of the def declared:** 549 calls now, of the 579 the covered modules export.
    - **Control Program:** the `DosProtect*` family, with `FHLOCK`.
-   - **Window manager:** window enumeration (`HENUM`), accelerator tables (`ACCEL`, `ACCELTABLE`, `AF_*`), hooks (`HK_*`), `WinGetDlgMsg`, error information (`ERRINFO`), the clipboard's owner and viewer, codepage-aware comparison and stepping (`WCS_*`), cursor and pointer information (`CURSORINFO`, `POINTERINFO`), pointers built from bitmaps, update regions.
-   - **Graphics:** regions (`CRGN_*`, `RGN_*`, `PRGN_*`, `RGNRECT`), paths and curves, polygons, the transforms (`MATRIXLF`, `TRANSFORM_*`, `CVTC_*`), page viewport, graphics field, viewing limits, the remaining character attributes and text alignment (`TA_*`), the width table and string positions, font queries and loading, and bitmaps built in memory (`BITMAPINFOHEADER`, `BITMAPINFOHEADER2`, `BITMAPINFO2`, `RGB2`, `CBM_INIT`, `BCA_*`).
-   - **Left out** (30 entries): calls only for 16-bit programs, `DosQuerySysState`, `DosDebug`, `DosFSCtl`, the raw pipe calls, DDE, `WinTrackRect`, the attribute bundles, `DevEscape`, `DevPostDeviceModes`, `WinSetSysColors`, `WinLoadLibrary` / `WinLoadProcedure`, `WinRegisterUserDatatype` / `Msg`, `WinMakePoints` / `WinMakeRect`, `WinSetErrorInfo`, `WinCpTranslateChar`. Their structures or their purpose would be guessed.
+   - **Window manager:**
+     window enumeration (`HENUM`), accelerator tables (`ACCEL`, `ACCELTABLE`, `AF_*`), hooks (`HK_*`), `WinGetDlgMsg`, error information (`ERRINFO`), the clipboard's owner and viewer, codepage-aware comparison and stepping (`WCS_*`), cursor and pointer information (`CURSORINFO`, `POINTERINFO`), pointers built from bitmaps, update regions.
+   - **Graphics:**
+     regions (`CRGN_*`, `RGN_*`, `PRGN_*`, `RGNRECT`), paths and curves, polygons, the transforms (`MATRIXLF`, `TRANSFORM_*`, `CVTC_*`), page viewport, graphics field, viewing limits,
+     the remaining character attributes and text alignment (`TA_*`), the width table and string positions, font queries and loading, and bitmaps built in memory (`BITMAPINFOHEADER`, `BITMAPINFOHEADER2`, `BITMAPINFO2`, `RGB2`, `CBM_INIT`,
+     `BCA_*`).
+   - **Left out** (30 entries):
+     calls only for 16-bit programs, `DosQuerySysState`, `DosDebug`, `DosFSCtl`, the raw pipe calls, DDE, `WinTrackRect`, the attribute bundles, `DevEscape`, `DevPostDeviceModes`, `WinSetSysColors`, `WinLoadLibrary` / `WinLoadProcedure`, `WinRegisterUserDatatype` / `Msg`, `WinMakePoints` / `WinMakeRect`, `WinSetErrorInfo`, `WinCpTranslateChar`.
+     Their structures or their purpose would be guessed.
 
    The new constants go through `check-headers` like the others: 896 of the 1059 constants are compared with Warpine's.
 
@@ -53,5 +64,9 @@ ADR-0096's runtime left three things open: `errno` was one variable for the whol
 
 ## Addendum (2026-12-16, round seven D1): `%a` and `%A`
 
-`printf`'s hexadecimal floating point (C99 7.19.6.1) is formatted straight from the double's bits, at both widths: `0x1.<fraction>p<exponent>`, the fraction's shortest exact digits without a precision, rounded to `prec` digits with one, ties to even. Where C leaves the form open, Warpine prints what glibc prints (unverified as an OS/2 compiler's choice, as Open Watcom's runtime is not the oracle here): a normalized leading 1, a subnormal as `0x0.<fraction>p-1022`, zero as `0x0p+0`, and a rounding carry as `0x2` (not renormalized). The `0` flag pads after the `0x`; `L` rounds a long double to a double first, as for the other conversions.
+`printf`'s hexadecimal floating point (C99 7.19.6.1) is formatted straight from the double's bits, at both widths:
+`0x1.<fraction>p<exponent>`, the fraction's shortest exact digits without a precision, rounded to `prec` digits with one, ties to even.
+Where C leaves the form open, Warpine prints what glibc prints (unverified as an OS/2 compiler's choice, as Open Watcom's runtime is not the oracle here):
+a normalized leading 1, a subnormal as `0x0.<fraction>p-1022`, zero as `0x0p+0`, and a rounding carry as `0x2` (not renormalized).
+The `0` flag pads after the `0x`; `L` rounds a long double to a double first, as for the other conversions.
 

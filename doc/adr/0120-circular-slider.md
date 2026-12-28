@@ -5,11 +5,16 @@
 
 ## Context
 
-`WC_CIRCULARSLIDER` (class `0xFFFF0041`, from PMCTLS; `WinRegisterCircularSlider` is PMCTLS ordinal 24 in Open Watcom's `os2386.lib`) was the one standard PM control class Warpine lacked. The public copies of the PM Reference (EDM2) document only its messages: `CSM_SETRANGE` / `CSM_QUERYRANGE`, `CSM_SETVALUE` / `CSM_QUERYVALUE`, `CSM_QUERYRADIUS`, `CSM_SETINCREMENT` / `CSM_QUERYINCREMENT` and `CSM_SETBITMAPDATA` (`CSBITMAPDATA`), each returning TRUE or FALSE. The control's look, its keys, the `CSS_*` styles and the `CSN_*` notifications' parameters are not described; the constants come from Open Watcom's `pmstddlg.h`.
+`WC_CIRCULARSLIDER` (class `0xFFFF0041`, from PMCTLS; `WinRegisterCircularSlider` is PMCTLS ordinal 24 in Open Watcom's `os2386.lib`) was the one standard PM control class Warpine lacked.
+The public copies of the PM Reference (EDM2) document only its messages:
+`CSM_SETRANGE` / `CSM_QUERYRANGE`, `CSM_SETVALUE` / `CSM_QUERYVALUE`, `CSM_QUERYRADIUS`, `CSM_SETINCREMENT` / `CSM_QUERYINCREMENT` and `CSM_SETBITMAPDATA` (`CSBITMAPDATA`), each returning TRUE or FALSE.
+The control's look, its keys, the `CSS_*` styles and the `CSN_*` notifications' parameters are not described; the constants come from Open Watcom's `pmstddlg.h`.
 
 ## Decision
 
-1. **A built-in control** (`loader/pm_circslider.rs`), like the slider: its state (`CircState`: range, value, step, tick spacing, held part, the `CSBITMAPDATA` handles) on the window, made on first use; messages answered by `circslider_message`, painted by `paint_circslider`. The class is always available; `WinRegisterCircularSlider` returns TRUE.
+1. **A built-in control** (`loader/pm_circslider.rs`), like the slider: its state (`CircState`:
+   range, value, step, tick spacing, held part, the `CSBITMAPDATA` handles) on the window, made on first use; messages answered by `circslider_message`, painted by `paint_circslider`.
+   The class is always available; `WinRegisterCircularSlider` returns TRUE.
 2. **The documented messages as documented**, with Warpine's checks: a range whose low end is not below its high end, a step of 0 and a value outside the range are refused (FALSE).
 3. **The rest is Warpine's choice, marked unverified** (module documentation, `doc/unverified.md`):
    - the look: the window text under a round dial, the value in its middle, a knob near its rim, tick marks every tick increment around it, a − and a + button at its lower corners;

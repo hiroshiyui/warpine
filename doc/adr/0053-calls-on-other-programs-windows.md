@@ -13,7 +13,9 @@
 
 ## Context
 
-On the session's desktop (ADR-0052) every window handle names its program's desktop slot, so it is unique in the session. The calls still stopped at the process: another program's handle was no window. A window list, a launcher or the Workplace Shell needs to query, post to, move, activate and minimize the windows of other programs.
+On the session's desktop (ADR-0052) every window handle names its program's desktop slot, so it is unique in the session.
+The calls still stopped at the process: another program's handle was no window.
+A window list, a launcher or the Workplace Shell needs to query, post to, move, activate and minimize the windows of other programs.
 
 Each program is its own host process with its own window manager. The window a call names lives only in the program that owns it.
 
@@ -21,7 +23,8 @@ Each program is its own host process with its own window manager. The window a c
 
 ### Routing
 
-- **Which calls go out.** A PMWIN call on a handle of another slot (`WindowManager::is_foreign`) is made through the desktop server. The check sits at the head of the PMWIN dispatcher, `Loader::remote_pmwin`, for a fixed list of calls and the stack offset of their handle.
+- **Which calls go out.** A PMWIN call on a handle of another slot (`WindowManager::is_foreign`) is made through the desktop server.
+  The check sits at the head of the PMWIN dispatcher, `Loader::remote_pmwin`, for a fixed list of calls and the stack offset of their handle.
 - **The message.** The caller sends `Call { id, hwnd, call }`. A `WinCall` is one of:
   - `Post`;
   - `Describe`: one `WindowInfo` serves the query calls;
@@ -59,7 +62,8 @@ Each program is its own host process with its own window manager. The window a c
 ## Consequences
 
 - **What works.** A program can, on another program's windows:
-  - query them: `WinIsWindow`, `WinQueryWindowProcess`, `WinQueryWindowPos`, `WinQueryWindowRect`, `WinQueryWindowText`, `WinQueryWindowTextLength`, `WinIsWindowVisible`, `WinIsWindowEnabled`, `WinQueryClassName`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinQueryWindow`;
+  - query them:
+    `WinIsWindow`, `WinQueryWindowProcess`, `WinQueryWindowPos`, `WinQueryWindowRect`, `WinQueryWindowText`, `WinQueryWindowTextLength`, `WinIsWindowVisible`, `WinIsWindowEnabled`, `WinQueryClassName`, `WinQueryWindowULong`, `WinQueryWindowUShort`, `WinQueryWindow`;
   - post to them: `WinPostMsg`;
   - move, size, stack, show, hide, minimize and activate them: `WinSetWindowPos`, `WinShowWindow`, `WinSetActiveWindow`.
 - **Proof.** `pm_xproc_test` checks all of these from a parent on its child's frame.

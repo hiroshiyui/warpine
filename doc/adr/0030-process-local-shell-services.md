@@ -6,7 +6,9 @@
 
 ## Context
 
-On OS/2 the switch list (the window list), the system atom table and DDE conversations are system-wide: every PM program sees the other programs' switch entries, shares system atoms, and can start a DDE conversation with any window. ADR-0020 runs each OS/2 process as its own Warpine process with its own desktop and no shared PM state, and lists these services among the features that need a decision of their own.
+On OS/2 the switch list (the window list), the system atom table and DDE conversations are system-wide:
+every PM program sees the other programs' switch entries, shares system atoms, and can start a DDE conversation with any window.
+ADR-0020 runs each OS/2 process as its own Warpine process with its own desktop and no shared PM state, and lists these services among the features that need a decision of their own.
 
 ## Decision
 
@@ -18,4 +20,5 @@ On OS/2 the switch list (the window list), the system atom table and DDE convers
 ## Consequences
 
 - Single programs that use their own switch entries, atoms or internal DDE work; nothing crosses a process boundary, so no host channel needs securing.
-- Cooperation between separate OS/2 programs does not work yet: one program cannot list or switch to another, find its atoms, or open a DDE conversation with it. That needs a session-wide host channel and probably a shared desktop, which would supersede this record.
+- Cooperation between separate OS/2 programs does not work yet: one program cannot list or switch to another, find its atoms, or open a DDE conversation with it.
+  That needs a session-wide host channel and probably a shared desktop, which would supersede this record.

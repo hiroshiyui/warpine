@@ -12,7 +12,9 @@
 
 M3 of the development toolchain plan: GCC and clang build every C sample, with pinned compilers, while the Open Watcom binaries stay the regression baseline.
 
-After ADR-0100, 37 of the 117 samples compiled with the SDK. The others needed declarations the headers left out, structures of the standard controls, DLLs that `lx-link` could not make, and the C runtime's `time()`, `sscanf` and friends. The samples also carry code only Open Watcom accepts: `#pragma aux`, `_asm`, 16-bit `_Pascal` declarations, `#pragma pack( __push, n )`.
+After ADR-0100, 37 of the 117 samples compiled with the SDK.
+The others needed declarations the headers left out, structures of the standard controls, DLLs that `lx-link` could not make, and the C runtime's `time()`, `sscanf` and friends.
+The samples also carry code only Open Watcom accepts: `#pragma aux`, `_asm`, 16-bit `_Pascal` declarations, `#pragma pack( __push, n )`.
 
 ## Decision
 
@@ -20,15 +22,19 @@ After ADR-0100, 37 of the 117 samples compiled with the SDK. The others needed d
    - `INCL_*` are accepted and select nothing.
    - The headers are small, and a program that forgot an `INCL_` gets the declaration rather than an implicit one.
 2. **New headers and declarations:**
-   - `os2/pmctl.h`: the controls' messages, flags and structures (containers, notebooks, sliders, spin buttons, value sets, scroll bars, combination boxes, the MLE, owner drawing), DDE, `WinTrackRect`, the attribute bundles, `DevEscape`, the spooler's queries, and more window calls.
+   - `os2/pmctl.h`:
+     the controls' messages, flags and structures (containers, notebooks, sliders, spin buttons, value sets, scroll bars, combination boxes, the MLE, owner drawing), DDE, `WinTrackRect`, the attribute bundles, `DevEscape`, the spooler's queries, and more window calls.
      - Its constants are generated from Warpine's own values; `gen_api check-headers` keeps them equal.
-   - In `os2/dos.h`: NLS (`DosQueryCtryInfo`, `DosQueryDBCSEnv`, `DosMapCase`, `DosQueryCollate`), MSG (`DosGetMessage`, `DosInsertMessage`, `DosPutMessage`, `DosQueryMessageCP`), `PIPEINFO`, the 64-bit file structures, and the OS/2 1.x calls `DosGetInfoSeg` and `DosSetFileMode`.
+   - In `os2/dos.h`:
+     NLS (`DosQueryCtryInfo`, `DosQueryDBCSEnv`, `DosMapCase`, `DosQueryCollate`), MSG (`DosGetMessage`, `DosInsertMessage`, `DosPutMessage`, `DosQueryMessageCP`), `PIPEINFO`, the 64-bit file structures, and the OS/2 1.x calls `DosGetInfoSeg` and `DosSetFileMode`.
    - `rexxsaa.h`, `os2me.h` (the MCI calls and the basic command structures), `pmerr.h`, `time.h`, and, in `stdio.h`, `sscanf` and `setvbuf`.
-   - **`DosGetMessage`** goes through a stub, `__warpine_DosGetMessage` (`libc/msgstub.c`). The import takes the address of a message segment before the documented arguments and removes it itself. The stub puts a null one under the return address.
+   - **`DosGetMessage`** goes through a stub, `__warpine_DosGetMessage` (`libc/msgstub.c`).
+     The import takes the address of a message segment before the documented arguments and removes it itself. The stub puts a null one under the return address.
 3. **Structure layouts are held to Open Watcom's.**
    - `tests/sdk_layout/layout.c` prints the size of 142 structures and the offset of each of their fields, 1022 lines. It is built by Open Watcom with its headers, and by GCC and clang with the SDK's, and the outputs must be equal.
    - The comparison found and fixed:
-     - **SDK:** `CNRDRAWITEMINFO` (two fields, not three); `GRIDINFO` (two more fields); the find buffers and the EA structures padded to 4 bytes; `FONTMETRICS` (`FamilyNameAtom`, `FaceNameAtom`, `PANOSE`); `VIOCONFIGINFO` (the whole structure).
+     - **SDK:**
+       `CNRDRAWITEMINFO` (two fields, not three); `GRIDINFO` (two more fields); the find buffers and the EA structures padded to 4 bytes; `FONTMETRICS` (`FamilyNameAtom`, `FaceNameAtom`, `PANOSE`); `VIOCONFIGINFO` (the whole structure).
      - **Warpine:** see Consequences.
    - `ERRINFO` keeps the Warp 4.5 Toolkit's ULONG fields (ADR-0086) and is left out of the comparison.
 4. **`lx-link` makes DLLs and links against them:**
@@ -41,7 +47,8 @@ After ADR-0100, 37 of the 117 samples compiled with the SDK. The others needed d
      - `_DLL_InitTerm` as the entry, when defined.
    - **Linking against:** a `.dll` input's exports (resident and non-resident names) become imports by ordinal from its module.
    - **Fixups:** offset (0x07) and self-relative (0x08) records, with an additive for imports.
-5. **`dll0.o`**, the SDK's DLL start-up: a weak `_DLL_InitTerm` that sets up the DLL's copy of the runtime, runs its constructors and calls `__dll_initialize` (the hook Open Watcom's runtime calls) on attach, and runs `__dll_terminate`, the C++ destructors (ADR-0103) and the destructors on detach.
+5. **`dll0.o`**, the SDK's DLL start-up:
+   a weak `_DLL_InitTerm` that sets up the DLL's copy of the runtime, runs its constructors and calls `__dll_initialize` (the hook Open Watcom's runtime calls) on attach, and runs `__dll_terminate`, the C++ destructors (ADR-0103) and the destructors on detach.
 6. **`samples/build_sdk.sh [gcc|clang] [sample...]`** builds every C sample into `samples/build/<cc>/<sample>/` under the names Open Watcom gives, with the sample's data files.
    - A sample is one `.c` and its `.rc`. The DLL samples, the samples built several times with `-D`, and the SOM samples have their own rules.
    - Not built: the 16-bit `ne_hello`, the SDK's own samples, the Rust guest, Open Watcom's `shapes`, and `som_test`.
@@ -51,7 +58,8 @@ After ADR-0100, 37 of the 117 samples compiled with the SDK. The others needed d
    - `WARPINE_SAMPLES=gcc` (`clang`, `gcc-pinned`, `clang-pinned`) maps `samples/<name>/<file>.exe|.dll` to `samples/build/<tag>/<name>/` in `sample_path`, for every program run, copied or checked for existence;
    - Open Watcom stays the default.
 9. **Pinned compilers:**
-   - `vendor/setup_compilers.sh` builds `localhost/warpine-cc:trixie-20261115T000000Z` from `debian@sha256:7378260c…` with gcc, g++, clang, binutils and make from `snapshot.debian.org` at that timestamp. apt checks them against the archive keys in the image.
+   - `vendor/setup_compilers.sh` builds `localhost/warpine-cc:trixie-20261115T000000Z` from `debian@sha256:7378260c…` with gcc, g++, clang, binutils and make from `snapshot.debian.org` at that timestamp.
+     apt checks them against the archive keys in the image.
    - `vendor/pinned/{gcc,g++,clang,clang++}` run them with no network, the repository mounted at its own path, and the caller's user id.
    - `CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc` builds the samples with them.
 
@@ -71,7 +79,9 @@ After ADR-0100, 37 of the 117 samples compiled with the SDK. The others needed d
   - Both host compilers (GCC 16.2, clang 21.1) and the pinned ones (GCC 14.2, clang 19.1.7) build them.
   - The whole integration suite passes against the GCC and the clang builds, as it does against Open Watcom's.
 - **Warpine bugs the comparison found:**
-  - **`CONTEXTRECORD`:** Warpine had 0x88 bytes of floating-point area where IBM's `<bsexcpt.h>` has 0x6C (`ctx_env[7]` and eight packed 10-byte `FPREG`s). Every register was 0x1C bytes past where programs read it, so an exception handler reading `ctx_RegEip`, `ctx_SegCs` or `ctx_RegEsp` got another word. It is now 0xB0 bytes, `ctx_SegGs` at 0x70.
+  - **`CONTEXTRECORD`:** Warpine had 0x88 bytes of floating-point area where IBM's `<bsexcpt.h>` has 0x6C (`ctx_env[7]` and eight packed 10-byte `FPREG`s).
+    Every register was 0x1C bytes past where programs read it, so an exception handler reading `ctx_RegEip`, `ctx_SegCs` or `ctx_RegEsp` got another word.
+    It is now 0xB0 bytes, `ctx_SegGs` at 0x70.
     - `xcpt_thread_test` checks a handler's `CS`, `SS` and `ESP` against the program's own, built by Open Watcom.
   - **`FONTMETRICS`:** Warpine wrote 208 bytes. It now zeroes all 228 (two atoms and a `PANOSE` follow `lMatch`).
 - **Sample bugs:**

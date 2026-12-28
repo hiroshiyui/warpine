@@ -10,7 +10,8 @@ Several API ordinals and constants were wrong in early versions (Windows resourc
 
 ## Decision
 
-- **Ordinals:** `doc/os2_ordinals.md` is a snapshot of Open Watcom's `os2386.lib` import library and is the reference for ordinals. `targets/os2api.def` is the single source Warpine's tools read; `gen_api check` and `gen_api validate-doc` compare it with `api_trace.rs` and with the snapshot, and tests check every PMWIN / PMGPI dispatch arm against the snapshot.
+- **Ordinals:** `doc/os2_ordinals.md` is a snapshot of Open Watcom's `os2386.lib` import library and is the reference for ordinals.
+  `targets/os2api.def` is the single source Warpine's tools read; `gen_api check` and `gen_api validate-doc` compare it with `api_trace.rs` and with the snapshot, and tests check every PMWIN / PMGPI dispatch arm against the snapshot.
 - **Constants:** values that have a toolkit `#define` keep the toolkit's name and value, copied from the headers, and the `constants_match_toolkit_headers` test compares them. No magic numbers: named constants only.
 - The ordinal snapshot is not extended from Warpine's own assignments, only from authoritative SDK sources.
 

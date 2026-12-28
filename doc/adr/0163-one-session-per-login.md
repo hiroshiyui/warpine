@@ -7,7 +7,9 @@
 
 ## Context
 
-A Warpine *session* is one process tree. Its first process picks a private directory, `$XDG_RUNTIME_DIR/warpine-pipes-<uid>-<pid>` (mode 0700), and passes it to its children through `WARPINE_PIPE_DIR`. Everything that is "the session's" lives there:
+A Warpine *session* is one process tree.
+Its first process picks a private directory, `$XDG_RUNTIME_DIR/warpine-pipes-<uid>-<pid>` (mode 0700), and passes it to its children through `WARPINE_PIPE_DIR`.
+Everything that is "the session's" lives there:
 
 - the named pipes (ADR-0022);
 - the desktop server's socket, `desktop.sock` (ADR-0052);
@@ -19,12 +21,16 @@ So two programs started from two terminals (`warpine a.exe`, `warpine b.exe`) ar
 - they get two shells (or one has none);
 - a Workplace object one of them opens is not shown on the other's desktop. The objects themselves are shared, since they live in the user profile on drive C.
 
-On OS/2 there is one session per login: one desktop and one Workplace Shell for every program. The TODO for the shell ("for programs started outside its pipe session") is really this question. It cannot be answered for the shell alone, because the shell's views are windows on its own session's desktop.
+On OS/2 there is one session per login: one desktop and one Workplace Shell for every program.
+The TODO for the shell ("for programs started outside its pipe session") is really this question.
+It cannot be answered for the shell alone, because the shell's views are windows on its own session's desktop.
 
 ## Options
 
 1. **Keep sessions per process tree (today).** Simple and well isolated. The user must start programs from one Warpine process (CMD.EXE, the shell) to share a desktop.
-2. **A per-login session directory.** Every `warpine` process without `WARPINE_PIPE_DIR` joins one directory for the user's login, for example `$XDG_RUNTIME_DIR/warpine-<uid>`, rather than creating its own. The desktop server, the pipes and the shell are then shared by every program of the user.
+2. **A per-login session directory.**
+   Every `warpine` process without `WARPINE_PIPE_DIR` joins one directory for the user's login, for example `$XDG_RUNTIME_DIR/warpine-<uid>`, rather than creating its own.
+   The desktop server, the pipes and the shell are then shared by every program of the user.
    - The directory's checks (owner, mode 0700, a real directory) stay.
    - Its cleanup changes: today a session's directory is removed when its last process leaves, and stale ones are swept by process start time (`npipe_dir.rs`). A shared directory would need a lock file naming the live processes instead.
    - The systemd scope (ADR-0116) is per process tree, so each tree keeps its own limits; the session's THREADS= accounting (ADR-0032) would become per login.
@@ -46,13 +52,27 @@ It touches the sandbox (every program of the user can then reach every pipe of t
 
 ## Addendum (2026-12-05): as implemented
 
-- **The directory.** A process without `WARPINE_PIPE_DIR` joins `$XDG_RUNTIME_DIR/warpine-pipes-<uid>` (`PipeDir::from_env`, `session_dir_in` in `npipe.rs`). With `WARPINE_SESSION=private` it makes `warpine-pipes-<uid>-<pid>`, as every process did before. A Warpine parent still passes its directory to its children. The directory's checks are unchanged: a real directory of this user, mode 0700.
+- **The directory.** A process without `WARPINE_PIPE_DIR` joins `$XDG_RUNTIME_DIR/warpine-pipes-<uid>` (`PipeDir::from_env`, `session_dir_in` in `npipe.rs`).
+  With `WARPINE_SESSION=private` it makes `warpine-pipes-<uid>-<pid>`, as every process did before. A Warpine parent still passes its directory to its children.
+  The directory's checks are unchanged: a real directory of this user, mode 0700.
 - **What is shared.** Everything that lives in that directory: the named pipes, the desktop server (`desktop.sock`, `desktop.lock`) and the Workplace Shell's pipe.
-- **The desktop moved there.** The desktop server first stayed in the THREADS= session directory (`warpine-threads-<uid>-<pid>`, one per process tree), so separate programs still got separate desktops. Found while checking a CI leftover on 2026-12-05; `desktop_link` now opens the desktop in the pipe directory (`NamedPipes::session_dir`). The pipe directory's sweep takes the desktop's two files as the session's own.
-- **What stays per process tree.** The shared-memory arena and the shared semaphores (inherited descriptors, ADR-0049 / 0050), the THREADS= accounting (`warpine-threads-<uid>-<pid>`, ADR-0032), the systemd scope (ADR-0116) and the OS/2 process ids. So `DosAllocSharedMem` names and shared semaphores of one program are not seen by an independent one. Sharing them too would be a later step of the login session.
-- **Lifetime.** The sweep of stale sessions matches only names with a process id, so it never removes the login session's directory. Instead, a process joining a session directory removes, under the directory's lock, the records of members that are gone, junk records and half-written ones (`npipe_dir::prune`). Sockets stay: a stale one is replaced when its pipe is made again. The process that made the directory still removes it once it is empty.
+- **The desktop moved there.**
+  The desktop server first stayed in the THREADS= session directory (`warpine-threads-<uid>-<pid>`, one per process tree), so separate programs still got separate desktops.
+  Found while checking a CI leftover on 2026-12-05; `desktop_link` now opens the desktop in the pipe directory (`NamedPipes::session_dir`).
+  The pipe directory's sweep takes the desktop's two files as the session's own.
+- **What stays per process tree.**
+  The shared-memory arena and the shared semaphores (inherited descriptors, ADR-0049 / 0050), the THREADS= accounting (`warpine-threads-<uid>-<pid>`, ADR-0032), the systemd scope (ADR-0116) and the OS/2 process ids.
+  So `DosAllocSharedMem` names and shared semaphores of one program are not seen by an independent one.
+  Sharing them too would be a later step of the login session.
+- **Lifetime.** The sweep of stale sessions matches only names with a process id, so it never removes the login session's directory.
+  Instead, a process joining a session directory removes, under the directory's lock, the records of members that are gone, junk records and half-written ones (`npipe_dir::prune`).
+  Sockets stay: a stale one is replaced when its pipe is made again. The process that made the directory still removes it once it is empty.
 - **Known limit (since lifted for process ids, addendum below).** OS/2 process ids were counted per process tree, so two independent programs on the shared desktop could both be 42.
-- **Tests:** `npipe.rs`'s `session_directories_are_the_logins_or_a_processs_own`; `npipe_dir.rs`'s `joining_prunes_the_records_of_members_that_are_gone`; `workplace_shell_process_carries_out_object_calls` starts a shell without `WARPINE_PIPE_DIR`, which a separate `WPSHELL /Q` reaches and a private session's does not; `independent_programs_share_one_desktop` starts two PM programs on their own, which share one desktop server (one start in its log); `npipe_dir.rs`'s `a_dead_sessions_desktop_files_are_swept_with_it`. The integration tests keep each test's processes in a runtime directory of their own.
+- **Tests:**
+  `npipe.rs`'s `session_directories_are_the_logins_or_a_processs_own`; `npipe_dir.rs`'s `joining_prunes_the_records_of_members_that_are_gone`;
+  `workplace_shell_process_carries_out_object_calls` starts a shell without `WARPINE_PIPE_DIR`, which a separate `WPSHELL /Q` reaches and a private session's does not;
+  `independent_programs_share_one_desktop` starts two PM programs on their own, which share one desktop server (one start in its log); `npipe_dir.rs`'s `a_dead_sessions_desktop_files_are_swept_with_it`.
+  The integration tests keep each test's processes in a runtime directory of their own.
 - **Warpine's own (unverified):** the directory's name; `WARPINE_SESSION=private`; which parts stay per process tree.
 
 ## Addendum (2026-12-05): process ids unique in the login session
@@ -69,11 +89,26 @@ It touches the sandbox (every program of the user can then reach every pipe of t
 
 ## Addendum (2026-12-11): shared memory, semaphores and tables for the whole login
 
-- **What.** What stayed per process tree in the first addendum, but for the systemd scope, is now the login's: two programs started on their own share named shared memory (`DosAllocSharedMem` / `DosGetNamedSharedMem`, ADR-0049), shared semaphores (ADR-0050), named queues (ADR-0172) and the THREADS= accounting. Drag and drop and DDE between the Workplace Shell and an independent program hand over shared blocks, so they need this too.
-- **The thread directory.** A process without `WARPINE_THREAD_DIR` joins `$XDG_RUNTIME_DIR/warpine-threads-<uid>`; with `WARPINE_SESSION=private`, it makes `warpine-threads-<uid>-<pid>` as before (`SessionDir::from_env`). Its tables (`shmem`, `suballoc`, `queues`, `trees`, the user profile's choice) are the login's. The named-queue table is now removed with the others when the last member leaves. The stale-session sweep matches only names with a process id, so it never removes the login's directory; dead members' records are removed when seen, as before.
-- **The segments handed over** (`segment_share.rs`, ADR-0049 / ADR-0050 addenda of the same day). Without inherited descriptors, a process in the login's directory receives the arena and the semaphore segment from a process that holds them, over `segments.sock` in `warpine-threads-<uid>-services`; the server holds `segments.lock` there. Every other holder outside packages waits for the lock and takes over when the server ends. A new process that finds nobody serving makes new segments and serves; when other members live, it first gives them 500 ms to take over.
+- **What.** What stayed per process tree in the first addendum, but for the systemd scope, is now the login's:
+  two programs started on their own share named shared memory (`DosAllocSharedMem` / `DosGetNamedSharedMem`, ADR-0049), shared semaphores (ADR-0050), named queues (ADR-0172) and the THREADS= accounting.
+  Drag and drop and DDE between the Workplace Shell and an independent program hand over shared blocks, so they need this too.
+- **The thread directory.**
+  A process without `WARPINE_THREAD_DIR` joins `$XDG_RUNTIME_DIR/warpine-threads-<uid>`; with `WARPINE_SESSION=private`, it makes `warpine-threads-<uid>-<pid>` as before (`SessionDir::from_env`).
+  Its tables (`shmem`, `suballoc`, `queues`, `trees`, the user profile's choice) are the login's.
+  The named-queue table is now removed with the others when the last member leaves.
+  The stale-session sweep matches only names with a process id, so it never removes the login's directory; dead members' records are removed when seen, as before.
+- **The segments handed over** (`segment_share.rs`, ADR-0049 / ADR-0050 addenda of the same day).
+  Without inherited descriptors, a process in the login's directory receives the arena and the semaphore segment from a process that holds them, over `segments.sock` in `warpine-threads-<uid>-services`; the server holds `segments.lock` there.
+  Every other holder outside packages waits for the lock and takes over when the server ends.
+  A new process that finds nobody serving makes new segments and serves; when other members live, it first gives them 500 ms to take over.
 - **Packages** receive but never serve; their processes normally inherit the segments from their anchor anyway.
-- **Security.** Only peers of the same uid, both ways (`SO_PEERCRED`). A received descriptor passes the checks an inherited one does (sealed memfds of their size, the semaphores' magic and version; the shared-memory table names its arena by device and inode). A hostile process of the same user can only hand over other valid segments, which it could do already by starting the program. A package's process maps the login's arena, where before it mapped its tree's; its guest still reaches only the blocks it holds (ADR-0049 addendum).
-- **Limits.** If a newcomer cannot get the segments within 2 s, or the only live members are packages' processes, it works with segments of its own. Its shared memory is then not shared, and its table use is refused while another arena's blocks live (warned). THREADS= counts the whole login's threads.
-- **Tests:** `session_threads.rs`'s `the_logins_directory_is_shared_and_never_swept`; `segment_share.rs`'s `the_first_process_serves_and_the_next_receives` and `a_server_sending_other_packets_is_refused`; `independent_programs_share_memory_semaphores_and_queues` (`samples/login_share_test`: an owner, a visitor started on its own, and a private session's stranger that finds none of them).
+- **Security.** Only peers of the same uid, both ways (`SO_PEERCRED`).
+  A received descriptor passes the checks an inherited one does (sealed memfds of their size, the semaphores' magic and version; the shared-memory table names its arena by device and inode).
+  A hostile process of the same user can only hand over other valid segments, which it could do already by starting the program.
+  A package's process maps the login's arena, where before it mapped its tree's; its guest still reaches only the blocks it holds (ADR-0049 addendum).
+- **Limits.** If a newcomer cannot get the segments within 2 s, or the only live members are packages' processes, it works with segments of its own.
+  Its shared memory is then not shared, and its table use is refused while another arena's blocks live (warned). THREADS= counts the whole login's threads.
+- **Tests:**
+  `session_threads.rs`'s `the_logins_directory_is_shared_and_never_swept`; `segment_share.rs`'s `the_first_process_serves_and_the_next_receives` and `a_server_sending_other_packets_is_refused`; `independent_programs_share_memory_semaphores_and_queues` (`samples/login_share_test`:
+  an owner, a visitor started on its own, and a private session's stranger that finds none of them).
 - **Warpine's own (unverified):** the directory's and the files' names; the packet format; the 2-s deadline and the 500-ms grace; packages never serving; a newcomer making its own segments when nobody answers.

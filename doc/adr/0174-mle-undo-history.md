@@ -27,12 +27,17 @@ No public source describes an MLE with more than one level. Changing what `MLM_U
   - a new change ends what could be redone;
   - characters typed in a row stay one change, as before;
   - `MLM_QUERYUNDO` tells whether a change can be undone, and `MLM_RESETUNDO` forgets both histories.
-- **Bounded memory:** the histories keep whole snapshots of the text and selection, at most 64 MiB of text between them (`MAX_UNDO_BYTES`). The oldest go first: the redo history's farthest, then the undo history's oldest. The last change always stays. Snapshots are shared (`Arc`), so saving the MLE's state before a change (to put it back on an overflow) copies no text.
-- **The Text Editor** asks for 100 levels. Its Undo and Redo use `MLM_UNDO` and `MLM_WRPREDO`, and each is greyed when it cannot act (`MLM_QUERYUNDO`, `MLM_WRPQUERYREDO`). This replaces the one-level bookkeeping of ADR-0148's toolbar addendum.
+- **Bounded memory:** the histories keep whole snapshots of the text and selection, at most 64 MiB of text between them (`MAX_UNDO_BYTES`). The oldest go first:
+  the redo history's farthest, then the undo history's oldest. The last change always stays.
+  Snapshots are shared (`Arc`), so saving the MLE's state before a change (to put it back on an overflow) copies no text.
+- **The Text Editor** asks for 100 levels.
+  Its Undo and Redo use `MLM_UNDO` and `MLM_WRPREDO`, and each is greyed when it cannot act (`MLM_QUERYUNDO`, `MLM_WRPQUERYREDO`).
+  This replaces the one-level bookkeeping of ADR-0148's toolbar addendum.
 
 ## Consequences
 
 - Warpine's own applications, and programs written for Warpine, can offer an undo history with a single message; programs written for OS/2 see OS/2's undo.
 - A program that sends 0x0FB2–0x0FB5 to an MLE for some other purpose would now change its undo levels. These numbers are below `WM_USER`, where only the system's messages belong, so a program should not use them.
-- Tests: `pm_mle.rs` `more_undo_levels_step_back_and_redo_steps_forward` and `the_undo_history_is_bounded_in_bytes`; `samples/pm_mleundo_test` (16 checks); `text_editor_built_by_gcc_and_clang_edits_and_saves` undoes two changes and redoes one.
+- Tests:
+  `pm_mle.rs` `more_undo_levels_step_back_and_redo_steps_forward` and `the_undo_history_is_bounded_in_bytes`; `samples/pm_mleundo_test` (16 checks); `text_editor_built_by_gcc_and_clang_edits_and_saves` undoes two changes and redoes one.
 - **Warpine's own (unverified):** everything here beyond OS/2's single level: the messages, their numbers, the limits, and snapshots of the whole text rather than differences.

@@ -30,11 +30,13 @@ ADR-0081 planned this as R3, after the interpreter (R1, ADR-0083) and its condit
    - REXX: RexxStart, RexxVariablePool, RexxSetHalt, RexxSetTrace, RexxResetTrace;
    - REXXAPI: the five queue functions; register / query / deregister of subcommand handlers, system exits and external functions (Exe and Dll forms).
 
-   The macro space (REXXAPI.22–28) is a stub that stores nothing and finds nothing. The 16-bit entry points (REXX.6–11, REXXAPI.30–48), RexxLoadSubcom, RexxCallExit, RexxCallSubcom, RexxCallFunction and RexxExecuteMacroFunction are not registered.
+   The macro space (REXXAPI.22–28) is a stub that stores nothing and finds nothing.
+   The 16-bit entry points (REXX.6–11, REXXAPI.30–48), RexxLoadSubcom, RexxCallExit, RexxCallSubcom, RexxCallFunction and RexxExecuteMacroFunction are not registered.
 4. **The threading model.**
    - **An interpreter thread.** `RexxStart` runs the program on a new host thread with a 64 MiB stack. The thread has a `Loader` of its own over the process's shared state, so it uses the program's handles and memory directly.
    - **Handler calls.** A handler is guest code. The interpreter thread lays the call's arguments out in new guest memory (RXSTRINGs and their bytes) and sends the call to the thread that called RexxStart.
-   - **The calling thread** waits in `rexx_wait` and makes the call as a call chain (ADR-0026, `ChainThen::Rexx`). Each result goes back to the interpreter, and the thread waits again until the program ends. Calls nest: a handler may call RexxStart again.
+   - **The calling thread** waits in `rexx_wait` and makes the call as a call chain (ADR-0026, `ChainThen::Rexx`).
+     Each result goes back to the interpreter, and the thread waits again until the program ends. Calls nest: a handler may call RexxStart again.
    - **The variable pool.** A handler's `RexxVariablePool` runs on the calling thread. It reads the SHVBLOCKs, sends the requests to the interpreter (which waits for the handler) and writes the answers back.
 5. **The interpreter's side** (`embed.rs`):
    - **Callbacks.** `Interp::callback` asks the host for a handler call and answers pool requests until it returns. While it runs, the program's queue is lent to the host as the `SESSION` queue.
@@ -47,7 +49,8 @@ ADR-0081 planned this as R3, after the interpreter (R1, ADR-0083) and its condit
    - Files go through the VFS (`rexx_vfs.rs`, shared with the shell).
    - The environment is a copy of the program's environment block.
 7. **RexxStart's results:**
-   - **Return value.** 0 when the program ran. Minus the REXX error number when an error ended it, with the error written as the shell writes it. -3 when the program cannot be read; `ERROR_INVALID_PARAMETER` for bad arguments; `RXEXIT_NOTREG` / `RXEXIT_BADTYPE` for a bad exit list.
+   - **Return value.** 0 when the program ran. Minus the REXX error number when an error ended it, with the error written as the shell writes it.
+     -3 when the program cannot be read; `ERROR_INVALID_PARAMETER` for bad arguments; `RXEXIT_NOTREG` / `RXEXIT_BADTYPE` for a bad exit list.
    - **`retc`** is the result as a 16-bit whole number, else 0.
    - **`result`** goes into the caller's buffer when it is large enough, else into new memory the caller frees with DosFreeMem.
 8. **Registrations, queues and running programs** belong to the process (`SharedState::rexx_api`, taken alone). A `…Dll` registration is resolved by name among the modules the program has loaded, when it is called.

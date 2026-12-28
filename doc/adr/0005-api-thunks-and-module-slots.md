@@ -10,7 +10,9 @@ OS/2 programs import their API by module name and ordinal. Warpine implements th
 
 ## Decision
 
-Imports of built-in modules resolve to stub addresses in an area at `MAGIC_API_BASE` (0x01000000) filled with INT 3. A call traps to Warpine (VM exit), which derives the module and ordinal from the address and dispatches it: a static sorted registry (`api_registry.rs`) for most modules, sub-dispatchers for VIOCALLS, KBDCALLS, MOUCALLS, PMWIN and PMGPI.
+Imports of built-in modules resolve to stub addresses in an area at `MAGIC_API_BASE` (0x01000000) filled with INT 3.
+A call traps to Warpine (VM exit), which derives the module and ordinal from the address and dispatches it:
+a static sorted registry (`api_registry.rs`) for most modules, sub-dispatchers for VIOCALLS, KBDCALLS, MOUCALLS, PMWIN and PMGPI.
 
 - Each built-in module has a 1024-ordinal slot (`*_BASE` constants: DOSCALLS 0, QUECALLS 1024, PMWIN 2048 … MOUCALLS 15360, PMSHAPI 16384, HELPMGR 17408) inside `STUB_AREA_SIZE`.
 - A new module takes the next slot and grows `STUB_AREA_SIZE`; compile-time asserts keep the slots 1024 wide, below `DYNAMIC_ALLOC_BASE` and reachable by the NE loader's 16-bit offsets.

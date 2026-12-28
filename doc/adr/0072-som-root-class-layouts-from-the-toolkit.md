@@ -4,7 +4,8 @@
 - **Date:** 2026-11-20
 - **Sources:**
   - The code:
-    - `src/loader/som.rs`: the release-order tables `SOMOBJECT_METHODS`, `SOMCLASS_METHODS` and `SOMCLASSMGR_METHODS`; `som_write_mtab`; the `somParentMtabStruct`s in `som_init`; `som_parent_resolve`, `som_find_method`, `som_raise`, `som_default_error`, `som_check_args`; the new `SOMClass` methods;
+    - `src/loader/som.rs`:
+      the release-order tables `SOMOBJECT_METHODS`, `SOMCLASS_METHODS` and `SOMCLASSMGR_METHODS`; `som_write_mtab`; the `somParentMtabStruct`s in `som_init`; `som_parent_resolve`, `som_find_method`, `som_raise`, `som_default_error`, `som_check_args`; the new `SOMClass` methods;
     - `src/loader/api_registry.rs`, `targets/os2api.def`, `src/loader/api_trace.rs`;
     - `samples/som_test/include/som.h` and the `som_test` `Makefile`.
   - Sample: `samples/som_layout_test`.
@@ -46,10 +47,13 @@ The public reference pages describe the calls but not these layouts. The OS/2 Wa
 
 ### `ClassData`
 
-- **IBM's release order.** The root classes' `ClassData` hold one token for every method of the release order, in that order: 32 for `SOMObject`, 76 for `SOMClass`, 22 for `SOMClassMgr`, the `somPrivate*` / `somcPrivate*` placeholders included.
+- **IBM's release order.** The root classes' `ClassData` hold one token for every method of the release order, in that order:
+  32 for `SOMObject`, 76 for `SOMClass`, 22 for `SOMClassMgr`, the `somPrivate*` / `somcPrivate*` placeholders included.
 - **Tokens.** They stay Warpine's opaque numbers. The runtime makes them in table order, so the tokens of `somInit` and the other methods it calls itself come from the tables (`root_token`).
 - **The hand-written bindings follow.** `som.h` declares the same order, and `som_test`'s objects now rebuild when `som.h` or `som.xh` changes.
-- **Methods Warpine lacks.** A method of the order that Warpine does not implement resolves to `WrpSomMethodNotImplemented`. It raises `SOMERROR_NotImplementedYet` with warning severity (20171) through `SOMError`, then returns 0. Today these are the copy, assign, dispatch, cast, reset and renew families, the private slots, and the class manager's interface-repository and class-library methods.
+- **Methods Warpine lacks.** A method of the order that Warpine does not implement resolves to `WrpSomMethodNotImplemented`.
+  It raises `SOMERROR_NotImplementedYet` with warning severity (20171) through `SOMError`, then returns 0.
+  Today these are the copy, assign, dispatch, cast, reset and renew families, the private slots, and the class manager's interface-repository and class-library methods.
 
 ### Method tables
 
@@ -78,7 +82,8 @@ They have `somMethodTab`'s header, then the entries:
 - **Versions.** `somCheckVersion(major, minor)`: the same major version and at least the minor one; 0.0 asks for nothing. `somGetVersionNumbers`.
   - The root classes are 1.5 (`SOMObject_MajorVersion` … in the Toolkit headers).
   - `somInitClass` records a class's version; a class without one accepts any.
-- **Method lookup.** `somFindMethod` / `somFindMethodOk`, `somFindSMethod` / `somFindSMethodOk` and `somLookupMethod` look up a method by somId. The `…Ok` forms and `somLookupMethod` raise `SOMERROR_MethodNotFound` (20039, fatal) when it is missing.
+- **Method lookup.** `somFindMethod` / `somFindMethodOk`, `somFindSMethod` / `somFindSMethodOk` and `somLookupMethod` look up a method by somId.
+  The `…Ok` forms and `somLookupMethod` raise `SOMERROR_MethodNotFound` (20039, fatal) when it is missing.
 - **The rest.** `somGetClassMtab`, `somGetInstanceOffset`, `somAllocate` / `somDeallocate`.
 
 ### Former stubs, as `somapi.h` / `somcdev.h` declare them
@@ -126,12 +131,28 @@ They have `somMethodTab`'s header, then the entries:
 
 ## Addendum (2026-11-24): the severity of 20171
 
-IBM's SOM Programming Reference gives an error code's last digit as its severity: 9 fatal, 2 a warning, 1 *Ignore*. The 20171 that methods Warpine lacks raise is therefore of the Ignore severity, not a warning as this record said; the behaviour is unchanged (the default `SOMError` reports it and the program goes on). The Reference also confirmed choices this kernel had made: two blanks per `somPrefixLevel` level, the `<Class>NewClass` fallback after `SOMInitModule`, `SOMInitModule(major, minor, className)`, a class descending from itself, `somNew` as `somNewNoInit` plus `somDefaultInit`, a requested version 0.0 matching any, the default `SOMError` ending the process on severity 9, `somPrintSelf`'s text, `somGetSize`, and `somLocateClassFile` returning the class's name.
+IBM's SOM Programming Reference gives an error code's last digit as its severity: 9 fatal, 2 a warning, 1 *Ignore*.
+The 20171 that methods Warpine lacks raise is therefore of the Ignore severity, not a warning as this record said; the behaviour is unchanged (the default `SOMError` reports it and the program goes on).
+The Reference also confirmed choices this kernel had made:
+two blanks per `somPrefixLevel` level, the `<Class>NewClass` fallback after `SOMInitModule`, `SOMInitModule(major, minor, className)`, a class descending from itself, `somNew` as `somNewNoInit` plus `somDefaultInit`,
+a requested version 0.0 matching any, the default `SOMError` ending the process on severity 9, `somPrintSelf`'s text, `somGetSize`, and `somLocateClassFile` returning the class's name.
 
 ## Addendum (2026-11-24): more of the release order implemented
 
-The places of the release order the Reference documents now have Warpine procedures: `SOMObject`'s `somCastObj` / `somResetObj` (3222–3223), `SOMClass`'s `somRenew`, `somRenewNoInit`, `somRenewNoZero`, `somRenewNoInitNoZero`, `somGetMemberToken`, `somGetMethodIndex`, `somGetNthMethodInfo`, `somGetMethodData`, `somGetNthMethodData` and `somGetMethodDescriptor` (3328–3337), and `SOMClassMgr`'s `somGetInitFunction` (3408; `SOM_LAST_PRIVATE` follows); `somMainProgram` and `somEnvironmentEnd` are functions at 3100–3101, by name. Still resolving to the not-implemented procedure: the methods returning a sequence by value (on i386 a returned struct comes through a hidden pointer the callee pops, which the thunks cannot do yet), `somSubstituteClass`, `somMergeInto`, and the dispatch family (it needs the method descriptors the kernel does not keep). `somCastObj` swaps in the ancestor's method table instead of IBM's derived "Class->Ancestor" class; `somRenew` registers the caller's memory as an object (freeing it does not free the memory).
+The places of the release order the Reference documents now have Warpine procedures:
+`SOMObject`'s `somCastObj` / `somResetObj` (3222–3223), `SOMClass`'s `somRenew`, `somRenewNoInit`, `somRenewNoZero`, `somRenewNoInitNoZero`, `somGetMemberToken`, `somGetMethodIndex`, `somGetNthMethodInfo`, `somGetMethodData`, `somGetNthMethodData` and `somGetMethodDescriptor` (3328–3337), and `SOMClassMgr`'s `somGetInitFunction` (3408;
+`SOM_LAST_PRIVATE` follows); `somMainProgram` and `somEnvironmentEnd` are functions at 3100–3101, by name.
+Still resolving to the not-implemented procedure:
+the methods returning a sequence by value (on i386 a returned struct comes through a hidden pointer the callee pops, which the thunks cannot do yet), `somSubstituteClass`, `somMergeInto`, and the dispatch family (it needs the method descriptors the kernel does not keep).
+`somCastObj` swaps in the ancestor's method table instead of IBM's derived "Class->Ancestor" class; `somRenew` registers the caller's memory as an object (freeing it does not free the memory).
 
 ## Addendum (2026-11-24): sequences by value, related classes
 
-`somGetParents` (3338) and `_get_somInstanceDataOffsets` (3339) return a sequence by value. Open Watcom's `_System`, compiled and disassembled on a test of Warpine's own, passes the caller's result buffer as a hidden first argument, has the callee write it and return with a plain `ret`, and removes the arguments in the caller; Warpine's thunks already leave the stack to the caller, so the procedures write the sequence through `a[0]` (the receiver is `a[1]`) and return the buffer's address. i386 GCC and clang have the callee pop the hidden pointer instead, so the SDK's `som.h` names the buffer in the procedure types and passes it explicitly (`_somGetParents`, `__get_somInstanceDataOffsets`, statement expressions). `somGetRelatedClasses` (3409, SOMClassMgr's last method; `SOM_LAST_PRIVATE` follows) returns the NULL-terminated, `SOMFree`-able array the Reference describes: the class whose lookup loaded the module, then the module's classes newest first; NULL for a class no class file made. The SDK's `somcm.idl` declared it returning a sequence; it now returns `SOMClassArray`. Still resolving to the not-implemented procedure: `somSubstituteClass`, `somMergeInto` and the dispatch family. The ordinals are Warpine's own (ADR-0123).
+`somGetParents` (3338) and `_get_somInstanceDataOffsets` (3339) return a sequence by value.
+Open Watcom's `_System`, compiled and disassembled on a test of Warpine's own, passes the caller's result buffer as a hidden first argument, has the callee write it and return with a plain `ret`, and removes the arguments in the caller;
+Warpine's thunks already leave the stack to the caller, so the procedures write the sequence through `a[0]` (the receiver is `a[1]`) and return the buffer's address.
+i386 GCC and clang have the callee pop the hidden pointer instead, so the SDK's `som.h` names the buffer in the procedure types and passes it explicitly (`_somGetParents`, `__get_somInstanceDataOffsets`, statement expressions).
+`somGetRelatedClasses` (3409, SOMClassMgr's last method; `SOM_LAST_PRIVATE` follows) returns the NULL-terminated, `SOMFree`-able array the Reference describes:
+the class whose lookup loaded the module, then the module's classes newest first; NULL for a class no class file made.
+The SDK's `somcm.idl` declared it returning a sequence; it now returns `SOMClassArray`. Still resolving to the not-implemented procedure:
+`somSubstituteClass`, `somMergeInto` and the dispatch family. The ordinals are Warpine's own (ADR-0123).

@@ -12,7 +12,8 @@
     - `src/gui/gui_script.rs` (`wheel X Y N`);
     - `src/loader/pm_container.rs` (`tree_lines`, `arrange_grid`, `default_grid`, `CnrState::move_tree` / `position` / `lower`, `cnr_workspace`).
   - Sample: `samples/pm_cnrgrid_test`.
-  - IBM *PM Programming Reference* (Warp 4): `WM_CONTEXTMENU`, `CM_MOVETREE`, `CM_SETGRIDINFO` / `CM_QUERYGRIDINFO`, `CM_ARRANGE`, `CM_ERASERECORD`, `CN_CONTEXTMENU`, `CN_HELP`, `RECORDINSERT.zOrder`, `CNRINFO` / `TREEITEMDESC`; the Warp 4 Toolkit's `<pmstddlg.h>` and `<pmwin.h>`.
+  - IBM *PM Programming Reference* (Warp 4):
+    `WM_CONTEXTMENU`, `CM_MOVETREE`, `CM_SETGRIDINFO` / `CM_QUERYGRIDINFO`, `CM_ARRANGE`, `CM_ERASERECORD`, `CN_CONTEXTMENU`, `CN_HELP`, `RECORDINSERT.zOrder`, `CNRINFO` / `TREEITEMDESC`; the Warp 4 Toolkit's `<pmstddlg.h>` and `<pmwin.h>`.
 
 ## Context
 
@@ -35,7 +36,8 @@ The container also lacked:
 ### Input
 
 - **The context-menu gesture.**
-  - Button 2 coming up without having started a drag (`DragPress` not fired) queues a pointer event `WM_CONTEXTMENU` after `WM_BUTTON2UP`. Like every pointer event it is routed when read, and delivered with mp1 = the point in the window, mp2 = TRUE.
+  - Button 2 coming up without having started a drag (`DragPress` not fired) queues a pointer event `WM_CONTEXTMENU` after `WM_BUTTON2UP`.
+    Like every pointer event it is routed when read, and delivered with mp1 = the point in the window, mp2 = TRUE.
   - Shift+F10 pressed becomes `WM_CONTEXTMENU` (mp1 = 0, mp2 = FALSE) for the focus window, instead of its `WM_CHAR` (`is_context_key`).
 - **The wheel.**
   - Each notch is `WHEEL_LINES` (3) pointer events `WM_VSCROLL` with `SB_LINEUP` / `SB_LINEDOWN` in mp2's high word.

@@ -17,12 +17,16 @@ Warpine's settings live in several places, and some of them are not kept at all:
 
 Environment variables do not suit a desktop user. They also say nothing to the menu entries of ADR-0196, which start Warpine without a shell. `doc/TODOs.md` asks for a configuration program.
 
-Some of these settings decide what a guest can reach on the host. A drive maps a host directory, and sound opens the host's audio devices. The guest must never be able to change those settings, or it could widen its own sandbox (ADR-0066, ADR-0111). Other settings, such as the country, the code page and the colours, change only how the guest behaves. On OS/2 they live in `CONFIG.SYS` and the user profile.
+Some of these settings decide what a guest can reach on the host. A drive maps a host directory, and sound opens the host's audio devices.
+The guest must never be able to change those settings, or it could widen its own sandbox (ADR-0066, ADR-0111).
+Other settings, such as the country, the code page and the colours, change only how the guest behaves. On OS/2 they live in `CONFIG.SYS` and the user profile.
 
 ## Decision
 
 1. **Two kinds of settings, kept in two places.**
-   - **Host settings** are read by the host before any guest code runs: drives, sound and the desktop size. They live in `$XDG_CONFIG_HOME/warpine/settings.toml` (by default `~/.config/warpine/settings.toml`). The file is outside every drive and outside the sandbox policy, so no guest can read or write it.
+   - **Host settings** are read by the host before any guest code runs: drives, sound and the desktop size.
+     They live in `$XDG_CONFIG_HOME/warpine/settings.toml` (by default `~/.config/warpine/settings.toml`).
+     The file is outside every drive and outside the sandbox policy, so no guest can read or write it.
    - **Guest settings** live where OS/2 keeps them:
      - the country and code page in `C:\CONFIG.SYS`, as `COUNTRY=` and `CODEPAGE=` lines;
      - the system colours in the user profile (`OS2.INI`).
@@ -44,7 +48,9 @@ Some of these settings decide what a guest can reach on the host. A drive maps a
    - A table or key outside the schema is refused with its line number.
    - A missing or malformed file leaves Warpine's defaults, with a warning. A bad file must never stop a program from starting.
    - The environment variables still override the file, so tests and scripts keep working. `WARPINE_SETTINGS_FILE` names another file (the integration tests name one that does not exist, so they never read the developer's).
-   - A package's process inside its namespaces cannot read the file: its anchor passes the desktop size and sound off as variables, and the drives that its grants lie on (`WARPINE_PACKAGE_DRIVES`, in the file's own form), which it mounts with only the granted folders in them. A write grant on a read-only drive is read-only. (Until 2026-12-17 it mounted no settings drive, so a grant on D: reached nothing.)
+   - A package's process inside its namespaces cannot read the file:
+     its anchor passes the desktop size and sound off as variables, and the drives that its grants lie on (`WARPINE_PACKAGE_DRIVES`, in the file's own form), which it mounts with only the granted folders in them.
+     A write grant on a read-only drive is read-only. (Until 2026-12-17 it mounted no settings drive, so a grant on D: reached nothing.)
    - The reader is a parser of file-supplied data, so it gets the fuzz target `host_settings` (ADR-0112).
 3. **Only the host writes `settings.toml`, through `warpine --settings`:**
    - `warpine --settings` shows the file's settings and the drives they give;
@@ -53,13 +59,20 @@ Some of these settings decide what a guest can reach on the host. A drive maps a
    - `--settings desktop-size WxH|default` sets the desktop size;
    - `--settings sound on|off` turns sound on or off.
 
-   The file is written whole, through a temporary file and a rename. A drive's directory must exist, and `map-drive` refuses C:, a drive's directory inside another drive's, and the reverse. Loading checks the same, so a hand-edited file cannot give one host folder two drives. A mapped drive is a drive as C: is: listed in `sandbox::policy` (read-only for Landlock when it is read-only), walked beneath its root (ADR-0009), and given its EA sidecar. A read-only drive refuses every change with `ERROR_WRITE_PROTECT` (`DriveManager::check_guest_change_at`).
+   The file is written whole, through a temporary file and a rename.
+   A drive's directory must exist, and `map-drive` refuses C:, a drive's directory inside another drive's, and the reverse.
+   Loading checks the same, so a hand-edited file cannot give one host folder two drives. A mapped drive is a drive as C: is:
+   listed in `sandbox::policy` (read-only for Landlock when it is read-only), walked beneath its root (ADR-0009), and given its EA sidecar.
+   A read-only drive refuses every change with `ERROR_WRITE_PROTECT` (`DriveManager::check_guest_change_at`).
 4. **`COUNTRY=` and `CODEPAGE=` in `C:\CONFIG.SYS`.** The syntax is the Command Reference's: `COUNTRY=nnn,drive:\path\COUNTRY.SYS` and `CODEPAGE=ppp[,sss]`.
    - The country number and the first code page are taken; the `COUNTRY.SYS` path is not read.
    - The order is the environment variable first, then `CONFIG.SYS`, then the host's locale.
    - A code page Warpine does not support is ignored with a warning, as `WARPINE_CODEPAGE` is.
    - A change takes effect when the next program starts. On OS/2 it takes effect at the next boot.
-5. **The system colours, saved.** A program saves the session's colours in the user profile under application `WrpPM:Colors`, key `Table`: `SYSCLR_CSYSCOLORS` LONGs from `SYSCLR_SHADOWHILITEBGND` up. They are applied when the session starts, by the Workplace Shell's desktop (`WPSHELL /DESKTOP`, with `WinSetSysColors`). A session without the Shell starts from Warp 3's colours, as before.
+5. **The system colours, saved.** A program saves the session's colours in the user profile under application `WrpPM:Colors`, key `Table`:
+   `SYSCLR_CSYSCOLORS` LONGs from `SYSCLR_SHADOWHILITEBGND` up.
+   They are applied when the session starts, by the Workplace Shell's desktop (`WPSHELL /DESKTOP`, with `WinSetSysColors`).
+   A session without the Shell starts from Warp 3's colours, as before.
 6. **The configuration program**, `apps/config` (`CONFIG.EXE`, "System Setup", in `C:\WARPINE\APPS\CONFIG`). It is a PM program on the C SDK, with a notebook of five pages:
    - **Drives:** each drive's letter and label (`DosQueryCurrentDisk`, `DosQueryFSInfo`), with the `warpine --settings` line that maps them. Host paths are not shown, as guests never learn them.
    - **Country:** the country and the code page, written to `CONFIG.SYS`, for the next program.
@@ -92,7 +105,11 @@ Decision 3 left a saved country to the programs started afterwards. System Setup
 - the GUI thread sends `ClientMsg::Country` to the desktop server (protocol 32), which keeps it for programs connecting later, sends `ServerMsg::Country` to the other programs, and signals `CountryChanged` on `org.warpine.Settings`; each program's GUI thread applies it as the message arrives;
 - a package's process may not change the session's country (`ERROR_ACCESS_DENIED`, and the server drops a confined client's `Country`), as it may not change its colours.
 
-The code page is not changed at run time: a running program's strings are in the code page it started with, and changing it under them would turn its text into another. With `WARPINE_DESKTOP=local` only the caller changes. Applying the saved colours when a session starts without the Workplace Shell's desktop, planned with this move, is left in `doc/TODOs.md`: the desktop server reads no drive today, and giving it the user profile would widen its sandbox.
+The code page is not changed at run time:
+a running program's strings are in the code page it started with, and changing it under them would turn its text into another.
+With `WARPINE_DESKTOP=local` only the caller changes.
+Applying the saved colours when a session starts without the Workplace Shell's desktop, planned with this move, is left in `doc/TODOs.md`:
+the desktop server reads no drive today, and giving it the user profile would widen its sandbox.
 
 ## Addendum 2026-12-18: saved colours without the Workplace Shell's desktop (round nine follow-ups)
 
@@ -111,11 +128,16 @@ Test: `system_setup_built_by_gcc_and_clang_shows_and_saves_settings` (a desktop 
 
 ## Addendum 2026-12-18: the high-memory area
 
-The file gains `[high-memory] area = "NG"` (1 to 512), the size of a WE program's reservation area past 4 GB (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-area NG|default` and overridden by `WARPINE_HIGH_MEMORY_AREA`. Format `"1"` still: an older Warpine refuses the table and starts with its defaults.
+The file gains `[high-memory] area = "NG"` (1 to 512), the size of a WE program's reservation area past 4 GB (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-area NG|default` and overridden by `WARPINE_HIGH_MEMORY_AREA`.
+Format `"1"` still: an older Warpine refuses the table and starts with its defaults.
 
 ## Addendum (2026-12-18): the Keyboard page
 
-System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`): the layout by the name `DEVINFO` and `KEYB` take (`US`, `FR189`, `PL457`; a code alone names its first layout), typed or picked from the list of the layouts Warpine has tables for (a container in details view: the name and the country or region in columns of their own; Enter or a double click on a row saves it). Save replaces CONFIG.SYS's keyboard `DEVINFO=KBD,…` statements with one (`DEVINFO=KBD,<name>,C:\OS2\KEYBOARD.DCP`, the Command Reference's form; other devices' statements kept), for the programs started afterwards, as the country's code page. A name Warpine has no table for is not saved. `/LIST` prints the layout.
+System Setup gets a sixth page, Keyboard (`/PAGE KEYBOARD`):
+the layout by the name `DEVINFO` and `KEYB` take (`US`, `FR189`, `PL457`; a code alone names its first layout), typed or picked from the list of the layouts Warpine has tables for (a container in details view:
+the name and the country or region in columns of their own; Enter or a double click on a row saves it).
+Save replaces CONFIG.SYS's keyboard `DEVINFO=KBD,…` statements with one (`DEVINFO=KBD,<name>,C:\OS2\KEYBOARD.DCP`, the Command Reference's form; other devices' statements kept), for the programs started afterwards, as the country's code page.
+A name Warpine has no table for is not saved. `/LIST` prints the layout.
 
 The saves share one rewrite of CONFIG.SYS (`rewrite_config`), with the rule of the 2026-12-16 review: a file that cannot be read whole is left alone, and the new one is written beside it first.
 
@@ -123,7 +145,8 @@ The list is the application's own; `kbd_layout.rs`'s `system_setup_lists_these_l
 
 ## Addendum (2026-12-18): the Pointer page
 
-A seventh page, Pointer (`/PAGE POINTER`): the double-click time (100 to 5000 ms) and whether the left and right buttons are swapped. Each program's renderer already judges presses by its own `SV_DBLCLKTIME` and `SV_SWAPBUTTON` (`gui/clicks.rs`), also on the session's desktop server, which passes input on as it came; what was missing is a value that outlives the program that set it.
+A seventh page, Pointer (`/PAGE POINTER`): the double-click time (100 to 5000 ms) and whether the left and right buttons are swapped.
+Each program's renderer already judges presses by its own `SV_DBLCLKTIME` and `SV_SWAPBUTTON` (`gui/clicks.rs`), also on the session's desktop server, which passes input on as it came; what was missing is a value that outlives the program that set it.
 
 - **Saved in the user profile**, `WrpPM:Pointer` / `Values`: two LONGs, swapped and milliseconds (`apps/common/pointer.h`). Save sets them for System Setup itself with `WinSetSysValue` and writes the record.
 - **Given to each program at its first message queue** (`pm_win.rs`, `saved_pointer`): each value only within the range `WinSetSysValue` accepts, and only where the program has not set its own. No desktop protocol change.
@@ -133,6 +156,7 @@ Warpine's own (unverified): the record and when it is read. `/LIST` prints both 
 
 ## Addendum 2026-12-22: the high-memory frames
 
-The same table gains `frames = "NG"` (1 to 48): how much memory may lie behind that area (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-frames NG|default`, overridden by `WARPINE_HIGH_MEMORY_FRAMES`, and lowered to what the session's memory limit leaves one program.
+The same table gains `frames = "NG"` (1 to 48):
+how much memory may lie behind that area (ADR-0210 addendum of the same day), set by `warpine --settings high-memory-frames NG|default`, overridden by `WARPINE_HIGH_MEMORY_FRAMES`, and lowered to what the session's memory limit leaves one program.
 
 **Amended by ADR-0233 (2026-12-26):** System Setup's Country page is its Language page, with a language and a region apart; it writes `SET LANG=` and `SET LC_…=` beside `COUNTRY=` and `CODEPAGE=`, and calls `WrpSetSessionLocale`.

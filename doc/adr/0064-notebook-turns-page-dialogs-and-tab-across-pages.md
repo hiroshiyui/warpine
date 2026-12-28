@@ -3,7 +3,8 @@
 - **Status:** Accepted; extends ADR-0042 (embedded dialogs) for Tab
 - **Date:** 2026-11-19
 - **Sources:**
-  - The code: `src/loader/pm_notebook.rs`, `src/loader/pm_owner.rs` (`OwnerCallKind::NotebookPending`), `src/loader/pm_win.rs` (`load_dialog_template`), `src/loader/pm_types.rs` (`tab_scope`, `tab_items`, `next_tab_stop`), `src/loader/pm_button.rs` (`is_push_kind`).
+  - The code:
+    `src/loader/pm_notebook.rs`, `src/loader/pm_owner.rs` (`OwnerCallKind::NotebookPending`), `src/loader/pm_win.rs` (`load_dialog_template`), `src/loader/pm_types.rs` (`tab_scope`, `tab_items`, `next_tab_stop`), `src/loader/pm_button.rs` (`is_push_kind`).
   - Sample: `samples/pm_notebook_dlg_test`.
   - IBM *PM Programming Reference*, "Notebook Controls" (`BKN_PAGESELECTEDPENDING`, `BOOKPAGEINFO`, `BKM_SETNOTEBOOKBUTTONS`, `BKM_SETTABCOLOR`); the Warp 4 Toolkit's `<pmstddlg.h>` and `<pmwin.h>` (`BS_NOTEBOOKBUTTON`).
   - Earlier decisions: ADR-0025 (owner calls), ADR-0042 (embedded dialogs).
@@ -12,7 +13,8 @@
 
 `WC_NOTEBOOK` worked, but Warp 4 programs and the coming Workplace Shell settings notebooks need more:
 
-- **Refusing a turn.** Before a page turns, the owner gets `BKN_PAGESELECTEDPENDING` and may refuse it by setting `ulPageIdNew` to 0. The answer must come back before the notebook turns. A built-in control runs on the host, often inside another API, where no guest code can run.
+- **Refusing a turn.** Before a page turns, the owner gets `BKN_PAGESELECTEDPENDING` and may refuse it by setting `ulPageIdNew` to 0.
+  The answer must come back before the notebook turns. A built-in control runs on the host, often inside another API, where no guest code can run.
 - **Page dialogs from `BKM_SETPAGEINFO`.** The notebook loads a page's dialog itself, from a resource or a template in memory, either at once or when the page is first shown.
 - **Notebook buttons.** These buttons are common to all pages, but their commands concern the page on top.
 - **Tab.** In a dialog, Tab should move from the notebook into its top page and out again. The page is a dialog embedded in the notebook (ADR-0042), and each dialog cycled Tab through its own controls only.

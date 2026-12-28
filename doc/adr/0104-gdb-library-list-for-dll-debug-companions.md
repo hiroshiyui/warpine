@@ -3,11 +3,15 @@
 - **Status:** Accepted; builds on ADR-0102, ADR-0101
 - **Date:** 2026-11-21
 - **Sources:**
-  - GDB's manual: the remote protocol's `qXfer:libraries:read` and its library list format (segment addresses), the `library` stop reason, target descriptions and their `<osabi>` element, and `sysroot` with a target that has no file transfer.
+  - GDB's manual:
+    the remote protocol's `qXfer:libraries:read` and its library list format (segment addresses), the `library` stop reason, target descriptions and their `<osabi>` element, and `sysroot` with a target that has no file transfer.
 
 ## Context
 
-ADR-0102 gave programs a debug companion. A DLL's companion has the addresses `lx-link` linked it for, but the loader places a DLL's objects where it finds room. GDB needed `add-symbol-file mod.dbg -o <offset>`, with the offset worked out by hand. A DLL loaded by `DosLoadModule` after the program started had to be caught first.
+ADR-0102 gave programs a debug companion.
+A DLL's companion has the addresses `lx-link` linked it for, but the loader places a DLL's objects where it finds room.
+GDB needed `add-symbol-file mod.dbg -o <offset>`, with the offset worked out by hand.
+A DLL loaded by `DosLoadModule` after the program started had to be caught first.
 
 ## Decision
 
@@ -35,7 +39,9 @@ ADR-0102 gave programs a debug companion. A DLL's companion has the addresses `l
 
 ## Consequences
 
-- **GDB versions differ:** GDB 16 (Debian trixie's) lists the DLLs of the first list but reads their symbols only after `sharedlibrary`; later GDBs read them on connecting. A library stop right after the first resume did not help GDB 16 (it re-reported a breakpoint), so the documented step is `sharedlibrary` after `target remote`, which the integration test runs.
+- **GDB versions differ:**
+  GDB 16 (Debian trixie's) lists the DLLs of the first list but reads their symbols only after `sharedlibrary`; later GDBs read them on connecting.
+  A library stop right after the first resume did not help GDB 16 (it re-reported a breakpoint), so the documented step is `sharedlibrary` after `target remote`, which the integration test runs.
 - `break dll_function` works with no `add-symbol-file`, including for a DLL that `DosLoadModule` loads later (`set breakpoint pending on`). `info sharedlibrary` lists the companions.
 - When `DosFreeModule` frees a DLL, GDB disables its breakpoints ("unloaded shared library").
 - **`samples/c_gdb_test`** now has two DLLs:
@@ -49,17 +55,27 @@ ADR-0102 gave programs a debug companion. A DLL's companion has the addresses `l
 
 ## Addendum (2026-11-26): a stop request kicks the vCPUs
 
-A GDB stop request (the interrupt byte, Ctrl-C) used to set a flag the vCPU looks at before each `KVM_RUN`. A program spinning in guest code without calling Warpine never left `KVM_RUN`, so the stub gave up after two seconds and the program was never stopped.
+A GDB stop request (the interrupt byte, Ctrl-C) used to set a flag the vCPU looks at before each `KVM_RUN`.
+A program spinning in guest code without calling Warpine never left `KVM_RUN`, so the stub gave up after two seconds and the program was never stopped.
 
-`request_stop` (`gdb_stub.rs`) now sets the flag and then kicks every vCPU (`ThreadTable::kick_all_but(0)`, the kick `flush_tlbs` uses: `immediate_exit` and a signal to the thread). A kicked vCPU leaves the guest with `VmExit::Interrupted`, finds the flag at the top of its loop and reports the stop.
+`request_stop` (`gdb_stub.rs`) now sets the flag and then kicks every vCPU (`ThreadTable::kick_all_but(0)`, the kick `flush_tlbs` uses:
+`immediate_exit` and a signal to the thread).
+A kicked vCPU leaves the guest with `VmExit::Interrupted`, finds the flag at the top of its loop and reports the stop.
 - A thread blocked in a host call (`DosSleep`, a semaphore wait) still stops when that call returns.
-- `gdb_interrupts_a_program_spinning_in_guest_code` checks the behaviour end to end. It runs `c_gdb_test spin`, which loops on a `volatile` flag, and speaks raw RSP, since a batch-mode GDB cannot send Ctrl-C: continue, interrupt, expect the stop reply. Without the kick, no reply comes.
+- `gdb_interrupts_a_program_spinning_in_guest_code` checks the behaviour end to end.
+  It runs `c_gdb_test spin`, which loops on a `volatile` flag, and speaks raw RSP, since a batch-mode GDB cannot send Ctrl-C:
+  continue, interrupt, expect the stop reply. Without the kick, no reply comes.
 
 ## Addendum (2026-12-08): the stub's client, its flags and its stops (code review)
 
-- **The client.** The stub takes a connection only from a socket owned by this process's user, looked up in `/proc/net/tcp` (`gdb_stub::peer_uid`); others are closed and the stub accepts again. This is what a Unix socket of mode 0600 would allow, and keeps `--gdb <port>` and `target remote :port`.
+- **The client.**
+  The stub takes a connection only from a socket owned by this process's user, looked up in `/proc/net/tcp` (`gdb_stub::peer_uid`); others are closed and the stub accepts again.
+  This is what a Unix socket of mode 0600 would allow, and keeps `--gdb <port>` and `target remote :port`.
 - **Registers.** Written EFLAGS keep all but the user bits (`USER_EFLAGS`: CF PF AF ZF SF TF DF OF AC; `merge_eflags`): IF, IOPL, NT, RF and VM cannot be set.
 - **Memory.** Reads for the client (memory, and the byte a breakpoint saves) stop at Warpine's protected memory (`guest_mem::protected`), as writes already did.
-- **Stops.** Two vCPUs stopping at once both waited for one resume command, which only one took. `GdbState` now lets one vCPU at a time be stopped for the client (`holder`): another waits its turn in `notify_stopped` and is reported once the first resumes; a kill reaches every vCPU stopped or waiting (`killed`).
+- **Stops.** Two vCPUs stopping at once both waited for one resume command, which only one took.
+  `GdbState` now lets one vCPU at a time be stopped for the client (`holder`):
+  another waits its turn in `notify_stopped` and is reported once the first resumes; a kill reaches every vCPU stopped or waiting (`killed`).
 - **Not yet (`doc/TODOs.md`):** any process of the same user, a package's with network access among them, can still attach while the stub waits.
-- **Tests:** `gdb_stub.rs` `a_peer_is_known_by_its_user`, `a_client_writes_only_the_user_flags`, `protected_memory_is_not_read_for_the_client`, `simultaneous_stops_are_reported_in_turn`; `gdb_interrupts_a_program_spinning_in_guest_code`, `gdb_debugs_a_c_program_at_the_source_level`.
+- **Tests:**
+  `gdb_stub.rs` `a_peer_is_known_by_its_user`, `a_client_writes_only_the_user_flags`, `protected_memory_is_not_read_for_the_client`, `simultaneous_stops_are_reported_in_turn`; `gdb_interrupts_a_program_spinning_in_guest_code`, `gdb_debugs_a_c_program_at_the_source_level`.

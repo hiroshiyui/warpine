@@ -31,7 +31,8 @@ After ADR-0099 the SDK's TODO list held:
    - **Edge cases:** `pow` follows C's special cases (a zero base, an infinite exponent, a negative base with an integer exponent). Domain errors set `EDOM`, range errors `ERANGE`.
 3. **The other PM modules' headers,** all included by `pm.h`:
    - **`os2/pmshl.h` (PMSHAPI):** the `Prf*` profile calls and `HINI_*`; the switch list (`SWCNTRL`, `SWENTRY`, `SWBLOCK`); `WinStartApp` / `WinTerminateApp` (`PROGDETAILS`).
-   - **`os2/pmstddlg.h` (PMCTLS, PMDRAG):** `WinFileDlg` (`FILEDLG`, 328 bytes) and `WinFontDlg` (`FONTDLG`, 168 bytes); every `Drg*` call with `DRAGINFO`, `DRAGITEM`, `DRAGIMAGE` and `DRAGTRANSFER`, the `DM_*` messages and the `DO_*` / `DOR_*` values.
+   - **`os2/pmstddlg.h` (PMCTLS, PMDRAG):**
+     `WinFileDlg` (`FILEDLG`, 328 bytes) and `WinFontDlg` (`FONTDLG`, 168 bytes); every `Drg*` call with `DRAGINFO`, `DRAGITEM`, `DRAGIMAGE` and `DRAGTRANSFER`, the `DM_*` messages and the `DO_*` / `DOR_*` values.
    - **`os2/pmhelp.h` (HELPMGR):** the help-instance calls, `HELPINIT` and `HELPTABLE`, some `HM_*` messages.
    - **`os2/pmspl.h` (PMSPL):** the `SplQm*` calls; `pm.h`'s `DEVOPENSTRUC` is now declared, not opaque.
 4. **Extended attributes in `dos.h`:** `GEA2`, `GEA2LIST`, `FEA2`, `FEA2LIST` (packed to 1 byte), `EAOP2`, `DENA2`, `FEA_NEEDEA` and `ENUMEA_*`.
@@ -50,13 +51,17 @@ After ADR-0099 the SDK's TODO list held:
 - **Ported code** that parses or computes with doubles builds against the SDK. `c_sdk_test` checks:
   - 21 `strtod` inputs against Python's `float()`, bit for bit: halfway cases, the smallest subnormal and its half, the largest double, hex, a 400-digit input;
   - 23 math results within an ulp, plus the exact functions and their error cases.
-- **PM programs** can use profiles, the switch list, the standard dialogs, drag and drop and help from C. `c_pm_test` asserts each structure's size and key offsets against Warpine's. At run time it writes and reads a profile, makes drag string handles and a `DRAGINFO`, finds its frame's switch entry (`FCF_TASKLIST`), and queries its help instance.
+- **PM programs** can use profiles, the switch list, the standard dialogs, drag and drop and help from C.
+  `c_pm_test` asserts each structure's size and key offsets against Warpine's.
+  At run time it writes and reads a profile, makes drag string handles and a `DRAGINFO`, finds its frame's switch entry (`FCF_TASKLIST`), and queries its help instance.
 - **Coverage:** of the def's entries for the covered modules, 38 are not declared yet (ADR-0098's 30, and the spooler's enumeration and query calls).
 - **Tests:** `c_sdk_test` has 64 checks and `c_pm_test` 54, each passing with GCC and with clang.
 
 ## Addendum 2026-12-11: float and long double, and C99's other functions
 
-**Context.** `<math.h>` had the `double` functions only. Ported C code calls their `f` and `l` forms (`sqrtf`, `powl`), and C99's others (`copysign`, `fmin`, `lround`, `expm1` …). libc++'s `<cmath>`, which ADR-0103's addendum proposes, declares all of them.
+**Context.** `<math.h>` had the `double` functions only.
+Ported C code calls their `f` and `l` forms (`sqrtf`, `powl`), and C99's others (`copysign`, `fmin`, `lround`, `expm1` …).
+libc++'s `<cmath>`, which ADR-0103's addendum proposes, declares all of them.
 
 **Decision.** `sdk/libc/mathfl.c`, for 32-bit and WE programs (the x87 is there in long mode too):
 1. **`long double`** is the x87's 80-bit type, so its functions are the x87's own instructions:
@@ -68,7 +73,9 @@ After ADR-0099 the SDK's TODO list held:
 
    The edge cases are `math.c`'s, at `long double`'s range (`powl` reaches 10^4000).
 2. **`float`** functions are the `double` ones, rounded. A result past `float`'s range is a range error (`ERANGE`), as the `double` function's would be at `double`'s.
-3. **C99's other functions** for all three types: `copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, `asinh` / `acosh` / `atanh`, `rint` / `nearbyint` / `lrint` / `llrint` / `lround` / `llround`, `scalbn` / `scalbln`, `remainder`, `logb` / `ilogb`. Also `HUGE_VALF` / `HUGE_VALL`, `float_t` / `double_t`, `fpclassify`, `isnormal` and the comparison macros over the compilers' builtins.
+3. **C99's other functions** for all three types:
+   `copysign`, `fmin` / `fmax` / `fdim`, `exp2`, `expm1`, `log1p`, `cbrt`, `asinh` / `acosh` / `atanh`, `rint` / `nearbyint` / `lrint` / `llrint` / `lround` / `llround`, `scalbn` / `scalbln`, `remainder`, `logb` / `ilogb`.
+   Also `HUGE_VALF` / `HUGE_VALL`, `float_t` / `double_t`, `fpclassify`, `isnormal` and the comparison macros over the compilers' builtins.
 
 **Consequences.**
 - **`c_sdk_test`** has 77 checks:

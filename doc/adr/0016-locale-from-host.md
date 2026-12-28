@@ -10,7 +10,9 @@ OS/2 programs read the country (date, time, currency formats) and the process co
 
 ## Decision
 
-The country code and codepage come from the host locale (`resolve_country`); `WARPINE_COUNTRY` and `WARPINE_CODEPAGE` override them. The process, VIO and PM-face codepages start from it. Tests and screenshots pin the US country and codepage 437 (`PINNED_LOCALE`, `Loader::new_mock`) so results do not depend on the machine.
+The country code and codepage come from the host locale (`resolve_country`); `WARPINE_COUNTRY` and `WARPINE_CODEPAGE` override them.
+The process, VIO and PM-face codepages start from it.
+Tests and screenshots pin the US country and codepage 437 (`PINNED_LOCALE`, `Loader::new_mock`) so results do not depend on the machine.
 
 ## Consequences
 

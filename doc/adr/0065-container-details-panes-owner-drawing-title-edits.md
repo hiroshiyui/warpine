@@ -3,7 +3,8 @@
 - **Status:** Accepted; extends ADR-0043, ADR-0046 and ADR-0025
 - **Date:** 2026-11-19
 - **Sources:**
-  - The code: `src/loader/pm_container.rs` (`Pane`, `detail_panes`, `split_x`, `Snapshot::bars` / `panes` / `columns` / `split_rect`, `cnr_hscroll`, `cnr_split_press` / `cnr_split_drag`, `paint_container_parts`, `container_item_rect`, `title_edit_target`), `src/loader/pm_owner.rs` (`OwnerCallKind::ContainerDrawItem`), `src/loader/vcpu.rs` (the `hItem` pointer), `src/loader/mod.rs` (built-in `WM_PAINT`).
+  - The code:
+    `src/loader/pm_container.rs` (`Pane`, `detail_panes`, `split_x`, `Snapshot::bars` / `panes` / `columns` / `split_rect`, `cnr_hscroll`, `cnr_split_press` / `cnr_split_drag`, `paint_container_parts`, `container_item_rect`, `title_edit_target`), `src/loader/pm_owner.rs` (`OwnerCallKind::ContainerDrawItem`), `src/loader/vcpu.rs` (the `hItem` pointer), `src/loader/mod.rs` (built-in `WM_PAINT`).
   - Sample: `samples/pm_cnrdetail_test`.
   - IBM *PM Programming Reference*, "Container Controls" (`CNRINFO.pFieldInfoLast` / `xVertSplitbar`, `CA_OWNERDRAW`, `CFA_OWNER`, `WM_DRAWITEM` in containers, `CNREDITDATA`, `CN_SCROLL`); the Warp 4 Toolkit's `<pmstddlg.h>` (`CNRDRAWITEMINFO`, the `CID_*` ids, `CA_TITLEREADONLY`, `CFA_FITITLEREADONLY`).
   - Earlier decisions: ADR-0025 (owner calls), ADR-0043 (records in guest memory), ADR-0046 (direct editing).
@@ -63,7 +64,9 @@ The container's details view drew all its columns in one band. That band was cut
 
 ### Hidden built-in windows
 
-- **A hidden built-in control (`WC_*`) paints nothing on `WM_PAINT`.** A scroll bar hidden after its paint was queued kept drawing its stale picture over the container. Warpine's own pseudo-windows, such as `#Menu`, which are never marked visible, are left out of this rule.
+- **A hidden built-in control (`WC_*`) paints nothing on `WM_PAINT`.**
+  A scroll bar hidden after its paint was queued kept drawing its stale picture over the container.
+  Warpine's own pseudo-windows, such as `#Menu`, which are never marked visible, are left out of this rule.
 - **Sync before painting.** The container syncs its scroll bars before it paints, not after.
 
 ### Warpine's choices (unverified)

@@ -30,7 +30,8 @@ The VFS already keeps OS/2 EAs, in extended attributes `user.os2.ea.<name>` wher
    - or, without extended attributes, in a sidecar `.os2ea/<name>.attr` beside the EA sidecar;
    - nothing stored means the default (archived for a file, nothing for a directory), so existing files are unchanged; storing the default removes the byte.
 2. **Reporting.** `DosQueryPathInfo`, `DosQueryFileInfo` and `DosFindFirst` report the stored byte or the default (`HostDirBackend::status_at`).
-3. **Setting.** `DosSetPathInfo`, `DosSetFileInfo` and `DosSetFileMode` store the byte, with read-only applied as before. An extended attribute needs write permission, so a read-only file is made writable for the moment and its final permissions come last (`apply_attributes`).
+3. **Setting.** `DosSetPathInfo`, `DosSetFileInfo` and `DosSetFileMode` store the byte, with read-only applied as before.
+   An extended attribute needs write permission, so a read-only file is made writable for the moment and its final permissions come last (`apply_attributes`).
 4. **Archive.** Opening a file for writing, or replacing it, archives it again when its archive attribute was cleared.
 5. **Sidecars follow:**
    - a rename moves the `.ea` and `.attr` sidecars;

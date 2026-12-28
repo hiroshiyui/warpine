@@ -10,7 +10,8 @@ OS/2 programs pass text in a codepage: the process codepage, a message queue's (
 
 ## Decision
 
-Text is decoded to Unicode where it enters Warpine (`cp_decode`, `read_guest_string`) and encoded back where it is returned to the guest (`cp_encode`), using embedded tables (CP437 / 850 / 852, CP1004) and `encoding_rs` for the rest. The VIO buffer stores Unicode cells and keeps the original bytes for DBCS cell annotation and read-back.
+Text is decoded to Unicode where it enters Warpine (`cp_decode`, `read_guest_string`) and encoded back where it is returned to the guest (`cp_encode`), using embedded tables (CP437 / 850 / 852, CP1004) and `encoding_rs` for the rest.
+The VIO buffer stores Unicode cells and keeps the original bytes for DBCS cell annotation and read-back.
 
 The codepage that applies is the narrowest one in effect: the presentation space's, the window queue's, then the process's.
 

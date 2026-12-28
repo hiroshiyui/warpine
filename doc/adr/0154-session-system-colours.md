@@ -5,14 +5,21 @@
 
 ## Context
 
-The PM Reference describes the system colours as one set for the whole system. `WinSetSysColors` changes them, and "all windows in the system are invalidated". In Warpine, though, each OS/2 process is a host process (ADR-0020) with its own window manager and its own `SysColorTable` (ADR-0149). So one program's `WinSetSysColors` changed only that program's windows.
+The PM Reference describes the system colours as one set for the whole system. `WinSetSysColors` changes them, and "all windows in the system are invalidated".
+In Warpine, though, each OS/2 process is a host process (ADR-0020) with its own window manager and its own `SysColorTable` (ADR-0149).
+So one program's `WinSetSysColors` changed only that program's windows.
 
-The desktop's background has a second problem. The session's desktop server draws it (ADR-0052), and the server had no table, so the background stayed Warp 3's teal whatever `SYSCLR_BACKGROUND` said. The ADR-0149 addendum left both open for a decision of their own.
+The desktop's background has a second problem.
+The session's desktop server draws it (ADR-0052), and the server had no table, so the background stayed Warp 3's teal whatever `SYSCLR_BACKGROUND` said.
+The ADR-0149 addendum left both open for a decision of their own.
 
 ## Decision
 
-1. **Where the table lives.** The desktop server keeps the session's table (`Server::sys_colors`, the same `SysColorTable` type). Each program still keeps its own copy, so `WinQuerySysColor`, presentation spaces and controls read it without a round trip. The copies follow the server's table.
-2. **A change.** `WinSetSysColors` changes the program's own copy, as before, and posts `WM_SYSCOLORCHANGE`. Then the program's GUI thread sends `ClientMsg::SysColors` to the server, carrying the options and each changed index once, with its value now. The server:
+1. **Where the table lives.** The desktop server keeps the session's table (`Server::sys_colors`, the same `SysColorTable` type).
+   Each program still keeps its own copy, so `WinQuerySysColor`, presentation spaces and controls read it without a round trip.
+   The copies follow the server's table.
+2. **A change.** `WinSetSysColors` changes the program's own copy, as before, and posts `WM_SYSCOLORCHANGE`.
+   Then the program's GUI thread sends `ClientMsg::SysColors` to the server, carrying the options and each changed index once, with its value now. The server:
    - checks every index (a wrong one disconnects the client, like any malformed message);
    - applies `LCOL_RESET` first, then the pairs;
    - sends `ServerMsg::SysColors` to every other program, with the options and the whole table (`SYSCLR_CSYSCOLORS`, 41 entries).
@@ -25,7 +32,8 @@ The desktop's background has a second problem. The session's desktop server draw
 
 ## Consequences
 
-- The colours are now the session's, as the reference describes. `samples/pm_session_colors_test` covers this: one program changes `SYSCLR_BACKGROUND` and `SYSCLR_WINDOW`, and another program in the session gets `WM_SYSCOLORCHANGE`, reads both new colours, and sees the desktop redrawn (`gui_system_colours_are_the_sessions`).
+- The colours are now the session's, as the reference describes. `samples/pm_session_colors_test` covers this:
+  one program changes `SYSCLR_BACKGROUND` and `SYSCLR_WINDOW`, and another program in the session gets `WM_SYSCOLORCHANGE`, reads both new colours, and sees the desktop redrawn (`gui_system_colours_are_the_sessions`).
 - The table lives as long as the server, that is, the session. It is not saved: a new session starts from Warp 3's colours. Saving it belongs with the configuration program (`doc/TODOs.md`).
 - A program that starts just after a change may read the old colours until the server's message arrives; its windows then repaint.
 - Two programs that change colours at the same moment: each index ends with the last value the server applied.

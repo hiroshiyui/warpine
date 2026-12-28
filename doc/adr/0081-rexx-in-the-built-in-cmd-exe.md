@@ -17,7 +17,9 @@ On OS/2, REXX is the system's scripting language:
 
 The built-in CMD.EXE runs batch files (ADR-0077–0080). The project's goal is an OS/2-alike API and runtime (ADR-0075), and REXX belongs to it, as the shell's language does on Unix.
 
-IBM's REXX implementation is proprietary and is not used. The language itself is publicly defined, by Cowlishaw's book and the ANSI standard, and IBM's REXX documentation is public, like the other references Warpine follows. Free implementations exist (Regina, LGPL-2.1; ooRexx, CPL). Three ways were weighed:
+IBM's REXX implementation is proprietary and is not used.
+The language itself is publicly defined, by Cowlishaw's book and the ANSI standard, and IBM's REXX documentation is public, like the other references Warpine follows.
+Free implementations exist (Regina, LGPL-2.1; ooRexx, CPL). Three ways were weighed:
 1. **Our own interpreter in Rust, in the host,** beside the shell.
 2. **Regina built with Open Watcom as a guest `REXX.DLL`.**
 3. **Regina linked into the host through FFI.**
@@ -37,7 +39,8 @@ IBM's REXX implementation is proprietary and is not used. The language itself is
    - **Arguments.** The script's arguments arrive through `PARSE ARG`.
 4. **Three phases,** each tested, documented in its own ADR, reported and committed on its own:
    1. **R1, the language core:**
-      - **Basics:** the tokenizer and clauses; expressions with REXX's arbitrary-precision decimal arithmetic (`NUMERIC DIGITS 9` by default), built in from the start because REXX numbers are decimal strings; simple and compound variables (stems).
+      - **Basics:**
+        the tokenizer and clauses; expressions with REXX's arbitrary-precision decimal arithmetic (`NUMERIC DIGITS 9` by default), built in from the start because REXX numbers are decimal strings; simple and compound variables (stems).
       - **Control:** `IF`, `DO` (all forms), `SELECT`, `ITERATE`, `LEAVE`, `CALL`, `RETURN`, `EXIT`, internal routines with `PROCEDURE EXPOSE`, `SIGNAL` to labels, `INTERPRET`, `NOP`, `DROP`.
       - **Data:** `PARSE` with full templates (`ARG`, `PULL`, `VAR`, `VALUE`, `SOURCE`, `VERSION`); the queue (`PUSH`, `QUEUE`, `PULL`, `QUEUED`); the built-in string functions.
       - **Commands:** `ADDRESS CMD`.
@@ -47,8 +50,10 @@ IBM's REXX implementation is proprietary and is not used. The language itself is
       - `NUMERIC FORM` / `FUZZ`;
       - `TRACE`;
       - a subset of `REXXUTIL`-compatible functions.
-   3. **R3, REXX for OS/2 programs:** a built-in `REXX` module with the REXX API (`RexxStart`, subcommand and external function handlers, the variable pool, queues). Where its ordinals come from is an open question, as SOM's was (ADR-0070), and is decided then.
-5. **`REXXUTIL` names.** The `REXXUTIL`-style functions keep their familiar names (`SysFileTree`, `SysSleep` …), as part of the familiar API. They are our own implementations, written from the public documentation and added case by case as scripts need them.
+   3. **R3, REXX for OS/2 programs:** a built-in `REXX` module with the REXX API (`RexxStart`, subcommand and external function handlers, the variable pool, queues).
+      Where its ordinals come from is an open question, as SOM's was (ADR-0070), and is decided then.
+5. **`REXXUTIL` names.** The `REXXUTIL`-style functions keep their familiar names (`SysFileTree`, `SysSleep` …), as part of the familiar API.
+   They are our own implementations, written from the public documentation and added case by case as scripts need them.
 6. **Bounded resources.** Every phase bounds what a script can make the host spend: recursion and `INTERPRET` depth (each a nested call on the host's stack), `NUMERIC DIGITS`, string and stem sizes, and the queue's size.
 
 ## Consequences

@@ -3,11 +3,16 @@
 - **Status:** Accepted; extends ADR-0051 (pointer routing), ADR-0048 (child presentation spaces, paint clip) and ADR-0035 (interruptible calls)
 - **Date:** 2026-11-19
 - **Sources:**
-  - Input: `src/loader/pm_input.rs` (`window_under_pointer`, `HitAsk`, `hit_test_answered`, `queue_status`, move coalescing in `post_input`), `src/loader/pm_win.rs` (`Got::HitTest`, `WinQueryQueueStatus`, `WinDefWindowProc(WM_HITTEST)`), `src/loader/pm_remote.rs` (`hit_test_chain`), `src/loader/vcpu.rs` (modal loop), `src/loader/pm_drag.rs` (`window_under`)
-  - Painting: `src/loader/pm_paint.rs` (`OS2Window::update` as a `Region`, `invalidate_area`, `validate_area`, `update_region`), `src/loader/pm_region.rs` (`WinInvalidateRegion`, `WinValidateRegion`, `WinQueryUpdateRegion`, `WinExcludeUpdateRegion`), `src/loader/pm_types.rs` (`target_visible`), `src/loader/mod.rs` (`draw_clipped`)
-  - Signals: `src/loader/threads.rs` (`must_complete_step`), `src/loader/signals.rs`, `src/loader/interrupt.rs` (`call_interrupted`), `src/loader/tcpip.rs` (`connect`, `send`), `src/loader/mmpm.rs` (`wait_or_stop`), `src/loader/cmd.rs` (`wait_child`)
+  - Input:
+    `src/loader/pm_input.rs` (`window_under_pointer`, `HitAsk`, `hit_test_answered`, `queue_status`, move coalescing in `post_input`), `src/loader/pm_win.rs` (`Got::HitTest`, `WinQueryQueueStatus`, `WinDefWindowProc(WM_HITTEST)`), `src/loader/pm_remote.rs` (`hit_test_chain`), `src/loader/vcpu.rs` (modal loop), `src/loader/pm_drag.rs` (`window_under`)
+  - Painting:
+    `src/loader/pm_paint.rs` (`OS2Window::update` as a `Region`, `invalidate_area`, `validate_area`, `update_region`), `src/loader/pm_region.rs` (`WinInvalidateRegion`, `WinValidateRegion`, `WinQueryUpdateRegion`, `WinExcludeUpdateRegion`), `src/loader/pm_types.rs` (`target_visible`), `src/loader/mod.rs` (`draw_clipped`)
+  - Signals:
+    `src/loader/threads.rs` (`must_complete_step`), `src/loader/signals.rs`, `src/loader/interrupt.rs` (`call_interrupted`), `src/loader/tcpip.rs` (`connect`, `send`), `src/loader/mmpm.rs` (`wait_or_stop`), `src/loader/cmd.rs` (`wait_child`)
   - Sample `samples/pm_paint_input_test`
-  - IBM *PM Programming Reference*: `WM_HITTEST`, `CS_HITTEST`, `WinDefWindowProc`, `WinQueryQueueStatus`, `WinBeginPaint`, `WinInvalidateRegion`, `WinQueryUpdateRegion`; *Control Program Programming Reference* and *Guide*: `DosEnterMustComplete`, `DosExitMustComplete`, "Must-Complete Sections" (as on EDM/2 and the OS/2 Toolkit mirror)
+  - IBM *PM Programming Reference*:
+    `WM_HITTEST`, `CS_HITTEST`, `WinDefWindowProc`, `WinQueryQueueStatus`, `WinBeginPaint`, `WinInvalidateRegion`, `WinQueryUpdateRegion`; *Control Program Programming Reference* and *Guide*:
+    `DosEnterMustComplete`, `DosExitMustComplete`, "Must-Complete Sections" (as on EDM/2 and the OS/2 Toolkit mirror)
 
 ## Context
 
@@ -27,14 +32,16 @@ Three gaps of the PM and kernel basics affected most programs:
 
 ### Pointer input
 
-- **The deepest window.** A pointer event goes to the deepest visible window under the pointer: the frame's topmost child there, then that child's topmost child there, and so on (`window_under_pointer`). This applies to any class, every button and moves.
+- **The deepest window.** A pointer event goes to the deepest visible window under the pointer:
+  the frame's topmost child there, then that child's topmost child there, and so on (`window_under_pointer`). This applies to any class, every button and moves.
 - **What is passed over.**
   - Static controls let the pointer through.
   - A disabled window takes nothing (its parent does).
   - The menu bar stays frame chrome.
 - **Unchanged.** The capture window and a built-in control held with button 1 still take the pointer first (ADR-0051).
 - **`WM_HITTEST` is asked when the event is read**, as the reference describes ("when an application requests a message through WinPeekMsg or WinGetMsg"):
-  - A window whose class has `CS_HITTEST` is asked before the event becomes its message. `pm_input` records a `HitAsk`, and the reading thread's `WinGetMsg` / `WinPeekMsg` / `WinWaitMsg` / modal loop sends `WM_HITTEST(mp1 = the point in the window's coordinates, mp2 = 0)` as a call chain, records the answer and reads again.
+  - A window whose class has `CS_HITTEST` is asked before the event becomes its message.
+    `pm_input` records a `HitAsk`, and the reading thread's `WinGetMsg` / `WinPeekMsg` / `WinWaitMsg` / modal loop sends `WM_HITTEST(mp1 = the point in the window's coordinates, mp2 = 0)` as a call chain, records the answer and reads again.
   - The event waits at the head of the input queue meanwhile; paint and timer messages wait too.
 - **The answers.**
   - `HT_TRANSPARENT` passes the event to the windows beneath: the window is skipped and the search repeated.
@@ -90,7 +97,9 @@ Three gaps of the PM and kernel basics affected most programs:
 
 ## Consequences
 
-- **What works.** Custom child windows, panes and controls get every mouse message, transparent and refusing windows work, partial invalidation repaints only what is invalid, and must-complete sections protect critical code from signals. `pm_paint_input_test` checks all of these.
+- **What works.**
+  Custom child windows, panes and controls get every mouse message, transparent and refusing windows work, partial invalidation repaints only what is invalid, and must-complete sections protect critical code from signals.
+  `pm_paint_input_test` checks all of these.
 - **Changed behaviour.**
   - Built-in controls now also get `WM_MOUSEMOVE` and buttons 2 and 3 over them. They ignore what they do not use, as before for messages sent to them.
   - Mouse moves are merged.
@@ -107,17 +116,27 @@ Three gaps of the PM and kernel basics affected most programs:
 ## Addendum (2026-12-11): `WM_HITTEST` for clicks on frame chrome (accepted, implemented 2026-12-13)
 
 - **Status:** Accepted, implemented 2026-12-13 (round four). It moves chrome clicks of subclassed frames out of the GUI thread's immediate path.
-- **Sources:** the PM Reference's `WM_HITTEST` ("sent to the window under the pointer when the pointer moves or a button is pressed"); the frame's chrome is part of the frame window, so a subclassed frame procedure may answer for it. Own design otherwise (unverified).
+- **Sources:**
+  the PM Reference's `WM_HITTEST` ("sent to the window under the pointer when the pointer moves or a button is pressed"); the frame's chrome is part of the frame window, so a subclassed frame procedure may answer for it.
+  Own design otherwise (unverified).
 
-**Context.** The GUI thread handles a press on a frame's title bar, buttons or sizing border at once (activation, moving, sizing, the system menu); the frame's procedure is never asked. A program that subclasses its frame (`WinSubclassWindow`) to refuse or redirect such clicks, as some do for custom title bars, sees no `WM_HITTEST`.
+**Context.**
+The GUI thread handles a press on a frame's title bar, buttons or sizing border at once (activation, moving, sizing, the system menu); the frame's procedure is never asked.
+A program that subclasses its frame (`WinSubclassWindow`) to refuse or redirect such clicks, as some do for custom title bars, sees no `WM_HITTEST`.
 
 **Decision (proposed).**
 1. **Only subclassed frames wait.** A frame whose procedure is the built-in one keeps the immediate path: the default frame procedure answers `HT_NORMAL`, so asking it would change nothing but the latency.
-2. **The press is queued.** For a subclassed frame the GUI thread queues the chrome press as an input event of its own (`InputEvent::Chrome { frame, part, point }`) instead of acting, after pinning the pending keys' target as today (`pin_pending_input`).
+2. **The press is queued.**
+   For a subclassed frame the GUI thread queues the chrome press as an input event of its own (`InputEvent::Chrome { frame, part, point }`) instead of acting, after pinning the pending keys' target as today (`pin_pending_input`).
 3. **The reading thread asks.** When the frame's thread reads the event, it asks `WM_HITTEST` of the frame through its procedure (the `HitAsk` path), mp1 the point in frame coordinates.
 4. **The answer decides.** `HT_NORMAL` sends the GUI thread a `ChromeAction` that carries out what the press would have done; `HT_TRANSPARENT`, `HT_DISCARD` and `HT_ERROR` drop it (`HT_ERROR` still activates the frame, as for a client).
 5. **A stalled program does not freeze its frame.** No answer within 1 s counts as `HT_NORMAL`, so a busy program's frame can still be moved and closed.
 
 **Consequences.** A subclassed frame's chrome click takes one round trip through its thread before it acts, and a drag started on its title bar begins from where the pointer was pressed, not where it is when the answer comes.
 
-**Implemented (2026-12-13).** `InputEvent::Chrome { frame, x, y, id }` (`pm_input.rs`) is queued by `on_mouse_down` for a standard frame whose procedure the program subclassed (`asks_chrome_hit_test`; a VIO window keeps its own path), after pinning the pending keys. The frame's thread asks it `WM_HITTEST` through the client clicks' `HitAsk` path, in frame coordinates; `hit_test_answered` pops it and sends the GUI thread `GUIMessage::ChromeAnswer { id, act }`, which carries out the press (`chrome_act`, the immediate path's code) on `HT_NORMAL` and drops it otherwise. The release of a press still waiting is the frame's: no move or size starts once the button is up, while buttons and the system menu still act. After `CHROME_ANSWER_WAIT` (1 s) the GUI thread withdraws the question (`take_chrome_input`) and carries the press out. Tests: `pm_input.rs`'s `a_subclassed_frames_chrome_press_asks_it_first`; `pm_subclass_test`'s frame refuses a title-bar drag.
+**Implemented (2026-12-13).**
+`InputEvent::Chrome { frame, x, y, id }` (`pm_input.rs`) is queued by `on_mouse_down` for a standard frame whose procedure the program subclassed (`asks_chrome_hit_test`; a VIO window keeps its own path), after pinning the pending keys.
+The frame's thread asks it `WM_HITTEST` through the client clicks' `HitAsk` path, in frame coordinates; `hit_test_answered` pops it and sends the GUI thread `GUIMessage::ChromeAnswer { id, act }`, which carries out the press (`chrome_act`, the immediate path's code) on `HT_NORMAL` and drops it otherwise.
+The release of a press still waiting is the frame's: no move or size starts once the button is up, while buttons and the system menu still act.
+After `CHROME_ANSWER_WAIT` (1 s) the GUI thread withdraws the question (`take_chrome_input`) and carries the press out. Tests:
+`pm_input.rs`'s `a_subclassed_frames_chrome_press_asks_it_first`; `pm_subclass_test`'s frame refuses a title-bar drag.

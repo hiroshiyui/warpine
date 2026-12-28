@@ -10,14 +10,23 @@
 
 ## Context
 
-The icon library (ADR-0164) holds every Breeze icon as PNGs at 16 and 32 pels, rendered by Inkscape when the pack is built. HiDPI step 5 (ADR-0159) needs larger pictures. The 64-pel pack added the same morning (`breeze-64.pack`, 5.3 MB) serves 1.5× and 2×, but each new scale or size would need another pack: a 16-pel icon at 4× (64 host pixels) or a 32-pel one at 4× (128) is enlarged from 64 again. Breeze's icons are vector drawings: their 4,792 distinct SVG sources take 4.4 MB deflated one by one, less than the 64-pel pack alone.
+The icon library (ADR-0164) holds every Breeze icon as PNGs at 16 and 32 pels, rendered by Inkscape when the pack is built.
+HiDPI step 5 (ADR-0159) needs larger pictures.
+The 64-pel pack added the same morning (`breeze-64.pack`, 5.3 MB) serves 1.5× and 2×, but each new scale or size would need another pack:
+a 16-pel icon at 4× (64 host pixels) or a 32-pel one at 4× (128) is enlarged from 64 again. Breeze's icons are vector drawings:
+their 4,792 distinct SVG sources take 4.4 MB deflated one by one, less than the 64-pel pack alone.
 
 ## Decision
 
-- **A pack of the sources**, `assets/icons/breeze-svg.pack` (`breeze_library.py … --svg`): for each name of the library, the sizes Breeze draws it at with the source of each, and whether its category is one of the colour categories; each source deflated. It replaces `breeze-64.pack`.
-- **Rendered on demand:** `icon_library::render(name, px)` picks the source as the pack builder picks it for a PNG (the smallest Breeze size at or above `px`, at least 32 for a small colour icon, else the largest), inflates it (at most 1 MB) and renders it at `px` × `px` with `resvg`, without its text, font or raster-image features (Breeze's icons have none; no file is read).
+- **A pack of the sources**, `assets/icons/breeze-svg.pack` (`breeze_library.py … --svg`):
+  for each name of the library, the sizes Breeze draws it at with the source of each, and whether its category is one of the colour categories; each source deflated.
+  It replaces `breeze-64.pack`.
+- **Rendered on demand:**
+  `icon_library::render(name, px)` picks the source as the pack builder picks it for a PNG (the smallest Breeze size at or above `px`, at least 32 for a small colour icon, else the largest), inflates it (at most 1 MB) and renders it at `px` × `px` with `resvg`, without its text, font or raster-image features (Breeze's icons have none; no file is read).
 - **A cache per process:** renders are kept by name and size, at most 256 of them, all dropped when it is full (`render` is called for icons being loaded, not for every drawing).
-- **Where:** a pointer the library makes (`WrpLoadIcon`, a package's library icon) carries a render at its size times the session's scale (`scale::active_dp`) as `PointerImage::hi`, drawn in its place at the scale (ADR-0159 step 5); at 1× it carries none. The 16- and 32-pel PNGs stay the icons themselves, so everything drawn at 1× is as before.
+- **Where:**
+  a pointer the library makes (`WrpLoadIcon`, a package's library icon) carries a render at its size times the session's scale (`scale::active_dp`) as `PointerImage::hi`, drawn in its place at the scale (ADR-0159 step 5); at 1× it carries none.
+  The 16- and 32-pel PNGs stay the icons themselves, so everything drawn at 1× is as before.
 - **Sizes:** `render` takes 1 to 512 pels.
 
 ## Consequences

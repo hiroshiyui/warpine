@@ -21,7 +21,9 @@
 
 A security audit found two ways out of the guest sandbox:
 
-1. **Changing the host environment.** The built-in CMD.EXE runs inside the Warpine process. Its `SET` changed that process's environment with `std::env::set_var`. A guest could set `LD_PRELOAD` to a library it wrote, and every program Warpine started afterwards would load it as native code. `SET` alone also listed the host's environment to the guest: tokens, agent sockets, paths.
+1. **Changing the host environment.** The built-in CMD.EXE runs inside the Warpine process. Its `SET` changed that process's environment with `std::env::set_var`.
+   A guest could set `LD_PRELOAD` to a library it wrote, and every program Warpine started afterwards would load it as native code.
+   `SET` alone also listed the host's environment to the guest: tokens, agent sockets, paths.
 2. **Host Unix sockets.** `socket()` passed the guest's address family to the host, and `bind` / `connect` / `sendto` passed its raw address bytes. A guest could reach the host's Unix sockets:
    - the session D-Bus, which can start units;
    - X11;
@@ -57,7 +59,8 @@ And it found supply-chain weaknesses:
   - `socket()` accepts `AF_INET` with stream, datagram or raw type, and no Linux flag bits.
   - `bind` / `connect` / `sendto` accept an `AF_INET` `sockaddr_in` of at least 16 bytes, and pass exactly 16 bytes to the host.
   - `AF_UNIX`, netlink and the rest are refused with `SOCEAFNOSUPPORT`.
-- **The guest's stack pointer is checked where the host builds frames below it.** A 32-bit API call, or a hardware exception about to call a handler, needs an ESP between `MIN_GUEST_ESP` (8 KB, more than the largest host frame) and the top of guest memory.
+- **The guest's stack pointer is checked where the host builds frames below it.**
+  A 32-bit API call, or a hardware exception about to call a handler, needs an ESP between `MIN_GUEST_ESP` (8 KB, more than the largest host frame) and the top of guest memory.
   - At API entry, outside that range the process ends as an unhandled exception ends it.
   - On an exception, no handler is called, and the process ends with a crash report.
   - NE address sums wrap explicitly, and are read through the bounded accessors.
@@ -79,10 +82,13 @@ And it found supply-chain weaknesses:
   - The pre-commit hook runs the offline checks (sources, bans, licences).
   - Releases run `cargo audit` and the full `cargo deny check`.
 - **Downloads.**
-  - `vendor/setup_watcom.sh` downloads a dated snapshot (`2026-11-01-Build`) over HTTPS only, checks its SHA-256 (the digest GitHub records for the asset) before extracting, and extracts with `--no-same-owner`. Moving to a newer snapshot means changing the tag and the digest together.
+  - `vendor/setup_watcom.sh` downloads a dated snapshot (`2026-11-01-Build`) over HTTPS only, checks its SHA-256 (the digest GitHub records for the asset) before extracting, and extracts with `--no-same-owner`.
+    Moving to a newer snapshot means changing the tag and the digest together.
   - `samples/4os2/fetch_source.sh` checks out the full 40-character commit, detached, and refuses the tree unless `HEAD` is that commit. It clones over HTTPS only.
 - **Assets and toolchains.**
-  - `vendor/unifont/unifont.hex` is now GNU Unifont 17.0.03's plane-0 font, unmodified. It comes from the release tarball, whose signature by the Unifont maintainer was verified against the GNU keyring. `vendor/unifont/README.md` records the source, the hashes and how to update it.
+  - `vendor/unifont/unifont.hex` is now GNU Unifont 17.0.03's plane-0 font, unmodified.
+    It comes from the release tarball, whose signature by the Unifont maintainer was verified against the GNU keyring.
+    `vendor/unifont/README.md` records the source, the hashes and how to update it.
   - The Rust guest crates and `samples/rust_hello` pin `nightly-2026-11-15`. The docs build with `cargo build`, since `cargo +nightly` would bypass the pin.
 - **Build outputs.** The `.o` / `.res` files that were tracked are removed from git; `.gitignore` already covered them.
 

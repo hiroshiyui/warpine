@@ -6,7 +6,11 @@
 
 ## Context
 
-The Workplace Shell's classes (`WPObject`, `WPFileSystem`, `WPFolder` …) are SOM classes: programs subclass them, call their methods through SOM bindings and register replacements with the class manager. Warpine's SOM kernel is done as far as the public sources allow (ADR-0059–0063, 0070–0073, 0122, 0126; the class manager's substitution and merge since 2026-11-25). The TODOs also listed a second object model to weigh for the WPS should SOM stay blocked: Mozilla's XPCOM (interfaces in XPIDL, reference counting, `QueryInterface`), which is not binary-compatible with SOM.
+The Workplace Shell's classes (`WPObject`, `WPFileSystem`, `WPFolder` …) are SOM classes:
+programs subclass them, call their methods through SOM bindings and register replacements with the class manager.
+Warpine's SOM kernel is done as far as the public sources allow (ADR-0059–0063, 0070–0073, 0122, 0126; the class manager's substitution and merge since 2026-11-25).
+The TODOs also listed a second object model to weigh for the WPS should SOM stay blocked:
+Mozilla's XPCOM (interfaces in XPIDL, reference counting, `QueryInterface`), which is not binary-compatible with SOM.
 
 ## Decision
 

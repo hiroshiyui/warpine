@@ -13,16 +13,26 @@ OS/2's headers give several places where a program keeps a value of its own the 
 - a notebook page's data (`BKM_SETPAGEDATA` / `BKM_QUERYPAGEDATA`, `BOOKPAGEINFO.ulPageData`, `DELETENOTIFY.ulAppPageData`);
 - a menu item's handle (`MENUITEM.hItem`, `MM_SETITEMHANDLE`).
 
-In a 32-bit program a `ULONG` holds a pointer. In a WE program `ULONG` stays 32 bits (ADR-0109 addendum), so a pointer does not fit, wherever its memory lies. Warpine already passed a WE thread its parameter's 64 bits whole (`we_thread.rs`), and message parameters are whole (ADR-0188), but the headers declared 32 bits and the controls kept 32.
+In a 32-bit program a `ULONG` holds a pointer. In a WE program `ULONG` stays 32 bits (ADR-0109 addendum), so a pointer does not fit, wherever its memory lies.
+Warpine already passed a WE thread its parameter's 64 bits whole (`we_thread.rs`), and message parameters are whole (ADR-0188), but the headers declared 32 bits and the controls kept 32.
 
 ## Decision
 
 The user decided both on 2026-12-21, as recommended.
 
-1. **`ULONG_PTR` and `LONG_PTR` are `unsigned long` and `long` in both models.** In i386 code they were `unsigned int` and `int` (the compiler's `__UINTPTR_TYPE__`), the same size as `ULONG` but another type to C. They are now `ULONG`'s and `LONG`'s own types there, as on 32-bit Windows, whose types the `_PTR` names follow. A declaration changed from `ULONG` to `ULONG_PTR` is therefore unchanged for a 32-bit program: its sources, function types and C++ names stay as they were. `UINT_PTR` and `INT_PTR` stay the compiler's types.
+1. **`ULONG_PTR` and `LONG_PTR` are `unsigned long` and `long` in both models.**
+   In i386 code they were `unsigned int` and `int` (the compiler's `__UINTPTR_TYPE__`), the same size as `ULONG` but another type to C.
+   They are now `ULONG`'s and `LONG`'s own types there, as on 32-bit Windows, whose types the `_PTR` names follow.
+   A declaration changed from `ULONG` to `ULONG_PTR` is therefore unchanged for a 32-bit program: its sources, function types and C++ names stay as they were.
+   `UINT_PTR` and `INT_PTR` stay the compiler's types.
 2. **`PFNTHREAD` takes a `ULONG_PTR`,** and `DosCreateThread`'s `param` is one. A WE program's thread function is `void fn(ULONG_PTR)`; a 32-bit program's is unchanged.
-3. **Item handles are pointer-sized for a WE program.** `OWNERITEM.hItem`, `MENUITEM.hItem`, `BOOKPAGEINFO.ulPageData` and `DELETENOTIFY.ulAppPageData` are `ULONG_PTR`. The messages that set and ask them take and give the whole value. In a WE program these four structures are 4 bytes longer than a plain widening of their pointers would make them; in a 32-bit program they are as the Toolkit's.
-4. **A handle is a value, not a pointer Warpine follows.** The controls keep its 64 bits as given: a pointer into the pool's window is not lowered, one into the reservation area gets no stand-in, and a value that is no address at all is kept too. The value comes back whole from the call that asks for it and in the structures above.
+3. **Item handles are pointer-sized for a WE program.**
+   `OWNERITEM.hItem`, `MENUITEM.hItem`, `BOOKPAGEINFO.ulPageData` and `DELETENOTIFY.ulAppPageData` are `ULONG_PTR`.
+   The messages that set and ask them take and give the whole value.
+   In a WE program these four structures are 4 bytes longer than a plain widening of their pointers would make them; in a 32-bit program they are as the Toolkit's.
+4. **A handle is a value, not a pointer Warpine follows.** The controls keep its 64 bits as given:
+   a pointer into the pool's window is not lowered, one into the reservation area gets no stand-in, and a value that is no address at all is kept too.
+   The value comes back whole from the call that asks for it and in the structures above.
 
 ## Consequences
 
@@ -43,9 +53,14 @@ All of this is Warpine's own: no public source describes a 64-bit form of these 
 
 ## As built (round thirty-five, 2026-12-21)
 
-- **The call boundary** (`we_exec.rs`): `with_builtin_message` runs a built-in window's handling of a message. When a parameter is past 32 bits it asks `value_mparams` whether the window's class keeps that parameter as a value (`LM_SETITEMHANDLE` for a list or combination box, `MM_SETITEMHANDLE` for a menu, `BKM_SETPAGEDATA` for a notebook); if so the handler gets the low half and takes the whole with `message_value`. A 32-bit program's parameters never ask.
-- **Results:** a handler that returns such a value notes it (`note_whole_result`); the call boundary (`WinSendMsg`, `WinSendDlgItemMsg`) and a chain's step for a built-in window (`take_whole_result`) hand it back whole. `WinPostMsg` and an auto-dispatched message (`SMI_AUTODISPATCH`) carry the value whole to the window; a send from another thread to a built-in window is handled on the sender's thread, as any send to one.
-- **Structures:** `owner_item` builds every `OWNERITEM` at the program's width; `MENUITEM` is read and written at `menuitem_size`; `BOOKPAGEINFO`'s `ulPageData` is one of its pointer-sized words; `DELETENOTIFY` has the data's two words in a WE program.
+- **The call boundary** (`we_exec.rs`): `with_builtin_message` runs a built-in window's handling of a message.
+  When a parameter is past 32 bits it asks `value_mparams` whether the window's class keeps that parameter as a value (`LM_SETITEMHANDLE` for a list or combination box, `MM_SETITEMHANDLE` for a menu, `BKM_SETPAGEDATA` for a notebook); if so the handler gets the low half and takes the whole with `message_value`.
+  A 32-bit program's parameters never ask.
+- **Results:**
+  a handler that returns such a value notes it (`note_whole_result`); the call boundary (`WinSendMsg`, `WinSendDlgItemMsg`) and a chain's step for a built-in window (`take_whole_result`) hand it back whole.
+  `WinPostMsg` and an auto-dispatched message (`SMI_AUTODISPATCH`) carry the value whole to the window; a send from another thread to a built-in window is handled on the sender's thread, as any send to one.
+- **Structures:**
+  `owner_item` builds every `OWNERITEM` at the program's width; `MENUITEM` is read and written at `menuitem_size`; `BOOKPAGEINFO`'s `ulPageData` is one of its pointer-sized words; `DELETENOTIFY` has the data's two words in a WE program.
 - **Also changed:** an owner-drawn menu item's `OWNERITEM.hItem` is now the item's handle (it was 0), at both widths, in `WM_MEASUREITEM` and `WM_DRAWITEM`.
 - **The round's review (2026-12-21):**
   - the built-in classes' procedure (`WrpBuiltinWindowProc`, which a WE subclass passes messages on to) takes and returns a value as `WinSendMsg` does: before, a subclassed control lowered or refused it;

@@ -5,7 +5,8 @@
 
 ## Context
 
-The maintainer wants the fundamental APIs stable, robust and sound before 1.0.0. Today no document says what a program may count on in a later Warpine. Every change is decided for itself, and the tests compare the ordinals and layouts with today's headers, so a change made in both places passes.
+The maintainer wants the fundamental APIs stable, robust and sound before 1.0.0. Today no document says what a program may count on in a later Warpine.
+Every change is decided for itself, and the tests compare the ordinals and layouts with today's headers, so a change made in both places passes.
 
 Three kinds of thing are mixed in one list of 2,459 entry points (`targets/os2api.def`):
 
@@ -55,27 +56,37 @@ Warpine's own module, WARPINE, call by call:
 
 Headers follow most of the calls they declare. A call's own mark comes before its header's, and the list calls a header with several kinds mixed:
 
-- **stable:** `os2.h` with `os2def.h`, `dos.h`, `errors.h`, `sub.h`, `pm.h`, `pmctl.h`, `pmhelp.h`, `pmshl.h`, `pmspl.h`, `pmstddlg.h` and `uconv.h`; the C library's, the socket headers, and those of the SDK's C++ runtime (`c++/`, `unwind.h`).
-- **provisional:** `im.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`; SOM's and the Workplace Shell's headers and IDL files; `wrpime.h` and the engines' protocol; `wrpsvc.idl`; `rexxsaa.h`; `os2me.h`; OpenGL's, EGL's and `wrpvk.h`; the libc++ configuration; the Rust crates.
+- **stable:**
+  `os2.h` with `os2def.h`, `dos.h`, `errors.h`, `sub.h`, `pm.h`, `pmctl.h`, `pmhelp.h`, `pmshl.h`, `pmspl.h`, `pmstddlg.h` and `uconv.h`; the C library's, the socket headers, and those of the SDK's C++ runtime (`c++/`, `unwind.h`).
+- **provisional:**
+  `im.h`, `unidef.h`, `ulsitem.h`, `ulserrno.h`; SOM's and the Workplace Shell's headers and IDL files; `wrpime.h` and the engines' protocol; `wrpsvc.idl`; `rexxsaa.h`; `os2me.h`; OpenGL's, EGL's and `wrpvk.h`; the libc++ configuration; the Rust crates.
 - **mixed:** `warpine.h`, declaration by declaration. Its `WM_WRP…`, `MLM_WRP…` and drag formats are provisional.
 
-Outside the calls: the package format, the `.msg` format, the settings file, and the command line options and variables listed in `settings/table.rs` are stable. Any other option is provisional, any other `WARPINE_…` variable private. So are the desktop, graphics and session protocols between Warpine's own processes, which always come from one build.
+Outside the calls:
+the package format, the `.msg` format, the settings file, and the command line options and variables listed in `settings/table.rs` are stable.
+Any other option is provisional, any other `WARPINE_…` variable private.
+So are the desktop, graphics and session protocols between Warpine's own processes, which always come from one build.
 
 ### 4. What a program carries keeps working
 
-A call that a library linked into programs makes has at least the library's mark. This is why the six runtime calls are stable though no program should call them itself, and the header says so beside them; and why 11 calls of LIBUNI are, with the items and structures `sdk/libc/locale.c` uses.
+A call that a library linked into programs makes has at least the library's mark.
+This is why the six runtime calls are stable though no program should call them itself, and the header says so beside them; and why 11 calls of LIBUNI are, with the items and structures `sdk/libc/locale.c` uses.
 
 ### 5. Adding, replacing, retiring
 
 - **Adding** is a minor version: a new call under an ordinal never used before.
 - **Room to grow is kept shut.** A stable call refuses flag bits and reserved fields it does not know, so that they can mean something later. A structure of Warpine's own that may grow begins with its size.
-- **An ordinal is never used twice,** whatever its mark, from this record on. A provisional or private call of Warpine's own that changes incompatibly gets a new ordinal, and the old one fails with an error. (OS/2's calls keep theirs: rule 1 fixes their prototypes, so only what they do can change.) An old program then hears "no" and never has its arguments misread.
+- **An ordinal is never used twice,** whatever its mark, from this record on.
+  A provisional or private call of Warpine's own that changes incompatibly gets a new ordinal, and the old one fails with an error. (OS/2's calls keep theirs:
+  rule 1 fixes their prototypes, so only what they do can change.) An old program then hears "no" and never has its arguments misread.
 - **Retiring a stable call:** it is marked deprecated in the header, the manual and the changelog, names what replaces it, and works through all of 1.x. Only 2.0 may drop it.
 - **A provisional call becomes stable** in any minor version, once it meets rule 6. The way back does not exist within 1.x.
 
 ### 6. A call is stable only when it is robust and sound
 
-The marks above are the goal for 1.0.0. A call keeps "stable" only if, by then, its errors are documented and tested, it survives the abuse test (planned as ADR-0244) at both widths, and it meets the rules of ADR-0191 and ADR-0193. One that does not is released as provisional.
+The marks above are the goal for 1.0.0.
+A call keeps "stable" only if, by then, its errors are documented and tested, it survives the abuse test (planned as ADR-0244) at both widths, and it meets the rules of ADR-0191 and ADR-0193.
+One that does not is released as provisional.
 
 ### 7. Two reasons outweigh the promise
 
@@ -90,7 +101,9 @@ From 1.0.0 on, Warpine's version follows [Semantic Versioning](https://semver.or
 
 ### 9. Where the marks live
 
-One file, `targets/api_marks.toml`, holds a line per module and the exceptions with their reasons. `gen_api` checks it (every module and header has a mark, every exception exists, no library in a program makes a call that promises less than the library), and makes the manual's list from it. `warpine --compat` shows the marks. The recorded state that later changes are compared with is the next round's work.
+One file, `targets/api_marks.toml`, holds a line per module and the exceptions with their reasons.
+`gen_api` checks it (every module and header has a mark, every exception exists, no library in a program makes a call that promises less than the library), and makes the manual's list from it.
+`warpine --compat` shows the marks. The recorded state that later changes are compared with is the next round's work.
 
 By the twelve factors (https://12factor.net/): a release has its own number and is never changed afterwards (factor V), and a program can say what it depends on and be told when it is missing (factor II).
 
@@ -112,18 +125,29 @@ By the twelve factors (https://12factor.net/): a release has its own number and 
 
 **Sources:** Semantic Versioning 2.0.0, https://semver.org/; The Twelve-Factor App, https://12factor.net/.
 
-**As built (2026-12-27):** `targets/api_marks.toml`; `src/loader/api_marks.rs` reads it for `--compat` and `gen_api`; `gen_api check-marks` / `gen-marks` (`src/bin/gen_api/marks.rs`) check it against the calls and headers and write the manual's *What Stays the Same*. `WrpStartProcess` (WARPINE.6), where Warpine starts a program that has DLLs, is no call of the list and shown as private.
+**As built (2026-12-27):**
+`targets/api_marks.toml`; `src/loader/api_marks.rs` reads it for `--compat` and `gen_api`; `gen_api check-marks` / `gen-marks` (`src/bin/gen_api/marks.rs`) check it against the calls and headers and write the manual's *What Stays the Same*.
+`WrpStartProcess` (WARPINE.6), where Warpine starts a program that has DLLs, is no call of the list and shown as private.
 
-**Tests:** `gen_api`'s `every_call_and_header_has_its_mark`, `each_mistake_is_named` and `the_list_counts_each_call_by_its_own_mark`; `api_registry.rs`'s `the_report_says_what_each_call_promises` and `the_manuals_summary_has_the_reports_counts`; `api_marks.rs`'s own.
+**Tests:**
+`gen_api`'s `every_call_and_header_has_its_mark`, `each_mistake_is_named` and `the_list_counts_each_call_by_its_own_mark`; `api_registry.rs`'s `the_report_says_what_each_call_promises` and `the_manuals_summary_has_the_reports_counts`; `api_marks.rs`'s own.
 
-**Corrected after the round's review (2026-12-27):** the 11 LIBUNI calls in the C library are stable by rule 4, which nothing had checked; `DosError`, `DosSetPriority`, `DosDevIOCtl` and `DosQuerySysState` are stubs the list of stubs had missed; the new-ordinal rule is for Warpine's own calls. Before: 1,022 stable and 1,424 provisional. Test: `a_library_calls_nothing_that_promises_less`.
+**Corrected after the round's review (2026-12-27):**
+the 11 LIBUNI calls in the C library are stable by rule 4, which nothing had checked; `DosError`, `DosSetPriority`, `DosDevIOCtl` and `DosQuerySysState` are stubs the list of stubs had missed; the new-ordinal rule is for Warpine's own calls.
+Before: 1,022 stable and 1,424 provisional. Test: `a_library_calls_nothing_that_promises_less`.
 
 ## Addendum (2026-12-27): the guard
 
 The promise needs something outside the headers to be compared with. Two things are kept:
 
-- **The record,** `targets/api_record.txt`: every ordinal, whatever its mark, and for what is stable the mark itself, each header and whether `os2.h` includes it, prototype, variable, type, structure with its fields, constant and macro with its text, at both widths, as clang reads them. `gen_api gen-record` only adds. A line that changed or went away fails `check-record` (a unit test, `ci/gen.sh` and CI's lint job), and has to be deleted by hand to be written anew, so every broken promise is a visible line in a commit.
-- **Old programs,** `tests/old_programs/v0.7.0`: 25 programs (13 32-bit, 12 WE) built once with v0.7.0's SDK, compared by their SHA-256, run by `old_programs_still_run` on each change. They hold what a record cannot: the C library, the start-up code, the linker's output and the calling rules inside a program that is not built again. From 1.0.0 on each minor release adds its own.
+- **The record,** `targets/api_record.txt`:
+  every ordinal, whatever its mark, and for what is stable the mark itself, each header and whether `os2.h` includes it, prototype, variable, type, structure with its fields, constant and macro with its text, at both widths, as clang reads them.
+  `gen_api gen-record` only adds.
+  A line that changed or went away fails `check-record` (a unit test, `ci/gen.sh` and CI's lint job), and has to be deleted by hand to be written anew, so every broken promise is a visible line in a commit.
+- **Old programs,** `tests/old_programs/v0.7.0`:
+  25 programs (13 32-bit, 12 WE) built once with v0.7.0's SDK, compared by their SHA-256, run by `old_programs_still_run` on each change.
+  They hold what a record cannot: the C library, the start-up code, the linker's output and the calling rules inside a program that is not built again.
+  From 1.0.0 on each minor release adds its own.
 
 A name's type is written resolved (`HWND` is `u32`), so a changed typedef shows wherever it is used, and `const` counts. This is stricter than the ABI: such a line is deleted with a word in the commit.
 
@@ -136,4 +160,5 @@ A name's type is written resolved (`HWND` is `u32`), so a changed typedef shows 
 
 **Left out:** the bodies of inline functions, the C++ headers, and `const` or `volatile` of a pointer itself. Ordinals given up before this record began (sockets' of 0.0.30, SOM's own) are not listed as gone: no version since 0.1 has them.
 
-**Tests:** `record.rs`'s `a_record_reads_as_it_was_written`, `what_is_new_is_counted_only`, `what_changed_or_went_away_is_named`, `a_change_of_a_header_or_a_mark_breaks_the_record`, `a_missing_record_is_an_error`; `gen_api`'s `what_is_promised_is_kept`; `old_programs_still_run`, `every_release_kept_is_run`.
+**Tests:**
+`record.rs`'s `a_record_reads_as_it_was_written`, `what_is_new_is_counted_only`, `what_changed_or_went_away_is_named`, `a_change_of_a_header_or_a_mark_breaks_the_record`, `a_missing_record_is_an_error`; `gen_api`'s `what_is_promised_is_kept`; `old_programs_still_run`, `every_release_kept_is_run`.

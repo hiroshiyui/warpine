@@ -4,7 +4,8 @@
 - **Date:** 2026-12-02
 - **Sources:**
   - IBM's *SOM Programming Guide* and *SOM Programming Reference* (Warp 4 Toolkit, `doc/references/os2toolkit/`, cited only): the Interface Repository Framework, the `SOMIR` environment variable, the `-u` option, `somInterfaceRepository`.
-  - IBM's *SOMobjects Programmer's Guide, Volume I*, chapter 9, "The Interface Repository Framework", and *Programmer's Reference, Volume I*, chapter 3, "Interface Repository Framework Classes" (SOMobjects 3.0, `doc/references/somobjects30/`, cited only): the eleven classes, their methods, attributes and description structures, and the memory rules.
+  - IBM's *SOMobjects Programmer's Guide, Volume I*, chapter 9, "The Interface Repository Framework", and *Programmer's Reference, Volume I*, chapter 3, "Interface Repository Framework Classes" (SOMobjects 3.0, `doc/references/somobjects30/`, cited only):
+    the eleven classes, their methods, attributes and description structures, and the memory rules.
   - The CORBA 1.1 Interface Repository the Guide names (OMG 91.12.1, chapter 7).
   - The SOM kernel (ADR-0059–0063, 0070–0073), TypeCodes (ADR-0128), `somidl` (ADR-0122), and guest SOM classes in the SDK (ADR-0129).
 
@@ -24,11 +25,14 @@ They do not document the format of an IR file.
 1. **The framework classes are guest code**, like the Workplace Shell (ADR-0129).
    - The eleven classes (`Contained`, `Container`, `ModuleDef`, `InterfaceDef`, `AttributeDef`, `OperationDef`, `ParameterDef`, `TypeDef`, `ConstantDef`, `ExceptionDef`, `Repository`) are described in IDL files in `sdk/include/`, bound by `somidl`, and implemented in C in `sdk/somir/`, built into `$(OS2_LIBSOMIR)` (`libsomir.a`).
    - The files keep the Reference's file stems (`containd`, `containr`, `moduledf`, `intfacdf`, `attribdf`, `operatdf`, `paramdef`, `typedef`, `constdef`, `excptdef`, `repostry`) and its parents (`ModuleDef`, `InterfaceDef` and `OperationDef` are both `Contained` and `Container`).
-   - The description structures, `Identifier`, `RepositoryId`, `ContextIdentifier`, `somModifier` and `InterfaceName` are declared at file level, so C uses their plain names as the Reference's examples do. A description's `mode` field is an `unsigned long` holding the interface's enum value, because the enum is declared inside the interface, after the structure.
+   - The description structures, `Identifier`, `RepositoryId`, `ContextIdentifier`, `somModifier` and `InterfaceName` are declared at file level, so C uses their plain names as the Reference's examples do.
+     A description's `mode` field is an `unsigned long` holding the interface's enum value, because the enum is declared inside the interface, after the structure.
    - The `_set_` methods copy what they are given, as the Reference says. Each object frees its own copies when it is freed.
    - A program gets the repository from `RepositoryNew()`, or from `_get_somInterfaceRepository` on `SOMClassMgrObject`.
 2. **The IR file is Warpine's own format.**
-   - It is a little-endian binary file: a magic, a version, a string table and one record per object. A record holds the object's kind, name, RepositoryId, the id of the object that defines it, its modifiers, and its kind's own data: TypeCodes in a serialized form, modes, values and lists of ids.
+   - It is a little-endian binary file: a magic, a version, a string table and one record per object.
+     A record holds the object's kind, name, RepositoryId, the id of the object that defines it, its modifiers, and its kind's own data:
+     TypeCodes in a serialized form, modes, values and lists of ids.
    - `somidl -s ir` writes it, with `-u` as the option the Guide names:
      - The file is the last one in `SOMIR`'s list (`;`-separated), or `som.ir` in the current directory when `SOMIR` is not set.
      - The file is created when it does not exist. Otherwise the records of the definitions just compiled replace those with the same RepositoryIds, and the others stay.
@@ -53,7 +57,8 @@ They do not document the format of an IR file.
 5. **`somidl`'s C bindings**, two fixes this needed:
    - A sequence of a structure declared later in the same file names the structure by its tag.
    - The usage bindings include the headers of every included file whose interfaces name a `filestem`, not only those of parents, so that file-level types declared there are known.
-6. **`somidl`'s IR content** comes from what it already parses: modules, interfaces, attributes, operations with their parameters, contexts and `raises`, typedefs, structs, unions, enums, constants, exceptions, and the implementation section's modifiers.
+6. **`somidl`'s IR content** comes from what it already parses:
+   modules, interfaces, attributes, operations with their parameters, contexts and `raises`, typedefs, structs, unions, enums, constants, exceptions, and the implementation section's modifiers.
    - RepositoryIds take the form `::Module::Name`. A parameter's id is its operation's id followed by `::name`.
    - Each attribute also gets its `_get_` operation, and its `_set_` operation unless it is read-only, as the Guide describes.
    - The definitions of included files are written too, so a file describes the types it refers to. Redefining an interface drops the members it no longer has.
@@ -83,9 +88,12 @@ They do not document the format of an IR file.
 
 ## Addendum (2026-12-02): `somLocateClassFile` and the `dllname` modifier
 
-The Reference says that `somLocateClassFile` first looks in the Interface Repository for the class's `dllname` modifier and uses its value as the file name, and otherwise uses the class's name. `somFindClass` gets the file through `somLocateClassFile`. The kernel now does the same.
+The Reference says that `somLocateClassFile` first looks in the Interface Repository for the class's `dllname` modifier and uses its value as the file name, and otherwise uses the class's name.
+`somFindClass` gets the file through `somLocateClassFile`. The kernel now does the same.
 
-- **Which repository.** It uses the one set with `_set_somInterfaceRepository`. If none is set and the program has made the `Repository` class, the kernel makes a `Repository` of its own once (through the class's `somNew`), keeps it and never hands it out. With neither, nothing changes.
+- **Which repository.** It uses the one set with `_set_somInterfaceRepository`.
+  If none is set and the program has made the `Repository` class, the kernel makes a `Repository` of its own once (through the class's `somNew`), keeps it and never hands it out.
+  With neither, nothing changes.
 - **The call.** The kernel calls the repository's own `lookup_modifier` method, found by name, as a guest call, with the RepositoryId `::` + the class name and `"dllname"`. A NULL or empty value means none.
 - **`somFindClass`** does this when it loads a class that is not registered and no file was given. The value goes to `SOMLoadModule` as the file.
 
@@ -101,7 +109,8 @@ Tests: `locate_class_file_reads_dllname_from_the_repository`; `som_ir_test` (38 
 
 A program that loads classes dynamically, without linking `libsomir.a`, can now reach the repository too:
 
-- **The DLL.** The SDK links the same objects into `SOMIR.DLL` (`$(OS2_SOMIR_DLL)`, `lx-link --dll`). It exports the eleven classes' `NewClass` procedures, so `somFindClass` makes a class through its `<Class>NewClass`. The program puts the DLL on the `LIBPATH`.
+- **The DLL.** The SDK links the same objects into `SOMIR.DLL` (`$(OS2_SOMIR_DLL)`, `lx-link --dll`).
+  It exports the eleven classes' `NewClass` procedures, so `somFindClass` makes a class through its `<Class>NewClass`. The program puts the DLL on the `LIBPATH`.
 - **`somInterfaceRepository`.** When the program has not made the `Repository` class, the kernel loads it with `somFindClsInFile("Repository", "SOMIR")` and makes one. If the load fails, the result is NULL.
 - **`dllname`.** Each class's IDL names `dllname = "somir.dll"`, and `som.ir` records it, so `somFindClass` of any of these classes loads it from the DLL.
 - **No libsomir.** Such a program calls the classes' methods by name (`somResolveByName`), because the C bindings refer to the classes' data, which a DLL does not export to C programs.

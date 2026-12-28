@@ -3,14 +3,17 @@
 - **Status:** Accepted; amends ADR-0101's `DosGetMessage` choice
 - **Date:** 2026-11-21
 - **Sources:**
-  - IBM's *Control Program Programming Reference*: `DosGetMessage`, `DosInsertMessage` and `DosQueryMessageCP`, their arguments and return codes (`ERROR_MR_MSG_TOO_LONG` 316, `ERROR_MR_MID_NOT_FOUND` 317, `ERROR_MR_UN_ACC_MSGF` 318, `ERROR_MR_INV_MSGF_FORMAT` 319, `ERROR_MR_INV_IVCOUNT` 320).
+  - IBM's *Control Program Programming Reference*:
+    `DosGetMessage`, `DosInsertMessage` and `DosQueryMessageCP`, their arguments and return codes (`ERROR_MR_MSG_TOO_LONG` 316, `ERROR_MR_MID_NOT_FOUND` 317, `ERROR_MR_UN_ACC_MSGF` 318, `ERROR_MR_INV_MSGF_FORMAT` 319, `ERROR_MR_INV_IVCOUNT` 320).
   - The oracle: Open Watcom's `os2386.lib` stub of `DosGetMessage` (object `msgseg32`), which passes a message segment before the documented arguments (ADR-0101).
 
 ## Context
 
 `DosGetMessage` returned a placeholder text: Warpine read no message files. ADR-0101 left out programs that bind messages into their executable.
 
-IBM's `MKMSGF` file format has no complete public description. There are only partial community notes (osFree's forum, the `file` magic rules, Archive Team), one of which doubts its own layout. There are no IBM-made files to test against, and reading them is not needed for an OS/2-alike platform.
+IBM's `MKMSGF` file format has no complete public description.
+There are only partial community notes (osFree's forum, the `file` magic rules, Archive Team), one of which doubts its own layout.
+There are no IBM-made files to test against, and reading them is not needed for an OS/2-alike platform.
 
 The user chose Warpine's own format and tools.
 
@@ -51,7 +54,8 @@ The user chose Warpine's own format and tools.
 ## Consequences
 
 - Programs from GCC and clang can carry their messages inside the executable, or ship `.msg` files beside it or along `DPATH`.
-- **`samples/c_msg_test`**, built by GCC and by clang, binds `APP.MSG` and reads `DSK.MSG` along `DPATH`. It runs 12 checks: ids, insertions, two-line and prompt messages, missing numbers and files, a foreign file, a short buffer, too many strings, a file by its path.
+- **`samples/c_msg_test`**, built by GCC and by clang, binds `APP.MSG` and reads `DSK.MSG` along `DPATH`. It runs 12 checks:
+  ids, insertions, two-line and prompt messages, missing numbers and files, a foreign file, a short buffer, too many strings, a file by its path.
 - `ERROR_MR_MID_NOT_FOUND` and `ERROR_MR_INV_MSGF_FORMAT` join the SDK's `errors.h`.
 - **Tests:**
   - `msgfile.rs`: compiling, round trips, refused files, segments;

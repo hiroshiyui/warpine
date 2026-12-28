@@ -31,7 +31,8 @@ ADR-0081 decided that REXX comes to the built-in CMD.EXE as our own interpreter 
    - **Trailing zeros** are kept except after division, so `1.50 + 1` is `2.50`, `1.5 * 2` is `3.0` and `6 / 2` is `3`.
    - **The operators** are `+ - * / % // **`, with `**` taking whole exponents.
    - **Notation.** A result is written in exponential form when it would need more than DIGITS places before the point, or more than twice DIGITS after it.
-   - **Comparison.** Normal comparisons are numeric when both sides are numbers (`NUMERIC FUZZ` digits ignored). Otherwise they compare strings without leading and trailing blanks, the shorter padded with blanks. The strict comparisons compare bytes.
+   - **Comparison.** Normal comparisons are numeric when both sides are numbers (`NUMERIC FUZZ` digits ignored).
+     Otherwise they compare strings without leading and trailing blanks, the shorter padded with blanks. The strict comparisons compare bytes.
 5. **Syntax** (`lexer.rs`, `expr.rs`, `program.rs`):
    - **Tokens and clauses.** Clauses end at line ends (a trailing comma continues) and at `;`. Comments nest. `X` and `B` strings are supported. `¬` (0xAA) is NOT.
    - **Expressions.** Precedence is: prefix > `**` > `* / % //` > `+ -` > concatenation (blank, abuttal, `||`) > comparison > `&` > `| &&`, left to right within a level.
@@ -45,7 +46,8 @@ ADR-0081 decided that REXX comes to the built-in CMD.EXE as our own interpreter 
      - `TRACE`, accepted and not acted on.
    - **The run loop.** The program is a flat list of instructions with jump tables for IF, DO, SELECT and WHEN, so SIGNAL and CALL reach any label.
 6. **PARSE templates** (`template.rs`):
-   - **Patterns.** Literal patterns (strings or `(var)`) are searched for from the current position. Absolute positions (`n`, `=n`, `=(v)`) and relative ones (`+n`, `-n`, counted from the last match's start) move to their position; a position left of or at the current one takes the piece to the end.
+   - **Patterns.** Literal patterns (strings or `(var)`) are searched for from the current position.
+     Absolute positions (`n`, `=n`, `=(v)`) and relative ones (`+n`, `-n`, counted from the last match's start) move to their position; a position left of or at the current one takes the piece to the end.
    - **Words.** The targets between two patterns get one word each, and the last gets the rest after the blank that ended the previous word; a lone target gets the whole piece. `.` drops a part.
 7. **Routines** (`interp.rs`):
    - **The search order:** an internal label (not for a quoted name), then a built-in function, then an external REXX program, which gets its own variables.
@@ -64,7 +66,9 @@ ADR-0081 decided that REXX comes to the built-in CMD.EXE as our own interpreter 
    | Information | ADDRESS, ARG, DATATYPE, DATE, DIGITS, ERRORTEXT, FORM, FUZZ, QUEUED, SOURCELINE, SYMBOL, TIME, TRACE, VALUE |
 
    Each checks its arguments; a wrong one is Error 40.
-9. **Errors.** A syntax or run-time error ends the script. The shell writes the failing line (`    10 +++ …`) and `REXnnnn: Error n running C:\NAME.CMD, line l: text` with the language's message text. The error number is the script's return code. An `EXIT` (or `RETURN`) value that is a whole number is the return code; any other value gives 0.
+9. **Errors.** A syntax or run-time error ends the script.
+   The shell writes the failing line (`    10 +++ …`) and `REXnnnn: Error n running C:\NAME.CMD, line l: text` with the language's message text.
+   The error number is the script's return code. An `EXIT` (or `RETURN`) value that is a whole number is the return code; any other value gives 0.
 10. **Bounded resources:**
     - routines active inside one another: 100;
     - INTERPRETs active inside one another: 20;

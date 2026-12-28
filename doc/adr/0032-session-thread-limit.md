@@ -2,15 +2,20 @@
 
 - **Status:** Accepted; complements ADR-0028
 - **Date:** 2026-11-18
-- **Sources:** `src/loader/config_sys.rs`, `src/loader/session_threads.rs`, `src/loader/inherit.rs` (`admit_child`, `child_started`), `src/loader/doscalls.rs` (`DosCreateThread`), `src/main.rs` (`join_thread_session`); `samples/threads_limit_test`; OS/2 CONFIG.SYS `THREADS=` (range and default from public tuning notes and the ArcaOS kernel errata: default 64 "inherited from Warp 4", maximum 4095; the minimum is unverified); ADR-0020, ADR-0022, ADR-0028
+- **Sources:**
+  `src/loader/config_sys.rs`, `src/loader/session_threads.rs`, `src/loader/inherit.rs` (`admit_child`, `child_started`), `src/loader/doscalls.rs` (`DosCreateThread`), `src/main.rs` (`join_thread_session`); `samples/threads_limit_test`; OS/2 CONFIG.SYS `THREADS=` (range and default from public tuning notes and the ArcaOS kernel errata:
+  default 64 "inherited from Warp 4", maximum 4095; the minimum is unverified); ADR-0020, ADR-0022, ADR-0028
 
 ## Context
 
-OS/2 bounds the threads of the whole system with the `THREADS=` statement of `CONFIG.SYS`. Every process needs at least one thread, so the statement also bounds processes. When the table is full, `DosCreateThread` fails with `ERROR_MAX_THRDS_REACHED` and `DosExecPgm` with `ERROR_NO_PROC_SLOTS`.
+OS/2 bounds the threads of the whole system with the `THREADS=` statement of `CONFIG.SYS`.
+Every process needs at least one thread, so the statement also bounds processes.
+When the table is full, `DosCreateThread` fails with `ERROR_MAX_THRDS_REACHED` and `DosExecPgm` with `ERROR_NO_PROC_SLOTS`.
 
 After a runaway chain of self-starting processes exhausted the host (ADR-0028), the project wanted this standard facility as well as Warpine's own nesting limit.
 
-In Warpine an OS/2 "system" is a session: the first Warpine process and every process started from it, each a separate host process (ADR-0020). The count must therefore be shared between host processes, and it must survive processes that are killed without cleaning up.
+In Warpine an OS/2 "system" is a session: the first Warpine process and every process started from it, each a separate host process (ADR-0020).
+The count must therefore be shared between host processes, and it must survive processes that are killed without cleaning up.
 
 ## Decision
 
@@ -20,8 +25,12 @@ In Warpine an OS/2 "system" is a session: the first Warpine process and every pr
 - **A private session directory** (`WARPINE_THREAD_DIR`, under `$XDG_RUNTIME_DIR`, mode 0700, ownership and mode checked on the opened descriptor) holds:
   - one record per live process, `p-<pid>`, giving its pid, its start time from `/proc/<pid>/stat` and its thread count;
   - one record per child being started, `r-<parentpid>-<seq>`.
-- **Locking:** every scan and write happens under an exclusive `flock` on the directory. A child's slot is reserved before the spawn, so two racing spawns cannot both pass. After the spawn, `child_started` either turns the reservation into the child's record or, if the spawn failed, removes it.
-- **Liveness instead of cleanup duty:** a record counts only while its pid exists, is not a zombie, and has the recorded start time, so a reused pid does not count. Stale and malformed records are deleted by whichever process next scans them. A killed process therefore leaks no slots.
+- **Locking:** every scan and write happens under an exclusive `flock` on the directory.
+  A child's slot is reserved before the spawn, so two racing spawns cannot both pass.
+  After the spawn, `child_started` either turns the reservation into the child's record or, if the spawn failed, removes it.
+- **Liveness instead of cleanup duty:**
+  a record counts only while its pid exists, is not a zombie, and has the recorded start time, so a reused pid does not count.
+  Stale and malformed records are deleted by whichever process next scans them. A killed process therefore leaks no slots.
 - **Records are hostile input:**
   - names are parsed strictly;
   - files must be regular, are opened `O_NOFOLLOW`, and hold at most 64 bytes;

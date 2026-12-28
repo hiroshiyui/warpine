@@ -10,7 +10,8 @@ New OS/2 programs, tests and samples are easier to write in Rust than in C, but 
 
 ## Decision
 
-Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std`, `panic=abort`, only `R_386_32` relocations) and linked by `lx-link` (`src/bin/lx_link.rs`), which reads ELF objects and archives, resolves OS/2 imports through `targets/os2api.def` (ADR-0006) and writes an MZ + LX executable. The guest crates `warpine-os2-sys`, `warpine-os2-rt` and `warpine-os2` provide raw bindings, the runtime and safe wrappers; they build with `cargo +nightly` and are not part of the host workspace.
+Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std`, `panic=abort`, only `R_386_32` relocations) and linked by `lx-link` (`src/bin/lx_link.rs`), which reads ELF objects and archives, resolves OS/2 imports through `targets/os2api.def` (ADR-0006) and writes an MZ + LX executable.
+The guest crates `warpine-os2-sys`, `warpine-os2-rt` and `warpine-os2` provide raw bindings, the runtime and safe wrappers; they build with `cargo +nightly` and are not part of the host workspace.
 
 ## Consequences
 
@@ -20,7 +21,9 @@ Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std
 
 ## Addendum 2026-12-11: the bindings generated from the C SDK's headers
 
-**Context.** `warpine-os2-sys` declared about 30 calls by hand, all `Dos*`, `Vio*` and `Kbd*`, against the 963 the C SDK's headers declare and `check-headers` holds to `targets/os2api.def`. Rust programs had no PM, and a second hand-written list would drift from the first.
+**Context.**
+`warpine-os2-sys` declared about 30 calls by hand, all `Dos*`, `Vio*` and `Kbd*`, against the 963 the C SDK's headers declare and `check-headers` holds to `targets/os2api.def`.
+Rust programs had no PM, and a second hand-written list would drift from the first.
 
 **Decision.**
 1. **Generated, not written.** `cargo run --bin gen_api -- gen-rust-sys` writes `crates/warpine-os2-sys/src/api.rs` from `os2.h`, everything it declares:
@@ -58,9 +61,19 @@ Rust guest programs are compiled for a custom `i686-warpine-os2` target (`no_std
 
 ## Addendum (2026-12-17, round eight T3): the headers outside `os2.h`
 
-`gen-rust-sys` writes one file per header unit (`rust_sys::UNITS`): `api.rs` from `os2.h` as before, and `sockets.rs`, `rexx.rs` and `som.rs`, modules of `warpine-os2-sys` that use `api`'s types. A unit is the C that includes its headers and the header files whose declarations and macros it takes; `os2.h`'s names are known to every unit, so its types are spelled, not repeated. `check-rust-sys` and the generator's test check all four. The hand-written TCPIP64 declarations of the crate's root are gone: `warpine_os2::net` calls the generated `sockets` module (TCPIP64's calls under `x86_64`, TCP/IP 4.0's under `x86`). The generator learned two things on the way: unnamed structures and unions inside a record, and `typedef struct { … } X` records, which clang names by the typedef. Safe wrappers over `rexx`, `som` and the 32-bit `sockets` remain open (`doc/TODOs.md`).
+`gen-rust-sys` writes one file per header unit (`rust_sys::UNITS`):
+`api.rs` from `os2.h` as before, and `sockets.rs`, `rexx.rs` and `som.rs`, modules of `warpine-os2-sys` that use `api`'s types.
+A unit is the C that includes its headers and the header files whose declarations and macros it takes; `os2.h`'s names are known to every unit, so its types are spelled, not repeated.
+`check-rust-sys` and the generator's test check all four. The hand-written TCPIP64 declarations of the crate's root are gone:
+`warpine_os2::net` calls the generated `sockets` module (TCPIP64's calls under `x86_64`, TCP/IP 4.0's under `x86`). The generator learned two things on the way:
+unnamed structures and unions inside a record, and `typedef struct { … } X` records, which clang names by the typedef.
+Safe wrappers over `rexx`, `som` and the 32-bit `sockets` remain open (`doc/TODOs.md`).
 
 ## Addendum (2026-12-16, round seven D2): resources, menus and dialogs from Rust
 
-A Rust program's resources are an `os2rc` script compiled by its `build.rs`, which hands the `.res` to `lx-link` as a link argument (`cargo:rustc-link-arg`): `lx-link` binds a positional `.res` as it does for C, and the target specs need no change. `os2rc` is found on PATH (beside `lx-link`) or named by `OS2RC`. The `pm` module gains a standard window with its resources (`create_std_window_from`), a `Menu` (the frame's bar or a loaded menu: item count, texts, check marks, enabling), and dialogs from resources (`dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, the items' texts and messages), the same at both widths. `samples/rust_pm_controls` uses them all, its dialog run from its menu by a scripted user.
+A Rust program's resources are an `os2rc` script compiled by its `build.rs`, which hands the `.res` to `lx-link` as a link argument (`cargo:rustc-link-arg`):
+`lx-link` binds a positional `.res` as it does for C, and the target specs need no change. `os2rc` is found on PATH (beside `lx-link`) or named by `OS2RC`.
+The `pm` module gains a standard window with its resources (`create_std_window_from`), a `Menu` (the frame's bar or a loaded menu:
+item count, texts, check marks, enabling), and dialogs from resources (`dialog_box`, `load_dialog`, `process_dialog`, `dismiss`, `default_dialog`, the items' texts and messages), the same at both widths.
+`samples/rust_pm_controls` uses them all, its dialog run from its menu by a scripted user.
 

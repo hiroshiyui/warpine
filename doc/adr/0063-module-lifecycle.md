@@ -19,10 +19,15 @@
 
 Classes that SOM can load (ADR-0062) should also be unloadable. Trying that showed what the loader still lacked:
 
-- **Stale memory.** A DLL loaded again into memory another module had used kept that module's data: its static variables, which should start at zero, did not. The memory manager hands out freed blocks as they are. Its bump allocator does too, since freeing the top block lowers its next address. So `DosAllocMem` and a module's zero-filled pages could show what an earlier allocation left, although OS/2 commits memory zeroed.
+- **Stale memory.** A DLL loaded again into memory another module had used kept that module's data: its static variables, which should start at zero, did not.
+  The memory manager hands out freed blocks as they are. Its bump allocator does too, since freeing the top block lowers its next address.
+  So `DosAllocMem` and a module's zero-filled pages could show what an earlier allocation left, although OS/2 commits memory zeroed.
 - **Failed startup routines.** A program whose DLL's `_DLL_InitTerm` failed at start ran anyway (ADR-0059). OS/2 does not start such a program.
 - **OS/2 paths.** `DosLoadModule` accepts a module's full path (`C:\DIR\X.DLL`). Warpine never resolved such names, and since ADR-0062 refuses them in the host search.
-- **An unconfined path call.** `HostDirBackend::to_host_path`, behind `DriveManager::resolve_to_host_path`, skipped the sandbox check the backend's other calls make. On a drive whose host directory folds case in the kernel, `..` could leave the drive; in either mode, a symbolic link could. `DosExecPgm`, `WinStartApp`, CMD.EXE and the MSG calls use it.
+- **An unconfined path call.**
+  `HostDirBackend::to_host_path`, behind `DriveManager::resolve_to_host_path`, skipped the sandbox check the backend's other calls make.
+  On a drive whose host directory folds case in the kernel, `..` could leave the drive; in either mode, a symbolic link could.
+  `DosExecPgm`, `WinStartApp`, CMD.EXE and the MSG calls use it.
 
 ## Decision
 
@@ -37,7 +42,10 @@ Classes that SOM can load (ADR-0062) should also be unloadable. Trying that show
 
 ### Starting a program
 
-- **A failed startup routine stops the program.** When a `_DLL_InitTerm` called by `WrpStartProcess` returns 0, the chain ends in `ChainEnd::Exit(ERROR_INIT_ROUTINE_FAILED)`. That enters `DosExit(EXIT_PROCESS, 295)` as if the program had called it, so its exit list runs. A line on standard error says why; the host exit code is the low byte, 39.
+- **A failed startup routine stops the program.**
+  When a `_DLL_InitTerm` called by `WrpStartProcess` returns 0, the chain ends in `ChainEnd::Exit(ERROR_INIT_ROUTINE_FAILED)`.
+  That enters `DosExit(EXIT_PROCESS, 295)` as if the program had called it, so its exit list runs.
+  A line on standard error says why; the host exit code is the low byte, 39.
 - **The message is Warpine's own wording;** no OS/2 message number is claimed.
 
 ### Module names

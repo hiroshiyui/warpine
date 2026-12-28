@@ -2,17 +2,25 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-18
-- **Sources:** batch 5 (GPI state and coordinate spaces, text layout); `src/loader/pm_xform.rs` (`Affine`, `MatrixLf`, `Xform`, `CoordState`), `src/loader/pm_coords.rs`, `src/loader/pm_psstate.rs`, `src/loader/pm_gpi.rs` (`PsTarget::xform`), `src/loader/pm_text.rs`; IBM *Presentation Manager Programming Reference* and *GPI Guide* (coordinate spaces, `GpiSetModelTransformMatrix`, `GpiSetPageViewport`, `GpiConvert`); ADR-0011, ADR-0024
+- **Sources:**
+  batch 5 (GPI state and coordinate spaces, text layout);
+  `src/loader/pm_xform.rs` (`Affine`, `MatrixLf`, `Xform`, `CoordState`), `src/loader/pm_coords.rs`, `src/loader/pm_psstate.rs`, `src/loader/pm_gpi.rs` (`PsTarget::xform`), `src/loader/pm_text.rs`;
+  IBM *Presentation Manager Programming Reference* and *GPI Guide* (coordinate spaces, `GpiSetModelTransformMatrix`, `GpiSetPageViewport`, `GpiConvert`); ADR-0011, ADR-0024
 
 ## Context
 
-GPI draws in world coordinates. Model, viewing and default-view transforms, page units and the page viewport map them to device pels. Until batch 5, Warpine had no transforms: world, page and device coordinates were all the pels of the surface. Every drawing primitive, the clip machinery (ADR-0024) and dozens of golden pictures relied on that.
+GPI draws in world coordinates. Model, viewing and default-view transforms, page units and the page viewport map them to device pels.
+Until batch 5, Warpine had no transforms: world, page and device coordinates were all the pels of the surface.
+Every drawing primitive, the clip machinery (ADR-0024) and dozens of golden pictures relied on that.
 
-There were two candidate places for the transform. One was the surface rasteriser: give `DrawOp`s world coordinates and a matrix. The other was the primitives: map points before building a `DrawOp`. Some calls take world coordinates and others device coordinates, so either way the mapping depends on the call.
+There were two candidate places for the transform. One was the surface rasteriser: give `DrawOp`s world coordinates and a matrix. The other was the primitives:
+map points before building a `DrawOp`. Some calls take world coordinates and others device coordinates, so either way the mapping depends on the call.
 
 ## Decision
 
-- **Each primitive maps its points when it is called.** `ps_target` composes `CoordState::world_to_device()` into `PsTarget::xform`, and the primitive maps its world points before building a `DrawOp`. `DrawOp`s and the surface stay in device pels.
+- **Each primitive maps its points when it is called.**
+  `ps_target` composes `CoordState::world_to_device()` into `PsTarget::xform`, and the primitive maps its world points before building a `DrawOp`.
+  `DrawOp`s and the surface stay in device pels.
 - **Identity fast path:** with the default state, points pass through untouched, with no rounding or clamping, so drawing without transforms is bit-for-bit what it was.
 - **Non-identity maps:**
   - Results are rounded half away from zero and clamped to ±2²⁷, the region limit.
@@ -22,7 +30,8 @@ There were two candidate places for the transform. One was the surface rasterise
   - Arcs are generated in device space from the mapped parameters.
   - Curves are flattened from mapped control points.
   - Area and path figures are stored in device pels.
-- **The current position stays in world coordinates.** Text maps its start point, lays its glyphs out in device pels from there, and maps the end point back. Glyphs, increments and the character box are not transformed; character angle and shear are their own attributes.
+- **The current position stays in world coordinates.** Text maps its start point, lays its glyphs out in device pels from there, and maps the end point back.
+  Glyphs, increments and the character box are not transformed; character angle and shear are their own attributes.
 - **Which coordinates each call takes:**
   - World: pels, the pattern reference point, clip rectangles, `GpiQueryClipBox`, and `GpiWCBitBlt` / `GpiDrawBits` targets.
   - Device: regions, `GpiBitBlt`, `WinFillRect`, `WinDrawText` and `WinDrawBorder`.

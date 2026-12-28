@@ -2,7 +2,12 @@
 
 - **Status:** Accepted; extends ADR-0026 and ADR-0035
 - **Date:** 2026-11-18
-- **Sources:** `src/loader/pm_window.rs` (`builtin_window_proc`, `set_window_proc`, `wrp_builtin_window_proc`), `src/loader/warpine_api.rs` (`WARPINE.5`), `src/loader/mod.rs` (`dispatch_builtin_control`), `src/loader/pm_win.rs` (`def_window_proc`, `WinUpdateWindow`, `WinShowWindow`, `WinBeginPaint` / `WinEndPaint`), `src/loader/pm_frame.rs` (`frame_format_setup`, `frame_format_finish`, `show_created_frame`), `src/loader/pm_types.rs` (`DrawTarget::Child`, `dialog_items`, `is_guest_control`, `destroy_queue_windows`, `set_focus`), `src/loader/pm_dialog.rs` (`dialog_code`, `dialog_char_result`), `src/loader/npipe.rs`, `src/loader/tcpip.rs` (`so_wait`), `src/loader/vcpu.rs`; `samples/pm_subclass_test`; IBM *PM Programming Reference* (`WinSubclassWindow`, `WinQueryClassInfo`, `WM_FORMATFRAME`, `WM_QUERYFRAMECTLCOUNT`, `WM_CALCFRAMERECT`, `WM_CHAR`, `WM_QUERYDLGCODE`, `WM_MATCHMNEMONIC`, `WM_SETFOCUS`, `WinBeginPaint`, `WinUpdateWindow`), as on EDM/2
+- **Sources:**
+  `src/loader/pm_window.rs` (`builtin_window_proc`, `set_window_proc`, `wrp_builtin_window_proc`), `src/loader/warpine_api.rs` (`WARPINE.5`), `src/loader/mod.rs` (`dispatch_builtin_control`), `src/loader/pm_win.rs` (`def_window_proc`,
+  `WinUpdateWindow`, `WinShowWindow`, `WinBeginPaint` / `WinEndPaint`), `src/loader/pm_frame.rs` (`frame_format_setup`, `frame_format_finish`, `show_created_frame`), `src/loader/pm_types.rs` (`DrawTarget::Child`, `dialog_items`,
+  `is_guest_control`, `destroy_queue_windows`, `set_focus`), `src/loader/pm_dialog.rs` (`dialog_code`, `dialog_char_result`), `src/loader/npipe.rs`, `src/loader/tcpip.rs` (`so_wait`), `src/loader/vcpu.rs`;
+  `samples/pm_subclass_test`;
+  IBM *PM Programming Reference* (`WinSubclassWindow`, `WinQueryClassInfo`, `WM_FORMATFRAME`, `WM_QUERYFRAMECTLCOUNT`, `WM_CALCFRAMERECT`, `WM_CHAR`, `WM_QUERYDLGCODE`, `WM_MATCHMNEMONIC`, `WM_SETFOCUS`, `WinBeginPaint`, `WinUpdateWindow`), as on EDM/2
 
 ## Context
 
@@ -27,13 +32,15 @@ Next to that:
   - Subclassed `WC_*` controls are still painted, hit-tested and tabbed to as built-in controls.
   - Messages Warpine gives a control directly do not pass through the subclass procedure: repainting after `WinEndPaint`, and `WinDefDlgProc` pressing a button.
 - **A standard frame has no guest procedure**, and the system frame procedure is Warpine's `WinDefWindowProc` (`def_window_proc`), with the frame formatting messages.
-  - When a frame with a subclass procedure is laid out, two owner calls (`OwnerCallKind::FrameFormat`) ask `WM_QUERYFRAMECTLCOUNT`, then `WM_FORMATFRAME`. The second passes the client `RECTL` and room for that many `SWP`s (at most `MAX_FRAME_SWPS`), on a guest-stack block of up to 1 KB with `mp1` pointing into it.
+  - When a frame with a subclass procedure is laid out, two owner calls (`OwnerCallKind::FrameFormat`) ask `WM_QUERYFRAMECTLCOUNT`, then `WM_FORMATFRAME`.
+    The second passes the client `RECTL` and room for that many `SWP`s (at most `MAX_FRAME_SWPS`), on a guest-stack block of up to 1 KB with `mp1` pointing into it.
   - The `SWP`s returned are applied to the frame's children directly, without laying the frame out again.
   - `WinCalcFrameRect` sends `WM_CALCFRAMERECT` to a subclassed frame as a call chain.
   - A `WC_FRAME` made with `WinCreateWindow` on the desktop is composited from the start, and its children are placed relative to it even without a client.
 - **`WinDefWindowProc` sends `WM_CHAR` to the window's owner** ("The default window procedure sends the message to the owner window if it exists"), so a key an application control does not use reaches its dialog.
 - **Focus changes post `WM_SETFOCUS`** to windows with a guest procedure: FALSE to the window losing it, then TRUE to the one gaining it, mp1 = the other window. PM sends the message; Warpine posts it.
-- **Dialog items of the application's own classes** (`is_guest_control`) take the focus and are in Tab, arrow-group and first-focus order (`dialog_items`) when visible, enabled and `WS_TABSTOP`. Warpine does not ask them `WM_QUERYDLGCODE` for that.
+- **Dialog items of the application's own classes** (`is_guest_control`) take the focus and are in Tab, arrow-group and first-focus order (`dialog_items`) when visible, enabled and `WS_TABSTOP`.
+  Warpine does not ask them `WM_QUERYDLGCODE` for that.
   - A mnemonic no built-in control has is asked of them with `WM_MATCHMNEMONIC`, a call chain stopping at the first TRUE. That control takes the focus.
   - Built-in controls answer `WM_QUERYDLGCODE` (`DLGC_*` by class and style) and `WM_MATCHMNEMONIC` (their `~` mnemonic, any case).
 - **Painting.**
@@ -51,7 +58,8 @@ Next to that:
 
 ## Consequences
 
-- The common PM idioms work: subclassing an entry field or a frame to pass messages on, a tool bar or status line placed by `WM_FORMATFRAME`, custom controls in dialogs, drawing into child windows with `WinGetPS`, and `WinUpdateWindow` before reading back.
+- The common PM idioms work:
+  subclassing an entry field or a frame to pass messages on, a tool bar or status line placed by `WM_FORMATFRAME`, custom controls in dialogs, drawing into child windows with `WinGetPS`, and `WinUpdateWindow` before reading back.
 - Messages meant for a standard frame no longer run the client's procedure.
 - Remaining limits:
   - a `send` larger than the socket's free room can still block after the wait;

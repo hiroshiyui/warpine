@@ -5,9 +5,13 @@
 
 ## Context
 
-In the PM Reference, an item with a submenu names the submenu's window in `MENUITEM.hwndSubMenu`. Programs get it with `MM_QUERYITEM` and send item messages to it. That is how a program adds, removes or renames items in one pull-down at run time, for example a File menu's recent files.
+In the PM Reference, an item with a submenu names the submenu's window in `MENUITEM.hwndSubMenu`.
+Programs get it with `MM_QUERYITEM` and send item messages to it.
+That is how a program adds, removes or renames items in one pull-down at run time, for example a File menu's recent files.
 
-Warpine's pull-downs are not windows: an item's submenu is its `children` list. Until now `MM_QUERYITEM` gave the menu's own handle as `hwndSubMenu`. A program could still reach the pull-down's items through `fIncludeSubmenus`, but `MM_INSERTITEM` and `MM_QUERYITEMCOUNT` sent to that handle acted on the menu bar. Inserted items landed in the bar, and the Text Editor needed fixed placeholders for its recent files (ADR-0148 addendum).
+Warpine's pull-downs are not windows: an item's submenu is its `children` list. Until now `MM_QUERYITEM` gave the menu's own handle as `hwndSubMenu`.
+A program could still reach the pull-down's items through `fIncludeSubmenus`, but `MM_INSERTITEM` and `MM_QUERYITEMCOUNT` sent to that handle acted on the menu bar.
+Inserted items landed in the bar, and the Text Editor needed fixed placeholders for its recent files (ADR-0148 addendum).
 
 Making pull-downs real windows would change how menus are drawn and how they take input (`pm_menubar.rs`, the renderer). That is far more than the item messages need.
 
@@ -17,9 +21,13 @@ Making pull-downs real windows would change how menus are drawn and how they tak
    - The window is made the first time it is asked for, as a child of the menu (`WindowManager::pulldown_handle`), so it is destroyed with the menu.
    - It records `pulldown_of: (menu, item id)`, has the item's id as its window id, and is never drawn.
    - The same item always gives the same handle. A cascade's handle refers to the same menu window.
-2. **Item messages sent to it act on the submenu's items.** These are `MM_QUERYITEMCOUNT`, `MM_ISITEMVALID`, the attribute and text messages, `MM_ITEMPOSITIONFROMID` / `MM_ITEMIDFROMPOSITION`, `MM_QUERYITEM`, `MM_INSERTITEM`, `MM_DELETEITEM` / `MM_REMOVEITEM`, `MM_SETITEM` and `MM_SETITEMHANDLE`. They go through `menu_list` / `menu_list_mut`, which find the item in its menu by id at any depth. The menu bar is not changed.
+2. **Item messages sent to it act on the submenu's items.**
+   These are `MM_QUERYITEMCOUNT`, `MM_ISITEMVALID`, the attribute and text messages, `MM_ITEMPOSITIONFROMID` / `MM_ITEMIDFROMPOSITION`, `MM_QUERYITEM`, `MM_INSERTITEM`, `MM_DELETEITEM` / `MM_REMOVEITEM`, `MM_SETITEM` and `MM_SETITEMHANDLE`.
+   They go through `menu_list` / `menu_list_mut`, which find the item in its menu by id at any depth. The menu bar is not changed.
 3. **What stays with the menu.** The menu window still holds the items, the drawing and the menu mode. `MM_SELECTITEM`, `MM_QUERYSELITEMID` and `MM_QUERYITEMRECT` sent to a handle act on its menu, finding the item at any depth.
-4. **Conditional cascades.** A program sets `MS_CONDITIONALCASCADE` on the handle (`WinSetWindowBits(hwndSubMenu, QWL_STYLE, …)`). So `MM_SETDEFAULTITEMID` and `MM_QUERYDEFAULTITEMID` check the style of the window they are sent to. The menu keeps one default, as before, and its cascades follow the style when the menu or one of its handles has it (`menu_cascade_style`).
+4. **Conditional cascades.** A program sets `MS_CONDITIONALCASCADE` on the handle (`WinSetWindowBits(hwndSubMenu, QWL_STYLE, …)`).
+   So `MM_SETDEFAULTITEMID` and `MM_QUERYDEFAULTITEMID` check the style of the window they are sent to.
+   The menu keeps one default, as before, and its cascades follow the style when the menu or one of its handles has it (`menu_cascade_style`).
 5. **Copying a submenu.** `MM_INSERTITEM` / `MM_SETITEM` with a handle in `hwndSubMenu` copy that pull-down's items, as they copy a menu window's.
 6. **When the item is gone,** its handle holds nothing: counts are 0 and inserts fail with `MIT_ERROR`.
 

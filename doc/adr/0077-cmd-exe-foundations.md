@@ -14,12 +14,15 @@
 
 ## Context
 
-With 4OS2 removed (ADR-0075), the built-in `CMD.EXE` is Warpine's shell, and Stage 2 grows it in four slices (`doc/TODOs.md`). The first slice, the foundations, is what the batch commands, file commands and prompt of the later slices build on. Before it:
+With 4OS2 removed (ADR-0075), the built-in `CMD.EXE` is Warpine's shell, and Stage 2 grows it in four slices (`doc/TODOs.md`).
+The first slice, the foundations, is what the batch commands, file commands and prompt of the later slices build on. Before it:
 - **No return codes.** A program's exit status was thrown away, so there was nothing for `&&`, `||` or `IF ERRORLEVEL` to test, and `CMD.EXE /C` always ended with 0.
 - **No `%name%` expansion**, and no `&`, `&&` or `||`.
 - **Programs did not get the shell's pipes or files.** A program in a pipeline read the host terminal and took the shell's remaining input.
 - **Redirected standard input was echoed.** `DosRead` on a pipe or file echoed every byte to standard output and turned CR into CR LF, as for typed keys.
-- **Children lost the current directory.** No child process learned its parent's OS/2 current drive and directories: not one started by the shell, nor by `DosExecPgm` or `WinStartApp`. Each of the three instead set the child's *host* working directory to the host's own directory joined with the OS/2 path, a directory that usually did not exist.
+- **Children lost the current directory.** No child process learned its parent's OS/2 current drive and directories:
+  not one started by the shell, nor by `DosExecPgm` or `WinStartApp`.
+  Each of the three instead set the child's *host* working directory to the host's own directory joined with the OS/2 path, a directory that usually did not exist.
 - **Two copies of the current directory.** `ProcessManager` kept one beside the VFS's and synchronised it by hand.
 - **`set_current_dir` did not check its path.** It took any path, missing directories included, and kept `.` and `..` as they were; `\` and `C:\` resolved to the current directory instead of the root.
 - **`DosQueryCurrentDir` returned `/` separators** and wrapped a drive number above 255 round to some drive.
@@ -49,7 +52,8 @@ The project's goal is an OS/2-alike API, not a clone (ADR-0075). The shell's syn
 
    `CMD.EXE /C` ends with the return code of its command line.
 3. **Programs read the pipe or file before them.** The bytes of a pipe, or of `< file`, become the program's standard input, which then ends. A program with neither shares the shell's standard input.
-   - **Bounded memory.** The commands of a pipeline run one after another, so the shell holds each command's output in memory. It keeps at most `MAX_CAPTURED_OUTPUT` (16 MiB) and reads and drops the rest, so a guest cannot grow the host's memory without bound.
+   - **Bounded memory.** The commands of a pipeline run one after another, so the shell holds each command's output in memory.
+     It keeps at most `MAX_CAPTURED_OUTPUT` (16 MiB) and reads and drops the rest, so a guest cannot grow the host's memory without bound.
 4. **Redirected standard input is data.** `DosRead` on standard input that is a host pipe or file reads up to the requested length, with no echo and no CR → CR LF. Echo and line editing stay for the console only.
 5. **Program search.** A bare name is looked for in the current directory, then in each directory of `PATH`. A name with a drive or a directory is looked for only there. Without an extension, `.EXE` is tried before `.CMD`.
 6. **Children inherit the current drive and directories.** Each Warpine process has its own VFS, so a parent passes them in `WARPINE_OS2CWD` (`inherit.rs`):
@@ -58,7 +62,8 @@ The project's goal is an OS/2-alike API, not a clone (ADR-0075). The shell's syn
    - **What the child does:** it sets each through its own VFS, which checks that the directory exists inside its drive, and drops what fails.
    - **The host's working directory** is no longer set from a guest path.
    - **One copy.** `ProcessManager::current_dir` and the unused `translate_path` are removed; the VFS holds the only current directories.
-7. **Current directories exist.** `DriveManager::set_current_dir` collapses `.` and `..` and takes only an existing directory. `\` and `C:\` are the root; `C:` is the drive's current directory. `DosQueryCurrentDir` writes `\` separators and refuses a drive that is not mounted.
+7. **Current directories exist.** `DriveManager::set_current_dir` collapses `.` and `..` and takes only an existing directory.
+   `\` and `C:\` are the root; `C:` is the drive's current directory. `DosQueryCurrentDir` writes `\` separators and refuses a drive that is not mounted.
 8. **The shell's arguments.** The host arguments of `warpine CMD.EXE …` are joined by blanks into OS/2's single argument string.
 9. **Redirections hold for one command only.** Afterwards, the output and input that were there before come back. A `.CMD` script shares its caller's output and input, so `SCRIPT.CMD > LOG.TXT` and `X | SCRIPT` work.
 10. **The module is split** into `cmd.rs` (the shell and dispatch) and `cmd/`:

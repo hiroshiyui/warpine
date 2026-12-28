@@ -11,7 +11,9 @@
 
 ## Context
 
-A SOM program can use a class it was not linked with. It asks the class manager for the class by name (`somFindClass`); if the class does not exist yet, SOM loads the DLL that contains it and runs the DLL's initialization function, which creates the class. The Workplace Shell creates its classes this way: their DLLs are registered by name, never imported.
+A SOM program can use a class it was not linked with.
+It asks the class manager for the class by name (`somFindClass`); if the class does not exist yet, SOM loads the DLL that contains it and runs the DLL's initialization function, which creates the class.
+The Workplace Shell creates its classes this way: their DLLs are registered by name, never imported.
 
 SOM also lets a program replace parts of the runtime through variables:
 - `SOMLoadModule` and `SOMDeleteModule` load and unload class DLLs;
@@ -43,7 +45,8 @@ Running a DLL of Open Watcom's showed two loader gaps:
 
   A failing `_DLL_InitTerm` makes it return `ERROR_INIT_ROUTINE_FAILED`, and a missing file `ERROR_MOD_NOT_FOUND`.
 - **The default `SOMDeleteModule`** is `DosFreeModule`.
-- **Guest calls are call chains (ADR-0026).** When `SOMLoadModule` still holds the default, `somFindClass` makes the default's calls itself in one chain. Otherwise it calls the program's procedure, which may call the default in turn as a nested chain.
+- **Guest calls are call chains (ADR-0026).** When `SOMLoadModule` still holds the default, `somFindClass` makes the default's calls itself in one chain.
+  Otherwise it calls the program's procedure, which may call the default in turn as a nested chain.
 
 ### The other runtime variables
 
@@ -56,7 +59,9 @@ Running a DLL of Open Watcom's showed two loader gaps:
 
 - **Resident names.** `LxFile::resident_names` reads the resident names table, the module's own name (ordinal 0) left out. A DLL's exports by name come from both tables.
 - **Bounded tables.** Both tables are read by `read_name_table`, bounded by the table's size and 1 MB at most.
-- **Plain module names only.** `find_dll_path` searches only plain module names: none with `/`, `\`, `:`, `.` or `..` as the whole name, or control characters, and at most 255 bytes. That covers `DosLoadModule`, implicit imports and SOM's class files alike.
+- **Plain module names only.** `find_dll_path` searches only plain module names:
+  none with `/`, `\`, `:`, `.` or `..` as the whole name, or control characters, and at most 255 bytes.
+  That covers `DosLoadModule`, implicit imports and SOM's class files alike.
 
 ### Warpine's choices (unverified against IBM's SOM)
 
@@ -95,16 +100,28 @@ Running a DLL of Open Watcom's showed two loader gaps:
 
 The same check against the Reference corrected class loading:
 
-- **Versions.** `somFindClass`, `somFindClsInFile` and `somLoadClassFile` return NULL when the class, registered or just loaded, does not meet the version asked for ("a NULL pointer is returned if the class's version is not compatible"). The rule is `somCheckVersion`'s: the same major version and at least the minor one, 0.0 asking for nothing.
-- **`SOMClassInitFuncName`.** The name of the initialization function passed to `SOMLoadModule` is the one the procedure in `SOMClassInitFuncName` returns (`somGetInitFunction`). Warpine's default still returns "SOMInitModule"; a program's replacement is called on the program's thread before the module is loaded, and an empty or unreadable name falls back to "SOMInitModule" (Warpine's choice).
-- **No entry point.** The default `SOMLoadModule` fails when the DLL has neither the initialization function nor `<className>NewClass`. Which error it returns, `ERROR_PROC_NOT_FOUND`, is Warpine's choice; the DLL stays loaded, as after a failed initialization function.
+- **Versions.**
+  `somFindClass`, `somFindClsInFile` and `somLoadClassFile` return NULL when the class, registered or just loaded, does not meet the version asked for ("a NULL pointer is returned if the class's version is not compatible").
+  The rule is `somCheckVersion`'s: the same major version and at least the minor one, 0.0 asking for nothing.
+- **`SOMClassInitFuncName`.**
+  The name of the initialization function passed to `SOMLoadModule` is the one the procedure in `SOMClassInitFuncName` returns (`somGetInitFunction`).
+  Warpine's default still returns "SOMInitModule"; a program's replacement is called on the program's thread before the module is loaded, and an empty or unreadable name falls back to "SOMInitModule" (Warpine's choice).
+- **No entry point.** The default `SOMLoadModule` fails when the DLL has neither the initialization function nor `<className>NewClass`.
+  Which error it returns, `ERROR_PROC_NOT_FOUND`, is Warpine's choice; the DLL stays loaded, as after a failed initialization function.
 
 ## Addendum (2026-11-24): the rest of the Reference's corrections
 
-- **The class manager's methods.** `somFindClass` uses `somLocateClassFile` and `somFindClsInFile`, which uses `somLoadClassFile` (SOM Programming Reference). When a program's class manager overrides one of them and the class is not registered, the lookup now calls the methods (a chain: `ChainThen::SomFindInFile`); without overrides the kernel keeps its own path. A registered class is still answered at once.
-- **Unregistering and unloading** "frees the class object": `somUnregisterClass` unregisters the class and frees its object, method table and initializer table (a class loaded from a file unloads its file's classes, as `somUnloadClassFile` does); `somUnloadClassFile` frees every class of the module and the module, a class no file made alone. An unregistered class makes `somUnloadClassFile` raise `SOMERROR_NotRegistered` (20159; the Reference names no code: Warpine's choice). The root classes are never freed.
+- **The class manager's methods.** `somFindClass` uses `somLocateClassFile` and `somFindClsInFile`, which uses `somLoadClassFile` (SOM Programming Reference).
+  When a program's class manager overrides one of them and the class is not registered, the lookup now calls the methods (a chain:
+  `ChainThen::SomFindInFile`); without overrides the kernel keeps its own path. A registered class is still answered at once.
+- **Unregistering and unloading** "frees the class object":
+  `somUnregisterClass` unregisters the class and frees its object, method table and initializer table (a class loaded from a file unloads its file's classes, as `somUnloadClassFile` does); `somUnloadClassFile` frees every class of the module and the module, a class no file made alone.
+  An unregistered class makes `somUnloadClassFile` raise `SOMERROR_NotRegistered` (20159; the Reference names no code: Warpine's choice).
+  The root classes are never freed.
 - **`somBuildClass`** calls the metaclass's own `somClassReady` after making the class ready (`SOMClass`'s, which an override calls, does nothing for a ready class), so a metaclass's bookkeeping runs.
 - **Output.** `somSetOutChar` "affects only the application (or thread)": it sets the calling thread's routine (`SomRuntime::out_char`), which comes before `SOMOutCharRoutine`; `somPrintSelf` and `somDumpSelf` write through it.
 - **Levels.** `SOM_Test` / `SOM_TestC` and `SOM_Assert`: a non-fatal failure is shown only above `SOM_WarnLevel` 0, a passed test or assertion is noted above `SOM_AssertLevel` 0 ("Test passed: …" / "Assertion passed: …", Warpine's text).
-- **Memory.** `SOMMalloc`, `SOMCalloc` and `SOMRealloc` call `SOMError` with `SOMERROR_OutOfMemory` (20099) when they cannot allocate (a pointer `SOMRealloc` does not know still gives 0); `somAllocate` / `somDeallocate` go through the `SOMMalloc` / `SOMFree` variables.
-- **Small ones.** `SOMObject`'s `somGetInstancePartSize` is 0 (the method-table word is no instance variable); `somGetClassName` calls the class's `somGetName`; `somInitMIClass` records the version, its minor from the eleventh argument word, which the registry's handler reads from the stack.
+- **Memory.**
+  `SOMMalloc`, `SOMCalloc` and `SOMRealloc` call `SOMError` with `SOMERROR_OutOfMemory` (20099) when they cannot allocate (a pointer `SOMRealloc` does not know still gives 0); `somAllocate` / `somDeallocate` go through the `SOMMalloc` / `SOMFree` variables.
+- **Small ones.**
+  `SOMObject`'s `somGetInstancePartSize` is 0 (the method-table word is no instance variable); `somGetClassName` calls the class's `somGetName`; `somInitMIClass` records the version, its minor from the eleventh argument word, which the registry's handler reads from the stack.

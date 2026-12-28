@@ -21,7 +21,10 @@ Three things are there to build on: the SDK's headers, which say what each argum
 
 ### 1. A program that misuses every stable call
 
-`samples/api_abuse`, built for both widths from one source. Its table of calls is generated from the SDK's headers: for each argument whether it is a number, a size, flags, a string, a structure, a buffer, or a handle and of which kind. A test fails when a stable call is neither in the table nor on the list of those not made (rule 5). The provisional calls may join later; they have no promise yet.
+`samples/api_abuse`, built for both widths from one source. Its table of calls is generated from the SDK's headers:
+for each argument whether it is a number, a size, flags, a string, a structure, a buffer, or a handle and of which kind.
+A test fails when a stable call is neither in the table nor on the list of those not made (rule 5).
+The provisional calls may join later; they have no promise yet.
 
 ### 2. What is wrong about a call
 
@@ -53,7 +56,9 @@ A seed and a step number name one call for ever, so a failure can be run again: 
 - **Its tables are wrong:** the checks of debug builds.
 - **A call that failed changed something.** New in debug builds: when a kernel call returns an error and no other thread runs, the numbers of the entries in the kernel's tables are what they were.
 - **Something is left over** when the program is gone: a process, shared memory, a semaphore, queue, pipe, window, file in the runtime folder. They are counted before and after.
-- **Another program was harmed.** A witness, a well-behaved program in the same session, does the same work all the time (files, a queue, shared memory, a semaphore, a window, messages, the clipboard) and checks each result. What the public API lets a program do to others, such as emptying the clipboard, is no harm.
+- **Another program was harmed.**
+  A witness, a well-behaved program in the same session, does the same work all the time (files, a queue, shared memory, a semaphore, a window, messages, the clipboard) and checks each result.
+  What the public API lets a program do to others, such as emptying the clipboard, is no harm.
 - **It takes more and more memory:** the long run compares Warpine's memory after the first and the last tenth.
 
 What is **not** judged here is which error a call gives. Rounds 6 to 9 of the plan check that against the references, call by call.
@@ -81,8 +86,11 @@ By the twelve factors (https://12factor.net/): the test runs the same program in
 
 ## Considered
 
-- **Calling the handlers from a host test,** without a virtual machine: fast, and the kernel's rule 6 test does so. But waits, callbacks into the program, exceptions, several processes and a sudden end, where most is suspected, are not there. That test stays.
-- **A coverage-guided fuzzer (libFuzzer):** it would find paths that chance does not. It needs the handlers in one process that can be begun anew thousands of times a second; the loader with its virtual machine cannot (ADR-0112). If the weekly run stops finding anything, it is worth another look.
+- **Calling the handlers from a host test,** without a virtual machine: fast, and the kernel's rule 6 test does so.
+  But waits, callbacks into the program, exceptions, several processes and a sudden end, where most is suspected, are not there. That test stays.
+- **A coverage-guided fuzzer (libFuzzer):** it would find paths that chance does not.
+  It needs the handlers in one process that can be begun anew thousands of times a second; the loader with its virtual machine cannot (ADR-0112).
+  If the weekly run stops finding anything, it is worth another look.
 - **Syzkaller:** made for this, for kernels. Its descriptions of calls would repeat the SDK's headers, and it is a large dependency in Go.
 - **Release builds:** they lack the checks of the tables. The weekly run makes one pass with one, for its different timing.
 
@@ -99,13 +107,15 @@ By the twelve factors (https://12factor.net/): the test runs the same program in
 
 ## Addendum (2026-12-28): round three, as built
 
-`samples/api_abuse` makes every stable call at both widths, but the few listed with a reason (`NOT_MADE` in `src/bin/gen_api/abuse.rs`, `SKIP` in the sample's `hints.inc`: calls that end the program, or wait for a hand on the mouse) and the 34 without a prototype. PM's part fitted into the round, so there is no round 3b.
+`samples/api_abuse` makes every stable call at both widths, but the few listed with a reason (`NOT_MADE` in `src/bin/gen_api/abuse.rs`, `SKIP` in the sample's `hints.inc`:
+calls that end the program, or wait for a hand on the mouse) and the 34 without a prototype. PM's part fitted into the round, so there is no round 3b.
 
 - **Two programs a width:** one that imports PMWIN has no text screen, so PM's calls have a program of their own (`api_abuse_pm*.exe`).
 - **The sockets' calls** run in a network namespace with the loopback alone: nothing they send leaves the machine. Where a host allows none they are skipped; CI requires it.
 - **Killed by the host** (`SIGKILL`) is a way of its own beside `DosKillProcess`: nothing of Warpine's can clean up then, and what is left is found by the next program or the last one out.
 - **What counts as a failure, beside rule 4:** a program's own memory above 1 GB; in the weekly run, memory that grows by more than 100 MB between the second and the last quarter of a minute of calls.
-- **A failed kernel call changes nothing** is checked in debug builds only where one thread runs, against the tables of handles, memory, files, queues and semaphores (`loader/table_checks.rs`). Its list of exceptions is short: `DosFindFirst` gives a handle with `ERROR_EAS_DIDNT_FIT`, as documented.
+- **A failed kernel call changes nothing** is checked in debug builds only where one thread runs, against the tables of handles, memory, files, queues and semaphores (`loader/table_checks.rs`).
+  Its list of exceptions is short: `DosFindFirst` gives a handle with `ERROR_EAS_DIDNT_FIT`, as documented.
 - **Time:** about 70 seconds for all in a push on twelve cores. The weekly run is `ci/run.sh abuse`: ten new seeds of each kind, the long runs, and a pass with a release build.
 
 ### What it found
@@ -120,10 +130,15 @@ Nineteen fixes, each in a commit of its own with its test. The kinds that are li
 - **A program that leaves by `longjmp`.** Its calls were never ended; after 512 no window procedure was called any more (ADR-0110 addendum).
 - **Closing what another thread waits on:** a socket, or a named pipe's last handle.
 
+The review of the round added:
+a WE program's `OBJ_ANY` memory is held to the same rule, the records' reserve is never given to the program, a REXX program ends when its handler is left, and two locks taken in either order by `gethostbyname` and `inet_ntoa` are no longer held together.
+
 ### Left open
 
 - **Messages to controls** with wrong parameters are not made: a message is a number to the table (round seven).
 - **Which error a call gives** is not judged (rounds six to nine).
 - Reads of less than 64 KB from memory the program does not have give old bytes or zeros instead of failing.
 
-**Warpine's choices (unverified):** `soclose` ends the calls waiting on the socket with `SOCEBADF`; the close of a pipe's last handle ends `DosConnectNPipe` with `ERROR_BAD_PIPE`; an interrupted `DosCopy` is `ERROR_INTERRUPT`; `WinProcessDlg` refuses another thread's dialog, and the file and font dialogs a parent or owner that is no window, with `PMERR_INVALID_HWND`; an exception's records have 64 KB of the program's memory in reserve.
+**Warpine's choices (unverified):**
+`soclose` ends the calls waiting on the socket with `SOCEBADF`; the close of a pipe's last handle ends `DosConnectNPipe` with `ERROR_BAD_PIPE`; an interrupted `DosCopy` is `ERROR_INTERRUPT`;
+`WinProcessDlg` refuses another thread's dialog, and the file and font dialogs a parent or owner that is no window, with `PMERR_INVALID_HWND`; an exception's records have 64 KB of the program's memory in reserve.

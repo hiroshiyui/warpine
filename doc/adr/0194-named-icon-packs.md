@@ -12,13 +12,15 @@
 
 ## Context
 
-Warpine's icon library is KDE's Breeze Icons (ADR-0164), and Breeze is Warpine's look (ADR-0157: one look, no themes). The maintainer asked, on 2026-12-12, for the Tango Icon Theme as a second set of icons, and after comparing Breeze, Tango, Oxygen, Papirus and Adwaita side by side, for Oxygen too.
+Warpine's icon library is KDE's Breeze Icons (ADR-0164), and Breeze is Warpine's look (ADR-0157: one look, no themes).
+The maintainer asked, on 2026-12-12, for the Tango Icon Theme as a second set of icons, and after comparing Breeze, Tango, Oxygen, Papirus and Adwaita side by side, for Oxygen too.
 
 The maintainer chose, from options laid out with their trade-offs:
 - **named packs, not themes**: both embedded beside Breeze, asked for by a prefix; Breeze stays the default, and nothing switches the look;
 - **after soundness round three**, which is done (v0.0.37).
 
-Both themes are freedesktop icon themes: the same names as Breeze (`folder`, `user-trash`, `text-x-generic` …) in category folders per size. They are drawn as PNGs at fixed sizes, by hand per size. Tango also ships SVGs, Oxygen a few; neither covers every name with one.
+Both themes are freedesktop icon themes: the same names as Breeze (`folder`, `user-trash`, `text-x-generic` …) in category folders per size.
+They are drawn as PNGs at fixed sizes, by hand per size. Tango also ships SVGs, Oxygen a few; neither covers every name with one.
 
 ## Decision
 
@@ -30,8 +32,11 @@ Both themes are freedesktop icon themes: the same names as Breeze (`folder`, `us
    - The theme's drawing at each size is taken as it is, not rendered or scaled.
    - Alias links are followed, also into another category.
    - A name in two categories is the first category's, in Breeze's order (places, mimetypes, devices, apps, status, actions, …).
-   - Only names drawn at both sizes are kept, each image exactly its size, read from the PNG's header. Animation strips (`process-working`) and pictures filed under the wrong size are left out, as the reader refuses an image of another size.
-3. **The prefix.** A name `tango:NAME` or `oxygen:NAME` is looked up in that pack; any other prefix finds nothing; a name without one is Breeze's, as before. The prefix is the same for `WrpLoadIcon` (WARPINE.11), a package manifest's library icon and Warpine's own code. `WrpLoadIcon("tango:folder", 32)` gives Tango's folder.
+   - Only names drawn at both sizes are kept, each image exactly its size, read from the PNG's header.
+     Animation strips (`process-working`) and pictures filed under the wrong size are left out, as the reader refuses an image of another size.
+3. **The prefix.** A name `tango:NAME` or `oxygen:NAME` is looked up in that pack; any other prefix finds nothing; a name without one is Breeze's, as before.
+   The prefix is the same for `WrpLoadIcon` (WARPINE.11), a package manifest's library icon and Warpine's own code.
+   `WrpLoadIcon("tango:folder", 32)` gives Tango's folder.
 4. **No sources at display scales.** The named packs have no SVG pack (ADR-0177). At a display scale their icons are scaled from the PNG; `render` gives nothing for a prefixed name.
 5. **Sources, pinning and reproducibility.**
    - `assets/src/icon_packs.sh` fetches each pinned archive and checks its SHA-256 (Oxygen's is 463 MB).
@@ -51,4 +56,6 @@ Both themes are freedesktop icon themes: the same names as Breeze (`folder`, `us
 - Fewer names than Breeze: a program asking `tango:` for a name Tango lacks gets nothing and must fall back itself.
 - At display scales above 1 the named packs' icons are scaled pixel images, softer than Breeze's renders.
 - Unverified (Warpine's own choices): the prefix and its separator; the category order shared with Breeze; leaving out names not drawn at both sizes.
-- **Tests:** `named_packs_are_found_by_their_prefix` (`icon_library.rs`: each pack sorted, every image its size, four names by prefix, unknown packs refused, no renders); `pm_icon_library_test` (8 checks: both prefixes at 32 and 16 pels, an unknown prefix failing) with a Tango row and an Oxygen row in its golden pictures.
+- **Tests:** `named_packs_are_found_by_their_prefix` (`icon_library.rs`:
+  each pack sorted, every image its size, four names by prefix, unknown packs refused, no renders); `pm_icon_library_test` (8 checks:
+  both prefixes at 32 and 16 pels, an unknown prefix failing) with a Tango row and an Oxygen row in its golden pictures.

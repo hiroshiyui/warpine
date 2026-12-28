@@ -6,16 +6,21 @@
 
 ## Context
 
-Warpine had no architecture diagram. A hand-drawn one drifts from the code as soon as a module is added, renamed or moved, and readers cannot tell. A diagram derived from the code alone (module declarations and `use` dependencies) cannot drift, but shows about a hundred files and their imports rather than the layers, the guest / host boundary and the host services that explain the system.
+Warpine had no architecture diagram. A hand-drawn one drifts from the code as soon as a module is added, renamed or moved, and readers cannot tell.
+A diagram derived from the code alone (module declarations and `use` dependencies) cannot drift, but shows about a hundred files and their imports rather than the layers, the guest / host boundary and the host services that explain the system.
 
 ## Decision
 
 The diagram has two sources, and a tool keeps them consistent:
 
-- `doc/architecture/layers.toml`, written and reviewed by hand: zones (guest, Warpine host process, host system, build tools), the layers in each with the modules that belong to them, external parts, and the flows between them. It is a small subset of TOML, parsed by `gen_arch` itself, so Warpine takes on no new dependency.
+- `doc/architecture/layers.toml`, written and reviewed by hand:
+  zones (guest, Warpine host process, host system, build tools), the layers in each with the modules that belong to them, external parts, and the flows between them.
+  It is a small subset of TOML, parsed by `gen_arch` itself, so Warpine takes on no new dependency.
 - The list of modules under `src/`, which `gen_arch` reads itself.
 
-`gen_arch` (`src/bin/gen_arch.rs`) validates the map against `src/` — every module in exactly one layer, no module named that does not exist, every flow between known nodes — and writes `doc/architecture/warpine.dot`, from which Graphviz renders `warpine.svg` and `warpine.png` (`cargo run --bin gen_arch -- render`; `check` validates and compares). All four files are committed. The unit test `layer_map_matches_src_and_the_committed_diagram` runs the same validation and fails when the committed DOT is not what the map and `src/` generate, so `cargo test` — and with it the pre-commit hook (ADR-0019) — rejects a module added without a layer or a map edited without rendering.
+`gen_arch` (`src/bin/gen_arch.rs`) validates the map against `src/` — every module in exactly one layer, no module named that does not exist, every flow between known nodes — and writes `doc/architecture/warpine.dot`, from which Graphviz renders `warpine.svg` and `warpine.png` (`cargo run --bin gen_arch -- render`; `check` validates and compares).
+All four files are committed.
+The unit test `layer_map_matches_src_and_the_committed_diagram` runs the same validation and fails when the committed DOT is not what the map and `src/` generate, so `cargo test` — and with it the pre-commit hook (ADR-0019) — rejects a module added without a layer or a map edited without rendering.
 
 The diagram is shown at the head of `doc/reference_manual.md`, and the `/docs-engineering` pass renders and checks it.
 

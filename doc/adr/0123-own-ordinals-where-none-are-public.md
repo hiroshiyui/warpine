@@ -9,15 +9,21 @@
 
 ## Context
 
-A built-in module answers calls at ordinals. For most modules a public source gives the real ones: Open Watcom's import libraries (`os2386.lib`, `libconv.lib`, `mmpm2.lib`, `rexx.lib`) and osFree's SOM list. When the two disagree with Warpine, Warpine follows the public source: UCONV and MDM were renumbered on 2026-11-24 for that reason.
+A built-in module answers calls at ordinals. For most modules a public source gives the real ones:
+Open Watcom's import libraries (`os2386.lib`, `libconv.lib`, `mmpm2.lib`, `rexx.lib`) and osFree's SOM list.
+When the two disagree with Warpine, Warpine follows the public source: UCONV and MDM were renumbered on 2026-11-24 for that reason.
 
-Some modules have no public ordinal list. SO32DLL and TCP32DLL (TCP/IP 4.0), and SOM.DLL above ordinal 47, are documented by name only; their ordinals exist in IBM's import libraries and DLLs, which the clean-room policy keeps out of reach. Waiting for a list would leave documented calls out for good.
+Some modules have no public ordinal list.
+SO32DLL and TCP32DLL (TCP/IP 4.0), and SOM.DLL above ordinal 47, are documented by name only; their ordinals exist in IBM's import libraries and DLLs, which the clean-room policy keeps out of reach.
+Waiting for a list would leave documented calls out for good.
 
 Warpine's goal is API compatibility, not a clone of OS/2. A program built from source with Warpine's tools (`lx-link`, the SDK, `somidl`) links calls by name through `targets/os2api.def`, whatever number the def gives them.
 
 ## Decision
 
-- **Source-level compatibility is the bar where ordinals are unknown.** A documented call may be implemented at an ordinal of Warpine's choosing when no public source gives the real one. Programs built with Warpine's tools reach it by name; `DosQueryProcAddr` finds it by name too.
+- **Source-level compatibility is the bar where ordinals are unknown.**
+  A documented call may be implemented at an ordinal of Warpine's choosing when no public source gives the real one.
+  Programs built with Warpine's tools reach it by name; `DosQueryProcAddr` finds it by name too.
 - **A public ordinal always wins.** Warpine's own numbers are used only where nothing public exists, never against a public source. A Warpine number found later to contradict one is a bug to fix, as UCONV and MDM were.
 - **Every such number is marked.**
   - Its def line carries `# NOTE: Warpine's own ordinal (ADR-0123)`, and the registry block says so.
@@ -36,4 +42,6 @@ Warpine's goal is API compatibility, not a clone of OS/2. A program built from s
 
 ## Addendum (2026-12-09): SO32DLL and TCP32DLL have a public list
 
-bitwiseworks libc's import lists give every SO32DLL and TCP32DLL export of TCP/IP 4.0, and Open Watcom's `tcpip32.lib` agrees with them. ADR-0173 moves both modules to those numbers, as this record foresaw. Warpine's own numbers in them now start at 100: SO32DLL `select`, and TCP32DLL `htonl`, `htons`, `ntohl` and `ntohs`. SOM above 47 keeps its own ordinals.
+bitwiseworks libc's import lists give every SO32DLL and TCP32DLL export of TCP/IP 4.0, and Open Watcom's `tcpip32.lib` agrees with them.
+ADR-0173 moves both modules to those numbers, as this record foresaw. Warpine's own numbers in them now start at 100:
+SO32DLL `select`, and TCP32DLL `htonl`, `htons`, `ntohl` and `ntohs`. SOM above 47 keeps its own ordinals.

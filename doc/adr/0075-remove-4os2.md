@@ -19,7 +19,9 @@ An intellectual-property review found that these copies did not meet their licen
 - **4OS2.** Its licence permits redistribution only with its full notice, a J.P. Software notice in the code and a dated notice of changes, and none were there.
 - **Open Watcom.** The modified header carries the Open Watcom licence's obligations.
 
-The project's goal is an OS/2-alike API and its runtime environment, not a clone. Running existing applications is not required, and anything that needs proprietary or encumbered material is skipped. The built-in `CMD.EXE` (ADR-0014), Warpine's own code, already covers a shell's everyday use.
+The project's goal is an OS/2-alike API and its runtime environment, not a clone.
+Running existing applications is not required, and anything that needs proprietary or encumbered material is skipped.
+The built-in `CMD.EXE` (ADR-0014), Warpine's own code, already covers a shell's everyday use.
 
 ## Decision
 
@@ -32,16 +34,19 @@ The project's goal is an OS/2-alike API and its runtime environment, not a clone
     - `cls` and redirection;
     - the end of piped input.
   - The pipe into an external program is ignored until the shell supports it.
-- **The VIO / KBD / MOU samples** that compiled against 4OS2's patched `bsesub.h` now generate the same header at build time from the local Open Watcom install, replacing `APIENTRY16` with `_Pascal` (`samples/bsesub32.mk`). No Open Watcom text is kept in the tree.
+- **The VIO / KBD / MOU samples** that compiled against 4OS2's patched `bsesub.h` now generate the same header at build time from the local Open Watcom install, replacing `APIENTRY16` with `_Pascal` (`samples/bsesub32.mk`).
+  No Open Watcom text is kept in the tree.
 - **The DLL-loader unit tests** used 4OS2's `jpos2dll.dll`. They now use `samples/dll_noinit/noinit.dll`, Warpine's own DLL built without the C runtime, with three exports in both names tables and no initialization routine.
-- **Redirection stays inside the drives.** Moving the tests uncovered a security bug in the built-in shell. When a redirection target (`> file`) did not exist yet, the shell opened the guest's path string as a host path, so a guest could start `CMD.EXE /C … > path` and write host files outside its drives (ADR-0066).
+- **Redirection stays inside the drives.** Moving the tests uncovered a security bug in the built-in shell.
+  When a redirection target (`> file`) did not exist yet, the shell opened the guest's path string as a host path, so a guest could start `CMD.EXE /C … > path` and write host files outside its drives (ADR-0066).
   - Redirection now goes through the VFS's create path (`DriveManager::resolve_new_host_path`, the backend's `resolve_for_create`). A path outside the drives is an error.
   - Creating a file through a dangling symbolic link, which would place it at the link's target, is now refused for every new file, `DosOpen` included.
 
 ## Consequences
 
 - **Licences.** The tree no longer distributes 4OS2 or modified Open Watcom files.
-- **Test coverage.** Tests that exercised the guest VIO path through a real OS/2 shell now run Warpine's host-side shell. The VIO, KBD and MOU guest paths remain covered by the VIO samples (`screen_test`, `ansi_test`, `dbcs_test`, `mou_test`, `kill_test` …).
+- **Test coverage.** Tests that exercised the guest VIO path through a real OS/2 shell now run Warpine's host-side shell.
+  The VIO, KBD and MOU guest paths remain covered by the VIO samples (`screen_test`, `ansi_test`, `dbcs_test`, `mou_test`, `kill_test` …).
 - **What the built-in shell still lacks** (`doc/TODOs.md`): pipes into external programs, `PROMPT`, the batch-control commands and others. They are added as needed.
 - **Screenshots.** The README's text-mode pictures show the built-in shell.
 - **Tests:**

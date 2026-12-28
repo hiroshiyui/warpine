@@ -6,7 +6,11 @@
 
 ## Context
 
-ADR-0118 added an experimental `modern` theme (rounded, shadowed frames, menus and controls). ADR-0121 took it off `main` to the branch `feature/modern-theme`, to come back once the PM widgets were done. Since then Warpine's one look has grown into a mix of OS/2 Warp 3 and Warp 4: Warp 4 frame controls (ADR-0140) and system colours sampled from Warp 3 (ADR-0154). The user decided that this look is enough and that the modern theme will not come back.
+ADR-0118 added an experimental `modern` theme (rounded, shadowed frames, menus and controls).
+ADR-0121 took it off `main` to the branch `feature/modern-theme`, to come back once the PM widgets were done.
+Since then Warpine's one look has grown into a mix of OS/2 Warp 3 and Warp 4:
+Warp 4 frame controls (ADR-0140) and system colours sampled from Warp 3 (ADR-0154).
+The user decided that this look is enough and that the modern theme will not come back.
 
 ## Decision
 

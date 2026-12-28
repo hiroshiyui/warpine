@@ -12,9 +12,11 @@ PM programs need overlapping frames, chrome, a Z-order, focus and read-back of d
 
 Warpine shows one SDL desktop window and draws the PM desktop in it itself (the Virtual Desktop Renderer).
 
-- Each PM frame has a `Surface` shared between the API threads and the GUI thread. GPI, `WinFillRect` and built-in controls rasterise on the calling API thread (`Loader::draw`), so read-back sees what was drawn; the lock order is window manager, then surface.
+- Each PM frame has a `Surface` shared between the API threads and the GUI thread.
+  GPI, `WinFillRect` and built-in controls rasterise on the calling API thread (`Loader::draw`), so read-back sees what was drawn; the lock order is window manager, then surface.
 - Window chrome (title bar, borders, buttons, menu bar, pull-downs) is drawn by the compositor, not into client surfaces.
-- Compositing sits behind the `Compositor` trait: `SoftwareCompositor` (damage-tracked CPU path, default on the dummy and offscreen drivers, reference for golden tests) and `LayeredCompositor` (one texture per frame, SDL's accelerated renderer, default on real displays); `WARPINE_COMPOSITOR` overrides.
+- Compositing sits behind the `Compositor` trait:
+  `SoftwareCompositor` (damage-tracked CPU path, default on the dummy and offscreen drivers, reference for golden tests) and `LayeredCompositor` (one texture per frame, SDL's accelerated renderer, default on real displays); `WARPINE_COMPOSITOR` overrides.
 
 ## Consequences
 

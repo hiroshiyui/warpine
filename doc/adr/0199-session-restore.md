@@ -75,7 +75,8 @@ What is needed:
      host file must map back through the drives (`host_to_os2_path`), not
      through `os2_exe_path`'s `C:\<name>` stand-in for programs outside
      them;
-   - no `..` part in the path; the path and the start directory in their one plain spelling: no `/`, no empty or `.` part (round six's final review: `C:\WARPINE/SHELL\…` or `C:\WARPINE\.\SHELL\…` would otherwise pass the Shell's folder check, as the drives accept those spellings);
+   - no `..` part in the path; the path and the start directory in their one plain spelling: no `/`, no empty or `.` part (round six's final review:
+     `C:\WARPINE/SHELL\…` or `C:\WARPINE\.\SHELL\…` would otherwise pass the Shell's folder check, as the drives accept those spellings);
    - nothing in `C:\WARPINE\SHELL`. The Shell's own programs are started by
      its service, never by a record;
    - a start-up directory that is empty or on a drive.

@@ -13,7 +13,9 @@
 
 ADR-0086 left three small gaps:
 
-- `DosQueryProcAddr` by name, and so `WinLoadProcedure`, found no PMWIN or PMGPI call. Those modules are sub-dispatched: their calls are match arms, not registry entries, so the name lookup had no table. By ordinal they resolved any number, while the registry modules answered only for calls Warpine implements (ADR-0086).
+- `DosQueryProcAddr` by name, and so `WinLoadProcedure`, found no PMWIN or PMGPI call. Those modules are sub-dispatched:
+  their calls are match arms, not registry entries, so the name lookup had no table.
+  By ordinal they resolved any number, while the registry modules answered only for calls Warpine implements (ADR-0086).
 - `DosRawReadNPipe` / `DosRawWriteNPipe` were missing. Their prototypes are public; their behaviour is not.
 - Exit lists ran on the thread that ended the process. The Control Program Guide has thread 1 run them. A guest `HLT` ended the process without them, and so did a failed `KVM_RUN` on thread 1.
 

@@ -27,7 +27,9 @@ Warpine read one CONFIG.SYS statement, `THREADS=` (ADR-0032). Two more decide ho
    4. ENDLIBPATH.
 
    Every entry is an OS/2 directory resolved through the drives, `.` being the current directory, so no entry reaches a host path outside a drive.
-3. **The starting environment.** Warpine's base environment (`PATH=C:\`, `COMSPEC=C:\CMD.EXE`, `OS=OS2`, `TMP=C:\TMP`) has the `SET` statements applied in order. This one environment (`SharedState::initial_environment`) serves the 32-bit and 16-bit starts, a CMD.EXE nobody started, and CMD's `START` without `/I`. A program started by another still gets its parent's environment.
+3. **The starting environment.** Warpine's base environment (`PATH=C:\`, `COMSPEC=C:\CMD.EXE`, `OS=OS2`, `TMP=C:\TMP`) has the `SET` statements applied in order.
+   This one environment (`SharedState::initial_environment`) serves the 32-bit and 16-bit starts, a CMD.EXE nobody started, and CMD's `START` without `/I`.
+   A program started by another still gets its parent's environment.
 4. **Bounds.**
    - CONFIG.SYS is read up to 256 KB.
    - `LIBPATH` keeps at most 64 directories of at most 260 bytes each.

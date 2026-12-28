@@ -10,7 +10,10 @@ PM programs keep their settings in profiles through the `Prf*` calls: OS2.INI, O
 
 ## Decision
 
-Profiles are stored in a text format of Warpine's own: a `; warpine-profile 1` line, `["Application"]` sections and `"Key" = "value"` lines, with names and values quoted and escaped so any byte sequence round-trips. OS2.INI and OS2SYS.INI live in `C:\OS2`; other profiles at the path the program gives, resolved like `DosOpen`. Every change is written atomically (temporary file, then rename) through the VFS.
+Profiles are stored in a text format of Warpine's own:
+a `; warpine-profile 1` line, `["Application"]` sections and `"Key" = "value"` lines, with names and values quoted and escaped so any byte sequence round-trips.
+OS2.INI and OS2SYS.INI live in `C:\OS2`; other profiles at the path the program gives, resolved like `DosOpen`.
+Every change is written atomically (temporary file, then rename) through the VFS.
 
 ## Consequences
 

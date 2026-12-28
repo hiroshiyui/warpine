@@ -10,7 +10,10 @@
 
 ## Context
 
-The object pop-up menu's Help item, `wpDisplayHelp` and the other help methods are still missing. They show help panels through the Help Manager, and Warpine has no help viewer. The HELPMGR calls only record their arguments, `HM_DISPLAY_HELP` shows nothing, and the INF / HLP reader (ADR-0132) gets only a panel's plain text. The Reference says the shell displays an object's help "on a help instance managed by the shell".
+The object pop-up menu's Help item, `wpDisplayHelp` and the other help methods are still missing.
+They show help panels through the Help Manager, and Warpine has no help viewer.
+The HELPMGR calls only record their arguments, `HM_DISPLAY_HELP` shows nothing, and the INF / HLP reader (ADR-0132) gets only a panel's plain text.
+The Reference says the shell displays an object's help "on a help instance managed by the shell".
 
 OS/2's own object help is in `WPHELP.HLP`, which is IBM's file and cannot be shipped.
 
@@ -29,7 +32,10 @@ OS/2's own object help is in `WPHELP.HLP`, which is IBM's file and cannot be shi
    - **The window:** a non-modal window on the desktop, with the panel's title as its caption and its plain text in a read-only MLE. Each instance has one window, which shows its latest panel.
    - **Results:** a missing library returns `HMERR_OPEN_LIB_FILE`, an unreadable one `HMERR_INVALID_LIB_FILE`, and an unknown panel `HMERR_PANEL_NOT_FOUND`; success returns 0.
    - **Left for the help viewer:** formatting, links, the index and contents, `HM_EXT_HELP` and the help tables' F1 panels stay in the help-viewer TODO.
-3. **Warpine's own `WPHELP.HLP`.** The library is IPF source written for Warpine (our own text, CC-BY-SA 4.0 like the assets pack, ADR-0141), in `assets/help/wphelp.ipf`. It is compiled by the pinned `wipfc` into `assets/help/wphelp.hlp`, which is committed and embedded with `include_bytes!`. A test recompiles it when Open Watcom is installed and compares the bytes. Its panel numbers are Warpine's own.
+3. **Warpine's own `WPHELP.HLP`.**
+   The library is IPF source written for Warpine (our own text, CC-BY-SA 4.0 like the assets pack, ADR-0141), in `assets/help/wphelp.ipf`.
+   It is compiled by the pinned `wipfc` into `assets/help/wphelp.hlp`, which is committed and embedded with `include_bytes!`.
+   A test recompiles it when Open Watcom is installed and compares the bytes. Its panel numbers are Warpine's own.
 
 ## Consequences
 
@@ -54,16 +60,20 @@ The help tables the instance holds now answer help requests. Sources:
    - An `RT_HELPSUBTABLE` (19) resource holds the record size in words, then the records, ended by a 0 word.
    - A table in memory has the same layout, with pointers for the subtables.
    - `os2rc` compiles `HELPTABLE` / `HELPITEM` and `HELPSUBTABLE` / `SUBITEMSIZE` / `HELPSUBITEM`, and its output is byte-identical to `wrc`'s.
-2. **A request.** `WM_HELP` reaches a frame (F1 through the system accelerator, a Help item or a Help button). The frame calls the `HK_HELP` hooks with the existing mode, topic and subtopic. Unless a hook returns TRUE, the Help Manager handles the request:
+2. **A request.** `WM_HELP` reaches a frame (F1 through the system accelerator, a Help item or a Help button).
+   The frame calls the `HK_HELP` hooks with the existing mode, topic and subtopic. Unless a hook returns TRUE, the Help Manager handles the request:
    - It uses the instance the frame reaches.
-   - It takes the help-table entry of the active window, matched by window id. The active window is `HM_SET_ACTIVE_WINDOW`'s, or else the associated window, as the Guide describes: a child's requests are served from the parent's subtable until the application changes the active window.
+   - It takes the help-table entry of the active window, matched by window id.
+     The active window is `HM_SET_ACTIVE_WINDOW`'s, or else the associated window, as the Guide describes:
+     a child's requests are served from the parent's subtable until the application changes the active window.
    - In that entry's subtable it takes the item whose field is the subtopic (the focus window's id, or the menu item's) and shows its panel.
    - A missing item goes to the active window as `HM_HELPSUBITEM_NOT_FOUND`. FALSE from it shows the extended help panel, or sends `HM_EXT_HELP_UNDEFINED` when there is none.
    - Problems are sent to the active window as `HM_ERROR`, with `HMERR_HELPTABLE_UNDEFINE`, `HMERR_HELPITEM_NOT_FOUND`, `HMERR_INVALID_HELPSUBITEM_SIZE` or a library error.
 3. **Messages.**
    - `HM_SET_ACTIVE_WINDOW`, `HM_EXT_HELP`, and `HM_KEYS_HELP` (through `HM_QUERY_KEYS_HELP`) are handled as the Reference describes.
    - `HM_HELP_CONTENTS` shows the first library's table of contents as plain text.
-   - `HM_HELP_INDEX` answers `HMERR_INDEX_NOT_FOUND` until the reader reads the index. *(2026-12-03: the reader reads it — wipfc's `index.cpp` layout — and `HM_HELP_INDEX` shows it as plain text in the help window; `HMERR_INDEX_NOT_FOUND` only when no library has index entries.)*
+   - `HM_HELP_INDEX` answers `HMERR_INDEX_NOT_FOUND` until the reader reads the index. *(2026-12-03:
+     the reader reads it — wipfc's `index.cpp` layout — and `HM_HELP_INDEX` shows it as plain text in the help window; `HMERR_INDEX_NOT_FOUND` only when no library has index entries.)*
 4. **The frame id.** `WinCreateStdWindow`'s `idResources` (`ulFrameId`, "for identification of the window by owner") is now the frame window's id, as the help tables' `HELPITEM` expects. It was 0.
 
 Unverified choices are in `doc/unverified.md`. Tests:

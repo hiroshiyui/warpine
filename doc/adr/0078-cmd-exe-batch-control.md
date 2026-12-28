@@ -4,12 +4,15 @@
 - **Date:** 2026-11-20
 - **Sources:**
   - OS/2's CMD.EXE batch commands as IBM's public *OS/2 Command Reference* describes them (ECHO, `@`, `%0`–`%9`, SHIFT, IF, FOR, GOTO, CALL, SETLOCAL / ENDLOCAL, PAUSE), followed for what is implemented;
-  - the code: `src/loader/cmd/batch.rs`, `src/loader/cmd/parse.rs` (`parse_if`, `parse_for`, `first_word`), `src/loader/cmd/env.rs` (`expand_vars` with parameters), `src/loader/cmd.rs` (dispatch), `src/loader/cmd/external.rs` (`exec_external`);
+  - the code:
+    `src/loader/cmd/batch.rs`, `src/loader/cmd/parse.rs` (`parse_if`, `parse_for`, `first_word`), `src/loader/cmd/env.rs` (`expand_vars` with parameters), `src/loader/cmd.rs` (dispatch), `src/loader/cmd/external.rs` (`exec_external`);
   - the samples: `samples/cmd_scripts/batch.cmd`, `batchsub.cmd`.
 
 ## Context
 
-Slice 2a gave the shell return codes, expansion and chaining (ADR-0077). A `.CMD` script, though, still ran its lines once, top to bottom: it could not branch, loop, take arguments or call another script and come back. Slice 2b adds OS/2's batch control, so that scripts written for OS/2's CMD.EXE run. The syntax stays OS/2's, as decided for Stage 2.
+Slice 2a gave the shell return codes, expansion and chaining (ADR-0077). A `.CMD` script, though, still ran its lines once, top to bottom:
+it could not branch, loop, take arguments or call another script and come back.
+Slice 2b adds OS/2's batch control, so that scripts written for OS/2's CMD.EXE run. The syntax stays OS/2's, as decided for Stage 2.
 
 ## Decision
 

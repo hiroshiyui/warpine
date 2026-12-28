@@ -4,7 +4,8 @@
 - **Date:** 2026-11-20
 - **Sources:**
   - OS/2's CMD.EXE as IBM's public *OS/2 Command Reference* describes it: the `( )` grouping symbols, the pipe, and START and its switches;
-  - the code: `src/loader/cmd/parse.rs` (`split_chain`, `parse_command`), `src/loader/cmd.rs` (`execute_commands`, `group_inside`, `execute_pipeline`, `drain_pipe_input`), `src/loader/cmd/external.rs` (`spawn_external`, `start_in_background`, `cmd_start`), `src/api.rs` (`dos_write`), `src/loader/doscalls.rs` (`write_handle`);
+  - the code:
+    `src/loader/cmd/parse.rs` (`split_chain`, `parse_command`), `src/loader/cmd.rs` (`execute_commands`, `group_inside`, `execute_pipeline`, `drain_pipe_input`), `src/loader/cmd/external.rs` (`spawn_external`, `start_in_background`, `cmd_start`), `src/api.rs` (`dos_write`), `src/loader/doscalls.rs` (`write_handle`);
   - the sample: `samples/cmd_tool` (`yes`).
 
 ## Context
@@ -14,9 +15,13 @@ Three items were left after slices 2a–2d:
 - **Pipelines:** their stages ran one after another, so a program feeding the next had to finish first, and its whole output was held in memory (16 MiB at most, ADR-0077).
 - **START** was missing.
 
-Testing pipelines that run at the same time showed a bug under them. When a guest program's standard output was a host pipe or file, `DosWrite` ignored write errors and always reported every byte written. A program writing into a pipe whose reader had gone therefore never learned it, and kept writing forever. That affects any OS/2 program piped into a host command that stops reading early, not only the shell.
+Testing pipelines that run at the same time showed a bug under them.
+When a guest program's standard output was a host pipe or file, `DosWrite` ignored write errors and always reported every byte written.
+A program writing into a pipe whose reader had gone therefore never learned it, and kept writing forever.
+That affects any OS/2 program piped into a host command that stops reading early, not only the shell.
 
-A windowed VIO session, CMD.EXE included, opens its own SDL renderer: its own desktop. Showing several VIO sessions on the session's shared desktop needs the desktop server to host VIO windows of other processes, which is not built (`doc/TODOs.md`).
+A windowed VIO session, CMD.EXE included, opens its own SDL renderer: its own desktop.
+Showing several VIO sessions on the session's shared desktop needs the desktop server to host VIO windows of other processes, which is not built (`doc/TODOs.md`).
 
 ## Decision
 
@@ -60,4 +65,7 @@ A windowed VIO session, CMD.EXE included, opens its own SDL renderer: its own de
 
 ## Addendum 2026-12-16: START's sessions on the session's desktop
 
-A windowed VIO session (a START `/WIN` session, or a VIO program or CMD.EXE run on a terminal) now joins the session's desktop server as a PM program does, so START's sessions are windows on one desktop with the session's other programs (round eight C1). Its switch entry is a `PROG_WINDOWABLEVIO` one. While Alt+Home has the session full screen, its window is hidden on that desktop. `START "title"` titles the session's window through `WARPINE_SESSION_TITLE`, which the session does not pass on. `/F`, `/B`, `/MAX`, `/MIN` and `/PM` still have no effect. `samples/start_session_test`; `gui_start_sessions_share_the_sessions_desktop`.
+A windowed VIO session (a START `/WIN` session, or a VIO program or CMD.EXE run on a terminal) now joins the session's desktop server as a PM program does, so START's sessions are windows on one desktop with the session's other programs (round eight C1).
+Its switch entry is a `PROG_WINDOWABLEVIO` one. While Alt+Home has the session full screen, its window is hidden on that desktop.
+`START "title"` titles the session's window through `WARPINE_SESSION_TITLE`, which the session does not pass on.
+`/F`, `/B`, `/MAX`, `/MIN` and `/PM` still have no effect. `samples/start_session_test`; `gui_start_sessions_share_the_sessions_desktop`.

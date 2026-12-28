@@ -2,7 +2,9 @@
 
 Why Warpine is built the way it is. Each record states one decision, its context and its consequences, in the format of Michael Nygard's "Documenting Architecture Decisions" (ADR-0001).
 
-To add one: copy the layout of an existing record, take the next number, and add it to this list. The list holds each record's title and status only; what was decided is in the record (`grep -l WORD doc/adr/*.md` finds one). A changed decision gets a new record that supersedes the old one; the old record is kept.
+To add one: copy the layout of an existing record, take the next number, and add it to this list.
+The list holds each record's title and status only; what was decided is in the record (`grep -l WORD doc/adr/*.md` finds one).
+A changed decision gets a new record that supersedes the old one; the old record is kept.
 
 | ADR | Decision | Status | Date |
 |---|---|---|---|

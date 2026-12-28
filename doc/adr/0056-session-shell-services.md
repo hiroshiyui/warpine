@@ -26,7 +26,9 @@ Each program is still its own process with its own memory, so the shared tables 
 
 ### The server keeps the tables
 
-- **Where they live.** The desktop server, which outlives the programs of the session, keeps the session's switch list and system atom table (`desktop::services::Services`). Programs reach them with calls at `SERVER_ADDRESS`, answered by the server at once. A failure comes back as `WinReply::Error(PMERR_*)`.
+- **Where they live.**
+  The desktop server, which outlives the programs of the session, keeps the session's switch list and system atom table (`desktop::services::Services`).
+  Programs reach them with calls at `SERVER_ADDRESS`, answered by the server at once. A failure comes back as `WinReply::Error(PMERR_*)`.
 - **Switch list.**
   - Every program sees every entry.
   - An entry belongs to the program that added it: only that program changes or removes it, and its entries go when it leaves.
@@ -41,15 +43,18 @@ Each program is still its own process with its own memory, so the shared tables 
 
 ### The window list
 
-- **Opening it.** Ctrl+Esc is a system accelerator for `WM_SYSCOMMAND(SC_TASKMANAGER)`. `WinDefWindowProc` and `WinDefDlgProc` show the visible switch-list entries in a pop-up menu in the middle of the desktop, using the program's own pop-up machinery.
-- **Picking an item.** Each item is `MIS_SYSCOMMAND` with one of Warpine's own codes, `SC_WINDOWLIST_FIRST` (0x8F00) + n, above PM's `SC_*` range. Default processing of that code switches to the entry: `WinSwitchToProgram`, through the server for another program's frame.
+- **Opening it.** Ctrl+Esc is a system accelerator for `WM_SYSCOMMAND(SC_TASKMANAGER)`.
+  `WinDefWindowProc` and `WinDefDlgProc` show the visible switch-list entries in a pop-up menu in the middle of the desktop, using the program's own pop-up machinery.
+- **Picking an item.** Each item is `MIS_SYSCOMMAND` with one of Warpine's own codes, `SC_WINDOWLIST_FIRST` (0x8F00) + n, above PM's `SC_*` range.
+  Default processing of that code switches to the entry: `WinSwitchToProgram`, through the server for another program's frame.
 
 ### DDE between programs
 
 - **Initiating.** `WinDdeInitiate` sends `WM_DDE_INITIATE` first to the clients of every other program's frames, which the `DdeTargets` call lists with the program's process id. Then it sends to the program's own frames.
   - Each remote send is waited for in a `remote_batch`: ADR-0055's wait generalized to a list of calls. So a server's `WinDdeRespond` reaches the client before `WinDdeInitiate` returns, as within a program.
   - A batch survives the thread running messages sent to it. The API call is made again and goes on with the same batch (`remote_resuming` keeps it from preparing the calls twice).
-- **Shared structures.** The `DDEINIT` for another program is a block of the session's shared arena (ADR-0049), given to the receiving process, which frees it. The sender lets go of it at once. `WinDdeRespond` to another program's client sends `WM_DDE_INITIATEACK` the same way.
+- **Shared structures.** The `DDEINIT` for another program is a block of the session's shared arena (ADR-0049), given to the receiving process, which frees it.
+  The sender lets go of it at once. `WinDdeRespond` to another program's client sends `WM_DDE_INITIATEACK` the same way.
 - **Posting.** `WinDdePostMsg` to another program's window takes a `DDESTRUCT` in the shared arena (`DosAllocSharedMem` giveable), gives it to the receiving process, posts the message, and lets the sender's hold go unless `DDEPM_NOFREE`.
 
 ### Warpine's choices (unverified against OS/2)
@@ -62,20 +67,35 @@ Each program is still its own process with its own memory, so the shared tables 
 
 ## Consequences
 
-- **What works.** The PM programs of a session share the window list, the switch list and system atoms, and hold DDE conversations with each other. `pm_xshell_test` checks all of these across a parent and a child, with the window list driven by Ctrl+Esc.
+- **What works.** The PM programs of a session share the window list, the switch list and system atoms, and hold DDE conversations with each other.
+  `pm_xshell_test` checks all of these across a parent and a child, with the window list driven by Ctrl+Esc.
 - **Lifetime.** The tables live as long as the desktop server, which is as long as the session has a PM program, plus its linger.
 - **Costs.** Each switch-list and system-atom call is a round trip to the server. A DDE initiation costs one call per other program plus a waited send per window that takes DDE.
 - **Still missing then**, done since by ADR-0057: drag and drop between programs, the rest of ADR-0052's phase C.
 
 ## Addendum (2026-12-08): a package's atoms and string handles (code review)
 
-The session's atom table and drag string handles had no bound for a package. `desktop::services` now counts the names a confined client (ADR-0169 addendum) adds per package, keyed by its mount namespace (or the client itself when that is unknown): at most 1024 distinct atoms (`MAX_CONFINED_ATOMS`) and 8192 string handles (`MAX_CONFINED_STRINGS`). Past them the use just added is taken back and the call fails (`PMERR_HEAP_OUT_OF_MEMORY` / `PMERR_INSUFFICIENT_MEMORY`). A confined client deletes only names its package holds (`PMERR_INVALID_ATOM` / 0). When the package's last client leaves, all it holds is released. Unconfined programs are unchanged: their names stay, as in PM. Warpine's choices (unverified): the limits and the release. Test: `desktop::services` `a_packages_names_are_bounded_and_its_own`.
+The session's atom table and drag string handles had no bound for a package.
+`desktop::services` now counts the names a confined client (ADR-0169 addendum) adds per package, keyed by its mount namespace (or the client itself when that is unknown):
+at most 1024 distinct atoms (`MAX_CONFINED_ATOMS`) and 8192 string handles (`MAX_CONFINED_STRINGS`).
+Past them the use just added is taken back and the call fails (`PMERR_HEAP_OUT_OF_MEMORY` / `PMERR_INSUFFICIENT_MEMORY`).
+A confined client deletes only names its package holds (`PMERR_INVALID_ATOM` / 0). When the package's last client leaves, all it holds is released.
+Unconfined programs are unchanged: their names stay, as in PM. Warpine's choices (unverified): the limits and the release. Test:
+`desktop::services` `a_packages_names_are_bounded_and_its_own`.
 
-**Round 2 (review of the fixes).** Releasing a leaving package's names deleted its counted uses whether or not they were still its own, and a confined client could not delete integer atoms. `Services::held` now keeps each name's text with its count; `client_gone` deletes the counted uses one at a time and stops when the handle no longer names that text (which also caps the deletes at the current usage) or the atom is locked. Integer atoms (≤ `MAX_INTEGER_ATOM`) are nobody's: a confined client's `AtomDelete` of one passes, and the client's link does not count them as its own. Warpine's choice (unverified): a name released only while its handle names the same text. Tests: `desktop::services` `a_leaving_package_deletes_only_what_is_still_its_own`, `desktop::client` `integer_atoms_are_no_session_name`.
+**Round 2 (review of the fixes).**
+Releasing a leaving package's names deleted its counted uses whether or not they were still its own, and a confined client could not delete integer atoms.
+`Services::held` now keeps each name's text with its count; `client_gone` deletes the counted uses one at a time and stops when the handle no longer names that text (which also caps the deletes at the current usage) or the atom is locked.
+Integer atoms (≤ `MAX_INTEGER_ATOM`) are nobody's: a confined client's `AtomDelete` of one passes, and the client's link does not count them as its own.
+Warpine's choice (unverified): a name released only while its handle names the same text. Tests:
+`desktop::services` `a_leaving_package_deletes_only_what_is_still_its_own`, `desktop::client` `integer_atoms_are_no_session_name`.
 
 ## Addendum (2026-12-13): a frame's entry retitled by its frame (protocol 25)
 
-- **Why:** round five made a `FCF_TASKLIST` entry follow `WinSetWindowText` by asking the server for the entry's handle and the entry, then changing it. Those two calls waited for answers on threads that cannot wait: the desktop link's reader thread (which delivers the answers) and the GUI thread. The reader waited out its timeout, and the new title was lost (code review, round five).
-- **The decision:** `WinCall::SwitchRetitle { hwnd, title }` (protocol 25), a notify nobody waits for: the server changes the title of the caller's own `FCF_TASKLIST` entry of that frame, and of no other program's, and tells the clients the list changed.
+- **Why:** round five made a `FCF_TASKLIST` entry follow `WinSetWindowText` by asking the server for the entry's handle and the entry, then changing it.
+  Those two calls waited for answers on threads that cannot wait: the desktop link's reader thread (which delivers the answers) and the GUI thread.
+  The reader waited out its timeout, and the new title was lost (code review, round five).
+- **The decision:** `WinCall::SwitchRetitle { hwnd, title }` (protocol 25), a notify nobody waits for:
+  the server changes the title of the caller's own `FCF_TASKLIST` entry of that frame, and of no other program's, and tells the clients the list changed.
 - **Tests:** `proto.rs`'s round trip; `services.rs`'s `a_frames_entry_is_retitled_by_its_frame`; `pm_switch_dde_test`.
 

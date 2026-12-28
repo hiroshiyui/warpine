@@ -29,5 +29,6 @@ Every commit in the history has one human author, the project's author. The othe
 ## Consequences
 
 - **Distributors** may follow the terms of GPL version 3 or of any later version the Free Software Foundation publishes.
-- **The guest crates.** Programs built with them are derived works under the GPL (version 3 or later). Whether these crates should offer a linking exception or a more permissive licence for users' own OS/2 programs was left open here; ADR-0076 keeps them under the GPL.
+- **The guest crates.** Programs built with them are derived works under the GPL (version 3 or later).
+  Whether these crates should offer a linking exception or a more permissive licence for users' own OS/2 programs was left open here; ADR-0076 keeps them under the GPL.
 - **Older history.** Commits before this change carry `GPL-3.0-only` headers. They remain available under those terms.

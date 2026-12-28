@@ -1,10 +1,13 @@
 # ADR-0181: TCP/IP with IPv6: TCP/IP 4.0 extended for 32-bit programs, and TCPIP64 for WE programs
 
-- **Status:** Accepted (2026-12-10); implemented (2026-12-10): the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (`SIOCGIFMTU` at Warpine's own number since the 2026-12-11 addendum), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`. Rust WE programs' sockets (the addendum, `warpine_os2::net`, `samples/rust_we_socket`). Nothing left (the 2026-12-11 addendum).
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10):
+  the shared core (both layouts, `AF_INET6`, the resolver over IPv6), the full `hostent`, the socket options, the interface list (`SIOCGIFMTU` at Warpine's own number since the 2026-12-11 addendum), `AF_INET6` with RFC 3493's calls for 32-bit programs, TCPIP64 (import names `tcpip64_<name>`; SO32DLL / TCP32DLL out of `WE_CALLS`), `HOST.EXE`'s IPv6 and `PING.EXE -6`.
+  Rust WE programs' sockets (the addendum, `warpine_os2::net`, `samples/rust_we_socket`). Nothing left (the 2026-12-11 addendum).
 - **Date:** 2026-12-10
 - **Amends:** ADR-0123 / ADR-0173 (TCP32DLL's own ordinals), ADR-0152 (ICMP), ADR-0180 (the calls WE programs make)
 - **Sources:**
-  - [RFC 3493](https://www.rfc-editor.org/rfc/rfc3493) (the basic socket interface extensions for IPv6: `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop`, `if_nametoindex`), [RFC 3542](https://www.rfc-editor.org/rfc/rfc3542) (the advanced API's `IPV6_*` options).
+  - [RFC 3493](https://www.rfc-editor.org/rfc/rfc3493) (the basic socket interface extensions for IPv6:
+    `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop`, `if_nametoindex`), [RFC 3542](https://www.rfc-editor.org/rfc/rfc3542) (the advanced API's `IPV6_*` options).
   - [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) and [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952) (IPv6 addresses and their text form), [RFC 3596](https://www.rfc-editor.org/rfc/rfc3596) (AAAA records), [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) (ICMPv6 echo).
   - POSIX.1-2017, [`getaddrinfo`](https://pubs.opengroup.org/onlinepubs/9699919799/functions/getaddrinfo.html) and [`poll`](https://pubs.opengroup.org/onlinepubs/9699919799/functions/poll.html).
   - Open Watcom's OS/2 TCP/IP headers (`h/os2/sys/socket.h`, `netinet/in.h`, `sys/sockio.h`, `net/if.h`, `sys/time.h`, in the pinned snapshot, ADR-0066): the 32-bit stack's BSD 4.4 structures and values.
@@ -19,9 +22,11 @@ Warpine's TCP/IP is OS/2 TCP/IP 4.0's API (SO32DLL, TCP32DLL) on host sockets, a
 - the resolver drops IPv6 nameservers and IPv6 hosts entries, and `gethostbyname` keeps one address and no aliases;
 - `IPPROTO_IP` options and the send / receive timeouts are unmapped, and there is no interface list.
 
-**WE programs** (ADR-0180) reach the same calls through the generated table. But their sockaddr arguments are NULL-only, `gethostbyname` and its kin give them records with 32-bit pointers, and the SDK's `in_addr` (a `u_long`) is 8 bytes in their LP64 model.
+**WE programs** (ADR-0180) reach the same calls through the generated table.
+But their sockaddr arguments are NULL-only, `gethostbyname` and its kin give them records with 32-bit pointers, and the SDK's `in_addr` (a `u_long`) is 8 bytes in their LP64 model.
 
-**Found while writing this record:** Open Watcom's OS/2 TCP/IP headers are the later 32-bit stack's, BSD 4.4: a `sa_len` byte, then an 8-bit `sa_family`. A program built with them passes `{16, 2}`, which Warpine reads as family 0x0210 and refuses; Warpine's own samples declare 4.3 structures, so nothing noticed.
+**Found while writing this record:** Open Watcom's OS/2 TCP/IP headers are the later 32-bit stack's, BSD 4.4: a `sa_len` byte, then an 8-bit `sa_family`.
+A program built with them passes `{16, 2}`, which Warpine reads as family 0x0210 and refuses; Warpine's own samples declare 4.3 structures, so nothing noticed.
 
 The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE programs (a critical requirement there), and for the 32-bit gaps closed.
 
@@ -41,12 +46,15 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
 4. **The 32-bit gaps:**
    - **The resolver over IPv6:** IPv6 nameservers used, each exchange in its nameserver's family; `T_AAAA` (28); hosts files keeping IPv6 entries; the host's lookups giving every address.
    - **A full `hostent`:** every IPv4 address and the aliases, from `HOSTS` and from the host.
-   - **Socket options:** `IPPROTO_IP` (Open Watcom's values: `IP_TOS` 8, `IP_TTL` 9, `IP_MULTICAST_IF` / `TTL` / `LOOP` 2–4, `IP_ADD` / `DROP_MEMBERSHIP` 5–6); `IPPROTO_IPV6` (RFC 3542's options, the values Warpine's own); `SO_SNDTIMEO` / `SO_RCVTIMEO` (0x1005 / 0x1006), with `timeval` converted (two `long`s for 32-bit programs, two 64-bit values for WE ones).
-   - **The interface list:** `SIOCGIFCONF`, `SIOCGIFADDR`, `SIOCGIFFLAGS`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR` and `SIOCGIFMTU` (`_IOWR('i', …)` as `sys/sockio.h` gives them) from the host's interfaces (`getifaddrs`), in `ifreq` / `ifconf` (a 16-byte name, a sockaddr), IPv4 as OS/2 had it.
+   - **Socket options:** `IPPROTO_IP` (Open Watcom's values:
+     `IP_TOS` 8, `IP_TTL` 9, `IP_MULTICAST_IF` / `TTL` / `LOOP` 2–4, `IP_ADD` / `DROP_MEMBERSHIP` 5–6); `IPPROTO_IPV6` (RFC 3542's options, the values Warpine's own); `SO_SNDTIMEO` / `SO_RCVTIMEO` (0x1005 / 0x1006), with `timeval` converted (two `long`s for 32-bit programs, two 64-bit values for WE ones).
+   - **The interface list:**
+     `SIOCGIFCONF`, `SIOCGIFADDR`, `SIOCGIFFLAGS`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR` and `SIOCGIFMTU` (`_IOWR('i', …)` as `sys/sockio.h` gives them) from the host's interfaces (`getifaddrs`), in `ifreq` / `ifconf` (a 16-byte name, a sockaddr), IPv4 as OS/2 had it.
    - **The tools:** `HOST.EXE` prints IPv6 addresses, and `PING.EXE -6` pings through an ICMPv6 ping socket (RFC 4443's echo). rxSock stays IPv4.
 5. **TCPIP64: WE programs' own module.**
    - A module at `TCPIP64_BASE` = `PMWP_BASE + 1024` (29696; the stub area grows to 30720, within 16 bits and the thunk window), with Warpine's own ordinals.
-   - The POSIX / RFC 3493 interface: `socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`, `close`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `poll`, `select`, `ioctl` (`FIONBIO`, `FIONREAD`), `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`, `inet_pton`, `inet_ntop`, `gethostname`, `if_nametoindex`, `if_indextoname`, `sock_errno`.
+   - The POSIX / RFC 3493 interface:
+     `socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`, `close`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `poll`, `select`, `ioctl` (`FIONBIO`, `FIONREAD`), `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`, `inet_pton`, `inet_ntop`, `gethostname`, `if_nametoindex`, `if_indextoname`, `sock_errno`.
    - Records with 8-byte pointers (`addrinfo` in RFC 3493's member order), `socklen_t` places of 4 bytes, `timeval` of two 64-bit values. No `hostent`-era calls.
    - Errors: -1, and `sock_errno()` gives the error as the SDK's `errno.h` names it (`EWOULDBLOCK`, `ECONNREFUSED` …).
    - The SDK declares the interface under `__x86_64__` (`sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, `netdb.h`, a new `poll.h`), the source names (`socket` …) bound to TCPIP64's import names by asm labels, with `socklen_t`, `in_addr_t` (`uint32_t`), `in_port_t` and `sa_family_t`; no `u_long` in its layouts.
@@ -92,7 +100,13 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
 
 ## Addendum (2026-12-11): `SIOCGIFMTU`, and the interface list for WE programs
 
-- **`SIOCGIFMTU`:** Open Watcom's `sys/sockio.h` does not number it. The one public header found that gives OS/2's number, bitwiseworks LIBCn's `sys/sockio.h` (<https://github.com/bitwiseworks/libc>), carries the BSD licence's advertising clause, so under ADR-0175 it is not used. Warpine numbers it itself: `_IOWR('i', 120, struct ifreq)`, 0xC0206978, a number nothing else in the `'i'` group uses here (unverified; a program built against another header's number gets `SOCEINVAL`). Its value is `ifr_mtu`, an `int` at the union's start (`<net/if.h>`), the host's MTU for the named interface (`SIOCGIFMTU` on a Unix datagram socket, which Linux answers on any socket, so a package without network gets its own namespace's); `SOCEADDRNOTAVAIL` when the host gives none.
-- **WE programs** (TCPIP64's `ioctl`) get the interface list with `<net/if.h>`'s records laid out for 64-bit code: `struct ifreq` 32 bytes (its union 8-byte aligned), `ifr_flags` a `long` written whole (upper half 0); `struct ifconf` 16 bytes, a `long` `ifc_len` and an 8-byte `ifc_buf` (`SIOCGIFCONF` is `_IOWR('i', 36, 16)` there; Warpine matches requests by group and number, not size), a buffer above 4 GB refused (`EFAULT`). `net_interface_ioctl`'s `wide`.
+- **`SIOCGIFMTU`:** Open Watcom's `sys/sockio.h` does not number it.
+  The one public header found that gives OS/2's number, bitwiseworks LIBCn's `sys/sockio.h` (<https://github.com/bitwiseworks/libc>), carries the BSD licence's advertising clause, so under ADR-0175 it is not used.
+  Warpine numbers it itself:
+  `_IOWR('i', 120, struct ifreq)`, 0xC0206978, a number nothing else in the `'i'` group uses here (unverified; a program built against another header's number gets `SOCEINVAL`).
+  Its value is `ifr_mtu`, an `int` at the union's start (`<net/if.h>`), the host's MTU for the named interface (`SIOCGIFMTU` on a Unix datagram socket, which Linux answers on any socket, so a package without network gets its own namespace's); `SOCEADDRNOTAVAIL` when the host gives none.
+- **WE programs** (TCPIP64's `ioctl`) get the interface list with `<net/if.h>`'s records laid out for 64-bit code:
+  `struct ifreq` 32 bytes (its union 8-byte aligned), `ifr_flags` a `long` written whole (upper half 0); `struct ifconf` 16 bytes, a `long` `ifc_len` and an 8-byte `ifc_buf` (`SIOCGIFCONF` is `_IOWR('i', 36, 16)` there; Warpine matches requests by group and number, not size), a buffer above 4 GB refused (`EFAULT`).
+  `net_interface_ioctl`'s `wide`.
 
 Tests: `the_mtu_request` (`netif.rs`), `the_interface_list_with_64_bit_records` (`tcpip64.rs`); `samples/c_socket_test` (the loopback's MTU) and `samples/we_socket_test` (the records' sizes, `SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFMTU`).

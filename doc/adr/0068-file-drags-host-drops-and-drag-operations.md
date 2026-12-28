@@ -11,7 +11,8 @@
     - `src/gui/desktop_server.rs`, `src/gui/desktop_events.rs` (`drop_input`), `src/desktop/proto.rs` (`Input::Drop`, `MAX_DROP_FILES`, `MAX_DROP_PATH`);
     - `src/gui/gui_script.rs` (`drop X Y PATH`, `MOD+rdrag`).
   - Sample: `samples/pm_dropfiles_test`.
-  - IBM *PM Programming Reference* (Warp 4): "Direct Manipulation Functions" (`DrgDragFiles`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `DrgReallocDraginfo`), `DM_DRAGOVER`, `DM_DROP`, `DM_DRAGLEAVE`, `WM_BEGINDRAG`, `WM_ENDDRAG`, `DRAGINFO`, `DRAGITEM`; the Warp 4 Toolkit's `<pmstddlg.h>` (`DRT_*`, `DO_*`, `DC_*`) and `<pmwin.h>` (`WM_ENDDRAG` 0x0421); CUA's Ctrl / Shift drag keys.
+  - IBM *PM Programming Reference* (Warp 4):
+    "Direct Manipulation Functions" (`DrgDragFiles`, `DrgQueryDraginfoPtr`, `DrgQueryDraginfoPtrFromHwnd`, `DrgReallocDraginfo`), `DM_DRAGOVER`, `DM_DROP`, `DM_DRAGLEAVE`, `WM_BEGINDRAG`, `WM_ENDDRAG`, `DRAGINFO`, `DRAGITEM`; the Warp 4 Toolkit's `<pmstddlg.h>` (`DRT_*`, `DO_*`, `DC_*`) and `<pmwin.h>` (`WM_ENDDRAG` 0x0421); CUA's Ctrl / Shift drag keys.
 
 ## Context
 
@@ -34,7 +35,8 @@ A file is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`:
 
 `file_draginfo` builds such a `DRAGINFO`, with one string handle per distinct text.
 
-`DrgDragFiles` builds one from its file names (types and target names optional) and drags it as `DrgDrag` does. The session is marked `files`: when it ends, the `DRAGINFO` and its handles go, and the call returns whether the files were dropped.
+`DrgDragFiles` builds one from its file names (types and target names optional) and drags it as `DrgDrag` does. The session is marked `files`:
+when it ends, the `DRAGINFO` and its handles go, and the call returns whether the files were dropped.
 
 ### Host drops
 
@@ -42,8 +44,11 @@ A file is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`:
   - Its first step builds the `DRAGINFO` there, with no source window, and sends `DM_DRAGOVER`.
   - The answer queues the next step for the same thread: `DM_DROP` after `DOR_DROP`, else `DM_DRAGLEAVE`.
   - After the drop the `DRAGINFO` is the target's to free. After a leave, or when no window took part, Warpine frees it.
-- **Only the program's own files.** Host paths are canonicalized and turned into OS/2 paths through the program's drives (`DriveManager::host_to_os2_path`). Paths outside every drive, and drive roots, are left out, so a guest never learns a host path outside its drives.
-- **On the session's desktop.** The server collects SDL's `DropFile`s between `DropBegin` and `DropComplete`. It sends them, as one `Input::Drop { x, y, paths }` (protocol version 8; at most 16 paths of at most 4096 bytes, longer paths dropped rather than cut), to the program under the pointer, routed like motion. That program's renderer hands the drop to the window.
+- **Only the program's own files.** Host paths are canonicalized and turned into OS/2 paths through the program's drives (`DriveManager::host_to_os2_path`).
+  Paths outside every drive, and drive roots, are left out, so a guest never learns a host path outside its drives.
+- **On the session's desktop.** The server collects SDL's `DropFile`s between `DropBegin` and `DropComplete`.
+  It sends them, as one `Input::Drop { x, y, paths }` (protocol version 8; at most 16 paths of at most 4096 bytes, longer paths dropped rather than cut), to the program under the pointer, routed like motion.
+  That program's renderer hands the drop to the window.
 - **Scripts.** `drop X Y PATH` drops a host file in a GUI script.
 
 ### The operation
@@ -87,7 +92,8 @@ A file is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`:
 
 ## Consequences
 
-- **Files from the host.** Programs that take files from the WPS take them from the host's file manager too, as long as the files lie inside a drive. The drag goes through the program's own thread, so its replies are honoured as for any drag.
+- **Files from the host.** Programs that take files from the WPS take them from the host's file manager too, as long as the files lie inside a drive.
+  The drag goes through the program's own thread, so its replies are honoured as for any drag.
 - **The protocol.** Its version is 8, so clients and servers must be from the same build.
 - **Still open:** `DrgAcceptDroppedFiles`, `DrgQueryFormat`, lazy drag, drawing the drag image, container target emphasis and `CN_DRAGAFTER`, a host drop's position on real displays.
 - **Tests:**

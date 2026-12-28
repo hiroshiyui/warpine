@@ -11,10 +11,13 @@
 ## Context
 
 Stage 2's third slice gives the shell its file commands. They must work through the VFS, as every other shell command does, so they stay inside the drives (ADR-0066, ADR-0075). Building them showed five faults in the layers under them:
-- **`DosEditName` could overflow.** It computed `cb_target - 1` with no check: a program passing a length of 0 made it panic in a debug build. In a release build the subtraction wrapped, and it wrote past the buffer the program had given. It also edited names byte by byte, garbling those beyond ASCII.
+- **`DosEditName` could overflow.** It computed `cb_target - 1` with no check: a program passing a length of 0 made it panic in a debug build.
+  In a release build the subtraction wrapped, and it wrote past the buffer the program had given. It also edited names byte by byte, garbling those beyond ASCII.
 - **A file copied onto itself was emptied.** `DriveManager::copy_file` went to the host's `fs::copy`, which truncates the target first. So copying a file onto itself, in any case of its name, emptied it; that included `DosCopy`.
 - **No copies across drives.** `copy_file` refused another drive, which OS/2's `DosCopy` allows.
-- **Names in another case made a second file.** `resolve_for_create` did not match a new name against existing entries without regard to case. Creating, copying or renaming onto `OLD.TXT` beside `Old.txt` therefore made a second file, which OS/2's case-insensitive file systems never have. The same gap let a create through a dangling symbolic link of another case past the dangling-link check (ADR-0075).
+- **Names in another case made a second file.** `resolve_for_create` did not match a new name against existing entries without regard to case.
+  Creating, copying or renaming onto `OLD.TXT` beside `Old.txt` therefore made a second file, which OS/2's case-insensitive file systems never have.
+  The same gap let a create through a dangling symbolic link of another case past the dangling-link check (ADR-0075).
 - **New files were invisible for a moment.** The host backend's directory cache answered "not there" for up to two seconds after a file was made outside the backend (a shell redirection, a copy across drives, another process).
 
 ## Decision

@@ -9,7 +9,9 @@
 
 ## Context
 
-Warpine keeps guests inside their drives in its own code: the VFS resolves every OS/2 path below a drive's root and refuses the rest (ADR-0066). If a guest ever found a way to run code in Warpine's own process, through a bug in Warpine or in a library it uses, nothing else would stop it reading the user's files: Warpine runs with the user's full rights.
+Warpine keeps guests inside their drives in its own code: the VFS resolves every OS/2 path below a drive's root and refuses the rest (ADR-0066).
+If a guest ever found a way to run code in Warpine's own process, through a bug in Warpine or in a library it uses, nothing else would stop it reading the user's files:
+Warpine runs with the user's full rights.
 
 The "Security Facilities" TODOs proposed confining the process. The user chose Landlock, on by default with a variable to turn it off, and crash dumps in `$XDG_STATE_HOME/warpine`.
 
@@ -36,11 +38,14 @@ The "Security Facilities" TODOs proposed confining the process. The user chose L
    - A rule for a single file takes only the rights that apply to files, and paths that do not exist are left out.
 3. **`WARPINE_SANDBOX=off`** (also `0`, `no`) leaves a process unconfined. A kernel without Landlock, or a failure to set it up, leaves the process unconfined with a warning in the log.
 4. **`warpine --sandbox-check <path>`** confines itself as a program with no drives would and says whether the path is still readable. It lets a user see that the sandbox works on their system, and lets the tests check it.
-5. **Crash dumps** go to `$XDG_STATE_HOME/warpine` (else `~/.local/state/warpine`, else the current directory), not the current directory, which is often the home directory the sandbox must not write. The path is printed on stderr as before (`crash_dump::crash_dir`).
+5. **Crash dumps** go to `$XDG_STATE_HOME/warpine` (else `~/.local/state/warpine`, else the current directory), not the current directory, which is often the home directory the sandbox must not write.
+   The path is printed on stderr as before (`crash_dump::crash_dir`).
 
 ## Warpine's choices (unverified)
 
-- **The display and sound paths** were checked only with SDL's dummy drivers (the test suite). Wayland, X11, PulseAudio, PipeWire and GPU drivers on real desktops may read further files. `WARPINE_SANDBOX=off` is the way out, and a missing path belongs in the policy.
+- **The display and sound paths** were checked only with SDL's dummy drivers (the test suite).
+  Wayland, X11, PulseAudio, PipeWire and GPU drivers on real desktops may read further files.
+  `WARPINE_SANDBOX=off` is the way out, and a missing path belongs in the policy.
 - **The whole runtime directory** is writable, not only Warpine's own directories in it: the session creates several, at different times and in different processes.
 - **`/dev` is writable.** Device files are guarded by their Unix permissions; Landlock's device-ioctl right is granted with it.
 - **Executing the library directories** is allowed because the dynamic loader runs from them; programs under `/usr/bin` cannot be run.
@@ -60,10 +65,17 @@ The "Security Facilities" TODOs proposed confining the process. The user chose L
 
 ## Addendum (2026-11-25): what a real desktop asks for, and what stays out
 
-`ci/check_desktop.sh` ran on a desktop session (Wayland, PipeWire 1.6.9 through its PulseAudio service, NVIDIA's GL driver) with `strace`. PM and VIO windows, their sound and the desktop server worked the same confined as unconfined; the only calls refused only when confined were two kinds of `openat`:
+`ci/check_desktop.sh` ran on a desktop session (Wayland, PipeWire 1.6.9 through its PulseAudio service, NVIDIA's GL driver) with `strace`.
+PM and VIO windows, their sound and the desktop server worked the same confined as unconfined; the only calls refused only when confined were two kinds of `openat`:
 
-- **The GPU driver's shader disk cache** (`~/.cache/nvidia/GLCache/…`; Mesa keeps its own under `~/.cache/mesa_shader_cache`). The driver loads compiled shaders from it into every GL program the user runs, so a writable cache would let an escaped guest reach those programs. It stays out of reach. To stop the drivers trying, a confined process runs with their switches off, `__GL_SHADER_DISK_CACHE=0` and `MESA_SHADER_CACHE_DISABLE=true`: `sandbox::turn_off_shader_caches`, first in `main`, runs the process again with the switches added when they are missing (the environment cannot be changed in place once threads may read it, and `std::env::set_var` is forbidden), unless `WARPINE_SANDBOX=off` or the user set them. Shaders are compiled at each start instead.
-- **Naming another thread** (`/proc/self/task/<tid>/comm`, written by a library for threads it starts). Allowing it means writing under `/proc/self/task/`, which holds more than names (each thread's `mem` among them); the threads keep their default names, which only debuggers show.
+- **The GPU driver's shader disk cache** (`~/.cache/nvidia/GLCache/…`; Mesa keeps its own under `~/.cache/mesa_shader_cache`).
+  The driver loads compiled shaders from it into every GL program the user runs, so a writable cache would let an escaped guest reach those programs.
+  It stays out of reach.
+  To stop the drivers trying, a confined process runs with their switches off, `__GL_SHADER_DISK_CACHE=0` and `MESA_SHADER_CACHE_DISABLE=true`:
+  `sandbox::turn_off_shader_caches`, first in `main`, runs the process again with the switches added when they are missing (the environment cannot be changed in place once threads may read it, and `std::env::set_var` is forbidden), unless `WARPINE_SANDBOX=off` or the user set them.
+  Shaders are compiled at each start instead.
+- **Naming another thread** (`/proc/self/task/<tid>/comm`, written by a library for threads it starts).
+  Allowing it means writing under `/proc/self/task/`, which holds more than names (each thread's `mem` among them); the threads keep their default names, which only debuggers show.
 
 `ci/check_desktop.sh` reports these two as expected refusals rather than differences. X11, native PulseAudio and other GPU drivers are still to be checked.
 
@@ -71,7 +83,10 @@ The "Security Facilities" TODOs proposed confining the process. The user chose L
 
 The code review of 2026-12-03 named a consequence this record left unstated.
 
-- **What is reachable.** Landlock does not restrict connecting to Unix sockets, and `XDG_RUNTIME_DIR` is read-write (the session directory, the display and sound sockets live there). So code that had already escaped into a Warpine process could connect to the user's D-Bus (`$XDG_RUNTIME_DIR/bus`) and ask the systemd user manager to start a transient unit, as `cgroup.rs` itself does. That would run a process outside Landlock, the seccomp filter (ADR-0124) and the session's cgroup.
+- **What is reachable.**
+  Landlock does not restrict connecting to Unix sockets, and `XDG_RUNTIME_DIR` is read-write (the session directory, the display and sound sockets live there).
+  So code that had already escaped into a Warpine process could connect to the user's D-Bus (`$XDG_RUNTIME_DIR/bus`) and ask the systemd user manager to start a transient unit, as `cgroup.rs` itself does.
+  That would run a process outside Landlock, the seccomp filter (ADR-0124) and the session's cgroup.
 - **Why it stays for now.** A guest cannot do this by itself: guests have no host sockets (ADR-0066), and the guest's own sockets are refused `AF_UNIX`. Only an escape into the host process could. Closing it means one of:
   - Landlock's socket scoping (ABI 6: abstract sockets and signals only, not path sockets);
   - narrowing the read-write rule to the session's own subdirectory, once the display and audio libraries' sockets are opened before the ruleset applies;
