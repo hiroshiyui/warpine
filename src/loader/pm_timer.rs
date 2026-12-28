@@ -209,6 +209,32 @@ mod tests {
         let _ = q1;
     }
 
+    /// At the end every timer is stopped and its thread ends, also one that
+    /// is due meanwhile (api_abuse: it was waited for under the lock it
+    /// waited for).
+    #[test]
+    fn all_timers_end_though_one_is_due() {
+        let loader = Loader::new_mock();
+        let hmq = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(TEST_CODEPAGE);
+            wm.tid_to_hmq.insert(0, hmq);
+            hmq
+        };
+        for _ in 0..4 { assert!(matches!(loader.win_start_timer(0, 0, 0, 1), ApiResult::Normal(id) if id != 0)); }
+        let threads = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            // All four are due and wait for the lock now.
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            wm.stop_all_timers()
+        };
+        assert_eq!(threads.len(), 4);
+        for t in threads { t.join().unwrap(); }
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(wm.timers.is_empty() && wm.null_timer_queues.is_empty());
+        assert!(wm.get_mq(hmq).is_some());
+    }
+
     /// Code review 2026-12-12: two threads starting NULLHANDLE timers at
     /// once picked the same id, and the second's timer replaced the
     /// first's; ids are reserved where they are picked.

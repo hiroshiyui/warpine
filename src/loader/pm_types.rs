@@ -1627,15 +1627,12 @@ impl WindowManager {
             .unwrap_or(client_hwnd)
     }
 
-    /// Stop all running timers and join their threads.
-    pub fn stop_all_timers(&mut self) {
+    /// Stop all running timers; their threads, to be waited for without
+    /// this lock, which one that just woke is waiting for.
+    #[must_use]
+    pub fn stop_all_timers(&mut self) -> Vec<std::thread::JoinHandle<()>> {
         self.null_timer_queues.clear();
-        for (_, (stop, handle)) in self.timers.drain() {
-            stop.stop();
-            if let Some(h) = handle {
-                let _ = h.join();
-            }
-        }
+        self.timers.drain().filter_map(|(_, (stop, thread))| { stop.stop(); thread }).collect()
     }
 
     /// Register accelerator table `entries` and return its handle, or 0

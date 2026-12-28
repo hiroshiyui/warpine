@@ -1228,7 +1228,10 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
 
         // Cleanup: signal shutdown, stop timers, reset terminal, and exit
         shared.exit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
-        shared.window_mgr.lock_or_recover().stop_all_timers();
+        // The lock is let go before the threads are waited for (api_abuse:
+        // a timer due just then waited for it, and the end for the timer).
+        let timers = shared.window_mgr.lock_or_recover().stop_all_timers();
+        for t in timers { let _ = t.join(); }
         shared.npipes.lock_or_recover().close_all();
         // SAF_STARTCHILDAPP applications end with it (round seven P6).
         loader::pm_startapp::end_child_apps(&shared);
