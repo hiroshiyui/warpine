@@ -981,6 +981,11 @@ mod tests {
         assert!(!l.guest_output_ok(block + PAGE_SIZE - 32, 33), "the next page is only reserved");
         assert!(l.guest_slice_mut(block, (stack + 0x10000 - block) as usize).is_none());
         assert!(l.guest_write_bytes(block + PAGE_SIZE, &[1]).is_none());
+        // Nor does it read far past it (DosWrite with a wrong length).
+        assert_eq!(l.dos_write(1, block, 0x100_0000, 0), ERROR_INVALID_PARAMETER);
+        assert!(l.guest_read_buffer(block, 0x1_0001).is_none());
+        let long = l.alloc_zeroed(0x2_0000).unwrap();
+        assert_eq!(l.guest_read_buffer(long, 0x2_0000).map(|b| b.len()), Some(0x2_0000));
         assert_eq!(l.dos_set_mem(block + PAGE_SIZE, PAGE_SIZE, RW | PAG_GUARD), NO_ERROR);
         assert!(l.guest_output_ok(block, two as usize), "a guard page is the program's");
         assert!(l.guest_output_ok(stack + 0x8000, 0x8000), "a stack grows");

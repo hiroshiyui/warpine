@@ -774,6 +774,19 @@ impl super::Loader {
         self.shared.guest_mem.read::<T>(offset)
     }
 
+    /// Whether the program has memory at each page of the `len` bytes at
+    /// `offset`, as [`Self::guest_pages_writable`] without the access.
+    fn guest_pages_there(&self, offset: u32, len: usize) -> bool {
+        use super::paging::{process_pte_at, pte_access, PageAccess};
+        let page = super::constants::PAGE_SIZE as u64;
+        let (first, end) = (u64::from(offset) & !(page - 1), u64::from(offset) + len.max(1) as u64);
+        (first..end).step_by(page as usize).all(|p| {
+            let Ok(p) = u32::try_from(p) else { return true };
+            let Some(entry) = process_pte_at(p).and_then(|at| self.system_read::<u64>(at)) else { return true };
+            pte_access(entry) != PageAccess::None || self.absent_page_takes_write(p)
+        })
+    }
+
     /// Whether the guest's own pages let `len` bytes at `offset` be
     /// written: none of them is present read-only in the process's page
     /// tables (a read-only or code object of a module, memory `DosSetMem`
@@ -833,9 +846,14 @@ impl super::Loader {
     /// `DosWriteQueue`, …): its bytes, `None` when out of bounds, in
     /// Warpine's protected memory ([`protected`]: the guest cannot read
     /// that either) or in a shared block the process does not hold. A
-    /// block held read-only is readable.
+    /// block held read-only is readable. A long one must be the program's
+    /// memory to its end: `DosWrite` with a wrong length copied gigabytes
+    /// that nobody had (api_abuse).
     pub fn guest_read_buffer(&self, offset: u32, len: usize) -> Option<Vec<u8>> {
-        if protected(offset, len) {
+        /// Shorter ones are not looked at: many are read under a lock that
+        /// the look takes, and cost no more than this.
+        const LONG: usize = 64 * 1024;
+        if protected(offset, len) || (len > LONG && !self.guest_pages_there(offset, len)) {
             return None;
         }
         self.shared.guest_mem.read_bytes(offset, len)
