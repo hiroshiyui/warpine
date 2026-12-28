@@ -296,6 +296,8 @@ impl super::Loader {
     /// blocks and its threads' stacks (ADR-0244).
     pub(crate) fn absent_page_takes_write(&self, page: u32) -> bool {
         if !self.shared.process_tables_ready.load(Ordering::Acquire) { return true; }
+        // NULL, and the small numbers a wrong pointer often is.
+        if page < PAGE_SIZE { return false; }
         if let Some(takes) = self.shared.vmem.lock_or_recover().takes_a_calls_write(page) { return takes; }
         let pool = self.shared.we_pool.load(Ordering::Acquire) && (WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&page);
         let memory = if pool { &self.shared.pool_mgr } else { &self.shared.mem_mgr };

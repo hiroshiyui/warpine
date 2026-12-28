@@ -11,8 +11,7 @@
  *  2. VioGetCurPos / VioSetCurPos — cursor positioning
  *  3. VioWrtTTY — direct screen output
  *  4. VioGetConfig — video adapter info
- *  5. BDA (BIOS Data Area) readback — verify 0x44A/0x484 values
- *  6. VioSetCurType — cursor shape
+ *  5. VioSetCurType — cursor shape
  */
 
 #define INCL_VIO
@@ -128,25 +127,8 @@ int main(void) {
     print("\r\n");
     check("VioGetConfig returns 0", rc == 0, &passed, &failed);
 
-    /* ── Test 5: BDA readback ── */
-    print("\r\nTest 5: BDA (BIOS Data Area) readback\r\n");
-    {
-        unsigned char  *bda_mode = (unsigned char *)0x449;
-        unsigned short *bda_cols = (unsigned short *)0x44A;
-        unsigned char  *bda_rows_m1 = (unsigned char *)0x484;
-
-        print("  BDA video mode: "); print_hex(*bda_mode); print("\r\n");
-        print("  BDA columns: "); print_num(*bda_cols); print("\r\n");
-        print("  BDA rows-1: "); print_num(*bda_rows_m1); print("\r\n");
-
-        check("BDA mode == 0x03 (VGA text)", *bda_mode == 0x03, &passed, &failed);
-        check("BDA columns > 0", *bda_cols > 0, &passed, &failed);
-        check("BDA columns matches VioGetMode", *bda_cols == vioMode.col, &passed, &failed);
-        check("BDA rows matches VioGetMode", (*bda_rows_m1 + 1) == vioMode.row, &passed, &failed);
-    }
-
-    /* ── Test 6: VioSetCurType ── */
-    print("\r\nTest 6: VioSetCurType\r\n");
+    /* ── Test 5: VioSetCurType ── */
+    print("\r\nTest 5: VioSetCurType\r\n");
     curInfo.yStart = 0;
     curInfo.cEnd = 15;
     curInfo.cx = 1;

@@ -779,7 +779,7 @@ impl super::Loader {
 
     /// Whether the program has memory at each page of the `len` bytes at
     /// `offset`, as [`Self::guest_pages_writable`] without the access.
-    fn guest_pages_there(&self, offset: u32, len: usize) -> bool {
+    pub(crate) fn guest_pages_there(&self, offset: u32, len: usize) -> bool {
         use super::paging::{process_pte_at, pte_access, PageAccess};
         let page = super::constants::PAGE_SIZE as u64;
         let (first, end) = (u64::from(offset) & !(page - 1), u64::from(offset) + len.max(1) as u64);

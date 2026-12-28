@@ -326,7 +326,7 @@ static void check_file_times( void )
     check( "DosSetFileInfo month 13", DosSetFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ),
            ERROR_INVALID_PARAMETER );
     check( "DosSetFileInfo short buffer", DosSetFileInfo( hf, FIL_STANDARD, &fs, 10 ),
-           ERROR_BUFFER_OVERFLOW );
+           ERROR_INSUFFICIENT_BUFFER );
     DosClose( hf );
 
     memset( &fs, 0, sizeof( fs ) );

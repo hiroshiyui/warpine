@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::constants::{FH_STATE_NOT_INHERITED, OPEN_FLAGS_NOINHERIT, OPEN_FLAGS_PROTECTED_HANDLE};
+use super::constants::{FIL_STANDARD, FH_STATE_NOT_INHERITED, OPEN_FLAGS_NOINHERIT, OPEN_FLAGS_PROTECTED_HANDLE};
 use super::file_sharing::PathUse;
 
 // ── OS/2 Error Type ──
@@ -1687,16 +1687,18 @@ impl DriveManager {
         let (drive, rest) = if path.len() >= 2 && path.as_bytes()[1] == b':' {
             let letter = path.as_bytes()[0].to_ascii_uppercase();
             if !letter.is_ascii_uppercase() {
-                return Err(Os2Error::INVALID_DRIVE);
+                return Err(Os2Error::PATH_NOT_FOUND);
             }
             (letter - b'A', &path[2..])
         } else {
             (self.current_disk, path.as_str())
         };
 
-        // Verify drive is mounted
+        // `ERROR_INVALID_DRIVE` is the answer of the calls that take a
+        // drive's number; the pages of those that take a path have
+        // `ERROR_PATH_NOT_FOUND` (ADR-0247).
         if self.drives[drive as usize].is_none() {
-            return Err(Os2Error::INVALID_DRIVE);
+            return Err(Os2Error::PATH_NOT_FOUND);
         }
 
         // Strip leading slash
@@ -2410,6 +2412,16 @@ impl DriveManager {
         self.resolve_path_unchecked(os2_path).is_ok_and(|(drive, rel)| self.check_guest_hidden(drive, &rel).is_err())
     }
 
+    /// Whether the drive of the file `path` has room for it to be `size`
+    /// bytes long, its present ones reused; true when that cannot be told.
+    pub(super) fn may_hold(&self, path: &str, size: u64) -> bool {
+        let Ok((drive, rel)) = self.resolve_path(path) else { return true };
+        let Some(backend) = self.slot(drive) else { return true };
+        let Ok(space) = backend.query_fs_info_alloc() else { return true };
+        let free = u64::from(space.available_units) * u64::from(space.sectors_per_unit) * u64::from(space.bytes_per_sector);
+        size <= free.saturating_add(backend.query_path_info(&rel, FIL_STANDARD).map_or(0, |status| status.file_size))
+    }
+
     /// What copying `src_path` to `dst_path` needs of the drives; the copy
     /// is made after this lock (ADR-0168, step 2).
     pub(super) fn copy_plan(&self, src_path: &str, dst_path: &str) -> VfsResult<CopyPlan> {
@@ -2957,6 +2969,24 @@ mod tests {
         assert!(dm.drive_config(2).is_none()); // no config set
     }
 
+    /// ADR-0247: a file moves within its drive only, and stays when it
+    /// cannot; a path on a drive that is not there is one not found.
+    #[test]
+    fn a_file_does_not_move_to_another_drive() {
+        let (c, d) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(c.path().join("A.TXT"), b"a").unwrap();
+        let mut dm = DriveManager::new();
+        for (n, dir) in [(2, &c), (3, &d)] {
+            dm.mount(n, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        }
+        assert_eq!(dm.rename_file(r"C:\A.TXT", r"D:\A.TXT"), Err(Os2Error::NOT_SAME_DEVICE));
+        assert_eq!(dm.rename_file(r"C:\A.TXT", r"E:\A.TXT"), Err(Os2Error::PATH_NOT_FOUND));
+        assert!(c.path().join("A.TXT").exists() && !d.path().join("A.TXT").exists());
+        // Room for a size, a replaced file's own counted.
+        assert!(dm.may_hold(r"C:\A.TXT", 1) && dm.may_hold(r"C:\NEW.TXT", 4096));
+        assert!(!dm.may_hold(r"C:\A.TXT", 1 << 60) && !dm.may_hold(r"C:\NEW.TXT", 1 << 60));
+    }
+
     /// The host settings' drives (ADR-0204): mounted with their labels,
     /// a read-only one refusing changes with ERROR_WRITE_PROTECT, one
     /// inside drive C's directory left out.
@@ -3386,7 +3416,7 @@ mod tests {
     fn test_drive_manager_resolve_unmounted_drive() {
         let dm = DriveManager::new();
         let result = dm.resolve_path("D:\\FILE.TXT");
-        assert_eq!(result.unwrap_err(), Os2Error::INVALID_DRIVE);
+        assert_eq!(result.unwrap_err(), Os2Error::PATH_NOT_FOUND);
     }
 
     /// Code review 2026-12-03: the file handle limit is kept, moved by

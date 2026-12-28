@@ -546,14 +546,14 @@ static void test_c99_conversions(void)
 /* ── Calls declared 2026-12-11 ──────────────────────────────────────── */
 /* DosQuerySysState takes six arguments (Open Watcom's bsedos.h): Warpine
  * keeps no such record and says so, after reading them all; DosDebug
- * without a buffer is refused. */
+ * without a buffer is refused, and an unknown function of DosFSCtl. */
 static void test_system_calls(void)
 {
     char buf[64];
     ULONG cb = 0, cbp = 0;
     check(DosQuerySysState(0x1, 0, 0, 0, buf, sizeof buf) == ERROR_INVALID_FUNCTION
           && DosDebug(NULL) == ERROR_INVALID_PARAMETER
-          && DosFSCtl(buf, sizeof buf, &cb, NULL, 0, &cbp, 0x8000, "C:", (HFILE)-1, 2) == NO_ERROR,
+          && DosFSCtl(buf, sizeof buf, &cb, NULL, 0, &cbp, 0x8000, "C:", (HFILE)-1, 2) == ERROR_INVALID_FUNCTION,
           "DosQuerySysState, DosDebug and DosFSCtl as declared");
 }
 

@@ -3149,7 +3149,6 @@ Warpine's first full text-mode target was the 4OS2 command shell. It was removed
 - **Guest memory layout** — Warpine's own structures live in the system area (`SYSTEM_AREA_BASE`, ADR-0094), never in the program area.
   A new fixed structure goes there, with a `const` assertion, and `TLM_PAGE` is the page each 32-bit thread's page tables map to its own.
 - **CR→CRLF on stdin** — OS/2 console DosRead returns `\r\n` when Enter is pressed. A window gives `\r`, a terminal `\n`. Without translation, a shell never recognizes end-of-line.
-- **BDA initialization** — BIOS Data Area at flat address 0x400 must contain VGA 80x25 text mode info. Programs read it to determine the screen dimensions.
 
 ---
 

@@ -2823,6 +2823,19 @@ mod tests {
         assert_eq!(backend.seek(h, 0, SeekMode::Current), Ok(8), "where it was");
     }
 
+    /// ADR-0247: what the host's errors are to a program.
+    #[test]
+    fn host_errors_have_their_os2_ones() {
+        for (errno, want) in [(libc::ENOENT, Os2Error::FILE_NOT_FOUND), (libc::EACCES, Os2Error::ACCESS_DENIED), (libc::EPERM, Os2Error::ACCESS_DENIED),
+                              (libc::EROFS, Os2Error::ACCESS_DENIED), (libc::EIO, Os2Error::ACCESS_DENIED), (libc::EEXIST, Os2Error::FILE_EXISTS),
+                              (libc::ENOTEMPTY, Os2Error::ACCESS_DENIED), (libc::ENOSPC, Os2Error::DISK_FULL), (libc::EDQUOT, Os2Error::DISK_FULL),
+                              (libc::EFBIG, Os2Error::DISK_FULL), (libc::EMFILE, Os2Error::TOO_MANY_OPEN_FILES), (libc::ENFILE, Os2Error::TOO_MANY_OPEN_FILES),
+                              (libc::ENOMEM, Os2Error::NOT_ENOUGH_MEMORY), (libc::EINTR, Os2Error::INTERRUPT),
+                              (libc::ENAMETOOLONG, Os2Error::FILENAME_EXCED_RANGE)] {
+            assert_eq!(HostDirBackend::map_io_error(&std::io::Error::from_raw_os_error(errno)), want, "errno {errno}");
+        }
+    }
+
     /// ADR-0247: a file made or replaced has the attributes asked for, and
     /// a replaced one none of the old one's EAs.
     #[test]

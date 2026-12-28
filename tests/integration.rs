@@ -1061,6 +1061,15 @@ fn test_dbcs_env_and_vio_char_types() {
     assert!(!out.contains("漢"), "VioWrtCharStrAtt wrote to standard output:\n{out}");
 }
 
+/// screen_test: the screen's mode and cursor, to a stream too.
+#[test]
+fn test_screen_mode_and_cursor() {
+    let sample = "samples/screen_test/screen_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample(sample, 30);
+    assert!(code == 0 && out.contains("All tests PASSED!"), "exit code {code}:\n{out}");
+}
+
 /// vio_palette_test: VioSetState's palette register and blink mode,
 /// VioSetCp keeping the screen's bytes (ADR-0012 addendum).
 #[test]

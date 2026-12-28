@@ -265,6 +265,10 @@ impl super::Loader {
         // existing one can be opened so.
         let sized_unwritable = new.size > 0 && mode == OpenMode::ReadOnly;
         if sized_unwritable && flags.exist_action != ExistAction::Open { return ERROR_INVALID_PARAMETER; }
+        // A file that is replaced loses its content: asked first.
+        if new.size > 0 && flags.exist_action == ExistAction::Replace && !self.shared.drive_mgr.lock_or_recover().may_hold(&name, new.size as u64) {
+            return Os2Error::DISK_FULL.0;
+        }
         let creates = flags.new_action == NewAction::Create;
         let flags = if sized_unwritable { OpenFlags { new_action: NewAction::Fail, ..flags } } else { flags };
 
@@ -286,23 +290,26 @@ impl super::Loader {
         let target = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
             dm.set_fh_state(handle, fs_open_mode);
-            if new.size > 0 && action != OpenAction::Existed { let _ = dm.set_file_size(handle, new.size as u64); }
-            dm.file_path(handle).ok()
+            let sized = if new.size > 0 && action != OpenAction::Existed { dm.set_file_size(handle, new.size as u64) } else { Ok(()) };
+            sized.map(|()| dm.file_path(handle).ok())
         };
+        let rc = match (target, eas) {
+            (Err(e), _) => e.0,
+            (Ok(target), Some(eas)) if action as u32 != FILE_EXISTED => self.apply_eas(target, eas, peaop2),
+            _ => NO_ERROR,
+        };
+        // No room for the size, or EAs that could not be set: the program
+        // gets no handle, and no file.
+        if rc != NO_ERROR {
+            self.dos_close(handle);
+            if action == OpenAction::Created { let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&name); }
+            return rc;
+        }
         self.write_out::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 {
             self.write_out::<u32>(pul_action_ptr, action as u32);
         }
-        let rc = match eas {
-            Some(eas) if action as u32 != FILE_EXISTED => self.apply_eas(target, eas, peaop2),
-            _ => NO_ERROR,
-        };
-        // EAs that could not be set: the program gets no handle, and no file.
-        if rc != NO_ERROR {
-            self.dos_close(handle);
-            if action == OpenAction::Created { let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&name); }
-        }
-        rc
+        NO_ERROR
     }
 
     /// `DosOpen` of a device name (code review 2026-12-04: they all failed
@@ -504,7 +511,7 @@ impl super::Loader {
         let echo = std::env::var_os(super::key_relay::KBD_RELAY_NOECHO_ENV).is_none();
         let cp = self.shared.active_codepage.load(Ordering::Relaxed);
         loop {
-            if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
+            if self.stop_or_restart() { return ERROR_INTERRUPT; }
             let ch = match super::key_relay::read_record(super::console::KEY_RELAY_WAIT_MS) {
                 KeyInput::Key(k) if !k.is_ext() => k.ch,
                 KeyInput::Key(_) | KeyInput::Empty => continue,
@@ -596,7 +603,7 @@ impl super::Loader {
                 let ki = {
                     let mut queue = self.shared.kbd_queue.lock().unwrap();
                     loop {
-                        if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
+                        if self.stop_or_restart() { return ERROR_INTERRUPT; }
                         if let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
                         let (new_q, _) = self.shared.kbd_cond
                             .wait_timeout(queue, super::kbdcalls::KEY_WAIT_SAFETY)
@@ -666,7 +673,7 @@ impl super::Loader {
         // Of a typed line one byte less, as its LF takes two.
         let mut buf = vec![0u8; if typed { room.saturating_sub(1).max(1) } else { room }];
         loop {
-            if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
+            if self.stop_or_restart() { return ERROR_INTERRUPT; }
             // Wait in steps, so the end of the process (SIGTERM, a kill)
             // interrupts a read nobody feeds: a blocking read() would keep
             // the process alive past its end.
@@ -702,6 +709,9 @@ impl super::Loader {
     pub fn dos_write(&self, fd: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
         // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
         if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
+        // A buffer that is no memory of the program's, however short (a long
+        // one is looked at by `guest_read_buffer`), would be written as zeros.
+        if len > 0 && !self.guest_pages_there(buf_ptr, len as usize) { return ERROR_INVALID_PARAMETER; }
         let Some(data) = self.guest_read_buffer(buf_ptr, len as usize) else { return ERROR_INVALID_PARAMETER };
         match self.write_handle(fd, &data) {
             Ok(n) => {

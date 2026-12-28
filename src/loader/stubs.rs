@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(full("C:\\work\\..\\a.txt", 260).1, "C:\\a.txt");
         assert_eq!(full("\\x", 260).1, "C:\\x");
         assert_eq!(full("notes.txt", 8).0, ERROR_BUFFER_OVERFLOW);
-        assert_eq!(full("Q:\\x", 260).0, 15, "ERROR_INVALID_DRIVE");
+        assert_eq!(full("Q:\\x", 260).0, ERROR_PATH_NOT_FOUND, "no such drive");
     }
 
     /// Named shared memory: \SHAREMEM\ names only, one block per name (any

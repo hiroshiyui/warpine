@@ -398,7 +398,7 @@ static REGISTRY: &[ApiEntry] = &[
 
     // ── DOSCALLS — module loading ─────────────────────────────────────────
     ApiEntry { ordinal: 317, module: "DOSCALLS", name: "DosDebug",         argc: 1,
-               handler: |l,_v,_i,a| ApiResult::Normal(if l.guest_read::<u32>(a[0]).is_some() { super::constants::ERROR_INVALID_FUNCTION } else { super::constants::ERROR_INVALID_PARAMETER }) },
+               handler: |l,_v,_i,a| ApiResult::Normal(if a[0] != 0 && l.guest_read::<u32>(a[0]).is_some() { super::constants::ERROR_INVALID_FUNCTION } else { super::constants::ERROR_INVALID_PARAMETER }) },
     ApiEntry { ordinal: 318, module: "DOSCALLS", name: "DosLoadModule",    argc: 4,
                handler: |l,_v,_i,a| l.dos_load_module(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: 319, module: "DOSCALLS", name: "DosQueryModuleHandle", argc: 2,
