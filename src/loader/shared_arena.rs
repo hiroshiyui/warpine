@@ -877,7 +877,7 @@ mod tests {
         let l = super::super::Loader::new_mock();
         let pid = std::process::id();
         let me = Identity { pid, start: proc_start_time(pid).unwrap() };
-        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, me, Arc::new(proc_start_time))
+        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, me, Arc::new(super::super::session_threads::proc_life))
             .with_os2pid(l.shared.process_id());
         s.join(None).unwrap();
         *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));

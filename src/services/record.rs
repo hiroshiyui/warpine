@@ -17,7 +17,7 @@
 use std::path::Path;
 
 pub use crate::loader::session_records::{ServiceEntry as Entry, ServiceRecord as Record};
-use crate::loader::session_threads::{proc_start_time, Identity};
+use crate::loader::session_threads::{may_run, proc_start_time, Identity};
 
 const RECORD_NAME: &str = "services.running";
 /// The largest record read.
@@ -65,7 +65,7 @@ impl Record {
 /// Whether the manager of services directory `dir` died with services to
 /// look after: a new one is wanted.
 pub fn left_behind(dir: &Path) -> bool {
-    Record::load(dir).is_some_and(|r| !runs(r.manager))
+    Record::load(dir).is_some_and(|r| !may_run(r.manager))
 }
 
 /// Write `file` anew in the services folder. The manager is not confined and

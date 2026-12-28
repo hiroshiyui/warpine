@@ -226,8 +226,8 @@ impl PipeDir {
         let path = session_dir_in(&base, private, std::process::id());
         // Remove what killed private sessions left behind (never the login
         // session's directory, whose name has no process id).
-        let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
-        super::npipe_dir::sweep(&base, &path, &start_time);
+        let life: super::session_threads::LifeFn = std::sync::Arc::new(super::session_threads::proc_life);
+        super::npipe_dir::sweep(&base, &path, &life);
         Self::at(path)
     }
 
@@ -270,8 +270,8 @@ impl PipeDir {
             // Record this process as a user, so that the directory is not
             // taken for a dead session's (`npipe_dir.rs`); a directory
             // removed while this process waited for its lock is made again.
-            let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
-            let Some(id) = super::npipe_dir::join(&dir, &path, me, self.os2, &start_time)? else { continue };
+            let life: super::session_threads::LifeFn = std::sync::Arc::new(super::session_threads::proc_life);
+            let Some(id) = super::npipe_dir::join(&dir, &path, me, self.os2, &life)? else { continue };
             if let Some(id) = id { self.os2 = super::npipe_dir::Os2Id::Known(id); }
             self.joined = true;
             let fd = dir.as_raw_fd();
@@ -285,14 +285,15 @@ impl PipeDir {
     /// directory if this process made it and it is empty.
     fn remove_if_empty(&mut self) {
         if self.joined && let Some(p) = &self.path {
-            super::npipe_dir::leave(p, std::process::id());
+            let life: super::session_threads::LifeFn = std::sync::Arc::new(super::session_threads::proc_life);
+            super::npipe_dir::leave(p, std::process::id(), &life);
             self.joined = false;
         }
         if self.created && let Some(p) = &self.path {
             // The id counter alone does not keep the directory.
             super::npipe_dir::drop_counter_if_alone(p);
             // Fails, harmlessly, while sockets of the session are in it.
-            if std::fs::remove_dir(p).is_ok() {
+            if !p.exists() || std::fs::remove_dir(p).is_ok() {
                 self.created = false;
                 self.dir = None;
             }
@@ -321,11 +322,11 @@ impl PipeDir {
     /// A new OS/2 id for a child, unique in the session and not in `extra`;
     /// `None` when the directory cannot be used.
     pub fn next_process_id(&mut self, extra: &std::collections::HashSet<u32>) -> Option<u32> {
-        let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
+        let life: super::session_threads::LifeFn = std::sync::Arc::new(super::session_threads::proc_life);
         for _ in 0..DIR_ATTEMPTS {
             self.ensure().ok()?;
             let (dir, path) = (self.dir.as_ref()?, self.path.as_ref()?);
-            match super::npipe_dir::take_process_id(dir, path, std::process::id(), extra, &start_time) {
+            match super::npipe_dir::take_process_id(dir, path, std::process::id(), extra, &life) {
                 Ok(Some(id)) => return Some(id),
                 Ok(None) => { self.dir = None; }
                 Err(_) => return None,
@@ -937,7 +938,7 @@ pub struct NamedPipes {
 /// waits while the listener's backlog is full (ADR-0193 rule 5). A full
 /// backlog (`EAGAIN`) counts as listening; refused or missing, as a socket
 /// left behind.
-fn someone_listens(path: &std::path::Path) -> bool {
+pub(super) fn someone_listens(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let bytes = path.as_os_str().as_bytes();
     // SAFETY: plain socket calls on a descriptor made and closed here; the
@@ -1305,7 +1306,7 @@ mod tests {
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let start = super::super::session_threads::proc_start_time;
         let who = super::super::session_threads::Identity { pid: other.id(), start: start(other.id()).unwrap() };
-        let f: super::super::session_threads::StartTimeFn = std::sync::Arc::new(start);
+        let f: super::super::session_threads::LifeFn = std::sync::Arc::new(super::super::session_threads::proc_life);
         let open = std::fs::File::open(&path).unwrap();
         let first = super::super::npipe_dir::join(&open, &path, who, super::super::npipe_dir::Os2Id::First, &f).unwrap().unwrap();
         let mine = dir.claim_first_process_id();

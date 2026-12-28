@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::desktop::transport::{Conn, Listener};
+use crate::loader::session_threads::CannotTell;
 use request::{Reader, Step};
 
 /// `warpine --package-starter <services dir>`.
@@ -576,7 +577,7 @@ fn for_package(conn: &Conn, dir: &Path, packet: &[u8], relay: Option<OwnedFd>) -
     let relay = relay.ok_or("no relay's connection")?;
     let pid = conn.peer_pid().map_err(|e| e.to_string())?;
     let guarded = guarded_dirs(dir, &request::Request::default());
-    let package = |p: u32| guarded.iter().find_map(|g| crate::loader::session_threads::package_of(g, p, &crate::loader::session_threads::proc_start_time));
+    let package = |p: u32| package_among(&guarded, p);
     if ancestry(pid, std::process::id(), &crate::loader::session_threads::proc_parent, &package) != Ancestry::Outside {
         return Err("a package's process speaks for a package".into());
     }
@@ -630,7 +631,7 @@ fn not_from_a_package(conn: &Conn, dir: &Path) -> Result<(), ()> {
     use crate::loader::session_threads;
     let pid = conn.peer_pid().map_err(|_| ())?;
     let guarded = guarded_dirs(dir, &request::Request::default());
-    let package = |p: u32| guarded.iter().find_map(|g| session_threads::package_of(g, p, &session_threads::proc_start_time));
+    let package = |p: u32| package_among(&guarded, p);
     if ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) == Ancestry::Outside { Ok(()) } else { Err(()) }
 }
 
@@ -684,22 +685,34 @@ enum Ancestry {
     StartedBy(String),
 }
 
+/// The package whose record in one of `guarded` names process `pid`. One
+/// that cannot be told is taken as a package's: nothing is let through for
+/// want of a descriptor (ADR-0244).
+fn package_among(guarded: &[std::path::PathBuf], pid: u32) -> Option<String> {
+    use crate::loader::session_threads::{package_of, proc_life};
+    guarded.iter().find_map(|g| package_of(g, pid, &proc_life).unwrap_or_else(|_| Some(UNTOLD.into())))
+}
+
+/// A package that cannot be told.
+const UNTOLD: &str = "?";
+
 /// The ancestry of process `pid`: `parent` gives a process's parent,
 /// `package` the package a process's record names. Walked up to the
 /// helper's own process or the first without a parent, at most
 /// [`MAX_ANCESTRY`] steps.
-fn ancestry(pid: u32, own: u32, parent: &dyn Fn(u32) -> Option<u32>, package: &dyn Fn(u32) -> Option<String>) -> Ancestry {
+fn ancestry(pid: u32, own: u32, parent: &dyn Fn(u32) -> Result<Option<u32>, CannotTell>, package: &dyn Fn(u32) -> Option<String>) -> Ancestry {
     if let Some(p) = package(pid) { return Ancestry::Package(p); }
     let mut at = pid;
     for _ in 0..MAX_ANCESTRY {
         match parent(at) {
-            Some(p) if p > 1 && p != own && p != at => at = p,
-            _ => return Ancestry::Outside,
+            Ok(Some(p)) if p > 1 && p != own && p != at => at = p,
+            Ok(_) => return Ancestry::Outside,
+            Err(CannotTell) => return Ancestry::StartedBy(UNTOLD.into()),
         }
         if let Some(p) = package(at) { return Ancestry::StartedBy(p); }
     }
     // Deeper than any start chain Warpine makes: taken as a package's.
-    Ancestry::StartedBy(String::from("?"))
+    Ancestry::StartedBy(UNTOLD.into())
 }
 
 /// The guarded directories whose package records name the session's
@@ -737,7 +750,7 @@ fn keep_package_restrictions(conn: &Conn, dir: &Path, req: &mut request::Request
     use crate::loader::session_threads;
     let pid = conn.peer_pid().map_err(|e| e.to_string())?;
     let guarded = guarded_dirs(dir, req);
-    let package = |p: u32| guarded.iter().find_map(|g| session_threads::package_of(g, p, &session_threads::proc_start_time));
+    let package = |p: u32| package_among(&guarded, p);
     match ancestry(pid, std::process::id(), &session_threads::proc_parent, &package) {
         Ancestry::Outside => Ok(()),
         Ancestry::Package(p) => Err(format!("a request from package {p}'s own process")),
@@ -1164,14 +1177,15 @@ mod tests {
     /// is known by the package records of its ancestors.
     #[test]
     fn a_requester_is_known_by_its_ancestors_package_records() {
-        let parents = |p: u32| match p { 30 => Some(20), 20 => Some(10), 10 => Some(1), 41 => Some(40), 40 => Some(9), _ => None };
+        let parents = |p: u32| Ok(match p { 30 => Some(20), 20 => Some(10), 10 => Some(1), 41 => Some(40), 40 => Some(9), _ => None });
         let package = |p: u32| (p == 20).then(|| "org.example.p".to_owned());
         assert_eq!(ancestry(30, 9, &parents, &package), Ancestry::StartedBy("org.example.p".into()));
         assert_eq!(ancestry(20, 9, &parents, &package), Ancestry::Package("org.example.p".into()));
         assert_eq!(ancestry(10, 9, &parents, &package), Ancestry::Outside, "init ends the walk");
         assert_eq!(ancestry(41, 9, &parents, &package), Ancestry::Outside, "the helper ends the walk");
-        let looping = |p: u32| Some(p + 2);
+        let looping = |p: u32| Ok(Some(p + 2));
         assert_eq!(ancestry(5, 4, &looping, &|_| None), Ancestry::StartedBy("?".into()), "too deep");
+        assert_eq!(ancestry(10, 9, &|_| Err(CannotTell), &package), Ancestry::StartedBy("?".into()), "not told is not outside");
         let env = b"PATH=/bin\0WARPINE_NO_SOUND=1\0WARPINE_GUEST_READ_ONLY=C:\\OS2\0WARPINE_NO_SOUNDX=2\0junk\0";
         assert_eq!(vars_of(env, &RESTRICTION_ENV), vec![("WARPINE_NO_SOUND".to_owned(), b"1".to_vec()),
                                               ("WARPINE_GUEST_READ_ONLY".to_owned(), b"C:\\OS2".to_vec())]);

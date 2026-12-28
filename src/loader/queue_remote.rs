@@ -56,7 +56,7 @@ use std::time::Duration;
 use super::constants::*;
 use super::ipc::{QueueEntry, MAX_QUEUE_ITEMS};
 use super::mutex_ext::MutexExt;
-use super::session_threads::Identity;
+use super::session_threads::{CannotTell, Identity, Life};
 use super::SharedState;
 pub use super::session_records::NamedQueue as Named;
 
@@ -204,11 +204,14 @@ pub fn choose_holder(writer: &str, holders: Vec<Named>) -> Option<Named> {
 ///
 /// Where neither can be told (packages run without namespaces, a package's
 /// descendant with no record), the line stands.
-pub fn trust_packages(entries: &mut [Named], package_of: &dyn Fn(&Identity) -> Option<String>,
+pub fn trust_packages(entries: &mut [Named], package_of: &dyn Fn(&Identity) -> Result<Option<String>, CannotTell>,
                       reader_outside: bool, namespace_of: &dyn Fn(u32) -> Option<crate::bus::broker::Namespace>) {
     let mine = if reader_outside { namespace_of(std::process::id()) } else { None };
     for e in entries.iter_mut() {
-        if let Some(p) = package_of(&e.owner) {
+        let recorded = package_of(&e.owner);
+        if recorded.is_err() {
+            e.package = UNKNOWN_PACKAGE.into();
+        } else if let Ok(Some(p)) = recorded {
             e.package = package_tag(Some(&p));
         } else if e.package == NO_PACKAGE && let Some(mine) = &mine
             && namespace_of(e.owner.pid).is_some_and(|theirs| &theirs != mine) {
@@ -224,7 +227,7 @@ fn valid_name(name: &str) -> bool {
 
 /// The owner's socket in the session's pipe directory `dir`.
 pub fn socket_path(dir: &Path, host_pid: u32) -> PathBuf {
-    dir.join(format!("queue-{host_pid}.sock"))
+    dir.join(format!("{}{host_pid}{}", super::npipe_dir::QUEUES_PREFIX, super::npipe_dir::QUEUES_SUFFIX))
 }
 
 /// The host process at the other end of `sock`.
@@ -447,8 +450,9 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Du
     let recorded = {
         let slots = shared.thread_slots.lock_or_recover();
         slots.session().map(|s| super::session_threads::guarded_of_session(s.dir_path()))
-    }.and_then(|g| super::session_threads::package_of(&g, peer, &super::session_threads::proc_start_time));
-    let writer = if owner_serves(&own_package(), own_ns, mount_namespace(peer), recorded.as_deref()) {
+    }.map_or(Ok(None), |g| super::session_threads::package_of(&g, peer, &super::session_threads::proc_life));
+    // A writer whose package cannot be told is refused (ADR-0244).
+    let writer = if recorded.is_ok_and(|r| owner_serves(&own_package(), own_ns, mount_namespace(peer), r.as_deref())) {
         let slots = shared.thread_slots.lock_or_recover();
         slots.session().and_then(|t| t.tables().ok()).and_then(|t| t.os2_of_host(peer).ok().flatten())
     } else {
@@ -650,7 +654,10 @@ fn trust_tables(session: &Path, entries: &mut [Named]) {
     let guarded = super::session_threads::guarded_of_session(session);
     let package_of = |o: &Identity| super::session_threads::package_of(&guarded, o.pid, &|pid| {
         // The record's start time must be the owner's, as the table says.
-        super::session_threads::proc_start_time(pid).filter(|&s| s == o.start)
+        match super::session_threads::proc_life(pid) {
+            Life::Since(s) if s != o.start => Life::Gone,
+            life => life,
+        }
     });
     trust_packages(entries, &package_of, own_package() == NO_PACKAGE, &mount_namespace);
 }
@@ -700,7 +707,7 @@ mod tests {
         const ME: u32 = 1;
         let outside_ns = (1, 1);
         let ns = |pid: u32| Some(if pid == 7 || pid == 8 { (2, 2) } else { outside_ns });
-        let record = |o: &Identity| (o.pid == 8).then(|| "org.b".to_string());
+        let record = |o: &Identity| Ok((o.pid == 8).then(|| "org.b".to_string()));
         // 7: a package's process with no record, in another namespace; 8: one
         // with a record; both wrote `-`.
         let mut lines = vec![named(7, "\\QUEUES\\S"), named(8, "\\QUEUES\\T")];
@@ -721,7 +728,7 @@ mod tests {
     fn owner_in(dir: &Path) -> (super::super::Loader, Identity) {
         let l = super::super::Loader::new_mock();
         let me = Identity { pid: std::process::id(), start: proc_start_time(std::process::id()).unwrap() };
-        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, me, Arc::new(proc_start_time))
+        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, me, Arc::new(super::super::session_threads::proc_life))
             .with_os2pid(42);
         s.join(None).unwrap();
         *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));

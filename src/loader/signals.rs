@@ -937,9 +937,9 @@ mod tests {
 
     /// A mock loader that is process `who` of the session at `dir`.
     fn in_session(dir: &std::path::Path, who: super::super::session_threads::Identity) -> Loader {
-        use super::super::session_threads::{ThreadSession, ThreadSlots, SessionDir, proc_start_time};
+        use super::super::session_threads::{ThreadSession, ThreadSlots, SessionDir};
         let l = Loader::new_mock();
-        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, who, Arc::new(proc_start_time))
+        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, who, Arc::new(super::super::session_threads::proc_life))
             .with_os2pid(who.pid);
         s.join(None).unwrap();
         *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));

@@ -12,6 +12,7 @@ use super::child_start::{NewChild, NotStarted};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::doscalls::HandleTarget;
+use super::session_threads::Life;
 use super::threads::DCWW_NOWAIT;
 
 /// The program `warpine` runs as its built-in shell (main.rs): what an
@@ -48,9 +49,9 @@ struct ProcessTree {
 
 impl ProcessTree {
     /// Follow the tree: the ended members' recorded children join it.
-    /// `root`: the named child's pid and, while it runs, its start time.
-    fn grow(&mut self, shared: &super::SharedState, root: (u32, Option<u64>)) {
-        if self.root_start.is_none() { self.root_start = root.1; }
+    /// `root`: the named child's pid and its life.
+    fn grow(&mut self, shared: &super::SharedState, root: (u32, Life)) {
+        if let (None, Life::Since(start)) = (self.root_start, root.1) { self.root_start = Some(start); }
         let slots = shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         // This process's own start: no line of its tree is older.
@@ -59,7 +60,7 @@ impl ProcessTree {
         for (m, read) in self.members.iter_mut() {
             if !*read && !Self::alive(*m) { *read = true; ended.push((m.pid, Some(m.start))); }
         }
-        if root.1.is_none() && !self.members.iter().any(|(m, _)| m.pid == root.0 && m.start == u64::MAX) {
+        if root.1 == Life::Gone && !self.members.iter().any(|(m, _)| m.pid == root.0 && m.start == u64::MAX) {
             // The named child ended: its children once.
             self.members.push((super::session_threads::Identity { pid: root.0, start: u64::MAX }, true));
             ended.push((root.0, self.root_start));
@@ -73,7 +74,7 @@ impl ProcessTree {
     }
 
     fn alive(m: super::session_threads::Identity) -> bool {
-        m.start != u64::MAX && super::session_threads::proc_start_time(m.pid) == Some(m.start)
+        m.start != u64::MAX && super::session_threads::may_run(m)
     }
 
     /// Whether a member still runs, or one ended whose children were not
@@ -516,7 +517,7 @@ impl super::Loader {
             if tree_wait {
                 let host = self.shared.process_mgr.lock_or_recover().children.get(&pid).map(std::process::Child::id);
                 if let Some(h) = host {
-                    tree.grow(&self.shared, (h, super::session_threads::proc_start_time(h)));
+                    tree.grow(&self.shared, (h, super::session_threads::proc_life(h)));
                 }
             }
             let finished = if pid != 0 {

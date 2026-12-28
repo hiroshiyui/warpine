@@ -13,14 +13,17 @@
 //!   `p-<pid>` (its pid and start time — field 22 of `/proc/<pid>/stat`, so
 //!   a reused pid is not mistaken for it, as `session_threads.rs` does)
 //!   under an exclusive `flock` on the directory, and removes the record
-//!   when it ends normally;
+//!   when it ends normally. The last one out removes the sockets of those
+//!   that were killed, and the directory (ADR-0244: the login's, which no
+//!   sweep takes, kept them);
 //! - the first process of a new session looks at the other
 //!   `warpine-pipes-<uid>-<n>` directories beside its own and removes one
 //!   only when, under a non-blocking exclusive lock, none of its recorded
 //!   processes lives (a directory without records — an older Warpine's —
 //!   only when process `<n>` is gone) and it holds nothing but sockets
-//!   (`np-<16 hex digits>`), records and the desktop server's socket and
-//!   lock (`desktop.sock`, `desktop.lock`, ADR-0163). A directory locked by another
+//!   (`np-<16 hex digits>`, `queue-<pid>.sock`), records and the desktop
+//!   server's files (`desktop.sock`, `desktop.lock`, ADR-0163;
+//!   `desktop.state`, ADR-0224). A directory locked by another
 //!   process, not owned by this user, open to others, or holding anything
 //!   else is left alone;
 //! - a dead session's services directory beside it (`…-services`, ADR-0167
@@ -44,13 +47,16 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::constants::{FIRST_CHILD_PROCESS_ID, MAX_PROCESS_ID, PROCESS_ID};
-use super::session_threads::{Identity, StartTimeFn};
+use super::session_threads::{ran_out, Identity, LifeFn};
 
 /// Name prefix of a member record.
 const MEMBER_PREFIX: &str = "p-";
 /// Name prefix of a pipe socket (`npipe.rs`), followed by 16 hex digits.
 const SOCKET_PREFIX: &str = "np-";
 const SOCKET_HEX_DIGITS: usize = 16;
+/// The name of a process's queue socket, around its pid.
+pub const QUEUES_PREFIX: &str = "queue-";
+pub const QUEUES_SUFFIX: &str = ".sock";
 /// The session's counter of OS/2 process ids (ADR-0163 addendum).
 const ID_COUNTER: &str = "os2-pids";
 /// The longest counter file read.
@@ -58,6 +64,7 @@ const MAX_COUNTER: usize = 16;
 /// The desktop server's files in a session directory.
 const DESKTOP_SOCKET: &str = crate::desktop::transport::SOCKET_NAME;
 const DESKTOP_LOCK: &str = crate::desktop::client::LOCK_NAME;
+const DESKTOP_STATE: &str = crate::desktop::state::STATE_NAME;
 /// Suffix of a record being written (`.p-<pid>.tmp`).
 const PARTIAL_SUFFIX: &str = ".tmp";
 /// Name prefix of the session directories (`warpine-pipes-<uid>-<pid>`).
@@ -82,10 +89,12 @@ fn parse_pid(s: &str) -> Option<u32> {
 enum Entry {
     Member(u32),
     Socket,
+    /// The socket of a process's queues (`queue_remote.rs`).
+    Queues(u32),
     /// A record being written (`join`) by a process that may have died.
     Partial,
-    /// The desktop server's socket or lock (ADR-0052), which share the
-    /// session directory (ADR-0163).
+    /// The desktop server's socket or lock (ADR-0052), or its record
+    /// (ADR-0224), which share the session directory (ADR-0163).
     Desktop,
     /// The session's counter of OS/2 process ids.
     Counter,
@@ -100,11 +109,14 @@ fn parse_entry(name: &OsStr) -> Option<Entry> {
         .and_then(|n| n.strip_suffix(PARTIAL_SUFFIX)) {
         return parse_pid(pid).map(|_| Entry::Partial);
     }
-    if name == DESKTOP_SOCKET || name == DESKTOP_LOCK {
+    if name == DESKTOP_SOCKET || name == DESKTOP_LOCK || name.strip_suffix(".new").unwrap_or(name) == DESKTOP_STATE {
         return Some(Entry::Desktop);
     }
     if name == ID_COUNTER {
         return Some(Entry::Counter);
+    }
+    if let Some(pid) = name.strip_prefix(QUEUES_PREFIX).and_then(|n| n.strip_suffix(QUEUES_SUFFIX)) {
+        return parse_pid(pid).map(Entry::Queues);
     }
     let hex = name.strip_prefix(SOCKET_PREFIX)?;
     (hex.len() == SOCKET_HEX_DIGITS && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Entry::Socket)
@@ -168,18 +180,19 @@ pub enum Os2Id {
 /// (the login session's directory, ADR-0163, is never swept whole, so it is
 /// kept tidy here). `None` when the directory was removed meanwhile (the
 /// caller makes it again); else the OS/2 id recorded, if any.
-pub fn join(dir: &File, path: &Path, me: Identity, os2: Os2Id, start_time: &StartTimeFn)
+pub fn join(dir: &File, path: &Path, me: Identity, os2: Os2Id, life: &LifeFn)
             -> std::io::Result<Option<Option<u32>>> {
     dir.lock()?;
     let alive = dir.metadata().is_ok_and(|m| m.nlink() > 0);
     let result = if alive {
-        prune(path, me.pid, start_time);
+        prune(path, me.pid, life);
         let id = match os2 {
             Os2Id::Unknown => Ok(None),
             Os2Id::Known(id) => Ok(Some(id)),
             Os2Id::First => {
-                let busy = live_ids(path, me.pid, start_time);
-                if busy.contains(&PROCESS_ID) { take_id(path, &busy).map(Some) } else { Ok(Some(PROCESS_ID)) }
+                live_ids(path, me.pid, life).and_then(|busy| {
+                    if busy.contains(&PROCESS_ID) { take_id(path, &busy).map(Some) } else { Ok(Some(PROCESS_ID)) }
+                })
             }
         };
         // Written whole then renamed, so a reader never sees half a record.
@@ -198,17 +211,18 @@ pub fn join(dir: &File, path: &Path, me: Identity, os2: Os2Id, start_time: &Star
 /// directory `dir` (open, at `path`), unique among the session's live
 /// members and not in `extra` (the ids the process tree still uses);
 /// `None` when the directory was removed meanwhile.
-pub fn take_process_id(dir: &File, path: &Path, me: u32, extra: &HashSet<u32>, start_time: &StartTimeFn)
+pub fn take_process_id(dir: &File, path: &Path, me: u32, extra: &HashSet<u32>, life: &LifeFn)
                        -> std::io::Result<Option<u32>> {
     dir.lock()?;
     let alive = dir.metadata().is_ok_and(|m| m.nlink() > 0);
     let result = if alive {
-        let mut busy = live_ids(path, me, start_time);
-        busy.extend(extra);
-        // This process's own id too (its record is read by live_ids only
-        // for others).
-        if let Some((_, Some(own))) = read_record(path, OsStr::new(&member_name(me))) { busy.insert(own); }
-        take_id(path, &busy).map(Some)
+        live_ids(path, me, life).and_then(|mut busy| {
+            busy.extend(extra);
+            // This process's own id too (its record is read by live_ids
+            // only for others).
+            if let Some((_, Some(own))) = read_record(path, OsStr::new(&member_name(me)))? { busy.insert(own); }
+            take_id(path, &busy).map(Some)
+        })
     } else {
         Ok(None)
     };
@@ -216,20 +230,21 @@ pub fn take_process_id(dir: &File, path: &Path, me: u32, extra: &HashSet<u32>, s
     result
 }
 
-/// The OS/2 ids of the live members other than host process `own`.
-fn live_ids(path: &Path, own: u32, start_time: &StartTimeFn) -> HashSet<u32> {
+/// The OS/2 ids of the live members other than host process `own`; an
+/// error when they cannot all be told, as one left out is given twice.
+fn live_ids(path: &Path, own: u32, life: &LifeFn) -> std::io::Result<HashSet<u32>> {
     let mut ids = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(path) else { return ids };
+    let entries = std::fs::read_dir(path)?;
     for entry in entries.take(MAX_ENTRIES).flatten() {
         let name = entry.file_name();
         if let Some(Entry::Member(pid)) = parse_entry(&name)
             && pid != own
-            && let Some((who, Some(id))) = read_record(path, &name)
-            && who.pid == pid && lives(who, start_time) {
+            && let Some((who, Some(id))) = read_record(path, &name)?
+            && who.pid == pid && life(pid).may_be(who.start) {
             ids.insert(id);
         }
     }
-    ids
+    Ok(ids)
 }
 
 /// The session's next OS/2 id not in `busy` (`FIRST_CHILD_PROCESS_ID` when
@@ -238,7 +253,7 @@ fn live_ids(path: &Path, own: u32, start_time: &StartTimeFn) -> HashSet<u32> {
 fn take_id(path: &Path, busy: &HashSet<u32>) -> std::io::Result<u32> {
     use std::io::Write;
     let current = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path.join(ID_COUNTER)).ok()
+        .open(path.join(ID_COUNTER)).map_or_else(|e| if ran_out(&e) { Err(e) } else { Ok(None) }, |f| Ok(Some(f)))?
         .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
         .and_then(|f| {
             let mut buf = Vec::with_capacity(MAX_COUNTER);
@@ -261,16 +276,23 @@ fn take_id(path: &Path, busy: &HashSet<u32>) -> std::io::Result<u32> {
 /// Remove from session directory `path` (locked by the caller) the records
 /// of processes that are gone, junk records, and records half written
 /// (records are written under the lock, so their writer died); never
-/// `own`'s. Sockets stay: which process served one is not known, and a
-/// stale one is replaced when its pipe is made again.
-fn prune(path: &Path, own: u32, start_time: &StartTimeFn) {
+/// `own`'s; and the queue sockets of such processes. A pipe's socket stays:
+/// which process served it is not known, and a stale one is replaced when
+/// its pipe is made again.
+fn prune(path: &Path, own: u32, life: &LifeFn) {
     let Ok(entries) = std::fs::read_dir(path) else { return };
     for entry in entries.take(MAX_ENTRIES).flatten() {
         let name = entry.file_name();
         let stale = match parse_entry(&name) {
             Some(Entry::Member(pid)) if pid != own => {
-                !matches!(read_record(path, &name), Some((who, _)) if who.pid == pid && lives(who, start_time))
+                match read_record(path, &name) {
+                    Ok(Some((who, _))) => who.pid != pid || !life(pid).may_be(who.start),
+                    Ok(None) => true,
+                    // This process could not look (ADR-0244).
+                    Err(_) => false,
+                }
             }
+            Some(Entry::Queues(pid)) => pid != own && !life(pid).may_live(),
             Some(Entry::Partial) => true,
             _ => false,
         };
@@ -283,38 +305,64 @@ fn prune(path: &Path, own: u32, start_time: &StartTimeFn) {
 pub fn drop_counter_if_alone(path: &Path) {
     let Ok(dir) = open_dir(path) else { return };
     if dir.lock().is_err() { return; }
-    let only_counter = std::fs::read_dir(path).is_ok_and(|entries| {
-        let names: Vec<_> = entries.take(2).flatten().map(|e| e.file_name()).collect();
-        names.len() == 1 && parse_entry(&names[0]) == Some(Entry::Counter)
-    });
-    if only_counter { let _ = std::fs::remove_file(path.join(ID_COUNTER)); }
+    if holds_the_counter_alone(path) { let _ = std::fs::remove_file(path.join(ID_COUNTER)); }
     let _ = dir.unlock();
 }
 
-/// Remove process `pid`'s record from the session directory at `path`.
-pub fn leave(path: &Path, pid: u32) {
+/// Remove process `pid`'s record from the session directory at `path`, and
+/// with the last one the directory: what killed processes left goes with
+/// it. The desktop server's files are its own to remove; while it runs on,
+/// it keeps the directory.
+pub fn leave(path: &Path, pid: u32, life: &LifeFn) {
     let _ = std::fs::remove_file(path.join(member_name(pid)));
+    let Ok(dir) = open_dir(path) else { return };
+    if !private(&dir) || dir.lock().is_err() { return; }
+    prune(path, pid, life);
+    let Ok(entries) = std::fs::read_dir(path) else { return };
+    let mut left = Vec::new();
+    for entry in entries.take(MAX_ENTRIES + 1) {
+        let Ok(entry) = entry else { return };
+        match parse_entry(&entry.file_name()) {
+            // Who is still there keeps everything, one that cannot be told too.
+            Some(Entry::Member(_)) => return,
+            Some(Entry::Socket | Entry::Queues(_)) => left.push(entry.path()),
+            _ => {}
+        }
+    }
+    if left.len() > MAX_ENTRIES { return; }
+    for socket in left.iter().filter(|s| !super::npipe::someone_listens(s)) { let _ = std::fs::remove_file(socket); }
+    if holds_the_counter_alone(path) { let _ = std::fs::remove_file(path.join(ID_COUNTER)); }
+    let _ = std::fs::remove_dir(path);
+}
+
+/// Whether the id counter is all the directory at `path` holds.
+fn holds_the_counter_alone(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|entries| {
+        let names: Vec<_> = entries.take(2).flatten().map(|e| e.file_name()).collect();
+        names.len() == 1 && parse_entry(&names[0]) == Some(Entry::Counter)
+    })
 }
 
 /// The record in regular file `name` of `dir` (`None`: malformed, or not a
-/// regular file).
-fn read_record(dir: &Path, name: &OsStr) -> Option<(Identity, Option<u32>)> {
-    let f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(name)).ok()?;
-    if !f.metadata().ok()?.is_file() { return None; }
+/// regular file); an error when this process ran out of descriptors or
+/// memory, which says nothing about the record.
+fn read_record(dir: &Path, name: &OsStr) -> std::io::Result<Option<(Identity, Option<u32>)>> {
     let mut buf = Vec::with_capacity(MAX_RECORD);
-    f.take(MAX_RECORD as u64 + 1).read_to_end(&mut buf).ok()?;
-    decode(&buf)
-}
-
-/// Whether process `who` still runs.
-fn lives(who: Identity, start_time: &StartTimeFn) -> bool {
-    start_time(who.pid) == Some(who.start)
+    let read = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir.join(name))
+        .and_then(|f| {
+            if !f.metadata()?.is_file() { return Ok(false); }
+            f.take(MAX_RECORD as u64 + 1).read_to_end(&mut buf).map(|_| true)
+        });
+    match read {
+        Ok(true) => Ok(decode(&buf)),
+        Err(e) if ran_out(&e) => Err(e),
+        Ok(false) | Err(_) => Ok(None),
+    }
 }
 
 /// Remove session directory `path` if it is stale (see the module
 /// documentation); `name_pid` is the pid in its name. True when removed.
-fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool {
+fn remove_if_stale(path: &Path, name_pid: u32, life: &LifeFn) -> bool {
     let Ok(dir) = open_dir(path) else { return false };
     if !private(&dir) { return false; }
     // Another process is joining it or looking at it: leave it.
@@ -329,7 +377,8 @@ fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool
             Some(Entry::Member(pid)) => {
                 members += 1;
                 match read_record(path, &name) {
-                    Some((who, _)) if who.pid == pid && lives(who, start_time) => return false,
+                    Ok(Some((who, _))) if who.pid == pid && life(pid).may_be(who.start) => return false,
+                    Err(_) => return false,
                     // Its process is gone, or the record is junk.
                     _ => {}
                 }
@@ -337,7 +386,7 @@ fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool
             // Written under the lock this sweep holds: left by a process
             // that died while it wrote.
             // A server whose clients are all gone ends on its own.
-            Some(Entry::Socket | Entry::Partial | Entry::Desktop | Entry::Counter) => {}
+            Some(Entry::Socket | Entry::Queues(_) | Entry::Partial | Entry::Desktop | Entry::Counter) => {}
             None => return false,
         }
         names.push(name);
@@ -346,7 +395,7 @@ fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool
     // A directory of an older Warpine has no records: the process that
     // made it must be gone (its start time is not known; a reused pid
     // keeps the directory, which is safe).
-    if members == 0 && start_time(name_pid).is_some() { return false; }
+    if members == 0 && life(name_pid).may_live() { return false; }
     for name in &names {
         if let Err(e) = std::fs::remove_file(path.join(name))
             && e.kind() != ErrorKind::NotFound {
@@ -386,7 +435,7 @@ fn remove_services(path: &Path) -> bool {
 /// Remove the stale session directories of this user in `base`, except
 /// `own` (the caller's), and the services directories of those that are
 /// gone. Returns how many sessions were removed.
-pub fn sweep(base: &Path, own: &Path, start_time: &StartTimeFn) -> usize {
+pub fn sweep(base: &Path, own: &Path, life: &LifeFn) -> usize {
     let prefix = format!("{SESSION_PREFIX}{}-", euid());
     let Ok(entries) = std::fs::read_dir(base) else { return 0 };
     let mut removed = 0;
@@ -402,7 +451,7 @@ pub fn sweep(base: &Path, own: &Path, start_time: &StartTimeFn) -> usize {
         }
         let Some(pid) = parse_pid(rest) else { continue };
         if path == own { continue; }
-        if remove_if_stale(&path, pid, start_time) {
+        if remove_if_stale(&path, pid, life) {
             log::debug!("removed the stale pipe directory {}", path.display());
             removed += 1;
         }
@@ -410,7 +459,7 @@ pub fn sweep(base: &Path, own: &Path, start_time: &StartTimeFn) -> usize {
     for (pid, path) in services {
         let session = base.join(format!("{prefix}{pid}"));
         // The caller's own process id was another's before.
-        let creator_gone = session == own || start_time(pid).is_none();
+        let creator_gone = session == own || !life(pid).may_live();
         if creator_gone && std::fs::symlink_metadata(&session).is_err() && remove_services(&path) {
             log::debug!("removed the stale services directory {}", path.display());
         }
@@ -421,15 +470,16 @@ pub fn sweep(base: &Path, own: &Path, start_time: &StartTimeFn) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::session_threads::Life;
     use std::collections::HashMap;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::{Arc, Mutex};
 
     /// Processes that live: pid → start time.
-    fn processes(live: &[(u32, u64)]) -> (Arc<Mutex<HashMap<u32, u64>>>, StartTimeFn) {
+    fn processes(live: &[(u32, u64)]) -> (Arc<Mutex<HashMap<u32, u64>>>, LifeFn) {
         let table = Arc::new(Mutex::new(live.iter().copied().collect::<HashMap<_, _>>()));
         let t = Arc::clone(&table);
-        (table, Arc::new(move |pid| t.lock().unwrap().get(&pid).copied()))
+        (table, Arc::new(move |pid| t.lock().unwrap().get(&pid).map_or(Life::Gone, |s| Life::Since(*s))))
     }
 
     fn session(base: &Path, pid: u32) -> std::path::PathBuf {
@@ -443,9 +493,9 @@ mod tests {
     fn join_as(path: &Path, pid: u32, start: u64) {
         let dir = open_dir(path).unwrap();
         let recorded = path.to_path_buf();
-        let alive: StartTimeFn = Arc::new(move |p| {
-            if p == pid { return Some(start); }
-            read_record(&recorded, OsStr::new(&member_name(p))).map(|(who, _)| who.start)
+        let alive: LifeFn = Arc::new(move |p| {
+            if p == pid { return Life::Since(start); }
+            read_record(&recorded, OsStr::new(&member_name(p))).unwrap().map_or(Life::Gone, |(who, _)| Life::Since(who.start))
         });
         assert!(join(&dir, path, Identity { pid, start }, Os2Id::Unknown, &alive).unwrap().is_some());
     }
@@ -609,10 +659,68 @@ mod tests {
         let (_t, f) = processes(&[(70, 3)]);
         assert!(join(&dir, &s, Identity { pid: 70, start: 3 }, Os2Id::Unknown, &f).unwrap().is_some());
         assert!(s.join("p-70").exists());
-        leave(&s, 70);
-        assert!(!s.join("p-70").exists());
-        std::fs::remove_dir(&s).unwrap();
+        leave(&s, 70, &f);
+        assert!(!s.exists(), "the last one out removes it");
         assert!(join(&dir, &s, Identity { pid: 70, start: 3 }, Os2Id::Unknown, &f).unwrap().is_none(), "gone");
+    }
+
+    /// ADR-0244: the last process out of a session removes the sockets of
+    /// those that were killed and the directory; while another lives, or
+    /// may, or somebody listens, they stay.
+    #[test]
+    fn the_last_one_out_clears_what_killed_processes_left() {
+        let base = tempfile::tempdir().unwrap();
+        let s = base.path().join(format!("{SESSION_PREFIX}{}", euid()));
+        let make = |names: &[&str]| {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&s).unwrap();
+            for n in names { std::fs::write(s.join(n), b"").unwrap(); }
+            for (pid, start) in [(70, 3), (71, 4)] {
+                std::fs::write(s.join(member_name(pid)), encode(Identity { pid, start }, None)).unwrap();
+            }
+        };
+        let left = |s: &Path| {
+            let mut n: Vec<String> = std::fs::read_dir(s).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            n.sort();
+            n
+        };
+        let sockets = ["np-00000000000000aa", "queue-71.sock", "queue-72.sock", ID_COUNTER];
+        // 71 lives: only the queue of 72, which is gone, goes.
+        make(&sockets);
+        leave(&s, 70, &processes(&[(70, 3), (71, 4)]).1);
+        assert_eq!(left(&s), ["np-00000000000000aa", ID_COUNTER, "p-71", "queue-71.sock"]);
+        let blind: LifeFn = Arc::new(|_| Life::Unknown);
+        leave(&s, 70, &blind);
+        assert_eq!(left(&s), ["np-00000000000000aa", ID_COUNTER, "p-71", "queue-71.sock"], "71 cannot be told");
+        // 71 was killed: all of it goes.
+        leave(&s, 70, &processes(&[(70, 3)]).1);
+        assert!(!s.exists());
+        // The desktop server goes by itself, and a socket somebody listens
+        // on is not the dead one's.
+        make(&["queue-71.sock", DESKTOP_LOCK, ID_COUNTER]);
+        let _pipe = std::os::unix::net::UnixListener::bind(s.join("np-00000000000000bb")).unwrap();
+        leave(&s, 70, &processes(&[(70, 3)]).1);
+        assert_eq!(left(&s), [DESKTOP_LOCK, "np-00000000000000bb", ID_COUNTER]);
+        // A killed private session with a queue is swept too.
+        let old = session(base.path(), 90);
+        for n in ["queue-90.sock", "desktop.state"] { std::fs::write(old.join(n), b"").unwrap(); }
+        assert_eq!(sweep(base.path(), &s, &processes(&[]).1), 1);
+        assert!(!old.exists());
+    }
+
+    /// ADR-0244: a process that cannot look at the others (no descriptor
+    /// left) keeps their records and gives none of their ids out again.
+    #[test]
+    fn a_process_that_cannot_look_removes_nobody() {
+        let base = tempfile::tempdir().unwrap();
+        let s = session(base.path(), 80);
+        std::fs::write(s.join("p-80"), encode(Identity { pid: 80, start: 1 }, Some(PROCESS_ID))).unwrap();
+        let blind: LifeFn = Arc::new(|_| Life::Unknown);
+        let dir = open_dir(&s).unwrap();
+        let id = join(&dir, &s, Identity { pid: 90, start: 4 }, Os2Id::First, &blind).unwrap().unwrap();
+        assert!(s.join("p-80").exists());
+        assert_ne!(id, Some(PROCESS_ID), "the first program's");
+        assert_eq!(sweep(base.path(), &base.path().join("own"), &blind), 0);
+        assert!(s.exists());
     }
 
     /// The login session's directory (ADR-0163) is never swept whole: a

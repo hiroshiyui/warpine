@@ -73,7 +73,6 @@ const MAX_COUNTER: usize = 16;
 pub const SHARED_MEM_TABLE: &str = "shmem";
 /// The shared suballocation pools (`suballoc.rs`); not a record either.
 pub const SUBALLOC_TABLE: &str = "suballoc";
-/// Session-wide tables removed with the last process.
 /// Each ended process's live `DosExecPgm` children, for a parent's
 /// `DCWA_PROCESSTREE` wait (ADR-0090 addendum 2026-12-10); not a record.
 pub const TREE_TABLE: &str = "trees";
@@ -81,8 +80,11 @@ pub const TREE_TABLE: &str = "trees";
 pub use super::session_records::MAX_TREE_LINES;
 /// Largest tree table.
 const MAX_TREE_BYTES: usize = MAX_TREE_LINES * 48;
-const TABLES: [&str; 5] =
-    [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE, super::queue_remote::QUEUE_TABLE];
+/// The session-wide tables, removed with the last process: one that is not
+/// here would keep the session's directory for good.
+const TABLES: [&str; 6] =
+    [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE, super::queue_remote::QUEUE_TABLE,
+     super::signals::SIGNAL_FOCUS_TABLE];
 /// Tables a package's process may not change, kept in a directory beside
 /// the session's (its name and [`GUARDED_SUFFIX`]) that packages are not
 /// granted, as they are the session's directory: the user profile
@@ -97,31 +99,80 @@ pub const GUARDED_SUFFIX: &str = ".guarded";
 /// semaphore slots that record it).
 pub use super::session_records::Identity;
 
-/// Start time of live process `pid` (`None`: no such process, a zombie,
-/// or unreadable).
-pub type StartTimeFn = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
+/// What the host says of a process's life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    /// It lives; its start time.
+    Since(u64),
+    /// No such process, or a zombie.
+    Gone,
+    /// This process could not look: it has no descriptor or memory left.
+    /// Never taken for [`Life::Gone`]: a program that had used up its
+    /// descriptors removed the records and the shared memory of the
+    /// session's other programs (ADR-0244).
+    Unknown,
+}
+
+impl Life {
+    /// Whether the process that began at `start` may still live: what is
+    /// asked before anything of it is removed.
+    pub fn may_be(self, start: u64) -> bool {
+        match self { Life::Since(s) => s == start, Life::Gone => false, Life::Unknown => true }
+    }
+
+    /// Whether any process of the number may live.
+    pub fn may_live(self) -> bool { self != Life::Gone }
+}
+
+/// The [`Life`] of process `pid`.
+pub type LifeFn = Arc<dyn Fn(u32) -> Life + Send + Sync>;
+
+/// Whether `who` may still run ([`Life::may_be`]).
+pub fn may_run(who: Identity) -> bool { proc_life(who.pid).may_be(who.start) }
+
+/// This process could not look: see [`Life::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CannotTell;
+
+/// Whether `e` says that this process ran out of something, and nothing
+/// about what it asked for.
+pub fn ran_out(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOBUFS))
+}
 
 /// The start time in a `/proc/<pid>/stat` line, `None` for a zombie or a
 /// malformed line.
 pub use super::session_records::parse_stat;
 
-/// [`StartTimeFn`] from `/proc`.
-pub fn proc_start_time(pid: u32) -> Option<u64> {
-    if pid == 0 || pid > PID_MAX { return None; }
-    let f = File::open(format!("/proc/{pid}/stat")).ok()?;
+/// Process `pid`'s `/proc/<pid>/stat` line; `None` when there is no such
+/// process.
+fn proc_stat(pid: u32) -> Result<Option<Vec<u8>>, CannotTell> {
+    if pid == 0 || pid > PID_MAX { return Ok(None); }
     let mut buf = Vec::with_capacity(512);
-    f.take(MAX_STAT as u64).read_to_end(&mut buf).ok()?;
-    parse_stat(&buf)
+    match File::open(format!("/proc/{pid}/stat")).and_then(|f| f.take(MAX_STAT as u64).read_to_end(&mut buf)) {
+        Ok(_) => Ok(Some(buf)),
+        Err(e) if ran_out(&e) => Err(CannotTell),
+        Err(_) => Ok(None),
+    }
 }
 
-/// The parent of live process `pid` (`None`: no such process, a zombie,
-/// or unreadable).
-pub fn proc_parent(pid: u32) -> Option<u32> {
-    if pid == 0 || pid > PID_MAX { return None; }
-    let f = File::open(format!("/proc/{pid}/stat")).ok()?;
-    let mut buf = Vec::with_capacity(512);
-    f.take(MAX_STAT as u64).read_to_end(&mut buf).ok()?;
-    super::session_records::parse_stat_parent(&buf)
+/// [`LifeFn`] from `/proc`.
+pub fn proc_life(pid: u32) -> Life {
+    match proc_stat(pid) {
+        Ok(stat) => stat.and_then(|s| parse_stat(&s)).map_or(Life::Gone, Life::Since),
+        Err(CannotTell) => Life::Unknown,
+    }
+}
+
+/// The start time of process `pid`, when it is known to live. What is to
+/// be removed when a process has ended asks [`proc_life`].
+pub fn proc_start_time(pid: u32) -> Option<u64> {
+    match proc_life(pid) { Life::Since(start) => Some(start), Life::Gone | Life::Unknown => None }
+}
+
+/// The parent of live process `pid` (`None`: no such process, or a zombie).
+pub fn proc_parent(pid: u32) -> Result<Option<u32>, CannotTell> {
+    Ok(proc_stat(pid)?.and_then(|s| super::session_records::parse_stat_parent(&s)))
 }
 
 /// One record: whose, how many threads, and the OS/2 process id it stands
@@ -185,6 +236,7 @@ impl Locked {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.path(name)) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if ran_out(&e) => return Err(e),
             // A link or something else odd: malformed.
             Err(_) => return Ok(Some(None)),
         };
@@ -222,6 +274,7 @@ impl Locked {
                 parse_counter(&buf)
             }
             Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) if ran_out(&e) => return Err(e),
             // A link or something else odd: start again.
             Err(_) => { self.remove(PID_COUNTER); None }
         };
@@ -271,8 +324,8 @@ impl SessionDir {
         let own = session_dir_in(&base, private, std::process::id());
         // Remove what killed private sessions left behind (never the
         // login's directory, whose name has no process id).
-        let start_time: StartTimeFn = Arc::new(proc_start_time);
-        sweep_stale(&base, &own, &start_time);
+        let life: LifeFn = Arc::new(proc_life);
+        sweep_stale(&base, &own, &life);
         Self::at(own)
     }
 
@@ -344,7 +397,7 @@ const MAX_SWEPT: usize = 4096;
 /// while it has no record and the process its name gives lives (it may be
 /// starting). Only the files a session writes are removed, so a directory
 /// holding anything else stays too. Returns how many were removed.
-pub fn sweep_stale(base: &std::path::Path, own: &std::path::Path, start_time: &StartTimeFn) -> usize {
+pub fn sweep_stale(base: &std::path::Path, own: &std::path::Path, life: &LifeFn) -> usize {
     let prefix = format!("{SESSION_PREFIX}{}-", euid());
     let Ok(entries) = std::fs::read_dir(base) else { return 0 };
     let mut removed = 0;
@@ -362,7 +415,7 @@ pub fn sweep_stale(base: &std::path::Path, own: &std::path::Path, start_time: &S
         let Some(creator) = parse_u32(rest) else { continue };
         let path = entry.path();
         if path == own { continue; }
-        if remove_if_stale(&path, creator, start_time) {
+        if remove_if_stale(&path, creator, life) {
             log::debug!("removed the stale session directory {}", path.display());
             removed += 1;
         }
@@ -371,7 +424,7 @@ pub fn sweep_stale(base: &std::path::Path, own: &std::path::Path, start_time: &S
 }
 
 /// [`sweep_stale`] for one directory, under its lock.
-fn remove_if_stale(path: &std::path::Path, creator: u32, start_time: &StartTimeFn) -> bool {
+fn remove_if_stale(path: &std::path::Path, creator: u32, life: &LifeFn) -> bool {
     // Not made again by `lock` when it is gone meanwhile.
     if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) { return false; }
     let Ok(l) = SessionDir::at(path.to_path_buf()).lock() else { return false };
@@ -382,12 +435,12 @@ fn remove_if_stale(path: &std::path::Path, creator: u32, start_time: &StartTimeF
         if parse_name(&file).is_none() { continue; }
         let Some(name) = file.to_str() else { continue };
         match l.read(name) {
-            Ok(Some(Some(rec))) if start_time(rec.who.pid) == Some(rec.who.start) => return false,
+            Ok(Some(Some(rec))) if life(rec.who.pid).may_be(rec.who.start) => return false,
             Ok(_) => records.push(name.to_string()),
             Err(_) => return false,
         }
     }
-    if records.is_empty() && start_time(creator).is_some() { return false; }
+    if records.is_empty() && life(creator).may_live() { return false; }
     for name in records.iter().map(String::as_str).chain([PID_COUNTER]).chain(TABLES) {
         l.remove(name);
     }
@@ -517,14 +570,22 @@ pub fn remove_package_record(guarded: &std::path::Path, pid: u32) {
 }
 
 /// The package of live host process `pid`, by its record (its start time
-/// checked against `start_time`); `None` without one.
-pub fn package_of(guarded: &std::path::Path, pid: u32, start_time: &dyn Fn(u32) -> Option<u64>) -> Option<String> {
+/// checked against `life`); `None` without one. [`CannotTell`] is no
+/// answer to let anything through by.
+pub fn package_of(guarded: &std::path::Path, pid: u32, life: &dyn Fn(u32) -> Life) -> Result<Option<String>, CannotTell> {
     let path = guarded.join(format!("{PACKAGE_RECORD_PREFIX}{pid}"));
-    let f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
     let mut buf = Vec::new();
-    f.take(MAX_PACKAGE_RECORD as u64).read_to_end(&mut buf).ok()?;
-    let (start, package) = parse_package_record(&buf)?;
-    (start_time(pid) == Some(start)).then_some(package)
+    match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
+        .and_then(|f| f.take(MAX_PACKAGE_RECORD as u64).read_to_end(&mut buf)) {
+        Ok(_) => {}
+        Err(e) if ran_out(&e) => return Err(CannotTell),
+        Err(_) => return Ok(None),
+    }
+    let Some((start, package)) = parse_package_record(&buf) else { return Ok(None) };
+    match life(pid) {
+        Life::Unknown => Err(CannotTell),
+        life => Ok((life == Life::Since(start)).then_some(package)),
+    }
 }
 
 /// A package record's start time and package ID.
@@ -571,7 +632,7 @@ pub struct ThreadSession {
     /// Threads this process runs (as recorded).
     threads: u32,
     next_seq: u32,
-    start_time: StartTimeFn,
+    life: LifeFn,
     /// The directory cannot be used: only this process's threads count.
     local_only: bool,
     /// The process left the session (it is ending): nothing more is
@@ -584,8 +645,8 @@ impl ThreadSession {
     pub fn dir_path(&self) -> &std::path::Path { self.dir.path() }
 
     /// A session at `dir` with `limit` threads for process `me`.
-    pub fn new(dir: SessionDir, limit: u32, me: Identity, start_time: StartTimeFn) -> Self {
-        ThreadSession { dir, limit, me, os2pid: 0, threads: 0, next_seq: 0, start_time, local_only: false, left: false }
+    pub fn new(dir: SessionDir, limit: u32, me: Identity, life: LifeFn) -> Self {
+        ThreadSession { dir, limit, me, os2pid: 0, threads: 0, next_seq: 0, life, local_only: false, left: false }
     }
 
     /// The same session for OS/2 process `os2pid`.
@@ -604,7 +665,7 @@ impl ThreadSession {
     pub fn for_this_process(limit: u32) -> Self {
         let pid = std::process::id();
         let start = proc_start_time(pid).unwrap_or(0);
-        Self::new(SessionDir::from_env(), limit, Identity { pid, start }, Arc::new(proc_start_time))
+        Self::new(SessionDir::from_env(), limit, Identity { pid, start }, Arc::new(proc_life))
     }
 
     pub fn limit(&self) -> u32 { self.limit }
@@ -624,7 +685,7 @@ impl ThreadSession {
     }
 
     fn is_alive(&self, who: Identity) -> bool {
-        (self.start_time)(who.pid) == Some(who.start)
+        (self.life)(who.pid).may_be(who.start)
     }
 
     /// Threads counted by every live record except this process's own
@@ -768,7 +829,7 @@ impl ThreadSession {
         };
         l.remove(&name);
         let Some(pid) = child.filter(|&p| p != 0 && p <= PID_MAX) else { return };
-        if let Some(start) = (self.start_time)(pid) {
+        if let Life::Since(start) = (self.life)(pid) {
             let own = process_name(pid);
             if !matches!(l.read(&own), Ok(Some(Some(_)))) {
                 let _ = l.write(&own, &Record { who: Identity { pid, start }, threads: 1, os2pid });
@@ -886,6 +947,9 @@ impl SessionTables<'_> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(at(name)) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            // Not the table's fault, so it stays (ADR-0244: it was removed,
+            // and every other program of the session lost its blocks).
+            Err(e) if ran_out(&e) => return Err(e),
             Err(_) => { let _ = std::fs::remove_file(at(name)); return Ok(None); }
         };
         let meta = f.metadata()?;
@@ -904,6 +968,7 @@ impl SessionTables<'_> {
     /// Replace table `name` with `bytes` (written aside, then renamed over
     /// it, so a process killed meanwhile leaves the old table).
     pub fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        debug_assert!(TABLES.contains(&name), "{name} is not removed with the session");
         let Some(place) = self.place(name, true)? else {
             return Err(std::io::Error::other("no guarded session directory"));
         };
@@ -1114,7 +1179,7 @@ impl super::SharedState {
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         let old = t.read(TREE_TABLE, MAX_TREE_BYTES).ok().flatten().unwrap_or_default();
         let mut lines: Vec<TreeLine> = parse_tree_table(&old).into_iter()
-            .filter(|l| proc_start_time(l.child.pid) == Some(l.child.start)).collect();
+            .filter(|l| may_run(l.child)).collect();
         let parent = Identity { pid: me, start: my_start };
         lines.extend(kids.into_iter().map(|child| TreeLine { parent, child }));
         let skip = lines.len().saturating_sub(MAX_TREE_LINES);
@@ -1156,11 +1221,12 @@ pub(crate) mod tests {
         let g = guarded_dir(&session);
         assert!(g.is_dir());
         write_package_record(&g, 42, 7, "org.example.p").unwrap();
-        assert_eq!(package_of(&g, 42, &|_| Some(7)).as_deref(), Some("org.example.p"));
-        assert_eq!(package_of(&g, 42, &|_| Some(8)), None, "a pid used again");
-        assert_eq!(package_of(&g, 43, &|_| Some(7)), None, "no record");
+        assert_eq!(package_of(&g, 42, &|_| Life::Since(7)), Ok(Some("org.example.p".into())));
+        assert_eq!(package_of(&g, 42, &|_| Life::Unknown), Err(CannotTell), "not: no package's");
+        assert_eq!(package_of(&g, 42, &|_| Life::Since(8)), Ok(None), "a pid used again");
+        assert_eq!(package_of(&g, 43, &|_| Life::Since(7)), Ok(None), "no record");
         remove_package_record(&g, 42);
-        assert_eq!(package_of(&g, 42, &|_| Some(7)), None);
+        assert_eq!(package_of(&g, 42, &|_| Life::Since(7)), Ok(None));
         write_package_record(&g, 44, 1, "org.example.q").unwrap();
         remove_guarded(&session);
         assert!(!g.exists(), "swept with its records");
@@ -1200,9 +1266,9 @@ pub(crate) mod tests {
         }
         fn kill(&self, pid: u32) { self.0.lock().unwrap().remove(&pid); }
         fn reuse(&self, pid: u32) { self.0.lock().unwrap().insert(pid, 99); }
-        fn f(&self) -> StartTimeFn {
+        fn f(&self) -> LifeFn {
             let m = self.0.clone();
-            Arc::new(move |pid| m.lock().unwrap().get(&pid).copied())
+            Arc::new(move |pid| m.lock().unwrap().get(&pid).map_or(Life::Gone, |s| Life::Since(*s)))
         }
         fn session(&self, dir: &std::path::Path, limit: u32, pid: u32) -> ThreadSession {
             let me = self.spawn(pid);
@@ -1700,6 +1766,70 @@ pub(crate) mod tests {
         procs.kill(200);
         assert_eq!(a.tables().unwrap().host_of(7).unwrap(), None, "a dead process is not found");
         a.settle(r, None);
+    }
+
+    /// Runs `check` in a process of its own (this test alone, `name`, in
+    /// another run of the test program), as what it needs cannot be done
+    /// to the others' process: the function it gets uses up every
+    /// descriptor until what it returns is dropped.
+    pub(crate) fn without_descriptors(name: &str, check: impl FnOnce(&dyn Fn() -> Vec<File>)) {
+        const ALONE: &str = "TEST_WITHOUT_DESCRIPTORS";
+        if std::env::var(ALONE).is_ok_and(|v| v == name) {
+            let few = libc::rlimit { rlim_cur: 128, rlim_max: 128 };
+            // SAFETY: setrlimit reads a struct owned here.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
+            check(&|| std::iter::from_fn(|| File::open("/dev/null").ok()).collect());
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"]).env(ALONE, name).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// ADR-0244: a table or record that cannot be opened for want of a
+    /// descriptor stays: the session's was removed, and with it every
+    /// other program's shared memory.
+    #[test]
+    fn a_table_that_cannot_be_opened_stays() {
+        without_descriptors("loader::session_threads::tests::a_table_that_cannot_be_opened_stays", |use_up| {
+            let d = tempfile::tempdir().unwrap();
+            let procs = Procs::default();
+            let mut a = procs.session(d.path(), 8, 100).with_os2pid(1);
+            a.join(None).unwrap();
+            let t = a.tables().unwrap();
+            t.write(SHARED_MEM_TABLE, b"blocks").unwrap();
+            let all = use_up();
+            let (table, record) = (t.read(SHARED_MEM_TABLE, 64), t.l.read(&process_name(100)));
+            drop(all);
+            assert!(table.is_err_and(|e| ran_out(&e)) && record.is_err_and(|e| ran_out(&e)));
+            assert_eq!(t.read(SHARED_MEM_TABLE, 64).unwrap().as_deref(), Some(&b"blocks"[..]));
+            assert_eq!(proc_life(std::process::id()), Life::Since(proc_start_time(std::process::id()).unwrap()));
+            let _all = use_up();
+            assert_eq!(proc_life(std::process::id()), Life::Unknown);
+        });
+    }
+
+    /// ADR-0244: a process without a descriptor left cannot look at the
+    /// others, and took them all for ended: their records went, and with
+    /// them their shared memory. Not to know is no proof.
+    #[test]
+    fn a_process_that_cannot_look_takes_nobody_for_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let procs = Procs::default();
+        let mut b = procs.session(d.path(), 8, 200).with_os2pid(7);
+        b.join(None).unwrap();
+        let blind: LifeFn = Arc::new(|_| Life::Unknown);
+        let mut a = ThreadSession::new(SessionDir::at(d.path().join("s")), 8, procs.spawn(100), blind).with_os2pid(1);
+        a.join(None).unwrap();
+        assert!(a.has_other_members());
+        assert_eq!(a.tables().unwrap().live_processes().unwrap(), HashSet::from([1, 7]));
+        assert_eq!(files(d.path()).iter().filter(|f| f.starts_with("p-")).count(), 2, "both records stay");
+        // What ends such a doubt is only the host's answer.
+        assert!(Life::Since(5).may_be(5) && !Life::Since(5).may_be(6) && !Life::Gone.may_be(5) && Life::Unknown.may_be(5));
+        for (errno, short) in [(libc::EMFILE, true), (libc::ENFILE, true), (libc::ENOMEM, true), (libc::ENOENT, false), (libc::EACCES, false)] {
+            assert_eq!(ran_out(&std::io::Error::from_raw_os_error(errno)), short, "{errno}");
+        }
     }
 
     #[test]

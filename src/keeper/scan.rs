@@ -166,7 +166,7 @@ impl Scan {
             let kind = self.kind_of(who, &command);
             let record = session_threads::record_of(&self.threads, who).filter(|_| kind == Some(Kind::Program));
             ticks.insert(who, stat.ticks);
-            let package = session_threads::package_of(&guarded, pid, &|_| Some(stat.start));
+            let package = session_threads::package_of(&guarded, pid, &|_| session_threads::Life::Since(stat.start)).unwrap_or_default();
             let row = Row {
                 who, parent: stat.parent, kind: kind.unwrap_or(Kind::Service),
                 os2pid: record.map_or(0, |r| r.os2pid), threads: record.map_or(0, |r| r.threads),

@@ -454,7 +454,7 @@ impl SharedSems {
         Ok(SharedSems {
             base: base as *mut u8, fd, lock_fd: OwnedFd::from(lock_fd),
             exclusive: Mutex::new(()), waiters: Mutex::new(HashMap::new()), me,
-            alive: Box::new(|who: Identity| super::session_threads::proc_start_time(who.pid) == Some(who.start)),
+            alive: Box::new(super::session_threads::may_run),
             held: std::sync::atomic::AtomicUsize::new(0),
         })
     }

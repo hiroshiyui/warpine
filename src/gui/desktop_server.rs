@@ -89,7 +89,7 @@ use crate::desktop::proto::{Area, ClientMsg, Input, InputWant, Pointer, ServerMs
 use crate::desktop::state::{HeldBy, Known, SessionState};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
-use crate::loader::session_threads::{proc_start_time, Identity};
+use crate::loader::session_threads::{may_run, proc_start_time, Identity};
 use crate::loader::kbd_layout::Layout;
 use crate::loader::locale::Os2Locale;
 use crate::settings::locale_names::{Said, MAX_SAID};
@@ -691,7 +691,7 @@ impl Server {
         // A server that died left what its programs need (ADR-0224). This one
         // is started under the desktop lock, so no other writes it.
         let clock = state_clock();
-        let left = SessionState::left_in(dir, clock, |k| proc_start_time(k.pid) == Some(k.start));
+        let left = SessionState::left_in(dir, clock, |k| may_run(Identity { pid: k.pid, start: k.start }));
         // That death is written down before anything can end this server
         // too, else servers that die as they start are never counted.
         if !left.as_ref().is_some_and(|s| SessionState::keep_in(dir, &s.encode()).is_ok()) {
@@ -917,7 +917,7 @@ impl Server {
         self.returning_due = Instant::now() + RETURNING_PERIOD;
         let ended: Vec<u32> = {
             let mut slots = self.slots.lock_or_recover();
-            let ended: Vec<u32> = slots.returning.values().filter(|k| proc_start_time(k.pid) != Some(k.start)).map(|k| k.slot).collect();
+            let ended: Vec<u32> = slots.returning.values().filter(|k| !may_run(Identity { pid: k.pid, start: k.start })).map(|k| k.slot).collect();
             for s in &ended { slots.returning.remove(s); }
             ended
         };
