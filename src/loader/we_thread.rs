@@ -45,7 +45,7 @@ const KERNEL_CODE_ACCESS: u8 = 0x9B;
 /// The words of a WE exception's frame on the ring-0 stack, 8 bytes each:
 /// the stub's vector and error code (or 0), then RIP, CS, RFLAGS, RSP and
 /// SS as the CPU pushed them.
-const FRAME_WORDS: usize = 7;
+pub(crate) const FRAME_WORDS: usize = 7;
 
 /// WE's 64-bit TIB and PIB (ADR-0180 point 5): written beside Warpine's
 /// 32-bit ones, which stay its records, from them; the TIB `WE_TIB_OFFSET`

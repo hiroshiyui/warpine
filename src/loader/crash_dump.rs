@@ -52,6 +52,8 @@ pub struct CrashReport {
     pub vcpu_id:     u32,
     pub context:     CrashContext,
     pub regs:        GuestRegs,
+    /// A WE program: its registers and stack at their 64-bit width.
+    pub wide:        bool,
     pub sregs:       GuestSregs,
     /// Top 32 dwords from the effective guest stack (ESP / SS.base+SP);
     /// `None` where the guest could not read them either (shown `????????`).
@@ -121,6 +123,7 @@ impl Loader {
             vcpu_id,
             context,
             regs,
+            wide: false,
             sregs,
             stack_words,
             code_bytes,
@@ -130,6 +133,25 @@ impl Loader {
             api_history,
             paging,
         }
+    }
+
+    /// [`Self::collect_crash_report`] of a WE program's exception, with the
+    /// frame the CPU left of it: the report shows the program's RIP, RSP and
+    /// RFLAGS and its stack. The vCPU's own are Warpine's exception stub's.
+    pub(crate) fn collect_we_crash_report(
+        &self, vcpu: &dyn VcpuBackend, vcpu_id: u32, frame: Option<[u64; super::we_thread::FRAME_WORDS]>,
+    ) -> CrashReport {
+        let context = frame.map(super::we_thread::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
+            description: "a WE program's exception whose frame cannot be read".into(),
+        });
+        let mut report = self.collect_crash_report(vcpu, vcpu_id, context);
+        let Some([_vector, _error, rip, _cs, rflags, rsp, _ss]) = frame else { return report };
+        report.wide = true;
+        (report.regs.rip, report.regs.rsp, report.regs.rflags) = (rip, rsp, rflags);
+        report.stack_words = (0..CRASH_STACK_WORDS).map(|i| {
+            self.read_at::<u32>(super::guest_ptr::GuestPtr::wide(rsp.checked_add(u64::from(i) * 4)?))
+        }).collect();
+        report
     }
 
     /// The code bytes a report shows at `addr`. The address is the guest's
@@ -248,10 +270,12 @@ fn format_crash_report(r: &CrashReport) -> String {
     let sregs = &r.sregs;
 
     // Effective ESP (same logic as collection)
-    let flat_esp: u32 = if sregs.ss.db == 0 {
-        sregs.ss.base as u32 + regs.rsp as u16 as u32
+    let stack_at: u64 = if r.wide {
+        regs.rsp
+    } else if sregs.ss.db == 0 {
+        u64::from(sregs.ss.base as u32 + regs.rsp as u16 as u32)
     } else {
-        regs.rsp as u32
+        u64::from(regs.rsp as u32)
     };
 
     let ts = format_timestamp(r.timestamp);
@@ -295,11 +319,19 @@ fn format_crash_report(r: &CrashReport) -> String {
 
     // ── General-purpose registers ─────────────────────────────────────────────
     let _ = writeln!(out, "── Registers ───────────────────────────────────────────────────");
-    let _ = writeln!(out, "  EIP=0x{:08X}  EFLAGS=0x{:08X}", regs.rip, regs.rflags);
-    let _ = writeln!(out, "  EAX=0x{:08X}  EBX=0x{:08X}  ECX=0x{:08X}  EDX=0x{:08X}",
-        regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32);
-    let _ = writeln!(out, "  ESI=0x{:08X}  EDI=0x{:08X}  EBP=0x{:08X}  ESP=0x{:08X}",
-        regs.rsi as u32, regs.rdi as u32, regs.rbp as u32, regs.rsp as u32);
+    if r.wide {
+        let _ = writeln!(out, "  RIP=0x{:016X}  RFLAGS=0x{:08X}", regs.rip, regs.rflags);
+        for row in [[("RAX", regs.rax), ("RBX", regs.rbx)], [("RCX", regs.rcx), ("RDX", regs.rdx)],
+                    [("RSI", regs.rsi), ("RDI", regs.rdi)], [("RBP", regs.rbp), ("RSP", regs.rsp)]] {
+            let _ = writeln!(out, "  {}=0x{:016X}  {}=0x{:016X}", row[0].0, row[0].1, row[1].0, row[1].1);
+        }
+    } else {
+        let _ = writeln!(out, "  EIP=0x{:08X}  EFLAGS=0x{:08X}", regs.rip, regs.rflags);
+        let _ = writeln!(out, "  EAX=0x{:08X}  EBX=0x{:08X}  ECX=0x{:08X}  EDX=0x{:08X}",
+            regs.rax as u32, regs.rbx as u32, regs.rcx as u32, regs.rdx as u32);
+        let _ = writeln!(out, "  ESI=0x{:08X}  EDI=0x{:08X}  EBP=0x{:08X}  ESP=0x{:08X}",
+            regs.rsi as u32, regs.rdi as u32, regs.rbp as u32, regs.rsp as u32);
+    }
     let _ = writeln!(out);
 
     // ── Segment registers ─────────────────────────────────────────────────────
@@ -325,9 +357,9 @@ fn format_crash_report(r: &CrashReport) -> String {
 
     // ── Stack ─────────────────────────────────────────────────────────────────
     let _ = writeln!(out, "── Stack (32 dwords from ESP flat 0x{:08X}) ─────────────────────",
-        flat_esp);
+        stack_at);
     for (row, chunk) in r.stack_words.chunks(4).enumerate() {
-        let addr = flat_esp.wrapping_add(row as u32 * 16);
+        let addr = stack_at.wrapping_add(row as u64 * 16);
         let _ = write!(out, "  0x{:08X}: ", addr);
         for w in chunk {
             match w {
@@ -513,6 +545,7 @@ mod tests {
                 rbp: 0x001FFFE0,
                 rflags: 0x00000246,
             },
+            wide: false,
             sregs: GuestSregs::default(),
             stack_words: vec![Some(0xDEADBEEFu32); 32],
             code_bytes: (0u8..32).map(Some).collect(),
@@ -522,6 +555,25 @@ mod tests {
             api_history: vec![],
             paging: crate::loader::paging::PagingStatus::Off,
         }
+    }
+
+    /// A WE program's report shows its own registers and stack, from the
+    /// frame of its exception, at their width; the vCPU's are those of
+    /// Warpine's exception stub (found with `api_abuse`, ADR-0244).
+    #[test]
+    fn a_we_programs_report_is_of_the_program() {
+        let l = Loader::new_mock();
+        let vcpu = crate::loader::vm_backend::mock::MockVcpu::new();
+        l.guest_write::<u32>(0x5000, 0xFEED_F00D).unwrap();
+        let r = l.collect_we_crash_report(&vcpu, 3, Some([14, 0x14, 0, 0x0B, 0x1_0046, 0x5000, 0x13]));
+        assert_eq!((r.regs.rip, r.regs.rsp, r.stack_words[0]), (0, 0x5000, Some(0xFEED_F00D)));
+        let text = format_crash_report(&r);
+        assert!(text.contains("RIP=0x0000000000000000  RFLAGS=0x00010046") && text.contains("RSP=0x0000000000005000"), "{text}");
+        assert!(text.contains("ESP flat 0x00005000") && text.contains("0x00005000: FEEDF00D"), "{text}");
+        // A frame that cannot be read, and a stack at the end of memory.
+        assert!(!l.collect_we_crash_report(&vcpu, 3, None).wide);
+        let end = l.collect_we_crash_report(&vcpu, 3, Some([14, 4, 0x1000, 0x0B, 2, u64::MAX - 4, 0x13]));
+        assert_eq!(end.stack_words, vec![None; CRASH_STACK_WORDS as usize]);
     }
 
     /// The report says whether paging is on and whether CR3 is the

@@ -891,10 +891,7 @@ impl super::Loader {
                             && self.we_resume(&mut *vcpu, frame) {
                             continue;
                         }
-                        let context = frame.map(super::we_thread::exception_context).unwrap_or(CrashContext::UnhandledVmexit {
-                            description: "a WE program's exception whose frame cannot be read".into(),
-                        });
-                        let report = self.collect_crash_report(&*vcpu, vcpu_id, context);
+                        let report = self.collect_we_crash_report(&*vcpu, vcpu_id, frame);
                         self.dump_crash_report(&report);
                         match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
                                                 callback_stack, TC_TRAP) {

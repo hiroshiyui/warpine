@@ -205,7 +205,7 @@ mod tests {
     fn without_a_desktop_there_is_no_box() {
         let loader = super::super::Loader::new_mock();
         let report = CrashReport {
-            vcpu_id: 1, context: CrashContext::TripleFault, regs: Default::default(), sregs: Default::default(),
+            vcpu_id: 1, context: CrashContext::TripleFault, regs: Default::default(), wide: false, sregs: Default::default(),
             stack_words: vec![], code_bytes: vec![], code_addr: 0, exe_name: "A.EXE".into(),
             timestamp: std::time::SystemTime::now(), api_history: vec![], paging: super::super::paging::PagingStatus::Own,
         };
