@@ -2656,6 +2656,10 @@ pub const ERR_CPARMS: u32 = 0x10; // cParameters
 pub const ERR_PARAMS: u32 = 0x14; // ExceptionInfo[9] (9 × u32 = 36 bytes)
 /// Total size of the EXCEPTIONREPORTRECORD (0x38 bytes).
 pub const EXCEPTION_REPORT_SIZE: u32 = 0x38;
+/// The end of the program's private memory kept for exceptions' records,
+/// of a page each: eight exceptions inside one another once the program has
+/// used up the rest.
+pub const EXCEPTION_RECORD_RESERVE: u32 = 64 * 1024;
 
 // EXCEPTIONREGISTRATIONRECORD guest layout — byte offsets
 pub const XERREC_PREV:    u32 = 0x00; // prev_structure (next node toward chain end)

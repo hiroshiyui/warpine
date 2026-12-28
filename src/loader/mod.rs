@@ -844,7 +844,8 @@ impl Loader {
 
         // Private allocations end where the shared arena begins; they start
         // at a random page with WARPINE_ASLR=1 (ADR-0125 addendum).
-        let mem_mgr = MemoryManager::new(managers::process_alloc_base(), DYNAMIC_ALLOC_END);
+        let mem_mgr = MemoryManager::new(managers::process_alloc_base(), DYNAMIC_ALLOC_END)
+            .with_record_reserve(EXCEPTION_RECORD_RESERVE);
         let alloc_pending = mem_mgr.pending_flag();
         let handle_mgr = HandleManager::new();
         let resource_mgr = ResourceManager::new();
@@ -1072,7 +1073,8 @@ impl Loader {
         let guest_mem_size = GUEST_MEM_SIZE as usize; // all of it: the PDPT area lies near the top
         let guest_mem = GuestMemory::alloc(guest_mem_size);
         vm.register_guest_memory(0, guest_mem_size as u64, guest_mem.host_base_addr()).unwrap();
-        let mem_mgr = MemoryManager::new(DYNAMIC_ALLOC_BASE, DYNAMIC_ALLOC_END);
+        let mem_mgr = MemoryManager::new(DYNAMIC_ALLOC_BASE, DYNAMIC_ALLOC_END)
+            .with_record_reserve(EXCEPTION_RECORD_RESERVE);
         let alloc_pending = mem_mgr.pending_flag();
         let shared = Arc::new(SharedState {
             mem_mgr:      Mutex::new(mem_mgr),

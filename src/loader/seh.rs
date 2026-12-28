@@ -181,8 +181,9 @@ impl super::Loader {
     /// Allocate guest memory for an EXCEPTIONREPORTRECORD and CONTEXTRECORD,
     /// populate them from the fault context, and return their addresses along
     /// with the allocation list (for later freeing). `None` when the
-    /// allocator is full: the guest controls that (code review 2026-12-03:
-    /// it was a host panic), so no handler can run.
+    /// allocator and its reserve ([`EXCEPTION_RECORD_RESERVE`]) are full: the
+    /// guest controls that (code review 2026-12-03: it was a host panic),
+    /// so no handler can run.
     pub(crate) fn alloc_exception_records(
         &self,
         fault: &FaultContext,
@@ -195,8 +196,8 @@ impl super::Loader {
         // Kept from the program's DosFreeMem, as Warpine's other records
         // (code review, round four: a handler could free them, and the
         // block went to something else before Warpine freed it again).
-        let exc_report = mem.alloc_kept(EXCEPTION_REPORT_SIZE)?;
-        let Some(ctx_record) = mem.alloc_kept(CONTEXT_RECORD_SIZE) else {
+        let exc_report = mem.alloc_record(EXCEPTION_REPORT_SIZE)?;
+        let Some(ctx_record) = mem.alloc_record(CONTEXT_RECORD_SIZE) else {
             mem.free(exc_report);
             return None;
         };
@@ -277,7 +278,8 @@ impl super::Loader {
             .and_then(|head| self.guest_read::<u32>(head))
             .unwrap_or(XCPT_CHAIN_END);
         if chain_head == XCPT_CHAIN_END {
-            return None; // No handlers registered
+            debug!("SEH: no handlers registered on thread {vcpu_id}");
+            return None;
         }
         if !self.plausible_registration(chain_head) {
             warn!("SEH: chain_head=0x{:08X} is not a readable record; ignoring", chain_head);
@@ -294,8 +296,11 @@ impl super::Loader {
         let next_handler = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_PREV))
             .unwrap_or(XCPT_CHAIN_END);
 
-        let (exc_report, ctx_record, guest_allocs) =
-            self.alloc_exception_records(&fault, xcpt_code, flags, fault.eip, params)?;
+        let Some((exc_report, ctx_record, guest_allocs)) =
+            self.alloc_exception_records(&fault, xcpt_code, flags, fault.eip, params) else {
+            warn!("SEH: no guest memory left for the records of xcpt=0x{xcpt_code:08X}: no handler runs");
+            return None;
+        };
 
         debug!("SEH: dispatching xcpt=0x{:08X} to handler=0x{:08X} (reg=0x{:08X})",
                xcpt_code, handler_fn, chain_head);
@@ -365,7 +370,7 @@ impl super::Loader {
         };
 
         // Allocate CONTEXTRECORD (using zeroed fault); pass caller's exc_rec directly.
-        let Some(ctx_record) = self.alloc_for_warpine(CONTEXT_RECORD_SIZE) else {
+        let Some(ctx_record) = self.shared.mem_mgr.lock_or_recover().alloc_record(CONTEXT_RECORD_SIZE) else {
             return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
         };
         self.write_context_record(ctx_record, &fault);
@@ -412,7 +417,7 @@ impl super::Loader {
             }
             p_report
         } else {
-            let Some(rec) = self.alloc_for_warpine(EXCEPTION_REPORT_SIZE) else {
+            let Some(rec) = self.shared.mem_mgr.lock_or_recover().alloc_record(EXCEPTION_REPORT_SIZE) else {
                 return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
             };
             allocs.push(rec);
@@ -420,7 +425,7 @@ impl super::Loader {
             self.write_exception_report(rec, XCPT_UNWIND, EH_UNWINDING, 0, &[]);
             rec
         };
-        let Some(ctx) = self.alloc_for_warpine(CONTEXT_RECORD_SIZE) else {
+        let Some(ctx) = self.shared.mem_mgr.lock_or_recover().alloc_record(CONTEXT_RECORD_SIZE) else {
             self.free_exception_records(allocs);
             return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
         };
@@ -502,8 +507,9 @@ mod tests {
     use super::super::mutex_ext::MutexExt;
     use super::{breakpoint_length, xcpt_code_for_vector};
 
-    /// Code review 2026-12-03: a full allocator gives no handler (and no
-    /// panic); a registration record high in guest memory is accepted, one
+    /// A program that used up its memory still gets its handlers called
+    /// (api_abuse), up to eight exceptions deep. Code review 2026-12-03:
+    /// past the reserve there is no handler (and no panic); a registration record high in guest memory is accepted, one
     /// in protected memory or unreadable is not.
     #[test]
     fn exception_records_fail_softly_and_records_are_checked() {
@@ -512,7 +518,17 @@ mod tests {
         assert!(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).is_some());
         while l.shared.mem_mgr.lock_or_recover().alloc(0x10_0000).is_some() {}
         while l.shared.mem_mgr.lock_or_recover().alloc(PAGE_SIZE).is_some() {}
+        let mut nested = Vec::new();
+        for _ in 0..EXCEPTION_RECORD_RESERVE / (2 * PAGE_SIZE) {
+            nested.push(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).expect("from the reserve").2);
+            assert!(l.shared.mem_mgr.lock_or_recover().alloc(PAGE_SIZE).is_none(), "not the program's");
+        }
         assert!(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).is_none());
+        for records in nested.into_iter().rev() { l.free_exception_records(records); }
+        let mut mem = l.shared.mem_mgr.lock_or_recover();
+        assert!(mem.alloc(PAGE_SIZE).is_none(), "the reserve is one again");
+        assert_eq!((mem.largest_free(), mem.check_invariants()), (0, Ok(())));
+        drop(mem);
         assert!(l.plausible_registration(0x0900_0000), "above 128 MB, inside the allocator");
         assert!(!l.plausible_registration(PAGING_HIGH_BASE), "the paging blocks below the PDPTs");
         assert!(!l.plausible_registration(0));

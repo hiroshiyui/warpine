@@ -80,6 +80,8 @@ pub struct MemoryManager<A: Address = u32> {
     free_by_size: BTreeSet<(A, A)>,
     pub next_free: A,
     limit: A,
+    /// Bytes past `limit` that only [`Self::alloc_record`] may use.
+    reserve: A,
     /// The highest address ever handed out: memory below it may hold what
     /// an earlier allocation left (`next_free` drops when the top block is
     /// freed).
@@ -115,6 +117,7 @@ impl<A: Address> MemoryManager<A> {
             free_by_size: BTreeSet::new(),
             next_free: base,
             limit,
+            reserve: A::ZERO,
             high_water: base,
             pending: Vec::new(),
             pending_flag: Arc::default(),
@@ -122,6 +125,13 @@ impl<A: Address> MemoryManager<A> {
             freeing: std::collections::HashSet::new(),
             program_changes: std::collections::HashSet::new(),
         }
+    }
+
+    /// Keep the last `bytes` of the region for exception records
+    /// ([`Self::alloc_record`]). Before the first allocation.
+    pub fn with_record_reserve(mut self, bytes: A) -> Self {
+        (self.limit, self.reserve) = (self.limit - bytes, bytes);
+        self
     }
 
     /// How many blocks are the program's, Warpine's own not counted.
@@ -215,6 +225,18 @@ impl<A: Address> MemoryManager<A> {
         Some(addr)
     }
 
+    /// [`Self::alloc_kept`] for an exception's records, from the reserve
+    /// when the program has used up its memory: its handlers run then too
+    /// (OS/2 builds the records on the thread's stack), a C++ `bad_alloc`
+    /// above all.
+    pub fn alloc_record(&mut self, size: A) -> Option<A> {
+        if let Some(addr) = self.alloc_kept(size) { return Some(addr); }
+        self.limit += self.reserve;
+        let addr = self.alloc_kept(size);
+        self.limit = self.limit - self.reserve;
+        addr
+    }
+
     /// [`Self::alloc_kept`] at the start of a 64 KB tile.
     pub fn alloc_tile_kept(&mut self, size: A) -> Option<A> {
         let addr = self.alloc_tile_aligned(size)?;
@@ -279,7 +301,7 @@ impl<A: Address> MemoryManager<A> {
 
     /// Whether `addr` lies in memory this allocator has and nobody holds.
     pub fn is_free(&self, addr: A) -> bool {
-        (addr >= self.next_free && addr < self.limit)
+        (addr >= self.next_free && addr < self.limit + self.reserve)
             || self.free.range(..=addr).next_back().is_some_and(|(&b, &n)| addr - b < n)
     }
 
