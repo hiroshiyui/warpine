@@ -301,6 +301,9 @@ impl super::Loader {
     /// DosConnectNPipe (ordinal 241): listen for a client. Blocking: wait
     /// until one opens the pipe; non-blocking: `ERROR_PIPE_NOT_CONNECTED`
     /// but listening. A client that came and went: `ERROR_BROKEN_PIPE`.
+    /// Another thread closing the instance's last handle ends the wait with
+    /// what the next call on it gets, `ERROR_BAD_PIPE` (ADR-0244,
+    /// unverified): else the closed pipe listened until a client came.
     pub fn dos_connect_npipe(&self, h: u32) -> u32 {
         let Some((NpEnd::Server(inst), _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         let mut st = inst.st.lock_or_recover();
@@ -328,8 +331,10 @@ impl super::Loader {
             if self.np_stop() || self.interrupted() {
                 return ERROR_INTERRUPT;
             }
-            st = inst.cond.wait_timeout(st, std::time::Duration::from_millis(100))
-                .map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+            drop(inst.cond.wait_timeout(st, std::time::Duration::from_millis(100)));
+            // The handle table comes before an instance's lock.
+            if !self.shared.handle_mgr.lock_or_recover().serves(&inst) { return ERROR_BAD_PIPE; }
+            st = inst.st.lock_or_recover();
         }
     }
 
@@ -757,6 +762,38 @@ mod tests {
         // Not a named pipe.
         assert_eq!(l.dos_connect_npipe(1), ERROR_BAD_PIPE);
         assert_eq!(l.dos_query_nph_state(0x7777, PSTATE), ERROR_BAD_PIPE);
+    }
+
+    /// ADR-0244: DosClose by another thread ends DosConnectNPipe's wait
+    /// (it listened on, and a client could open the closed pipe); a
+    /// duplicate handle keeps the pipe listening.
+    #[test]
+    fn closing_a_listening_pipe_ends_the_wait() {
+        let (l, _d) = loader();
+        let l = Arc::new(l);
+        let hs = create(&l, "\\PIPE\\SHUT", NP_ACCESS_DUPLEX, 1).unwrap();
+        l.guest_write::<u32>(PH, u32::MAX).unwrap();
+        assert_eq!(l.dos_dup_handle(hs, PH), NO_ERROR);
+        let twin = l.guest_read::<u32>(PH).unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        let l2 = l.clone();
+        let t = std::thread::spawn(move || done.send(l2.dos_connect_npipe(hs)).unwrap());
+        let listening = || {
+            assert_eq!(l.dos_peek_npipe(hs, BUF2, 16, PCB, PAVAIL, PSTATE), NO_ERROR);
+            l.guest_read::<u32>(PSTATE) == Some(NP_STATE_LISTENING)
+        };
+        while !listening() { std::thread::yield_now(); }
+        assert_eq!(l.dos_close(hs), NO_ERROR);
+        assert!(ended.recv_timeout(Duration::from_millis(400)).is_err(), "the other handle listens");
+        assert_eq!(l.dos_close(twin), NO_ERROR);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(ERROR_BAD_PIPE));
+        t.join().unwrap();
+        // Its name goes with the accepting thread's next step.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while open(&l, "\\PIPE\\SHUT", OPEN_ACCESS_READWRITE) != Err(ERROR_FILE_NOT_FOUND) {
+            assert!(Instant::now() < deadline, "the name stays");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Server and client in one process: states, messages, peek, modes,

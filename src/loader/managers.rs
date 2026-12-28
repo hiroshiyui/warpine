@@ -455,6 +455,11 @@ impl HandleManager {
         self.handles.contains_key(&h)
     }
 
+    /// Whether a handle still names pipe instance `inst`.
+    pub fn serves(&self, inst: &Arc<super::npipe::ServerInstance>) -> bool {
+        self.handles.values().any(|e| matches!(&e.obj, PipeObject::Server(i) if Arc::ptr_eq(i, inst)))
+    }
+
     /// Put `entry` at handle number `h` (what `DosDupHandle` does).
     pub fn replace(&mut self, h: u32, entry: PipeHandle) {
         self.handles.insert(h, entry);
