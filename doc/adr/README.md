@@ -253,3 +253,4 @@ A changed decision gets a new record that supersedes the old one; the old record
 | [0243](0243-what-version-1-promises.md) | What version 1.0 promises to programs | Accepted | 2026-12-27 |
 | [0244](0244-calls-under-abuse.md) | The calls under abuse | Accepted | 2026-12-28 |
 | [0245](0245-missing-calls-and-versions.md) | Missing calls, and Warpine's version | Accepted | 2026-12-28 |
+| [0246](0246-warpines-own-calls-before-1-0.md) | Warpine's own calls before 1.0 | Accepted | 2026-12-28 |
