@@ -27,6 +27,11 @@ DosError = "provisional: a stub"
 DosSetPriority = "provisional: a stub"
 DosDevIOCtl = "provisional: a stub"
 DosQuerySysState = "provisional: a stub"
+DosQueryFileMode16 = "provisional: the reference does not describe it"
+DosRawReadNPipe = "provisional: the reference does not describe it"
+DosRawWriteNPipe = "provisional: the reference does not describe it"
+DosFlatToSel = "provisional: the reference does not describe it"
+DosSelToFlat = "provisional: the reference does not describe it"
 
 [QUECALLS]
 mark = "stable"

@@ -362,7 +362,7 @@ fn test_we_hello(compiler: &str) {
         assert!(!required, "no high memory here, and it is required:\n{out}");
         eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
     } else {
-        assert_eq!(out.matches("ok   ").count(), 70, "{compiler} high:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 73, "{compiler} high:\n{out}");
     }
     // The pool alone and no high memory, as such a host gives them
     // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.

@@ -474,6 +474,33 @@ static int run_high(void)
         if (q) WrpIoCloseQueue(q);
         if (hf) { DosClose(hf); DosDelete("C:\\WEAIO.TXT"); }
     }
+    {   /* The large files' own names, their LONGLONG one argument. */
+        HFILE hf = 0;
+        ULONG action = 0;
+        LONGLONG *at = e ? (LONGLONG *)(e + 0x12000) : 0;
+        const LONGLONG five_gb = 5LL << 30;
+        int okay = e && DosOpenL("C:\\WELARGE.TMP", &hf, &action, five_gb, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                                 OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
+        check("DosOpenL makes a file of 5 GB, whose end DosSetFilePtrL tells past 4 GB",
+              okay && DosSetFilePtrL(hf, 0, FILE_END, at) == NO_ERROR && *at == five_gb
+              && DosSetFilePtrL(hf, -five_gb - 1, FILE_CURRENT, at) == ERROR_NEGATIVE_SEEK && *at == five_gb);
+        check("DosSetFileSizeL sets a size past 4 GB",
+              okay && DosSetFileSizeL(hf, five_gb + 7) == NO_ERROR && DosSetFilePtrL(hf, 0, FILE_END, at) == NO_ERROR && *at == five_gb + 7
+              && DosSetFileSizeL(hf, -1) == ERROR_INVALID_PARAMETER);
+        if (hf) { DosClose(hf); DosDelete("C:\\WELARGE.TMP"); }
+    }
+    {   /* The same on a protected handle, its lock ID asked for. */
+        HFILE hf = 0;
+        ULONG action = 0;
+        FHLOCK lock = 0;
+        LONGLONG at = 0;
+        int okay = DosProtectOpenL("C:\\WELARGE.TMP", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                                   OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE | OPEN_FLAGS_PROTECTED_HANDLE, NULL, &lock) == NO_ERROR;
+        check("DosProtectSetFileSizeL and DosProtectSetFilePtrL want the handle's lock ID",
+              okay && DosProtectSetFileSizeL(hf, 6LL << 30, lock) == NO_ERROR && DosProtectSetFilePtrL(hf, 0, FILE_END, &at, lock) == NO_ERROR
+              && at == 6LL << 30 && DosProtectSetFilePtrL(hf, 0, FILE_END, &at, lock + 1) != NO_ERROR && DosSetFileSizeL(hf, 1) != NO_ERROR);
+        if (hf) { DosProtectClose(hf, lock); DosDelete("C:\\WELARGE.TMP"); }
+    }
     n = 64;
     /* Refused until round nineteen: no mark gives this buffer a length,
      * and the call now takes it where it is, sized by its length's place. */

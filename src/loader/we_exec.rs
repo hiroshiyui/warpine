@@ -580,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 341), (Reach::Whole, 722)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 343), (Reach::Whole, 726)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -2814,6 +2814,23 @@ mod tests {
         assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x400, pcount, FIL_QUERYEASFROMLIST), ERROR_INVALID_PARAMETER);
     }
 
+    /// The calls with one `LONGLONG` by value.
+    const WIDE_VALUE_CALLS: &[&str] = &["DosOpenL", "DosProtectOpenL", "DosProtectSetFilePtrL", "DosProtectSetFileSizeL", "DosSetFilePtrL", "DosSetFileSizeL"];
+
+    /// A row's values are 32 bits wide, so a call with a `LONGLONG` by
+    /// value goes the native way, which takes it whole: the calls that
+    /// have fewer arguments than a 32-bit program's stack has words.
+    #[test]
+    fn calls_with_a_64_bit_value_go_natively() {
+        let mut wide: Vec<&str> = WE_CALLS.iter()
+            .filter(|c| crate::loader::constants::module_base(c.module).and_then(|base| api_registry::find(base + api_registry::find_by_module_and_name(c.module, c.name)?))
+                .is_some_and(|e| c.module == "DOSCALLS" && c.args < e.argc))
+            .map(|c| c.name).collect();
+        for name in &wide { assert_eq!(route(api_registry::find_by_module_and_name("DOSCALLS", name).expect("a call")), Route::Native, "{name}"); }
+        wide.sort_unstable();
+        assert_eq!(wide, WIDE_VALUE_CALLS);
+    }
+
     /// The native calls (ADR-0213) are registry calls and rows of the
     /// table whose arguments the native path may pass whole: no place
     /// the boundary lowers first, no structure the
@@ -2830,7 +2847,10 @@ mod tests {
             let call = WE_CALLS.iter().find(|c| c.module == n.module && c.name == n.name).unwrap_or_else(|| panic!("{} is a WE call", n.name));
             assert_eq!(call.mparams, 0, "{}", n.name);
             assert!(struct_args(n.module, n.name).is_empty(), "{}: no structure converted", n.name);
-            assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args == entry.argc, "{}", n.name);
+            // A LONGLONG by value is one register here, two words on a
+            // 32-bit program's stack (`gen_api`'s WIDE_VALUE_CALLS).
+            let wide = u8::from(WIDE_VALUE_CALLS.contains(&n.name));
+            assert!(usize::from(call.args) <= super::super::we_native::NATIVE_ARGS && call.args + wide == entry.argc, "{}", n.name);
             assert!(!LOWERED_MPARAM_CALLS.contains(&(n.module, n.name)), "{}", n.name);
             assert!(TABLE_CALLS.iter().all(|t| t.name != n.name), "{}: no table of strings", n.name);
         }
@@ -2928,7 +2948,7 @@ mod tests {
             let ordinal = api_registry::find_by_module_and_name(c.module, c.name).expect("in the registry")
                 + crate::loader::constants::module_base(c.module).expect("a module");
             let entry = api_registry::find(ordinal).expect("its entry");
-            assert_eq!(entry.argc, c.args, "{}'s argc", c.name);
+            assert_eq!(entry.argc, c.args + u8::from(WIDE_VALUE_CALLS.contains(&c.name)), "{}'s argc", c.name);
         }
     }
 

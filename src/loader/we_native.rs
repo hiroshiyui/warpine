@@ -6,7 +6,7 @@
 //! kind and the refusal. The registry's entry makes the same handler's
 //! narrow pointers for 32-bit programs.
 
-use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
+use super::constants::{ENUMEA_REFTYPE_FHANDLE, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, FIL_QUERYEASFROMLIST,
                        FIL_QUERYEASFROMLISTL, FIL_QUERYEASIZE, FIL_QUERYEASIZEL, NO_ERROR};
 use super::guest_ptr::{GuestPtr, NO_MEMORY, Span, THROUGH_LOW_MAX};
 use super::mutex_ext::MutexExt;
@@ -56,6 +56,8 @@ fn read(len: u32) -> Span {
 /// A `ULONG` the call writes (and may read first).
 const PLACE: Span = Span::Bytes { len: 4, written: true };
 
+/// A `LONGLONG`'s place the call writes.
+const WIDE_PLACE: Span = Span::Bytes { len: 8, written: true };
 /// A pointer's place the call writes: 8 bytes in a WE program, of which
 /// the handler writes the low four (`raised`).
 const POINTER_PLACE: Span = Span::Bytes { len: POINTER_BYTES, written: true };
@@ -111,12 +113,9 @@ fn raised(l: &super::Loader, place: u32, f: impl FnOnce(u32) -> u32) -> u32 {
 /// the place (its copy, for one in the area). A program that changes a
 /// place below 4 GB meanwhile gets at most its buffer's copy filled,
 /// which is a block of Warpine's of whole pages, and that much written
-/// back. Without a place (`DosQueryCurrentDir` allows none) the buffer
-/// is taken as a path's.
+/// back. Without a place there is no buffer: the handler refuses the call.
 fn sized_by_place(l: &super::Loader, buffer: u64, place: u64, others: &[(u64, Span)], f: impl FnOnce(u32, u32, &[u32]) -> u32) -> ApiResult {
-    /// `CCHMAXPATH`: the longest path with its NUL.
-    const PATH_BYTES: u32 = 260;
-    let len = if place == 0 { PATH_BYTES } else { l.read_at::<u32>(GuestPtr::wide(place)).unwrap_or(0) };
+    let len = if place == 0 { 0 } else { l.read_at::<u32>(GuestPtr::wide(place)).unwrap_or(0) };
     // Both calls answer a name or two, far below what a copy holds.
     let mut ptrs = vec![(buffer, written(len.min(THROUGH_LOW_MAX))), (place, PLACE)];
     ptrs.extend_from_slice(others);
@@ -386,6 +385,23 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosProtectOpen(…, peaop2, pfhFileHandleLockID).
     WeNative { module: "DOSCALLS", name: "DosProtectOpen",
                handler: |l, _v, _i, a| open(l, a, a[8], |p, eaop2| l.dos_protect_open(p[0], p[1], p[2], super::doscalls::NewFile { size: i64::from(value(a[3])), attributes: value(a[4]) }, value(a[5]), value(a[6]), eaop2, p[3])) },
+    // The large files' own names: a LONGLONG is one argument.
+    WeNative { module: "DOSCALLS", name: "DosOpenL",
+               handler: |l, _v, _i, a| open(l, a, 0, |p, eaop2| l.dos_open_plain(p[0], p[1], p[2], super::doscalls::NewFile { size: a[3] as i64, attributes: value(a[4]) }, value(a[5]), value(a[6]), eaop2)) },
+    WeNative { module: "DOSCALLS", name: "DosProtectOpenL",
+               handler: |l, _v, _i, a| open(l, a, a[8], |p, eaop2| l.dos_protect_open(p[0], p[1], p[2], super::doscalls::NewFile { size: a[3] as i64, attributes: value(a[4]) }, value(a[5]), value(a[6]), eaop2, p[3])) },
+    // DosSetFilePtrL(hFile, ib, method, ibActual) / DosProtectSetFilePtrL(…, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosSetFilePtrL",
+               handler: |l, _v, _i, a| through(l, &[(a[3], WIDE_PLACE)], |p| l.plain(value(a[0]), || l.dos_set_file_ptr_l(value(a[0]), a[1] as i64, value(a[2]), p[0]))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFilePtrL",
+               handler: |l, _v, _i, a| through(l, &[(a[3], WIDE_PLACE)], |p| {
+                   l.dos_protect(value(a[0]), value(a[4]), || l.dos_set_file_ptr_l(value(a[0]), a[1] as i64, value(a[2]), p[0]))
+               }) },
+    // DosSetFileSizeL(hFile, cbSize) / DosProtectSetFileSizeL(…, fhFileHandleLockID).
+    WeNative { module: "DOSCALLS", name: "DosSetFileSizeL",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.plain(value(a[0]), || l.dos_set_file_size_l(value(a[0]), a[1] as i64))) },
+    WeNative { module: "DOSCALLS", name: "DosProtectSetFileSizeL",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.dos_protect(value(a[0]), value(a[2]), || l.dos_set_file_size_l(value(a[0]), a[1] as i64))) },
     // DosCreateDir(pszDirName, peaop2).
     WeNative { module: "DOSCALLS", name: "DosCreateDir",
                handler: |l, _v, _i, a| ApiResult::Normal(with_eaop2(l, a[1], false, |eaop2| low(l, &[(a[0], Span::Str)], |p| l.dos_create_dir_with_eas(p[0], eaop2)))) },
@@ -668,14 +684,17 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     // DosFreeThreadLocalMemory(p): the thread-local words' address, below 4 GB.
     WeNative { module: "DOSCALLS", name: "DosFreeThreadLocalMemory",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_free_thread_local_memory(address(l, a[0]))) },
-    // Stubs that read nothing of their pointers.
+    // Refused for the most part, as for a 32-bit program.
     WeNative { module: "DOSCALLS", name: "DosDevIOCtl",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_dev_ioctl(value(a[0]), value(a[1]), value(a[2]), address(l, a[3]), value(a[4]), address(l, a[5]),
                                                                        address(l, a[6]), value(a[7]), address(l, a[8]))) },
-    // DosFSCtl and DosDebug answer as the registry's stubs do, whatever
-    // they are given.
-    WeNative { module: "DOSCALLS", name: "DosFSCtl", handler: |_l, _v, _i, _a| ApiResult::Normal(NO_ERROR) },
-    WeNative { module: "DOSCALLS", name: "DosDebug", handler: |_l, _v, _i, _a| ApiResult::Normal(ERROR_INVALID_PARAMETER) },
+    // DosFSCtl(pData, cbData, pcbData, pParms, cbParms, pcbParms, function,
+    // pszRoute, hFile, method): its one function reads no parameters.
+    WeNative { module: "DOSCALLS", name: "DosFSCtl",
+               handler: |l, _v, _i, a| through(l, &[(a[0], written(room(l, a[0], a[1]))), (a[2], PLACE), (a[7], Span::Str)],
+                                              |p| l.dos_fs_ctl(p[0], room(l, a[0], a[1]), p[1], value(a[6]), p[2], value(a[8]), value(a[9]))) },
+    WeNative { module: "DOSCALLS", name: "DosDebug",
+               handler: |l, _v, _i, a| ApiResult::Normal(if l.read_at::<u32>(GuestPtr::wide(a[0])).is_some() { ERROR_INVALID_FUNCTION } else { ERROR_INVALID_PARAMETER }) },
     WeNative { module: "DOSCALLS", name: "DosQuerySysState",
                handler: |l, _v, _i, a| ApiResult::Normal(l.dos_query_sys_state(value(a[0]), value(a[1]), value(a[2]), value(a[3]), address(l, a[4]), value(a[5]))) },
     // The sub-allocator: a pool in the reservation area is the area's own
@@ -820,7 +839,8 @@ mod tests {
     /// The calls that answer a pointer that is no memory with
     /// `ERROR_INVALID_PARAMETER` whatever their other arguments.
     const ONLY_REFUSALS: &[&str] = &[
-        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosCreateDir", "DosSetPathInfo", "DosSetFileMode", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
+        "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosOpenL", "DosProtectOpenL", "DosSetFilePtrL", "DosProtectSetFilePtrL",
+        "DosCreateDir", "DosSetPathInfo", "DosSetFileMode", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
         "DosProtectSetFileLocksL", "DosDevConfig", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
         "DosAllocThreadLocalMemory", "DosDelete", "DosForceDelete", "DosDeleteDir", "DosSetCurrentDir", "DosMove", "DosCopy", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
         "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
@@ -843,7 +863,7 @@ mod tests {
     /// The lock calls' cancelling takes no range's bytes either.
     /// `DosFSCtl` is a stub that succeeds; a queue passes its element's
     /// data on unread.
-    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL", "DosFSCtl", "DosWriteQueue"];
+    const NEVER_READ: &[&str] = &["DosFreeResource", "DosCancelLockRequest", "DosCancelLockRequestL", "DosWriteQueue"];
 
     /// One refusal rule (ADR-0213 addendum 2026-12-19), over every native
     /// call: a pointer that is no memory answers the same wherever it
@@ -878,6 +898,8 @@ mod tests {
             // (`null_only` too: a structure the row left NULL only, which the
             // native entry reads where it is.)
             let pointers: Vec<usize> = (0..usize::from(c.args)).filter(|k| (c.pointers | c.null_only) >> k & 1 != 0).collect();
+            // A size in 64 bits is all it takes.
+            if pointers.is_empty() { continue; }
             let mut answers = Vec::new();
             for &k in &pointers {
                 // An address the call is asked about, not memory it

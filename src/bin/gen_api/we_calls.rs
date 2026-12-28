@@ -63,6 +63,11 @@ pub const NARROW_VALUE_TYPES: &[&str] = &["PFNWP"];
 /// eight W2; which kinds a WE program may set is the handler's to say).
 pub const NARROW_PFN_CALLS: &[&str] = &["WinSetHook", "WinReleaseHook"];
 
+/// The calls with a `LONGLONG` by value: a row says no more of it than that
+/// it is a value, so each of these needs a native entry (`we_native.rs`),
+/// which takes the register whole. Any other call with one is left out.
+pub const WIDE_VALUE_CALLS: &[&str] = &["DosOpenL", "DosProtectOpenL", "DosProtectSetFilePtrL", "DosProtectSetFileSizeL", "DosSetFilePtrL", "DosSetFileSizeL"];
+
 /// The structures the kernel lays out at the caller's width itself
 /// (ADR-0189), so a pointer to one is passed as any pointer: SOM's `any`
 /// (the bus calls' arguments and results).
@@ -842,6 +847,7 @@ fn spec_of(name: &str, params: &str, types: &Types, som: bool) -> Option<WeCallS
                 None => false,
             };
         }
+        if ty == Ty::Wide && WIDE_VALUE_CALLS.contains(&name) { return true; }
         match pass(&ty) {
             Some(1) => { spec.pointers |= 1 << i; true }
             Some(2) => { spec.null_only |= 1 << i; true }

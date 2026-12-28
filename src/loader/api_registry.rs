@@ -315,7 +315,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 265, module: "DOSCALLS", name: "DosFindNext",      argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_find_next(a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: 267, module: "DOSCALLS", name: "DOS16REQUESTVDD",  argc: 3,
-               handler: |_l,_v,_i,_a| { debug!("DOS16REQUESTVDD stub"); ApiResult::Normal(0) } },
+               handler: |_l,_v,_i,_a| { debug!("DOS16REQUESTVDD: no DOS sessions"); ApiResult::Normal(super::constants::ERROR_INVALID_FUNCTION) } },
     ApiEntry { ordinal: 270, module: "DOSCALLS", name: "DosCreateDir",     argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_create_dir_with_eas(a[0], a[1])) },
     ApiEntry { ordinal: 271, module: "DOSCALLS", name: "DosMove",          argc: 2,
@@ -348,7 +348,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 284, module: "DOSCALLS", name: "DosDevIOCtl",      argc: 9,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_dev_ioctl(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8])) },
     ApiEntry { ordinal: 285, module: "DOSCALLS", name: "DosFSCtl",         argc: 10,
-               handler: |_l,_v,_i,_a| { debug!("DosFSCtl stub"); ApiResult::Normal(0) } },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_fs_ctl(a[0],a[1],a[2],a[6],a[7],a[8],a[9])) },
     ApiEntry { ordinal: 286, module: "DOSCALLS", name: "DosBeep",          argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_beep(a[0],a[1])) },
 
@@ -398,7 +398,7 @@ static REGISTRY: &[ApiEntry] = &[
 
     // ── DOSCALLS — module loading ─────────────────────────────────────────
     ApiEntry { ordinal: 317, module: "DOSCALLS", name: "DosDebug",         argc: 1,
-               handler: |_l,_v,_i,_a| { debug!("DosDebug stub"); ApiResult::Normal(87) } },
+               handler: |l,_v,_i,a| ApiResult::Normal(if l.guest_read::<u32>(a[0]).is_some() { super::constants::ERROR_INVALID_FUNCTION } else { super::constants::ERROR_INVALID_PARAMETER }) },
     ApiEntry { ordinal: 318, module: "DOSCALLS", name: "DosLoadModule",    argc: 4,
                handler: |l,_v,_i,a| l.dos_load_module(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: 319, module: "DOSCALLS", name: "DosQueryModuleHandle", argc: 2,
@@ -521,7 +521,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 382, module: "DOSCALLS", name: "DosSetRelMaxFH",   argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_rel_max_fh(a[0],a[1])) },
     ApiEntry { ordinal: 415, module: "DOSCALLS", name: "DosShutdown",      argc: 1,
-               handler: |_l,_v,_i,_a| { debug!("DosShutdown stub"); ApiResult::Normal(0) } },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_shutdown(a[0])) },
     ApiEntry { ordinal: 418, module: "DOSCALLS", name: "DosAcknowledgeSignalException", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_acknowledge_signal_exception(a[0])) },
 
@@ -2988,10 +2988,10 @@ static REGISTRY: &[ApiEntry] = &[
 /// Stubs: handlers that do nothing, most of them saying it succeeded.
 /// These are maintained manually alongside the registry entries above.
 const STUB_ORDINALS: &[u32] = &[
-    267,  // DOS16REQUESTVDD
-    285,  // DosFSCtl
-    317,  // DosDebug
-    415,  // DosShutdown
+    267,  // DOS16REQUESTVDD (an error)
+    285,  // DosFSCtl: one function (else an error)
+    317,  // DosDebug (an error)
+    415,  // DosShutdown (an error)
     212,  // DosError: no pop-ups to switch
     236,  // DosSetPriority
     284,  // DosDevIOCtl: no device has a function (an error)

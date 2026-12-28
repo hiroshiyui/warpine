@@ -82,11 +82,11 @@ typedef struct _DATETIME {
 #define FILE_SYSTEM      0x0004
 #define FILE_DIRECTORY   0x0010
 #define FILE_ARCHIVED    0x0020
-#define MUST_HAVE_READONLY   (FILE_READONLY  << 8)
-#define MUST_HAVE_HIDDEN     (FILE_HIDDEN    << 8)
-#define MUST_HAVE_SYSTEM     (FILE_SYSTEM    << 8)
-#define MUST_HAVE_DIRECTORY  (FILE_DIRECTORY << 8)
-#define MUST_HAVE_ARCHIVED   (FILE_ARCHIVED  << 8)
+#define MUST_HAVE_READONLY   ((FILE_READONLY << 8) | FILE_READONLY)
+#define MUST_HAVE_HIDDEN     ((FILE_HIDDEN << 8) | FILE_HIDDEN)
+#define MUST_HAVE_SYSTEM     ((FILE_SYSTEM << 8) | FILE_SYSTEM)
+#define MUST_HAVE_DIRECTORY  ((FILE_DIRECTORY << 8) | FILE_DIRECTORY)
+#define MUST_HAVE_ARCHIVED   ((FILE_ARCHIVED << 8) | FILE_ARCHIVED)
 
 /* DosSetFilePtr. */
 #define FILE_BEGIN    0
@@ -309,6 +309,17 @@ APIRET APIENTRY DosDevIOCtl(HFILE hDevice, ULONG category, ULONG function,
                             PVOID pData, ULONG cbDataLenMax, PULONG pcbDataLen);
 /* A file system driver's own requests (`method`: by handle, by path or
  * by the driver's name). */
+/* DosFSCtl: how the request finds its file system; the one function there
+ * is, the largest extended attribute and the largest list of a file's. */
+#define FSCTL_HANDLE      1
+#define FSCTL_PATHNAME    2
+#define FSCTL_FSDNAME     3
+#define FSCTL_MAX_EASIZE  2
+typedef struct _EASIZEBUF {
+    USHORT cbMaxEASize;
+    ULONG  cbMaxEAListSize;
+} EASIZEBUF, *PEASIZEBUF;
+
 APIRET APIENTRY DosFSCtl(PVOID pData, ULONG cbDataLenMax, PULONG pcbDataLen, PVOID pParms, ULONG cbParmLenMax,
                          PULONG pcbParmLen, ULONG function, PCSZ pszRoute, HFILE hFile, ULONG method);
 

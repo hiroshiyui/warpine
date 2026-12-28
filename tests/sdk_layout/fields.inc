@@ -85,6 +85,9 @@
     P("EAOP2.fpGEA2List", offsetof(EAOP2, fpGEA2List));
     P("EAOP2.fpFEA2List", offsetof(EAOP2, fpFEA2List));
     P("EAOP2.oError", offsetof(EAOP2, oError));
+    P("EASIZEBUF", sizeof(EASIZEBUF));
+    P("EASIZEBUF.cbMaxEASize", offsetof(EASIZEBUF, cbMaxEASize));
+    P("EASIZEBUF.cbMaxEAListSize", offsetof(EASIZEBUF, cbMaxEAListSize));
     P("FSQBUFFER2", sizeof(FSQBUFFER2));
     P("FSQBUFFER2.cbName", offsetof(FSQBUFFER2, cbName));
     P("FSQBUFFER2.cbFSDName", offsetof(FSQBUFFER2, cbFSDName));

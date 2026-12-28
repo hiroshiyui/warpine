@@ -1347,6 +1347,13 @@ pub const ERROR_INVALID_EA_NAME: u32 = 254;
 /// above them the same bits say what it must have. The others are reserved.
 pub const FIND_MAY_HAVE: u32 = 0x37;
 pub const MUST_HAVE_SHIFT: u32 = 8;
+/// `DosFSCtl`: how the request finds its file system, and the largest sizes
+/// of extended attributes, the one function there is (an `EASIZEBUF`).
+pub const FSCTL_HANDLE: u32 = 1;
+pub const FSCTL_PATHNAME: u32 = 2;
+pub const FSCTL_FSDNAME: u32 = 3;
+pub const FSCTL_MAX_EASIZE: u32 = 2;
+pub const ERROR_INVALID_FSD_NAME: u32 = 252;
 /// `DosSetPathInfo`'s one option.
 pub const DSPI_WRTTHRU: u32 = 0x10;
 pub const ERROR_EA_LIST_INCONSISTENT: u32 = 255;

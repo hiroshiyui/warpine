@@ -765,25 +765,37 @@ H(UconvObject)
     { "DosSetExtLIBPATH", F(DosSetExtLIBPATH), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_TEXT, T_NONE, 0, "pszExtLIBPATH" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosQueryExtLIBPATH", F(DosQueryExtLIBPATH), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_TEXT, T_NONE, 0, "pszExtLIBPATH" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosSysCtl", F(DosSysCtl), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_VALUE, T_NONE, 0, "ulFunction" }, { K_DATA, T_NONE, 0, "pvData" }, } },
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosOpenL", F(DosOpenL), M_DOSCALLS, R_CODE, T_NONE, 8, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_SIZE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, } },
+#else
     { "DosOpenL", F(DosOpenL), M_DOSCALLS, R_CODE, T_NONE, 8, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_WIDE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, } },
 #endif
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosProtectOpenL", F(DosProtectOpenL), M_DOSCALLS, R_CODE, T_NONE, 9, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_SIZE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, { K_HANDLE_OUT, T_FHLOCK, sizeof(*(PFHLOCK)0), "pfhFileHandleLockID" }, } },
+#else
     { "DosProtectOpenL", F(DosProtectOpenL), M_DOSCALLS, R_CODE, T_NONE, 9, { { K_TEXT, T_NONE, 0, "pszFileName" }, { K_HANDLE_OUT, T_HFILE, sizeof(*(PHFILE)0), "phf" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulAction" }, { K_WIDE, T_NONE, 0, "cbFile" }, { K_FLAGS, T_NONE, 0, "ulAttribute" }, { K_FLAGS, T_NONE, 0, "fsOpenFlags" }, { K_FLAGS, T_NONE, 0, "fsOpenMode" }, { K_DATA, T_NONE, sizeof(*(PEAOP2)0), "peaop2" }, { K_HANDLE_OUT, T_FHLOCK, sizeof(*(PFHLOCK)0), "pfhFileHandleLockID" }, } },
 #endif
     { "DosProtectSetFileLocksL", F(DosProtectSetFileLocksL), M_DOSCALLS, R_CODE, T_NONE, 6, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflUnlock" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, { K_TIME, T_NONE, 0, "timeout" }, { K_FLAGS, T_NONE, 0, "flags" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosProtectSetFilePtrL", F(DosProtectSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_VALUE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
+#else
     { "DosProtectSetFilePtrL", F(DosProtectSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
 #endif
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosProtectSetFileSizeL", F(DosProtectSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_SIZE, T_NONE, 0, "cbSize" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
+#else
     { "DosProtectSetFileSizeL", F(DosProtectSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "cbSize" }, { K_HANDLE, T_FHLOCK, 0, "fhFileHandleLockID" }, } },
 #endif
     { "DosSetFileLocksL", F(DosSetFileLocksL), M_DOSCALLS, R_CODE, T_NONE, 5, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflUnlock" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, { K_TIME, T_NONE, 0, "timeout" }, { K_FLAGS, T_NONE, 0, "flags" }, } },
     { "DosCancelLockRequestL", F(DosCancelLockRequestL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_DATA, T_NONE, sizeof(*(PFILELOCKL)0), "pflLock" }, } },
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosSetFilePtrL", F(DosSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_VALUE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, } },
+#else
     { "DosSetFilePtrL", F(DosSetFilePtrL), M_DOSCALLS, R_CODE, T_NONE, 4, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "ib" }, { K_VALUE, T_NONE, 0, "method" }, { K_DATA, T_NONE, sizeof(*(PLONGLONG)0), "ibActual" }, } },
 #endif
-#ifndef __x86_64__
+#ifdef __x86_64__
+    { "DosSetFileSizeL", F(DosSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_SIZE, T_NONE, 0, "cbSize" }, } },
+#else
     { "DosSetFileSizeL", F(DosSetFileSizeL), M_DOSCALLS, R_CODE, T_NONE, 2, { { K_HANDLE, T_HFILE, 0, "hFile" }, { K_WIDE, T_NONE, 0, "cbSize" }, } },
 #endif
     { "DosListIOL", F(DosListIOL), M_DOSCALLS, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "CmdMode" }, { K_VALUE, T_NONE, 0, "NumEntries" }, { K_DATA, T_NONE, sizeof(*(PLISTIOL)0), "pListIO" }, } },

@@ -1220,7 +1220,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 
 | Module | Calls | Mark | But for |
 |---|---:|---|---|
-| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosError`, `DosSetPriority`, `DosDevIOCtl`, `DosQuerySysState` |
+| DOSCALLS | 179 | stable | **provisional**, a stub: `DOS16REQUESTVDD`, `DosFSCtl`, `DosDebug`, `DosShutdown`, `DosError`, `DosSetPriority`, `DosDevIOCtl`, `DosQuerySysState`; **provisional**, the reference does not describe it: `DosQueryFileMode16`, `DosRawReadNPipe`, `DosRawWriteNPipe`, `DosFlatToSel`, `DosSelToFlat` |
 | QUECALLS | 8 | stable |  |
 | NLS | 4 | stable |  |
 | MSG | 4 | stable |  |
@@ -1252,7 +1252,7 @@ A header called mixed below declares calls of another mark too; in `os2/warpine.
 | VULKAN | 217 | provisional |  |
 | WARPINE | 56 | provisional | **stable**, time: `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64`, `WrpMakeTime64`; **stable**, memory: `WrpAllocMem`, `WrpSetMem`, `WrpQueryMem`; **stable**, the user's locale: `WrpQueryLocale`, `WrpQueryLanguages`; **stable**, which Warpine a program runs on: `WrpQueryVersion`; **stable**, asynchronous I/O: `WrpIoOpenQueue`, `WrpIoStart`, `WrpIoCollect`, `WrpIoCloseQueue`; **stable**, a notification on the host's desktop: `WrpNotifyHost`; **stable**, what a window takes of the input method: `WrpSetWindowInputType`; **stable**, for language runtimes only: `WrpRegisterUnwindTables`, `WrpDeregisterUnwindTables`, `WrpQueryUnwindTables`, `WrpQueryRuntimeBlock`, `WrpQueryCallbackCaller`, `WrpLeaveCallback`; **private**, the Workplace Shell's: `WrpSetTaskbarWindow`, `WrpSetTaskbarButtonRect`, `WrpQueryPipeClient`, `WrpGrantFile`; **private**, System Setup's: `WrpSetSessionLocale`, `WrpQueryLocaleInfo`, `WrpQueryHostLocale`, `WrpApplyInputMethods`, `WrpClearEngineData`, `WrpQueryEngineLanguages`, `WrpQueryPackageGrants`; **private**, programs get its address from PM: `WrpBuiltinWindowProc`; **retired**, WrpQueryPackage: `WrpQueryPackageInfo`; **retired**, WrpBusGetMessage: `WrpBusReceive`; **retired**, WrpSetSessionLocale: `WrpSetSessionCountry`; **retired**, WrpNotifyHost: `WrpShowHostNotification`, `WrpShowHostNotificationIcon`, `WrpShowHostNotificationEx`; **retired**, WrpIoStart: `WrpIoSubmit`, `WrpIoSubmit2`; **retired**, WrpIoCollect: `WrpIoWait` |
 
-In all 2,456 calls: 1,036 stable, 1,408 provisional, 12 private. Retired: 9.
+In all 2,456 calls: 1,031 stable, 1,413 provisional, 12 private. Retired: 9.
 
 Headers:
 

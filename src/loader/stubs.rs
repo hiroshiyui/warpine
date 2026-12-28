@@ -1092,6 +1092,49 @@ impl super::Loader {
         ERROR_INVALID_FUNCTION
     }
 
+    /// DosFSCtl (ordinal 285): the request finds its file system as the
+    /// Control Program Reference says; of the functions, only
+    /// `FSCTL_MAX_EASIZE` is there, whose answer is the lists' own limit
+    /// (`ea_list.rs`). The others are `ERROR_INVALID_FUNCTION`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dos_fs_ctl(&self, p_data: u32, cb_data: u32, pcb_data: u32, function: u32, psz_route: u32, hf: u32, method: u32) -> u32 {
+        /// What the handle has to be when it is not asked for.
+        const NO_HANDLE: u32 = 0xFFFF_FFFF;
+        debug!("  DosFSCtl(function={function}, hf={hf}, method={method})");
+        match method {
+            FSCTL_HANDLE if self.handle_target(hf).is_none() => return ERROR_INVALID_HANDLE,
+            FSCTL_HANDLE if psz_route != 0 => return ERROR_INVALID_PARAMETER,
+            FSCTL_HANDLE => {}
+            FSCTL_PATHNAME | FSCTL_FSDNAME if hf != NO_HANDLE => return ERROR_INVALID_PARAMETER,
+            FSCTL_PATHNAME | FSCTL_FSDNAME => {
+                let route = match self.read_guest_path(psz_route) { Ok(route) => route, Err(e) => return e };
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                if method == FSCTL_PATHNAME {
+                    if let Err(e) = dm.resolve_path(&route) { return e.0; }
+                } else if !(0..DRIVE_LETTERS).filter_map(|d| dm.backend(d).ok()).any(|b| b.fs_name().eq_ignore_ascii_case(&route)) {
+                    return ERROR_INVALID_FSD_NAME;
+                }
+            }
+            _ => return ERROR_INVALID_LEVEL,
+        }
+        if function != FSCTL_MAX_EASIZE { return ERROR_INVALID_FUNCTION; }
+        // EASIZEBUF: a USHORT, and a ULONG on its own boundary.
+        let mut sizes = u32::from(u16::MAX).to_le_bytes().to_vec();
+        sizes.extend((super::ea_list::MAX_FEA2_LIST as u32).to_le_bytes());
+        let room = cb_data as usize >= sizes.len();
+        if pcb_data == 0 || (room && (p_data == 0 || !self.guest_output_ok(p_data, sizes.len())))
+            || self.guest_write::<u32>(pcb_data, sizes.len() as u32).is_none() { return ERROR_INVALID_PARAMETER; }
+        if !room { return ERROR_BUFFER_OVERFLOW; }
+        self.write_out_bytes(p_data, &sizes);
+        NO_ERROR
+    }
+
+    /// DosShutdown (ordinal 415): Warpine does not shut the host's file
+    /// systems down, and says so. Its argument is reserved.
+    pub fn dos_shutdown(&self, reserved: u32) -> u32 {
+        if reserved != 0 { ERROR_INVALID_PARAMETER } else { ERROR_INVALID_FUNCTION }
+    }
+
     /// DosDevConfig (ordinal 231): get device configuration.
     pub fn dos_dev_config(&self, p_info: u32, item: u32) -> u32 {
         debug!("  DosDevConfig(item={})", item);

@@ -632,6 +632,16 @@ static void describing(void)
     check("a level of no drive", DosQueryFSInfo(disk, 9, info, sizeof info), ERROR_INVALID_LEVEL);
     info[0] = 5;
     check("a label cut short", DosSetFSInfo(disk, FSIL_VOLSER, info, 3), ERROR_INSUFFICIENT_BUFFER);
+    n = 0;
+    check("the largest attributes, no room", DosFSCtl(NULL, 0, &n, NULL, 0, NULL, FSCTL_MAX_EASIZE, (PSZ)"C:", -1, FSCTL_PATHNAME), ERROR_BUFFER_OVERFLOW);
+    check("-> what they need", n, sizeof(EASIZEBUF));
+    check("-> room", DosFSCtl(info, sizeof info, &n, NULL, 0, NULL, FSCTL_MAX_EASIZE, (PSZ)"HPFS", -1, FSCTL_FSDNAME), NO_ERROR);
+    check("-> 64 KB together", ((PEASIZEBUF)info)->cbMaxEAListSize, 65536);
+    check("another function", DosFSCtl(info, sizeof info, &n, NULL, 0, NULL, 1 /* FSCTL_ERROR_INFO */, (PSZ)"C:", -1, FSCTL_PATHNAME), ERROR_INVALID_FUNCTION);
+    check("of no handle", DosFSCtl(info, sizeof info, &n, NULL, 0, NULL, FSCTL_MAX_EASIZE, NULL, 999, FSCTL_HANDLE), ERROR_INVALID_HANDLE);
+    check("of no file system", DosFSCtl(info, sizeof info, &n, NULL, 0, NULL, FSCTL_MAX_EASIZE, (PSZ)"NOFS", -1, FSCTL_FSDNAME), ERROR_INVALID_FSD_NAME);
+    check("by no method", DosFSCtl(info, sizeof info, &n, NULL, 0, NULL, FSCTL_MAX_EASIZE, NULL, -1, 9), ERROR_INVALID_LEVEL);
+    check("a shutdown", DosShutdown(0), ERROR_INVALID_FUNCTION);
     check("a path that is no memory", DosDelete((PSZ)0), ERROR_INVALID_PARAMETER);
 }
 

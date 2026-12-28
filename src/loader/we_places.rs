@@ -101,6 +101,8 @@ const LISTIO_ORDERED: u64 = super::constants::LISTIO_ORDERED as u64;
 const DPDM_QUERYJOBPROP: u64 = 2;
 /// `DCWW_NOWAIT`: a queue's read that does not wait.
 const DCWW_NOWAIT: u64 = 1;
+const FSCTL_MAX_EASIZE: u64 = super::constants::FSCTL_MAX_EASIZE as u64;
+const FSCTL_PATHNAME: u64 = super::constants::FSCTL_PATHNAME as u64;
 const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
 
 const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
@@ -163,6 +165,13 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosProtectRead", values: &[(0, Setup("PFILE")), (2, Lit(32)), (4, Setup("LOCK"))], sizes: &[(1, 32)], before: "REWIND", ..H },
     Hint { name: "DosProtectWrite", values: &[(0, Setup("PFILE")), (2, Lit(16)), (4, Setup("LOCK"))], sizes: &[(1, 16)],
            pokes: &[(1, 0, Lit(TEXT_WORDS[0])), (1, 4, Lit(TEXT_WORDS[1]))], before: "REWIND", ..H },
+    Hint { name: "DosOpenL", strings: &[(0, "PLACES.DAT")], values: &[(5, Lit(OPEN_EXISTING)), (6, Lit(SHARE_DENY_NONE)), (7, Lit(0))], volatile: &[1], ..H },
+    Hint { name: "DosProtectOpenL", strings: &[(0, "PLACES.DAT")], values: &[(5, Lit(OPEN_EXISTING)), (6, Lit(SHARE_DENY_NONE)), (7, Lit(0))],
+           volatile: &[1, 8], ..H },
+    Hint { name: "DosSetFilePtrL", values: &[(0, Setup("FILE"))], sizes: &[(3, 8)], ..H },
+    Hint { name: "DosProtectSetFilePtrL", values: &[(0, Setup("PFILE")), (4, Setup("LOCK"))], sizes: &[(3, 8)], ..H },
+    Hint { name: "DosFSCtl", values: &[(1, Lit(8)), (6, Lit(FSCTL_MAX_EASIZE)), (8, Lit(0xFFFF_FFFF)), (9, Lit(FSCTL_PATHNAME))], strings: &[(7, "C:")],
+           sizes: &[(0, 8), (3, 8)], ..H },
     Hint { name: "DosSetFileLocksL", values: &[(0, Setup("FILE")), (4, Lit(1))], sizes: &[(1, 16), (2, 16)], pokes: &[(2, 0, Lit(1000)), (2, 8, Lit(1))], ..H },
     Hint { name: "DosProtectSetFileLocksL", values: &[(0, Setup("PFILE")), (4, Lit(1)), (5, Setup("LOCK"))], sizes: &[(1, 16), (2, 16)],
            pokes: &[(2, 0, Lit(1000)), (2, 8, Lit(1))], ..H },
@@ -221,7 +230,6 @@ static HINTS: &[Hint] = &[
     Hint { name: "DosUnwindException", skip: Some("it unwinds the thread's stack"), ..H },
     // Stubs: they answer alike whatever they are given.
     Hint { name: "DosDevIOCtl", sizes: &[(3, 16), (6, 16)], ..H },
-    Hint { name: "DosFSCtl", sizes: &[(0, 16), (3, 16)], ..H },
     Hint { name: "DosDebug", sizes: &[(0, 16)], ..H },
     Hint { name: "DosQuerySysState", sizes: &[(4, 16)], ..H },
     // Pipes.

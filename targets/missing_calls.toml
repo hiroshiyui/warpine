@@ -17,8 +17,8 @@
 # The manual's list is made from this file (`gen_compat render`).
 
 [DOSCALLS]
-DosError = "before 1.0: a stub that says it did what it did not (round 6)"
-DosSetPriority = "before 1.0: a stub that says it did what it did not (round 6)"
+DosError = "before 1.0: a stub that says it did what it did not (round 6b)"
+DosSetPriority = "before 1.0: a stub that says it did what it did not (round 6b)"
 DosDevIOCtl = "later: a stub that fails honestly; functions come as programs need them"
 DosFSCtl = "later: a stub that fails honestly; functions come as programs need them"
 DosQuerySysState = "later: a stub that fails honestly; functions come as programs need them"
@@ -305,13 +305,7 @@ answer = "later: direct video; needs its own plan"
 answer = "never: without a public description, or for screens with palettes"
 
 [WE]
-DOSCALLS.DosOpenL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosSetFilePtrL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosSetFileSizeL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosProtectOpenL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosProtectSetFilePtrL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosProtectSetFileSizeL = "before 1.0: large files under their names (round 6)"
-DOSCALLS.DosDumpProcess = "before 1.0: a WE program can be dumped as a 32-bit one (round 6)"
+DOSCALLS.DosDumpProcess = "before 1.0: a WE program can be dumped as a 32-bit one (round 6b)"
 PMWIN.WinCreateDlg = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 PMWIN.WinSetErrorInfo = "before 1.0: the last PM calls of 32-bit programs only (round 7)"
 UCONV.UniQueryUconvObject = "before 1.0: the rest of the module (round 9)"
