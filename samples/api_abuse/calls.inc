@@ -564,6 +564,8 @@ H(UconvObject)
     { "WinDefFileDlgProc", F(WinDefFileDlgProc), M_PMCTLS, R_POINTER, T_NONE, 4, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "msg" }, { K_DATA, T_NONE, 0, "mp1" }, { K_DATA, T_NONE, 0, "mp2" }, } },
     { "WinFreeFileDlgList", F(WinFreeFileDlgList), M_PMCTLS, R_VALUE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PAPSZ)0), "papszFQFilename" }, } },
     { "WinRegisterCircularSlider", F(WinRegisterCircularSlider), M_PMCTLS, R_VALUE, T_NONE, 0, { { 0, 0, 0, 0 } } },
+    { "WrpSetWindowInputType", F(WrpSetWindowInputType), M_WARPINE, R_CODE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "ulType" }, } },
+    { "WrpNotifyHost", F(WrpNotifyHost), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPHOSTNOTE)0), "pNote" }, } },
     { "DrgAccessDraginfo", F(DrgAccessDraginfo), M_PMDRAG, R_VALUE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PDRAGINFO)0), "pdinfo" }, } },
     { "DrgAddStrHandle", F(DrgAddStrHandle), M_PMDRAG, R_HANDLE, T_HSTR, 1, { { K_TEXT, T_NONE, 0, "psz" }, } },
     { "DrgAllocDraginfo", F(DrgAllocDraginfo), M_PMDRAG, R_POINTER, T_NONE, 1, { { K_VALUE, T_NONE, 0, "cditem" }, } },
@@ -1163,13 +1165,11 @@ H(UconvObject)
     { "WrpAllocMem", F(WrpAllocMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_POINTER_OUT, T_NONE, sizeof(*(PPVOID)0), "ppb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_FLAGS, T_NONE, 0, "flag" }, } },
     { "WrpSetMem", F(WrpSetMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, 0, "pb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_FLAGS, T_NONE, 0, "flag" }, } },
     { "WrpQueryMem", F(WrpQueryMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_DATA, T_NONE, 0, "pb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pflag" }, } },
-    { "WrpSetWindowInputType", F(WrpSetWindowInputType), M_WARPINE, R_CODE, T_NONE, 2, { { K_HANDLE, T_HWND, 0, "hwnd" }, { K_VALUE, T_NONE, 0, "ulType" }, } },
     { "WrpQueryLocale", F(WrpQueryLocale), M_WARPINE, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulCategory" }, { K_TEXT, T_NONE, 0, "pszName" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), M_WARPINE, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszOffered" }, { K_TEXT, T_NONE, 0, "pszLanguages" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryVersion", F(WrpQueryVersion), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPVERSION)0), "pver" }, } },
     { "WrpIoStart", F(WrpIoStart), M_WARPINE, R_CODE, T_NONE, 4, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIOREQUEST)0), "pReq" }, { K_VALUE, T_NONE, 0, "cReq" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcStarted" }, } },
     { "WrpIoCollect", F(WrpIoCollect), M_WARPINE, R_CODE, T_NONE, 5, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIORESULT)0), "pRes" }, { K_VALUE, T_NONE, 0, "cMax" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcGot" }, { K_TIME, T_NONE, 0, "msTimeout" }, } },
-    { "WrpNotifyHost", F(WrpNotifyHost), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPHOSTNOTE)0), "pNote" }, } },
 #ifdef __x86_64__
     { "tcpip64_socket", F(socket), M_TCPIP64, R_VALUE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "type" }, { K_VALUE, T_NONE, 0, "protocol" }, } },
 #endif

@@ -79,6 +79,8 @@ static void want(char **words)
     for (; *words; words++) {
         for (int m = 0; m < M_COUNT; m++) if (!strcmp(*words, module_names[m])) wanted[m] = 1;
         for (int p = 0; p < 4; p++) if (!strcmp(*words, parts[p].name)) memset(wanted + parts[p].first, 1, parts[p].last - parts[p].first + 1);
+        /* The windows' program has those of Warpine's calls that are about them. */
+        if (!strcmp(*words, "PM")) wanted[M_WARPINE] = 1;
     }
 }
 

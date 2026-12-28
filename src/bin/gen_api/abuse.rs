@@ -24,6 +24,10 @@ pub const OUTPUT: &str = "samples/api_abuse/calls.inc";
 /// `WinCreateWindow` has 13.
 const MAX_ARGS: usize = 14;
 
+/// Warpine's own calls that need the Presentation Manager's program: they
+/// are about its windows.
+const OF_WINDOWS: [&str; 2] = ["WrpNotifyHost", "WrpSetWindowInputType"];
+
 /// Stable calls the program does not make, and why.
 pub const NOT_MADE: &[(&str, &str)] = &[
     ("DosExit", "it ends the program or the thread"),
@@ -271,7 +275,7 @@ fn generate(clang: &str, calls: &[(&str, &str, u32)], include: &Path) -> Result<
     let mut handles = BTreeSet::new();
     let (mut made, mut left) = (0, 0);
     for (module, name, _) in calls.iter().filter(|c| stable.call(c.0, c.1)) {
-        let body = &mut bodies[usize::from(module.starts_with("PM") || *module == "HELPMGR")];
+        let body = &mut bodies[usize::from(module.starts_with("PM") || *module == "HELPMGR" || OF_WINDOWS.contains(name))];
         if let Some((_, why)) = NOT_MADE.iter().find(|n| n.0 == *name) {
             let _ = writeln!(body, "    /* {name}: not made: {why}. */");
             left += 1;
