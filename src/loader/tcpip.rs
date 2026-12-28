@@ -425,6 +425,11 @@ pub struct SocketManager {
     /// blocked call, or `select` / `os2_select` holding it) ends with
     /// `SOCEINTR` and clears it.
     cancelled: std::collections::HashSet<i32>,
+    /// Descriptors of sockets closed while a call still used them: a call
+    /// that waits on one ends ([`SocketManager::wait_ends`]), since nothing
+    /// can name the socket any more. Off again when the number is a new
+    /// socket's.
+    closed: std::collections::HashSet<i32>,
     /// Handles `removesocketfromlist` took off the process's socket list
     /// (`addsockettolist` puts them back).
     unlisted: std::collections::HashSet<u32>,
@@ -458,6 +463,7 @@ impl SocketManager {
             hstrerror_addr: None,
             nsap_text_addr: None,
             cancelled: std::collections::HashSet::new(),
+            closed: std::collections::HashSet::new(),
             unlisted: std::collections::HashSet::new(),
         }
     }
@@ -469,6 +475,7 @@ impl SocketManager {
     pub fn alloc(&mut self, fd: i32) -> Option<u32> {
         // SAFETY: the caller hands over a new descriptor nothing else owns.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        self.closed.remove(&fd);
         let h = (FIRST_SOCKET..MAXSOCKETS).find(|h| !self.sockets.contains_key(h))?;
         self.sockets.insert(h, Arc::new(owned));
         Some(h)
@@ -487,7 +494,10 @@ impl SocketManager {
         self.unlisted.remove(&h);
         let fd = self.sockets.remove(&h);
         // A later socket may get the same descriptor number.
-        if let Some(fd) = &fd { self.cancelled.remove(&fd.as_raw_fd()); }
+        if let Some(fd) = &fd {
+            self.cancelled.remove(&fd.as_raw_fd());
+            if Arc::strong_count(fd) > 1 { self.closed.insert(fd.as_raw_fd()); }
+        }
         fd
     }
 
@@ -503,6 +513,14 @@ impl SocketManager {
     /// taken, so one waiting call ends.
     pub fn take_cancel(&mut self, fd: i32) -> bool {
         self.cancelled.remove(&fd)
+    }
+
+    /// Why a call waiting on `fd` ends now: `so_cancel` (`SOCEINTR`), or
+    /// its socket was closed, which answers as the next call on it would
+    /// (`SOCEBADF`; ADR-0244, unverified).
+    fn wait_ends(&mut self, fd: i32) -> Option<i32> {
+        if self.take_cancel(fd) { return Some(SOCE_INTR); }
+        self.closed.contains(&fd).then_some(SOCE_BADF)
     }
 
     /// `removesocketfromlist` (TRUE) / `addsockettolist` (FALSE) for socket
@@ -1080,9 +1098,10 @@ impl super::Loader {
     /// signal, a kill or the process end stops the call.
     fn so_poll(&self, fd: i32, events: i16) -> Result<(), i32> {
         loop {
-            // so_cancel: this wait ends (TCP/IP Programming Reference).
-            if self.shared.socket_mgr.lock_or_recover().take_cancel(fd) {
-                return Err(SOCE_INTR);
+            // so_cancel: this wait ends (TCP/IP Programming Reference); so
+            // does one on a socket another thread closed.
+            if let Some(e) = self.shared.socket_mgr.lock_or_recover().wait_ends(fd) {
+                return Err(e);
             }
             let mut p = libc::pollfd { fd, events, revents: 0 };
             // SAFETY: one live pollfd for the duration of the call.
@@ -1876,11 +1895,12 @@ impl super::Loader {
         let deadline = timeout.and_then(|t| std::time::Instant::now().checked_add(t));
         loop {
             // A socket so_cancel was called for ends the wait (TCP/IP
-            // Programming Reference: also select on a non-blocking one).
+            // Programming Reference: also select on a non-blocking one), and
+            // so does one another thread closed.
             {
                 let mut mgr = self.shared.socket_mgr.lock_or_recover();
-                if polls.iter().any(|p| mgr.take_cancel(p.fd)) {
-                    return Err(SOCE_INTR);
+                if let Some(e) = polls.iter().find_map(|p| mgr.wait_ends(p.fd)) {
+                    return Err(e);
                 }
             }
             let slice = match deadline {
@@ -2447,6 +2467,40 @@ mod tests {
         assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0, "still open while in use");
         assert_eq!(Arc::strong_count(&in_use), 1, "the last user");
         assert_eq!(close_socket(in_use), Ok(()), "closed by its last user");
+    }
+
+    /// ADR-0244: a thread waiting in accept, recvfrom or select on a socket
+    /// that another thread closes waited for ever, with no handle left to
+    /// cancel it by.
+    #[test]
+    fn closing_a_socket_ends_the_calls_that_wait_on_it() {
+        const BUF: u32 = 0x3000;
+        let loader = Loader::new_mock();
+        type Call = fn(&Loader, u32) -> u32;
+        let calls: [(u32, Call); 3] = [
+            (1, |l, s| { l.so_listen(s, 1); l.so_accept(s, 0, 0) }),
+            (2, |l, s| l.so_recvfrom(s, BUF, 8, 0, 0, 0)),
+            (2, |l, s| { l.guest_write_bytes(BUF, &write_fd_list(&[s])).unwrap(); l.so_select(0, BUF, 0, 0, 0) }),
+        ];
+        for (kind, wait) in calls {
+            let s = loader.so_socket(2, kind, 0);
+            let (done, ended) = std::sync::mpsc::channel();
+            let waits = Loader { vm: loader.vm.clone(), shared: loader.shared.clone() };
+            let t = std::thread::spawn(move || {
+                let rc = wait(&waits, s);
+                done.send((rc, waits.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed))).unwrap();
+            });
+            // Until it waits, twice a slice.
+            std::thread::sleep(SELECT_POLL_SLICE * 2);
+            assert!(ended.try_recv().is_err(), "it waits");
+            assert_eq!(loader.so_close(s), SOCK_SUCCESS);
+            assert_eq!(ended.recv_timeout(std::time::Duration::from_secs(5)), Ok((SOCK_ERROR, SOCE_BADF)));
+            t.join().unwrap();
+            // The number is free for a socket that is not closed.
+            let again = loader.so_socket(2, 2, 0);
+            assert_eq!(again, s);
+            assert_eq!(loader.so_close(again), SOCK_SUCCESS);
+        }
     }
 
     /// bsdselect (ADR-0183): a bit mask names a listening socket with a
