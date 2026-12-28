@@ -700,7 +700,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   started by a session's first program from outside Warpine, `after` ordering starts only, a 1 s wait doubled after a run under a minute up to 60 s, `Stop` by SIGTERM, a manager's state lost when it ends (10 s after nothing runs),
   packages refused.
 - **Asynchronous I/O** (ADR-0185, Warpine's own):
-  the whole API (WARPINE.32–35, `WRPIOREQ` with the buffer as a `ULONG` address, `WRPIOCOMPLETION`); limits (depth 1024, 16 queues, 16 workers, 64 MB a request); a request not well formed stopping the submission; completions in finishing order; a cancelled request's completion dropped; a write to a pipe or socket stopped partway by a cancel reporting what it wrote.
+  the whole API (WARPINE.32, 35, 62 and 63, `WRPIOREQUEST`, `WRPIORESULT`); limits (depth 1024, 16 queues, 16 workers, 64 MB a request); a request not well formed stopping the submission; completions in finishing order; a cancelled request's completion dropped; a write to a pipe or socket stopped partway by a cancel reporting what it wrote.
 - **A child's keys** (ADR-0014, Warpine's own):
   the 8-byte key record (`chChar`, `chScan`, `fbStatus`, 0, `fsState`, two zero bytes) and `WARPINE_KBD_RELAY=0`, or the descriptor beside a standard input of data (round eight C3:
   3–1023, made close-on-exec in the child, so its own children do not share it; a window's program whose host standard input is a regular file or a pipe reads it as data on handle 0, one on a terminal or `/dev/null` the window's keys);
@@ -788,7 +788,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Warpine's own pipes closed to a package** (ADR-0165):
   every pipe named `\PIPE\WARPINE\…` refused with `ERROR_ACCESS_DENIED` to a package's process and the processes it starts, served or opened; its object calls carried out in its own process when the Shell's bus service does not answer (ADR-0170 step 3).
 - **A package kept from `C:\WARPINE` and from Warpine's profiles** (ADR-0165):
-  changes in `C:\WARPINE` refused but for its data folder; its own user profile `C:\WARPINE\DATA\<ID>\OS2.INI`; `C:\OS2`'s profiles read only to it and to what it starts; `PrfReset` refused with `PMERR_OPENING_INI_FILE`; `ERROR_FILENAME_EXCED_RANGE` from `WrpQueryPackageInfo` for a program path `szProgram` cannot hold.
+  changes in `C:\WARPINE` refused but for its data folder; its own user profile `C:\WARPINE\DATA\<ID>\OS2.INI`; `C:\OS2`'s profiles read only to it and to what it starts; `PrfReset` refused with `PMERR_OPENING_INI_FILE`; `ERROR_FILENAME_EXCED_RANGE` from `WrpQueryPackage` for a program path `szProgram` cannot hold.
 - **A package started by `WinStartApp`** (ADR-0165, 2026-12-06): its program's `argv[0]` is the `.WAP` path the caller named, not the program's path in the package.
 - **Other packages' data hidden from a package** (ADR-0165): every path below `C:\WARPINE\DATA` but its own folder refused with `ERROR_ACCESS_DENIED` when resolved, to read, list or change.
 - **A package's devices** (ADR-0165):
@@ -817,13 +817,14 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Where notifications show** (ADR-0171 step 3, Warpine's own):
   `WARPINE_NOTIFICATIONS=auto|host|desktop` and its default, `ERROR_GEN_FAILURE` for `host` when the host failed; the Shell's 5 in 10 s per sender (16 senders remembered, programs outside packages together), the summary `<ID>: title`, its window only on `ERROR_NOT_SUPPORTED`, 16 notifications waiting for the host.
 - **A notification's actions** (ADR-0171, Warpine's own):
-  `WrpShowHostNotificationEx` (WARPINE.31), its action list's form (key and label pairs, double-NUL ended), at most 4 pairs of 64 bytes;
+  `WrpNotifyHost` (WARPINE.64), its record, its action list's form (key and label pairs, double-NUL ended), at most 4 pairs of 64 bytes;
   `WM_WRPHOSTNOTE` = 0x0FB1, `mp2` = MPFROM2SHORT(kind, value), `WRPNOTE_ACTION` 1 with the action's number, `WRPNOTE_CLOSED` 2 with the reason (another reason reported as 4); 64 notifications watched, the oldest forgotten;
   the events heard on a second connection with a match rule naming the server's well-known name and each signal's sender checked against its unique name.
 - **A notification's icon** (ADR-0171, Warpine's own):
-  `WrpShowHostNotificationIcon` (WARPINE.30) and its codes; an icon made from an image only (not a system pointer), at most 128 pels a side; sent as `image-data` (the 1.2 name, not `image_data` / `icon_data`), RGBA with alpha, no icon name; the Shell's 32-pel package icon, only for a package installed in `C:\WARPINE\APPS`.
+  `WrpNotifyHost`'s icon:
+  one made from an image only (not a system pointer), at most 128 pels a side; sent as `image-data` (the 1.2 name, not `image_data` / `icon_data`), RGBA with alpha, no icon name; the Shell's 32-pel package icon, only for a package installed in `C:\WARPINE\APPS`.
 - **Notifications on the host's desktop** (ADR-0171 step 2, Warpine's own):
-  `WrpShowHostNotification` (WARPINE.29), its return codes (`ERROR_BUSY` over the limit, `ERROR_NOT_SUPPORTED` without a service or a PM desktop, `ERROR_ACCESS_DENIED` for a package), 255 characters a text, the session's 20 in 10 s,
+  `WrpNotifyHost`'s return codes (`ERROR_BUSY` over the limit, `ERROR_NOT_SUPPORTED` without a service or a PM desktop, `ERROR_ACCESS_DENIED` for a package), 255 characters a text, the session's 20 in 10 s,
   the desktop call `HostNotify` (protocol 16, 1024 bytes a text), the 16 s a program waits, a kept connection tried again once, a program without a desktop link refused unless `WARPINE_DESKTOP=local`.
 - **The user's choice of program for a package's file** (ADR-0167, Warpine's own):
   `org.warpine.Shell.ChooseOpener`, TRUE when shown and the caller not told the choice, the window ("Open with (ID)", the first selected, Enter as Open), at most 4 at once, the checks made while the call is served and the chosen object found again by its ID.
@@ -886,7 +887,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The system message bus** (ADR-0166, all Warpine's own):
   the broker as a process per session ending 10 s after its last client; `bus.sock` / `bus.lock` in the session directory; the protocol and its codes; the signature format and the CDR subset (little-endian, aligned from the body's start);
   the limits (64 KB a body, 256 packets queued, 64 names, 256 subscriptions, 64 calls waiting, 30 s for an unanswered call, a call's timeout 5 s by default and 60 s at most); `org.warpine.Error.NoReply`;
-  the calls WARPINE.15–28, their errors (`ERROR_DUP_NAME`, `ERROR_GEN_FAILURE` among them) and `WRPBUSMSG`; `WM_WRPBUS` = 0x0FB0; text as UTF-8; one link per process;
+  the calls WARPINE.15–28 and 66, their errors (`ERROR_DUP_NAME`, `ERROR_GEN_FAILURE` among them) and `WRPBUSMESSAGE`; `WM_WRPBUS` = 0x0FB0; text as UTF-8; one link per process;
   the policy rules (names under a package's ID, `org.warpine.*` for programs outside packages, no calls to unique names from packages, signals heard as if called); manifest format `"2"` and its `[bus]` keys; `wap new` writing format `"1"`;
   `somidl -s bus`:
   `<stem>_bus.h` and its function names, an operation's arguments as one struct named after it, the bus name from the modules or `businterface`, `nobus`, an exception answered as the error its id names with `.` for `::` (else `org.warpine.Error.Exception`; text:
@@ -923,7 +924,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Warpine's applications as packages** (ADR-0165 step 8 addendum, 2026-12-05):
   the Text Editor's manifest (`org.warpine.textedit`, version 1.0, `TXT` / Plain Text, read and write on drive C, no network); the command-line tools left as plain programs.
 - **Packages in the Workplace Shell** (ADR-0165 step 5 addendum, 2026-12-05):
-  `WrpQueryPackageInfo` (WARPINE.12), its structure's field sizes and error codes, the 256 MB bound; a `.WAP` recognised by its extension (and a ZIP signature for `WinStartApp`); a package's icon cached per path for the process's life; `application-x-executable` for a `.WAP` without an icon; at most 256 packages listed in `C:\WARPINE\APPS`; the program objects without a `STARTUPDIR`.
+  `WrpQueryPackage` (WARPINE.65), its structure's field sizes and error codes, the 256 MB bound; a `.WAP` recognised by its extension (and a ZIP signature for `WinStartApp`); a package's icon cached per path for the process's life; `application-x-executable` for a `.WAP` without an icon; at most 256 packages listed in `C:\WARPINE\APPS`; the program objects without a `STARTUPDIR`.
 - **A package's programs starting one another** (ADR-0165):
   a program in the package's folder started by `DosExecPgm` / `WinStartApp` runs as the package's file with the program named in `WARPINE_PACKAGE_PROGRAM`, keeps the current directories it was given (the data folder only for the package's own start), and takes the package's spelling of its path; a package's process may read its `.WAP` file only, not the folder holding it.
 - **A package's data folder** (ADR-0165 step 4 addendum, 2026-12-05):
@@ -1038,7 +1039,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `PMERR_METAFILE_IN_USE` for deleting or saving the clipboard's metafile, a clipboard picture of at most 1 048 576 pels built by a reader, set bits kept as written.
 - **Application permissions** (ADR-0211, accepted 2026-12-18):
   the whole vocabulary (format `"4"`'s `files` and its named folders and suffixes, `network = "loopback"`, the device names, `NAME.PERMISSIONS`), the default sandbox as stated, the store and the overrides; steps 1 to 6 built.
-- **`WrpIoSubmit2` and `WRPIOREQ2`** (ADR-0185): the call, the record's upper half and reserved word, `WRPIO_SET_BUFFER`.
+- **Structures that begin with their size** (ADR-0246): a longer one taken only when the rest is 0, one Warpine fills told how much was filled; `ERROR_NOT_SUPPORTED` from a call that has ended.
 - **PM calls' copies kept by stack depth** (ADR-0210): a call's copies freed once the thread's stack pointer is above the call's (PMGPI's strings only since round twenty-three).
 - **PMWIN calls' pointers taken whole** (ADR-0213, Warpine's own):
   which arguments a handler takes at the program's width (`PM_WHOLE`); a string in memory that is none read as empty at both widths (`WinSetWindowText` sets an empty text); a menu template in the reservation area read as far as it is the program's memory; `HK_FINDWORD`'s hooks not called for a text there; a `DDESTRUCT` or an error-information block named outside memory below 4 GB failing the call.
@@ -1821,7 +1822,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   Type is `wpQueryType`'s text (types separated by a line break) with a comparison equal when one type matches the criterion's pattern; Attributes is the letters R, H, S, A of the set attributes, in that order;
   the File page's Add dates its entry `YYYY-MM-DD` after the typed person and action; the Sort page offers WPFileSystem, WPDataFile, WPFolder and the folder's details and sort classes, with a choice of views laid out as three radio buttons.
 - **The locale of running programs** (round nine S6 and ADR-0233:
-  `WrpSetSessionCountry`, `WrpSetSessionLocale`, `WrpQueryLocale`, `WrpQueryLocaleInfo`, Warpine's own calls):
+  `WrpSetSessionLocale`, `WrpQueryLocale`, `WrpQueryLocaleInfo`, Warpine's own calls):
   the formats of every aspect change, the code page and the environment stay; a country the table does not know changes only the code; what was set stands for `C:\CONFIG.SYS`; a program takes it at its next message from the desktop server, with `WARPINE_DESKTOP=local` only the caller.
 - **Programs in the user's languages** (ADR-0236, Warpine's own design):
   the folder `LANG` with `OWN`, and the names in it; each string falling back alone, menus and dialogs whole and only with the same ids, styles and attributes, accelerators with their menu; a DLL's file named with its extension;

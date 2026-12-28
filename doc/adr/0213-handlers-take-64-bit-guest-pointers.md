@@ -1320,3 +1320,7 @@ Every pointer of theirs is taken where it lies, by `we_sized.rs`'s lengths, and 
 ## Addendum 2026-12-26, round seventy-three b
 
 `REACH_COUNTS`: `Values` 342 (unchanged), `Whole` 719 (718): `WrpQueryLanguages` (ADR-0236).
+
+## Addendum 2026-12-28: Warpine's own calls (ADR-0246)
+
+`REACH_COUNTS`: `Values` 341 (342), `Whole` 722 (719): nine calls ended, `WrpQueryVersion`, five new ones and the four time calls came. `WrpIoStart`, `WrpIoCollect` and `WrpNotifyHost` read their memory where it is.

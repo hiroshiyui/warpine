@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 - **Every stable call is made wrongly, on purpose** (round three of the stable APIs, ADR-0244).
-  A test program makes the 1,029 calls Warpine promises to keep, all but a few that have a reason, with wrong pointers, sizes and handles, from four threads at once, with every table full, and killed at any moment.
+  A test program makes the 1,036 calls Warpine promises to keep, all but a few that have a reason, with wrong pointers, sizes and handles, from four threads at once, with every table full, and killed at any moment.
   Afterwards Warpine must be alive, nothing may be left over, and another program running beside it must have noticed nothing.
   It runs with every change; once a week with new random numbers for longer.
 - **What a program needs and Warpine lacks is told** (round four of the stable APIs, ADR-0245).
@@ -16,7 +16,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Until now a missing call answered 0, or was a jump to anywhere.
 - **A list of the missing calls,** each with its answer: 69 come before 1.0, 259 may come later, 124 are not planned (reference manual, *Calls That Are Missing*).
 - **`WrpQueryVersion`** tells a program which Warpine it runs on.
+- **Asynchronous I/O for large files and WE programs** (round five of the stable APIs, ADR-0246): `WrpIoStart` and `WrpIoCollect` take a 64-bit offset and give back a tag that can be a pointer. They are stable.
+- **`WrpNotifyHost`:** one call for a notification on the host's desktop, with an icon and buttons or without. What it gives the program back can be a pointer. It is stable, as is `WrpSetWindowInputType`.
+- **Time past 2038 for WE programs:** `os2/warpine.h` declares `WrpTime64`, `WrpGetDateTime64`, `WrpLocalTime64` and `WrpMakeTime64`, which only 32-bit programs could find by name.
+- **Structures that can grow:** those that begin with their size say what program and Warpine each know, so a later version can add to them.
 - **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
+
+### Changed
+- **Nine of Warpine's own calls have ended** (ADR-0246). They were provisional. A program that uses one still starts, and the call answers `ERROR_NOT_SUPPORTED`; built again, it uses:
+
+  | Instead of | Now |
+  |---|---|
+  | `WrpIoSubmit`, `WrpIoSubmit2` | `WrpIoStart` |
+  | `WrpIoWait` | `WrpIoCollect` |
+  | `WrpShowHostNotification`, `…Icon`, `…Ex` | `WrpNotifyHost` |
+  | `WrpQueryPackageInfo` | `WrpQueryPackage` |
+  | `WrpBusReceive` | `WrpBusGetMessage` |
+  | `WrpSetSessionCountry` | `WrpSetSessionLocale`, with the whole locale (`COUNTRY=JP;LANG=zh_TW`): what is left out is set back |
 
 ### Fixed
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.

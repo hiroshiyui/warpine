@@ -26,6 +26,8 @@ A program also carries parts of Warpine inside itself: the C library, the C++ ru
 | **provisional** | may need a change or a new build after a minor version; the changelog says so | those who can follow |
 | **private** | has no promise at all | Warpine's own programs |
 
+ADR-0246 adds a fourth, *retired*, for a call of Warpine's own that has ended.
+
 What OS/2 fixes stays fixed whatever the mark: the public ordinals, names, prototypes and 32-bit layouts of its calls. For such a call "provisional" is about what it does.
 
 ### 2. What "stable" covers

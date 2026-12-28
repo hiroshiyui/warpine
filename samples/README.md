@@ -75,8 +75,8 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   `bus_test pkgcall` (ADR-0167 step 2), from a package, calls `org.example.calc` while nothing serves it, and the broker's launcher starts the package that provides it;
   `bus_test relaunch` calls `org.example.late`, whose provider (`LATE.WAP`, this program as `LATESVC.EXE`) ends at its first start, and is answered by the second, which the broker had the launcher make;
   `bus_test nsprobe`, run in a mount namespace of its own (`unshare`), is refused the bus (ADR-0169 step 2)
-- **host_notify_test** — `WrpShowHostNotification` (ADR-0171 step 2), built by GCC or clang, a PM program:
-  the summary required, a notification with and without a body, one with an icon (`WrpShowHostNotificationIcon`, ADR-0171) and a handle that is no icon refused, one with actions whose choice and closing arrive as `WM_WRPHOSTNOTE` (`WrpShowHostNotificationEx`) and bad action lists refused, `ERROR_BUSY` past the session's 20 in 10 s; `none`:
+- **host_notify_test** — `WrpNotifyHost` (ADR-0171, ADR-0246), built by GCC or clang, a PM program, 32-bit and WE (`make we`):
+  the summary required, a notification with and without a body, one with an icon and a handle that is no icon refused, one with actions whose choice and closing arrive as `WM_WRPHOSTNOTE` with the program's pointer, and bad action lists, a flag and a record too short refused, `ERROR_BUSY` past the session's 20 in 10 s; `none`:
   `ERROR_NOT_SUPPORTED` without a session bus or with `WARPINE_NOTIFICATIONS=desktop`; `nowhere`: `ERROR_GEN_FAILURE` with `host` and no bus; `one`:
   one notification, for `ci/check_desktop.sh host-notify`; `notifications_reach_the_hosts_desktop` runs it through the desktop server and with `WARPINE_DESKTOP=local` against a fake host bus
 - **file_thread_test** — A thread's file I/O beside its others (ADR-0168), built by GCC or clang:
@@ -474,7 +474,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   its last page written, then 1 GB more past 4 GB of guest memory, in the reservation area at 512 GB, used, queried, with a guard page, 1.5 MB written from it to a file and read back into it, `DosQuerySysInfo` writing there,
   refused by a call not converted and freed, ADR-0203 addenda;
   32 GB reserved in eight blocks with a page of each touched, a commit past the frames refused, ADR-0210, and a name and a buffer past 4 GB taken by `DosOpen`, `DosQueryPathInfo` and `DosDelete` through the generated marks' copies,
-  a `DATETIME`, `DosOpen`'s handle and action and `DosQueryCurrentDisk`'s values written there by their types' sizes, and `DosQueryFSInfo`, `DosSearchPath` and `DosSetPathInfo` with their buffers there, and `WrpIoSubmit2` on buffers there,
+  a `DATETIME`, `DosOpen`'s handle and action and `DosQueryCurrentDisk`'s values written there by their types' sizes, and `DosQueryFSInfo`, `DosSearchPath` and `DosSetPathInfo` with their buffers there, and `WrpIoStart` on buffers there with a pointer past 4 GB as its tag,
   and arrays there:
   `DosQueryCp`'s, a mux-wait semaphore's `SEMRECORD`s given and queried with the count there, `DosSetFileLocks`' `FILELOCK`s with the lock held against another handle, `DosExecPgm`'s argument block and environment,
   checked by the child (`listed`), `DosWrite` / `DosRead` with their counts there, and `DosFindFirst` / `DosFindNext`, `DosQueryModuleName`, `DosQueryExtLIBPATH`, `DosQueryFSAttach`, `DosPeekNPipe`,
@@ -580,8 +580,9 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   an unhandled raise running the exit list *Calls:*
   DosSetExceptionHandler, DosUnsetExceptionHandler, DosRaiseException, DosUnwindException, DosSendSignalException, DosSetSignalExceptionFocus
 - **wrp_aio_test** — Asynchronous I/O through a completion queue (ADR-0185), built by GCC or clang with the SDK:
-  two file reads at offsets, a pipe read completed by a later write, a loopback receive and send, a receive kept on its socket when the program closes it and the number goes to another, `DosWaitMuxWaitSem` woken by the queue's event semaphore, a waiting read cancelled by closing the queue; `WrpIoSubmit2`'s wide records (ADR-0185) *Calls:*
-  WrpIoOpenQueue, WrpIoSubmit, WrpIoWait, WrpIoCloseQueue, DosCreateMuxWaitSem, DosWaitMuxWaitSem, DosCreatePipe
+  two file reads at offsets, a pipe read completed by a later write, a loopback receive and send, a receive kept on its socket when the program closes it and the number goes to another, `DosWaitMuxWaitSem` woken by the queue's event semaphore, a waiting read cancelled by closing the queue;
+  a file's end past 4 GB, records too short, longer and with something new in them, and `WrpIoSubmit`, which has ended (ADR-0246) *Calls:*
+  WrpIoOpenQueue, WrpIoStart, WrpIoCollect, WrpIoCloseQueue, DosCreateMuxWaitSem, DosWaitMuxWaitSem, DosCreatePipe
 - **kbd_relay_test** — A child's keyboard input from its parent's window (ADR-0014, a pipeline's first program too, `C:\KRT.EXE line *Calls:* C:\KRT.EXE copy`):
   a VIO program starts CMD.EXE with `EXEC_SYNC`, then with `EXEC_ASYNCRESULT` and `DosWaitChild`; the scripted keys reach each child (a command writing a file, then `exit`), the next key the program itself;
   last a child with `C:\DATA.TXT` on its handle 0 (`DosDupHandle`) reads a line of it and a key beside it; the bottom row green when all held (golden-colour test) | DosExecPgm, KbdCharIn, VioWrtNAttr, DosOpen
@@ -727,11 +728,11 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
   Of two texts A sets one after the other, B pastes the second. ok/FAIL line per check *Calls:*
   DosExecPgm, DosAllocSharedMem, DosGetNamedSharedMem, WinOpenClipbrd, WinEmptyClipbrd, WinSetClipbrdData, WinQueryClipbrdData, WinCloseClipbrd, WinCreateWindow (WC_ENTRYFIELD), EM_SETSEL, EM_COPY, EM_PASTE
 - **pm_xcountry_test** — The session's country for its running programs:
-  the program starts itself again as a child; the parent calls `WrpSetSessionCountry(49)` (0 and 1000 refused) and its own `DosQueryCtryInfo` gives Germany's country, day-month-year dates and '.' at once;
+  the program starts itself again as a child; the parent calls `WrpSetSessionLocale("COUNTRY=049")` (0 and 1000 refused) and its own `DosQueryCtryInfo` gives Germany's country, day-month-year dates and '.' at once;
   the running child's follows within a few messages, through the desktop server, and a program started afterwards gets it when it connects; then the whole locale by `WrpSetSessionLocale`, which the child sees too, its code page unchanged;
   a program started by `WinStartApp` has it in its environment.
   ok/FAIL line per check *Calls:*
-  DosExecPgm, DosAllocSharedMem, DosGetNamedSharedMem, DosLoadModule, DosQueryProcAddr, DosQueryCtryInfo, WrpSetSessionCountry, WrpSetSessionLocale, WrpQueryLocale, WinStartTimer
+  DosExecPgm, DosAllocSharedMem, DosGetNamedSharedMem, DosLoadModule, DosQueryProcAddr, DosQueryCtryInfo, WrpSetSessionLocale, WrpQueryLocale, WinStartTimer
 - **pm_xshell_test** — The session's shell services (ADR-0056):
   the program starts itself again as a child; both show `FCF_TASKLIST` frames ("Shell A", "Shell B") and the child adds a system atom.
   The parent finds both entries in `WinQuerySwitchList`, the child's with `WinQuerySwitchHandle` / `WinQuerySwitchEntry` (title, process, frame), cannot change it, adds an entry the child sees;

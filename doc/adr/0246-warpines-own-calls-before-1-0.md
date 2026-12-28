@@ -27,7 +27,7 @@ Nothing outside Warpine fixes the 60 calls of its module WARPINE. ADR-0243 marks
 | `WrpNotifyHost` (64) | `WrpShowHostNotification`, `…Icon`, `…Ex` | one structure; `ulUser` holds a pointer, and comes back whole in `WM_WRPHOSTNOTE` |
 | `WrpQueryPackage` (65) | `WrpQueryPackageInfo` | its structure begins with its size |
 | `WrpBusGetMessage` (66) | `WrpBusReceive` | the same |
-| — | `WrpSetSessionCountry` | `WrpSetSessionLocale("COUNTRY=…")` does it |
+| — | `WrpSetSessionCountry` | `WrpSetSessionLocale` does it, given the whole locale: `COUNTRY=…` alone sets the language and the other aspects back |
 
 ```c
 typedef struct _WRPIOREQUEST {      /* 32 bytes; 40 in a WE program */
@@ -112,6 +112,17 @@ By the twelve factors (https://12factor.net/): a program states what it depends 
 - **`WRPBACKGROUND`** is a presentation parameter, whose size PM carries beside it.
 - **`FILEDLG.ulUser` and `FONTDLG.ulUser`** are OS/2's structures and stay 32 bits (ADR-0214).
 - **The private calls** can change at any time.
+
+## As built
+
+- **A call that has ended** is no entry of `api_registry::REGISTRY` but a line of `api_registry::RETIRED`.
+  A program's import of it is still found, so the program loads; the 32-bit dispatch and the WE one (`Route::Retired`) answer it without a handler; `DosQueryProcAddr` leaves it out, by name and by ordinal.
+  A test holds the list, the marks and the def together, and `gen_api` refuses a header that declares such a call. `--compat` shows it as gone.
+- **`src/loader/sized_record.rs`** has decision 2 once for all: `sized_record` for what a program gives, `sized_room` and `fill_sized` for what Warpine fills. `WrpQueryVersion` uses it too.
+- **`WrpNotifyHost`** reads its record and strings where the program has them. The desktop protocol is version 49.
+- **`WrpSetWindowInputType` and `WrpNotifyHost`** are made under abuse in the program that has windows.
+- **Tests:**
+  `samples/wrp_aio_test`, `samples/host_notify_test` (at both widths now), `samples/bus_test`, `samples/som_bus_test`, `samples/c_sdk_test` (time past 2038), `samples/we_places` (each new call at three places, its pointers too), `tests/old_programs` (a WE program that makes the old calls is told that they have ended).
 
 ## Considered
 

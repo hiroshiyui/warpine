@@ -1506,12 +1506,12 @@ One broker per session routes typed messages between processes, as D-Bus does on
   `a_killed_bus_gives_errors_and_starts_again`, `a_killed_service_manager_s_services_are_taken_on`, `a_killed_shell_gives_errors_and_starts_again`, and `gui_a_killed_desktop_server_ends_its_programs`.
 - **Asynchronous I/O** (ADR-0185, `src/loader/wrp_io.rs`): `SharedState::io_pool` holds the process's queues (`IoQueue`:
   depth, event semaphore, the requests in flight and the completions not collected, a `closed` flag) and the worker pool (a job list and its condvar; a worker is made when a request finds none idle, up to `MAX_WORKERS`, and runs until the process's end).
-  `WrpIoSubmit` checks each request (`read_request`:
+  `WrpIoStart` checks each request (`read_request`, over `Loader::sized_record`:
   the buffer writable for a read, its bytes taken for a write, none in the thread-local page a worker cannot reach) and counts it in flight before queueing it.
   A worker carries it out with a `Loader` of its own (the same VM and shared state) and never through the calling-thread paths:
   file reads and writes at an offset through `clone_host_file` (`pread` / `pwrite`), at the position through `io_target`; named pipes through their connection's `read` / `write` with the queue's cancellation as the stop; anonymous pipes, FIFOs and sockets wait in `POLL_SLICE_MS` slices (`wait_fd`) and receive or send with `MSG_DONTWAIT`, so the process-wide socket error is never touched.
   `complete` records the completion (dropped once the queue is closed) and posts the semaphore through `sem_mgr`.
-  `WrpIoWait` waits with `wait_sem`, as an event semaphore wait does (signals, the process's end).
+  `WrpIoCollect` waits with `wait_sem`, as an event semaphore wait does (signals, the process's end).
 - **The input method calls of programs** (OS2IM, ADR-0215 stage 4, `src/loader/im32.rs`): all state is `Im32`, a field of the window manager.
   `joined` turns it on; everything else in `pm_input.rs`, `pm_types.rs` and `sdl_renderer.rs` asks an `im_*` method that says nothing for a process that has not joined.
   - A composition (`InputEvent::Compose`) and its result (`InputEvent::Result`) wait in the system input queue.
@@ -1547,7 +1547,7 @@ One broker per session routes typed messages between processes, as D-Bus does on
   `message.rs` (the wire format; calls written little-endian, any message read within limits, fuzzed as `hostbus_message`), `mod.rs` (`HostBus::session` from `DBUS_SESSION_BUS_ADDRESS`, the `EXTERNAL` login, `Hello`, `call` skipping other messages, `notify` and `notification_capabilities`, `escape_markup`); `notifier.rs` (step 2:
   `HostNotifications` keeps a connection and the `body-markup` answer, made again once after a failure; `RateLimit`; `Notifier`, the desktop server's worker thread, so its main loop never waits on the host's bus:
   a `HostNotify` call is answered through `Incoming::Notified` when the host has; `show_here` for `WARPINE_DESKTOP=local`); `warpine --host-notification` uses it under the desktop server's confinement; `appearance.rs` (the Settings portal's reduced-motion preference, ADR-0216, asked once on a thread by `gui/motion.rs`).
-  `WrpShowHostNotification` (`warpine_api.rs`) sends `HostNotify` through the desktop link, which a package's link refuses (`call_allowed_when_confined`), and waits up to `HOST_NOTIFY_TIMEOUT` (16 s); `notifier::Target` reads `WARPINE_NOTIFICATIONS` (step 3:
+  `WrpNotifyHost` (`warpine_api.rs`) sends `HostNotify` through the desktop link, which a package's link refuses (`call_allowed_when_confined`), and waits up to `HOST_NOTIFY_TIMEOUT` (16 s); `notifier::Target` reads `WARPINE_NOTIFICATIONS` (step 3:
   `desktop` never asks the host, `host` turns a failure into `ERROR_GEN_FAILURE`, shown nowhere).
   Tests pin `WARPINE_NOTIFICATIONS=desktop` (`PINNED_ENV`), so no run reaches the desktop of whoever runs them; those about notifications set it back.
   The integration test `notifications_reach_the_hosts_desktop` serves a fake bus on a socket (it answers SDL's own calls too).
@@ -1558,10 +1558,10 @@ One broker per session routes typed messages between processes, as D-Bus does on
   the value is handed over and its outer block freed), `<Class>_BusEmit_<op>` for a `oneway` operation, `<Class>_BusSubscribe`, and the skeleton `<Class>_BusDispatch`, which checks the arguments' TypeCode, calls the method through the usage bindings, boxes the result in a `SOMMalloc` block and frees it with `WrpBusFreeAny` after the reply (CORBA's C mapping:
   a result's blocks are the caller's). An enum is 1-based in C, 0-based in CDR: `bus_api` converts.
 - **Warpine's services** (step 4, `sdk/include/wrpsvc.idl`):
-  the broker puts the sender's package ID in every call and signal it delivers (`Delivery::package`, `WRPBUSMSG.szPackage`), so a service decides by it.
+  the broker puts the sender's package ID in every call and signal it delivers (`Delivery::package`, `WRPBUSMESSAGE.szPackage`), so a service decides by it.
   `org.warpine.Settings` is the desktop server's (`Server::settings_signal`):
   at the first colour change while a broker runs it joins the bus (`BusLink::join`, connecting only:
-  its seccomp role refuses `exec`, and without a broker nobody listens), owns the name and emits `ColorsChanged` on `/org/warpine/Settings`, and `CountryChanged` and `LocaleChanged` when a program's `WrpSetSessionCountry` or `WrpSetSessionLocale` changed the session's locale (`ClientMsg::Locale`, a `locale_names::Said` as text, parsed again by the server and every program;
+  its seccomp role refuses `exec`, and without a broker nobody listens), owns the name and emits `ColorsChanged` on `/org/warpine/Settings`, and `CountryChanged` and `LocaleChanged` when a program's `WrpSetSessionLocale` changed the session's locale (`ClientMsg::Locale`, a `locale_names::Said` as text, parsed again by the server and every program;
   relayed to the others as `ServerMsg::Locale` and kept for those connecting later; each takes it into its `SharedState::locale`, a leaf lock read through `locale()`).
   `WPSHELL` serves `org.warpine.Shell` and `org.warpine.Notifications` (`Notify`;
   `NotifyEx` with actions, answered with an id, its `ActionInvoked` / `Closed` sent from `WM_WRPHOSTNOTE` to the caller alone by `WrpBusEmitTo`, the broker's `EmitTo`, protocol 3;
@@ -1576,7 +1576,7 @@ One broker per session routes typed messages between processes, as D-Bus does on
   At its start the Shell's `package_objects` also removes every object in `WrpWPS:Owners` whose package no `.WAP` in `C:\WARPINE\APPS` has (step 4), with its record, and for a file whose full name (`DosQueryPathInfo`, so `..` is resolved) is outside `C:\WARPINE\DATA\<ID>\` or whose extension runs (`EXE`, `COM`, `CMD`, `BAT`, `WAP`, `DLL`, `REX`, `ERX`, `PIF`, `SYS`);
   `Notify` counts the sender (ADR-0171 step 3, `sender_admits`:
   5 in 10 s, a package by its ID, other programs together, the rest dropped and logged), queues the notification and answers at once;
-  the Shell's `host_notes` thread hands it to `WrpShowHostNotification` (the summary `<ID>: title` for a package), and only when that answers `ERROR_NOT_SUPPORTED` (no host service, or `WARPINE_NOTIFICATIONS=desktop`) queues it for Warpine's desktop, shown when its own `WM_SHOW_NOTES` comes (a message without parameters, so another program's shows only what is queued):
+  the Shell's `host_notes` thread hands it to `WrpNotifyHost` (the summary `<ID>: title` for a package), and only when that answers `ERROR_NOT_SUPPORTED` (no host service, or `WARPINE_NOTIFICATIONS=desktop`) queues it for Warpine's desktop, shown when its own `WM_SHOW_NOTES` comes (a message without parameters, so another program's shows only what is queued):
   a titled frame at the desktop's bottom right for 8 s (at most 8 at once), a package's ID in its title.
   The queues are under `note_lock`, as the two threads share them.
   A skeleton answers a SOM exception with the error its id names (`org::warpine::Shell::Denied` is `org.warpine.Shell.Denied`, `WrpBusReplyException` in the generated header).
@@ -4545,7 +4545,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4886: 4604 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 18 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4893: 4611 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 18 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5042,7 +5042,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4886 unit tests, 679 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4893 unit tests, 679 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5070,7 +5070,7 @@ Subcommands:
   `DosRawReadNPipe` / `DosRawWriteNPipe` (no public prototype), `DosFlatToSel` / `DosSelToFlat` (register-based thunking helpers, read from the vCPU), and the 16-bit names `DosQueryFileMode16` and `DOS16REQUESTVDD`.
 - `gen-rust-sys` / `check-rust-sys` — write (or check) `crates/warpine-os2-sys/src/api.rs` and its modules of the headers outside `os2.h` (`sockets.rs`, `rexx.rs`, `som.rs`), the Rust guest crates' bindings, from the SDK headers with clang (`CLANG` names another; see `crates/warpine-os2-sys` below).
 - `gen-marks` / `check-marks` — what each call and header promises (ADR-0243, `src/bin/gen_api/marks.rs`).
-  `targets/api_marks.toml` gives a module its mark (stable, provisional or private) and names the calls that differ, with the reason.
+  `targets/api_marks.toml` gives a module its mark (stable, provisional or private; retired for a call that has ended, ADR-0246) and names the calls that differ, with the reason.
   The check, which is a test too, fails for a module or header without a mark, for a name that is no call, for a private call whose header does not say `Private (ADR-0243): NAME.`, for a header with calls of another mark that is not called mixed, and for a library in every program (`sdk/libc`, `sdk/libcxx`;
   `sdk/somir` and `sdk/wps` at their own mark) that makes a call promising less than it; `gen-marks` writes the list of the reference manual's *What Stays the Same*.
   `loader/api_marks.rs` reads the file for `--compat` and for `gen_api` alike.

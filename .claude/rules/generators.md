@@ -16,7 +16,8 @@ paths:
 
 - `gen_api`: `targets/os2api.def` is the single source of ordinals. After a header changes: `gen-we-calls` and `gen-rust-sys`.
   What a call or header promises is its line in `targets/api_marks.toml` (ADR-0243:
-  stable, provisional, private), then `gen-marks`; `gen-abuse` puts a stable call among those `samples/api_abuse` makes wrongly (ADR-0244; what it needs to succeed, or why it is not made:
+  stable, provisional, private, and retired for a call of Warpine's own that ended:
+  `api_registry::RETIRED`, ADR-0246), then `gen-marks`; `gen-abuse` puts a stable call among those `samples/api_abuse` makes wrongly (ADR-0244; what it needs to succeed, or why it is not made:
   `hints.inc`); then `gen-record` writes it down (`targets/api_record.txt`), and refuses when a stable thing changed: delete its line only if that is meant.
   An ordinal is never used twice. Programs of older releases (`tests/old_programs`) are never built again.
 - `gen_arch` (ADR-0021): a new, renamed or removed module needs `doc/architecture/layers.toml` and `-- render`.
