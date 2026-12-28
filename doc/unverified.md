@@ -1907,6 +1907,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   `WAP.KEY` and `WAP.PGP` and what is signed, the accepted keys and hashes, an expired key, or one that never expires, warned of and not refused, an unreadable key revocation refusing the certificate, one by a designated revoker not counted, `wap sign`'s choice of the key and the tools' options (addendum of 2026-12-25);
   trust for a key and an ID together, what the question says and where it is not asked, the record's form, an ID's move from its `WAP.SIG` key with the user's grants, and what is left out of a certificate that is kept;
   on the desktop, the Shell's box, its wording and default, one question at a time, the dark veil behind every system-modal box, the answers without mnemonics, anything gone wrong taken as no answer (a Shell that does not start too), warnings by notification, and the second reading held to the first one's SHA-256.
+- **Missing calls and Warpine's version** (ADR-0245):
+  which of them come before 1.0, later or never; that a WE program is refused, and its message; that a 32-bit program ends at such a call, with `TC_EXCEPTION`; what the call answers under `calls.missing = "fail"`; `WrpQueryVersion` and its structure that grows at the end.
 - **The calls under abuse** (ADR-0244):
   `soclose` ending the calls that wait on the socket with `SOCEBADF`; `ERROR_BAD_PIPE` for a `DosConnectNPipe` whose pipe's last handle is closed; `ERROR_INTERRUPT` for a `DosCopy` that is interrupted;
   a call failing where its buffer runs on into memory the program only reserved or does not have (OS/2 would trap in many of them);

@@ -383,6 +383,10 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 - **wcxx_throw_test** — Open Watcom C++ exceptions (ADR-0110), whose runtime unwinds through DosUnwindException:
   destructors through three frames, a rethrow, an inner catch, an OS/2 handler between thrower and catcher, a throw after an access violation under a try (Open Watcom only) *Calls:*
   DosRaiseException, DosUnwindException
+- **missing_call_test** — A program that needs calls and a DLL Warpine does not have (ADR-0245):
+  it starts, `DosQueryProcAddr` finds what is there and nothing else, by ordinal and by name in five modules, and at the missing call (`module` and `name` choose another, `thread` and `exit` make it on a second thread and in an exit-list routine) it ends, its exit list running with TC_EXCEPTION; under `WARPINE_MISSING_CALLS=fail` it goes on; ok/FAIL lines.
+  `make -f we.mk` builds WE programs and DLLs that are refused before they run, and `we_missing_test`, which tries to start them *Calls:*
+  DosQueryProcAddr, DosLoadModule, DosExecPgm, DosExitList, WrpQueryVersion
 - **exitlist_test** — DosExitList:
   routine order, adding and removing routines while the list runs, TC_EXIT (TC_EXCEPTION after HLT, a privileged instruction at ring 3), the routines running on thread 1, the error codes; built five times for the five ways a process ends (exit codes 3 / 4 / 6 / 5, and 1 after HLT); ok/FAIL lines *Calls:*
   DosExitList, DosExit, DosCreateThread, DosWaitThread, DosExitList

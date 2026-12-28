@@ -257,7 +257,7 @@ This is Warpine's core trick for intercepting OS/2 API calls without modifying t
 
 ### Setup
 
-During loading, `setup_stubs()` fills a 21504-byte region (`STUB_AREA_SIZE`) at `MAGIC_API_BASE` with INT 3 (0xCC) instructions.
+During loading, `setup_stubs()` fills the stub area (`STUB_AREA_SIZE`, 41984 bytes) at `MAGIC_API_BASE` with INT 3 (0xCC) instructions.
 When the LX loader encounters an import fixup for a known module, `resolve_import()` maps it to a specific address:
 
 | Module | Base Constant | Address formula | Range |
@@ -283,14 +283,21 @@ When the LX loader encounters an import fixup for a known module, `resolve_impor
 | PMCTLS | `PMCTLS_BASE` (19456) | `MAGIC_API_BASE + 19456 + ordinal` | 19456–20479 |
 | WARPINE | `WARPINE_BASE` (20480) | `MAGIC_API_BASE + 20480 + ordinal` | 20480–21503 |
 
-An import of ordinal 0, or of an ordinal at or past its module's thunks (`builtin_ordinal_limit`:
-1024, SOM 4096; DOSCALLS and PMWP 1023, where the exit trap and the unknown-import trap lie), resolves to 0, and an LX fixup that gets 0 fails the load; `DosQueryProcAddr` filters 0 too, as its registry check could match another module's entry.
+`missing.rs` (ADR-0245) decides what an import finds.
+- `find_import` is the one way from a module and an ordinal or name to an address, for fixups and `DosQueryProcAddr` alike.
+  For a built-in module `descriptors::builtin_ordinal` finds the ordinal of a name, and `has_call` says whether the program's width has the call:
+  `we_exec::route` for WE, the registry and the sub-dispatchers for 32-bit programs.
+- What is not found has a reason (`Why`: no call, no export, no module, a circle). `check_imports` runs before the fixups of every module: it refuses a WE module and names what a 32-bit one lacks.
+- `missing_import` gives each missing import of a 32-bit module a thunk of its own past the modules' (`MISSING_BASE`, `MISSING_SLOTS`), and `Imports` in `SharedState` remembers which.
+  `vcpu.rs` asks `missing_call` at such a thunk and ends the program; with `calls.missing = "fail"` the dispatcher answers `missing_answer`.
+- An ordinal at or past its module's thunks (`builtin_ordinal_limit`: 1024, SOM 4096, DOSCALLS and PMWP 1023) is no call, so that it cannot reach another module's.
+
 The 16-bit thunks are bounded the same way (`far16::thunk_offset_16`:
 QUECALLS 64, PMSHAPI / OS2SM 128, the others 1024); an import past them goes to the unknown-call trap.
 
 A new module takes the next 1024-ordinal slot, an entry in `constants::module_base` (which `resolve_import` and the name lookup use) and grows `STUB_AREA_SIZE`; the compile-time asserts in `constants.rs` keep each range 1024 wide, the area below `DYNAMIC_ALLOC_BASE` and addressable by the 16-bit thunk tile's offsets.
 Every place that lists the modules must follow:
-`resolve_import` / `resolve_import_by_name` (`descriptors.rs`), the range of the previous last module in `api_dispatch.rs`, `vcpu.rs` (Pascal argument pop) and `api_trace.rs`, `lx_loader.rs` `BUILTIN_MODULES`,
+`resolve_import` (`descriptors.rs`), the range of the previous last module in `api_dispatch.rs`, `vcpu.rs` (Pascal argument pop) and `api_trace.rs`, `lx_loader.rs` `BUILTIN_MODULES`,
 `stubs.rs` `BUILTINS` (`DosLoadModule`), `lx_link.rs`, `gen_api.rs` (`MODULES`, `base_const` / `upper_const`, `resolve_const`, the `check` / `validate-doc` module lists) and `targets/os2api.def`.
 
 The fixup is patched so the guest's `CALL` instruction targets the appropriate stub address.
@@ -514,7 +521,7 @@ its own (numeric answers, HOSTS before the host, the calls into guest memory) an
 `CALLS` (ordinal, name, argument count, pointer mask, `Ret::Int` or `Ret::Ptr`) and `Loader::tcpip64_call`, which runs the SO32DLL handlers with `TimevalWidth::Bits64` / `PtrWidth::Bits64` where records differ,
 and its own `poll` (`poll_in_slices`, shared with `select`), `ioctl` (no interface list), `if_nametoindex` / `if_indextoname` (`netif::host_interface_indexes`, `getifaddrs`' link-layer entries) and `sock_errno` (the raw BSD number).
 `we_exec.rs` sends a TCPIP64 ordinal there before the generated table, reading its System V arguments with the call's mask and widening the result (`we_return_raw`); the registry has entries for the compat chart and tracing (`tcpip64_<name>`), and `gen-we-calls` leaves SO32DLL, TCP32DLL and TCPIP64 out of `WE_CALLS` (`SOCKET_MODULES`).
-The stub area grew by its slot to 30720 (`STUB_AREA_SIZE`; the unknown-import trap is still its last thunk, now TCPIP64's ordinal 1023). Tests:
+The stub area grew by its slot to 30720 (`STUB_AREA_SIZE`). Tests:
 its own, the descriptors' and trace's module bounds, and `samples/we_socket_test` (`we_sockets_through_tcpip64_from_gcc` (and `_clang`)).
 
 `tcpip32.rs` (ADR-0182) is TCPIP32, TCP/IP 4.21's module (Open Watcom's `tcpip32.lib`, LIBCx):
@@ -3592,10 +3599,10 @@ Tests:
   - `set_file_info` / `set_path_info` apply the access and write times with `File::set_times`, and `DriveManager::set_file_info` / `set_path_info` route to the backend.
   - `Loader::read_set_status` checks the level, the buffer size and every date first.
 - **Built-in modules by name:** `constants::module_base` is the one table of module bases.
-  `api_registry::find_by_module_and_name` returns the module's own ordinal, which `resolve_import` adds to the base, and `DosQueryProcAddr` with a name uses `resolve_import_by_name` for built-in modules.
+  `api_registry::find_by_module_and_name` returns the module's own ordinal, which `resolve_import` adds to the base; `descriptors::builtin_ordinal` finds it for a name.
   The sub-dispatched PMWIN and PMGPI are not in the registry:
-  `build.rs` reads their dispatchers' `N => {` / `// Name(` arms into `$OUT_DIR/pm_dispatch_names.rs`, which `descriptors::pm_ordinal_by_name` (any case) and `pm_ordinal_is_dispatched` (`DosQueryProcAddr` by ordinal) use (ADR-0087); `test_compat_report_pm_counts_match_the_dispatchers` checks the tables against the counts.
-  VIOCALLS / KBDCALLS / MOUCALLS keep hand-written name tables in `resolve_import_by_name`.
+  `build.rs` reads their dispatchers' `N => {` / `// Name(` arms into `$OUT_DIR/pm_dispatch_names.rs`, which `descriptors::pm_ordinal_by_name` (any case) and `is_sub_dispatched` use (ADR-0087); `test_compat_report_pm_counts_match_the_dispatchers` checks the tables against the counts.
+  Those of VIOCALLS / KBDCALLS / MOUCALLS come from the def (`$OUT_DIR/text_names.rs`), and `$OUT_DIR/public_names.rs` has every public name by its ordinal, for messages about a call Warpine lacks.
 - **A PM dispatcher arm** is written `N => {` with `// Name(params)` on the next line.
   `build.rs` (the name tables above), `gen_compat` (the chart) and the def's PMWIN / PMGPI lines all find the arms that way; `gen_compat`'s `every_pm_arm_comment_names_its_call_with_parentheses` fails on a bare `// Name` (ADR-0097).
   A new PM call also needs its line in `targets/os2api.def`, so that `lx-link` can link C programs to it.
@@ -4538,7 +4545,7 @@ The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named
 The helpers that replay a script at fixed times keep the session's runtime directory in memory (`runtime_dir()` in `tests/integration.rs`), as a login's is:
 on a busy disk a session waits for it.
 
-The unit tests (4875: 4596 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 15 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
+The unit tests (4886: 4604 warpine + 59 `gen_api` + 56 `lx_link` + 21 `os2rc` + 32 `somidl` + 6 `os2msg` + 58 `wap` + 6 `gen_arch` + 18 `gen_compat` + 4 `guest_text` + 3 `gen_vulkan` + 3 `gen_gl` + 16 `gen_locales`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -5035,7 +5042,7 @@ Ordinal-based and name-based export maps. `DllManager` in `SharedState`. `jpos2d
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 4875 unit tests, 676 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 4886 unit tests, 679 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -5108,6 +5115,9 @@ stubs left out (`STUB_ORDINALS`, written `N` for DOSCALLS or `MODULE_BASE + N`, 
 A unit test fails when the committed charts are stale, so **a change that adds, removes or stubs an API must run `cargo run --bin gen_compat -- render`**.
 A call dated `later` or `unknown` counts in no version; correcting a date is an edit to the TSV with its source.
 A PM arm counts only when its comment is `// Name(` (see "A PM dispatcher arm" above).
+It also reads `targets/missing_calls.toml` (ADR-0245), the answer for each public call that is missing or a stub:
+a missing call without an answer fails the check, as does an answer to a call that is there, and `render` writes the counts into the reference manual (*Calls That Are Missing*).
+The file's table `[WE]` is held against the loader by `loader/missing.rs`'s `what_is_there_is_what_the_def_lists`, and `gen-abuse` leaves those calls out of the WE half of `samples/api_abuse`.
 
 The test `layer_map_matches_src_and_the_committed_diagram` runs the validation and the comparison, so adding, renaming or removing a module fails `cargo test` until `layers.toml` places it and `render` has been run.
 Flows describe the architecture and are not checked against the call graph.

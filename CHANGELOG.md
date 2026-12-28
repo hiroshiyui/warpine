@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   A test program makes the 1,029 calls Warpine promises to keep, all but a few that have a reason, with wrong pointers, sizes and handles, from four threads at once, with every table full, and killed at any moment.
   Afterwards Warpine must be alive, nothing may be left over, and another program running beside it must have noticed nothing.
   It runs with every change; once a week with new random numbers for longer.
+- **What a program needs and Warpine lacks is told** (round four of the stable APIs, ADR-0245).
+  A WE program or DLL that needs a missing call or DLL does not start, and one message names everything. A 32-bit program starts, and ends when it makes such a call: the crash box names it.
+  Until now a missing call answered 0, or was a jump to anywhere.
+- **A list of the missing calls,** each with its answer: 69 come before 1.0, 259 may come later, 124 are not planned (reference manual, *Calls That Are Missing*).
+- **`WrpQueryVersion`** tells a program which Warpine it runs on.
+- **The setting `calls.missing`** (`--missing-calls`, `WARPINE_MISSING_CALLS`): with `fail` a missing call answers with an error and the 32-bit program goes on, as before.
 
 ### Fixed
 - **Programs that leave a window procedure or exception handler by `longjmp`** go on working. A dialog left that way stayed on the screen, and after 512 times no window procedure was called any more.
@@ -29,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `DosBeep` with a very long duration plays for as long as asked, without taking memory for all of it.
 - What a killed program left in the session's folder is cleared by the last program to end.
 - A crash report of a WE program shows that program's calls and code.
+- `DosQueryProcAddr` no longer finds text console calls that Warpine does not have, nor calls that a WE program cannot make. For `KbdFlushBuffer` by name it gave the address of another call.
 
 ## [0.8.0] - 2026-12-28
 

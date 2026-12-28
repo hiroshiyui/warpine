@@ -18,7 +18,9 @@ Every item below serves these goals, in this order:
 
 ADR-0243 says what 1.0 promises, and `targets/api_marks.toml` marks each call. What makes the promise true, in this order:
 
-- [ ] **A missing call or a newer format is told:** an import by name that is not there leaves a bad address today, and many missing ordinals are noticed only when called. A way for a program to ask for Warpine's version.
+- [ ] **69 missing calls that cannot wait until after 1.0** (`before 1.0` in `targets/missing_calls.toml`, ADR-0245), each with its area:
+  6 of the kernel and its sessions, 15 of windows, 48 of drawing (kept segments the largest part); and in `[WE]` 18 that only WE programs lack.
+- [ ] **Two DLLs that import from each other:** what the one loaded second needs of the first counts as missing, so a WE pair is refused and a 32-bit one ends at the call. OS/2 links them.
 - [ ] **Warpine's own calls, once more:** `WrpIoSubmit` and `WrpIoSubmit2`, the three host notification calls, `ulUser`, sizes in structures that may grow.
   The four time calls (`WrpTime64` and its like) are in no header, so a WE program cannot make them.
 - [ ] **34 stable calls are in no header** (`NO_PROTOTYPE` in `src/bin/gen_api/record.rs`), the four time calls among them:

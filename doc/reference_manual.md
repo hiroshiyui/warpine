@@ -1143,6 +1143,7 @@ DLLs need nothing more (ADR-0104):
 - Unhandled VMEXIT reason
 - KVM hypervisor error
 - Unexpected breakpoint (INT 3 at non-API address)
+- A call that Warpine, or a DLL, does not have (see [Calls That Are Missing](#calls-that-are-missing))
 - An exception every handler of the program's chain passed on (`XCPT_CONTINUE_SEARCH` to its end), except `XCPT_SIGNAL`: the `XCPT_*` number and address, with the registers of its context record (ADR-0151)
 
 ### Output
@@ -1320,6 +1321,28 @@ Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answ
 Of the 16-bit entry points only those are there that 32-bit programs are found to call.
 The file's part `[WE]` answers for the calls that 32-bit programs have and WE programs do not.
 
+### A program that needs one
+
+A program names the calls it needs in its imports. When Warpine lacks one, or a DLL of the program is not found or does not have what is imported from it:
+
+- **A WE program or DLL does not start.** Before its first instruction everything it lacks is told in one message:
+
+      TOOL.EXE needs calls that Warpine 0.8.0 does not have:
+        PMGPI.366 GpiCorrelateChain
+      A newer Warpine may have them.
+
+  `DosExecPgm`, and `DosLoadModule` for a DLL, fail with `ERROR_INVALID_ORDINAL` (182) for a call by number, `ERROR_PROC_NOT_FOUND` (127) for one by name and `ERROR_MOD_NOT_FOUND` (126) for a missing DLL; `WinStartApp` with `PMERR_INVALID_APPL`.
+  `DosExecPgm` looks at the calls of Warpine's own modules only: a program that lacks a DLL starts a process, which says so and ends with code 1.
+- **A 32-bit program starts,** since many import calls they never make. The log names what is missing.
+  When it makes such a call it ends as after an error it did not handle:
+  its exit list runs with `TC_EXCEPTION`, and the crash box and the crash report name the call.
+- **With `calls.missing = "fail"`** ([Settings](#settings)) the call answers `ERROR_INVALID_FUNCTION` where its module's calls give a code, else 0, and the 32-bit program goes on.
+  0 is what most other calls give when they fail, but not all: a multimedia call, or one of a DLL of the program, then looks as if it had worked.
+  It may then work, or fail later and further from the cause.
+
+A program that can do without a call asks for it with `DosQueryProcAddr`, which finds only what is there, in every module. A stub is there: it answers, mostly with an error.
+Two DLLs that import from each other are not linked both ways: what the one loaded second needs of the first counts as missing.
+
 ## Implemented APIs
 
 ### DOSCALLS (179 APIs: 171 implemented, 8 stub)
@@ -1442,7 +1465,7 @@ DosCreateThread (311), DosWaitThread (349), DosGetInfoBlocks (312), DosSleep (22
 the Toolkit's `bseord.h`,
 imported as data in bitwiseworks LIBCn's [`dos-data.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libos2/dos-data.imp)) is an absolute symbol, not a call:
 an import of it gets the TIB's selector (0x1B, the one in FS), which LIBCn loads into FS to read the TIB (unverified:
-the value, OS/2's own selector differs; `DosQueryProcAddr` for 419 still gives a call stub).
+the value, OS/2's own selector differs; `DosQueryProcAddr` does not find 419, which is no call).
 `DosLocalInfo` (216) and `DosGlobalInfo` (217; `bseord.h`'s `ORD_DOSLOCALINFO`, `ORD_DOSGLOBALINFO`), LIBCn's other data imports from DOSCALLS, are absolute symbols too:
 the selectors of the local and global information segments `DosGetInfoSeg` gives, the segments built for the import (for thread 1; unverified:
 the values, from their names and `DosGetInfoSeg`).
@@ -2434,7 +2457,7 @@ Before each TCPIP32 call the process's sockaddr layout becomes BSD 4.4's (Open W
 - **Also:** `htonl` / `ntohl` / `htons` / `ntohs` (203–206), `inet_pton` / `inet_ntop` (250 / 251).
 - **Not served** (no public description, or not yet):
   `soabort`, `cleanupsockets`, `getinetversion`, `mktime`, `gettimeofday`, the data exports `h_errno` / `_res`, `rexec`, SOCKS's `R*` calls, `conv_sockaddr_parms`, `sysctl`, BIND 4.9's internals (211–244), 300–302.
-  They resolve to the unknown-import trap.
+  They are missing calls ([Calls That Are Missing](#calls-that-are-missing)).
 
 ### OS2IM — the input method calls (47 APIs: 40 implemented, 7 stub; ADR-0215)
 
@@ -2737,7 +2760,7 @@ a zero count the end, page flag 8 refused).
 Module names match in any case (`doscalls` is DOSCALLS), and a module may start with its LX header or with an MZ stub pointing to it. Module names:
 imports and plain names given to `DosLoadModule` or SOM are searched beside the program and in `C:\OS2\DLL`; a full OS/2 path (`C:\LIBS\X.DLL`) is resolved through Warpine's drives, inside them only, and the module is named after its file (`X`).
 Exports by name are found in both names tables of a DLL.
-An import of ordinal 0, or of an ordinal past a built-in module's entry points, fails the load (`DosQueryProcAddr` finds no such ordinal); an LX fixup to an internal entry the module lacks, or to an object it does not have, fails it too.
+An import that is not there is a [missing call](#a-program-that-needs-one). An LX fixup to an internal entry the module lacks, or to an object it does not have, fails the load.
 A program whose DLL's `_DLL_InitTerm` fails at start ends with `ERROR_INIT_ROUTINE_FAILED` (295) before it runs. Programs run at ring 3, as on OS/2 (ADR-0113):
 privileged instructions (`CLI`, `HLT`, port I/O, moves to control registers …) raise `XCPT_PRIVILEGED_INSTRUCTION`, and a program cannot reach its page tables, the GDT, IDT or its TSS (`XCPT_ACCESS_VIOLATION`), nor have an API call write them for it (the call fails as with any address it cannot write).
 A process can have at most 4096 threads at once, thread 1 and the 4095 `THREADS=` allows at most (ADR-0115 2026-12-08 addendum; fewer where the host's KVM allows fewer vCPUs a VM); `DosCreateThread` beyond that fails with `ERROR_MAX_THRDS_REACHED` (164), as at the session's `THREADS=` limit.

@@ -103,7 +103,9 @@ The segments are the largest part. Round 8 is therefore split: 8 is drawing, 8b 
 
 The same file answers for calls that 32-bit programs have and WE programs do not.
 
-- **Before 1.0:** the large-file calls (`DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms), `DosDumpProcess`, `WinCreateDlg`, `WinSetErrorInfo`, and the calls that only lack a prototype: the four time calls and five of UCONV.
+- **Before 1.0:**
+  the large-file calls (`DosOpenL`, `DosSetFilePtrL`, `DosSetFileSizeL` and their `DosProtect` forms), `DosDumpProcess`, `WinCreateDlg`, `WinSetErrorInfo`, and the calls that only lack a prototype:
+  the four time calls and five of UCONV.
 - **Later:** REXX and MMPM/2, and the raw pipe calls.
 - **Never:** what is about selectors or 16-bit programs.
 
@@ -141,6 +143,21 @@ A program may have worked that way by luck. For it there is a setting, `calls.mi
 - `DosQuerySysInfo` stays with OS/2's version, which old programs compare.
 
 By the twelve factors (https://12factor.net/): a program's dependencies are declared and checked, not assumed (factor II); the setting comes from the environment as all do (factor III); a release has its own number (factor V).
+
+## As built
+
+- **What WE programs lack** was one list too short:
+  SO32DLL, TCP32DLL and TCPIP32 as a whole are *never* (TCPIP64 has their sockets, ADR-0181), `somPrintf`, `somLPrintf` and `TypeCodeNew` *later* (a variable number of arguments), `somSaveMetrics` and `somWriteMetrics` *never*.
+  A test holds the list against the loader.
+- **`DosExecPgm`** looks for calls of Warpine's own modules, and answers before a process is made. Whether a DLL is there and has what is wanted is found by the new process, which knows its own search path: it says so and ends with code 1.
+- **The error** is that of the first missing import: 182 by number, 127 by name, 126 for a DLL.
+- **With `calls.missing = "fail"`** a call answers `ERROR_INVALID_FUNCTION` in the modules whose calls give a code (the Control Program's, the spooler's, REXX's, Warpine's own), `ULS_NOTIMPLEMENTED` for LIBUNI's that do, else 0:
+  what most others give when they fail, but success for a multimedia call or one of a program's own DLL.
+- **4095 missing imports** have a place each. More share the last one, whose message then says "one of its many missing calls". No more than 4096 of a file are looked at.
+- **Two DLLs that import from each other** are not linked both ways: what the one loaded second needs of the first counts as missing. Warpine never linked it; the calls answered 0, and the log said "circular import".
+- **`WrpQueryVersion`** sets `cb` to what it filled, so that a program built for a later Warpine sees which fields an older one knew.
+
+**Tests:** `loader/missing.rs`; `samples/missing_call_test` at both widths (`test_a_missing_call_ends_a_32_bit_program`, `test_we_missing_calls_from_gcc` and `_clang`); `gen_compat`'s for the list.
 
 ## Considered
 
