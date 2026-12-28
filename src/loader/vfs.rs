@@ -44,6 +44,7 @@ impl Os2Error {
     pub const INVALID_PARAMETER: Self = Self(87);
     pub const OPEN_FAILED: Self = Self(110);
     pub const BUFFER_OVERFLOW: Self = Self(111);
+    pub const INTERRUPT: Self = Self(95);
     pub const DISK_FULL: Self = Self(112);
     pub const NO_MORE_SEARCH_HANDLES: Self = Self(113);
     pub const INVALID_LEVEL: Self = Self(124);
@@ -403,8 +404,9 @@ pub trait VfsBackend: Send + Sync {
     /// Rename or move a file within the same volume.
     fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()>;
 
-    /// Copy a file within the same volume.
-    fn copy(&self, src_path: &str, dst_path: &str) -> VfsResult<()>;
+    /// Copy a file within the same volume, given up with
+    /// `ERROR_INTERRUPT` once `stop` says so.
+    fn copy(&self, src_path: &str, dst_path: &str, stop: &dyn Fn() -> bool) -> VfsResult<()>;
 
     // ── Metadata ──
 
@@ -787,13 +789,14 @@ impl Folder {
 }
 
 /// Copy `src_path` to `dst_path` holding `dm` only for the checks
-/// (ADR-0168, step 2).
-pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {
+/// (ADR-0168, step 2), given up with `ERROR_INTERRUPT` once `stop` says so.
+pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str,
+                          stop: &dyn Fn() -> bool) -> VfsResult<()> {
     use super::mutex_ext::MutexExt;
     // A source inside a package, read with the lock let go (round six).
     ready_package(dm, src_path);
     let plan = dm.lock_or_recover().copy_plan(src_path, dst_path);
-    plan?.run()
+    plan?.run(stop)
 }
 
 /// A copy checked under the drive manager's lock ([`DriveManager::copy_plan`]),
@@ -814,8 +817,9 @@ pub struct CopyPlan {
 const COPY_STEP: usize = 64 * 1024;
 
 /// Copy `rel_src` of `src` to `rel_dst` of `dst` (made or replaced), in
-/// steps, through the backends' own opens.
-pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str) -> VfsResult<()> {
+/// steps, through the backends' own opens, until `stop` says to give up.
+pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str,
+                           stop: &dyn Fn() -> bool) -> VfsResult<()> {
     let (from, _) = src.open(rel_src, OpenMode::ReadOnly, SharingMode::DenyWrite,
         OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
     // A FIFO or a device is not copied (code review 2026-12-11: a device
@@ -831,6 +835,7 @@ pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBac
     };
     let mut buf = vec![0u8; COPY_STEP];
     let mut step = || -> VfsResult<bool> {
+        if stop() { return Err(Os2Error::INTERRUPT); }
         let n = src.read(from, &mut buf)?;
         let mut done = 0;
         while done < n {
@@ -854,12 +859,12 @@ pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBac
 }
 
 impl CopyPlan {
-    pub fn run(self) -> VfsResult<()> {
+    pub fn run(self, stop: &dyn Fn() -> bool) -> VfsResult<()> {
         let CopyPlan { src, dst, rel_src, rel_dst, across } = self;
         if across {
-            copy_between(&*src, &rel_src, &*dst, &rel_dst)?;
+            copy_between(&*src, &rel_src, &*dst, &rel_dst, stop)?;
         } else {
-            src.copy(&rel_src, &rel_dst)?;
+            src.copy(&rel_src, &rel_dst, stop)?;
         }
         // The EAs and attributes go with the data (ADR-0091): the
         // attributes without read-only first (the host copied the write
@@ -2237,7 +2242,7 @@ impl DriveManager {
     /// drives both ends are resolved by their own backends, so neither
     /// leaves its drive.
     pub fn copy_file(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
-        self.copy_plan(src_path, dst_path)?.run()
+        self.copy_plan(src_path, dst_path)?.run(&|| false)
     }
 
     /// [`Self::copy_file`]'s checks, made under this lock; the copy is
@@ -2564,7 +2569,7 @@ mod tests {
         fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
-        fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> { Ok(()) }
+        fn copy(&self, _src: &str, _dst: &str, _stop: &dyn Fn() -> bool) -> VfsResult<()> { Ok(()) }
         /// Every path is a directory (so `set_current_dir` takes any).
         fn query_path_info(&self, _path: &str, _level: u32) -> VfsResult<FileStatus> {
             Ok(FileStatus {
@@ -2632,7 +2637,7 @@ mod tests {
         fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
         /// Waits for the test as `read` does.
-        fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> {
+        fn copy(&self, _src: &str, _dst: &str, _stop: &dyn Fn() -> bool) -> VfsResult<()> {
             let _ = self.entered.send(());
             let _ = self.gate.lock().unwrap().recv();
             Ok(())
@@ -2711,7 +2716,7 @@ mod tests {
         let dm = Arc::new(crate::loader::mutex_ext::Ordered::new(dm, crate::loader::LOCK_LEVEL_DRIVE_MGR, "drive_mgr"));
         let copier = {
             let dm = dm.clone();
-            std::thread::spawn(move || copy_file_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT"))
+            std::thread::spawn(move || copy_file_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT", &|| false))
         };
         entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the copy started");
         assert!(dm.try_lock().is_some(), "the drive manager is free during the copy");

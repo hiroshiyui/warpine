@@ -60,11 +60,7 @@ impl Host for ShellHost<'_> {
     }
 
     fn interrupted(&self) -> bool {
-        self.shell.ending()
-            || crate::loader::interrupt::call_interrupted(&self.shell.shared)
-            // Ctrl+C at a terminal, at a PULL or not.
-            || self.shell.interrupted.get()
-            || crate::loader::host_signal::interrupt_waits()
+        self.shell.should_stop()
     }
 
     fn now(&self) -> Option<(crate::loader::clock::LocalTime, u8)> {

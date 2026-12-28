@@ -218,6 +218,13 @@ impl CmdShell {
         }
     }
 
+    /// Whether what runs is to stop: the shell ends, its call is
+    /// interrupted, or Ctrl+C was typed (at a terminal, at a PULL or not).
+    fn should_stop(&self) -> bool {
+        self.ending() || crate::loader::interrupt::call_interrupted(&self.shared)
+            || self.interrupted.get() || crate::loader::host_signal::interrupt_waits()
+    }
+
     // ── Entry point ──────────────────────────────────────────────────────────
 
     /// Run the shell. `raw_args` is the parsed double-null argument vector

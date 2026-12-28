@@ -603,12 +603,18 @@ impl super::Loader {
 
     // ── Step 5: File Metadata APIs ──
 
+    /// Whether a file copy of the calling thread is given up: its process
+    /// ends, its thread was killed, or a signal waits for it.
+    pub(crate) fn copy_stops(&self) -> bool {
+        self.shutting_down() || self.interrupted()
+    }
+
     /// DosCopy (ordinal 258): copy a file.
     pub fn dos_copy(&self, psz_src: u32, psz_dst: u32, _option: u32) -> u32 {
         let src = self.read_guest_string(psz_src);
         let dst = self.read_guest_string(psz_dst);
         // The copy runs without the drive manager's lock (ADR-0168).
-        match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &src, &dst) {
+        match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &src, &dst, &|| self.copy_stops()) {
             Ok(()) => NO_ERROR,
             Err(e) => e.0,
         }

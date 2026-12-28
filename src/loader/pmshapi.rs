@@ -1048,7 +1048,7 @@ mod tests {
         // not written.
         drop(table);
         let mut table = ProfileTable::default();
-        dm.backend(2).unwrap().copy("MINE.INI", "OS2/OLD.INI").unwrap();
+        dm.backend(2).unwrap().copy("MINE.INI", "OS2/OLD.INI", &|| false).unwrap();
         let h = table.open_profile(&dm, r"C:\OS2\OLD.INI").unwrap();
         assert_eq!(table.write(&dm, h, b"App", Some(b"Key"), Some(b"w\0")), Err(PMERR_INI_WRITE_FAIL));
         drop(dm);

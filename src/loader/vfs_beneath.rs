@@ -31,7 +31,7 @@
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -375,8 +375,10 @@ impl RootDir {
     /// Copy file `src` to `dst` (made or replaced, with `src`'s
     /// permissions), both reached beneath the root, neither last name
     /// followed: the caller passes their real paths ([`canonical`](Self::canonical)).
-    pub fn copy(&self, src: &Path, dst: &Path) -> io::Result<u64> {
-        let mut from = self.open_file(src, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
+    /// Holes stay holes, and between pieces `stop` is asked: a copy given up
+    /// fails with `EINTR` and leaves what it has written.
+    pub fn copy(&self, src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> io::Result<u64> {
+        let from = self.open_file(src, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
         let meta = from.metadata()?;
         if !meta.is_file() { return Err(io::Error::from_raw_os_error(libc::EISDIR)); }
         let (dir, name) = self.parent_of(dst)?;
@@ -390,7 +392,7 @@ impl RootDir {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
         to.set_len(0)?;
-        let n = io::copy(&mut from, &mut &to)?;
+        let n = copy_data(&from, &to, meta.len(), stop)?;
         to.set_permissions(meta.permissions())?;
         Ok(n)
     }
@@ -479,6 +481,45 @@ impl RootDir {
     }
 }
 
+/// Bytes copied between two looks at whether the copy should stop.
+const COPY_PIECE: u64 = 16 << 20;
+
+/// The next place at or after `at` that `whence` (`SEEK_DATA`, `SEEK_HOLE`)
+/// names in `file`; `None` when there is none before its end.
+fn next_place(file: &File, at: u64, whence: libc::c_int) -> io::Result<Option<u64>> {
+    let at = libc::off_t::try_from(at).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    // SAFETY: lseek on our own open descriptor takes no pointer.
+    let place = unsafe { libc::lseek(file.as_raw_fd(), at, whence) };
+    if place >= 0 { return Ok(Some(place as u64)); }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+        e => Err(e),
+    }
+}
+
+/// Copy the `len` bytes of `from` into the empty file `to`, its data only: a
+/// file of 1 TB with nothing in it filled the host's disk with zeros, and
+/// nothing stopped the copy (ADR-0244).
+fn copy_data(from: &File, to: &File, len: u64, stop: &dyn Fn() -> bool) -> io::Result<u64> {
+    let mut at = 0;
+    while at < len {
+        let Some(data) = next_place(from, at, libc::SEEK_DATA)? else { break };
+        let end = next_place(from, data, libc::SEEK_HOLE)?.unwrap_or(len).min(len);
+        at = data;
+        (&*from).seek(SeekFrom::Start(at))?;
+        (&*to).seek(SeekFrom::Start(at))?;
+        while at < end {
+            if stop() { return Err(io::Error::from_raw_os_error(libc::EINTR)); }
+            let n = io::copy(&mut from.take(COPY_PIECE.min(end - at)), &mut &*to)?;
+            // Made shorter meanwhile.
+            if n == 0 { return Ok(at); }
+            at += n;
+        }
+    }
+    to.set_len(len)?;
+    Ok(len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +546,36 @@ mod tests {
         [(t1, root1, r1.with_openat2(true)), (t2, root2, r2.with_openat2(false))]
     }
 
+    /// ADR-0244: `DosCopy` of a 1 TB file without data wrote 1 TB of zeros,
+    /// and went on after its process was told to end.
+    #[test]
+    fn a_copy_keeps_holes_and_stops_when_told() {
+        use std::os::unix::fs::FileExt;
+        const SIZE: u64 = 1 << 40;
+        for (_t, root, r) in both_walks() {
+            let (src, dst) = (root.join("big"), root.join("copy"));
+            let f = File::create(&src).unwrap();
+            // A disk that cannot hold such a file has none to copy.
+            if f.set_len(SIZE).is_err() { continue; }
+            f.write_all_at(b"middle", SIZE / 2).unwrap();
+            assert_eq!(r.copy(&src, &dst, &|| false).unwrap(), SIZE);
+            let meta = std::fs::metadata(&dst).unwrap();
+            assert_eq!(meta.len(), SIZE);
+            assert!(meta.blocks() * 512 < 16 << 20, "{} blocks", meta.blocks());
+            let mut back = [0u8; 8];
+            File::open(&dst).unwrap().read_exact_at(&mut back, SIZE / 2 - 1).unwrap();
+            assert_eq!(&back, b"\0middle\0");
+            let e = r.copy(&src, &dst, &|| true).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EINTR));
+            // One with nothing in it, and an empty one.
+            f.set_len(0).unwrap();
+            assert_eq!(r.copy(&src, &dst, &|| true).unwrap(), 0);
+            f.set_len(5000).unwrap();
+            assert_eq!(r.copy(&src, &dst, &|| false).unwrap(), 5000);
+            assert_eq!(std::fs::read(&dst).unwrap(), vec![0; 5000]);
+        }
+    }
+
     #[test]
     fn files_and_folders_are_reached_beneath_the_root() {
         for (_t, root, r) in both_walks() {
@@ -513,9 +584,9 @@ mod tests {
                 let mut w = r.open_file(&f, libc::O_WRONLY | libc::O_CREAT, 0o666).unwrap();
                 w.write_all(b"data").unwrap();
             }
-            assert_eq!(r.copy(&f, &root.join("b.txt")).unwrap(), 4);
+            assert_eq!(r.copy(&f, &root.join("b.txt"), &|| false).unwrap(), 4);
             assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"data");
-            assert!(r.copy(&f, &f).is_err(), "not onto itself");
+            assert!(r.copy(&f, &f, &|| false).is_err(), "not onto itself");
             assert_eq!(std::fs::read(&f).unwrap(), b"data", "and not emptied");
             r.mkdir(&root.join("new"), 0o777).unwrap();
             r.rename(&root.join("b.txt"), &root.join("new/c.txt")).unwrap();
@@ -548,9 +619,9 @@ mod tests {
             assert!(denied(r.read_dir(&dir).unwrap_err()));
             assert!(denied(r.unlink(&victim, false).unwrap_err()));
             assert!(denied(r.rename(&victim, &root.join("got")).unwrap_err()));
-            assert!(denied(r.copy(&victim, &root.join("got")).unwrap_err()));
+            assert!(denied(r.copy(&victim, &root.join("got"), &|| false).unwrap_err()));
             std::fs::write(root.join("src"), b"s").unwrap();
-            assert!(denied(r.copy(&root.join("src"), &dir.join("x")).unwrap_err()));
+            assert!(denied(r.copy(&root.join("src"), &dir.join("x"), &|| false).unwrap_err()));
             assert!(!t.path().join("outside/x").exists());
             assert!(denied(r.mkdir(&dir.join("made"), 0o777).unwrap_err()));
             assert!(denied(r.node(&victim).unwrap_err()));

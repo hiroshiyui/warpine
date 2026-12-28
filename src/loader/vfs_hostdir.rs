@@ -889,6 +889,7 @@ impl HostDirBackend {
                 // Check for disk full via raw OS error
                 if let Some(os_err) = e.raw_os_error() {
                     if os_err == libc::ENOSPC { return Os2Error::DISK_FULL; }
+                    if os_err == libc::EINTR { return Os2Error::INTERRUPT; }
                     if os_err == libc::ENAMETOOLONG { return Os2Error::FILENAME_EXCED_RANGE; }
                 }
                 Os2Error::ACCESS_DENIED
@@ -1388,7 +1389,7 @@ impl VfsBackend for HostDirBackend {
         result
     }
 
-    fn copy(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
+    fn copy(&self, src_path: &str, dst_path: &str, stop: &dyn Fn() -> bool) -> VfsResult<()> {
         let src_host = self.resolve_existing(src_path)?;
         let dst_host = self.resolve_for_create(dst_path)?;
         // Their real paths, as `open` uses: a link inside the drive is
@@ -1397,7 +1398,7 @@ impl VfsBackend for HostDirBackend {
         // followed, and the copy failed).
         let src = self.sandboxed_path(&src_host)?;
         let dst = self.sandboxed_path(&dst_host)?;
-        self.beneath.copy(&src, &dst).map_err(|e| Self::map_io_error(&e))?;
+        self.beneath.copy(&src, &dst, stop).map_err(|e| Self::map_io_error(&e))?;
         if let Some(parent) = dst_host.parent() { self.dir_cache.invalidate(parent); }
         Ok(())
     }
@@ -1673,7 +1674,7 @@ mod tests {
         assert_eq!(b.open_host_file("F", super::super::vfs::HostOpen::Read).err(), Some(Os2Error::ACCESS_DENIED));
         assert!(b.open_host_file("F", super::super::vfs::HostOpen::Write { append: false }).is_err());
         let (tmp2, other) = create_temp_backend();
-        assert_eq!(super::super::vfs::copy_between(&b, "F", &other, "G").err(), Some(Os2Error::ACCESS_DENIED));
+        assert_eq!(super::super::vfs::copy_between(&b, "F", &other, "G", &|| false).err(), Some(Os2Error::ACCESS_DENIED));
         assert!(!tmp2.path().join("G").exists());
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "nothing waited for the other end");
         // A regular file still opens for writing, not in non-blocking mode.
@@ -1924,7 +1925,7 @@ mod tests {
         let (tmp, backend) = create_temp_backend();
         fs::write(tmp.path().join("Old.txt"), b"old").unwrap();
         fs::write(tmp.path().join("src.txt"), b"new").unwrap();
-        backend.copy("src.txt", "OLD.TXT").unwrap();
+        backend.copy("src.txt", "OLD.TXT", &|| false).unwrap();
         assert_eq!(fs::read(tmp.path().join("Old.txt")).unwrap(), b"new");
         assert!(!tmp.path().join("OLD.TXT").exists(), "no second file");
         assert_eq!(backend.resolve_for_create("old.TXT").unwrap(), tmp.path().canonicalize().unwrap().join("Old.txt"));
@@ -2219,7 +2220,7 @@ mod tests {
         backend.write(h, b"copy me").unwrap();
         backend.close(h).unwrap();
 
-        backend.copy("src.txt", "dst.txt").unwrap();
+        backend.copy("src.txt", "dst.txt", &|| false).unwrap();
 
         let status = backend.query_path_info("dst.txt", 1).unwrap();
         assert_eq!(status.file_size, 7);
@@ -2762,15 +2763,15 @@ mod tests {
         fs::write(tmp.path().join("REAL.TXT"), b"linked").unwrap();
         std::os::unix::fs::symlink("REAL.TXT", tmp.path().join("LINK.TXT")).unwrap();
         std::os::unix::fs::symlink(&victim, tmp.path().join("OUT.TXT")).unwrap();
-        backend.copy("link.txt", "COPY.TXT").unwrap();
+        backend.copy("link.txt", "COPY.TXT", &|| false).unwrap();
         assert_eq!(fs::read(tmp.path().join("COPY.TXT")).unwrap(), b"linked");
         fs::write(tmp.path().join("NEW.TXT"), b"new").unwrap();
-        backend.copy("NEW.TXT", "LINK.TXT").unwrap();
+        backend.copy("NEW.TXT", "LINK.TXT", &|| false).unwrap();
         assert_eq!(fs::read(tmp.path().join("REAL.TXT")).unwrap(), b"new");
         assert!(fs::symlink_metadata(tmp.path().join("LINK.TXT")).unwrap().file_type().is_symlink());
-        assert_eq!(backend.copy("OUT.TXT", "GOT.TXT").unwrap_err(), Os2Error::ACCESS_DENIED);
-        assert_eq!(backend.copy("NEW.TXT", "OUT.TXT").unwrap_err(), Os2Error::ACCESS_DENIED);
-        assert!(backend.copy("REAL.TXT", "LINK.TXT").is_err(), "onto itself");
+        assert_eq!(backend.copy("OUT.TXT", "GOT.TXT", &|| false).unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert_eq!(backend.copy("NEW.TXT", "OUT.TXT", &|| false).unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert!(backend.copy("REAL.TXT", "LINK.TXT", &|| false).is_err(), "onto itself");
         assert_eq!(fs::read(tmp.path().join("REAL.TXT")).unwrap(), b"new", "not emptied");
         assert_eq!(fs::read(&victim).unwrap(), b"keep");
     }
@@ -2850,7 +2851,7 @@ mod tests {
                                 OpenFlags::from_raw(0x0012), FileAttribute::NORMAL).unwrap();
             b.write(h, b"data").unwrap();
             b.close(h).unwrap();
-            b.copy("DIR/A.TXT", "dir/b.txt").unwrap();
+            b.copy("DIR/A.TXT", "dir/b.txt", &|| false).unwrap();
             b.rename("dir/b.txt", "C.TXT").unwrap();
             assert_eq!(fs::read(tmp.path().join("C.TXT")).unwrap(), b"data");
             b.set_path_info("c.txt", 1, &status(H, (0, 0))).unwrap();
@@ -2870,7 +2871,7 @@ mod tests {
             // A link out of the drive, at the last name and as a folder.
             std::os::unix::fs::symlink(&victim, tmp.path().join("OUT.TXT")).unwrap();
             std::os::unix::fs::symlink(victim.parent().unwrap(), tmp.path().join("OUTDIR")).unwrap();
-            assert!(b.copy("OUT.TXT", "GOT.TXT").is_err());
+            assert!(b.copy("OUT.TXT", "GOT.TXT", &|| false).is_err());
             assert!(b.set_path_info("OUT.TXT", 1, &status(FileAttribute::READONLY.0, (0, 0))).is_err());
             assert!(b.query_path_info("outdir/victim", 1).is_err());
             assert!(b.open("outdir/victim", OpenMode::ReadWrite, SharingMode::DenyNone,

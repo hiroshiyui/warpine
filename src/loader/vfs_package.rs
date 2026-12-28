@@ -237,7 +237,7 @@ impl VfsBackend for PackageBackend {
     fn delete_dir(&self, _path: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
     fn delete(&self, _path: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
     fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
-    fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn copy(&self, _src: &str, _dst: &str, _stop: &dyn Fn() -> bool) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
 
     fn query_path_info(&self, path: &str, _level: u32) -> VfsResult<FileStatus> {
         self.node(path).map(status).ok_or_else(|| self.missing(path))
@@ -881,10 +881,10 @@ impl VfsBackend for MountedBackend {
         self.both_in_base(old, new)?;
         self.base.rename(old, new)
     }
-    fn copy(&self, src: &str, dst: &str) -> VfsResult<()> {
+    fn copy(&self, src: &str, dst: &str, stop: &dyn Fn() -> bool) -> VfsResult<()> {
         // Out of a package into the drive is allowed; into one is not.
         match (self.route(src), self.route(dst)) {
-            ((0, _), (0, _)) => self.base.copy(src, dst),
+            ((0, _), (0, _)) => self.base.copy(src, dst, stop),
             (_, (w, _)) if w != 0 => Err(Os2Error::WRITE_PROTECT),
             // A cross-backend copy is the caller's (DriveManager copies across
             // drives by reading and writing); refuse it here.
@@ -1045,7 +1045,7 @@ mod tests {
         let replace = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Fail };
         assert_eq!(p.open("WAP.TOML", m, s, replace, a).unwrap_err(), Os2Error::WRITE_PROTECT);
         assert_eq!(p.open("BIN", m, s, open, a).unwrap_err(), Os2Error::ACCESS_DENIED);
-        for r in [p.delete("WAP.TOML"), p.create_dir("X"), p.delete_dir("BIN"), p.rename("WAP.TOML", "A"), p.copy("WAP.TOML", "B")] {
+        for r in [p.delete("WAP.TOML"), p.create_dir("X"), p.delete_dir("BIN"), p.rename("WAP.TOML", "A"), p.copy("WAP.TOML", "B", &|| false)] {
             assert_eq!(r.unwrap_err(), Os2Error::WRITE_PROTECT);
         }
         assert_eq!(p.get_ea("WAP.TOML", ".TYPE").unwrap_err(), Os2Error::EA_NOT_FOUND);
@@ -1094,13 +1094,13 @@ mod tests {
         m.close(h1).unwrap();
         m.close(h2).unwrap();
         assert_eq!(m.rename("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/OWN.TXT").unwrap_err(), Os2Error::WRITE_PROTECT);
-        assert_eq!(m.copy("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/X").unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert_eq!(m.copy("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/X", &|| false).unwrap_err(), Os2Error::WRITE_PROTECT);
         assert_eq!(m.delete_dir("WARPINE/PACKAGES/org.example.hello").unwrap_err(), Os2Error::ACCESS_DENIED);
         // `..` resolved before routing: no way around the mount to the host
         // folder behind it (code review 2026-12-06).
         assert_eq!(read_all(&m, "WARPINE/PACKAGES/X/../org.example.hello/BIN/HELLO.EXE").unwrap(), b"MZ hello");
         assert_eq!(m.delete_dir("WARPINE/PACKAGES/./X/../org.example.hello").unwrap_err(), Os2Error::ACCESS_DENIED);
-        assert_eq!(m.copy("OWN.TXT", "WARPINE/X/../PACKAGES/org.example.hello/X").unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert_eq!(m.copy("OWN.TXT", "WARPINE/X/../PACKAGES/org.example.hello/X", &|| false).unwrap_err(), Os2Error::WRITE_PROTECT);
         assert!(m.to_host_path("WARPINE/PACKAGES/Y/../org.example.hello/WAP.TOML").is_none());
         assert!(m.to_host_path("WARPINE/PACKAGES/org.example.hello/WAP.TOML").is_none(), "no host path inside");
         assert!(m.to_host_path("OWN.TXT").is_some());
