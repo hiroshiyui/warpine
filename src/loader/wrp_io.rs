@@ -4,8 +4,8 @@
 // (ADR-0185). Warpine's own API (unverified): no OS/2 has it.
 //
 // A program opens a queue (`WrpIoOpenQueue`), submits requests to it
-// (`WrpIoSubmit`: read or write a file or pipe handle, receive or send on a
-// socket), and collects their completions (`WrpIoWait`); the queue's event
+// (`WrpIoStart`: read or write a file or pipe handle, receive or send on a
+// socket), and collects their results (`WrpIoCollect`); the queue's event
 // semaphore is posted at each completion, so `DosWaitMuxWaitSem` can wait for
 // it with other things. A pool of host worker threads (at most
 // `MAX_WORKERS` a process, made as needed) carries the requests out on the
@@ -14,8 +14,9 @@
 // is submitted. Closing a queue (`WrpIoCloseQueue`) or the process's end
 // cancels what is in flight; a cancelled request's completion is dropped.
 //
-// The records hold no pointer (a buffer is a ULONG address), so they are
-// laid out alike in 32-bit and WE programs, which get the calls the same way.
+// A request begins with its size (`sized_record.rs`), and holds its buffer's
+// pointer and the program's tag at the program's width (ADR-0246). The calls
+// before, `WrpIoSubmit`, `WrpIoSubmit2` and `WrpIoWait`, have ended.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::AsRawFd;
@@ -26,9 +27,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use log::debug;
 
 use super::constants::*;
+use super::guest_ptr::GuestPtr;
 use super::mutex_ext::MutexExt;
 
-/// `WRPIOREQ.ulOp`: read a file or pipe handle into the buffer.
+/// `WRPIOREQUEST.ulOp`: read a file or pipe handle into the buffer.
 pub const WRPIO_READ: u32 = 1;
 /// Write the buffer to a file or pipe handle.
 pub const WRPIO_WRITE: u32 = 2;
@@ -36,15 +38,14 @@ pub const WRPIO_WRITE: u32 = 2;
 pub const WRPIO_RECV: u32 = 3;
 /// Send the buffer on a socket.
 pub const WRPIO_SEND: u32 = 4;
-/// `WRPIOREQ.lOffset`: at the handle's position (as `DosRead` / `DosWrite`).
-pub const WRPIO_POSITION: i32 = -1;
-/// A request's size: ulOp, hHandle, ulBuffer, cbBuffer, lOffset, ulTag.
-pub const WRPIOREQ_SIZE: u32 = 24;
-/// A wide request's size (`WRPIOREQ2`, `WrpIoSubmit2`): a request, then
-/// ulBufferHigh and ulReserved.
-pub const WRPIOREQ2_SIZE: u32 = 32;
-/// A completion's size: ulTag, ulResult, cbDone.
-pub const WRPIOCOMPLETION_SIZE: u32 = 12;
+/// `WRPIOREQUEST.llOffset`: at the handle's position (as `DosRead` /
+/// `DosWrite`).
+pub const WRPIO_POSITION: i64 = -1;
+/// A `WRPIOREQUEST`'s size, in a 32-bit and a WE program: cb, ulOp, hHandle,
+/// cbBuffer, pBuffer, ulTag, llOffset.
+const WRPIOREQUEST_SIZES: [u32; 2] = [32, 40];
+/// A `WRPIORESULT`'s: ulTag, ulResult, cbDone.
+const WRPIORESULT_SIZES: [usize; 2] = [12, 16];
 /// Requests in flight a queue, at most (`WRPIO_MAX_DEPTH`).
 pub const WRPIO_MAX_DEPTH: u32 = 1024;
 pub const MAX_QUEUE_DEPTH: u32 = WRPIO_MAX_DEPTH;
@@ -71,8 +72,8 @@ struct Request {
     op: u32,
     buffer: Buffer,
     len: usize,
-    offset: i32,
-    tag: u32,
+    offset: i64,
+    tag: u64,
     /// A write's or send's data, taken when submitted.
     data: Vec<u8>,
     /// A file handle's target, resolved when submitted (with the host file
@@ -114,7 +115,7 @@ enum Stream {
 /// error for a receive or send) and the bytes moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Completion {
-    pub tag: u32,
+    pub tag: u64,
     pub result: u32,
     pub count: u32,
 }
@@ -209,61 +210,50 @@ impl super::Loader {
         super::shared_sem::is_shared(h) || self.shared.sem_mgr.lock_or_recover().get_event(h).is_some()
     }
 
-    /// WrpIoSubmit (WARPINE.33): submit the `count` requests at `preq`, as
-    /// many as the queue takes; how many at `pcSubmitted`. A request that
-    /// is not well formed (an unknown operation, a buffer the program may
-    /// not use) stops the submission there with `ERROR_INVALID_PARAMETER`,
-    /// and one whose data the process may not hold now (`MAX_HELD_BYTES`)
-    /// with `ERROR_NOT_ENOUGH_MEMORY`.
-    pub fn wrp_io_submit(&self, hioq: u32, preq: u32, count: u32, pc_submitted: u32) -> u32 {
-        self.wrp_io_submit_sized(hioq, preq, count, pc_submitted, WRPIOREQ_SIZE)
-    }
-
-    /// WrpIoSubmit2 (WARPINE.45): [`Self::wrp_io_submit`] for `WRPIOREQ2`
-    /// records, whose buffer address has an upper half (ADR-0185 addendum):
-    /// a WE program's memory above 4 GB, the pool's or the reservation
-    /// area's. A 32-bit program's upper half must be 0.
-    pub fn wrp_io_submit2(&self, hioq: u32, preq: u32, count: u32, pc_submitted: u32) -> u32 {
-        self.wrp_io_submit_sized(hioq, preq, count, pc_submitted, WRPIOREQ2_SIZE)
-    }
-
-    fn wrp_io_submit_sized(&self, hioq: u32, preq: u32, count: u32, pc_submitted: u32, size: u32) -> u32 {
-        debug!("  WrpIoSubmit(hioq={hioq}, count={count}, records of {size})");
+    /// WrpIoStart (WARPINE.62): start the `count` requests at `preq`, each as
+    /// long as the first says it is, as many as the queue takes; how many at
+    /// `pc_started`. A request that is not well formed (an unknown operation,
+    /// a buffer the program may not use, a size that is none) stops the call
+    /// there with `ERROR_INVALID_PARAMETER`, and one whose data the process
+    /// may not hold now (`MAX_HELD_BYTES`) with `ERROR_NOT_ENOUGH_MEMORY`:
+    /// those before it are started.
+    pub(crate) fn wrp_io_start(&self, hioq: u32, preq: GuestPtr, count: u32, pc_started: GuestPtr) -> u32 {
+        debug!("  WrpIoStart(hioq={hioq}, count={count})");
         let Some(queue) = self.io_queue(hioq) else { return ERROR_INVALID_HANDLE };
-        let mut submitted = 0u32;
-        let mut rc = NO_ERROR;
-        for i in 0..count {
-            let Some(at) = preq.checked_add(i.saturating_mul(size)) else { rc = ERROR_INVALID_PARAMETER; break };
-            let Some(req) = self.read_request(at, size == WRPIOREQ2_SIZE) else { rc = ERROR_INVALID_PARAMETER; break };
+        // Before anything starts (ADR-0193 rule 6).
+        if !self.place_ok_at(pc_started, size_of::<u32>()) { return ERROR_INVALID_PARAMETER; }
+        let (mut started, mut step) = (0u32, None);
+        let rc = loop {
+            if started == count { break NO_ERROR; }
+            let next = preq.checked_add(u64::from(started) * u64::from(step.unwrap_or(0)));
+            let Some((req, cb)) = next.and_then(|at| self.read_request(at)) else { break ERROR_INVALID_PARAMETER };
+            if *step.get_or_insert(cb) != cb { break ERROR_INVALID_PARAMETER; }
             {
                 let mut st = queue.state.lock_or_recover();
-                if st.in_flight + st.done.len() as u32 >= queue.depth { break; }
+                if st.in_flight + st.done.len() as u32 >= queue.depth { break NO_ERROR; }
                 if !req.data.is_empty() {
                     let mut pool = self.shared.io_pool.state.lock_or_recover();
-                    if pool.held + req.data.len() > MAX_HELD_BYTES { rc = ERROR_NOT_ENOUGH_MEMORY; break; }
+                    if pool.held + req.data.len() > MAX_HELD_BYTES { break ERROR_NOT_ENOUGH_MEMORY; }
                     pool.held += req.data.len();
                 }
                 st.in_flight += 1;
             }
             self.start_job(Job { queue: Arc::clone(&queue), req });
-            submitted += 1;
-        }
-        if pc_submitted != 0 && self.guest_write::<u32>(pc_submitted, submitted).is_none() && rc == NO_ERROR {
-            rc = ERROR_INVALID_PARAMETER;
-        }
+            started += 1;
+        };
+        self.write_out_at::<u32>(pc_started, started);
         rc
     }
 
-    /// The request at `at`, checked: a known operation, a buffer the program
-    /// may write (a read) or read (a write, its data taken now).
-    /// `wide`: a `WRPIOREQ2`, with the buffer address's upper half.
-    fn read_request(&self, at: u32, wide: bool) -> Option<Request> {
-        let word = |off: u32| self.guest_read::<u32>(at.checked_add(off)?);
-        let (op, handle, low, len, offset, tag) = (word(0)?, word(4)?, word(8)?, word(12)?, word(16)? as i32, word(20)?);
-        let (high, reserved) = if wide { (word(24)?, word(28)?) } else { (0, 0) };
-        let len = len as usize;
-        if len > MAX_IO_BYTES || offset < WRPIO_POSITION || reserved != 0 { return None; }
-        let buffer = self.request_buffer(low, high)?;
+    /// The request at `at` and its size, checked: a known operation, a
+    /// buffer the program may write (a read) or read (a write, its data
+    /// taken now).
+    fn read_request(&self, at: GuestPtr) -> Option<(Request, u32)> {
+        let mut r = self.sized_record(at, WRPIOREQUEST_SIZES)?;
+        let (op, handle, len) = (r.long(), r.long(), r.long() as usize);
+        let (buffer, tag, offset) = (r.pointer(), r.word(), r.longlong());
+        if len > MAX_IO_BYTES || offset < WRPIO_POSITION || offset.checked_add(len as i64).is_none() { return None; }
+        let buffer = self.request_buffer(buffer)?;
         let data = match buffer {
             Buffer::Low(buffer) => {
                 // A worker has no thread-local page: no buffer there.
@@ -307,20 +297,17 @@ impl super::Loader {
             }
             _ => None,
         };
-        Some(Request { op, buffer, len, offset, tag, data, file, stream, kind })
+        Some((Request { op, buffer, len, offset, tag, data, file, stream, kind }, r.cb))
     }
 
-    /// Where the buffer at address `low` with upper half `high` is: below
-    /// 4 GB; for a WE program also in its pool's window (lowered) or its
-    /// reservation area. None for an address no program of this width
-    /// has.
-    fn request_buffer(&self, low: u32, high: u32) -> Option<Buffer> {
-        if high == 0 { return Some(Buffer::Low(low)); }
-        if !self.is_we() { return None; }
-        let va = u64::from(high) << 32 | u64::from(low);
-        match self.ext_offset(va) {
-            Some(_) => Some(Buffer::Area(va)),
-            None => self.we_lower(va).map(Buffer::Low),
+    /// Where the buffer at `p` is: below 4 GB; for a WE program also in its
+    /// pool's window (lowered) or its reservation area. None for an address
+    /// no program has.
+    fn request_buffer(&self, p: GuestPtr) -> Option<Buffer> {
+        match p {
+            GuestPtr::Narrow(at) => Some(Buffer::Low(at)),
+            GuestPtr::Wide(va) if self.ext_offset(va).is_some() => Some(Buffer::Area(va)),
+            GuestPtr::Wide(va) => u32::try_from(va).ok().or_else(|| self.we_lower(va)).map(Buffer::Low),
         }
     }
 
@@ -359,7 +346,7 @@ impl super::Loader {
                 // A thread the host refuses: the request waits for a worker
                 // already there; with none, it fails at once.
                 Err(e) if st.workers == 0 => {
-                    log::warn!("WrpIoSubmit: no worker thread: {e}");
+                    log::warn!("WrpIoStart: no worker thread: {e}");
                     if let Some(job) = st.jobs.pop_back() {
                         drop(st);
                         complete(&self.shared, &job, ERROR_NOT_ENOUGH_MEMORY, 0);
@@ -571,19 +558,20 @@ impl super::Loader {
         self.shared.io_pool.state.lock_or_recover().queues.get(&hioq).cloned()
     }
 
-    /// WrpIoWait (WARPINE.34): up to `max` completions into `pcomp` (their
-    /// number at `pcGot`), waiting up to `ms` for the first
+    /// WrpIoCollect (WARPINE.63): up to `max` results into `pres` (their
+    /// number at `pc_got`), waiting up to `ms` for the first
     /// (`SEM_INDEFINITE_WAIT`, `SEM_IMMEDIATE_RETURN`): `ERROR_TIMEOUT`
     /// when none came, `ERROR_INTERRUPT` for a signal.
-    pub fn wrp_io_wait(&self, hioq: u32, pcomp: u32, max: u32, pc_got: u32, ms: u32) -> u32 {
-        debug!("  WrpIoWait(hioq={hioq}, max={max}, ms={ms})");
+    pub(crate) fn wrp_io_collect(&self, hioq: u32, pres: GuestPtr, max: u32, pc_got: GuestPtr, ms: u32) -> u32 {
+        debug!("  WrpIoCollect(hioq={hioq}, max={max}, ms={ms})");
         let Some(queue) = self.io_queue(hioq) else { return ERROR_INVALID_HANDLE };
-        if max == 0 || pcomp == 0 { return ERROR_INVALID_PARAMETER; }
-        let room = u64::from(max) * u64::from(WRPIOCOMPLETION_SIZE);
-        // Both outputs are checked before completions are taken off the
-        // queue, which a failed write would lose (ADR-0193 rule 6).
-        if room > u64::from(u32::MAX) || !self.guest_output_ok(pcomp, room as usize) { return ERROR_INVALID_PARAMETER; }
-        if pc_got != 0 && !self.guest_output_ok(pc_got, 4) { return ERROR_INVALID_PARAMETER; }
+        if max == 0 { return ERROR_INVALID_PARAMETER; }
+        // No more than a queue holds are ever there to give.
+        let max = max.min(queue.depth);
+        // Both outputs are checked before results are taken off the queue,
+        // which a failed write would lose (ADR-0193 rule 6).
+        let room = max as usize * WRPIORESULT_SIZES[usize::from(self.is_we())];
+        if !self.output_ok_at(pres, room) || !self.place_ok_at(pc_got, size_of::<u32>()) { return ERROR_INVALID_PARAMETER; }
         let guard = queue.state.lock_or_recover();
         // A close from another thread ends the wait too (code review
         // 2026-12-11: it waited on for good).
@@ -591,21 +579,28 @@ impl super::Loader {
         let mut st = match self.wait_sem(&queue.cond, guard, ms, |s| !s.done.is_empty() || closed()) {
             Ok(st) if st.done.is_empty() => {
                 drop(st);
-                if pc_got != 0 { self.write_out::<u32>(pc_got, 0); }
+                self.write_out_at::<u32>(pc_got, 0);
                 return ERROR_INVALID_HANDLE;
             }
             Ok(st) => st,
             Err(e) => {
-                if pc_got != 0 { self.write_out::<u32>(pc_got, 0); }
+                self.write_out_at::<u32>(pc_got, 0);
                 return e;
             }
         };
         let got: Vec<Completion> = (0..max).map_while(|_| st.done.pop_front()).collect();
         drop(st);
-        // WRPIOCOMPLETION records: tag, result, count.
-        let records: Vec<u8> = got.iter().flat_map(|c| [c.tag, c.result, c.count]).flat_map(u32::to_le_bytes).collect();
-        self.write_out_bytes(pcomp, &records);
-        if pc_got != 0 { self.write_out::<u32>(pc_got, got.len() as u32); }
+        let mut records = Vec::with_capacity(got.len() * WRPIORESULT_SIZES[1]);
+        for c in &got {
+            // The tag as the program gave it, at its width.
+            let tag = c.tag.to_le_bytes();
+            records.extend_from_slice(if self.is_we() { &tag } else { &tag[..size_of::<u32>()] });
+            records.extend([c.result, c.count].into_iter().flat_map(u32::to_le_bytes));
+        }
+        if self.write_bytes_at(pres, &records).is_none() {
+            log::warn!("WrpIoCollect: the results' place was taken away before they were written");
+        }
+        self.write_out_at::<u32>(pc_got, got.len() as u32);
         NO_ERROR
     }
 
@@ -628,7 +623,7 @@ impl super::Loader {
 /// closed) and post the queue's event semaphore.
 ///
 /// A private semaphore's post happens before the queue's lock is
-/// released: a program that takes the completion (`WrpIoWait`) has its
+/// released: a program that takes the completion (`WrpIoCollect`) has its
 /// post counted by then (CI 2026-12-12: `wrp_aio_test` took a second
 /// completion before its post and counted one). Nothing takes a queue's
 /// lock under `sem_mgr`. A shared semaphore's post waits for the session's
@@ -758,15 +753,27 @@ mod tests {
     const BUF: u32 = 0x0020_2000;
     const OUT: u32 = 0x0020_3000;
 
-    fn put_request(l: &Loader, i: u32, words: [u32; 6]) {
-        for (k, w) in words.iter().enumerate() {
-            l.guest_write::<u32>(REQS + i * WRPIOREQ_SIZE + k as u32 * 4, *w).unwrap();
+    /// Request `i` of a 32-bit program: operation, handle, buffer, length,
+    /// offset (sign-extended), tag.
+    fn put_request(l: &Loader, i: u32, [op, h, buf, len, offset, tag]: [u32; 6]) {
+        let high = (offset as i32 >> 31) as u32;
+        for (k, w) in [WRPIOREQUEST_SIZES[0], op, h, len, buf, tag, offset, high].iter().enumerate() {
+            l.guest_write::<u32>(REQS + i * WRPIOREQUEST_SIZES[0] + k as u32 * 4, *w).unwrap();
         }
     }
 
+    fn start(l: &Loader, q: u32, count: u32, pc: u32) -> u32 {
+        l.wrp_io_start(q, GuestPtr::narrow(REQS), count, GuestPtr::narrow(pc))
+    }
+
+    fn collect(l: &Loader, q: u32, max: u32, pc: u32, ms: u32) -> u32 {
+        l.wrp_io_collect(q, GuestPtr::narrow(COMPS), max, GuestPtr::narrow(pc), ms)
+    }
+
+    /// The first `n` results of a 32-bit program: tag, result, bytes.
     fn completions(l: &Loader, n: u32) -> Vec<(u32, u32, u32)> {
         (0..n).map(|i| {
-            let at = COMPS + i * WRPIOCOMPLETION_SIZE;
+            let at = COMPS + i * WRPIORESULT_SIZES[0] as u32;
             (l.guest_read::<u32>(at).unwrap(), l.guest_read::<u32>(at + 4).unwrap(), l.guest_read::<u32>(at + 8).unwrap())
         }).collect()
     }
@@ -790,7 +797,7 @@ mod tests {
         };
         let h = open("C:\\A.TXT");
         put_request(&l, 0, [WRPIO_READ, h, BUF, 16, WRPIO_POSITION as u32, 1]);
-        let req = l.read_request(REQS, false).expect("a request");
+        let req = l.read_request(GuestPtr::narrow(REQS)).expect("a request").0;
         assert_eq!(l.dos_close(h), NO_ERROR);
         // The target held since submit keeps the number reserved (ADR-0168):
         // the other file gets another, and the request reads its own file.
@@ -802,7 +809,7 @@ mod tests {
         // A positioned read keeps a copy of the descriptor: it fails too.
         let h2 = open("C:\\A.TXT");
         put_request(&l, 0, [WRPIO_READ, h2, BUF, 4, 0, 2]);
-        let at = l.read_request(REQS, false).expect("a positioned request");
+        let at = l.read_request(GuestPtr::narrow(REQS)).expect("a positioned request").0;
         assert_eq!(l.dos_close(h2), NO_ERROR);
         assert_eq!(l.io_read(&at, &|| false), Err(ERROR_INVALID_HANDLE), "not after its close");
         drop(at);
@@ -825,17 +832,17 @@ mod tests {
         assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, 0), NO_ERROR);
         let q = l.guest_read::<u32>(OUT + 12).unwrap();
         put_request(&l, 0, [WRPIO_READ, r1, BUF, 16, WRPIO_POSITION as u32, 1]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 16), NO_ERROR);
         assert_eq!(l.dos_close(r1), NO_ERROR);
         // Another pipe, its read end most likely given the closed number.
         assert_eq!(l.dos_create_pipe(OUT + 32, OUT + 36, 4096), NO_ERROR);
         let w2 = l.guest_read::<u32>(OUT + 36).unwrap();
         l.guest_write_bytes(BUF + 0x100, b"other").unwrap();
         assert_eq!(l.dos_write(w2, BUF + 0x100, 5, OUT + 40), NO_ERROR);
-        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 200), ERROR_TIMEOUT, "the other pipe's data reached it");
+        assert_eq!(collect(&l, q, 4, OUT + 20, 200), ERROR_TIMEOUT, "the other pipe's data reached it");
         l.guest_write_bytes(BUF + 0x100, b"own").unwrap();
         assert_eq!(l.dos_write(w1, BUF + 0x100, 3, OUT + 40), NO_ERROR);
-        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+        assert_eq!(collect(&l, q, 4, OUT + 20, 5000), NO_ERROR);
         assert_eq!(completions(&l, l.guest_read::<u32>(OUT + 20).unwrap()), [(1, NO_ERROR, 3)]);
         assert_eq!(l.guest_read_bytes(BUF, 3).unwrap(), b"own");
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
@@ -856,8 +863,8 @@ mod tests {
         assert_eq!(l.dos_close_event_sem(hev), NO_ERROR);
         l.guest_write_bytes(BUF, b"x").unwrap();
         put_request(&l, 0, [WRPIO_WRITE, w, BUF, 1, WRPIO_POSITION as u32, 2]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
-        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 16), NO_ERROR);
+        assert_eq!(collect(&l, q, 4, OUT + 20, 5000), NO_ERROR);
         assert_eq!(completions(&l, l.guest_read::<u32>(OUT + 20).unwrap()), [(2, NO_ERROR, 1)]);
         assert_eq!(l.dos_query_event_sem(hev, OUT + 24), ERROR_INVALID_HANDLE);
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
@@ -875,15 +882,15 @@ mod tests {
         let q = l.guest_read::<u32>(OUT + 12).unwrap();
         l.guest_write_bytes(BUF + 0x100, b"hello").unwrap();
         put_request(&l, 0, [WRPIO_READ, r, BUF, 16, WRPIO_POSITION as u32, 7]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 16), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(OUT + 16), Some(1));
         // Nothing yet: the pipe is empty.
-        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 0), ERROR_TIMEOUT);
+        assert_eq!(collect(&l, q, 4, OUT + 20, 0), ERROR_TIMEOUT);
         put_request(&l, 0, [WRPIO_WRITE, w, BUF + 0x100, 5, WRPIO_POSITION as u32, 8]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 16), NO_ERROR);
         let mut got = Vec::new();
         while got.len() < 2 {
-            assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+            assert_eq!(collect(&l, q, 4, OUT + 20, 5000), NO_ERROR);
             let n = l.guest_read::<u32>(OUT + 20).unwrap();
             got.extend(completions(&l, n));
         }
@@ -896,51 +903,23 @@ mod tests {
         assert_eq!(l.wrp_io_close_queue(q), ERROR_INVALID_HANDLE);
     }
 
-    fn put_request2(l: &Loader, i: u32, words: [u32; 8]) {
-        for (k, w) in words.iter().enumerate() {
-            l.guest_write::<u32>(REQS + i * WRPIOREQ2_SIZE + k as u32 * 4, *w).unwrap();
-        }
+    /// Request `i` of a WE program: operation, handle, length, buffer, tag,
+    /// offset.
+    fn put_wide(l: &Loader, i: u32, op: u32, h: u32, len: u32, [buf, tag, offset]: [u64; 3]) {
+        let words = [WRPIOREQUEST_SIZES[1], op, h, len].into_iter().chain([buf, tag, offset].into_iter().flat_map(|v| [v as u32, (v >> 32) as u32]));
+        for (k, w) in words.enumerate() { l.guest_write::<u32>(REQS + i * WRPIOREQUEST_SIZES[1] + k as u32 * 4, w).unwrap(); }
     }
 
-    /// WrpIoSubmit2 (ADR-0185 addendum): a wide record with no upper half
-    /// is a request as before; a 32-bit program has no upper half, and
-    /// the reserved word is 0. A WE program's buffer in its reservation
-    /// area: a write's data taken from there, a read's written there
-    /// across a page boundary; a read into memory not committed, or at an
-    /// address that is no memory of the program's, is refused.
+    /// A WE program's buffer in its reservation area (ADR-0185 addendum):
+    /// a write's data taken from there, a read's written there across a page
+    /// boundary; a read into memory not committed, or at an address that is
+    /// no memory of the program's, is refused. Its tag is a pointer's width,
+    /// and comes back whole (ADR-0246).
     #[test]
-    fn wide_requests_reach_buffers_past_4_gb() {
+    fn a_we_programs_requests_reach_past_4_gb() {
         const RW: u32 = PAG_READ | PAG_WRITE;
-        let pipe_and_queue = |l: &Loader| {
-            assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
-            assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, 0), NO_ERROR);
-            (l.guest_read::<u32>(OUT).unwrap(), l.guest_read::<u32>(OUT + 4).unwrap(), l.guest_read::<u32>(OUT + 12).unwrap())
-        };
-        let collect = |l: &Loader, q: u32, want: usize| {
-            let mut got = Vec::new();
-            while got.len() < want {
-                assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
-                got.extend(completions(l, l.guest_read::<u32>(OUT + 20).unwrap()));
-            }
-            got.sort();
-            got
-        };
-        let pos = WRPIO_POSITION as u32;
-        // A 32-bit program.
-        let l = Loader::new_mock();
-        let (r, w, q) = pipe_and_queue(&l);
-        l.guest_write_bytes(BUF + 0x100, b"wide").unwrap();
-        put_request2(&l, 0, [WRPIO_WRITE, w, BUF + 0x100, 4, pos, 1, 0, 0]);
-        put_request2(&l, 1, [WRPIO_READ, r, BUF, 16, pos, 2, 0, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 2, OUT + 16), NO_ERROR);
-        assert_eq!(collect(&l, q, 2), [(1, NO_ERROR, 4), (2, NO_ERROR, 4)]);
-        assert_eq!(l.guest_read_bytes(BUF, 4).unwrap(), b"wide");
-        put_request2(&l, 0, [WRPIO_READ, r, BUF, 16, pos, 3, 1, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "no upper half in a 32-bit program");
-        put_request2(&l, 0, [WRPIO_READ, r, BUF, 16, pos, 3, 0, 1]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "the reserved word");
-        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
-        // A WE program with memory in its reservation area.
+        const POS: u64 = WRPIO_POSITION as u64;
+        const TAG: u64 = 0x1234_5678_9ABC_DEF0;
         let l = Loader::new_mock();
         l.shared.we_program.store(true, Ordering::Relaxed);
         assert!(l.enable_we_pool());
@@ -948,25 +927,32 @@ mod tests {
         assert_eq!(l.ext_alloc_mem(0x4000, PAG_COMMIT | RW, |v| { va = v; true }), NO_ERROR);
         let mut reserved = 0u64;
         assert_eq!(l.ext_alloc_mem(0x4000, RW, |v| { reserved = v; true }), NO_ERROR);
-        let (r, w, q) = pipe_and_queue(&l);
-        let halves = |v: u64| (v as u32, (v >> 32) as u32);
+        assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
+        assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, 0), NO_ERROR);
+        let word = |at: u32| l.guest_read::<u32>(at).unwrap();
+        let (r, w, q) = (word(OUT), word(OUT + 4), word(OUT + 12));
         l.we_write_bytes(va + 0x100, b"from the area").unwrap();
-        let (from, to) = (halves(va + 0x100), halves(va + 0x1FFA));
-        put_request2(&l, 0, [WRPIO_WRITE, w, from.0, 13, pos, 1, from.1, 0]);
-        put_request2(&l, 1, [WRPIO_READ, r, to.0, 32, pos, 2, to.1, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 2, OUT + 16), NO_ERROR);
-        assert_eq!(collect(&l, q, 2), [(1, NO_ERROR, 13), (2, NO_ERROR, 13)]);
+        put_wide(&l, 0, WRPIO_WRITE, w, 13, [va + 0x100, TAG, POS]);
+        put_wide(&l, 1, WRPIO_READ, r, 32, [va + 0x1FFA, TAG + 1, POS]);
+        assert_eq!(start(&l, q, 2, OUT + 16), NO_ERROR);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            // The results too go where the program says, in the area.
+            assert_eq!(l.wrp_io_collect(q, GuestPtr::wide(va + 0x40), 4, GuestPtr::wide(va + 0x20), 5000), NO_ERROR);
+            let n = l.read_at::<u32>(GuestPtr::wide(va + 0x20)).unwrap();
+            got.extend((0..u64::from(n)).map(|i| {
+                let at = GuestPtr::wide(va + 0x40 + i * WRPIORESULT_SIZES[1] as u64);
+                (l.read_at::<u64>(at).unwrap(), l.u32_at(at, 8).unwrap(), l.u32_at(at, 12).unwrap())
+            }));
+        }
+        got.sort_unstable();
+        assert_eq!(got, [(TAG, NO_ERROR, 13), (TAG + 1, NO_ERROR, 13)]);
         assert_eq!(l.we_read_bytes(va + 0x1FFA, 13).unwrap(), b"from the area", "across two pages");
-        let no = halves(reserved);
-        put_request2(&l, 0, [WRPIO_READ, r, no.0, 16, pos, 3, no.1, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "not committed");
-        put_request2(&l, 0, [WRPIO_WRITE, w, no.0, 16, pos, 3, no.1, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER);
-        let end = halves(va + 0x3FF8);
-        put_request2(&l, 0, [WRPIO_READ, r, end.0, 16, pos, 3, end.1, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "past its block's end");
-        put_request2(&l, 0, [WRPIO_READ, r, 0, 16, pos, 3, 0x7000, 0]);
-        assert_eq!(l.wrp_io_submit2(q, REQS, 1, OUT + 16), ERROR_INVALID_PARAMETER, "no memory of the program's");
+        for (op, at, what) in [(WRPIO_READ, reserved, "not committed"), (WRPIO_WRITE, reserved, "not committed"),
+                               (WRPIO_READ, va + 0x3FF8, "past its block's end"), (WRPIO_READ, 0x7000_0000_0000, "no memory of the program's")] {
+            put_wide(&l, 0, op, if op == WRPIO_READ { r } else { w }, 16, [at, 3, POS]);
+            assert_eq!(start(&l, q, 1, OUT + 16), ERROR_INVALID_PARAMETER, "{what}");
+        }
         // Round twenty-one (ADR-0213 stage 4): a request's check of its
         // buffer agrees with the native calls' (`output_ok_at`), which
         // every other call's output goes through, on committed, reserved,
@@ -983,6 +969,76 @@ mod tests {
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
     }
 
+    /// An offset is 64 bits (ADR-0246): a byte past 4 GB is written and read
+    /// back through the queue; one that is negative, or whose end no file has,
+    /// is refused.
+    #[test]
+    fn a_request_reaches_past_4_gb_of_a_file() {
+        const FAR: u64 = 5 << 30;
+        let l = Loader::new_mock();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("BIG.DAT"), b"").unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(crate::loader::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let h = l.shared.drive_mgr.lock_or_recover().open_file("C:\\BIG.DAT", crate::loader::vfs::OpenMode::ReadWrite,
+            crate::loader::vfs::SharingMode::DenyNone, crate::loader::vfs::OpenFlags::from_raw(0x01), crate::loader::vfs::FileAttribute::NORMAL).unwrap().0;
+        assert_eq!(l.wrp_io_open_queue(OUT, 8, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT).unwrap();
+        let put = |op: u32, buf: u32, offset: u64| {
+            put_request(&l, 0, [op, h, buf, 4, 0, 7]);
+            l.guest_write::<u32>(REQS + 24, offset as u32).unwrap();
+            l.guest_write::<u32>(REQS + 28, (offset >> 32) as u32).unwrap();
+        };
+        l.guest_write_bytes(BUF, b"far!").unwrap();
+        for (op, buf) in [(WRPIO_WRITE, BUF), (WRPIO_READ, BUF + 16)] {
+            put(op, buf, FAR);
+            assert_eq!(start(&l, q, 1, 0), NO_ERROR);
+            assert_eq!(collect(&l, q, 1, 0, 5000), NO_ERROR);
+            assert_eq!(completions(&l, 1), [(7, NO_ERROR, 4)]);
+        }
+        assert_eq!(l.guest_read_bytes(BUF + 16, 4).unwrap(), b"far!");
+        assert_eq!(std::fs::metadata(dir.path().join("BIG.DAT")).unwrap().len(), FAR + 4);
+        for offset in [-2i64, i64::MIN, i64::MAX, i64::MAX - 3] {
+            put(WRPIO_READ, BUF, offset as u64);
+            assert_eq!(start(&l, q, 1, OUT + 4), ERROR_INVALID_PARAMETER, "{offset}");
+        }
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+    }
+
+    /// Requests say how long they are (ADR-0246 decision 2): the first one's
+    /// size is the distance to the next, a longer one with nothing in what
+    /// is new is taken, and the call stops at one of another size, telling
+    /// how many it started. An output it cannot write stops it before any.
+    #[test]
+    fn requests_go_by_the_size_they_state() {
+        let l = Loader::new_mock();
+        assert_eq!(l.wrp_io_open_queue(OUT, 8, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT).unwrap();
+        const LATER: u32 = 48;
+        // Three requests of a later Warpine's size, on a handle that is none.
+        let put = |i: u32, cb: u32, new: u32| for (k, w) in [cb, WRPIO_READ, 0xBAD, 4, BUF, i, u32::MAX, u32::MAX, 0, 0, 0, new].iter().enumerate() {
+            l.guest_write::<u32>(REQS + i * LATER + k as u32 * 4, *w).unwrap();
+        };
+        for i in 0..3 { put(i, LATER, 0); }
+        assert_eq!(start(&l, q, 3, MAGIC_API_BASE as u32), ERROR_INVALID_PARAMETER, "nowhere to say how many");
+        assert_eq!(collect(&l, q, 4, OUT + 4, 0), ERROR_TIMEOUT, "and none was started");
+        assert_eq!((start(&l, q, 3, OUT + 4), l.guest_read::<u32>(OUT + 4)), (NO_ERROR, Some(3)));
+        put(1, LATER, 1);
+        assert_eq!((start(&l, q, 3, OUT + 4), l.guest_read::<u32>(OUT + 4)), (ERROR_INVALID_PARAMETER, Some(1)), "a new member is set");
+        put(1, WRPIOREQUEST_SIZES[0], 0);
+        assert_eq!((start(&l, q, 3, OUT + 4), l.guest_read::<u32>(OUT + 4)), (ERROR_INVALID_PARAMETER, Some(1)), "another size than the first");
+        put(0, 24, 0);
+        assert_eq!((start(&l, q, 1, OUT + 4), l.guest_read::<u32>(OUT + 4)), (ERROR_INVALID_PARAMETER, Some(0)), "too short");
+        let mut tags = Vec::new();
+        while tags.len() < 5 {
+            assert_eq!(collect(&l, q, u32::MAX, OUT + 4, 5000), NO_ERROR, "as many as there are");
+            tags.extend(completions(&l, l.guest_read::<u32>(OUT + 4).unwrap()).into_iter().map(|c| (c.0, c.1)));
+        }
+        tags.sort_unstable();
+        assert_eq!(tags, [0, 0, 0, 1, 2].map(|t| (t, ERROR_INVALID_HANDLE)));
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+    }
+
     /// Requests are checked when submitted: an unknown operation, a buffer
     /// the program may not write, an offset on a socket; the queue's depth
     /// and the number of queues are bounded.
@@ -995,24 +1051,24 @@ mod tests {
         assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), NO_ERROR);
         let q = l.guest_read::<u32>(OUT).unwrap();
         put_request(&l, 0, [9, 1, BUF, 4, WRPIO_POSITION as u32, 0]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER);
+        assert_eq!(start(&l, q, 1, OUT + 4), ERROR_INVALID_PARAMETER);
         assert_eq!(l.guest_read::<u32>(OUT + 4), Some(0));
         put_request(&l, 0, [WRPIO_READ, 1, TLM_PAGE, 4, WRPIO_POSITION as u32, 0]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "the thread-local page");
+        assert_eq!(start(&l, q, 1, OUT + 4), ERROR_INVALID_PARAMETER, "the thread-local page");
         put_request(&l, 0, [WRPIO_READ, 1, MAGIC_API_BASE as u32, 4, WRPIO_POSITION as u32, 0]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "read-only thunks");
+        assert_eq!(start(&l, q, 1, OUT + 4), ERROR_INVALID_PARAMETER, "read-only thunks");
         put_request(&l, 0, [WRPIO_RECV, 1, BUF, 4, 0, 0]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "an offset on a socket");
+        assert_eq!(start(&l, q, 1, OUT + 4), ERROR_INVALID_PARAMETER, "an offset on a socket");
         // A depth of 1: the second request waits outside.
         put_request(&l, 0, [WRPIO_READ, 0xBAD, BUF, 4, WRPIO_POSITION as u32, 1]);
         put_request(&l, 1, [WRPIO_READ, 0xBAD, BUF, 4, WRPIO_POSITION as u32, 2]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 2, OUT + 4), NO_ERROR);
+        assert_eq!(start(&l, q, 2, OUT + 4), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(OUT + 4), Some(1));
-        assert_eq!(l.wrp_io_wait(q, COMPS, 1, OUT + 8, 5000), NO_ERROR);
+        assert_eq!(collect(&l, q, 1, OUT + 8, 5000), NO_ERROR);
         assert_eq!(completions(&l, 1), [(1, ERROR_INVALID_HANDLE, 0)], "a handle that is not open");
         for _ in 1..MAX_QUEUES { assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), NO_ERROR); }
         assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), ERROR_TOO_MANY_HANDLES);
-        assert_eq!(l.wrp_io_wait(0xBAD, COMPS, 1, OUT + 8, 0), ERROR_INVALID_HANDLE);
+        assert_eq!(collect(&l, 0xBAD, 1, OUT + 8, 0), ERROR_INVALID_HANDLE);
     }
 
     /// Closing a queue ends a read waiting on an empty pipe.
@@ -1024,7 +1080,7 @@ mod tests {
         assert_eq!(l.wrp_io_open_queue(OUT + 8, 4, 0), NO_ERROR);
         let q = l.guest_read::<u32>(OUT + 8).unwrap();
         put_request(&l, 0, [WRPIO_READ, r, BUF, 16, WRPIO_POSITION as u32, 1]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 12), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 12), NO_ERROR);
         let queue = l.io_queue(q).unwrap();
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1044,7 +1100,7 @@ mod tests {
         let q = l.guest_read::<u32>(OUT).unwrap();
         let waiter = {
             let l = std::sync::Arc::clone(&l);
-            std::thread::spawn(move || l.wrp_io_wait(q, COMPS, 1, OUT + 4, u32::MAX))
+            std::thread::spawn(move || collect(&l, q, 1, OUT + 4, u32::MAX))
         };
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
@@ -1070,7 +1126,7 @@ mod tests {
         // 1 MB to a pipe of 64 KB that nobody reads.
         const BIG: u32 = 1024 * 1024;
         put_request(&l, 0, [WRPIO_WRITE, w, BUF, BIG, WRPIO_POSITION as u32, 1]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 12), NO_ERROR);
+        assert_eq!(start(&l, q, 1, OUT + 12), NO_ERROR);
         let queue = l.io_queue(q).unwrap();
         assert_eq!(l.shared.io_pool.state.lock_or_recover().held, BIG as usize);
         assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
@@ -1089,7 +1145,7 @@ mod tests {
         // it at once, under load).
         put_request(&l, 0, [WRPIO_WRITE, w, BUF, 16, WRPIO_POSITION as u32, 2]);
         put_request(&l, 1, [WRPIO_WRITE, w, BUF, 32, WRPIO_POSITION as u32, 3]);
-        assert_eq!(l.wrp_io_submit(q, REQS, 2, OUT + 12), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(start(&l, q, 2, OUT + 12), ERROR_NOT_ENOUGH_MEMORY);
         assert_eq!(l.guest_read::<u32>(OUT + 12), Some(1), "the first one taken");
     }
 }

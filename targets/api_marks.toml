@@ -4,6 +4,8 @@
 #   stable       a program built for 1.0.0 runs unchanged on every 1.x
 #   provisional  may change in a minor version; the changelog says so
 #   private      for Warpine's own programs: no promise at all
+#   retired      ended: it answers ERROR_NOT_SUPPORTED, no header declares it
+#                and its ordinal stays taken; the reason names what replaces it
 #
 # A table is a module. Its `mark` holds for all its calls but those named
 # below it, each as "mark: reason". `cargo run --bin gen_api -- check-marks`
@@ -128,7 +130,7 @@ mark = "provisional"
 [VULKAN]
 mark = "provisional"
 
-# Warpine's own calls: the bus, asynchronous I/O, host notifications, icons
+# Warpine's own calls: the bus, host notifications, icons
 # and packages are provisional, and so is what the Workplace Shell's classes
 # (libwps) in a program call: WrpWpsReserveHandle, WrpSetDesktopWindow.
 [WARPINE]
@@ -143,6 +145,10 @@ WrpQueryMem = "stable: memory"
 WrpQueryLocale = "stable: the user's locale"
 WrpQueryLanguages = "stable: the user's locale"
 WrpQueryVersion = "stable: which Warpine a program runs on"
+WrpIoOpenQueue = "stable: asynchronous I/O"
+WrpIoStart = "stable: asynchronous I/O"
+WrpIoCollect = "stable: asynchronous I/O"
+WrpIoCloseQueue = "stable: asynchronous I/O"
 # A program carries the runtime that makes these: no program should itself.
 WrpRegisterUnwindTables = "stable: for language runtimes only"
 WrpDeregisterUnwindTables = "stable: for language runtimes only"
@@ -163,6 +169,9 @@ WrpClearEngineData = "private: System Setup's"
 WrpQueryEngineLanguages = "private: System Setup's"
 WrpQueryPackageGrants = "private: System Setup's"
 WrpBuiltinWindowProc = "private: programs get its address from PM"
+WrpIoSubmit = "retired: WrpIoStart"
+WrpIoSubmit2 = "retired: WrpIoStart"
+WrpIoWait = "retired: WrpIoCollect"
 
 # The headers, by their path in sdk/include; a name ending in / is a folder,
 # one in * every header that begins so. A call's own mark comes before its
@@ -250,6 +259,7 @@ WRP_FAPPTYP_WE = "stable: the WE format"
 WRP_OBJ_AREA = "stable: WrpAllocMem"
 "WRP_LC_*" = "stable: WrpQueryLocale"
 WRP_LANGUAGES_MAX = "stable: WrpQueryLanguages"
+"WRPIO_*" = "stable: asynchronous I/O"
 XCPT_RET_TRAP = "stable: the C runtime"
 CALLBACK_RET_TRAP = "stable: the C runtime"
 "WRP_RUNTIME_*" = "stable: WrpQueryRuntimeBlock"

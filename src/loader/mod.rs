@@ -181,6 +181,7 @@ pub(crate) mod key_codes;
 mod far16_signal;
 pub mod vio_text;
 pub mod vio_utf8;
+mod sized_record;
 pub mod wrp_io;
 pub mod we_xcpt;
 pub(crate) mod process;

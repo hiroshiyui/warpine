@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What programs may count on (ADR-0243): the marks of
-//! `targets/api_marks.toml`, stable, provisional or private, for the
+//! `targets/api_marks.toml`, stable, provisional, private or retired, for the
 //! compatibility report. `gen_api` includes this file too (`#[path]`) and
 //! checks the marks against `targets/os2api.def` and the SDK's headers.
 
@@ -22,16 +22,19 @@ const MODULE_MARK: &str = "mark";
 
 /// What a call or header promises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mark { Stable, Provisional, Private }
+pub enum Mark { Stable, Provisional, Private,
+                /// A call that ended (ADR-0246): its ordinal stays taken, and it
+                /// answers a program built with it with an error.
+                Retired }
 
 impl Mark {
     /// Its word in the file, the report and the manual.
     pub fn word(self) -> &'static str {
-        match self { Mark::Stable => "stable", Mark::Provisional => "provisional", Mark::Private => "private" }
+        match self { Mark::Stable => "stable", Mark::Provisional => "provisional", Mark::Private => "private", Mark::Retired => "retired" }
     }
 
     fn from_word(word: &str) -> Option<Self> {
-        [Mark::Stable, Mark::Provisional, Mark::Private].into_iter().find(|m| m.word() == word)
+        [Mark::Stable, Mark::Provisional, Mark::Private, Mark::Retired].into_iter().find(|m| m.word() == word)
     }
 }
 

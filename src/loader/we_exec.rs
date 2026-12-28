@@ -517,6 +517,8 @@ pub(crate) enum Route {
     Native,
     /// A registry call through its generated row.
     Registry,
+    /// A call of Warpine's own that ended (`api_registry::retired`).
+    Retired,
     /// No call a WE program can make.
     Unavailable,
 }
@@ -542,6 +544,7 @@ pub(crate) fn route(ordinal: u32) -> Route {
         _ if table => Route::Table,
         None if we_pm(ordinal).is_some() => Route::Pm,
         None if we_subsystem(ordinal).is_some() => Route::Subsystem,
+        None if api_registry::retired(ordinal).is_some() => Route::Retired,
         None => Route::Unavailable,
         Some(_) if named("DOSCALLS", MEMORY_CALLS) || named("WARPINE", WIDE_MEMORY_CALLS) => Route::Memory,
         Some((e, _)) if super::we_native::find(e.module, e.name).is_some() => Route::Native,
@@ -577,7 +580,7 @@ const PARTLY: &[(&str, &str, &str)] = &[];
 /// How many of `WE_CALLS`' rows reach how far (a test holds the rows to
 /// it): the measure ADR-0213's stages brought down.
 #[cfg(test)]
-const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 342), (Reach::Whole, 721)];
+const REACH_COUNTS: &[(Reach, usize)] = &[(Reach::Values, 342), (Reach::Whole, 720)];
 
 /// How far `row`'s call reaches ([`Reach`]), from its [`route`] and the
 /// tables that say which of its pointers are taken where they are.
@@ -1396,6 +1399,10 @@ impl super::Loader {
             let rc = self.we_wide_memory_call(e.name, [regs.rdi, regs.rsi, regs.rdx]);
             return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(rc));
         }
+        if route == Route::Retired {
+            warn!("{} was called: it ended before Warpine 1.0, and the program needs a new build", api_registry::retired(ordinal).unwrap_or_default());
+            return self.we_return_raw(vcpu, vcpu_id, ordinal, u64::from(api_registry::RETIRED_ANSWER));
+        }
         // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
         // _DLL_InitTerm calls, then the entry point with the entry
         // registers (the chain keeps them, `ChainThen::StartProcess`).
@@ -2094,7 +2101,7 @@ mod tests {
             // A native call converts no structure and copies nothing.
             if r == Route::Native { assert!(struct_args(c.module, c.name).is_empty(), "{}", c.name); }
         }
-        assert_eq!(route(0xFFFF_0000), Route::Unavailable);
+        assert_eq!([route(WARPINE_BASE + 33), route(0xFFFF_0000)], [Route::Retired, Route::Unavailable]);
     }
 
     /// What the calls take of memory past 4 GB, counted (ADR-0213 addendum

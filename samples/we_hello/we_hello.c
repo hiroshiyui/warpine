@@ -442,13 +442,12 @@ static int run_high(void)
           && (((PFILESTATUS3)(e + 0xF500))->attrFile & FILE_READONLY)
           && (pst->attrFile &= ~FILE_READONLY, DosSetPathInfo("C:\\WESET.TXT", FIL_STANDARD, pst, sizeof(FILESTATUS3), 0)) == NO_ERROR
           && DosDelete("C:\\WESET.TXT") == NO_ERROR);
-    /* Asynchronous I/O on memory above 4 GB (WrpIoSubmit2, ADR-0185
-     * addendum): a write from the reservation area, reads into the pool's
+    /* Asynchronous I/O on memory above 4 GB (WrpIoStart, ADR-0246): a write from the reservation area, reads into the pool's
      * memory and into the area across two pages. */
     {
         HIOQ q = 0;
-        WRPIOREQ2 req[2];
-        WRPIOCOMPLETION got[2];
+        WRPIOREQUEST req[2];
+        WRPIORESULT got[2];
         ULONG k = 0, m = 0, done = 0;
         char *src = e ? e + 0x10000 : 0, *dst = e ? e + 0x11FFD : 0;
         int okay = e && WrpIoOpenQueue(&q, 4, 0) == NO_ERROR
@@ -456,19 +455,18 @@ static int run_high(void)
                               OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
         memset(req, 0, sizeof(req));
         if (okay) memcpy(src, "async past 4 GB", 15);
-        req[0].ulOp = WRPIO_WRITE; req[0].hHandle = hf; req[0].cbBuffer = 15; req[0].lOffset = 0; req[0].ulTag = 1;
-        WRPIO_SET_BUFFER(&req[0], src);
-        okay = okay && req[0].ulBufferHigh != 0 && WrpIoSubmit2(q, req, 1, &m) == NO_ERROR && m == 1
-               && WrpIoWait(q, got, 1, &m, 5000) == NO_ERROR && m == 1 && got[0].ulResult == NO_ERROR && got[0].cbDone == 15;
-        check("WrpIoSubmit2 writes from a buffer past 4 GB", okay);
-        req[0].ulOp = WRPIO_READ; req[0].cbBuffer = 15; req[0].ulTag = 2;
-        WRPIO_SET_BUFFER(&req[0], last);
+        req[0].cb = sizeof(req[0]); req[0].ulOp = WRPIO_WRITE; req[0].hHandle = hf; req[0].cbBuffer = 15;
+        req[0].pBuffer = src; req[0].ulTag = (ULONG_PTR)src;
+        okay = okay && WrpIoStart(q, req, 1, &m) == NO_ERROR && m == 1
+               && WrpIoCollect(q, got, 1, &m, 5000) == NO_ERROR && m == 1 && got[0].ulResult == NO_ERROR && got[0].cbDone == 15;
+        check("WrpIoStart writes from a buffer past 4 GB", okay);
+        check("its tag is a pointer past 4 GB", okay && (char *)got[0].ulTag == src);
+        req[0].ulOp = WRPIO_READ; req[0].pBuffer = last; req[0].ulTag = 2;
         req[1] = req[0];
-        req[1].ulTag = 3;
-        WRPIO_SET_BUFFER(&req[1], dst);
+        req[1].pBuffer = dst; req[1].ulTag = 3;
         if (okay) { last[15] = '!'; dst[15] = '!'; }
-        okay = okay && WrpIoSubmit2(q, req, 2, &m) == NO_ERROR && m == 2;
-        while (okay && k < 2 && WrpIoWait(q, got + k, 2 - k, &m, 5000) == NO_ERROR) k += m;
+        okay = okay && WrpIoStart(q, req, 2, &m) == NO_ERROR && m == 2;
+        while (okay && k < 2 && WrpIoCollect(q, got + k, 2 - k, &m, 5000) == NO_ERROR) k += m;
         for (m = 0; m < k; m++) done += got[m].ulResult == NO_ERROR && got[m].cbDone == 15;
         check("and reads into the pool's memory and the area's", okay && done == 2
               && memcmp(last, "async past 4 GB", 15) == 0 && last[15] == '!'

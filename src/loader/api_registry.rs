@@ -73,6 +73,30 @@ pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
     exact(ordinal).or_else(|| super::tcpip32::forwarded(ordinal).and_then(exact))
 }
 
+/// Calls of Warpine's own that ended (ADR-0246 decision 3), by their flat
+/// ordinals: no call of the registry any more, so no header declares them and
+/// `DosQueryProcAddr` does not find them. A program built with one still
+/// loads, and gets [`RETIRED_ANSWER`]. `targets/api_marks.toml` says what
+/// replaces each; its ordinal is never given to another call.
+const RETIRED: &[(u32, &str)] = &[
+    (WARPINE_BASE + 33, "WrpIoSubmit"),
+    (WARPINE_BASE + 34, "WrpIoWait"),
+    (WARPINE_BASE + 45, "WrpIoSubmit2"),
+];
+
+/// What a call that ended answers: each of them returned an `APIRET`.
+pub const RETIRED_ANSWER: u32 = super::constants::ERROR_NOT_SUPPORTED;
+
+/// The name of the call that ended behind thunk `ordinal`.
+pub fn retired(ordinal: u32) -> Option<&'static str> {
+    RETIRED.iter().find(|r| r.0 == ordinal).map(|r| r.1)
+}
+
+/// The ordinal in WARPINE of the call that ended under `name`.
+pub fn retired_by_name(module: &str, name: &str) -> Option<u32> {
+    RETIRED.iter().find(|r| module == "WARPINE" && r.1 == name).map(|r| r.0 - WARPINE_BASE)
+}
+
 /// Look up an entry by module name and function name (linear search).
 /// Used to resolve `ExternalName` LX fixups and `DosQueryProcAddr` by name
 /// for registry-based modules. Returns the module's own ordinal (the
@@ -1020,10 +1044,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_ex(a[0],a[1],a[2],a[3],a[4],a[5])) },
     ApiEntry { ordinal: WARPINE_BASE + 32, module: "WARPINE", name: "WrpIoOpenQueue", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_open_queue(a[0],a[1],a[2])) },
-    ApiEntry { ordinal: WARPINE_BASE + 33, module: "WARPINE", name: "WrpIoSubmit", argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_submit(a[0],a[1],a[2],a[3])) },
-    ApiEntry { ordinal: WARPINE_BASE + 34, module: "WARPINE", name: "WrpIoWait", argc: 5,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_wait(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: WARPINE_BASE + 35, module: "WARPINE", name: "WrpIoCloseQueue", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_close_queue(a[0])) },
     // A Workplace object handle for libwps, reserved under the user
@@ -1046,10 +1066,6 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |_l,_v,_i,a| ApiResult::CallbackFrames(super::callback_leave::CallbackQuery::Leave { cfa: a[0] }) },
     ApiEntry { ordinal: WARPINE_BASE + 44, module: "WARPINE", name: "WrpSetSessionCountry", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_session_country(a[0])) },
-    // WrpIoSubmit with records whose buffer address has an upper half
-    // (ADR-0185 addendum: a WE program's memory above 4 GB).
-    ApiEntry { ordinal: WARPINE_BASE + 45, module: "WARPINE", name: "WrpIoSubmit2", argc: 4,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_submit2(a[0],a[1],a[2],a[3])) },
     // The Workplace Shell records a file the user picked for a package
     // (ADR-0211 decision 3: the file portal's grant).
     ApiEntry { ordinal: WARPINE_BASE + 46, module: "WARPINE", name: "WrpGrantFile", argc: 3,
@@ -1094,6 +1110,11 @@ static REGISTRY: &[ApiEntry] = &[
     // Which Warpine it is (ADR-0245).
     ApiEntry { ordinal: WARPINE_BASE + 61, module: "WARPINE", name: "WrpQueryVersion", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_version(a[0])) },
+    // Asynchronous I/O before 1.0 (ADR-0246).
+    ApiEntry { ordinal: WARPINE_BASE + 62, module: "WARPINE", name: "WrpIoStart", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_start(a[0], GuestPtr::narrow(a[1]), a[2], GuestPtr::narrow(a[3]))) },
+    ApiEntry { ordinal: WARPINE_BASE + 63, module: "WARPINE", name: "WrpIoCollect", argc: 5,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_collect(a[0], GuestPtr::narrow(a[1]), a[2], GuestPtr::narrow(a[3]), a[4])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,
@@ -3063,6 +3084,9 @@ pub fn compat_report() -> String {
             let tag = if STUB_ORDINALS.contains(&e.ordinal) { "[stub]" } else { "      " };
             out.push_str(&format!("  {tag}  [{:>4}]  {}{}\n", e.ordinal, e.name, own_mark(module, e.name)));
         }
+        if *module == "WARPINE" {
+            for (ordinal, name) in RETIRED { out.push_str(&format!("  [gone]  [{ordinal:>4}]  {name}{}\n", own_mark(module, name))); }
+        }
         out.push('\n');
         total_impl  += module_impl  as u32;
         total_stubs += module_stubs as u32;
@@ -3240,6 +3264,25 @@ mod tests {
             .iter().map(|&(_, o)| o).collect::<std::collections::BTreeSet<u32>>();
         assert_eq!(names("PMWIN"), win, "PMWIN name table");
         assert_eq!(names("PMGPI"), gpi, "PMGPI name table");
+    }
+
+    /// The calls that ended are those marked so, under their own ordinals,
+    /// and no call of the registry (ADR-0246).
+    #[test]
+    fn what_is_marked_retired_has_ended() {
+        use super::super::api_marks::{parse, Mark, MARKS};
+        let tables = parse(MARKS).unwrap();
+        let mut marked: Vec<&str> = tables.iter().flat_map(|t| &t.entries).filter(|e| e.mark == Mark::Retired).map(|e| e.name).collect();
+        let mut ended: Vec<&str> = super::RETIRED.iter().map(|r| r.1).collect();
+        marked.sort_unstable();
+        ended.sort_unstable();
+        assert_eq!(marked, ended);
+        let def = include_str!("../../targets/os2api.def");
+        for &(ordinal, name) in super::RETIRED {
+            assert!(super::find(ordinal).is_none() && super::find_by_module_and_name("WARPINE", name).is_none(), "{name}");
+            let line = format!("WARPINE.{} ", ordinal - super::WARPINE_BASE);
+            assert!(def.lines().any(|l| l.starts_with(&line) && l.split_whitespace().nth(1) == Some(name)), "{line}{name}: not in the def");
+        }
     }
 
     /// What a call promises (ADR-0243): the module's mark beside its

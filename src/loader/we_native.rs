@@ -789,6 +789,11 @@ pub(crate) static WE_NATIVE: &[WeNative] = &[
     WeNative { module: "UCONV", name: "UniUconvFromUcs",
                handler: |l, _v, _i, a| ApiResult::Normal(l.uni_uconv_from_ucs_at(address(l, a[0]), Conversion::wide([a[1], a[2], a[3], a[4], a[5]]))) },
     WeNative { module: "UCONV", name: "UniFreeUconvObject", handler: |l, _v, _i, a| ApiResult::Normal(l.uni_free_uconv_object(address(l, a[0]))) },
+    // WrpIoStart(hioq, pReq, cReq, pcStarted); WrpIoCollect(hioq, pRes, cMax, pcGot, msTimeout).
+    WeNative { module: "WARPINE", name: "WrpIoStart",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_io_start(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]))) },
+    WeNative { module: "WARPINE", name: "WrpIoCollect",
+               handler: |l, _v, _i, a| ApiResult::Normal(l.wrp_io_collect(value(a[0]), GuestPtr::wide(a[1]), value(a[2]), GuestPtr::wide(a[3]), value(a[4]))) },
 ];
 
 /// The native entry of call `name` of `module`, if it has one.

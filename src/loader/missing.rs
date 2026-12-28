@@ -190,7 +190,7 @@ impl Imports {
 /// 32-bit one.
 pub(crate) fn has_call(we: bool, ordinal: u32) -> bool {
     if we { return we_exec::route(ordinal) != we_exec::Route::Unavailable; }
-    api_registry::find(ordinal).is_some() || descriptors::is_sub_dispatched(ordinal)
+    api_registry::find(ordinal).is_some() || descriptors::is_sub_dispatched(ordinal) || api_registry::retired(ordinal).is_some()
 }
 
 /// The module of `lx` an import names (`""` for one the file does not list).

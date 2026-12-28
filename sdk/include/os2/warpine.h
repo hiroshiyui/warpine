@@ -259,68 +259,59 @@ APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTE
 #define WRPNOTE_ACTION      1       /* an action chosen; its number in mp2's high word */
 #define WRPNOTE_CLOSED      2       /* it closed; the reason in mp2's high word */
 
-/* Asynchronous I/O (ADR-0185, Warpine's own): a completion queue takes
+/* Asynchronous I/O (ADR-0185, ADR-0246, Warpine's own): a queue takes
  * requests to read or write a file or pipe handle, or to receive or send on
  * a socket, carries them out while the program goes on, and gives back a
- * WRPIOCOMPLETION for each: its tag, its result (the APIRET a DosRead or
+ * WRPIORESULT for each: its tag, its result (the APIRET a DosRead or
  * DosWrite would give, a socket error for WRPIO_RECV / WRPIO_SEND) and the
- * bytes moved. WrpIoOpenQueue: at most WRPIO_MAX_DEPTH requests in flight
- * (and completions not yet collected), hevPosted (0: none) posted at each
- * completion, for DosWaitMuxWaitSem; at most 16 queues a process
- * (ERROR_TOO_MANY_HANDLES). WrpIoSubmit takes as many as the queue has room
- * for (*pcSubmitted); a request not well formed stops it there with
- * ERROR_INVALID_PARAMETER, and a write whose data would bring the process's
- * held writes past 128 MB with ERROR_NOT_ENOUGH_MEMORY. WrpIoWait gives up
- * to cMax completions, waiting up to msTimeout (SEM_INDEFINITE_WAIT,
- * SEM_IMMEDIATE_RETURN) for the first: ERROR_TIMEOUT when none came,
- * ERROR_INVALID_HANDLE when another thread closed the queue. WrpIoCloseQueue cancels what is in flight;
- * its completions are dropped. A read's buffer must stay until its
- * completion is collected. The records hold the buffer's address as a
- * ULONG (below 4 GB), so they are laid out alike in WE programs.
- * WrpIoSubmit2 (WARPINE.45) takes WRPIOREQ2 records, which add the
- * address's upper half: a WE program's memory above 4 GB, set with
- * WRPIO_SET_BUFFER (a 32-bit program's upper half is 0; ulReserved 0). */
+ * bytes moved.
+ *
+ * WrpIoOpenQueue: at most ulDepth (up to WRPIO_MAX_DEPTH) requests in flight
+ * and results not yet collected; hevPosted (0: none) is posted at each
+ * result, for DosWaitMuxWaitSem; at most 16 queues a process
+ * (ERROR_TOO_MANY_HANDLES).
+ *
+ * WrpIoStart: starts the cReq requests at pReq, as many as the queue has
+ * room for (*pcStarted; pcStarted may be NULL). A request begins with its
+ * size, cb = sizeof(WRPIOREQUEST), the same in all of them. One that is not
+ * well formed stops the call there with ERROR_INVALID_PARAMETER, and a write
+ * whose data would bring the process's held writes past 128 MB with
+ * ERROR_NOT_ENOUGH_MEMORY: *pcStarted says how many were started before it. A
+ * write's data is taken by the call; a read's buffer must stay until its
+ * result is collected.
+ *
+ * WrpIoCollect: up to cMax results, waiting up to msTimeout
+ * (SEM_INDEFINITE_WAIT, SEM_IMMEDIATE_RETURN) for the first: ERROR_TIMEOUT
+ * when none came, ERROR_INVALID_HANDLE when another thread closed the queue.
+ *
+ * WrpIoCloseQueue: cancels what is in flight; its results are dropped. */
 typedef ULONG HIOQ;
 typedef HIOQ *PHIOQ;
 #define WRPIO_READ        1     /* read a file or pipe handle */
 #define WRPIO_WRITE       2     /* write a file or pipe handle */
 #define WRPIO_RECV        3     /* receive on a socket */
 #define WRPIO_SEND        4     /* send on a socket */
-#define WRPIO_POSITION    (-1L) /* lOffset: at the handle's position */
+#define WRPIO_POSITION    (-1L) /* llOffset: at the handle's position */
 #define WRPIO_MAX_DEPTH   1024
-typedef struct _WRPIOREQ {
-    ULONG ulOp;         /* WRPIO_* */
-    ULONG hHandle;      /* an HFILE, or a socket */
-    ULONG ulBuffer;     /* the buffer's address */
-    ULONG cbBuffer;
-    LONG  lOffset;      /* a file's offset, or WRPIO_POSITION */
-    ULONG ulTag;        /* the program's, given back in the completion */
-} WRPIOREQ;
-typedef WRPIOREQ *PWRPIOREQ;
-typedef struct _WRPIOCOMPLETION {
-    ULONG ulTag;
-    ULONG ulResult;
-    ULONG cbDone;
-} WRPIOCOMPLETION;
-typedef WRPIOCOMPLETION *PWRPIOCOMPLETION;
+typedef struct _WRPIOREQUEST {
+    ULONG     cb;       /* sizeof(WRPIOREQUEST) */
+    ULONG     ulOp;     /* WRPIO_* */
+    ULONG     hHandle;  /* an HFILE, or a socket */
+    ULONG     cbBuffer; /* up to 64 MB */
+    PVOID     pBuffer;
+    ULONG_PTR ulTag;    /* the program's, given back in the result */
+    LONGLONG  llOffset; /* a file's offset, or WRPIO_POSITION */
+} WRPIOREQUEST;
+typedef WRPIOREQUEST *PWRPIOREQUEST;
+typedef struct _WRPIORESULT {
+    ULONG_PTR ulTag;
+    ULONG     ulResult;
+    ULONG     cbDone;
+} WRPIORESULT;
+typedef WRPIORESULT *PWRPIORESULT;
 APIRET APIENTRY WrpIoOpenQueue(PHIOQ phioq, ULONG ulDepth, HEV hevPosted);
-APIRET APIENTRY WrpIoSubmit(HIOQ hioq, PWRPIOREQ pReq, ULONG cReq, PULONG pcSubmitted);
-typedef struct _WRPIOREQ2 {
-    ULONG ulOp;         /* WRPIO_* */
-    ULONG hHandle;      /* an HFILE, or a socket */
-    ULONG ulBuffer;     /* the buffer's address, its lower half */
-    ULONG cbBuffer;
-    LONG  lOffset;      /* a file's offset, or WRPIO_POSITION */
-    ULONG ulTag;        /* the program's, given back in the completion */
-    ULONG ulBufferHigh; /* the address's upper half (0 below 4 GB) */
-    ULONG ulReserved;   /* 0 */
-} WRPIOREQ2;
-typedef WRPIOREQ2 *PWRPIOREQ2;
-/* Set a WRPIOREQ2's buffer from a pointer of either width. */
-#define WRPIO_SET_BUFFER(req, p) \
-    ((req)->ulBuffer = (ULONG)(ULONG_PTR)(p), (req)->ulBufferHigh = (ULONG)((unsigned long long)(ULONG_PTR)(p) >> 32))
-APIRET APIENTRY WrpIoSubmit2(HIOQ hioq, PWRPIOREQ2 pReq, ULONG cReq, PULONG pcSubmitted);
-APIRET APIENTRY WrpIoWait(HIOQ hioq, PWRPIOCOMPLETION pComp, ULONG cMax, PULONG pcGot, ULONG msTimeout);
+APIRET APIENTRY WrpIoStart(HIOQ hioq, PWRPIOREQUEST pReq, ULONG cReq, PULONG pcStarted);
+APIRET APIENTRY WrpIoCollect(HIOQ hioq, PWRPIORESULT pRes, ULONG cMax, PULONG pcGot, ULONG msTimeout);
 APIRET APIENTRY WrpIoCloseQueue(HIOQ hioq);
 
 /* A Workplace object handle for an object of class pszClass (WARPINE.36,

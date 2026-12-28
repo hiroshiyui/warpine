@@ -154,6 +154,10 @@ ULONG_PTR make_thing(THREAD *t, int kind)
         HTIMER h = 0;
         return DosStartTimer(60000, (HSEM)thing(t, T_HEV), &h) ? 0 : (ULONG_PTR)h;
     }
+    case T_HIOQ: {
+        HIOQ h = 0;
+        return WrpIoOpenQueue(&h, 4, 0) ? 0 : h;
+    }
     case T_HDIR: {
         HDIR h = HDIR_CREATE;
         FILEFINDBUF3 found;
@@ -257,6 +261,7 @@ void end_thing(THREAD *t, int kind, ULONG_PTR h)
     case T_HMUX: DosCloseMuxWaitSem((HMUX)h); break;
     case T_HQUEUE: DosCloseQueue((HQUEUE)h); break;
     case T_HTIMER: DosStopTimer((HTIMER)h); break;
+    case T_HIOQ: WrpIoCloseQueue((HIOQ)h); break;
     case T_HDIR: DosFindClose((HDIR)h); break;
     case T_HMODULE: DosFreeModule((HMODULE)h); break;
     case T_PID: DosKillProcess(DKP_PROCESS, (PID)h); break;

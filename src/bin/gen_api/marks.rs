@@ -110,6 +110,7 @@ fn problems(tables: &[Table], calls: &[(&str, &str)], headers: &[Source], carrie
     let mut private = BTreeSet::new();
     for (path, text) in headers {
         let declared: Vec<(String, Mark)> = names_called(text).into_iter().filter_map(|n| mark_of(&n).map(|m| (n, m))).collect();
+        for (name, _) in declared.iter().filter(|d| d.1 == Mark::Retired) { wrong.push(format!("header {path} declares {name}, which is retired")); }
         private.extend(declared.iter().filter(|d| d.1 == Mark::Private).map(|d| d.0.clone()));
         let of: Vec<&Entry> = marked.iter().filter(|e| covers(e.name, path)).collect();
         match of[..] {
@@ -164,15 +165,20 @@ fn by_reason(entries: &[Entry]) -> String {
 /// The manual's list.
 fn render(tables: &[Table], calls: &[(&str, &str)]) -> String {
     let mut out = String::from("| Module | Calls | Mark | But for |\n|---|---:|---|---|\n");
-    let mut counts = [0usize; 3];
+    let mut counts = [0usize; 4];
     for table in tables.iter().filter(|t| t.name != HEADERS && t.name != CONSTANTS) {
         let of_module: Vec<&str> = calls.iter().filter(|c| c.0 == table.name).map(|c| c.1).collect();
-        for (mark, _) in of_module.iter().filter_map(|name| table.of(name)) { counts[mark as usize] += 1; }
+        let mut ended = 0;
+        for (mark, _) in of_module.iter().filter_map(|name| table.of(name)) {
+            counts[mark as usize] += 1;
+            ended += usize::from(mark == Mark::Retired);
+        }
         let mark = table.mark.map_or("", Mark::word);
-        writeln!(out, "| {} | {} | {mark} | {} |", table.name, of_module.len(), by_reason(&table.entries)).unwrap();
+        writeln!(out, "| {} | {} | {mark} | {} |", table.name, of_module.len() - ended, by_reason(&table.entries)).unwrap();
     }
-    let [stable, provisional, private] = counts.map(grouped);
-    writeln!(out, "\nIn all {} calls: {stable} stable, {provisional} provisional, {private} private.\n", grouped(calls.len())).unwrap();
+    let there = grouped(counts[..Mark::Retired as usize].iter().sum());
+    let [stable, provisional, private, retired] = counts.map(grouped);
+    writeln!(out, "\nIn all {there} calls: {stable} stable, {provisional} provisional, {private} private. Retired: {retired}.\n").unwrap();
     if let Some(headers) = tables.iter().find(|t| t.name == HEADERS) {
         out.push_str("Headers:\n\n");
         for e in headers.entries.chunk_by(|a, b| (a.mark, a.why) == (b.mark, b.why)) { writeln!(out, "- {}", by_reason(e)).unwrap(); }
@@ -276,7 +282,7 @@ mod tests {
     fn the_list_counts_each_call_by_its_own_mark() {
         let list = render(&parse(FILE).unwrap(), CALLS);
         assert!(list.contains("| A | 2 | stable | **provisional**, a stub: `Foo` |"), "{list}");
-        assert!(list.contains("In all 3 calls: 1 stable, 1 provisional, 1 private."), "{list}");
+        assert!(list.contains("In all 3 calls: 1 stable, 1 provisional, 1 private. Retired: 0."), "{list}");
         assert!(list.contains("- **provisional**, SOM: `som*`"), "{list}");
         assert_eq!(with_list(&format!("x\n{BEGIN}old\n{END}\ny"), "new\n").unwrap(), format!("x\n{BEGIN}\nnew\n{END}\ny"));
         assert!(with_list("x", "new").is_err());

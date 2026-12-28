@@ -91,9 +91,6 @@ const TEXT_BOX: u32 = 5 * POINTL;
 const PLACE: u32 = 8;
 const WRPPACKAGEINFO: u32 = 1381;
 const WRPVERSION: u32 = 16;
-const WRPIOREQ: u32 = 24;
-const WRPIOREQ2: u32 = 32;
-const WRPIOCOMPLETION: u32 = 12;
 /// The longest list of strings a call takes (a notification's actions:
 /// four pairs of at most 64 bytes).
 const STRING_LIST_MAX: u32 = 1024;
@@ -472,12 +469,7 @@ static SIZED: &[(&str, &str, &[Sized])] = &[
     ("WARPINE", "WrpSetTaskbarButtonRect", &[r(1, Bytes(RECTL))]),
     ("WARPINE", "WrpWpsReserveHandle", &[r(0, Strz), w(1, Bytes(LONG))]),
     ("WARPINE", "WrpQueryPipeClient", &[w(1, Room { arg: 2 })]),
-    // The requests are read at the call; a request's own buffer is an
-    // address in it, which the workers reach where it is.
     ("WARPINE", "WrpIoOpenQueue", &[w(0, Bytes(LONG))]),
-    ("WARPINE", "WrpIoSubmit", &[r(1, UCount { arg: 2, unit: WRPIOREQ }), w(3, Bytes(LONG))]),
-    ("WARPINE", "WrpIoSubmit2", &[r(1, UCount { arg: 2, unit: WRPIOREQ2 }), w(3, Bytes(LONG))]),
-    ("WARPINE", "WrpIoWait", &[w(1, UCount { arg: 2, unit: WRPIOCOMPLETION }), w(3, Bytes(LONG))]),
 ];
 
 /// The registry's calls whose handlers take a pointer where it is

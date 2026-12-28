@@ -92,7 +92,7 @@ static int is_wanted(const CALL *c)
 /* ── What a call needs ─────────────────────────────────────────────── */
 
 enum { O_VALUE = 1, O_TEXT, O_SIZE, O_WORD, O_THING, O_WORD_THING, O_INSIDE, O_BEFORE, O_POINTER, O_KEEP, O_DROP, O_SKIP };
-enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_MUTEX, B_SUSPEND, B_MUX, B_DATAGRAM, B_QUIT, B_PATH, B_BRACKET, B_AREA, B_SEGMENT, B_SAVED, B_DOCUMENT };
+enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_RESULT, B_MUTEX, B_SUSPEND, B_MUX, B_DATAGRAM, B_QUIT, B_PATH, B_BRACKET, B_AREA, B_SEGMENT, B_SAVED, B_DOCUMENT };
 
 typedef struct { unsigned char op, arg; unsigned short at; ULONG_PTR value; const char *text; } HINT_OP;
 #define MAX_OPS 12
@@ -307,6 +307,12 @@ static void before(THREAD *t, const CALL *c, int what)
     case B_MUX: forget(t, T_HMUX, t->things->live[T_HMUX][0]); break;
     case B_FIND: forget(t, T_HDIR, t->things->live[T_HDIR][0]); break;
     case B_FILES: make_files(); break;
+    case B_RESULT: {
+        /* A result to collect: a read of nothing. */
+        WRPIOREQUEST r = { sizeof r, WRPIO_READ, 0, 0, NULL, 0, WRPIO_POSITION };
+        WrpIoStart((HIOQ)thing(t, T_HIOQ), &r, 1, NULL);
+        break;
+    }
 #ifdef ABUSE_PM
     /* What waits for messages gets the one that ends it. */
     case B_QUIT: WinPostQueueMsg(t->hmq, WM_QUIT, NULL, NULL); break;

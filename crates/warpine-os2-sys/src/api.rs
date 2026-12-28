@@ -11323,93 +11323,106 @@ pub type HIOQ = ULONG;
 
 pub type PHIOQ = *mut HIOQ;
 
+#[cfg(target_arch = "x86")]
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct _WRPIOREQ {
+pub struct _WRPIOREQUEST {
+    pub cb: ULONG,
     pub ulOp: ULONG,
     pub hHandle: ULONG,
-    pub ulBuffer: ULONG,
     pub cbBuffer: ULONG,
-    pub lOffset: LONG,
-    pub ulTag: ULONG,
+    pub pBuffer: PVOID,
+    pub ulTag: ULONG_PTR,
+    pub llOffset: LONGLONG,
 }
+#[cfg(target_arch = "x86")]
 const _: () = {
-    assert!(size_of::<_WRPIOREQ>() == 24);
-    assert!(align_of::<_WRPIOREQ>() == 4);
-    assert!(offset_of!(_WRPIOREQ, ulOp) == 0);
-    assert!(offset_of!(_WRPIOREQ, hHandle) == 4);
-    assert!(offset_of!(_WRPIOREQ, ulBuffer) == 8);
-    assert!(offset_of!(_WRPIOREQ, cbBuffer) == 12);
-    assert!(offset_of!(_WRPIOREQ, lOffset) == 16);
-    assert!(offset_of!(_WRPIOREQ, ulTag) == 20);
+    assert!(size_of::<_WRPIOREQUEST>() == 32);
+    assert!(align_of::<_WRPIOREQUEST>() == 4);
+    assert!(offset_of!(_WRPIOREQUEST, cb) == 0);
+    assert!(offset_of!(_WRPIOREQUEST, ulOp) == 4);
+    assert!(offset_of!(_WRPIOREQUEST, hHandle) == 8);
+    assert!(offset_of!(_WRPIOREQUEST, cbBuffer) == 12);
+    assert!(offset_of!(_WRPIOREQUEST, pBuffer) == 16);
+    assert!(offset_of!(_WRPIOREQUEST, ulTag) == 20);
+    assert!(offset_of!(_WRPIOREQUEST, llOffset) == 24);
 };
-
-pub type WRPIOREQ = _WRPIOREQ;
-
-pub type PWRPIOREQ = *mut WRPIOREQ;
-
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct _WRPIOCOMPLETION {
-    pub ulTag: ULONG,
+pub struct _WRPIOREQUEST {
+    pub cb: ULONG,
+    pub ulOp: ULONG,
+    pub hHandle: ULONG,
+    pub cbBuffer: ULONG,
+    pub pBuffer: PVOID,
+    pub ulTag: ULONG_PTR,
+    pub llOffset: LONGLONG,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_WRPIOREQUEST>() == 40);
+    assert!(align_of::<_WRPIOREQUEST>() == 8);
+    assert!(offset_of!(_WRPIOREQUEST, cb) == 0);
+    assert!(offset_of!(_WRPIOREQUEST, ulOp) == 4);
+    assert!(offset_of!(_WRPIOREQUEST, hHandle) == 8);
+    assert!(offset_of!(_WRPIOREQUEST, cbBuffer) == 12);
+    assert!(offset_of!(_WRPIOREQUEST, pBuffer) == 16);
+    assert!(offset_of!(_WRPIOREQUEST, ulTag) == 24);
+    assert!(offset_of!(_WRPIOREQUEST, llOffset) == 32);
+};
+
+pub type WRPIOREQUEST = _WRPIOREQUEST;
+
+pub type PWRPIOREQUEST = *mut WRPIOREQUEST;
+
+#[cfg(target_arch = "x86")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPIORESULT {
+    pub ulTag: ULONG_PTR,
     pub ulResult: ULONG,
     pub cbDone: ULONG,
 }
+#[cfg(target_arch = "x86")]
 const _: () = {
-    assert!(size_of::<_WRPIOCOMPLETION>() == 12);
-    assert!(align_of::<_WRPIOCOMPLETION>() == 4);
-    assert!(offset_of!(_WRPIOCOMPLETION, ulTag) == 0);
-    assert!(offset_of!(_WRPIOCOMPLETION, ulResult) == 4);
-    assert!(offset_of!(_WRPIOCOMPLETION, cbDone) == 8);
+    assert!(size_of::<_WRPIORESULT>() == 12);
+    assert!(align_of::<_WRPIORESULT>() == 4);
+    assert!(offset_of!(_WRPIORESULT, ulTag) == 0);
+    assert!(offset_of!(_WRPIORESULT, ulResult) == 4);
+    assert!(offset_of!(_WRPIORESULT, cbDone) == 8);
+};
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct _WRPIORESULT {
+    pub ulTag: ULONG_PTR,
+    pub ulResult: ULONG,
+    pub cbDone: ULONG,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<_WRPIORESULT>() == 16);
+    assert!(align_of::<_WRPIORESULT>() == 8);
+    assert!(offset_of!(_WRPIORESULT, ulTag) == 0);
+    assert!(offset_of!(_WRPIORESULT, ulResult) == 8);
+    assert!(offset_of!(_WRPIORESULT, cbDone) == 12);
 };
 
-pub type WRPIOCOMPLETION = _WRPIOCOMPLETION;
+pub type WRPIORESULT = _WRPIORESULT;
 
-pub type PWRPIOCOMPLETION = *mut WRPIOCOMPLETION;
+pub type PWRPIORESULT = *mut WRPIORESULT;
 
 unsafe extern "C" {
     pub fn WrpIoOpenQueue(phioq: PHIOQ, ulDepth: ULONG, hevPosted: HEV) -> APIRET;
 }
 
 unsafe extern "C" {
-    pub fn WrpIoSubmit(hioq: HIOQ, pReq: PWRPIOREQ, cReq: ULONG, pcSubmitted: PULONG) -> APIRET;
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct _WRPIOREQ2 {
-    pub ulOp: ULONG,
-    pub hHandle: ULONG,
-    pub ulBuffer: ULONG,
-    pub cbBuffer: ULONG,
-    pub lOffset: LONG,
-    pub ulTag: ULONG,
-    pub ulBufferHigh: ULONG,
-    pub ulReserved: ULONG,
-}
-const _: () = {
-    assert!(size_of::<_WRPIOREQ2>() == 32);
-    assert!(align_of::<_WRPIOREQ2>() == 4);
-    assert!(offset_of!(_WRPIOREQ2, ulOp) == 0);
-    assert!(offset_of!(_WRPIOREQ2, hHandle) == 4);
-    assert!(offset_of!(_WRPIOREQ2, ulBuffer) == 8);
-    assert!(offset_of!(_WRPIOREQ2, cbBuffer) == 12);
-    assert!(offset_of!(_WRPIOREQ2, lOffset) == 16);
-    assert!(offset_of!(_WRPIOREQ2, ulTag) == 20);
-    assert!(offset_of!(_WRPIOREQ2, ulBufferHigh) == 24);
-    assert!(offset_of!(_WRPIOREQ2, ulReserved) == 28);
-};
-
-pub type WRPIOREQ2 = _WRPIOREQ2;
-
-pub type PWRPIOREQ2 = *mut WRPIOREQ2;
-
-unsafe extern "C" {
-    pub fn WrpIoSubmit2(hioq: HIOQ, pReq: PWRPIOREQ2, cReq: ULONG, pcSubmitted: PULONG) -> APIRET;
+    pub fn WrpIoStart(hioq: HIOQ, pReq: PWRPIOREQUEST, cReq: ULONG, pcStarted: PULONG) -> APIRET;
 }
 
 unsafe extern "C" {
-    pub fn WrpIoWait(hioq: HIOQ, pComp: PWRPIOCOMPLETION, cMax: ULONG, pcGot: PULONG, msTimeout: ULONG) -> APIRET;
+    pub fn WrpIoCollect(hioq: HIOQ, pRes: PWRPIORESULT, cMax: ULONG, pcGot: PULONG, msTimeout: ULONG) -> APIRET;
 }
 
 unsafe extern "C" {

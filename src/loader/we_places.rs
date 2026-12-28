@@ -611,9 +611,8 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpWpsReserveHandle", strings: &[(0, "WPObject")], sizes: &[(1, 4)], volatile: &[1], ..H },
     Hint { name: "WrpQueryPipeClient", values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpIoOpenQueue", values: &[(1, Lit(4))], sizes: &[(0, 4)], volatile: &[0], ..H },
-    Hint { name: "WrpIoSubmit", values: &[(2, Lit(1))], sizes: &[(1, 24), (3, 4)], ..H },
-    Hint { name: "WrpIoSubmit2", values: &[(2, Lit(1))], sizes: &[(1, 32), (3, 4)], ..H },
-    Hint { name: "WrpIoWait", values: &[(2, Lit(1))], sizes: &[(1, 12), (3, 4)], ..H },
+    Hint { name: "WrpIoStart", values: &[(2, Lit(1))], sizes: &[(1, 40), (3, 4)], pokes: &[(1, 0, Lit(40))], ..H },
+    Hint { name: "WrpIoCollect", values: &[(2, Lit(1))], sizes: &[(1, 16), (3, 4)], ..H },
     // The bus calls, on the link the set-up opened.
     Hint { name: "WrpBusOpen", sizes: &[(0, 4)], ..H },
     Hint { name: "WrpBusRequestName", values: &[(0, Setup("HBUS"))], strings: &[(1, "org.warpine.Places%c")], ..H },

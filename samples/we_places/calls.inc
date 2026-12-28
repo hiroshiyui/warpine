@@ -482,14 +482,11 @@
     { "WrpShowHostNotificationIcon", F(WrpShowHostNotificationIcon), 3, 1, B_NONE, R_SAME, { STRING("", 0), STRING("body", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpShowHostNotificationEx", F(WrpShowHostNotificationEx), 6, 1, B_NONE, R_SAME, { STRING("", 0), STRING("body", 0), VALUE(0), STRING("", 0), VALUE(0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpIoOpenQueue", F(WrpIoOpenQueue), 3, 1, B_NONE, R_SAME, { DATA(4, AF_VOLATILE), VALUE(0x4), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpIoSubmit", F(WrpIoSubmit), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(24, 0), VALUE(0x1), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpIoWait", F(WrpIoWait), 5, 1, B_NONE, R_SAME, { VALUE(0), DATA(12, 0), VALUE(0x1), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpWpsReserveHandle", F(WrpWpsReserveHandle), 2, 1, B_NONE, R_SAME, { STRING("WPObject", 0), DATA(4, AF_VOLATILE) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPipeClient", F(WrpQueryPipeClient), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpLoadModuleIcon", F(WrpLoadModuleIcon), 2, 1, B_NONE, R_SAME, { STRING("NOBODY", 0), VALUE(0x1) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpBusEmitTo", F(WrpBusEmitTo), 6, 1, B_NONE, R_SAME, { SETUP(S_HBUS), STRING("org.warpine.Nobody", 0), STRING("/org/warpine/Places", 0), STRING("org.warpine.Places", 0), STRING("Changed", 0), DATA(16, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryCallbackCaller", F(WrpQueryCallbackCaller), 3, 1, B_NONE, R_SAME, { VALUE(0), DATA(4, 0), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpIoSubmit2", F(WrpIoSubmit2), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(32, 0), VALUE(0x1), DATA(4, 0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpGrantFile", F(WrpGrantFile), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), STRING("C:\\NOBODY.TXT", 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryPackageGrants", F(WrpQueryPackageGrants), 3, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpAllocMem", F(WrpAllocMem), 3, 1, B_NONE, R_SAME, { DATA(8, AF_VOLATILE), DATA(8, 0), VALUE(0x13) }, 1, { { 1, 0, 0, 0x1000 } } },
@@ -503,6 +500,8 @@
     { "WrpQueryLocaleInfo", F(WrpQueryLocaleInfo), 4, 1, B_NONE, R_SAME, { STRING("LANG=ja_JP", 0), VALUE(0), DATA(44, 0), VALUE(0x2C) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), 3, 1, B_NONE, R_SAME, { STRING("ja:en", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryVersion", F(WrpQueryVersion), 1, 1, B_NONE, R_SAME, { DATA(16, 0) }, 1, { { 0, 0, 0, 0x10 } } },
+    { "WrpIoStart", F(WrpIoStart), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(40, 0), VALUE(0x1), DATA(4, 0) }, 1, { { 1, 0, 0, 0x28 } } },
+    { "WrpIoCollect", F(WrpIoCollect), 5, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x1), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */
     /* DrgAddStrHandle: not made, a handle made anew each time. */
     /* DrgDeleteDraginfoStrHandles: not made, a DRAGINFO is memory Warpine gives, at one place. */

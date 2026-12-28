@@ -268,6 +268,9 @@ H(DrgVerifyTypeSet, V(2, 16), Z(3, 16), WU(0, 8, T_HSTR), WU(0, 12, T_HSTR))
 H(WrpQueryLocale, V(2, 64), Z(1, 64))
 H(WrpQueryLanguages, V(2, 64), S(0, "ja:en"), Z(1, 64))
 H(WrpQueryVersion, W(0, 0, 16))
+H(WrpIoOpenQueue, V(1, 4))
+H(WrpIoStart, V(2, 1), W(1, 0, sizeof(WRPIOREQUEST)), W(1, 4, WRPIO_READ))
+H(WrpIoCollect, V(2, 1), B(B_RESULT))
 /* PMGPI */
 H(DevPostDeviceModes, V(5, DPDM_QUERYJOBPROP), S(2, "PDF"), S(3, ""))
 /* PMSPL */

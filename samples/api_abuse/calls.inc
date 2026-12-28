@@ -66,6 +66,7 @@ H(HENUM)
 H(HEV)
 H(HFILE)
 H(HINI)
+H(HIOQ)
 H(HKBD)
 H(HLIB)
 H(HMF)
@@ -1151,6 +1152,8 @@ H(UconvObject)
     /* WrpDeregisterUnwindTables: not made: the C library's own: the program can no longer unwind. */
     { "WrpQueryUnwindTables", F(WrpQueryUnwindTables), M_WARPINE, R_CODE, T_NONE, 2, { { K_DATA, T_NONE, 0, "pCode" }, { K_POINTER_OUT, T_NONE, sizeof(*(PVOID *)0), "ppBegin" }, } },
     { "WrpQueryRuntimeBlock", F(WrpQueryRuntimeBlock), M_WARPINE, R_CODE, T_NONE, 1, { { K_POINTER_OUT, T_NONE, sizeof(*(PULONG *)0), "ppBlock" }, } },
+    { "WrpIoOpenQueue", F(WrpIoOpenQueue), M_WARPINE, R_CODE, T_NONE, 3, { { K_HANDLE_OUT, T_HIOQ, sizeof(*(PHIOQ)0), "phioq" }, { K_VALUE, T_NONE, 0, "ulDepth" }, { K_HANDLE, T_HEV, 0, "hevPosted" }, } },
+    { "WrpIoCloseQueue", F(WrpIoCloseQueue), M_WARPINE, R_CODE, T_NONE, 1, { { K_HANDLE, T_HIOQ, 0, "hioq" }, } },
     { "WrpQueryCallbackCaller", F(WrpQueryCallbackCaller), M_WARPINE, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulCfa" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulEip" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pulEsp" }, } },
     /* WrpLeaveCallback: not made: it leaves the callback it is called from. */
     { "WrpAllocMem", F(WrpAllocMem), M_WARPINE, R_CODE, T_NONE, 3, { { K_POINTER_OUT, T_NONE, sizeof(*(PPVOID)0), "ppb" }, { K_DATA, T_NONE, sizeof(*(PULONGLONG)0), "pcb" }, { K_FLAGS, T_NONE, 0, "flag" }, } },
@@ -1159,6 +1162,8 @@ H(UconvObject)
     { "WrpQueryLocale", F(WrpQueryLocale), M_WARPINE, R_CODE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "ulCategory" }, { K_TEXT, T_NONE, 0, "pszName" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), M_WARPINE, R_CODE, T_NONE, 3, { { K_TEXT, T_NONE, 0, "pszOffered" }, { K_TEXT, T_NONE, 0, "pszLanguages" }, { K_SIZE, T_NONE, 0, "cb" }, } },
     { "WrpQueryVersion", F(WrpQueryVersion), M_WARPINE, R_CODE, T_NONE, 1, { { K_DATA, T_NONE, sizeof(*(PWRPVERSION)0), "pver" }, } },
+    { "WrpIoStart", F(WrpIoStart), M_WARPINE, R_CODE, T_NONE, 4, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIOREQUEST)0), "pReq" }, { K_VALUE, T_NONE, 0, "cReq" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcStarted" }, } },
+    { "WrpIoCollect", F(WrpIoCollect), M_WARPINE, R_CODE, T_NONE, 5, { { K_HANDLE, T_HIOQ, 0, "hioq" }, { K_DATA, T_NONE, sizeof(*(PWRPIORESULT)0), "pRes" }, { K_VALUE, T_NONE, 0, "cMax" }, { K_DATA, T_NONE, sizeof(*(PULONG)0), "pcGot" }, { K_TIME, T_NONE, 0, "msTimeout" }, } },
 #ifdef __x86_64__
     { "tcpip64_socket", F(socket), M_TCPIP64, R_VALUE, T_NONE, 3, { { K_VALUE, T_NONE, 0, "domain" }, { K_VALUE, T_NONE, 0, "type" }, { K_VALUE, T_NONE, 0, "protocol" }, } },
 #endif

@@ -362,7 +362,7 @@ fn test_we_hello(compiler: &str) {
         assert!(!required, "no high memory here, and it is required:\n{out}");
         eprintln!("{compiler} high: the host gives no high memory, its checks skipped");
     } else {
-        assert_eq!(out.matches("ok   ").count(), 69, "{compiler} high:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 70, "{compiler} high:\n{out}");
     }
     // The pool alone and no high memory, as such a host gives them
     // (`WARPINE_HIGH_MEMORY`): skip lines, no failure.
@@ -6487,7 +6487,8 @@ tests! {
 
 /// wrp_aio_test (ADR-0185): asynchronous I/O through a completion queue —
 /// two file reads at offsets, an anonymous pipe read completed by a later
-/// write, a loopback receive and send — the queue's event semaphore waking
+/// write, a loopback receive and send, four bytes past 4 GB, requests of a
+/// later size (ADR-0246) — the queue's event semaphore waking
 /// DosWaitMuxWaitSem, and a waiting read cancelled by closing its queue.
 /// GCC and clang.
 fn asynchronous_io_completes_through_a_queue(compiler: &str) {
@@ -6514,7 +6515,7 @@ fn asynchronous_io_completes_through_a_queue(compiler: &str) {
         .stdin(Stdio::null())
         .output().expect("run warpine");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 29/29"), "{compiler}:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 38/38"), "{compiler}:\n{text}");
     assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
 }
 

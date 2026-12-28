@@ -96,6 +96,11 @@ impl super::Loader {
                 o if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&o) => {
                     self.handle_moucalls(vcpu, vcpu_id, o - MOUCALLS_BASE)
                 }
+                // A call of Warpine's own that ended (ADR-0246).
+                o if let Some(name) = api_registry::retired(o) => {
+                    warn!("{name} was called: it ended before Warpine 1.0, and the program needs a new build");
+                    ApiResult::Normal(api_registry::RETIRED_ANSWER)
+                }
                 // A missing import that is to answer (ADR-0245).
                 o if let Some(failure) = self.missing_answer(o) => ApiResult::Normal(failure),
                 _ => {

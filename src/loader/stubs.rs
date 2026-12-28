@@ -563,6 +563,9 @@ impl super::Loader {
             let entry = if ordinal != 0 { Some(Entry::Ordinal(ordinal)) } else { (!name.is_empty()).then_some(Entry::Name(name)) };
             entry.filter(|e| !matches!(e, Entry::Ordinal(n) if super::descriptors::is_absolute_import(&mod_name, *n)))
                 .and_then(|e| self.find_import(&mod_name, &e).ok())
+                // Nor is a call that ended (ADR-0246): only a program built
+                // with it still has its place.
+                .filter(|&at| super::api_registry::retired(at.wrapping_sub(MAGIC_API_BASE as u32)).is_none())
         } else {
             maybe_addr
         };

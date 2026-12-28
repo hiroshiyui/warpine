@@ -53,7 +53,7 @@ pub(crate) fn builtin_ordinal(module: &str, entry: &super::missing::Entry) -> Op
     match module {
         "VIOCALLS" | "KBDCALLS" | "MOUCALLS" => text_calls().find(|(m, n, _)| *m == module && n.eq_ignore_ascii_case(name)).map(|&(.., o)| o),
         "PMWIN" | "PMGPI" => pm_ordinal_by_name(module, name),
-        _ => super::api_registry::find_by_module_and_name(module, name),
+        _ => super::api_registry::find_by_module_and_name(module, name).or_else(|| super::api_registry::retired_by_name(module, name)),
     }
 }
 
