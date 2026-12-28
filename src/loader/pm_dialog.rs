@@ -1013,6 +1013,14 @@ impl Loader {
         if pfn_wp == 0 || hmq == 0 {
             return ApiResult::Normal(DID_CANCEL);
         }
+        // The loop reads this thread's queue: another thread's dialog would
+        // have it take that thread's messages, its WM_QUIT among them
+        // (TODO(unverified): what OS/2 answers).
+        if wm.thread_queue(vcpu_id) != Some(hmq) {
+            drop(wm);
+            self.pm_error(vcpu_id, PMERR_INVALID_HWND);
+            return ApiResult::Normal(DID_CANCEL);
+        }
         // "This function shows the window, if it is hidden" (the PM
         // Reference; here as the loop starts, round eight P3): a
         // dialog loaded without WS_VISIBLE, or dismissed and run
@@ -2357,6 +2365,26 @@ pub(super) mod tests {
         assert!(wm.is_window(dlg));
         assert!(wm.frame_disabled(frame));
         assert_eq!(wm.finish_modal_dialog(0xDEAD), DID_CANCEL);
+    }
+
+    /// WinProcessDlg of another thread's dialog does not run (api_abuse:
+    /// its loop read that thread's queue and took its WM_QUIT).
+    #[test]
+    fn a_dialog_runs_on_its_own_thread() {
+        let loader = Loader::new_mock();
+        let dlg = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            for tid in [0, 1] {
+                let hmq = wm.create_mq(437);
+                wm.tid_to_hmq.insert(tid, hmq);
+            }
+            let hmq = wm.tid_to_hmq[&0];
+            let dlg = wm.create_window(WindowManager::DIALOG_CLASS.into(), HWND_DESKTOP, hmq);
+            wm.get_window_mut(dlg).unwrap().pfn_wp = 0x2000;
+            dlg
+        };
+        assert!(matches!(loader.win_process_dlg(1, dlg), ApiResult::Normal(DID_CANCEL)));
+        assert!(matches!(loader.win_process_dlg(0, dlg), ApiResult::DlgRunLoop { .. }));
     }
 
     /// WinDismissDlg (729) must set dialog_dismissed and dialog_result on the window.
