@@ -499,9 +499,9 @@
     { "WrpQueryLocaleInfo", F(WrpQueryLocaleInfo), 4, 1, B_NONE, R_SAME, { STRING("LANG=ja_JP", 0), VALUE(0), DATA(44, 0), VALUE(0x2C) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryLanguages", F(WrpQueryLanguages), 3, 1, B_NONE, R_SAME, { STRING("ja:en", 0), DATA(64, 0), VALUE(0x40) }, 0, { { 0, 0, 0, 0 } } },
     { "WrpQueryVersion", F(WrpQueryVersion), 1, 1, B_NONE, R_SAME, { DATA(16, 0) }, 1, { { 0, 0, 0, 0x10 } } },
-    { "WrpIoStart", F(WrpIoStart), 4, 1, B_NONE, R_SAME, { VALUE(0), DATA(40, 0), VALUE(0x1), DATA(4, 0) }, 1, { { 1, 0, 0, 0x28 } } },
-    { "WrpIoCollect", F(WrpIoCollect), 5, 1, B_NONE, R_SAME, { VALUE(0), DATA(16, 0), VALUE(0x1), DATA(4, 0), VALUE(0) }, 0, { { 0, 0, 0, 0 } } },
-    { "WrpNotifyHost", F(WrpNotifyHost), 1, 1, B_NONE, R_SAME, { DATA(48, 0) }, 1, { { 0, 0, 0, 0x30 } } },
+    { "WrpIoStart", F(WrpIoStart), 4, 1, B_QUEUE, R_SAME, { SETUP(S_HIOQ), DATA(56, 0), VALUE(0x1), DATA(4, 0) }, 6, { { 1, 0, 0, 0x28 }, { 1, 4, 0, 0x2 }, { 1, 8, 1, S_FILE }, { 1, 12, 0, 0x10 }, { 1, 16, 2, IN_PLACE(1, 40) }, { 1, 40, 0, 0x63616C70 } } },
+    { "WrpIoCollect", F(WrpIoCollect), 5, 1, B_RESULT, R_SAME, { SETUP(S_HIOQ), DATA(16, 0), VALUE(0x1), DATA(4, 0), VALUE(0x1388) }, 0, { { 0, 0, 0, 0 } } },
+    { "WrpNotifyHost", F(WrpNotifyHost), 1, 1, B_NONE, R_SAME, { DATA(60, 0) }, 8, { { 0, 0, 0, 0x30 }, { 0, 8, 2, IN_PLACE(0, 48) }, { 0, 16, 2, IN_PLACE(0, 48) }, { 0, 24, 2, IN_PLACE(0, 52) }, { 0, 36, 1, S_HWND }, { 0, 48, 0, 0x6D7553 }, { 0, 52, 0, 0x4F006B6F }, { 0, 56, 0, 0x4B } } },
     { "WrpQueryPackage", F(WrpQueryPackage), 2, 1, B_NONE, R_SAME, { STRING("org.warpine.nobody", 0), DATA(1388, 0) }, 1, { { 1, 0, 0, 0x56C } } },
     { "WrpBusGetMessage", F(WrpBusGetMessage), 4, 1, B_NONE, R_SAME, { SETUP(S_HBUS), DATA(1292, 0), DATA(16, 0), VALUE(0x1) }, 1, { { 1, 0, 0, 0x50C } } },
     /* DrgAccessDraginfo: not made, a DRAGINFO is memory Warpine gives, at one place. */

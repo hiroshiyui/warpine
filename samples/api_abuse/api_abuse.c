@@ -93,8 +93,8 @@ static int is_wanted(const CALL *c)
 
 /* ── What a call needs ─────────────────────────────────────────────── */
 
-enum { O_VALUE = 1, O_TEXT, O_SIZE, O_WORD, O_THING, O_WORD_THING, O_INSIDE, O_BEFORE, O_POINTER, O_KEEP, O_DROP, O_SKIP };
-enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_RESULT, B_MUTEX, B_SUSPEND, B_MUX, B_DATAGRAM, B_QUIT, B_PATH, B_BRACKET, B_AREA, B_SEGMENT, B_SAVED, B_DOCUMENT };
+enum { O_VALUE = 1, O_TEXT, O_SIZE, O_WORD, O_THING, O_WORD_THING, O_INSIDE, O_BEFORE, O_POINTER, O_KEEP, O_DROP, O_SKIP, O_REQUEST };
+enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_FILES, B_RESULT, B_MUTEX, B_SUSPEND, B_MUX, B_DATAGRAM, B_QUIT, B_PATH, B_BRACKET, B_AREA, B_SEGMENT, B_SAVED, B_DOCUMENT, B_QUEUE };
 
 typedef struct { unsigned char op, arg; unsigned short at; ULONG_PTR value; const char *text; } HINT_OP;
 #define MAX_OPS 12
@@ -112,6 +112,7 @@ typedef struct { const char *name; HINT_OP op[MAX_OPS]; } HINT;
 #define B(what)        { O_BEFORE, 0, 0, what, NULL }                   /* what is done first */
 #define KEEP(arg)      { O_KEEP, arg, 0, 0, NULL }                      /* never wrong */
 #define DROP           { O_DROP, 0, 0, 0, NULL }                      /* what it makes is ended at once */
+#define REQUEST(arg)   { O_REQUEST, arg, 0, 0, NULL }                   /* its data is a request of asynchronous I/O */
 #define SKIP(why)      { O_SKIP, 0, 0, 0, why }                         /* not made here */
 
 static const HINT hints[] = {
@@ -309,6 +310,12 @@ static void before(THREAD *t, const CALL *c, int what)
     case B_MUX: forget(t, T_HMUX, t->things->live[T_HMUX][0]); break;
     case B_FIND: forget(t, T_HDIR, t->things->live[T_HDIR][0]); break;
     case B_FILES: make_files(); break;
+    case B_QUEUE: {
+        /* An empty one: it takes four requests, and nobody collects. */
+        ULONG_PTR q = t->things->live[T_HIOQ][0];
+        if (q) { forget(t, T_HIOQ, q); end_thing(t, T_HIOQ, q); }
+        break;
+    }
     case B_RESULT: {
         /* A result to collect: a read of nothing. */
         WRPIOREQUEST r = { sizeof r, WRPIO_READ, 0, 0, NULL, 0, WRPIO_POSITION };
@@ -344,6 +351,22 @@ static void before(THREAD *t, const CALL *c, int what)
     case B_DATAGRAM: send((int)thing(t, T_SOCKET), "datagram", 8, 0); break;
     default: break;
     }
+}
+
+/* A right request: one of the four kinds after the other, of a file's or a
+ * socket's bytes. */
+static void request(THREAD *t, WRPIOREQUEST *r)
+{
+    static const ULONG kinds[] = { WRPIO_READ, WRPIO_WRITE, WRPIO_RECV, WRPIO_SEND };
+    ULONG op = kinds[t->calls % (sizeof kinds / sizeof kinds[0])];
+    int is_file = op == WRPIO_READ || op == WRPIO_WRITE;
+    r->cb = sizeof *r;
+    r->ulOp = op;
+    r->hHandle = (ULONG)thing(t, is_file ? T_IOFILE : T_SOCKET);
+    r->cbBuffer = IO_BYTES;
+    r->pBuffer = io_buffer;
+    r->ulTag = t->calls;
+    r->llOffset = is_file ? 0 : WRPIO_POSITION;
 }
 
 /* Every argument right, as far as the headers and the hints say. */
@@ -404,6 +427,12 @@ static void right(THREAD *t, const CALL *c, ARGS *a)
         }
         case O_INSIDE: a->value[i] = (ULONG_PTR)a->data[v] + o->at; a->data[i] = NULL; break;
         case O_KEEP: a->keep[i] = 1; break;
+        case O_REQUEST: {
+            WRPIOREQUEST r;
+            request(t, &r);
+            memcpy(a->data[i], &r, sizeof r);
+            break;
+        }
         default: break;
         }
     }

@@ -2292,6 +2292,13 @@ fn we_calls_answer_alike_at_three_places(compiler: &str) {
         let done = out.lines().find_map(|l| l.strip_prefix("we_places: done, ")).unwrap_or_else(|| panic!("{compiler} {args:?}: not done\n{out}"));
         let numbers: Vec<usize> = done.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
         assert_eq!((numbers[0], numbers[2]), (calls, 0), "{compiler} {args:?}: {done}");
+        // Warpine's own calls whose records hold pointers read what those
+        // name: 0x32, no host desktop, only comes after every string.
+        for (name, answer) in [("WrpIoStart", 0), ("WrpIoCollect", 0), ("WrpNotifyHost", 0x32)] {
+            if args.is_empty() { break; }
+            let line = format!("ok   {name}: {answer:#x} at the three places");
+            assert!(out.contains(&line), "{compiler}: no \"{line}\"\n{out}");
+        }
         assert!(numbers[1] >= succeed, "{compiler} {args:?}: {} calls succeeded, fewer than {succeed}\n{out}", numbers[1]);
     }
 }

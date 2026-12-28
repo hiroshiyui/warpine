@@ -31,7 +31,7 @@ const DEFAULT_STRING: &str = "NOSUCH.TMP";
 /// The arguments the sample's generic call passes.
 const MAX_PLACE_ARGS: u8 = 10;
 /// The words a call's data is given before it, at most.
-const MAX_POKES: usize = 4;
+const MAX_POKES: usize = 8;
 
 /// A value the sample passes: a number, or one its set-up made (`S_<NAME>`
 /// in `we_places.c`: a file's handle, a semaphore's, a window's).
@@ -39,6 +39,9 @@ const MAX_POKES: usize = 4;
 enum V {
     Lit(u64),
     Setup(&'static str),
+    /// A pointer, 8 bytes, to where argument `.0`'s data has byte `.1`:
+    /// in the place whose turn it is. For a word in data only.
+    Place(u8, u16),
 }
 
 /// How a call's result is compared between the places.
@@ -103,7 +106,7 @@ const ENUM_BY_PATH: u64 = ENUMEA_REFTYPE_PATH as u64;
 const H: Hint = Hint { name: "", skip: None, values: &[], strings: &[], inside: &[], sizes: &[], pokes: &[], volatile: &[], before: "NONE", result: Res::Same };
 
 use Res::{Into, Volatile};
-use V::{Lit, Setup};
+use V::{Lit, Place, Setup};
 
 /// The hints, by call. A call without one is made with zeros, default
 /// strings and its row's sizes: it must still answer alike.
@@ -608,14 +611,23 @@ static HINTS: &[Hint] = &[
     Hint { name: "WrpQueryPackageGrants", strings: &[(0, "org.warpine.nobody")], values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpGrantFile", strings: &[(0, "org.warpine.nobody"), (1, "C:\\NOBODY.TXT")], ..H },
     // No summary: refused before anything is shown.
-    Hint { name: "WrpNotifyHost", sizes: &[(0, 48)], pokes: &[(0, 0, Lit(48))], ..H },
+    // Its record, then "Sum" (the summary and the text) and a button. Every
+    // string is read before the call says that the test's desktop shows none.
+    Hint { name: "WrpNotifyHost", sizes: &[(0, 60)],
+           pokes: &[(0, 0, Lit(48)), (0, 8, Place(0, 48)), (0, 16, Place(0, 48)), (0, 24, Place(0, 52)), (0, 36, Setup("HWND")),
+                    (0, 48, Lit(u32::from_le_bytes(*b"Sum ") as u64)), (0, 52, Lit(u32::from_le_bytes(*b"ok O") as u64)),
+                    (0, 56, Lit(b'K' as u64))], ..H },
     // Refused: the program is not the Shell.
     Hint { name: "WrpSetTaskbarButtonRect", values: &[(0, Lit(1))], sizes: &[(1, 16)], ..H },
     Hint { name: "WrpWpsReserveHandle", strings: &[(0, "WPObject")], sizes: &[(1, 4)], volatile: &[1], ..H },
     Hint { name: "WrpQueryPipeClient", values: &[(2, Lit(64))], sizes: &[(1, 64)], ..H },
     Hint { name: "WrpIoOpenQueue", values: &[(1, Lit(4))], sizes: &[(0, 4)], volatile: &[0], ..H },
-    Hint { name: "WrpIoStart", values: &[(2, Lit(1))], sizes: &[(1, 40), (3, 4)], pokes: &[(1, 0, Lit(40))], ..H },
-    Hint { name: "WrpIoCollect", values: &[(2, Lit(1))], sizes: &[(1, 16), (3, 4)], ..H },
+    // One request, to write the 16 bytes behind it: they are taken when
+    // the call is made. (`WRPIO_WRITE`.)
+    Hint { name: "WrpIoStart", values: &[(0, Setup("HIOQ")), (2, Lit(1))], sizes: &[(1, 56), (3, 4)],
+           pokes: &[(1, 0, Lit(40)), (1, 4, Lit(2)), (1, 8, Setup("FILE")), (1, 12, Lit(16)), (1, 16, Place(1, 40)), (1, 40, Lit(TEXT_WORDS[0]))],
+           before: "QUEUE", ..H },
+    Hint { name: "WrpIoCollect", values: &[(0, Setup("HIOQ")), (2, Lit(1)), (4, Lit(5000))], sizes: &[(1, 16), (3, 4)], before: "RESULT", ..H },
     // The bus calls, on the link the set-up opened.
     Hint { name: "WrpBusOpen", sizes: &[(0, 4)], ..H },
     Hint { name: "WrpBusRequestName", values: &[(0, Setup("HBUS"))], strings: &[(1, "org.warpine.Places%c")], ..H },
@@ -707,6 +719,7 @@ fn value(v: V) -> String {
     match v {
         Lit(n) => format!("VALUE(0x{n:X})"),
         Setup(s) => format!("SETUP(S_{s})"),
+        Place(..) => unreachable!("`entry` refuses it"),
     }
 }
 
@@ -727,7 +740,10 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         *slot = Some(text);
         Ok(())
     };
-    for &(i, v) in h.values { set(i, value(v))?; }
+    for &(i, v) in h.values {
+        if matches!(v, Place(..)) { return Err(format!("argument {i}: a pointer to a place is for a word in data")); }
+        set(i, value(v))?;
+    }
     for &(i, of, at) in h.inside {
         // Into another argument's string, or into its data when the
         // hint sizes it (a block of a pool, round twenty).
@@ -772,11 +788,13 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
         };
         args[usize::from(i)] = Some(text);
     }
-    for &(i, at, _) in h.pokes {
-        let data = args.get(usize::from(i)).and_then(|a| a.as_deref()).is_some_and(|a| a.starts_with("DATA("));
-        if !data { return Err(format!("a word for argument {i}, which has no data")); }
-        let n: u16 = args[usize::from(i)].as_deref().and_then(|a| a["DATA(".len()..].split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
-        if at.checked_add(4).is_none_or(|end| end > n) { return Err(format!("a word past argument {i}'s {n} bytes")); }
+    let room = |i: u8| args.get(usize::from(i)).and_then(|a| a.as_deref()).and_then(|a| a.strip_prefix("DATA("))
+        .and_then(|a| a.split(',').next()).and_then(|n| n.parse::<u16>().ok());
+    for &(i, at, v) in h.pokes {
+        let n = room(i).ok_or(format!("a word for argument {i}, which has no data"))?;
+        let width = if matches!(v, Place(..)) { 8 } else { 4 };
+        if at.checked_add(width).is_none_or(|end| end > n) { return Err(format!("a word past argument {i}'s {n} bytes")); }
+        if let Place(of, to) = v && room(of).is_none_or(|n| to >= n) { return Err(format!("a pointer past argument {of}'s data")); }
     }
     let result = match (h.result, c.result) {
         (Res::Into(i), WeResult::Pointer) => format!("R_INTO + {i}"),
@@ -788,6 +806,7 @@ fn entry(c: &WeCall, h: &Hint) -> Result<String, String> {
     let pokes: Vec<String> = h.pokes.iter().map(|&(i, at, v)| match v {
         Lit(n) => format!("{{ {i}, {at}, 0, 0x{n:X} }}"),
         Setup(s) => format!("{{ {i}, {at}, 1, S_{s} }}"),
+        Place(of, to) => format!("{{ {i}, {at}, 2, IN_PLACE({of}, {to}) }}"),
     }).collect();
     let args: Vec<String> = args.into_iter().map(|a| a.expect("every argument was given")).collect();
     // A subsystem call's row is its reversed import's (`os2/sub.h`).
@@ -865,6 +884,11 @@ mod tests {
         assert!(entry(row, &twice).is_ok(), "a value given for a pointer is the hint's choice");
         let past = Hint { sizes: &[(1, 16)], pokes: &[(1, 14, Lit(0))], ..H };
         assert!(entry(row, &past).expect_err("a word past the data").contains("past argument 1's 16 bytes"));
+        let no_room = Hint { sizes: &[(1, 16)], pokes: &[(1, 12, Place(1, 0))], ..H };
+        assert!(entry(row, &no_room).expect_err("a pointer takes 8 bytes").contains("past argument 1's 16 bytes"));
+        let nowhere = Hint { sizes: &[(1, 16)], pokes: &[(1, 8, Place(1, 16))], ..H };
+        assert!(entry(row, &nowhere).expect_err("it points past the data").contains("past argument 1's data"));
+        assert!(entry(row, &Hint { sizes: &[(1, 16)], values: &[(0, Place(1, 0))], ..H }).is_err(), "no value of an argument");
         let big = Hint { sizes: &[(1, MAX_DATA + 1)], ..H };
         assert!(entry(row, &big).is_err(), "data past a slot's half");
         let prev = WE_CALLS.iter().find(|c| c.name == "WinPrevChar").expect("WinPrevChar");

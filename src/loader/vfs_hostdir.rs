@@ -533,7 +533,7 @@ fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
 }
 
 /// [`range_free_of_others_locks`] at offset `pos` rather than the
-/// position: a read or write at an offset (`WrpIoSubmit`'s, through a
+/// position: a read or write at an offset (`WrpIoStart`'s, through a
 /// duplicate of the descriptor, whose open file and so whose locks it
 /// shares; code review 2026-12-11).
 pub(crate) fn range_free_of_others_locks_at(file: &File, pos: u64, len: usize, write: bool) -> bool {

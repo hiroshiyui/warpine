@@ -58,19 +58,21 @@ typedef struct {
 #define DATA(n, fl) { A_DATA, (fl), (n), 0, 0 }
 #define INSIDE(arg, at) { A_INSIDE, 0, (at), (arg), 0 }
 
-/* A 32-bit word put into an argument's data before the call. */
+/* A 32-bit word put into an argument's data before the call: `value`, what
+ * the set-up made (1), or a pointer into the place's own data (2). */
 typedef struct {
     unsigned char arg;
     unsigned short at;
-    unsigned char from_setup;
+    unsigned char from;
     unsigned value;
 } PLACEPOKE;
+#define IN_PLACE(arg, at) ((arg) * SLOT + (at))
 
 /* What the set-up made. */
 enum { S_FILE, S_PFILE, S_LOCK, S_HDIR, S_NPIPE, S_EVENT, S_EVENT2, S_MUTEX, S_MUX, S_HMTE, S_QUEUE,
-       S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_HBUS, S_HMQ, S_HIMI, S_PRINTER, S_COUNT };
+       S_HAB, S_HWND, S_FRAME, S_HPS, S_ATOMS, S_PROC, S_HBUS, S_HMQ, S_HIMI, S_PRINTER, S_HIOQ, S_COUNT };
 /* What is done before each of a call's three turns. */
-enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT };
+enum { B_NONE, B_REWIND, B_POST, B_FIND, B_ELEMENT, B_QUEUE, B_RESULT };
 /* How the result is compared: the same value, not at all, or as a
  * pointer into argument (result - R_INTO)'s data. */
 enum { R_SAME, R_VOLATILE, R_INTO };
@@ -81,7 +83,7 @@ typedef struct {
     unsigned char argc, pm, before, result;
     PLACEARG arg[MAX_ARGS];
     unsigned char pokes;
-    PLACEPOKE poke[4];
+    PLACEPOKE poke[8];
 } PLACECALL;
 
 static const PLACECALL calls[] = {
@@ -227,6 +229,15 @@ static int set_up_pm(void)
         if (WrpBusOpen(&hbus) != NO_ERROR) return 0;
         setup[S_HBUS] = hbus;
     }
+    {
+        /* What asynchronous I/O writes to. */
+        HFILE file = 0;
+        ULONG action = 0;
+        make_file("PLACESIO.DAT");
+        if (DosOpen((PCSZ)"PLACESIO.DAT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                    OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR) return 0;
+        setup[S_FILE] = file;
+    }
     return 1;
 }
 
@@ -240,6 +251,16 @@ static void before(int what)
         DosSetFilePtr((HFILE)setup[S_FILE], 0, FILE_BEGIN, &n);
         DosProtectSetFilePtr((HFILE)setup[S_PFILE], 0, FILE_BEGIN, &n, (FHLOCK)setup[S_LOCK]);
         break;
+    case B_QUEUE: case B_RESULT: {
+        /* A new queue; with one result, that of a write of 16 bytes. */
+        static const char text[] = "0123456789abcdef";
+        WRPIOREQUEST r = { sizeof r, WRPIO_WRITE, (ULONG)setup[S_FILE], 16, (PVOID)text, 7, 0 };
+        HIOQ q = 0;
+        if (setup[S_HIOQ]) WrpIoCloseQueue((HIOQ)setup[S_HIOQ]);
+        setup[S_HIOQ] = WrpIoOpenQueue(&q, 4, 0) == NO_ERROR ? q : 0;
+        if (what == B_RESULT) WrpIoStart(q, &r, 1, &n);
+        break;
+    }
     case B_POST:
         DosPostEventSem((HEV)setup[S_EVENT]);
         break;
@@ -296,8 +317,11 @@ static void turn(const PLACECALL *c, int p)
     }
     for (int k = 0; k < c->pokes; k++) {
         const PLACEPOKE *w = &c->poke[k];
-        unsigned v = w->from_setup ? (unsigned)setup[w->value] : w->value;
-        memcpy(base + (size_t)w->arg * SLOT + w->at, &v, sizeof v);
+        unsigned v = w->from == 1 ? (unsigned)setup[w->value] : w->value;
+        const unsigned char *in_place = base + w->value;
+        unsigned char *at = base + (size_t)w->arg * SLOT + w->at;
+        if (w->from == 2) memcpy(at, &in_place, sizeof in_place);
+        else memcpy(at, &v, sizeof v);
     }
     memcpy(given, base, BLOCK);
     result[p] = c->fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
@@ -318,6 +342,25 @@ static void turn(const PLACECALL *c, int p)
             if (slot[at]) { fail(c, "wrote past its data", p, i); failed++; break; }
         }
     }
+    /* A pointer into the place's own data is another one in each place: it
+     * must be as it was given. */
+    for (int k = 0; k < c->pokes; k++) {
+        const PLACEPOKE *w = &c->poke[k];
+        size_t at = (size_t)w->arg * SLOT + w->at;
+        if (w->from != 2) continue;
+        if (memcmp(base + at, given + at, sizeof(void *))) { fail(c, "changed a pointer", p, w->arg); failed++; }
+        memset(left[p][w->arg] + w->at, 0, sizeof(void *));
+    }
+}
+
+/* Whether the call answers NO_ERROR when it succeeds, not anything but 0:
+ * DOSCALLS' calls, the spooler's enumerations and queries, and Warpine's own
+ * but for those that give an icon or a number. */
+static int answers_a_code(const PLACECALL *c)
+{
+    if (!c->pm) return 1;
+    if (!strncmp(c->name, "Wrp", 3)) return strncmp(c->name, "WrpLoad", 7) && strcmp(c->name, "WrpQueryHostLocale") && strcmp(c->name, "WrpBuiltinWindowProc");
+    return !strncmp(c->name, "Spl", 3) && strncmp(c->name, "SplQm", 5);
 }
 
 static void make(const PLACECALL *c)
@@ -331,9 +374,7 @@ static void make(const PLACECALL *c)
         }
     }
     made++;
-    /* DOSCALLS' calls answer NO_ERROR, PM's anything but 0. */
-    /* (The spooler's enumerations and queries answer as DOSCALLS does.) */
-    if (c->pm && !(strncmp(c->name, "Spl", 3) == 0 && strncmp(c->name, "SplQm", 5) != 0) ? result[0] != 0 : result[0] == NO_ERROR) succeeded++;
+    if (answers_a_code(c) ? result[0] == NO_ERROR : result[0] != 0) succeeded++;
     if (failed == before_failed) printf("ok   %s: 0x%llx at the three places\n", c->name, (unsigned long long)result[0]);
 }
 

@@ -34,6 +34,7 @@ enum {
 #undef H
 #undef ABUSE_HANDLES
     T_PFILE,        /* a file of DosProtectOpen's */
+    T_IOFILE,       /* a file for asynchronous I/O alone: a request may make it long */
     T_MEMORY,       /* a block of DosAllocMem's */
     T_SHARED,       /* a block of DosAllocSharedMem's */
     T_LISTENER,     /* a TCP socket that listens on the loopback */
@@ -96,6 +97,8 @@ int still_there(THREAD *t, int kind, ULONG_PTR h);
 void end_thing(THREAD *t, int kind, ULONG_PTR h);
 int set_up_things(void);
 void make_files(void);
+extern unsigned char *io_buffer;        /* IO_BYTES of asynchronous I/O, nothing behind them */
+#define IO_BYTES 16
 extern volatile ULONG_PTR nothing_calls;
 ULONG_PTR APIENTRY nothing(void);
 

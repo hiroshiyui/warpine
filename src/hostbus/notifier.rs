@@ -239,7 +239,7 @@ pub const MAX_WATCHED: usize = 64;
 pub const MAX_EARLY_EVENTS: usize = 16;
 
 /// `WM_WRPHOSTNOTE` (ADR-0171 addendum): an event of a notification shown
-/// by `WrpShowHostNotificationEx`; `mp1` its `ulUser`, `mp2` its kind and
+/// by `WrpNotifyHost`; `mp1` its `ulUser`, `mp2` its kind and
 /// value. Warpine's own message number, beside `WM_WRPBUS`.
 pub const WM_WRPHOSTNOTE: u32 = 0x0FB1;
 

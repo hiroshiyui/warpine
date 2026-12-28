@@ -272,7 +272,9 @@ APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, P
  * ERROR_INVALID_PARAMETER for a NULL or empty summary and whatever else is
  * not as said here; ERROR_BUSY past 20 notifications in 10 s in the session;
  * ERROR_NOT_SUPPORTED when the host has no notification service or the
- * program has no PM desktop: the program may show it its own way. */
+ * program has no PM desktop: the program may show it its own way;
+ * ERROR_GEN_FAILURE when the host failed and it is to be shown nowhere else
+ * (WARPINE_NOTIFICATIONS=host). */
 typedef struct _WRPHOSTNOTE {
     ULONG     cb;           /* sizeof(WRPHOSTNOTE) */
     ULONG     fl;           /* 0 */

@@ -8,12 +8,19 @@ use sha2::{Digest, Sha256};
 
 /// A program of an old release: its arguments, more environment, and what
 /// it writes when all it checks holds.
-struct Old { name: &'static str, args: &'static [&'static str], env: &'static [(&'static str, &'static str)], done: &'static str, code: i32 }
+struct Old { name: &'static str, args: &'static [&'static str], env: &'static [(&'static str, &'static str)], done: &'static str, code: i32,
+             /// More lines it writes.
+             lines: &'static [&'static str] }
 
-const fn old(name: &'static str, done: &'static str) -> Old { Old { name, args: &[], env: &[], done, code: 0 } }
+const fn old(name: &'static str, done: &'static str) -> Old { Old { name, args: &[], env: &[], done, code: 0, lines: &[] } }
 
 /// A reader of Chinese in Japan, as the locales' test has it.
 const IN_JAPAN: &[(&str, &str)] = &[("WARPINE_LANGUAGE", "zh_TW"), ("WARPINE_COUNTRY", "81"), ("WARPINE_CODEPAGE", "1208")];
+
+/// Calls that have ended since (ADR-0246) tell a WE program so:
+/// `ERROR_NOT_SUPPORTED`, not success.
+const ENDED: &[&str] = &["ok   WrpIoSubmit: 0x32 at", "ok   WrpIoSubmit2: 0x32 at", "ok   WrpIoWait: 0x32 at", "ok   WrpShowHostNotification: 0x32 at",
+                         "ok   WrpQueryPackageInfo: 0x32 at", "ok   WrpBusReceive: 0x32 at"];
 
 const V0_7_0: &[Old] = &[
     // 32-bit.
@@ -37,7 +44,7 @@ const V0_7_0: &[Old] = &[
     old("we_cnr_test", "done 28/28"),
     old("we_dll_test", "we_dll_test: done"),
     old("we_places", "0 failed"),
-    Old { args: &["pm"], ..old("we_places", "0 failed") },
+    Old { args: &["pm"], lines: ENDED, ..old("we_places", "0 failed") },
     old("we_pm_controls", "done 27/27"),
     // Its excused check makes it end with 1.
     Old { code: 1, ..old("we_pm_test", "done 93/94") },
@@ -81,8 +88,9 @@ fn still_run(release: &str, programs: &[Old]) {
         let (out, code) = run_sample_args(exe.to_str().unwrap(), p.args, 60, p.env);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL") && !EXCUSED.iter().any(|e| e.0 == p.name && l.contains(e.1))).collect();
         let done = out.contains(p.done) || (!whole_host && (out.contains("done") || out.contains("skip")));
-        (!failures.is_empty() || !done || code != p.code)
-            .then(|| format!("{} {:?} (exit {code}): {failures:?}\n{out}", p.name, p.args))
+        let missing: Vec<&&str> = p.lines.iter().filter(|l| !out.contains(**l) && !(out.contains("skip") && !whole_host)).collect();
+        (!failures.is_empty() || !missing.is_empty() || !done || code != p.code)
+            .then(|| format!("{} {:?} (exit {code}): {failures:?}, missing {missing:?}\n{out}", p.name, p.args))
     }).collect();
     assert!(failed.is_empty(), "programs built with {release}'s SDK no longer run as they did:\n{}", failed.join("\n\n"));
 }

@@ -41,6 +41,10 @@ static void make_file(const char *name)
     DosClose(h);
 }
 
+/* Requests read into it and write from it after their call is over, so it
+ * is no call's data. */
+unsigned char *io_buffer;
+
 /* What the calls on names find, and what they make taken away. */
 void make_files(void)
 {
@@ -82,8 +86,11 @@ int set_up_things(void)
     HQUEUE queue = 0;
     HPIPE pipe = 0;
     SEMRECORD record;
-    PVOID shared = NULL;
+    PVOID shared = NULL, io = NULL;
 
+    if (DosAllocMem(&io, 2 * PAGE, PAG_READ | PAG_WRITE) || DosSetMem(io, PAGE, PAG_COMMIT | PAG_READ | PAG_WRITE)) return 0;
+    io_buffer = (unsigned char *)io + PAGE - IO_BYTES;
+    memset(io_buffer, 'i', IO_BYTES);
     make_file(THE_FILE);
     make_files();
     if (DosCreateEventSem((PCSZ)"\\SEM32\\ABUSE\\EV", &event, 0, FALSE)) return 0;
@@ -120,6 +127,13 @@ ULONG_PTR make_thing(THREAD *t, int kind)
         t->things->live[T_PFILE][0] = h;
         t->things->live[T_FHLOCK][0] = lock;
         return kind == T_PFILE ? (ULONG_PTR)h : (ULONG_PTR)lock;
+    }
+    case T_IOFILE: {
+        HFILE h = 0;
+        ULONG action = 0;
+        make_file("ABUSEIO.DAT");
+        return DosOpen((PCSZ)"ABUSEIO.DAT", &h, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                       OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) ? 0 : h;
     }
     case T_HPIPE: {
         HPIPE h = 0;
@@ -253,7 +267,7 @@ void end_thing(THREAD *t, int kind, ULONG_PTR h)
 {
     (void)t;
     switch (kind) {
-    case T_HFILE: DosClose((HFILE)h); break;
+    case T_HFILE: case T_IOFILE: DosClose((HFILE)h); break;
     case T_PFILE: DosProtectClose((HFILE)h, (FHLOCK)t->things->live[T_FHLOCK][0]); break;
     case T_HPIPE: DosClose((HFILE)h); break;
     case T_HEV: case T_HSEM: DosCloseEventSem((HEV)h); break;
