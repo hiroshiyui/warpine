@@ -560,6 +560,9 @@ impl Loader {
     /// (`FNTS_MODELESS`): the dialog's handle; NULLHANDLE with `lSRC` set on
     /// an error.
     pub(crate) fn win_font_dlg(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfntd: u32) -> ApiResult {
+        // check only: keeps the error order; one destroyed since is taken
+        // as none under the lock the dialog is made under.
+        if !self.pm_check_hwnd(tid, hwnd_p, true) || !self.pm_check_hwnd(tid, hwnd_o, true) { return ApiResult::Normal(0); }
         if !(self.is_we() && pfntd != 0) { return self.win_font_dlg_at(tid, hwnd_p, hwnd_o, pfntd, None); }
         // A WE program's FONTDLG (round six W2), as WinFileDlg's FILEDLG.
         use super::we_exec::WideStruct;
@@ -1189,6 +1192,20 @@ mod tests {
         let mut name = family.as_bytes().to_vec();
         name.push(0);
         l.guest_write_bytes(FAMILY, &name).unwrap();
+    }
+
+    /// A parent or owner that is no window: no dialog (api_abuse: one was
+    /// made, its owner a number).
+    #[test]
+    fn an_owner_or_parent_that_is_no_window_is_refused() {
+        let (l, frame) = session();
+        fontdlg(&l, 0, "", 12, 0);
+        for (parent, owner) in [(HWND_DESKTOP, 0xFFFF_FFFF), (0x1234, frame)] {
+            assert!(matches!(l.win_font_dlg(0, parent, owner, FD), ApiResult::Normal(0)));
+        }
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.check_invariants(), Ok(()));
+        assert_eq!(wm.window_handles(), vec![frame]);
     }
 
     fn open(l: &Loader, frame: u32) -> u32 {

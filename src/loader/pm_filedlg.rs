@@ -537,6 +537,9 @@ impl Loader {
     /// (`FDS_MODELESS`): the dialog's handle. NULLHANDLE with `lSRC` set
     /// on an error.
     pub(crate) fn win_file_dlg(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfild: u32) -> ApiResult {
+        // check only: keeps the error order; one destroyed since is taken
+        // as none under the lock the dialog is made under.
+        if !self.pm_check_hwnd(tid, hwnd_p, true) || !self.pm_check_hwnd(tid, hwnd_o, true) { return ApiResult::Normal(0); }
         if !(self.is_we() && pfild != 0) { return self.win_file_dlg_at(tid, hwnd_p, hwnd_o, pfild, None); }
         // A WE program's FILEDLG (round six W2): the dialog works on a
         // 32-bit copy kept while it runs, widened back at each commit; one
@@ -1489,6 +1492,43 @@ mod tests {
         b[4..8].copy_from_slice(&fl.to_le_bytes());
         b[52..52 + full_file.len()].copy_from_slice(full_file.as_bytes());
         l.guest_write_bytes(FD, &b).unwrap();
+    }
+
+    /// A parent or owner that is no window: no dialog (api_abuse: one was
+    /// made, its owner a number).
+    #[test]
+    fn an_owner_or_parent_that_is_no_window_is_refused() {
+        let (l, frame, _tmp) = session();
+        filedlg(&l, FDS_OPEN_DIALOG, "");
+        for (parent, owner) in [(HWND_DESKTOP, 0xFFFF_FFFF), (0x1234, frame)] {
+            assert!(matches!(l.win_file_dlg(0, parent, owner, FD), ApiResult::Normal(0)));
+        }
+        let wm = l.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm.check_invariants(), Ok(()));
+        assert_eq!(wm.window_handles(), vec![frame]);
+    }
+
+    /// A dialog whose owner another thread destroys while it is made goes
+    /// with it: the call ends with 0, nothing of the dialog stays (api_abuse:
+    /// it stood in the Z-order), and the copy of a WE program's structure
+    /// is its call's to free, once.
+    #[test]
+    fn a_dialog_destroyed_while_it_is_made() {
+        let (l, frame, _tmp) = session();
+        filedlg(&l, FDS_OPEN_DIALOG, "");
+        let ApiResult::DlgRunLoop { hwnd_dlg, hmq, .. } = l.win_file_dlg(0, HWND_DESKTOP, frame, FD) else { panic!() };
+        let mut state = l.shared.window_mgr.lock_or_recover().std_dialogs.file(hwnd_dlg).unwrap().clone();
+        state.program = Some(0x1234);
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.destroy_window(hwnd_dlg);
+        wm.std_dialogs.insert(hwnd_dlg, StdDialog::File(Box::new(state)));
+        assert_eq!(wm.std_dialogs.forget_windows(&[hwnd_dlg]), Vec::<u32>::new(), "still being made");
+        drop(wm);
+        assert!(matches!(l.std_dialog_start(hwnd_dlg, hmq, 0, FD, false, 0), ApiResult::Normal(0)));
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        wm.z_push_top(hwnd_dlg);
+        assert!(!wm.z_order.contains(&hwnd_dlg) && wm.std_dialogs.get(hwnd_dlg).is_none());
+        assert_eq!(wm.check_invariants(), Ok(()));
     }
 
     fn open(l: &Loader, frame: u32) -> u32 {

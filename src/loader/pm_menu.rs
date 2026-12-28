@@ -33,7 +33,7 @@ impl super::Loader {
         debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt={:x?}",
                vcpu_id, items.len(), pvmt);
         // Shown once the frame gets WM_UPDATEFRAME(FCF_MENU).
-        ApiResult::Normal(self.create_menu_window(hwnd_parent, items))
+        ApiResult::Normal(self.create_menu_window(vcpu_id, hwnd_parent, items))
     }
 
     /// WinLoadMenu: a menu from a resource.
@@ -47,7 +47,7 @@ impl super::Loader {
         let items = self.load_menu_resource(hmod, id_menu, vcpu_id).unwrap_or_default();
         // As in PM, the frame shows the new menu once it is sent
         // WM_UPDATEFRAME(FCF_MENU).
-        ApiResult::Normal(self.create_menu_window(hwnd_frame, items))
+        ApiResult::Normal(self.create_menu_window(vcpu_id, hwnd_frame, items))
     }
 
     /// Parse the RT_MENU resource `id_menu` of module `hmod` (0 = the
@@ -107,8 +107,9 @@ impl super::Loader {
     /// Create a menu window (`WinLoadMenu` / `WinCreateMenu`) with `items`:
     /// parent and owner `parent`, identity `FID_MENU`. It is not attached to
     /// a frame here; see [`Self::update_frame_menu`].
-    pub(super) fn create_menu_window(&self, parent: u32, items: Vec<MenuItem>) -> u32 {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+    pub(super) fn create_menu_window(&self, tid: u32, parent: u32, items: Vec<MenuItem>) -> u32 {
+        // Another thread may have destroyed it since the caller looked.
+        let Some(mut wm) = self.checked_hwnd(tid, parent, true) else { return 0 };
         let h = wm.create_window("#Menu".to_string(), parent, 0);
         if let Some(win) = wm.get_window_mut(h) {
             win.menu_items = items;

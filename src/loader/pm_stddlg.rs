@@ -135,11 +135,16 @@ pub struct StdDialogs {
     /// What the call showing each modal dialog returns should the program
     /// destroy the dialog under it.
     if_lost: HashMap<u32, u32>,
+    /// Dialogs still being made: their call frees a WE program's
+    /// structure's copy itself should the dialog be destroyed meanwhile
+    /// (with its owner, by another thread).
+    starting: HashSet<u32>,
 }
 
 impl StdDialogs {
     pub fn insert(&mut self, hwnd: u32, d: StdDialog) {
         self.if_lost.remove(&hwnd);
+        self.starting.insert(hwnd);
         self.dialogs.insert(hwnd, d);
     }
     /// The modal loop of `hwnd` begins.
@@ -174,7 +179,9 @@ impl StdDialogs {
     pub fn forget_windows(&mut self, doomed: &[u32]) -> Vec<u32> {
         let mut copies = Vec::new();
         for h in doomed {
+            let starting = self.starting.remove(h);
             match self.dialogs.remove(h) {
+                _ if starting => {}
                 Some(StdDialog::File(s)) if s.program.is_some() => copies.push(s.pfiledlg),
                 Some(StdDialog::Font(s)) if s.program.is_some() => copies.push(s.pfontdlg),
                 _ => {}
@@ -255,11 +262,13 @@ impl StdControl {
 
 /// Create dialog window `title` (`cx` × `cy` at `pos`) on the desktop
 /// with `controls`, owned by `owner`, for queue `hmq`, with dialog
-/// procedure `pfn` (0 = none). Combination boxes get their parts.
+/// procedure `pfn` (0 = none). Combination boxes get their parts. An owner
+/// another thread destroyed meanwhile is none.
 /// Returns the dialog.
 #[allow(clippy::too_many_arguments)]
 pub fn create_std_dialog(wm: &mut WindowManager, hmq: u32, owner: u32, pfn: u32, title: &str,
                          pos: (i32, i32), size: (i32, i32), controls: &[StdControl]) -> u32 {
+    let owner = if wm.names_a_live_window(owner) { owner } else { 0 };
     let h = wm.create_window(WindowManager::DIALOG_CLASS.to_string(), HWND_DESKTOP, hmq);
     if let Some(w) = wm.get_window_mut(h) {
         w.owner = owner;
@@ -419,7 +428,7 @@ impl Loader {
             .and_then(|(addr, size)| self.guest_read_bytes(addr, (size as usize).min(MAX_DLG_TEMPLATE)))
             .and_then(|data| super::pm_dialog::parse_dlg_template(&data, cp))?;
         let (h, _, _) = self.create_dialog(tid, parent, owner, pfn, Some(template));
-        Some(h)
+        (h != 0).then_some(h)
     }
 
     /// Centre custom standard dialog `hwnd` on its parent's area when
@@ -517,14 +526,19 @@ impl Loader {
     /// Start standard dialog `hwnd` (its state registered): `QWL_USER` =
     /// `pstruct`, the focus on `focus`, `WM_INITDLG` (mp2 = `pstruct`) and
     /// a paint queued. Modal: the modal loop runs it (`DlgRunLoop`), and
-    /// it is destroyed when it ends; modeless: its handle is returned.
+    /// it is destroyed when it ends; modeless: its handle is returned. 0
+    /// for one destroyed since it was made.
     pub(super) fn std_dialog_start(&self, hwnd: u32, hmq: u32, focus: u32, pstruct: u32,
                                    modeless: bool, pfn: u32) -> super::ApiResult {
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if let Some(w) = wm.get_window_mut(hwnd) {
-                w.window_ulong.insert(QWL_USER, pstruct);
-            }
+            wm.std_dialogs.starting.remove(&hwnd);
+            let Some(w) = wm.get_window_mut(hwnd) else {
+                // Destroyed with its owner while it was made (api_abuse).
+                wm.std_dialogs.forget_windows(&[hwnd]);
+                return super::ApiResult::Normal(0);
+            };
+            w.window_ulong.insert(QWL_USER, pstruct);
             wm.z_push_top(hwnd);
             wm.focused_hwnd = hwnd;
             wm.focus_new_dialog(focus);

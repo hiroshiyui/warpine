@@ -284,7 +284,9 @@ impl Loader {
         let face = super::pm_controls::system_font(self.thread_codepage(vcpu_id));
         let lay = layout_spec(text, &spec, super::pm_controls::measure_in(face), line_h, max_rows);
         let (hwnd_dlg, hmq, focus) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(mut wm) = self.checked_hwnd(vcpu_id, owner, true) else {
+                return ApiResult::Normal(MBID_ERROR);
+            };
             let Some(hmq) = wm.thread_queue(vcpu_id) else {
                 return ApiResult::Normal(MBID_ERROR);
             };
@@ -549,8 +551,8 @@ impl Loader {
                        psz_caption_ptr: GuestPtr, style: u32) -> ApiResult {
         // A parent or owner that is no window: MBID_ERROR
         // (PMERR_INVALID_HWND; round three's PMWIN table).
-        // check only: the box is made later, in steps that look its
-        // parent and owner up again.
+        // check only: keeps the error order; the owner is checked again
+        // under the lock the box is made under (message_box_spec).
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return ApiResult::Normal(MBID_ERROR);
         }

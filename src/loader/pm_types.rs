@@ -2804,6 +2804,8 @@ impl WindowManager {
     /// Only frame windows (present in `frame_to_client`) should be registered.
     /// Safe to call multiple times — duplicates are ignored.
     pub fn z_push_top(&mut self, frame_hwnd: u32) {
+        // One another thread destroyed meanwhile has no place.
+        if !self.names_a_live_window(frame_hwnd) { return; }
         // The desktop frame stays at the bottom (ADR-0190).
         if frame_hwnd != 0 && frame_hwnd == self.desktop_frame {
             self.z_order.retain(|&h| h != frame_hwnd);
@@ -3054,7 +3056,7 @@ impl WindowManager {
     /// a pseudo-handle (the desktop and object windows up to
     /// `HWND_THREADCAPTURE`), another program's window, or one of this
     /// program's that exists.
-    fn names_a_live_window(&self, h: u32) -> bool {
+    pub(super) fn names_a_live_window(&self, h: u32) -> bool {
         h <= super::constants::HWND_THREADCAPTURE || self.is_foreign(h) || self.windows.contains_key(&h)
     }
 

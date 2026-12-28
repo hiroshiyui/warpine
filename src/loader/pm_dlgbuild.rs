@@ -286,8 +286,8 @@ impl Loader {
         // A parent or owner that is no window: no dialog (PMERR_INVALID_HWND;
         // it was made under it, a child its parent never listed, round
         // three's PMWIN table).
-        // check only: the dialog is made in steps that send messages,
-        // each looking its parent and owner up again.
+        // check only: keeps the error order; both are checked again under
+        // the lock the dialog is made under (begin_dialog).
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return (0, 0);
         }
@@ -313,8 +313,8 @@ impl Loader {
     pub(super) fn make_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32) -> (u32, u32) {
         // As make_dialog: no dialog under a parent or owner that is gone.
-        // check only: the dialog is made in steps that send messages,
-        // each looking its parent and owner up again.
+        // check only: keeps the error order; both are checked again under
+        // the lock the dialog is made under (begin_dialog).
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return (0, 0);
         }
@@ -484,6 +484,7 @@ impl Loader {
     pub(super) fn create_dialog(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                      template: Option<DlgTemplate>) -> (u32, u32, u32) {
         let (h, hmq) = self.begin_dialog(vcpu_id, hwnd_parent, hwnd_owner, pfn_dlg_proc, template, None);
+        if h == 0 { return (0, 0, 0); }
         match self.next_dialog_step(h) {
             DialogStep::Done { focus } => (h, hmq, focus),
             // Without a place of the template's no item is asked.
@@ -492,7 +493,8 @@ impl Loader {
     }
 
     /// Create the window of a dialog, its items still to be made
-    /// ([`Self::next_dialog_step`]): `(hwnd_dlg, hmq)`. `at` is the
+    /// ([`Self::next_dialog_step`]): `(hwnd_dlg, hmq)`, a window of 0 when
+    /// its parent or owner is no window (any more). `at` is the
     /// program's template (`(address, bytes read)`), into which the
     /// pointers of the items' CREATESTRUCTs go; without it no item gets
     /// one.
@@ -503,7 +505,8 @@ impl Loader {
             super::pm_presparam::warm_font(*id, v);
         }
         let at = at.map(|(base, size)| Place { base, size, far: self.alias_address(base) });
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        // Another thread may have destroyed them since the caller looked.
+        let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(hwnd_parent, true), (hwnd_owner, true)]) else { return (0, 0) };
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
         // A dialog whose parent is another window is embedded in it
         // (ADR-0042): a child window placed relative to that parent, as PM
@@ -555,6 +558,34 @@ mod tests {
 
     const TEMPLATE: u32 = 0x0009_0000;
     const KEEPS: u32 = 0x7000;
+
+    /// A parent or owner that another thread destroyed after the call looked
+    /// for it and before the window was made: no window, and no tree with a
+    /// child that nothing lists (api_abuse's threads).
+    #[test]
+    fn nothing_is_made_under_a_window_destroyed_meanwhile() {
+        use super::super::constants::{MBID_ERROR, MB_OK};
+        let l = Loader::new_mock();
+        let gone = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let gone = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            wm.destroy_window(gone);
+            gone
+        };
+        let t = super::super::pm_dialog::parse_dlg_template(ABOUT_DIALOG, 437).unwrap();
+        assert_eq!(l.create_dialog(0, gone, 0, 0, Some(t.clone())), (0, 0, 0));
+        assert_eq!(l.create_dialog(0, HWND_DESKTOP, gone, 0, Some(t)), (0, 0, 0));
+        assert_eq!(l.create_menu_window(0, gone, Vec::new()), 0);
+        assert!(matches!(l.message_box(0, gone, "a".into(), "b", MB_OK), super::super::ApiResult::Normal(MBID_ERROR)));
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        assert!(wm.window_handles().is_empty());
+        let hmq = wm.tid_to_hmq[&0];
+        let std = super::super::pm_stddlg::create_std_dialog(&mut wm, hmq, gone, 0, "Open", (0, 0), (9, 9), &[]);
+        assert_eq!(wm.get_window(std).unwrap().owner, 0);
+        assert_eq!(wm.check_invariants(), Ok(()));
+    }
 
     /// A loader whose template is the About dialog's, `change`d; every item
     /// of class `Own` is of the program's.

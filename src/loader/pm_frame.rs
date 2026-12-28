@@ -479,8 +479,8 @@ impl Loader {
 
     /// `WinCreateFrameControls(hwndFrame, pfcdata, pszTitle)`.
     pub(super) fn win_create_frame_controls(&self, tid: u32, frame: u32, pfcdata: GuestPtr, psz_title: GuestPtr) -> ApiResult {
-        // check only: the controls are made in steps that send messages,
-        // each looking the frame up again.
+        // check only: keeps the error order; the frame is checked again
+        // under the lock its controls are made under (below).
         if !self.pm_check_hwnd(tid, frame, false) { return ApiResult::Normal(0); }
         let Some(cb) = self.read_at::<u16>(pfcdata).filter(|_| !pfcdata.is_null()) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -499,7 +499,8 @@ impl Loader {
         let icon = if fl & FCF_ICON != 0 { self.load_frame_icon(hmod, id, tid) } else { None };
         if let Some(hptr) = icon { self.frame_icon_message(frame, WM_SETICON, hptr); }
         {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
+            // Another thread may have destroyed it meanwhile.
+            let Some(mut wm) = self.checked_hwnd(tid, frame, false) else { return ApiResult::Normal(0) };
             let hmq = wm.get_window(frame).map_or(0, |w| w.hmq);
             if let Some(w) = wm.get_window_mut(frame) {
                 w.frame_flags |= fl;

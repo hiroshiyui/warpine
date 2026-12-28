@@ -185,8 +185,8 @@ impl super::Loader {
         // A parent that is no window (PMERR_INVALID_HWND), as
         // WinCreateWindow refuses one; NULL taken as before (round
         // three's PMWIN table).
-        // check only: the frame is made in steps that send messages,
-        // each looking its parent up again; a parent gone fails there.
+        // check only: keeps the error order; the parent is checked again
+        // under the lock the frame is made under (make_std_window).
         if !self.pm_check_hwnd(vcpu_id, args.parent, true) { return ApiResult::Normal(0); }
         // The client's handle goes there: checked before anything is
         // made (ADR-0193 rule 6).
@@ -196,7 +196,7 @@ impl super::Loader {
         let mut frame = self.read_std_frame(vcpu_id, &args);
         debug!("  [VCPU {}] WinCreateStdWindow: class='{}', title='{}', parent=0x{:08X}, style=0x{:08X}, fcf=0x{:08X}",
                vcpu_id, frame.class_name, frame.title, args.parent, args.style, frame.flags);
-        let made = self.make_std_window(vcpu_id, &args, &mut frame);
+        let Some(made) = self.make_std_window(vcpu_id, &args, &mut frame) else { return ApiResult::Normal(0) };
 
         if let Some(hptr) = frame.icon { self.frame_icon_message(made.frame, WM_SETICON, hptr); }
         if let Some(start) = &made.start { self.apply_start_options(vcpu_id, made.frame, start); }
@@ -233,9 +233,11 @@ impl super::Loader {
     }
 
     /// Make the frame, its controls and its client, laid out, on top and
-    /// with the focus, under one lock of the window manager.
-    fn make_std_window(&self, vcpu_id: u32, args: &StdWindowArgs, frame: &mut StdFrame) -> MadeStdWindow {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+    /// with the focus, under one lock of the window manager; `None`, with
+    /// `PMERR_INVALID_HWND`, when another thread destroyed its parent
+    /// meanwhile.
+    fn make_std_window(&self, vcpu_id: u32, args: &StdWindowArgs, frame: &mut StdFrame) -> Option<MadeStdWindow> {
+        let mut wm = self.checked_hwnd(vcpu_id, args.parent, true)?;
         let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
         let h_frame = wm.create_window(frame.class_name.clone(), args.parent, hmq);
         let start = wm.start_options.take();
@@ -272,7 +274,7 @@ impl super::Loader {
         wm.invalidate(h_client, None, false);
         wm.queue_erase_background(h_client);
         let client_proc = wm.get_window(h_client).map(|w| w.pfn_wp).unwrap_or(0);
-        MadeStdWindow { frame: h_frame, client: h_client, client_proc, start }
+        Some(MadeStdWindow { frame: h_frame, client: h_client, client_proc, start })
     }
 
     /// What WinStartApp asked of the program's first frame, once it is made:
@@ -340,8 +342,8 @@ impl super::Loader {
         // back whole in WM_CREATE.
         let (p_ctl_data, ctl_data_wide) = self.split_pointer(ctl_ptr);
         let (p_pres_params, pres_params_wide) = self.split_pointer(pres_ptr);
-        // check only: the window is made in steps that send
-        // messages, each looking its parent and owner up again.
+        // check only: keeps the error order; both are checked again
+        // under the lock the window is made under (below).
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, false)
             || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) { // check only: as above
             return ApiResult::Normal(0);
@@ -359,7 +361,10 @@ impl super::Loader {
                vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
 
         let hwnd = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
+            // Another thread may have destroyed them meanwhile.
+            let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(hwnd_parent, false), (hwnd_owner, true)]) else {
+                return ApiResult::Normal(0);
+            };
             let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
             let h = wm.create_window(class_name.clone(), hwnd_parent, hmq);
             // CS_CLIPCHILDREN & co. are window styles too (pm_paint_style.rs).
