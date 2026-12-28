@@ -1280,6 +1280,45 @@ Headers:
 
 ---
 
+## Calls That Are Missing
+
+Each public call of OS/2 up to Warp 4 that is missing, or is a stub, has an answer with its reason in [`targets/missing_calls.toml`](../targets/missing_calls.toml) (ADR-0245):
+
+- **before 1.0:** ordinary programs use it, or adding it later would change a stable call;
+- **later:** it is described publicly and changes no other call, so any 1.x can bring it;
+- **never:** it is not planned: no public source describes it, or it belongs to something Warpine does not have. A new source, or a program that needs it, opens the question again.
+
+<!-- missing-calls:begin (gen_compat render) -->
+
+| Module | Before 1.0 | Later | Never |
+|---|---:|---:|---:|
+| DIVE |  | 19 |  |
+| DOSCALLS | 2 | 9 | 32 |
+| HELPMGR |  | 15 |  |
+| KBDCALLS |  |  | 2 |
+| LIBUNI |  |  | 9 |
+| MCIAPI |  | 16 | 5 |
+| MDM |  | 2 |  |
+| MMIO |  | 105 |  |
+| OPENGL |  |  | 5 |
+| PMDRAG |  |  | 1 |
+| PMGPI | 48 | 38 | 17 |
+| PMSHAPI |  |  | 1 |
+| PMSPL |  | 18 | 15 |
+| PMWIN | 15 | 10 | 12 |
+| PMWP |  | 6 | 9 |
+| REXXAPI |  | 7 | 5 |
+| SESMGR | 4 |  |  |
+| SOM |  | 9 | 2 |
+| TCP32DLL |  | 1 | 6 |
+| VIOCALLS |  | 4 | 3 |
+| **All** | 69 | 259 | 124 |
+
+<!-- missing-calls:end -->
+
+Of the 16-bit entry points only those are there that 32-bit programs are found to call.
+The file's part `[WE]` answers for the calls that 32-bit programs have and WE programs do not.
+
 ## Implemented APIs
 
 ### DOSCALLS (179 APIs: 171 implemented, 8 stub)

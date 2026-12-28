@@ -30,12 +30,18 @@
 //
 // Commands: `render` writes `doc/compat/api_coverage.svg` and
 // `api_coverage_dark.svg`; `check` fails when they are stale (a test runs
-// the same check), so adding an API means re-rendering the chart.
+// the same check), so adding an API means re-rendering the chart. Both
+// also do the manual's list of what becomes of the calls that are missing
+// (`targets/missing_calls.toml`, ADR-0245; `gen_compat/missing.rs`), and
+// fail for one without an answer.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+#[path = "gen_compat/missing.rs"]
+mod missing;
 
 const VERSIONS_TSV: &str = "doc/compat/os2_api_versions.tsv";
 const OTHER_TSV: &str = "doc/compat/other_api_versions.tsv";
@@ -161,12 +167,12 @@ struct Export {
     table: Table,
 }
 
-/// The dated exports of the table at `path`, and how many lines were left
-/// out ("later", "unknown"). Only the other table may write `-` for an
+/// The dated exports of the table at `path`, and those left out of the
+/// charts ("later", "unknown"), `since` past the last version. Only the other table may write `-` for an
 /// ordinal.
-fn parse_versions(text: &str, path: &str, table: Table) -> Result<(Vec<Export>, usize), String> {
+fn parse_versions(text: &str, path: &str, table: Table) -> Result<(Vec<Export>, Vec<Export>), String> {
     let mut out = Vec::new();
-    let mut skipped = 0;
+    let mut undated = Vec::new();
     for (n, line) in text.lines().enumerate() {
         if n == 0 || line.trim().is_empty() {
             continue; // header
@@ -179,20 +185,21 @@ fn parse_versions(text: &str, path: &str, table: Table) -> Result<(Vec<Export>, 
             "-" if table == Table::Other => None,
             o => Some(o.parse::<u32>().map_err(|_| format!("{path}:{}: bad ordinal {o:?}", n + 1))?),
         };
+        let export = |since| Export { module: cols[0].to_owned(), ordinal, name: cols[2].to_owned(), since, table };
         match VERSIONS.iter().position(|(v, _)| *v == cols[3]) {
-            Some(since) => out.push(Export { module: cols[0].to_owned(), ordinal, name: cols[2].to_owned(), since, table }),
-            None if matches!(cols[3], "later" | "unknown") => skipped += 1,
+            Some(since) => out.push(export(since)),
+            None if matches!(cols[3], "later" | "unknown") => undated.push(export(VERSIONS.len())),
             None => return Err(format!("{path}:{}: unknown version {:?}", n + 1, cols[3])),
         }
     }
-    Ok((out, skipped))
+    Ok((out, undated))
 }
 
-/// Both tables: the exports, how many were left out, and how many dated
+/// Both tables: the exports, those left out of the charts, and how many dated
 /// exports came from each (os2386.lib, other).
 struct Dated {
     exports: Vec<Export>,
-    skipped: usize,
+    undated: Vec<Export>,
     lib: usize,
     other: usize,
     /// 16-bit entry points (the 16-bit rows).
@@ -200,15 +207,16 @@ struct Dated {
 }
 
 fn dated(root: &Path) -> Result<Dated, String> {
-    let (mut exports, lib_skipped) = parse_versions(&read(root, VERSIONS_TSV)?, VERSIONS_TSV, Table::Lib)?;
+    let (mut exports, mut undated) = parse_versions(&read(root, VERSIONS_TSV)?, VERSIONS_TSV, Table::Lib)?;
     let lib = exports.len();
-    let (other, other_skipped) = parse_versions(&read(root, OTHER_TSV)?, OTHER_TSV, Table::Other)?;
+    let (other, other_undated) = parse_versions(&read(root, OTHER_TSV)?, OTHER_TSV, Table::Other)?;
     let n_other = other.len();
     exports.extend(other);
+    undated.extend(other_undated);
     let sixteen = exports_16(&read(root, ORDINALS_MD)?);
     let n_far16 = sixteen.len();
     exports.extend(sixteen);
-    Ok(Dated { exports, skipped: lib_skipped + other_skipped, lib, other: n_other, far16: n_far16 })
+    Ok(Dated { exports, undated, lib, other: n_other, far16: n_far16 })
 }
 
 /// What Warpine implements, read from its source.
@@ -542,7 +550,7 @@ fn render(rows: &[[Share; 3]], d: &Dated, theme: &Theme, title_suffix: &str) -> 
             let _ = writeln!(s, "<text x=\"{}\" y=\"{}\" font-size=\"11\" fill=\"{}\">{value}</text>", PLOT_X + w + 6, y + BAR_H - 2, theme.text_secondary);
         }
     }
-    let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">{} dated exports: {} of the Open Watcom os2386.lib, {} of the other modules; {} dated after 4.0 or undated are left out.</text>", height - 28, theme.muted, d.lib + d.other, d.lib, d.other, d.skipped);
+    let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">{} dated exports: {} of the Open Watcom os2386.lib, {} of the other modules; {} dated after 4.0 or undated are left out.</text>", height - 28, theme.muted, d.lib + d.other, d.lib, d.other, d.undated.len());
     let _ = writeln!(s, "<text x=\"{PAD}\" y=\"{}\" font-size=\"10.5\" fill=\"{}\">16-bit rows: the {} DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API; Warpine has those 32-bit programs call (ADR-0220). Sources: doc/compat/SOURCES.md; by gen_compat.</text>", height - 13, theme.muted, d.far16);
     s.push_str("</svg>\n");
     s
@@ -562,24 +570,33 @@ fn charts(root: &Path) -> Result<(String, String), String> {
     Ok((render(&rows, &d, &LIGHT, ""), render(&rows, &d, &DARK, " (dark)")))
 }
 
+/// The manual with its list of the missing calls as it should be.
+fn manual(root: &Path) -> Result<String, String> {
+    let (d, imp) = (dated(root)?, implemented(root)?);
+    let missing: Vec<(&str, &str)> = d.exports.iter().chain(&d.undated).filter(|e| e.table != Table::Far16 && !imp.has(e))
+        .map(|e| (e.module.as_str(), e.name.as_str())).collect();
+    missing::manual_with_list(&read(root, missing::ANSWERS)?, &missing, &read(root, missing::MANUAL)?)
+}
+
+/// What this program writes: each file and its text.
+fn outputs(root: &Path) -> Result<[(&'static str, String); 3], String> {
+    let (light, dark) = charts(root)?;
+    Ok([(LIGHT_SVG, light), (DARK_SVG, dark), (missing::MANUAL, manual(root)?)])
+}
+
 fn main() -> ExitCode {
     let root = root();
     let cmd = std::env::args().nth(1).unwrap_or_default();
     let result = match cmd.as_str() {
-        "render" => charts(&root).and_then(|(light, dark)| {
-            for (path, svg) in [(LIGHT_SVG, light), (DARK_SVG, dark)] {
-                std::fs::write(root.join(path), svg).map_err(|e| format!("{path}: {e}"))?;
-            }
-            println!("wrote {LIGHT_SVG}, {DARK_SVG}");
+        "render" => outputs(&root).and_then(|files| {
+            for (path, text) in &files { std::fs::write(root.join(path), text).map_err(|e| format!("{path}: {e}"))?; }
+            println!("wrote {}", files.map(|(path, _)| path).join(", "));
             Ok(())
         }),
-        "check" => charts(&root).and_then(|(light, dark)| {
-            let stale: Vec<&str> = [(LIGHT_SVG, light), (DARK_SVG, dark)].into_iter()
-                .filter(|(path, svg)| std::fs::read_to_string(root.join(path)).ok().as_deref() != Some(svg.as_str()))
-                .map(|(path, _)| path)
-                .collect();
+        "check" => outputs(&root).and_then(|files| {
+            let stale: Vec<&str> = files.iter().filter(|(path, text)| read(&root, path).ok().as_ref() != Some(text)).map(|(path, _)| *path).collect();
             if stale.is_empty() {
-                println!("✓  {LIGHT_SVG} and {DARK_SVG} are up to date");
+                println!("✓  the charts and the list of missing calls are up to date");
                 Ok(())
             } else {
                 Err(format!("{} out of date: run `cargo run --bin gen_compat -- render`", stale.join(", ")))
@@ -641,8 +658,8 @@ mod tests {
                    PMWIN\t999\tWinNew\t3.0\tS5\tx\n\
                    DOSCALLS\t981\tDosOpenL\tlater\tS9\tx\n\
                    PMGPI\t700\tGpiOval\tunknown\tH1\tx\n";
-        let (e, skipped) = parse_versions(tsv, "t", Table::Lib).unwrap();
-        assert_eq!(skipped, 2);
+        let (e, undated) = parse_versions(tsv, "t", Table::Lib).unwrap();
+        assert_eq!(undated.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["DosOpenL", "GpiOval"]);
         assert_eq!(e.len(), 2);
         assert_eq!(e[1], Export { module: "PMWIN".into(), ordinal: Some(999), name: "WinNew".into(), since: 1, table: Table::Lib });
         assert!(parse_versions("h\nDOSCALLS\tx\tDosSleep\t2.0\n", "t", Table::Lib).is_err());
@@ -759,7 +776,7 @@ mod tests {
     /// A row whose module a version did not have shows a dash, not 0%.
     #[test]
     fn an_empty_version_shows_a_dash() {
-        let d = Dated { exports: Vec::new(), skipped: 0, lib: 0, other: 0, far16: 0 };
+        let d = Dated { exports: Vec::new(), undated: Vec::new(), lib: 0, other: 0, far16: 0 };
         let rows = vec![[Share::default(), Share::default(), Share { covered: 1, total: 2 }]; GROUPS.len()];
         let svg = render(&rows, &d, &LIGHT, "");
         assert!(svg.contains(">—</text>"));
@@ -780,11 +797,9 @@ mod tests {
     #[test]
     fn committed_charts_are_current() {
         let root = root();
-        let (light, dark) = charts(&root).expect("charts");
-        assert_eq!(std::fs::read_to_string(root.join(LIGHT_SVG)).ok().as_deref(), Some(light.as_str()),
-                   "{LIGHT_SVG} is stale: run `cargo run --bin gen_compat -- render`");
-        assert_eq!(std::fs::read_to_string(root.join(DARK_SVG)).ok().as_deref(), Some(dark.as_str()),
-                   "{DARK_SVG} is stale: run `cargo run --bin gen_compat -- render`");
+        for (path, text) in outputs(&root).expect("charts and list") {
+            assert!(read(&root, path).ok() == Some(text), "{path} is stale: run `cargo run --bin gen_compat -- render`");
+        }
     }
 
     /// Every dispatcher arm whose comment names a PM call writes it as
