@@ -61,6 +61,7 @@ impl Os2Error {
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
     pub const PIPE_NOT_CONNECTED: Self = Self(233);
     pub const CIRCULARITY_REQUESTED: Self = Self(250);
+    pub const DIRECTORY: Self = Self(267);
     pub const DIRECTORY_IN_CDS: Self = Self(251);
     pub const EA_NOT_FOUND: Self = Self(254);
 }
@@ -430,10 +431,6 @@ pub trait VfsBackend: Send + Sync {
     /// Rename or move a file within the same volume.
     fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()>;
 
-    /// Copy a file within the same volume, given up with
-    /// `ERROR_INTERRUPT` once `stop` says so.
-    fn copy(&self, src_path: &str, dst_path: &str, stop: &dyn Fn() -> bool) -> VfsResult<()>;
-
     // ── Metadata ──
 
     /// Query file/directory status by path.
@@ -527,6 +524,10 @@ pub trait VfsBackend: Send + Sync {
     /// pointer), so `DosExecPgm` can hand a redirected standard handle to a
     /// child process. `None` if the backend has no host file.
     fn clone_host_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
+
+    /// The host file of open file `handle`, to copy its data with, dropped
+    /// before the handle is closed. `None`: copied by `read` and `write`.
+    fn data_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
 
     /// Take `file`, opened elsewhere for `path` of this volume, as an open
     /// file of it: a portal's file (ADR-0211 decision 3), which the
@@ -885,105 +886,25 @@ impl Folder {
     }
 }
 
-/// Copy `src_path` to `dst_path` holding `dm` only for the checks
-/// (ADR-0168, step 2), given up with `ERROR_INTERRUPT` once `stop` says so.
-pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str,
-                          stop: &dyn Fn() -> bool) -> VfsResult<()> {
-    use super::mutex_ext::MutexExt;
-    // A source inside a package, read with the lock let go (round six).
-    ready_package(dm, src_path);
-    let plan = dm.lock_or_recover().copy_plan(src_path, dst_path);
-    plan?.run(stop)
-}
-
-/// A copy checked under the drive manager's lock ([`DriveManager::copy_plan`]),
-/// made by [`CopyPlan::run`] after it, so the process's other threads keep
-/// their files meanwhile (ADR-0168, step 2).
+/// One entry's copy, checked under the drive manager's lock
+/// ([`DriveManager::copy_plan`]) and made after it (`vfs_copy.rs`).
 pub struct CopyPlan {
-    src: std::sync::Arc<dyn VfsBackend>,
-    dst: std::sync::Arc<dyn VfsBackend>,
-    rel_src: String,
-    rel_dst: String,
-    /// Between drives: the data streamed from one backend to the other,
-    /// each file opened beneath its drive's root (ADR-0009 addendum
-    /// 2026-12-10), not copied by host path.
-    across: bool,
-}
-
-/// Bytes one step of a copy between drives moves.
-const COPY_STEP: usize = 64 * 1024;
-
-/// Copy `rel_src` of `src` to `rel_dst` of `dst` (made or replaced), in
-/// steps, through the backends' own opens, until `stop` says to give up.
-pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str,
-                           stop: &dyn Fn() -> bool) -> VfsResult<()> {
-    let (from, _) = src.open(rel_src, OpenMode::ReadOnly, SharingMode::DenyWrite,
-        OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
-    // A FIFO or a device is not copied (code review 2026-12-11: a device
-    // on a drive was copied until the disk was full).
-    if src.stream_file(from).is_some() {
-        let _ = src.close(from);
-        return Err(Os2Error::ACCESS_DENIED);
-    }
-    let to = match dst.open(rel_dst, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
-        OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create }, FileAttribute::NORMAL) {
-        Ok((h, _)) => h,
-        Err(e) => { let _ = src.close(from); return Err(e); }
-    };
-    let mut buf = vec![0u8; COPY_STEP];
-    let mut step = || -> VfsResult<bool> {
-        if stop() { return Err(Os2Error::INTERRUPT); }
-        let n = src.read(from, &mut buf)?;
-        let mut done = 0;
-        while done < n {
-            match dst.write(to, &buf[done..n])? {
-                0 => return Err(Os2Error::DISK_FULL),
-                w => done += w,
-            }
-        }
-        Ok(n > 0)
-    };
-    let result = loop {
-        match step() {
-            Ok(true) => continue,
-            Ok(false) => break Ok(()),
-            Err(e) => break Err(e),
-        }
-    };
-    let _ = src.close(from);
-    let _ = dst.close(to);
-    result
-}
-
-impl CopyPlan {
-    pub fn run(self, stop: &dyn Fn() -> bool) -> VfsResult<()> {
-        let CopyPlan { src, dst, rel_src, rel_dst, across } = self;
-        if across {
-            copy_between(&*src, &rel_src, &*dst, &rel_dst, stop)?;
-        } else {
-            src.copy(&rel_src, &rel_dst, stop)?;
-        }
-        // The EAs and attributes go with the data (ADR-0091): the
-        // attributes without read-only first (the host copied the write
-        // bits; an EA needs them), then the EAs, then all attributes.
-        // What cannot be carried over is left (unverified).
-        let attrs = src.query_path_info(&rel_src, 1).map(|s| s.attributes).unwrap_or_default();
-        let only = |a: FileAttribute| FileStatus { attributes: a, ..FileStatus::default() };
-        let _ = dst.set_path_info(&rel_dst, 1, &only(FileAttribute(attrs.0 & !FileAttribute::READONLY.0)));
-        for ea in src.enum_ea(&rel_src).unwrap_or_default() {
-            let _ = dst.set_ea(&rel_dst, &ea);
-        }
-        let _ = dst.set_path_info(&rel_dst, 1, &only(attrs));
-        Ok(())
-    }
+    pub(super) src: std::sync::Arc<dyn VfsBackend>,
+    pub(super) dst: std::sync::Arc<dyn VfsBackend>,
+    pub(super) rel_src: String,
+    pub(super) rel_dst: String,
+    /// The two name one entry.
+    pub(super) onto_itself: bool,
+    /// The target is the source or lies in it.
+    pub(super) into_itself: bool,
 }
 
 /// A whole file's read, looked up under the drive manager's lock
 /// ([`DriveManager::read_plan`]) and made by [`ReadPlan::run`] after it
 /// (ADR-0168, step 2): at most `max` bytes.
 pub struct ReadPlan {
-    backend: std::sync::Arc<dyn VfsBackend>,
-    rel: String,
+    pub(super) backend: std::sync::Arc<dyn VfsBackend>,
+    pub(super) rel: String,
     max: usize,
 }
 
@@ -2443,38 +2364,48 @@ impl DriveManager {
         self.backend(drive_old)?.rename(&rel_old, &rel_new)
     }
 
-    /// Copy a file, replacing the target. A file is not copied onto itself
-    /// (`ERROR_ACCESS_DENIED`, unverified): the host would empty it. Across
-    /// drives both ends are resolved by their own backends, so neither
-    /// leaves its drive.
+    /// Copy a file, replacing the target (unit tests).
+    #[cfg(test)]
     pub fn copy_file(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
-        self.copy_plan(src_path, dst_path)?.run(&|| false)
+        super::vfs_copy::copy_with(self, src_path, dst_path, super::constants::DCPY_EXISTING, &|| false)
     }
 
-    /// [`Self::copy_file`]'s checks, made under this lock; the copy is
-    /// [`CopyPlan::run`], made after it (ADR-0168, step 2).
-    pub fn copy_plan(&self, src_path: &str, dst_path: &str) -> VfsResult<CopyPlan> {
+    /// `os2_path` with its drive and from its root.
+    pub(super) fn full_path(&self, os2_path: &str) -> VfsResult<String> {
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        Ok(format!("{}:\\{}", (b'A' + drive) as char, rel.trim_start_matches('/').replace('/', "\\")))
+    }
+
+    /// Whether `os2_path` lies in a folder hidden from the program.
+    pub(super) fn hidden_from_guest(&self, os2_path: &str) -> bool {
+        self.resolve_path_unchecked(os2_path).is_ok_and(|(drive, rel)| self.check_guest_hidden(drive, &rel).is_err())
+    }
+
+    /// What copying `src_path` to `dst_path` needs of the drives; the copy
+    /// is made after this lock (ADR-0168, step 2).
+    pub(super) fn copy_plan(&self, src_path: &str, dst_path: &str) -> VfsResult<CopyPlan> {
         let (drive_src, rel_src) = self.resolve_path(src_path)?;
         let (drive_dst, rel_dst) = self.resolve_path(dst_path)?;
         // Nothing is written inside a package (ADR-0170 addendum).
         if self.package_part(drive_dst, &rel_dst).is_some() { return Err(Os2Error::WRITE_PROTECT); }
         self.check_guest_change_at(drive_dst, &rel_dst)?;
+        let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
         // A source inside a `.WAP` of its drive is read through the
-        // package's view, streamed into the target (round six: CMD.EXE's
-        // COPY out of a package).
+        // package's view (round six: CMD.EXE's COPY out of a package).
         if let Some((wap, inner)) = self.package_part(drive_src, &rel_src) {
             let src = self.package_look(drive_src, &wap)?;
-            let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
-            return Ok(CopyPlan { src, dst, rel_src: inner, rel_dst, across: true });
+            return Ok(CopyPlan { src, dst, rel_src: inner, rel_dst, onto_itself: false, into_itself: false });
         }
         let src = self.drives[drive_src as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
-        let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
-        let src_host = src.to_host_path(&rel_src);
-        let dst_host = dst.to_host_path(&rel_dst);
-        if let (Some(a), Some(b)) = (&src_host, &dst_host) && a == b {
-            return Err(Os2Error::ACCESS_DENIED);
-        }
-        Ok(CopyPlan { src, dst, rel_src, rel_dst, across: drive_src != drive_dst })
+        // By their real host paths: two drives can share a host folder, and
+        // a link names another place.
+        let from = src.to_host_path(&rel_src).map(|p| canonical_as_far_as_exists(&p));
+        let to = dst.to_host_path(&rel_dst).or_else(|| dst.to_host_path_for_create(&rel_dst)).map(|p| canonical_as_far_as_exists(&p));
+        let (onto_itself, into_itself) = match (&from, &to) {
+            (Some(from), Some(to)) => (from == to, to.starts_with(from)),
+            _ => (false, false),
+        };
+        Ok(CopyPlan { src, dst, rel_src, rel_dst, onto_itself, into_itself })
     }
 
     // ── Metadata ──
@@ -2784,7 +2715,6 @@ mod tests {
         fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
-        fn copy(&self, _src: &str, _dst: &str, _stop: &dyn Fn() -> bool) -> VfsResult<()> { Ok(()) }
         /// Every path is a directory (so `set_current_dir` takes any).
         fn query_path_info(&self, _path: &str, _level: u32) -> VfsResult<FileStatus> {
             Ok(FileStatus {
@@ -2851,18 +2781,13 @@ mod tests {
         fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
-        /// Waits for the test as `read` does.
-        fn copy(&self, _src: &str, _dst: &str, _stop: &dyn Fn() -> bool) -> VfsResult<()> {
-            let _ = self.entered.send(());
-            let _ = self.gate.lock().unwrap().recv();
-            Ok(())
-        }
-        /// Every path is a directory (so `set_current_dir` takes any).
-        fn query_path_info(&self, _path: &str, _level: u32) -> VfsResult<FileStatus> {
+        /// Every path is a directory (so `set_current_dir` takes any) but
+        /// `*.DAT`.
+        fn query_path_info(&self, path: &str, _level: u32) -> VfsResult<FileStatus> {
             Ok(FileStatus {
                 creation_date: 0, creation_time: 0, last_access_date: 0, last_access_time: 0,
                 last_write_date: 0, last_write_time: 0, file_size: 0, file_alloc: 0,
-                attributes: FileAttribute::DIRECTORY,
+                attributes: if path.ends_with(".DAT") { FileAttribute::NORMAL } else { FileAttribute::DIRECTORY },
             })
         }
         fn query_file_info(&self, _handle: VfsFileHandle, _level: u32) -> VfsResult<FileStatus> {
@@ -2931,12 +2856,12 @@ mod tests {
         let dm = Arc::new(crate::loader::mutex_ext::Ordered::new(dm, crate::loader::LOCK_LEVEL_DRIVE_MGR, "drive_mgr"));
         let copier = {
             let dm = dm.clone();
-            std::thread::spawn(move || copy_file_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT", &|| false))
+            std::thread::spawn(move || super::super::vfs_copy::copy_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT", super::super::constants::DCPY_EXISTING, &|| false))
         };
         entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the copy started");
         assert!(dm.try_lock().is_some(), "the drive manager is free during the copy");
         release.send(()).unwrap();
-        assert_eq!(copier.join().unwrap(), Ok(()));
+        assert_eq!(copier.join().unwrap(), Err(Os2Error::DISK_FULL), "the drive takes no byte");
         let reader = {
             let dm = dm.clone();
             std::thread::spawn(move || read_whole_file_unlocked(&dm, "C:\\A.DAT", 1))

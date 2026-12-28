@@ -34,7 +34,6 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -383,31 +382,6 @@ impl RootDir {
             .map(|_| ())
     }
 
-    /// Copy file `src` to `dst` (made or replaced, with `src`'s
-    /// permissions), both reached beneath the root, neither last name
-    /// followed: the caller passes their real paths ([`canonical`](Self::canonical)).
-    /// Holes stay holes, and between pieces `stop` is asked: a copy given up
-    /// fails with `EINTR` and leaves what it has written.
-    pub fn copy(&self, src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> io::Result<u64> {
-        let from = self.open_file(src, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
-        let meta = from.metadata()?;
-        if !meta.is_file() { return Err(io::Error::from_raw_os_error(libc::EISDIR)); }
-        let (dir, name) = self.parent_of(dst)?;
-        let rel = Path::new(OsStr::from_bytes(name.as_bytes()));
-        let to = File::from(self.open_at(dir.as_fd(), rel,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0o666)?);
-        let to_meta = to.metadata()?;
-        if !to_meta.is_file() { return Err(io::Error::from_raw_os_error(libc::EISDIR)); }
-        // A file copied onto itself (through a link) would be emptied.
-        if (to_meta.dev(), to_meta.ino()) == (meta.dev(), meta.ino()) {
-            return Err(io::Error::from_raw_os_error(libc::EACCES));
-        }
-        to.set_len(0)?;
-        let n = copy_data(&from, &to, meta.len(), stop)?;
-        to.set_permissions(meta.permissions())?;
-        Ok(n)
-    }
-
     /// Every name in directory `host` (opened beneath the root) but `.` and
     /// `..`, as the host spells it: names that are not UTF-8 too (code
     /// review 2026-12-08: they were dropped, so a folder holding one looked
@@ -511,33 +485,39 @@ fn next_place(file: &File, at: u64, whence: libc::c_int) -> io::Result<Option<u6
     }
 }
 
-/// Copy the `len` bytes of `from` into the empty file `to`, its data only: a
-/// file of 1 TB with nothing in it filled the host's disk with zeros, and
-/// nothing stopped the copy (ADR-0244).
-fn copy_data(from: &File, to: &File, len: u64, stop: &dyn Fn() -> bool) -> io::Result<u64> {
+/// Copy what `from` holds into `to` from `base` on, where nothing is yet;
+/// at `base` 0 `to` gets `from`'s permissions too. Its data only, holes stay
+/// holes: a file of 1 TB with nothing in it filled the host's disk with
+/// zeros, and nothing stopped the copy (ADR-0244). Between pieces `stop` is
+/// asked: a copy given up fails with `EINTR`.
+pub(super) fn copy_data(from: &File, to: &File, base: u64, stop: &dyn Fn() -> bool) -> io::Result<()> {
+    let meta = from.metadata()?;
+    let len = meta.len();
+    let too_big = || io::Error::from_raw_os_error(libc::EFBIG);
     let mut at = 0;
     while at < len {
         let Some(data) = next_place(from, at, libc::SEEK_DATA)? else { break };
         let end = next_place(from, data, libc::SEEK_HOLE)?.unwrap_or(len).min(len);
         at = data;
         (&*from).seek(SeekFrom::Start(at))?;
-        (&*to).seek(SeekFrom::Start(at))?;
+        (&*to).seek(SeekFrom::Start(base.checked_add(at).ok_or_else(too_big)?))?;
         while at < end {
             if stop() { return Err(io::Error::from_raw_os_error(libc::EINTR)); }
             let n = io::copy(&mut from.take(COPY_PIECE.min(end - at)), &mut &*to)?;
-            // Made shorter meanwhile.
-            if n == 0 { return Ok(at); }
+            // Made shorter meanwhile, by a host program.
+            if n == 0 { return Ok(()); }
             at += n;
         }
     }
-    to.set_len(len)?;
-    Ok(len)
+    to.set_len(base.checked_add(len).ok_or_else(too_big)?)?;
+    if base == 0 { to.set_permissions(meta.permissions())?; }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     /// A drive with a folder, and outside it a secret file.
     fn drive() -> (tempfile::TempDir, PathBuf, RootDir) {
@@ -566,27 +546,36 @@ mod tests {
     fn a_copy_keeps_holes_and_stops_when_told() {
         use std::os::unix::fs::FileExt;
         const SIZE: u64 = 1 << 40;
-        for (_t, root, r) in both_walks() {
-            let (src, dst) = (root.join("big"), root.join("copy"));
+        {
+            let t = tempfile::tempdir().unwrap();
+            let (src, dst) = (t.path().join("big"), t.path().join("copy"));
+            let open = || File::options().read(true).write(true).create(true).truncate(true).open(&dst).unwrap();
+            let copy = |stop: bool| copy_data(&File::open(&src).unwrap(), &open(), 0, &|| stop);
             let f = File::create(&src).unwrap();
             // A disk that cannot hold such a file has none to copy.
-            if f.set_len(SIZE).is_err() { continue; }
+            if f.set_len(SIZE).is_err() { return; }
             f.write_all_at(b"middle", SIZE / 2).unwrap();
-            assert_eq!(r.copy(&src, &dst, &|| false).unwrap(), SIZE);
+            copy(false).unwrap();
             let meta = std::fs::metadata(&dst).unwrap();
             assert_eq!(meta.len(), SIZE);
             assert!(meta.blocks() * 512 < 16 << 20, "{} blocks", meta.blocks());
             let mut back = [0u8; 8];
             File::open(&dst).unwrap().read_exact_at(&mut back, SIZE / 2 - 1).unwrap();
             assert_eq!(&back, b"\0middle\0");
-            let e = r.copy(&src, &dst, &|| true).unwrap_err();
+            let e = copy(true).unwrap_err();
             assert_eq!(e.raw_os_error(), Some(libc::EINTR));
             // One with nothing in it, and an empty one.
             f.set_len(0).unwrap();
-            assert_eq!(r.copy(&src, &dst, &|| true).unwrap(), 0);
+            copy(true).unwrap();
             f.set_len(5000).unwrap();
-            assert_eq!(r.copy(&src, &dst, &|| false).unwrap(), 5000);
+            copy(false).unwrap();
             assert_eq!(std::fs::read(&dst).unwrap(), vec![0; 5000]);
+            // Behind what a file holds.
+            f.set_len(0).unwrap();
+            f.write_all_at(b"end", 0).unwrap();
+            let to = File::options().read(true).write(true).open(&dst).unwrap();
+            copy_data(&File::open(&src).unwrap(), &to, 5000, &|| false).unwrap();
+            assert_eq!(&std::fs::read(&dst).unwrap()[4999..], b"\0end");
         }
     }
 
@@ -598,10 +587,7 @@ mod tests {
                 let mut w = r.open_file(&f, libc::O_WRONLY | libc::O_CREAT, 0o666).unwrap();
                 w.write_all(b"data").unwrap();
             }
-            assert_eq!(r.copy(&f, &root.join("b.txt"), &|| false).unwrap(), 4);
-            assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"data");
-            assert!(r.copy(&f, &f, &|| false).is_err(), "not onto itself");
-            assert_eq!(std::fs::read(&f).unwrap(), b"data", "and not emptied");
+            std::fs::copy(&f, root.join("b.txt")).unwrap();
             r.mkdir(&root.join("new"), 0o777).unwrap();
             r.rename(&root.join("b.txt"), &root.join("new/c.txt")).unwrap();
             let names: Vec<OsString> = r.read_dir(&root.join("new")).unwrap().into_iter().map(|e| e.0).collect();
@@ -633,10 +619,6 @@ mod tests {
             assert!(denied(r.read_dir(&dir).unwrap_err()));
             assert!(denied(r.unlink(&victim, false).unwrap_err()));
             assert!(denied(r.rename(&victim, &root.join("got")).unwrap_err()));
-            assert!(denied(r.copy(&victim, &root.join("got"), &|| false).unwrap_err()));
-            std::fs::write(root.join("src"), b"s").unwrap();
-            assert!(denied(r.copy(&root.join("src"), &dir.join("x"), &|| false).unwrap_err()));
-            assert!(!t.path().join("outside/x").exists());
             assert!(denied(r.mkdir(&dir.join("made"), 0o777).unwrap_err()));
             assert!(denied(r.node(&victim).unwrap_err()));
             assert!(denied(r.metadata(&victim).unwrap_err()));

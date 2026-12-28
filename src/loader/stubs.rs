@@ -600,14 +600,32 @@ impl super::Loader {
         self.shutting_down() || self.interrupted()
     }
 
-    /// DosCopy (ordinal 258): copy a file.
-    pub fn dos_copy(&self, psz_src: u32, psz_dst: u32, _option: u32) -> u32 {
+    /// DosCopy (ordinal 258): copy a file or a folder (`vfs_copy.rs`), or
+    /// write a file to a device.
+    pub fn dos_copy(&self, psz_src: u32, psz_dst: u32, option: u32) -> u32 {
         let src = self.read_guest_string(psz_src);
         let dst = self.read_guest_string(psz_dst);
         // The copy runs without the drive manager's lock (ADR-0168).
-        match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &src, &dst, &|| self.copy_stops()) {
-            Ok(()) => NO_ERROR,
-            Err(e) => e.0,
+        self.copy_named(&src, &dst, option).err().map_or(NO_ERROR, |e| e.0)
+    }
+
+    fn copy_named(&self, src: &str, dst: &str, option: u32) -> super::vfs::VfsResult<()> {
+        use super::vfs::{DriveManager, Os2Error};
+        use super::vfs_copy::{copy_to_device, copy_unlocked};
+        if option & !(DCPY_EXISTING | DCPY_APPEND | DCPY_FAILEAS) != 0 { return Err(Os2Error::INVALID_PARAMETER); }
+        // What a device gives has no end (Warpine's own limit).
+        if DriveManager::check_device_name(src).is_some() { return Err(Os2Error::ACCESS_DENIED); }
+        let (dm, stop) = (&self.shared.drive_mgr, || self.copy_stops());
+        match DriveManager::check_device_name(dst) {
+            None => copy_unlocked(dm, src, dst, option, &stop),
+            Some("NUL") => copy_to_device(dm, src, &stop, &mut |_| Ok(())),
+            Some("CON" | "SCREEN$") => {
+                let screen = dm.lock_or_recover().dup_console(STDOUT_HANDLE, None)?;
+                let done = copy_to_device(dm, src, &stop, &mut |piece| self.write_handle(screen, piece).map(|_| ()).map_err(Os2Error));
+                self.dos_close(screen);
+                done
+            }
+            Some(_) => Err(Os2Error::ACCESS_DENIED),
         }
     }
 

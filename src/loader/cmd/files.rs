@@ -112,7 +112,7 @@ impl CmdShell {
                     continue;
                 }
                 if show { self.writeln(file); }
-                match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, file, &target, &|| self.should_stop()) {
+                match crate::loader::vfs_copy::copy_unlocked(&self.shared.drive_mgr, file, &target, crate::loader::constants::DCPY_EXISTING, &|| self.should_stop()) {
                     Ok(()) => copied += 1,
                     Err(crate::loader::vfs::Os2Error::INTERRUPT) => break,
                     Err(e) => self.fail(texts::CMD_CANNOT_COPY_TO, &[("file", &file), ("target", &target), ("why", &format_args!("{e:?}"))]),

@@ -390,6 +390,88 @@ static void inheriting(void)
     DosCloseEventSem(go);
 }
 
+/* The first bytes of file `name` are `text`, and no more. */
+static int holds(const char *name, const char *text)
+{
+    char buf[64];
+    HFILE hf;
+    ULONG n = 0;
+    if (open_as(name, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, &hf) != NO_ERROR) return 0;
+    DosRead(hf, buf, sizeof buf, &n);
+    DosClose(hf);
+    return n == strlen(text) && memcmp(buf, text, n) == 0;
+}
+
+static void put(const char *name, const char *text)
+{
+    HFILE hf;
+    ULONG n;
+    if (open_full(name, 0, FILE_NORMAL, MAKE, RW, NULL, &hf) != NO_ERROR) return;
+    DosWrite(hf, (PVOID)text, strlen(text), &n);
+    DosClose(hf);
+}
+
+#define COPY "RULES2.DAT"
+
+static APIRET copy(const char *from, const char *to, ULONG option) { return DosCopy((PSZ)from, (PSZ)to, option); }
+
+static void copying(void)
+{
+    FILESTATUS3 was, is;
+    HFILE hf;
+
+    put(NAME, "new");
+    DosQueryPathInfo((PSZ)NAME, FIL_STANDARD, &was, sizeof was);
+    was.fdateLastWrite.year = 19; was.fdateLastWrite.month = 12; was.fdateLastWrite.day = 31;
+    DosSetPathInfo((PSZ)NAME, FIL_STANDARD, &was, sizeof was, 0);
+    check("a copy", copy(NAME, COPY, 0), NO_ERROR);
+    DosQueryPathInfo((PSZ)COPY, FIL_STANDARD, &is, sizeof is);
+    check("-> its date", is.fdateLastWrite.year * 10000 + is.fdateLastWrite.month * 100 + is.fdateLastWrite.day, 191231);
+    put(COPY, "old");
+    check("onto a file that is there", copy(NAME, COPY, 0), ERROR_ACCESS_DENIED);
+    check("-> which stays", holds(COPY, "old"), 1);
+    check("appended", copy(NAME, COPY, DCPY_APPEND), NO_ERROR);
+    check("-> behind it", holds(COPY, "oldnew"), 1);
+    check("replaced", copy(NAME, COPY, DCPY_EXISTING), NO_ERROR);
+    check("-> by the source", holds(COPY, "new"), 1);
+    check("an unknown option", copy(NAME, COPY, 8), ERROR_INVALID_PARAMETER);
+    check("no such source", copy("NOFILE", COPY, DCPY_EXISTING), ERROR_FILE_NOT_FOUND);
+    check("into a folder that is not there", copy(NAME, "NOFOLDER\\X", 0), ERROR_PATH_NOT_FOUND);
+    is.attrFile = FILE_READONLY;
+    DosSetPathInfo((PSZ)COPY, FIL_STANDARD, &is, sizeof is, 0);
+    check("onto a read-only file", copy(NAME, COPY, DCPY_EXISTING), ERROR_ACCESS_DENIED);
+    is.attrFile = FILE_NORMAL;
+    DosSetPathInfo((PSZ)COPY, FIL_STANDARD, &is, sizeof is, 0);
+    open_as(NAME, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYREADWRITE, &hf);
+    check("a file nobody may read", copy(NAME, COPY, DCPY_EXISTING), ERROR_SHARING_VIOLATION);
+    check("-> nor may it be replaced", copy(COPY, NAME, DCPY_EXISTING), ERROR_SHARING_VIOLATION);
+    DosClose(hf);
+    check("to the NUL device", copy(NAME, "NUL", 0), NO_ERROR);
+
+    DosCreateDir((PSZ)"RULES.DIR", NULL);
+    DosCreateDir((PSZ)"RULES.DIR\\SUB", NULL);
+    put("RULES.DIR\\ONE", "1");
+    put("RULES.DIR\\SUB\\TWO", "2");
+    check("a folder", copy("RULES.DIR", "RULES.NEW", 0), NO_ERROR);
+    check("-> with its files", holds("RULES.NEW\\ONE", "1"), 1);
+    check("-> and its folders", holds("RULES.NEW\\SUB\\TWO", "2"), 1);
+    put("RULES.NEW\\ONE", "mine");
+    DosDelete((PSZ)"RULES.NEW\\SUB\\TWO");
+    check("again, onto it", copy("RULES.DIR", "RULES.NEW", 0), NO_ERROR);
+    check("-> what is there stays", holds("RULES.NEW\\ONE", "mine"), 1);
+    check("-> what is not comes", holds("RULES.NEW\\SUB\\TWO", "2"), 1);
+    check("replacing", copy("RULES.DIR", "RULES.NEW", DCPY_EXISTING), NO_ERROR);
+    check("-> what is there too", holds("RULES.NEW\\ONE", "1"), 1);
+    check("into itself", copy("RULES.DIR", "RULES.DIR\\SUB\\DIR", 0), ERROR_DIRECTORY);
+    check("onto a file", copy("RULES.DIR", NAME, DCPY_EXISTING), ERROR_DIRECTORY);
+    check("a folder to a device", copy("RULES.DIR", "NUL", 0), ERROR_DIRECTORY);
+    DosDelete((PSZ)"RULES.DIR\\ONE"); DosDelete((PSZ)"RULES.DIR\\SUB\\TWO");
+    DosDeleteDir((PSZ)"RULES.DIR\\SUB"); DosDeleteDir((PSZ)"RULES.DIR");
+    DosDelete((PSZ)"RULES.NEW\\ONE"); DosDelete((PSZ)"RULES.NEW\\SUB\\TWO");
+    DosDeleteDir((PSZ)"RULES.NEW\\SUB"); DosDeleteDir((PSZ)"RULES.NEW");
+    DosDelete((PSZ)COPY); DosDelete((PSZ)NAME);
+}
+
 int main(int argc, char **argv)
 {
     HFILE hf;
@@ -404,6 +486,7 @@ int main(int argc, char **argv)
     sharing();
     opening();
     inheriting();
+    copying();
     open_full(NAME, 0, FILE_NORMAL, MAKE, RW, NULL, &hf);
     pointer_and_size(hf);
     locks(hf);

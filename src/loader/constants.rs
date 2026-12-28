@@ -1561,6 +1561,15 @@ pub const FH_STATE_SETTABLE: u32 = OPEN_FLAGS_NOINHERIT | OPEN_FLAGS_FAIL_ON_ERR
 /// The bits of a handle's state a child process does not inherit with the
 /// handle (Control Program Reference, `DosOpen` and `DosSetFHState`).
 pub const FH_STATE_NOT_INHERITED: u32 = FH_STATE_SETTABLE | OPEN_FLAGS_DASD;
+/// `DosCopy`: replace an existing target.
+pub const DCPY_EXISTING: u32 = 0x01;
+/// `DosCopy`: append to an existing target.
+pub const DCPY_APPEND: u32 = 0x02;
+/// `DosCopy`: what becomes of EAs a target drive cannot keep (every drive
+/// that can be written keeps them).
+pub const DCPY_FAILEAS: u32 = 0x04;
+/// The longest path with its NUL (`CCHMAXPATH`, bsedos.h).
+pub const MAX_PATH_BYTES: usize = 260;
 /// Reserved in `DosOpen`'s file attributes: all but read-only, hidden,
 /// system, directory and archive.
 pub const OPEN_ATTRIBUTES_RESERVED: u32 = !0x37;

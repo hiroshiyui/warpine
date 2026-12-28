@@ -80,6 +80,7 @@ pub mod pm_syscolor;
 pub mod queue_remote;
 pub mod vfs;
 pub mod vfs_beneath;
+pub mod vfs_copy;
 pub mod vfs_hostdir;
 pub mod vfs_package;
 pub mod package_keys;

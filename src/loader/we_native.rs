@@ -822,7 +822,7 @@ mod tests {
     const ONLY_REFUSALS: &[&str] = &[
         "DosQuerySysInfo", "DosWrite", "DosOpen", "DosProtectOpen", "DosEditName", "DosProtectWrite", "DosSetFileLocksL",
         "DosProtectSetFileLocksL", "DosDevConfig", "DosAllocSharedMem", "DosGetNamedSharedMem", "DosGetSharedMem", "DosGiveSharedMem", "DosQueryMemState",
-        "DosAllocThreadLocalMemory", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
+        "DosAllocThreadLocalMemory", "DosCopy", "DosSearchPath", "DosQueryCurrentDisk", "DosQueryVerify", "DosDupHandle",
         "DosSetFilePtr", "DosProtectSetFilePtr", "DosSetRelMaxFH", "DosSetFileLocks", "DosProtectSetFileLocks", "DosGetInfoSeg", "DosErrClass", "DosGetDateTime", "DosSetDateTime",
         "DosTmrQueryFreq", "DosTmrQueryTime", "DosAsyncTimer", "DosStartTimer", "DosCreatePipe", "DosQueryNPipeSemState", "DosWaitChild",
         "DosWaitThread", "DosQueryCp", "DosCreateEventSem", "DosResetEventSem", "DosWaitMuxWaitSem", "DosAddMuxWaitSem",
